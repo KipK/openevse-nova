@@ -295,7 +295,8 @@ impl UserWriter {
         if self.pending().is_none() {
             self.dirty_since_ms = None;
             self.retry_at_ms = None;
-            self.failed = false;
+            // While a write is in flight the candidate equals it: only its success clears.
+            self.failed &= self.in_flight.is_some();
         } else if self.dirty_since_ms.is_none() {
             self.dirty_since_ms = Some(now_ms);
         }

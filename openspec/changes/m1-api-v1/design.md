@@ -141,7 +141,7 @@ Top-level fields:
 - `installer { pin_status: unclaimed|claimed|recovery_required, commissioned }`;
 - `warnings [codes]`.
 
-The field list is finalised in `api/openapi.yaml` (task 1.1), including the `warnings` codes: `installer_config_unreadable`, `installer_config_not_saved`, `user_settings_lost`, `settings_not_saved`, `system_config_unreadable`, `extra_host_names_dropped` (`m1-config` D3), `clock_jump` (a step > 60 s since Nova started). `warnings` carries config and clock warnings until the charger exposes warning levels (follow-up).
+The field list is finalised in `api/openapi.yaml` (task 1.1), including the `warnings` codes: `installer_config_unreadable`, `installer_config_not_saved`, `user_settings_lost`, `settings_not_saved`, `system_config_unreadable`, `extra_host_names_dropped` (`m1-config` D3), `clock_jump` (a step > 60 s since Nova started), `reset_stalled` (`m1-config` D8). The API's sticky `clock_jump` must come from the manager's `jump_count() > 0`, not `jump_warning()`, which clears on the next sample. `warnings` carries config and clock warnings until the charger exposes warning levels (follow-up).
 
 ### D7. WebSocket `/api/v1/events`
 - Messages go from server to client, as JSON text frames:

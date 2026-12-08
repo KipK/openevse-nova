@@ -142,11 +142,12 @@
 ### D9. Wall clock and SNTP (`config::clock`)
 - **Codec.** `sntp_request(nonce: [u8;8]) -> [u8;48]` builds a request with version 4, mode 3, and the transmit timestamp set to a random nonce (RFC 4330 §6). `parse_reply(&[u8], nonce, sent_ms, recv_ms)` is total and accepts only when:
   - length ≥ 48 and mode = 4;
-  - leap indicator ≠ 3 and stratum is 1..=15 (0 = kiss-o'-death);
+  - stratum is 1..=15, tested first (0 = kiss-o'-death, which ntpd and chrony send with leap indicator 3), then leap indicator ≠ 3;
   - the originate timestamp equals the nonce;
   - the transmit timestamp is non-zero;
   - the round trip is ≤ 5000 ms.
 - Time = transmit time + round trip / 2. NTP era: a seconds value below the build epoch's NTP value is read as era 1, so the code is correct past 2036-02-07.
+- **Era window:** the era rule maps NTP seconds of 1900-1909 to 2036-2046, inside the 20-year window. Such a value needs the right nonce and is bounded as below: it can only extend a lowering limit, all caps still apply, and the hourly refresh and `clock_jump` correct it.
 - **Plausibility:** accepted when `BUILD_UNIX_S ≤ t ≤ BUILD_UNIX_S + 20 years`. `BUILD_UNIX_S` is a firmware constant and never below 1767225600.
 - **Set:** the clock is set after the first accepted sample of each boot (no RTC battery). Every accepted sample calls `set_wall_clock`. Active temporary limits follow their monotonic image (charge-control D7).
 - **Jumps after the first sync** (review follow-up): they are not bounded, because a sample needs the nonce, so only an on-path attacker can forge one. Their effect is limited to when a *new* temporary limit ends and to the `until_unix_s` stored for a restart. A plausible but wrong clock could therefore shift when a restored temporary limit ends. Every cap still applies (never above the installer maximum), and charge-control D7 drops at the restart a restored temporary limit whose clamped value is above the clamped permanent limit (a boost), so a wrong clock can only extend a lowering limit, never carry a raised one across a restart. The dropped boost is stored 30000 ms later as a change of limits only (D6). A step above 60 s raises a `clock_jump` warning and is counted.

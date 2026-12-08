@@ -597,6 +597,35 @@ fn scenario_write_recovers() {
     assert!(!n.m.warnings().settings_not_saved);
 }
 
+/// Review fix: "settings not saved" stays exposed while the retry is in flight (the
+/// candidate then equals the in-flight value) and clears only on a successful `done`.
+#[test]
+fn settings_not_saved_stays_until_the_retry_write_succeeds() {
+    let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+    n.advance(1_000);
+    n.failing.insert(RecordKey::User as u8);
+    n.command(Command::SetMode(Mode::Off));
+    assert!(n.m.warnings().settings_not_saved);
+    n.failing.clear();
+    // Step by hand until the retry write starts, without completing it.
+    let mut op = None;
+    for _ in 0..30 {
+        n.h.advance(100);
+        n.observe();
+        if let Some(Step::Run(o)) = n.m.poll_write(n.now()) {
+            op = Some(o);
+            break;
+        }
+    }
+    let op = op.expect("the retry starts");
+    assert_eq!(op.key(), RecordKey::User);
+    assert!(n.m.warnings().settings_not_saved, "write in flight");
+    n.observe();
+    assert!(n.m.warnings().settings_not_saved, "still in flight");
+    n.m.done(n.now(), RecordKey::User, true);
+    assert!(!n.m.warnings().settings_not_saved);
+}
+
 #[test]
 fn failed_user_writes_are_retried_every_second() {
     let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());

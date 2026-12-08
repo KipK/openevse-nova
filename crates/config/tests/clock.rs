@@ -82,6 +82,36 @@ fn scenario_kiss_o_death() {
     assert!(c.start_query(30_000, NONCE).is_none());
 }
 
+/// Real servers (ntpd, chrony) send "RATE"/"DENY" with leap indicator 3 and stratum 0:
+/// the stratum is tested before the leap bits so the backoff applies.
+#[test]
+fn kiss_o_death_with_leap_indicator_3_is_a_kiss_o_death() {
+    let mut r = reply(BUILD + 5, NONCE);
+    r[0] |= 3 << 6;
+    r[1] = 0;
+    r[12..16].copy_from_slice(b"RATE");
+    assert_eq!(
+        parse_reply(&r, NONCE, 0, 10, BUILD),
+        Err(Refusal::KissODeath)
+    );
+    let mut c = SntpClient::new(BUILD);
+    c.set_server_configured(0, true);
+    c.network_up(0);
+    c.start_query(0, NONCE).unwrap();
+    assert_eq!(
+        c.on_reply(100, &r),
+        ReplyOutcome::Refused(Refusal::KissODeath)
+    );
+    assert!(c.next_deadline_ms().unwrap() >= 100 + 3_600_000);
+    // Leap 3 with a valid stratum stays "unsynchronised".
+    let mut u = reply(BUILD + 5, NONCE);
+    u[0] |= 3 << 6;
+    assert_eq!(
+        parse_reply(&u, NONCE, 0, 10, BUILD),
+        Err(Refusal::Unsynchronised)
+    );
+}
+
 /// Regression (review item 1): a network flap or a server toggle used to reschedule a
 /// query at once and reset the backoff, bypassing the 3600 s kiss-o'-death wait.
 #[test]

@@ -82,13 +82,14 @@ pub fn parse_reply(
     if buf[24..32] != nonce {
         return Err(Refusal::NonceMismatch);
     }
-    if buf[0] >> 6 == 3 {
-        return Err(Refusal::Unsynchronised);
-    }
+    // Stratum 0 first: ntpd and chrony send "RATE"/"DENY" with leap indicator 3.
     match buf[1] {
         0 => return Err(Refusal::KissODeath),
         1..=15 => {}
         _ => return Err(Refusal::BadStratum),
+    }
+    if buf[0] >> 6 == 3 {
+        return Err(Refusal::Unsynchronised);
     }
     let secs = u32::from_be_bytes([buf[40], buf[41], buf[42], buf[43]]);
     let frac = u32::from_be_bytes([buf[44], buf[45], buf[46], buf[47]]);
