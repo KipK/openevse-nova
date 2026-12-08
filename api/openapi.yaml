@@ -17,7 +17,10 @@ info:
     - Enums are lowercase strings. A value Nova does not know is `null`.
     - Requests are strict: an unknown field, a missing field or a wrong JSON type is refused with
       400 `invalid_body`. An integer outside the unsigned 32-bit range and a string longer than its
-      `maxLength` are wrong types (400). A well-typed value outside its documented range or format
+      `maxLength` are wrong types (400). `maxLength` counts UTF-8 bytes of the decoded string on
+      the server, not characters (a PIN of 17 two-byte characters exceeds 32). A raw control
+      character inside a string, a lone UTF-16 surrogate escape and the integer `-0` are
+      refused with 400. A well-typed value outside its documented range or format
       is refused with 422 and the bounds.
     - Every POST and PUT carries a JSON object, even `{}`.
 
@@ -35,8 +38,16 @@ info:
     is no human-readable message: clients localise from `code`. Each operation lists the codes it
     can return. On any path:
     - an unknown path answers 404 `not_found`, a known path with a wrong method 405
-      `method_not_allowed`;
+      `method_not_allowed`; every method not listed for a path, `HEAD` and `OPTIONS` included,
+      is 405 (there is no CORS preflight handling);
     - a rejected Host or Origin answers 403 `origin_rejected` before anything else;
+    - **precedence** when several refusals apply: 403 (Host, Origin), 404, 405, 413 (body over
+      1024 bytes), 415 (writes), then, for a user route, 400/422 on the body. For every other
+      route (login, logout, PIN, installer) access control comes next, and the body is read
+      only after it: 401 (bad or missing token, `Authorization` over its bound), 409
+      `pin_not_set`, 429 `locked_out`, 409 `recovery_required`, whichever applies, and only
+      then 400/422. A request without a valid session therefore never learns whether its body
+      was well-formed;
     - any input, however malformed, gets a status and, for an error, a body matching `Error`
       (scenario "Arbitrary request").
 

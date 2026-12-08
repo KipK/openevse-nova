@@ -1,6 +1,8 @@
 //! Cross-origin and size guards over borrowed request metadata (design D8, D9).
 //! Pure functions: no server types, no allocation, total over arbitrary bytes.
 
+use core::net::Ipv4Addr;
+
 use crate::error::ApiError;
 
 /// Largest accepted request body.
@@ -17,7 +19,7 @@ pub struct HostPolicy<'a> {
     /// Lowercase hostname without the `.local` suffix; empty disables the name match.
     pub hostname: &'a str,
     /// Current IPv4 addresses of the device.
-    pub ipv4: &'a [[u8; 4]],
+    pub ipv4: &'a [Ipv4Addr],
 }
 
 /// Host allow-list and Origin rule, for every method and for the WebSocket upgrade.
@@ -77,7 +79,7 @@ fn strip_port(authority: &[u8]) -> Option<&[u8]> {
 }
 
 /// Strict dotted quad: four decimal parts of 1 to 3 digits, no leading zeros, each at most 255.
-fn parse_ipv4(host: &[u8]) -> Option<[u8; 4]> {
+fn parse_ipv4(host: &[u8]) -> Option<Ipv4Addr> {
     let mut out = [0u8; 4];
     let mut parts = host.split(|&b| b == b'.');
     for slot in &mut out {
@@ -90,7 +92,7 @@ fn parse_ipv4(host: &[u8]) -> Option<[u8; 4]> {
         }
         *slot = u8::try_from(p.iter().fold(0u32, |n, &d| n * 10 + u32::from(d - b'0'))).ok()?;
     }
-    parts.next().is_none().then_some(out)
+    parts.next().is_none().then(|| Ipv4Addr::from(out))
 }
 
 /// Writes need exactly `application/json`, case-insensitive, with at most `charset=utf-8`.
@@ -134,7 +136,7 @@ mod tests {
 
     const POLICY: HostPolicy = HostPolicy {
         hostname: "nova-a1b2c3",
-        ipv4: &[[192, 168, 1, 50]],
+        ipv4: &[Ipv4Addr::new(192, 168, 1, 50)],
     };
 
     fn hdr(h: &str, o: Option<&str>) -> Result<(), ApiError> {

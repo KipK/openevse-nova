@@ -119,6 +119,7 @@ Body: `{"error": {"code": "<snake_case>", ...params}}`. There is no human messag
 | reset pause not confirmed | 503 | `pause_not_confirmed` |
 | too many WebSocket clients | 503 | `too_many_clients` |
 
+- **Precedence** (code review of group 2): 403 (Host, Origin) → 404 → 405 → 413 → 415 → for a user route, body 400/422; for every other route, access control (401, 409 `pin_not_set`, 429, 409 `recovery_required`) and only then the body 400/422. `api::route` enforces it by type: a non-user route returns its body unparsed in a `Pending<T, W>`, readable only with a witness (`Authorized`, `PinGate`, `LoginGate`) that only `api::auth` can mint. `maxLength` counts UTF-8 bytes of the decoded string; raw control characters, lone surrogates and `-0` are 400. `HEAD` and `OPTIONS` are 405.
 - **After a 504** (review follow-up): retries are not always neutral. A retried `Resume` may hit `too_soon`, a retried `Pause` may undo a resume made meanwhile from elsewhere, and a retried temporary limit restarts its duration. Clients must re-read `/state` before retrying, and the HA integration must not retry automatically. The OpenAPI file states this.
 
 ### D5. JSON conventions and versioning
