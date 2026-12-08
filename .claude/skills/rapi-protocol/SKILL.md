@@ -36,17 +36,20 @@ Full evidence is in `.local/docs/audit-m0-existing-firmware.md` §3. Source of t
 - Faults cannot be cleared by RAPI (only unplug, `$FR` or a power cycle). Never try.
 
 ## Forbidden in normal code paths
-`$SC n M` (write-once hardware max), `$FF D|F|G|R|T|V|O|Z 0` (persistently disables safety checks), `$Z0`, `$FF E x` (echo bug), `$SK` without argument, `$FC` (also zeroes total Wh). Installer tools only, behind installer auth, with explicit confirmation.
+`$SC n M` (write-once hardware max), `$FF D|F|G|R|T|V|O|Z 0` (persistently disables safety checks), `$FF P 0` (removes PP cable cap), `$FF L 0` (removes boot lock), `$Z0`, `$FF E x` (echo bug), `$SK` without argument, `$FC` (also zeroes total Wh). Installer tools only, behind installer auth, with explicit confirmation. Every `$FF` writes EEPROM on each call: read `$GE` first, send only on a real change. LCD text must not contain `$ ^ * :` (`*` starts an additive checksum).
 
 ## Comms-loss safety (no controller firmware change)
 - Heartbeat: `$SY <interval_s> <fallback_a>` is persisted in controller EEPROM. Pulse with `$SY` every interval/3.
   - On a missed pulse the controller drops to the fallback current, **≥ 6 A, and never stops**. Keep interval ≤ 60 s (AVR overflow bug).
   - A `$NK` pulse reply means a pulse was missed: ack with `$SY 165`, then **resend** `$SC n V`, because the ack restores the EEPROM max.
-- Project decision: on comms loss the charge is limited to **6 A** by the heartbeat (`$SY <interval> 6`, set at startup and after `$AB`). No `$S3` time-limit dead-man.
+- The controller lowers current only if the fallback is below the present current; that is why the fallback is always 6.
+- Project decision: on comms loss the charge is limited to **6 A** by the heartbeat (`$SY <interval> 6`, set at startup and after `$AB`). No `$S3` time-limit dead-man (`$S3`/`$SH` only exist in `noWiFi` builds anyway).
 - Boot lock: after a controller reboot the EVSE stays idle until `$SB`.
 
 ## Variant differences
-- Detect the variant by `$GV` suffix (`.T2` EmonEVSE v8.2, `.core`, `.legacy`, `.SAMD`, `.noWIFI`) and by `$NK` on unsupported commands.
+- Detect the variant by `$GV` suffix (`.T2` EmonEVSE v8.2, `.core`, `.legacy`, `.SAMD`, `.noWIFI`) and by `$NK` on unsupported commands (v8.2 lacks `$GZ $GO $GR $SR $FC $FF P/L/O`).
+- v8.2 also PP-clamps a persisted `$SC n` (and writes the clamped value); v9 clamps only `$SC n V`. `$GE` bit 0x0040 is AUTO_START_DISABLED on v8.2 but PP_AUTO_AMPACITY on v9.
+- v9 prints a `0\r\n` junk line after `$AB`; v8.2 does not.
 - Front button `$AN`: present on v8.2 (`BTN_MENU`). In 9.0.0 it is only in `noWiFi` builds.
 - v9 has PP auto-ampacity compiled in but off at runtime (`$FF P 1`), and no EU/EmonEVSE environment.
 
