@@ -66,7 +66,7 @@ Both spike firmwares implement the same feature list:
 - one TLS client connection (HTTPS GET or MQTTS) to measure heap and size, because TLS and OCPP are post-v1 targets (spec §21.6);
 - an mDNS announce;
 - a UART1 `$GV`/`$GS` round-trip using `crates/rapi`;
-- an OTA from HTTP with a rollback test.
+- an OTA by uploading the image to the device (HTTP form / `POST /update`), with a rollback test. Nova never pulls firmware from arbitrary URLs; a pull from GitHub releases may come later.
 
 Measured on the 4 MB board:
 
@@ -92,7 +92,7 @@ The hardware target is `xtensa-esp32`. The L2 chain runs an `xtensa-esp32s3` bui
 The spikes use upstream's partition tables unchanged. Spike work and L3 tests answer four questions:
 - (a) does each runtime's image boot under the bootloader already on a 4 MB unit (Arduino core 2 / ESP-IDF 4.4)?
 - (b) do upstream's `/update` and URL OTA accept the image?
-- (c) can Nova OTA back to an upstream image?
+- (c) can Nova OTA back to an upstream image (uploaded to Nova's `/update`)?
 - (d) does rollback work under the existing bootloader?
 
 Nova owns the data partitions and chooses its storage purely on technical merit. Preserving upstream data is not a criterion.

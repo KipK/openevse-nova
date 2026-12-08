@@ -45,7 +45,7 @@
 - [ ] 5.4 Verify on the bench controller: `$SY 30 6` fallback to 6 A after a missed pulse, ack + re-apply current, boot lock `$SB` behaviour, PP cable cap visible in `$GC` [L3]
 - [ ] 5.5 Firmware switching round-trip on the 4 MB and 16 MB boards (D8), per spike:
   - start from upstream; OTA to the spike via upstream's `/update`;
-  - OTA back to upstream;
+  - OTA back to upstream by uploading its image to the spike's `/update`;
   - check that upstream boots and can be reconfigured;
   - test rollback with a deliberately failing image under the existing bootloader.
 
