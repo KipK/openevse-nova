@@ -179,5 +179,7 @@ New crate, no previous Nova data. Upstream data in `nvs` is ignored (unknown key
 
 ## Owner questions
 
+**Owner answers (2026-12-08):** Q1 = recommended (no charging until the installer sets the maximum). Q2 = recommended (SNTP only in M1).
+
 - **Q1. Fresh unit without installer configuration.** Recommended: **no charging until the installer sets the maximum current** (gate closed, first-run flow). Alternative: 6000 mA until commissioned. Safety review: safe.
 - **Q2. Clock source when SNTP is unavailable.** Recommended: **SNTP only in M1**, so offline installs cannot use temporary limits. Alternative: an additive browser-time command while SNTP has never synced this boot. Safety review: safe.

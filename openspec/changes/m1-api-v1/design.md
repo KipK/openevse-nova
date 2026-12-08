@@ -267,5 +267,7 @@ New API, no prior Nova clients. The removal of the `installer` feature changes t
 
 ## Owner questions
 
+**Owner answers (2026-12-08):** Q1 = recommended (user level open on the LAN); an optional user PIN may come later. Q2 = recommended (trust on first use under the D12 conditions); the LCD-displayed claim code is kept as a later option (M4, LCD).
+
 - **Q1. User-level access on the LAN.** Recommended: **open** (no login for state and charging commands; Host/Origin protections; installer actions need the PIN). Safety review: safe given the minimum off time (charge-control D11). Alternative: an optional user PIN.
 - **Q2. First installer PIN.** Recommended: **trust on first use while unclaimed**, forced by the first-run UI, under the three conditions of D12 (no reopened claim, a WPA2 provisioning AP, the UI warning on `pin_already_set`). Alternative: a code on the LCD (needs M4).

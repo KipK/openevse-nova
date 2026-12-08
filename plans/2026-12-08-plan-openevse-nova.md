@@ -80,6 +80,7 @@ Objectif : lever les risques techniques avant d'écrire du fonctionnel.
 5. ☐ **Limite utilisateur** permanente ou temporaire, modifiable pendant la charge : une baisse s'applique immédiatement, une hausse repasse par toutes les contraintes. Politique au reboot à décider : expiration en temps absolu, avec NTP requis.
 6. ☐ **Config v1** : schéma versionné en NVS, séparation utilisateur / installateur, PIN haché (argon2 ou PBKDF2), écritures atomiques.
 7. ☐ **API v1** (`/api/v1/state`, `/commands/*`, WebSocket `/api/v1/events` avec snapshot et numéro de séquence) et spec **OpenAPI** écrite *avant* le code.
+   - **Décisions propriétaire (2026-12-08, changes `m1-config` / `m1-api-v1`)** : borne neuve sans charge tant que le max installateur n'est pas réglé ; horloge par SNTP seul en M1 ; accès utilisateur ouvert sur le LAN (PIN utilisateur optionnel peut-être plus tard) ; premier PIN installateur au premier venu sur une borne non configurée (code affiché sur le LCD gardé comme option pour M4).
 8. ☐ **Web UI v1** (Svelte 5, mobile-first, budget < 100 Ko gzip, FR et EN) : écran « Charge » uniquement (voir §UI).
 9. ☐ Scénarios L2 1 à 7 automatisés (addendum §4).
 10. ☐ **Suites de la revue sécurité du codec M0** (2026-12-08) :
