@@ -97,7 +97,7 @@ A pause command in mode Normal SHALL pause at once until a resume and SHALL NOT 
 - **THEN** no `$FE` is sent, and none is sent later without a new resume or the dwell
 
 ### Requirement: Nova owns the controller button
-After each resync, when the controller settings show its button enabled, Nova SHALL request once the read-verified `$FF B 0`, so presses arrive as `$AN`. In mode Normal a short press SHALL pause in states 0x02/0x03 and act as a resume in any paused or held state; it SHALL only be reported in state 0x01, in mode Off, and for a long press.
+After each resync, when the controller settings show its button enabled, Nova SHALL request once the read-verified `$FF B 0`, so presses arrive as `$AN`. In mode Normal a short press SHALL pause in states 0x02/0x03 and act as a resume in any paused or held state; otherwise (state 0x01, a fault, 0x00 not held), in mode Off, and for a long press it SHALL only be reported.
 
 #### Scenario: Button disabled at sync
 - **WHEN** a resync completes and `$GE` shows flag 0x8000 clear
@@ -136,8 +136,16 @@ After each resync, when the controller settings show its button enabled, Nova SH
 - **THEN** a "controller button not under Nova control" warning was emitted and the stop is latched as external
 
 #### Scenario: Local resume ends a user pause
-- **WHEN** the button is not owned, the user paused with a pause command, and a local press makes the controller report state 0x03 after the `$FS` reply
+- **WHEN** the button is not owned, the user paused with a pause command whose `$FS` was accepted in this controller boot, and a local press makes the controller report state 0x03
 - **THEN** the user pause ends and no `$FS` is sent again
+
+#### Scenario: Controller wake does not end a user pause
+- **WHEN** the button is owned, the user paused with a pause command, and the controller reports state 0x03 on its own (delay timer)
+- **THEN** the user pause stays and `$FS` is sent again within 1000 ms
+
+#### Scenario: Short press during a fault
+- **WHEN** the controller is in fault state 0x06 and `$AN 0` arrives
+- **THEN** no control frame is sent and the press is reported
 
 ### Requirement: Nova resumes only what it paused or the user resumes
 Nova SHALL end a pause (by `$FE`, or by releasing the boot lock while a pause is held) only in mode Normal with every gate open, no external stop and no user pause, and either after an accepted resume or mode change from Off, or when Nova paused it itself and every gate has stayed open for the resume dwell (default 60000 ms) since they last reopened. Pausing SHALL never wait.
@@ -174,8 +182,8 @@ A transition into sleeping (0xFE) SHALL latch an external stop unless the latest
 - **THEN** the status is "paused by Nova (mode Off)", not "paused externally"
 
 #### Scenario: Controller boots asleep
-- **WHEN** Nova had paused the controller, the controller reboots and its delay timer makes it go from state 0x00 to 0xFE
-- **THEN** the stop is latched as external, because no `$FS` was sent in this controller boot
+- **WHEN** Nova had paused the controller with an accepted `$FS`, and the controller reboots sending `$AT 00`, then `$AT FE` (delay timer), then `$AB`
+- **THEN** the stop is latched as external, because the `$AT 00` ended the previous boot's `$FS`
 
 #### Scenario: Held after a controller reboot
 - **WHEN** an external stop is latched and the controller reboots into state 0x00 with the boot lock enabled

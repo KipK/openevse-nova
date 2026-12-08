@@ -76,6 +76,7 @@ Objectif : lever les risques techniques avant d'écrire du fonctionnel.
 2. ☐ **`evse-core`** : état canonique, commandes typées acceptées ou refusées avec motif, événements, unités entières (mA, W, Wh).
 3. ☐ **Résolveur de contraintes** : plafonds combinés par `min`, portes combinées par ET, raison de limitation exposée. Tests de propriété (spec §16.4).
 4. ☐ Modes **Normal / Off** ; démarrage et pause via `$FE`/`$FS` (jamais `$FD` en usage courant).
+   - **Décisions propriétaire (2026-12-08, change `m1-charge-control`)** : Q1 contrôleur trouvé en veille au démarrage de Nova → laissé en veille jusqu'à une reprise explicite (`Resume`) ; Q2 limite temporaire refusée sans horloge (SNTP à ajouter dans le change config/réseau) ; bouton : Nova le prend comme upstream (`$FF B 0`, appuis reçus en `$AN`), appui court = pause/reprise en Normal, ignoré en Off ; Q4 bouton inactif si Nova est planté (seul arrêt local : débrancher) → risque accepté.
 5. ☐ **Limite utilisateur** permanente ou temporaire, modifiable pendant la charge : une baisse s'applique immédiatement, une hausse repasse par toutes les contraintes. Politique au reboot à décider : expiration en temps absolu, avec NTP requis.
 6. ☐ **Config v1** : schéma versionné en NVS, séparation utilisateur / installateur, PIN haché (argon2 ou PBKDF2), écritures atomiques.
 7. ☐ **API v1** (`/api/v1/state`, `/commands/*`, WebSocket `/api/v1/events` avec snapshot et numéro de séquence) et spec **OpenAPI** écrite *avant* le code.

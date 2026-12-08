@@ -77,7 +77,7 @@ The link SHALL choose its next command only when the runtime takes the next fram
 - **THEN** the next frame is `$SC 10 V`
 
 ### Requirement: Run command state is exposed
-The snapshot SHALL expose, as a level that survives event-queue overflow, the latest `$FS` or `$FE` of the current controller boot (including the re-send after `$AB`): which one, when it was sent, its outcome (pending, accepted, refused by `$NK`, unconfirmed after failed attempts) and whether an active state (0x01 to 0x03) was received after that outcome. A controller reboot SHALL clear it.
+The snapshot SHALL expose, as a level that survives event-queue overflow, the latest `$FS` or `$FE` of the current controller boot (including the re-send after `$AB`): which one, when it was sent, its outcome (pending, accepted, refused by `$NK`, unconfirmed after failed attempts) and whether an active state (0x01 to 0x03) was received after that outcome. A controller reboot or an `$AT` reporting state 0x00 SHALL clear it.
 
 #### Scenario: Trailing state report after the pause is sent
 - **WHEN** the `$AT 03` emitted after a previous `$SC` reply is received after `$FS` was sent, then `$OK`, then `$AT FE`
@@ -86,6 +86,10 @@ The snapshot SHALL expose, as a level that survives event-queue overflow, the la
 #### Scenario: State report before the reply
 - **WHEN** `$FS` is sent and an `$AT FE` is received before its `$OK` (not the controller's normal order)
 - **THEN** the snapshot shows state 0xFE together with `$FS` pending, then `$FS` accepted
+
+#### Scenario: Boot state report clears the run command
+- **WHEN** `$FS` was accepted and the controller, rebooting, sends `$AT 00`, then `$AT FE` (delay timer), then `$AB`
+- **THEN** the run command is cleared at `$AT 00` and the snapshot shows no `$FS` when state 0xFE is observed
 
 #### Scenario: Controller reboot clears the run command
 - **WHEN** `$FS` was accepted and `$AB` arrives with no target in force
@@ -100,7 +104,7 @@ The snapshot SHALL expose, as a level that survives event-queue overflow, the la
 - **THEN** the snapshot shows `$FS` unconfirmed
 
 ### Requirement: Pause only on a current state reading
-Before sending `$FS`, except the re-send right after `$AB`, the link SHALL hold a state reading younger than the `$GS` poll period plus the reply timeout (7000 ms by default). Otherwise it SHALL read `$GS` first and send `$FS` only if that reading shows no fault, as a pause would turn a fault into sleeping. A failed or refused `$GS` SHALL be retried at most once per 1000 ms.
+Before sending `$FS`, except the re-send right after `$AB`, the link SHALL hold a state reading younger than the `$GS` poll period plus the reply timeout (7000 ms by default). Otherwise it SHALL read `$GS` first and send `$FS` only if that reading shows no fault, as a pause would turn a fault into sleeping. A failed or refused `$GS` SHALL be retried at most once per 1000 ms; 3 consecutive refusals SHALL mark the controller unsupported.
 
 #### Scenario: Stale state before a pause
 - **WHEN** the target becomes "pause" and the last state reading is 12000 ms old
@@ -113,3 +117,7 @@ Before sending `$FS`, except the re-send right after `$AB`, the link SHALL hold 
 #### Scenario: State read refused
 - **WHEN** the target becomes "pause", the state reading is stale and `$GS` is answered `$NK` with sequence id
 - **THEN** `$FS` is not sent and `$GS` is not sent again within 1000 ms
+
+#### Scenario: State read keeps being refused
+- **WHEN** `$GS` is answered `$NK` with sequence id 3 times in a row while a pause is pending
+- **THEN** the link reports the controller unsupported, which closes the "unsupported controller" gate
