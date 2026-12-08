@@ -52,7 +52,7 @@ fn assert_valid(rec: &Record) {
         }
         Record::Credentials(c) => {
             assert_eq!(c.installer_pin.alg, 1);
-            assert!((1_000..=1_000_000).contains(&c.installer_pin.iterations));
+            assert!((1_000..=100_000).contains(&c.installer_pin.iterations));
         }
     }
     let bytes = encode(rec).expect("a decoded record re-encodes");
@@ -209,7 +209,7 @@ fn installer_records_with_arbitrary_fields() {
 fn credentials_records_with_arbitrary_fields() {
     let fields = (
         prop_oneof![9 => Just(1u8), 1 => any::<u8>()],
-        near_u32(1_000, 1_000_000),
+        near_u32(1_000, 100_000),
         any::<[u8; 16]>(),
         any::<[u8; 32]>(),
     );
@@ -228,7 +228,7 @@ fn credentials_records_with_arbitrary_fields() {
                 c.installer_pin.hash,
             )
         });
-        let valid = alg == 1 && (1_000..=1_000_000).contains(&iterations);
+        let valid = alg == 1 && (1_000..=100_000).contains(&iterations);
         assert_eq!(got, valid.then_some((alg, iterations, salt, hash)));
         check(RecordKey::Credentials, &bytes);
         got.is_some()

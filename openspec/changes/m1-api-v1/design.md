@@ -224,7 +224,7 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
   - the 5th failure locks for 30 s, and each further failure doubles the lock up to 900 s;
   - a success resets the counter;
   - while locked, or while a verification runs, requests get 429 without hashing.
-  - **Lease:** a verification holds the slot for at most 10 s from `begin`. A later request that finds the slot older than that takes it over and counts it as one failure, so a client that disconnects mid-hash neither escapes the count nor blocks PIN operations; the taken-over verification can no longer reset the count or open a session. The stored iteration count must keep one verification well under 10 s (task 4.2).
+  - **Lease:** a verification holds the slot for at most 10 s from `begin`. A later request that finds the slot older than that takes it over and counts it as one failure, so a client that disconnects mid-hash neither escapes the count nor blocks PIN operations; the taken-over verification can no longer reset the count or open a session. A taken-over verification stops hashing at its next step, so takeovers never stack hashes. The PIN iteration count is capped at 100 000 (`m1-config`): at 27–53 µs per iteration on a classic ESP32 a count above about 190 000 cannot finish inside the lease. Task 4.2 must confirm that the default count, and this cap, stay well under the lease.
   - Every verdict is counted by construction: the verification owns the attempt, and only its final step records the failure or the success (which alone yields the `PinMatched` witness that `login` requires).
   - Documented limits:
     - a LAN attacker sending one wrong PIN every 900 s keeps the installer locked out indefinitely, and physical recovery is then the only way in;

@@ -30,7 +30,9 @@ pub enum Refused {
     Busy,
 }
 
-/// Permission to run one verification. Not `Clone`; only [`Lockout::begin`] makes one.
+/// Permission to run one verification. Not `Clone`; only [`Lockout::begin`] makes one. The
+/// firmware owns exactly one [`Lockout`]: an attempt is not tagged with its origin, so charging
+/// it to another instance is a misuse this type does not catch.
 #[must_use = "an attempt holds the verification slot until a verdict or the lease ends"]
 #[derive(Debug)]
 pub struct Attempt {
@@ -96,6 +98,11 @@ impl Verification {
     /// Runs up to `max_iterations`. The final step consumes the attempt: a wrong PIN counts as a
     /// failure at `now_ms`, a right one resets the count and yields [`PinMatched`].
     pub fn step(mut self, lockout: &mut Lockout, max_iterations: u32, now_ms: u64) -> Step {
+        // A taken-over attempt was counted at takeover; it must not keep hashing, or repeated
+        // takeovers would stack hashes on core 0.
+        if !lockout.owns(&self.attempt) {
+            return Step::Wrong;
+        }
         match self.verifier.step(max_iterations) {
             None => Step::Pending(self),
             Some(true) if lockout.succeed(&self.attempt) => Step::Matched(PinMatched(())),
@@ -357,6 +364,22 @@ mod tests {
             Step::Wrong
         ));
         assert_eq!(l.failures, 1); // the takeover only; the late match did not reset it
+    }
+
+    #[test]
+    fn a_taken_over_verification_hashes_nothing_more() {
+        use crate::pin::ITERATIONS_RUN;
+        let rec = record(b"482916");
+        let mut l = Lockout::new();
+        let v = Verification::new(l.begin(0).unwrap(), &rec, b"482916");
+        let Step::Pending(slow) = v.step(&mut l, 10, 0) else {
+            panic!("pending expected");
+        };
+        let _fresh = l.begin(LEASE_MS + 1).unwrap();
+        let before = ITERATIONS_RUN.with(|c| c.get());
+        assert!(matches!(slow.step(&mut l, 1000, LEASE_MS + 2), Step::Wrong));
+        assert_eq!(ITERATIONS_RUN.with(|c| c.get()), before);
+        assert_eq!(l.failures, 1);
     }
 
     #[derive(Clone, Debug)]

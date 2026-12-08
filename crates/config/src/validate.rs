@@ -18,7 +18,7 @@ pub const VOLTAGE_MV_RANGE: RangeInclusive<u32> = 100_000..=260_000;
 /// 2026-01-01T00:00:00Z: no stored or sampled time may precede it.
 pub const BUILD_FLOOR_UNIX_S: u64 = 1_767_225_600;
 
-const PIN_ITERATIONS: RangeInclusive<u32> = 1_000..=1_000_000;
+const PIN_ITERATIONS: RangeInclusive<u32> = 1_000..=100_000;
 
 fn range_u32(field: &'static str, v: u32, r: &RangeInclusive<u32>) -> Result<(), FieldError> {
     if r.contains(&v) {

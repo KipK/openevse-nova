@@ -177,7 +177,7 @@ fn system_hostname(bytes: &[u8]) -> Option<String> {
 fn credentials_valid(bytes: &[u8]) -> Option<()> {
     let (&alg, mut rest) = payload(4, bytes)?.split_first()?;
     let it = take_varint(&mut rest)?;
-    (alg == 1 && (1_000..=1_000_000).contains(&it) && rest.len() == 48).then_some(())
+    (alg == 1 && (1_000..=100_000).contains(&it) && rest.len() == 48).then_some(())
 }
 
 fn clamp(ma: u32, max_ma: u32) -> u32 {

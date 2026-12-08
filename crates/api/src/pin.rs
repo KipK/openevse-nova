@@ -12,6 +12,12 @@ use subtle::ConstantTimeEq;
 
 type HmacSha256 = Hmac<Sha256>;
 
+#[cfg(test)]
+std::thread_local! {
+    /// Iterations run by this test thread, to prove that a refused step hashes nothing.
+    pub(crate) static ITERATIONS_RUN: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
 /// `PinRecord::alg` value for PBKDF2-HMAC-SHA256.
 pub const PIN_ALG_PBKDF2_SHA256: u8 = 1;
 pub const PIN_MIN_LEN: usize = 6;
@@ -75,6 +81,8 @@ impl Pbkdf2 {
     /// stall). `Some(block)` once all are done.
     pub fn step(&mut self, max_iterations: u32) -> Option<[u8; 32]> {
         let n = self.remaining.min(max_iterations.max(1));
+        #[cfg(test)]
+        ITERATIONS_RUN.with(|c| c.set(c.get() + n));
         for _ in 0..n {
             let mut m = self.mac.clone();
             m.update(&self.u);
@@ -257,7 +265,7 @@ mod tests {
         r.alg = 2;
         assert_eq!(PinVerifier::new(&r, b"482916").step(1), Some(false));
         assert!(PinHasher::new(b"482916", [0; 16], 999).is_err());
-        assert!(PinHasher::new(b"482916", [0; 16], 1_000_001).is_err());
+        assert!(PinHasher::new(b"482916", [0; 16], 100_001).is_err());
     }
 
     #[test]
