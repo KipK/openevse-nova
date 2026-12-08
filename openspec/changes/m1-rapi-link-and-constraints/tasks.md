@@ -5,7 +5,7 @@ Agent routing: `senior-dev` for groups 2–5 (safety-path state machines, AGENTS
 ## 0. Gate before implementation
 
 - [x] 0.1 Send `design.md` (D3–D8, D11, D12, failure modes) and both spec deltas to `safety-reviewer`; verify a recorded verdict OK, or FIX items folded back into the artifacts and `openspec validate m1-rapi-link-and-constraints --strict` still passing
-- [ ] 0.2 Get the owner's answers to design Q1–Q3 (or explicit acceptance of the defaults); verify they are recorded in `design.md` and in plan M1 item 10
+- [x] 0.2 Get the owner's answers to design Q1–Q3 (or explicit acceptance of the defaults); verify they are recorded in `design.md` and in plan M1 item 10
 
 ## 1. `evse-core` crate scaffold
 

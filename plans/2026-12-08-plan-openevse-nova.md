@@ -84,6 +84,7 @@ Objectif : lever les risques techniques avant d'écrire du fonctionnel.
     - `$FF` écrit l'EEPROM à chaque appel : lire `$GE` d'abord, n'envoyer que sur changement explicite ;
     - après un `$SY 165`, renvoyer `$SC n V` immédiatement (ou préférer renvoyer `$SY <i> 6`, sans remontée au max EEPROM) ; → **proposé : `$SY <i> 6` puis `$SC n V`, jamais `$SY 165`** (change `m1-rapi-link-and-constraints`, design D7, à valider en L3) ;
     - chaque retry avec un nouveau seq id ; un `$AB` fait échouer la commande en vol ; un `$NK` nu tardif peut rejeter la commande suivante (sens sûr, mais attention aux retries de `$FF`).
+    - **Décisions propriétaire (2026-12-08, design M1 Q1–Q3)** : contrôleur sans heartbeat fonctionnel → **charge bloquée** ; contrôle de sécurité ou boot lock désactivé côté contrôleur → **avertissement visible seulement** ; TTL de la consigne **10 s** (arrêt du cœur → 6 A en ≈ 40 s).
 
 **Sortie M1** : sur une vraie carte, statut et limite de courant fiables ; la UI distingue courant demandé, plafond effectif et courant mesuré.
 
