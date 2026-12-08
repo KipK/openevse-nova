@@ -424,3 +424,14 @@ fn lcd_text_with_framing_characters_is_rejected() {
         );
     }
 }
+
+#[test]
+fn scenario_extra_trailing_fields_are_ignored() {
+    // OpenEVSE_Emulator answers $GG with 4 fields; the real controller sends 2.
+    let m = typed::meter("0 240000 1 0").unwrap();
+    assert_eq!((m.current_ma, m.voltage_mv), (0, 240000));
+    assert_eq!(typed::meter("16000 240000").unwrap().current_ma, 16000);
+    // A missing or malformed known field still fails.
+    assert!(typed::meter("16000").is_err());
+    assert!(typed::meter("x 240000").is_err());
+}

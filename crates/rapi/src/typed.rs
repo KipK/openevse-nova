@@ -10,12 +10,10 @@ fn tokens(data: &str) -> impl Iterator<Item = &str> {
     data.split_ascii_whitespace()
 }
 
-fn no_trailing<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<(), DecodeError> {
-    match it.next() {
-        None => Ok(()),
-        Some(_) => Err(DecodeError::BadField),
-    }
-}
+// Extra trailing fields are ignored on purpose: parsers read the fields they know and
+// stop. A newer controller firmware (or OpenEVSE_Emulator, whose `$GG` adds state and
+// error flags) may append fields; that must not make a valid reply undecodable.
+// Missing or malformed known fields still fail.
 
 /// Signed decimal field (`%d` / `%ld`).
 fn signed(token: Option<&str>) -> Result<i32, DecodeError> {
@@ -92,7 +90,6 @@ pub fn version(data: &str) -> Result<Version, DecodeError> {
     let mut it = tokens(data);
     let firmware = it.next().ok_or(DecodeError::MissingField)?;
     let rapi = it.next().ok_or(DecodeError::MissingField)?;
-    no_trailing(it)?;
     Ok(Version {
         firmware: heapless::String::from_str(firmware).map_err(|_| DecodeError::BadField)?,
         rapi: heapless::String::from_str(rapi).map_err(|_| DecodeError::BadField)?,
@@ -117,7 +114,6 @@ pub fn status(data: &str) -> Result<Status, DecodeError> {
         pilot: field(it.next(), 16)?,
         vflags: field(it.next(), 16)?,
     };
-    no_trailing(it)?;
     Ok(s)
 }
 
@@ -134,7 +130,6 @@ pub fn meter(data: &str) -> Result<Meter, DecodeError> {
         current_ma: signed(it.next())?,
         voltage_mv: signed(it.next())?,
     };
-    no_trailing(it)?;
     Ok(m)
 }
 
@@ -151,7 +146,6 @@ pub fn energy(data: &str) -> Result<Energy, DecodeError> {
         session_ws: field(it.next(), 10)?,
         total_wh: field(it.next(), 10)?,
     };
-    no_trailing(it)?;
     Ok(e)
 }
 
@@ -172,7 +166,6 @@ pub fn current_range(data: &str) -> Result<CurrentRange, DecodeError> {
         current_a: field(it.next(), 10)?,
         max_a: field(it.next(), 10)?,
     };
-    no_trailing(it)?;
     Ok(c)
 }
 
@@ -189,7 +182,6 @@ pub fn settings(data: &str) -> Result<Settings, DecodeError> {
         current_a: field(it.next(), 10)?,
         flags: field(it.next(), 16)?,
     };
-    no_trailing(it)?;
     Ok(s)
 }
 
@@ -208,7 +200,6 @@ pub fn fault_counters(data: &str) -> Result<FaultCounters, DecodeError> {
         no_ground_trips: field(it.next(), 16)?,
         stuck_relay_trips: field(it.next(), 16)?,
     };
-    no_trailing(it)?;
     Ok(f)
 }
 
@@ -237,7 +228,6 @@ pub fn temperatures(data: &str) -> Result<Temperatures, DecodeError> {
         mcp9808_deci_c: temperature(it.next())?,
         tmp007_deci_c: temperature(it.next())?,
     };
-    no_trailing(it)?;
     Ok(t)
 }
 
@@ -261,7 +251,6 @@ pub fn current_result(reply: &Reply) -> Result<CurrentResult, DecodeError> {
         (ReplyKind::Nk, None) => Ok(CurrentResult::Rejected),
         (kind, token) => {
             let a = field(token, 10)?;
-            no_trailing(it)?;
             Ok(match kind {
                 ReplyKind::Ok => CurrentResult::Applied(a),
                 ReplyKind::Nk => CurrentResult::Clamped(a),
@@ -286,7 +275,6 @@ pub fn heartbeat(data: &str) -> Result<Heartbeat, DecodeError> {
         fallback_a: field(it.next(), 10)?,
         trigger: field(it.next(), 10)?,
     };
-    no_trailing(it)?;
     Ok(h)
 }
 
@@ -306,6 +294,5 @@ pub fn boot_lock(data: &str) -> Result<BootLock, DecodeError> {
         1 => BootLock::Refused,
         _ => return Err(DecodeError::BadField),
     };
-    no_trailing(it)?;
     Ok(r)
 }

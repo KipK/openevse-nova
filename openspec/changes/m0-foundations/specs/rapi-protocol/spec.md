@@ -104,7 +104,7 @@ Nova SHALL decode `$AT`, `$AB`, `$AN` and `$WF` as typed events, whether or not 
 - **THEN** a controller-boot event is emitted with postcode 0x00 and version `8.2.3.T2`
 
 ### Requirement: Typed responses for used commands
-Nova SHALL decode the replies of `GV`, `GS`, `GG`, `GU`, `GC`, `GE`, `GF`, `GP`, `SC`, `SB` and `SY` into typed values. Hex fields (state, pilot, vflags, flags, fault counters) and decimal fields SHALL be parsed in their actual base. Units SHALL be integers: mA, mV, Ws/Wh, s, 0.1 °C.
+Nova SHALL decode the replies of `GV`, `GS`, `GG`, `GU`, `GC`, `GE`, `GF`, `GP`, `SC`, `SB` and `SY` into typed values. Hex fields (state, pilot, vflags, flags, fault counters) and decimal fields SHALL be parsed in their actual base. Units SHALL be integers: mA, mV, Ws/Wh, s, 0.1 °C. Extra trailing fields after the known ones SHALL be ignored (forward compatibility with newer firmware and the simulator); missing or malformed known fields SHALL fail.
 
 #### Scenario: Status reply
 - **WHEN** the reply to `GS` is `$OK 03 1234 03 0140`
@@ -117,6 +117,10 @@ Nova SHALL decode the replies of `GV`, `GS`, `GG`, `GU`, `GC`, `GE`, `GF`, `GP`,
 #### Scenario: Boot lock release refused
 - **WHEN** the reply to `SB` is `$OK 1`
 - **THEN** it decodes as "refused" (controller in fault), not as success
+
+#### Scenario: Extra trailing fields are ignored
+- **WHEN** the reply to `GG` is `$OK 0 240000 1 0` (OpenEVSE_Emulator adds two fields; the controller sends two)
+- **THEN** it decodes to 0 mA and 240000 mV
 
 #### Scenario: Absent temperature sensor
 - **WHEN** a `GP` reply contains `-2560` for a sensor
