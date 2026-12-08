@@ -75,7 +75,7 @@ pub enum Fault {
     /// `$AB` with a POST-failure postcode (0x07, 0x08, 0x09, 0x11 on SAMD): the
     /// controller is stuck until a power cycle.
     PostFailed { postcode: u8 },
-    /// `$GS`/`$AT` entered a fault state (0x04..=0x0B, 0x0E..=0x11). Reported on entry
+    /// `$GS`/`$AT` entered a fault state (0x04..=0x11). Reported on entry
     /// only. Nova never tries to clear it, and sends no `$FS`/`$FE` while it lasts:
     /// `$FS` would move the controller out of the fault state into sleeping.
     ControllerState { state: u8 },

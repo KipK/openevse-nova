@@ -28,7 +28,7 @@ const STATE_MAX_AGE_MS: u32 = 15_000;
 
 /// J1772 fault states (`$GS`/`$AT` field 1), as in `rapi::link`.
 fn is_fault_state(state: u8) -> bool {
-    matches!(state, 0x04..=0x0B | 0x0E..=0x11)
+    matches!(state, 0x04..=0x11)
 }
 
 fn reading<T, U>(o: &Observed<T>, max_age_ms: u32, f: impl Fn(&T) -> U) -> Reading<U> {

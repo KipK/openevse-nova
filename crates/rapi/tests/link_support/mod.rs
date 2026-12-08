@@ -313,7 +313,7 @@ impl FakeController {
                 }
             }
             ["SB"] => {
-                if matches!(self.state, 0x04..=0x0B | 0x0E..=0x11) {
+                if matches!(self.state, 0x04..=0x11) {
                     (true, "1".to_string())
                 } else {
                     self.boot_locked = false;
@@ -749,7 +749,7 @@ impl Harness {
         let fresh = self.target_fresh();
         let interval = link.config().heartbeat_interval_s.to_string();
         let state = link.snapshot().state.map(|s| s.value);
-        let in_fault = state.is_some_and(|s| matches!(s, 0x04..=0x0B | 0x0E..=0x11));
+        let in_fault = state.is_some_and(|s| matches!(s, 0x04..=0x11));
         let name = tokens[0];
         if matches!(name, "FS" | "FE") {
             // `$FS` turns a fault (a POST failure included) into sleeping: a fault clear.

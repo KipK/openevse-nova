@@ -31,8 +31,10 @@ pub(crate) struct Action {
     pub(crate) ready_at_ms: u64,
 }
 
+/// Controller fault range `EVSE_FAULT_STATE_BEGIN..=EVSE_FAULT_STATE_END` (v9 `J1772EvseController.h`
+/// l.30, l.44), including the reserved 0x0C/0x0D so an unknown state in the range is a fault.
 pub(crate) fn is_fault_state(state: u8) -> bool {
-    matches!(state, 0x04..=0x0B | 0x0E..=0x11)
+    matches!(state, 0x04..=0x11)
 }
 
 /// States in which the controller is not paused: A, B, C.
