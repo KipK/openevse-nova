@@ -20,11 +20,11 @@ Check at least:
    - No forbidden command (`$SC n M`, `$FF <safety> 0`, `$Z0`, `$FF E`, `$FC`).
    - Dynamic current uses `$SC n V`.
    - Seq id and checksum are checked.
-   - `$AB` is handled: re-apply `$SB`, `$SV`, volatile current, heartbeat, then resync.
+   - `$AB` is handled: resync, heartbeat `$SY <i> 6`, `$SV`, volatile current (and pause), and `$SB` **last** (change m1-rapi-link-and-constraints D8).
    - One command in flight, with timeouts.
 4. **Comms loss.**
    - Heartbeat configured.
-   - Heartbeat `$SY <interval> 6` set at startup and after every `$AB`; missed pulse acked then the volatile current re-applied.
+   - Heartbeat `$SY <interval> 6` set at startup and after every `$AB`; a missed pulse is cleared by re-sending `$SY <i> 6` then `$SC n V`, never `$SY 165` (which raises to the EEPROM max). Pulses stop when the link or the core target is stale.
    - The policy applied on recovery matches the spec.
 5. **Authorization.** Installer-only settings are unreachable from user, API, MQTT or HA paths without installer auth.
 6. **Tests.** Every scenario in the change's specs has a test at the claimed level. Invariants have property tests.

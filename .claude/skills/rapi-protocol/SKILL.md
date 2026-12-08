@@ -24,7 +24,7 @@ Full evidence is in `.local/docs/audit-m0-existing-firmware.md` §3. Source of t
 - One command in flight. Timeout about 2 s with retry: the controller can block 1–5 s (GFI self-test before each relay close, over-temperature, ZC wait).
 - `$AT st pilot amps vflags` can arrive **before** the reply to the current command, and follows every processed command. Route lines by prefix.
 - `$AT` is not sent for every change (e.g. relay state): poll `$GS` anyway.
-- `$AB postcode ver` means the controller rebooted. All volatile state is lost. Re-apply, in order: `$SB`, `$SV 230000`, volatile `$SC n V`, heartbeat pulse, then resync with `$GV $GS $GE $GC`. Postcodes 07/08/09 mean POST failed and the controller is stuck until a power cycle.
+- `$AB postcode ver` means the controller rebooted. All volatile state is lost. Resync order (change `m1-rapi-link-and-constraints` D8): `$GV $GY`, `$SY <i> 6`, `$SV 230000`, `$GE $GC $GS`, then `$SC n V` (and `$FS` if paused), and `$SB` **last**: the boot lock keeps current off until Nova's limits are in place. Postcodes 07/08/09 (11 on SAMD) mean POST failed and the controller is stuck until a power cycle.
 - `$FR` never replies: wait for `$AB`.
 
 ## Current control
@@ -41,7 +41,8 @@ Full evidence is in `.local/docs/audit-m0-existing-firmware.md` §3. Source of t
 ## Comms-loss safety (no controller firmware change)
 - Heartbeat: `$SY <interval_s> <fallback_a>` is persisted in controller EEPROM. Pulse with `$SY` every interval/3.
   - On a missed pulse the controller drops to the fallback current, **≥ 6 A, and never stops**. Keep interval ≤ 60 s (AVR overflow bug).
-  - A `$NK` pulse reply means a pulse was missed: ack with `$SY 165`, then **resend** `$SC n V`, because the ack restores the EEPROM max.
+  - A `$NK` pulse reply means a pulse was missed. Clear it by re-sending `$SY <i> 6` (resets the flag and timer, writes EEPROM only on change), then resend `$SC n V`. Never use `$SY 165` in normal paths: the ack raises the current to the EEPROM max until `$SC` arrives (change `m1-rapi-link-and-constraints` D7; source-level, L3 pending).
+  - Pulse only while the link is confirmed up and the core target is fresh; otherwise let the controller fall back.
 - The controller lowers current only if the fallback is below the present current; that is why the fallback is always 6.
 - Project decision: on comms loss the charge is limited to **6 A** by the heartbeat (`$SY <interval> 6`, set at startup and after `$AB`). No `$S3` time-limit dead-man (`$S3`/`$SH` only exist in `noWiFi` builds anyway).
 - Boot lock: after a controller reboot the EVSE stays idle until `$SB`.

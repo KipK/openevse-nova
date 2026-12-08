@@ -82,7 +82,7 @@ Objectif : lever les risques techniques avant d'écrire du fonctionnel.
 10. ☐ **Suites de la revue sécurité du codec M0** (2026-12-08) :
     - commandes installateur : remplacer la feature cargo `installer` par un type `InstallerCommand` encodable uniquement avec un jeton émis par le module d'authentification (la feature ne doit jamais être activée dans le firmware avant ça) ;
     - `$FF` écrit l'EEPROM à chaque appel : lire `$GE` d'abord, n'envoyer que sur changement explicite ;
-    - après un `$SY 165`, renvoyer `$SC n V` immédiatement (ou préférer renvoyer `$SY <i> 6`, sans remontée au max EEPROM) ;
+    - après un `$SY 165`, renvoyer `$SC n V` immédiatement (ou préférer renvoyer `$SY <i> 6`, sans remontée au max EEPROM) ; → **proposé : `$SY <i> 6` puis `$SC n V`, jamais `$SY 165`** (change `m1-rapi-link-and-constraints`, design D7, à valider en L3) ;
     - chaque retry avec un nouveau seq id ; un `$AB` fait échouer la commande en vol ; un `$NK` nu tardif peut rejeter la commande suivante (sens sûr, mais attention aux retries de `$FF`).
 
 **Sortie M1** : sur une vraie carte, statut et limite de courant fiables ; la UI distingue courant demandé, plafond effectif et courant mesuré.
