@@ -24,7 +24,7 @@ write code, specs and commits in English.
 - YAGNI: smallest design that passes the OpenSpec scenarios. Run `/simplify` on non-trivial diffs before committing.
 
 ## Token / model routing
-Main session (Opus) does exploration with the user, OpenSpec proposals and design, and final review. Delegate the rest:
+Main session (Opus) talks with the user, drives OpenSpec, coordinates agents and does final verification. Delegate the rest:
 
 | Need | Agent | Model / effort |
 |---|---|---|
@@ -35,8 +35,11 @@ Main session (Opus) does exploration with the user, OpenSpec proposals and desig
 | Svelte 5 web UI | `web-ui-dev` | sonnet / medium |
 | Home Assistant integration (Python) | `ha-integration-dev` | sonnet / medium |
 | Review diffs touching RAPI, current, authorization, energy | `safety-reviewer` | opus / high (read-only) |
+| Cross-cutting design, OpenSpec proposal/design drafting or challenge, architecture review, runtime/storage/OTA/API decisions | `architect` | opus / high (writes specs/docs, no code) |
+| Hard implementation: concurrency, safety-path state machines (RAPI link manager, constraint resolver, comms loss), memory/size problems, bugs a first agent failed to fix | `senior-dev` | opus / high |
 
 - Give agents a narrow brief: the OpenSpec change name, task ids, files. Don't paste docs; point to sections.
+- Escalate to the Opus agents only when it pays: `senior-dev` for subtle or safety-path code and for a second attempt after a sonnet agent failed; `architect` for decisions that span crates or milestones. Routine tasks stay on `rust-dev` / `esp-firmware-dev`.
 - Don't delegate a lookup you can do in 1–2 tool calls.
 - Shell output is compressed by RTK (global hook). Use `rtk gain` to check savings.
 
