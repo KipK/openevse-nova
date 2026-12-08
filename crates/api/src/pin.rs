@@ -8,6 +8,7 @@
 use config::PinRecord;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
+use subtle::ConstantTimeEq;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -38,14 +39,9 @@ pub fn validate_pin(pin: &[u8]) -> Result<(), PinError> {
     }
 }
 
-/// Constant-time equality (the length is not secret in any caller).
+/// Constant-time equality (`subtle`); the length is not secret in any caller.
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let diff = a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y));
-    // black_box keeps the optimiser from turning the fold back into an early exit.
-    core::hint::black_box(diff) == 0
+    bool::from(a.ct_eq(b))
 }
 
 /// One 32-byte PBKDF2 output block, computed in resumable steps.
@@ -75,9 +71,10 @@ impl Pbkdf2 {
         }
     }
 
-    /// Runs up to `max_iterations` more iterations. `Some(block)` once all are done.
+    /// Runs up to `max_iterations` more iterations (`0` counts as `1`, so a caller cannot
+    /// stall). `Some(block)` once all are done.
     pub fn step(&mut self, max_iterations: u32) -> Option<[u8; 32]> {
-        let n = self.remaining.min(max_iterations);
+        let n = self.remaining.min(max_iterations.max(1));
         for _ in 0..n {
             let mut m = self.mac.clone();
             m.update(&self.u);
@@ -98,17 +95,26 @@ pub struct PinHasher {
     salt: [u8; 16],
 }
 
+#[derive(Debug)]
+pub enum HashError {
+    /// The PIN is not 6 to 32 printable ASCII characters.
+    Pin(PinError),
+    /// The iteration count is outside what the record validator accepts.
+    Iterations(config::FieldError),
+}
+
 impl PinHasher {
-    /// `salt` is 16 bytes from the hardware RNG. An iteration count the record validator
-    /// refuses is refused here, so a record built by this type always validates.
-    pub fn new(pin: &[u8], salt: [u8; 16], iterations: u32) -> Result<Self, config::FieldError> {
+    /// `salt` is 16 bytes from the hardware RNG. A PIN that fails [`validate_pin`] or an
+    /// iteration count the record validator refuses gives no record.
+    pub fn new(pin: &[u8], salt: [u8; 16], iterations: u32) -> Result<Self, HashError> {
+        validate_pin(pin).map_err(HashError::Pin)?;
         let probe = PinRecord {
             alg: PIN_ALG_PBKDF2_SHA256,
             iterations,
             salt,
             hash: [0; 32],
         };
-        config::validate_pin_record(&probe)?;
+        config::validate_pin_record(&probe).map_err(HashError::Iterations)?;
         Ok(Self {
             kdf: Pbkdf2::new(pin, &salt, 1, iterations),
             iterations,
@@ -126,23 +132,29 @@ impl PinHasher {
     }
 }
 
-/// Checks a candidate PIN against a stored record in steps.
+/// Checks a candidate PIN against a stored record in steps. A PIN that cannot be valid, or a
+/// record with an unknown algorithm, never matches and answers at the first step without
+/// hashing: it is a wrong PIN and counts (design D11).
 pub struct PinVerifier {
     kdf: Pbkdf2,
     expected: [u8; 32],
+    never_matches: bool,
 }
 
 impl PinVerifier {
-    /// `None` for a record with an unknown algorithm (the caller treats it as no match).
-    pub fn new(record: &PinRecord, pin: &[u8]) -> Option<Self> {
-        (record.alg == PIN_ALG_PBKDF2_SHA256).then(|| Self {
+    pub fn new(record: &PinRecord, pin: &[u8]) -> Self {
+        Self {
             kdf: Pbkdf2::new(pin, &record.salt, 1, record.iterations),
             expected: record.hash,
-        })
+            never_matches: record.alg != PIN_ALG_PBKDF2_SHA256 || validate_pin(pin).is_err(),
+        }
     }
 
     /// `None` while iterations remain, then `Some(matches)`.
     pub fn step(&mut self, max_iterations: u32) -> Option<bool> {
+        if self.never_matches {
+            return Some(false);
+        }
         self.kdf
             .step(max_iterations)
             .map(|h| ct_eq(&h, &self.expected))
@@ -232,10 +244,10 @@ mod tests {
     #[test]
     fn verifier_accepts_right_pin_and_rejects_wrong_pin() {
         let r = record(b"482916", [7; 16], 1000);
-        let mut ok = PinVerifier::new(&r, b"482916").unwrap();
+        let mut ok = PinVerifier::new(&r, b"482916");
         assert_eq!(ok.step(10), None);
         assert_eq!(ok.step(u32::MAX), Some(true));
-        let mut bad = PinVerifier::new(&r, b"482917").unwrap();
+        let mut bad = PinVerifier::new(&r, b"482917");
         assert_eq!(bad.step(u32::MAX), Some(false));
     }
 
@@ -243,9 +255,34 @@ mod tests {
     fn verifier_refuses_unknown_algorithm_and_hasher_refuses_bad_iterations() {
         let mut r = record(b"482916", [7; 16], 1000);
         r.alg = 2;
-        assert!(PinVerifier::new(&r, b"482916").is_none());
+        assert_eq!(PinVerifier::new(&r, b"482916").step(1), Some(false));
         assert!(PinHasher::new(b"482916", [0; 16], 999).is_err());
         assert!(PinHasher::new(b"482916", [0; 16], 1_000_001).is_err());
+    }
+
+    #[test]
+    fn hasher_gives_no_record_for_an_invalid_pin() {
+        assert!(matches!(
+            PinHasher::new(b"4829", [0; 16], 1000),
+            Err(HashError::Pin(PinError::Length))
+        ));
+    }
+
+    #[test]
+    fn invalid_pin_never_matches_even_if_its_hash_was_stored() {
+        // A record made from a 4-character PIN by other means must not verify it.
+        let mut r = record(b"482916", [7; 16], 1000);
+        r.hash = Pbkdf2::new(b"4829", &r.salt, 1, 1000)
+            .step(u32::MAX)
+            .unwrap();
+        assert_eq!(PinVerifier::new(&r, b"4829").step(1), Some(false));
+    }
+
+    #[test]
+    fn step_zero_makes_progress() {
+        let mut k = Pbkdf2::new(b"482916", b"salt", 1, 3);
+        assert_eq!(k.step(0), None);
+        assert!(k.step(0).is_some());
     }
 
     #[test]

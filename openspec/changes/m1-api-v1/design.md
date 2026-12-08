@@ -224,6 +224,8 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
   - the 5th failure locks for 30 s, and each further failure doubles the lock up to 900 s;
   - a success resets the counter;
   - while locked, or while a verification runs, requests get 429 without hashing.
+  - **Lease:** a verification holds the slot for at most 10 s from `begin`. A later request that finds the slot older than that takes it over and counts it as one failure, so a client that disconnects mid-hash neither escapes the count nor blocks PIN operations; the taken-over verification can no longer reset the count or open a session. The stored iteration count must keep one verification well under 10 s (task 4.2).
+  - Every verdict is counted by construction: the verification owns the attempt, and only its final step records the failure or the success (which alone yields the `PinMatched` witness that `login` requires).
   - Documented limits:
     - a LAN attacker sending one wrong PIN every 900 s keeps the installer locked out indefinitely, and physical recovery is then the only way in;
     - the lockout can also be held from the web: a page under a residual name (D9), or anyone behind an unauthenticated internet-facing reverse proxy, can send wrong PINs;

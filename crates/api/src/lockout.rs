@@ -4,10 +4,22 @@
 //! to 900 s. A success resets the count. While locked, or while a verification runs, a request is
 //! refused before any hash is computed. State lives in RAM only: a restart clears it (documented
 //! limit in D11). Time is injected as monotonic milliseconds.
+//!
+//! Every verdict is counted by construction: [`Lockout::begin`] hands out an [`Attempt`], the only
+//! way to check a PIN is a [`Verification`] that owns it, and the final step of the verification
+//! is the only code that calls `fail` or `succeed`. An attempt that is dropped or stalls without
+//! a verdict holds the slot for [`LEASE_MS`], then the next `begin` takes it over and counts one
+//! failure, so a client that disconnects mid-hash cannot dodge the count nor block PIN operations.
+
+use crate::pin::PinVerifier;
+use config::PinRecord;
+use core::fmt;
 
 const FREE_FAILURES: u32 = 4;
 const BASE_LOCK_S: u64 = 30;
 const MAX_LOCK_S: u64 = 900;
+/// How long an attempt may hold the verification slot before it is taken over (design D11).
+pub const LEASE_MS: u64 = 10_000;
 
 /// Why a PIN check was refused without hashing. Both map to 429.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,16 +30,91 @@ pub enum Refused {
     Busy,
 }
 
-/// Permission to run one verification. Not `Clone`: it is consumed by [`Lockout::succeed`],
-/// [`Lockout::fail`] or [`Lockout::abandon`], so a verification always ends one way.
+/// Permission to run one verification. Not `Clone`; only [`Lockout::begin`] makes one.
+#[must_use = "an attempt holds the verification slot until a verdict or the lease ends"]
 #[derive(Debug)]
-pub struct Attempt(());
+pub struct Attempt {
+    generation: u32,
+}
+
+impl Attempt {
+    /// An attempt that no `Lockout` knows, for tests of code that only needs the witness.
+    #[cfg(test)]
+    pub(crate) fn detached() -> Self {
+        Self {
+            generation: u32::MAX,
+        }
+    }
+}
+
+/// Proof that a PIN matched. Only the final step of a [`Verification`] produces one, and the same
+/// step resets the lockout. Sessions require it.
+#[must_use]
+#[derive(Debug)]
+pub struct PinMatched(());
+
+impl PinMatched {
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        Self(())
+    }
+}
+
+/// One PIN check in progress; owns its [`Attempt`].
+#[must_use = "dropping a verification leaves the slot held until the lease ends"]
+pub struct Verification {
+    attempt: Attempt,
+    verifier: PinVerifier,
+}
+
+impl fmt::Debug for Verification {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Verification(..)")
+    }
+}
+
+/// Result of one [`Verification::step`].
+// `Pending` is the common case and the value lives on the caller's stack: no boxing in no_alloc.
+#[allow(clippy::large_enum_variant)]
+#[must_use]
+#[derive(Debug)]
+pub enum Step {
+    Pending(Verification),
+    Matched(PinMatched),
+    /// Wrong PIN, or the attempt was taken over after its lease ended (already counted).
+    Wrong,
+}
+
+impl Verification {
+    pub fn new(attempt: Attempt, record: &PinRecord, pin: &[u8]) -> Self {
+        Self {
+            attempt,
+            verifier: PinVerifier::new(record, pin),
+        }
+    }
+
+    /// Runs up to `max_iterations`. The final step consumes the attempt: a wrong PIN counts as a
+    /// failure at `now_ms`, a right one resets the count and yields [`PinMatched`].
+    pub fn step(mut self, lockout: &mut Lockout, max_iterations: u32, now_ms: u64) -> Step {
+        match self.verifier.step(max_iterations) {
+            None => Step::Pending(self),
+            Some(true) if lockout.succeed(&self.attempt) => Step::Matched(PinMatched(())),
+            Some(true) => Step::Wrong,
+            Some(false) => {
+                lockout.fail(&self.attempt, now_ms);
+                Step::Wrong
+            }
+        }
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct Lockout {
     failures: u32,
     locked_until_ms: u64,
-    in_progress: bool,
+    /// Start of the live attempt, if any.
+    lease_started_ms: Option<u64>,
+    generation: u32,
 }
 
 impl Lockout {
@@ -35,57 +122,84 @@ impl Lockout {
         Self {
             failures: 0,
             locked_until_ms: 0,
-            in_progress: false,
+            lease_started_ms: None,
+            generation: 0,
         }
     }
 
     /// Admits one verification, or refuses it. Check order: lock first (the client can act on
-    /// `retry_after_s`), then busy.
+    /// `retry_after_s`), then busy. A slot held longer than [`LEASE_MS`] is taken over and
+    /// counted as one failure.
     pub fn begin(&mut self, now_ms: u64) -> Result<Attempt, Refused> {
+        if let Some(start) = self.lease_started_ms {
+            if now_ms.saturating_sub(start) <= LEASE_MS {
+                return Err(Refused::Busy);
+            }
+            self.lease_started_ms = None;
+            self.record_failure(now_ms);
+        }
         if now_ms < self.locked_until_ms {
             let remaining_ms = self.locked_until_ms - now_ms;
             let retry_after_s = remaining_ms.div_ceil(1000).clamp(1, MAX_LOCK_S) as u32;
             return Err(Refused::Locked { retry_after_s });
         }
-        if self.in_progress {
-            return Err(Refused::Busy);
-        }
-        self.in_progress = true;
-        Ok(Attempt(()))
+        self.generation = self.generation.wrapping_add(1);
+        self.lease_started_ms = Some(now_ms);
+        Ok(Attempt {
+            generation: self.generation,
+        })
     }
 
-    /// The PIN was right: the count restarts.
-    pub fn succeed(&mut self, _attempt: Attempt) {
-        self.in_progress = false;
+    /// Whether `attempt` is the live one (not taken over, not finished).
+    fn owns(&self, attempt: &Attempt) -> bool {
+        self.lease_started_ms.is_some() && self.generation == attempt.generation
+    }
+
+    fn succeed(&mut self, attempt: &Attempt) -> bool {
+        if !self.owns(attempt) {
+            return false;
+        }
+        self.lease_started_ms = None;
         self.failures = 0;
         self.locked_until_ms = 0;
+        true
     }
 
-    /// The PIN was wrong (or could not be valid): counts, and locks from the 5th failure on.
-    pub fn fail(&mut self, _attempt: Attempt, now_ms: u64) {
-        self.in_progress = false;
+    fn fail(&mut self, attempt: &Attempt, now_ms: u64) {
+        if self.owns(attempt) {
+            self.lease_started_ms = None;
+            self.record_failure(now_ms);
+        }
+    }
+
+    /// Counts a failure; from the 5th on it locks. A lock is never shortened.
+    fn record_failure(&mut self, now_ms: u64) {
         self.failures = self.failures.saturating_add(1);
         if self.failures > FREE_FAILURES {
             let doublings = (self.failures - FREE_FAILURES - 1).min(5);
             let lock_s = (BASE_LOCK_S << doublings).min(MAX_LOCK_S);
-            self.locked_until_ms = now_ms.saturating_add(lock_s * 1000);
+            let until = now_ms.saturating_add(lock_s * 1000);
+            self.locked_until_ms = self.locked_until_ms.max(until);
         }
-    }
-
-    /// The verification ended without a verdict (client gone, storage error): releases the
-    /// slot and does not count. Without it a dropped request would block logins forever.
-    pub fn abandon(&mut self, _attempt: Attempt) {
-        self.in_progress = false;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pin::PinHasher;
+    use proptest::prelude::*;
 
     fn wrong(l: &mut Lockout, now: u64) {
         let a = l.begin(now).unwrap();
-        l.fail(a, now);
+        l.fail(&a, now);
+    }
+
+    fn record(pin: &[u8]) -> PinRecord {
+        PinHasher::new(pin, [9; 16], 1000)
+            .unwrap()
+            .step(u32::MAX)
+            .unwrap()
     }
 
     #[test]
@@ -112,6 +226,19 @@ mod tests {
             Refused::Locked { retry_after_s: 30 }
         );
         assert!(l.begin(1000 + 30_000).is_ok());
+    }
+
+    #[test]
+    fn scenario_fifth_wrong_pin_refuses_the_correct_pin_without_hashing() {
+        let rec = record(b"482916");
+        let mut l = Lockout::new();
+        for _ in 0..5 {
+            wrong(&mut l, 0);
+        }
+        // `begin` is the only way to a `Verification`, so a refusal means no hash can start.
+        assert!(matches!(l.begin(10), Err(Refused::Locked { .. })));
+        let v = Verification::new(l.begin(30_000).unwrap(), &rec, b"482916");
+        assert!(matches!(v.step(&mut l, u32::MAX, 30_000), Step::Matched(_)));
     }
 
     #[test]
@@ -154,12 +281,13 @@ mod tests {
 
     #[test]
     fn success_resets_the_count() {
+        let rec = record(b"482916");
         let mut l = Lockout::new();
         for _ in 0..4 {
             wrong(&mut l, 0);
         }
-        let a = l.begin(0).unwrap();
-        l.succeed(a);
+        let v = Verification::new(l.begin(0).unwrap(), &rec, b"482916");
+        assert!(matches!(v.step(&mut l, u32::MAX, 0), Step::Matched(_)));
         for _ in 0..4 {
             wrong(&mut l, 0);
         }
@@ -169,20 +297,132 @@ mod tests {
     #[test]
     fn scenario_concurrent_attempts() {
         let mut l = Lockout::new();
-        let first = l.begin(0).unwrap();
+        let _first = l.begin(0).unwrap();
         assert_eq!(l.begin(1).unwrap_err(), Refused::Busy);
-        l.abandon(first);
-        assert!(l.begin(2).is_ok());
+        assert_eq!(l.begin(LEASE_MS).unwrap_err(), Refused::Busy);
     }
 
     #[test]
-    fn a_correct_pin_while_locked_is_refused_without_a_verification() {
+    fn wrong_pin_is_counted_by_the_final_step() {
+        let rec = record(b"482916");
         let mut l = Lockout::new();
-        for _ in 0..5 {
+        for _ in 0..4 {
+            let v = Verification::new(l.begin(0).unwrap(), &rec, b"482917");
+            assert!(matches!(v.step(&mut l, u32::MAX, 0), Step::Wrong));
+        }
+        let v = Verification::new(l.begin(0).unwrap(), &rec, b"482917");
+        assert!(matches!(v.step(&mut l, u32::MAX, 0), Step::Wrong));
+        assert!(matches!(l.begin(1), Err(Refused::Locked { .. })));
+    }
+
+    #[test]
+    fn a_wrong_pin_whose_client_disconnects_mid_verification_is_still_counted() {
+        let rec = record(b"482916");
+        let mut l = Lockout::new();
+        for _ in 0..4 {
             wrong(&mut l, 0);
         }
-        assert!(matches!(l.begin(10), Err(Refused::Locked { .. })));
-        // The refusal must not have taken the verification slot.
-        assert!(l.begin(30_000).is_ok());
+        let v = Verification::new(l.begin(0).unwrap(), &rec, b"000000");
+        let Step::Pending(v) = v.step(&mut l, 10, 0) else {
+            panic!("pending expected");
+        };
+        drop(v); // the client went away: no verdict is ever reported
+        assert_eq!(l.begin(5000).unwrap_err(), Refused::Busy);
+        // The takeover counts the 5th failure, so the lock starts now.
+        assert_eq!(
+            l.begin(LEASE_MS + 1).unwrap_err(),
+            Refused::Locked { retry_after_s: 30 }
+        );
+        assert_eq!(l.failures, 5);
+    }
+
+    #[test]
+    fn a_dropped_attempt_is_taken_over_after_the_lease_and_counts_one_failure() {
+        let mut l = Lockout::new();
+        drop(l.begin(0).unwrap());
+        assert_eq!(l.begin(LEASE_MS).unwrap_err(), Refused::Busy);
+        assert_eq!(l.failures, 0);
+        assert!(l.begin(LEASE_MS + 1).is_ok());
+        assert_eq!(l.failures, 1);
+    }
+
+    #[test]
+    fn a_taken_over_attempt_cannot_report_a_verdict_nor_obtain_the_witness() {
+        let rec = record(b"482916");
+        let mut l = Lockout::new();
+        let slow = Verification::new(l.begin(0).unwrap(), &rec, b"482916");
+        let _fresh = l.begin(LEASE_MS + 1).unwrap();
+        assert!(matches!(
+            slow.step(&mut l, u32::MAX, LEASE_MS + 2),
+            Step::Wrong
+        ));
+        assert_eq!(l.failures, 1); // the takeover only; the late match did not reset it
+    }
+
+    #[derive(Clone, Debug)]
+    enum Op {
+        Begin,
+        Fail,
+        Succeed,
+        Drop,
+        Tick(u64),
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            Just(Op::Begin),
+            Just(Op::Fail),
+            Just(Op::Succeed),
+            Just(Op::Drop),
+            (0u64..400_000).prop_map(Op::Tick),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(10_000))]
+
+        #[test]
+        fn lockout_invariants(ops in proptest::collection::vec(op(), 0..60)) {
+            let mut l = Lockout::new();
+            let mut now = 0u64;
+            let mut held: Option<Attempt> = None;
+            for op in ops {
+                let before_lock = l.locked_until_ms;
+                match op {
+                    Op::Tick(ms) => now += ms,
+                    Op::Begin => {
+                        let live_before = l.lease_started_ms;
+                        let locked_before = now < l.locked_until_ms;
+                        match l.begin(now) {
+                            Ok(a) => {
+                                prop_assert!(now >= l.locked_until_ms, "admitted while locked");
+                                if let Some(start) = live_before {
+                                    prop_assert!(now - start > LEASE_MS, "two live attempts");
+                                }
+                                prop_assert!(!locked_before);
+                                held = Some(a);
+                            }
+                            Err(Refused::Locked { retry_after_s }) => {
+                                prop_assert!((1..=900).contains(&retry_after_s));
+                            }
+                            Err(Refused::Busy) => prop_assert!(live_before.is_some()),
+                        }
+                    }
+                    Op::Fail => {
+                        if let Some(a) = held.take() {
+                            l.fail(&a, now);
+                            prop_assert!(l.locked_until_ms >= before_lock, "a failure shortened a lock");
+                        }
+                    }
+                    Op::Succeed => {
+                        if let Some(a) = held.take() {
+                            l.succeed(&a);
+                        }
+                    }
+                    Op::Drop => drop(held.take()),
+                }
+                prop_assert!(l.locked_until_ms.saturating_sub(now) <= 900_000);
+            }
+        }
     }
 }

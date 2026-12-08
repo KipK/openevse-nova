@@ -25,9 +25,11 @@ serde-json-core = { version = "0.6", default-features = false }
 heapless = { version = "0.8", features = ["serde"] }
 # PBKDF2-HMAC-SHA256 for the installer PIN (design D11, task 4.1). RustCrypto: no_std, no alloc,
 # maintained; `hmac::Hmac` clones a pre-keyed state, which is what makes the step resumable.
-# Pinned to the 0.10 / 0.12 line (one `digest` major), already in the local registry cache.
-sha2 = { version = "=0.10.9", default-features = false }
-hmac = { version = "=0.12.1", default-features = false }
+# The 0.10 / 0.12 line keeps one `digest` major; Cargo.lock pins the exact versions.
+sha2 = { version = "0.10", default-features = false }
+hmac = { version = "0.12", default-features = false }
+# Constant-time compare of the PIN hash and session tokens; already pulled in by `digest`.
+subtle = { version = "2", default-features = false }
 
 [dev-dependencies]
 proptest = "1"

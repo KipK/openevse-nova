@@ -15,6 +15,7 @@ dependencies = [
  "serde",
  "serde-json-core",
  "sha2",
+ "subtle",
 ]
 
 [[package]]

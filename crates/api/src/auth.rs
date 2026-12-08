@@ -3,9 +3,12 @@
 //! minted here. The router therefore cannot answer 400/422 before access control has run
 //! (precedence: 403, 404, 405, 413, 415, access, then body).
 //!
-//! The constructors are the stub of task 4.x: sessions, the lockout and the PIN state will mint
-//! them after the real checks. Until then only test code can build one, and a test scans the
-//! sources for any other `::mint(` call.
+//! Each witness comes from real state: [`Authorized`] from a live session
+//! ([`crate::session::Sessions::authorize`]), [`LoginGate`] from a lockout [`Attempt`]
+//! ([`crate::lockout::Lockout::begin`]). [`PinGate`] is still test-only: task 4.4 mints it from
+//! the PIN state. A test scans the sources for any other `::mint(` call.
+
+use crate::lockout::Attempt;
 
 /// A live installer session.
 #[derive(Debug)]
@@ -15,26 +18,31 @@ pub struct Authorized(());
 #[derive(Debug)]
 pub struct PinGate(());
 
-/// `/auth/login`: not locked out, credentials not lost, no verification in progress.
+/// `/auth/login`: not locked out, no verification in progress. It owns the admitted
+/// [`Attempt`], so one attempt cannot open two gates and a gate cannot outlive its attempt.
+/// Task 4.4 adds the credentials-state check (`recovery_required`) in front of it.
 #[derive(Debug)]
-pub struct LoginGate(());
+pub struct LoginGate(Attempt);
+
+impl LoginGate {
+    pub fn new(attempt: Attempt) -> Self {
+        Self(attempt)
+    }
+
+    /// Hands the attempt to the [`crate::lockout::Verification`] that will check the PIN.
+    pub fn into_attempt(self) -> Attempt {
+        self.0
+    }
+}
 
 impl Authorized {
     /// Minted only from a live-session proof, which `Sessions` alone can build.
-    pub fn from_session(_proof: &crate::session::LiveSession) -> Self {
+    pub(crate) fn from_session(_proof: &crate::session::LiveSession) -> Self {
         Self(())
     }
 }
 
-impl LoginGate {
-    /// Minted only from an admitted lockout attempt. Task 4.4 adds the credentials-state check
-    /// (`recovery_required`) in front of this.
-    pub fn from_attempt(_proof: &crate::lockout::Attempt) -> Self {
-        Self(())
-    }
-}
-
-#[cfg(test)] // 4.x replaces these with constructors taking the session, lockout or PIN state
+#[cfg(test)] // 4.4 replaces the PinGate one with a constructor taking the PIN state
 impl Authorized {
     pub(crate) const fn mint() -> Self {
         Self(())
@@ -50,8 +58,8 @@ impl PinGate {
 
 #[cfg(test)]
 impl LoginGate {
-    pub(crate) const fn mint() -> Self {
-        Self(())
+    pub(crate) fn mint() -> Self {
+        Self(Attempt::detached())
     }
 }
 
