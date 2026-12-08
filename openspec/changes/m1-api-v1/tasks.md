@@ -5,12 +5,12 @@ Agent routing: `architect` for 1.1 (contract artefact, no code); `senior-dev` fo
 ## 0. Gate before implementation
 
 - [x] 0.1 Send the revised `design.md` (D3, D4, D9–D13, failure modes), both spec deltas, and the `m1-charge-control` D11/D12 amendments to `safety-reviewer` (second pass after the FIX verdict of 2026-12-08); verify a recorded verdict OK, or FIX items folded back and `openspec validate m1-api-v1 --strict` and `openspec validate m1-charge-control --strict` still passing
-- [ ] 0.2 Record the owner answers to Q1 (user level open on the LAN) and Q2 (trust on first use under the D12 conditions) in `design.md` and plan M1 item 7; verify the plan text matches, and update specs/tasks if an answer differs from the recommended default
+- [x] 0.2 Record the owner answers to Q1 (user level open on the LAN) and Q2 (trust on first use under the D12 conditions) in `design.md` and plan M1 item 7; verify the plan text matches, and update specs/tasks if an answer differs from the recommended default
 
 ## 1. Contract first (no handler code before 1.2 passes)
 
-- [ ] 1.1 Write `api/openapi.yaml` (OpenAPI 3.1): every D3 route with request and response schemas, the D4 error envelope and codes per route, the 504 rule "re-read state before retrying, no automatic retry", the D6 state schema, the D7 WebSocket messages with the snapshot-may-lag-an-event rule (documented on `/api/v1/events`), the D5 conventions and versioning rule, the D9 header rules, bearer security on installer routes, and an example per response; verify every spec scenario's request/response pair appears as an example
-- [ ] 1.2 Add `api/check.sh`, which lints the document (`npx @redocly/cli lint` or `openapi-spec-validator`, pinned) and validates every JSON file in a directory against the schema named in its file name; verify it passes on the 1.1 examples and fails on a deliberately broken one
+- [x] 1.1 Write `api/openapi.yaml` (OpenAPI 3.1): every D3 route with request and response schemas, the D4 error envelope and codes per route, the 504 rule "re-read state before retrying, no automatic retry", the D6 state schema, the D7 WebSocket messages with the snapshot-may-lag-an-event rule (documented on `/api/v1/events`), the D5 conventions and versioning rule, the D9 header rules, bearer security on installer routes, and an example per response; verify every spec scenario's request/response pair appears as an example
+- [x] 1.2 Add `api/check.sh`, which lints the document (`npx @redocly/cli lint` or `openapi-spec-validator`, pinned) and validates every JSON file in a directory against the schema named in its file name; verify it passes on the 1.1 examples and fails on a deliberately broken one
 
 ## 2. Crate scaffold, guard and routing
 

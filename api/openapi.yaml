@@ -1,0 +1,2793 @@
+openapi: 3.1.0
+info:
+  title: OpenEVSE Nova local API
+  version: "1.0"
+  license:
+    name: GPL-3.0-only
+    identifier: GPL-3.0-only
+  description: |
+    Local HTTP and WebSocket API of OpenEVSE Nova (OpenSpec change `m1-api-v1`, design D3–D12).
+    It is not compatible with the legacy OpenEVSE WiFi API, by design.
+
+    ## Conventions (D5)
+    - Names are snake_case. Numbers are integers in base units, with the unit as a name suffix:
+      `_ma` (milliampere), `_mv` (millivolt), `_w` (watt), `_wh` (watt-hour), `_s` (second),
+      `_ms` (millisecond), `_ddegc` (tenth of a degree Celsius). There are no floats.
+    - Monotonic times are reported as an age (`age_ms`, `_age_s`); wall-clock times as `_unix_s`.
+    - Enums are lowercase strings. A value Nova does not know is `null`.
+    - Requests are strict: an unknown field, a missing field or a wrong JSON type is refused with
+      400 `invalid_body`. An integer outside the unsigned 32-bit range and a string longer than its
+      `maxLength` are wrong types (400). A well-typed value outside its documented range or format
+      is refused with 422 and the bounds.
+    - Every POST and PUT carries a JSON object, even `{}`.
+
+    ## Versioning
+    - Every route is under `/api/v1`. `GET /api/v1/info` reports `api_version` as `1.<minor>`,
+      equal to the major.minor of this document's `info.version`.
+    - Within v1, responses only grow: new optional fields, new endpoints, new enum values.
+      A breaking change uses `/api/v2`.
+    - Response schemas here set `additionalProperties: false` so that contract tests catch drift
+      in this exact version. Clients must still ignore unknown fields and treat an unknown enum
+      value as "unknown".
+
+    ## Errors (D4)
+    Every error body is `{"error": {"code": "<snake_case>", ...params}}` (schema `Error`). There
+    is no human-readable message: clients localise from `code`. Each operation lists the codes it
+    can return. On any path:
+    - an unknown path answers 404 `not_found`, a known path with a wrong method 405
+      `method_not_allowed`;
+    - a rejected Host or Origin answers 403 `origin_rejected` before anything else;
+    - any input, however malformed, gets a status and, for an error, a body matching `Error`
+      (scenario "Arbitrary request").
+
+    Scenario "Response matches the contract": the host test suite writes every body it produces
+    to `target/api-samples/<Schema>__<case>.json`, and `api/check.sh` validates each against
+    `#/components/schemas/<Schema>`.
+
+    **After a 504, re-read `GET /api/v1/state` before retrying; never retry automatically.**
+    A 504 means the outcome is unknown, and retries are not neutral: a retried resume may hit
+    `too_soon`, a retried pause may undo a resume made meanwhile from elsewhere, and a retried
+    temporary limit restarts its duration.
+
+    ## Cross-origin protection (D9)
+    The API is plain HTTP on the LAN (HTTPS is post-v1). Header rules, checked on every request
+    including the WebSocket upgrade:
+    - `Host`, compared case-insensitively without its port, must be a current IPv4 address of
+      the device, `<hostname>` or `<hostname>.local`. A trailing dot or any other value: 403.
+    - `Origin`, when present, must be `http://` + an allowed host, any port. `null` and any other
+      origin: 403. An absent Origin (curl, Home Assistant) is allowed.
+    - POST and PUT need `Content-Type: application/json`, case-insensitive, with at most the
+      parameter `charset=utf-8`. Anything else: 415. This forces a CORS preflight, and Nova sends
+      no CORS headers, so cross-site writes fail.
+    - Installer authorization is `Authorization: Bearer <token>`, never a cookie. User routes
+      ignore the Authorization header.
+
+    ## Limits (D8)
+    - Request body ≤ 1024 bytes (else 413), path ≤ 64 bytes, `Host` ≤ 64, `Origin` ≤ 128,
+      `Authorization` ≤ 80. A header over its bound answers 403 (Host, Origin) or 401
+      (Authorization).
+    - At most 4 concurrent HTTP connections and 3 WebSocket clients; requests must arrive within
+      5 s.
+    - Relay cycling is bounded by the charger itself, not by an API rate limit: no resume within
+      60000 ms of a pause, whatever the path (`too_soon`).
+
+    ## Access levels (D10–D12)
+    - User level (state, info, events and the six commands) is open on the LAN.
+    - Installer level needs a session from `POST /api/v1/auth/login`. While the unit is unclaimed,
+      `POST /api/v1/auth/pin` sets the first PIN without a session, and installer routes answer
+      409 `pin_not_set`. A unit whose credentials were lost answers 409 `recovery_required` and can
+      only be recovered by a physical flash erase.
+servers:
+  - url: http://{host}
+    description: The device, by mDNS name or IPv4 address.
+    variables:
+      host:
+        default: nova-a1b2c3.local
+        description: "`<hostname>.local`, `<hostname>` or a current IPv4 address of the device."
+tags:
+  - name: state
+    description: Canonical charger state and device information.
+  - name: commands
+    description: |
+      User charging commands. Each maps one-to-one to a charger command. Handlers apply no
+      limits, gates or timing rules themselves; the charger accepts or refuses in the call.
+      A 200 means the intent is recorded and applied to the target; the controller state
+      confirms it later.
+  - name: events
+    description: WebSocket stream of states and charger events.
+  - name: auth
+    description: Installer PIN and sessions.
+  - name: installer
+    description: Installer resources. One resource is one stored record and one atomic write.
+security: []
+paths:
+  /api/v1/state:
+    get:
+      tags: [state]
+      operationId: getState
+      summary: Read the canonical charger state
+      security: []
+      responses:
+        "200":
+          description: Current state, computed when the request is served.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/State"
+              examples:
+                charging_user_limit:
+                  $ref: "#/components/examples/StateCharging"
+                  summary: "Scenario: Requested, effective and measured current"
+                  description: User limit 16000 mA, cable cap 20000 mA, controller reports 15800 mA.
+                never_observed_measurement:
+                  $ref: "#/components/examples/StateFresh"
+                  summary: "Scenario: Never-observed measurement (fresh unit, no voltage reading yet)"
+                mode_off:
+                  $ref: "#/components/examples/StateModeOff"
+                  summary: "Scenario: Mode Off, after the controller confirmed"
+                claimed:
+                  $ref: "#/components/examples/StateClaimed"
+                  summary: "Scenario: Claim a fresh unit (state after the first PIN)"
+                unsaved_decrease:
+                  $ref: "#/components/examples/StateUnsavedDecrease"
+                  summary: "Scenario: Storage failure on a decrease (warning shown)"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+  /api/v1/info:
+    get:
+      tags: [state]
+      operationId: getInfo
+      summary: Read firmware and API version
+      security: []
+      responses:
+        "200":
+          description: Device information.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Info"
+              examples:
+                version_reported:
+                  summary: "Scenario: Version reported"
+                  value:
+                    api_version: "1.0"
+                    firmware_version: 0.1.0
+                    build: 2026-12-08.g1a2b3c4
+                    device_id: 24a1b2a1b2c3
+                    hostname: nova-a1b2c3
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+  /api/v1/commands/mode:
+    post:
+      tags: [commands]
+      operationId: setMode
+      summary: Set the persistent mode
+      description: |
+        Maps to `SetMode`. A persisted, idempotent setting. `off` is the persistent "do not charge"
+        and pauses at once. `normal` from `off` is accepted; its implied resume waits for the end
+        of the minimum off time (`resume_in_ms` in the state).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModeCommand"
+            examples:
+              mode_off:
+                summary: "Scenarios: Mode Off; User command without a token; Non-browser client"
+                description: |
+                  "Non-browser client" sends it with `Host: NOVA-A1B2C3.local` and no Origin;
+                  "CSRF from another site" sends it with `Origin: http://evil.example`.
+                value:
+                  mode: "off"
+              invalid_mode:
+                summary: Unknown mode (400 invalid_body)
+                value:
+                  mode: solar
+      responses:
+        "200":
+          $ref: "#/components/responses/CommandAccepted"
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "503":
+          $ref: "#/components/responses/Busy"
+        "504":
+          $ref: "#/components/responses/OutcomeUnknown"
+  /api/v1/commands/permanent-limit:
+    post:
+      tags: [commands]
+      operationId: setPermanentLimit
+      summary: Set the permanent user current limit
+      description: |
+        Maps to `SetPermanentLimit`. Valid range 6000 mA to the installer maximum; outside it
+        the answer is 422 `limit_out_of_range` with the current bounds. A decrease is applied at
+        the next control frame.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PermanentLimitCommand"
+            examples:
+              lower_limit:
+                summary: "Scenario: User lowers the limit during a charge"
+                value:
+                  limit_ma: 10000
+              above_installer_max:
+                summary: "Scenario: Limit above the installer maximum (422)"
+                value:
+                  limit_ma: 40000
+              invalid_misspelled_field:
+                summary: "Scenario: Misspelled field (400)"
+                value:
+                  limit_a: 10
+      responses:
+        "200":
+          $ref: "#/components/responses/CommandAccepted"
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: The limit is outside 6000 mA to the installer maximum. Nothing changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorLimitOutOfRange"
+              examples:
+                above_installer_max:
+                  summary: "Scenario: Limit above the installer maximum"
+                  value:
+                    error:
+                      code: limit_out_of_range
+                      min_ma: 6000
+                      max_ma: 32000
+        "503":
+          $ref: "#/components/responses/Busy"
+        "504":
+          $ref: "#/components/responses/OutcomeUnknown"
+  /api/v1/commands/temporary-limit:
+    post:
+      tags: [commands]
+      operationId: setTemporaryLimit
+      summary: Set a temporary user current limit
+      description: |
+        Maps to `SetTemporaryLimit`. The limit ends at an absolute wall-clock time
+        (`limits.temporary.until_unix_s`), so it needs a synchronised clock: without one the
+        answer is 409 `clock_not_set`. Limit 6000 mA to the installer maximum, duration 60 to
+        86400 s. A new temporary limit replaces the previous one.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TemporaryLimitCommand"
+            examples:
+              one_hour:
+                summary: "Scenario: Temporary limit without a clock (409 when the clock is unset)"
+                value:
+                  limit_ma: 10000
+                  duration_s: 3600
+      responses:
+        "200":
+          $ref: "#/components/responses/CommandAccepted"
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          description: The wall clock is not set. Nothing changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorClockNotSet"
+              examples:
+                clock_not_set:
+                  summary: "Scenario: Temporary limit without a clock"
+                  value:
+                    error:
+                      code: clock_not_set
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: Limit or duration out of range. Nothing changed.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorLimitOutOfRange"
+                  - $ref: "#/components/schemas/ErrorDurationOutOfRange"
+              examples:
+                limit_out_of_range:
+                  summary: Limit above the installer maximum
+                  value:
+                    error:
+                      code: limit_out_of_range
+                      min_ma: 6000
+                      max_ma: 32000
+                duration_out_of_range:
+                  summary: Duration of 30 s
+                  value:
+                    error:
+                      code: duration_out_of_range
+                      min_s: 60
+                      max_s: 86400
+        "503":
+          $ref: "#/components/responses/Busy"
+        "504":
+          $ref: "#/components/responses/OutcomeUnknown"
+  /api/v1/commands/clear-temporary-limit:
+    post:
+      tags: [commands]
+      operationId: clearTemporaryLimit
+      summary: Clear the temporary limit
+      description: Maps to `ClearTemporaryLimit`. Idempotent.
+      security: []
+      requestBody:
+        $ref: "#/components/requestBodies/Empty"
+      responses:
+        "200":
+          $ref: "#/components/responses/CommandAccepted"
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "503":
+          $ref: "#/components/responses/Busy"
+        "504":
+          $ref: "#/components/responses/OutcomeUnknown"
+  /api/v1/commands/pause:
+    post:
+      tags: [commands]
+      operationId: pause
+      summary: Pause charging until a resume
+      description: |
+        Maps to `Pause`. Transient: never persisted, lost at a Nova restart. Pausing never waits.
+        A pause in mode Off is an accepted no-op. It starts the 60000 ms minimum off time.
+      security: []
+      requestBody:
+        $ref: "#/components/requestBodies/Empty"
+      responses:
+        "200":
+          $ref: "#/components/responses/CommandAccepted"
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "503":
+          $ref: "#/components/responses/Busy"
+        "504":
+          $ref: "#/components/responses/OutcomeUnknown"
+  /api/v1/commands/resume:
+    post:
+      tags: [commands]
+      operationId: resume
+      summary: End a user pause or an external stop
+      description: |
+        Maps to `Resume`. Refused in mode Off, while any gate is closed, while the controller is
+        disabled, and within 60000 ms of Nova's last pause (`too_soon`, whatever caused the
+        pause). A resume with nothing to resume is an accepted no-op.
+      security: []
+      requestBody:
+        $ref: "#/components/requestBodies/Empty"
+      responses:
+        "200":
+          $ref: "#/components/responses/CommandAccepted"
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          description: The resume conflicts with the charger state. Nothing changed and nothing was sent.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorModeOff"
+                  - $ref: "#/components/schemas/ErrorGateClosed"
+                  - $ref: "#/components/schemas/ErrorControllerDisabled"
+                  - $ref: "#/components/schemas/ErrorTooSoon"
+              examples:
+                gate_closed:
+                  summary: "Scenario: Resume with a closed gate"
+                  value:
+                    error:
+                      code: gate_closed
+                      gates: [heartbeat_unavailable]
+                too_soon:
+                  summary: "Scenario: Resume too soon after a pause (pause, then resume 10 s later)"
+                  value:
+                    error:
+                      code: too_soon
+                      retry_after_s: 50
+                mode_off:
+                  summary: Resume while the mode is Off
+                  value:
+                    error:
+                      code: mode_off
+                controller_disabled:
+                  summary: Controller disabled by someone else
+                  value:
+                    error:
+                      code: controller_disabled
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "503":
+          $ref: "#/components/responses/Busy"
+        "504":
+          $ref: "#/components/responses/OutcomeUnknown"
+  /api/v1/events:
+    get:
+      tags: [events]
+      operationId: openEvents
+      summary: Open the WebSocket event stream
+      description: |
+        WebSocket upgrade (RFC 6455). Messages go from server to client only, as JSON text
+        frames; each is a `WsMessage` (`WsState` or `WsEvent`).
+
+        - **On connect** the first message is a complete `state`, whose `seq` is the last event
+          sequence number it includes.
+        - Then: each charger event as it is emitted, and a `state` when the state changed, at
+          most once per 1000 ms and at least every 30 s.
+        - Clients drop an event whose `seq` is ≤ the `seq` of the last state received.
+        - **A gap** (an event with `seq` ≠ previous + 1) means events were lost. Do not try to
+          recover them: the next state arrives within 1000 ms.
+        - **States are display snapshots and may lag an event already sent**: state and events
+          take different paths, so a state with seq N can arrive after event N+1. Replace the
+          whole view with each state; a stale view lasts at most until the next state.
+        - **Slow client:** each client has a queue of 8 messages. On overflow, or when the
+          client lags the event fan-out, its queue is cleared and the next message is a state
+          with `resync: true`. Other clients are unaffected.
+        - Client frames: ping and close are handled; text and binary frames are ignored; a frame
+          over 125 bytes closes the connection with status 1009.
+        - Host and Origin rules apply to the upgrade request (cross-site WebSocket hijacking).
+        - At most 3 clients; a fourth upgrade gets 503 `too_many_clients` before the upgrade.
+        - Commands are not accepted over the WebSocket, and states are never sent as deltas.
+      security: []
+      x-websocket-message:
+        $ref: "#/components/schemas/WsMessage"
+      responses:
+        "101":
+          description: |
+            Switching protocols. The server then sends `WsMessage` frames, starting with a
+            `WsState`.
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "426":
+          description: The request is not a WebSocket upgrade.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorUpgradeRequired"
+              examples:
+                plain_get:
+                  summary: Plain GET without upgrade headers
+                  value:
+                    error:
+                      code: upgrade_required
+        "503":
+          description: Three clients are already connected. They are unaffected.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorTooManyClients"
+              examples:
+                fourth_client:
+                  summary: "Scenario: Fourth client"
+                  value:
+                    error:
+                      code: too_many_clients
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Open an installer session
+      description: |
+        Verifies the installer PIN and returns a bearer token (128 bits, hex). A session expires
+        after `idle_timeout_s` without use or `expires_in_s` after login, whichever comes first,
+        and ends at any Nova restart, PIN change or factory reset. At most 2 sessions exist: a
+        new login revokes the oldest.
+
+        Throttling is global: failures 1–4 are free, the 5th locks every PIN check (login, PIN
+        change, factory reset) for 30 s, each further failure doubles the lock up to 900 s, and a
+        success resets the count. While locked, or while another verification runs, the answer
+        is 429 without computing a hash. A PIN that cannot be valid (wrong length or characters)
+        is a wrong PIN and counts.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+            examples:
+              login:
+                summary: "Scenarios: Third login; Fifth wrong PIN (with a wrong PIN)"
+                value:
+                  pin: "482916"
+      responses:
+        "200":
+          description: Session opened.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResult"
+              examples:
+                third_login:
+                  summary: "Scenario: Third login (the oldest session is revoked)"
+                  value:
+                    token: 3f9c2a7be41d08c56a1e9b7f20d4c831
+                    idle_timeout_s: 600
+                    expires_in_s: 3600
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          description: Wrong PIN. Counts toward the lockout.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorWrongPin"
+              examples:
+                wrong_pin:
+                  summary: One of the first four wrong PINs
+                  value:
+                    error:
+                      code: wrong_pin
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/LockedOut"
+  /api/v1/auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Close the calling installer session
+      security:
+        - bearerAuth: []
+      requestBody:
+        $ref: "#/components/requestBodies/Empty"
+      responses:
+        "200":
+          description: "Scenario: Logout. The token gets 401 afterwards."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Empty"
+              examples:
+                logout:
+                  summary: "Scenario: Logout"
+                  value: {}
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+  /api/v1/auth/pin:
+    post:
+      tags: [auth]
+      operationId: setPin
+      summary: Set the first installer PIN, or change it
+      description: |
+        - **Unclaimed unit:** sets the first PIN without a session (trust on first use).
+          `current_pin` is ignored. The unit counts as claimed from the moment this request is
+          accepted for writing, so a concurrent or later claim gets 409 `pin_already_set`. If
+          the write fails, the claim is released and the answer is 503 `storage_error`.
+        - **Claimed unit:** needs a session and `current_pin` (missing: 400). A wrong
+          `current_pin` is 401 `wrong_pin` and counts toward the lockout. A successful change
+          revokes every session, the caller's included.
+        - Without a session on a claimed unit: 401 `unauthorized`.
+        - **Recovery required:** 409 `recovery_required`; nothing is stored.
+        - The new PIN is 6 to 32 printable ASCII characters (space to `~`); otherwise 422
+          `invalid_field` with field `new_pin`.
+      security:
+        - {}
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PinRequest"
+            examples:
+              claim:
+                summary: "Scenarios: Claim a fresh unit; Concurrent claims; Claim attempt on a claimed unit; Claim on a unit with lost credentials"
+                value:
+                  new_pin: "482916"
+              change:
+                summary: "Scenario: Change with a stolen token (wrong current_pin)"
+                value:
+                  new_pin: "739105"
+                  current_pin: "000000"
+              too_short:
+                summary: "Scenario: PIN too short (422)"
+                value:
+                  new_pin: "4829"
+      responses:
+        "200":
+          description: PIN stored. After a change, every session is revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Empty"
+              examples:
+                claimed:
+                  summary: "Scenario: Claim a fresh unit"
+                  value: {}
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          description: No valid session on a claimed unit, or a wrong `current_pin`.
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/WWW-Authenticate"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorUnauthorized"
+                  - $ref: "#/components/schemas/ErrorWrongPin"
+              examples:
+                claimed_no_session:
+                  summary: "Scenario: Claim attempt on a claimed unit"
+                  value:
+                    error:
+                      code: unauthorized
+                stolen_token:
+                  summary: "Scenario: Change with a stolen token"
+                  value:
+                    error:
+                      code: wrong_pin
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          description: The PIN state forbids this request. Nothing is stored.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorPinAlreadySet"
+                  - $ref: "#/components/schemas/ErrorRecoveryRequired"
+              examples:
+                concurrent_claims:
+                  summary: "Scenario: Concurrent claims (the second request)"
+                  value:
+                    error:
+                      code: pin_already_set
+                lost_credentials:
+                  summary: "Scenario: Claim on a unit with lost credentials"
+                  value:
+                    error:
+                      code: recovery_required
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: The new PIN is not 6 to 32 printable ASCII characters.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidField"
+              examples:
+                too_short:
+                  summary: "Scenario: PIN too short"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: new_pin
+                      min: 6
+                      max: 32
+        "429":
+          $ref: "#/components/responses/LockedOut"
+        "503":
+          description: The credentials write failed. Nothing changed; a first claim is released.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorStorageError"
+              examples:
+                storage_error:
+                  summary: Flash write failed
+                  value:
+                    error:
+                      code: storage_error
+  /api/v1/installer/limits:
+    get:
+      tags: [installer]
+      operationId: getInstallerLimits
+      summary: Read the installer maximum current
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The installer maximum currently accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerLimits"
+              examples:
+                commissioned:
+                  summary: Commissioned at 32000 mA
+                  value:
+                    max_current_ma: 32000
+                    saved: true
+                    apply_pending: false
+                not_commissioned:
+                  summary: Claimed, not commissioned yet
+                  value:
+                    max_current_ma: null
+                    saved: true
+                    apply_pending: false
+        "401":
+          description: "Scenario: Installer resource without a token. Also an expired, revoked or unknown token (Idle expiry, Logout)."
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/WWW-Authenticate"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorUnauthorized"
+              examples:
+                no_token:
+                  summary: "Scenarios: Installer resource without a token; Idle expiry; Logout"
+                  value:
+                    error:
+                      code: unauthorized
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+    put:
+      tags: [installer]
+      operationId: putInstallerLimits
+      summary: Store and apply the installer maximum current
+      description: |
+        Validates and stores the installer record, then applies it without a restart. Installer
+        PUTs are serialised, and the charger only ever receives the latest accepted value, so an
+        older value never lands after a newer one.
+
+        - **Applied within 1000 ms:** 200. A decrease is the next control frame.
+        - **Stored, not yet applied:** 504 `stored_apply_pending`. Nova keeps submitting the
+          latest accepted value; a restart applies the stored one. Re-read before retrying.
+        - **Write failed on a decrease** (below the value currently accepted and running, not
+          the stored one): applied anyway, 200 with `saved: false`, warning
+          `installer_config_not_saved` in the state, and the write is retried.
+        - **Write failed otherwise** (increase, equal value, commissioning): 503
+          `storage_error`, nothing changes.
+        - **Commissioning** (first PUT on a unit without an installer record): also sets the
+          permanent user limit to the new maximum. With a vehicle plugged in, charging starts
+          after the 60 s resume dwell.
+        - The value is min-combined with every other cap, including the controller's own
+          maximum.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InstallerLimitsUpdate"
+            examples:
+              lower:
+                summary: "Scenarios: Installer lowers the maximum through the API; Storage failure on a decrease; Two PUTs with a stalled core (second PUT)"
+                value:
+                  max_current_ma: 16000
+              commission:
+                summary: "Scenarios: Commissioning sets the running limit; Two PUTs with a stalled core (first PUT); Storage failure on an increase"
+                value:
+                  max_current_ma: 32000
+              above_unsaved_decrease:
+                summary: "Scenario: Failed write above an unsaved decrease"
+                value:
+                  max_current_ma: 24000
+              invalid_too_high:
+                summary: "Scenario: Invalid installer value (422)"
+                value:
+                  max_current_ma: 100000
+      responses:
+        "200":
+          description: Stored (or an unsaved decrease) and applied by the charger.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerLimits"
+              examples:
+                lowered:
+                  summary: "Scenarios: Installer lowers the maximum through the API; Two PUTs with a stalled core (second PUT)"
+                  value:
+                    max_current_ma: 16000
+                    saved: true
+                    apply_pending: false
+                commissioned:
+                  summary: "Scenario: Commissioning sets the running limit"
+                  value:
+                    max_current_ma: 32000
+                    saved: true
+                    apply_pending: false
+                unsaved_decrease:
+                  summary: "Scenarios: Storage failure on a decrease; Unsaved decrease while an older value is in flight"
+                  value:
+                    max_current_ma: 16000
+                    saved: false
+                    apply_pending: false
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: Outside 6000 to 80000 mA. Nothing stored or applied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidField"
+              examples:
+                invalid_value:
+                  summary: "Scenario: Invalid installer value"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: max_current_ma
+                      min: 6000
+                      max: 80000
+        "503":
+          description: The record write failed and the value is not a decrease. Running and stored values are unchanged.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorStorageError"
+              examples:
+                increase:
+                  summary: "Scenarios: Storage failure on an increase; Failed write above an unsaved decrease"
+                  value:
+                    error:
+                      code: storage_error
+        "504":
+          description: |
+            Stored, but the charger did not confirm within 1000 ms. Nova keeps submitting the
+            latest accepted value; superseded values are dropped. **Re-read
+            `GET /api/v1/installer/limits` and the state before retrying; never retry
+            automatically.**
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorStoredApplyPending"
+              examples:
+                stalled_core:
+                  summary: "Scenario: Two PUTs with a stalled core (first PUT)"
+                  value:
+                    error:
+                      code: stored_apply_pending
+  /api/v1/installer/system:
+    get:
+      tags: [installer]
+      operationId: getInstallerSystem
+      summary: Read the system settings
+      description: Secrets are reported only as set or not (`wifi_psk_set`).
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Stored system settings (they apply at the next restart).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerSystem"
+              examples:
+                configured:
+                  summary: Station mode configured
+                  value:
+                    nominal_voltage_mv: 230000
+                    hostname: nova-a1b2c3
+                    wifi_ssid: home
+                    wifi_psk_set: true
+                    sntp_server: pool.ntp.org
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+    put:
+      tags: [installer]
+      operationId: putInstallerSystem
+      summary: Store the system settings
+      description: |
+        Validates and stores the whole system record in one write. It applies at the next Nova
+        restart. `wifi_psk` absent keeps the stored password, `""` clears it, a string sets it.
+        The response never contains the password.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InstallerSystemUpdate"
+            examples:
+              keep_psk:
+                summary: "Scenario: Wi-Fi password kept (no wifi_psk field)"
+                value:
+                  nominal_voltage_mv: 230000
+                  hostname: nova-garage
+                  wifi_ssid: home
+                  sntp_server: pool.ntp.org
+              invalid_hostname:
+                summary: Upper-case host name (422)
+                value:
+                  nominal_voltage_mv: 230000
+                  hostname: Nova-Garage
+                  wifi_ssid: home
+                  sntp_server: pool.ntp.org
+      responses:
+        "200":
+          description: Stored. A restart is required to apply it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestartRequired"
+              examples:
+                kept:
+                  summary: "Scenario: Wi-Fi password kept"
+                  value:
+                    restart_required: true
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: A field is outside its range or format. Nothing stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidField"
+              examples:
+                hostname:
+                  summary: Upper-case host name
+                  value:
+                    error:
+                      code: invalid_field
+                      field: hostname
+                      min: 1
+                      max: 32
+                voltage:
+                  summary: Nominal voltage of 400000 mV
+                  value:
+                    error:
+                      code: invalid_field
+                      field: nominal_voltage_mv
+                      min: 100000
+                      max: 260000
+        "503":
+          description: The record write failed. Nothing changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorStorageError"
+              examples:
+                storage_error:
+                  summary: Flash write failed
+                  value:
+                    error:
+                      code: storage_error
+  /api/v1/installer/restart:
+    post:
+      tags: [installer]
+      operationId: restart
+      summary: Restart Nova
+      description: |
+        Nova answers, then restarts. Sessions and the lockout counter are lost; the controller
+        keeps running under its heartbeat fallback until Nova resynchronises.
+      security:
+        - bearerAuth: []
+      requestBody:
+        $ref: "#/components/requestBodies/Empty"
+      responses:
+        "202":
+          description: Restart scheduled after this response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Empty"
+              examples:
+                restarting:
+                  summary: Restart accepted
+                  value: {}
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+  /api/v1/installer/factory-reset:
+    post:
+      tags: [installer]
+      operationId: factoryReset
+      summary: Erase every setting and restart
+      description: |
+        Needs a session, `confirm: "factory-reset"` (otherwise 400) and the current PIN (a wrong
+        one is 401 `wrong_pin` and counts toward the lockout). Nova then pauses charging and
+        waits up to 10000 ms until the controller reports it is not charging, or the link is
+        down. If it does not, the answer is 503 `pause_not_confirmed` and nothing is erased.
+        Otherwise Nova answers 202, erases installer, user, system and credentials records in
+        that order, and restarts. Every session is revoked.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FactoryResetRequest"
+            examples:
+              confirmed:
+                summary: "Scenarios: Factory reset during a charge; Pause not confirmed"
+                value:
+                  confirm: factory-reset
+                  current_pin: "482916"
+              invalid_unconfirmed:
+                summary: "Scenario: Unconfirmed factory reset (400)"
+                value:
+                  current_pin: "482916"
+      responses:
+        "202":
+          description: Charging stopped (or link down); the erase and restart follow this response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Empty"
+              examples:
+                during_charge:
+                  summary: "Scenario: Factory reset during a charge"
+                  value: {}
+        "400":
+          description: "Malformed body or missing confirmation. Nothing erased."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidBody"
+              examples:
+                unconfirmed:
+                  summary: "Scenario: Unconfirmed factory reset"
+                  value:
+                    error:
+                      code: invalid_body
+        "401":
+          description: No valid session, or a wrong `current_pin` (counted).
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/WWW-Authenticate"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorUnauthorized"
+                  - $ref: "#/components/schemas/ErrorWrongPin"
+              examples:
+                wrong_pin:
+                  summary: Wrong current PIN
+                  value:
+                    error:
+                      code: wrong_pin
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/LockedOut"
+        "503":
+          description: The controller still reported charging 10000 ms after the pause. Nothing erased.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorPauseNotConfirmed"
+              examples:
+                not_confirmed:
+                  summary: "Scenario: Pause not confirmed"
+                  value:
+                    error:
+                      code: pause_not_confirmed
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: 32 lowercase hex digits (128 random bits)
+      description: |
+        Installer session token from `POST /api/v1/auth/login`, sent as
+        `Authorization: Bearer <token>`. Never a cookie. Plain HTTP in v1: a token sniffed on the
+        LAN is valid for at most 3600 s and cannot change the PIN or factory-reset without the
+        current PIN.
+  headers:
+    WWW-Authenticate:
+      description: Always `Bearer`.
+      schema:
+        type: string
+        const: Bearer
+    Retry-After:
+      description: Seconds before a PIN check is accepted again; equal to `retry_after_s`.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 900
+  requestBodies:
+    Empty:
+      required: true
+      description: An empty JSON object.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Empty"
+          examples:
+            empty:
+              summary: Empty object
+              value: {}
+  responses:
+    CommandAccepted:
+      description: |
+        Accepted: the intent is recorded and applied to the charger target. The controller state
+        confirms it later.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/CommandAccepted"
+          examples:
+            accepted:
+              summary: "Scenarios: User lowers the limit during a charge; Mode Off; User command without a token; Non-browser client"
+              value:
+                settings_rev: 8
+    InvalidBody:
+      description: Not JSON, an unknown or missing field, or a wrong type. Nothing applied.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorInvalidBody"
+          examples:
+            misspelled_field:
+              summary: "Scenario: Misspelled field"
+              value:
+                error:
+                  code: invalid_body
+    OriginRejected:
+      description: |
+        Host not allowed (not a device address, `<hostname>` or `<hostname>.local`, or with a
+        trailing dot), or an Origin other than `http://` + an allowed host. Nothing applied.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorOriginRejected"
+          examples:
+            rejected:
+              summary: "Scenarios: CSRF from another site; DNS rebinding; Host with a trailing dot"
+              value:
+                error:
+                  code: origin_rejected
+    BodyTooLarge:
+      description: Body over 1024 bytes. Nothing applied.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorBodyTooLarge"
+          examples:
+            oversized:
+              summary: "Scenario: Oversized body (2000 bytes)"
+              value:
+                error:
+                  code: body_too_large
+    UnsupportedMediaType:
+      description: Content-Type is not exactly `application/json` (optional `charset=utf-8`). Nothing applied.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorUnsupportedMediaType"
+          examples:
+            look_alike:
+              summary: "Scenario: Look-alike media type (`text/plain; application/json`)"
+              value:
+                error:
+                  code: unsupported_media_type
+    Unauthorized:
+      description: Missing, invalid, expired or revoked installer token.
+      headers:
+        WWW-Authenticate:
+          $ref: "#/components/headers/WWW-Authenticate"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorUnauthorized"
+          examples:
+            expired:
+              summary: "Scenarios: Idle expiry; Logout (token used afterwards)"
+              value:
+                error:
+                  code: unauthorized
+    PinUnavailable:
+      description: |
+        `pin_not_set`: the unit is unclaimed; set the first PIN with `POST /api/v1/auth/pin`.
+        `recovery_required`: the credentials are lost; only a physical flash erase recovers.
+      content:
+        application/json:
+          schema:
+            anyOf:
+              - $ref: "#/components/schemas/ErrorPinNotSet"
+              - $ref: "#/components/schemas/ErrorRecoveryRequired"
+          examples:
+            pin_not_set:
+              summary: Unclaimed unit
+              value:
+                error:
+                  code: pin_not_set
+            recovery_required:
+              summary: Credentials lost on a commissioned unit
+              value:
+                error:
+                  code: recovery_required
+    LockedOut:
+      description: PIN checks are locked, or another verification is running. No hash computed.
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/Retry-After"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorLockedOut"
+          examples:
+            fifth_wrong_pin:
+              summary: "Scenario: Fifth wrong PIN (next attempt, even with the correct PIN)"
+              value:
+                error:
+                  code: locked_out
+                  retry_after_s: 30
+            escalation:
+              summary: "Scenario: Escalation (wrong PIN just after the 30 s lock)"
+              value:
+                error:
+                  code: locked_out
+                  retry_after_s: 60
+            concurrent:
+              summary: "Scenario: Concurrent attempts (a verification is running)"
+              value:
+                error:
+                  code: locked_out
+                  retry_after_s: 1
+    Busy:
+      description: The charger command channel is full. Nothing applied; retrying is safe.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorBusy"
+          examples:
+            busy:
+              summary: Channel full
+              value:
+                error:
+                  code: busy
+    OutcomeUnknown:
+      description: |
+        The command was queued but the charger did not reply within 1000 ms. It may or may not
+        have been applied. **Re-read `GET /api/v1/state` before retrying; never retry
+        automatically** (a retried resume may hit `too_soon`, a retried pause may undo a resume
+        made meanwhile, a retried temporary limit restarts its duration).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorOutcomeUnknown"
+          examples:
+            stalled:
+              summary: "Scenario: Charger loop stalled"
+              value:
+                error:
+                  code: outcome_unknown
+  examples:
+    StateCharging:
+      summary: Charging at 15800 mA under a 16000 mA user limit
+      value:
+        seq: 42
+        link: up
+        status:
+          kind: charging
+          paused_by: null
+          fault_state: null
+        mode: normal
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          permitted_ma: 16000
+          binding: user
+        settings_rev: 7
+        closed_gates: []
+        requested:
+          kind: run
+          current_ma: 16000
+        measurements:
+          current_ma:
+            value: 15800
+            age_ms: 1200
+            stale: false
+          voltage_mv:
+            value: 231000
+            age_ms: 1200
+            stale: false
+          session_energy_wh:
+            value: 5320
+            age_ms: 4200
+            stale: false
+          temperature_ddegc:
+            value: 312
+            age_ms: 4200
+            stale: false
+          controller_capacity_ma:
+            value: 32000
+            age_ms: 21000
+            stale: false
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock:
+          state: synced
+          last_sync_age_s: 812
+        installer:
+          pin_status: claimed
+          commissioned: true
+        warnings: []
+    StateFresh:
+      summary: Fresh unit, unclaimed, not commissioned, no voltage reading yet
+      value:
+        seq: 3
+        link: up
+        status:
+          kind: disconnected
+          paused_by: null
+          fault_state: null
+        mode: normal
+        limits:
+          permanent_ma: 6000
+          temporary: null
+          user_limit_ma: 6000
+          installer_max_ma: 0
+          permitted_ma: 0
+          binding: installer
+        settings_rev: 0
+        closed_gates: [installer_config_invalid]
+        requested:
+          kind: pause
+          current_ma: null
+        measurements:
+          current_ma:
+            value: 0
+            age_ms: 800
+            stale: false
+          voltage_mv: null
+          session_energy_wh: null
+          temperature_ddegc: null
+          controller_capacity_ma:
+            value: 32000
+            age_ms: 800
+            stale: false
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock:
+          state: unset
+          last_sync_age_s: null
+        installer:
+          pin_status: unclaimed
+          commissioned: false
+        warnings: []
+    StateModeOff:
+      summary: Mode Off confirmed by the controller
+      value:
+        seq: 57
+        link: up
+        status:
+          kind: paused
+          paused_by: mode_off
+          fault_state: null
+        mode: "off"
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          permitted_ma: 16000
+          binding: user
+        settings_rev: 9
+        closed_gates: [mode_off]
+        requested:
+          kind: pause
+          current_ma: null
+        measurements:
+          current_ma:
+            value: 0
+            age_ms: 900
+            stale: false
+          voltage_mv:
+            value: 232000
+            age_ms: 900
+            stale: false
+          session_energy_wh:
+            value: 7810
+            age_ms: 3900
+            stale: false
+          temperature_ddegc:
+            value: 305
+            age_ms: 3900
+            stale: false
+          controller_capacity_ma:
+            value: 32000
+            age_ms: 40000
+            stale: false
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock:
+          state: synced
+          last_sync_age_s: 1500
+        installer:
+          pin_status: claimed
+          commissioned: true
+        warnings: []
+    StateClaimed:
+      summary: Claimed, not commissioned yet
+      value:
+        seq: 5
+        link: up
+        status:
+          kind: disconnected
+          paused_by: null
+          fault_state: null
+        mode: normal
+        limits:
+          permanent_ma: 6000
+          temporary: null
+          user_limit_ma: 6000
+          installer_max_ma: 0
+          permitted_ma: 0
+          binding: installer
+        settings_rev: 0
+        closed_gates: [installer_config_invalid]
+        requested:
+          kind: pause
+          current_ma: null
+        measurements:
+          current_ma:
+            value: 0
+            age_ms: 400
+            stale: false
+          voltage_mv:
+            value: 229000
+            age_ms: 400
+            stale: false
+          session_energy_wh: null
+          temperature_ddegc:
+            value: 214
+            age_ms: 2400
+            stale: false
+          controller_capacity_ma:
+            value: 32000
+            age_ms: 2400
+            stale: false
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock:
+          state: synced
+          last_sync_age_s: 12
+        installer:
+          pin_status: claimed
+          commissioned: false
+        warnings: []
+    StateUnsavedDecrease:
+      summary: Installer maximum lowered to 16000 mA, write failed, retrying
+      value:
+        seq: 80
+        link: up
+        status:
+          kind: charging
+          paused_by: null
+          fault_state: null
+        mode: normal
+        limits:
+          permanent_ma: 16000
+          temporary:
+            limit_ma: 10000
+            until_unix_s: 1796743800
+          user_limit_ma: 10000
+          installer_max_ma: 16000
+          permitted_ma: 10000
+          binding: user
+        settings_rev: 12
+        closed_gates: []
+        requested:
+          kind: run
+          current_ma: 10000
+        measurements:
+          current_ma:
+            value: 9900
+            age_ms: 700
+            stale: false
+          voltage_mv:
+            value: 230000
+            age_ms: 700
+            stale: false
+          session_energy_wh:
+            value: 1250
+            age_ms: 3700
+            stale: false
+          temperature_ddegc:
+            value: 298
+            age_ms: 3700
+            stale: false
+          controller_capacity_ma:
+            value: 32000
+            age_ms: 60000
+            stale: false
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 2
+        clock:
+          state: synced
+          last_sync_age_s: 300
+        installer:
+          pin_status: claimed
+          commissioned: true
+        warnings: [installer_config_not_saved, settings_not_saved]
+  schemas:
+    # ---------- shared enums and value types ----------
+    LinkStatus:
+      type: string
+      enum: [syncing, up, down, unsupported]
+      description: |
+        RAPI link to the controller. `syncing` before the first resync; `down` when the
+        controller stopped answering (it then runs under its 6 A heartbeat fallback);
+        `unsupported` when it refuses a mandatory read.
+    Mode:
+      type: string
+      enum: [normal, "off"]
+      description: Persistent mode. `off` = do not charge.
+    Gate:
+      type: string
+      enum: [mode_off, controller_fault, heartbeat_unavailable, unsupported_controller, installer_config_invalid, below_minimum]
+      description: A permission gate. Charging runs only when every gate is open.
+    CapSource:
+      type: string
+      enum: [comms_loss, cable, controller_max, installer, user]
+      description: |
+        Source of a current cap. `comms_loss` is the controller's heartbeat fallback while the
+        link is down; `controller_max` the controller's own maximum.
+    PinStatus:
+      type: string
+      enum: [unclaimed, claimed, recovery_required]
+    StateWarning:
+      type: string
+      enum: [installer_config_unreadable, installer_config_not_saved, user_settings_lost, settings_not_saved, system_config_unreadable, clock_jump]
+      description: |
+        Active warning, present while its condition holds.
+        - `installer_config_unreadable`: the installer record is unreadable; the
+          `installer_config_invalid` gate is closed.
+        - `installer_config_not_saved`: an accepted installer decrease is not stored yet.
+        - `user_settings_lost`: the user record was absent or unreadable on a commissioned
+          unit; Nova started in mode Off at 6000 mA.
+        - `settings_not_saved`: a user settings write failed and is being retried.
+        - `system_config_unreadable`: defaults are in use.
+        - `clock_jump`: a wall-clock step of more than 60 s happened since Nova started.
+    TemporaryLimit:
+      type: object
+      additionalProperties: false
+      required: [limit_ma, until_unix_s]
+      properties:
+        limit_ma:
+          type: integer
+          minimum: 6000
+          maximum: 80000
+        until_unix_s:
+          type: integer
+          minimum: 0
+          description: Wall-clock end (Unix seconds).
+    Measurement:
+      type: object
+      additionalProperties: false
+      required: [value, age_ms, stale]
+      description: One controller reading. The whole object is `null` when never observed.
+      properties:
+        value:
+          type: integer
+          description: In the unit of the field name that holds this object.
+        age_ms:
+          type: integer
+          minimum: 0
+          description: Time since the reading was received.
+        stale:
+          type: boolean
+          description: Older than its maximum age; not used for control.
+    NullableMeasurement:
+      oneOf:
+        - $ref: "#/components/schemas/Measurement"
+        - type: "null"
+    Status:
+      type: object
+      additionalProperties: false
+      required: [kind, paused_by, fault_state]
+      properties:
+        kind:
+          type: string
+          enum: [unknown, disconnected, connected, charging, paused, disabled, fault]
+          description: |
+            `unknown` before the first resync, while the link is down or when the state reading
+            is too old. `disabled` = controller disabled by someone else.
+        paused_by:
+          type: [string, "null"]
+          enum: [external, mode_off, user_pause, gate, null]
+          description: |
+            Set when `kind` is `paused`. `external`: the controller stopped on its own (button,
+            delay timer, another firmware) or was found asleep at Nova start; it stays paused
+            until a resume. The others are Nova's pauses.
+        fault_state:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 255
+          description: Controller state code (RAPI `$GS`) when `kind` is `fault`.
+    # ---------- state and info ----------
+    State:
+      type: object
+      additionalProperties: false
+      description: Canonical charger state (design D6). Serialised size ≤ 1536 bytes.
+      required: [seq, link, status, mode, limits, settings_rev, closed_gates, requested, measurements, resume_in_ms, button_owned, events_dropped, clock, installer, warnings]
+      properties:
+        seq:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Sequence number of the last charger event included in this state.
+        link:
+          $ref: "#/components/schemas/LinkStatus"
+        status:
+          $ref: "#/components/schemas/Status"
+        mode:
+          $ref: "#/components/schemas/Mode"
+        limits:
+          type: object
+          additionalProperties: false
+          required: [permanent_ma, temporary, user_limit_ma, installer_max_ma, permitted_ma, binding]
+          properties:
+            permanent_ma:
+              type: integer
+              minimum: 6000
+              maximum: 80000
+              description: Permanent user limit (setting).
+            temporary:
+              oneOf:
+                - $ref: "#/components/schemas/TemporaryLimit"
+                - type: "null"
+            user_limit_ma:
+              type: integer
+              minimum: 6000
+              maximum: 80000
+              description: |
+                User limit entering the cap resolver now: the temporary limit while it runs;
+                the lower of both while a restored temporary limit waits for a plausible clock.
+            installer_max_ma:
+              type: integer
+              minimum: 0
+              maximum: 80000
+              description: Installer maximum in force. 0 until commissioning, or when the record is unreadable (gate closed).
+            permitted_ma:
+              type: integer
+              minimum: 0
+              description: Minimum of every active cap; the value of the binding cap.
+            binding:
+              $ref: "#/components/schemas/CapSource"
+        settings_rev:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Change hint for the user settings. May restart from 0 after a Nova restart.
+        closed_gates:
+          type: array
+          maxItems: 6
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/Gate"
+        requested:
+          type: object
+          additionalProperties: false
+          required: [kind, current_ma]
+          description: What Nova asks the controller to do.
+          properties:
+            kind:
+              type: string
+              enum: [run, pause]
+            current_ma:
+              type: [integer, "null"]
+              minimum: 6000
+              description: Pilot current when `kind` is `run` (whole amperes, in mA); null for `pause`.
+        measurements:
+          type: object
+          additionalProperties: false
+          required: [current_ma, voltage_mv, session_energy_wh, temperature_ddegc, controller_capacity_ma]
+          properties:
+            current_ma:
+              $ref: "#/components/schemas/NullableMeasurement"
+            voltage_mv:
+              $ref: "#/components/schemas/NullableMeasurement"
+            session_energy_wh:
+              $ref: "#/components/schemas/NullableMeasurement"
+            temperature_ddegc:
+              $ref: "#/components/schemas/NullableMeasurement"
+            controller_capacity_ma:
+              $ref: "#/components/schemas/NullableMeasurement"
+        resume_in_ms:
+          type: [integer, "null"]
+          minimum: 0
+          description: |
+            Time until a pending resume is due (end of the resume dwell or of the 60000 ms
+            minimum off time); null when no resume is pending. Shown as a countdown.
+        button_owned:
+          type: boolean
+          description: Nova handles the controller's front button.
+        events_dropped:
+          type: integer
+          minimum: 0
+          description: Charger events lost to queue overflow since Nova started.
+        clock:
+          type: object
+          additionalProperties: false
+          required: [state, last_sync_age_s]
+          properties:
+            state:
+              type: string
+              enum: [unset, synced]
+            last_sync_age_s:
+              type: [integer, "null"]
+              minimum: 0
+              description: Null while unset.
+        installer:
+          type: object
+          additionalProperties: false
+          required: [pin_status, commissioned]
+          properties:
+            pin_status:
+              $ref: "#/components/schemas/PinStatus"
+            commissioned:
+              type: boolean
+              description: An installer record is present.
+        warnings:
+          type: array
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/StateWarning"
+    Info:
+      type: object
+      additionalProperties: false
+      required: [api_version, firmware_version, build, device_id, hostname]
+      properties:
+        api_version:
+          type: string
+          pattern: "^1\\.[0-9]+$"
+          description: "`1.<minor>`. A breaking change uses `/api/v2`."
+        firmware_version:
+          type: string
+          maxLength: 32
+        build:
+          type: string
+          maxLength: 48
+          description: Build identifier (date and source revision).
+        device_id:
+          type: string
+          pattern: "^[0-9a-f]{12}$"
+          description: Factory MAC address, lowercase hex. Stable across resets; use it as a unique id.
+        hostname:
+          type: string
+          maxLength: 32
+    # ---------- command requests and replies ----------
+    Empty:
+      type: object
+      additionalProperties: false
+      description: An empty JSON object.
+    ModeCommand:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode:
+          $ref: "#/components/schemas/Mode"
+    PermanentLimitCommand:
+      type: object
+      additionalProperties: false
+      required: [limit_ma]
+      properties:
+        limit_ma:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 6000 mA to the installer maximum; outside that, 422 `limit_out_of_range`.
+    TemporaryLimitCommand:
+      type: object
+      additionalProperties: false
+      required: [limit_ma, duration_s]
+      properties:
+        limit_ma:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 6000 mA to the installer maximum; outside that, 422 `limit_out_of_range`.
+        duration_s:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 60 to 86400 s; outside that, 422 `duration_out_of_range`.
+    CommandAccepted:
+      type: object
+      additionalProperties: false
+      required: [settings_rev]
+      properties:
+        settings_rev:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Settings revision after the command (unchanged for pause and resume).
+    # ---------- auth ----------
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [pin]
+      properties:
+        pin:
+          type: string
+          maxLength: 32
+    LoginResult:
+      type: object
+      additionalProperties: false
+      required: [token, idle_timeout_s, expires_in_s]
+      properties:
+        token:
+          type: string
+          pattern: "^[0-9a-f]{32}$"
+        idle_timeout_s:
+          type: integer
+          minimum: 1
+          description: The session ends after this long without use (600).
+        expires_in_s:
+          type: integer
+          minimum: 1
+          description: The session ends this long after login at the latest (3600).
+    PinRequest:
+      type: object
+      additionalProperties: false
+      required: [new_pin]
+      properties:
+        new_pin:
+          type: string
+          maxLength: 32
+          description: 6 to 32 printable ASCII characters; otherwise 422 `invalid_field`.
+        current_pin:
+          type: string
+          maxLength: 32
+          description: Required when the unit is claimed; ignored while unclaimed.
+    # ---------- installer ----------
+    InstallerLimits:
+      type: object
+      additionalProperties: false
+      required: [max_current_ma, saved, apply_pending]
+      properties:
+        max_current_ma:
+          type: [integer, "null"]
+          minimum: 6000
+          maximum: 80000
+          description: Latest accepted installer maximum; null before commissioning or when the record is unreadable.
+        saved:
+          type: boolean
+          description: False while an accepted decrease is not stored yet (the write is retried).
+        apply_pending:
+          type: boolean
+          description: The charger has not confirmed the latest accepted value yet.
+    InstallerLimitsUpdate:
+      type: object
+      additionalProperties: false
+      required: [max_current_ma]
+      properties:
+        max_current_ma:
+          type: integer
+          minimum: 6000
+          maximum: 80000
+          description: Outside this range (but within u32), 422 `invalid_field`.
+    InstallerSystem:
+      type: object
+      additionalProperties: false
+      required: [nominal_voltage_mv, hostname, wifi_ssid, wifi_psk_set, sntp_server]
+      properties:
+        nominal_voltage_mv:
+          type: integer
+          minimum: 100000
+          maximum: 260000
+        hostname:
+          type: string
+          maxLength: 32
+        wifi_ssid:
+          type: string
+          maxLength: 32
+          description: Empty = no station network.
+        wifi_psk_set:
+          type: boolean
+          description: A Wi-Fi password is stored. The password itself is never returned.
+        sntp_server:
+          type: string
+          maxLength: 64
+          description: Empty = SNTP off.
+    InstallerSystemUpdate:
+      type: object
+      additionalProperties: false
+      required: [nominal_voltage_mv, hostname, wifi_ssid, sntp_server]
+      description: |
+        Range and format violations of well-typed values are 422 `invalid_field`; a string over
+        its `maxLength` is 400. Lengths are UTF-8 bytes on the server.
+      properties:
+        nominal_voltage_mv:
+          type: integer
+          minimum: 100000
+          maximum: 260000
+        hostname:
+          type: string
+          maxLength: 32
+          pattern: "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+          description: One RFC 1123 label, lowercase, no dot. Applies at restart; becomes `<hostname>.local`.
+        wifi_ssid:
+          type: string
+          maxLength: 32
+          description: Empty = no station network.
+        wifi_psk:
+          type: string
+          maxLength: 63
+          pattern: "^([\\x20-\\x7e]{8,63})?$"
+          description: Absent = keep the stored password; "" = clear it; else 8 to 63 printable ASCII.
+        sntp_server:
+          type: string
+          maxLength: 64
+          description: Host name or IPv4 address; empty = SNTP off.
+    RestartRequired:
+      type: object
+      additionalProperties: false
+      required: [restart_required]
+      properties:
+        restart_required:
+          type: boolean
+          const: true
+    FactoryResetRequest:
+      type: object
+      additionalProperties: false
+      required: [confirm, current_pin]
+      properties:
+        confirm:
+          type: string
+          const: factory-reset
+        current_pin:
+          type: string
+          maxLength: 32
+    # ---------- WebSocket messages ----------
+    WsMessage:
+      description: |
+        A server-to-client WebSocket text frame on `/api/v1/events`. Examples, in order:
+        1. Scenarios "Client connects" and "Reconnect" (after a Nova restart): the first message
+           is a complete state, `resync: false`, whose `seq` is the last event sequence number.
+        2. Scenario "Slow client": after its queue overflowed, the client's next message is a
+           state with `resync: true`.
+        3–5. Scenario "Charger queue overflow": event 43, then event 46 (a gap: 44 and 45 were
+           dropped by the charger), then a state with `seq` 46 within 1000 ms.
+      oneOf:
+        - $ref: "#/components/schemas/WsState"
+        - $ref: "#/components/schemas/WsEvent"
+      examples:
+        - type: state
+          seq: 3
+          resync: false
+          state:
+            seq: 3
+            link: syncing
+            status:
+              kind: unknown
+              paused_by: null
+              fault_state: null
+            mode: normal
+            limits:
+              permanent_ma: 32000
+              temporary: null
+              user_limit_ma: 32000
+              installer_max_ma: 32000
+              permitted_ma: 32000
+              binding: installer
+            settings_rev: 0
+            closed_gates: [controller_fault]
+            requested:
+              kind: pause
+              current_ma: null
+            measurements:
+              current_ma: null
+              voltage_mv: null
+              session_energy_wh: null
+              temperature_ddegc: null
+              controller_capacity_ma: null
+            resume_in_ms: null
+            button_owned: false
+            events_dropped: 0
+            clock:
+              state: unset
+              last_sync_age_s: null
+            installer:
+              pin_status: claimed
+              commissioned: true
+            warnings: []
+        - type: state
+          seq: 61
+          resync: true
+          state:
+            seq: 61
+            link: up
+            status:
+              kind: charging
+              paused_by: null
+              fault_state: null
+            mode: normal
+            limits:
+              permanent_ma: 32000
+              temporary: null
+              user_limit_ma: 32000
+              installer_max_ma: 32000
+              permitted_ma: 32000
+              binding: installer
+            settings_rev: 0
+            closed_gates: []
+            requested:
+              kind: run
+              current_ma: 32000
+            measurements:
+              current_ma: null
+              voltage_mv: null
+              session_energy_wh: null
+              temperature_ddegc: null
+              controller_capacity_ma: null
+            resume_in_ms: null
+            button_owned: true
+            events_dropped: 0
+            clock:
+              state: synced
+              last_sync_age_s: 95
+            installer:
+              pin_status: claimed
+              commissioned: true
+            warnings: []
+        - type: event
+          seq: 43
+          age_ms: 5
+          event:
+            kind: status
+            status:
+              kind: connected
+              paused_by: null
+              fault_state: null
+        - type: event
+          seq: 46
+          age_ms: 2
+          event:
+            kind: status
+            status:
+              kind: charging
+              paused_by: null
+              fault_state: null
+        - type: state
+          seq: 46
+          resync: false
+          state:
+            seq: 46
+            link: up
+            status:
+              kind: charging
+              paused_by: null
+              fault_state: null
+            mode: normal
+            limits:
+              permanent_ma: 32000
+              temporary: null
+              user_limit_ma: 32000
+              installer_max_ma: 32000
+              permitted_ma: 32000
+              binding: installer
+            settings_rev: 0
+            closed_gates: []
+            requested:
+              kind: run
+              current_ma: 32000
+            measurements:
+              current_ma: null
+              voltage_mv: null
+              session_energy_wh: null
+              temperature_ddegc: null
+              controller_capacity_ma: null
+            resume_in_ms: null
+            button_owned: true
+            events_dropped: 2
+            clock:
+              state: synced
+              last_sync_age_s: 95
+            installer:
+              pin_status: claimed
+              commissioned: true
+            warnings: []
+    WsState:
+      type: object
+      additionalProperties: false
+      required: [type, seq, resync, state]
+      description: |
+        A complete state. Sent first on every connection, then on change (≤ 1 per 1000 ms, ≥ 1
+        per 30 s). `resync: true` follows a cleared client queue. `seq` equals `state.seq`.
+      properties:
+        type:
+          const: state
+        seq:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+        resync:
+          type: boolean
+        state:
+          $ref: "#/components/schemas/State"
+    WsEvent:
+      type: object
+      additionalProperties: false
+      required: [type, seq, age_ms, event]
+      description: One charger event. Serialised size ≤ 256 bytes.
+      properties:
+        type:
+          const: event
+        seq:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: One more than the previous event's; a gap means events were lost.
+        age_ms:
+          type: integer
+          minimum: 0
+          description: Time since the charger emitted the event.
+        event:
+          $ref: "#/components/schemas/Event"
+      examples:
+        - type: event
+          seq: 43
+          age_ms: 12
+          event:
+            kind: limit
+            permitted_ma: 10000
+            binding: user
+        - type: event
+          seq: 44
+          age_ms: 3
+          event:
+            kind: button
+            long_press: false
+            action: resume_refused_too_soon
+            gates: []
+    Event:
+      description: Charger event, discriminated by `kind`. New kinds may be added within v1.
+      oneOf:
+        - $ref: "#/components/schemas/EventStatus"
+        - $ref: "#/components/schemas/EventLimit"
+        - $ref: "#/components/schemas/EventGates"
+        - $ref: "#/components/schemas/EventSettings"
+        - $ref: "#/components/schemas/EventLink"
+        - $ref: "#/components/schemas/EventControllerRebooted"
+        - $ref: "#/components/schemas/EventHeartbeatMissed"
+        - $ref: "#/components/schemas/EventControllerFault"
+        - $ref: "#/components/schemas/EventButton"
+        - $ref: "#/components/schemas/EventWarning"
+    EventStatus:
+      type: object
+      additionalProperties: false
+      required: [kind, status]
+      properties:
+        kind:
+          const: status
+        status:
+          $ref: "#/components/schemas/Status"
+    EventLimit:
+      type: object
+      additionalProperties: false
+      required: [kind, permitted_ma, binding]
+      properties:
+        kind:
+          const: limit
+        permitted_ma:
+          type: integer
+          minimum: 0
+        binding:
+          $ref: "#/components/schemas/CapSource"
+    EventGates:
+      type: object
+      additionalProperties: false
+      required: [kind, closed_gates]
+      properties:
+        kind:
+          const: gates
+        closed_gates:
+          type: array
+          maxItems: 6
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/Gate"
+    EventSettings:
+      type: object
+      additionalProperties: false
+      required: [kind, mode, permanent_ma, temporary]
+      properties:
+        kind:
+          const: settings
+        mode:
+          $ref: "#/components/schemas/Mode"
+        permanent_ma:
+          type: integer
+          minimum: 6000
+          maximum: 80000
+        temporary:
+          oneOf:
+            - $ref: "#/components/schemas/TemporaryLimit"
+            - type: "null"
+    EventLink:
+      type: object
+      additionalProperties: false
+      required: [kind, link]
+      properties:
+        kind:
+          const: link
+        link:
+          $ref: "#/components/schemas/LinkStatus"
+    EventControllerRebooted:
+      type: object
+      additionalProperties: false
+      required: [kind, lost_notice]
+      properties:
+        kind:
+          const: controller_rebooted
+        lost_notice:
+          type: boolean
+          description: The reboot was detected without its boot notice.
+    EventHeartbeatMissed:
+      type: object
+      additionalProperties: false
+      required: [kind, while_away]
+      properties:
+        kind:
+          const: heartbeat_missed
+        while_away:
+          type: boolean
+          description: The controller missed Nova's heartbeat while Nova was away (restart).
+    EventControllerFault:
+      type: object
+      additionalProperties: false
+      required: [kind, fault, code]
+      properties:
+        kind:
+          const: controller_fault
+        fault:
+          type: string
+          enum: [post_failed, state]
+          description: "`post_failed`: power-on self-test failure, `code` is the postcode; `state`: a fault state was entered, `code` is the state."
+        code:
+          type: integer
+          minimum: 0
+          maximum: 255
+    EventButton:
+      type: object
+      additionalProperties: false
+      required: [kind, long_press, action, gates]
+      properties:
+        kind:
+          const: button
+        long_press:
+          type: boolean
+        action:
+          type: string
+          enum: [paused, resumed, resume_refused, resume_refused_too_soon, ignored_mode_off, reported]
+        gates:
+          type: array
+          maxItems: 6
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/Gate"
+          description: Closed gates for `resume_refused`; empty otherwise.
+    EventWarning:
+      type: object
+      additionalProperties: false
+      required: [kind, warning, check]
+      properties:
+        kind:
+          const: warning
+        warning:
+          type: string
+          enum: [safety_check_disabled, untested_controller, target_stale, boot_lock_refused, settings_clamped, button_not_owned]
+        check:
+          type: [string, "null"]
+          enum: [diode, vent, ground, stuck_relay, gfi_self_test, temperature, over_current, boot_lock, null]
+          description: The disabled check for `safety_check_disabled`; null otherwise.
+    # ---------- errors (D4) ----------
+    Error:
+      description: |
+        Every error body. `error.code` selects the variant. Error unions use `anyOf` only
+        because linters cannot see a discriminator nested in `error`; the codes are distinct
+        constants, so exactly one variant matches.
+      anyOf:
+        - $ref: "#/components/schemas/ErrorInvalidBody"
+        - $ref: "#/components/schemas/ErrorNotFound"
+        - $ref: "#/components/schemas/ErrorMethodNotAllowed"
+        - $ref: "#/components/schemas/ErrorBodyTooLarge"
+        - $ref: "#/components/schemas/ErrorUnsupportedMediaType"
+        - $ref: "#/components/schemas/ErrorOriginRejected"
+        - $ref: "#/components/schemas/ErrorUnauthorized"
+        - $ref: "#/components/schemas/ErrorWrongPin"
+        - $ref: "#/components/schemas/ErrorPinNotSet"
+        - $ref: "#/components/schemas/ErrorPinAlreadySet"
+        - $ref: "#/components/schemas/ErrorRecoveryRequired"
+        - $ref: "#/components/schemas/ErrorLockedOut"
+        - $ref: "#/components/schemas/ErrorLimitOutOfRange"
+        - $ref: "#/components/schemas/ErrorDurationOutOfRange"
+        - $ref: "#/components/schemas/ErrorInvalidField"
+        - $ref: "#/components/schemas/ErrorClockNotSet"
+        - $ref: "#/components/schemas/ErrorModeOff"
+        - $ref: "#/components/schemas/ErrorGateClosed"
+        - $ref: "#/components/schemas/ErrorControllerDisabled"
+        - $ref: "#/components/schemas/ErrorTooSoon"
+        - $ref: "#/components/schemas/ErrorBusy"
+        - $ref: "#/components/schemas/ErrorOutcomeUnknown"
+        - $ref: "#/components/schemas/ErrorStoredApplyPending"
+        - $ref: "#/components/schemas/ErrorStorageError"
+        - $ref: "#/components/schemas/ErrorPauseNotConfirmed"
+        - $ref: "#/components/schemas/ErrorTooManyClients"
+        - $ref: "#/components/schemas/ErrorUpgradeRequired"
+    ErrorInvalidBody:
+      description: 400. Not JSON, unknown or missing field, wrong type, unconfirmed factory reset.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: invalid_body
+    ErrorNotFound:
+      description: 404. Unknown path.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: not_found
+    ErrorMethodNotAllowed:
+      description: 405. Known path, wrong method.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: method_not_allowed
+    ErrorBodyTooLarge:
+      description: 413. Body over 1024 bytes.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: body_too_large
+    ErrorUnsupportedMediaType:
+      description: 415. Write without the exact `application/json` media type.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: unsupported_media_type
+    ErrorOriginRejected:
+      description: 403. Host or Origin rejected.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: origin_rejected
+    ErrorUnauthorized:
+      description: 401. Missing, invalid, expired or revoked token.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: unauthorized
+    ErrorWrongPin:
+      description: 401. Wrong PIN; counts toward the lockout.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: wrong_pin
+    ErrorPinNotSet:
+      description: 409. The unit is unclaimed.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: pin_not_set
+    ErrorPinAlreadySet:
+      description: 409. The unit is already claimed (or a claim is being written).
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: pin_already_set
+    ErrorRecoveryRequired:
+      description: 409. Credentials lost on a commissioned unit; physical recovery only.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: recovery_required
+    ErrorLockedOut:
+      description: 429, with `Retry-After`. PIN checks locked or a verification running.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, retry_after_s]
+          properties:
+            code:
+              const: locked_out
+            retry_after_s:
+              type: integer
+              minimum: 1
+              maximum: 900
+    ErrorLimitOutOfRange:
+      description: 422. Current limit outside its bounds.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, min_ma, max_ma]
+          properties:
+            code:
+              const: limit_out_of_range
+            min_ma:
+              type: integer
+              minimum: 0
+            max_ma:
+              type: integer
+              minimum: 0
+    ErrorDurationOutOfRange:
+      description: 422. Duration outside its bounds.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, min_s, max_s]
+          properties:
+            code:
+              const: duration_out_of_range
+            min_s:
+              type: integer
+              minimum: 0
+            max_s:
+              type: integer
+              minimum: 0
+    ErrorInvalidField:
+      description: |
+        422. A configuration value outside its range or format. `min` and `max` are the value
+        bounds for integers and the length bounds for strings; absent when the field has none.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, field]
+          properties:
+            code:
+              const: invalid_field
+            field:
+              type: string
+              maxLength: 32
+              description: Request field name.
+            min:
+              type: integer
+            max:
+              type: integer
+    ErrorClockNotSet:
+      description: 409. The wall clock is not set.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: clock_not_set
+    ErrorModeOff:
+      description: 409. Mode is Off.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: mode_off
+    ErrorGateClosed:
+      description: 409. Gates are closed.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, gates]
+          properties:
+            code:
+              const: gate_closed
+            gates:
+              type: array
+              minItems: 1
+              maxItems: 6
+              uniqueItems: true
+              items:
+                $ref: "#/components/schemas/Gate"
+    ErrorControllerDisabled:
+      description: 409. The controller was disabled by someone else.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: controller_disabled
+    ErrorTooSoon:
+      description: 409. Within 60000 ms of Nova's last pause.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, retry_after_s]
+          properties:
+            code:
+              const: too_soon
+            retry_after_s:
+              type: integer
+              minimum: 1
+              maximum: 60
+    ErrorBusy:
+      description: 503. Charger channel full; nothing applied.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: busy
+    ErrorOutcomeUnknown:
+      description: 504. Queued, no reply within 1000 ms. Re-read the state before any retry.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: outcome_unknown
+    ErrorStoredApplyPending:
+      description: 504. Installer maximum stored, charger not yet confirmed.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: stored_apply_pending
+    ErrorStorageError:
+      description: 503. Storage write failed; nothing applied.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: storage_error
+    ErrorPauseNotConfirmed:
+      description: 503. Factory reset pause not confirmed; nothing erased.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: pause_not_confirmed
+    ErrorTooManyClients:
+      description: 503. Three WebSocket clients already connected.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: too_many_clients
+    ErrorUpgradeRequired:
+      description: 426. `/api/v1/events` without a WebSocket upgrade.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: upgrade_required

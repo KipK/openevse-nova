@@ -51,7 +51,7 @@
 | Method, path | Level | Maps to | Success |
 |---|---|---|---|
 | GET `/api/v1/state` | user | `ChargerState` + config/clock/PIN status | 200 |
-| GET `/api/v1/info` | user | firmware version, build, device id, hostname, `api_version` | 200 |
+| GET `/api/v1/info` | user | firmware version, build, device id (factory MAC, 12 hex digits), hostname, `api_version` | 200 |
 | POST `/api/v1/commands/mode` `{mode}` | user | `SetMode` | 200 `{settings_rev}` |
 | POST `/api/v1/commands/permanent-limit` `{limit_ma}` | user | `SetPermanentLimit` | 200 |
 | POST `/api/v1/commands/temporary-limit` `{limit_ma, duration_s}` | user | `SetTemporaryLimit` | 200 |
@@ -60,12 +60,12 @@
 | POST `/api/v1/commands/resume` `{}` | user | `Resume` | 200 |
 | GET `/api/v1/events` (WebSocket) | user | D7 | 101 |
 | POST `/api/v1/auth/login` `{pin}` | none | D11 | 200 `{token, idle_timeout_s, expires_in_s}` |
-| POST `/api/v1/auth/logout` `{}` | installer | revoke the session | 200 |
-| POST `/api/v1/auth/pin` `{new_pin, current_pin?}` | none if unclaimed, else installer | D12 | 200 |
-| GET / PUT `/api/v1/installer/limits` `{max_current_ma}` | installer | `installer` record → `set_installer_max` in place | 200 |
+| POST `/api/v1/auth/logout` `{}` | installer | revoke the session | 200 `{}` |
+| POST `/api/v1/auth/pin` `{new_pin, current_pin?}` | none if unclaimed, else installer | D12 | 200 `{}` |
+| GET / PUT `/api/v1/installer/limits` `{max_current_ma}` | installer | `installer` record → `set_installer_max` in place | 200 `{max_current_ma, saved, apply_pending}` |
 | GET / PUT `/api/v1/installer/system` `{nominal_voltage_mv, hostname, wifi_ssid, wifi_psk?, sntp_server}` | installer | `system` record, applied at restart | 200 `{restart_required: true}` |
-| POST `/api/v1/installer/restart` `{}` | installer | restart after the response | 202 |
-| POST `/api/v1/installer/factory-reset` `{confirm: "factory-reset", current_pin}` | installer | pause flow, then `config` erase, restart | 202 |
+| POST `/api/v1/installer/restart` `{}` | installer | restart after the response | 202 `{}` |
+| POST `/api/v1/installer/factory-reset` `{confirm: "factory-reset", current_pin}` | installer | pause flow, then `config` erase, restart | 202 `{}` |
 
 - Commands map 1:1 to `Command`. A POST always carries a JSON object, even `{}`.
 - Review item 7: **one resource = one record = one atomic write.**
@@ -101,13 +101,14 @@ Body: `{"error": {"code": "<snake_case>", ...params}}`. There is no human messag
 
 | Cause | Status | Code, params |
 |---|---|---|
-| `LimitOutOfRange`, `DurationOutOfRange`, config validation | 422 | `limit_out_of_range {min_ma, max_ma}`, `duration_out_of_range {min_s, max_s}`, `invalid_field {field, min, max}` |
+| `LimitOutOfRange`, `DurationOutOfRange`, config validation | 422 | `limit_out_of_range {min_ma, max_ma}`, `duration_out_of_range {min_s, max_s}`, `invalid_field {field, min?, max?}` (value bounds for integers, length bounds for strings, absent when none) |
 | `ClockNotSet`, `ModeOff`, `GateClosed`, `ControllerDisabled`, `TooSoon` | 409 | `clock_not_set`, `mode_off`, `gate_closed {gates}`, `controller_disabled`, `too_soon {retry_after_s}` |
 | malformed JSON, unknown field, wrong type, unconfirmed reset | 400 | `invalid_body` |
 | unknown path / wrong method | 404 / 405 | `not_found` / `method_not_allowed` |
+| `/api/v1/events` without a WebSocket upgrade | 426 | `upgrade_required` |
 | body > 1024 B / media type not `application/json` | 413 / 415 | `body_too_large` / `unsupported_media_type` |
 | Host or Origin rejected | 403 | `origin_rejected` |
-| missing, invalid or expired token | 401 | `unauthorized` |
+| missing, invalid or expired token | 401 + `WWW-Authenticate: Bearer` | `unauthorized` |
 | wrong PIN | 401 | `wrong_pin` |
 | PIN state conflicts | 409 | `pin_not_set`, `pin_already_set`, `recovery_required` |
 | lockout or a verification in progress | 429 + `Retry-After` | `locked_out {retry_after_s}` |
@@ -123,21 +124,21 @@ Body: `{"error": {"code": "<snake_case>", ...params}}`. There is no human messag
 ### D5. JSON conventions and versioning
 - snake_case names. Integers in base units with a suffix in the name (`_ma`, `_mv`, `_w`, `_wh`, `_s`, `_ms`, `_ddegc`); no floats. Enums are lowercase strings. Unknown values are `null`.
 - Monotonic times become `age_ms`; wall times are `_unix_s`.
-- Requests are strict: unknown fields are refused. Responses within v1 only grow: new optional fields, endpoints and enum values. Clients ignore unknown fields and treat unknown enum values as "unknown".
+- Requests are strict: unknown fields are refused. 400 vs 422: a missing field, a wrong JSON type, an integer outside u32 and a string over its `maxLength` (the fixed DTO buffer) are 400 `invalid_body`; a well-typed value outside its range or format is 422 with the bounds. Responses within v1 only grow: new optional fields, endpoints and enum values. Clients ignore unknown fields and treat unknown enum values as "unknown".
 - `info.api_version` is `1.<minor>`. A breaking change means `/api/v2`.
 
 ### D6. State document
 Top-level fields:
 - `seq`, `link`, `status { kind, paused_by, fault_state }`, `mode`;
-- `limits { permanent_ma, temporary { limit_ma, until_unix_s } | null, installer_max_ma, permitted_ma, binding }`;
-- `settings_rev`, `closed_gates [..]`, `requested { kind, current_ma }`;
+- `limits { permanent_ma, temporary { limit_ma, until_unix_s } | null, user_limit_ma, installer_max_ma, permitted_ma, binding }` (`user_limit_ma`: the user limit entering the resolver now);
+- `settings_rev`, `closed_gates [..]`, `requested { kind, current_ma }` (`current_ma` null for a pause);
 - `measurements { current_ma, voltage_mv, session_energy_wh, temperature_ddegc, controller_capacity_ma }`, each `{ value, age_ms, stale } | null`;
 - `resume_in_ms` (dwell or minimum off time), `button_owned`, `events_dropped`;
 - `clock { state, last_sync_age_s }`;
 - `installer { pin_status: unclaimed|claimed|recovery_required, commissioned }`;
 - `warnings [codes]`.
 
-The field list is finalised in `api/openapi.yaml` (task 1.1). `warnings` carries config and clock warnings until the charger exposes warning levels (follow-up).
+The field list is finalised in `api/openapi.yaml` (task 1.1), including the `warnings` codes: `installer_config_unreadable`, `installer_config_not_saved`, `user_settings_lost`, `settings_not_saved`, `system_config_unreadable`, `clock_jump` (a step > 60 s since Nova started). `warnings` carries config and clock warnings until the charger exposes warning levels (follow-up).
 
 ### D7. WebSocket `/api/v1/events`
 - Messages go from server to client, as JSON text frames:
@@ -153,7 +154,7 @@ The field list is finalised in `api/openapi.yaml` (task 1.1). `warnings` carries
 
 ### D8. Limits
 - Body ≤ 1024 B.
-- Path ≤ 64 B, Host ≤ 64 B, Origin ≤ 128 B, Authorization ≤ 80 B.
+- Path ≤ 64 B, Host ≤ 64 B, Origin ≤ 128 B, Authorization ≤ 80 B. A Host or Origin over its bound is 403, an Authorization over its bound 401.
 - ≤ 4 concurrent HTTP connections, ≤ 3 WS clients, 5 s request read timeout (firmware).
 - Relay cycling is bounded in the core (charge-control D11: no `$FE` within 60000 ms of a `$FS`, any path), not by an API rate limit, because the button and future MQTT would bypass an API rate limit. Flash wear is bounded by `m1-config` D6.
 
@@ -190,12 +191,12 @@ The field list is finalised in `api/openapi.yaml` (task 1.1). `warnings` carries
   - Documented limits:
     - a LAN attacker sending one wrong PIN every 900 s keeps the installer locked out indefinitely, and physical recovery is then the only way in;
     - a Nova restart, including a power cycle, clears the counter. A remote attacker cannot restart Nova without a session; a power cycle needs physical access, which already allows recovery.
-- **PIN change and factory reset** need a session plus `current_pin`, which counts toward the lockout.
+- **PIN change and factory reset** need a session plus `current_pin`, which counts toward the lockout. A PIN that cannot be valid (wrong length or characters, ≤ 32 bytes) is a wrong PIN and counts; one over 32 bytes is 400 and does not.
 - **PIN status `recovery_required`** (`m1-config` D4): login and `/auth/pin` answer 409 `recovery_required`, and the UI explains the USB erase.
 
 ### D12. First PIN
 - While unclaimed:
-  - `POST /auth/pin {new_pin}` sets the first PIN without a session (trust on first use, owner Q2);
+  - `POST /auth/pin {new_pin}` sets the first PIN without a session (trust on first use, owner Q2); `current_pin` is ignored. Once claimed, a change without `current_pin` is 400;
   - installer routes answer 409 `pin_not_set`.
 - **The claim is serialised:** from the moment a first-PIN request is accepted for writing, the unit counts as claimed. A concurrent or later claim gets 409 `pin_already_set`. If the write fails, the claim is released and the request gets 503.
 - Once claimed, `/auth/pin` without a session gets 401.

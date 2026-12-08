@@ -1,0 +1,8 @@
+# Lint configuration for api/check.sh. Every recommended warning is an error.
+# Example validity is checked by check.py instead (it also asserts that `invalid_*`
+# request examples are rejected, which Redocly cannot express).
+extends:
+  - recommended-strict
+rules:
+  no-invalid-media-type-examples: off
+  no-invalid-schema-examples: off

@@ -1,0 +1,11 @@
+# Problems Redocly reports that are intended. Keep this list minimal and justified.
+openapi.yaml:
+  # The WebSocket upgrade answers 101, not 2xx (RFC 6455).
+  operation-2xx-response:
+    - '#/paths/~1api~1v1~1events/get/responses'
+  # WsMessage is referenced from the `x-websocket-message` extension (OpenAPI has no
+  # WebSocket messages), and Error is the union of every D4 body (404/405 have no operation).
+  # Both are sample targets for check.sh (`WsMessage__*.json`, `Error__*.json`).
+  no-unused-components:
+    - '#/components/schemas/WsMessage'
+    - '#/components/schemas/Error'
