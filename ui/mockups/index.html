@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpenEVSE Nova - UI mockups</title>
+<title>OpenEVSE Nova - UI mockups v2</title>
 <!-- MOCKUP ONLY. Self-contained: no external request, system fonts, inline SVG, vanilla JS for the toggles.
      Everything between "MOCK CONTROLS" markers is scaffolding and is not part of the product UI. -->
 <style>
@@ -101,67 +101,129 @@ dialog::backdrop{background:rgb(0 0 0/.55)}
 .toasts{position:absolute;left:var(--s3);right:var(--s3);bottom:76px;display:flex;flex-direction:column;gap:var(--s2);pointer-events:none;z-index:5}
 .toasts .banner{pointer-events:auto;background:var(--surface);box-shadow:0 6px 20px rgb(0 0 0/.25)}
 
-/* ===== 4. App shell: container queries so the phone frame and the real viewport behave the same ===== */
-.stage{flex:1;min-height:0;display:flex;justify-content:center;align-items:stretch;padding:0}
-.stage.phone{padding:var(--s3);background:var(--sunken)}
-.stage.phone .app{width:390px;max-height:844px;border-radius:26px;border:2px solid var(--border);overflow:hidden;align-self:center;height:100%}
-.app{position:relative;width:100%;height:100%;container-type:inline-size;background:var(--bg)}
-.shell{height:100%;display:grid;grid-template-rows:auto auto 1fr auto;grid-template-areas:"head" "ban" "main" "nav"}
+/* ===== 3b. v2 components ===== */
+.tile{display:flex;align-items:center;gap:var(--s3);min-height:60px;padding:var(--s2) var(--s3);border:1.5px solid var(--border);border-radius:var(--r-m);background:var(--surface);text-align:left;cursor:pointer;min-width:0}
+.tile>div{min-width:0;flex:1} .tile .k{font-size:var(--fs-xs);color:var(--muted);font-weight:650} .tile .v{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.opt{display:flex;align-items:center;gap:var(--s3);width:100%;min-height:60px;padding:var(--s2) var(--s3);border:1.5px solid var(--border);border-radius:var(--r-m);background:var(--surface);text-align:left;cursor:pointer}
+.opt[aria-checked=true]{border-color:var(--accent);box-shadow:0 0 0 1.5px var(--accent) inset}
+.opt:disabled{opacity:.6;cursor:not-allowed}
+.opt>div{flex:1;min-width:0} .opt .d{font-size:var(--fs-xs);color:var(--muted)}
+.strip{display:flex;align-items:center;gap:var(--s2);min-height:44px;width:100%;padding:0 var(--s3);border-radius:var(--r-s);border:1px solid currentColor;font-size:var(--fs-s);font-weight:650;text-align:left;cursor:pointer;background:transparent}
+.strip span.t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.strip.warn{background:var(--warn-bg);color:var(--warn)} .strip.danger{background:var(--danger-bg);color:var(--danger)} .strip.info{background:var(--info-bg);color:var(--info)}
+.scrim{position:absolute;inset:0;background:rgb(0 0 0/.5);z-index:10;display:flex;align-items:flex-end;justify-content:center}
+.sheet{width:100%;max-width:560px;max-height:92%;overflow:auto;background:var(--surface);border-radius:22px 22px 0 0;padding:var(--s4);display:flex;flex-direction:column;gap:var(--s3);box-shadow:0 -8px 30px rgb(0 0 0/.3)}
+.sheet>header{display:flex;align-items:center;justify-content:space-between}
+.grab{width:40px;height:4px;border-radius:2px;background:var(--border);margin:-6px auto 0}
+.lim-row{display:flex;align-items:center;justify-content:space-between;gap:var(--s3)}
+.iconbtn.lg{width:56px;height:56px;font-size:1.5rem}
+.row-between{display:flex;align-items:center;justify-content:space-between;gap:var(--s3);flex-wrap:wrap}
+.srow{display:flex;align-items:center;gap:var(--s3);min-height:56px;padding:0 var(--s4);width:100%;border:0;border-bottom:1px solid var(--line);background:var(--surface);text-align:left;cursor:pointer;color:var(--text)}
+.srow:last-child{border-bottom:0}
+.srow[aria-current=page]{background:var(--info-bg);box-shadow:inset 4px 0 0 var(--accent)}
+.srow .grow{flex:1;min-width:0} .srow .d{font-size:var(--fs-xs);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.srow.dev{min-height:44px;font-size:var(--fs-s);color:var(--muted)}
+.sgrp{font-size:var(--fs-xs);font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);padding:var(--s4) var(--s4) var(--s2)}
+.slistbox{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-m);overflow:hidden}
+.subhead{display:flex;align-items:center;gap:var(--s2)} .subhead h2{flex:1}
+.netrow{display:flex;align-items:center;gap:var(--s3);min-height:56px;padding:0 var(--s3);width:100%;border:0;border-bottom:1px solid var(--line);background:transparent;text-align:left;cursor:pointer;color:var(--text)}
+.netrow:last-child{border-bottom:0} .netrow[aria-pressed=true]{background:var(--info-bg)}
+.netrow .grow{flex:1;min-width:0} .netrow .grow b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bars{width:24px;height:24px;flex:none} .bars rect{fill:currentColor} .bars rect.off{opacity:.25}
+.spin{width:44px;height:44px;border-radius:50%;border:4px solid var(--line);border-top-color:var(--accent);animation:spin 1s linear infinite;margin:var(--s4) auto}
+@keyframes spin{to{transform:rotate(360deg)}}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:var(--fs-xs)}
+.log{background:var(--sunken);border-radius:var(--r-s);padding:var(--s2) var(--s3);max-height:180px;overflow:auto;white-space:pre-wrap;word-break:break-all;line-height:1.5}
+.m2note{border-style:dashed}
+.fields{display:grid;gap:var(--s3)}
+.wiz{max-width:480px;margin:0 auto;width:100%;height:100%;display:flex;flex-direction:column;gap:var(--s3);overflow:auto}
+.wiz .grow{flex:1;min-height:0}
+.wiz .foot{display:flex;flex-direction:column;gap:var(--s2)}
+.sw{display:flex;align-items:center;gap:var(--s3);min-height:44px}
+.sw input{width:24px;height:24px;accent-color:var(--accent)}
+
+/* ===== 4. App shell. Container queries (size) so the phone frame and the real viewport behave alike ===== */
+.stage{flex:1;min-height:0;display:flex;justify-content:center;align-items:stretch;overflow:auto}
+.stage.phone{padding:var(--s3);background:var(--sunken);align-items:flex-start}
+.stage.phone .app{width:var(--pw);height:var(--ph);flex:none;border-radius:26px;border:2px solid var(--border);margin:auto}
+.app{position:relative;width:100%;height:100%;container-type:size;background:var(--bg);overflow:hidden}
+.shell{height:100%;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr);grid-template-areas:"head" "ban" "main" "nav"}
 .head{grid-area:head;display:flex;align-items:center;gap:var(--s2);padding:var(--s2) var(--s4);background:var(--surface);border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:var(--s2);font-weight:750;flex:1;min-width:0}
-.brand small{font-weight:500;color:var(--muted)}
 .brand span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.head .seg{padding:2px} .head .seg span{min-height:40px;padding:0 10px}
-.iconbtn{width:44px;height:44px;border-radius:var(--r-s);border:1.5px solid var(--border);background:var(--surface);display:grid;place-items:center;cursor:pointer}
-#banners{grid-area:ban;display:flex;flex-direction:column;gap:var(--s2);padding:0 var(--s4)}
-#banners:not(:empty){padding-top:var(--s3)}
-main{grid-area:main;overflow:auto;padding:var(--s4);display:flex;flex-direction:column;gap:var(--s4)}
-.view{display:flex;flex-direction:column;gap:var(--s4);width:100%;max-width:680px;margin:0 auto}
-.tabbar{grid-area:nav;display:flex;background:var(--surface);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
-.tabbar button{flex:1;min-height:60px;border:0;background:transparent;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:var(--fs-xs);font-weight:650;color:var(--muted);cursor:pointer}
+.brand small{font-weight:500;color:var(--muted)}
+.head .seg{padding:2px;border:0;margin:0;min-width:0} .head .seg span{min-height:40px;padding:0 10px}
+.iconbtn{width:44px;height:44px;border-radius:var(--r-s);border:1.5px solid var(--border);background:var(--surface);display:grid;place-items:center;cursor:pointer;flex:none}
+#banners{grid-area:ban;padding:0 var(--s4)} #banners:not(:empty){padding-top:var(--s2)}
+main{grid-area:main;min-height:0;min-width:0;overflow:auto;padding:var(--s3) var(--s4)}
+main.fixed{overflow:hidden}
+.tabbar{grid-area:nav;display:flex;background:var(--surface);border-top:1px solid var(--line)}
+.tabbar button{flex:1;min-height:56px;border:0;background:transparent;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:var(--fs-xs);font-weight:650;color:var(--muted);cursor:pointer}
 .tabbar button[aria-current=page]{color:var(--accent);box-shadow:inset 0 3px 0 var(--accent)}
-.grid{display:grid;gap:var(--s4);grid-template-columns:minmax(0,1fr)} .col{display:flex;flex-direction:column;gap:var(--s4);min-width:0}
-.view,main,.card{min-width:0}
-.seg.wrap{flex-wrap:wrap} .seg.wrap label{flex:1 1 calc(50% - 4px)}
-.sub{display:flex;gap:var(--s2);overflow-x:auto}
-.sub button{flex:1;min-height:44px;padding:0 var(--s3);border:1.5px solid var(--border);border-radius:99px;background:var(--surface);font-weight:600;white-space:nowrap;cursor:pointer}
-.sub button[aria-current=page]{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
-@container (max-width:479px){ .sub button{font-size:var(--fs-s);padding:0 10px} .brand small,.ct{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)} .head{gap:6px;padding:var(--s2) var(--s3)} .hero .big-n{font-size:2.75rem} }
-@container (min-width:900px){
-  .shell{grid-template-columns:230px 1fr;grid-template-rows:auto auto 1fr;grid-template-areas:"head head" "nav ban" "nav main"}
-  .tabbar{flex-direction:column;justify-content:flex-start;border-top:0;border-right:1px solid var(--line);padding:var(--s3);gap:var(--s1)}
-  .tabbar button{flex:none;flex-direction:row;justify-content:flex-start;gap:var(--s3);min-height:48px;padding:0 var(--s3);border-radius:var(--r-s);font-size:var(--fs-m)}
-  .tabbar button[aria-current=page]{background:var(--info-bg);box-shadow:none}
-  .head{padding:var(--s2) var(--s5)} main{padding:var(--s5)} #banners{padding:0 var(--s5)}
-  .view{max-width:1100px}
-  .grid.two{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);align-items:start}
-  .grid.eq{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}
-  .toasts{left:auto;width:420px;right:var(--s5);bottom:var(--s5)}
-}
-@container (min-width:640px) and (max-width:899px){ .grid.eq{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start} }
+.shell.bare .tabbar{display:none} .shell.bare{grid-template-rows:auto auto minmax(0,1fr)}
+.toasts{position:absolute;left:var(--s3);right:var(--s3);bottom:72px;display:flex;flex-direction:column;gap:var(--s2);pointer-events:none;z-index:5}
+.toasts .banner{pointer-events:auto;background:var(--surface);box-shadow:0 6px 20px rgb(0 0 0/.25)}
 
-/* ===== 5. Charge screen ===== */
-.hero{border-left:8px solid var(--border);gap:var(--s3)}
+/* ===== 5. Charge: one fixed screen, never scrolls ===== */
+.charge{height:100%;display:flex;flex-direction:column;gap:var(--s2);min-height:0}
+.lcol{flex:1;min-height:0;display:flex;flex-direction:column;gap:var(--s2)}
+.rcol{display:none}
+.hero{flex:1;min-height:0;overflow:hidden;border-left:8px solid var(--border);gap:var(--s2);padding:var(--s3) var(--s4);justify-content:center}
 .hero.ok{border-left-color:var(--ok)} .hero.warn{border-left-color:var(--warn)} .hero.danger{border-left-color:var(--danger)} .hero.info{border-left-color:var(--info)}
 .hero h1{margin:0;font-size:var(--fs-xl);line-height:1.15;display:flex;gap:var(--s2);align-items:center}
+.hero .nums{display:flex;gap:var(--s4);align-items:flex-end;justify-content:space-between}
 .hero .big-n{font-size:var(--fs-hero);font-weight:750;line-height:1;font-variant-numeric:tabular-nums}
+.hero .big-n{white-space:nowrap}
+.hero .side{min-width:0}
 .hero .big-n small{font-size:var(--fs-l);font-weight:600;color:var(--muted)}
-.hero .row{display:flex;gap:var(--s5);flex-wrap:wrap;align-items:baseline}
+.hero .cap{font-size:var(--fs-xs);color:var(--muted);font-weight:650;display:block}
+.hero .side{text-align:right;font-size:var(--fs-s);color:var(--muted);line-height:1.35;font-variant-numeric:tabular-nums}
 .hero .stale{opacity:.6}
-.reason{display:flex;gap:var(--s2);align-items:flex-start;padding:var(--s3);border-radius:var(--r-s);background:var(--sunken);font-size:var(--fs-s)}
+.reason{display:flex;gap:var(--s2);align-items:flex-start;padding:var(--s2) var(--s3);border-radius:var(--r-s);background:var(--sunken);font-size:var(--fs-s)}
 .reason.warn{background:var(--warn-bg);color:var(--warn)} .reason.danger{background:var(--danger-bg);color:var(--danger)}
 .reason.info{background:var(--info-bg);color:var(--info)} .reason b{color:var(--text)}
 .reason.warn b,.reason.danger b,.reason.info b{color:inherit}
-.triple{display:grid;grid-template-columns:repeat(3,1fr);gap:var(--s2);text-align:center}
-.triple>div{background:var(--sunken);border-radius:var(--r-s);padding:var(--s3) var(--s1)}
-.triple .v{font-size:var(--fs-l);font-weight:700;font-variant-numeric:tabular-nums}
-.triple .k{font-size:var(--fs-xs);color:var(--muted);font-weight:650}
+.duo{display:grid;grid-template-columns:1fr 1fr;gap:var(--s2);text-align:center}
+.duo>div{background:var(--sunken);border-radius:var(--r-s);padding:var(--s2) var(--s1)}
+.duo .v{font-size:var(--fs-m);font-weight:700;font-variant-numeric:tabular-nums} .duo .k{font-size:var(--fs-xs);color:var(--muted);font-weight:650}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:var(--s2)}
 .limit-val{font-size:var(--fs-xl);font-weight:750}
 .scale{display:flex;justify-content:space-between;font-size:var(--fs-xs);color:var(--muted)}
-.steps{display:flex;gap:var(--s2);font-size:var(--fs-xs);color:var(--muted)}
+.steps{display:flex;gap:var(--s2);font-size:var(--fs-xs);color:var(--muted);padding:0;margin:0}
 .steps li{list-style:none;flex:1;border-top:4px solid var(--line);padding-top:4px}
 .steps li.on{border-color:var(--accent);color:var(--text);font-weight:700}
-.steps{padding:0;margin:0}
+.sub{display:none}
+
+@container (max-height:700px){ .hero .big-n{font-size:2.5rem} .hero h1{font-size:1.5rem} .hero{gap:6px;padding:var(--s2) var(--s3)} .btn.big{min-height:52px} .tile{min-height:54px} }
+@container (max-height:680px){ .head{padding:4px var(--s3)} .head .iconbtn{width:44px;height:40px} .head .seg span{min-height:36px} .tabbar button{min-height:50px} #banners:not(:empty){padding-top:6px} .strip{min-height:40px} .hero .big-n{font-size:2.25rem} .hero h1{font-size:1.35rem} .hero .cap{display:none} .duo>div{padding:4px} .tile{min-height:52px} .btn.big{min-height:48px} main{padding:6px var(--s3)} .charge,.lcol{gap:6px} .hero{gap:4px;padding:var(--s2) var(--s3)} }
+@container (max-width:479px){ .brand small,.ct{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)} .head{gap:6px;padding:var(--s2) var(--s3)} main{padding:var(--s2) var(--s3)} }
+
+@container (min-width:900px){
+  .shell{grid-template-columns:230px minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);grid-template-areas:"head head" "nav ban" "nav main"}
+  .shell.bare{grid-template-columns:minmax(0,1fr);grid-template-areas:"head" "ban" "main"}
+  .tabbar{flex-direction:column;justify-content:flex-start;border-top:0;border-right:1px solid var(--line);padding:var(--s3);gap:var(--s1)}
+  .tabbar button{flex:none;flex-direction:row;justify-content:flex-start;gap:var(--s3);min-height:48px;padding:0 var(--s3);border-radius:var(--r-s);font-size:var(--fs-m)}
+  .tabbar button[aria-current=page]{background:var(--info-bg);box-shadow:none}
+  .head{padding:var(--s2) var(--s5)} main{padding:var(--s4) var(--s5)} #banners{padding:0 var(--s5)} #banners:not(:empty){padding-top:var(--s3)}
+  .toasts{left:auto;width:420px;right:var(--s5);bottom:var(--s5)}
+  .scrim{align-items:center} .sheet{border-radius:22px;max-width:480px} .grab{display:none}
+  .charge{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:var(--s4)}
+  .rcol{display:flex;flex-direction:column;gap:var(--s3);min-height:0;overflow:hidden}
+  .tiles{display:none}
+  .hero .big-n{font-size:4.25rem} .hero h1{font-size:2rem} .hero .cap{font-size:var(--fs-s)}
+  .rcol .col{display:grid!important;grid-template-columns:repeat(4,1fr)} .rcol .opt{min-height:56px;flex-direction:column;justify-content:center;gap:2px;padding:var(--s1);text-align:center;font-size:var(--fs-s)} .rcol .opt>div{flex:none} .rcol .opt .badge{position:absolute;top:2px;right:2px;font-size:.6875rem;padding:0 3px} .rcol .opt{position:relative} .rcol .scale{display:none} .rcol .tmp{padding:0;background:none} .rcol .tmp>div,.rcol .tmp>.icon{display:none} .rcol .tmp .btn{width:100%} .rcol .reason{padding:var(--s1) var(--s2)} .rcol .lim-row{gap:var(--s2)} .rcol input[type=range]{height:36px} .rcol .seg span{min-height:44px} .rcol .opt .d,.rcol .hint{display:none} .rcol .iconbtn.lg{width:44px;height:44px} .rcol .card{padding:var(--s2) var(--s3);gap:6px} .rcol .btn.big{min-height:44px} .rcol{gap:var(--s2)!important} .rcol h3{font-size:var(--fs-s)} .rcol .limit-val{font-size:var(--fs-l)} .rcol .opt{min-height:50px}
+  .settings{grid-template-columns:300px minmax(0,1fr)!important;gap:var(--s4)!important}
+  .settings .slist,.settings .spage{display:block!important} .spage{display:flex!important}
+  .settings .backbtn{display:none}
+}
+@container (min-width:900px) and (max-height:720px){ .hero .big-n{font-size:2.75rem} }
+
+/* settings: list / detail on phone, sidebar + content on desktop */
+.settings{height:100%;min-height:0;display:grid;grid-template-columns:minmax(0,1fr);gap:0}
+.slist,.spage{min-height:0;overflow:auto}
+.spage{display:flex;flex-direction:column;gap:var(--s3);padding-bottom:var(--s4)}
+.settings:not(.has-sec) .spage{display:none} .settings.has-sec .slist{display:none}
+.field.inline{flex-direction:row;align-items:center;justify-content:space-between}
 
 /* ===== 6. Mock controls (scaffolding, not product) ===== */
 .mockbar{background:#1f2933;color:#f3f5f7;padding:var(--s2) var(--s3);font-size:var(--fs-xs);display:flex;flex-wrap:wrap;gap:var(--s2) var(--s4);align-items:center;border-bottom:3px solid #f3bd55}
@@ -175,16 +237,36 @@ main{grid-area:main;overflow:auto;padding:var(--s4);display:flex;flex-direction:
 
 <!-- ===== MOCK CONTROLS (not product UI) ===== -->
 <div class="mockbar" id="mockbar">
-  <b>MOCKUP</b>
+  <b>MOCKUP v2</b>
   <label>Screen <select id="m-screen">
-    <option value="charge">Charge</option>
-    <option value="firstrun">First run: claim PIN</option>
-    <option value="login">Installer: login</option>
-    <option value="installer">Installer: logged in</option>
-    <option value="prefs">Settings: preferences + language</option>
-    <option value="diag">Settings: diagnostics, about, warnings</option>
-    <option value="history">History (M2+)</option>
-    <option value="solar">Solar (M2+)</option>
+    <optgroup label="Application">
+      <option value="charge">Charge</option>
+      <option value="settings">Settings: section list</option>
+      <option value="history">History (M2 slot)</option>
+    </optgroup>
+    <optgroup label="First run on the provisioning AP">
+      <option value="prov-welcome">1. Welcome (AP)</option>
+      <option value="prov-pin">2. Claim PIN</option>
+      <option value="prov-limits">3. Limits (commissioning)</option>
+      <option value="prov-scan">4. Wi-Fi: scan and pick</option>
+      <option value="prov-pass">5. Wi-Fi: password</option>
+      <option value="prov-connecting">6. Connecting</option>
+      <option value="prov-done">7. Done: join your network</option>
+      <option value="lan-pin">First run from the LAN (no Wi-Fi step)</option>
+    </optgroup>
+    <optgroup label="Settings sections">
+      <option value="set-prefs">Preferences</option>
+      <option value="set-status">Status and warnings</option>
+      <option value="set-wifi">Wi-Fi (scan and pick)</option>
+      <option value="set-mqtt">MQTT (M2+)</option>
+      <option value="set-ha">Home Assistant (M2+)</option>
+      <option value="set-shed">Load shedding (M2+)</option>
+      <option value="set-solar">Solar (M2+)</option>
+      <option value="set-installer">Installer (limits, PIN)</option>
+      <option value="set-system">System</option>
+      <option value="set-about">About</option>
+      <option value="set-dev">Developer zone</option>
+    </optgroup>
   </select></label>
   <label>Charge state <select id="m-state">
     <option value="disconnected">disconnected</option>
@@ -201,264 +283,46 @@ main{grid-area:main;overflow:auto;padding:var(--s4);display:flex;flex-direction:
     <option value="link_down">controller link down</option>
     <option value="fresh">fresh unit, not commissioned</option>
   </select></label>
+  <label>Fault code <select id="m-fault"></select></label>
+  <label>Installer <select id="m-auth"><option value="in">signed in</option><option value="out">signed out</option><option value="unclaimed">PIN not claimed</option></select></label>
+  <label>Phone frame <select id="m-phone"><option value="">off</option><option value="390x844">390 x 844</option><option value="360x640">360 x 640</option></select></label>
   <span>Feedback:</span>
-  <label><input type="checkbox" data-fb="offline"> offline / reconnecting</label>
+  <label><input type="checkbox" data-fb="offline"> offline</label>
   <label><input type="checkbox" data-fb="stale"> stale data</label>
   <label><input type="checkbox" data-fb="busy"> 503 busy</label>
-  <label><input type="checkbox" data-fb="pending"> 504 apply pending</label>
-  <label><input type="checkbox" data-fb="unsaved"> setting not saved</label>
+  <label><input type="checkbox" data-fb="pending"> 504 pending</label>
+  <label><input type="checkbox" data-fb="unsaved"> unsaved</label>
   <label><input type="checkbox" data-fb="lockout"> PIN lockout</label>
   <label><input type="checkbox" data-fb="refused"> claim refused</label>
-  <label><input type="checkbox" data-fb="recovery"> PIN recovery required</label>
+  <label><input type="checkbox" data-fb="recovery"> recovery required</label>
   <label><input type="checkbox" data-fb="allwarn"> all warnings</label>
   <label><input type="checkbox" data-fb="noclock"> no clock</label>
-  <label><input type="checkbox" id="m-phone"> phone frame (390 px)</label>
+  <label><input type="checkbox" data-fb="wififail"> Wi-Fi join fails</label>
+  <label><input type="checkbox" data-fb="m2"> M2 slot: History tab</label>
 </div>
 <!-- ===== /MOCK CONTROLS ===== -->
 
 <div class="stage" id="stage">
 <div class="app" id="app">
-<div class="shell">
-
+<div class="shell" id="shell">
   <header class="head">
     <div class="brand">
       <svg class="icon" aria-hidden="true"><use href="#i-bolt"/></svg>
       <span>OpenEVSE Nova <small id="hostname">openevse-a1b2</small></span>
     </div>
     <span class="pill" id="conn" role="status"></span>
-    <fieldset class="seg" style="border:0;margin:0;min-width:0" id="langseg" role="radiogroup" data-i18n-attr="aria-label:app.language">
+    <fieldset class="seg" id="langseg" role="radiogroup" data-i18n-attr="aria-label:app.language">
       <label><input type="radio" name="lang" value="fr" checked><span>FR</span></label>
       <label><input type="radio" name="lang" value="en"><span>EN</span></label>
     </fieldset>
     <button class="iconbtn" id="themebtn" type="button"><svg class="icon" aria-hidden="true"><use id="themeicon" href="#i-auto"/></svg></button>
   </header>
-
   <div id="banners"></div>
-
-  <main id="main">
-
-    <!-- ================= CHARGE ================= -->
-    <section class="view" id="v-charge" aria-labelledby="h-charge">
-      <h2 class="sr" id="h-charge" data-i18n="nav.charge"></h2>
-      <div class="grid two">
-        <div class="col">
-          <article class="card hero" id="hero" aria-live="polite"></article>
-          <article class="card" id="currents"></article>
-        </div>
-        <div class="col">
-          <article class="card" id="modecard"></article>
-          <article class="card" id="limitcard"></article>
-          <article class="card dashed" id="solarph">
-            <header><h3 data-i18n="solar.title"></h3><span class="badge">M2+</span></header>
-            <p class="small muted" data-i18n="solar.hidden"></p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- ================= HISTORY (M2+ placeholder) ================= -->
-    <section class="view" id="v-history" hidden>
-      <article class="card dashed">
-        <header><h2 data-i18n="history.title"></h2><span class="badge">M2+</span></header>
-        <p class="small muted" data-i18n="history.desc"></p>
-        <ul class="list" aria-hidden="true">
-          <li><div style="flex:1;display:flex;flex-direction:column;gap:8px"><div class="skel" style="width:55%"></div><div class="skel" style="width:35%"></div></div><div class="skel" style="width:56px"></div></li>
-          <li><div style="flex:1;display:flex;flex-direction:column;gap:8px"><div class="skel" style="width:48%"></div><div class="skel" style="width:30%"></div></div><div class="skel" style="width:56px"></div></li>
-          <li><div style="flex:1;display:flex;flex-direction:column;gap:8px"><div class="skel" style="width:60%"></div><div class="skel" style="width:40%"></div></div><div class="skel" style="width:56px"></div></li>
-        </ul>
-        <p class="hint" data-i18n="history.nodata"></p>
-      </article>
-    </section>
-
-    <!-- ================= SOLAR (M2+ placeholder) ================= -->
-    <section class="view" id="v-solar" hidden>
-      <article class="card dashed">
-        <header><h2 data-i18n="solar.title"></h2><span class="badge">M2+</span></header>
-        <p class="small muted" data-i18n="solar.desc"></p>
-        <div class="triple" aria-hidden="true"><div><div class="skel" style="margin:6px 12px"></div></div><div><div class="skel" style="margin:6px 12px"></div></div><div><div class="skel" style="margin:6px 12px"></div></div></div>
-        <p class="hint" data-i18n="solar.hidden"></p>
-      </article>
-    </section>
-
-    <!-- ================= SETTINGS ================= -->
-    <section class="view" id="v-settings" hidden>
-      <nav class="sub" aria-label="Settings" id="subnav">
-        <button type="button" data-sub="prefs" data-i18n="set.prefs"></button>
-        <button type="button" data-sub="installer"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>&nbsp;<span data-i18n="set.installer"></span></button>
-        <button type="button" data-sub="diag" data-i18n="set.diag"></button>
-      </nav>
-
-      <!-- user preferences -->
-      <div class="col" id="p-prefs">
-        <article class="card">
-          <h2 data-i18n="pref.appearance"></h2>
-          <div class="seg" role="radiogroup" data-i18n-attr="aria-label:pref.appearance" id="themeseg">
-            <label><input type="radio" name="theme" value="auto" checked><span data-i18n="pref.theme.auto"></span></label>
-            <label><input type="radio" name="theme" value="light"><span data-i18n="pref.theme.light"></span></label>
-            <label><input type="radio" name="theme" value="dark"><span data-i18n="pref.theme.dark"></span></label>
-          </div>
-          <p class="hint" data-i18n="pref.theme.hint"></p>
-        </article>
-        <article class="card">
-          <h2 data-i18n="pref.language"></h2>
-          <ul class="list" id="langlist"></ul>
-        </article>
-        <article class="card dashed" id="langdl">
-          <header><h2 data-i18n="pref.dl.title"></h2><span class="badge" data-i18n="pref.dl.badge"></span></header>
-          <p class="small muted" data-i18n="pref.dl.desc"></p>
-          <ul class="list" id="dllist"></ul>
-          <p class="hint" data-i18n="pref.dl.source" id="dlsource"></p>
-        </article>
-        <article class="card">
-          <h2 data-i18n="pref.user.title"></h2>
-          <p class="small muted" data-i18n="pref.user.desc"></p>
-          <button class="btn" type="button" data-goto="charge" data-i18n="pref.user.goto"></button>
-        </article>
-      </div>
-
-      <!-- installer -->
-      <div class="col" id="p-installer" hidden>
-
-        <article class="card" id="i-claim" hidden>
-          <ol class="steps" aria-label="Setup steps">
-            <li class="on" data-i18n="claim.step1"></li><li data-i18n="claim.step2"></li><li data-i18n="claim.step3"></li>
-          </ol>
-          <h2 data-i18n="claim.title"></h2>
-          <p class="small" data-i18n="claim.desc"></p>
-          <div class="banner danger" id="claim-refused" role="alert" hidden>
-            <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
-            <div class="grow"><b data-i18n="error.pin_already_set.title"></b><span data-i18n="error.pin_already_set.body"></span></div>
-          </div>
-          <form class="col" onsubmit="return false" style="gap:12px">
-            <div class="field"><label for="np1" data-i18n="claim.pin"></label>
-              <div class="input-row"><input id="np1" type="password" autocomplete="new-password" minlength="6" maxlength="32" aria-describedby="np-h">
-              <button class="iconbtn" type="button" data-reveal="np1" data-i18n-attr="aria-label:app.reveal"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button></div>
-              <span class="hint" id="np-h" data-i18n="claim.rules"></span></div>
-            <div class="field"><label for="np2" data-i18n="claim.confirm"></label><input id="np2" type="password" autocomplete="new-password" maxlength="32" aria-describedby="np-e"></div>
-            <p class="err" id="np-e" role="alert" hidden><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span data-i18n="claim.mismatch"></span></p>
-            <button class="btn primary big" type="submit" id="claim-go" data-i18n="claim.go"></button>
-          </form>
-          <p class="hint" data-i18n="claim.warn"></p>
-        </article>
-
-        <article class="card" id="i-login" hidden>
-          <h2><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg> <span data-i18n="login.title"></span></h2>
-          <div id="login-normal" class="col" style="gap:12px">
-            <p class="small muted" data-i18n="login.desc"></p>
-            <div class="banner danger" id="login-lock" role="alert" hidden>
-              <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
-              <div class="grow"><b data-i18n="error.locked_out.title"></b><span id="lock-txt"></span></div>
-            </div>
-            <form class="col" onsubmit="return false" style="gap:12px">
-              <div class="field"><label for="lp" data-i18n="login.pin"></label>
-                <div class="input-row"><input id="lp" type="password" autocomplete="current-password" maxlength="32">
-                <button class="iconbtn" type="button" data-reveal="lp" data-i18n-attr="aria-label:app.reveal"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button></div></div>
-              <button class="btn primary big" type="submit" id="login-go" data-i18n="login.go"></button>
-            </form>
-            <p class="hint" data-i18n="login.hint"></p>
-          </div>
-          <div id="login-recovery" class="col" hidden>
-            <div class="banner warn"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><div class="grow"><b data-i18n="error.recovery_required.title"></b><span data-i18n="error.recovery_required.body"></span></div></div>
-          </div>
-        </article>
-
-        <div id="i-main" class="col">
-          <div class="banner info" id="restart-req" hidden>
-            <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>
-            <div class="grow"><b data-i18n="inst.restart_required"></b><span data-i18n="inst.restart_hint"></span></div>
-            <button class="btn sm" type="button" data-restart data-i18n="inst.restart"></button>
-          </div>
-          <div class="row" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-            <span class="pill ok"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span id="sess-txt"></span></span>
-            <button class="btn sm" type="button" id="logout" data-i18n="inst.logout"></button>
-          </div>
-          <div class="grid eq">
-            <div class="col">
-              <article class="card" id="limits-card">
-                <h2 data-i18n="inst.limits.title"></h2>
-                <div class="banner warn" id="fresh-note" hidden>
-                  <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
-                  <div class="grow"><b data-i18n="inst.fresh.title"></b><span data-i18n="inst.fresh.body"></span></div>
-                </div>
-                <div class="field"><label for="imax" data-i18n="inst.max"></label>
-                  <input id="imax" type="number" inputmode="numeric" min="6" max="80" step="1" value="32" aria-describedby="imax-h"><span class="hint" id="imax-h" data-i18n="inst.max.hint"></span></div>
-                <div id="limits-status"></div>
-                <button class="btn primary" type="button" id="limits-save" data-i18n="inst.save"></button>
-              </article>
-              <article class="card">
-                <h2 data-i18n="inst.pin.title"></h2>
-                <div class="field"><label for="cp" data-i18n="inst.pin.current"></label><input id="cp" type="password" autocomplete="current-password" maxlength="32"></div>
-                <div class="field"><label for="np3" data-i18n="inst.pin.new"></label><input id="np3" type="password" autocomplete="new-password" maxlength="32"><span class="hint" data-i18n="claim.rules"></span></div>
-                <button class="btn" type="button" data-toast="ok:toast.saved" data-i18n="inst.pin.change"></button>
-              </article>
-              <article class="card" style="border-color:var(--danger)">
-                <h2 data-i18n="inst.danger.title"></h2>
-                <div class="input-row" style="flex-wrap:wrap">
-                  <button class="btn" type="button" data-restart data-i18n="inst.restart"></button>
-                  <button class="btn danger" type="button" id="reset-open"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span data-i18n="inst.reset.open"></span></button>
-                </div>
-                <p class="hint" data-i18n="inst.reset.hint"></p>
-              </article>
-            </div>
-            <article class="card" id="system-card">
-              <h2 data-i18n="inst.sys.title"></h2>
-              <div class="field"><label for="hn" data-i18n="inst.sys.hostname"></label><input id="hn" value="openevse-a1b2" maxlength="32"></div>
-              <div class="field"><span class="label" data-i18n="inst.sys.extra"></span>
-                <div class="chips" id="extra"></div>
-                <div class="input-row"><input id="extra-in" maxlength="64" data-i18n-attr="placeholder:inst.sys.extra.ph,aria-label:inst.sys.extra" style="flex:1;min-height:48px;padding:0 12px;border:1.5px solid var(--border);border-radius:8px;background:var(--surface)">
-                  <button class="btn" type="button" id="extra-add"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="inst.sys.extra.add"></span></button></div>
-                <span class="hint" id="extra-h"></span></div>
-              <div class="field"><label for="dom"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg> <span data-i18n="inst.sys.domain"></span></label>
-                <input id="dom" value="fritz.box" readonly aria-describedby="dom-h"><span class="hint" id="dom-h" data-i18n="inst.sys.domain.hint"></span></div>
-              <div class="field"><label for="ssid" data-i18n="inst.sys.ssid"></label><input id="ssid" value="Maison-5G" maxlength="32"></div>
-              <div class="field"><span class="label" data-i18n="inst.sys.psk"></span>
-                <div class="seg" role="radiogroup" data-i18n-attr="aria-label:inst.sys.psk" id="pskseg">
-                  <label><input type="radio" name="psk" value="keep" checked><span data-i18n="inst.sys.psk.keep"></span></label>
-                  <label><input type="radio" name="psk" value="set"><span data-i18n="inst.sys.psk.set"></span></label>
-                  <label><input type="radio" name="psk" value="clear"><span data-i18n="inst.sys.psk.clear"></span></label>
-                </div>
-                <input id="psk" type="password" autocomplete="new-password" maxlength="63" hidden data-i18n-attr="aria-label:inst.sys.psk.new">
-                <span class="hint" id="psk-h" data-i18n="inst.sys.psk.keep.hint"></span></div>
-              <div class="field"><label for="volt" data-i18n="inst.sys.volt"></label><input id="volt" type="number" inputmode="numeric" value="230"></div>
-              <div class="field"><label for="sntp" data-i18n="inst.sys.sntp"></label><input id="sntp" value="pool.ntp.org" maxlength="64"></div>
-              <button class="btn primary" type="button" id="system-save" data-i18n="inst.save"></button>
-              <p class="hint" data-i18n="inst.sys.apply"></p>
-            </article>
-          </div>
-        </div>
-      </div>
-
-      <!-- diagnostics -->
-      <div class="col" id="p-diag" hidden>
-        <article class="card" id="warncard"></article>
-        <div class="grid eq">
-          <article class="card" id="diagcard"></article>
-          <article class="card" id="aboutcard"></article>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <nav class="tabbar" id="tabbar" data-i18n-attr="aria-label:nav.main">
-    <button type="button" data-tab="charge"><svg class="icon" aria-hidden="true"><use href="#i-bolt"/></svg><span data-i18n="nav.charge"></span></button>
-    <button type="button" data-tab="history"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg><span data-i18n="nav.history"></span></button>
-    <button type="button" data-tab="settings"><svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg><span data-i18n="nav.settings"></span></button>
-  </nav>
+  <main id="main"></main>
+  <nav class="tabbar" id="tabbar" data-i18n-attr="aria-label:nav.main"></nav>
 </div>
 <div class="toasts" id="toasts" aria-live="polite"></div>
-
-<dialog id="reset-dlg" aria-labelledby="rd-t">
-  <form method="dialog" class="col" style="gap:12px" onsubmit="return false">
-    <h2 id="rd-t" data-i18n="inst.reset.title"></h2>
-    <p class="small" data-i18n="inst.reset.body"></p>
-    <div class="field"><label for="rd-c" data-i18n="inst.reset.confirm"></label><input id="rd-c" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="factory-reset"></div>
-    <div class="field"><label for="rd-p" data-i18n="inst.pin.current"></label><input id="rd-p" type="password" maxlength="32" autocomplete="current-password"></div>
-    <div class="input-row" style="justify-content:flex-end;flex-wrap:wrap">
-      <button class="btn" type="button" id="rd-cancel" data-i18n="app.cancel"></button>
-      <button class="btn danger" type="button" id="rd-go" disabled data-i18n="inst.reset.go"></button>
-    </div>
-  </form>
-</dialog>
+<div class="scrim" id="scrim" hidden></div>
 </div>
 </div>
 
@@ -474,7 +338,7 @@ main{grid-area:main;overflow:auto;padding:var(--s4);display:flex;flex-direction:
 <symbol id="i-wifioff" viewBox="0 0 24 24"><path d="M3 3l18 18M8.5 16a5 5 0 0 1 7 0M5 12.5a10 10 0 0 1 4-2.3M12 19.5v.5M2 9a15 15 0 0 1 5-3M16 6.2A15 15 0 0 1 22 9M14 10.2a10 10 0 0 1 5 2.3"/></symbol>
 <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"/></symbol>
 <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></symbol>
-<symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v18" /><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></symbol>
+<symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></symbol>
 <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
 <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
 <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></symbol>
@@ -486,217 +350,830 @@ main{grid-area:main;overflow:auto;padding:var(--s4);display:flex;flex-direction:
 <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12M7 11l5 5 5-5M4 20h16"/></symbol>
 <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
 <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
 <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
 <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/><path d="M3 3l18 18"/></symbol>
-<symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5" fill="currentColor"/></symbol>
+<symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+<symbol id="i-back" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+<symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11 12 4l9 7M5 10v10h14V10"/></symbol>
+<symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
+<symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></symbol>
+<symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 18a9 9 0 1 1 16 0M12 14l4-5"/></symbol>
+<symbol id="i-pulse" viewBox="0 0 24 24"><path d="M2 12h4l3-8 4 16 3-8h6"/></symbol>
+<symbol id="i-radio" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/></symbol>
 </defs></svg>
 
-<!-- ===== Language packs. Same shape as the proposed on-disk file ui/i18n/<code>.json ===== -->
-<script type="application/json" id="lang-fr">
-{
-  "meta": {"format": 1, "code": "fr", "name": "Français", "english_name": "French", "dir": "ltr", "ui_version": "0.1.0", "ui_commit": "mockup"},
-  "strings": {
-    "app.language": "Langue", "app.reveal": "Afficher ou masquer le code", "app.cancel": "Annuler", "app.retry": "Réessayer", "app.dismiss": "Fermer",
-    "app.theme.auto": "Thème : automatique", "app.theme.light": "Thème : clair", "app.theme.dark": "Thème : sombre",
-    "nav.main": "Navigation principale", "nav.charge": "Charge", "nav.history": "Historique", "nav.settings": "Réglages",
-    "conn.live": "En direct", "conn.reconnecting": "Reconnexion…", "conn.offline": "Hors ligne",
-    "state.unknown": "État inconnu", "state.disconnected": "Véhicule débranché", "state.connected": "Véhicule branché", "state.charging": "En charge",
-    "state.paused": "En pause", "state.disabled": "Désactivée", "state.fault": "Défaut du contrôleur",
-    "state.fresh": "Borne non configurée", "state.link_down": "Contrôleur injoignable",
-    "sub.disconnected": "Branchez le véhicule pour démarrer.", "sub.connected": "En attente du démarrage par le véhicule.",
-    "sub.charging": "La charge est en cours.", "sub.resume": "Reprise en cours.",
-    "sub.fault": "Le contrôleur a signalé un défaut (code {code}). Aucune charge n'est possible.", "sub.fault.hint": "Débranchez le véhicule puis contactez l'installateur si le défaut persiste.",
-    "sub.link_down": "Plus de réponse du contrôleur. Il applique son courant de repli.", "sub.link_down.hint": "Vos commandes seront appliquées au retour de la liaison.",
-    "sub.fresh": "Aucun courant n'est autorisé tant que l'installateur n'a pas fixé le maximum.",
-    "paused.user_pause": "Vous avez mis la charge en pause.", "paused.mode_off": "Le mode est Off : la charge est désactivée.",
-    "paused.external": "Arrêt externe : le contrôleur s'est arrêté de lui-même (bouton, minuterie ou autre). Il reste en pause jusqu'à une reprise.",
-    "paused.gate": "Une condition bloque la charge :",
-    "paused.countdown": "Reprise dans {time} (durée minimale d'arrêt pour protéger le relais).",
-    "gate.mode_off": "mode Off", "gate.controller_fault": "défaut du contrôleur", "gate.heartbeat_unavailable": "surveillance de liaison indisponible",
-    "gate.unsupported_controller": "contrôleur non pris en charge", "gate.installer_config_invalid": "configuration installateur illisible", "gate.below_minimum": "courant autorisé sous le minimum de 6 A",
-    "reason.title": "Courant limité par", "reason.none": "Courant autorisé par",
-    "reason.binding.user": "votre limite ({a})", "reason.binding.installer": "le maximum de l'installateur ({a})", "reason.binding.cable": "le câble détecté ({a})",
-    "reason.binding.controller_max": "le maximum du contrôleur ({a})", "reason.binding.comms_loss": "le repli du contrôleur sans liaison ({a})",
-    "reason.temp": "votre limite temporaire ({a}) jusqu'à {time}",
-    "act.pause": "Mettre en pause", "act.resume": "Reprendre la charge", "act.resume.wait": "Reprise dans {time}", "act.mode_normal": "Passer en mode Normal", "act.configure": "Configurer la borne", "act.none.disconnected": "Aucune action disponible",
-    "cur.measured": "Mesuré", "cur.requested": "Demandé", "cur.permitted": "Autorisé", "cur.pause": "Pause",
-    "cur.legend": "Demandé : envoyé au contrôleur. Autorisé : le plus bas de toutes les limites. Mesuré : lu sur le contrôleur.",
-    "cur.power.est": "≈ {p} (calculé : tension × courant)", "cur.session": "Session : {e}", "cur.age": "Mesure d'il y a {age}",
-    "mode.title": "Mode", "mode.normal": "Normal", "mode.off": "Off", "mode.solar": "Solaire", "mode.schedule": "Programmé", "mode.m2": "arrive dans une prochaine version",
-    "limit.title": "Courant maximal", "limit.scope": "Durée de la limite", "limit.permanent": "Permanent", "limit.temporary": "Temporaire", "limit.duration": "Pendant",
-    "limit.range": "{min} à {max} (maximum de l'installateur)", "limit.apply": "Appliquer la limite",
-    "limit.permanent.hint": "Conservée après un redémarrage.", "limit.temporary.hint": "Revient ensuite à votre limite permanente ({a}).",
-    "limit.noclock": "Limite temporaire indisponible : l'horloge de la borne n'est pas réglée (pas de serveur de temps joignable).",
-    "limit.active": "Limite temporaire de {a} jusqu'à {time}", "limit.cancel": "Annuler la limite temporaire",
-    "limit.fresh": "Réglable après la mise en service par l'installateur.",
-    "dur.hours.one": "{count} heure", "dur.hours.other": "{count} heures", "dur.min.other": "{count} minutes",
-    "solar.title": "Solaire", "solar.hidden": "Cette carte n'apparaît que si un compteur externe fournit la production. Non disponible en v1.", "solar.desc": "Surplus solaire et mode Solaire : prévus dans une version ultérieure, avec un compteur externe.",
-    "history.title": "Historique des séances", "history.desc": "Liste des séances passées : date, énergie, durée. Prévue dans une version ultérieure.", "history.nodata": "Maquette : la borne ne stocke pas encore les séances.",
-    "fb.offline.title": "Connexion à la borne perdue", "fb.offline.body": "Nouvelle tentative dans {s} s. Les valeurs affichées peuvent être périmées.",
-    "fb.stale.title": "Données anciennes", "fb.stale.body": "Dernière mesure il y a {age}. Ne vous y fiez pas pour décider.",
-    "fb.linkdown.title": "Liaison avec le contrôleur perdue", "fb.linkdown.body": "Le contrôleur est sur son courant de repli ({a}).",
-    "fb.unsaved.title": "Réglage non enregistré", "fb.unsaved.body": "La borne le garde en mémoire et réessaie. Il sera perdu en cas de coupure de courant.",
-    "fb.pending.title": "Enregistré, application en attente", "fb.pending.body": "La valeur est stockée mais le contrôleur ne l'a pas encore confirmée. Vérifiez l'état avant de réessayer.",
-    "toast.saved": "Enregistré", "toast.applied": "Limite appliquée", "toast.mock": "Maquette : aucune action réelle", "toast.mode": "Mode modifié", "toast.restart": "Redémarrage de la borne…",
-    "error.busy.title": "Borne occupée", "error.busy.body": "La commande n'a pas été appliquée. Réessayez dans un instant.",
-    "error.outcome_unknown.title": "Résultat inconnu", "error.outcome_unknown.body": "Relisez l'état avant de réessayer.",
-    "error.stored_apply_pending.title": "Enregistré, application en attente", "error.stored_apply_pending.body": "Relisez l'état avant de réessayer.",
-    "error.clock_not_set": "L'horloge n'est pas réglée : limite temporaire refusée.",
-    "error.too_soon": "Trop tôt : réessayez dans {retry_after_s} s.",
-    "error.limit_out_of_range": "Limite hors plage ({min_ma} à {max_ma} mA).",
-    "error.locked_out.title": "Trop d'essais", "error.locked_out.body": "Réessayez dans {time}.",
-    "error.pin_already_set.title": "Un code PIN existe déjà sur cette borne", "error.pin_already_set.body": "Si vous veniez de l'installer, quelqu'un d'autre l'a configurée avant vous. Effacez la borne par USB et recommencez.",
-    "error.recovery_required.title": "Récupération requise", "error.recovery_required.body": "Le code PIN stocké est illisible. Il faut effacer la borne par USB pour la reconfigurer ; le Wi-Fi ne peut pas le faire.",
-    "claim.step1": "1. Code PIN", "claim.step2": "2. Limites", "claim.step3": "3. Terminé",
-    "claim.title": "Bienvenue : choisissez le code PIN installateur", "claim.desc": "Ce code protège les réglages électriques et le Wi-Fi. Le premier qui le définit devient installateur : faites-le maintenant, depuis le réseau de la borne.",
-    "claim.pin": "Nouveau code PIN", "claim.confirm": "Confirmer le code PIN", "claim.rules": "6 à 32 caractères ASCII imprimables (lettres, chiffres, symboles).", "claim.mismatch": "Les deux codes sont différents.",
-    "claim.go": "Définir le code PIN", "claim.warn": "Notez ce code : il n'y a pas de récupération à distance. En cas de perte, la borne doit être effacée par USB.",
-    "login.title": "Accès installateur", "login.desc": "Entrez le code PIN installateur pour modifier les limites et le système.", "login.pin": "Code PIN", "login.go": "Se connecter",
-    "login.hint": "La session expire après 10 minutes d'inactivité. Le code n'est jamais enregistré dans le navigateur.",
-    "set.prefs": "Préférences", "set.installer": "Installateur", "set.diag": "Diagnostic",
-    "pref.appearance": "Apparence", "pref.theme.auto": "Auto", "pref.theme.light": "Clair", "pref.theme.dark": "Sombre", "pref.theme.hint": "Auto suit le réglage de votre appareil.",
-    "pref.language": "Langue", "pref.lang.installed": "Installée",
-    "pref.dl.title": "Télécharger une langue", "pref.dl.badge": "Aperçu", "pref.dl.desc": "Les langues supplémentaires ne sont pas stockées dans la borne par défaut. Choisissez-en une : elle sera téléchargée puis conservée dans la borne.",
-    "pref.dl.source": "Source : dépôt GitHub du projet, version {commit}. Votre téléphone doit avoir accès à Internet. Le contenu est vérifié (taille, clés) et affiché comme du texte.",
-    "pref.dl.get": "Télécharger", "pref.dl.size": "{kb} Ko",
-    "pref.user.title": "Mode et limite de courant", "pref.user.desc": "Ces réglages utilisateur se trouvent sur l'écran Charge.", "pref.user.goto": "Ouvrir l'écran Charge",
-    "diag.warnings": "Avertissements", "diag.nowarn": "Aucun avertissement.", "diag.status": "État", "diag.about": "À propos",
-    "diag.link": "Liaison contrôleur", "diag.clock": "Horloge", "diag.clock.synced": "synchronisée (il y a {age})", "diag.clock.unset": "non réglée",
-    "diag.temp": "Température contrôleur", "diag.capacity": "Capacité du contrôleur", "diag.dropped": "Événements perdus", "diag.seq": "Séquence", "diag.button": "Bouton géré par Nova", "diag.yes": "oui", "diag.no": "non",
-    "link.up": "établie", "link.syncing": "synchronisation", "link.down": "perdue", "link.unsupported": "contrôleur non pris en charge",
-    "about.fw": "Firmware", "about.build": "Build", "about.api": "Version de l'API", "about.id": "Identifiant", "about.host": "Nom d'hôte", "about.ui": "Interface", "about.lang": "Langue chargée",
-    "warn.installer_config_unreadable": "Configuration installateur illisible", "warn.installer_config_unreadable.help": "La charge est bloquée. Reconnectez-vous en installateur et saisissez de nouveau le maximum.",
-    "warn.installer_config_not_saved": "Maximum installateur non enregistré", "warn.installer_config_not_saved.help": "Une baisse de courant est appliquée mais pas encore stockée ; nouvelle tentative en cours.",
-    "warn.user_settings_lost": "Réglages utilisateur perdus", "warn.user_settings_lost.help": "La borne a redémarré en mode Off à 6 A. Choisissez de nouveau votre mode et votre limite.",
-    "warn.settings_not_saved": "Réglages non enregistrés", "warn.settings_not_saved.help": "L'écriture a échoué ; nouvelle tentative chaque seconde. Une coupure de courant les perdrait.",
-    "warn.system_config_unreadable": "Réglages système illisibles", "warn.system_config_unreadable.help": "Les valeurs par défaut sont utilisées. Vérifiez le Wi-Fi dans l'espace installateur.",
-    "warn.extra_host_names_dropped": "Noms d'hôte supplémentaires ignorés", "warn.extra_host_names_dropped.help": "Les noms stockés ne respectent plus les règles de ce firmware. Enregistrez-les de nouveau.",
-    "warn.clock_jump": "Saut d'horloge", "warn.clock_jump.help": "L'heure a changé de plus d'une minute depuis le démarrage.",
-    "warn.reset_stalled": "Réinitialisation bloquée", "warn.reset_stalled.help": "Une étape de l'effacement échoue ; la borne réessaie sans arrêt. Coupez puis rétablissez l'alimentation ou effacez par USB.",
-    "inst.logout": "Fermer la session", "inst.session": "Session installateur : expire dans {time}", "inst.save": "Enregistrer",
-    "inst.limits.title": "Limites et mise en service", "inst.max": "Courant maximal de la borne (A)", "inst.max.hint": "À fixer selon le disjoncteur et la section du câble. Le contrôleur applique aussi son propre maximum.",
-    "inst.fresh.title": "Première mise en service", "inst.fresh.body": "Tant que ce maximum n'est pas enregistré, la borne ne charge pas. Une fois validé, la charge démarre après 60 s si un véhicule est branché.",
-    "inst.status.saved": "Enregistré et appliqué", "inst.status.unsaved": "Appliqué mais non enregistré, nouvelle tentative en cours", "inst.status.pending": "Enregistré, application en attente",
-    "inst.pin.title": "Changer le code PIN", "inst.pin.current": "Code PIN actuel", "inst.pin.new": "Nouveau code PIN", "inst.pin.change": "Changer le code PIN",
-    "inst.sys.title": "Système et réseau", "inst.sys.hostname": "Nom d'hôte", "inst.sys.extra": "Noms d'hôte supplémentaires", "inst.sys.extra.ph": "ex. borne.mondomaine.fr", "inst.sys.extra.add": "Ajouter",
-    "inst.sys.extra.hint": "{n} sur 4. Pour un nom DNS personnalisé ou un proxy inverse. Correspondance exacte.",
-    "inst.sys.domain": "Domaine DHCP (lecture seule)", "inst.sys.domain.hint": "Fourni par le routeur : la borne répond à nom-d-hôte + ce domaine. Vide si le routeur n'en envoie pas.",
-    "inst.sys.ssid": "Réseau Wi-Fi (SSID)", "inst.sys.psk": "Mot de passe Wi-Fi", "inst.sys.psk.keep": "Conserver", "inst.sys.psk.set": "Changer", "inst.sys.psk.clear": "Effacer", "inst.sys.psk.new": "Nouveau mot de passe Wi-Fi",
-    "inst.sys.psk.keep.hint": "Le mot de passe actuel est conservé. Il n'est jamais affiché.", "inst.sys.psk.set.hint": "Saisissez le nouveau mot de passe.", "inst.sys.psk.clear.hint": "Le mot de passe sera effacé (réseau ouvert).",
-    "inst.sys.volt": "Tension nominale (V)", "inst.sys.sntp": "Serveur de temps (SNTP)", "inst.sys.apply": "Les réglages système s'appliquent au prochain redémarrage.",
-    "inst.restart_required": "Redémarrage requis", "inst.restart_hint": "Les réglages système enregistrés s'appliqueront après le redémarrage.", "inst.restart": "Redémarrer",
-    "inst.danger.title": "Zone sensible", "inst.reset.open": "Réinitialisation d'usine", "inst.reset.hint": "Efface tous les réglages, y compris le code PIN. La charge est d'abord mise en mode Off.",
-    "inst.reset.title": "Réinitialiser la borne ?", "inst.reset.body": "Tous les réglages seront effacés, y compris Wi-Fi, limites et code PIN. La charge est arrêtée avant l'effacement, puis la borne redémarre.",
-    "inst.reset.confirm": "Tapez factory-reset pour confirmer", "inst.reset.go": "Tout effacer"
-  }
-}
-</script>
-<script type="application/json" id="lang-en">
-{
-  "meta": {"format": 1, "code": "en", "name": "English", "english_name": "English", "dir": "ltr", "ui_version": "0.1.0", "ui_commit": "mockup"},
-  "strings": {
-    "app.language": "Language", "app.reveal": "Show or hide the PIN", "app.cancel": "Cancel", "app.retry": "Retry", "app.dismiss": "Dismiss",
-    "app.theme.auto": "Theme: automatic", "app.theme.light": "Theme: light", "app.theme.dark": "Theme: dark",
-    "nav.main": "Main navigation", "nav.charge": "Charge", "nav.history": "History", "nav.settings": "Settings",
-    "conn.live": "Live", "conn.reconnecting": "Reconnecting…", "conn.offline": "Offline",
-    "state.unknown": "State unknown", "state.disconnected": "Vehicle unplugged", "state.connected": "Vehicle connected", "state.charging": "Charging",
-    "state.paused": "Paused", "state.disabled": "Disabled", "state.fault": "Controller fault",
-    "state.fresh": "Charger not set up", "state.link_down": "Controller unreachable",
-    "sub.disconnected": "Plug in the vehicle to start.", "sub.connected": "Waiting for the vehicle to start.",
-    "sub.charging": "Charging is in progress.", "sub.resume": "Resuming.",
-    "sub.fault": "The controller reported a fault (code {code}). No charging is possible.", "sub.fault.hint": "Unplug the vehicle, then contact the installer if the fault persists.",
-    "sub.link_down": "The controller stopped answering. It applies its fallback current.", "sub.link_down.hint": "Your commands will be applied when the link returns.",
-    "sub.fresh": "No current is allowed until the installer sets the maximum.",
-    "paused.user_pause": "You paused charging.", "paused.mode_off": "Mode is Off: charging is disabled.",
-    "paused.external": "External stop: the controller stopped by itself (button, timer or other). It stays paused until you resume.",
-    "paused.gate": "A condition blocks charging:",
-    "paused.countdown": "Resuming in {time} (minimum off time to protect the relay).",
-    "gate.mode_off": "mode Off", "gate.controller_fault": "controller fault", "gate.heartbeat_unavailable": "link supervision unavailable",
-    "gate.unsupported_controller": "unsupported controller", "gate.installer_config_invalid": "installer configuration unreadable", "gate.below_minimum": "allowed current below the 6 A minimum",
-    "reason.title": "Current limited by", "reason.none": "Current allowed by",
-    "reason.binding.user": "your limit ({a})", "reason.binding.installer": "the installer maximum ({a})", "reason.binding.cable": "the detected cable ({a})",
-    "reason.binding.controller_max": "the controller maximum ({a})", "reason.binding.comms_loss": "the controller fallback without a link ({a})",
-    "reason.temp": "your temporary limit ({a}) until {time}",
-    "act.pause": "Pause charging", "act.resume": "Resume charging", "act.resume.wait": "Resuming in {time}", "act.mode_normal": "Switch to Normal mode", "act.configure": "Set up the charger", "act.none.disconnected": "No action available",
-    "cur.measured": "Measured", "cur.requested": "Requested", "cur.permitted": "Allowed", "cur.pause": "Pause",
-    "cur.legend": "Requested: sent to the controller. Allowed: the lowest of all limits. Measured: read from the controller.",
-    "cur.power.est": "≈ {p} (computed: voltage × current)", "cur.session": "Session: {e}", "cur.age": "Reading from {age}",
-    "mode.title": "Mode", "mode.normal": "Normal", "mode.off": "Off", "mode.solar": "Solar", "mode.schedule": "Scheduled", "mode.m2": "coming in a later version",
-    "limit.title": "Maximum current", "limit.scope": "Limit duration", "limit.permanent": "Permanent", "limit.temporary": "Temporary", "limit.duration": "For",
-    "limit.range": "{min} to {max} (installer maximum)", "limit.apply": "Apply limit",
-    "limit.permanent.hint": "Kept after a restart.", "limit.temporary.hint": "Then returns to your permanent limit ({a}).",
-    "limit.noclock": "Temporary limit unavailable: the charger clock is not set (no time server reachable).",
-    "limit.active": "Temporary limit of {a} until {time}", "limit.cancel": "Cancel the temporary limit",
-    "limit.fresh": "Adjustable once the installer has commissioned the charger.",
-    "dur.hours.one": "{count} hour", "dur.hours.other": "{count} hours", "dur.min.other": "{count} minutes",
-    "solar.title": "Solar", "solar.hidden": "This card only appears when an external meter provides production data. Not available in v1.", "solar.desc": "Solar surplus and Solar mode: planned for a later version, with an external meter.",
-    "history.title": "Session history", "history.desc": "List of past sessions: date, energy, duration. Planned for a later version.", "history.nodata": "Mockup: the charger does not store sessions yet.",
-    "fb.offline.title": "Connection to the charger lost", "fb.offline.body": "Retrying in {s} s. Displayed values may be out of date.",
-    "fb.stale.title": "Old data", "fb.stale.body": "Last reading {age} ago. Do not rely on it.",
-    "fb.linkdown.title": "Link to the controller lost", "fb.linkdown.body": "The controller is on its fallback current ({a}).",
-    "fb.unsaved.title": "Setting not saved", "fb.unsaved.body": "The charger keeps it in memory and retries. A power cut would lose it.",
-    "fb.pending.title": "Stored, apply pending", "fb.pending.body": "The value is stored but the controller has not confirmed it yet. Check the state before retrying.",
-    "toast.saved": "Saved", "toast.applied": "Limit applied", "toast.mock": "Mockup: no real action", "toast.mode": "Mode changed", "toast.restart": "Restarting the charger…",
-    "error.busy.title": "Charger busy", "error.busy.body": "The command was not applied. Try again in a moment.",
-    "error.outcome_unknown.title": "Outcome unknown", "error.outcome_unknown.body": "Re-read the state before retrying.",
-    "error.stored_apply_pending.title": "Stored, apply pending", "error.stored_apply_pending.body": "Re-read the state before retrying.",
-    "error.clock_not_set": "The clock is not set: temporary limit refused.",
-    "error.too_soon": "Too soon: try again in {retry_after_s} s.",
-    "error.limit_out_of_range": "Limit out of range ({min_ma} to {max_ma} mA).",
-    "error.locked_out.title": "Too many attempts", "error.locked_out.body": "Try again in {time}.",
-    "error.pin_already_set.title": "A PIN already exists on this charger", "error.pin_already_set.body": "If you just installed it, someone else set it up before you. Erase the charger over USB and start again.",
-    "error.recovery_required.title": "Recovery required", "error.recovery_required.body": "The stored PIN is unreadable. The charger must be erased over USB to be set up again; Wi-Fi cannot do it.",
-    "claim.step1": "1. PIN", "claim.step2": "2. Limits", "claim.step3": "3. Done",
-    "claim.title": "Welcome: choose the installer PIN", "claim.desc": "This PIN protects the electrical settings and Wi-Fi. Whoever sets it first becomes the installer: do it now, from the charger's own network.",
-    "claim.pin": "New PIN", "claim.confirm": "Confirm the PIN", "claim.rules": "6 to 32 printable ASCII characters (letters, digits, symbols).", "claim.mismatch": "The two codes differ.",
-    "claim.go": "Set the PIN", "claim.warn": "Write this PIN down: there is no remote recovery. If lost, the charger must be erased over USB.",
-    "login.title": "Installer access", "login.desc": "Enter the installer PIN to change limits and system settings.", "login.pin": "PIN", "login.go": "Sign in",
-    "login.hint": "The session ends after 10 minutes of inactivity. The PIN is never stored in the browser.",
-    "set.prefs": "Preferences", "set.installer": "Installer", "set.diag": "Diagnostics",
-    "pref.appearance": "Appearance", "pref.theme.auto": "Auto", "pref.theme.light": "Light", "pref.theme.dark": "Dark", "pref.theme.hint": "Auto follows your device setting.",
-    "pref.language": "Language", "pref.lang.installed": "Installed",
-    "pref.dl.title": "Download a language", "pref.dl.badge": "Preview", "pref.dl.desc": "Extra languages are not stored in the charger by default. Pick one: it is downloaded, then kept in the charger.",
-    "pref.dl.source": "Source: the project's GitHub repository, version {commit}. Your phone needs Internet access. The content is checked (size, keys) and shown as plain text.",
-    "pref.dl.get": "Download", "pref.dl.size": "{kb} KB",
-    "pref.user.title": "Mode and current limit", "pref.user.desc": "These user settings live on the Charge screen.", "pref.user.goto": "Open the Charge screen",
-    "diag.warnings": "Warnings", "diag.nowarn": "No warnings.", "diag.status": "Status", "diag.about": "About",
-    "diag.link": "Controller link", "diag.clock": "Clock", "diag.clock.synced": "synchronised ({age} ago)", "diag.clock.unset": "not set",
-    "diag.temp": "Controller temperature", "diag.capacity": "Controller capacity", "diag.dropped": "Events dropped", "diag.seq": "Sequence", "diag.button": "Button handled by Nova", "diag.yes": "yes", "diag.no": "no",
-    "link.up": "up", "link.syncing": "syncing", "link.down": "down", "link.unsupported": "unsupported controller",
-    "about.fw": "Firmware", "about.build": "Build", "about.api": "API version", "about.id": "Device ID", "about.host": "Hostname", "about.ui": "Interface", "about.lang": "Loaded language",
-    "warn.installer_config_unreadable": "Installer configuration unreadable", "warn.installer_config_unreadable.help": "Charging is blocked. Sign in as installer and enter the maximum again.",
-    "warn.installer_config_not_saved": "Installer maximum not saved", "warn.installer_config_not_saved.help": "A decrease is applied but not stored yet; retrying.",
-    "warn.user_settings_lost": "User settings lost", "warn.user_settings_lost.help": "The charger restarted in Off mode at 6 A. Choose your mode and limit again.",
-    "warn.settings_not_saved": "Settings not saved", "warn.settings_not_saved.help": "The write failed; retrying every second. A power cut would lose them.",
-    "warn.system_config_unreadable": "System settings unreadable", "warn.system_config_unreadable.help": "Defaults are in use. Check Wi-Fi in the installer area.",
-    "warn.extra_host_names_dropped": "Extra host names ignored", "warn.extra_host_names_dropped.help": "The stored names break this firmware's rules. Save them again.",
-    "warn.clock_jump": "Clock jump", "warn.clock_jump.help": "The time changed by more than a minute since start-up.",
-    "warn.reset_stalled": "Reset stalled", "warn.reset_stalled.help": "A reset step keeps failing; the charger retries forever. Power-cycle it or erase it over USB.",
-    "inst.logout": "End session", "inst.session": "Installer session: expires in {time}", "inst.save": "Save",
-    "inst.limits.title": "Limits and commissioning", "inst.max": "Charger maximum current (A)", "inst.max.hint": "Set it from the breaker and cable rating. The controller also enforces its own maximum.",
-    "inst.fresh.title": "First commissioning", "inst.fresh.body": "Until this maximum is saved, the charger does not charge. Once saved, charging starts after 60 s if a vehicle is plugged in.",
-    "inst.status.saved": "Saved and applied", "inst.status.unsaved": "Applied but not saved, retrying", "inst.status.pending": "Stored, apply pending",
-    "inst.pin.title": "Change PIN", "inst.pin.current": "Current PIN", "inst.pin.new": "New PIN", "inst.pin.change": "Change PIN",
-    "inst.sys.title": "System and network", "inst.sys.hostname": "Hostname", "inst.sys.extra": "Extra host names", "inst.sys.extra.ph": "e.g. charger.mydomain.com", "inst.sys.extra.add": "Add",
-    "inst.sys.extra.hint": "{n} of 4. For a custom DNS name or a reverse proxy. Exact match only.",
-    "inst.sys.domain": "DHCP domain (read-only)", "inst.sys.domain.hint": "Supplied by the router: the charger answers to hostname + this domain. Empty if the router sends none.",
-    "inst.sys.ssid": "Wi-Fi network (SSID)", "inst.sys.psk": "Wi-Fi password", "inst.sys.psk.keep": "Keep", "inst.sys.psk.set": "Change", "inst.sys.psk.clear": "Clear", "inst.sys.psk.new": "New Wi-Fi password",
-    "inst.sys.psk.keep.hint": "The current password is kept. It is never shown.", "inst.sys.psk.set.hint": "Enter the new password.", "inst.sys.psk.clear.hint": "The password will be cleared (open network).",
-    "inst.sys.volt": "Nominal voltage (V)", "inst.sys.sntp": "Time server (SNTP)", "inst.sys.apply": "System settings apply at the next restart.",
-    "inst.restart_required": "Restart required", "inst.restart_hint": "Saved system settings take effect after the restart.", "inst.restart": "Restart",
-    "inst.danger.title": "Sensitive area", "inst.reset.open": "Factory reset", "inst.reset.hint": "Erases every setting, including the PIN. Charging is first set to Off.",
-    "inst.reset.title": "Reset the charger?", "inst.reset.body": "Every setting will be erased, including Wi-Fi, limits and the PIN. Charging stops before the erase, then the charger restarts.",
-    "inst.reset.confirm": "Type factory-reset to confirm", "inst.reset.go": "Erase everything"
-  }
-}
-</script>
+<script type="application/json" id="lang-fr">{
+ "meta": {
+  "format": 1,
+  "code": "fr",
+  "name": "Français",
+  "english_name": "French",
+  "dir": "ltr",
+  "ui_version": "0.1.0",
+  "ui_commit": "mockup-v2"
+ },
+ "strings": {
+  "app.language": "Langue",
+  "app.reveal": "Afficher ou masquer le code",
+  "app.cancel": "Annuler",
+  "app.retry": "Réessayer",
+  "app.dismiss": "Fermer",
+  "app.theme.auto": "Thème : automatique",
+  "app.theme.light": "Thème : clair",
+  "app.theme.dark": "Thème : sombre",
+  "nav.main": "Navigation principale",
+  "nav.charge": "Charge",
+  "nav.history": "Historique",
+  "nav.settings": "Réglages",
+  "conn.live": "En direct",
+  "conn.reconnecting": "Reconnexion…",
+  "state.unknown": "État inconnu",
+  "state.disconnected": "Véhicule débranché",
+  "state.connected": "Véhicule branché",
+  "state.charging": "En charge",
+  "state.paused": "En pause",
+  "state.disabled": "Désactivée",
+  "state.fault": "Défaut du contrôleur",
+  "state.fresh": "Borne non configurée",
+  "state.link_down": "Contrôleur injoignable",
+  "sub.disconnected": "Branchez le véhicule pour démarrer.",
+  "sub.connected": "En attente du démarrage par le véhicule.",
+  "sub.charging": "La charge est en cours.",
+  "sub.fault.hint": "Débranchez le véhicule puis contactez l'installateur si le défaut persiste.",
+  "sub.link_down": "Plus de réponse du contrôleur. Il applique son courant de repli.",
+  "sub.link_down.hint": "Vos commandes seront appliquées au retour de la liaison.",
+  "sub.fresh": "Aucun courant n'est autorisé tant que l'installateur n'a pas fixé le maximum.",
+  "paused.user_pause": "Vous avez mis la charge en pause.",
+  "paused.mode_off": "Le mode est Off : la charge est désactivée.",
+  "paused.external": "Arrêt externe : le contrôleur s'est arrêté de lui-même (bouton, minuterie ou autre). Il reste en pause jusqu'à une reprise.",
+  "paused.gate": "Une condition bloque la charge :",
+  "gate.mode_off": "mode Off",
+  "gate.controller_fault": "défaut du contrôleur",
+  "gate.heartbeat_unavailable": "surveillance de liaison indisponible",
+  "gate.unsupported_controller": "contrôleur non pris en charge",
+  "gate.installer_config_invalid": "configuration installateur illisible",
+  "gate.below_minimum": "courant autorisé sous le minimum de 6 A",
+  "reason.title": "Courant limité par",
+  "reason.none": "Courant autorisé par",
+  "reason.binding.user": "votre limite ({a})",
+  "reason.binding.installer": "le maximum de l'installateur ({a})",
+  "reason.binding.cable": "le câble détecté ({a})",
+  "reason.binding.controller_max": "le maximum du contrôleur ({a})",
+  "reason.binding.comms_loss": "le repli du contrôleur sans liaison ({a})",
+  "reason.temp": "votre limite temporaire ({a}) jusqu'à {time}",
+  "act.pause": "Mettre en pause",
+  "act.resume": "Reprendre la charge",
+  "act.mode_normal": "Passer en mode Normal",
+  "act.configure": "Configurer la borne",
+  "cur.measured": "Mesuré",
+  "cur.requested": "Demandé",
+  "cur.permitted": "Autorisé",
+  "cur.pause": "Pause",
+  "cur.power.est": "≈ {p}",
+  "cur.session": "Session : {e}",
+  "cur.age": "Mesure d'il y a {age}",
+  "mode.title": "Mode",
+  "mode.normal": "Normal",
+  "mode.off": "Off",
+  "mode.solar": "Solaire",
+  "mode.schedule": "Programmé",
+  "mode.m2": "arrive dans une prochaine version",
+  "limit.title": "Courant maximal",
+  "limit.scope": "Durée de la limite",
+  "limit.permanent": "Permanent",
+  "limit.temporary": "Temporaire",
+  "limit.duration": "Pendant",
+  "limit.range": "{min} à {max} (maximum de l'installateur)",
+  "limit.apply": "Appliquer la limite",
+  "limit.permanent.hint": "Conservée après un redémarrage.",
+  "limit.temporary.hint": "Revient ensuite à votre limite permanente ({a}).",
+  "limit.noclock": "Limite temporaire indisponible : horloge non réglée.",
+  "limit.active": "Limite temporaire de {a} jusqu'à {time}",
+  "limit.cancel": "Annuler la limite temporaire",
+  "limit.fresh": "Réglable après la mise en service par l'installateur.",
+  "dur.hours.one": "{count} heure",
+  "dur.hours.other": "{count} heures",
+  "dur.min.other": "{count} minutes",
+  "history.title": "Historique des séances",
+  "history.desc": "Liste des séances passées : date, énergie, durée. Prévue dans une version ultérieure.",
+  "history.nodata": "Maquette : la borne ne stocke pas encore les séances.",
+  "fb.offline.title": "Connexion à la borne perdue",
+  "fb.offline.body": "Nouvelle tentative dans {s} s. Les valeurs affichées peuvent être périmées.",
+  "fb.stale.title": "Données anciennes",
+  "fb.stale.body": "Dernière mesure il y a {age}. Ne vous y fiez pas pour décider.",
+  "fb.linkdown.title": "Liaison avec le contrôleur perdue",
+  "fb.linkdown.body": "Le contrôleur est sur son courant de repli ({a}).",
+  "fb.unsaved.title": "Réglage non enregistré",
+  "fb.unsaved.body": "La borne le garde en mémoire et réessaie. Il sera perdu en cas de coupure de courant.",
+  "fb.pending.title": "Enregistré, application en attente",
+  "fb.pending.body": "La valeur est stockée mais le contrôleur ne l'a pas encore confirmée. Vérifiez l'état avant de réessayer.",
+  "toast.saved": "Enregistré",
+  "toast.applied": "Limite appliquée",
+  "toast.mock": "Maquette : aucune action réelle",
+  "toast.mode": "Mode modifié",
+  "toast.restart": "Redémarrage de la borne…",
+  "error.busy.title": "Borne occupée",
+  "error.busy.body": "La commande n'a pas été appliquée. Réessayez dans un instant.",
+  "error.outcome_unknown.title": "Résultat inconnu",
+  "error.outcome_unknown.body": "Relisez l'état avant de réessayer.",
+  "error.stored_apply_pending.title": "Enregistré, application en attente",
+  "error.stored_apply_pending.body": "Relisez l'état avant de réessayer.",
+  "error.clock_not_set": "L'horloge n'est pas réglée : limite temporaire refusée.",
+  "error.too_soon": "Trop tôt : réessayez dans {retry_after_s} s.",
+  "error.limit_out_of_range": "Limite hors plage ({min_ma} à {max_ma} mA).",
+  "error.locked_out.title": "Trop d'essais",
+  "error.locked_out.body": "Réessayez dans {time}.",
+  "error.pin_already_set.title": "Un code PIN existe déjà sur cette borne",
+  "error.pin_already_set.body": "Si vous veniez de l'installer, quelqu'un d'autre l'a configurée avant vous. Effacez la borne par USB et recommencez.",
+  "error.recovery_required.title": "Récupération requise",
+  "error.recovery_required.body": "Le code PIN stocké est illisible. Il faut effacer la borne par USB pour la reconfigurer ; le Wi-Fi ne peut pas le faire.",
+  "claim.title": "Bienvenue : choisissez le code PIN installateur",
+  "claim.desc": "Ce code protège les réglages électriques et le Wi-Fi. Le premier qui le définit devient installateur : faites-le maintenant, depuis le réseau de la borne.",
+  "claim.pin": "Nouveau code PIN",
+  "claim.confirm": "Confirmer le code PIN",
+  "claim.rules": "6 à 32 caractères ASCII imprimables (lettres, chiffres, symboles).",
+  "claim.mismatch": "Les deux codes sont différents.",
+  "claim.go": "Définir le code PIN",
+  "claim.warn": "Notez ce code : il n'y a pas de récupération à distance. En cas de perte, la borne doit être effacée par USB.",
+  "login.title": "Accès installateur",
+  "login.desc": "Entrez le code PIN installateur pour modifier les limites et le système.",
+  "login.pin": "Code PIN",
+  "login.go": "Se connecter",
+  "login.hint": "La session expire après 10 minutes d'inactivité. Le code n'est jamais enregistré dans le navigateur.",
+  "pref.appearance": "Apparence",
+  "pref.theme.auto": "Auto",
+  "pref.theme.light": "Clair",
+  "pref.theme.dark": "Sombre",
+  "pref.theme.hint": "Auto suit le réglage de votre appareil.",
+  "pref.language": "Langue",
+  "pref.lang.installed": "Installée",
+  "pref.dl.title": "Télécharger une langue",
+  "pref.dl.badge": "Aperçu",
+  "pref.dl.desc": "Les langues supplémentaires ne sont pas stockées dans la borne par défaut. Choisissez-en une : elle sera téléchargée puis conservée dans la borne.",
+  "pref.dl.source": "Source : dépôt GitHub du projet, version {commit}. Votre téléphone doit avoir accès à Internet. Le contenu est vérifié (taille, clés) et affiché comme du texte.",
+  "pref.dl.get": "Télécharger",
+  "pref.dl.size": "{kb} Ko",
+  "diag.warnings": "Avertissements",
+  "diag.nowarn": "Aucun avertissement.",
+  "diag.status": "État",
+  "diag.link": "Liaison contrôleur",
+  "diag.clock": "Horloge",
+  "diag.clock.synced": "synchronisée (il y a {age})",
+  "diag.clock.unset": "non réglée",
+  "diag.temp": "Température contrôleur",
+  "diag.capacity": "Capacité du contrôleur",
+  "diag.dropped": "Événements perdus",
+  "diag.seq": "Séquence",
+  "diag.button": "Bouton géré par Nova",
+  "diag.yes": "oui",
+  "diag.no": "non",
+  "link.up": "établie",
+  "link.syncing": "synchronisation",
+  "link.down": "perdue",
+  "link.unsupported": "contrôleur non pris en charge",
+  "about.fw": "Firmware",
+  "about.build": "Build",
+  "about.api": "Version de l'API",
+  "about.id": "Identifiant",
+  "about.host": "Nom d'hôte",
+  "about.ui": "Interface",
+  "about.lang": "Langue chargée",
+  "warn.installer_config_unreadable": "Configuration installateur illisible",
+  "warn.installer_config_unreadable.help": "La charge est bloquée. Reconnectez-vous en installateur et saisissez de nouveau le maximum.",
+  "warn.installer_config_not_saved": "Maximum installateur non enregistré",
+  "warn.installer_config_not_saved.help": "Une baisse de courant est appliquée mais pas encore stockée ; nouvelle tentative en cours.",
+  "warn.user_settings_lost": "Réglages utilisateur perdus",
+  "warn.user_settings_lost.help": "La borne a redémarré en mode Off à 6 A. Choisissez de nouveau votre mode et votre limite.",
+  "warn.settings_not_saved": "Réglages non enregistrés",
+  "warn.settings_not_saved.help": "L'écriture a échoué ; nouvelle tentative chaque seconde. Une coupure de courant les perdrait.",
+  "warn.system_config_unreadable": "Réglages système illisibles",
+  "warn.system_config_unreadable.help": "Les valeurs par défaut sont utilisées. Vérifiez le Wi-Fi dans l'espace installateur.",
+  "warn.extra_host_names_dropped": "Noms d'hôte supplémentaires ignorés",
+  "warn.extra_host_names_dropped.help": "Les noms stockés ne respectent plus les règles de ce firmware. Enregistrez-les de nouveau.",
+  "warn.clock_jump": "Saut d'horloge",
+  "warn.clock_jump.help": "L'heure a changé de plus d'une minute depuis le démarrage.",
+  "warn.reset_stalled": "Réinitialisation bloquée",
+  "warn.reset_stalled.help": "Une étape de l'effacement échoue ; la borne réessaie sans arrêt. Coupez puis rétablissez l'alimentation ou effacez par USB.",
+  "inst.logout": "Fermer la session",
+  "inst.session": "Session installateur : expire dans {time}",
+  "inst.save": "Enregistrer",
+  "inst.limits.title": "Limites et mise en service",
+  "inst.max": "Courant maximal de la borne (A)",
+  "inst.max.hint": "À fixer selon le disjoncteur et la section du câble. Le contrôleur applique aussi son propre maximum.",
+  "inst.fresh.title": "Première mise en service",
+  "inst.fresh.body": "Tant que ce maximum n'est pas enregistré, la borne ne charge pas. Une fois validé, la charge démarre après 60 s si un véhicule est branché.",
+  "inst.status.saved": "Enregistré et appliqué",
+  "inst.status.unsaved": "Appliqué mais non enregistré, nouvelle tentative en cours",
+  "inst.status.pending": "Enregistré, application en attente",
+  "inst.pin.title": "Changer le code PIN",
+  "inst.pin.current": "Code PIN actuel",
+  "inst.pin.new": "Nouveau code PIN",
+  "inst.pin.change": "Changer le code PIN",
+  "inst.sys.hostname": "Nom d'hôte",
+  "inst.sys.extra": "Noms d'hôte supplémentaires",
+  "inst.sys.extra.ph": "ex. borne.mondomaine.fr",
+  "inst.sys.extra.add": "Ajouter",
+  "inst.sys.extra.hint": "{n} sur 4. Pour un nom DNS personnalisé ou un proxy inverse. Correspondance exacte.",
+  "inst.sys.domain": "Domaine DHCP (lecture seule)",
+  "inst.sys.domain.hint": "Fourni par le routeur : la borne répond à nom-d-hôte + ce domaine. Vide si le routeur n'en envoie pas.",
+  "inst.sys.volt": "Tension nominale (V)",
+  "inst.sys.sntp": "Serveur de temps (SNTP)",
+  "inst.sys.apply": "Les réglages système s'appliquent au prochain redémarrage.",
+  "inst.restart": "Redémarrer",
+  "inst.danger.title": "Zone sensible",
+  "inst.reset.open": "Réinitialisation d'usine",
+  "inst.reset.hint": "Efface tous les réglages, y compris le code PIN. La charge est d'abord mise en mode Off.",
+  "inst.reset.title": "Réinitialiser la borne ?",
+  "inst.reset.body": "Tous les réglages seront effacés, y compris Wi-Fi, limites et code PIN. La charge est arrêtée avant l'effacement, puis la borne redémarre.",
+  "inst.reset.confirm": "Tapez factory-reset pour confirmer",
+  "inst.reset.go": "Tout effacer",
+  "conn.ap": "Point d'accès de configuration",
+  "state.resume": "Reprise dans {time}",
+  "sub.resume_wait": "Durée minimale d'arrêt, pour protéger le relais.",
+  "act.resume.cancel": "Annuler la reprise",
+  "fault.code": "Code {code}",
+  "fault.unknown": "Défaut inconnu du contrôleur",
+  "fault.4": "Véhicule en état D : ventilation requise",
+  "fault.5": "Test de la diode échoué",
+  "fault.6": "Défaut différentiel (GFCI)",
+  "fault.7": "Mauvaise mise à la terre",
+  "fault.8": "Relais collé",
+  "fault.9": "Auto-test du différentiel échoué",
+  "fault.10": "Arrêt pour surchauffe",
+  "fault.11": "Arrêt pour surintensité",
+  "fault.14": "Défaut de fermeture du relais",
+  "fault.15": "Broche PP du câble en court-circuit",
+  "fault.16": "Résistance PP du câble absente",
+  "fault.17": "Défaut de l'EEPROM du contrôleur",
+  "mode.normal.d": "Charge dès qu'un véhicule est branché.",
+  "mode.off.d": "Ne charge jamais. La borne reste en pause.",
+  "mode.solar.d": "Suit le surplus solaire. Version ultérieure.",
+  "mode.schedule.d": "Charge à des heures choisies. Version ultérieure.",
+  "limit.down": "Baisser la limite de 1 A",
+  "limit.up": "Augmenter la limite de 1 A",
+  "tile.limit": "Limite",
+  "tile.until": "jusqu'à {time}",
+  "alert.title": "Alertes",
+  "alert.more.other": "+{count}",
+  "sheet.close": "Fermer",
+  "fb.restart.title": "Redémarrage requis",
+  "fb.restart.body": "Les réglages système enregistrés s'appliqueront après le redémarrage.",
+  "set.back": "Retour à la liste",
+  "grp.user": "Vous",
+  "grp.network": "Réseau et système",
+  "grp.charging": "Charge",
+  "grp.integrations": "Intégrations",
+  "grp.advanced": "Avancé",
+  "sec.prefs": "Préférences",
+  "sec.prefs.d": "Langue, thème",
+  "sec.status": "État et avertissements",
+  "sec.status.d": "Liaison, horloge, avertissements",
+  "sec.about": "À propos",
+  "sec.about.d": "Version, identifiant",
+  "sec.wifi": "Wi-Fi",
+  "sec.wifi.d": "Rechercher et choisir un réseau",
+  "sec.system": "Système",
+  "sec.system.d": "Noms d'hôte, heure, redémarrage, effacement",
+  "sec.installer": "Installateur",
+  "sec.installer.d": "Limites, mise en service, PIN",
+  "sec.shed": "Délestage",
+  "sec.shed.d": "Suivre la consommation totale du logement",
+  "sec.solar": "Solaire",
+  "sec.solar.d": "Charger avec le surplus de production",
+  "sec.mqtt": "MQTT",
+  "sec.mqtt.d": "Serveur et sujets",
+  "sec.ha": "Home Assistant",
+  "sec.ha.d": "Découverte automatique",
+  "sec.dev": "Développeur",
+  "sec.dev.d": "Debug, mémoire, journaux",
+  "lock.unclaimed.title": "Pas encore de PIN installateur",
+  "lock.unclaimed.body": "Cette borne n'est pas encore configurée. Lancez la configuration initiale pour choisir un PIN.",
+  "pref.browser": "Enregistrée dans ce navigateur uniquement.",
+  "pref.dl.installer": "Réservé à l'installateur",
+  "about.license": "OpenEVSE Nova est un logiciel libre. La licence et les sources sont dans le dépôt du projet.",
+  "wifi.title": "Choisissez votre réseau Wi-Fi",
+  "wifi.nearby": "Réseaux à proximité",
+  "wifi.scan": "Rechercher",
+  "wifi.scan.again": "Rechercher à nouveau",
+  "wifi.scanning": "Recherche des réseaux…",
+  "wifi.scan.hint": "Appuyez sur Rechercher pour lister les réseaux que la borne voit.",
+  "wifi.found.one": "{count} réseau trouvé",
+  "wifi.found.other": "{count} réseaux trouvés",
+  "wifi.hidden": "Autre réseau…",
+  "wifi.hidden.d": "Saisir le nom d'un réseau masqué",
+  "wifi.hidden.title": "Réseau masqué",
+  "wifi.ssid": "Nom du réseau (SSID)",
+  "wifi.password": "Mot de passe Wi-Fi",
+  "wifi.keep": "Laisser vide pour garder le mot de passe actuel",
+  "wifi.keep.hint": "C'est le réseau déjà utilisé.",
+  "wifi.open": "Ouvert",
+  "wifi.secured": "Sécurisé",
+  "wifi.open.note": "Ce réseau est ouvert : pas de mot de passe. Toute personne à proximité peut l'utiliser.",
+  "wifi.signal.strong": "Signal fort",
+  "wifi.signal.good": "Bon signal",
+  "wifi.signal.fair": "Signal moyen",
+  "wifi.signal.weak": "Signal faible",
+  "wifi.connect": "Se connecter",
+  "wifi.change": "Changer",
+  "wifi.current": "Connexion actuelle",
+  "wifi.psk_set": "défini (masqué)",
+  "wifi.ip": "Adresse IP",
+  "wifi.rssi": "Signal",
+  "wifi.connecting.title": "Connexion à {ssid}…",
+  "wifi.connecting.s1": "Connexion au réseau",
+  "wifi.connecting.s2": "Obtention d'une adresse",
+  "wifi.connecting.s3": "Vérification de la connexion",
+  "wifi.connecting.hint": "Gardez cette page ouverte. Le point d'accès de configuration reste actif pendant l'essai.",
+  "wifi.failed.title": "Connexion impossible",
+  "wifi.failed.auth": "Le mot de passe semble faux, ou le réseau a refusé la borne.",
+  "wifi.failed.not_found": "Le réseau est introuvable.",
+  "wifi.failed.hint": "Rien n'a été modifié. Vous pouvez réessayer.",
+  "wifi.retry": "Réessayer",
+  "wifi.done.title": "Connectée",
+  "wifi.done.join": "Rejoignez maintenant {ssid} avec votre téléphone",
+  "wifi.done.body": "Le point d'accès de configuration va s'éteindre. Reconnectez votre téléphone à votre Wi-Fi, puis ouvrez la borne à l'une de ces adresses :",
+  "wifi.done.host": "Par son nom",
+  "wifi.done.ip": "Par son adresse",
+  "wifi.done.note": "Si le nom ne fonctionne pas, utilisez l'adresse. Elles figurent aussi dans la page de votre box.",
+  "wiz.steps": "Étapes de configuration",
+  "wiz.step.pin": "PIN",
+  "wiz.step.limits": "Limites",
+  "wiz.step.wifi": "Wi-Fi",
+  "wiz.step.done": "Terminé",
+  "wiz.welcome.title": "Bienvenue sur votre borne",
+  "wiz.welcome.body": "Votre téléphone est connecté au Wi-Fi propre de la borne. Trois étapes courtes : choisir un PIN, régler le courant maximal, puis connecter la borne à votre Wi-Fi.",
+  "wiz.welcome.ap": "Vous serez déconnecté de ce réseau de configuration à la fin.",
+  "wiz.start": "Commencer",
+  "wiz.next": "Continuer",
+  "wiz.skip": "Passer, garder le réseau actuel",
+  "wiz.finish": "Terminer",
+  "wiz.done.title": "Configuration terminée",
+  "wiz.done.body": "La borne est configurée. La charge démarre après 60 s si un véhicule est branché.",
+  "inst.sys.names": "Noms",
+  "inst.sys.time": "Tension et heure",
+  "dev.banner.title": "Réservé à l'installateur",
+  "dev.banner.body": "Informations de diagnostic pour les développeurs et le support. Rien ici ne modifie la borne.",
+  "dev.mem": "Mémoire",
+  "dev.runtime": "Exécution",
+  "dev.stacks": "Piles des tâches (minimum libre)",
+  "dev.stacks.hint": "Plus petite pile libre vue depuis le démarrage, par tâche.",
+  "dev.rapi": "Liaison contrôleur (RAPI)",
+  "dev.log": "Journal (dernières lignes)",
+  "dev.log.copy": "Copier",
+  "dev.heap.free": "Tas libre",
+  "dev.heap.min": "Tas libre, minimum atteint",
+  "dev.heap.largest": "Plus grand bloc libre",
+  "dev.uptime": "Temps de fonctionnement",
+  "dev.uptime.fmt": "{d} j {h} h {m} min",
+  "dev.reset": "Cause du dernier reset",
+  "dev.reset.power_on": "mise sous tension",
+  "dev.build": "Build du firmware",
+  "dev.slot": "Partition de démarrage",
+  "dev.fs": "Stockage utilisé",
+  "dev.rapi.ctrl": "Version du contrôleur",
+  "dev.rapi.tx": "Trames envoyées",
+  "dev.rapi.rx": "Trames reçues",
+  "dev.rapi.timeouts": "Délais dépassés",
+  "dev.rapi.badsum": "Erreurs de somme de contrôle",
+  "dev.rapi.resync": "Resynchronisations",
+  "dev.rapi.rtt": "Dernier aller-retour",
+  "m2.title": "Prévu dans une version ultérieure",
+  "m2.body": "Cette page est un aperçu. Elle montre les champs prévus ; rien ne fonctionne encore.",
+  "m2.body.maybe": "Cette page est un aperçu et la fonction n'est pas confirmée. Rien ne fonctionne encore.",
+  "m2.f.enabled": "Activer MQTT",
+  "m2.f.host": "Serveur",
+  "m2.f.port": "Port",
+  "m2.f.user": "Utilisateur",
+  "m2.f.pass": "Mot de passe",
+  "m2.f.topic": "Sujet de base",
+  "m2.f.discovery": "Annoncer la borne à Home Assistant",
+  "m2.f.prefix": "Préfixe de découverte",
+  "m2.f.devname": "Nom de l'appareil",
+  "m2.f.source": "Source des données",
+  "m2.f.maxgrid": "Maximum pour tout le logement",
+  "m2.f.reserve": "Réserve de sécurité",
+  "m2.f.delay": "Délai de réaction",
+  "m2.f.fallback": "Courant de repli si les données manquent",
+  "m2.f.start": "Démarrer au-dessus de (surplus)",
+  "m2.f.stop": "Arrêter en dessous de (surplus)",
+  "m2.f.mintime": "Durée minimale de charge",
+  "m2.f.minA": "Courant minimal",
+  "m2.v.mqtt_meter": "Compteur du logement via MQTT",
+  "m2.v.mqtt_feed": "Production et réseau via MQTT",
+  "cur.power.note": "Calculé : tension × courant"
+ }
+}</script>
+<script type="application/json" id="lang-en">{
+ "meta": {
+  "format": 1,
+  "code": "en",
+  "name": "English",
+  "english_name": "English",
+  "dir": "ltr",
+  "ui_version": "0.1.0",
+  "ui_commit": "mockup-v2"
+ },
+ "strings": {
+  "app.language": "Language",
+  "app.reveal": "Show or hide the PIN",
+  "app.cancel": "Cancel",
+  "app.retry": "Retry",
+  "app.dismiss": "Dismiss",
+  "app.theme.auto": "Theme: automatic",
+  "app.theme.light": "Theme: light",
+  "app.theme.dark": "Theme: dark",
+  "nav.main": "Main navigation",
+  "nav.charge": "Charge",
+  "nav.history": "History",
+  "nav.settings": "Settings",
+  "conn.live": "Live",
+  "conn.reconnecting": "Reconnecting…",
+  "state.unknown": "State unknown",
+  "state.disconnected": "Vehicle unplugged",
+  "state.connected": "Vehicle connected",
+  "state.charging": "Charging",
+  "state.paused": "Paused",
+  "state.disabled": "Disabled",
+  "state.fault": "Controller fault",
+  "state.fresh": "Charger not set up",
+  "state.link_down": "Controller unreachable",
+  "sub.disconnected": "Plug in the vehicle to start.",
+  "sub.connected": "Waiting for the vehicle to start.",
+  "sub.charging": "Charging is in progress.",
+  "sub.fault.hint": "Unplug the vehicle, then contact the installer if the fault persists.",
+  "sub.link_down": "The controller stopped answering. It applies its fallback current.",
+  "sub.link_down.hint": "Your commands will be applied when the link returns.",
+  "sub.fresh": "No current is allowed until the installer sets the maximum.",
+  "paused.user_pause": "You paused charging.",
+  "paused.mode_off": "Mode is Off: charging is disabled.",
+  "paused.external": "External stop: the controller stopped by itself (button, timer or other). It stays paused until you resume.",
+  "paused.gate": "A condition blocks charging:",
+  "gate.mode_off": "mode Off",
+  "gate.controller_fault": "controller fault",
+  "gate.heartbeat_unavailable": "link supervision unavailable",
+  "gate.unsupported_controller": "unsupported controller",
+  "gate.installer_config_invalid": "installer configuration unreadable",
+  "gate.below_minimum": "allowed current below the 6 A minimum",
+  "reason.title": "Current limited by",
+  "reason.none": "Current allowed by",
+  "reason.binding.user": "your limit ({a})",
+  "reason.binding.installer": "the installer maximum ({a})",
+  "reason.binding.cable": "the detected cable ({a})",
+  "reason.binding.controller_max": "the controller maximum ({a})",
+  "reason.binding.comms_loss": "the controller fallback without a link ({a})",
+  "reason.temp": "your temporary limit ({a}) until {time}",
+  "act.pause": "Pause charging",
+  "act.resume": "Resume charging",
+  "act.mode_normal": "Switch to Normal mode",
+  "act.configure": "Set up the charger",
+  "cur.measured": "Measured",
+  "cur.requested": "Requested",
+  "cur.permitted": "Allowed",
+  "cur.pause": "Pause",
+  "cur.power.est": "≈ {p}",
+  "cur.session": "Session: {e}",
+  "cur.age": "Reading from {age}",
+  "mode.title": "Mode",
+  "mode.normal": "Normal",
+  "mode.off": "Off",
+  "mode.solar": "Solar",
+  "mode.schedule": "Scheduled",
+  "mode.m2": "coming in a later version",
+  "limit.title": "Maximum current",
+  "limit.scope": "Limit duration",
+  "limit.permanent": "Permanent",
+  "limit.temporary": "Temporary",
+  "limit.duration": "For",
+  "limit.range": "{min} to {max} (installer maximum)",
+  "limit.apply": "Apply limit",
+  "limit.permanent.hint": "Kept after a restart.",
+  "limit.temporary.hint": "Then returns to your permanent limit ({a}).",
+  "limit.noclock": "Temporary limit unavailable: the clock is not set.",
+  "limit.active": "Temporary limit of {a} until {time}",
+  "limit.cancel": "Cancel the temporary limit",
+  "limit.fresh": "Adjustable once the installer has commissioned the charger.",
+  "dur.hours.one": "{count} hour",
+  "dur.hours.other": "{count} hours",
+  "dur.min.other": "{count} minutes",
+  "history.title": "Session history",
+  "history.desc": "List of past sessions: date, energy, duration. Planned for a later version.",
+  "history.nodata": "Mockup: the charger does not store sessions yet.",
+  "fb.offline.title": "Connection to the charger lost",
+  "fb.offline.body": "Retrying in {s} s. Displayed values may be out of date.",
+  "fb.stale.title": "Old data",
+  "fb.stale.body": "Last reading {age} ago. Do not rely on it.",
+  "fb.linkdown.title": "Link to the controller lost",
+  "fb.linkdown.body": "The controller is on its fallback current ({a}).",
+  "fb.unsaved.title": "Setting not saved",
+  "fb.unsaved.body": "The charger keeps it in memory and retries. A power cut would lose it.",
+  "fb.pending.title": "Stored, apply pending",
+  "fb.pending.body": "The value is stored but the controller has not confirmed it yet. Check the state before retrying.",
+  "toast.saved": "Saved",
+  "toast.applied": "Limit applied",
+  "toast.mock": "Mockup: no real action",
+  "toast.mode": "Mode changed",
+  "toast.restart": "Restarting the charger…",
+  "error.busy.title": "Charger busy",
+  "error.busy.body": "The command was not applied. Try again in a moment.",
+  "error.outcome_unknown.title": "Outcome unknown",
+  "error.outcome_unknown.body": "Re-read the state before retrying.",
+  "error.stored_apply_pending.title": "Stored, apply pending",
+  "error.stored_apply_pending.body": "Re-read the state before retrying.",
+  "error.clock_not_set": "The clock is not set: temporary limit refused.",
+  "error.too_soon": "Too soon: try again in {retry_after_s} s.",
+  "error.limit_out_of_range": "Limit out of range ({min_ma} to {max_ma} mA).",
+  "error.locked_out.title": "Too many attempts",
+  "error.locked_out.body": "Try again in {time}.",
+  "error.pin_already_set.title": "A PIN already exists on this charger",
+  "error.pin_already_set.body": "If you just installed it, someone else set it up before you. Erase the charger over USB and start again.",
+  "error.recovery_required.title": "Recovery required",
+  "error.recovery_required.body": "The stored PIN is unreadable. The charger must be erased over USB to be set up again; Wi-Fi cannot do it.",
+  "claim.title": "Welcome: choose the installer PIN",
+  "claim.desc": "This PIN protects the electrical settings and Wi-Fi. Whoever sets it first becomes the installer: do it now, from the charger's own network.",
+  "claim.pin": "New PIN",
+  "claim.confirm": "Confirm the PIN",
+  "claim.rules": "6 to 32 printable ASCII characters (letters, digits, symbols).",
+  "claim.mismatch": "The two codes differ.",
+  "claim.go": "Set the PIN",
+  "claim.warn": "Write this PIN down: there is no remote recovery. If lost, the charger must be erased over USB.",
+  "login.title": "Installer access",
+  "login.desc": "Enter the installer PIN to change limits and system settings.",
+  "login.pin": "PIN",
+  "login.go": "Sign in",
+  "login.hint": "The session ends after 10 minutes of inactivity. The PIN is never stored in the browser.",
+  "pref.appearance": "Appearance",
+  "pref.theme.auto": "Auto",
+  "pref.theme.light": "Light",
+  "pref.theme.dark": "Dark",
+  "pref.theme.hint": "Auto follows your device setting.",
+  "pref.language": "Language",
+  "pref.lang.installed": "Installed",
+  "pref.dl.title": "Download a language",
+  "pref.dl.badge": "Preview",
+  "pref.dl.desc": "Extra languages are not stored in the charger by default. Pick one: it is downloaded, then kept in the charger.",
+  "pref.dl.source": "Source: the project's GitHub repository, version {commit}. Your phone needs Internet access. The content is checked (size, keys) and shown as plain text.",
+  "pref.dl.get": "Download",
+  "pref.dl.size": "{kb} KB",
+  "diag.warnings": "Warnings",
+  "diag.nowarn": "No warnings.",
+  "diag.status": "Status",
+  "diag.link": "Controller link",
+  "diag.clock": "Clock",
+  "diag.clock.synced": "synchronised ({age} ago)",
+  "diag.clock.unset": "not set",
+  "diag.temp": "Controller temperature",
+  "diag.capacity": "Controller capacity",
+  "diag.dropped": "Events dropped",
+  "diag.seq": "Sequence",
+  "diag.button": "Button handled by Nova",
+  "diag.yes": "yes",
+  "diag.no": "no",
+  "link.up": "up",
+  "link.syncing": "syncing",
+  "link.down": "down",
+  "link.unsupported": "unsupported controller",
+  "about.fw": "Firmware",
+  "about.build": "Build",
+  "about.api": "API version",
+  "about.id": "Device ID",
+  "about.host": "Hostname",
+  "about.ui": "Interface",
+  "about.lang": "Loaded language",
+  "warn.installer_config_unreadable": "Installer configuration unreadable",
+  "warn.installer_config_unreadable.help": "Charging is blocked. Sign in as installer and enter the maximum again.",
+  "warn.installer_config_not_saved": "Installer maximum not saved",
+  "warn.installer_config_not_saved.help": "A decrease is applied but not stored yet; retrying.",
+  "warn.user_settings_lost": "User settings lost",
+  "warn.user_settings_lost.help": "The charger restarted in Off mode at 6 A. Choose your mode and limit again.",
+  "warn.settings_not_saved": "Settings not saved",
+  "warn.settings_not_saved.help": "The write failed; retrying every second. A power cut would lose them.",
+  "warn.system_config_unreadable": "System settings unreadable",
+  "warn.system_config_unreadable.help": "Defaults are in use. Check Wi-Fi in the installer area.",
+  "warn.extra_host_names_dropped": "Extra host names ignored",
+  "warn.extra_host_names_dropped.help": "The stored names break this firmware's rules. Save them again.",
+  "warn.clock_jump": "Clock jump",
+  "warn.clock_jump.help": "The time changed by more than a minute since start-up.",
+  "warn.reset_stalled": "Reset stalled",
+  "warn.reset_stalled.help": "A reset step keeps failing; the charger retries forever. Power-cycle it or erase it over USB.",
+  "inst.logout": "End session",
+  "inst.session": "Installer session: expires in {time}",
+  "inst.save": "Save",
+  "inst.limits.title": "Limits and commissioning",
+  "inst.max": "Charger maximum current (A)",
+  "inst.max.hint": "Set it from the breaker and cable rating. The controller also enforces its own maximum.",
+  "inst.fresh.title": "First commissioning",
+  "inst.fresh.body": "Until this maximum is saved, the charger does not charge. Once saved, charging starts after 60 s if a vehicle is plugged in.",
+  "inst.status.saved": "Saved and applied",
+  "inst.status.unsaved": "Applied but not saved, retrying",
+  "inst.status.pending": "Stored, apply pending",
+  "inst.pin.title": "Change PIN",
+  "inst.pin.current": "Current PIN",
+  "inst.pin.new": "New PIN",
+  "inst.pin.change": "Change PIN",
+  "inst.sys.hostname": "Hostname",
+  "inst.sys.extra": "Extra host names",
+  "inst.sys.extra.ph": "e.g. charger.mydomain.com",
+  "inst.sys.extra.add": "Add",
+  "inst.sys.extra.hint": "{n} of 4. For a custom DNS name or a reverse proxy. Exact match only.",
+  "inst.sys.domain": "DHCP domain (read-only)",
+  "inst.sys.domain.hint": "Supplied by the router: the charger answers to hostname + this domain. Empty if the router sends none.",
+  "inst.sys.volt": "Nominal voltage (V)",
+  "inst.sys.sntp": "Time server (SNTP)",
+  "inst.sys.apply": "System settings apply at the next restart.",
+  "inst.restart": "Restart",
+  "inst.danger.title": "Sensitive area",
+  "inst.reset.open": "Factory reset",
+  "inst.reset.hint": "Erases every setting, including the PIN. Charging is first set to Off.",
+  "inst.reset.title": "Reset the charger?",
+  "inst.reset.body": "Every setting will be erased, including Wi-Fi, limits and the PIN. Charging stops before the erase, then the charger restarts.",
+  "inst.reset.confirm": "Type factory-reset to confirm",
+  "inst.reset.go": "Erase everything",
+  "conn.ap": "Setup access point",
+  "state.resume": "Resuming in {time}",
+  "sub.resume_wait": "Minimum off time, to protect the relay.",
+  "act.resume.cancel": "Cancel the resume",
+  "fault.code": "Code {code}",
+  "fault.unknown": "Unknown controller fault",
+  "fault.4": "Vehicle state D: ventilation required",
+  "fault.5": "Diode check failed",
+  "fault.6": "Ground-fault (GFCI) trip",
+  "fault.7": "Bad ground connection",
+  "fault.8": "Stuck relay",
+  "fault.9": "GFI self-test failed",
+  "fault.10": "Over-temperature shutdown",
+  "fault.11": "Over-current shutdown",
+  "fault.14": "Relay closure fault",
+  "fault.15": "Cable proximity (PP) pin shorted",
+  "fault.16": "Cable proximity (PP) resistor missing",
+  "fault.17": "Controller EEPROM failure",
+  "mode.normal.d": "Charge whenever a vehicle is connected.",
+  "mode.off.d": "Never charge. The charger stays paused.",
+  "mode.solar.d": "Follow the solar surplus. Later version.",
+  "mode.schedule.d": "Charge at set times. Later version.",
+  "limit.down": "Decrease the limit by 1 A",
+  "limit.up": "Increase the limit by 1 A",
+  "tile.limit": "Limit",
+  "tile.until": "until {time}",
+  "alert.title": "Alerts",
+  "alert.more.other": "+{count}",
+  "sheet.close": "Close",
+  "fb.restart.title": "Restart required",
+  "fb.restart.body": "Saved system settings take effect after the restart.",
+  "set.back": "Back to the list",
+  "grp.user": "You",
+  "grp.network": "Network and system",
+  "grp.charging": "Charging",
+  "grp.integrations": "Integrations",
+  "grp.advanced": "Advanced",
+  "sec.prefs": "Preferences",
+  "sec.prefs.d": "Language, theme",
+  "sec.status": "Status and warnings",
+  "sec.status.d": "Link, clock, warnings",
+  "sec.about": "About",
+  "sec.about.d": "Version, device id",
+  "sec.wifi": "Wi-Fi",
+  "sec.wifi.d": "Scan and choose a network",
+  "sec.system": "System",
+  "sec.system.d": "Host names, time, restart, reset",
+  "sec.installer": "Installer",
+  "sec.installer.d": "Limits, commissioning, PIN",
+  "sec.shed": "Load shedding",
+  "sec.shed.d": "Follow the home's total consumption",
+  "sec.solar": "Solar",
+  "sec.solar.d": "Charge from surplus production",
+  "sec.mqtt": "MQTT",
+  "sec.mqtt.d": "Broker and topics",
+  "sec.ha": "Home Assistant",
+  "sec.ha.d": "Automatic discovery",
+  "sec.dev": "Developer",
+  "sec.dev.d": "Debug, memory, logs",
+  "lock.unclaimed.title": "No installer PIN yet",
+  "lock.unclaimed.body": "This charger has not been set up. Start the first-run setup to choose a PIN.",
+  "pref.browser": "Stored in this browser only.",
+  "pref.dl.installer": "Installer only",
+  "about.license": "OpenEVSE Nova is open source software. Licence and sources are in the project repository.",
+  "wifi.title": "Choose your Wi-Fi network",
+  "wifi.nearby": "Networks nearby",
+  "wifi.scan": "Search",
+  "wifi.scan.again": "Search again",
+  "wifi.scanning": "Searching for networks…",
+  "wifi.scan.hint": "Press Search to list the networks the charger can see.",
+  "wifi.found.one": "{count} network found",
+  "wifi.found.other": "{count} networks found",
+  "wifi.hidden": "Other network…",
+  "wifi.hidden.d": "Type the name of a hidden network",
+  "wifi.hidden.title": "Hidden network",
+  "wifi.ssid": "Network name (SSID)",
+  "wifi.password": "Wi-Fi password",
+  "wifi.keep": "Leave empty to keep the current password",
+  "wifi.keep.hint": "This is the network already in use.",
+  "wifi.open": "Open",
+  "wifi.secured": "Secured",
+  "wifi.open.note": "This network is open: no password. Anyone nearby can use it.",
+  "wifi.signal.strong": "Strong signal",
+  "wifi.signal.good": "Good signal",
+  "wifi.signal.fair": "Fair signal",
+  "wifi.signal.weak": "Weak signal",
+  "wifi.connect": "Connect",
+  "wifi.change": "Change",
+  "wifi.current": "Current connection",
+  "wifi.psk_set": "set (hidden)",
+  "wifi.ip": "IP address",
+  "wifi.rssi": "Signal",
+  "wifi.connecting.title": "Connecting to {ssid}…",
+  "wifi.connecting.s1": "Joining the network",
+  "wifi.connecting.s2": "Getting an address",
+  "wifi.connecting.s3": "Checking the connection",
+  "wifi.connecting.hint": "Keep this page open. The setup access point stays on while the charger tries.",
+  "wifi.failed.title": "Could not connect",
+  "wifi.failed.auth": "The password looks wrong, or the network refused the charger.",
+  "wifi.failed.not_found": "The network was not found.",
+  "wifi.failed.hint": "Nothing was changed. You can try again.",
+  "wifi.retry": "Try again",
+  "wifi.done.title": "Connected",
+  "wifi.done.join": "Now join {ssid} on your phone",
+  "wifi.done.body": "The setup access point is switching off. Reconnect your phone to your home Wi-Fi, then open the charger at one of these addresses:",
+  "wifi.done.host": "By name",
+  "wifi.done.ip": "By address",
+  "wifi.done.note": "If the name does not work, use the address. Both are shown on the charger's router page too.",
+  "wiz.steps": "Setup steps",
+  "wiz.step.pin": "PIN",
+  "wiz.step.limits": "Limits",
+  "wiz.step.wifi": "Wi-Fi",
+  "wiz.step.done": "Done",
+  "wiz.welcome.title": "Welcome to your charger",
+  "wiz.welcome.body": "Your phone is connected to the charger's own Wi-Fi. Three short steps: choose a PIN, set the maximum current, then connect the charger to your home Wi-Fi.",
+  "wiz.welcome.ap": "You will be disconnected from this setup network at the end.",
+  "wiz.start": "Start",
+  "wiz.next": "Continue",
+  "wiz.skip": "Skip, keep the current network",
+  "wiz.finish": "Finish",
+  "wiz.done.title": "Setup complete",
+  "wiz.done.body": "The charger is set up. Charging starts after 60 s if a vehicle is plugged in.",
+  "inst.sys.names": "Names",
+  "inst.sys.time": "Voltage and time",
+  "dev.banner.title": "Installer only",
+  "dev.banner.body": "Diagnostic information for developers and support. Nothing here changes the charger.",
+  "dev.mem": "Memory",
+  "dev.runtime": "Runtime",
+  "dev.stacks": "Task stacks (free minimum)",
+  "dev.stacks.hint": "Lowest free stack seen since boot, per task.",
+  "dev.rapi": "Controller link (RAPI)",
+  "dev.log": "Log (last lines)",
+  "dev.log.copy": "Copy",
+  "dev.heap.free": "Heap free",
+  "dev.heap.min": "Heap free, minimum ever",
+  "dev.heap.largest": "Largest free block",
+  "dev.uptime": "Uptime",
+  "dev.uptime.fmt": "{d} d {h} h {m} min",
+  "dev.reset": "Reset reason",
+  "dev.reset.power_on": "power on",
+  "dev.build": "Firmware build",
+  "dev.slot": "Boot slot",
+  "dev.fs": "Storage used",
+  "dev.rapi.ctrl": "Controller version",
+  "dev.rapi.tx": "Frames sent",
+  "dev.rapi.rx": "Frames received",
+  "dev.rapi.timeouts": "Timeouts",
+  "dev.rapi.badsum": "Checksum errors",
+  "dev.rapi.resync": "Resyncs",
+  "dev.rapi.rtt": "Last round trip",
+  "m2.title": "Planned for a later version",
+  "m2.body": "This page is a preview. It shows the fields we expect; nothing here works yet.",
+  "m2.body.maybe": "This page is a preview and the feature is not confirmed. Nothing here works yet.",
+  "m2.f.enabled": "Enable MQTT",
+  "m2.f.host": "Broker host",
+  "m2.f.port": "Port",
+  "m2.f.user": "User name",
+  "m2.f.pass": "Password",
+  "m2.f.topic": "Base topic",
+  "m2.f.discovery": "Announce the charger to Home Assistant",
+  "m2.f.prefix": "Discovery prefix",
+  "m2.f.devname": "Device name",
+  "m2.f.source": "Data source",
+  "m2.f.maxgrid": "Maximum for the whole home",
+  "m2.f.reserve": "Safety reserve",
+  "m2.f.delay": "Reaction delay",
+  "m2.f.fallback": "Fallback current if data is lost",
+  "m2.f.start": "Start above (surplus)",
+  "m2.f.stop": "Stop below (surplus)",
+  "m2.f.mintime": "Minimum charge time",
+  "m2.f.minA": "Minimum current",
+  "m2.v.mqtt_meter": "Home meter over MQTT",
+  "m2.v.mqtt_feed": "Production and grid over MQTT",
+  "cur.power.note": "Computed: voltage × current"
+ }
+}</script>
 
 <script>
 "use strict";
-/* ========== i18n runtime (proposal: ~40 lines in the real UI) ========== */
+/* ========== i18n runtime (the real UI needs about 40 lines like these) ========== */
 const PACKS = {fr: JSON.parse(document.getElementById('lang-fr').textContent), en: JSON.parse(document.getElementById('lang-en').textContent)};
 let lang = 'fr';
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const has = k => k in PACKS[lang].strings || k in PACKS.en.strings;
 function t(key, p = {}) {
   const cur = PACKS[lang].strings, fb = PACKS.en.strings;
   const pick = D => {
@@ -707,32 +1184,30 @@ function t(key, p = {}) {
   const s = k1 ? cur[k1] : k2 ? fb[k2] : key;            /* fallback: English, then the key itself */
   return s.replace(/\{(\w+)\}/g, (m, n) => n in p ? p[n] : m);
 }
-const T = (k, p) => esc(t(k, p));                          /* values are always escaped: text, never HTML */
-/* numbers, units, dates: Intl only */
-/* Intl.NumberFormat 'unit' style has no ampere/volt/watt (only 'celsius' among ours): format the number with Intl, append the SI symbol */
+const T = (k, p) => esc(t(k, p));                          /* every dictionary value is escaped: text, never HTML */
+/* numbers, units, dates: Intl only. 'unit' style has no ampere/volt/watt: Intl for the number, SI symbol appended */
 const num = (v, d = 1) => new Intl.NumberFormat(lang, {maximumFractionDigits: d}).format(v);
 const nf = (v, unit) => new Intl.NumberFormat(lang, {style: 'unit', unit, maximumFractionDigits: 1}).format(v);
-const fA = ma => num(ma / 1000) + '\u00a0A';
-const fKW = w => num(w / 1000) + '\u00a0kW';
-const fKWh = wh => num(wh / 1000) + '\u00a0kWh';
+const fA = ma => num(ma / 1000) + ' A';
+const fKW = w => num(w / 1000) + ' kW';
+const fKWh = wh => num(wh / 1000) + ' kWh';
 const fTime = unix => new Intl.DateTimeFormat(lang, {timeStyle: 'short'}).format(new Date(unix * 1000));
 const fAge = s => new Intl.RelativeTimeFormat(lang, {numeric: 'always', style: 'short'}).format(-s, 'second').replace(/^(il y a |)/, '').replace(/ ago$/, '');
 const mmss = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+const fUp = s => t('dev.uptime.fmt', {d: Math.floor(s / 86400), h: Math.floor(s % 86400 / 3600), m: Math.floor(s % 3600 / 60)});
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const icon = n => `<svg class="icon" aria-hidden="true"><use href="#i-${n}"/></svg>`;
 
 function applyStatic() {
   document.documentElement.lang = lang;
-  $$('[data-i18n]').forEach(e => e.textContent = t(e.dataset.i18n, e.dataset.i18n === 'pref.dl.source' ? {commit: 'a1b2c3d'} : {}));
-  $$('[data-i18n-attr]').forEach(e => e.dataset.i18nAttr.split(',').forEach(pair => {
-    const [a, k] = pair.split(':'); e.setAttribute(a, t(k));
-  }));
+  $$('[data-i18n-attr]').forEach(e => e.dataset.i18nAttr.split(',').forEach(pair => { const [a, k] = pair.split(':'); e.setAttribute(a, t(k)); }));
 }
 
 /* ========== Mock charger state (shape = GET /api/v1/state, openapi State) ========== */
 const M = (v, age = 800, stale = false) => ({value: v, age_ms: age, stale});
 const NOW = Math.floor(Date.now() / 1000);
-function mk(name) {
+const FAULTS = [4,5,6,7,8,9,10,11,14,15,16,17];      /* RAPI fault states 0x04..0x11, see J1772EvseController.h; 0x0C and 0x0D are reserved */
+function mk(name, fault = 6) {
   const s = {seq: 42, link: 'up', status: {kind: 'charging', paused_by: null, fault_state: null}, mode: 'normal',
     limits: {permanent_ma: 16000, temporary: null, user_limit_ma: 16000, installer_max_ma: 32000, permitted_ma: 16000, binding: 'user'},
     settings_rev: 7, closed_gates: [], requested: {kind: 'run', current_ma: 16000},
@@ -746,11 +1221,11 @@ function mk(name) {
     case 'limited': Object.assign(s.limits, {permanent_ma: 32000, user_limit_ma: 32000, installer_max_ma: 16000, binding: 'installer'}); s.measurements.current_ma = M(15700); break;
     case 'temp': Object.assign(s.limits, {permanent_ma: 32000, user_limit_ma: 10000, permitted_ma: 10000, temporary: {limit_ma: 10000, until_unix_s: NOW + 5400}}); s.requested.current_ma = 10000; s.measurements.current_ma = M(9900); break;
     case 'paused_user': paused('user_pause'); break;
-    case 'countdown': paused('user_pause'); s.resume_in_ms = 42000; break;
+    case 'countdown': paused('user_pause'); s.resume_in_ms = 45000; break;
     case 'mode_off': paused('mode_off'); s.mode = 'off'; s.closed_gates = ['mode_off']; break;
     case 'external': paused('external'); break;
     case 'gate': paused('gate'); s.closed_gates = ['heartbeat_unavailable']; break;
-    case 'fault': s.status = {kind: 'fault', paused_by: null, fault_state: 4}; s.closed_gates = ['controller_fault']; idle(); break;
+    case 'fault': s.status = {kind: 'fault', paused_by: null, fault_state: fault}; s.closed_gates = ['controller_fault']; idle(); break;
     case 'link_down': s.link = 'down'; s.status.kind = 'unknown'; Object.assign(s.limits, {permitted_ma: 6000, binding: 'comms_loss'}); s.requested.current_ma = 6000;
       for (const k of ['current_ma', 'voltage_mv', 'session_energy_wh', 'temperature_ddegc']) s.measurements[k] = Object.assign({}, s.measurements[k], {age_ms: 95000, stale: true}); break;
     case 'fresh': s.status.kind = 'connected'; s.installer.commissioned = false; Object.assign(s.limits, {permanent_ma: 6000, user_limit_ma: 6000, installer_max_ma: 0, permitted_ma: 0, binding: 'installer'});
@@ -758,15 +1233,28 @@ function mk(name) {
   }
   return s;
 }
+function recalc(s) {      /* what the charger would do after a limit change (mock only) */
+  if (!s.installer.commissioned || s.link === 'down') return;
+  const L = s.limits;
+  L.user_limit_ma = L.temporary ? L.temporary.limit_ma : L.permanent_ma;
+  L.permitted_ma = Math.min(L.user_limit_ma, L.installer_max_ma);
+  L.binding = L.installer_max_ma < L.user_limit_ma ? 'installer' : 'user';
+  if (s.requested.kind === 'run') s.requested.current_ma = L.permitted_ma;
+  if (s.status.kind === 'charging') s.measurements.current_ma = M(Math.round(L.permitted_ma * .99));
+}
 
 /* ========== Mock UI state ========== */
-const fb = {};                       /* feedback toggles */
-let stateName = 'charging', S = mk(stateName), screen = 'charge', tab = 'charge', sub = 'prefs', auth = 'in';
-let theme = 'auto', countdown = 0, retryIn = 12, lockLeft = 28, ticker = null;
-let ui = {limit: 16, scope: 'permanent', dur: 7200, extras: ['borne.example.org']};
-let sessionLeft = 598;
+const fb = {}, form = {};
+let stateName = 'charging', faultCode = 6, S = mk(stateName);
+const route = {tab: 'charge', sec: null, wiz: null};
+let auth = 'in', theme = 'auto', countdown = 0, retryIn = 12, lockLeft = 28, sessionLeft = 598, restartReq = false, sheet = null, wide = false;
+const ui = {limit: 16, scope: 'permanent', dur: 7200, extras: ['borne.example.org'], psk: 'keep'};
+const NETS = [{ssid: 'Maison-5G', rssi_dbm: -48, auth: 'wpa2'}, {ssid: 'Maison-2.4G', rssi_dbm: -56, auth: 'wpa2'}, {ssid: 'Livebox-4F2A', rssi_dbm: -71, auth: 'wpa3'},
+  {ssid: 'Invites', rssi_dbm: -74, auth: 'open'}, {ssid: 'Voisin_2G', rssi_dbm: -83, auth: 'wpa2'}];
+const wifi = {phase: 'list', scanning: false, nets: null, pick: null, hidden: false, reveal: false, conn: 'connecting'};
+const CUR_SSID = 'Maison-5G';
 
-function effective() {  /* apply feedback overlays on top of the mock state */
+function effective() {
   const s = JSON.parse(JSON.stringify(S));
   if (fb.stale) for (const k of Object.keys(s.measurements)) if (s.measurements[k]) Object.assign(s.measurements[k], {age_ms: 45000, stale: true});
   if (fb.noclock) s.clock = {state: 'unset', last_sync_age_s: null};
@@ -778,117 +1266,30 @@ function effective() {  /* apply feedback overlays on top of the mock state */
   return s;
 }
 
-/* ========== Charge view model ========== */
-function hero(s) {
-  const k = s.status.kind, p = s.status.paused_by, m = s.measurements;
-  const v = {tone: 'info', ic: 'plug', title: 'state.' + k, sub: '', subP: {}, hint: '', primary: null, reason: null};
-  const lim = s.limits;
-  if (!s.installer.commissioned) { Object.assign(v, {tone: 'warn', ic: 'alert', title: 'state.fresh', sub: 'sub.fresh', primary: {id: 'configure', label: 'act.configure', icon: 'lock', cls: 'primary'}}); return v; }
-  if (s.link === 'down') { Object.assign(v, {tone: 'danger', ic: 'link', title: 'state.link_down', sub: 'sub.link_down', hint: 'sub.link_down.hint'}); return v; }
-  switch (k) {
-    case 'disconnected': Object.assign(v, {tone: 'info', ic: 'plug', sub: 'sub.disconnected'}); break;
-    case 'connected': Object.assign(v, {tone: 'info', ic: 'plug', sub: 'sub.connected', primary: {id: 'pause', label: 'act.pause', icon: 'pause', cls: ''}}); break;
-    case 'charging': Object.assign(v, {tone: 'ok', ic: 'bolt', sub: 'sub.charging', primary: {id: 'pause', label: 'act.pause', icon: 'pause', cls: ''}}); break;
-    case 'fault': Object.assign(v, {tone: 'danger', ic: 'alert', sub: 'sub.fault', subP: {code: s.status.fault_state}, hint: 'sub.fault.hint'}); break;
-    case 'paused': {
-      v.tone = 'warn'; v.ic = 'pause'; v.sub = 'paused.' + p;
-      if (p === 'user_pause') v.primary = s.resume_in_ms ? {id: 'wait', label: 'act.resume.wait', P: {time: mmss(s.resume_in_ms / 1000)}, icon: 'clock', disabled: true} : {id: 'resume', label: 'act.resume', icon: 'play', cls: 'primary'};
-      if (p === 'external') v.primary = {id: 'resume', label: 'act.resume', icon: 'play', cls: 'primary'};
-      if (p === 'mode_off') v.primary = {id: 'normal', label: 'act.mode_normal', icon: 'bolt', cls: 'primary'};
-      break; }
-  }
-  return v;
+/* ========== Alerts: one compact strip, details in a sheet ========== */
+function alerts(s) {
+  const a = [], f = (tone, ic, k, p, act) => a.push({tone, ic, title: T(k + '.title', p), body: T(k + '.body', p), act});
+  if (fb.offline) f('danger', 'wifioff', 'fb.offline', {s: retryIn}, 'retry');
+  if (s.link === 'down') f('danger', 'link', 'fb.linkdown', {a: fA(s.limits.permitted_ma)});
+  if (Object.values(s.measurements).some(x => x && x.stale) && s.link !== 'down') f('warn', 'clock', 'fb.stale', {age: fAge(45)});
+  if (fb.pending) f('warn', 'info', 'fb.pending', {}, 'retry');
+  if (restartReq) f('info', 'refresh', 'fb.restart', {}, 'restart');
+  for (const w of s.warnings) a.push({tone: 'warn', ic: 'alert', title: T('warn.' + w), body: T('warn.' + w + '.help')});
+  const rank = {danger: 0, warn: 1, info: 2};
+  return a.sort((x, y) => rank[x.tone] - rank[y.tone]);
 }
-function reasonHtml(s) {
-  const k = s.status.kind, lim = s.limits;
-  if (s.link === 'down' || !s.installer.commissioned || k === 'fault' || k === 'disconnected') return '';
-  if (k === 'paused') {
-    const p = s.status.paused_by;
-    if (p === 'gate') return `<div class="reason warn">${icon('alert')}<div>${T('paused.gate')} <b>${s.closed_gates.map(g => T('gate.' + g)).join(', ')}</b></div></div>`;
-    if (s.resume_in_ms) return `<div class="reason info">${icon('clock')}<div>${T('paused.countdown', {time: mmss(s.resume_in_ms / 1000)})}</div></div>`;
-    return '';
-  }
-  const a = fA(lim.permitted_ma);
-  if (lim.temporary && lim.binding === 'user') return `<div class="reason info">${icon('clock')}<div>${T('reason.title')} <b>${T('reason.temp', {a: fA(lim.temporary.limit_ma), time: fTime(lim.temporary.until_unix_s)})}</b></div></div>`;
-  if (lim.binding !== 'user') return `<div class="reason warn">${icon('alert')}<div>${T('reason.title')} <b>${T('reason.binding.' + lim.binding, {a})}</b></div></div>`;
-  return `<div class="reason">${icon('info')}<div>${T('reason.none')} <b>${T('reason.binding.user', {a})}</b></div></div>`;
+function renderBanners(s) {
+  const a = alerts(s);
+  $('#banners').innerHTML = a.length ? `<button class="strip ${a[0].tone}" type="button" data-act="alerts" aria-haspopup="dialog">${icon(a[0].ic)}<span class="t">${a[0].title}</span>${a.length > 1 ? `<span class="pill ${a[0].tone}">${T('alert.more', {count: a.length - 1})}</span>` : ''}${icon('chev')}</button>` : '';
+  $('#banners').firstChild && $('#banners').firstChild.setAttribute('role', a[0].tone === 'danger' ? 'alert' : 'status');
+  $('#toasts').innerHTML = fb.busy ? banner('danger', 'alert', T('error.busy.title'), T('error.busy.body'), `<button class="btn sm" type="button" data-act="retry">${T('app.retry')}</button>`) : $('#toasts').dataset.t ? $('#toasts').innerHTML : '';
 }
-function renderCharge() {
-  const s = effective(), v = hero(s), m = s.measurements, cur = m.current_ma, stale = Object.values(m).some(x => x && x.stale);
-  const volt = m.voltage_mv, kw = cur && volt && cur.value > 0 ? fKW(cur.value * volt.value / 1e6) : null;
-  const k = s.status.kind;
-  const nums = (s.link !== 'down' && k !== 'fault' && s.installer.commissioned) || stale;
-  $('#hero').className = 'card hero ' + v.tone;
-  $('#hero').innerHTML = `
-    <h1><span class="pill ${v.tone}" style="padding:6px">${icon(v.ic)}</span>${T(v.title)}</h1>
-    ${v.sub ? `<p class="small">${T(v.sub, v.subP)}</p>` : ''}
-    ${v.hint ? `<p class="small muted">${T(v.hint)}</p>` : ''}
-    ${nums && cur ? `<div class="row ${stale ? 'stale' : ''}"><span class="big-n num">${esc(fA(cur.value).replace(/\s?A$/, ''))}<small> A</small></span>
-       <span class="small muted num">${kw ? T('cur.power.est', {p: kw}) : ''}</span></div>
-       ${m.session_energy_wh ? `<p class="small muted num ${stale ? 'stale' : ''}">${T('cur.session', {e: fKWh(m.session_energy_wh.value)})}${stale ? ' · ' + icon('clock') + T('cur.age', {age: fAge(Math.round(cur.age_ms / 1000))}) : ''}</p>` : ''}` : ''}
-    ${reasonHtml(s)}
-    ${v.primary ? `<button class="btn big ${v.primary.cls || ''}" type="button" data-act="${v.primary.id}" ${v.primary.disabled ? 'disabled' : ''}>${icon(v.primary.icon)}${T(v.primary.label, v.primary.P)}</button>`
-      : (k === 'disconnected' ? '' : '')}`;
-
-  /* requested / allowed / measured */
-  const req = s.requested.kind === 'run' ? fA(s.requested.current_ma) : t('cur.pause');
-  $('#currents').innerHTML = `<div class="triple ${stale ? 'stale' : ''}">
-    <div><div class="v">${esc(req)}</div><div class="k">${T('cur.requested')}</div></div>
-    <div><div class="v">${esc(fA(s.limits.permitted_ma))}</div><div class="k">${T('cur.permitted')}</div></div>
-    <div><div class="v">${cur ? esc(fA(cur.value)) : '—'}</div><div class="k">${T('cur.measured')}</div></div></div>
-    <p class="hint">${T('cur.legend')}</p>`;
-
-  /* mode */
-  $('#modecard').innerHTML = `<h3>${T('mode.title')}</h3>
-    <div class="seg wrap" role="radiogroup" aria-label="${T('mode.title')}">
-      <label><input type="radio" name="mode" value="normal" ${s.mode === 'normal' ? 'checked' : ''}><span>${icon('bolt')}${T('mode.normal')}</span></label>
-      <label><input type="radio" name="mode" value="off" ${s.mode === 'off' ? 'checked' : ''}><span>${icon('power')}${T('mode.off')}</span></label>
-      <label><input type="radio" name="mode" value="solar" disabled><span>${icon('sun')}${T('mode.solar')}</span></label>
-      <label><input type="radio" name="mode" value="schedule" disabled><span>${icon('clock')}${T('mode.schedule')}</span></label>
-    </div><p class="hint"><span class="badge">M2+</span> ${T('mode.solar')}, ${T('mode.schedule')}: ${T('mode.m2')}.</p>`;
-
-  /* limit */
-  const maxA = s.installer.commissioned ? s.limits.installer_max_ma / 1000 : 32, minA = 6;
-  const noclock = s.clock.state === 'unset', dis = !s.installer.commissioned;
-  if (noclock && ui.scope === 'temporary') ui.scope = 'permanent';
-  const durs = [1800, 3600, 7200, 14400, 28800, 86400];
-  const durLabel = d => d < 3600 ? t('dur.min', {count: d / 60}) : t('dur.hours', {count: d / 3600});
-  $('#limitcard').innerHTML = `<header><h3>${T('limit.title')}</h3><span class="limit-val num" id="lim-out">${esc(fA(ui.limit * 1000))}</span></header>
-    ${s.limits.temporary ? `<div class="reason info">${icon('clock')}<div style="flex:1">${T('limit.active', {a: fA(s.limits.temporary.limit_ma), time: fTime(s.limits.temporary.until_unix_s)})}</div><button class="btn sm" type="button" data-act="cleartemp">${T('limit.cancel')}</button></div>` : ''}
-    <input type="range" id="lim" min="${minA}" max="${maxA}" step="1" value="${Math.min(ui.limit, maxA)}" ${dis ? 'disabled' : ''} aria-label="${T('limit.title')}" aria-describedby="lim-h">
-    <div class="scale"><span>${fA(minA * 1000)}</span><span id="lim-h">${T('limit.range', {min: fA(minA * 1000), max: fA(maxA * 1000)})}</span><span>${fA(maxA * 1000)}</span></div>
-    ${dis ? `<p class="hint">${T('limit.fresh')}</p>` : ''}
-    <div class="label">${T('limit.scope')}</div>
-    <div class="seg" role="radiogroup" aria-label="${T('limit.scope')}">
-      <label><input type="radio" name="scope" value="permanent" ${ui.scope === 'permanent' ? 'checked' : ''} ${dis ? 'disabled' : ''}><span>${T('limit.permanent')}</span></label>
-      <label><input type="radio" name="scope" value="temporary" ${ui.scope === 'temporary' ? 'checked' : ''} ${dis || noclock ? 'disabled' : ''} ${noclock ? 'aria-describedby="noclock"' : ''}><span>${noclock ? icon('clock') : ''}${T('limit.temporary')}</span></label>
-    </div>
-    ${noclock ? `<p class="err" id="noclock" style="color:var(--warn)">${icon('alert')}<span>${T('limit.noclock')}</span></p>` : ''}
-    ${ui.scope === 'temporary' ? `<div class="field"><label for="dur">${T('limit.duration')}</label><select id="dur">${durs.map(d => `<option value="${d}" ${d === ui.dur ? 'selected' : ''}>${esc(durLabel(d))}</option>`).join('')}</select></div>
-      <p class="hint">${T('limit.temporary.hint', {a: fA(s.limits.permanent_ma)})}</p>` : `<p class="hint">${T('limit.permanent.hint')}</p>`}
-    <button class="btn" type="button" data-act="applylimit" ${dis ? 'disabled' : ''}>${T('limit.apply')}</button>`;
-
-  renderBanners(s); renderConn(s); renderDiag(s);
-}
-
-/* ========== Banners, connection pill, toasts ========== */
 function banner(tone, ic, title, body, btn) {
   return `<div class="banner ${tone}" role="${tone === 'danger' ? 'alert' : 'status'}">${icon(ic)}<div class="grow"><b>${title}</b>${body}</div>${btn || ''}</div>`;
 }
-function renderBanners(s) {
-  let h = '';
-  if (fb.offline) h += banner('danger', 'wifioff', T('fb.offline.title'), T('fb.offline.body', {s: retryIn}), `<button class="btn sm" type="button" data-act="retry">${T('app.retry')}</button>`);
-  if (s.link === 'down') h += banner('danger', 'link', T('fb.linkdown.title'), T('fb.linkdown.body', {a: fA(s.limits.permitted_ma)}));
-  const stale = Object.values(s.measurements).some(x => x && x.stale);
-  if (stale && s.link !== 'down') h += banner('warn', 'clock', T('fb.stale.title'), T('fb.stale.body', {age: fAge(45)}));
-  if (s.warnings.includes('settings_not_saved')) h += banner('warn', 'alert', T('fb.unsaved.title'), T('fb.unsaved.body'));
-  if (fb.pending) h += banner('warn', 'info', T('fb.pending.title'), T('fb.pending.body'), `<button class="btn sm" type="button" data-act="retry">${T('app.retry')}</button>`);
-  $('#banners').innerHTML = h;
-  $('#toasts').innerHTML = fb.busy ? banner('danger', 'alert', T('error.busy.title'), T('error.busy.body'), `<button class="btn sm" type="button" data-act="retry">${T('app.retry')}</button>`) : $('#toasts').dataset.t ? $('#toasts').innerHTML : '';
-}
-function renderConn(s) {
+function renderConn() {
   const c = $('#conn');
-  const [cls, ic, k] = fb.offline ? ['danger', 'wifioff', 'conn.reconnecting'] : ['ok', 'wifi', 'conn.live'];
+  const [cls, ic, k] = route.wiz && route.wiz.ap ? ['info', 'radio', 'conn.ap'] : fb.offline ? ['danger', 'wifioff', 'conn.reconnecting'] : ['ok', 'wifi', 'conn.live'];
   c.className = 'pill ' + cls; c.innerHTML = icon(ic) + `<span class="ct">${T(k)}</span>`;
 }
 function toast(tone, ic, msg) {
@@ -897,79 +1298,302 @@ function toast(tone, ic, msg) {
   const node = el.lastElementChild; setTimeout(() => { node.remove(); if (!el.children.length) delete el.dataset.t; }, 3200);
 }
 
-/* ========== Diagnostics, about, warnings ========== */
-function renderDiag(s) {
-  $('#warncard').innerHTML = `<h2>${T('diag.warnings')}</h2>` + (s.warnings.length
-    ? `<ul class="list">${s.warnings.map(w => `<li>${icon('alert')}<div><b>${T('warn.' + w)}</b><div class="small muted">${T('warn.' + w + '.help')}</div></div></li>`).join('')}</ul>`
-    : `<p class="small muted">${icon('check')} ${T('diag.nowarn')}</p>`);
-  const m = s.measurements, kv = (k, v) => `<dt>${T(k)}</dt><dd>${v}</dd>`;
-  $('#diagcard').innerHTML = `<h2>${T('diag.status')}</h2><dl class="kv">
-    ${kv('diag.link', T('link.' + s.link))}
+/* ========== Sheets (bottom sheet on phone, centred on desktop) ========== */
+function openSheet(kind) { sheet = kind; renderSheet(); const f = $('#scrim button, #scrim input, #scrim select'); f && f.focus(); }
+function closeSheet() { sheet = null; renderSheet(); }
+function renderSheet() {
+  const el = $('#scrim');
+  if (!sheet) { el.hidden = true; el.innerHTML = ''; return; }
+  const s = effective();
+  const body = {mode: modeBody, limit: limitBody, alerts: () => alerts(s).map(x => banner(x.tone, x.ic, x.title, x.body, x.act ? `<button class="btn sm" type="button" data-act="${x.act}">${T(x.act === 'restart' ? 'inst.restart' : 'app.retry')}</button>` : '')).join(''), reset: resetBody}[sheet](s);
+  const title = {mode: 'mode.title', limit: 'limit.title', alerts: 'alert.title', reset: 'inst.reset.title'}[sheet];
+  el.hidden = false;
+  el.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sh-t"><div class="grab"></div><header><h2 id="sh-t">${T(title)}</h2><button class="iconbtn" type="button" data-act="closesheet" aria-label="${T('sheet.close')}">${icon('x')}</button></header>${body}</div>`;
+}
+
+/* ========== Charge ========== */
+function hero(s) {
+  const k = s.status.kind, p = s.status.paused_by;
+  const v = {tone: 'info', ic: 'plug', title: 'state.' + k, sub: '', subP: {}, hint: '', primary: null, nums: true, strip: true, faultTxt: null};
+  if (!s.installer.commissioned) return Object.assign(v, {tone: 'warn', ic: 'alert', title: 'state.fresh', sub: 'sub.fresh', nums: false, strip: false, primary: {id: 'configure', label: 'act.configure', icon: 'lock', cls: 'primary'}});
+  if (s.link === 'down') return Object.assign(v, {tone: 'danger', ic: 'link', title: 'state.link_down', sub: 'sub.link_down', hint: 'sub.link_down.hint', nums: false, strip: false});
+  switch (k) {
+    case 'disconnected': Object.assign(v, {sub: 'sub.disconnected', nums: false}); break;
+    case 'connected': Object.assign(v, {sub: 'sub.connected', primary: {id: 'pause', label: 'act.pause', icon: 'pause', cls: ''}}); break;
+    case 'charging': Object.assign(v, {tone: 'ok', ic: 'bolt', sub: 'sub.charging', primary: {id: 'pause', label: 'act.pause', icon: 'pause', cls: ''}}); break;
+    case 'fault': { const c = s.status.fault_state; Object.assign(v, {tone: 'danger', ic: 'alert', sub: 'sub.fault.hint', nums: false, strip: false, faultTxt: {code: c, key: has('fault.' + c) ? 'fault.' + c : 'fault.unknown'}}); break; }
+    case 'paused':
+      Object.assign(v, {tone: 'warn', ic: 'pause', sub: 'paused.' + p});
+      if (p === 'user_pause' && s.resume_in_ms) Object.assign(v, {tone: 'info', ic: 'clock', title: 'state.resume', subP: {time: mmss(s.resume_in_ms / 1000)}, sub: 'sub.resume_wait', primary: {id: 'cancelresume', label: 'act.resume.cancel', icon: 'x', cls: ''}});
+      else if (p === 'user_pause' || p === 'external') v.primary = {id: 'resume', label: 'act.resume', icon: 'play', cls: 'primary'};
+      if (p === 'mode_off') v.primary = {id: 'normal', label: 'act.mode_normal', icon: 'bolt', cls: 'primary'};
+      if (p === 'gate') v.sub = 'paused.gate';
+      break;
+  }
+  return v;
+}
+function reasonHtml(s) {
+  const k = s.status.kind, lim = s.limits;
+  if (s.link === 'down' || !s.installer.commissioned || k === 'fault' || k === 'disconnected') return '';
+  if (k === 'paused') {
+    if (s.status.paused_by === 'gate') return `<div class="reason warn">${icon('alert')}<div><b>${s.closed_gates.map(g => T('gate.' + g)).join(', ')}</b></div></div>`;
+    return '';
+  }
+  const a = fA(lim.permitted_ma);
+  if (lim.temporary && lim.binding === 'user') return `<div class="reason info">${icon('clock')}<div>${T('reason.title')} <b>${T('reason.temp', {a: fA(lim.temporary.limit_ma), time: fTime(lim.temporary.until_unix_s)})}</b></div></div>`;
+  if (lim.binding !== 'user') return `<div class="reason warn">${icon('alert')}<div>${T('reason.title')} <b>${T('reason.binding.' + lim.binding, {a})}</b></div></div>`;
+  return `<div class="reason">${icon('info')}<div>${T('reason.none')} <b>${T('reason.binding.user', {a})}</b></div></div>`;
+}
+function modeBody(s) {
+  const o = (id, ic, on, dis, d) => `<button class="opt" type="button" role="radio" aria-checked="${on}" data-mode="${id}" ${dis ? 'disabled' : ''}>${icon(ic)}<div><b>${T('mode.' + id)}</b><div class="d">${T(d)}</div></div>${on ? icon('check') : dis ? '<span class="badge">M2+</span>' : ''}</button>`;
+  return `<div class="col" role="radiogroup" aria-label="${T('mode.title')}" style="gap:8px">${o('normal', 'bolt', s.mode === 'normal', 0, 'mode.normal.d')}${o('off', 'power', s.mode === 'off', 0, 'mode.off.d')}${o('solar', 'sun', false, 1, 'mode.solar.d')}${o('schedule', 'clock', false, 1, 'mode.schedule.d')}</div>`;
+}
+function limitBody(s) {
+  const maxA = s.installer.commissioned ? s.limits.installer_max_ma / 1000 : 32, minA = 6;
+  const noclock = s.clock.state === 'unset', dis = !s.installer.commissioned;
+  if (noclock && ui.scope === 'temporary') ui.scope = 'permanent';
+  const durs = [1800, 3600, 7200, 14400, 28800, 86400];
+  const durLabel = d => d < 3600 ? t('dur.min', {count: d / 60}) : t('dur.hours', {count: d / 3600});
+  ui.limit = Math.max(minA, Math.min(ui.limit, maxA));
+  return `${s.limits.temporary ? `<div class="reason info tmp">${icon('clock')}<div style="flex:1">${T('limit.active', {a: fA(s.limits.temporary.limit_ma), time: fTime(s.limits.temporary.until_unix_s)})}</div><button class="btn sm" type="button" data-act="cleartemp">${T('limit.cancel')}</button></div>` : ''}
+    <div class="lim-row"><button class="iconbtn lg" type="button" data-step="-1" aria-label="${T('limit.down')}" ${dis ? 'disabled' : ''}>${icon('minus')}</button><span class="limit-val num" id="lim-out" aria-live="polite">${esc(fA(ui.limit * 1000))}</span><button class="iconbtn lg" type="button" data-step="1" aria-label="${T('limit.up')}" ${dis ? 'disabled' : ''}>${icon('plus')}</button></div>
+    <input type="range" id="lim" min="${minA}" max="${maxA}" step="1" value="${ui.limit}" ${dis ? 'disabled' : ''} aria-label="${T('limit.title')}">
+    <div class="scale"><span>${fA(minA * 1000)}</span><span>${T('limit.range', {min: fA(minA * 1000), max: fA(maxA * 1000)})}</span><span>${fA(maxA * 1000)}</span></div>
+    ${dis ? `<p class="hint">${T('limit.fresh')}</p>` : ''}
+    <div class="seg" role="radiogroup" aria-label="${T('limit.scope')}">
+      <label><input type="radio" name="scope" value="permanent" ${ui.scope === 'permanent' ? 'checked' : ''} ${dis ? 'disabled' : ''}><span>${T('limit.permanent')}</span></label>
+      <label><input type="radio" name="scope" value="temporary" ${ui.scope === 'temporary' ? 'checked' : ''} ${dis || noclock ? 'disabled' : ''} ${noclock ? 'aria-describedby="noclock"' : ''}><span>${noclock ? icon('clock') : ''}${T('limit.temporary')}</span></label>
+    </div>
+    ${noclock ? `<p class="err" id="noclock" style="color:var(--warn)">${icon('alert')}<span>${T('limit.noclock')}</span></p>` : ''}
+    ${ui.scope === 'temporary' ? `<div class="field"><label for="dur">${T('limit.duration')}</label><select id="dur">${durs.map(d => `<option value="${d}" ${d === ui.dur ? 'selected' : ''}>${esc(durLabel(d))}</option>`).join('')}</select></div>
+      <p class="hint">${T('limit.temporary.hint', {a: fA(s.limits.permanent_ma)})}</p>` : `<p class="hint">${T('limit.permanent.hint')}</p>`}
+    <button class="btn primary big" type="button" data-act="applylimit" ${dis ? 'disabled' : ''}>${T('limit.apply')}</button>`;
+}
+function renderCharge() {
+  const s = effective(), v = hero(s), m = s.measurements, cur = m.current_ma, stale = Object.values(m).some(x => x && x.stale);
+  const volt = m.voltage_mv, kw = cur && volt && cur.value > 0 ? fKW(cur.value * volt.value / 1e6) : null;
+  const heroHtml = `<article class="card hero ${v.tone}" id="hero" aria-live="polite">
+    <h1><span class="pill ${v.tone}" style="padding:6px">${icon(v.ic)}</span>${T(v.title, v.subP)}</h1>
+    ${v.faultTxt ? `<p><b>${T(v.faultTxt.key)}</b> <span class="muted small">${T('fault.code', {code: v.faultTxt.code})}</span></p>` : ''}
+    ${v.sub ? `<p class="small ${v.faultTxt ? 'muted' : ''}">${T(v.sub, v.subP)}</p>` : ''}
+    ${v.hint ? `<p class="small muted">${T(v.hint)}</p>` : ''}
+    ${v.nums && cur ? `<div class="nums ${stale ? 'stale' : ''}"><div><span class="cap">${T('cur.measured')}</span><span class="big-n num">${esc(fA(cur.value).replace(/\s?A$/, ''))}<small> A</small></span></div>
+       <div class="side">${kw ? `<div title="${T('cur.power.note')}">${T('cur.power.est', {p: kw})}</div>` : ''}${m.session_energy_wh ? `<div>${T('cur.session', {e: fKWh(m.session_energy_wh.value)})}</div>` : ''}</div></div>
+       ${stale ? `<p class="xs muted">${icon('clock')} ${T('cur.age', {age: fAge(Math.round(cur.age_ms / 1000))})}</p>` : ''}` : ''}
+    ${v.strip ? `<div class="duo ${stale ? 'stale' : ''}"><div><div class="v">${esc(s.requested.kind === 'run' ? fA(s.requested.current_ma) : t('cur.pause'))}</div><div class="k">${T('cur.requested')}</div></div>
+       <div><div class="v">${esc(fA(s.limits.permitted_ma))}</div><div class="k">${T('cur.permitted')}</div></div></div>` : ''}
+    ${reasonHtml(s)}</article>`;
+  const primary = v.primary ? `<button class="btn big ${v.primary.cls || ''}" type="button" data-act="${v.primary.id}" ${v.primary.disabled ? 'disabled' : ''}>${icon(v.primary.icon)}${T(v.primary.label, v.primary.P)}</button>` : '';
+  const lim = s.limits, until = lim.temporary ? ' · ' + t('tile.until', {time: fTime(lim.temporary.until_unix_s)}) : '';
+  const tiles = `<div class="tiles"><button class="tile" type="button" data-act="sheet-mode">${icon(s.mode === 'off' ? 'power' : 'bolt')}<div><div class="k">${T('mode.title')}</div><div class="v">${T('mode.' + s.mode)}</div></div>${icon('chev')}</button>
+    <button class="tile" type="button" data-act="sheet-limit">${icon(lim.temporary ? 'clock' : 'gauge')}<div><div class="k">${T('tile.limit')}</div><div class="v">${esc(fA(s.installer.commissioned ? lim.user_limit_ma : lim.permanent_ma) + until)}</div></div>${icon('chev')}</button></div>`;
+  const right = `<div class="rcol"><article class="card"><h3>${T('mode.title')}</h3>${modeBody(s)}</article><article class="card"><h3>${T('limit.title')}</h3>${limitBody(s)}</article></div>`;
+  $('#main').innerHTML = `<section class="charge" aria-label="${T('nav.charge')}"><div class="lcol">${heroHtml}${primary}</div>${wide ? right : tiles}</section>`;
+}
+
+/* ========== Settings ========== */
+const SECS = [
+  {g: 'grp.user', items: [{id: 'prefs', ic: 'gear'}, {id: 'status', ic: 'pulse'}, {id: 'about', ic: 'info'}]},
+  {g: 'grp.network', items: [{id: 'wifi', ic: 'wifi', lock: 1}, {id: 'system', ic: 'cpu', lock: 1}]},
+  {g: 'grp.charging', items: [{id: 'installer', ic: 'shield', lock: 1}, {id: 'shed', ic: 'gauge', m2: 1, lock: 1}, {id: 'solar', ic: 'sun', m2: 1, lock: 1}]},
+  {g: 'grp.integrations', items: [{id: 'mqtt', ic: 'radio', m2: 1, lock: 1}, {id: 'ha', ic: 'home', m2: 1, lock: 1}]},
+  {g: 'grp.advanced', items: [{id: 'dev', ic: 'code', lock: 1, dev: 1}]}
+];
+const SEC = Object.fromEntries(SECS.flatMap(g => g.items).map(i => [i.id, i]));
+function renderSettings() {
+  const s = effective();
+  if (wide && !route.sec) route.sec = 'prefs';
+  const list = SECS.map(g => `<div class="sgrp">${T(g.g)}</div><div class="slistbox">${g.items.map(i => `<button class="srow ${i.dev ? 'dev' : ''}" type="button" data-sec="${i.id}" ${route.sec === i.id ? 'aria-current="page"' : ''}>${icon(i.ic)}<span class="grow"><b>${T('sec.' + i.id)}</b><span class="d" style="display:block">${T('sec.' + i.id + '.d')}</span></span>${i.id === 'status' && s.warnings.length ? `<span class="pill warn">${s.warnings.length}</span>` : ''}${i.m2 ? '<span class="badge">M2+</span>' : ''}${i.lock ? icon('lock') : ''}${icon('chev')}</button>`).join('')}</div>`).join('');
+  const sec = route.sec ? SEC[route.sec] : null;
+  const page = sec ? `<div class="subhead"><button class="iconbtn backbtn" type="button" data-act="back" aria-label="${T('set.back')}">${icon('back')}</button><h2>${T('sec.' + sec.id)}</h2></div>${sec.lock ? gateOr(sec, s) : pageBody(sec.id, s)}` : '';
+  $('#main').innerHTML = `<section class="settings ${sec ? 'has-sec' : ''}"><nav class="slist" aria-label="${T('nav.settings')}">${list}</nav><div class="spage" id="spage">${page}</div></section>`;
+}
+function gateOr(sec, s) {
+  if (auth === 'unclaimed') return `<article class="card"><h3>${T('lock.unclaimed.title')}</h3><p class="small muted">${T('lock.unclaimed.body')}</p><button class="btn primary" type="button" data-act="configure">${T('act.configure')}</button></article>`;
+  if (auth === 'out') return loginCard();
+  return `<div class="row-between"><span class="pill ok">${icon('lock')}<span data-live="session">${T('inst.session', {time: mmss(sessionLeft)})}</span></span><button class="btn sm" type="button" data-act="logout">${T('inst.logout')}</button></div>${pageBody(sec.id, s)}`;
+}
+function loginCard() {
+  const locked = !!fb.lockout;
+  return `<article class="card"><h3>${icon('lock')} ${T('login.title')}</h3>
+    ${fb.recovery ? `<div class="banner warn">${icon('alert')}<div class="grow"><b>${T('error.recovery_required.title')}</b>${T('error.recovery_required.body')}</div></div>` : `
+    <p class="small muted">${T('login.desc')}</p>
+    ${locked ? `<div class="banner danger" role="alert">${icon('alert')}<div class="grow"><b>${T('error.locked_out.title')}</b><span data-live="lock">${T('error.locked_out.body', {time: mmss(lockLeft)})}</span></div></div>` : ''}
+    <div class="field"><label for="lp">${T('login.pin')}</label><div class="input-row"><input id="lp" type="password" autocomplete="current-password" maxlength="32" ${locked ? 'disabled' : ''} value="${esc(form.lp || '')}"><button class="iconbtn" type="button" data-reveal="lp" aria-label="${T('app.reveal')}">${icon('eye')}</button></div></div>
+    <button class="btn primary big" type="button" data-act="login" ${locked ? 'disabled' : ''}>${T('login.go')}</button><p class="hint">${T('login.hint')}</p>`}</article>`;
+}
+const fld = (id, labelK, val, o = {}) => `<div class="field"><label for="${id}">${T(labelK)}</label><input id="${id}" ${o.type ? `type="${o.type}"` : ''} value="${esc(form[id] ?? val)}" ${o.ro ? 'readonly' : ''} ${o.dis ? 'disabled' : ''} ${o.max ? `maxlength="${o.max}"` : ''} ${o.inputmode ? `inputmode="${o.inputmode}"` : ''} ${o.hint ? `aria-describedby="${id}-h"` : ''}>${o.hint ? `<span class="hint" id="${id}-h">${T(o.hint)}</span>` : ''}</div>`;
+const kv = (k, v) => `<dt>${T(k)}</dt><dd>${v}</dd>`;
+function pageBody(id, s) { return ({prefs: pagePrefs, status: pageStatus, about: pageAbout, wifi: pageWifi, system: pageSystem, installer: pageInstaller, dev: pageDev, mqtt: () => m2page('mqtt'), ha: () => m2page('ha'), shed: () => m2page('shed'), solar: () => m2page('solar')})[id](s); }
+
+function pagePrefs() {
+  const langs = Object.values(PACKS).map(p => `<li><label style="display:flex;gap:12px;align-items:center;flex:1;min-height:44px;cursor:pointer"><input type="radio" name="uilang" value="${esc(p.meta.code)}" ${p.meta.code === lang ? 'checked' : ''} style="width:24px;height:24px;accent-color:var(--accent)"><span style="flex:1"><b>${esc(p.meta.name)}</b> <span class="muted small">${esc(p.meta.code)}</span></span><span class="pill">${T('pref.lang.installed')}</span></label></li>`).join('');
+  const more = [['Deutsch', 'de', 4.1], ['Español', 'es', 4.3], ['Italiano', 'it', 4.0], ['Nederlands', 'nl', 4.2]].map(([n, c, kb]) => `<li><span style="flex:1"><b>${esc(n)}</b> <span class="muted small">${c} · ${T('pref.dl.size', {kb: num(kb)})}</span></span><button class="btn sm" type="button" data-toast="info:toast.mock" ${auth !== 'in' ? 'disabled' : ''}>${icon('down')}${T('pref.dl.get')}</button></li>`).join('');
+  return `<article class="card"><h3>${T('pref.appearance')}</h3><div class="seg" role="radiogroup" aria-label="${T('pref.appearance')}">${['auto', 'light', 'dark'].map(x => `<label><input type="radio" name="theme" value="${x}" ${theme === x ? 'checked' : ''}><span>${T('pref.theme.' + x)}</span></label>`).join('')}</div><p class="hint">${T('pref.theme.hint')}</p></article>
+    <article class="card"><h3>${T('pref.language')}</h3><ul class="list">${langs}</ul><p class="hint">${T('pref.browser')}</p></article>
+    <article class="card dashed"><header><h3>${T('pref.dl.title')}</h3><span class="badge">${T('pref.dl.badge')}</span></header><p class="small muted">${T('pref.dl.desc')}</p><p class="pill info" style="align-self:flex-start">${icon('lock')}${T('pref.dl.installer')}</p><ul class="list">${more}</ul><p class="hint">${T('pref.dl.source', {commit: 'a1b2c3d'})}</p></article>`;
+}
+function pageStatus(s) {
+  const m = s.measurements;
+  return `<article class="card"><h3>${T('diag.warnings')}</h3>${s.warnings.length ? `<ul class="list">${s.warnings.map(w => `<li>${icon('alert')}<div><b>${T('warn.' + w)}</b><div class="small muted">${T('warn.' + w + '.help')}</div></div></li>`).join('')}</ul>` : `<p class="small muted">${icon('check')} ${T('diag.nowarn')}</p>`}</article>
+    <article class="card"><h3>${T('diag.status')}</h3><dl class="kv">${kv('diag.link', T('link.' + s.link))}
     ${kv('diag.clock', s.clock.state === 'synced' ? T('diag.clock.synced', {age: esc(mmss(s.clock.last_sync_age_s))}) : T('diag.clock.unset'))}
     ${kv('diag.temp', m.temperature_ddegc ? esc(nf(m.temperature_ddegc.value / 10, 'celsius')) : '—')}
     ${kv('diag.capacity', m.controller_capacity_ma ? esc(fA(m.controller_capacity_ma.value)) : '—')}
-    ${kv('diag.dropped', s.events_dropped)} ${kv('diag.seq', s.seq)}
-    ${kv('diag.button', T(s.button_owned ? 'diag.yes' : 'diag.no'))}</dl>`;
+    ${kv('diag.dropped', s.events_dropped)} ${kv('diag.seq', s.seq)} ${kv('diag.button', T(s.button_owned ? 'diag.yes' : 'diag.no'))}</dl></article>`;
+}
+function pageAbout() {
   const meta = PACKS[lang].meta;
-  $('#aboutcard').innerHTML = `<h2>${T('diag.about')}</h2><dl class="kv">
-    ${kv('about.fw', '0.1.0-m1')} ${kv('about.build', '20261208-c92016e')} ${kv('about.api', '1.0')}
-    ${kv('about.id', 'a4cf12b9e07d')} ${kv('about.host', 'openevse-a1b2')} ${kv('about.ui', esc(meta.ui_version))} ${kv('about.lang', esc(meta.name + ' (' + meta.code + ')'))}</dl>`;
+  return `<article class="card"><h3>${T('sec.about')}</h3><dl class="kv">${kv('about.fw', '0.1.0-m1')} ${kv('about.build', '20261208-cd2578a')} ${kv('about.api', '1.0')} ${kv('about.id', 'a4cf12b9e07d')} ${kv('about.host', 'openevse-a1b2')} ${kv('about.ui', esc(meta.ui_version))} ${kv('about.lang', esc(meta.name + ' (' + meta.code + ')'))}</dl></article>
+    <article class="card"><p class="small muted">${T('about.license')}</p></article>`;
 }
 
-/* ========== Settings: language list, download preview, installer ========== */
-function renderLang() {
-  $('#langlist').innerHTML = Object.values(PACKS).map(p => `<li><label style="display:flex;gap:12px;align-items:center;flex:1;min-height:44px;cursor:pointer">
-    <input type="radio" name="uilang" value="${esc(p.meta.code)}" ${p.meta.code === lang ? 'checked' : ''} style="width:24px;height:24px;accent-color:var(--accent)">
-    <span style="flex:1"><b>${esc(p.meta.name)}</b> <span class="muted small">${esc(p.meta.code)}</span></span><span class="pill">${T('pref.lang.installed')}</span></label></li>`).join('');
-  const more = [['Deutsch', 'de', 4.1], ['Español', 'es', 4.3], ['Italiano', 'it', 4.0], ['Nederlands', 'nl', 4.2]];
-  $('#dllist').innerHTML = more.map(([n, c, kb]) => `<li><span style="flex:1"><b>${esc(n)}</b> <span class="muted small">${c} · ${T('pref.dl.size', {kb: new Intl.NumberFormat(lang).format(kb)})}</span></span>
-    <button class="btn sm" type="button" data-toast="info:toast.mock">${icon('down')}${T('pref.dl.get')}</button></li>`).join('');
+/* Wi-Fi scan and pick: used by the installer page and by the provisioning wizard */
+function sig(rssi) {
+  const n = rssi > -55 ? 4 : rssi > -65 ? 3 : rssi > -75 ? 2 : 1;
+  return {n, label: t('wifi.signal.' + (n >= 4 ? 'strong' : n >= 3 ? 'good' : n >= 2 ? 'fair' : 'weak')), svg: `<svg class="bars" viewBox="0 0 24 24" aria-hidden="true">${[0, 1, 2, 3].map(i => `<rect class="${i < n ? '' : 'off'}" x="${2 + i * 6}" y="${18 - (i + 1) * 4}" width="4" height="${(i + 1) * 4}" rx="1"/>`).join('')}</svg>`};
 }
-function renderExtras() {
-  $('#extra').innerHTML = ui.extras.map((n, i) => `<span class="chip">${esc(n)}<button type="button" data-rm="${i}" aria-label="${esc(t('app.dismiss'))}: ${esc(n)}">${icon('x')}</button></span>`).join('');
-  $('#extra-h').textContent = t('inst.sys.extra.hint', {n: ui.extras.length});
-  $('#extra-add').disabled = ui.extras.length >= 4; $('#extra-in').disabled = ui.extras.length >= 4;
+function wifiPicker(ctx) {
+  const save = ctx === 'wizard' ? 'wifi.connect' : 'inst.save';
+  if (wifi.phase === 'pass' && wifi.pick) {
+    const p = wifi.pick, open = !p.hidden && p.auth === 'open', same = ctx !== 'wizard' && p.ssid === CUR_SSID && !p.hidden;
+    return `<article class="card">
+      <div class="row-between"><div>${p.hidden ? '' : `<b>${esc(p.ssid)}</b>`}<div class="small muted">${p.hidden ? T('wifi.hidden.title') : `${T('wifi.' + (open ? 'open' : 'secured'))} · ${sig(p.rssi_dbm).label}`}</div></div><button class="btn sm" type="button" data-act="wifi-back">${T('wifi.change')}</button></div>
+      ${p.hidden ? fld('w-ssid', 'wifi.ssid', '', {max: 32}) : ''}
+      ${open ? `<p class="small muted">${T('wifi.open.note')}</p>` : `<div class="field"><label for="w-pwd">${T('wifi.password')}</label><div class="input-row"><input id="w-pwd" type="password" autocomplete="off" maxlength="63" value="${esc(form['w-pwd'] || '')}" ${same ? `placeholder="${T('wifi.keep')}"` : ''}><button class="iconbtn" type="button" data-reveal="w-pwd" aria-label="${T('app.reveal')}">${icon('eye')}</button></div>${same ? `<span class="hint">${T('wifi.keep.hint')}</span>` : ''}</div>`}
+      <button class="btn primary big" type="button" data-act="wifi-go">${T(save)}</button></article>`;
+  }
+  const nets = wifi.nets;
+  return `<article class="card" style="gap:8px">
+    <div class="row-between"><h3>${T('wifi.nearby')}</h3><button class="btn sm" type="button" data-act="wifi-scan" ${wifi.scanning ? 'disabled' : ''}>${icon('refresh')}${T(nets ? 'wifi.scan.again' : 'wifi.scan')}</button></div>
+    ${wifi.scanning ? `<div class="spin" role="status" aria-label="${T('wifi.scanning')}"></div><p class="small muted" style="text-align:center">${T('wifi.scanning')}</p>`
+      : nets ? `<p class="xs muted">${T('wifi.found', {count: nets.length})}</p><div class="slistbox" role="list">${nets.map((n, i) => { const g = sig(n.rssi_dbm); return `<button class="netrow" type="button" role="listitem" data-net="${i}">${g.svg}<span class="grow"><b>${esc(n.ssid)}</b><span class="xs muted">${g.label} · ${n.rssi_dbm} dBm</span></span><span class="pill ${n.auth === 'open' ? 'warn' : ''}">${icon(n.auth === 'open' ? 'alert' : 'lock')}${T('wifi.' + (n.auth === 'open' ? 'open' : 'secured'))}</span></button>`; }).join('')}
+        <button class="netrow" type="button" data-net="hidden">${icon('plus')}<span class="grow"><b>${T('wifi.hidden')}</b><span class="xs muted">${T('wifi.hidden.d')}</span></span>${icon('chev')}</button></div>`
+      : `<p class="small muted">${T('wifi.scan.hint')}</p>`}</article>`;
 }
-function renderInstaller() {
-  const s = effective(), fresh = !s.installer.commissioned;
-  $('#i-claim').hidden = auth !== 'unclaimed'; $('#i-login').hidden = auth !== 'login'; $('#i-main').hidden = auth !== 'in';
-  $('#claim-refused').hidden = !fb.refused;
-  const locked = !!fb.lockout;
-  $('#login-lock').hidden = !locked; $('#login-go').disabled = locked; $('#lp').disabled = locked;
-  $('#login-normal').hidden = !!fb.recovery; $('#login-recovery').hidden = !fb.recovery;
-  $('#lock-txt').textContent = t('error.locked_out.body', {time: mmss(lockLeft)});
-  $('#fresh-note').hidden = !fresh;
-  $('#sess-txt').textContent = t('inst.session', {time: mmss(sessionLeft)});
-  $('#limits-status').innerHTML = fb.unsaved ? banner('warn', 'alert', T('inst.status.unsaved'), '')
-    : fb.pending ? banner('warn', 'info', T('inst.status.pending'), '') : fresh ? '' : banner('ok', 'check', T('inst.status.saved'), '');
-  renderExtras();
-  const psk = $('input[name=psk]:checked').value;
-  $('#psk').hidden = psk !== 'set'; $('#psk-h').textContent = t('inst.sys.psk.' + psk + '.hint');
+function pageWifi() {
+  if (!wifi.nets && !wifi.scanning && wifi.phase === 'list' && !wifi.seen) { /* wait for the user to scan */ }
+  return `<article class="card"><h3>${T('wifi.current')}</h3><dl class="kv">${kv('wifi.ssid', esc(CUR_SSID))}${kv('wifi.password', T('wifi.psk_set'))}${kv('wifi.ip', '192.168.1.42')}${kv('wifi.rssi', '−52 dBm')}</dl></article>${wifiPicker('installer')}`;
 }
 
-/* ========== Navigation / screens ========== */
-function show() {
-  const views = {charge: 'charge', history: 'history', solar: 'solar', settings: 'settings'};
-  const v = tab === 'history' && screen === 'solar' ? 'solar' : tab;
-  $$('.view').forEach(e => e.hidden = e.id !== 'v-' + v);
-  $$('#tabbar button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
-  $$('#subnav button').forEach(b => b.dataset.sub === sub ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
-  ['prefs', 'installer', 'diag'].forEach(p => $('#p-' + p).hidden = p !== sub);
-  $('#m-screen').value = screen;
+function pageSystem() {
+  const chips = ui.extras.map((n, i) => `<span class="chip">${esc(n)}<button type="button" data-rm="${i}" aria-label="${esc(t('app.dismiss'))}: ${esc(n)}">${icon('x')}</button></span>`).join('');
+  return `<article class="card"><h3>${T('inst.sys.names')}</h3>${fld('hn', 'inst.sys.hostname', 'openevse-a1b2', {max: 32})}
+    <div class="field"><span class="label">${T('inst.sys.extra')}</span><div class="chips">${chips}</div>
+      <div class="input-row"><input id="extra-in" maxlength="64" placeholder="${T('inst.sys.extra.ph')}" aria-label="${T('inst.sys.extra')}" style="flex:1;min-height:48px;padding:0 12px;border:1.5px solid var(--border);border-radius:8px;background:var(--surface)" ${ui.extras.length >= 4 ? 'disabled' : ''}><button class="btn" type="button" data-act="extra-add" ${ui.extras.length >= 4 ? 'disabled' : ''}>${icon('plus')}${T('inst.sys.extra.add')}</button></div><span class="hint">${T('inst.sys.extra.hint', {n: ui.extras.length})}</span></div>
+    <div class="field"><label for="dom">${icon('lock')} ${T('inst.sys.domain')}</label><input id="dom" value="fritz.box" readonly aria-describedby="dom-h"><span class="hint" id="dom-h">${T('inst.sys.domain.hint')}</span></div></article>
+    <article class="card"><h3>${T('inst.sys.time')}</h3>${fld('volt', 'inst.sys.volt', '230', {inputmode: 'numeric'})}${fld('sntp', 'inst.sys.sntp', 'pool.ntp.org', {max: 64})}
+    <button class="btn primary" type="button" data-act="system-save">${T('inst.save')}</button><p class="hint">${T('inst.sys.apply')}</p></article>
+    <article class="card" style="border-color:var(--danger)"><h3>${T('inst.danger.title')}</h3><div class="input-row" style="flex-wrap:wrap"><button class="btn" type="button" data-act="restart">${icon('refresh')}${T('inst.restart')}</button><button class="btn danger" type="button" data-act="sheet-reset">${icon('trash')}${T('inst.reset.open')}</button></div><p class="hint">${T('inst.reset.hint')}</p></article>`;
 }
-function goScreen(sc) {
-  screen = sc;
-  if (sc === 'charge') tab = 'charge';
-  else if (sc === 'history' || sc === 'solar') tab = 'history';
-  else { tab = 'settings'; sub = {firstrun: 'installer', login: 'installer', installer: 'installer', prefs: 'prefs', diag: 'diag'}[sc]; }
-  if (sc === 'firstrun') auth = 'unclaimed'; if (sc === 'login') auth = 'login'; if (sc === 'installer') auth = 'in';
-  renderAll();
+function pageInstaller(s) {
+  const fresh = !s.installer.commissioned;
+  const st = fb.unsaved ? banner('warn', 'alert', T('inst.status.unsaved'), '') : fb.pending ? banner('warn', 'info', T('inst.status.pending'), '') : fresh ? '' : banner('ok', 'check', T('inst.status.saved'), '');
+  return `<article class="card"><h3>${T('inst.limits.title')}</h3>
+    ${fresh ? `<div class="banner warn">${icon('alert')}<div class="grow"><b>${T('inst.fresh.title')}</b>${T('inst.fresh.body')}</div></div>` : ''}
+    ${fld('imax', 'inst.max', '32', {type: 'number', inputmode: 'numeric', hint: 'inst.max.hint'})}${st}
+    <button class="btn primary" type="button" data-act="limits-save">${T('inst.save')}</button></article>
+    <article class="card"><h3>${T('inst.pin.title')}</h3>
+    <div class="field"><label for="cp">${T('inst.pin.current')}</label><input id="cp" type="password" autocomplete="current-password" maxlength="32"></div>
+    <div class="field"><label for="np3">${T('inst.pin.new')}</label><input id="np3" type="password" autocomplete="new-password" maxlength="32"><span class="hint">${T('claim.rules')}</span></div>
+    <button class="btn" type="button" data-toast="ok:toast.saved">${T('inst.pin.change')}</button></article>`;
 }
+function pageDev() {
+  const row = (k, v) => kv(k, `<span class="mono">${v}</span>`);
+  const tasks = [['rapi_link', 3120], ['http', 5420], ['wifi', 2210], ['charger', 4310], ['config', 1890], ['mdns', 1504]];
+  const log = ['[00:02:41] INFO  link: resync complete (v8.2.1)', '[00:02:42] INFO  charger: gate closed: heartbeat_unavailable', '[00:02:43] INFO  charger: gates open, resume dwell 60s', '[03:11:08] WARN  config: retry write user (1/∞)', '[03:11:09] INFO  config: write ok', '[03:12:51] INFO  http: ws client 1 connected', '[03:12:52] DEBUG api: GET /api/v1/state 200 3ms'];
+  return `<div class="banner info">${icon('lock')}<div class="grow"><b>${T('dev.banner.title')}</b>${T('dev.banner.body')}</div></div>
+    <article class="card"><h3>${T('dev.mem')}</h3><dl class="kv">${row('dev.heap.free', '118 432 B')}${row('dev.heap.min', '71 208 B')}${row('dev.heap.largest', '65 536 B')}</dl></article>
+    <article class="card"><h3>${T('dev.runtime')}</h3><dl class="kv">${row('dev.uptime', esc(fUp(3 * 86400 + 4 * 3600 + 12 * 60)))}${row('dev.reset', T('dev.reset.power_on'))}${row('dev.build', '0.1.0-m1 · cd2578a')}${row('dev.slot', 'ota_0 (1.9 MB)')}${row('dev.fs', '41 / 128 KB')}</dl></article>
+    <article class="card"><h3>${T('dev.stacks')}</h3><dl class="kv">${tasks.map(([n, b]) => `<dt class="mono">${n}</dt><dd class="mono">${num(b, 0)} B</dd>`).join('')}</dl><p class="hint">${T('dev.stacks.hint')}</p></article>
+    <article class="card"><h3>${T('dev.rapi')}</h3><dl class="kv">${row('dev.rapi.ctrl', '8.2.1')}${row('dev.rapi.tx', '48 211')}${row('dev.rapi.rx', '48 190')}${row('dev.rapi.timeouts', '3')}${row('dev.rapi.badsum', '0')}${row('dev.rapi.resync', '1')}${row('dev.rapi.rtt', '38 ms')}</dl></article>
+    <article class="card"><div class="row-between"><h3>${T('dev.log')}</h3><button class="btn sm" type="button" data-toast="info:toast.mock">${T('dev.log.copy')}</button></div><div class="log mono" tabindex="0" role="log" aria-label="${T('dev.log')}">${esc(log.join('\n'))}</div></article>`;
+}
+function m2page(id) {
+  const inp = (k, v, o = {}) => `<div class="field"><label>${T('m2.f.' + k)}</label><input value="${esc(v)}" disabled ${o.type ? `type="${o.type}"` : ''}></div>`;
+  const sel = (k, v) => `<div class="field"><label>${T('m2.f.' + k)}</label><select disabled><option>${T('m2.v.' + v)}</option></select></div>`;
+  const on = k => `<div class="sw"><input type="checkbox" checked disabled><span>${T('m2.f.' + k)}</span></div>`;
+  const body = {
+    mqtt: on('enabled') + inp('host', 'mqtt.maison.lan') + inp('port', '1883') + inp('user', 'nova') + inp('pass', '••••••••', {type: 'password'}) + inp('topic', 'openevse/a1b2'),
+    ha: on('discovery') + inp('prefix', 'homeassistant') + inp('devname', 'Borne garage'),
+    shed: sel('source', 'mqtt_meter') + inp('maxgrid', '40 A') + inp('reserve', '2 A') + inp('delay', '10 s') + inp('fallback', '6 A'),
+    solar: sel('source', 'mqtt_feed') + inp('start', '1400 W') + inp('stop', '600 W') + inp('mintime', '10 min') + inp('minA', '6 A')
+  }[id];
+  return `<div class="banner info">${icon('info')}<div class="grow"><b>${T('m2.title')}</b>${T('m2.body' + (id === 'ha' ? '.maybe' : ''))}</div></div>
+    <article class="card m2note"><header><h3>${T('sec.' + id)}</h3><span class="badge">M2+</span></header><div class="fields" aria-disabled="true">${body}</div><button class="btn" type="button" disabled>${T('inst.save')}</button></article>`;
+}
+
+/* ========== First-run wizard (provisioning AP, or from the LAN) ========== */
+function wizard() {
+  const w = route.wiz, steps = w.ap ? ['pin', 'limits', 'wifi', 'done'] : ['pin', 'limits', 'done'];
+  const cur = {welcome: -1, pin: 0, limits: 1, wifi: 2, connecting: 2, done: steps.length - 1}[w.step];
+  const stepsHtml = `<ol class="steps" aria-label="${T('wiz.steps')}">${steps.map((x, i) => `<li class="${i <= cur ? 'on' : ''}" ${i === cur ? 'aria-current="step"' : ''}>${i + 1}. ${T('wiz.step.' + x)}</li>`).join('')}</ol>`;
+  const foot = (primary, extra = '') => `<div class="foot">${primary}${extra}</div>`;
+  let body = '';
+  if (w.step === 'welcome') body = `<div class="grow"><article class="card"><h2>${T('wiz.welcome.title')}</h2><p class="small">${T('wiz.welcome.body')}</p><p class="pill info" style="align-self:flex-start">${icon('radio')}OpenEVSE-A1B2</p><p class="hint">${T('wiz.welcome.ap')}</p></article></div>${foot(`<button class="btn primary big" type="button" data-act="wiz-next">${T('wiz.start')}</button>`)}`;
+  if (w.step === 'pin') body = `${stepsHtml}<div class="grow" style="overflow:auto"><article class="card"><h2>${T('claim.title')}</h2><p class="small">${T('claim.desc')}</p>
+    ${fb.refused ? `<div class="banner danger" role="alert">${icon('alert')}<div class="grow"><b>${T('error.pin_already_set.title')}</b>${T('error.pin_already_set.body')}</div></div>` : ''}
+    <div class="field"><label for="np1">${T('claim.pin')}</label><div class="input-row"><input id="np1" type="password" autocomplete="new-password" maxlength="32" aria-describedby="np-h" value="${esc(form.np1 || '')}"><button class="iconbtn" type="button" data-reveal="np1" aria-label="${T('app.reveal')}">${icon('eye')}</button></div><span class="hint" id="np-h">${T('claim.rules')}</span></div>
+    <div class="field"><label for="np2">${T('claim.confirm')}</label><input id="np2" type="password" autocomplete="new-password" maxlength="32" value="${esc(form.np2 || '')}"></div>
+    <p class="err" id="np-e" role="alert" hidden>${icon('alert')}<span>${T('claim.mismatch')}</span></p><p class="hint">${T('claim.warn')}</p></article></div>${foot(`<button class="btn primary big" type="button" data-act="claim-go">${T('claim.go')}</button>`)}`;
+  if (w.step === 'limits') body = `${stepsHtml}<div class="grow" style="overflow:auto"><article class="card"><h2>${T('inst.limits.title')}</h2><div class="banner warn">${icon('alert')}<div class="grow"><b>${T('inst.fresh.title')}</b>${T('inst.fresh.body')}</div></div>${fld('imax', 'inst.max', '32', {type: 'number', inputmode: 'numeric', hint: 'inst.max.hint'})}</article></div>${foot(`<button class="btn primary big" type="button" data-act="wiz-next">${T('wiz.next')}</button>`)}`;
+  if (w.step === 'wifi') body = `${stepsHtml}<div class="grow" style="overflow:auto"><h2>${T('wifi.title')}</h2>${wifiPicker('wizard')}</div>${wifi.phase === 'list' ? foot('', `<button class="btn ghost" type="button" data-act="wiz-skip">${T('wiz.skip')}</button>`) : ''}`;
+  if (w.step === 'connecting') {
+    const failed = wifi.conn === 'failed';
+    body = `${stepsHtml}<div class="grow"><article class="card" style="align-items:center;text-align:center">${failed ? `${icon('alert')}<h2>${T('wifi.failed.title')}</h2><p class="small">${T('wifi.failed.' + (fb.wififail === 'not_found' ? 'not_found' : 'auth'))}</p><p class="hint">${T('wifi.failed.hint')}</p>` : `<div class="spin" role="status" aria-label="${T('wifi.connecting.title')}"></div><h2>${T('wifi.connecting.title', {ssid: wifi.pick ? wifi.pick.ssid || form['w-ssid'] || '' : CUR_SSID})}</h2><ul class="list" style="align-self:stretch;text-align:left"><li>${icon('check')}${T('wifi.connecting.s1')}</li><li>${icon('refresh')}${T('wifi.connecting.s2')}</li><li class="muted">${icon('dot')}${T('wifi.connecting.s3')}</li></ul><p class="hint">${T('wifi.connecting.hint')}</p>`}</article></div>${failed ? foot(`<button class="btn primary big" type="button" data-act="wifi-retry">${T('wifi.retry')}</button>`) : ''}`;
+  }
+  if (w.step === 'done') {
+    body = w.ap ? `${stepsHtml}<div class="grow"><article class="card"><div class="pill ok" style="align-self:flex-start">${icon('check')}${T('wifi.done.title')}</div><h2>${T('wifi.done.join', {ssid: wifi.pick && wifi.pick.ssid || CUR_SSID})}</h2><p class="small">${T('wifi.done.body')}</p>
+      <div class="kvbox"><dl class="kv">${kv('wifi.done.host', '<span class="mono">http://openevse-a1b2.local</span>')}${kv('wifi.done.ip', '<span class="mono">http://192.168.1.42</span>')}</dl></div><p class="hint">${T('wifi.done.note')}</p></article></div>${foot(`<button class="btn" type="button" data-act="wiz-exit">${T('wiz.finish')}</button>`)}`
+      : `${stepsHtml}<div class="grow"><article class="card"><div class="pill ok" style="align-self:flex-start">${icon('check')}${T('wiz.done.title')}</div><p class="small">${T('wiz.done.body')}</p></article></div>${foot(`<button class="btn primary big" type="button" data-act="wiz-exit">${T('wiz.finish')}</button>`)}`;
+  }
+  return `<section class="wiz">${body}</section>`;
+}
+
+/* ========== History (slot reserved for M2) ========== */
+function pageHistory() {
+  const sk = w => `<li><div style="flex:1;display:flex;flex-direction:column;gap:8px"><div class="skel" style="width:${w}%"></div><div class="skel" style="width:${w - 20}%"></div></div><div class="skel" style="width:56px"></div></li>`;
+  return `<section style="height:100%;overflow:auto"><article class="card dashed"><header><h2>${T('history.title')}</h2><span class="badge">M2+</span></header><p class="small muted">${T('history.desc')}</p><ul class="list" aria-hidden="true">${sk(55)}${sk(48)}${sk(60)}</ul><p class="hint">${T('history.nodata')}</p></article></section>`;
+}
+
+/* ========== Router and renderer ========== */
+function render() {
+  wide = $('#app').clientWidth >= 900;
+  applyStatic();
+  const s = effective(), w = route.wiz;
+  $('#shell').classList.toggle('bare', !!w);
+  $('#tabbar').innerHTML = w ? '' : [['charge', 'bolt'], ...(fb.m2 ? [['history', 'list']] : []), ['settings', 'gear']].map(([id, ic]) => `<button type="button" data-tab="${id}" ${route.tab === id ? 'aria-current="page"' : ''}>${icon(ic)}<span>${T('nav.' + id)}</span></button>`).join('');
+  const main = $('#main'); main.className = !w && route.tab === 'charge' ? 'fixed' : '';
+  if (w) main.innerHTML = wizard();
+  else if (route.tab === 'charge') renderCharge();
+  else if (route.tab === 'history') main.innerHTML = pageHistory();
+  else renderSettings();
+  renderBanners(s); renderConn(); renderSheet(); syncThemeBtn(); syncMock();
+}
+function syncMock() {
+  const sel = route.wiz ? (route.wiz.ap ? 'prov-' + ({welcome: 'welcome', pin: 'pin', limits: 'limits', wifi: wifi.phase === 'pass' ? 'pass' : 'scan', connecting: 'connecting', done: 'done'})[route.wiz.step] : 'lan-pin') : route.tab === 'settings' ? (route.sec ? 'set-' + route.sec : 'settings') : route.tab;
+  if ($('#m-screen').querySelector(`option[value="${sel}"]`)) $('#m-screen').value = sel;
+  $('#m-auth').value = auth;
+}
+function go(scr) {
+  closeSheetQuiet();
+  route.wiz = null; route.sec = null;
+  if (scr === 'charge') route.tab = 'charge';
+  else if (scr === 'history') route.tab = 'history';
+  else if (scr === 'settings') route.tab = 'settings';
+  else if (scr.startsWith('set-')) { route.tab = 'settings'; route.sec = scr.slice(4); if (scr === 'set-wifi') { wifi.phase = 'list'; wifi.nets = NETS; } }
+  else if (scr === 'lan-pin') { route.tab = 'charge'; route.wiz = {ap: false, step: 'pin'}; }
+  else if (scr.startsWith('prov-')) {
+    const st = scr.slice(5); route.tab = 'charge'; route.wiz = {ap: true, step: {scan: 'wifi', pass: 'wifi'}[st] || st};
+    wifi.nets = NETS; wifi.scanning = false; wifi.phase = st === 'pass' ? 'pass' : 'list'; wifi.pick = st === 'pass' ? Object.assign({}, NETS[0]) : null; wifi.conn = 'connecting';
+  }
+  render();
+}
+function closeSheetQuiet() { sheet = null; }
 function setState(n) {
-  stateName = n; S = mk(n); countdown = S.resume_in_ms ? S.resume_in_ms / 1000 : 0;
-  ui.limit = Math.min(S.limits.permanent_ma, S.installer.commissioned ? S.limits.installer_max_ma : 32000) / 1000; ui.scope = 'permanent'; $('#m-state').value = n; renderAll();
+  stateName = n; S = mk(n, faultCode); countdown = S.resume_in_ms ? S.resume_in_ms / 1000 : 0;
+  ui.limit = Math.min(S.limits.permanent_ma, S.installer.commissioned ? S.limits.installer_max_ma : 32000) / 1000; ui.scope = 'permanent'; $('#m-state').value = n;
 }
-function renderAll() { applyStatic(); renderCharge(); renderLang(); renderInstaller(); show(); syncThemeBtn(); }
 
 /* ========== Theme ========== */
 function syncThemeBtn() {
@@ -977,78 +1601,131 @@ function syncThemeBtn() {
   theme === 'auto' ? r.removeAttribute('data-theme') : r.setAttribute('data-theme', theme);
   $('#themeicon').setAttribute('href', '#i-' + (theme === 'auto' ? 'auto' : theme === 'light' ? 'sun' : 'moon'));
   $('#themebtn').setAttribute('aria-label', t('app.theme.' + theme)); $('#themebtn').title = t('app.theme.' + theme);
-  $$('input[name=theme]').forEach(i => i.checked = i.value === theme);
 }
 
 /* ========== Events ========== */
+function wifiConnect() {
+  route.wiz && (route.wiz.step = 'connecting'); wifi.conn = 'connecting'; render();
+  if (route.wiz) setTimeout(() => { if (route.wiz && route.wiz.step === 'connecting') { if (fb.wififail) wifi.conn = 'failed'; else route.wiz.step = 'done'; render(); } }, 2600);
+}
 document.addEventListener('click', e => {
-  const b = e.target.closest('button'); if (!b) return;
-  if (b.id === 'themebtn') { theme = {auto: 'light', light: 'dark', dark: 'auto'}[theme]; syncThemeBtn(); return; }
-  if (b.dataset.tab) { goScreen(b.dataset.tab === 'settings' ? 'prefs' : b.dataset.tab); return; }
-  if (b.dataset.sub) { goScreen({prefs: 'prefs', diag: 'diag', installer: auth === 'in' ? 'installer' : auth === 'unclaimed' ? 'firstrun' : 'login'}[b.dataset.sub]); return; }
-  if (b.dataset.goto) { goScreen(b.dataset.goto); return; }
-  if (b.dataset.toast) { const [tone, k] = b.dataset.toast.split(':'); toast(tone, tone === 'ok' ? 'check' : 'info', t(k)); return; }
-  if (b.dataset.reveal) { const i = $('#' + b.dataset.reveal); i.type = i.type === 'password' ? 'text' : 'password'; return; }
-  if (b.dataset.rm) { ui.extras.splice(+b.dataset.rm, 1); renderExtras(); return; }
-  if (b.dataset.restart !== undefined) { toast('info', 'refresh', t('toast.restart')); return; }
-  switch (b.dataset.act) {
-    case 'pause': setState('paused_user'); break;
-    case 'resume': stateName = 'countdown'; S = mk('countdown'); countdown = 60; $('#m-state').value = 'countdown'; renderAll(); break;
-    case 'normal': setState('charging'); break;
-    case 'configure': goScreen('firstrun'); break;
-    case 'cleartemp': setState('charging'); break;
+  const b = e.target.closest('button'); if (!b) { if (e.target.id === 'scrim') { closeSheet(); } return; }
+  const d = b.dataset;
+  if (b.id === 'themebtn') { theme = {auto: 'light', light: 'dark', dark: 'auto'}[theme]; render(); return; }
+  if (d.tab) { go(d.tab); return; }
+  if (d.sec) { route.sec = d.sec; render(); const sp = $('#spage'); sp && sp.scrollTo(0, 0); return; }
+  if (d.toast) { const [tone, k] = d.toast.split(':'); toast(tone, tone === 'ok' ? 'check' : 'info', t(k)); return; }
+  if (d.reveal) { const i = $('#' + d.reveal); i.type = i.type === 'password' ? 'text' : 'password'; return; }
+  if (d.rm) { ui.extras.splice(+d.rm, 1); render(); return; }
+  if (d.mode) { if (d.mode === 'off') { setState('mode_off'); } else if (S.mode === 'off') { setState('charging'); } sheet = null; render(); toast('ok', 'check', t('toast.mode')); return; }
+  if (d.step) { ui.limit = Math.max(6, Math.min(ui.limit + +d.step, +$('#lim').max)); $('#lim').value = ui.limit; $('#lim-out').textContent = fA(ui.limit * 1000); return; }
+  if (d.net !== undefined) { wifi.phase = 'pass'; wifi.pick = d.net === 'hidden' ? {hidden: true, ssid: '', auth: 'wpa2', rssi_dbm: 0} : Object.assign({}, wifi.nets[+d.net]); render(); return; }
+  switch (d.act) {
+    case 'pause': setState('paused_user'); render(); break;
+    case 'resume': stateName = 'countdown'; S = mk('countdown'); countdown = 45; $('#m-state').value = 'countdown'; render(); break;
+    case 'cancelresume': setState('paused_user'); render(); break;
+    case 'normal': setState('charging'); render(); break;
+    case 'configure': route.tab = 'charge'; route.wiz = {ap: false, step: 'pin'}; render(); break;
+    case 'cleartemp': S.limits.temporary = null; recalc(S); render(); break;
     case 'retry': toast('info', 'refresh', t('toast.mock')); break;
-    case 'applylimit': fb.busy ? 0 : toast('ok', 'check', t('toast.applied')); break;
-  }
-  switch (b.id) {
-    case 'extra-add': { const i = $('#extra-in'), v = i.value.trim().toLowerCase(); if (v && ui.extras.length < 4) { ui.extras.push(v); i.value = ''; renderExtras(); } break; }
-    case 'claim-go': if ($('#np1').value && $('#np1').value === $('#np2').value) { auth = 'in'; renderAll(); } else $('#np-e').hidden = false; break;
-    case 'login-go': auth = 'in'; renderAll(); break;
-    case 'logout': auth = 'login'; renderAll(); break;
-    case 'limits-save': case 'system-save': toast(fb.unsaved ? 'warn' : 'ok', fb.unsaved ? 'alert' : 'check', t(fb.unsaved ? 'inst.status.unsaved' : 'toast.saved'));
-      if (b.id === 'system-save') $('#restart-req').hidden = false; break;
-    case 'reset-open': $('#reset-dlg').showModal(); break;
-    case 'rd-cancel': $('#reset-dlg').close(); break;
-    case 'rd-go': $('#reset-dlg').close(); toast('info', 'refresh', t('toast.restart')); break;
+    case 'alerts': openSheet('alerts'); break;
+    case 'sheet-mode': openSheet('mode'); break;
+    case 'sheet-limit': openSheet('limit'); break;
+    case 'sheet-reset': openSheet('reset'); break;
+    case 'closesheet': closeSheet(); break;
+    case 'back': route.sec = null; render(); break;
+    case 'applylimit':
+      if (fb.busy) { toast('danger', 'alert', t('error.busy.title')); break; }
+      if (ui.scope === 'temporary') S.limits.temporary = {limit_ma: ui.limit * 1000, until_unix_s: NOW + ui.dur}; else { S.limits.permanent_ma = ui.limit * 1000; S.limits.temporary = null; }
+      recalc(S); sheet = null; render(); toast(fb.pending ? 'warn' : 'ok', fb.pending ? 'alert' : 'check', t(fb.pending ? 'fb.pending.title' : 'toast.applied')); break;
+    case 'extra-add': { const i = $('#extra-in'), v = i.value.trim().toLowerCase(); if (v && ui.extras.length < 4) { ui.extras.push(v); render(); } break; }
+    case 'claim-go': if (form.np1 && form.np1 === form.np2) { route.wiz.step = 'limits'; render(); } else $('#np-e').hidden = false; break;
+    case 'wiz-next': route.wiz.step = route.wiz.step === 'welcome' ? 'pin' : route.wiz.step === 'limits' ? (route.wiz.ap ? 'wifi' : 'done') : route.wiz.step; if (route.wiz.step === 'wifi') { wifi.phase = 'list'; wifi.nets = null; } render(); break;
+    case 'wiz-skip': route.wiz.step = 'done'; render(); break;
+    case 'wiz-exit': route.wiz = null; route.tab = 'charge'; render(); break;
+    case 'wifi-scan': wifi.scanning = true; render(); setTimeout(() => { wifi.scanning = false; wifi.nets = NETS; render(); }, 1400); break;
+    case 'wifi-back': wifi.phase = 'list'; render(); break;
+    case 'wifi-go': if (route.wiz) wifiConnect(); else { wifi.phase = 'list'; restartReq = true; render(); toast('ok', 'check', t('toast.saved')); } break;
+    case 'wifi-retry': wifi.phase = 'pass'; route.wiz.step = 'wifi'; render(); break;
+    case 'login': auth = 'in'; render(); break;
+    case 'logout': auth = 'out'; render(); break;
+    case 'limits-save': case 'system-save': toast(fb.unsaved ? 'warn' : 'ok', fb.unsaved ? 'alert' : 'check', t(fb.unsaved ? 'inst.status.unsaved' : 'toast.saved')); if (d.act === 'system-save') { restartReq = true; render(); } break;
+    case 'restart': restartReq = false; sheet = null; render(); toast('info', 'refresh', t('toast.restart')); break;
+    case 'rd-go': sheet = null; render(); toast('info', 'refresh', t('toast.restart')); break;
   }
 });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && sheet) closeSheet(); });
 document.addEventListener('change', e => {
   const i = e.target;
-  if (i.name === 'lang' || i.name === 'uilang') { lang = i.value; $$('input[name=lang]').forEach(x => x.checked = x.value === lang); renderAll(); }
-  if (i.name === 'theme') { theme = i.value; syncThemeBtn(); }
-  if (i.name === 'mode') { setState(i.value === 'off' ? 'mode_off' : 'charging'); toast('ok', 'check', t('toast.mode')); }
-  if (i.name === 'scope') { ui.scope = i.value; renderCharge(); }
-  if (i.id === 'dur') ui.dur = +i.value;
-  if (i.name === 'psk') renderInstaller();
-  if (i.dataset && i.dataset.fb) { fb[i.dataset.fb] = i.checked; renderAll(); }
-  if (i.id === 'm-screen') goScreen(i.value);
-  if (i.id === 'm-state') { goScreen('charge'); setState(i.value); }
-  if (i.id === 'm-phone') $('#stage').classList.toggle('phone', i.checked);
+  if (i.name === 'lang' || i.name === 'uilang') { lang = i.value; $$('input[name=lang]').forEach(x => x.checked = x.value === lang); render(); }
+  else if (i.name === 'theme') { theme = i.value; render(); }
+  else if (i.name === 'scope') { ui.scope = i.value; renderSheet(); if (wide) renderCharge(); }
+  else if (i.id === 'dur') ui.dur = +i.value;
+  else if (i.dataset && i.dataset.fb) { fb[i.dataset.fb] = i.checked; render(); }
+  else if (i.id === 'm-screen') go(i.value);
+  else if (i.id === 'm-state') { go('charge'); setState(i.value); render(); }
+  else if (i.id === 'm-fault') { faultCode = +i.value; if (stateName === 'fault') { setState('fault'); } render(); }
+  else if (i.id === 'm-auth') { auth = i.value; render(); }
+  else if (i.id === 'm-phone') setPhone(i.value);
 });
 document.addEventListener('input', e => {
-  if (e.target.id === 'lim') { ui.limit = +e.target.value; $('#lim-out').textContent = fA(ui.limit * 1000); }
-  if (e.target.id === 'rd-c' || e.target.id === 'rd-p') $('#rd-go').disabled = !($('#rd-c').value === 'factory-reset' && $('#rd-p').value.length >= 6);
-  if (e.target.id === 'np2' || e.target.id === 'np1') $('#np-e').hidden = !$('#np2').value || $('#np1').value === $('#np2').value;
+  const i = e.target;
+  if (i.id === 'lim') { ui.limit = +i.value; $('#lim-out').textContent = fA(ui.limit * 1000); }
+  else if (i.id === 'rd-c' || i.id === 'rd-p') { form[i.id] = i.value; $('#rd-go').disabled = !(form['rd-c'] === 'factory-reset' && (form['rd-p'] || '').length >= 6); }
+  else if (i.id) { form[i.id] = i.value; if (i.id === 'np2' || i.id === 'np1') $('#np-e').hidden = !form.np2 || form.np1 === form.np2; }
 });
+function resetBody() {
+  return `<p class="small">${T('inst.reset.body')}</p>
+    <div class="field"><label for="rd-c">${T('inst.reset.confirm')}</label><input id="rd-c" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="factory-reset" value="${esc(form['rd-c'] || '')}"></div>
+    <div class="field"><label for="rd-p">${T('inst.pin.current')}</label><input id="rd-p" type="password" maxlength="32" autocomplete="current-password" value="${esc(form['rd-p'] || '')}"></div>
+    <div class="input-row" style="justify-content:flex-end;flex-wrap:wrap"><button class="btn" type="button" data-act="closesheet">${T('app.cancel')}</button><button class="btn danger" type="button" id="rd-go" data-act="rd-go" ${form['rd-c'] === 'factory-reset' && (form['rd-p'] || '').length >= 6 ? '' : 'disabled'}>${T('inst.reset.go')}</button></div>`;
+}
+function setPhone(v) {
+  const st = $('#stage'); st.classList.toggle('phone', !!v);
+  if (v) { const [w, h] = v.split('x'); st.style.setProperty('--pw', w + 'px'); st.style.setProperty('--ph', h + 'px'); }
+  $('#m-phone').value = v || ''; render();
+}
+new ResizeObserver(() => { const w = $('#app').clientWidth >= 900; if (w !== wide) render(); }).observe($('#app'));
 
-/* one-second ticker for the countdowns (minimum off time, reconnect, lockout, session) */
+/* one-second ticker: countdowns update their own text, no full re-render except the charge screen */
 setInterval(() => {
-  if (countdown > 0) { countdown--; if (countdown <= 0 && stateName === 'countdown') { setState('charging'); return; } if (screen === 'charge' && document.activeElement.id !== 'lim') renderCharge(); }
+  if (countdown > 0) { countdown--; if (countdown <= 0 && stateName === 'countdown') { setState('charging'); render(); return; } if (route.tab === 'charge' && !route.wiz && !sheet) renderCharge(); }
   if (fb.offline) { retryIn = retryIn > 1 ? retryIn - 1 : 12; renderBanners(effective()); }
-  if (fb.lockout) { lockLeft = lockLeft > 0 ? lockLeft - 1 : 28; $('#lock-txt').textContent = t('error.locked_out.body', {time: mmss(lockLeft)}); }
-  sessionLeft = sessionLeft > 0 ? sessionLeft - 1 : 598; $('#sess-txt').textContent = t('inst.session', {time: mmss(sessionLeft)});
+  if (fb.lockout) { lockLeft = lockLeft > 0 ? lockLeft - 1 : 28; $$('[data-live=lock]').forEach(e => e.textContent = t('error.locked_out.body', {time: mmss(lockLeft)})); }
+  sessionLeft = sessionLeft > 0 ? sessionLeft - 1 : 598; $$('[data-live=session]').forEach(e => e.textContent = t('inst.session', {time: mmss(sessionLeft)}));
 }, 1000);
 
-/* Deep links for review, e.g. index.html?screen=charge&state=limited&theme=dark&lang=en&fb=stale,busy&phone=1 */
-const q = new URLSearchParams(location.search);
-if (q.get('lang') in PACKS) lang = q.get('lang');
-$$('input[name=lang]').forEach(x => x.checked = x.value === lang);
-if (q.get('theme')) theme = q.get('theme');
-(q.get('fb') || '').split(',').filter(Boolean).forEach(k => { fb[k] = true; const c = $(`[data-fb=${k}]`); if (c) c.checked = true; });
-if (q.get('phone')) { $('#m-phone').checked = true; $('#stage').classList.add('phone'); }
-if (q.get('mock') === '0') $('#mockbar').hidden = true;
-if (q.get('state')) setState(q.get('state'));
-goScreen(q.get('screen') || 'charge');
+/* ========== Self check (?check=1): the Charge screen must not scroll in any state ========== */
+function selfCheck() {
+  const res = [], states = [...$('#m-state').options].map(o => o.value);
+  const sets = [[], ['offline', 'stale', 'busy', 'pending', 'unsaved', 'allwarn', 'noclock']];
+  for (const l of ['fr', 'en']) for (const set of sets) for (const st of states) for (const fc of (st === 'fault' ? FAULTS : [6])) {
+    lang = l; Object.keys(fb).forEach(k => delete fb[k]); set.forEach(k => fb[k] = true); faultCode = fc; route.wiz = null; route.tab = 'charge'; setState(st); countdown = 0; render();
+    const m = $('#main'), h = $('#hero'), r = $('.lcol'), rc = $('.rcol');
+    const parts = {main: m.scrollHeight - m.clientHeight, hero: h ? h.scrollHeight - h.clientHeight : 0, lcol: r ? r.scrollHeight - r.clientHeight : 0, rcol: wide && rc ? rc.scrollHeight - rc.clientHeight : 0, x: m.scrollWidth - m.clientWidth};
+    const over = Math.max(...Object.values(parts)), which = Object.entries(parts).filter(([, v]) => v > 0).map(([k]) => k).join('+');
+    if (over > 0) res.push(`${l}/${set.length ? 'fb' : 'plain'}/${st}${st === 'fault' ? fc : ''}:+${over}(${which})`);
+  }
+  const out = document.createElement('pre'); out.id = 'chk'; out.textContent = `CHECK ${$('#app').clientWidth}x${$('#app').clientHeight} cases=${res.length ? 'FAIL ' + res.join(' ') : 'OK'}`; document.body.append(out);
+}
+
+/* Deep links for review, e.g. index.html?screen=charge&state=limited&theme=dark&lang=en&fb=stale,busy&phone=360x640 */
+(() => {
+  $('#m-fault').innerHTML = FAULTS.map(c => `<option value="${c}" ${c === 6 ? 'selected' : ''}>${c} (0x${c.toString(16).padStart(2, '0')})</option>`).join('');
+  const q = new URLSearchParams(location.search);
+  if (q.get('lang') in PACKS) lang = q.get('lang');
+  $$('input[name=lang]').forEach(x => x.checked = x.value === lang);
+  if (q.get('theme')) theme = q.get('theme');
+  (q.get('fb') || '').split(',').filter(Boolean).forEach(k => { fb[k] = true; const c = $(`[data-fb=${k}]`); if (c) c.checked = true; });
+  if (q.get('mock') === '0') $('#mockbar').hidden = true;
+  if (q.get('auth')) auth = q.get('auth');
+  if (q.get('fault')) { faultCode = +q.get('fault'); $('#m-fault').value = faultCode; }
+  if (q.get('state')) setState(q.get('state'));
+  const ph = q.get('phone'); if (ph) setPhone(ph === '1' ? '390x844' : ph);
+  go(q.get('screen') || 'charge');
+  if (q.get('sheet')) openSheet(q.get('sheet'));
+  if (q.get('check')) selfCheck();
+})();
 </script>
 </body>
 </html>

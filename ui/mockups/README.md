@@ -1,77 +1,136 @@
-# Nova web UI: mockups and design note
+# Nova web UI: mockups and design note (v2)
 
-Status: for owner validation before M1-8. No production code.
+Status: v2, after the owner's review of v1. For validation before M1-8. No production code.
+
+v2 changes in one paragraph: the UI is now an **application** (the Charge screen is one fixed screen that never scrolls; mode and limit open in a bottom sheet on phone and sit in a side column on desktop), the first run includes a **Wi-Fi scan-and-pick** flow on the provisioning access point, Settings is **split into sections** (list on phone, sidebar on desktop) with M2+ sections and an installer-only **developer zone**, and the 10 open questions of v1 now have defaults, listed below as "default, pending owner confirmation".
 
 ## How to view
 
-Open `index.html` in a browser (no server, no network). Everything is in that one file: CSS, inline SVG icons, two inline JSON dictionaries (FR, EN) and about 350 lines of vanilla JS.
+Open `index.html` in a browser (no server, no network). Everything is in that one file: CSS, inline SVG icons, two inline JSON dictionaries (FR, EN, 388 keys each) and vanilla JS.
 
-- The dark bar on top is **scaffolding**, not product UI. It switches screen, charge state and feedback states (offline, stale, 503, 504, unsaved setting, PIN lockout, refused claim, recovery required, all warnings, no clock) and can show a 390 px phone frame.
-- The product header has the FR/EN toggle and the day/night button (auto, light, dark). Auto follows `prefers-color-scheme`.
-- The layout uses container queries, so the phone frame and a real phone behave alike. Under 900 px: bottom tab bar. From 900 px: sidebar and two columns.
-- Deep links for review: `index.html?screen=charge&state=limited&theme=dark&lang=en&fb=stale,busy&phone=1`.
-  `screen`: charge, firstrun, login, installer, prefs, diag, history, solar. `state`: see the selector.
-- The mock state objects have the shape of `GET /api/v1/state` (`api/openapi.yaml` `State`), and the UI renders from them: nothing on screen is computed from data the API lacks, except what is stated below.
+- The dark bar on top is **scaffolding**, not product UI. It picks the screen, the charge state, the controller fault code, the installer session (signed in, signed out, PIN not claimed), the feedback states (offline, stale, 503, 504, unsaved, PIN lockout, refused claim, recovery required, all warnings, no clock, Wi-Fi join fails), a phone frame (390×844 or 360×640) and the **M2 slot** (shows the History tab, which is hidden by default).
+- The product header has FR/EN and day/night (auto, light, dark; auto follows `prefers-color-scheme`).
+- Under 900 px of app width: bottom tab bar. From 900 px: sidebar. The layout uses container queries (size), so the phone frame and a real phone behave alike.
+- Deep links: `index.html?screen=charge&state=limited&theme=dark&lang=en&fb=stale,busy&phone=360x640&mock=0`. Also `sheet=limit|mode|alerts|reset`, `auth=in|out|unclaimed`, `fault=<code>`. `screen`: charge, settings, history, prov-welcome, prov-pin, prov-limits, prov-scan, prov-pass, prov-connecting, prov-done, lan-pin, set-prefs, set-status, set-wifi, set-mqtt, set-ha, set-shed, set-solar, set-installer, set-system, set-about, set-dev.
+- **No-scroll check:** `index.html?check=1&mock=0&phone=360x640` loops over every charge state (13, with the 12 fault codes), FR and EN, with and without all alerts at once, and writes `CHECK <size> cases=OK` (or the failing cases) in a `<pre id="chk">` at the end of the page.
+
+## Charge: one fixed screen
+
+Results of the check above, run in headless Chromium for this commit (the app area is the viewport minus header, strip and tab bar):
+
+| App area | Result |
+|---|---|
+| 356×636 (360×640 phone frame) | OK, all cases |
+| 386×840 (390×844 phone frame) | OK |
+| 1280×633 (1280×720 window) | OK |
+| 1920×993 | OK |
+| 356×596 and 1100×473 | fails only when all alert types show at once (strip + temporary limit), by 3 to 15 px |
+
+Phone layout (top to bottom): header, one alert strip (only when needed), status card (state, measured current as the big number, "≈ kW" and kWh as secondary, requested and allowed, the reason), one primary button, two tiles (Mode, Limit), tab bar. The status card takes the remaining height, so the primary button and the tiles sit in the thumb zone. Heights under 700 and 680 px switch to compact sizes.
+
+- **Mode** and **Limit** tiles open a bottom sheet. The Limit sheet has − and + buttons (1 A steps), a slider, Permanent or Temporary with a duration list, and "Apply". Temporary is disabled with an explanation when the clock is not set. Esc, the close button and a tap on the dimmed area close it.
+- **Alerts** are one strip with the most severe alert and "+N"; a tap opens a sheet listing all of them with details and actions (retry, restart). This keeps the Charge screen from growing when several warnings are active. The 503 busy message is a floating toast.
+- **Desktop (≥ 900 px):** two columns. Left: status card and primary button. Right: mode (four compact options) and limit, in place, without sheets.
+- Settings and History pages scroll inside their own area. The wizard scrolls only if the content does not fit.
 
 ## Screens and the API fields they use
 
 | Screen | Fields |
 |---|---|
-| Charge hero | `status.kind/paused_by/fault_state`, `link`, `measurements.current_ma/voltage_mv/session_energy_wh`, `limits.binding/permitted_ma/temporary`, `closed_gates`, `resume_in_ms`, `installer.commissioned` |
-| Requested, allowed, measured | `requested.current_ma`, `limits.permitted_ma`, `measurements.current_ma` |
-| Mode | `mode` (`normal`, `off`), `POST /commands/mode`. Solar and Scheduled are shown disabled with an M2+ badge. |
-| Limit | `limits.permanent_ma/temporary`, `installer_max_ma` as slider maximum, `clock.state`, commands permanent/temporary/clear |
-| First run, login | `installer.pin_status`, `POST /auth/pin`, `/auth/login`, 409 `pin_already_set`, 429 `locked_out`, 409 `recovery_required` |
-| Installer | `GET/PUT /installer/limits` (`saved`, `apply_pending`), `/installer/system` (incl. read-only `dhcp_domain`, `wifi_psk_set`), `/restart`, `/factory-reset` (`confirm` + `current_pin`) |
-| Settings, diagnostics | `warnings[]`, `link`, `clock`, `temperature_ddegc`, `controller_capacity_ma`, `events_dropped`, `seq`, `button_owned`, `GET /info` |
-| History, Solar | M2+ placeholders (dashed, badged). No API yet. |
+| Charge | `status.kind/paused_by/fault_state`, `link`, `measurements.current_ma/voltage_mv/session_energy_wh`, `requested`, `limits.*`, `closed_gates`, `resume_in_ms`, `installer.commissioned`, `clock.state`, `mode`, commands mode, permanent and temporary limit, clear, pause, resume |
+| Alerts strip | `link`, `measurements.*.stale`, `warnings[]`, 503, 504, WebSocket state |
+| First run (AP or LAN) | `installer.pin_status`, `POST /auth/pin`, `PUT /installer/limits`, then Wi-Fi (new endpoints, see "Missing API data") |
+| Settings, Wi-Fi | `GET/PUT /installer/system` (`wifi_ssid`, `wifi_psk_set`), plus the scan and status endpoints that do not exist yet |
+| Settings, System | `/installer/system` (`hostname`, `extra_host_names`, `dhcp_domain`, `nominal_voltage_mv`, `sntp_server`), `/installer/restart`, `/installer/factory-reset` |
+| Settings, Installer | `/installer/limits` (`max_current_ma`, `saved`, `apply_pending`), `/auth/pin` change |
+| Settings, Status | `warnings[]`, `link`, `clock`, `temperature_ddegc`, `controller_capacity_ma`, `events_dropped`, `seq`, `button_owned` |
+| Settings, About | `GET /info`, UI version and loaded language (client side) |
+| Settings, Developer | none yet (new endpoints, see below) |
+| MQTT, Home Assistant, Load shedding, Solar | none (M2+, low-fidelity previews with plausible fields) |
 
-Honesty notes: the kW figure is `current × voltage`, shown with "≈" and labelled "computed". There is no vehicle name, no per-phase data, no graph and no decorative illustration. The reason for a limit or a pause is always on the hero card. There is exactly one primary action per state (pause, resume, switch to Normal, or set up the charger) and none when nothing can be done (disconnected, fault, link down).
+Honesty notes: the kW figure is `current × voltage` and is labelled "≈" (tooltip: computed). There is no vehicle name, no per-phase data, no graph, no decorative illustration. The reason for a limit or pause is always on the status card. There is exactly one primary action per state (pause, resume, cancel the resume, switch to Normal, or set up the charger) and none when nothing can be done (disconnected, fault, link down).
+
+## Settings: sections, not one page
+
+Phone: Settings shows a list of sections grouped under small headings; a tap opens a full-screen page with a back button. Desktop: the list is a second column and the page is the third. Each row shows an icon, a name, a one-line description, and badges: a lock for installer-level pages, "M2+" for later ones, a count for warnings.
+
+| Group | Section | Access | State |
+|---|---|---|---|
+| You | Preferences (theme, language, language download preview) | open | v1 |
+| You | Status and warnings | open | v1 |
+| You | About | open | v1 |
+| Network and system | Wi-Fi (current connection, scan, pick, hidden network, password keep or change) | installer | v1 |
+| Network and system | System (host names, DHCP domain read-only, voltage, SNTP, restart, factory reset) | installer | v1 |
+| Charging | Installer (limits and commissioning, PIN change) | installer | v1 |
+| Charging | Load shedding | installer | M2+ preview |
+| Charging | Solar | installer | M2+ preview |
+| Integrations | MQTT | installer | M2+ preview |
+| Integrations | Home Assistant ("maybe") | installer | M2+ preview |
+| Advanced | Developer zone | installer | v1, discreet |
+
+- Installer pages ask for the PIN first (login card with lockout and recovery cases), or send an unclaimed unit to first run.
+- The **developer zone** is last, in a separate group, with a muted, smaller row and a banner "Installer only". It shows heap free, minimum ever and largest block; uptime; reset reason; firmware build and commit; boot slot; storage used; per-task minimum free stack; RAPI link statistics (controller version, frames sent and received, timeouts, checksum errors, resyncs, last round trip); and a log tail with a copy button. Values are mock data.
+- The M2+ pages are disabled forms with a banner "Planned for a later version": MQTT (enable, broker, port, user, password, base topic), Home Assistant (discovery on or off, prefix, device name), load shedding (source, whole-home maximum, reserve, reaction delay, fallback current), solar (source, start and stop surplus, minimum charge time, minimum current).
+- The wizard and the Wi-Fi page both write the same `installer/system` record, so the UI must read, modify and write it back (see missing API data).
+
+## First run, with Wi-Fi
+
+On a fresh unit the phone joins the Nova access point (WPA2, per-unit password, see api D12) and opens the UI. The wizard is full screen with no tab bar; the header shows "Setup access point".
+
+1. **Welcome:** says what will happen and that the phone will be disconnected from this network at the end.
+2. **PIN:** claim the installer PIN (6 to 32 characters, confirm, reveal). A refused claim shows the "possible compromise, erase over USB" alert.
+3. **Limits:** the maximum current (commissioning), with the "charging starts after 60 s" note.
+4. **Wi-Fi, scan and pick:** "Search" lists the networks (name, signal bars and the dBm and a word, secured or open with an icon and text) sorted by signal, plus "Other network…" for a hidden one. Scanning shows a spinner. "Skip, keep the current network" is offered.
+5. **Wi-Fi, password:** shows the chosen network, the password field (not for an open network, with a note), and for a hidden network a name field. Same screen from Settings, Wi-Fi.
+6. **Connecting:** progress steps, a failure state (wrong password or not found, nothing changed, Try again).
+7. **Done:** "Now join <network> on your phone", then the two addresses to open: `http://<hostname>.local` and the IP.
+
+Wi-Fi is last on purpose: it is the one step that cuts the phone's connection. From the LAN (the Charge card "Set up the charger") the wizard has only PIN, Limits and Done. Settings, Wi-Fi reuses the same scan-and-pick (with "leave empty to keep the current password" when the chosen network is the one in use) and then shows "Restart required".
 
 ## Design tokens
 
-CSS custom properties on `:root`; the dark set applies from `prefers-color-scheme` unless `data-theme="light"`, or when `data-theme="dark"` is set. Contrast ratios were computed with the WCAG 2.x formula (script run during this work).
+CSS custom properties on `:root`; the dark set applies from `prefers-color-scheme` unless `data-theme="light"`, or when `data-theme="dark"` is set. Contrast ratios were computed with the WCAG 2.x formula (script run during this work). Unchanged since v1.
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
 | `--bg` / `--surface` | #f3f5f7 / #ffffff | #0d1217 / #161d24 | page, cards |
 | `--text` on surface | #14202b, 16.5:1 | #e9eef3, 14.6:1 | body |
-| `--muted` on surface | #4a5865, 7.3:1 | #9fadba, 7.4:1 | secondary text (also 6.2:1 on `--sunken` light, 7.9:1 dark) |
+| `--muted` on surface | #4a5865, 7.3:1 | #9fadba, 7.4:1 | secondary text (6.2:1 on `--sunken` light, 7.9:1 dark) |
 | `--accent` / `--on-accent` | #0a56c4 / #fff, 6.7:1 | #6aa9ff / #04101f, 7.9:1 | primary button, links, focus |
 | `--ok` on `--ok-bg` | #0b6b36 / #e2f4e8, 5.8:1 | #5fd48a / #12301f, 7.7:1 | charging |
 | `--warn` on `--warn-bg` | #7a4a00 / #fff1d1, 6.7:1 | #f3bd55 / #38290a, 8.2:1 | limited, paused, unsaved |
 | `--danger` on `--danger-bg` | #b0261b / #fde7e4, 5.7:1 | #ff8f84 / #401a17, 6.9:1 | fault, link down, errors |
 | `--info` on `--info-bg` | #0a5086 / #e3f0fb, 7.2:1 | #7cc0ff / #12293d, 7.7:1 | waiting, countdown |
-| `--border` (controls) on surface | #8794a1, 3.1:1 | #6f7e8c, 4.1:1 | input and button borders, at least 3:1 (WCAG 1.4.11) |
+| `--border` (controls) on surface | #8794a1, 3.1:1 | #6f7e8c, 4.1:1 | control borders, at least 3:1 (WCAG 1.4.11) |
 
-All text pairs are at least 4.5:1 (AA). `--line` is a decorative divider, not a control border (2.8:1 on `--bg`, not used to identify a control).
+All text pairs are at least 4.5:1 (AA). `--line` is a decorative divider.
 
-- **Spacing:** 4, 8, 12, 16, 24, 32 px (`--s1` to `--s6`).
-- **Radius:** 8 (controls), 14 (cards), 22 (reserved).
-- **Type scale:** 13, 15, 16, 20, 28, 52 px (`--fs-xs` to `--fs-hero`), system font stack, tabular numerals for measurements. Weights 500, 600, 650, 750.
-- **Touch:** `--touch: 48px` for buttons and fields, 44 px minimum for chips, tabs, segment options, range input; the tab bar is 60 px.
+- **Spacing:** 4, 8, 12, 16, 24, 32 px. **Radius:** 8 (controls), 14 (cards), 22 (sheets).
+- **Type scale:** 13, 15, 16, 20, 28, 52 px (hero number 36 px on small heights, 68 px on desktop), system font stack, tabular numerals.
+- **Touch:** 48 px buttons and fields (44 px when the height is under 680 px), 44 px minimum for chips, tabs, segments, steppers, icon buttons and sheet options (60 px); the tab bar is 56 px (50 px when short).
 
 ## Components (inventory)
 
-Shell: AppHeader (brand, ConnPill, LangSwitch, ThemeButton), TabBar / SideNav, SubNav (pills), Banner (tones ok, info, warn, danger), Toast area.
-Charge: StateHero (status icon + label, hero number, reason callout, primary action), TripleReadout (requested, allowed, measured), Segmented (radio group, used for mode, scope, theme, Wi-Fi password choice), RangeSlider with scale, DurationSelect.
-Forms: Field (label, input, hint, error), PasswordInput with reveal, ChipList (extra host names), ReadOnlyField (DHCP domain), Steps (first run).
-Lists: KeyValueList (about, diagnostics), ListRow (languages, warnings), Badge (M2+, Preview), Pill (status), Skeleton (placeholders).
-Overlay: ConfirmDialog (native `<dialog>`, factory reset).
-Icons: 24 inline SVG symbols in a sprite (about 2 KB raw), stroke style, always paired with text.
+Shell: AppHeader (brand, hostname, ConnPill, LangSwitch, ThemeButton), TabBar and SideNav, AlertStrip, Toast, Sheet (bottom on phone, centred on desktop).
+Charge: StatusCard (status icon and label, measured number, secondary kW and kWh, requested and allowed, reason), PrimaryAction, Tile (Mode, Limit), OptionList (mode), Stepper with RangeSlider, Segmented (radio group), DurationSelect.
+Settings: SectionList (group heading, row with badges), SectionPage with back button, SessionBar, KeyValueList, LogView (monospace, scrollable).
+Wi-Fi: NetworkList and NetworkRow (signal bars, name, security pill), HiddenNetworkRow, PasswordField with reveal, Spinner, ProgressSteps.
+Forms: Field (label, input, hint, error), ChipList (extra host names), ReadOnlyField, Steps (wizard), Banner (tones).
+Misc: Badge (M2+, Preview), Pill, Skeleton, M2Preview (disabled form).
+Icons: about 40 inline SVG symbols in a sprite, stroke style, always paired with text. The signal bars are drawn in code (four rects).
 
 ## Navigation model
 
-- **Mobile (≤ 899 px):** bottom tab bar with three tabs: Charge, History, Settings. Charge is the default and fits one screen's top half with the primary button visible. Inside Settings, a pill sub-navigation: Preferences, Installer (lock icon), Diagnostics. The primary action is full width, within thumb reach.
-- **Desktop (≥ 900 px):** same three destinations in a left sidebar. Charge becomes two columns (state and readouts on the left; mode and limit on the right). Installer becomes two columns (limits, PIN and reset on the left; system and network on the right). Content is capped at 1100 px.
-- **Installer** is not a fourth tab: it is under Settings and gated by the PIN. Its three states are first run (claim), login, and session. The Charge card for a fresh unit links straight to first run.
-- History and Solar are reachable only as M2+ placeholders (History tab; Solar card appears only when a meter exists).
+- **Phone:** bottom tab bar with **Charge** and **Settings** in v1. A third slot, **History**, exists in the navigation and in the code and is hidden until M2 (the "M2 slot" switch in the mock bar shows it between the two). Settings is a list, then a section page.
+- **Desktop:** the same destinations in a left sidebar; Settings adds the section list as a second column.
+- **Wizard:** full screen, no tab bar, used for the first run only.
+- Charge is never scrolled; Settings, History and the wizard scroll inside their own area.
 
 ## CSS approach: recommendation
 
-**Recommendation: home-made CSS, token-based, about 5 to 6 KB gzip in the real UI. No framework.**
+**Recommendation: home-made CSS, token-based. No framework.** Unchanged since v1; the stylesheet grew with the new components.
 
-Measured with `gzip -9` on the files from jsDelivr (2026-12-08):
+Measured with `gzip -9` on files from jsDelivr (2026-12-08), and on this mockup:
 
 | Option | Raw | gzip |
 |---|---|---|
@@ -81,25 +140,27 @@ Measured with `gzip -9` on the files from jsDelivr (2026-12-08):
 | water.css 2.1.1 | 22.7 KB | 3.6 KB |
 | simple.css 2.3.0 | 8.7 KB | 2.6 KB |
 | mvp.css 1.17.2 | 10.2 KB | 2.6 KB |
-| **This mockup's whole stylesheet** (tokens, 25 components, both themes, layout; whitespace-minified by hand-rolled regex) | 12.0 KB | **3.2 KB** |
+| **This mockup's whole stylesheet** (tokens, about 60 components, both themes, layouts; whitespace-minified by a regex) | 19.2 KB | **4.4 KB** |
 
-Reasoning: Pico costs 10 to 11 KB gzip, about three times the full mockup stylesheet, and styles generic HTML. This UI is mostly custom components (segmented control, hero card, banners, slider scale) that Pico does not provide, so we would pay for the framework and still write the components. The classless micro-frameworks (simple, mvp, water) are cheap but give a "blog page" look, set their own colour variables that would fight our AA-checked tokens, and have no 48 px touch targets. With Svelte 5 scoped styles, the tokens go in one global file and each component adds its small block. Utility frameworks (Tailwind) add a build step and class noise for a 3-tab app; not worth it.
+Reasoning: Pico costs 10 to 11 KB gzip, more than twice the whole stylesheet, and styles generic HTML, while this UI is almost all custom components (sheets, tiles, network list, segmented controls) that no framework provides. The classless micro-frameworks are cheap but clash with the AA-checked tokens and have no 48 px touch targets. Utility frameworks add a build step for a small app.
 
-Browser baseline assumed: container queries, `:focus-visible`, `<dialog>` (all of 2023+). If the owner needs older phones, replace container queries with media queries (about 0 KB difference); the phone frame in the mockup is the only reason they were used.
+## Browser baseline
+
+Owner target: Safari 16+ and Chrome 105+ (default, pending owner confirmation). The mockup uses container queries with `container-type: size` (Chrome 105, Safari 16.0), `:focus-visible`, `inset`, `??`, `Intl.RelativeTimeFormat` and `Intl.PluralRules`. `100dvh` has a `100vh` fallback declared first. `<dialog>` is no longer used (sheets are plain elements with `role="dialog"`, so they stay inside the phone frame). Not checked on real Safari.
 
 ## Size estimate against 100 KB gzip
 
 | Part | Estimate (gzip) | Basis |
 |---|---|---|
 | Svelte 5 runtime, tree-shaken | 12 to 18 KB | typical small-app figure, unverified for this build |
-| App components and logic (state store, WS client, API client, 8 screens, validation) | 25 to 35 KB | the mockup's un-minified JS, which renders most screens and contains the mock data, is 8 KB gzip; the real app has client code for 15 endpoints |
-| CSS | 5 to 6 KB | measured 3.2 KB for the mockup |
-| Icons | 1 to 2 KB | 24 symbols |
+| App components and logic (stores, WS and API clients, wizard, 11 settings pages, Wi-Fi picker, sheets) | 30 to 42 KB | the mockup's un-minified JS (state, rendering, mock data, self-check) is 16 KB gzip, but the real app has client code for about 20 endpoints and validation |
+| CSS | 5 to 6 KB | measured 4.4 KB |
+| Icons | 2 KB | about 40 symbols |
 | i18n loader | about 1 KB | 40 lines |
-| Language packs, **one loaded at a time** | FR 5.0 KB, EN 4.4 KB (246 keys; expect about 6 KB for about 350 keys) | measured on the inline dictionaries |
-| **Total, first load** | **about 50 to 70 KB** | leaves 30 KB or more of margin; 2 languages on flash: about +10 KB |
+| Language pack, **one loaded at a time** | FR 7.1 KB, EN 6.3 KB (388 keys, including the M2 previews) | measured on the inline dictionaries; EN is bundled as fallback, the other is loaded on demand |
+| **Total, first load** | **about 60 to 80 KB** | leaves 20 KB or more of margin; a second bundled language adds about 7 KB |
 
-Everything must be measured with the real build (`vite build`, `gzip -9`); these figures are a plan, not a result.
+v2 is heavier than v1 (50 to 70 KB) because of the wizard, 11 pages and the larger dictionary. If the budget gets tight: the M2 preview pages (about 40 keys and one function) can be dropped from the v1 build, and the developer zone can be lazy-loaded. Everything must be measured with the real build; these figures are a plan, not a result.
 
 ## i18n proposal
 
@@ -111,92 +172,156 @@ ui/i18n/fr.json
 ui/i18n/<code>.json # community languages: in the repo, not necessarily on flash
 ```
 
-The device serves packs as static files `/i18n/<code>.json` (gzip-encoded, long cache keyed by build). `en` is bundled into the JS (fallback); the selected language is loaded on demand. The choice is remembered in the browser (not a secret) and defaults to `navigator.language`.
+The device serves packs as static files `/i18n/<code>.json` (gzip-encoded, long cache keyed by build). `en` is bundled into the JS (fallback); the selected language is loaded on demand. The choice is stored in the browser only in v1 (default, pending owner confirmation) and defaults to `navigator.language`.
 
 ### Format (version 1)
 
 ```json
 {
   "meta": {
-    "format": 1,
-    "code": "fr",
-    "name": "Français",
-    "english_name": "French",
-    "dir": "ltr",
-    "ui_version": "0.1.0",
-    "ui_commit": "c92016e"
+    "format": 1, "code": "fr", "name": "Français", "english_name": "French",
+    "dir": "ltr", "ui_version": "0.1.0", "ui_commit": "c92016e"
   },
   "strings": {
     "state.charging": "En charge",
-    "paused.countdown": "Reprise dans {time} (durée minimale d'arrêt pour protéger le relais).",
+    "state.resume": "Reprise dans {time}",
     "dur.hours.one": "{count} heure",
     "dur.hours.other": "{count} heures",
+    "fault.6": "Défaut différentiel (GFCI)",
     "error.too_soon": "Trop tôt : réessayez dans {retry_after_s} s."
   }
 }
 ```
 
-- **Key naming:** flat, lowercase, dot-separated `area.element[.variant]`. Keys that mirror API enums use the enum value verbatim, so a new enum value only needs one new key: `state.<status.kind>`, `paused.<paused_by>`, `gate.<gate>`, `reason.binding.<cap_source>`, `link.<link>`, `warn.<warning>` (+ `.help`), `error.<error.code>` (+ `.title`, `.body`). The API returns codes and parameters, never messages (api D4), so the UI builds every error sentence from `error.<code>` and the response params (`{retry_after_s}`, `{min_ma}`, ...).
-- **Interpolation:** `{name}` only. No markup, no nested logic. Values are formatted by the UI before substitution.
-- **Plurals:** CLDR suffixes `.zero .one .two .few .many .other`, chosen with `Intl.PluralRules(lang)` when a `count` param is passed; `.other` is required, and the bare key is the last fallback. No ICU MessageFormat parser needed.
-- **Numbers, units, dates:** only through `Intl` (`NumberFormat`, `DateTimeFormat`, `RelativeTimeFormat`, `PluralRules`). Finding: the `unit` style of `Intl.NumberFormat` has no ampere, volt, watt or kilowatt-hour (it fails on them; only `celsius` of ours exists), so the UI formats the number with `Intl` and appends the SI symbol with a non-breaking space. Symbols are not translated.
-- **Fallback:** key missing in the current pack, then the English pack, then the key itself (visible, so it gets reported).
-- **`meta`:** `format` (integer; the loader refuses a higher major than it knows), `code` (BCP 47), `name` (shown in the picker, in its own language), `english_name`, `dir`, and `ui_version` + `ui_commit` which say which UI build the keys match. A mismatch is allowed (missing keys fall back to English) but shown as "partial".
+- **Key naming:** flat, lowercase, dot-separated `area.element[.variant]`. Keys that mirror API enums use the enum value verbatim, so a new enum value only needs one new key: `state.<status.kind>`, `paused.<paused_by>`, `gate.<gate>`, `reason.binding.<cap_source>`, `link.<link>`, `warn.<warning>` (+ `.help`), `fault.<fault_state>`, `error.<error.code>` (+ `.title`, `.body`). New in v2: `sec.<section>` (+ `.d`), `grp.<group>`, `wifi.*`, `wiz.*`, `dev.*`, `m2.f.<field>`. The API returns codes and parameters, never messages (api D4), so the UI builds every error sentence from `error.<code>` and the response params.
+- **Interpolation:** `{name}` only. No markup, no nested logic. Values are formatted by the UI (with `Intl`) before substitution.
+- **Plurals:** CLDR suffixes `.zero .one .two .few .many .other`, chosen with `Intl.PluralRules(lang)` when a `count` param is passed; `.other` is required, and the bare key is the last fallback.
+- **Numbers, units, dates:** only through `Intl`. Finding: the `unit` style of `Intl.NumberFormat` has no ampere, volt, watt or kilowatt-hour (it throws on them; only `celsius` is usable), so the UI formats the number with `Intl` and appends the SI symbol with a non-breaking space. Symbols are not translated.
+- **Fallback:** key missing in the current pack, then the English pack, then the key itself.
+- **`meta`:** `format`, `code` (BCP 47), `name`, `english_name`, `dir`, and `ui_version` + `ui_commit` (which UI build the keys match; a mismatch is allowed, missing keys fall back to English and the picker says "partial").
 
 ### Validation of a downloaded pack (never trust it)
 
-1. **Size cap:** at most 32 KB raw (the current FR pack is 13.7 KB). Enforced by the downloader, by the device on upload, and by the loader.
-2. `JSON.parse`; top-level keys exactly `meta` and `strings`; `meta.format` is supported; `code` matches `^[a-z]{2,3}(-[A-Z][A-Za-z]{1,3})?$` and matches the file name.
-3. **Keys only:** every key must exist in `en.json` of the same build; unknown keys are dropped. Values must be strings of at most 512 characters, without control characters.
-4. **Placeholders:** the set of `{name}` placeholders in a value must be a subset of the English one for that key.
-5. **Rendered as text, never HTML:** values go through Svelte text interpolation or `textContent`. `{@html}` is banned for strings (lint rule). In this mockup `esc()` is applied to every dictionary value to model that.
-6. Pin to the build: the URL contains the commit of the running firmware, so the pack cannot change after release (a Git commit content is immutable). The firmware build can embed a manifest `{code: sha256, size}` so the device can check what the browser uploads (the browser cannot hash it itself: `crypto.subtle` needs HTTPS, and v1 is plain HTTP).
-7. Worst case after all this is a misleading wording, not code execution. Hence the upload should require installer level (open question 5).
+1. **Size cap:** at most 32 KB raw (the FR pack is now 19.8 KB for 388 keys; a full UI could reach about 24 KB). Enforced by the downloader, by the device on upload, and by the loader.
+2. `JSON.parse`; top-level keys exactly `meta` and `strings`; `meta.format` is supported; `code` matches `^[a-z]{2,3}(-[A-Z][A-Za-z]{1,3})?$` and the file name.
+3. **Keys only:** every key must exist in `en.json` of the same build; unknown keys are dropped. Values are strings of at most 512 characters, without control characters.
+4. **Placeholders:** the `{name}` set of a value must be a subset of the English one for that key.
+5. **Rendered as text, never HTML:** values go through Svelte text interpolation or `textContent`; `{@html}` is banned for strings (lint rule). The mockup applies `esc()` to every dictionary value to model this.
+6. **Pinned to the build:** the URL contains the firmware's commit (a Git commit's content is immutable). The firmware can embed a manifest `{code: sha256, size}` to check what the browser uploads (the browser cannot hash it: `crypto.subtle` needs HTTPS, and v1 is plain HTTP).
+7. Worst case after all this is misleading wording, not code execution. Upload is **installer only** (default, pending owner confirmation); the preview card says so.
 
 ### Language download, later: two options
 
 **(a) The firmware fetches the pack from GitHub.**
-- Pros: the phone needs no Internet; one tap, works from any client including HA; the device can verify against its embedded manifest before storing.
-- Cons: needs an HTTPS client and TLS on the ESP32. TLS is planned only for M6, so this is blocked until then. Costs flash (a CA root or bundle), about 40 KB RAM during the handshake, a correct clock first (SNTP), redirect and error handling, and a new outbound network dependency for a safety-adjacent device.
+- Pros: the phone needs no Internet; one tap; the device checks the pack against its embedded manifest.
+- Cons: needs an HTTPS client and TLS on the ESP32, planned only for M6. Costs flash (a CA root or bundle), about 40 KB RAM during the handshake, a correct clock first (SNTP), redirect and error handling, and a new outbound dependency.
 
 **(b) The browser fetches from `raw.githubusercontent.com` at the build commit and uploads the pack to the device.**
-- Pros: no TLS or HTTPS client in the firmware; works in v1 (plain HTTP page, HTTPS fetch is allowed); the device only needs `PUT /api/v1/i18n/{code}` plus size and manifest checks; no new outbound traffic from the charger.
-- Cons: the phone must have Internet (often the garage Wi-Fi has it, a phone on mobile data cannot reach the LAN device at the same time on some OSes); needs a CSP `connect-src https://raw.githubusercontent.com` exception, ideally only for the settings view, which slightly widens the attack surface; the UI must know the build commit (see API gaps); a new upload endpoint and a FS partition budget for packs.
+- Pros: no TLS in the firmware; works in v1; the device only needs `PUT /api/v1/i18n/{code}` with size and manifest checks; no outbound traffic from the charger.
+- Cons: the phone must have Internet; a CSP `connect-src https://raw.githubusercontent.com` exception (ideally only for that view); the UI must know the build commit; a new endpoint and storage budget.
 
-**Recommendation: (b) for the first downloadable-language release, keep (a) as an M6+ option.** It needs no TLS, keeps the charger offline from the Internet, and the validation steps above apply in the same way for both. The UI part (picker, validation, upload) is a self-contained Settings card, which the mockup already shows as "Preview".
+**Recommendation: (b) first, (a) as an M6+ option.** The Preferences page shows the entry as "Preview", locked to the installer.
 
 ## Accessibility
 
-- Touch targets: 48 px for buttons and fields, 44 px minimum for everything tappable (chips, tabs, segment options, the range input, icon buttons).
-- Focus: `:focus-visible` 3 px outline with 2 px offset in a token colour that passes 3:1 on both themes; the segmented radios show focus on their label; the dialog is the native `<dialog>` (focus trap and Esc for free).
-- Reduced motion: no animation is required to understand anything; a `prefers-reduced-motion` rule disables transitions.
-- Colour is never the only signal: every status has an icon and text (charging = bolt + "En charge", fault = warning triangle + code), the tab bar has labels, active tab has a bar, disabled options have an M2+ badge or an explanation.
-- Semantics: `role=radiogroup` for segmented controls, `aria-live=polite` on the hero, `role=alert` for errors and lockout, labelled inputs, `aria-describedby` on the temporary-limit option when the clock is missing, `lang` follows the pack, `aria-label` on icon-only buttons.
-- Zoom: layout is fluid; type in rem; tested at 390 px.
-- Not done in the mockup: screen reader testing, forced-colors mode, RTL (the `dir` field of `meta` is reserved).
+- Touch targets: 48 px for buttons and fields, 44 px minimum for everything tappable (chips, tabs, segments, steppers, network rows 56 px, sheet options 60 px). The header icon buttons are 44 px wide and 40 px high on very short screens (header, not the thumb zone).
+- Focus: `:focus-visible` 3 px outline with 2 px offset (3:1 on both themes); segmented radios show focus on their label; sheets focus their first control on opening and close with Esc.
+- Reduced motion: only the Wi-Fi spinner animates, and `prefers-reduced-motion` turns it off; nothing depends on animation.
+- Colour is never the only signal: every status has an icon and text; signal strength is bars plus a word plus dBm; security is a lock or warning icon plus "Secured" or "Open"; the active tab has a bar; M2+ items have a badge.
+- Semantics: `role=radiogroup` and `role=radio` for segmented controls and the mode list, `aria-live=polite` on the status card, `role=alert` on the alert strip when it is a danger, `role=dialog` with `aria-modal` on sheets, `role=log` on the log tail, labelled inputs, `lang` follows the pack.
+- Not done: screen reader testing, forced-colors mode, RTL (`meta.dir` is reserved), focus trap inside sheets (the sheet is modal visually but Tab can leave it; the real build needs `inert` on the rest or a small trap).
 
-## API data missing for a screen
+## Defaults for the owner's 10 questions (default, pending owner confirmation)
 
-1. **Charge hero, elapsed session time:** the plan wireframe shows "Session 12,4 kWh · 1 h 42", but `State` has only `measurements.session_energy_wh`. Needs a session start or elapsed field (for example `session_elapsed_s`). The mockup shows energy only.
-2. **Diagnostics, `reset_stalled`:** `m1-config` D8 raises this warning, but `StateWarning` in `api/openapi.yaml` does not list it, and neither does `EventWarning`. The mockup shows it; the enum needs it.
-3. **Charge, fault text:** `status.fault_state` is a raw RAPI `$GS` number. A readable message needs a code-to-text table in the UI (keys `fault.<code>`) taken from the controller's documented states; the mockup shows the code only.
-4. **Charge, minimum-off countdown:** `resume_in_ms` does not say whether a resume was requested or whether the wait is only the minimum off time, and `paused_by` after a Resume press is not specified. The mockup assumes `paused` + `user_pause` + `resume_in_ms`, with the button disabled. Needs a decision (open question 3).
-5. **Language download (option b), build commit:** `Info.build` is a free string ("date and source revision", ≤ 48 chars). The UI needs a separate `git_commit` field to build the GitHub URL. Needs `GET /i18n` (installed packs, sizes) and `PUT/DELETE /i18n/{code}`; none exists. Not M1 if downloads come later; the `ui_commit` in `meta` already works for bundled packs.
-6. **Diagnostics, network:** no IP address, Wi-Fi SSID in use, RSSI, uptime or reset reason in `State` or `Info`. The plan wireframe's "Wi-Fi" indicator is shown in the mockup as the *UI's connection to the charger* (WebSocket), which is what the UI really knows. If the owner wants the Wi-Fi signal, a `network` block is needed.
-7. **Login, lockout on load:** a lockout can only be discovered by trying to log in (429 + `retry_after_s`). The mockup shows it after an attempt; a locked unit cannot be shown on page load. Acceptable, flagged only.
-8. **Settings, user preferences:** the API has no user-level setting other than mode and limits (no unit, no display, no language preference). Language and theme are therefore browser-local in the mockup.
-9. **Temporary limit, bounds:** the duration range (60 to 86400 s) and the 6 A minimum are only in error params and the schema description, not in `/state`. The mockup hard-codes presets (30 min to 24 h) and 6 A.
-10. **History and Solar:** nothing in M1 (placeholders only).
+| # | Question | Default applied in the mockup |
+|---|---|---|
+| 1 | History in v1 | Hidden in v1; the slot exists in navigation and code ("M2 slot" switch) |
+| 2 | kW display | "≈ kW" as secondary text next to the big A and the kWh |
+| 3 | Pending resume | Status "Reprise dans 0:45" with a cancel action ("Annuler la reprise") |
+| 4 | Language and theme storage | In the browser only |
+| 5 | Language pack upload | Installer only |
+| 6 | Fault codes | One text per controller fault code 0x04 to 0x11 (table below) |
+| 7 | "Not set up" | The Charge card links to the first-run wizard |
+| 8 | Browser targets | Safari 16+ and Chrome 105+ |
+| 9 | Wording | "borne" and "courant maximal"; installer area also in French |
+| 10 | Hostname | In the header, hidden under 480 px |
 
-## Open questions for the owner
+**Fault table (question 6).** Source: the controller's own `J1772EvseController.h` (read-only reference), states 0x04 to 0x11 (`EVSE_FAULT_STATE_BEGIN` to `END`). The API's `fault_state` is the decimal value. 0x0C and 0x0D are commented as reserved in that file and have no text (they fall back to "Unknown controller fault"). 0x11 is marked "SAMD only". The wording is mine, to be confirmed.
 
-1. **History tab in v1.** The plan says a session list is the v1 history, but no endpoint stores sessions. Keep the tab as a placeholder until M2, or hide it in v1 (two tabs)?
-2. **Power display.** Show the derived "≈ kW" (current × measured voltage), or only amperes and kWh?
-3. **Pending resume.** During the 60 s minimum off time, should the user be able to cancel (a Pause), and should the hero still say "Paused"? The mockup disables the button and shows the countdown.
-4. **Language and theme storage.** Browser-local only (mockup), or stored on the device so every phone shows the same language?
-5. **Who may upload a language pack?** User level (anyone on the LAN) or installer only? Recommended: installer.
-6. **Fault messages.** Is the code alone acceptable in v1, or do we write a text for each controller fault state (needs a source table and a translation per code)?
-7. **Installer session on the Charge screen.** Should the Charge card for an uncommissioned unit link to first run (mockup) or only say "ask your installer"?
-8. **Lower browser baseline.** Is a phone older than 2023 a supported target? It decides container queries and `<dialog>`.
-9. **FR style.** "Borne" (charger) and "Courant maximal" are used; confirm terms, and whether the installer vocabulary should stay in French for a French installer.
-10. **Hostname in the header.** Keep `openevse-xxxx` visible on the phone? It helps multi-charger homes but costs width (hidden under 480 px in the mockup).
+| Code | Source name | EN text |
+|---|---|---|
+| 4 (0x04) | state D, vent required | Vehicle state D: ventilation required |
+| 5 | diode check failed | Diode check failed |
+| 6 | GFCI fault | Ground-fault (GFCI) trip |
+| 7 | no ground | Bad ground connection |
+| 8 | stuck relay | Stuck relay |
+| 9 | GFI self-test failed | GFI self-test failed |
+| 10 (0x0A) | over temperature | Over-temperature shutdown |
+| 11 (0x0B) | over current | Over-current shutdown |
+| 14 (0x0E) | relay closure fault | Relay closure fault |
+| 15 (0x0F) | PP shorted | Cable proximity (PP) pin shorted |
+| 16 (0x10) | PP missing | Cable proximity (PP) resistor missing |
+| 17 (0x11) | EEPROM failure | Controller EEPROM failure |
+
+## Missing API data
+
+Each item says which screen needs it and the exact fields. Items 1 to 4 are new in v2 and block the Wi-Fi flow. Shapes follow `api/openapi.yaml` conventions (snake_case, base units with suffix, lowercase enums, unknown enum value = null).
+
+### New in v2
+
+1. **Wi-Fi scan** (screens: first-run Wi-Fi step, Settings > Wi-Fi). Installer level (the PIN is claimed first in the wizard).
+   - `POST /api/v1/installer/wifi/scan` `{}` starts a scan: 202 `{}`; 409 `scan_in_progress`; 503 `busy`.
+   - `GET /api/v1/installer/wifi/networks` returns `{ state: "idle"|"scanning"|"done"|"failed", age_s: int|null, networks: [ { ssid: string (1..32), rssi_dbm: int, auth: "open"|"wpa2"|"wpa3"|"wpa_wpa2"|"other", channel: int (1..14) } ] }`.
+   - At most 20 entries (RAM bound), one per SSID with the strongest signal, sorted by `rssi_dbm` descending, hidden networks (empty SSID) left out.
+   - Open point: a scan while the station is connected can interrupt traffic for a few seconds (open question 3).
+2. **Wi-Fi join with feedback** (screens: wizard "Connecting", "Done"; Settings > Wi-Fi). The current API applies the `system` record only at restart: after a restart on the AP the phone is cut off and never learns of a failure. The flow needs try-then-commit.
+   - `POST /api/v1/installer/wifi/connect` `{ ssid: string (1..32), psk?: string (8..63; absent for an open network), hidden: bool }` returns 202. The access point stays up while the station tries.
+   - `GET /api/v1/installer/wifi/status` returns `{ state: "idle"|"connecting"|"connected"|"failed", ssid: string|null, reason: "auth_failed"|"not_found"|"timeout"|"dhcp_failed"|null, ip: string|null, rssi_dbm: int|null, ap_shutdown_in_s: int|null }`.
+   - On `connected` the SSID and PSK are persisted into the `system` record (same write rules as `PUT /installer/system`), on `failed` nothing is stored.
+   - The "Done" screen also needs `GET /info` `hostname` (exists) and the mDNS name `<hostname>.local`.
+3. **Network facts in `/info`** (screens: wizard header "Setup access point"; Settings > Wi-Fi "Current connection"; Developer). Add `network: { mode: "ap"|"sta"|"ap_sta", ap_ssid: string|null, sta_ssid: string|null, ip: string|null, rssi_dbm: int|null, channel: int|null, mdns_name: string|null }`. The Wi-Fi page shows SSID, "password set", IP and signal; none is in `/state` or `/info` today.
+4. **`system` record concurrency and restart flag** (screens: Settings > Wi-Fi and Settings > System; alert strip "Restart required").
+   - Both pages write `PUT /installer/system`, which replaces the whole record: two sessions or two pages can overwrite each other. Needs either partial update (omitted field = unchanged, as `wifi_psk` already does) or an optimistic-concurrency token (`system_rev` in GET and `If-Match` on PUT).
+   - `GET /installer/system` needs `restart_required: bool`, so the "Restart required" strip survives a page reload (today only the PUT response carries it).
+5. **Developer zone data** (screen: Settings > Developer; installer level).
+   - `GET /api/v1/installer/debug` returns:
+     - `uptime_s: int`;
+     - `reset_reason: "power_on"|"software"|"panic"|"task_wdt"|"int_wdt"|"brownout"|"external"|"other"|null`;
+     - `heap: { total_b, free_b, min_free_b, largest_block_b }`;
+     - `tasks: [ { name: string (≤16), stack_min_free_b } ]` (at most 16);
+     - `rapi: { controller_version: string|null, tx_frames, rx_frames, timeouts, bad_checksum, resyncs: int, last_rtt_ms: int|null }`;
+     - `build: { firmware_version, git_commit: string (12 hex), git_dirty: bool, built_unix_s: int|null }`;
+     - `boot: { slot: "ota_0"|"ota_1", image_size_b: int, ota_state: "valid"|"pending_verify"|"unknown"|null }`;
+     - `storage: { used_b, total_b }`.
+   - `GET /api/v1/installer/logs?since=<seq>` returns `{ next_seq: int, dropped: int, lines: [ { seq, uptime_ms: int, level: "error"|"warn"|"info"|"debug", target: string, msg: string } ] }` from a RAM ring buffer. Open point: its size, and a rule that no secret (PSK, PIN, token) can reach it.
+   - Which fields the firmware can really provide depends on the runtime (esp-hal or ESP-IDF); `null` is allowed everywhere.
+6. **`git_commit` in `/info`** (screens: About, language download). `Info.build` is a free string (≤48 chars). A separate `git_commit` (12 hex) is needed to build the GitHub URL for language packs and to show in About.
+7. **Language packs** (screen: Settings > Preferences, later). `GET /api/v1/i18n` returns `[ { code, size_b, ui_commit } ]`; `PUT /api/v1/i18n/{code}` (installer, body ≤ 32 KB, validated server-side); `DELETE /api/v1/i18n/{code}`. Not M1 if downloads come later.
+8. **M2+ settings (shapes only, for planning; no API in v1).**
+   - MQTT: `{ enabled, host (≤64), port (u16), username (≤32), password (keep/set/clear like `wifi_psk`), base_topic (≤64), connected: bool, last_error: string|null }`.
+   - Home Assistant: `{ discovery_enabled, discovery_prefix, device_name }`.
+   - Load shedding: `{ source: "mqtt_meter"|"ha"|..., max_grid_current_ma, reserve_ma, reaction_delay_s, fallback_current_ma }`.
+   - Solar: `{ source: "mqtt_feed"|..., start_surplus_w, stop_surplus_w, min_charge_time_s, min_current_ma }`.
+
+### Still missing from v1
+
+9. **Charge, session duration:** `State` has no elapsed or start time of the session; add `session_elapsed_s` (the plan wireframe shows "1 h 42"). The v2 status card shows energy only.
+10. **`reset_stalled` warning:** raised by config D8, but missing from `StateWarning` and from `EventWarning` in `api/openapi.yaml`. The mockup shows it with an FR and an EN text.
+11. **Pending resume (owner default 3):** `resume_in_ms` is non-null while a resume is pending, which is enough for the countdown. Not specified: the value of `paused_by` during the countdown (the mockup assumes `user_pause`), and that a `Pause` command during the countdown cancels the pending resume. Needs a scenario in charge-control and a sentence in the OpenAPI text.
+12. **History tab:** no endpoint (M2+). Hidden in v1 (owner default 1).
+13. **Login lockout on page load:** a lockout can only be discovered by attempting a login (429 `locked_out {retry_after_s}`).
+14. **User settings:** the API has no user-level setting other than mode and limits; language and theme are browser-local (owner default 4).
+15. **Temporary limit bounds:** the 6 A minimum and the 60 to 86400 s duration range exist only in error params and schema text, so the mockup hard-codes 6 A and presets from 30 min to 24 h.
+16. **kW:** the UI computes `current × voltage`; if `voltage_mv` is the configured nominal value and not a measurement, "≈" is accurate but should be confirmed (open question 6).
+
+## Open questions for the owner (new in v2)
+
+1. **Wi-Fi join semantic:** try-then-commit with the access point kept up (needs AP and STA at once, my recommendation, gives failure feedback) or commit-then-restart (simpler, no feedback)?
+2. **Wizard order:** PIN, Limits, then Wi-Fi last (it is the step that cuts the phone's connection). Confirm, or put Wi-Fi first?
+3. **Scan while connected:** accept a short traffic interruption when scanning from Settings > Wi-Fi on a unit already on the home network, with a warning, or only allow scanning on the access point?
+4. **Locked sections for non-installers:** show them with a lock (mockup) or hide them from the list?
+5. **Developer zone:** log ring-buffer size and content rules (no secrets), and whether "Copy" should become a download. Also whether the zone ships in release builds or only in debug and beta builds.
+6. **kW:** is `voltage_mv` measured or nominal on the target hardware (affects the wording of "≈ kW")?
+7. **Fault wording:** confirm the table above, and whether the unknown-code fallback should show the raw code only.
+8. **HA section:** keep a "maybe" page in the navigation for M2, or remove it until decided?
+9. **M2 pages in the v1 build:** keep the previews (about 40 keys, small code) or drop them from v1 to save size and show M2 sections only as locked rows?
