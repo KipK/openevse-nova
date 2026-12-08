@@ -14,9 +14,9 @@ Agent routing: `architect` for 1.1 (contract artefact, no code); `senior-dev` fo
 
 ## 2. Crate scaffold, guard and routing
 
-- [ ] 2.1 Create `crates/api` (`#![no_std]`, no `alloc`, `[lints.rust] unsafe_code = "deny"` in its Cargo.toml) with dependencies `evse-core`, `config`, `rapi`, `serde`, `serde-json-core`, `heapless`, `sha2`, `hmac` (no default features); give a one-line justification per dependency; verify `cargo build -p api --target riscv32imc-unknown-none-elf`
-- [ ] 2.2 Implement `guard` (Host allow-list compared case-insensitively without the port, trailing dot refused; Origin rule; exact `application/json` media type with optional `charset=utf-8`; D8 size limits); verify scenarios "CSRF from another site", "DNS rebinding", "Host with a trailing dot", "Non-browser client", "Look-alike media type", "Oversized body", plus Origin `null` and a WS upgrade with a foreign Origin [L1]
-- [ ] 2.3 Implement `route` with strict request DTOs for every D3 route; verify scenario "Misspelled field", 404/405 cases, and a proptest of arbitrary method/path/header/body bytes for scenario "Arbitrary request" with ≥ 10 000 cases [L1]
+- [x] 2.1 Create `crates/api` (`#![no_std]`, no `alloc`, `[lints.rust] unsafe_code = "deny"` in its Cargo.toml) with dependencies `evse-core`, `config`, `rapi`, `serde`, `serde-json-core`, `heapless`, `sha2`, `hmac` (no default features); give a one-line justification per dependency; verify `cargo build -p api --target riscv32imc-unknown-none-elf`
+- [x] 2.2 Implement `guard` (Host allow-list compared case-insensitively without the port, trailing dot refused; Origin rule; exact `application/json` media type with optional `charset=utf-8`; D8 size limits); verify scenarios "CSRF from another site", "DNS rebinding", "Host with a trailing dot", "Non-browser client", "Look-alike media type", "Oversized body", plus Origin `null` and a WS upgrade with a foreign Origin [L1]
+- [x] 2.3 Implement `route` with strict request DTOs for every D3 route; verify scenario "Misspelled field", 404/405 cases, and a proptest of arbitrary method/path/header/body bytes for scenario "Arbitrary request" with ≥ 10 000 cases [L1]
 
 ## 3. State, commands and contract tests
 

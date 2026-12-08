@@ -1,0 +1,32 @@
+[package]
+name = "api"
+version = "0.1.0"
+edition = "2021"
+description = "Nova local API v1: guard, routing and wire DTOs as pure functions (no_std, no alloc)"
+license = "GPL-3.0-only"
+
+# Cargo cannot override an inherited lint, so `api` declares its own (design D13); task 5.1
+# moves the rest of the workspace to `[workspace.lints]`.
+[lints.rust]
+unsafe_code = "deny"
+
+[dependencies]
+# Commands and state the handlers map to (task 3.1); no_std, no allocator.
+evse-core = { path = "../evse-core" }
+# Records behind the installer resources and the PIN status (tasks 4.x); no_std, no alloc.
+config = { path = "../config" }
+# Installer-grant types for the installer RAPI path (design D13); no_std, no alloc.
+rapi = { path = "../rapi" }
+# Derive for the request and response DTOs; no std, no alloc.
+serde = { version = "1", default-features = false, features = ["derive"] }
+# JSON codec with fixed buffers (design D2); no std, no alloc.
+serde-json-core = { version = "0.6", default-features = false }
+# Bounded strings in the DTOs (PIN, hostname, SSID); already used by `rapi`.
+heapless = { version = "0.8", features = ["serde"] }
+# PBKDF2 and token hashing (tasks 4.x); RustCrypto, no_std, no alloc.
+sha2 = { version = "0.10", default-features = false }
+# HMAC for the resumable PBKDF2 verifier (task 4.1); RustCrypto, no_std, no alloc.
+hmac = { version = "0.12", default-features = false }
+
+[dev-dependencies]
+proptest = "1"
