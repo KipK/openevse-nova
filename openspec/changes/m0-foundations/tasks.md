@@ -30,7 +30,7 @@
 
 ## 4. Runtime spike (design D6)
 
-- [ ] 4.0 Copy upstream `min_spiffs.csv` and `openevse_16mb.csv` unchanged into `partitions/`; verify a checksum diff against `../openevse_esp32_firmware` is identical
+- [x] 4.0 Copy upstream `min_spiffs.csv` and `openevse_16mb.csv` unchanged into `partitions/`; verify a checksum diff against `../openevse_esp32_firmware` is identical
 - [ ] 4.1 Build `spikes/fw-nostd` (esp-hal + esp-radio + Embassy, pinned versions) with the D6 feature list for `xtensa-esp32`; verify it compiles and report app image size
 - [ ] 4.2 Build `spikes/fw-std` (esp-idf-svc, pinned ESP-IDF 5.5) with the same feature list; verify it compiles and report app image size
 - [ ] 4.3 Run both spikes on esp-emu (ESP32-S3 build) with HTTP via `hostfwd` and MQTT via the host gateway; verify HTTP + WS + MQTT respond [L2]
