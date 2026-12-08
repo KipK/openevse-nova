@@ -99,7 +99,7 @@ After every resync Nova SHALL report, as a prominent warning, each controller sa
 - **THEN** a "safety check disabled: boot lock" warning is reported and charging is not blocked
 
 ### Requirement: Controller reboot is handled immediately
-On `$AB`, Nova SHALL fail the in-flight command with reason "controller rebooted", mark the heartbeat unavailable and applied settings unknown, re-send at once the target in force, if any (`$FS` if pause, else `$SC <target A> V`, capped at 6 A unless synced with a fresh current-generation target), then start a resync. An `$AB` during resync SHALL restart it. POST-failure postcodes (07, 08, 09, 11) SHALL be reported as a controller fault.
+On `$AB`, also during a resync, Nova SHALL fail the in-flight command ("controller rebooted"), mark the heartbeat unavailable and settings unknown, reset the failure count, re-send at once the target in force (`$FS` if pause, else `$SC <target A> V` capped at 6 A unless synced with a fresh current-generation target), or `$SC 6 V` if none or instead of `$FS` after a POST failure or in a fault, then resync. POST-failure postcodes (07, 08, 09, 11) SHALL be reported as a fault.
 
 #### Scenario: Reboot while a command is pending
 - **WHEN** `$GG :30` is pending, the target in force is 16 A and `$AB 00 9.0.0.core` arrives
@@ -114,11 +114,15 @@ On `$AB`, Nova SHALL fail the in-flight command with reason "controller rebooted
 - **THEN** `$SC 6 V` is the first frame sent after `$AB`, before `$GV`; `$SC 16 V` is sent only after the resync completes and the core sends a current-generation target
 
 #### Scenario: POST failure at boot
-- **WHEN** `$AB 08 9.0.0.core` arrives
-- **THEN** a controller fault "POST failed (08)" is reported and the resync still begins
+- **WHEN** no target is in force and `$AB 08 9.0.0.core` arrives
+- **THEN** a controller fault "POST failed (08)" is reported, `$SC 6 V` is sent, and the resync still begins with `$GV`
+
+#### Scenario: POST failure with a pause target
+- **WHEN** the target in force is "pause", the controller sleeps (0xFE), and `$AB 08 9.0.0.core` arrives (stuck relay, controller staying in state 0x08)
+- **THEN** `$SC 6 V` then `$GV` are sent; no `$FS`, `$FE` or `$SB` is sent, and the controller stays in state 0x08
 
 ### Requirement: Lost reboot notices are detected
-While synced, Nova SHALL treat as a controller reboot, handled like `$AB`: vflag 0x4000 set after the boot lock was released; a `$GG` voltage different from the value set with `$SV`, when `$SV` was accepted; or a `$GS` elapsed time that decreased between two polls both in state 0x03 with no other state observed in between.
+While synced, Nova SHALL treat as a controller reboot, handled like `$AB` except that a pause target is re-sent as `$SC 6 V` (`$FS` only after the resync `$GS`): vflag 0x4000 set after the boot lock was released; a `$GG` voltage different from the value set with `$SV`, when `$SV` was accepted; or a `$GS` elapsed time that decreased between two polls both in state 0x03 with no other state observed in between.
 
 #### Scenario: Reboot notice lost with boot lock enabled
 - **WHEN** the link is synced with the boot lock released and a `$GS` reply shows vflags with bit 0x4000 set
@@ -127,6 +131,10 @@ While synced, Nova SHALL treat as a controller reboot, handled like `$AB`: vflag
 #### Scenario: Reboot notice lost with boot lock disabled
 - **WHEN** `$SV 230000` was accepted and a `$GG` reply reports 240000 mV
 - **THEN** the link re-sends the target in force and restarts the resync from `$GV`
+
+#### Scenario: Reboot notice lost with a pause target
+- **WHEN** the target in force is "pause", `$SV 230000` was accepted and a `$GG` reply reports 240000 mV
+- **THEN** `$SC 6 V` then `$GV` are sent, and `$FS` is sent only after the resync `$GS` shows no fault
 
 #### Scenario: Elapsed charge time resets
 - **WHEN** two consecutive `$GS` replies in state 0x03 report elapsed times 1200 s then 3 s, with no `$AT` in between
@@ -217,6 +225,13 @@ While the link is synced, the heartbeat is available and a target of the current
 #### Scenario: Link down
 - **WHEN** the link is reported down
 - **THEN** no `$SY` pulse is sent until the next resync completes and a current-generation target arrives
+
+### Requirement: A stale target never raises the current
+When no target of the current generation was received within the last 10000 ms, Nova SHALL NOT send `$FE` nor an `$SC` above the last observed controller capacity. Corrections of a capacity above the target SHALL still be sent.
+
+#### Scenario: Stale target after the heartbeat fallback
+- **WHEN** the target is 16 A, the core stops refreshing it at 5 s, the controller falls back to 6 A, and at 65 s `$AT` reports state 0x02 then 0x03 with capacity 6 A
+- **THEN** no `$SC 16 V` and no `$FE` are sent and the controller stays at 6 A
 
 ### Requirement: Missed pulse is cleared without raising the current
 When a `$SY` pulse is answered with `$NK`, Nova SHALL report a heartbeat-missed event, re-send `$SY <interval> 6` and then re-apply the current target. Nova SHALL NOT send `$SY 165` nor any `$SY` with interval 0.

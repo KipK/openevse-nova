@@ -13,12 +13,14 @@
 //! - never `$SY 165`, `$SY 0 x`, `$FD`, persistent `$SC n`, `$SC n M` or `$FF <safety> 0`;
 //!   `$FF` only for a core request, after a `$GE` read in the same generation;
 //! - no control frame or pulse from a target of another sync generation, except the
-//!   immediate re-send of the target in force after `$AB`;
+//!   immediate re-send after `$AB` of the target in force (`$SC 6 V` if there is none);
 //! - pulses only while synced, with the heartbeat verified in this controller boot and a
 //!   current-generation target fresher than the target TTL;
 //! - `$SB` last, after heartbeat, voltage and the run target are applied;
 //! - capacity above the target always corrected, below it never chased (D3);
-//! - no `$FS`/`$FE` while the controller reports a fault state.
+//! - a stale target never raises the current: no below-target `$SC`, no `$FE`;
+//! - no `$FS`/`$FE` while the controller reports a fault state, nor as the re-send after
+//!   a POST-failure `$AB`.
 mod config;
 mod events;
 mod feature;
@@ -52,6 +54,10 @@ const STATE_CHARGING: u8 = 0x03;
 const STATE_SLEEPING: u8 = 0xFE;
 /// The only heartbeat fallback current Nova configures (spec section 21.5).
 const HEARTBEAT_FALLBACK_A: u8 = 6;
+/// Post-reboot re-send when Nova has no run target it can vouch for or apply (design D8).
+const COMMS_LOSS: TargetKind = TargetKind::Run {
+    current_a: HEARTBEAT_FALLBACK_A,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
@@ -358,8 +364,9 @@ impl Link {
         self.emit(LinkEvent::Down);
     }
 
-    /// `$AB`, or a reboot inferred while synced (design D8).
-    fn controller_rebooted(&mut self, lost_notice: bool) {
+    /// `$AB`, or a reboot inferred while synced (design D8). `post_failed`: the `$AB`
+    /// postcode reports a POST failure.
+    fn controller_rebooted(&mut self, lost_notice: bool, post_failed: bool) {
         if let Some(f) = self.in_flight.take() {
             self.tx = None;
             self.emit(LinkEvent::CommandFailed {
@@ -373,11 +380,20 @@ impl Link {
         // resyncing, core stalled): a run target is re-sent at the comms-loss value only,
         // never as an older, higher decision.
         let vouched = self.current_target().is_some() && self.target_fresh();
-        self.reboot_resend = self.target.map(|t| match t.kind {
-            TargetKind::Run { current_a } if !vouched => TargetKind::Run {
+        // No `$FS` after a POST failure: under `UL_COMPLIANT` (`open_evse.h` ~l.183) the
+        // controller stays in POST but still serves RAPI, and `$FS` would clear the fault
+        // (see `pick`). Nor after a lost `$AB`: the post-reboot state (a POST failure
+        // maybe) is unknown until the resync reads `$GS`, which then applies `$FS`.
+        // `$SC 6 V` instead: it never clears a fault.
+        self.reboot_resend = Some(match self.target.map(|t| t.kind) {
+            Some(TargetKind::Run { current_a }) if !vouched => TargetKind::Run {
                 current_a: current_a.min(HEARTBEAT_FALLBACK_A),
             },
-            kind => kind,
+            Some(TargetKind::Pause) if post_failed || lost_notice => COMMS_LOSS,
+            Some(kind) => kind,
+            // Nova just started: with the boot lock off the controller would otherwise
+            // charge at its EEPROM maximum until the resync and the first target.
+            None => COMMS_LOSS,
         });
         self.reset_boot();
         self.finish_feature(FeatureOutcome::Failed);
@@ -490,6 +506,14 @@ impl Link {
     /// Design D4 priority order. Re-evaluated after every completion or failed attempt.
     fn pick(&self) -> Option<Op> {
         if let Some(kind) = self.reboot_resend {
+            // No `$FS` into a fault, whether observed before the reboot (lost-reboot `$GS`)
+            // or reported while the re-send is retried: v9 `Sleep()` turns any state, a
+            // POST failure included, into sleeping, i.e. a fault clear by RAPI.
+            let in_fault = self.observed_state().is_some_and(reconcile::is_fault_state);
+            let kind = match kind {
+                TargetKind::Pause if in_fault => COMMS_LOSS,
+                kind => kind,
+            };
             return Some(Op::RebootResend(kind));
         }
         match self.phase {
@@ -517,7 +541,14 @@ impl Link {
                 return Some(Op::Pulse);
             }
         }
-        if let Some(op) = target.and_then(|k| self.control_op(k, false)) {
+        // A stale target never raises the current: after the heartbeat fallback the
+        // controller is at 6 A, and `SetCurrentCapacity` ignores the fallback flag (v9
+        // `J1772EvseController.cpp` ~l.2267), so a below-target `$SC` or a `$FE` from a
+        // stalled core would undo the comms-loss cap. Decreases above stay allowed.
+        if let Some(op) = target
+            .filter(|_| self.target_fresh())
+            .and_then(|k| self.control_op(k, false))
+        {
             return Some(op);
         }
         if self.boot_lock_release_due() {

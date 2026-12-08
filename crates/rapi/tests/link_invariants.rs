@@ -45,6 +45,8 @@ enum Step {
     Reboot {
         notified: bool,
         state_after: u8,
+        /// `$AB` postcode; a POST failure leaves the controller in that fault state.
+        postcode: u8,
     },
     Mute(bool),
     Garbage(Vec<u8>),
@@ -181,8 +183,16 @@ fn step() -> impl Strategy<Value = Step> {
         4 => (0u64..12_000).prop_map(Step::Advance),
         2 => (kind(), -1i8..=1).prop_map(|(kind, gen_delta)| Step::Target { kind, gen_delta }),
         2 => prop::option::of(kind()).prop_map(Step::Core),
-        1 => (any::<bool>(), prop::sample::select(vec![0x01u8, 0x02, 0x03]))
-            .prop_map(|(notified, state_after)| Step::Reboot { notified, state_after }),
+        1 => (
+            any::<bool>(),
+            prop::sample::select(vec![0x01u8, 0x02, 0x03]),
+            prop::sample::select(vec![0x00u8, 0x00, 0x00, 0x08]),
+        )
+            .prop_map(|(notified, state_after, postcode)| Step::Reboot {
+                notified,
+                state_after,
+                postcode,
+            }),
         1 => any::<bool>().prop_map(Step::Mute),
         1 => prop::collection::vec(any::<u8>(), 0..64).prop_map(Step::Garbage),
         1 => prop::sample::select(vec![0x01u8, 0x02, 0x03, 0x05, 0xFE]).prop_map(Step::StateEvent),
@@ -206,8 +216,9 @@ fn apply(h: &mut Harness, step: Step) {
         Step::Reboot {
             notified,
             state_after,
+            postcode,
         } => {
-            let ab = h.ctl.reboot(h.now, state_after);
+            let ab = h.ctl.reboot_with_postcode(h.now, state_after, postcode);
             if notified {
                 h.inject(&ab);
             }

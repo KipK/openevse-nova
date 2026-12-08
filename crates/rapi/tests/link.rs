@@ -250,7 +250,12 @@ fn scenario_unsupported_controller() {
     assert_eq!(h.sent.len(), sent, "nothing sent until $AB");
     let ab = h.ctl.reboot(h.now, 0x03);
     h.inject(&ab);
-    assert_eq!(h.bodies_from(sent)[0], "GV", "resync restarts after $AB");
+    // No target was ever accepted: the comms-loss value, then the resync.
+    assert_eq!(
+        h.bodies_from(sent)[..2],
+        ["SC 6 V", "GV"],
+        "resync restarts after $AB"
+    );
 }
 
 // ---------------------------------------------------------------- 4.2 $AB
@@ -346,11 +351,117 @@ fn scenario_post_failure_at_boot() {
     h.ctl.override_next("GV", Override::Mute);
     h.inject(&line("AB 08 9.0.0.core"));
     assert!(h.has_event(LinkEvent::Fault(Fault::PostFailed { postcode: 0x08 })));
-    assert_eq!(h.bodies_from(from), ["GV"]);
+    // No target in force: the comms-loss value, never `$FS`/`$FE`.
+    assert_eq!(h.bodies_from(from), ["SC 6 V", "GV"]);
     assert_eq!(h.link.health(), Health::Syncing);
 }
 
+/// Safety review of task 6.6: `$FS` would turn the POST failure (0x08, stuck relay) into
+/// sleeping, i.e. clear the fault by RAPI.
+#[test]
+fn scenario_post_failure_with_a_pause_target() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Pause));
+    h.advance(3000);
+    assert_eq!(h.ctl.state, 0xFE, "paused");
+    let from = h.sent.len();
+    let ab = h.ctl.reboot_with_postcode(h.now, 0x03, 0x08);
+    h.inject(&ab);
+    assert!(h.has_event(LinkEvent::Fault(Fault::PostFailed { postcode: 0x08 })));
+    assert_eq!(h.bodies_from(from)[..2], ["SC 6 V", "GV"]);
+    h.advance(20_000);
+    assert_eq!(h.link.health(), Health::Up);
+    let control = ["FS", "FE", "SB"];
+    assert!(
+        h.bodies_from(from).iter().all(|b| !control.contains(b)),
+        "{:?}",
+        h.bodies_from(from)
+    );
+    assert_eq!(h.ctl.state, 0x08, "fault not cleared");
+}
+
+#[test]
+fn reboot_with_no_target_resends_the_comms_loss_current() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.boot_lock_enabled = false;
+    // Nova just started: synced, no target from the core yet.
+    let mut h = Harness::started(ctl, None);
+    let from = h.sent.len();
+    let ab = h.ctl.reboot(h.now, 0x03);
+    assert_eq!(h.ctl.capacity_a, 32, "EEPROM maximum, boot lock off");
+    h.inject(&ab);
+    assert_eq!(h.bodies_from(from)[..2], ["SC 6 V", "GV"]);
+    assert_eq!(h.ctl.capacity_a, 6);
+}
+
+/// Safety review of task 6.6 (F1): `$AB` proves the RX direction works, so failures
+/// before it do not count against the re-send.
+#[test]
+fn reboot_notice_resets_the_failure_count() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    h.ctl.mute = true;
+    let from = h.sent.len();
+    // Two attempts timed out, the third is in flight: 2 consecutive failures.
+    h.advance_until(10_000, |h| h.sent.len() == from + 3);
+    let at_ab = h.sent.len();
+    let ab = h.ctl.reboot(h.now, 0x03);
+    h.inject(&ab);
+    // The re-send reached a controller that did not read it.
+    assert_eq!(h.bodies_from(at_ab), ["SC 16 V"]);
+    h.ctl.mute = false;
+    h.advance(5000);
+    assert!(!h.has_event(LinkEvent::Down));
+    assert_eq!(h.bodies_from(at_ab)[..3], ["SC 16 V", "SC 16 V", "GV"]);
+    assert_eq!(h.link.health(), Health::Up);
+}
+
 // ---------------------------------------------------------------- 4.3 lost reboot
+
+/// A reboot detected without `$AB` leaves the post-reboot state unknown (a POST failure
+/// maybe): the pause target is re-sent as `$SC 6 V`, and `$FS` waits for the resync `$GS`.
+#[test]
+fn scenario_reboot_notice_lost_with_a_pause_target() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.boot_lock_enabled = false;
+    let mut h = Harness::started(ctl, Some(TargetKind::Pause));
+    h.advance(3000);
+    assert_eq!(h.ctl.state, 0xFE, "paused");
+    let _lost = h.ctl.reboot(h.now, 0x03);
+    h.advance(1500);
+    let i = lost_reboot_event(&h).expect("reboot detected");
+    let at = h.events[i].sent_before;
+    assert_eq!(h.sent[at - 1].body, "GG", "detected by the GG voltage");
+    assert_eq!(h.bodies_from(at)[..2], ["SC 6 V", "GV"]);
+    h.advance(5000);
+    let gs = index_of(&h, at, "GS").expect("resync reads the state");
+    let fs = index_of(&h, at, "FS").expect("pause applied after the resync");
+    assert!(gs < fs, "{:?}", h.bodies_from(at));
+    assert_eq!(h.ctl.state, 0xFE);
+}
+
+/// Safety review of task 6.6: a lost reboot whose `$GS` shows a fault gets no `$FS`.
+#[test]
+fn lost_reboot_in_a_fault_state_resends_no_fs() {
+    // Blind voltage check: the `$GS` boot-lock flag detects the reboot, with its state.
+    let cfg = LinkConfig {
+        voltage_mv: 240_000,
+        ..LinkConfig::default()
+    };
+    let mut h = Harness::new(cfg, FakeController::charging_v9());
+    h.core = Some(TargetKind::Pause);
+    h.start();
+    h.advance(3000);
+    assert_eq!(h.ctl.state, 0xFE, "paused");
+    let _lost = h.ctl.reboot_with_postcode(h.now, 0x03, 0x08);
+    h.advance(6000);
+    let i = lost_reboot_event(&h).expect("reboot detected");
+    let at = h.events[i].sent_before;
+    assert_eq!(h.sent[at - 1].body, "GS", "detected by the GS vflag");
+    assert_eq!(h.bodies_from(at)[..2], ["SC 6 V", "GV"]);
+    h.advance(20_000);
+    assert!(!h.bodies_from(at).contains(&"FS"));
+    assert_eq!(h.ctl.state, 0x08, "fault not cleared");
+}
 
 fn lost_reboot_event(h: &Harness) -> Option<usize> {
     h.event_index(LinkEvent::ControllerRebooted { lost_notice: true })
@@ -581,6 +692,36 @@ fn scenario_control_loop_stalled() {
     assert_eq!(h.events[stale].at_ms, last_target + 10_000);
     assert_eq!(h.ctl.hb_trigger, 2, "controller fell back to 6 A");
     assert_eq!(h.ctl.capacity_a, 6);
+}
+
+/// Safety review of task 6.6: core stalled at 5 s, controller at the 6 A fallback, then the
+/// EV pauses and resumes. `SetCurrentCapacity` ignores the fallback flag, so a below-target
+/// `$SC 16 V` from the stale target would bring 16 A back.
+#[test]
+fn scenario_stale_target_after_the_heartbeat_fallback() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(5000);
+    h.core = None;
+    h.advance(60_000);
+    assert_eq!(h.ctl.hb_trigger, 2, "controller fell back");
+    assert_eq!(h.ctl.capacity_a, 6);
+    let from = h.sent.len();
+    h.ctl.state = 0x02;
+    h.inject(&line("AT 02 01 6 0000"));
+    h.advance(2000);
+    h.ctl.state = 0x03;
+    h.inject(&line("AT 03 01 6 0000"));
+    h.advance(10_000);
+    let bodies = h.bodies_from(from);
+    assert!(
+        bodies.iter().all(|b| !b.starts_with("SC") && *b != "FE"),
+        "{bodies:?}"
+    );
+    assert_eq!(h.ctl.capacity_a, 6, "comms-loss cap kept");
+    // A fresh target from the core resumes control.
+    h.core = Some(RUN_16);
+    h.advance(2000);
+    assert_eq!(h.ctl.capacity_a, 16);
 }
 
 #[test]

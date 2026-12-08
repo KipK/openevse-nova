@@ -39,8 +39,12 @@ impl Link {
     fn handle_event(&mut self, event: Event) {
         match event {
             Event::Boot(boot) => {
-                self.controller_rebooted(false);
-                if POST_FAILURE_CODES.contains(&boot.postcode) {
+                // `$AB` proves the RX direction works: a failed re-send right after it
+                // must not take the link down and drop the re-send.
+                self.consecutive_failures = 0;
+                let post_failed = POST_FAILURE_CODES.contains(&boot.postcode);
+                self.controller_rebooted(false, post_failed);
+                if post_failed {
                     self.emit(LinkEvent::Fault(Fault::PostFailed {
                         postcode: boot.postcode,
                     }));
@@ -377,14 +381,14 @@ impl Link {
                 let meter = typed::meter(data)?;
                 self.snapshot.meter = observed(meter, now);
                 if self.voltage_reset_detected(meter.voltage_mv) {
-                    self.controller_rebooted(true);
+                    self.controller_rebooted(true, false);
                 }
             }
             Poll::Status => {
                 let status = typed::status(data)?;
                 if self.status_shows_reboot(&status) {
                     self.observe_status(status);
-                    self.controller_rebooted(true);
+                    self.controller_rebooted(true, false);
                     return Ok(());
                 }
                 self.observe_status(status);

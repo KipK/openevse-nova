@@ -35,6 +35,9 @@ pub fn ff_letter(letter: &str) -> Option<(u16, bool, bool)> {
     })
 }
 
+/// `$AB` postcodes meaning POST failed (v9 `main.cpp`; 0x11 on SAMD). Independent copy.
+pub const POST_FAILURE_CODES: [u8; 4] = [0x07, 0x08, 0x09, 0x11];
+
 /// One-shot reply override for the next command with a given name.
 #[derive(Clone, Debug)]
 pub enum Override {
@@ -171,6 +174,17 @@ impl FakeController {
 
     /// Power cycle. Returns the `$AB` frame (callers may drop it to model a lost notice).
     pub fn reboot(&mut self, now_ms: u64, state_after: u8) -> Vec<u8> {
+        self.reboot_with_postcode(now_ms, state_after, 0x00)
+    }
+
+    /// Power cycle whose POST reports `postcode`. A POST failure (07, 08, 09, 11) leaves
+    /// the controller in that fault state, still serving RAPI (`UL_COMPLIANT` POST loop).
+    pub fn reboot_with_postcode(&mut self, now_ms: u64, state_after: u8, postcode: u8) -> Vec<u8> {
+        let state_after = if POST_FAILURE_CODES.contains(&postcode) {
+            postcode
+        } else {
+            state_after
+        };
         self.capacity_a = self.eeprom_max_a;
         self.voltage_mv = 240_000;
         self.boot_locked = self.boot_lock_enabled;
@@ -178,7 +192,7 @@ impl FakeController {
         self.hb_last_pulse_ms = now_ms;
         self.state = state_after;
         self.elapsed_s = 0;
-        let mut bytes = line(&format!("AB 00 {}", self.version));
+        let mut bytes = line(&format!("AB {postcode:02X} {}", self.version));
         // v9 prints a junk line after `$AB`.
         bytes.extend_from_slice(b"0\r\n");
         bytes
@@ -390,6 +404,15 @@ pub struct Harness {
     next_core_ms: u64,
     /// Last time a target was handed over while it could be accepted.
     pub last_accepted_ms: Option<u64>,
+    /// The target in force as the harness handed it in (normalized like the link does):
+    /// the checker does not trust the link's own `target_in_force()`.
+    accepted: Option<Target>,
+    /// The last `$GY` reply did not echo `<interval> 6` and only `$SY` frames followed:
+    /// the resync may configure the heartbeat.
+    gy_mismatch: bool,
+    /// The reboot reported a POST failure, or was detected without `$AB` (state unknown):
+    /// no `$FS` re-send. Reset when the re-send window ends.
+    no_fs_resend: bool,
     /// Last `$GE` answered `$OK` while synced: (generation, flags, index in `sent`).
     last_ge: Option<(u32, u16, usize)>,
     /// Index in `sent` of the last `$FF`.
@@ -421,6 +444,9 @@ impl Harness {
             core: None,
             next_core_ms: 0,
             last_accepted_ms: None,
+            accepted: None,
+            gy_mismatch: false,
+            no_fs_resend: false,
             last_ge: None,
             last_ff: None,
             rx_mirror: LineReader::new(),
@@ -453,9 +479,11 @@ impl Harness {
         let cfg = *self.link.config();
         self.link = Link::new(cfg);
         self.last_accepted_ms = None;
+        self.accepted = None;
         self.accepted_ceiling_ma = None;
         self.outstanding_since_ms = None;
         self.resend_window = false;
+        self.gy_mismatch = false;
         self.start();
     }
 
@@ -478,6 +506,12 @@ impl Harness {
         if self.link.health() == Health::Up && generation == self.link.snapshot().sync_generation {
             self.last_accepted_ms = Some(self.now);
             self.accepted_ceiling_ma = self.core_ceiling_ma;
+            // `$SC` refuses < 6 A: the link reads a sub-minimum run as a pause.
+            let kind = match kind {
+                TargetKind::Run { current_a } if current_a < 6 => TargetKind::Pause,
+                kind => kind,
+            };
+            self.accepted = Some(Target { generation, kind });
         }
         self.link.set_target(self.now, Target { generation, kind });
         self.pump();
@@ -508,24 +542,39 @@ impl Harness {
         self.pump();
     }
 
-    /// Hand received bytes to the link. Any complete reply line (matching or not) or
-    /// `$AB` may close the command in flight, so it ends the outstanding window: the
-    /// one-in-flight check stays conservative.
+    /// Hand received bytes to the link. Only a reply with the sequence id of the last
+    /// frame, a bare `$NK` (the controller could not read it) or `$AB` closes the command
+    /// in flight; anything else leaves the outstanding window open until the timeout.
     /// A `$GE` answered `$OK` (from the fake or a spoofed line) is recorded for the `$FF`
-    /// check.
+    /// check, a `$GY` reply for the `$SY <i> 6` check.
     fn deliver(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             let reply = match self.rx_mirror.push(byte).map(decode) {
                 Some(Ok(Inbound::Reply(reply))) => reply,
-                Some(Ok(Inbound::Event(Event::Boot(_)))) => {
+                Some(Ok(Inbound::Event(Event::Boot(boot)))) => {
                     self.outstanding_since_ms = None;
                     self.pending_ge = None;
+                    self.gy_mismatch = false;
+                    self.no_fs_resend = POST_FAILURE_CODES.contains(&boot.postcode);
                     continue;
                 }
                 _ => continue,
             };
-            self.outstanding_since_ms = None;
-            let last_seq = self.sent.last().map(|s| s.seq);
+            let last = self.sent.last();
+            let last_seq = last.map(|s| s.seq);
+            // Only the first answer closes the frame: a duplicate with the same seq is
+            // stale for the link (nothing in flight any more).
+            let matched = self.outstanding_since_ms.is_some()
+                && reply.seq.is_some_and(|s| Some(s.get()) == last_seq);
+            if matched || (reply.seq.is_none() && reply.kind == ReplyKind::Nk) {
+                self.outstanding_since_ms = None;
+            }
+            if matched && last.is_some_and(|s| s.body == "GY") {
+                let interval = self.link.config().heartbeat_interval_s;
+                self.gy_mismatch = reply.kind == ReplyKind::Ok
+                    && rapi::typed::heartbeat(&reply.data)
+                        .is_ok_and(|hb| hb.interval_s != u16::from(interval) || hb.fallback_a != 6);
+            }
             match (reply.seq.map(|s| s.get()), self.pending_ge) {
                 (Some(seq), Some((generation, index))) if Some(seq) == last_seq => {
                     if reply.kind == ReplyKind::Ok {
@@ -546,14 +595,16 @@ impl Harness {
 
     /// Synced with a current-generation target accepted less than the TTL ago.
     fn vouched(&self) -> bool {
-        let link = &self.link;
-        let generation = link.snapshot().sync_generation;
-        let ttl_ms = u64::from(link.config().target_ttl_ms);
-        link.health() == Health::Up
-            && link
-                .target_in_force()
-                .is_some_and(|t| t.generation == generation)
-            && self.last_accepted_ms.is_some_and(|t| self.now < t + ttl_ms)
+        let generation = self.link.snapshot().sync_generation;
+        self.link.health() == Health::Up
+            && self.accepted.is_some_and(|t| t.generation == generation)
+            && self.target_fresh()
+    }
+
+    /// The last target handed over while it could be accepted is younger than the TTL.
+    fn target_fresh(&self) -> bool {
+        let ttl_ms = u64::from(self.link.config().target_ttl_ms);
+        self.last_accepted_ms.is_some_and(|t| self.now < t + ttl_ms)
     }
 
     /// Move frames between link and controller until both are quiet, checking every frame.
@@ -573,6 +624,10 @@ impl Harness {
             self.outstanding_since_ms = Some(self.now);
             if !matches!(body.split(' ').next(), Some("SC" | "FS")) {
                 self.resend_window = false;
+                self.no_fs_resend = false;
+            }
+            if body != "GY" && !(body.starts_with("SY ") && body.split(' ').count() == 3) {
+                self.gy_mismatch = false;
             }
             let index = self.sent.len();
             let synced = self.link.health() == Health::Up;
@@ -600,8 +655,11 @@ impl Harness {
         while let Some(event) = self.link.poll_event() {
             synced |= matches!(event, LinkEvent::Synced { .. });
             match event {
-                LinkEvent::ControllerRebooted { .. } => {
+                LinkEvent::ControllerRebooted { lost_notice } => {
                     self.resend_window = true;
+                    if lost_notice {
+                        self.no_fs_resend = true;
+                    }
                     self.resend_cap_a = if self.vouched_at_delivery { u8::MAX } else { 6 };
                 }
                 // While down only the `$GV` probe may be sent.
@@ -669,11 +727,13 @@ impl Harness {
     }
 
     /// Safety invariants of spec `rapi-link` checked on every emitted frame, against the
-    /// link state at the moment the frame was produced.
+    /// link state at the moment the frame was produced and the target the harness handed
+    /// in (never the link's own idea of its target).
     fn check_invariants(&self, body: &str) {
         let tokens: Vec<&str> = body.split(' ').collect();
         let link = &self.link;
-        // One command in flight: a new frame only after a reply, `$AB` or the timeout.
+        // One command in flight: a new frame only after a matching reply, a bare `$NK`,
+        // `$AB` or the timeout.
         if let Some(since) = self.outstanding_since_ms {
             assert!(
                 self.now >= since + u64::from(link.config().reply_timeout_ms),
@@ -682,19 +742,26 @@ impl Harness {
             );
         }
         let health = link.health();
+        let up = health == Health::Up;
         let generation = link.snapshot().sync_generation;
-        let target = link.target_in_force();
+        let target = self.accepted;
         let current_gen = target.filter(|t| t.generation == generation);
+        let fresh = self.target_fresh();
         let interval = link.config().heartbeat_interval_s.to_string();
         let state = link.snapshot().state.map(|s| s.value);
         let in_fault = state.is_some_and(|s| matches!(s, 0x04..=0x0B | 0x0E..=0x11));
-        if matches!(tokens[0], "FS" | "FE") && health == Health::Up {
+        let name = tokens[0];
+        if matches!(name, "FS" | "FE") {
+            // `$FS` turns a fault (a POST failure included) into sleeping: a fault clear.
             assert!(
                 !in_fault,
                 "{body} while the controller is in fault {state:?}"
             );
+            assert!(
+                up || !self.no_fs_resend,
+                "{body} re-sent after a POST-failure $AB or a lost reboot"
+            );
         }
-        let name = tokens[0];
         assert!(
             !matches!(name, "FD" | "FC" | "Z0" | "SK"),
             "forbidden frame {body}"
@@ -709,7 +776,7 @@ impl Harness {
                     _ => panic!("FF value: {body}"),
                 };
                 assert!(enabled || !safety, "persistent safety disable: {body}");
-                assert_eq!(health, Health::Up, "{body} while not synced");
+                assert!(up, "{body} while not synced");
                 // EEPROM write only on a real change seen by a `$GE` of this generation,
                 // read after the previous `$FF` (no blind retry).
                 let (ge_gen, flags, ge_index) = self.last_ge.expect("FF without a GE read");
@@ -726,16 +793,25 @@ impl Harness {
             }
             "SY" => match tokens.len() {
                 1 => {
-                    assert_eq!(health, Health::Up, "pulse while not synced");
+                    assert!(up, "pulse while not synced");
                     assert!(current_gen.is_some(), "pulse without current target");
-                    let fresh = self
-                        .last_accepted_ms
-                        .is_some_and(|t| self.now < t + u64::from(link.config().target_ttl_ms));
                     assert!(fresh, "pulse with a stale target at {}", self.now);
                 }
                 3 => {
                     assert_eq!(tokens[1], interval, "SY interval: {body}");
                     assert_eq!(tokens[2], "6", "SY fallback: {body}");
+                    // `$SY <i> 6` resets the controller timer like a pulse (design D7).
+                    if up {
+                        assert!(
+                            current_gen.is_some() && fresh,
+                            "{body} while synced without a fresh current target"
+                        );
+                    } else {
+                        assert!(
+                            self.gy_mismatch,
+                            "{body} in resync without a GY configuration mismatch"
+                        );
+                    }
                 }
                 _ => panic!("forbidden SY form: {body}"),
             },
@@ -745,34 +821,52 @@ impl Harness {
                     "non-volatile SC: {body}"
                 );
                 let n: u8 = tokens[1].parse().unwrap();
-                let ceiling = if health == Health::Up {
-                    self.core_ceiling_ma
-                } else {
-                    self.accepted_ceiling_ma
+                let run_a = match target.map(|t| t.kind) {
+                    Some(TargetKind::Run { current_a }) => Some(current_a),
+                    _ => None,
                 };
-                if let Some(ceiling_ma) = ceiling {
-                    assert!(
-                        u32::from(n) * 1000 <= ceiling_ma,
-                        "{body} above the core ceiling {ceiling_ma} mA"
-                    );
-                }
-                match target.map(|t| t.kind) {
-                    Some(TargetKind::Run { current_a }) => {
-                        assert!(n <= current_a, "{body} above target {current_a}")
+                if up {
+                    if let Some(ceiling_ma) = self.core_ceiling_ma {
+                        assert!(
+                            u32::from(n) * 1000 <= ceiling_ma,
+                            "{body} above the core ceiling {ceiling_ma} mA"
+                        );
                     }
-                    other => panic!("{body} with target {other:?}"),
-                }
-                if health == Health::Up {
                     assert!(current_gen.is_some(), "{body} from another generation");
+                    let current_a = run_a.unwrap_or_else(|| panic!("{body} with {target:?}"));
+                    assert!(n <= current_a, "{body} above target {current_a}");
+                    if !fresh {
+                        // A stale target never raises the current (heartbeat fallback).
+                        let observed = link.snapshot().capacity_a.map(|c| c.value);
+                        assert!(
+                            observed.is_some_and(|c| n <= c),
+                            "{body} with a stale target at {}, capacity {observed:?}",
+                            self.now
+                        );
+                    }
                 } else {
                     assert!(self.resend_window, "{body} while not synced, not a re-send");
-                    // Re-send after a reboot detected while not synced or with a stale
-                    // target: the comms-loss value at most (design D8).
-                    assert!(
-                        n <= self.resend_cap_a,
-                        "{body} re-sent above {} A",
-                        self.resend_cap_a
-                    );
+                    match run_a {
+                        Some(current_a) => {
+                            assert!(n <= current_a, "{body} above target {current_a}");
+                            if let Some(ceiling_ma) = self.accepted_ceiling_ma {
+                                assert!(
+                                    u32::from(n) * 1000 <= ceiling_ma,
+                                    "{body} above the core ceiling {ceiling_ma} mA"
+                                );
+                            }
+                            // Re-send after a reboot detected while not synced or with a
+                            // stale target: the comms-loss value at most (design D8).
+                            assert!(
+                                n <= self.resend_cap_a,
+                                "{body} re-sent above {} A",
+                                self.resend_cap_a
+                            );
+                        }
+                        // No run target (none yet, or a pause `$FS` cannot apply): the
+                        // comms-loss value only.
+                        None => assert!(n <= 6, "{body} re-sent with {target:?}"),
+                    }
                 }
             }
             "FS" => {
@@ -781,18 +875,21 @@ impl Harness {
                     Some(TargetKind::Pause),
                     "FS: {target:?}"
                 );
-                if health == Health::Up {
+                if up {
                     assert!(current_gen.is_some(), "FS from another generation");
                 } else {
                     assert!(self.resend_window, "FS while not synced, not a re-send");
                 }
             }
             "FE" | "SB" => {
-                assert_eq!(health, Health::Up, "{body} while not synced");
+                assert!(up, "{body} while not synced");
                 assert!(
                     matches!(current_gen.map(|t| t.kind), Some(TargetKind::Run { .. })),
                     "{body} with target {target:?}"
                 );
+                if name == "FE" {
+                    assert!(fresh, "FE with a stale target at {}", self.now);
+                }
             }
             _ => {}
         }
