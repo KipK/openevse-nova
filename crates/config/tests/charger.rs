@@ -2,8 +2,9 @@
 //! settings are clamped by the charger.
 mod common;
 
+use common::{installer_bytes, user_bytes};
 use config::clock::{ClockStatus, ReplyOutcome, SntpClient, REQUEST_LEN};
-use config::{charger_config, decode_user, encode, validate_installer_max, Record, SystemConfig};
+use config::{ConfigManager, Op, RecordKey, RecordStatus};
 use evse_core::charger::{
     Charger, ChargerConfig, Command, EventKind, Mode, Rejected, UserSettings, Warning,
 };
@@ -44,14 +45,21 @@ fn sync(c: &mut SntpClient, ch: &mut Charger, now_ms: u64, unix_s: u64) -> Reply
     out
 }
 
+/// Through the manager: the record stays readable, the charger clamps it with a warning,
+/// and the clamped value is what gets stored next (spec "Installer maximum applies in
+/// place and bounds user limits").
 #[test]
 fn scenario_stored_limit_above_the_installer_maximum() {
-    let rec = encode(&Record::User(normal(40_000))).unwrap();
-    let stored = decode_user(&rec).expect("a limit above the installer maximum stays readable");
-    assert_eq!(stored.permanent_ma, 40_000);
-    let installer = validate_installer_max(32_000).unwrap();
-    let cfg = charger_config(Some(&installer), &SystemConfig::fail_safe([0; 3]));
-    let mut ch = Charger::new(cfg, stored);
+    let user = user_bytes(false, 40_000, None);
+    let installer = installer_bytes(32_000);
+    let flash = [
+        (RecordKey::User, user.as_slice()),
+        (RecordKey::Installer, installer.as_slice()),
+    ];
+    let mut m = ConfigManager::load(&flash, [0; 3]);
+    assert_eq!(m.status(RecordKey::User), RecordStatus::Loaded);
+    assert_eq!(m.boot_settings().permanent_ma, 40_000);
+    let mut ch = Charger::new(m.charger_config(), m.boot_settings());
     ch.handle_tick(0);
     assert_eq!(ch.settings().permanent_ma, 32_000);
     assert_eq!(ch.state(0).user_limit_ma, 32_000);
@@ -60,6 +68,11 @@ fn scenario_stored_limit_above_the_installer_maximum() {
         clamped |= e.kind == EventKind::Warning(Warning::SettingsClamped);
     }
     assert!(clamped, "the clamp raises a warning");
+    m.observe_settings(0, &ch.state(0).settings);
+    let Some(Op::Write { bytes, .. }) = m.poll_write(30_000) else {
+        panic!("the clamped limit is stored")
+    };
+    assert_eq!(bytes.to_vec(), user_bytes(false, 32_000, None));
 }
 
 #[test]

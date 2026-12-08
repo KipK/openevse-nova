@@ -1,8 +1,8 @@
 //! Nova persisted configuration (change `m1-config`): the record envelope, the v1 schema,
 //! validation, secrets and the SNTP wall clock. Sans-IO: no storage, no sockets.
 //!
-//! The configuration manager (load, staging, write scheduling) is added by group 3 of the
-//! change on top of the types and codec here.
+//! [`ConfigManager`] loads the records with the design D4 fail-safes and schedules every
+//! write and erase (design D1, D6, D8).
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -10,11 +10,16 @@ pub mod clock;
 mod crc;
 mod dto;
 mod error;
+mod manager;
 mod record;
 mod secret;
 mod validate;
 
 pub use error::{Bounds, DecodeError, FieldError};
+pub use manager::{
+    Completion, ConfigManager, Op, PinStatus, RecordStatus, StageError, Warnings,
+    LIMIT_WRITE_DELAY_MS, NORMAL_WRITE_PERIOD_MS, RESET_ORDER, RETRY_MS,
+};
 pub use record::{
     charger_config, decode, decode_credentials, decode_installer, decode_system, decode_user,
     encode, Credentials, Installer, PinRecord, Record, RecordBytes, RecordKey, SystemConfig,

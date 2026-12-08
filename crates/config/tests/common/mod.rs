@@ -49,6 +49,35 @@ pub fn golden(name: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
+/// v1 user record: `off` selects mode Off; `temporary` is (limit, set_at, until).
+pub fn user_bytes(off: bool, permanent_ma: u32, temporary: Option<(u32, u64, u64)>) -> Vec<u8> {
+    let mut p = varint(u64::from(off));
+    p.extend(varint(u64::from(permanent_ma)));
+    match temporary {
+        None => p.push(0),
+        Some((limit, set_at, until)) => {
+            p.push(1);
+            p.extend(varint(u64::from(limit)));
+            p.extend(varint(set_at));
+            p.extend(varint(until));
+        }
+    }
+    envelope(1, 1, &p)
+}
+
+pub fn installer_bytes(max_ma: u32) -> Vec<u8> {
+    envelope(2, 1, &varint(u64::from(max_ma)))
+}
+
+/// v1 credentials record: alg 1, 10000 iterations, the given salt and hash bytes.
+pub fn credentials_bytes(salt: u8, hash: u8) -> Vec<u8> {
+    let mut p = vec![1u8];
+    p.extend(varint(10_000));
+    p.extend([salt; 16]);
+    p.extend([hash; 32]);
+    envelope(4, 1, &p)
+}
+
 /// System payload for the v1 schema.
 pub fn system_payload(mv: u32, host: &str, ssid: &str, psk: &str, sntp: &str) -> Vec<u8> {
     let mut p = varint(u64::from(mv));
