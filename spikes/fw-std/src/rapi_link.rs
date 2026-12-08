@@ -1,15 +1,17 @@
 //! UART1 RAPI round-trip: `$GV`, `$GS`, `$GG` (read commands only), using `crates/rapi`.
 //! Every raw byte run is logged as `rapi: <ms> TX|RX <escaped bytes>` (same line in fw-nostd; tests/golden/log2rapi.py reads it).
 use crate::{diag, state};
+use esp_idf_svc::hal::cpu::{self, Core};
 use esp_idf_svc::hal::delay::TickType;
 use esp_idf_svc::hal::gpio::{AnyIOPin, Pins};
+use esp_idf_svc::hal::task::thread::ThreadSpawnConfiguration;
 use esp_idf_svc::hal::uart::{config::Config, UartDriver, UART1};
 use esp_idf_svc::hal::units::Hertz;
 use log::{info, warn};
 use rapi::{
     correlate, decode, encode, typed, Command, Correlation, Inbound, LineReader, ReplyKind, SeqId,
 };
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 const REPLY_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -62,11 +64,33 @@ pub fn spawn(uart1: UART1<'static>, pins: Pins) -> anyhow::Result<()> {
         Option::<AnyIOPin>::None,
         &Config::new().baudrate(Hertz(115_200)),
     )?;
-    std::thread::Builder::new()
+    // D6 dual-core layout: the RAPI thread runs alone on core 1 (above the default priority);
+    // every thread spawned afterwards (TLS probe, MQTT, OTA, diag) goes to core 0 with Wi-Fi.
+    ThreadSpawnConfiguration {
+        name: Some(c"rapi"),
+        priority: 10,
+        pin_to_core: Some(Core::Core1),
+        ..Default::default()
+    }
+    .set()?;
+    let spawned = std::thread::Builder::new()
         .name("rapi".into())
         .stack_size(6144)
-        .spawn(move || run(uart))?;
+        .spawn(move || run(uart));
+    ThreadSpawnConfiguration {
+        pin_to_core: Some(Core::Core0),
+        ..Default::default()
+    }
+    .set()?;
+    spawned?;
     Ok(())
+}
+
+fn note_max(max: &AtomicU32, value: Duration) {
+    max.fetch_max(
+        u32::try_from(value.as_millis()).unwrap_or(u32::MAX),
+        Ordering::Relaxed,
+    );
 }
 
 struct Pending {
@@ -84,8 +108,12 @@ fn run(uart: UartDriver<'static>) {
     let mut last_cycle = Instant::now() - CYCLE;
     let mut raw: heapless::Vec<u8, RAW_CAP> = heapless::Vec::new();
     let mut last_stack_log = Instant::now();
+    let mut last_tx: Option<Instant> = None;
+    info!("rapi: thread running on core {}", cpu::core() as u32);
 
     loop {
+        // Read the core at runtime, every pass: proves where the thread really runs.
+        state::RAPI_CORE.store(cpu::core() as u32, Ordering::Relaxed);
         // Send the next read command when idle.
         if pending.is_none() && last_cycle.elapsed() >= CYCLE {
             let cmd = cycle[next_cmd % cycle.len()].clone();
@@ -98,6 +126,10 @@ fn run(uart: UartDriver<'static>) {
                         warn!("rapi: uart write failed: {e:?}");
                     } else {
                         state::RAPI_TX.fetch_add(1, Ordering::Relaxed);
+                        let now = Instant::now();
+                        if let Some(prev) = last_tx.replace(now) {
+                            note_max(&state::RAPI_GAP_MAX_MS, now - prev);
+                        }
                         pending = Some(Pending {
                             seq,
                             cmd,
@@ -169,6 +201,7 @@ fn handle_line(line: &[u8], pending: &mut Option<Pending>) {
             };
             match correlate(p.seq, &reply) {
                 Correlation::Matched => {
+                    note_max(&state::RAPI_RTT_MAX_MS, p.sent.elapsed());
                     if reply.kind == ReplyKind::Ok {
                         report(&p.cmd, reply.data.as_str());
                     } else {

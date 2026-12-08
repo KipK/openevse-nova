@@ -28,6 +28,22 @@ pub static TX: AtomicU32 = AtomicU32::new(0);
 /// Complete RX lines (CR-terminated).
 pub static RX_LINES: AtomicU32 = AtomicU32::new(0);
 pub static TIMEOUTS: AtomicU32 = AtomicU32::new(0);
+/// Core the RAPI task last ran on (read at runtime by the task itself); `u32::MAX` = not started.
+pub static CORE: AtomicU32 = AtomicU32::new(u32::MAX);
+/// Worst reply round-trip (TX to matched reply) since boot, ms.
+pub static RTT_MAX_MS: AtomicU32 = AtomicU32::new(0);
+/// Worst gap between two consecutive TX frames since boot, ms (nominal value = the poll cycle).
+pub static GAP_MAX_MS: AtomicU32 = AtomicU32::new(0);
+static LAST_TX_MS: AtomicU32 = AtomicU32::new(u32::MAX);
+
+fn now_ms() -> u32 {
+    // Wraps after 49 days; the max trackers use wrapping_sub so a wrap does not produce a spike.
+    Instant::now().as_millis() as u32
+}
+
+fn note_core() {
+    CORE.store(esp_hal::system::Cpu::current() as u32, Ordering::Relaxed);
+}
 static LAST_GV: Mutex<CriticalSectionRawMutex, RefCell<heapless::String<48>>> =
     Mutex::new(RefCell::new(heapless::String::new()));
 
@@ -57,6 +73,7 @@ fn log_raw(dir: &str, bytes: &[u8]) {
 
 #[embassy_executor::task]
 pub async fn rx_task(mut rx: UartRx<'static, Async>) -> ! {
+    note_core();
     let mut reader = LineReader::new();
     let mut chunk = [0u8; 32];
     // Raw bytes of the current wire line (including junk the LineReader drops).
@@ -137,12 +154,20 @@ async fn transact(
     }
 
     TX.fetch_add(1, Ordering::Relaxed);
+    let sent_ms = now_ms();
+    let prev_tx = LAST_TX_MS.swap(sent_ms, Ordering::Relaxed);
+    if prev_tx != u32::MAX {
+        GAP_MAX_MS.fetch_max(sent_ms.wrapping_sub(prev_tx), Ordering::Relaxed);
+    }
     let deadline = Instant::now() + REPLY_TIMEOUT;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match with_timeout(remaining, INBOUND.receive()).await {
             Ok(Inbound::Reply(reply)) => match rapi::correlate(seq, &reply) {
-                rapi::Correlation::Matched => return Some(reply),
+                rapi::Correlation::Matched => {
+                    RTT_MAX_MS.fetch_max(now_ms().wrapping_sub(sent_ms), Ordering::Relaxed);
+                    return Some(reply);
+                }
                 rapi::Correlation::Stale => warn!("rapi: stale reply ignored"),
                 rapi::Correlation::ControllerChecksumError => {
                     warn!("rapi: controller reported a checksum error");
@@ -162,9 +187,15 @@ async fn transact(
 
 #[embassy_executor::task]
 pub async fn poll_task(mut tx: UartTx<'static, Async>) -> ! {
+    note_core();
+    info!(
+        "rapi: tasks running on core {}",
+        CORE.load(Ordering::Relaxed)
+    );
     let mut seq = SeqId::FIRST;
     let mut cycle = 0u32;
     loop {
+        note_core();
         // $GV first, then again every 30 cycles; $GS every cycle; $GG every 3rd.
         if cycle.is_multiple_of(30) {
             if let Some(reply) = transact(&mut tx, &Command::GetVersion, seq).await {

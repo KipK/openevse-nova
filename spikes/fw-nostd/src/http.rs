@@ -98,6 +98,7 @@ async fn status() -> String {
          tls_result={tls_result}\ntls_heap_before={}\ntls_heap_min={}\ntls_heap_after={}\n\
          sta_up={}\nsta_ip={}\nsta_reconnects={}\nap_fallback_up={}\nota_state={}\n\
          rapi_tx={}\nrapi_rx={}\nrapi_timeouts={}\nrapi_last_gv={}\n\
+         rapi_core={}\nrapi_rtt_max_ms={}\nrapi_gap_max_ms={}\n\
          log_first_seq={log_first}\nlog_last_seq={log_last}\nota_msg={}\n",
         version(),
         embassy_time::Instant::now().as_millis(),
@@ -118,6 +119,12 @@ async fn status() -> String {
         load(&rapi_link::RX_LINES),
         load(&rapi_link::TIMEOUTS),
         if gv.is_empty() { "na" } else { gv.as_str() },
+        match load(&rapi_link::CORE) {
+            u32::MAX => String::from("na"),
+            core => format!("{core}"),
+        },
+        load(&rapi_link::RTT_MAX_MS),
+        load(&rapi_link::GAP_MAX_MS),
         ota::status_line(),
     )
 }

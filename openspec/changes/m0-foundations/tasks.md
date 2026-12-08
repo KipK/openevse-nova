@@ -37,7 +37,7 @@
 - [x] 4.4 Prove the chain esp-emu UART1 ↔ relay ↔ OpenEVSE_Emulator: `$GV`/`$GS` round-trip from each spike; verify with an automated pytest smoke script [L2]
 - [x] 4.5 Attempt the same on esp-emu classic ESP32 model; verify outcome (works / fails + reason) is recorded in the emulation addendum [L2]
 - [x] 4.6 Add the L2 smoke (4.4) to CI with pinned esp-emu version; verify CI run green and artefacts (emu log, relay log) uploaded
-- [ ] 4.7 Dual-core layout in both spikes (D6): network on core 0, RAPI link on core 1; `/status` reports the core the RAPI task runs on and the worst RAPI round-trip / frame gap since boot; verify the L2 smoke passes for both spikes and record whether esp-emu runs the second core [L2]
+- [x] 4.7 Dual-core layout in both spikes (D6): network on core 0, RAPI link on core 1; `/status` reports the core the RAPI task runs on and the worst RAPI round-trip / frame gap since boot; verify the L2 smoke passes for both spikes and record whether esp-emu runs the second core [L2]
 
 ## 5. Hardware checks — owner (L3, agents cannot complete)
 

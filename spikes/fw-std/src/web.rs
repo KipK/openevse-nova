@@ -4,6 +4,7 @@ use anyhow::Result;
 use embedded_svc::http::{Headers, Method};
 use embedded_svc::io::{Read, Write};
 use embedded_svc::ws::FrameType;
+use esp_idf_svc::hal::cpu::Core;
 use esp_idf_svc::http::server::{Configuration, EspHttpServer};
 use log::{info, warn};
 use std::fmt::Write as _;
@@ -68,6 +69,7 @@ fn status() -> String {
          tls_result={tls_result}\ntls_heap_before={}\ntls_heap_min={}\ntls_heap_after={}\n\
          sta_up={}\nsta_ip={}\nsta_reconnects={}\nap_fallback_up={}\nota_state={}\n\
          rapi_tx={}\nrapi_rx={}\nrapi_timeouts={}\nrapi_last_gv={}\n\
+         rapi_core={}\nrapi_rtt_max_ms={}\nrapi_gap_max_ms={}\n\
          log_first_seq={log_first}\nlog_last_seq={log_last}\n",
         version(),
         diag::uptime_ms(),
@@ -85,6 +87,12 @@ fn status() -> String {
         load(&state::RAPI_RX_LINES),
         load(&state::RAPI_TIMEOUTS),
         if gv.is_empty() { "na" } else { &gv },
+        match load(&state::RAPI_CORE) {
+            u32::MAX => "na".to_string(),
+            core => core.to_string(),
+        },
+        load(&state::RAPI_RTT_MAX_MS),
+        load(&state::RAPI_GAP_MAX_MS),
     );
     s
 }
@@ -147,6 +155,8 @@ fn read_body<R: Read>(req: &mut R) -> Result<String> {
 pub fn start(nvs: creds::SharedNvs) -> Result<EspHttpServer<'static>> {
     let mut server = EspHttpServer::new(&Configuration {
         stack_size: 12288,
+        // Network side stays on core 0; core 1 belongs to the RAPI thread (D6 dual-core layout).
+        core: Some(Core::Core0),
         ..Default::default()
     })?;
 

@@ -23,6 +23,7 @@ mod wifi;
 
 use embassy_executor::Spawner;
 use esp_backtrace as _;
+use esp_hal::system::Stack;
 use esp_hal::{
     clock::CpuClock,
     timer::timg::TimerGroup,
@@ -30,6 +31,7 @@ use esp_hal::{
 };
 use esp_radio::wifi::{ControllerConfig, Interface, WifiController};
 use log::{LevelFilter, info};
+use static_cell::{ConstStaticCell, StaticCell};
 
 // Required by the ESP-IDF bootloader; also what OTA validation and `espflash` look for.
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -40,6 +42,12 @@ esp_bootloader_esp_idf::esp_app_desc!();
 pub extern "Rust" fn custom_halt() -> ! {
     esp_hal::system::software_reset()
 }
+
+/// Core 1 stack: RAPI rx/poll tasks plus the logger's line buffer. High-water is logged every 10 s.
+const CORE1_STACK_BYTES: usize = 6144;
+static CORE1_STACK: ConstStaticCell<Stack<CORE1_STACK_BYTES>> = ConstStaticCell::new(Stack::new());
+static CORE1_EXECUTOR: StaticCell<esp_rtos::embassy::Executor> = StaticCell::new();
+// placeholder;
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
@@ -77,22 +85,39 @@ async fn main(spawner: Spawner) -> ! {
     esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
     heap::log("rtos-started");
 
-    // RAPI on UART1 (see board.rs for the pins).
+    // Dual-core layout (D6): the RAPI link runs on core 1 with its own executor so a TLS
+    // handshake or a Wi-Fi reconnect on core 0 cannot delay it. The UART is created on core 1 so
+    // its interrupt is enabled there (esp-hal enables interrupts on the core that calls `into_async`).
+    let core1_stack = CORE1_STACK.take();
+    stack::paint_core1((&raw mut *core1_stack).cast::<u8>(), CORE1_STACK_BYTES);
+    let (rapi_uart1, cpu_ctrl, intr1) = (
+        peripherals.UART1,
+        peripherals.CPU_CTRL,
+        peripherals.FROM_CPU_INTR1,
+    );
     #[cfg(feature = "esp32")]
     let (rapi_tx_pin, rapi_rx_pin) = (peripherals.GPIO1, peripherals.GPIO3);
     #[cfg(feature = "esp32s3")]
     let (rapi_tx_pin, rapi_rx_pin) = (peripherals.GPIO17, peripherals.GPIO18);
-    let rapi_uart = Uart::new(
-        peripherals.UART1,
-        UartConfig::default().with_baudrate(board::RAPI_BAUD),
-    )
-    .expect("rapi uart config")
-    .with_tx(rapi_tx_pin)
-    .with_rx(rapi_rx_pin)
-    .into_async();
-    let (rapi_rx, rapi_tx) = rapi_uart.split();
-    spawner.spawn(rapi_link::rx_task(rapi_rx).expect("rapi rx task"));
-    spawner.spawn(rapi_link::poll_task(rapi_tx).expect("rapi poll task"));
+    esp_rtos::start_second_core(cpu_ctrl, intr1, core1_stack, move || {
+        // See board.rs for the pins.
+        let rapi_uart = Uart::new(
+            rapi_uart1,
+            UartConfig::default().with_baudrate(board::RAPI_BAUD),
+        )
+        .expect("rapi uart config")
+        .with_tx(rapi_tx_pin)
+        .with_rx(rapi_rx_pin)
+        .into_async();
+        let (rapi_rx, rapi_tx) = rapi_uart.split();
+        CORE1_EXECUTOR
+            .init(esp_rtos::embassy::Executor::new())
+            .run(|spawner| {
+                spawner.spawn(rapi_link::rx_task(rapi_rx).expect("rapi rx task"));
+                spawner.spawn(rapi_link::poll_task(rapi_tx).expect("rapi poll task"));
+            })
+    });
+    heap::log("core1-started");
 
     // Entropy for TLS and network seeds.
     #[cfg(feature = "tls")]

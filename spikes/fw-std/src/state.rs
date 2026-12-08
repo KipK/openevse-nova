@@ -14,6 +14,12 @@ pub static RAPI_TX: AtomicU32 = AtomicU32::new(0);
 /// Complete RX lines (CR-terminated) seen on the RAPI UART.
 pub static RAPI_RX_LINES: AtomicU32 = AtomicU32::new(0);
 pub static RAPI_TIMEOUTS: AtomicU32 = AtomicU32::new(0);
+/// Core the RAPI thread last ran on (read at runtime by the thread itself); `u32::MAX` = not started.
+pub static RAPI_CORE: AtomicU32 = AtomicU32::new(u32::MAX);
+/// Worst reply round-trip (TX to matched reply) since boot, ms.
+pub static RAPI_RTT_MAX_MS: AtomicU32 = AtomicU32::new(0);
+/// Worst gap between two consecutive TX frames since boot, ms (nominal value = the poll cycle).
+pub static RAPI_GAP_MAX_MS: AtomicU32 = AtomicU32::new(0);
 /// Last decoded `$GV` reply, `<firmware> <rapi>`; empty until one was decoded.
 pub static RAPI_LAST_GV: Mutex<String> = Mutex::new(String::new());
 

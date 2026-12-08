@@ -20,6 +20,8 @@ Pins (see `src/board.rs`): classic ESP32 `openevse_wifi_v1` has RAPI on GPIO1/GP
 peripheral via the GPIO matrix) and the console on GPIO16 (UART2 TX); ESP32-S3 has RAPI on UART1
 GPIO17 TX / GPIO18 RX and the console on UART0 GPIO43.
 
+Dual-core layout (D6): Wi-Fi, network stack, HTTP, MQTT, TLS, OTA run on core 0 (main task and `esp-radio` tasks are pinned there by esp-rtos 0.4). The RAPI rx/poll tasks run on core 1 in their own `esp_rtos::embassy::Executor`, started with `esp_rtos::start_second_core` on a 6 KB static stack (measured peak 2.5 KB) (`CORE1_STACK_BYTES` in `main.rs`); UART1 is created on core 1 so its interrupt is enabled there. Cross-core data uses atomics and `CriticalSectionRawMutex` primitives only.
+
 HTTP: `/` (status links + firmware upload form), `/status`, `/ws` (echo), `POST /update`, `/ota/confirm`, `/ota/rollback`.
 
 OTA is by upload, never by URL pull. Contract: `POST /update` with the raw `.bin` app image as body
@@ -36,4 +38,4 @@ image needs a bootloader built with rollback support: the bootloader bundled by 
 merged image) has none, so `NOVA_OTA_FAIL_BOOT=1` boot-loops there (L3 question, task 5.5).
 RAPI log lines look like `rapi: <ms> TX|RX <escaped bytes>` (identical to fw-std); only `$GV`/`$GS`/`$GG` are ever sent.
 
-Diagnostics without the console (the board console is on GPIO16): `GET /status` = `key=value` lines, `GET /log?since=<n>` = 16 KB RAM ring of every `log::*` line as `<seq> <line>` (oldest first; `<seq> # gap: lines a..b lost` when evicted; headers `X-Log-Last`, `X-Uptime-Ms`). Same contract as fw-std. Helpers: `../tools/pull-log.sh <ip> <out>`, `../tools/status.sh <ip>`; golden conversion: `../../tests/golden/log2rapi.py`.
+Diagnostics without the console (the board console is on GPIO16): `GET /status` = `key=value` lines (incl. `rapi_core` (0/1: the core the RAPI task reports at runtime; the D6 layout expects 1), `rapi_rtt_max_ms` (worst reply round-trip since boot) and `rapi_gap_max_ms` (worst gap between two consecutive TX frames since boot; nominal value = the poll cycle, so a larger value means the link was delayed); the core 1 stack high-water is in the periodic `STACK core1` log line), `GET /log?since=<n>` = 16 KB RAM ring of every `log::*` line as `<seq> <line>` (oldest first; `<seq> # gap: lines a..b lost` when evicted; headers `X-Log-Last`, `X-Uptime-Ms`). Same contract as fw-std. Helpers: `../tools/pull-log.sh <ip> <out>`, `../tools/status.sh <ip>`; golden conversion: `../../tests/golden/log2rapi.py`.
