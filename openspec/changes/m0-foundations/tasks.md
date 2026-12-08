@@ -36,7 +36,7 @@
 - [x] 4.3 Run both spikes on esp-emu (ESP32-S3 build) with HTTP via `hostfwd` and MQTT via the host gateway; verify HTTP + WS + MQTT respond [L2]
 - [x] 4.4 Prove the chain esp-emu UART1 ↔ relay ↔ OpenEVSE_Emulator: `$GV`/`$GS` round-trip from each spike; verify with an automated pytest smoke script [L2]
 - [x] 4.5 Attempt the same on esp-emu classic ESP32 model; verify outcome (works / fails + reason) is recorded in the emulation addendum [L2]
-- [ ] 4.6 Add the L2 smoke (4.4) to CI with pinned esp-emu version; verify CI run green and artefacts (emu log, relay log) uploaded
+- [x] 4.6 Add the L2 smoke (4.4) to CI with pinned esp-emu version; verify CI run green and artefacts (emu log, relay log) uploaded
 
 ## 5. Hardware checks — owner (L3, agents cannot complete)
 
