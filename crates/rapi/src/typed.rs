@@ -260,7 +260,7 @@ pub fn current_result(reply: &Reply) -> Result<CurrentResult, DecodeError> {
 }
 
 /// `$SY`/`$GY`: `%d %d %d` interval (s), fallback current (A), trigger state.
-/// After a `$SY` pulse a `$NK` reply means a pulse was missed (see `Command::HeartbeatAck`).
+/// After a `$SY` pulse a `$NK` reply means a pulse was missed (see `Command::HeartbeatPulse`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Heartbeat {
     pub interval_s: u16,

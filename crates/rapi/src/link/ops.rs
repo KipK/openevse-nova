@@ -1,0 +1,104 @@
+//! The operations the scheduler can pick, and how each maps to a codec command.
+use super::config::LinkConfig;
+use super::types::{CommandKind, TargetKind};
+use crate::command::Command;
+
+/// Resync steps in order (design D8). `Sy` is only visited when `$GY` differs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    Gv,
+    Gy,
+    Sy,
+    Sv,
+    Ge,
+    Gc,
+    Gs,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Poll {
+    Meter,
+    Status,
+    Energy,
+    Temperatures,
+    CurrentRange,
+}
+
+impl Poll {
+    pub(crate) const ALL: [Poll; 5] = [
+        Poll::Meter,
+        Poll::Status,
+        Poll::Energy,
+        Poll::Temperatures,
+        Poll::CurrentRange,
+    ];
+
+    pub(crate) fn index(self) -> usize {
+        self as usize
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Op {
+    /// Re-send of the target in force right after `$AB` (design D8), any generation.
+    RebootResend(TargetKind),
+    /// Resync step; `Gv` is also the probe while down.
+    Resync(Step),
+    SetCurrent(u8),
+    Sleep,
+    Enable,
+    /// `$SY <interval> 6` clearing a missed pulse (design D7).
+    HeartbeatClear,
+    Pulse,
+    ClearBootLock,
+    Poll(Poll),
+}
+
+impl Op {
+    pub(crate) fn command(self, cfg: &LinkConfig) -> Command {
+        let heartbeat = Command::Heartbeat {
+            interval_s: cfg.heartbeat_interval_s,
+        };
+        match self {
+            Op::RebootResend(TargetKind::Run { current_a }) | Op::SetCurrent(current_a) => {
+                Command::SetCurrentVolatile(current_a)
+            }
+            Op::RebootResend(TargetKind::Pause) | Op::Sleep => Command::Sleep,
+            Op::Resync(Step::Gv) => Command::GetVersion,
+            Op::Resync(Step::Gy) => Command::GetHeartbeat,
+            Op::Resync(Step::Sy) | Op::HeartbeatClear => heartbeat,
+            Op::Resync(Step::Sv) => Command::SetVoltage(cfg.voltage_mv),
+            Op::Resync(Step::Ge) => Command::GetSettings,
+            Op::Resync(Step::Gc) | Op::Poll(Poll::CurrentRange) => Command::GetCurrentRange,
+            Op::Resync(Step::Gs) | Op::Poll(Poll::Status) => Command::GetState,
+            Op::Enable => Command::Enable,
+            Op::Pulse => Command::HeartbeatPulse,
+            Op::ClearBootLock => Command::ClearBootLock,
+            Op::Poll(Poll::Meter) => Command::GetMeter,
+            Op::Poll(Poll::Energy) => Command::GetEnergy,
+            Op::Poll(Poll::Temperatures) => Command::GetTemperatures,
+        }
+    }
+
+    pub(crate) fn kind(self) -> CommandKind {
+        match self {
+            Op::RebootResend(TargetKind::Run { current_a }) | Op::SetCurrent(current_a) => {
+                CommandKind::SetCurrent { current_a }
+            }
+            Op::RebootResend(TargetKind::Pause) | Op::Sleep => CommandKind::Sleep,
+            Op::Resync(Step::Gv) => CommandKind::GetVersion,
+            Op::Resync(Step::Gy) => CommandKind::GetHeartbeat,
+            Op::Resync(Step::Sy) | Op::HeartbeatClear => CommandKind::SetHeartbeat,
+            Op::Resync(Step::Sv) => CommandKind::SetVoltage,
+            Op::Resync(Step::Ge) => CommandKind::GetSettings,
+            Op::Resync(Step::Gc) | Op::Poll(Poll::CurrentRange) => CommandKind::GetCurrentRange,
+            Op::Resync(Step::Gs) | Op::Poll(Poll::Status) => CommandKind::GetState,
+            Op::Enable => CommandKind::Enable,
+            Op::Pulse => CommandKind::HeartbeatPulse,
+            Op::ClearBootLock => CommandKind::ClearBootLock,
+            Op::Poll(Poll::Meter) => CommandKind::GetMeter,
+            Op::Poll(Poll::Energy) => CommandKind::GetEnergy,
+            Op::Poll(Poll::Temperatures) => CommandKind::GetTemperatures,
+        }
+    }
+}

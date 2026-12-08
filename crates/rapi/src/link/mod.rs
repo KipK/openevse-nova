@@ -1,0 +1,562 @@
+//! Sans-IO RAPI link state machine (change `m1-rapi-link-and-constraints`, design D2–D8).
+//!
+//! The runtime feeds received bytes, timer ticks and core targets, writes every frame
+//! returned by [`Link::poll_transmit`] to the UART and drains [`Link::poll_event`]. Time is
+//! a monotonic `now_ms` passed in by the caller; a value lower than one already seen is
+//! treated as no elapsed time.
+//!
+//! Ownership: the link owns every RAPI exchange (one command in flight), the per-boot
+//! controller facts and the snapshot. The core owns the target and refreshes it at least
+//! once per second, tagged with the snapshot's sync generation.
+//!
+//! Safety rules enforced here (design D7, D8, spec `rapi-link`):
+//! - never `$SY 165`, `$SY 0 x`, `$FD`, persistent `$SC n`, `$SC n M` or any `$FF`;
+//! - no control frame or pulse from a target of another sync generation, except the
+//!   immediate re-send of the target in force after `$AB`;
+//! - pulses only while synced, with the heartbeat verified in this controller boot and a
+//!   current-generation target fresher than the target TTL;
+//! - `$SB` last, after heartbeat, voltage and the run target are applied.
+mod config;
+mod events;
+mod ops;
+mod replies;
+mod snapshot;
+mod types;
+
+pub use config::{LinkConfig, PollPeriods};
+pub use events::EVENT_QUEUE_CAP;
+pub use snapshot::{Observed, Snapshot};
+pub use types::{
+    BootLockRefusal, CommandKind, Counters, FailReason, Fault, Health, LinkEvent, Rejected, Target,
+    TargetKind,
+};
+
+use crate::frame::{encode, Frame, SeqId};
+use crate::reader::LineReader;
+use events::EventQueue;
+use ops::{Op, Poll, Step};
+
+/// `$GS`/`$AT` vflag: controller locked at boot until `$SB`.
+const VFLAG_BOOT_LOCK: u16 = 0x4000;
+/// J1772 state: charging.
+const STATE_CHARGING: u8 = 0x03;
+/// J1772 state: sleeping (`$FS`).
+const STATE_SLEEPING: u8 = 0xFE;
+/// The only heartbeat fallback current Nova configures (spec section 21.5).
+const HEARTBEAT_FALLBACK_A: u8 = 6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Resync(Step),
+    Synced,
+    Down,
+    Unsupported,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct InFlight {
+    op: Op,
+    seq: SeqId,
+    sent_at_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum VoltageCheck {
+    /// `$SV` not answered yet in this boot.
+    #[default]
+    Unknown,
+    /// `$SV` accepted: a different `$GG` voltage means the controller rebooted.
+    Accepted(u32),
+    /// `$SV` rejected (voltmeter build): no voltage-based reboot detection.
+    Skipped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunState {
+    Run,
+    Pause,
+}
+
+/// Facts valid for one controller boot. Reset on `$AB`, on a detected lost reboot and
+/// when the link goes down (the controller may have rebooted unseen).
+#[derive(Clone, Copy, Debug, Default)]
+struct BootState {
+    heartbeat_available: bool,
+    /// A missed pulse must be cleared with `$SY <i> 6`, then `$SC` (design D7).
+    heartbeat_clear_pending: bool,
+    /// Last time the controller heartbeat timer was reset by Nova.
+    last_pulse_ms: Option<u64>,
+    voltage: VoltageCheck,
+    /// Target current for which `$SC n V` got a final answer in this generation.
+    current_applied_for: Option<u8>,
+    /// Run state for which `$FS`/`$FE` got a final answer in this generation.
+    run_applied: Option<RunState>,
+    /// Latest capacity seen in this boot; decides whether `$SC` is a decrease.
+    capacity_a: Option<u8>,
+    /// The boot lock was seen released (`$SB` accepted or vflag 0x4000 clear).
+    lock_released_seen: bool,
+    /// `$SB` accepted in this generation.
+    lock_release_done: bool,
+    /// `$SB` refused with `$OK 1`; cleared by a `$GS` without fault.
+    lock_release_refused: bool,
+    /// `$SB` rejected with `$NK`: not compiled in.
+    lock_release_unsupported: bool,
+    /// Elapsed time of the last `$GS` in state 0x03, while no other state was seen.
+    charge_elapsed_s: Option<u32>,
+}
+
+/// The RAPI link. See the module documentation.
+#[derive(Debug)]
+pub struct Link {
+    cfg: LinkConfig,
+    reader: LineReader,
+    now_ms: u64,
+    next_seq: SeqId,
+    in_flight: Option<InFlight>,
+    tx: Option<Frame>,
+    events: EventQueue,
+    counters: Counters,
+    phase: Phase,
+    consecutive_failures: u8,
+    next_probe_ms: u64,
+    generation: u32,
+    /// Last accepted target. Survives `$AB` and resync; used by the post-`$AB` re-send.
+    target: Option<Target>,
+    /// Time of the last accepted target, or of the last sync if none since.
+    target_ref_ms: u64,
+    target_stale_reported: bool,
+    reboot_resend: Option<TargetKind>,
+    boot: BootState,
+    poll_due_ms: [u64; Poll::ALL.len()],
+    snapshot: Snapshot,
+}
+
+impl Link {
+    /// A new link starts syncing; the first frame (`$GV`) is produced by the first call
+    /// that passes the time in.
+    pub fn new(config: LinkConfig) -> Link {
+        Link {
+            cfg: config.sanitized(),
+            reader: LineReader::new(),
+            now_ms: 0,
+            next_seq: SeqId::FIRST,
+            in_flight: None,
+            tx: None,
+            events: EventQueue::default(),
+            counters: Counters::default(),
+            phase: Phase::Resync(Step::Gv),
+            consecutive_failures: 0,
+            next_probe_ms: 0,
+            generation: 0,
+            target: None,
+            target_ref_ms: 0,
+            target_stale_reported: false,
+            reboot_resend: None,
+            boot: BootState::default(),
+            poll_due_ms: [0; Poll::ALL.len()],
+            snapshot: Snapshot::default(),
+        }
+    }
+
+    pub fn config(&self) -> &LinkConfig {
+        &self.cfg
+    }
+
+    /// Feed bytes received from the UART.
+    pub fn handle_bytes(&mut self, now_ms: u64, rx: &[u8]) {
+        self.advance_clock(now_ms);
+        for &byte in rx {
+            let decoded = match self.reader.push(byte) {
+                Some(line) => crate::decode::decode(line),
+                None => continue,
+            };
+            self.handle_inbound(decoded);
+        }
+        self.check_timers();
+        self.schedule();
+    }
+
+    /// Call at [`Link::next_deadline_ms`] (or any time).
+    pub fn handle_tick(&mut self, now_ms: u64) {
+        self.advance_clock(now_ms);
+        self.check_timers();
+        self.schedule();
+    }
+
+    /// Set the desired controller state. Ignored (and counted) unless the link is synced
+    /// and `target.generation` is the current sync generation (design D3).
+    pub fn set_target(&mut self, now_ms: u64, target: Target) {
+        self.advance_clock(now_ms);
+        let target = normalize(target);
+        if self.phase == Phase::Synced && target.generation == self.generation {
+            self.target = Some(target);
+            self.target_ref_ms = self.now_ms;
+            self.target_stale_reported = false;
+        } else {
+            self.counters.ignored_targets = self.counters.ignored_targets.saturating_add(1);
+        }
+        self.check_timers();
+        self.schedule();
+    }
+
+    /// The next frame to write to the UART, if any. At most one is outstanding.
+    pub fn poll_transmit(&mut self) -> Option<Frame> {
+        self.tx.take()
+    }
+
+    pub fn poll_event(&mut self) -> Option<LinkEvent> {
+        self.events.pop()
+    }
+
+    /// When [`Link::handle_tick`] must be called next, absent other input.
+    pub fn next_deadline_ms(&self) -> Option<u64> {
+        let mut deadline: Option<u64> = None;
+        let mut consider = |t: u64| deadline = Some(deadline.map_or(t, |d| d.min(t)));
+        if self.phase == Phase::Synced && !self.target_stale_reported {
+            consider(self.target_ref_ms + u64::from(self.cfg.target_ttl_ms));
+        }
+        if let Some(f) = self.in_flight {
+            consider(f.sent_at_ms + u64::from(self.cfg.reply_timeout_ms));
+            return deadline;
+        }
+        match self.phase {
+            Phase::Down => consider(self.next_probe_ms),
+            Phase::Synced => {
+                if self.heartbeat_allowed() && !self.boot.heartbeat_clear_pending {
+                    if let Some(last) = self.boot.last_pulse_ms {
+                        consider(last + self.cfg.pulse_period_ms());
+                    }
+                }
+                if let Some(&due) = self.poll_due_ms.iter().min() {
+                    consider(due);
+                }
+            }
+            Phase::Resync(_) | Phase::Unsupported => {}
+        }
+        deadline
+    }
+
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
+    }
+
+    pub fn health(&self) -> Health {
+        match self.phase {
+            Phase::Resync(_) => Health::Syncing,
+            Phase::Synced => Health::Up,
+            Phase::Down => Health::Down,
+            Phase::Unsupported => Health::Unsupported,
+        }
+    }
+
+    /// The last accepted target (it may belong to an older generation).
+    pub fn target_in_force(&self) -> Option<Target> {
+        self.target
+    }
+
+    pub fn counters(&self) -> Counters {
+        Counters {
+            over_long_lines: self.reader.dropped_lines(),
+            events_dropped: self.events.dropped(),
+            ..self.counters
+        }
+    }
+
+    fn advance_clock(&mut self, now_ms: u64) {
+        self.now_ms = self.now_ms.max(now_ms);
+    }
+
+    fn emit(&mut self, event: LinkEvent) {
+        self.events.push(event);
+    }
+
+    fn check_timers(&mut self) {
+        if let Some(f) = self.in_flight {
+            if self.now_ms >= f.sent_at_ms + u64::from(self.cfg.reply_timeout_ms) {
+                self.in_flight = None;
+                self.tx = None;
+                self.attempt_failed(f, FailReason::Timeout);
+            }
+        }
+        if self.phase == Phase::Synced && !self.target_stale_reported && !self.target_fresh() {
+            self.target_stale_reported = true;
+            self.emit(LinkEvent::TargetStale);
+        }
+    }
+
+    /// Timeout or bare `$NK` (design D5). The scheduler picks again; nothing is re-sent
+    /// from the failed frame.
+    fn attempt_failed(&mut self, f: InFlight, reason: FailReason) {
+        if self.phase == Phase::Down {
+            self.next_probe_ms = f.sent_at_ms + u64::from(self.cfg.probe_period_ms);
+            return;
+        }
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        if self.consecutive_failures >= self.cfg.failures_for_down {
+            self.emit(LinkEvent::CommandFailed {
+                command: f.op.kind(),
+                reason,
+            });
+            self.go_down();
+        }
+    }
+
+    fn go_down(&mut self) {
+        self.phase = Phase::Down;
+        self.consecutive_failures = 0;
+        self.next_probe_ms = self.now_ms + u64::from(self.cfg.probe_period_ms);
+        // While down only the probe may be sent (spec "Link down after consecutive
+        // failures"); the resync re-applies the target once a new one arrives.
+        self.reboot_resend = None;
+        self.reset_boot();
+        self.emit(LinkEvent::Down);
+    }
+
+    /// `$AB`, or a reboot inferred while synced (design D8).
+    fn controller_rebooted(&mut self, lost_notice: bool) {
+        if let Some(f) = self.in_flight.take() {
+            self.tx = None;
+            self.emit(LinkEvent::CommandFailed {
+                command: f.op.kind(),
+                reason: FailReason::ControllerRebooted,
+            });
+        }
+        self.emit(LinkEvent::ControllerRebooted { lost_notice });
+        self.reset_boot();
+        self.reboot_resend = self.target.map(|t| t.kind);
+        self.phase = Phase::Resync(Step::Gv);
+    }
+
+    fn reset_boot(&mut self) {
+        self.boot = BootState::default();
+        self.snapshot.heartbeat_available = false;
+    }
+
+    fn set_heartbeat_available(&mut self, available: bool) {
+        self.boot.heartbeat_available = available;
+        self.snapshot.heartbeat_available = available;
+        if !available {
+            self.emit(LinkEvent::HeartbeatUnavailable);
+        }
+    }
+
+    fn synced(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.snapshot.sync_generation = self.generation;
+        self.phase = Phase::Synced;
+        self.target_ref_ms = self.now_ms;
+        self.target_stale_reported = false;
+        // A new generation re-applies the next target from scratch (design D3).
+        self.boot.current_applied_for = None;
+        self.boot.run_applied = None;
+        self.boot.lock_release_done = false;
+        self.boot.lock_release_refused = false;
+        for poll in Poll::ALL {
+            let due = match poll {
+                // Just read by the resync.
+                Poll::Status | Poll::CurrentRange => self.now_ms + self.poll_period_ms(poll),
+                Poll::Meter | Poll::Energy | Poll::Temperatures => self.now_ms,
+            };
+            self.poll_due_ms[poll.index()] = due;
+        }
+        self.emit(LinkEvent::Synced {
+            generation: self.generation,
+        });
+    }
+
+    fn poll_period_ms(&self, poll: Poll) -> u64 {
+        let p = &self.cfg.polls;
+        let ms = match poll {
+            Poll::Meter => p.meter_ms,
+            Poll::Status => p.status_ms,
+            Poll::Energy => p.energy_ms,
+            Poll::Temperatures => p.temperatures_ms,
+            Poll::CurrentRange => {
+                let state = self.snapshot.state.map(|s| s.value);
+                if matches!(state, Some(0x02 | 0x03)) {
+                    p.current_range_active_ms
+                } else {
+                    p.current_range_idle_ms
+                }
+            }
+        };
+        u64::from(ms)
+    }
+
+    /// The target in force if it belongs to the current generation and the link is synced.
+    fn current_target(&self) -> Option<TargetKind> {
+        match self.target {
+            Some(t) if self.phase == Phase::Synced && t.generation == self.generation => {
+                Some(t.kind)
+            }
+            _ => None,
+        }
+    }
+
+    fn target_fresh(&self) -> bool {
+        self.now_ms.saturating_sub(self.target_ref_ms) < u64::from(self.cfg.target_ttl_ms)
+    }
+
+    /// A pulse (or a `$SY <i> 6` clear, which resets the controller timer too) means "Nova
+    /// is in control": synced, heartbeat verified, fresh current-generation target (D7).
+    fn heartbeat_allowed(&self) -> bool {
+        self.boot.heartbeat_available && self.current_target().is_some() && self.target_fresh()
+    }
+
+    fn schedule(&mut self) {
+        if self.in_flight.is_some() {
+            return;
+        }
+        let Some(op) = self.pick() else {
+            return;
+        };
+        let seq = self.next_seq;
+        self.next_seq = seq.next();
+        match encode(&op.command(&self.cfg), seq) {
+            Ok(frame) => {
+                self.tx = Some(frame);
+                self.in_flight = Some(InFlight {
+                    op,
+                    seq,
+                    sent_at_ms: self.now_ms,
+                });
+            }
+            Err(_) => {
+                self.counters.encode_errors = self.counters.encode_errors.saturating_add(1);
+            }
+        }
+    }
+
+    /// Design D4 priority order. Re-evaluated after every completion or failed attempt.
+    fn pick(&self) -> Option<Op> {
+        if let Some(kind) = self.reboot_resend {
+            return Some(Op::RebootResend(kind));
+        }
+        match self.phase {
+            Phase::Unsupported => None,
+            Phase::Down => (self.now_ms >= self.next_probe_ms).then_some(Op::Resync(Step::Gv)),
+            Phase::Resync(step) => Some(Op::Resync(step)),
+            Phase::Synced => self.pick_synced(),
+        }
+    }
+
+    fn pick_synced(&self) -> Option<Op> {
+        let target = self.current_target();
+        if let Some(op) = target.and_then(|k| self.control_op(k, true)) {
+            return Some(op);
+        }
+        if self.heartbeat_allowed() {
+            if self.boot.heartbeat_clear_pending {
+                return Some(Op::HeartbeatClear);
+            }
+            let due = self
+                .boot
+                .last_pulse_ms
+                .is_none_or(|last| self.now_ms >= last + self.cfg.pulse_period_ms());
+            if due {
+                return Some(Op::Pulse);
+            }
+        }
+        if let Some(op) = target.and_then(|k| self.control_op(k, false)) {
+            return Some(op);
+        }
+        if self.boot_lock_release_due() {
+            return Some(Op::ClearBootLock);
+        }
+        self.due_poll().map(Op::Poll)
+    }
+
+    /// Control command needed to reach `kind`, if it falls in the requested class:
+    /// `decrease` = current decrease or run → pause; otherwise increase or pause → run.
+    /// An unknown capacity counts as a decrease (safety first).
+    fn control_op(&self, kind: TargetKind, decrease: bool) -> Option<Op> {
+        match kind {
+            TargetKind::Pause => {
+                (decrease && self.boot.run_applied != Some(RunState::Pause)).then_some(Op::Sleep)
+            }
+            TargetKind::Run { current_a } => {
+                if self.boot.current_applied_for != Some(current_a) {
+                    let is_decrease = self.boot.capacity_a.is_none_or(|c| current_a < c);
+                    return (is_decrease == decrease).then_some(Op::SetCurrent(current_a));
+                }
+                (!decrease && self.needs_enable()).then_some(Op::Enable)
+            }
+        }
+    }
+
+    /// `$FE` after a `$FS` of this generation, or when the controller is found sleeping.
+    fn needs_enable(&self) -> bool {
+        match self.boot.run_applied {
+            Some(RunState::Pause) => true,
+            Some(RunState::Run) => false,
+            None => self.snapshot.state.map(|s| s.value) == Some(STATE_SLEEPING),
+        }
+    }
+
+    /// Spec "Boot lock is released last".
+    fn boot_lock_release_due(&self) -> bool {
+        let Some(TargetKind::Run { current_a }) = self.current_target() else {
+            return false;
+        };
+        let locked = self
+            .snapshot
+            .vflags
+            .is_some_and(|v| v.value & VFLAG_BOOT_LOCK != 0);
+        let b = &self.boot;
+        locked
+            && b.current_applied_for == Some(current_a)
+            && b.heartbeat_available
+            && !b.heartbeat_clear_pending
+            && b.voltage != VoltageCheck::Unknown
+            && !b.lock_release_done
+            && !b.lock_release_refused
+            && !b.lock_release_unsupported
+            && self.target_fresh()
+    }
+
+    fn due_poll(&self) -> Option<Poll> {
+        Poll::ALL
+            .into_iter()
+            .filter(|p| self.poll_due_ms[p.index()] <= self.now_ms)
+            .min_by_key(|p| self.poll_due_ms[p.index()])
+    }
+}
+
+fn normalize(target: Target) -> Target {
+    match target.kind {
+        // `$SC` refuses < 6 A; pausing is the safe reading of a sub-minimum run.
+        TargetKind::Run { current_a } if current_a < 6 => Target {
+            kind: TargetKind::Pause,
+            ..target
+        },
+        _ => target,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_step_backwards_triggers_no_timeout() {
+        let mut link = Link::new(LinkConfig::default());
+        link.handle_tick(5000);
+        assert!(link.poll_transmit().is_some(), "GV sent at 5000");
+        link.handle_tick(1000);
+        link.handle_tick(6999);
+        assert!(link.poll_transmit().is_none());
+        assert_eq!(link.consecutive_failures, 0);
+        link.handle_tick(7000);
+        assert_eq!(link.consecutive_failures, 1);
+        assert!(link.poll_transmit().is_some(), "GV re-sent after timeout");
+    }
+
+    #[test]
+    fn sub_minimum_run_target_is_a_pause() {
+        let t = normalize(Target {
+            generation: 1,
+            kind: TargetKind::Run { current_a: 5 },
+        });
+        assert_eq!(t.kind, TargetKind::Pause);
+    }
+}

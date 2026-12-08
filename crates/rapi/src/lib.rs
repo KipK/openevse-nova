@@ -6,13 +6,15 @@
 //! - [`decode`]: line -> [`Inbound`] (reply or async event), then [`typed`] parsers
 //!   for the payload of each reply.
 //!
-//! Link management (queue, timeouts, resync) is the caller's job (M1).
+//! Link management (one command in flight, timeouts, resync, heartbeat) lives in the
+//! sans-IO [`link`] module, built on these parts.
 #![no_std]
 #![forbid(unsafe_code)]
 
 mod command;
 mod decode;
 mod frame;
+pub mod link;
 mod reader;
 pub mod typed;
 

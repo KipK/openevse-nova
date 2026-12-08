@@ -95,10 +95,13 @@ pub enum Command {
         interval_s: u8,
     },
     /// `$SY`: bare heartbeat pulse (send every interval/3). A `$NK` reply means a pulse
-    /// was missed: follow with [`Command::HeartbeatAck`].
+    /// was missed: clear it with [`Command::Heartbeat`] (`$SY <i> 6`), which leaves the
+    /// current at the fallback, then re-send `SetCurrentVolatile` (change
+    /// `m1-rapi-link-and-constraints`, design D7; [`crate::link`] does this).
     HeartbeatPulse,
-    /// `$SY 165`: acknowledge a missed heartbeat pulse. The caller must resend its
-    /// `SetCurrentVolatile` afterwards, because the ack restores the EEPROM maximum.
+    /// `$SY 165`: acknowledge a missed heartbeat pulse. **Not used in normal paths**: the
+    /// ack restores the EEPROM maximum current until the next `$SC` arrives, which breaks
+    /// min-combined caps (design D7). [`crate::link`] never emits it.
     HeartbeatAck,
     /// `$FP x y text`: text is printable ASCII without `$ ^ : *`, single spaces only.
     LcdPrint {

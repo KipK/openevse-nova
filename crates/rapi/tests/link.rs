@@ -1,0 +1,622 @@
+//! Scenarios of `specs/rapi-link/spec.md` (change `m1-rapi-link-and-constraints`), groups
+//! 3 and 4 of its tasks. Every emitted frame is also checked against the spec's safety
+//! invariants by the harness (`link_support::Harness::check_invariants`).
+mod link_support;
+
+use link_support::{line, FakeController, Harness, Override};
+use rapi::link::{
+    BootLockRefusal, CommandKind, FailReason, Fault, Health, LinkConfig, LinkEvent, TargetKind,
+};
+
+const RUN_16: TargetKind = TargetKind::Run { current_a: 16 };
+
+fn run(current_a: u8) -> TargetKind {
+    TargetKind::Run { current_a }
+}
+
+fn index_of(h: &Harness, from: usize, body: &str) -> Option<usize> {
+    h.sent[from..]
+        .iter()
+        .position(|s| s.body == body)
+        .map(|i| i + from)
+}
+
+fn count(h: &Harness, from: usize, body: &str) -> usize {
+    h.sent[from..].iter().filter(|s| s.body == body).count()
+}
+
+fn next_seq(seq: u8) -> u8 {
+    if seq == 0xFF {
+        1
+    } else {
+        seq + 1
+    }
+}
+
+const RESYNC: [&str; 6] = ["GV", "GY", "SV 230000", "GE", "GC", "GS"];
+
+// ---------------------------------------------------------------- 3.1 harness
+
+#[test]
+fn harness_runs_a_full_resync_and_applies_the_target() {
+    let h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    assert_eq!(h.bodies()[..6], RESYNC);
+    assert_eq!(h.link.health(), Health::Up);
+    assert!(h.has_event(LinkEvent::Synced { generation: 1 }));
+    // The core answers `Synced` with its target; at most one poll goes first.
+    assert!(h.bodies()[6..8].contains(&"SC 16 V"), "{:?}", h.bodies());
+    assert_eq!(h.ctl.capacity_a, 16);
+}
+
+// ---------------------------------------------------------------- 3.2 transport
+
+#[test]
+fn scenario_second_command_waits() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    h.ctl.override_next("GS", Override::Mute);
+    let from = h.sent.len();
+    h.advance(6000);
+    let gs = index_of(&h, from, "GS").expect("GS polled");
+    let next = &h.sent[gs + 1];
+    assert!(
+        next.at_ms >= h.sent[gs].at_ms + 2000,
+        "{} sent while GS was pending",
+        next.body
+    );
+    // Meanwhile the 1 s `$GG` poll became due and waited.
+    assert!(h.sent[gs + 1..].iter().any(|s| s.body == "GG"));
+}
+
+#[test]
+fn scenario_retry_uses_a_new_sequence_id() {
+    let mut ctl = FakeController::idle_v9();
+    ctl.override_next("GS", Override::Mute);
+    let mut h = Harness::started(ctl, None);
+    let first = index_of(&h, 0, "GS").unwrap();
+    assert_eq!(h.sent.len(), first + 1, "nothing sent while GS pending");
+    h.advance(2000);
+    let retry = &h.sent[first + 1];
+    assert_eq!(retry.body, "GS");
+    assert_eq!(retry.at_ms, 2000);
+    assert_eq!(retry.seq, next_seq(h.sent[first].seq));
+}
+
+#[test]
+fn scenario_late_reply_to_an_abandoned_attempt() {
+    let mut ctl = FakeController::idle_v9();
+    ctl.override_next("GS", Override::Mute);
+    ctl.override_next("GS", Override::Mute);
+    let mut h = Harness::started(ctl, None);
+    h.advance(2000);
+    let old = h.sent[h.sent.len() - 2].seq;
+    let pending = h.sent.last().unwrap().clone();
+    assert_eq!(pending.body, "GS");
+    h.advance(100);
+    let sent_before = h.sent.len();
+    h.inject(&line(&format!("OK 01 0 01 0000 :{old:02X}")));
+    assert_eq!(h.link.counters().stale_replies, 1);
+    assert_eq!(h.sent.len(), sent_before, "GS stays pending");
+    assert_eq!(h.link.health(), Health::Syncing);
+    h.inject(&line(&format!("OK 01 0 01 0000 :{:02X}", pending.seq)));
+    assert_eq!(h.link.health(), Health::Up);
+}
+
+#[test]
+fn scenario_bare_nak_on_a_current_command() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.override_next("SC", Override::BareNak);
+    let h = Harness::started(ctl, Some(RUN_16));
+    let first = index_of(&h, 0, "SC 16 V").unwrap();
+    let second = &h.sent[first + 1];
+    assert_eq!(second.body, "SC 16 V", "re-sent at once");
+    assert_ne!(second.seq, h.sent[first].seq);
+    assert_eq!(h.link.health(), Health::Up);
+}
+
+#[test]
+fn scenario_decrease_during_a_retry_window() {
+    let mut h = Harness::started(FakeController::charging_v9(), None);
+    h.ctl.override_next("SC", Override::Mute);
+    h.set_target(RUN_16);
+    let first = h.sent.len() - 1;
+    assert_eq!(h.sent[first].body, "SC 16 V");
+    h.advance(1500);
+    h.set_target(run(10));
+    h.advance(600);
+    assert_eq!(h.sent[first + 1].body, "SC 10 V");
+    assert_eq!(h.sent[first + 1].at_ms, 2000);
+    assert_eq!(count(&h, first + 1, "SC 16 V"), 0);
+}
+
+// ---------------------------------------------------------------- 3.3 link down
+
+fn down_harness() -> (Harness, u64) {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    h.ctl.mute = true;
+    let cut = h.now;
+    h.advance(10_000);
+    (h, cut)
+}
+
+#[test]
+fn scenario_all_attempts_time_out() {
+    let (h, cut) = down_harness();
+    assert_eq!(h.link.health(), Health::Down);
+    let down = h.event_index(LinkEvent::Down).unwrap();
+    assert!(h.events[down].at_ms <= cut + 3 * 2000 + 1000);
+    match h.events[down - 1].event {
+        LinkEvent::CommandFailed { reason, .. } => assert_eq!(reason, FailReason::Timeout),
+        ref other => panic!("expected CommandFailed, got {other:?}"),
+    }
+    // While down: only `$GV` probes, 5000 ms apart.
+    let first_after = h.events[down].sent_before;
+    let probes: Vec<u64> = h.sent[first_after..].iter().map(|s| s.at_ms).collect();
+    assert!(h.bodies_from(first_after).iter().all(|b| *b == "GV"));
+    assert!(probes.windows(2).all(|w| w[1] - w[0] == 5000), "{probes:?}");
+    assert!(!h.link.snapshot().heartbeat_available);
+}
+
+#[test]
+fn scenario_link_restored() {
+    let (mut h, _) = down_harness();
+    h.ctl.mute = false;
+    h.ctl.override_next("GY", Override::Mute);
+    let from = h.sent.len();
+    h.advance_until(5000, |h| h.ctl.pending_overrides() == 0);
+    assert_eq!(h.bodies_from(from), ["GV", "GY"]);
+    assert_eq!(h.link.health(), Health::Syncing);
+    h.advance(2000);
+    assert_eq!(h.link.health(), Health::Up);
+}
+
+// ---------------------------------------------------------------- 4.1 resync
+
+#[test]
+fn scenario_heartbeat_already_configured() {
+    let h = Harness::started(FakeController::charging_v9(), None);
+    assert_eq!(h.bodies()[..6], RESYNC);
+    assert_eq!(count(&h, 0, "SY 30 6"), 0);
+    assert!(h.link.snapshot().heartbeat_available);
+}
+
+#[test]
+fn scenario_heartbeat_configuration_differs() {
+    let mut ctl = FakeController::idle_v9();
+    ctl.hb_interval_s = 0;
+    ctl.hb_fallback_a = 0;
+    let h = Harness::started(ctl, None);
+    assert_eq!(
+        h.bodies()[..7],
+        ["GV", "GY", "SY 30 6", "SV 230000", "GE", "GC", "GS"]
+    );
+    assert!(h.link.snapshot().heartbeat_available, "echo was 30 6");
+}
+
+#[test]
+fn scenario_resync_step_fails() {
+    let mut ctl = FakeController::idle_v9();
+    for _ in 0..3 {
+        ctl.override_next("GE", Override::Mute);
+    }
+    let mut h = Harness::started(ctl, None);
+    h.advance(6000);
+    assert_eq!(h.link.health(), Health::Down);
+    assert_eq!(count(&h, 0, "GE"), 3);
+    let from = h.sent.len();
+    h.advance(5000);
+    assert_eq!(h.bodies_from(from)[..6], RESYNC);
+    assert!(h.has_event(LinkEvent::Synced { generation: 1 }));
+}
+
+#[test]
+fn scenario_controller_without_heartbeat_supervision() {
+    let mut ctl = FakeController::idle_v9();
+    ctl.absent = vec!["GY", "SY"];
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    assert_eq!(h.bodies()[..6], RESYNC);
+    assert!(h.has_event(LinkEvent::HeartbeatUnavailable));
+    assert!(!h.has_event(LinkEvent::Down));
+    assert!(!h.link.snapshot().heartbeat_available);
+    h.advance(30_000);
+    assert_eq!(count(&h, 0, "SY"), 0, "no pulse without heartbeat");
+}
+
+#[test]
+fn scenario_controller_with_a_voltmeter_rejects_sv() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.voltmeter = true;
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    assert_eq!(h.bodies()[2..4], ["SV 230000", "GE"]);
+    // `$GG` reports a measured 238000 mV: not a reboot when `$SV` was rejected.
+    h.advance(5000);
+    assert!(count(&h, 0, "GG") >= 4);
+    assert!(!h
+        .events
+        .iter()
+        .any(|e| matches!(e.event, LinkEvent::ControllerRebooted { .. })));
+}
+
+#[test]
+fn scenario_unsupported_controller() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.absent = vec!["GS"];
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    assert!(h.has_event(LinkEvent::Unsupported));
+    assert_eq!(h.link.health(), Health::Unsupported);
+    let sent = h.sent.len();
+    h.advance(60_000);
+    assert_eq!(h.sent.len(), sent, "nothing sent until $AB");
+    let ab = h.ctl.reboot(h.now, 0x03);
+    h.inject(&ab);
+    assert_eq!(h.bodies_from(sent)[0], "GV", "resync restarts after $AB");
+}
+
+// ---------------------------------------------------------------- 4.2 $AB
+
+#[test]
+fn scenario_reboot_while_a_command_is_pending() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    h.ctl.override_next("GG", Override::Mute);
+    h.advance_until(2000, |h| h.ctl.pending_overrides() == 0);
+    assert_eq!(h.sent.last().unwrap().body, "GG");
+    let from = h.sent.len();
+    let ab = h.ctl.reboot(h.now, 0x03);
+    h.inject(&ab);
+    assert!(h.has_event(LinkEvent::CommandFailed {
+        command: CommandKind::GetMeter,
+        reason: FailReason::ControllerRebooted,
+    }));
+    assert!(h.has_event(LinkEvent::ControllerRebooted { lost_notice: false }));
+    assert_eq!(h.bodies_from(from)[..2], ["SC 16 V", "GV"]);
+}
+
+#[test]
+fn scenario_boot_lock_disabled_and_controller_reboots_during_charge() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.boot_lock_enabled = false;
+    let mut h = Harness::started(ctl, Some(run(10)));
+    h.advance(3000);
+    let from = h.sent.len();
+    let ab = h.ctl.reboot(h.now, 0x03);
+    assert_eq!(
+        h.ctl.capacity_a, 32,
+        "controller back at its EEPROM maximum"
+    );
+    h.inject(&ab);
+    assert_eq!(h.bodies_from(from)[..2], ["SC 10 V", "GV"]);
+}
+
+#[test]
+fn scenario_post_failure_at_boot() {
+    let mut h = Harness::started(FakeController::idle_v9(), None);
+    let from = h.sent.len();
+    h.ctl.override_next("GV", Override::Mute);
+    h.inject(&line("AB 08 9.0.0.core"));
+    assert!(h.has_event(LinkEvent::Fault(Fault::PostFailed { postcode: 0x08 })));
+    assert_eq!(h.bodies_from(from), ["GV"]);
+    assert_eq!(h.link.health(), Health::Syncing);
+}
+
+// ---------------------------------------------------------------- 4.3 lost reboot
+
+fn lost_reboot_event(h: &Harness) -> Option<usize> {
+    h.event_index(LinkEvent::ControllerRebooted { lost_notice: true })
+}
+
+#[test]
+fn scenario_reboot_notice_lost_with_boot_lock_enabled() {
+    // At the controller default voltage the `$GG` check is blind: only the vflag can tell.
+    let cfg = LinkConfig {
+        voltage_mv: 240_000,
+        ..LinkConfig::default()
+    };
+    let mut ctl = FakeController::charging_v9();
+    ctl.boot_locked = true;
+    let mut h = Harness::new(cfg, ctl);
+    h.core = Some(RUN_16);
+    h.start();
+    assert!(h.bodies().contains(&"SB"), "lock released");
+    h.advance(6000);
+    let _lost = h.ctl.reboot(h.now, 0x02);
+    h.advance(6000);
+    let i = lost_reboot_event(&h).expect("reboot detected");
+    let at = h.events[i].sent_before;
+    assert_eq!(h.sent[at - 1].body, "GS", "detected by the GS vflag");
+    assert_eq!(h.bodies_from(at)[..2], ["SC 16 V", "GV"]);
+}
+
+#[test]
+fn scenario_reboot_notice_lost_with_boot_lock_disabled() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.boot_lock_enabled = false;
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    h.advance(3000);
+    let _lost = h.ctl.reboot(h.now, 0x02);
+    h.advance(1500);
+    let i = lost_reboot_event(&h).expect("reboot detected");
+    let at = h.events[i].sent_before;
+    assert_eq!(h.sent[at - 1].body, "GG", "detected by the GG voltage");
+    assert_eq!(h.bodies_from(at)[..2], ["SC 16 V", "GV"]);
+}
+
+/// Boot lock disabled and blind voltage check, so only the elapsed time can tell.
+fn elapsed_harness() -> Harness {
+    let cfg = LinkConfig {
+        voltage_mv: 240_000,
+        ..LinkConfig::default()
+    };
+    let mut ctl = FakeController::charging_v9();
+    ctl.boot_lock_enabled = false;
+    ctl.elapsed_s = 1200;
+    let mut h = Harness::new(cfg, ctl);
+    h.core = Some(RUN_16);
+    h.start();
+    h
+}
+
+#[test]
+fn scenario_elapsed_charge_time_resets() {
+    let mut h = elapsed_harness();
+    h.advance(5500); // one `$GS` poll in state 0x03 at 1200 s
+    h.ctl.elapsed_s = 3;
+    h.advance(5000);
+    let i = lost_reboot_event(&h).expect("reboot detected");
+    let at = h.events[i].sent_before;
+    assert_eq!(h.sent[at - 1].body, "GS");
+    assert_eq!(h.bodies_from(at)[..2], ["SC 16 V", "GV"]);
+}
+
+#[test]
+fn scenario_unplug_and_replug_is_not_a_reboot() {
+    let mut h = elapsed_harness();
+    h.advance(5500);
+    h.inject(&line("AT 01 01 16 0000"));
+    h.inject(&line("AT 03 01 16 0040"));
+    h.ctl.elapsed_s = 3;
+    h.advance(10_000);
+    assert_eq!(lost_reboot_event(&h), None);
+    assert_eq!(h.link.health(), Health::Up);
+}
+
+// ---------------------------------------------------------------- 4.4 generations
+
+#[test]
+fn scenario_restart_while_charging_emits_no_fs() {
+    let mut h = Harness::new(LinkConfig::default(), FakeController::charging_v9());
+    // Pre-sync core output (generation 0) is "pause": derived from never-observed data.
+    h.set_target_gen(0, TargetKind::Pause);
+    h.pump();
+    assert!(h.has_event(LinkEvent::Synced { generation: 1 }));
+    h.core = Some(RUN_16);
+    h.set_target(RUN_16);
+    h.advance(20_000);
+    assert_eq!(count(&h, 0, "FS"), 0);
+    assert_eq!(count(&h, 0, "FE"), 0);
+    assert_eq!(h.ctl.state, 0x03, "charge never interrupted");
+}
+
+#[test]
+fn scenario_target_received_during_a_resync() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    h.core = None;
+    let from = h.sent.len();
+    let ab = h.ctl.reboot(h.now, 0x03);
+    h.link.handle_bytes(h.now, &ab);
+    // The core reacts to the reboot with "pause" before the resync completes.
+    h.set_target_gen(1, TargetKind::Pause);
+    h.pump();
+    assert!(h.has_event(LinkEvent::Synced { generation: 2 }));
+    assert_eq!(h.bodies_from(from)[0], "SC 16 V", "target in force re-sent");
+    assert_eq!(count(&h, from, "FS"), 0);
+    assert_eq!(h.link.target_in_force().unwrap().kind, RUN_16);
+}
+
+#[test]
+fn scenario_target_from_a_previous_generation() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    for _ in 0..2 {
+        let ab = h.ctl.reboot(h.now, 0x03);
+        h.inject(&ab);
+        h.advance(1000);
+    }
+    assert_eq!(h.link.snapshot().sync_generation, 3);
+    h.core = None;
+    h.advance(1000);
+    let from = h.sent.len();
+    let ignored = h.link.counters().ignored_targets;
+    h.set_target_gen(2, run(8));
+    h.advance(500);
+    assert_eq!(h.link.counters().ignored_targets, ignored + 1);
+    assert_eq!(h.link.target_in_force().unwrap().generation, 3);
+    assert!(h
+        .bodies_from(from)
+        .iter()
+        .all(|b| !b.starts_with("SC") && *b != "FS" && *b != "FE" && *b != "SB"));
+}
+
+#[test]
+fn scenario_heartbeat_echo_mismatch() {
+    let mut ctl = FakeController::idle_v9();
+    ctl.hb_interval_s = 0;
+    ctl.boot_locked = true;
+    ctl.override_next("SY", Override::Ok("30 10 0"));
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    assert!(h.bodies().contains(&"SY 30 6"));
+    assert!(h.has_event(LinkEvent::HeartbeatUnavailable));
+    assert!(!h.link.snapshot().heartbeat_available);
+    h.advance(30_000);
+    assert_eq!(count(&h, 0, "SB"), 0, "boot lock kept");
+    assert!(h.ctl.boot_locked);
+}
+
+#[test]
+fn scenario_controller_fell_back_while_nova_was_rebooting() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.hb_trigger = 2;
+    ctl.capacity_a = 6;
+    let mut h = Harness::started(ctl, None);
+    assert!(h.has_event(LinkEvent::HeartbeatMissed { while_away: true }));
+    assert_eq!(h.bodies()[..6], RESYNC);
+    assert!(
+        h.bodies().iter().all(|b| !b.starts_with("SY")),
+        "no SY without a target"
+    );
+    h.advance(3000);
+    assert_eq!(count(&h, 0, "SY 30 6"), 0);
+    let from = h.sent.len();
+    h.core = Some(RUN_16);
+    h.set_target(RUN_16);
+    assert_eq!(h.bodies_from(from)[..2], ["SY 30 6", "SC 16 V"]);
+    assert_eq!((h.ctl.hb_trigger, h.ctl.capacity_a), (0, 16));
+}
+
+#[test]
+fn scenario_restart_loop_does_not_hold_off_the_fallback() {
+    let mut h = Harness::started(FakeController::charging_v9(), None);
+    for _ in 0..3 {
+        h.advance(20_000);
+        h.restart_nova();
+    }
+    assert!(
+        h.bodies().iter().all(|b| !b.starts_with("SY")),
+        "no SY of any form"
+    );
+    assert_eq!(h.ctl.hb_trigger, 2, "controller fell back");
+    assert_eq!(h.ctl.capacity_a, 6);
+}
+
+// ---------------------------------------------------------------- 4.5 heartbeat
+
+fn pulse_times(h: &Harness, from: usize) -> Vec<u64> {
+    h.sent[from..]
+        .iter()
+        .filter(|s| s.body == "SY")
+        .map(|s| s.at_ms)
+        .collect()
+}
+
+#[test]
+fn scenario_pulse_period() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(65_000);
+    let pulses = pulse_times(&h, 0);
+    assert!(pulses.len() >= 6, "{pulses:?}");
+    // ±1 poll slot: a pulse may wait for one poll round trip.
+    assert!(
+        pulses
+            .windows(2)
+            .all(|w| (10_000..=11_000).contains(&(w[1] - w[0]))),
+        "{pulses:?}"
+    );
+    assert_eq!(h.ctl.hb_trigger, 0, "controller never fell back");
+}
+
+#[test]
+fn scenario_control_loop_stalled() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(15_000);
+    h.core = None;
+    let last_target = h.last_accepted_ms.unwrap();
+    h.advance(60_000);
+    let pulses = pulse_times(&h, 0);
+    assert!(
+        pulses.iter().all(|&t| t < last_target + 10_000),
+        "{pulses:?}"
+    );
+    let stale = h.event_index(LinkEvent::TargetStale).expect("warning");
+    assert_eq!(h.events[stale].at_ms, last_target + 10_000);
+    assert_eq!(h.ctl.hb_trigger, 2, "controller fell back to 6 A");
+    assert_eq!(h.ctl.capacity_a, 6);
+}
+
+#[test]
+fn scenario_link_down() {
+    let (mut h, _) = down_harness();
+    let down = h.event_index(LinkEvent::Down).unwrap();
+    let from = h.events[down].sent_before;
+    h.advance(30_000);
+    assert!(pulse_times(&h, from).is_empty());
+    h.ctl.mute = false;
+    h.advance(20_000);
+    let synced = h
+        .events
+        .iter()
+        .rposition(|e| matches!(e.event, LinkEvent::Synced { generation: 2 }))
+        .expect("resynced");
+    let resynced_at = h.events[synced].sent_before;
+    assert!(pulse_times(&h, from)
+        .iter()
+        .all(|&t| t >= h.sent[resynced_at].at_ms));
+    assert!(!pulse_times(&h, resynced_at).is_empty(), "pulses resume");
+}
+
+#[test]
+fn scenario_missed_pulse_while_nova_is_alive() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    // The controller missed a pulse (e.g. it was blocked): it is at the 6 A fallback.
+    h.ctl.hb_trigger = 2;
+    h.ctl.capacity_a = 6;
+    let from = h.sent.len();
+    h.advance(10_000);
+    assert!(h.has_event(LinkEvent::HeartbeatMissed { while_away: false }));
+    let pulse = index_of(&h, from, "SY").unwrap();
+    assert_eq!(h.bodies_from(pulse)[..3], ["SY", "SY 30 6", "SC 16 V"]);
+    assert_eq!((h.ctl.hb_trigger, h.ctl.capacity_a), (0, 16));
+    assert!(h.bodies().iter().all(|b| *b != "SY 165"));
+}
+
+// ---------------------------------------------------------------- 4.6 boot lock
+
+#[test]
+fn scenario_controller_rebooted_mid_session() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    let ab = h.ctl.reboot(h.now, 0x02);
+    h.inject(&ab);
+    let synced = h
+        .event_index(LinkEvent::Synced { generation: 2 })
+        .expect("resynced");
+    let from = h.events[synced].sent_before;
+    let sc = index_of(&h, from, "SC 16 V").expect("SC after sync");
+    let sb = index_of(&h, from, "SB").expect("SB after sync");
+    assert!(sc < sb, "{:?}", h.bodies_from(from));
+    assert!(!h.ctl.boot_locked);
+}
+
+#[test]
+fn scenario_no_target_yet() {
+    let mut ctl = FakeController::idle_v9();
+    ctl.boot_locked = true;
+    let mut h = Harness::started(ctl, None);
+    h.advance(30_000);
+    assert_eq!(count(&h, 0, "SB"), 0);
+    assert!(h.ctl.boot_locked);
+}
+
+#[test]
+fn scenario_boot_lock_release_refused() {
+    let mut ctl = FakeController::idle_v9();
+    ctl.boot_locked = true;
+    ctl.override_next("SB", Override::Ok("1"));
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    assert_eq!(count(&h, 0, "SB"), 1);
+    assert!(h.has_event(LinkEvent::BootLockRefused(BootLockRefusal::ControllerFault)));
+    h.ctl.state = 0x05; // ground fault
+    h.advance(12_000);
+    assert_eq!(count(&h, 0, "SB"), 1, "no retry while GS shows a fault");
+    h.ctl.state = 0x01;
+    h.advance(6000);
+    let sb = h.sent.iter().rposition(|s| s.body == "SB").unwrap();
+    assert_eq!(count(&h, 0, "SB"), 2);
+    assert_eq!(
+        h.sent[sb - 1].body,
+        "GS",
+        "retried after a GS without fault"
+    );
+    assert!(!h.ctl.boot_locked);
+}
