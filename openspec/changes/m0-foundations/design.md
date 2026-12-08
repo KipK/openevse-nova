@@ -91,7 +91,7 @@ The hardware target is `xtensa-esp32`. The L2 chain runs an `xtensa-esp32s3` bui
 ### D8. Firmware switching (spec §21.7)
 The spikes use upstream's partition tables unchanged. Spike work and L3 tests answer four questions:
 - (a) does each runtime's image boot under the bootloader already on a 4 MB unit (Arduino core 2 / ESP-IDF 4.4)?
-- (b) do upstream's `/update` and URL OTA accept the image? Official 16 MB upstream releases enforce signed OTA (`REQUIRE_SIGNED_OTA`, RSA trailer), so expect a refusal there: record it; first switch on those units is by USB.
+- (b) do upstream's `/update` and URL OTA accept the image? Upstream has an opt-in signed-OTA mode for 16 MB builds (`REQUIRE_SIGNED_OTA`), documented as shipped disabled (`docs/signed_ota.md`); if a unit refuses the upload with a signature error, record it and switch that unit by USB.
 - (c) can Nova OTA back to an upstream image (uploaded to Nova's `/update`)?
 - (d) does rollback work under the existing bootloader?
 
