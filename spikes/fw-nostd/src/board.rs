@@ -1,0 +1,15 @@
+//! Pin and UART mapping per target. Disposable spike: one place to read and to edit.
+//!
+//! esp32 = classic ESP32, `openevse_wifi_v1` (hardware, 4 MB):
+//!   * RAPI (controller) on GPIO1 (TX) / GPIO3 (RX): upstream's `RAPI_PORT=Serial` (UART0 pins,
+//!     platformio.ini `[env:openevse_wifi_v1]`). The spike drives them with the UART1 peripheral
+//!     through the GPIO matrix, so the code is identical to the esp32s3 build.
+//!   * Console log on GPIO16 (TX only) via UART2: upstream's `DEBUG_PORT=Serial1`, `TX1=16`.
+//!     Nothing is printed on the controller UART.
+//!
+//! esp32s3 = L2 emulation build (esp-emu maps UART0 to the console, UART1 to TCP):
+//!   * RAPI on UART1: GPIO17 (TX) / GPIO18 (RX), arbitrary free pins.
+//!   * Console on UART0 default pins (GPIO43 TX).
+
+pub const RAPI_BAUD: u32 = 115_200;
+pub const LOG_BAUD: u32 = 115_200;

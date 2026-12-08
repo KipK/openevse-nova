@@ -1,0 +1,7 @@
+# Used by `espflash flash` / `save-image` when run from this directory.
+[flash]
+size = "4mb"
+
+[idf_format_args]
+# Upstream 4 MB layout, byte-identical (design D8): 2 x 0x1E0000 app slots.
+partition_table = "../../partitions/min_spiffs.csv"

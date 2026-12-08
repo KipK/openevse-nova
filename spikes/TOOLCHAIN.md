@@ -44,3 +44,23 @@ the compile); later builds are incremental. Needs network for the IDF clone and 
 Build: `cd spikes/fw-std && . ~/export-esp.sh && ./build.sh <esp32|esp32s3> <tls|notls>`
 (output `dist/fw-std-<chip>-<tls|notls>.bin`, per-variant `target/<chip>-<tls|notls>/`).
 Credentials are build-time env only: `NOVA_WIFI_SSID`, `NOVA_WIFI_PSK`, `NOVA_MQTT_HOST`, `NOVA_TLS_URL`.
+
+## Verified: esp-hal builds for both chips (task 1.2)
+
+Checked 2026-12-08 with the toolchain above. `esp-generate 2.0.0` (`cargo install esp-generate --locked`)
+templates build as-is, and so does `fw-nostd` (esp-hal 1.2.3 + esp-rtos 0.4.0 + esp-radio 1.0.0-beta.1):
+
+```sh
+source ~/.cargo/env && . ~/export-esp.sh
+cd spikes/fw-nostd
+cargo build --release                                        # xtensa-esp32-none-elf   (default feature `esp32`)
+cargo build --release --no-default-features --features esp32s3,tls \
+            --target xtensa-esp32s3-none-elf                 # xtensa-esp32s3-none-elf (L2 emulator)
+```
+
+Newer esp-hal crates (esp-hal 1.3.0, esp-rtos 0.5.0, esp-alloc 0.12.0, esp-storage 0.11.0,
+esp-bootloader-esp-idf 0.7.0, published 2026-12) declare `rust-version = 1.100`, which this
+1.97.0.0 Xtensa toolchain does not meet. Stay on the 1.2.x / 0.4.x / 0.6.x set pinned in
+`fw-nostd/Cargo.toml` until the Xtensa fork catches up.
+`mbedtls-rs` uses prebuilt MbedTLS libs for `xtensa-esp32-none-elf` and `xtensa-esp32s3-none-elf`,
+so no `cmake`/`clang`/`ninja` are needed unless its feature set is changed away from the default `tls`.

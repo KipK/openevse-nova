@@ -1,0 +1,68 @@
+# Disposable M0 runtime spike (design D6): no_std esp-hal + esp-rtos/Embassy + esp-radio.
+# Own workspace on purpose: the host workspace never needs the Xtensa toolchain.
+[workspace]
+
+[package]
+name = "fw-nostd"
+license = "GPL-3.0-only"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[[bin]]
+name = "fw-nostd"
+license = "GPL-3.0-only"
+path = "src/main.rs"
+
+[features]
+# Hardware target (classic ESP32, openevse_wifi_v1) is the default; the L2 emulator runs esp32s3.
+default = ["esp32", "tls"]
+esp32 = [
+  "esp-hal/esp32", "esp-rtos/esp32", "esp-radio/esp32", "esp-alloc/esp32",
+  "esp-bootloader-esp-idf/esp32", "esp-storage/esp32", "esp-backtrace/esp32", "esp-println/esp32",
+]
+esp32s3 = [
+  "esp-hal/esp32s3", "esp-rtos/esp32s3", "esp-radio/esp32s3", "esp-alloc/esp32s3",
+  "esp-bootloader-esp-idf/esp32s3", "esp-storage/esp32s3", "esp-backtrace/esp32s3", "esp-println/esp32s3",
+]
+# One HTTPS client connection (mbedtls-rs). Off to measure the size without TLS.
+tls = ["dep:mbedtls-rs"]
+
+[dependencies]
+esp-hal = { version = "=1.2.3", features = ["unstable", "log-04"] }
+esp-rtos = { version = "=0.4.0", features = ["embassy", "esp-alloc", "esp-radio", "log-04"] }
+esp-radio = { version = "=1.0.0-beta.1", features = ["esp-alloc", "log-04", "unstable", "wifi"] }
+esp-alloc = { version = "=0.11.0", features = ["compat"] }
+esp-bootloader-esp-idf = { version = "=0.6.0", features = ["log-04", "embedded-storage"] }
+esp-backtrace = { version = "=0.20.0", features = ["panic-handler", "println", "custom-halt"] }
+esp-println = { version = "=0.18.0", default-features = false, features = ["auto"] }
+esp-storage = { version = "=0.10.0", features = ["critical-section"] }
+embassy-executor = { version = "=0.10.0", features = ["log"] }
+embassy-time = { version = "=0.5.2", features = ["log"] }
+embassy-sync = "=0.8.0"
+embassy-futures = "=0.1.2"
+embassy-net = { version = "=0.9.1", features = ["log", "dhcpv4", "dns", "proto-ipv4", "medium-ethernet", "tcp", "udp", "multicast"] }
+embedded-io-async = "=0.7.0"
+embedded-storage = "=0.3.2"
+log = "=0.4.35"
+static_cell = "=2.1.1"
+heapless = "=0.9.4"
+picoserve = { version = "=0.21.0", default-features = false, features = ["embassy", "log", "alloc", "ws"] }
+rust-mqtt = { version = "=0.6.0", default-features = false, features = ["v5", "alloc", "log"] }
+edge-mdns = "=0.9.0"
+edge-nal = "=0.7.0"
+edge-nal-embassy = { version = "=0.9.1", default-features = false, features = ["proto-ipv4", "medium-ethernet", "dns", "udp", "tcp", "multicast", "dhcpv4"] }
+edge-dhcp = { version = "=0.8.1", default-features = false, features = ["io"] }
+mbedtls-rs = { version = "=0.4.0", optional = true, features = ["log"] }
+rapi = { path = "../../crates/rapi" }
+
+[profile.dev]
+opt-level = "s"
+
+[profile.release]
+codegen-units = 1
+debug = 2
+lto = "fat"
+opt-level = "s"
+overflow-checks = false
