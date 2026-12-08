@@ -9,4 +9,5 @@ pub mod auth;
 pub mod dto;
 pub mod error;
 pub mod guard;
+pub mod pin;
 pub mod route;
