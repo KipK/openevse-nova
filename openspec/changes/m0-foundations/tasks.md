@@ -4,7 +4,7 @@
 
 - [x] 1.1 Create the Cargo workspace (`Cargo.toml` with `crates/*` members, `rust-toolchain.toml` pinned to a stable host toolchain) and verify `cargo build --workspace` succeeds on an empty `crates/rapi` lib
 - [ ] 1.2 Install `espup`, pin the Xtensa toolchain version (`spikes/rust-toolchain.toml` + `spikes/TOOLCHAIN.md` with espup version and install command); verify it builds an esp-hal hello-world for `xtensa-esp32` and `xtensa-esp32s3`
-- [ ] 1.3 Add CI workflow running `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace` on host, verify it passes on a push of the empty crate
+- [x] 1.3 Add CI workflow running `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace` on host, verify it passes on a push of the empty crate
 
 ## 2. RAPI codec (`crates/rapi`, spec `rapi-protocol`)
 
