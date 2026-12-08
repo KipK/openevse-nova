@@ -198,7 +198,7 @@ No firmware uses the link yet. Archive `m1-rapi-link-and-constraints` first: thi
 - Q1. Controller found sleeping when Nova starts: **leave it asleep until the user resumes** (decided). In M1, setting Normal from Off resumes only a Nova pause; an external stop needs `Resume` (D6).
 - Q2. Temporary limit without a wall clock: **refused** (decided). SNTP is required anyway: follow-up in the config/network change.
 - Q3. Closed by the button decision (D6): Nova owns the controller button via `$FF B 0`; in Normal a short press pauses in B/C and resumes any paused or held state; it does nothing in Off or state A.
-- Q4 (risk acceptance, to confirm). With the button owned, it does nothing while Nova is down or hung, so the only local stop is unplugging (same as upstream). Recommended: accept.
+- Q4. With the button owned, it does nothing while Nova is down or hung, so the only local stop is unplugging (same as upstream): **accepted by the owner (2026-12-08)**.
 
 ## Open Questions
 
