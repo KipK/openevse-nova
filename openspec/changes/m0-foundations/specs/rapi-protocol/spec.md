@@ -1,0 +1,114 @@
+# Spec Delta
+
+## Purpose
+
+Defines how Nova encodes commands to, and decodes frames from, the OpenEVSE controller over RAPI, so that every higher layer works with validated, typed messages and never emits malformed or unsafe commands.
+
+## ADDED Requirements
+
+### Requirement: Command frame encoding
+Nova SHALL encode every command as `$` + command + space-separated arguments + ` :SS` + `^XK` + CR. SS is the two-digit uppercase hex sequence id, in the range 01–FF. XK is the two-digit uppercase hex XOR of every byte before `^`.
+
+#### Scenario: Encode a command with arguments
+- **WHEN** Nova encodes command `SC` with arguments `16 V` and sequence id 0x2A
+- **THEN** the frame is `$SC 16 V :2A^` followed by the XOR checksum of `$SC 16 V :2A` and a single CR byte
+
+#### Scenario: Sequence id zero is never used
+- **WHEN** the sequence counter wraps past 0xFF
+- **THEN** the next sequence id is 0x01, not 0x00
+
+### Requirement: Frame length limit
+Nova SHALL refuse to encode any frame whose length from `$` to the checksum, CR excluded, exceeds 31 bytes. It SHALL also refuse frames with more than 10 tokens. The AVR controller silently drops such frames without replying.
+
+#### Scenario: Over-long LCD text is rejected
+- **WHEN** Nova encodes an `FP` command whose frame would be 32 bytes long
+- **THEN** encoding fails with a "frame too long" error and no bytes are produced
+
+### Requirement: Forbidden commands are not encodable by normal code
+The normal command interface SHALL NOT be able to produce `$SC <n> M`, `$FF <D|F|G|R|T|V|O|Z> 0`, `$Z0`, `$FF E <x>`, `$SK` without argument, or `$FC`.
+
+#### Scenario: Write-once hardware max is blocked
+- **WHEN** normal code requests a current-capacity command with the `M` flag
+- **THEN** the request is rejected at compile time or returns a "forbidden command" error, and no frame is produced
+
+#### Scenario: Safety check disable is blocked
+- **WHEN** normal code requests `FF G 0`
+- **THEN** no frame is produced and a "forbidden command" error is returned
+
+### Requirement: Line reception
+Nova SHALL treat CR as the only line terminator and ignore LF bytes. It SHALL discard bytes received before a `$` and restart the line on any `$`. It SHALL drop lines longer than its bounded buffer without failing.
+
+#### Scenario: Boot junk is ignored
+- **WHEN** the controller emits `0\r\n` followed by `$AB 00 9.0.0.core^XX\r`
+- **THEN** exactly one frame `$AB 00 9.0.0.core` is delivered and the junk produces no frame and no error event
+
+#### Scenario: Restart on a new dollar sign
+- **WHEN** the bytes `$OK 12$AT 03 03 16 0100^XX\r` are received
+- **THEN** only the `$AT …` frame is delivered
+
+### Requirement: Checksum validation
+Nova SHALL accept a received frame only if its `^XK` checksum matches, comparing hex digits case-insensitively. A frame with a wrong checksum SHALL be reported as corrupt and not decoded. A frame without a checksum SHALL be reported as unchecked and not decoded.
+
+#### Scenario: Corrupted response
+- **WHEN** a frame `$OK 9.0.0.core 6.0.0 :05^00` with a wrong checksum is received
+- **THEN** it is reported as corrupt and is not matched to any pending command
+
+### Requirement: Response correlation by sequence id
+Nova SHALL match an `$OK`/`$NK` response to the pending command by its sequence id. A response carrying a different sequence id SHALL be discarded as stale. A `$NK` without a sequence id SHALL be treated as a rejection of the pending command (the controller's answer to a corrupted command).
+
+#### Scenario: Matching response
+- **WHEN** command `:2A` is pending and `$OK 1 :2A^XX` is received
+- **THEN** the pending command completes with data `1`
+
+#### Scenario: Stale response
+- **WHEN** command `:2B` is pending and `$OK :2A^XX` is received
+- **THEN** the frame is discarded and the command `:2B` remains pending
+
+#### Scenario: Controller could not read our command
+- **WHEN** a command is pending and `$NK^XX` without a sequence id is received
+- **THEN** the pending command completes as rejected with reason "controller reported checksum error"
+
+### Requirement: Asynchronous notifications
+Nova SHALL decode `$AT`, `$AB`, `$AN` and `$WF` as typed events, whether or not a command is pending. They SHALL NOT complete the pending command.
+
+#### Scenario: State change arrives before the response
+- **WHEN** command `:10` is pending and `$AT 03 03 16 0140^XX` arrives before `$OK :10^XX`
+- **THEN** a state event is emitted: state 0x03, pilot 0x03, capacity 16 A, vflags 0x0140
+- **AND** the command `:10` completes only when `$OK :10` arrives
+
+#### Scenario: Controller reboot
+- **WHEN** `$AB 00 8.2.3.T2^XX` is received
+- **THEN** a controller-boot event is emitted with postcode 0x00 and version `8.2.3.T2`
+
+### Requirement: Typed responses for used commands
+Nova SHALL decode the replies of `GV`, `GS`, `GG`, `GU`, `GC`, `GE`, `GF`, `GP`, `SC` and `SY` into typed values. Hex fields (state, pilot, vflags, flags, fault counters) and decimal fields SHALL be parsed in their actual base. Units SHALL be integers: mA, mV, Ws/Wh, s, 0.1 °C.
+
+#### Scenario: Status reply
+- **WHEN** the reply to `GS` is `$OK 03 1234 03 0140`
+- **THEN** it decodes to state 0x03, elapsed 1234 s, pilot 0x03, vflags 0x0140
+
+#### Scenario: Clamped current is reported
+- **WHEN** the reply to `SC 40 V` is `$NK 32`
+- **THEN** it decodes as "clamped", with the applied current 32 A
+
+#### Scenario: Absent temperature sensor
+- **WHEN** a `GP` reply contains `-2560` for a sensor
+- **THEN** that sensor decodes as absent, not as −256.0 °C
+
+### Requirement: Controller variant detection
+Nova SHALL derive the controller generation and build variant from the `GV` reply: v8.x or v9.x, with suffix `.T2`, `.core`, `.legacy`, `.SAMD`, `.noWIFI` or none. Unknown formats SHALL decode as "unknown variant" without failing.
+
+#### Scenario: EmonEVSE v8
+- **WHEN** the reply to `GV` is `$OK 8.2.3.T2 5.2.1`
+- **THEN** the variant is generation 8, suffix `.T2`
+
+#### Scenario: Unknown version string
+- **WHEN** the reply to `GV` is `$OK 7.1.3 5.0.1`
+- **THEN** the variant is generation 7, no suffix, flagged as untested
+
+### Requirement: Robust decoding
+Decoding SHALL never panic and SHALL use bounded memory for any input byte sequence. Malformed frames SHALL produce a decode error.
+
+#### Scenario: Random bytes
+- **WHEN** an arbitrary sequence of up to 4096 random bytes is fed to the decoder
+- **THEN** decoding terminates without panic and memory use stays within the configured buffer size

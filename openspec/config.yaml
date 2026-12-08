@@ -1,0 +1,59 @@
+schema: spec-driven
+
+context: |
+  Language: English. Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+  (The human owner reads French; chat replies may be in French, artifacts stay English.)
+
+  Project: OpenEVSE Nova — Rust rewrite of the OpenEVSE WiFi ESP32 firmware (network/UX
+  module). It talks over UART/RAPI to the existing OpenEVSE controller (ATmega328P or
+  SAMD21, firmware v8.2/v9.0, unchanged), which owns electrical safety. Licence GPL-3.0.
+
+  Reference documents (read the relevant section, not the whole file):
+  - .local/docs/openevse-rust-architecture-spec.md — product/architecture spec; §21 overrides earlier sections
+  - .local/docs/audit-m0-existing-firmware.md — verified facts: boards, RAPI catalogue and pitfalls, upstream algorithms
+  - .local/docs/openevse-nova-emulation-testing-addendum.md — L1/L2/L3 test strategy, emulator wiring
+  - plans/ — milestone plan (M0..M5) and open decisions
+  Sibling reference repos (read-only, GPL — do not copy code): ../openevse_esp32_firmware,
+  ../open_evse, ../OpenEVSE_Emulator, ../esp-emulator.
+
+  Stack: domain crates
+  no_std + alloc, HAL-agnostic, host-tested; firmware runtime chosen by the M0 spike
+  (esp-hal + Embassy preferred, ESP-IDF std fallback); Svelte 5 web UI; Python Home Assistant
+  integration; MQTT device discovery. Targets: classic ESP32 openevse_wifi_v1 4 MB and 16 MB
+  (char LCD over RAPI); L2 emulation uses an ESP32-S3 build.
+
+  Non-negotiables:
+  - No legacy OpenEVSE API compatibility; no manufacturer vehicle APIs.
+  - TLS, OCPP 1.6J and TFT are post-v1 (M6): out of v1 changes, but designs must not block them.
+  - Best architecture first: upstream firmware choices never constrain Nova. Keep upstream partition tables and existing-bootloader compatibility only while they cost nothing (OTA switching, spec §21.7); Nova owns nvs and the FS partition.
+  - Single RAPI owner; never send $SC n M, $FF <safety> 0, $Z0, $FF E, $FC in normal paths.
+  - Current caps are min-combined; permission gates are AND-ed (never priority-overridden).
+  - External data (meter, vehicle) is untrusted and expires per source.
+  - Every behaviour claim states its verification level: L1 host, L2 emulated, L3 hardware.
+  - YAGNI: smallest design that satisfies the scenarios; no speculative abstraction.
+
+rules:
+  proposal:
+    - State explicitly what is out of scope.
+    - If the change touches charging current, RAPI, authorization or energy management, include a "Safety impact" section.
+    - Keep under 500 words.
+  design:
+    - Name the crate(s) touched and keep domain logic out of ESP-IDF-dependent crates.
+    - List failure modes (stale data, comms loss, reboot) and the chosen behaviour.
+  tasks:
+    - Tasks are small (≤ 2 h each) and each ends with a verifiable check.
+    - Tag each test task with its level [L1], [L2] or [L3].
+    - Hardware (L3) tasks are listed separately; agents cannot complete them alone.
+  specs:
+    - Every requirement has at least one WHEN/THEN scenario; include failure scenarios.
+    - Use integer units with explicit suffixes (mA, mV, W, Wh, s).
+
+operations:
+  apply:
+    guidance:
+      - Run cargo fmt, cargo clippy -D warnings and host tests before marking a task done.
+      - Never mark an L3 task done without a human hardware report.
+      - Delegate broad code searches to the explorer agent; send RAPI/charging diffs to safety-reviewer before archiving.
+  archive:
+    guidance:
+      - Summarize the archive outcome and any spec deltas in a few lines.

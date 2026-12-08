@@ -1,0 +1,13 @@
+{
+  "env": {
+    "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"
+  },
+  "permissions": {
+    "additionalDirectories": [
+      "../openevse_esp32_firmware",
+      "../open_evse",
+      "../OpenEVSE_Emulator",
+      "../esp-emulator"
+    ]
+  }
+}
