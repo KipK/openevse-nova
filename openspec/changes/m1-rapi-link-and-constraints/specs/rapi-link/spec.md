@@ -114,7 +114,7 @@ On `$AB`, Nova SHALL fail the in-flight command with reason "controller rebooted
 - **THEN** a controller fault "POST failed (08)" is reported and the resync still begins
 
 ### Requirement: Lost reboot notices are detected
-While synced, Nova SHALL treat as a controller reboot, handled like `$AB`: vflag 0x4000 set after the boot lock was released; a `$GG` voltage different from the value set with `$SV`, when `$SV` was accepted; or a `$GS` elapsed time that decreased between two polls both in state 0x03 with no other state observed in between (polls or `$AT`). The voltage check cannot detect a reboot when the configured voltage equals the controller default (240000 or 120000 mV); the 5 s `$GC` poll and the above-target correction still bound the exposure.
+While synced, Nova SHALL treat as a controller reboot, handled like `$AB`: vflag 0x4000 set after the boot lock was released; a `$GG` voltage different from the value set with `$SV`, when `$SV` was accepted; or a `$GS` elapsed time that decreased between two polls both in state 0x03 with no other state observed in between.
 
 #### Scenario: Reboot notice lost with boot lock enabled
 - **WHEN** the link is synced with the boot lock released and a `$GS` reply shows vflags with bit 0x4000 set
@@ -127,6 +127,10 @@ While synced, Nova SHALL treat as a controller reboot, handled like `$AB`: vflag
 #### Scenario: Elapsed charge time resets
 - **WHEN** two consecutive `$GS` replies in state 0x03 report elapsed times 1200 s then 3 s, with no `$AT` in between
 - **THEN** the link re-sends the target in force and restarts the resync from `$GV`
+
+#### Scenario: Voltage check is blind at the controller default
+- **WHEN** the configured voltage is 240000 mV and the controller reboots without a `$AB` reaching Nova
+- **THEN** the voltage check does not fire, and the 5 s `$GC` poll with the above-target correction still brings the current back to the target
 
 #### Scenario: Unplug and replug is not a reboot
 - **WHEN** `$GS` reports state 0x03 with 1200 s, then `$AT` reports state 0x01 and 0x03, then `$GS` reports 0x03 with 3 s
