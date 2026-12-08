@@ -1,0 +1,591 @@
+//! Scenarios of `specs/rapi-link/spec.md` (change `m1-rapi-link-and-constraints`), task
+//! group 5: current and run-state reconciliation, polling and snapshot, controller
+//! variants, feature requests. Every emitted frame is also checked against the spec's
+//! safety invariants by the harness (`link_support::Harness::check_invariants`).
+mod link_support;
+
+use link_support::{line, FakeController, Harness, Override};
+use rapi::link::variant::{auto_start_disabled, pp_auto_ampacity_active};
+use rapi::link::{
+    Family, Fault, FeatureOutcome, Health, LinkConfig, LinkEvent, Rejected, SafetyCheck, Snapshot,
+    TargetKind,
+};
+use rapi::typed::Variant;
+use rapi::Feature;
+
+const RUN_16: TargetKind = TargetKind::Run { current_a: 16 };
+
+fn run(current_a: u8) -> TargetKind {
+    TargetKind::Run { current_a }
+}
+
+fn index_of(h: &Harness, from: usize, body: &str) -> Option<usize> {
+    h.sent[from..]
+        .iter()
+        .position(|s| s.body == body)
+        .map(|i| i + from)
+}
+
+fn count(h: &Harness, from: usize, body: &str) -> usize {
+    h.sent[from..].iter().filter(|s| s.body == body).count()
+}
+
+fn times(h: &Harness, from: usize, body: &str) -> Vec<u64> {
+    h.sent[from..]
+        .iter()
+        .filter(|s| s.body == body)
+        .map(|s| s.at_ms)
+        .collect()
+}
+
+fn event_count(h: &Harness, event: LinkEvent) -> usize {
+    h.events.iter().filter(|e| e.event == event).count()
+}
+
+/// Jump the virtual clock without waking the link, so that several polls become due.
+fn jump(h: &mut Harness, ms: u64) {
+    h.now += ms;
+    h.ctl.tick(h.now);
+}
+
+// ---------------------------------------------------------------- 5.1 current
+
+#[test]
+fn scenario_user_lowers_the_limit_during_charge() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    h.core = None;
+    jump(&mut h, 10_500); // `$GG` (1 s) and `$GU` (10 s) are now due
+    let from = h.sent.len();
+    h.core = Some(run(10));
+    h.set_target(run(10));
+    let bodies = h.bodies_from(from);
+    assert_eq!(bodies[0], "SC 10 V", "{bodies:?}");
+    assert!(
+        bodies.contains(&"GG") && bodies.contains(&"GU"),
+        "{bodies:?}"
+    );
+    assert_eq!(h.ctl.capacity_a, 10);
+}
+
+#[test]
+fn scenario_controller_capacity_above_target() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(run(10)));
+    h.advance(3000);
+    let from = h.sent.len();
+    h.inject(&line("AT 03 01 16 0040"));
+    assert_eq!(h.bodies_from(from)[0], "SC 10 V");
+}
+
+#[test]
+fn scenario_controller_raises_its_own_maximum() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.eeprom_max_a = 16;
+    ctl.capacity_a = 16;
+    let mut h = Harness::started(ctl, Some(run(20)));
+    assert!(h.has_event(LinkEvent::CurrentApplied {
+        requested_a: 20,
+        applied_a: Some(16),
+    }));
+    h.advance(2000);
+    assert_eq!(count(&h, 0, "SC 20 V"), 1, "clamp not chased");
+    // Temperature restore: the controller is back at a 32 A maximum on its own.
+    h.ctl.eeprom_max_a = 32;
+    h.ctl.capacity_a = 32;
+    let from = h.sent.len();
+    h.advance(6000);
+    let gc = index_of(&h, from, "GC").expect("GC polled");
+    let sc = index_of(&h, gc, "SC 20 V").expect("corrected");
+    assert!(h.sent[sc].at_ms <= h.sent[gc].at_ms + 1000);
+    assert_eq!(h.ctl.capacity_a, 20);
+}
+
+#[test]
+fn scenario_flood_of_mismatching_state_reports() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(run(10)));
+    h.advance(3000);
+    let from = h.sent.len();
+    let t0 = h.now;
+    // 50 reports within 1000 ms, then the flood goes on for 2 more seconds.
+    for i in 0..150 {
+        h.now = t0 + i * 20;
+        h.inject(&line("AT 03 01 16 0040"));
+    }
+    let sc = times(&h, from, "SC 10 V");
+    assert_eq!(sc.iter().filter(|&&t| t < t0 + 1000).count(), 1, "{sc:?}");
+    assert!(sc.windows(2).all(|w| w[1] - w[0] >= 1000), "{sc:?}");
+    assert!(sc.len() >= 2, "still corrected after the window: {sc:?}");
+}
+
+#[test]
+fn scenario_request_above_the_controller_maximum() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.eeprom_max_a = 20;
+    ctl.capacity_a = 20;
+    let mut h = Harness::started(ctl, Some(run(32)));
+    assert!(h.has_event(LinkEvent::CurrentApplied {
+        requested_a: 32,
+        applied_a: Some(20),
+    }));
+    h.advance(30_000);
+    assert_eq!(
+        count(&h, 0, "SC 32 V"),
+        1,
+        "not re-sent while nothing changed"
+    );
+    // State change: one more attempt.
+    h.ctl.state = 0x02;
+    h.inject(&line("AT 02 01 20 0000"));
+    h.advance(10_000);
+    assert_eq!(count(&h, 0, "SC 32 V"), 2);
+    // Controller maximum change: one more attempt.
+    h.ctl.eeprom_max_a = 24;
+    h.advance(10_000);
+    assert_eq!(count(&h, 0, "SC 32 V"), 3);
+    assert_eq!(h.ctl.capacity_a, 24);
+    // Target change: sent at once.
+    h.core = Some(run(30));
+    h.advance(1000);
+    assert_eq!(count(&h, 0, "SC 30 V"), 1);
+}
+
+#[test]
+fn scenario_over_temperature_refusal_does_not_loop() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.capacity_a = 10; // throttled
+    ctl.override_next("SC", Override::Nk("10"));
+    let mut h = Harness::started(ctl, Some(run(20)));
+    assert!(h.has_event(LinkEvent::CurrentApplied {
+        requested_a: 20,
+        applied_a: Some(10),
+    }));
+    h.advance(60_000);
+    assert_eq!(count(&h, 0, "SC 20 V"), 1);
+    assert_eq!(h.ctl.capacity_a, 10);
+}
+
+#[test]
+fn scenario_voltage_check_is_blind_at_the_controller_default() {
+    let cfg = LinkConfig {
+        voltage_mv: 240_000,
+        ..LinkConfig::default()
+    };
+    let mut ctl = FakeController::charging_v9();
+    ctl.boot_lock_enabled = false;
+    ctl.elapsed_s = 0; // the elapsed-time check cannot fire either
+    let mut h = Harness::new(cfg, ctl);
+    h.core = Some(RUN_16);
+    h.start();
+    h.advance(3000);
+    let _lost = h.ctl.reboot(h.now, 0x03);
+    assert_eq!(h.ctl.capacity_a, 32, "back at the EEPROM maximum");
+    let rebooted_at = h.now;
+    let from = h.sent.len();
+    h.advance(7000);
+    assert!(!h
+        .events
+        .iter()
+        .any(|e| matches!(e.event, LinkEvent::ControllerRebooted { .. })));
+    let sc = index_of(&h, from, "SC 16 V").expect("corrected");
+    assert_eq!(h.sent[sc - 1].body, "GC", "found by the GC poll");
+    assert!(h.sent[sc].at_ms <= rebooted_at + 5000 + 1000);
+    assert_eq!(h.ctl.capacity_a, 16);
+}
+
+// ---------------------------------------------------------------- 5.2 run state
+
+#[test]
+fn scenario_pause_requested() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    let from = h.sent.len();
+    h.core = Some(TargetKind::Pause);
+    h.set_target(TargetKind::Pause);
+    assert_eq!(h.bodies_from(from)[0], "FS");
+    assert_eq!(h.ctl.state, 0xFE);
+    h.advance(10_000);
+    assert_eq!(count(&h, from, "FS"), 1, "not repeated while paused");
+    // The controller resumed by itself (e.g. its button): corrected, rate-limited.
+    h.ctl.state = 0x03;
+    let t0 = h.now;
+    for i in 0..10 {
+        h.now = t0 + i * 50;
+        h.inject(&line("AT 03 01 16 0040"));
+        h.ctl.state = 0x03;
+    }
+    let fs = times(&h, from, "FS");
+    assert_eq!(fs.len(), 2, "{fs:?}");
+    assert!(fs[1] >= t0 && fs[1] < t0 + 1000);
+    assert!(h.bodies().iter().all(|b| *b != "FD"));
+}
+
+#[test]
+fn controller_sleeping_by_itself_is_not_resumed() {
+    // Local stop (button) or controller limit: only a core target change resumes it.
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    h.ctl.state = 0xFE;
+    h.inject(&line("AT fe 01 16 0000"));
+    h.advance(10_000);
+    assert_eq!(count(&h, 0, "FE"), 0);
+    h.core = Some(TargetKind::Pause);
+    h.advance(2000);
+    h.core = Some(RUN_16);
+    h.advance(2000);
+    assert_eq!(count(&h, 0, "FE"), 1, "resumed by the pause → run change");
+    assert_eq!(h.ctl.state, 0x03);
+}
+
+#[test]
+fn scenario_controller_fault() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    h.ctl.state = 0x07; // no ground
+    let from = h.sent.len();
+    h.advance(6000);
+    let fault = LinkEvent::Fault(Fault::ControllerState { state: 0x07 });
+    assert!(h.has_event(fault));
+    // The core closes its fault gate: still nothing is sent to the controller to clear it.
+    h.core = Some(TargetKind::Pause);
+    h.advance(20_000);
+    for b in h.bodies_from(from) {
+        assert!(
+            !matches!(b, "FS" | "FE" | "FD" | "SB" | "FR"),
+            "{b} during fault"
+        );
+    }
+    assert_eq!(event_count(&h, fault), 1, "reported once");
+    assert_eq!(h.ctl.state, 0x07);
+    // Fault gone (vehicle unplugged): the pause target applies again.
+    h.ctl.state = 0x01;
+    h.advance(6000);
+    assert_eq!(count(&h, from, "FS"), 1);
+}
+
+// ---------------------------------------------------------------- 5.3 polling, snapshot
+
+#[test]
+fn scenario_vehicle_plugged_in() {
+    let mut h = Harness::started(FakeController::idle_v9(), None);
+    h.advance(3000);
+    let scheduled = h.link.next_deadline_ms();
+    let from = h.sent.len();
+    h.ctl.state = 0x02;
+    h.inject(&line("AT 02 01 32 0000"));
+    assert_eq!(h.bodies_from(from)[0], "GC", "before the next scheduled GC");
+    assert_eq!(h.sent[from].at_ms, 3000);
+    assert!(scheduled.is_some());
+    // Then the 5 s B/C period applies.
+    h.advance(10_500);
+    assert_eq!(count(&h, from, "GC"), 3);
+}
+
+fn observation_times(s: &Snapshot) -> Vec<Option<u64>> {
+    vec![
+        s.version.as_ref().map(|o| o.observed_at_ms),
+        s.state.map(|o| o.observed_at_ms),
+        s.vflags.map(|o| o.observed_at_ms),
+        s.elapsed_s.map(|o| o.observed_at_ms),
+        s.capacity_a.map(|o| o.observed_at_ms),
+        s.current_range.map(|o| o.observed_at_ms),
+        s.controller_max_a.map(|o| o.observed_at_ms),
+        s.cable_cap_a.map(|o| o.observed_at_ms),
+        s.settings.map(|o| o.observed_at_ms),
+        s.meter.map(|o| o.observed_at_ms),
+        s.energy.map(|o| o.observed_at_ms),
+        s.temperatures.map(|o| o.observed_at_ms),
+    ]
+}
+
+#[test]
+fn scenario_value_ages_while_the_link_is_down() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(93_000);
+    h.ctl.mute = true;
+    h.advance_until(10_000, |h| h.link.health() == Health::Down);
+    let down_at = h.now;
+    let at_down = h.link.snapshot().clone();
+    h.advance(60_000);
+    let s = h.link.snapshot();
+    assert_eq!(*s, at_down, "values and times unchanged while down");
+    for (i, t) in observation_times(s).into_iter().enumerate() {
+        let t = t.unwrap_or_else(|| panic!("field {i} never observed"));
+        assert!(t <= down_at, "field {i} observed at {t} > {down_at}");
+    }
+    assert!(!s.heartbeat_available);
+    assert_eq!(s.sync_generation, 1);
+}
+
+fn pp_controller() -> FakeController {
+    let mut ctl = FakeController::idle_v9();
+    ctl.ge_flags = 0x0040; // v9 PP auto-ampacity enabled
+    ctl.pp_cable_a = Some(20);
+    ctl
+}
+
+#[test]
+fn scenario_cable_cap_attribution() {
+    let mut h = Harness::started(pp_controller(), None);
+    h.advance(31_000); // one idle `$GC` poll in state A
+    let s = h.link.snapshot();
+    assert_eq!(s.controller_max_a.unwrap().value, 32);
+    assert_eq!(s.cable_cap_a.unwrap().value, None);
+    h.ctl.state = 0x02;
+    h.inject(&line("AT 02 01 20 0000"));
+    let s = h.link.snapshot();
+    assert_eq!(s.current_range.unwrap().value.max_a, 20, "GC re-read");
+    assert_eq!(s.controller_max_a.unwrap().value, 32);
+    assert_eq!(s.cable_cap_a.unwrap().value, Some(20));
+    assert_eq!(s.cable_cap_a.unwrap().observed_at_ms, h.now);
+    // Unplugged again: no cable limit.
+    h.ctl.state = 0x01;
+    h.inject(&line("AT 01 01 32 0000"));
+    let s = h.link.snapshot();
+    assert_eq!(s.controller_max_a.unwrap().value, 32);
+    assert_eq!(s.cable_cap_a.unwrap().value, None);
+}
+
+#[test]
+fn cable_cap_not_attributed_without_pp() {
+    let mut ctl = pp_controller();
+    ctl.ge_flags = 0; // PP compiled in but off: the controller does not clamp
+    let mut h = Harness::started(ctl, None);
+    h.advance(31_000);
+    h.ctl.state = 0x02;
+    h.ctl.eeprom_max_a = 20; // a lower maximum is the controller's, not a cable's
+    h.inject(&line("AT 02 01 20 0000"));
+    let s = h.link.snapshot();
+    assert_eq!(s.controller_max_a.unwrap().value, 20);
+    assert_eq!(s.cable_cap_a.unwrap().value, None);
+}
+
+#[test]
+fn cable_cap_not_attributed_when_plugged_at_nova_start() {
+    // Nova starts while plugged: no unplugged maximum is known, so the clamped value is
+    // reported as the controller maximum (same min, label only).
+    let mut ctl = pp_controller();
+    ctl.state = 0x03;
+    let h = Harness::started(ctl, None);
+    let s = h.link.snapshot();
+    assert_eq!(s.controller_max_a.unwrap().value, 20);
+    assert_eq!(s.cable_cap_a.unwrap().value, None);
+}
+
+// ---------------------------------------------------------------- 5.4 variants
+
+#[test]
+fn scenario_bit_0x0040_on_each_generation() {
+    let v8 = Variant::parse("8.2.3.T2");
+    let v9 = Variant::parse("9.0.0.core");
+    assert_eq!(Family::of(&v8), Some(Family::V8));
+    assert_eq!(Family::of(&v9), Some(Family::V9));
+    assert_eq!(auto_start_disabled(Family::V8, 0x0040), Some(true));
+    assert_eq!(auto_start_disabled(Family::V8, 0x0000), Some(false));
+    assert_eq!(auto_start_disabled(Family::V9, 0x0040), None);
+    assert!(pp_auto_ampacity_active(&v9, 0x0040));
+    assert!(!pp_auto_ampacity_active(&v9, 0x0000));
+    // v8.2: PP is a build property (`.T2`), never the bit.
+    assert!(pp_auto_ampacity_active(&v8, 0x0000));
+    assert!(!pp_auto_ampacity_active(&Variant::parse("8.2.3"), 0x0040));
+    assert!(!pp_auto_ampacity_active(&Variant::Unknown, 0x0040));
+    // Through the link: a non-T2 v8 with the bit set has no PP and no warning.
+    let mut ctl = FakeController::idle_v9();
+    ctl.version = "8.2.3";
+    ctl.ge_flags = 0x0040;
+    let h = Harness::started(ctl, None);
+    assert_eq!(h.link.snapshot().family(), Some(Family::V8));
+    assert!(!h.link.snapshot().pp_auto_ampacity_active());
+    assert!(h.link.snapshot().disabled_safety_checks().is_empty());
+}
+
+#[test]
+fn scenario_ground_check_disabled_on_the_controller() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.ge_flags = 0x0008;
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    let warning = LinkEvent::SafetyCheckDisabled(SafetyCheck::Ground);
+    assert!(h.has_event(warning));
+    assert_eq!(
+        h.link.snapshot().disabled_safety_checks().as_slice(),
+        [SafetyCheck::Ground]
+    );
+    h.advance(30_000);
+    assert!(h.bodies().iter().all(|b| !b.starts_with("FF")));
+    assert_eq!(h.ctl.ge_flags, 0x0008, "left as is");
+    // Reported again after every resync.
+    let ab = h.ctl.reboot(h.now, 0x03);
+    h.inject(&ab);
+    assert_eq!(event_count(&h, warning), 2);
+}
+
+#[test]
+fn scenario_boot_lock_disabled_on_a_v9_controller() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.boot_lock_enabled = false;
+    ctl.ge_flags = 0x2000;
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    assert!(h.has_event(LinkEvent::SafetyCheckDisabled(SafetyCheck::BootLock)));
+    h.advance(20_000);
+    // Warn only (owner decision Q2): charging goes on.
+    assert_eq!(h.link.health(), Health::Up);
+    assert_eq!((h.ctl.state, h.ctl.capacity_a), (0x03, 16));
+    assert_eq!(count(&h, 0, "FS"), 0);
+    assert!(count(&h, 0, "SY") >= 1, "pulses go on");
+}
+
+#[test]
+fn untested_controller_keeps_current_control() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.version = "7.1.3";
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    assert!(h.has_event(LinkEvent::UntestedController));
+    assert_eq!(h.link.health(), Health::Up);
+    assert_eq!(h.ctl.capacity_a, 16);
+    assert_eq!(
+        h.request_feature(Feature::GfiSelfTest, true),
+        Err(Rejected::UnsupportedByController)
+    );
+}
+
+// ---------------------------------------------------------------- 5.5 features
+
+fn feature_done(h: &Harness) -> Vec<FeatureOutcome> {
+    h.events
+        .iter()
+        .filter_map(|e| match e.event {
+            LinkEvent::FeatureDone { outcome, .. } => Some(outcome),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn scenario_feature_already_in_the_requested_state() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(2000);
+    let from = h.sent.len();
+    let id = h.request_feature(Feature::GfiSelfTest, true).unwrap();
+    assert_eq!(h.bodies_from(from)[0], "GE");
+    assert!(h.bodies_from(from).iter().all(|b| !b.starts_with("FF")));
+    assert!(h.has_event(LinkEvent::FeatureDone {
+        id,
+        outcome: FeatureOutcome::AlreadySet,
+    }));
+}
+
+#[test]
+fn scenario_feature_write_timed_out_but_was_applied() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.ge_flags = 0x0200; // GFI self-test disabled
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    h.advance(2000);
+    h.ctl.override_next("FF", Override::ReplyLost);
+    let from = h.sent.len();
+    let id = h.request_feature(Feature::GfiSelfTest, true).unwrap();
+    assert_eq!(h.bodies_from(from)[..2], ["GE", "FF F 1"]);
+    h.advance(3000);
+    assert_eq!(count(&h, from, "FF F 1"), 1, "not re-sent");
+    let ff = index_of(&h, from, "FF F 1").unwrap();
+    assert!(
+        index_of(&h, ff, "GE").is_some(),
+        "re-read after the timeout"
+    );
+    assert_eq!(feature_done(&h), [FeatureOutcome::Applied]);
+    assert!(h.has_event(LinkEvent::FeatureDone {
+        id,
+        outcome: FeatureOutcome::Applied,
+    }));
+    assert_eq!(h.ctl.ge_flags, 0);
+}
+
+#[test]
+fn scenario_link_down_rejects_a_feature_request() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    h.ctl.mute = true;
+    h.advance_until(10_000, |h| h.link.health() == Health::Down);
+    let sent = h.sent.len();
+    assert_eq!(
+        h.request_feature(Feature::GfiSelfTest, true),
+        Err(Rejected::LinkDown)
+    );
+    assert_eq!(h.sent.len(), sent, "no frame");
+}
+
+#[test]
+fn scenario_boot_lock_feature_on_v8_2() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.version = "8.2.3.T2";
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    h.advance(2000);
+    let sent = h.sent.len();
+    assert_eq!(
+        h.request_feature(Feature::BootLock, true),
+        Err(Rejected::UnsupportedByController)
+    );
+    assert_eq!(h.sent.len(), sent, "no frame");
+}
+
+#[test]
+fn feature_request_refusals() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(2000);
+    let sent = h.sent.len();
+    // Persistently disabling a safety check is installer-only (design D9).
+    assert_eq!(
+        h.request_feature(Feature::GroundCheck, false),
+        Err(Rejected::Forbidden)
+    );
+    assert_eq!(h.sent.len(), sent);
+    // One request at a time.
+    h.ctl.override_next("GE", Override::Mute);
+    h.request_feature(Feature::GroundCheck, true).unwrap();
+    assert_eq!(
+        h.request_feature(Feature::TempCheck, true),
+        Err(Rejected::Busy)
+    );
+    // While syncing.
+    let ab = h.ctl.reboot(h.now, 0x03);
+    h.ctl.override_next("GV", Override::Mute);
+    h.inject(&ab);
+    assert_eq!(
+        feature_done(&h),
+        [FeatureOutcome::Failed],
+        "cancelled by $AB"
+    );
+    assert_eq!(
+        h.request_feature(Feature::TempCheck, true),
+        Err(Rejected::NotSynced)
+    );
+}
+
+#[test]
+fn feature_write_gives_up_after_three_attempts() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.ge_flags = 0x0400; // temperature check disabled
+    for _ in 0..3 {
+        ctl.override_next("FF", Override::Ok("")); // acknowledged, never applied
+    }
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    h.advance(2000);
+    let from = h.sent.len();
+    h.request_feature(Feature::TempCheck, true).unwrap();
+    assert_eq!(count(&h, from, "FF T 1"), 3);
+    assert_eq!(count(&h, from, "GE"), 4, "a GE before and after each FF");
+    assert_eq!(feature_done(&h), [FeatureOutcome::Failed]);
+}
+
+#[test]
+fn feature_letter_not_compiled_in() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.ge_flags = 0x0800; // zero-crossing switching disabled
+    ctl.absent = vec!["FF"];
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    h.advance(2000);
+    let from = h.sent.len();
+    h.request_feature(Feature::ZeroCrossingRelay, true).unwrap();
+    h.advance(5000);
+    assert_eq!(count(&h, from, "FF Z 1"), 1, "final, never retried");
+    assert_eq!(feature_done(&h), [FeatureOutcome::RejectedByController]);
+    assert_eq!(h.link.health(), Health::Up);
+}

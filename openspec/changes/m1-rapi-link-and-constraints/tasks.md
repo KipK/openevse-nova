@@ -37,11 +37,11 @@ Agent routing: `senior-dev` for groups 2–5 (safety-path state machines, AGENTS
 
 ## 5. Reconciliation, polling, variants, features
 
-- [ ] 5.1 Implement the asymmetric current reconciliation of D3 (above target: always corrected, 1/1000 ms; below target: only after target, max or state change) with the D4 priority and clamp reporting; verify scenarios "User lowers the limit during charge" (link), "Controller capacity above target", "Controller raises its own maximum", "Flood of mismatching state reports", "Request above the controller maximum", "Over-temperature refusal does not loop" [L1]
-- [ ] 5.2 Implement run-state reconciliation (`$FS`/`$FE`, never `$FD`, rate-limited) and fault reporting; verify scenarios "Pause requested", "Controller fault" [L1]
-- [ ] 5.3 Implement the polling table (`$GC` 5000 ms in B/C, 30000 ms otherwise) and the snapshot with observation times, generation and heartbeat availability, including the D11 cable attribution; verify scenarios "Vehicle plugged in", "Value ages while the link is down", "Cable cap attribution" [L1]
-- [ ] 5.4 Implement the D10 variant table (`$GE` bit map, `$FF` letters, PP active) with a source-line citation per entry (v9 HEAD and v8.2 `5a2cf42`) and the disabled-safety-check warnings; verify scenarios "Bit 0x0040 on each generation", "Ground check disabled on the controller", "Boot lock disabled on a v9 controller" [L1]
-- [ ] 5.5 Implement `request_feature` with `$GE` read-verify and no blind retry; verify scenarios "Feature already in the requested state", "Feature write timed out but was applied", "Link down rejects a feature request", "Boot-lock feature on v8.2" [L1]
+- [x] 5.1 Implement the asymmetric current reconciliation of D3 (above target: always corrected, 1/1000 ms; below target: only after target, max or state change) with the D4 priority and clamp reporting; verify scenarios "User lowers the limit during charge" (link), "Controller capacity above target", "Controller raises its own maximum", "Flood of mismatching state reports", "Request above the controller maximum", "Over-temperature refusal does not loop" [L1]
+- [x] 5.2 Implement run-state reconciliation (`$FS`/`$FE`, never `$FD`, rate-limited) and fault reporting; verify scenarios "Pause requested", "Controller fault" [L1]
+- [x] 5.3 Implement the polling table (`$GC` 5000 ms in B/C, 30000 ms otherwise) and the snapshot with observation times, generation and heartbeat availability, including the D11 cable attribution; verify scenarios "Vehicle plugged in", "Value ages while the link is down", "Cable cap attribution" [L1]
+- [x] 5.4 Implement the D10 variant table (`$GE` bit map, `$FF` letters, PP active) with a source-line citation per entry (v9 HEAD and v8.2 `5a2cf42`) and the disabled-safety-check warnings; verify scenarios "Bit 0x0040 on each generation", "Ground check disabled on the controller", "Boot lock disabled on a v9 controller" [L1]
+- [x] 5.5 Implement `request_feature` with `$GE` read-verify and no blind retry; verify scenarios "Feature already in the requested state", "Feature write timed out but was applied", "Link down rejects a feature request", "Boot-lock feature on v8.2" [L1]
 
 ## 6. Cross-cutting verification
 

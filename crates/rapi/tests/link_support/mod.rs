@@ -2,13 +2,34 @@
 //!
 //! The fake answers in the real controller formats (seq echo, `^XK` checksum, CR only)
 //! and models what the link scenarios need: heartbeat supervision with its timer and
-//! fallback, boot lock on/off, the volatile voltage reset at boot, `$NK` for commands not
-//! compiled in, and one-shot reply overrides. It is not a protocol oracle: golden frames
+//! fallback, boot lock on/off, the volatile voltage reset at boot, the PP cable clamp,
+//! `$FF` flag writes, `$NK` for commands not compiled in, and one-shot reply overrides. It is not a protocol oracle: golden frames
 //! remain the reference for formats.
 #![allow(dead_code)]
 
 use rapi::checksum;
-use rapi::link::{Health, Link, LinkConfig, LinkEvent, Target, TargetKind};
+use rapi::link::{Health, Link, LinkConfig, LinkEvent, Rejected, RequestId, Target, TargetKind};
+use rapi::Feature;
+
+/// `$FF` letter → (`$GE` bit, bit set means disabled, safety check), from the ECF defines
+/// of the controller headers (see `rapi::link::variant`). Independent copy for the fake
+/// and the invariant checker.
+pub fn ff_letter(letter: &str) -> Option<(u16, bool, bool)> {
+    Some(match letter {
+        "B" => (0x8000, true, false),
+        "D" => (0x0002, true, true),
+        "V" => (0x0004, true, true),
+        "G" => (0x0008, true, true),
+        "R" => (0x0010, true, true),
+        "F" => (0x0200, true, true),
+        "T" => (0x0400, true, true),
+        "P" => (0x0040, false, true),
+        "Z" => (0x0800, true, true),
+        "L" => (0x2000, true, true),
+        "O" => (0x4000, true, true),
+        _ => return None,
+    })
+}
 
 /// One-shot reply override for the next command with a given name.
 #[derive(Clone, Debug)]
@@ -21,6 +42,8 @@ pub enum Override {
     Ok(&'static str),
     /// `$NK <data> :SS`.
     Nk(&'static str),
+    /// The command is executed but its reply is lost.
+    ReplyLost,
 }
 
 #[derive(Clone, Debug)]
@@ -36,6 +59,8 @@ pub struct FakeController {
     pub boot_lock_enabled: bool,
     pub boot_locked: bool,
     pub eeprom_max_a: u8,
+    /// PP cable rating; clamps the maximum in states B/C when PP is active.
+    pub pp_cable_a: Option<u8>,
     pub capacity_a: u8,
     pub voltage_mv: u32,
     pub state: u8,
@@ -66,6 +91,7 @@ impl FakeController {
             boot_lock_enabled: true,
             boot_locked: false,
             eeprom_max_a: 32,
+            pp_cable_a: None,
             capacity_a: 32,
             voltage_mv: 230_000,
             state: 0x03,
@@ -94,6 +120,25 @@ impl FakeController {
     /// The next command named `name` gets `reply` instead of its normal answer.
     pub fn override_next(&mut self, name: &'static str, reply: Override) {
         self.overrides.push((name, reply));
+    }
+
+    pub fn v8(&self) -> bool {
+        self.version.starts_with("8.")
+    }
+
+    /// `GetMaxCurrentCapacity()`: EEPROM maximum, PP-clamped in B/C (design D11).
+    pub fn max_a(&self) -> u8 {
+        let pp_active = if self.v8() {
+            self.version.ends_with(".T2")
+        } else {
+            self.ge_flags & 0x0040 != 0
+        };
+        match self.pp_cable_a {
+            Some(cable) if pp_active && matches!(self.state, 0x02 | 0x03) => {
+                cable.min(self.eeprom_max_a)
+            }
+            _ => self.eeprom_max_a,
+        }
     }
 
     fn vflags(&self) -> u16 {
@@ -152,6 +197,10 @@ impl FakeController {
                 Override::BareNak => line("NK"),
                 Override::Ok(data) => reply(true, data, seq),
                 Override::Nk(data) => reply(false, data, seq),
+                Override::ReplyLost => {
+                    let _ = self.execute(now_ms, &tokens);
+                    Vec::new()
+                }
             };
         }
         if self.absent.contains(&name) {
@@ -184,10 +233,7 @@ impl FakeController {
                 (true, String::new())
             }
             ["GE"] => (true, format!("{} {:04x}", self.capacity_a, self.ge_flags)),
-            ["GC"] => (
-                true,
-                format!("6 80 {} {}", self.capacity_a, self.eeprom_max_a),
-            ),
+            ["GC"] => (true, format!("6 80 {} {}", self.capacity_a, self.max_a())),
             ["GS"] => (
                 true,
                 format!(
@@ -215,8 +261,8 @@ impl FakeController {
             ["GP"] => (true, "250 -2560 -2560".to_string()),
             ["SC", n, "V"] => {
                 let n: u8 = n.parse().unwrap();
-                if n > self.eeprom_max_a {
-                    self.capacity_a = self.eeprom_max_a;
+                if n > self.max_a() {
+                    self.capacity_a = self.max_a();
                     (false, self.capacity_a.to_string())
                 } else {
                     self.capacity_a = n;
@@ -233,6 +279,21 @@ impl FakeController {
                 }
                 (true, String::new())
             }
+            ["FF", letter, v] => {
+                let v9_only = matches!(*letter, "L" | "O" | "P" | "Z");
+                match ff_letter(letter) {
+                    Some((bit, inverted, _)) if !(self.v8() && v9_only) => {
+                        let enabled = *v == "1";
+                        if enabled != inverted {
+                            self.ge_flags |= bit;
+                        } else {
+                            self.ge_flags &= !bit;
+                        }
+                        (true, String::new())
+                    }
+                    _ => (false, String::new()),
+                }
+            }
             ["SB"] => {
                 if matches!(self.state, 0x04..=0x0B | 0x0E..=0x11) {
                     (true, "1".to_string())
@@ -244,6 +305,18 @@ impl FakeController {
             _ => (false, String::new()),
         }
     }
+}
+
+/// Data tokens of an `$OK` reply (`None` for anything else).
+fn ok_data(answer: &[u8]) -> Option<Vec<String>> {
+    let text = std::str::from_utf8(answer).ok()?;
+    let body = text.strip_prefix("$OK")?.split('^').next()?;
+    Some(
+        body.split_ascii_whitespace()
+            .filter(|t| !t.starts_with(':'))
+            .map(str::to_string)
+            .collect(),
+    )
 }
 
 /// A received line `$<body>^XK\r`.
@@ -309,6 +382,10 @@ pub struct Harness {
     next_core_ms: u64,
     /// Last time a target was handed over while it could be accepted.
     pub last_accepted_ms: Option<u64>,
+    /// Last `$GE` answered `$OK` while synced: (generation, flags, index in `sent`).
+    last_ge: Option<(u32, u16, usize)>,
+    /// Index in `sent` of the last `$FF`.
+    last_ff: Option<usize>,
 }
 
 impl Harness {
@@ -322,6 +399,8 @@ impl Harness {
             core: None,
             next_core_ms: 0,
             last_accepted_ms: None,
+            last_ge: None,
+            last_ff: None,
         }
     }
 
@@ -351,6 +430,16 @@ impl Harness {
         self.set_target_gen(generation, kind);
     }
 
+    pub fn request_feature(
+        &mut self,
+        feature: Feature,
+        enabled: bool,
+    ) -> Result<RequestId, Rejected> {
+        let r = self.link.request_feature(self.now, feature, enabled);
+        self.pump();
+        r
+    }
+
     pub fn set_target_gen(&mut self, generation: u32, kind: TargetKind) {
         if self.link.health() == Health::Up && generation == self.link.snapshot().sync_generation {
             self.last_accepted_ms = Some(self.now);
@@ -375,7 +464,9 @@ impl Harness {
     /// Move frames between link and controller until both are quiet, checking every frame.
     /// Events are drained after each exchange so `Logged::sent_before` is exact.
     pub fn pump(&mut self) {
-        loop {
+        // A link that keeps the line busy without time passing is a loop (e.g. chasing a
+        // clamp): fail instead of hanging.
+        for _ in 0..1000 {
             if self.drain_events() {
                 self.refresh_core();
             }
@@ -384,16 +475,29 @@ impl Harness {
             };
             let (body, seq) = parse_frame(frame.as_bytes());
             self.check_invariants(&body);
+            let index = self.sent.len();
+            let synced_gen =
+                (self.link.health() == Health::Up).then(|| self.link.snapshot().sync_generation);
+            if body.starts_with("FF") {
+                self.last_ff = Some(index);
+            }
+            let is_ge = body == "GE";
             self.sent.push(Sent {
                 at_ms: self.now,
                 body,
                 seq,
             });
             let answer = self.ctl.on_frame(self.now, frame.as_bytes());
+            if let (true, Some(generation), Some(data)) = (is_ge, synced_gen, ok_data(&answer)) {
+                if let Some(flags) = data.get(1).and_then(|f| u16::from_str_radix(f, 16).ok()) {
+                    self.last_ge = Some((generation, flags, index));
+                }
+            }
             if !answer.is_empty() {
                 self.link.handle_bytes(self.now, &answer);
             }
         }
+        panic!("more than 1000 frames at t = {} ms", self.now);
     }
 
     /// Returns true if a `Synced` event was drained.
@@ -471,12 +575,44 @@ impl Harness {
         let target = link.target_in_force();
         let current_gen = target.filter(|t| t.generation == generation);
         let interval = link.config().heartbeat_interval_s.to_string();
+        let state = link.snapshot().state.map(|s| s.value);
+        let in_fault = state.is_some_and(|s| matches!(s, 0x04..=0x0B | 0x0E..=0x11));
+        if matches!(tokens[0], "FS" | "FE") && health == Health::Up {
+            assert!(
+                !in_fault,
+                "{body} while the controller is in fault {state:?}"
+            );
+        }
         let name = tokens[0];
         assert!(
-            !matches!(name, "FD" | "FF" | "FC" | "Z0" | "SK"),
+            !matches!(name, "FD" | "FC" | "Z0" | "SK"),
             "forbidden frame {body}"
         );
         match name {
+            "FF" => {
+                assert_eq!(tokens.len(), 3, "FF form: {body}");
+                let (bit, inverted, safety) = ff_letter(tokens[1]).expect("FF letter");
+                let enabled = match tokens[2] {
+                    "1" => true,
+                    "0" => false,
+                    _ => panic!("FF value: {body}"),
+                };
+                assert!(enabled || !safety, "persistent safety disable: {body}");
+                assert_eq!(health, Health::Up, "{body} while not synced");
+                // EEPROM write only on a real change seen by a `$GE` of this generation,
+                // read after the previous `$FF` (no blind retry).
+                let (ge_gen, flags, ge_index) = self.last_ge.expect("FF without a GE read");
+                assert_eq!(
+                    ge_gen, generation,
+                    "{body} after a GE of another generation"
+                );
+                assert!(
+                    self.last_ff.is_none_or(|ff| ge_index > ff),
+                    "{body} without a GE read since the previous FF"
+                );
+                let shown = (flags & bit != 0) != inverted;
+                assert_ne!(shown, enabled, "{body} for a feature already in that state");
+            }
             "SY" => match tokens.len() {
                 1 => {
                     assert_eq!(health, Health::Up, "pulse while not synced");

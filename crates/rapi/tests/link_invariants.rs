@@ -3,12 +3,15 @@
 //! `$SY 165`, `$SY 0 x`, `$FD`, `$FF`, persistent or hardware-max `$SC`; `$SC n V` never
 //! above the target in force; `$FE`/`$SB` only for a current-generation run target; no
 //! pulse unless synced with a fresh current-generation target. The full proptest of task
-//! 6.1 (feature requests, longer runs) extends this.
+//! 6.1 (longer runs) extends this. Feature requests are mixed in: every `$FF` must follow
+//! a `$GE` of the same generation showing the other state, and never disable a safety
+//! check.
 mod link_support;
 
 use link_support::{line, FakeController, Harness, Override};
 use proptest::prelude::*;
 use rapi::link::{Health, LinkConfig, TargetKind};
+use rapi::Feature;
 
 #[derive(Clone, Debug)]
 enum Step {
@@ -22,6 +25,24 @@ enum Step {
     MissedPulse,
     Override(&'static str, u8),
     NovaRestart,
+    Feature(Feature, bool),
+    GeFlags(u16),
+}
+
+fn feature() -> impl Strategy<Value = Feature> {
+    prop::sample::select(vec![
+        Feature::ButtonEnable,
+        Feature::BootLock,
+        Feature::PpAutoAmpacity,
+        Feature::DiodeCheck,
+        Feature::GfiSelfTest,
+        Feature::GroundCheck,
+        Feature::StuckRelayCheck,
+        Feature::TempCheck,
+        Feature::VentRequired,
+        Feature::OverCurrentCheck,
+        Feature::ZeroCrossingRelay,
+    ])
 }
 
 fn kind() -> impl Strategy<Value = TargetKind> {
@@ -33,7 +54,7 @@ fn kind() -> impl Strategy<Value = TargetKind> {
 
 fn step() -> impl Strategy<Value = Step> {
     let names = prop::sample::select(vec![
-        "GV", "GY", "SY", "SV", "GE", "GC", "GS", "GG", "SC", "FS", "FE", "SB",
+        "GV", "GY", "SY", "SV", "GE", "GC", "GS", "GG", "SC", "FS", "FE", "SB", "FF",
     ]);
     prop_oneof![
         4 => (0u64..12_000).prop_map(Step::Advance),
@@ -45,8 +66,10 @@ fn step() -> impl Strategy<Value = Step> {
         1 => prop::collection::vec(any::<u8>(), 0..64).prop_map(Step::Garbage),
         1 => prop::sample::select(vec![0x01u8, 0x02, 0x03, 0x05, 0xFE]).prop_map(Step::StateEvent),
         1 => Just(Step::MissedPulse),
-        1 => (names, 0u8..4).prop_map(|(n, o)| Step::Override(n, o)),
+        1 => (names, 0u8..5).prop_map(|(n, o)| Step::Override(n, o)),
         1 => Just(Step::NovaRestart),
+        2 => (feature(), any::<bool>()).prop_map(|(f, e)| Step::Feature(f, e)),
+        1 => any::<u16>().prop_map(Step::GeFlags),
     ]
 }
 
@@ -82,11 +105,16 @@ fn apply(h: &mut Harness, step: Step) {
                 0 => Override::Mute,
                 1 => Override::BareNak,
                 2 => Override::Nk(""),
+                3 => Override::ReplyLost,
                 _ => Override::Ok("garbage"),
             };
             h.ctl.override_next(name, o);
         }
         Step::NovaRestart => h.restart_nova(),
+        Step::Feature(feature, enabled) => {
+            let _ = h.request_feature(feature, enabled);
+        }
+        Step::GeFlags(flags) => h.ctl.ge_flags = flags,
     }
 }
 
@@ -98,8 +126,10 @@ proptest! {
         steps in prop::collection::vec(step(), 1..40),
         boot_lock in any::<bool>(),
         hb_configured in any::<bool>(),
+        version in prop::sample::select(vec!["9.0.0.core", "8.2.3.T2", "7.0.0"]),
     ) {
         let mut ctl = FakeController::charging_v9();
+        ctl.version = version;
         ctl.boot_lock_enabled = boot_lock;
         if !hb_configured {
             ctl.hb_interval_s = 0;

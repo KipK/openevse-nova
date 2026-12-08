@@ -1,3 +1,5 @@
+use super::variant::SafetyCheck;
+
 /// What the core wants the controller to do (design D3). Level-triggered: the link sends
 /// `$SC n V`, `$FS` or `$FE` whenever the controller differs from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +56,8 @@ pub enum CommandKind {
     Sleep,
     Enable,
     ClearBootLock,
+    /// `$FF <letter> <0|1>`.
+    SetFeature,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +75,31 @@ pub enum Fault {
     /// `$AB` with a POST-failure postcode (0x07, 0x08, 0x09, 0x11 on SAMD): the
     /// controller is stuck until a power cycle.
     PostFailed { postcode: u8 },
+    /// `$GS`/`$AT` entered a fault state (0x04..=0x0B, 0x0E..=0x11). Reported on entry
+    /// only. Nova never tries to clear it, and sends no `$FS`/`$FE` while it lasts:
+    /// `$FS` would move the controller out of the fault state into sleeping.
+    ControllerState { state: u8 },
+}
+
+/// Identifies a [`Link::request_feature`](super::Link::request_feature) call in its
+/// [`LinkEvent::FeatureDone`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RequestId(pub u32);
+
+/// How a feature request ended (spec "EEPROM-writing commands are read-verified").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeatureOutcome {
+    /// The first `$GE` read already showed the requested state: no `$FF` was sent.
+    AlreadySet,
+    /// A `$GE` read after `$FF` showed the requested state.
+    Applied,
+    /// `$FF` (or its `$GE` read) answered `$NK` with sequence id: the letter is not
+    /// compiled in this build. Final, not retried.
+    RejectedByController,
+    /// Not verified: 3 `$FF` attempts and the flag still differs, or the link went down,
+    /// the controller rebooted or was found unsupported first. The flag may or may not
+    /// have changed; read the snapshot settings after the next resync.
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,13 +151,35 @@ pub enum LinkEvent {
     },
     /// No current-generation target refreshed within the target TTL: pulses stopped.
     TargetStale,
+    /// Resync `$GE` shows a controller safety check disabled. Reported after every
+    /// resync, never acted upon (owner decision Q2). Also in
+    /// [`Snapshot::disabled_safety_checks`](super::Snapshot::disabled_safety_checks).
+    SafetyCheckDisabled(SafetyCheck),
+    /// `$GV` reports a version outside the D10 table: reads, heartbeat and current
+    /// control still run, feature requests are refused.
+    UntestedController,
+    /// Completion of a [`Link::request_feature`](super::Link::request_feature) call.
+    FeatureDone {
+        id: RequestId,
+        outcome: FeatureOutcome,
+    },
 }
 
 /// Why a core request was refused without sending anything (used by feature requests).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejected {
+    /// "controller link down".
     LinkDown,
+    /// Resync in progress: retry after the next `Synced`.
+    NotSynced,
+    /// Unknown or untested variant, a letter absent from this generation, or a
+    /// controller found unsupported (D10).
     UnsupportedByController,
+    /// Persistently disabling a safety check (`$FF <safety> 0`) is an installer-only
+    /// operation (design D9); the link never sends it.
+    Forbidden,
+    /// Another feature request is still in progress (one at a time).
+    Busy,
 }
 
 /// Diagnostics. Every dropped input is counted here.

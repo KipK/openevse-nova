@@ -1,9 +1,11 @@
 //! Inbound frames: replies to the command in flight and asynchronous events.
 use super::ops::{Op, Poll, Step};
+use super::reconcile::is_fault_state;
 use super::snapshot::observed;
+use super::variant::{self, Family};
 use super::{
-    BootLockRefusal, FailReason, Fault, InFlight, Link, LinkEvent, Phase, RunState, TargetKind,
-    VoltageCheck, HEARTBEAT_FALLBACK_A, STATE_CHARGING, VFLAG_BOOT_LOCK,
+    BootLockRefusal, FailReason, Fault, FeatureOutcome, InFlight, Link, LinkEvent, Phase, RunState,
+    TargetKind, VoltageCheck, HEARTBEAT_FALLBACK_A, STATE_CHARGING, VFLAG_BOOT_LOCK,
 };
 use crate::decode::{correlate, Correlation, DecodeError, Event, Inbound, Reply, ReplyKind};
 use crate::typed::{self, BootLock, CurrentResult};
@@ -17,8 +19,9 @@ const POST_FAILURE_CODES: [u8; 4] = [0x07, 0x08, 0x09, 0x11];
 /// A matched reply carried a payload we could not parse.
 struct BadPayload;
 
-fn is_fault_state(state: u8) -> bool {
-    matches!(state, 0x04..=0x0B | 0x0E..=0x11)
+/// J1772 states B and C: a vehicle is connected.
+fn is_plugged(state: Option<u8>) -> bool {
+    matches!(state, Some(0x02 | 0x03))
 }
 
 impl Link {
@@ -44,11 +47,9 @@ impl Link {
                 }
             }
             Event::State(at) => {
-                let now = self.now_ms;
-                self.snapshot.state = observed(at.state, now);
-                self.snapshot.vflags = observed(at.vflags, now);
-                self.snapshot.capacity_a = observed(at.current_a, now);
-                self.boot.capacity_a = Some(at.current_a);
+                self.observe_state(at.state);
+                self.snapshot.vflags = observed(at.vflags, self.now_ms);
+                self.observe_capacity(at.current_a);
                 if at.state != STATE_CHARGING {
                     self.boot.charge_elapsed_s = None;
                 }
@@ -103,8 +104,32 @@ impl Link {
                 self.current_reply(current_a, reply);
                 self.boot.current_applied_for = Some(current_a);
             }
-            Op::Sleep => self.boot.run_applied = Some(RunState::Pause),
-            Op::Enable => self.boot.run_applied = Some(RunState::Run),
+            Op::Sleep | Op::Enable => {
+                // Final answer either way (`$NK` with seq is never retried, D5); only a
+                // state observed from now on can trigger a corrective re-send.
+                self.boot.run_applied = Some(if f.op == Op::Sleep {
+                    RunState::Pause
+                } else {
+                    RunState::Run
+                });
+                self.boot.state_since_run_cmd = None;
+            }
+            Op::FeatureRead => {
+                if !ok {
+                    self.finish_feature(FeatureOutcome::RejectedByController);
+                    return Ok(());
+                }
+                let settings = typed::settings(&reply.data).map_err(|_| BadPayload)?;
+                self.observe_settings(settings);
+                self.feature_read(settings.flags);
+            }
+            Op::FeatureWrite(..) => {
+                if ok {
+                    self.feature_written();
+                } else {
+                    self.finish_feature(FeatureOutcome::RejectedByController);
+                }
+            }
             Op::HeartbeatClear => {
                 self.boot.last_pulse_ms = Some(f.sent_at_ms);
                 self.boot.heartbeat_clear_pending = false;
@@ -141,9 +166,9 @@ impl Link {
             Ok(CurrentResult::Rejected) | Err(_) => None,
         };
         if let Some(a) = applied_a {
-            self.boot.capacity_a = Some(a);
-            self.snapshot.capacity_a = observed(a, self.now_ms);
+            self.observe_capacity(a);
         }
+        self.boot.recheck_below = false;
         self.emit(LinkEvent::CurrentApplied {
             requested_a,
             applied_a,
@@ -188,6 +213,9 @@ impl Link {
                     return Ok(());
                 }
                 let version = typed::version(data).map_err(|_| BadPayload)?;
+                if Family::of(&version.variant).is_none() {
+                    self.emit(LinkEvent::UntestedController);
+                }
                 self.snapshot.version = observed(version, now);
                 Step::Gy
             }
@@ -233,8 +261,8 @@ impl Link {
                     return Ok(());
                 }
                 let settings = typed::settings(data).map_err(|_| BadPayload)?;
-                self.observe_capacity(settings.current_a);
-                self.snapshot.settings = observed(settings, now);
+                self.observe_settings(settings);
+                self.report_disabled_safety_checks(settings.flags);
                 Step::Gc
             }
             Step::Gc => {
@@ -243,8 +271,7 @@ impl Link {
                     return Ok(());
                 }
                 let range = typed::current_range(data).map_err(|_| BadPayload)?;
-                self.observe_capacity(range.current_a);
-                self.snapshot.current_range = observed(range, now);
+                self.observe_current_range(range);
                 Step::Gs
             }
             Step::Gs => {
@@ -264,12 +291,83 @@ impl Link {
 
     fn unsupported(&mut self) {
         self.phase = Phase::Unsupported;
+        self.finish_feature(FeatureOutcome::Failed);
         self.emit(LinkEvent::Unsupported);
     }
 
     fn observe_capacity(&mut self, current_a: u8) {
         self.boot.capacity_a = Some(current_a);
         self.snapshot.capacity_a = observed(current_a, self.now_ms);
+    }
+
+    fn observe_settings(&mut self, settings: typed::Settings) {
+        self.observe_capacity(settings.current_a);
+        self.snapshot.settings = observed(settings, self.now_ms);
+    }
+
+    /// Spec "Disabled safety checks are reported": warn only (owner decision Q2).
+    fn report_disabled_safety_checks(&mut self, flags: u16) {
+        if let Some(family) = self.snapshot.family() {
+            for check in variant::disabled_safety_checks(family, flags) {
+                self.emit(LinkEvent::SafetyCheckDisabled(check));
+            }
+        }
+    }
+
+    /// `$GS`/`$AT` state: fault edges, below-target re-check and the plug-change `$GC`.
+    fn observe_state(&mut self, state: u8) {
+        let now = self.now_ms;
+        let prev = self.observed_state();
+        self.snapshot.state = observed(state, now);
+        self.boot.state_since_run_cmd = Some(state);
+        if prev == Some(state) {
+            return;
+        }
+        // A state change may lift a clamp (D3).
+        self.boot.recheck_below = true;
+        if is_fault_state(state) {
+            self.emit(LinkEvent::Fault(Fault::ControllerState { state }));
+        }
+        let gc = Poll::CurrentRange.index();
+        let plug_change =
+            (prev == Some(0x01) && is_plugged(Some(state))) || (is_plugged(prev) && state == 0x01);
+        if plug_change {
+            // Spec "Polling schedule": `$GC` on every plug/unplug.
+            self.poll_due_ms[gc] = now;
+        } else if is_plugged(Some(state)) {
+            // Keep the 5 s B/C period (D3) when entering B/C from sleep or a fault.
+            let active = now + u64::from(self.cfg.polls.current_range_active_ms);
+            self.poll_due_ms[gc] = self.poll_due_ms[gc].min(active);
+        }
+    }
+
+    /// `$GC`: capacity, controller maximum change and cable attribution (design D11).
+    fn observe_current_range(&mut self, range: typed::CurrentRange) {
+        let now = self.now_ms;
+        self.observe_capacity(range.current_a);
+        self.snapshot.current_range = observed(range, now);
+        if self.boot.controller_max_a.is_some_and(|m| m != range.max_a) {
+            self.boot.recheck_below = true;
+        }
+        self.boot.controller_max_a = Some(range.max_a);
+        let state = self.observed_state();
+        let mut controller_max = range.max_a;
+        let mut cable = None;
+        if is_plugged(state) {
+            // Field 4 is lowered to the PP rating in B/C when PP is active: a value below
+            // the one seen unplugged is the cable. A wrong guess only changes the label;
+            // both values enter the same min.
+            if let Some(unplugged) = self.unplugged_max_a {
+                if self.snapshot.pp_auto_ampacity_active() && range.max_a < unplugged {
+                    controller_max = unplugged;
+                    cable = Some(range.max_a);
+                }
+            }
+        } else if state.is_some() {
+            self.unplugged_max_a = Some(range.max_a);
+        }
+        self.snapshot.controller_max_a = observed(controller_max, now);
+        self.snapshot.cable_cap_a = observed(cable, now);
     }
 
     fn poll_reply(&mut self, poll: Poll, data: &str) -> Result<(), DecodeError> {
@@ -298,11 +396,7 @@ impl Link {
             Poll::Temperatures => {
                 self.snapshot.temperatures = observed(typed::temperatures(data)?, now);
             }
-            Poll::CurrentRange => {
-                let range = typed::current_range(data)?;
-                self.observe_capacity(range.current_a);
-                self.snapshot.current_range = observed(range, now);
-            }
+            Poll::CurrentRange => self.observe_current_range(typed::current_range(data)?),
         }
         Ok(())
     }
@@ -332,7 +426,7 @@ impl Link {
 
     fn observe_status(&mut self, status: typed::Status) {
         let now = self.now_ms;
-        self.snapshot.state = observed(status.state, now);
+        self.observe_state(status.state);
         self.snapshot.vflags = observed(status.vflags, now);
         self.snapshot.elapsed_s = observed(status.elapsed_s, now);
         self.boot.charge_elapsed_s = (status.state == STATE_CHARGING).then_some(status.elapsed_s);

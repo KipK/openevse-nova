@@ -10,30 +10,38 @@
 //! once per second, tagged with the snapshot's sync generation.
 //!
 //! Safety rules enforced here (design D7, D8, spec `rapi-link`):
-//! - never `$SY 165`, `$SY 0 x`, `$FD`, persistent `$SC n`, `$SC n M` or any `$FF`;
+//! - never `$SY 165`, `$SY 0 x`, `$FD`, persistent `$SC n`, `$SC n M` or `$FF <safety> 0`;
+//!   `$FF` only for a core request, after a `$GE` read in the same generation;
 //! - no control frame or pulse from a target of another sync generation, except the
 //!   immediate re-send of the target in force after `$AB`;
 //! - pulses only while synced, with the heartbeat verified in this controller boot and a
 //!   current-generation target fresher than the target TTL;
-//! - `$SB` last, after heartbeat, voltage and the run target are applied.
+//! - `$SB` last, after heartbeat, voltage and the run target are applied;
+//! - capacity above the target always corrected, below it never chased (D3);
+//! - no `$FS`/`$FE` while the controller reports a fault state.
 mod config;
 mod events;
+mod feature;
 mod ops;
+mod reconcile;
 mod replies;
 mod snapshot;
 mod types;
+pub mod variant;
 
 pub use config::{LinkConfig, PollPeriods};
 pub use events::EVENT_QUEUE_CAP;
 pub use snapshot::{Observed, Snapshot};
 pub use types::{
-    BootLockRefusal, CommandKind, Counters, FailReason, Fault, Health, LinkEvent, Rejected, Target,
-    TargetKind,
+    BootLockRefusal, CommandKind, Counters, FailReason, Fault, FeatureOutcome, Health, LinkEvent,
+    Rejected, RequestId, Target, TargetKind,
 };
+pub use variant::{Family, SafetyCheck};
 
 use crate::frame::{encode, Frame, SeqId};
 use crate::reader::LineReader;
 use events::EventQueue;
+use feature::FeatureRequest;
 use ops::{Op, Poll, Step};
 
 /// `$GS`/`$AT` vflag: controller locked at boot until `$SB`.
@@ -93,6 +101,13 @@ struct BootState {
     run_applied: Option<RunState>,
     /// Latest capacity seen in this boot; decides whether `$SC` is a decrease.
     capacity_a: Option<u8>,
+    /// Latest `$GC` field 4 in this boot; a change re-allows a below-target `$SC` (D3).
+    controller_max_a: Option<u8>,
+    /// The state or the controller maximum changed since the last `$SC` reply: a
+    /// capacity below the target may be re-requested once (D3).
+    recheck_below: bool,
+    /// Latest state observed after the last `$FS`/`$FE` reply (`None` until one is).
+    state_since_run_cmd: Option<u8>,
     /// The boot lock was seen released (`$SB` accepted or vflag 0x4000 clear).
     lock_released_seen: bool,
     /// `$SB` accepted in this generation.
@@ -129,6 +144,14 @@ pub struct Link {
     boot: BootState,
     poll_due_ms: [u64; Poll::ALL.len()],
     snapshot: Snapshot,
+    /// Last `$SC n V` sent (value, time): rate limit of above-target corrections.
+    last_current_cmd: Option<(u8, u64)>,
+    /// Last `$FS`/`$FE` sent: rate limit of run-state corrections.
+    last_run_cmd_ms: Option<u64>,
+    /// `$GC` field 4 seen outside states B/C: the configured maximum (design D11).
+    unplugged_max_a: Option<u8>,
+    feature: Option<FeatureRequest>,
+    next_request_id: u32,
 }
 
 impl Link {
@@ -155,6 +178,11 @@ impl Link {
             boot: BootState::default(),
             poll_due_ms: [0; Poll::ALL.len()],
             snapshot: Snapshot::default(),
+            last_current_cmd: None,
+            last_run_cmd_ms: None,
+            unplugged_max_a: None,
+            feature: None,
+            next_request_id: 0,
         }
     }
 
@@ -189,6 +217,15 @@ impl Link {
         self.advance_clock(now_ms);
         let target = normalize(target);
         if self.phase == Phase::Synced && target.generation == self.generation {
+            let awake = self.observed_state().is_some_and(|s| s != STATE_SLEEPING);
+            if matches!(target.kind, TargetKind::Run { .. })
+                && self.boot.run_applied.is_none()
+                && awake
+            {
+                // Already running when the run target arrives: a later sleep of the
+                // controller's own (local button, its limits) is not undone by the link.
+                self.boot.run_applied = Some(RunState::Run);
+            }
             self.target = Some(target);
             self.target_ref_ms = self.now_ms;
             self.target_stale_reported = false;
@@ -222,6 +259,11 @@ impl Link {
         match self.phase {
             Phase::Down => consider(self.next_probe_ms),
             Phase::Synced => {
+                // A rate-limited correction becomes due.
+                let correction = self.current_target().and_then(|k| self.reconcile(k));
+                if let Some(a) = correction.filter(|a| a.ready_at_ms > self.now_ms) {
+                    consider(a.ready_at_ms);
+                }
                 if self.heartbeat_allowed() && !self.boot.heartbeat_clear_pending {
                     if let Some(last) = self.boot.last_pulse_ms {
                         consider(last + self.cfg.pulse_period_ms());
@@ -287,6 +329,9 @@ impl Link {
     /// Timeout or bare `$NK` (design D5). The scheduler picks again; nothing is re-sent
     /// from the failed frame.
     fn attempt_failed(&mut self, f: InFlight, reason: FailReason) {
+        if let Op::FeatureWrite(..) = f.op {
+            self.feature_written();
+        }
         if self.phase == Phase::Down {
             self.next_probe_ms = f.sent_at_ms + u64::from(self.cfg.probe_period_ms);
             return;
@@ -309,6 +354,7 @@ impl Link {
         // failures"); the resync re-applies the target once a new one arrives.
         self.reboot_resend = None;
         self.reset_boot();
+        self.finish_feature(FeatureOutcome::Failed);
         self.emit(LinkEvent::Down);
     }
 
@@ -323,6 +369,7 @@ impl Link {
         }
         self.emit(LinkEvent::ControllerRebooted { lost_notice });
         self.reset_boot();
+        self.finish_feature(FeatureOutcome::Failed);
         self.reboot_resend = self.target.map(|t| t.kind);
         self.phase = Phase::Resync(Step::Gv);
     }
@@ -351,6 +398,8 @@ impl Link {
         self.boot.run_applied = None;
         self.boot.lock_release_done = false;
         self.boot.lock_release_refused = false;
+        // Requests belong to one generation; resyncs are preceded by a cancel anyway.
+        self.finish_feature(FeatureOutcome::Failed);
         for poll in Poll::ALL {
             let due = match poll {
                 // Just read by the resync.
@@ -414,6 +463,7 @@ impl Link {
         self.next_seq = seq.next();
         match encode(&op.command(&self.cfg), seq) {
             Ok(frame) => {
+                self.control_sent(op);
                 self.tx = Some(frame);
                 self.in_flight = Some(InFlight {
                     op,
@@ -463,34 +513,10 @@ impl Link {
         if self.boot_lock_release_due() {
             return Some(Op::ClearBootLock);
         }
+        if let Some(op) = self.feature_op() {
+            return Some(op);
+        }
         self.due_poll().map(Op::Poll)
-    }
-
-    /// Control command needed to reach `kind`, if it falls in the requested class:
-    /// `decrease` = current decrease or run → pause; otherwise increase or pause → run.
-    /// An unknown capacity counts as a decrease (safety first).
-    fn control_op(&self, kind: TargetKind, decrease: bool) -> Option<Op> {
-        match kind {
-            TargetKind::Pause => {
-                (decrease && self.boot.run_applied != Some(RunState::Pause)).then_some(Op::Sleep)
-            }
-            TargetKind::Run { current_a } => {
-                if self.boot.current_applied_for != Some(current_a) {
-                    let is_decrease = self.boot.capacity_a.is_none_or(|c| current_a < c);
-                    return (is_decrease == decrease).then_some(Op::SetCurrent(current_a));
-                }
-                (!decrease && self.needs_enable()).then_some(Op::Enable)
-            }
-        }
-    }
-
-    /// `$FE` after a `$FS` of this generation, or when the controller is found sleeping.
-    fn needs_enable(&self) -> bool {
-        match self.boot.run_applied {
-            Some(RunState::Pause) => true,
-            Some(RunState::Run) => false,
-            None => self.snapshot.state.map(|s| s.value) == Some(STATE_SLEEPING),
-        }
     }
 
     /// Spec "Boot lock is released last".
@@ -505,6 +531,8 @@ impl Link {
         let b = &self.boot;
         locked
             && b.current_applied_for == Some(current_a)
+            // Not while a correction above the target waits for its rate limit.
+            && self.reconcile_current(current_a).is_none()
             && b.heartbeat_available
             && !b.heartbeat_clear_pending
             && b.voltage != VoltageCheck::Unknown

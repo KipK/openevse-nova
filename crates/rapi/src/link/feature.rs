@@ -1,0 +1,133 @@
+//! One-shot feature requests: `$FF` writes EEPROM on every call, so it is sent only after
+//! a fresh `$GE` shows the feature in the other state, and after a failed attempt `$GE` is
+//! read again before any re-send (design D5, spec "EEPROM-writing commands are
+//! read-verified, never retried blindly").
+//!
+//! Ownership: the link holds at most one request. It ends with exactly one
+//! [`LinkEvent::FeatureDone`]: on its own outcome, or `Failed` when the link goes down,
+//! the controller reboots or is found unsupported (cancellation; the write may or may not
+//! have happened, the next resync `$GE` tells).
+use super::ops::Op;
+use super::variant;
+use super::{FeatureOutcome, Link, LinkEvent, Phase, Rejected, RequestId};
+use crate::command::{Command, Feature};
+use crate::frame::{encode, EncodeError, SeqId};
+
+/// `$FF` attempts per request (spec: "at most 3 attempts in total").
+const MAX_FEATURE_WRITES: u8 = 3;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FeatureRequest {
+    id: RequestId,
+    feature: Feature,
+    enabled: bool,
+    /// Sync generation the request was accepted in; `$FF` only in that generation.
+    generation: u32,
+    /// `$FF` frames sent (answered or not).
+    writes: u8,
+    /// Set only by a `$GE` read of this request showing the other state; cleared by every
+    /// `$FF` attempt, so each `$FF` follows its own `$GE`.
+    write_due: bool,
+}
+
+impl Link {
+    /// Ask the controller to enable or disable a feature (`$FF`). Refused without sending
+    /// anything when the link is not synced, the variant does not have the feature (or is
+    /// unknown), the change would persistently disable a safety check, or another request
+    /// is in progress. Completion is reported by [`LinkEvent::FeatureDone`].
+    pub fn request_feature(
+        &mut self,
+        now_ms: u64,
+        feature: Feature,
+        enabled: bool,
+    ) -> Result<RequestId, Rejected> {
+        self.advance_clock(now_ms);
+        self.check_timers();
+        let accepted = self.accept_feature(feature, enabled);
+        self.schedule();
+        accepted
+    }
+
+    fn accept_feature(&mut self, feature: Feature, enabled: bool) -> Result<RequestId, Rejected> {
+        match self.phase {
+            Phase::Synced => {}
+            Phase::Down => return Err(Rejected::LinkDown),
+            Phase::Resync(_) => return Err(Rejected::NotSynced),
+            Phase::Unsupported => return Err(Rejected::UnsupportedByController),
+        }
+        // The codec is the single authority on forbidden `$FF` forms.
+        let cmd = Command::SetFeature { feature, enabled };
+        if matches!(encode(&cmd, SeqId::FIRST), Err(EncodeError::Forbidden)) {
+            return Err(Rejected::Forbidden);
+        }
+        let family = self
+            .snapshot
+            .family()
+            .ok_or(Rejected::UnsupportedByController)?;
+        if !variant::supports(family, feature) {
+            return Err(Rejected::UnsupportedByController);
+        }
+        if self.feature.is_some() {
+            return Err(Rejected::Busy);
+        }
+        let id = RequestId(self.next_request_id);
+        self.next_request_id = self.next_request_id.wrapping_add(1);
+        self.feature = Some(FeatureRequest {
+            id,
+            feature,
+            enabled,
+            generation: self.generation,
+            writes: 0,
+            write_due: false,
+        });
+        Ok(id)
+    }
+
+    /// D4 priority 7: the request's next step, only in its own generation.
+    pub(super) fn feature_op(&self) -> Option<Op> {
+        let r = self.feature.filter(|r| r.generation == self.generation)?;
+        Some(if r.write_due {
+            Op::FeatureWrite(r.feature, r.enabled)
+        } else {
+            Op::FeatureRead
+        })
+    }
+
+    pub(super) fn finish_feature(&mut self, outcome: FeatureOutcome) {
+        if let Some(r) = self.feature.take() {
+            self.emit(LinkEvent::FeatureDone { id: r.id, outcome });
+        }
+    }
+
+    /// `$GE` read of the request: decide between done, give up and `$FF`.
+    pub(super) fn feature_read(&mut self, flags: u16) {
+        let Some(mut r) = self.feature else {
+            return;
+        };
+        let shown = self
+            .snapshot
+            .family()
+            .and_then(|family| variant::feature_enabled(family, flags, r.feature));
+        match shown {
+            Some(state) if state == r.enabled => self.finish_feature(if r.writes == 0 {
+                FeatureOutcome::AlreadySet
+            } else {
+                FeatureOutcome::Applied
+            }),
+            Some(_) if r.writes < MAX_FEATURE_WRITES => {
+                r.write_due = true;
+                self.feature = Some(r);
+            }
+            _ => self.finish_feature(FeatureOutcome::Failed),
+        }
+    }
+
+    /// `$FF` got `$OK`, timed out or got a bare `$NK`: verify with `$GE` before anything
+    /// else (no blind retry).
+    pub(super) fn feature_written(&mut self) {
+        if let Some(r) = self.feature.as_mut() {
+            r.writes = r.writes.saturating_add(1);
+            r.write_due = false;
+        }
+    }
+}

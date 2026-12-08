@@ -181,6 +181,8 @@ The end time is a monotonic ms value. Turning it into wall-clock time and persis
 | Heartbeat not supported or not echoed | `$GY`/`$SY` reply | "heartbeat unavailable" gate closed → pause, no `$SB` (Q1) |
 | Controller blocked 1–5 s (GFI self-test) | timeouts | 3 consecutive failures needed for `Down`; a decrease pre-empts retries |
 | Garbage, flood, hostile frames | codec rejects; counters | bounded buffers; corrective re-sends rate-limited (1/s) |
+| Controller in a fault state (`$GS`/`$AT` state ≥ 0x04, not sleeping/disabled) | state | no `$FS`/`$FE` while the fault lasts: on v9 `Sleep()` turns a fault into sleeping, i.e. a RAPI fault clear; `Fault::ControllerState` reported once |
+| Controller goes to sleep by itself (local button, own limits) while the run target is unchanged | `$GS`/`$AT` | the link does not resume it; only a pause → run change or the first run target of a generation sends `$FE`. Resuming against a local stop is a core/mode decision (follow-up) |
 
 ## Risks / Trade-offs
 

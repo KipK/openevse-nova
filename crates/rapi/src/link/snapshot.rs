@@ -1,4 +1,5 @@
-use crate::typed::{CurrentRange, Energy, Meter, Settings, Temperatures, Version};
+use super::variant::{self, Family, SafetyCheck};
+use crate::typed::{CurrentRange, Energy, Meter, Settings, Temperatures, Variant, Version};
 
 /// A value with the monotonic time of its last observation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,10 +24,49 @@ pub struct Snapshot {
     /// Current capacity in force, from `$AT`, `$GC`, `$GE` or the `$SC` reply.
     pub capacity_a: Option<Observed<u8>>,
     pub current_range: Option<Observed<CurrentRange>>,
+    /// Controller maximum (`$GC` field 4 without the PP cable clamp, design D11).
+    pub controller_max_a: Option<Observed<u8>>,
+    /// PP cable rating when the controller clamps to it (design D11). The inner `None`
+    /// means "no cable limit reported" at that observation; the outer `None` means never
+    /// observed.
+    pub cable_cap_a: Option<Observed<Option<u8>>>,
     pub settings: Option<Observed<Settings>>,
     pub meter: Option<Observed<Meter>>,
     pub energy: Option<Observed<Energy>>,
     pub temperatures: Option<Observed<Temperatures>>,
+}
+
+impl Snapshot {
+    /// Variant from the last `$GV`; `Unknown` before the first one.
+    pub fn variant(&self) -> Variant {
+        self.version
+            .as_ref()
+            .map_or(Variant::Unknown, |v| v.value.variant)
+    }
+
+    /// Generation in the D10 table, `None` for unknown or untested controllers.
+    pub fn family(&self) -> Option<Family> {
+        Family::of(&self.variant())
+    }
+
+    /// Safety checks the last `$GE` shows disabled (empty for unknown variants, whose
+    /// flags are not interpreted).
+    pub fn disabled_safety_checks(&self) -> heapless::Vec<SafetyCheck, 8> {
+        let mut out = heapless::Vec::new();
+        if let (Some(family), Some(s)) = (self.family(), &self.settings) {
+            for check in variant::disabled_safety_checks(family, s.value.flags) {
+                // Cannot fail: the table has exactly 8 safety rows.
+                let _ = out.push(check);
+            }
+        }
+        out
+    }
+
+    /// Whether PP auto-ampacity clamps the controller maximum (D10 "PP active").
+    pub fn pp_auto_ampacity_active(&self) -> bool {
+        let flags = self.settings.as_ref().map_or(0, |s| s.value.flags);
+        variant::pp_auto_ampacity_active(&self.variant(), flags)
+    }
 }
 
 pub(crate) fn observed<T>(value: T, now_ms: u64) -> Option<Observed<T>> {

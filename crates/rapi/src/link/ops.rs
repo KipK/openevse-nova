@@ -1,7 +1,7 @@
 //! The operations the scheduler can pick, and how each maps to a codec command.
 use super::config::LinkConfig;
 use super::types::{CommandKind, TargetKind};
-use crate::command::Command;
+use crate::command::{Command, Feature};
 
 /// Resync steps in order (design D8). `Sy` is only visited when `$GY` differs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +51,10 @@ pub(crate) enum Op {
     HeartbeatClear,
     Pulse,
     ClearBootLock,
+    /// `$GE` read of a feature request, before any `$FF` and after each `$FF` attempt.
+    FeatureRead,
+    /// `$FF <letter> <0|1>`, only after a `$GE` read showed the other state.
+    FeatureWrite(Feature, bool),
     Poll(Poll),
 }
 
@@ -68,7 +72,8 @@ impl Op {
             Op::Resync(Step::Gy) => Command::GetHeartbeat,
             Op::Resync(Step::Sy) | Op::HeartbeatClear => heartbeat,
             Op::Resync(Step::Sv) => Command::SetVoltage(cfg.voltage_mv),
-            Op::Resync(Step::Ge) => Command::GetSettings,
+            Op::Resync(Step::Ge) | Op::FeatureRead => Command::GetSettings,
+            Op::FeatureWrite(feature, enabled) => Command::SetFeature { feature, enabled },
             Op::Resync(Step::Gc) | Op::Poll(Poll::CurrentRange) => Command::GetCurrentRange,
             Op::Resync(Step::Gs) | Op::Poll(Poll::Status) => Command::GetState,
             Op::Enable => Command::Enable,
@@ -90,7 +95,8 @@ impl Op {
             Op::Resync(Step::Gy) => CommandKind::GetHeartbeat,
             Op::Resync(Step::Sy) | Op::HeartbeatClear => CommandKind::SetHeartbeat,
             Op::Resync(Step::Sv) => CommandKind::SetVoltage,
-            Op::Resync(Step::Ge) => CommandKind::GetSettings,
+            Op::Resync(Step::Ge) | Op::FeatureRead => CommandKind::GetSettings,
+            Op::FeatureWrite(..) => CommandKind::SetFeature,
             Op::Resync(Step::Gc) | Op::Poll(Poll::CurrentRange) => CommandKind::GetCurrentRange,
             Op::Resync(Step::Gs) | Op::Poll(Poll::Status) => CommandKind::GetState,
             Op::Enable => CommandKind::Enable,
