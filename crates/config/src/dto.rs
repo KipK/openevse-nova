@@ -1,0 +1,47 @@
+//! Persisted v1 DTOs (design D2): the flash format, independent of the domain types so an
+//! `evse-core` refactor cannot change it. No `Debug`: `SystemV1` holds the Wi-Fi PSK.
+//! Never reorder or retype a field: add a new version instead (design D5).
+use heapless::String;
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum ModeV1 {
+    Normal,
+    Off,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct TemporaryV1 {
+    pub limit_ma: u32,
+    pub set_at_unix_s: u64,
+    pub until_unix_s: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct UserV1 {
+    pub mode: ModeV1,
+    pub permanent_ma: u32,
+    pub temporary: Option<TemporaryV1>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct InstallerV1 {
+    pub max_current_ma: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SystemV1 {
+    pub nominal_voltage_mv: u32,
+    pub hostname: String<32>,
+    pub wifi_ssid: String<32>,
+    pub wifi_psk: String<63>,
+    pub sntp_server: String<64>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct CredentialsV1 {
+    pub alg: u8,
+    pub iterations: u32,
+    pub salt: [u8; 16],
+    pub hash: [u8; 32],
+}

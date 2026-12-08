@@ -5,18 +5,18 @@ Agent routing: `senior-dev` for 3.1, 3.3, 3.4 and 5.1 (safety defaults, write/er
 ## 0. Gate before implementation
 
 - [x] 0.1 Send the revised `design.md` (D3, D4, D6, D8, D9, failure modes) and both spec deltas to `safety-reviewer` (second pass after the FIX verdict of 2026-12-08); verify a recorded verdict OK, or FIX items folded back and `openspec validate m1-config --strict` still passing
-- [ ] 0.2 Record the owner answers to Q1 (fresh unit blocked until commissioning) and Q2 (SNTP only) in `design.md` and plan M1 item 6; verify the plan text matches, and update specs/tasks if an answer differs from the recommended default
+- [x] 0.2 Record the owner answers to Q1 (fresh unit blocked until commissioning) and Q2 (SNTP only) in `design.md` and plan M1 item 6; verify the plan text matches, and update specs/tasks if an answer differs from the recommended default
 
 ## 1. Crate scaffold
 
-- [ ] 1.1 Create `crates/config` (`#![no_std]`, `#![forbid(unsafe_code)]`, no `alloc`) with dependencies `evse-core`, `rapi`, `serde` (derive, no default features), `postcard` (no default features), `heapless`; give a one-line justification per dependency in the task report; verify `cargo build -p config` and `cargo build -p config --target riscv32imc-unknown-none-elf` (install the target with rustup if missing)
+- [x] 1.1 Create `crates/config` (`#![no_std]`, `#![forbid(unsafe_code)]`, no `alloc`) with dependencies `evse-core`, `rapi`, `serde` (derive, no default features), `postcard` (no default features), `heapless`; give a one-line justification per dependency in the task report; verify `cargo build -p config` and `cargo build -p config --target riscv32imc-unknown-none-elf` (install the target with rustup if missing)
 
 ## 2. Records and codec (spec `config`)
 
-- [ ] 2.1 Implement the envelope (key, version, postcard payload, CRC-32) and the v1 DTOs of design D3 (user, installer, system, credentials) with conversions to and from `UserSettings` and `ChargerConfig` (heartbeat left at the `LinkConfig` default); commit golden v1 records in `crates/config/tests/golden/`; verify scenarios "Released version decodes", "Corrupted byte", "Record from a newer firmware" [L1]
-- [ ] 2.2 Implement read and write validation with absolute ranges and field-named errors (D3); verify scenarios "Installer maximum too high", "Voltage too low", "Stored limit above the installer maximum", plus boundaries at 6000/80000 mA, 100000/260000 mV, temporary duration 59/60/86400/86401 s, SSID 32/33 bytes, PSK 7/8/63/64 chars, hostname with a trailing dot refused [L1]
-- [ ] 2.3 Implement `Secret<N>` (redacting `Debug`, no `Display`, `expose()`) and the display view with `*_set` flags (D7); verify scenarios "Configuration read", "Debug output", and a test that searches the formatted output of every config type for a known secret [L1]
-- [ ] 2.4 Add two proptests: arbitrary bytes (≤ 512) as each key, and structured envelopes with a valid CRC, any key/version and arbitrary postcard payloads; verify scenario "Arbitrary stored bytes" with ≥ 10 000 cases each: no panic, every value within D3 ranges or the D4 fail-safe [L1]
+- [x] 2.1 Implement the envelope (key, version, postcard payload, CRC-32) and the v1 DTOs of design D3 (user, installer, system, credentials) with conversions to and from `UserSettings` and `ChargerConfig` (heartbeat left at the `LinkConfig` default); commit golden v1 records in `crates/config/tests/golden/`; verify scenarios "Released version decodes", "Corrupted byte", "Record from a newer firmware" [L1]
+- [x] 2.2 Implement read and write validation with absolute ranges and field-named errors (D3); verify scenarios "Installer maximum too high", "Voltage too low", "Stored limit above the installer maximum", plus boundaries at 6000/80000 mA, 100000/260000 mV, temporary duration 59/60/86400/86401 s, SSID 32/33 bytes, PSK 7/8/63/64 chars, hostname with a trailing dot refused [L1]
+- [x] 2.3 Implement `Secret<N>` (redacting `Debug`, no `Display`, `expose()`) and the display view with `*_set` flags (D7); verify scenarios "Configuration read", "Debug output", and a test that searches the formatted output of every config type for a known secret [L1]
+- [x] 2.4 Add two proptests: arbitrary bytes (≤ 512) as each key, and structured envelopes with a valid CRC, any key/version and arbitrary postcard payloads; verify scenario "Arbitrary stored bytes" with ≥ 10 000 cases each: no panic, every value within D3 ranges or the D4 fail-safe [L1]
 
 ## 3. Configuration manager (sans-IO, design D1, D4, D6, D8)
 
@@ -27,10 +27,10 @@ Agent routing: `senior-dev` for 3.1, 3.3, 3.4 and 5.1 (safety defaults, write/er
 
 ## 4. Wall clock and SNTP (`config::clock`, spec `wall-clock`)
 
-- [ ] 4.1 Implement `sntp_request(nonce)` and the total `parse_reply` with the checks of design D9; verify scenarios "Spoofed reply", "Kiss-o'-death", "Unsynchronised server", and a reply captured from a public NTP server stored as a golden datagram [L1]
-- [ ] 4.2 Implement era handling and the plausibility window from `BUILD_UNIX_S`; verify scenarios "Time in 1970", "After the 2036 rollover" [L1]
-- [ ] 4.3 Implement the sans-IO SNTP schedule (backoff 30→300 s, 3600 s refresh, kiss-o'-death wait, disabled when the server is empty), the clock status, and the `clock_jump` warning above 60 s; verify scenarios "Server unreachable", "First valid reply", "Temporary limit before the first sync" (with a `Charger`), "Clock steps forward during a temporary limit" [L1]
-- [ ] 4.4 Add a proptest feeding arbitrary datagrams (≤ 1500 bytes) to `parse_reply`; verify scenario "Arbitrary datagram" with ≥ 10 000 cases [L1]
+- [x] 4.1 Implement `sntp_request(nonce)` and the total `parse_reply` with the checks of design D9; verify scenarios "Spoofed reply", "Kiss-o'-death", "Unsynchronised server", and a reply captured from a public NTP server stored as a golden datagram [L1]
+- [x] 4.2 Implement era handling and the plausibility window from `BUILD_UNIX_S`; verify scenarios "Time in 1970", "After the 2036 rollover" [L1]
+- [x] 4.3 Implement the sans-IO SNTP schedule (backoff 30→300 s, 3600 s refresh, kiss-o'-death wait, disabled when the server is empty), the clock status, and the `clock_jump` warning above 60 s; verify scenarios "Server unreachable", "First valid reply", "Temporary limit before the first sync" (with a `Charger`), "Clock steps forward during a temporary limit" [L1]
+- [x] 4.4 Add a proptest feeding arbitrary datagrams (≤ 1500 bytes) to `parse_reply`; verify scenario "Arbitrary datagram" with ≥ 10 000 cases [L1]
 
 ## 5. Integration with the charger
 

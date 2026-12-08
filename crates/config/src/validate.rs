@@ -1,0 +1,173 @@
+//! Absolute validity ranges (design D3). Used on write and on read: a record whose values
+//! fail here is unreadable. Relative checks (a user limit against the installer maximum)
+//! are not made here: the charger clamps (review item 4).
+use core::ops::RangeInclusive;
+
+use evse_core::charger::{Mode, UserSettings, MIN_LIMIT_MA, TEMPORARY_MAX_S, TEMPORARY_MIN_S};
+
+use crate::error::FieldError;
+use crate::record::{Installer, PinRecord, SystemConfig};
+use crate::secret::Secret;
+
+pub const INSTALLER_MAX_MA_RANGE: RangeInclusive<u32> = MIN_LIMIT_MA..=80_000;
+pub const VOLTAGE_MV_RANGE: RangeInclusive<u32> = 100_000..=260_000;
+/// 2026-01-01T00:00:00Z: no stored or sampled time may precede it.
+pub const BUILD_FLOOR_UNIX_S: u64 = 1_767_225_600;
+
+const PIN_ITERATIONS: RangeInclusive<u32> = 1_000..=1_000_000;
+
+fn range_u32(field: &'static str, v: u32, r: &RangeInclusive<u32>) -> Result<(), FieldError> {
+    if r.contains(&v) {
+        Ok(())
+    } else {
+        Err(FieldError::range(
+            field,
+            u64::from(*r.start()),
+            u64::from(*r.end()),
+        ))
+    }
+}
+
+pub fn validate_installer_max(max_current_ma: u32) -> Result<Installer, FieldError> {
+    range_u32("max_current_ma", max_current_ma, &INSTALLER_MAX_MA_RANGE)?;
+    Ok(Installer { max_current_ma })
+}
+
+pub fn validate_nominal_voltage(nominal_voltage_mv: u32) -> Result<u32, FieldError> {
+    range_u32("nominal_voltage_mv", nominal_voltage_mv, &VOLTAGE_MV_RANGE)?;
+    Ok(nominal_voltage_mv)
+}
+
+/// Mode is always valid; limits use the J1772 minimum and the installer ceiling as
+/// absolute bounds.
+pub fn validate_user(s: &UserSettings) -> Result<(), FieldError> {
+    let _: Mode = s.mode;
+    range_u32("permanent_ma", s.permanent_ma, &INSTALLER_MAX_MA_RANGE)?;
+    if let Some(t) = s.temporary {
+        range_u32("temporary_limit_ma", t.limit_ma, &INSTALLER_MAX_MA_RANGE)?;
+        if t.set_at_unix_s < BUILD_FLOOR_UNIX_S {
+            return Err(FieldError::range(
+                "temporary_set_at_unix_s",
+                BUILD_FLOOR_UNIX_S,
+                u64::MAX,
+            ));
+        }
+        let ok = t
+            .until_unix_s
+            .checked_sub(t.set_at_unix_s)
+            .is_some_and(|d| {
+                (u64::from(TEMPORARY_MIN_S)..=u64::from(TEMPORARY_MAX_S)).contains(&d)
+            });
+        if !ok {
+            return Err(FieldError::range(
+                "temporary_duration_s",
+                u64::from(TEMPORARY_MIN_S),
+                u64::from(TEMPORARY_MAX_S),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_pin_record(p: &PinRecord) -> Result<(), FieldError> {
+    if p.alg != 1 {
+        return Err(FieldError::range("pin_alg", 1, 1));
+    }
+    range_u32("pin_iterations", p.iterations, &PIN_ITERATIONS)
+}
+
+/// Unvalidated system settings as submitted by a client.
+#[derive(Clone, Copy)]
+pub struct SystemInput<'a> {
+    pub nominal_voltage_mv: u32,
+    pub hostname: &'a str,
+    pub wifi_ssid: &'a str,
+    pub wifi_psk: &'a str,
+    pub sntp_server: &'a str,
+}
+
+pub fn validate_system(i: &SystemInput<'_>) -> Result<SystemConfig, FieldError> {
+    validate_nominal_voltage(i.nominal_voltage_mv)?;
+    check_hostname(i.hostname)?;
+    if i.wifi_ssid.len() > 32 {
+        return Err(FieldError::length("wifi_ssid", 0, 32));
+    }
+    check_psk(i.wifi_psk)?;
+    check_sntp_server(i.sntp_server)?;
+    // Lengths were checked above, so the conversions cannot fail.
+    let fit = |f: &'static str, max: usize| FieldError::length(f, 0, max);
+    Ok(SystemConfig {
+        nominal_voltage_mv: i.nominal_voltage_mv,
+        hostname: i.hostname.try_into().map_err(|_| fit("hostname", 32))?,
+        wifi_ssid: i.wifi_ssid.try_into().map_err(|_| fit("wifi_ssid", 32))?,
+        wifi_psk: Secret::from_bytes(i.wifi_psk.as_bytes()).ok_or(fit("wifi_psk", 63))?,
+        sntp_server: i
+            .sntp_server
+            .try_into()
+            .map_err(|_| fit("sntp_server", 64))?,
+    })
+}
+
+fn is_label(s: &str, lowercase_only: bool) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 63
+        && b[0] != b'-'
+        && b[b.len() - 1] != b'-'
+        && b.iter().all(|&c| {
+            c.is_ascii_digit()
+                || c == b'-'
+                || c.is_ascii_lowercase()
+                || (!lowercase_only && c.is_ascii_uppercase())
+        })
+}
+
+fn check_hostname(h: &str) -> Result<(), FieldError> {
+    if h.is_empty() || h.len() > 32 {
+        return Err(FieldError::length("hostname", 1, 32));
+    }
+    if is_label(h, true) {
+        Ok(())
+    } else {
+        Err(FieldError::format(
+            "hostname",
+            "lowercase letters, digits and '-', no leading or trailing '-', no dots",
+        ))
+    }
+}
+
+fn check_psk(p: &str) -> Result<(), FieldError> {
+    if !p.is_empty() && !(8..=63).contains(&p.len()) {
+        return Err(FieldError::length("wifi_psk", 8, 63));
+    }
+    if p.bytes().all(|c| (0x20..=0x7e).contains(&c)) {
+        Ok(())
+    } else {
+        Err(FieldError::format("wifi_psk", "printable ASCII"))
+    }
+}
+
+fn check_sntp_server(s: &str) -> Result<(), FieldError> {
+    if s.len() > 64 {
+        return Err(FieldError::length("sntp_server", 0, 64));
+    }
+    if s.is_empty() {
+        return Ok(()); // SNTP disabled
+    }
+    let bad = || FieldError::format("sntp_server", "host name or IPv4 address, no trailing dot");
+    if s.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
+        let mut parts = 0;
+        for p in s.split('.') {
+            parts += 1;
+            if p.is_empty() || p.len() > 3 || p.parse::<u16>().map_or(true, |n| n > 255) {
+                return Err(bad());
+            }
+        }
+        return if parts == 4 { Ok(()) } else { Err(bad()) };
+    }
+    if s.split('.').all(|l| is_label(l, false)) {
+        Ok(())
+    } else {
+        Err(bad())
+    }
+}

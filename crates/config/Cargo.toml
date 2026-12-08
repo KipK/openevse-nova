@@ -1,0 +1,21 @@
+[package]
+name = "config"
+version = "0.1.0"
+edition = "2021"
+description = "Nova persisted configuration: records, codec, validation, wall clock (no_std, no alloc)"
+license = "GPL-3.0-only"
+
+[dependencies]
+# Settings and charger-config types the records convert to and from.
+evse-core = { path = "../evse-core" }
+# `LinkConfig` (heartbeat stays at its default, design D3).
+rapi = { path = "../rapi" }
+# Derive for the persisted DTOs; no std, no alloc.
+serde = { version = "1", default-features = false, features = ["derive"] }
+# Compact, stable 1.x wire format for the record payloads; no std, no alloc, no heapless feature.
+postcard = { version = "1", default-features = false }
+# Bounded strings and vectors (records are at most 256 bytes); already used by `rapi`.
+heapless = { version = "0.8", features = ["serde"] }
+
+[dev-dependencies]
+proptest = "1"
