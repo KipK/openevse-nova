@@ -83,7 +83,7 @@
     - Example: running 16000 unsaved, stored 32000, PUT 24000 is an increase against 16000, so a failed write refuses it and never raises the running current unstored (case C).
   - **Retry writer.** While `saved = false`, `m1-config` retries the installer write of its accepted value. `stage_installer` replaces a queued retry; one flash writer processes writes in order, so a later PUT supersedes a pending retry.
     - Case A (PUT 16000 fails, then PUT 20000 is stored) ends with 20000 stored and running: the retry of 16000 is either replaced, or written (or failed) before 20000, including when it is already in flight as the PUT is staged.
-    - A retry's completion carries no ticket. Its success sets `saved` in the manager; the applier submits nothing for it (the value already runs).
+    - A retry's completion carries no ticket. The applier ignores every ticket-less completion: it never adopts `InstallerStored { ticket: None }` nor `InstallerUnsaved { ticket: None }` (the retried value already runs; its success sets `saved` in the manager).
   - **One verdict** (config safety review, 2026-12-08). The applier does not re-compare the write result against a copy of its own: it adopts the manager's `Completion` whose `InstallerTicket` matches the job its PUT staged. A completion without a ticket is a retry's and is never taken as a PUT's result (repro: a decrease fails, its retry is in flight, a later PUT is staged; the retry's completion arrives first). `InstallerStored` → accepted, saved; `InstallerUnsaved` → accepted, unsaved decrease; `InstallerRefused` → 503 `storage_error`. The wait for the completion has no timeout: every staged job ends with exactly one completion, through the flash writer's result or a report (a factory reset dropping a queued job refuses it). Staging while the previous installer job is pending is refused (`Busy`); the lock makes that unreachable. At boot the applier is seeded from the manager's accepted installer maximum.
   - **Single submit path.** `poll_submit()` returns `accepted` (gen, max, `commission_pending`) only when nothing is in flight and `applied_gen < accepted.gen`. `confirmed(gen)` records the reply. An unsaved decrease goes through the same path, so nothing overtakes an older value in flight (case B). Core 1 processes messages in order, and the applier waits for each reply however long it takes.
   - **Commissioning flag.** `commission_pending` is set when a PUT's verdict is `InstallerStored { commissioning: true }` (the manager decides commissioning when the write starts) and cleared only when an apply carrying it is confirmed. Until then every submission carries it, and core 1 runs `set_installer_max(max)` then `SetPermanentLimit(max)` for that submission's max. A commissioning PUT that got 504 and was superseded before core 1 applied it still sets the user limit.
@@ -92,10 +92,11 @@
   - `system` applies at restart. `wifi_psk` absent means keep, `""` means clear, a string means set.
 - **Factory reset** (review follow-up), run by `api::reset` as a state machine:
   1. Check `current_pin`; it counts toward the lockout.
-  2. Submit `Pause`, a no-op when already paused or Off.
+  2. Submit `SetMode(Off)` (coordinator decision 2026-12-08), a no-op when already Off.
   3. Wait ≤ 10000 ms until the state shows the controller not charging (paused, disconnected, disabled or fault) or the link down. While the link is down nothing can be sent, and Nova restarts with a closed gate anyway.
-  4. On timeout: 503 `pause_not_confirmed`, nothing erased.
-  5. Otherwise: 202, erases in the `m1-config` D8 order, restart.
+  4. On timeout: 503 `pause_not_confirmed`, nothing erased; mode Off stays set (and is stored like any user change).
+  5. Otherwise: 202, `factory_reset()`: the manager stores mode Off, then erases in the `m1-config` D8 order; restart once `reset_complete()`.
+  - While `is_resetting()`, every settings source is refused: HTTP user commands answer 503 `busy`, and MQTT, HA, the front-button resume and any scheduler are refused the same way, so nothing can resume a charge or change settings before the restart. A stalled reset shows the warning `reset_stalled` (`m1-config` D8).
 
 ### D4. Errors
 Body: `{"error": {"code": "<snake_case>", ...params}}`. There is no human message, so the UI localises FR/EN from the code.

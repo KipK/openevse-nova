@@ -1397,3 +1397,55 @@ fn scenario_reset_interrupted_after_mode_off_is_stored() {
     n.advance(70_000);
     assert_eq!(n.h.ch.state(n.now()).requested, ControllerTarget::Pause);
 }
+
+/// Second safety pass item 2: a change to Off never queues behind credentials, system or
+/// installer-retry writes; it is the next operation once the one in flight completes.
+#[test]
+fn an_off_jumps_queued_credentials_system_and_installer_retry_writes() {
+    let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+    n.advance(1_000);
+    n.failing.insert(RecordKey::Installer as u8);
+    n.stage_installer(16_000);
+    n.failing.clear();
+    // A system write starts before the installer retry is due.
+    let t0 = n.now();
+    n.m.stage_system(validate_system(&system_input("")).unwrap())
+        .unwrap();
+    let in_flight = run(&mut n.m, t0);
+    assert_eq!(in_flight.key(), RecordKey::System);
+    // While it runs: the retry becomes due, a PIN change is staged, the user switches Off.
+    let t1 = t0 + RETRY_MS;
+    n.h.advance(RETRY_MS);
+    n.m.stage_credentials(pin(9)).unwrap();
+    n.h.command(Command::SetMode(Mode::Off)).unwrap();
+    n.observe();
+    n.m.done(t1, RecordKey::System, true);
+    let Op::Write { key, bytes } = run(&mut n.m, t1) else {
+        panic!("a write")
+    };
+    assert_eq!(key, RecordKey::User);
+    assert!(stored_mode_off(&bytes));
+}
+
+/// Charge-control D7: a restored boost is dropped at boot; the record without it is
+/// stored 30000 ms later (a change of limits only).
+#[test]
+fn a_dropped_restored_boost_is_stored_without_it() {
+    let boost = Some((32_000, BUILD_S, BUILD_S + 3_600));
+    let mut flash = commissioned(32_000, 16_000);
+    flash.insert(1, user_bytes(false, 16_000, boost));
+    let mut n = Nova::boot(flash, FakeController::idle_v9());
+    assert_eq!(n.settings().temporary, None);
+    n.advance(29_900);
+    assert_eq!(
+        n.stored(RecordKey::User),
+        Some(&user_bytes(false, 16_000, boost))
+    );
+    n.advance(200);
+    assert_eq!(
+        n.stored(RecordKey::User),
+        Some(&user_bytes(false, 16_000, None))
+    );
+}
+
+const BUILD_S: u64 = 1_767_225_600;

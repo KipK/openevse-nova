@@ -658,8 +658,8 @@ impl ConfigManager {
     // ---- flash writer loop ----
 
     /// The next step, if one is due. Reports first; then, when nothing is in flight, by
-    /// priority: reset steps, installer, credentials, system, user settings (rate-limited
-    /// by class).
+    /// priority: reset steps, a change to Off, installer, credentials, system, other user
+    /// settings (rate-limited by class).
     pub fn poll_write(&mut self, now_ms: u64) -> Option<Step> {
         if let Some(c) = self.reports.pop_front() {
             return Some(Step::Report(c));
@@ -758,6 +758,15 @@ impl ConfigManager {
             }
             let key = *RESET_ORDER.get(r.next)?;
             return Some(Ok((InFlight::Erase(key), Op::Erase { key })));
+        }
+        // A due change to Off goes before every other job, so at most the operation in
+        // flight delays it (design D6). Commissioning needs no exception: an Off stored
+        // between its halves keeps the commissioning limits, and a cut there leaves fresh.
+        if let Some(off) = self.user.pending().filter(|v| v.mode == Mode::Off) {
+            let due = self.user.due_ms().is_some_and(|t| t <= now_ms);
+            if due && self.user.mode_changed(&off) {
+                return self.user_op(now_ms, off, None).map(Ok);
+            }
         }
         if let Some(job) = self.installer.job.filter(|j| j.not_before_ms <= now_ms) {
             return self.installer_op(now_ms, job);
