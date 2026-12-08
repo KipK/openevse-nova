@@ -1,28 +1,39 @@
 //! Spec `config` "Restarts never raise settings", scenario "Random power cuts" (task 5.1).
 //!
-//! Random commands, installer changes, clock samples, credentials, factory resets, write
-//! failures and power cuts at any write or erase. A cut drops every pending write; the
-//! operation in flight completes, is dropped, or is torn (a violation of the backend
-//! contract, which the CRC must turn into "unreadable"). After each cut a new manager and
-//! `Charger` boot from the flash, and the result is checked against an oracle that parses
-//! the flash with its own v1 decoder (`common` CRC, own varints, own D3 ranges and D4
-//! table), never with the crate's.
+//! Random commands, installer, system and credentials changes, clock samples, factory
+//! resets, write failures and power cuts. The simulated flash writer is lazy: it runs at
+//! most `n` operations per `Flush`/`Advance` and leaves the next one started, so a
+//! `PowerCut` hits the operation actually in flight, which completes, is dropped, or is
+//! torn (a violation of the backend contract that the CRC must turn into "unreadable").
+//! After each cut a new manager and `Charger` boot from the flash.
+//!
+//! Oracles never use the crate's decoder: an own v1 parser (`common` CRC, own varints, own
+//! D3 ranges and D4 table) checks every boot, every operation when it starts, and the
+//! flash after every step. A coverage table asserts that cuts hit every kind of operation
+//! with every in-flight outcome.
 mod common;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::crc32;
-use config::{Completion, ConfigManager, Credentials, Op, PinRecord, PinStatus, RecordKey};
+use config::{
+    validate_system, Completion, ConfigManager, Credentials, Op, PinRecord, PinStatus, RecordKey,
+    Step, SystemInput,
+};
 use evse_core::charger::{Charger, Command, Mode, TemporarySetting, UserSettings};
 use evse_core::constraints::Gate;
 use proptest::prelude::*;
+use proptest::test_runner::{Config, TestRunner};
 
 const BUILD_S: u64 = 1_767_225_600;
+const CASES: u32 = 5_000;
+const HOSTS: [&str; 3] = ["garage", "barn", "shed"];
 
 type Flash = BTreeMap<u8, Vec<u8>>;
 
-#[derive(Clone, Copy, Debug)]
-enum InFlight {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Outcome {
     Completes,
     Dropped,
     Torn,
@@ -35,12 +46,16 @@ enum Action {
     Temporary(u32, u32),
     ClearTemporary,
     Installer(u32),
+    System(usize),
     Clock(u64),
-    Pin,
+    Pin(u8),
     FactoryReset,
     Fail(u8),
-    Advance(u64),
-    PowerCut(InFlight),
+    /// Run at most this many flash operations.
+    Flush(usize),
+    /// Advance time, running at most this many flash operations.
+    Advance(u64, usize),
+    PowerCut(Outcome),
 }
 
 fn action() -> impl Strategy<Value = Action> {
@@ -50,15 +65,17 @@ fn action() -> impl Strategy<Value = Action> {
         2 => (6_000u32..=40_000, 30u32..=4_000).prop_map(|(l, d)| Action::Temporary(l, d)),
         1 => Just(Action::ClearTemporary),
         3 => prop_oneof![0u32..=90_000, 6_000u32..=40_000].prop_map(Action::Installer),
+        2 => (0..HOSTS.len()).prop_map(Action::System),
         1 => (0u64..=100_000).prop_map(|s| Action::Clock(BUILD_S + s)),
-        1 => Just(Action::Pin),
-        1 => Just(Action::FactoryReset),
+        2 => (1u8..=3).prop_map(Action::Pin),
+        2 => Just(Action::FactoryReset),
         2 => (0u8..32).prop_map(Action::Fail),
-        5 => (0u64..=35_000).prop_map(Action::Advance),
-        3 => prop_oneof![
-            Just(InFlight::Completes),
-            Just(InFlight::Dropped),
-            Just(InFlight::Torn)
+        4 => (0usize..=3).prop_map(Action::Flush),
+        4 => (0u64..=35_000, 0usize..=8).prop_map(|(ms, n)| Action::Advance(ms, n)),
+        4 => prop_oneof![
+            Just(Outcome::Completes),
+            Just(Outcome::Dropped),
+            Just(Outcome::Torn)
         ]
         .prop_map(Action::PowerCut),
     ]
@@ -100,87 +117,149 @@ fn limit_ok(ma: u64) -> bool {
     (6_000..=80_000).contains(&ma)
 }
 
-fn parse_installer(flash: &Flash) -> Parsed<u32> {
-    let Some(bytes) = flash.get(&2) else {
-        return Parsed::Absent;
-    };
-    let mut p = match payload(2, bytes) {
-        Some(p) => p,
-        None => return Parsed::Unreadable,
-    };
-    match take_varint(&mut p) {
-        Some(ma) if p.is_empty() && limit_ok(ma) => Parsed::Valid(ma as u32),
-        _ => Parsed::Unreadable,
+fn parse<T>(flash: &Flash, key: u8, f: impl Fn(&[u8]) -> Option<T>) -> Parsed<T> {
+    match flash.get(&key) {
+        None => Parsed::Absent,
+        Some(bytes) => f(bytes).map_or(Parsed::Unreadable, Parsed::Valid),
     }
 }
 
-fn parse_user(flash: &Flash) -> Parsed<UserSettings> {
-    let Some(bytes) = flash.get(&1) else {
-        return Parsed::Absent;
+fn installer_value(bytes: &[u8]) -> Option<u32> {
+    let mut p = payload(2, bytes)?;
+    let ma = take_varint(&mut p).filter(|ma| limit_ok(*ma))?;
+    p.is_empty().then_some(ma as u32)
+}
+
+fn user_value(bytes: &[u8]) -> Option<UserSettings> {
+    let mut p = payload(1, bytes)?;
+    let mode = match take_varint(&mut p)? {
+        0 => Mode::Normal,
+        1 => Mode::Off,
+        _ => return None,
     };
-    let parsed = (|| {
-        let mut p = payload(1, bytes)?;
-        let mode = match take_varint(&mut p)? {
-            0 => Mode::Normal,
-            1 => Mode::Off,
-            _ => return None,
-        };
-        let permanent = take_varint(&mut p).filter(|ma| limit_ok(*ma))?;
-        let (&tag, rest) = p.split_first()?;
-        p = rest;
-        let temporary = match tag {
-            0 => None,
-            1 => {
-                let limit = take_varint(&mut p).filter(|ma| limit_ok(*ma))?;
-                let set_at = take_varint(&mut p).filter(|s| *s >= BUILD_S)?;
-                let until = take_varint(&mut p)?;
-                let d = until.checked_sub(set_at)?;
-                if !(60..=86_400).contains(&d) {
-                    return None;
-                }
-                Some(TemporarySetting {
-                    limit_ma: limit as u32,
-                    set_at_unix_s: set_at,
-                    until_unix_s: until,
-                })
+    let permanent = take_varint(&mut p).filter(|ma| limit_ok(*ma))?;
+    let (&tag, rest) = p.split_first()?;
+    p = rest;
+    let temporary = match tag {
+        0 => None,
+        1 => {
+            let limit = take_varint(&mut p).filter(|ma| limit_ok(*ma))?;
+            let set_at = take_varint(&mut p).filter(|s| *s >= BUILD_S)?;
+            let until = take_varint(&mut p)?;
+            let d = until.checked_sub(set_at)?;
+            if !(60..=86_400).contains(&d) {
+                return None;
             }
-            _ => return None,
-        };
-        p.is_empty().then_some(UserSettings {
-            mode,
-            permanent_ma: permanent as u32,
-            temporary,
-        })
-    })();
-    parsed.map_or(Parsed::Unreadable, Parsed::Valid)
+            Some(TemporarySetting {
+                limit_ma: limit as u32,
+                set_at_unix_s: set_at,
+                until_unix_s: until,
+            })
+        }
+        _ => return None,
+    };
+    p.is_empty().then_some(UserSettings {
+        mode,
+        permanent_ma: permanent as u32,
+        temporary,
+    })
 }
 
-fn parse_credentials(flash: &Flash) -> Parsed<()> {
-    let Some(bytes) = flash.get(&4) else {
-        return Parsed::Absent;
-    };
-    let ok = payload(4, bytes).is_some_and(|p| {
-        let Some((&alg, mut rest)) = p.split_first() else {
-            return false;
-        };
-        let it = take_varint(&mut rest);
-        alg == 1 && it.is_some_and(|i| (1_000..=1_000_000).contains(&i)) && rest.len() == 48
-    });
-    if ok {
-        Parsed::Valid(())
-    } else {
-        Parsed::Unreadable
-    }
+/// The hostname (second field) of a system record.
+fn system_hostname(bytes: &[u8]) -> Option<String> {
+    let mut p = payload(3, bytes)?;
+    take_varint(&mut p)?;
+    let len = usize::try_from(take_varint(&mut p)?).ok()?;
+    let host = p.get(..len)?;
+    String::from_utf8(host.to_vec()).ok()
+}
+
+fn credentials_valid(bytes: &[u8]) -> Option<()> {
+    let (&alg, mut rest) = payload(4, bytes)?.split_first()?;
+    let it = take_varint(&mut rest)?;
+    (alg == 1 && (1_000..=1_000_000).contains(&it) && rest.len() == 48).then_some(())
 }
 
 fn clamp(ma: u32, max_ma: u32) -> u32 {
     ma.clamp(6_000, max_ma.max(6_000))
 }
 
-/// What a boot from `flash` must give (design D4, then the charger clamp).
-fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64) {
-    let installer = parse_installer(flash);
-    let user = parse_user(flash);
+/// Flash invariant after every step: an installer record never exists without a
+/// credentials record (commissioning needs a claim; a reset erases credentials last).
+fn check_flash(flash: &Flash) {
+    let commissioned_unclaimed = flash.contains_key(&2) && !flash.contains_key(&4);
+    assert!(
+        !commissioned_unclaimed,
+        "installer without credentials: {flash:?}"
+    );
+}
+
+// ---- system under test ----
+
+/// Values the oracle accepts in flash, gathered from what the manager reported or what
+/// Nova staged and observed.
+#[derive(Default)]
+struct Allowed {
+    /// Installer maxima that completed as `InstallerStored` (or were there at start).
+    installer_stored: BTreeSet<u32>,
+    /// Installer maxima staged and accepted for staging.
+    installer_staged: BTreeSet<u32>,
+    /// Live charger settings observed by the manager.
+    settings_seen: Vec<UserSettings>,
+    /// User records written so far (or there at start): limits a mode-only write keeps.
+    users_written: Vec<UserSettings>,
+    hosts: BTreeSet<String>,
+}
+
+struct Sim {
+    flash: Flash,
+    m: ConfigManager,
+    ch: Charger,
+    now: u64,
+    failing: BTreeSet<u8>,
+    in_flight: Option<Op>,
+    /// The operation in flight is the Off write of a factory reset.
+    in_flight_reset_off: bool,
+    /// A factory reset stored its Off user record.
+    reset_off_done: bool,
+}
+
+fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
+    let keys: Vec<(RecordKey, &[u8])> = flash
+        .iter()
+        .filter_map(|(k, b)| Some((RecordKey::from_u8(*k)?, b.as_slice())))
+        .collect();
+    let m = ConfigManager::load(&keys, [0; 3]);
+    let mut ch = Charger::new(m.charger_config(), m.boot_settings());
+    ch.handle_tick(now);
+    check_boot(&flash, &m, &ch, now, allowed);
+    if let Parsed::Valid(u) = parse(&flash, 1, user_value) {
+        allowed.users_written.push(u);
+    }
+    Sim {
+        flash,
+        m,
+        ch,
+        now,
+        failing: BTreeSet::new(),
+        in_flight: None,
+        in_flight_reset_off: false,
+        reset_off_done: false,
+    }
+}
+
+/// What a boot from `flash` must give (design D4, then the charger clamp); the stored
+/// installer value must be one that completed as stored, or was written by a cut.
+fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64, allowed: &Allowed) {
+    check_flash(flash);
+    let installer = parse(flash, 2, installer_value);
+    let user = parse(flash, 1, user_value);
+    if let Parsed::Valid(ma) = installer {
+        assert!(
+            allowed.installer_stored.contains(&ma),
+            "stored installer {ma} never completed"
+        );
+    }
     let max_ma = match installer {
         Parsed::Valid(ma) => ma,
         _ => 0,
@@ -218,208 +297,393 @@ fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64) {
         assert!(st.closed.contains(Gate::InstallerConfigInvalid));
     }
     let present = installer != Parsed::Absent;
-    let pin = match (parse_credentials(flash), present) {
+    let pin = match (parse(flash, 4, credentials_valid), present) {
         (Parsed::Valid(()), _) => PinStatus::Claimed,
         (Parsed::Absent, false) => PinStatus::Unclaimed,
         _ => PinStatus::RecoveryRequired,
     };
     assert_eq!(m.pin_status(), pin);
     assert_eq!(m.is_commissioned(), present);
-    assert!(
-        !(present && pin == PinStatus::Unclaimed),
-        "commissioned and unclaimed"
-    );
+    match parse(flash, 3, system_hostname) {
+        Parsed::Valid(h) => {
+            assert!(allowed.hosts.contains(&h), "host {h}");
+            assert_eq!(m.system().hostname.as_str(), h);
+        }
+        _ => assert_eq!(m.system().hostname.as_str(), "nova-000000"),
+    }
 }
 
-// ---- system under test ----
-
-struct Sim {
-    flash: Flash,
-    m: ConfigManager,
-    ch: Charger,
-    now: u64,
-    failing: BTreeSet<u8>,
-}
-
-fn boot(flash: Flash, now: u64) -> Sim {
-    let keys: Vec<(RecordKey, &[u8])> = flash
-        .iter()
-        .filter_map(|(k, b)| Some((RecordKey::from_u8(*k)?, b.as_slice())))
-        .collect();
-    let m = ConfigManager::load(&keys, [0; 3]);
-    let mut ch = Charger::new(m.charger_config(), m.boot_settings());
-    ch.handle_tick(now);
-    check_boot(&flash, &m, &ch, now);
-    Sim {
-        flash,
-        m,
-        ch,
-        now,
-        failing: BTreeSet::new(),
+fn op_kind(op: &Op) -> &'static str {
+    match op {
+        Op::Write { key, .. } => match key {
+            RecordKey::User => "write user",
+            RecordKey::Installer => "write installer",
+            RecordKey::System => "write system",
+            RecordKey::Credentials => "write credentials",
+        },
+        Op::Erase { key } => match key {
+            RecordKey::User => "erase user",
+            RecordKey::Installer => "erase installer",
+            RecordKey::System => "erase system",
+            RecordKey::Credentials => "erase credentials",
+        },
     }
 }
 
 impl Sim {
-    fn write(&mut self, op: &Op, torn: bool) {
+    fn apply_to_flash(&mut self, op: &Op, torn: bool) {
+        let key = op.key() as u8;
         match op {
-            Op::Write { key, bytes } => {
+            Op::Write { bytes, .. } => {
                 let mut b = bytes.to_vec();
                 if torn {
                     b.truncate(b.len() / 2 + 1);
                 }
-                self.flash.insert(*key as u8, b);
+                self.flash.insert(key, b);
             }
-            Op::Erase { key } => {
-                self.flash.remove(&(*key as u8));
+            Op::Erase { .. } if torn => {
+                if let Some(b) = self.flash.get_mut(&key) {
+                    b.truncate(b.len() / 2);
+                }
+            }
+            Op::Erase { .. } => {
+                self.flash.remove(&key);
             }
         }
     }
 
-    fn apply(&mut self, c: Completion) {
+    /// The installer applier (`m1-api-v1` D3) and the oracle's record of verdicts.
+    fn deliver(&mut self, c: Completion, allowed: &mut Allowed) {
         match c {
             Completion::InstallerStored {
                 max_ma,
                 commissioning,
                 ..
             } => {
+                allowed.installer_stored.insert(max_ma);
                 self.ch.set_installer_max(self.now, max_ma);
                 if commissioning {
                     let cmd = Command::SetPermanentLimit { limit_ma: max_ma };
                     assert!(self.ch.command(self.now, cmd).is_ok());
                 }
             }
-            Completion::InstallerUnsaved { max_ma } => self.ch.set_installer_max(self.now, max_ma),
+            Completion::InstallerUnsaved { max_ma, .. } => {
+                self.ch.set_installer_max(self.now, max_ma)
+            }
             _ => {}
         }
     }
 
-    fn observe(&mut self) {
+    fn observe(&mut self, allowed: &mut Allowed) {
         let s = self.ch.state(self.now).settings;
+        if !allowed.settings_seen.contains(&s) {
+            allowed.settings_seen.push(s);
+        }
         self.m.observe_settings(self.now, &s);
     }
 
-    /// The flash writer; returns true when a factory reset completed (Nova restarts).
-    fn flush(&mut self) -> bool {
-        self.observe();
-        while let Some(op) = self.m.poll_write(self.now) {
+    /// Oracle on an operation when it starts.
+    fn check_started(&self, op: &Op, allowed: &Allowed) {
+        let Op::Write { key, bytes } = op else {
+            assert!(self.m.is_resetting(), "erase outside a reset");
+            return;
+        };
+        match key {
+            RecordKey::Installer => {
+                let ma = installer_value(bytes).expect("valid installer record");
+                assert!(allowed.installer_staged.contains(&ma), "{ma} never staged");
+            }
+            RecordKey::User => {
+                let u = user_value(bytes).expect("valid user record");
+                let seen_mode = allowed.settings_seen.iter().any(|s| s.mode == u.mode);
+                let live = allowed.settings_seen.contains(&u);
+                let kept_limits = seen_mode
+                    && allowed
+                        .users_written
+                        .iter()
+                        .any(|w| w.permanent_ma == u.permanent_ma && w.temporary == u.temporary);
+                let commissioning = seen_mode
+                    && u.temporary.is_none()
+                    && allowed.installer_staged.contains(&u.permanent_ma);
+                let reset_off = u.mode == Mode::Off
+                    && self.m.is_resetting()
+                    && allowed
+                        .settings_seen
+                        .iter()
+                        .any(|s| s.permanent_ma == u.permanent_ma && s.temporary == u.temporary);
+                assert!(
+                    live || kept_limits || commissioning || reset_off,
+                    "user record {u:?} invented"
+                );
+            }
+            RecordKey::System => {
+                let h = system_hostname(bytes).expect("valid system record");
+                assert!(allowed.hosts.contains(&h));
+            }
+            RecordKey::Credentials => {
+                assert!(credentials_valid(bytes).is_some());
+            }
+        }
+    }
+
+    /// The lazy flash writer: completes at most `budget` operations and leaves the next
+    /// one started. Returns true when a factory reset completed (Nova restarts).
+    fn write(&mut self, mut budget: usize, allowed: &mut Allowed) -> bool {
+        self.observe(allowed);
+        loop {
+            if self.in_flight.is_none() {
+                match self.m.poll_write(self.now) {
+                    None => break,
+                    Some(Step::Report(c)) => {
+                        self.deliver(c, allowed);
+                        continue;
+                    }
+                    Some(Step::Run(op)) => {
+                        self.check_started(&op, allowed);
+                        self.in_flight_reset_off = self.m.is_resetting()
+                            && op.key() == RecordKey::User
+                            && matches!(op, Op::Write { .. });
+                        self.in_flight = Some(op);
+                    }
+                }
+            }
+            if budget == 0 {
+                break;
+            }
+            budget -= 1;
+            let Some(op) = self.in_flight.take() else {
+                break;
+            };
             let ok = !self.failing.contains(&(op.key() as u8));
             if ok {
-                self.write(&op, false);
+                self.apply_to_flash(&op, false);
+                if let Op::Write {
+                    key: RecordKey::User,
+                    bytes,
+                } = &op
+                {
+                    allowed.users_written.extend(user_value(bytes));
+                    self.reset_off_done |= self.in_flight_reset_off;
+                }
             }
+            check_flash(&self.flash);
             if let Some(c) = self.m.done(self.now, op.key(), ok) {
-                self.apply(c);
+                self.deliver(c, allowed);
             }
-            self.observe();
+            self.observe(allowed);
         }
+        check_flash(&self.flash);
+        assert!(!(self.m.is_commissioned() && self.m.pin_status() == PinStatus::Unclaimed));
         self.m.reset_complete()
     }
 
-    fn advance(&mut self, ms: u64) -> bool {
+    fn advance(&mut self, ms: u64, mut budget: usize, allowed: &mut Allowed) -> bool {
         let end = self.now + ms;
         while self.now < end {
             self.now = (self.now + 500).min(end);
             self.ch.handle_tick(self.now);
-            if self.flush() {
+            let used = budget.min(1);
+            budget -= used;
+            if self.write(used, allowed) {
                 return true;
             }
         }
-        false
+        self.write(0, allowed)
     }
 
-    fn power_cut(mut self, in_flight: InFlight) -> Sim {
-        self.observe();
-        if let Some(op) = self.m.poll_write(self.now) {
-            match in_flight {
-                InFlight::Completes => self.write(&op, false),
-                InFlight::Dropped => {}
-                InFlight::Torn => self.write(&op, true),
+    /// Power cut: the operation in flight (or the one about to start) completes, is
+    /// dropped or is torn; everything else pending is lost. Returns the cut operation.
+    fn power_cut(mut self, outcome: Outcome, allowed: &mut Allowed) -> (Sim, Option<Op>) {
+        if self.in_flight.is_none() {
+            self.write(0, allowed);
+        }
+        let cut = self.in_flight.take();
+        let mut off_done = self.reset_off_done;
+        if let Some(op) = &cut {
+            off_done |= outcome == Outcome::Completes && self.in_flight_reset_off;
+            match outcome {
+                Outcome::Completes => {
+                    self.apply_to_flash(op, false);
+                    if let Op::Write { key, bytes } = op {
+                        match key {
+                            RecordKey::Installer => {
+                                allowed.installer_stored.extend(installer_value(bytes))
+                            }
+                            RecordKey::User => allowed.users_written.extend(user_value(bytes)),
+                            _ => {}
+                        }
+                    }
+                }
+                Outcome::Dropped => {}
+                Outcome::Torn => self.apply_to_flash(op, true),
             }
         }
-        boot(self.flash, self.now)
+        let now = self.now;
+        let sim = boot(self.flash, now, allowed);
+        // Design D8: once the reset stored Off, a restart never runs Normal on a
+        // commissioned unit.
+        if off_done && sim.m.accepted_installer_max_ma() > 0 {
+            assert_eq!(
+                sim.ch.state(now).settings.mode,
+                Mode::Off,
+                "reset restarted Normal"
+            );
+        }
+        (sim, cut)
     }
 
     fn command(&mut self, cmd: Command) {
-        let _ = self.ch.command(self.now, cmd);
+        // Nova refuses user commands while a reset runs (design D8).
+        if !self.m.is_resetting() {
+            let _ = self.ch.command(self.now, cmd);
+        }
     }
 }
 
-fn pin() -> Credentials {
+fn pin(byte: u8) -> Credentials {
     Credentials {
         installer_pin: PinRecord {
             alg: 1,
             iterations: 10_000,
-            salt: [3; 16],
-            hash: [4; 32],
+            salt: [byte; 16],
+            hash: [byte; 32],
         },
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(5_000))]
+fn start_flash(start: u8) -> Flash {
+    let mut flash = Flash::new();
+    if start >= 1 {
+        flash.insert(4, common::credentials_bytes(1, 2));
+    }
+    if start >= 2 {
+        flash.insert(1, common::user_bytes(false, 16_000, None));
+        flash.insert(2, common::installer_bytes(32_000));
+    }
+    flash
+}
 
-    #[test]
-    fn scenario_random_power_cuts(
-        start in prop_oneof![Just(false), Just(true)],
-        actions in prop::collection::vec(action(), 1..40),
-    ) {
-        let mut flash = Flash::new();
-        if start {
-            flash.insert(1, common::user_bytes(false, 16_000, None));
-            flash.insert(2, common::installer_bytes(32_000));
-            flash.insert(4, common::credentials_bytes(1, 2));
-        }
-        let mut sim = boot(flash, 0);
-        for a in actions {
-            let restart = match a {
-                Action::Mode(off) => {
-                    sim.command(Command::SetMode(if off { Mode::Off } else { Mode::Normal }));
-                    sim.flush()
-                }
-                Action::Permanent(ma) => {
-                    sim.command(Command::SetPermanentLimit { limit_ma: ma });
-                    sim.flush()
-                }
-                Action::Temporary(ma, d) => {
-                    sim.command(Command::SetTemporaryLimit { limit_ma: ma, duration_s: d });
-                    sim.flush()
-                }
-                Action::ClearTemporary => {
-                    sim.command(Command::ClearTemporaryLimit);
-                    sim.flush()
-                }
-                Action::Installer(ma) => {
-                    let _ = sim.m.stage_installer(sim.now, ma);
-                    sim.flush()
-                }
-                Action::Clock(unix_s) => {
-                    sim.ch.set_wall_clock(sim.now, unix_s);
-                    sim.flush()
-                }
-                Action::Pin => {
-                    let _ = sim.m.stage_credentials(pin());
-                    sim.flush()
-                }
-                Action::FactoryReset => {
-                    sim.m.factory_reset(sim.now);
-                    sim.flush()
-                }
-                Action::Fail(mask) => {
-                    sim.failing = (1u8..=4).filter(|k| mask & (1 << k) != 0).collect();
-                    sim.flush()
-                }
-                Action::Advance(ms) => sim.advance(ms),
-                Action::PowerCut(in_flight) => {
-                    sim = sim.power_cut(in_flight);
-                    false
-                }
-            };
-            if restart {
-                // Factory reset done: the firmware restarts.
-                let now = sim.now;
-                sim = boot(sim.flash, now);
+type Coverage = BTreeMap<(&'static str, Outcome), u32>;
+
+fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
+    let mut allowed = Allowed::default();
+    allowed.installer_stored.insert(32_000);
+    allowed.installer_staged.insert(32_000);
+    let mut sim = boot(start_flash(start), 0, &mut allowed);
+    for a in actions {
+        let restart = match *a {
+            Action::Mode(off) => {
+                sim.command(Command::SetMode(if off { Mode::Off } else { Mode::Normal }));
+                sim.write(0, &mut allowed)
             }
+            Action::Permanent(ma) => {
+                sim.command(Command::SetPermanentLimit { limit_ma: ma });
+                sim.write(0, &mut allowed)
+            }
+            Action::Temporary(ma, d) => {
+                sim.command(Command::SetTemporaryLimit {
+                    limit_ma: ma,
+                    duration_s: d,
+                });
+                sim.write(0, &mut allowed)
+            }
+            Action::ClearTemporary => {
+                sim.command(Command::ClearTemporaryLimit);
+                sim.write(0, &mut allowed)
+            }
+            Action::Installer(ma) => {
+                if sim.m.stage_installer(sim.now, ma).is_ok() {
+                    allowed.installer_staged.insert(ma);
+                }
+                sim.write(0, &mut allowed)
+            }
+            Action::System(i) => {
+                let input = SystemInput {
+                    nominal_voltage_mv: 230_000,
+                    hostname: HOSTS[i],
+                    wifi_ssid: "",
+                    wifi_psk: "",
+                    sntp_server: "",
+                };
+                if let Ok(s) = validate_system(&input) {
+                    if sim.m.stage_system(s).is_ok() {
+                        allowed.hosts.insert(HOSTS[i].to_string());
+                    }
+                }
+                sim.write(0, &mut allowed)
+            }
+            Action::Clock(unix_s) => {
+                sim.ch.set_wall_clock(sim.now, unix_s);
+                sim.write(0, &mut allowed)
+            }
+            Action::Pin(b) => {
+                let _ = sim.m.stage_credentials(pin(b));
+                sim.write(0, &mut allowed)
+            }
+            Action::FactoryReset => {
+                // The API applies Off, then starts the reset (design D8).
+                let _ = sim.ch.command(sim.now, Command::SetMode(Mode::Off));
+                sim.m.factory_reset(sim.now);
+                sim.write(0, &mut allowed)
+            }
+            Action::Fail(mask) => {
+                sim.failing = (1u8..=4).filter(|k| mask & (1 << k) != 0).collect();
+                false
+            }
+            Action::Flush(n) => sim.write(n, &mut allowed),
+            Action::Advance(ms, n) => sim.advance(ms, n, &mut allowed),
+            Action::PowerCut(outcome) => {
+                let (next, cut) = sim.power_cut(outcome, &mut allowed);
+                sim = next;
+                if let Some(op) = cut {
+                    *coverage
+                        .borrow_mut()
+                        .entry((op_kind(&op), outcome))
+                        .or_default() += 1;
+                }
+                false
+            }
+        };
+        if restart {
+            // Factory reset done: the firmware restarts.
+            let now = sim.now;
+            sim = boot(sim.flash, now, &mut allowed);
         }
-        // A final cut checks the state the sequence left.
-        let _ = sim.power_cut(InFlight::Dropped);
+    }
+    // A final cut checks the state the sequence left.
+    let _ = sim.power_cut(Outcome::Dropped, &mut allowed);
+}
+
+#[test]
+fn scenario_random_power_cuts() {
+    let coverage = RefCell::new(Coverage::new());
+    let mut runner = TestRunner::new(Config {
+        cases: CASES,
+        ..Config::default()
+    });
+    let strategy = (0u8..=2, prop::collection::vec(action(), 1..40));
+    runner
+        .run(&strategy, |(start, actions)| {
+            run_case(start, &actions, &coverage);
+            Ok(())
+        })
+        .unwrap();
+    let coverage = coverage.into_inner();
+    eprintln!("power cuts by in-flight operation and outcome: {coverage:?}");
+    let kinds = [
+        "write user",
+        "write installer",
+        "write system",
+        "write credentials",
+        "erase installer",
+        "erase user",
+        "erase system",
+        "erase credentials",
+    ];
+    for kind in kinds {
+        for outcome in [Outcome::Completes, Outcome::Dropped, Outcome::Torn] {
+            let n = coverage.get(&(kind, outcome)).copied().unwrap_or(0);
+            assert!(n >= 5, "{kind} / {outcome:?}: {n} cuts; {coverage:?}");
+        }
     }
 }
