@@ -33,7 +33,7 @@ The test is skipped when the image, `esp-emu` or `docker` is missing.
 | `NOVA_L2_STRICT` | unset | `1`: a missing image, `esp-emu` or `docker` fails the test instead of skipping it (CI) |
 | `NOVA_L2_ARTIFACTS` | `tests/l2/artifacts/` (gitignored) | `emu.log`, `relay.log`, `heap.txt`, `emu-host.log` |
 | `NOVA_L2_GV_DATA`, `NOVA_L2_GS_DATA` | regexes for the `$OK` payloads | the controller reply shapes |
-| `NOVA_L2_GV_DECODED`, `NOVA_L2_GS_DECODED` | `rapi: version Ok(` / `rapi: status Ok(` | firmware log lines proving the reply was decoded (fw-std format; override for other images) |
+| `NOVA_L2_GV_DECODED`, `NOVA_L2_GS_DECODED` | `rapi: version Ok(` / `rapi: status Ok(` | firmware log lines proving the reply was decoded (fw-std format; override for other images). The raw `rapi: <ms> TX\|RX <escaped>` line is the same in both spikes |
 
 The classic ESP32 image works the same way: `NOVA_L2_IMAGE=.../fw-std-esp32-tls.merged.bin`.
 

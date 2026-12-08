@@ -103,6 +103,7 @@ impl Wifi {
                     *s = info.ip.to_string();
                 }
             }
+            state::STA_UPS.fetch_add(1, Ordering::Relaxed);
             self.backoff = Duration::from_secs(2);
             diag::log_heap("wifi-up");
         }

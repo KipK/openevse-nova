@@ -3,6 +3,25 @@ fn main() {
     check_xtensa_linker_available();
     // make sure linkall.x is the last linker script (otherwise might cause problems with flip-link)
     println!("cargo:rustc-link-arg=-Tlinkall.x");
+    export_version();
+}
+
+/// `NOVA_VERSION=<crate version>+<git short hash>` for `/status` (unset when git is unavailable).
+fn export_version() {
+    if let Ok(o) = std::process::Command::new("git")
+        .args(["describe", "--always", "--dirty", "--abbrev=7"])
+        .output()
+    {
+        if o.status.success() {
+            println!(
+                "cargo:rustc-env=NOVA_VERSION={}+{}",
+                std::env::var("CARGO_PKG_VERSION").unwrap_or_default(),
+                String::from_utf8_lossy(&o.stdout).trim()
+            );
+        }
+    }
+    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=../../.git/logs/HEAD");
 }
 
 #[cfg(unix)]

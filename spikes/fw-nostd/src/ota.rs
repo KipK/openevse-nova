@@ -75,6 +75,36 @@ pub fn request(command: Command) -> &'static str {
     }
 }
 
+static RUNNING: Mutex<CriticalSectionRawMutex, heapless::String<48>> =
+    Mutex::new(heapless::String::new());
+
+/// `<slot> <state>` of the running image, for `/status` (cached: refreshed at boot and on confirm).
+pub fn running_state() -> heapless::String<48> {
+    RUNNING
+        .try_lock()
+        .map(|s| s.clone())
+        .unwrap_or_else(|_| heapless::String::new())
+}
+
+async fn refresh_running() {
+    let read = with_updater(|u| (u.selected_partition(), u.current_ota_state())).await;
+    let mut line = heapless::String::<48>::new();
+    match read {
+        Some((slot, state)) => {
+            let _ = match (slot, state) {
+                (Ok(slot), Ok(state)) => write!(line, "{:?} {:?}", slot, state),
+                _ => write!(line, "na (unreadable)"),
+            };
+        }
+        None => {
+            let _ = write!(line, "na (ota busy)");
+        }
+    }
+    if let Ok(mut s) = RUNNING.try_lock() {
+        *s = line;
+    }
+}
+
 pub fn status_line() -> heapless::String<64> {
     STATUS
         .try_lock()
@@ -280,6 +310,7 @@ pub async fn ota_task(flash: FlashStorage<'static>) -> ! {
     let unconfirmed = with_updater(|u| u.current_ota_state())
         .await
         .is_some_and(|s| matches!(s, Ok(OtaImageState::New | OtaImageState::PendingVerify)));
+    refresh_running().await;
     match with_updater(|u| u.current_ota_state()).await {
         Some(Ok(state)) => set_status(format_args!("boot state {:?}", state)),
         Some(Err(e)) => set_status(format_args!("boot state unreadable: {:?}", e)),
@@ -309,7 +340,10 @@ pub async fn ota_task(flash: FlashStorage<'static>) -> ! {
             Command::Confirm => {
                 auto_confirm = false;
                 match with_updater(|u| u.set_current_ota_state(OtaImageState::Valid)).await {
-                    Some(Ok(())) => set_status(format_args!("image confirmed valid")),
+                    Some(Ok(())) => {
+                        set_status(format_args!("image confirmed valid"));
+                        refresh_running().await;
+                    }
                     Some(Err(e)) => set_status(format_args!("confirm failed: {:?}", e)),
                     None => set_status(format_args!("confirm skipped: OTA busy")),
                 }

@@ -67,7 +67,10 @@ async fn main(spawner: Spawner) -> ! {
     logger::init(LevelFilter::Info);
     spawner.spawn(logger::drain_task(log_tx).expect("log task"));
 
-    info!("fw-nostd boot: esp-hal + esp-rtos + esp-radio");
+    info!(
+        "fw-nostd {} boot: esp-hal + esp-rtos + esp-radio",
+        http::version()
+    );
     heap::log("start");
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
@@ -107,6 +110,7 @@ async fn main(spawner: Spawner) -> ! {
     let (ap_stack, ap_runner) = net::ap_stack(Interface::access_point(), seed ^ 0x5555);
     spawner.spawn(net::net_task(sta_runner).expect("net task"));
     spawner.spawn(net::net_task(ap_runner).expect("net task"));
+    spawner.spawn(net::sta_watch_task(sta_stack).expect("sta watch task"));
     spawner.spawn(wifi::wifi_task(controller).expect("wifi task"));
     heap::log("wifi-up");
 

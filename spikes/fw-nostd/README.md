@@ -34,4 +34,6 @@ production OTA needs installer auth, M1). The new image is auto-confirmed after 
 with `NOVA_OTA_AUTOCONFIRM=0`); `/ota/rollback` marks it invalid and resets. Automatic rollback of a crashing
 image needs a bootloader built with rollback support: the bootloader bundled by espflash (used for the L2
 merged image) has none, so `NOVA_OTA_FAIL_BOOT=1` boot-loops there (L3 question, task 5.5).
-RAPI log lines look like `RAPI <ms> TX|RX <escaped bytes>`; only `$GV`/`$GS`/`$GG` are ever sent.
+RAPI log lines look like `rapi: <ms> TX|RX <escaped bytes>` (identical to fw-std); only `$GV`/`$GS`/`$GG` are ever sent.
+
+Diagnostics without the console (the board console is on GPIO16): `GET /status` = `key=value` lines, `GET /log?since=<n>` = 16 KB RAM ring of every `log::*` line as `<seq> <line>` (oldest first; `<seq> # gap: lines a..b lost` when evicted; headers `X-Log-Last`, `X-Uptime-Ms`). Same contract as fw-std. Helpers: `../tools/pull-log.sh <ip> <out>`, `../tools/status.sh <ip>`; golden conversion: `../../tests/golden/log2rapi.py`.

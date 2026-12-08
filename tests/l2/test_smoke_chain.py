@@ -26,8 +26,9 @@ WAIT_S = float(os.environ.get("NOVA_L2_WAIT", "90"))
 # CI sets this so a missing image or tool fails the run instead of silently skipping it.
 STRICT = os.environ.get("NOVA_L2_STRICT") == "1"
 
-# Firmware log lines (fw-std spike format). Override per image through the environment.
-RX_OK = re.compile(r"(?:rapi:|RAPI) \d+ RX \$OK (?P<data>[^\\]*?) :(?P<seq>[0-9A-F]{2})\^[0-9A-F]{2}\\r")
+# Firmware log lines: the raw `rapi: <ms> TX|RX <escaped>` line is identical in both spikes; the decoded-reply
+# lines differ (defaults are fw-std's). Override per image through the environment.
+RX_OK = re.compile(r"rapi: \d+ RX \$OK (?P<data>[^\\]*?) :(?P<seq>[0-9A-F]{2})\^[0-9A-F]{2}\\r")
 GV_DATA = re.compile(os.environ.get("NOVA_L2_GV_DATA", r"^\d+\.\d+\.\d+ \d+\.\d+\.\d+$"))
 GS_DATA = re.compile(os.environ.get("NOVA_L2_GS_DATA", r"^[0-9A-Fa-f]{2} \d+ [0-9A-Fa-f]{2} [0-9A-Fa-f]{4}$"))
 GV_DECODED = re.compile(os.environ.get("NOVA_L2_GV_DECODED", r"rapi: version Ok\("))

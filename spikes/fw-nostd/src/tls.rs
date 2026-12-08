@@ -5,9 +5,12 @@
 //! Certificate verification is off (`AuthMode::None`): this spike measures heap and flash only.
 //! Production code must pin a CA bundle.
 
+use core::cell::RefCell;
 use core::ffi::CStr;
 
+use embassy_futures::select::{Either, select};
 use embassy_net::{Stack, tcp::TcpSocket};
+use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
 use embassy_time::{Duration, Timer};
 use esp_hal::rng::{Trng, TrngSource};
 use log::{info, warn};
@@ -43,6 +46,36 @@ const fn parse_port(s: &str) -> u16 {
     v as u16
 }
 
+/// Figures of the first probe, for `/status` (`None` fields = `na`; only filled when the probe succeeded).
+#[derive(Clone, Default)]
+pub struct Stats {
+    /// `None` while the probe has not finished; then `Ok(())` or a short reason.
+    pub result: Option<Result<(), &'static str>>,
+    pub before: Option<usize>,
+    pub min: Option<usize>,
+    pub after: Option<usize>,
+}
+
+static STATS: Mutex<CriticalSectionRawMutex, RefCell<Stats>> = Mutex::new(RefCell::new(Stats {
+    result: None,
+    before: None,
+    min: None,
+    after: None,
+}));
+
+pub fn stats() -> Stats {
+    STATS.lock(|s| s.borrow().clone())
+}
+
+/// Free-heap low-water mark during the probe: sampled every 10 ms while the probe future
+/// is pending (it yields on every network wait, but not inside one crypto computation).
+async fn sample_min(low: &core::sync::atomic::AtomicUsize) -> ! {
+    loop {
+        low.fetch_min(heap::free(), core::sync::atomic::Ordering::Relaxed);
+        Timer::after(Duration::from_millis(10)).await;
+    }
+}
+
 static TRNG: StaticCell<Trng> = StaticCell::new();
 static TRNG_SOURCE: StaticCell<TrngSource<'static>> = StaticCell::new();
 
@@ -67,11 +100,39 @@ pub async fn tls_task(stack: Stack<'static>, trng: &'static mut Trng) -> ! {
     loop {
         stack.wait_config_up().await;
         Timer::after(Duration::from_secs(15)).await; // let DHCP/MQTT/mDNS settle first
-        match https_get(stack, &tls).await {
-            Ok(bytes) => info!("tls: GET ok, {} bytes read", bytes),
-            Err(e) => warn!("tls: GET failed: {}", e),
+        let first = !matches!(stats().result, Some(Ok(())));
+        let before = heap::free();
+        let low = core::sync::atomic::AtomicUsize::new(before);
+        let outcome = match select(https_get(stack, &tls), sample_min(&low)).await {
+            Either::First(r) => r,
+            Either::Second(never) => never,
+        };
+        let after = heap::log("tls:after");
+        let min = low.load(core::sync::atomic::Ordering::Relaxed).min(after);
+        match outcome {
+            Ok(bytes) => {
+                info!(
+                    "tls: GET ok, {} bytes read; heap before={} min={} after={}",
+                    bytes, before, min, after
+                );
+                if first {
+                    STATS.lock(|s| {
+                        *s.borrow_mut() = Stats {
+                            result: Some(Ok(())),
+                            before: Some(before),
+                            min: Some(min),
+                            after: Some(after),
+                        }
+                    });
+                }
+            }
+            Err(e) => {
+                warn!("tls: GET failed: {}", e);
+                if first {
+                    STATS.lock(|s| s.borrow_mut().result = Some(Err(e)));
+                }
+            }
         }
-        heap::log("tls:after");
         Timer::after(Duration::from_secs(600)).await;
     }
 }

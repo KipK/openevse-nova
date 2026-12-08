@@ -27,6 +27,16 @@ pub fn log_stack(tag: &str) {
     );
 }
 
+pub fn free_heap() -> u32 {
+    // SAFETY: plain getter.
+    unsafe { sys::esp_get_free_heap_size() }
+}
+
+pub fn min_free_heap() -> u32 {
+    // SAFETY: plain getter.
+    unsafe { sys::esp_get_minimum_free_heap_size() }
+}
+
 pub fn uptime_ms() -> u64 {
     // SAFETY: plain getter.
     (unsafe { sys::esp_timer_get_time() } / 1000) as u64

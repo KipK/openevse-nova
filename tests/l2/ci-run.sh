@@ -30,7 +30,8 @@ smoke() {
   [ -d "$root/tests/l2/.venv" ] || python3 -m venv "$root/tests/l2/.venv"
   "$root/tests/l2/.venv/bin/pip" install --quiet pytest
   export NOVA_L2_IMAGE=$image NOVA_L2_CHIP=$chip NOVA_L2_STRICT=1
-  # Decoded-reply log lines differ per firmware (fw-std logs `rapi: version Ok(...)`, fw-nostd `rapi: GV ...`).
+  # The raw `rapi: <ms> TX|RX ...` lines are identical in both spikes; only the decoded-reply lines differ
+  # (fw-std logs `rapi: version Ok(...)`, fw-nostd `rapi: GV ...`).
   # Never export these empty: an empty regex matches everything.
   case "$spike" in
     fw-nostd) export NOVA_L2_GV_DECODED='rapi: GV ' NOVA_L2_GS_DECODED='rapi: GS ' ;;

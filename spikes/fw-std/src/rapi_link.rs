@@ -1,5 +1,5 @@
 //! UART1 RAPI round-trip: `$GV`, `$GS`, `$GG` (read commands only), using `crates/rapi`.
-//! Every raw byte run is logged in the golden-capture shape `<ms> <TX|RX> <escaped bytes>`.
+//! Every raw byte run is logged as `rapi: <ms> TX|RX <escaped bytes>` (same line in fw-nostd; tests/golden/log2rapi.py reads it).
 use crate::{diag, state};
 use esp_idf_svc::hal::delay::TickType;
 use esp_idf_svc::hal::gpio::{AnyIOPin, Pins};
@@ -97,6 +97,7 @@ fn run(uart: UartDriver<'static>) {
                     if let Err(e) = uart.write(frame.as_bytes()) {
                         warn!("rapi: uart write failed: {e:?}");
                     } else {
+                        state::RAPI_TX.fetch_add(1, Ordering::Relaxed);
                         pending = Some(Pending {
                             seq,
                             cmd,
@@ -110,6 +111,7 @@ fn run(uart: UartDriver<'static>) {
         }
         if let Some(p) = &pending {
             if p.sent.elapsed() >= REPLY_TIMEOUT {
+                state::RAPI_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
                 warn!("rapi: timeout waiting for {:?} seq={}", p.cmd, p.seq.get());
                 pending = None;
             }
@@ -189,7 +191,13 @@ fn handle_line(line: &[u8], pending: &mut Option<Pending>) {
 
 fn report(cmd: &Command, data: &str) {
     match cmd {
-        Command::GetVersion => info!("rapi: version {:?}", typed::version(data)),
+        Command::GetVersion => {
+            let v = typed::version(data);
+            if let (Ok(v), Ok(mut last)) = (&v, state::RAPI_LAST_GV.lock()) {
+                *last = format!("{} {}", v.firmware, v.rapi);
+            }
+            info!("rapi: version {v:?}");
+        }
         Command::GetState => info!("rapi: status {:?}", typed::status(data)),
         Command::GetMeter => info!("rapi: meter {:?}", typed::meter(data)),
         other => info!("rapi: {other:?} -> {data}"),

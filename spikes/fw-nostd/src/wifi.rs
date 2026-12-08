@@ -1,7 +1,7 @@
 //! Wi-Fi STA with a reconnect loop and an AP provisioning fallback after 60 s without STA.
 //! Credentials come from build-time env vars and are never committed.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embassy_time::{Duration, Instant, Timer};
 use esp_radio::wifi::{
@@ -18,6 +18,9 @@ const AP_FALLBACK_AFTER: Duration = Duration::from_secs(60);
 
 /// True while the AP fallback is up (read by the status endpoint).
 pub static AP_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Successful STA associations since boot; re-associations are this minus one (`/status`).
+pub static ASSOCIATIONS: AtomicU32 = AtomicU32::new(0);
 
 fn station_config() -> StationConfig {
     // Without build-time credentials the STA never joins and the AP fallback is exercised.
@@ -74,6 +77,7 @@ pub async fn wifi_task(mut controller: WifiController<'static>) -> ! {
 
         match controller.connect_async().await {
             Ok(info) => {
+                ASSOCIATIONS.fetch_add(1, Ordering::Relaxed);
                 info!("wifi: STA connected: {:?}", info);
                 if AP_ACTIVE.swap(false, Ordering::Relaxed) {
                     // Provisioning done: drop back to STA only.

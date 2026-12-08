@@ -3,6 +3,7 @@
 //! UART1 RAPI round-trip ($GV/$GS/$GG), OTA by upload (POST /update) with rollback, periodic heap log.
 mod creds;
 mod diag;
+mod logbuf;
 mod mqtt_app;
 mod net;
 mod ota_app;
@@ -27,8 +28,8 @@ const TLS_URL: &str = match option_env!("NOVA_TLS_URL") {
 
 fn main() -> anyhow::Result<()> {
     esp_idf_svc::sys::link_patches();
-    esp_idf_svc::log::EspLogger::initialize_default();
-    info!("fw-std spike {} starting", env!("CARGO_PKG_VERSION"));
+    logbuf::init();
+    info!("fw-std spike {} starting", web::version());
     diag::log_heap("start");
     diag::log_stack("main");
     ota_app::log_boot_state();

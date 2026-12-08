@@ -38,6 +38,14 @@ pub fn log_boot_state() {
     }
 }
 
+/// `<slot label> <state>` of the running slot, for `/status`.
+pub fn running_state() -> String {
+    match EspOta::new().and_then(|o| o.get_running_slot()) {
+        Ok(s) => format!("{} {:?}", s.label, s.state),
+        Err(e) => format!("na ({e:?})"),
+    }
+}
+
 /// After the health checks (Wi-Fi or AP up, HTTP server up) hold for `VALIDATE_AFTER`,
 /// mark the running slot valid. If the image crashes before that, the bootloader rolls back.
 pub fn spawn_mark_valid() -> std::io::Result<()> {

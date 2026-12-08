@@ -2,12 +2,17 @@
 //!
 //! Rules kept from the `rapi-protocol` skill: only read commands are ever built (the spike has
 //! no set command), one outstanding command, sequence ids 01..FF, CR-only framing through
-//! `LineReader`. Every raw TX frame and RX line is logged for L3 golden captures, in the
-//! golden-file shape `<ms> <dir> <escaped bytes>` (the log prefix carries the level and tag).
+//! `LineReader`. Every raw TX frame and RX line is logged for L3 golden captures as
+//! `rapi: <ms> TX|RX <escaped bytes>`, the same line fw-std logs (tests/golden/log2rapi.py reads it).
 
+use core::cell::RefCell;
 use core::fmt::Write as _;
+use core::sync::atomic::{AtomicU32, Ordering};
 
-use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
+use embassy_sync::{
+    blocking_mutex::{Mutex, raw::CriticalSectionRawMutex},
+    channel::Channel,
+};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::{
     Async,
@@ -18,21 +23,36 @@ use rapi::{Command, Inbound, LineReader, ReplyKind, SeqId, decode, encode, typed
 
 static INBOUND: Channel<CriticalSectionRawMutex, Inbound, 4> = Channel::new();
 
+/// Counters and last `$GV` for `/status`.
+pub static TX: AtomicU32 = AtomicU32::new(0);
+/// Complete RX lines (CR-terminated).
+pub static RX_LINES: AtomicU32 = AtomicU32::new(0);
+pub static TIMEOUTS: AtomicU32 = AtomicU32::new(0);
+static LAST_GV: Mutex<CriticalSectionRawMutex, RefCell<heapless::String<48>>> =
+    Mutex::new(RefCell::new(heapless::String::new()));
+
+/// Last decoded `$GV` reply as `<firmware> <rapi>`, empty until one was decoded.
+pub fn last_gv() -> heapless::String<48> {
+    LAST_GV.lock(|g| g.borrow().clone())
+}
+
 const REPLY_TIMEOUT: Duration = Duration::from_millis(1500);
 const RAW_LINE_CAP: usize = 96;
 
-/// Log one raw chunk as `RAPI <ms> <dir> <escaped>` (CR as `\r`, LF as `\n`, others as `\xNN`).
+/// Log one raw chunk as `rapi: <ms> <dir> <escaped>`: `\r` `\n` `\\`, other non-printable as `\xhh`
+/// (the exact escaping of fw-std and of the golden files).
 fn log_raw(dir: &str, bytes: &[u8]) {
     let mut s = heapless::String::<256>::new();
     for &b in bytes {
         let _ = match b {
             b'\r' => s.write_str("\\r"),
             b'\n' => s.write_str("\\n"),
-            0x20..=0x7E if b != b'\\' => s.write_char(b as char),
-            _ => write!(s, "\\x{:02X}", b),
+            b'\\' => s.write_str("\\\\"),
+            0x20..=0x7E => s.write_char(b as char),
+            _ => write!(s, "\\x{:02x}", b),
         };
     }
-    info!("RAPI {} {} {}", Instant::now().as_millis(), dir, s);
+    info!(target: "rapi", "{} {} {}", Instant::now().as_millis(), dir, s);
 }
 
 #[embassy_executor::task]
@@ -77,6 +97,7 @@ pub async fn rx_task(mut rx: UartRx<'static, Async>) -> ! {
                 raw.clear();
             }
             if let Some(line) = reader.push(byte) {
+                RX_LINES.fetch_add(1, Ordering::Relaxed);
                 match decode(line) {
                     Ok(inbound) => {
                         // Never block the UART reader on a slow consumer: drop if full.
@@ -115,6 +136,7 @@ async fn transact(
         }
     }
 
+    TX.fetch_add(1, Ordering::Relaxed);
     let deadline = Instant::now() + REPLY_TIMEOUT;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -130,6 +152,7 @@ async fn transact(
             Ok(Inbound::Event(event)) => info!("rapi: async event {:?}", event),
             Ok(other) => warn!("rapi: ignoring {:?}", other),
             Err(_) => {
+                TIMEOUTS.fetch_add(1, Ordering::Relaxed);
                 warn!("rapi: timeout waiting for reply to {:?}", command);
                 return None;
             }
@@ -146,7 +169,14 @@ pub async fn poll_task(mut tx: UartTx<'static, Async>) -> ! {
         if cycle.is_multiple_of(30) {
             if let Some(reply) = transact(&mut tx, &Command::GetVersion, seq).await {
                 match (reply.kind, typed::version(&reply.data)) {
-                    (ReplyKind::Ok, Ok(v)) => info!("rapi: GV {:?}", v),
+                    (ReplyKind::Ok, Ok(v)) => {
+                        LAST_GV.lock(|g| {
+                            let mut g = g.borrow_mut();
+                            g.clear();
+                            let _ = write!(g, "{} {}", v.firmware, v.rapi);
+                        });
+                        info!("rapi: GV {:?}", v)
+                    }
                     other => warn!("rapi: GV reply {:?}", other),
                 }
             }

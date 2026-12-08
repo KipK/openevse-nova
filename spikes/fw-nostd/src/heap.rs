@@ -24,6 +24,12 @@ pub fn init() {
     esp_alloc::heap_allocator!(size: MAIN_BYTES);
 }
 
+/// Lowest free heap seen by any sample since boot (sampled every second and on every `free()`).
+pub fn min_free() -> usize {
+    free(); // fold in the current value
+    MIN_FREE.load(Ordering::Relaxed)
+}
+
 pub fn free() -> usize {
     let free = esp_alloc::HEAP.free();
     MIN_FREE.fetch_min(free, Ordering::Relaxed);
