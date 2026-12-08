@@ -61,3 +61,11 @@ OpenEVSE_Emulator answers `$GG` with 4 fields (`$OK 0 240000 1 0`); the real con
 (`rapi_proc.cpp:772`, `"%ld %ld"` mA mV). Nova's typed parsers ignore extra trailing
 fields (spec `rapi-protocol`, scenario "Extra trailing fields are ignored"), so the simulator
 form decodes too.
+
+## Host link run (`link_host.sh`)
+
+`tests/l2/link_host.sh [repo root] [out dir]` runs the `rapi::link` state machine on the host
+(`crates/rapi/examples/link_host.rs`) through `nova-rapi-relay --strict` to the pinned simulator
+image: resync, target change, injected `$AB`, cut and recovery, with a check of every emitted
+frame. Needs Docker and the relay venv. This verifies link logic at L2, not the ESP image. The
+simulator has no `$GY`/`$SV`/`$SB`/`$FF`, so heartbeat and boot-lock paths stay L1/L3.

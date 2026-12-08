@@ -3,13 +3,17 @@
 //! The fake answers in the real controller formats (seq echo, `^XK` checksum, CR only)
 //! and models what the link scenarios need: heartbeat supervision with its timer and
 //! fallback, boot lock on/off, the volatile voltage reset at boot, the PP cable clamp,
-//! `$FF` flag writes, `$NK` for commands not compiled in, and one-shot reply overrides. It is not a protocol oracle: golden frames
-//! remain the reference for formats.
+//! `$FF` flag writes, `$NK` for commands not compiled in, and one-shot reply overrides. It is
+//! not a protocol oracle: golden frames remain the reference for formats.
+//!
+//! The harness checks the spec "Link output invariants" on every emitted frame (see
+//! [`Harness::check_invariants`]). The `evse-core` end-to-end tests include this module by
+//! `#[path]` and drive the link with the constraint resolver through [`CoreFn`].
 #![allow(dead_code)]
 
-use rapi::checksum;
 use rapi::link::{Health, Link, LinkConfig, LinkEvent, Rejected, RequestId, Target, TargetKind};
 use rapi::Feature;
+use rapi::{checksum, decode, Event, Inbound, LineReader, ReplyKind};
 
 /// `$FF` letter → (`$GE` bit, bit set means disabled, safety check), from the ECF defines
 /// of the controller headers (see `rapi::link::variant`). Independent copy for the fake
@@ -307,18 +311,6 @@ impl FakeController {
     }
 }
 
-/// Data tokens of an `$OK` reply (`None` for anything else).
-fn ok_data(answer: &[u8]) -> Option<Vec<String>> {
-    let text = std::str::from_utf8(answer).ok()?;
-    let body = text.strip_prefix("$OK")?.split('^').next()?;
-    Some(
-        body.split_ascii_whitespace()
-            .filter(|t| !t.starts_with(':'))
-            .map(str::to_string)
-            .collect(),
-    )
-}
-
 /// A received line `$<body>^XK\r`.
 pub fn line(body: &str) -> Vec<u8> {
     let mut l = format!("${body}").into_bytes();
@@ -370,6 +362,15 @@ pub struct Logged {
     pub event: LinkEvent,
 }
 
+/// A core that computes its target from the link at each refresh. Returns the target and
+/// the highest current it permits (mA). While synced, every `$SC n V` must satisfy
+/// n × 1000 ≤ the value of the latest refresh. The re-send after a controller reboot
+/// (link not synced, core targets ignored) is checked against the value that came with
+/// the target in force instead (and against 6 A when not vouched for, see
+/// `check_invariants`): a resolution below 6 A while the link is down is a pause the link
+/// has not accepted yet.
+pub type CoreFn = Box<dyn FnMut(&Link, u64) -> (TargetKind, u32)>;
+
 /// Link + fake controller + virtual clock + a simple core that refreshes its target at
 /// 1 Hz and right after every `Synced`.
 pub struct Harness {
@@ -378,7 +379,14 @@ pub struct Harness {
     pub now: u64,
     pub sent: Vec<Sent>,
     pub events: Vec<Logged>,
+    /// Fixed core target. Ignored when `core_fn` is set.
     pub core: Option<TargetKind>,
+    /// Computed core target (e.g. the constraint resolver).
+    pub core_fn: Option<CoreFn>,
+    /// Ceiling returned by the last `core_fn` call.
+    pub core_ceiling_ma: Option<u32>,
+    /// Ceiling of the last target the link accepted (the target in force).
+    pub accepted_ceiling_ma: Option<u32>,
     next_core_ms: u64,
     /// Last time a target was handed over while it could be accepted.
     pub last_accepted_ms: Option<u64>,
@@ -386,6 +394,20 @@ pub struct Harness {
     last_ge: Option<(u32, u16, usize)>,
     /// Index in `sent` of the last `$FF`.
     last_ff: Option<usize>,
+    /// Mirror of the link's line reader over every byte delivered to it: tells the
+    /// harness when a reply (or `$AB`) may have closed the command in flight.
+    rx_mirror: LineReader,
+    /// Emission time of the last frame not closed by a reply or `$AB` yet.
+    outstanding_since_ms: Option<u64>,
+    /// `$GE` emitted while synced and not answered yet: (generation, index in `sent`).
+    pending_ge: Option<(u32, usize)>,
+    /// A `ControllerRebooted` was drained and only the target re-send was emitted since.
+    resend_window: bool,
+    /// The link was synced with a fresh current-generation target when the last bytes
+    /// were delivered, i.e. when a reboot in them was detected.
+    vouched_at_delivery: bool,
+    /// Bound of the post-reboot re-send: 6 A (comms-loss value) unless vouched.
+    resend_cap_a: u8,
 }
 
 impl Harness {
@@ -401,6 +423,15 @@ impl Harness {
             last_accepted_ms: None,
             last_ge: None,
             last_ff: None,
+            rx_mirror: LineReader::new(),
+            outstanding_since_ms: None,
+            pending_ge: None,
+            resend_window: false,
+            vouched_at_delivery: false,
+            resend_cap_a: 6,
+            core_fn: None,
+            core_ceiling_ma: None,
+            accepted_ceiling_ma: None,
         }
     }
 
@@ -422,6 +453,9 @@ impl Harness {
         let cfg = *self.link.config();
         self.link = Link::new(cfg);
         self.last_accepted_ms = None;
+        self.accepted_ceiling_ma = None;
+        self.outstanding_since_ms = None;
+        self.resend_window = false;
         self.start();
     }
 
@@ -443,13 +477,26 @@ impl Harness {
     pub fn set_target_gen(&mut self, generation: u32, kind: TargetKind) {
         if self.link.health() == Health::Up && generation == self.link.snapshot().sync_generation {
             self.last_accepted_ms = Some(self.now);
+            self.accepted_ceiling_ma = self.core_ceiling_ma;
         }
         self.link.set_target(self.now, Target { generation, kind });
         self.pump();
     }
 
+    fn has_core(&self) -> bool {
+        self.core.is_some() || self.core_fn.is_some()
+    }
+
     fn refresh_core(&mut self) {
-        if let Some(kind) = self.core {
+        let kind = match self.core_fn.as_mut() {
+            Some(f) => {
+                let (kind, ceiling_ma) = f(&self.link, self.now);
+                self.core_ceiling_ma = Some(ceiling_ma);
+                Some(kind)
+            }
+            None => self.core,
+        };
+        if let Some(kind) = kind {
             self.next_core_ms = self.now + 1000;
             self.set_target(kind);
         }
@@ -457,8 +504,56 @@ impl Harness {
 
     /// Deliver bytes from the controller side (e.g. an `$AB` or `$AT`).
     pub fn inject(&mut self, bytes: &[u8]) {
-        self.link.handle_bytes(self.now, bytes);
+        self.deliver(bytes);
         self.pump();
+    }
+
+    /// Hand received bytes to the link. Any complete reply line (matching or not) or
+    /// `$AB` may close the command in flight, so it ends the outstanding window: the
+    /// one-in-flight check stays conservative.
+    /// A `$GE` answered `$OK` (from the fake or a spoofed line) is recorded for the `$FF`
+    /// check.
+    fn deliver(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            let reply = match self.rx_mirror.push(byte).map(decode) {
+                Some(Ok(Inbound::Reply(reply))) => reply,
+                Some(Ok(Inbound::Event(Event::Boot(_)))) => {
+                    self.outstanding_since_ms = None;
+                    self.pending_ge = None;
+                    continue;
+                }
+                _ => continue,
+            };
+            self.outstanding_since_ms = None;
+            let last_seq = self.sent.last().map(|s| s.seq);
+            match (reply.seq.map(|s| s.get()), self.pending_ge) {
+                (Some(seq), Some((generation, index))) if Some(seq) == last_seq => {
+                    if reply.kind == ReplyKind::Ok {
+                        if let Ok(settings) = rapi::typed::settings(&reply.data) {
+                            self.last_ge = Some((generation, settings.flags, index));
+                        }
+                    }
+                    self.pending_ge = None;
+                }
+                // Bare `$NK`: a failed attempt, any later answer is stale.
+                (None, _) => self.pending_ge = None,
+                _ => {}
+            }
+        }
+        self.vouched_at_delivery = self.vouched();
+        self.link.handle_bytes(self.now, bytes);
+    }
+
+    /// Synced with a current-generation target accepted less than the TTL ago.
+    fn vouched(&self) -> bool {
+        let link = &self.link;
+        let generation = link.snapshot().sync_generation;
+        let ttl_ms = u64::from(link.config().target_ttl_ms);
+        link.health() == Health::Up
+            && link
+                .target_in_force()
+                .is_some_and(|t| t.generation == generation)
+            && self.last_accepted_ms.is_some_and(|t| self.now < t + ttl_ms)
     }
 
     /// Move frames between link and controller until both are quiet, checking every frame.
@@ -475,26 +570,25 @@ impl Harness {
             };
             let (body, seq) = parse_frame(frame.as_bytes());
             self.check_invariants(&body);
+            self.outstanding_since_ms = Some(self.now);
+            if !matches!(body.split(' ').next(), Some("SC" | "FS")) {
+                self.resend_window = false;
+            }
             let index = self.sent.len();
-            let synced_gen =
-                (self.link.health() == Health::Up).then(|| self.link.snapshot().sync_generation);
+            let synced = self.link.health() == Health::Up;
             if body.starts_with("FF") {
                 self.last_ff = Some(index);
             }
-            let is_ge = body == "GE";
+            self.pending_ge =
+                (synced && body == "GE").then(|| (self.link.snapshot().sync_generation, index));
             self.sent.push(Sent {
                 at_ms: self.now,
                 body,
                 seq,
             });
             let answer = self.ctl.on_frame(self.now, frame.as_bytes());
-            if let (true, Some(generation), Some(data)) = (is_ge, synced_gen, ok_data(&answer)) {
-                if let Some(flags) = data.get(1).and_then(|f| u16::from_str_radix(f, 16).ok()) {
-                    self.last_ge = Some((generation, flags, index));
-                }
-            }
             if !answer.is_empty() {
-                self.link.handle_bytes(self.now, &answer);
+                self.deliver(&answer);
             }
         }
         panic!("more than 1000 frames at t = {} ms", self.now);
@@ -505,6 +599,15 @@ impl Harness {
         let mut synced = false;
         while let Some(event) = self.link.poll_event() {
             synced |= matches!(event, LinkEvent::Synced { .. });
+            match event {
+                LinkEvent::ControllerRebooted { .. } => {
+                    self.resend_window = true;
+                    self.resend_cap_a = if self.vouched_at_delivery { u8::MAX } else { 6 };
+                }
+                // While down only the `$GV` probe may be sent.
+                LinkEvent::Down => self.resend_window = false,
+                _ => {}
+            }
             self.events.push(Logged {
                 at_ms: self.now,
                 sent_before: self.sent.len(),
@@ -522,7 +625,7 @@ impl Harness {
             if let Some(d) = self.link.next_deadline_ms() {
                 next = next.min(d);
             }
-            if self.core.is_some() {
+            if self.has_core() {
                 next = next.min(self.next_core_ms);
             }
             next = next.max(self.now + 1).min(end);
@@ -530,7 +633,7 @@ impl Harness {
             self.ctl.tick(self.now);
             self.link.handle_tick(self.now);
             self.pump();
-            if self.core.is_some() && self.now >= self.next_core_ms {
+            if self.has_core() && self.now >= self.next_core_ms {
                 self.refresh_core();
             }
             if self.now >= end {
@@ -570,6 +673,14 @@ impl Harness {
     fn check_invariants(&self, body: &str) {
         let tokens: Vec<&str> = body.split(' ').collect();
         let link = &self.link;
+        // One command in flight: a new frame only after a reply, `$AB` or the timeout.
+        if let Some(since) = self.outstanding_since_ms {
+            assert!(
+                self.now >= since + u64::from(link.config().reply_timeout_ms),
+                "{body} at {} while the frame sent at {since} is still in flight",
+                self.now
+            );
+        }
         let health = link.health();
         let generation = link.snapshot().sync_generation;
         let target = link.target_in_force();
@@ -634,6 +745,17 @@ impl Harness {
                     "non-volatile SC: {body}"
                 );
                 let n: u8 = tokens[1].parse().unwrap();
+                let ceiling = if health == Health::Up {
+                    self.core_ceiling_ma
+                } else {
+                    self.accepted_ceiling_ma
+                };
+                if let Some(ceiling_ma) = ceiling {
+                    assert!(
+                        u32::from(n) * 1000 <= ceiling_ma,
+                        "{body} above the core ceiling {ceiling_ma} mA"
+                    );
+                }
                 match target.map(|t| t.kind) {
                     Some(TargetKind::Run { current_a }) => {
                         assert!(n <= current_a, "{body} above target {current_a}")
@@ -642,6 +764,15 @@ impl Harness {
                 }
                 if health == Health::Up {
                     assert!(current_gen.is_some(), "{body} from another generation");
+                } else {
+                    assert!(self.resend_window, "{body} while not synced, not a re-send");
+                    // Re-send after a reboot detected while not synced or with a stale
+                    // target: the comms-loss value at most (design D8).
+                    assert!(
+                        n <= self.resend_cap_a,
+                        "{body} re-sent above {} A",
+                        self.resend_cap_a
+                    );
                 }
             }
             "FS" => {
@@ -652,6 +783,8 @@ impl Harness {
                 );
                 if health == Health::Up {
                     assert!(current_gen.is_some(), "FS from another generation");
+                } else {
+                    assert!(self.resend_window, "FS while not synced, not a re-send");
                 }
             }
             "FE" | "SB" => {

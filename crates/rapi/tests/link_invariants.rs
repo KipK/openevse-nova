@@ -1,11 +1,16 @@
-//! Random operation sequences against the fake controller. Every emitted frame is checked
-//! by `Harness::check_invariants` (spec `rapi-link`, "Link output invariants"): no
-//! `$SY 165`, `$SY 0 x`, `$FD`, `$FF`, persistent or hardware-max `$SC`; `$SC n V` never
-//! above the target in force; `$FE`/`$SB` only for a current-generation run target; no
-//! pulse unless synced with a fresh current-generation target. The full proptest of task
-//! 6.1 (longer runs) extends this. Feature requests are mixed in: every `$FF` must follow
-//! a `$GE` of the same generation showing the other state, and never disable a safety
-//! check.
+//! Random operation sequences against the fake controller (task 6.1). Every emitted frame
+//! is checked by `Harness::check_invariants` (spec `rapi-link`, "Link output invariants"):
+//! well-formed framing; no `$SY 165`, `$SY 0 x`, `$FD`, persistent or hardware-max `$SC`;
+//! `$SC n V` never above the target in force; `$FE`/`$SB` only for a current-generation run
+//! target; `$SC`/`$FS` from another generation only as the re-send right after a controller
+//! reboot; every `$SY a b` with a = configured interval and b = 6; no pulse unless synced
+//! with a fresh current-generation target; at most one command in flight. Feature
+//! requests are mixed in: every `$FF` must follow a `$GE` of the same generation showing
+//! the other state, and never disable a safety check.
+//!
+//! Received byte streams mix random bytes with well-formed, corrupt and spoofed controller
+//! lines (replies echoing the last sequence id, `$AT`, `$AB`, bare `$NK`), cut at random
+//! points and interleaved with ticks.
 mod link_support;
 
 use link_support::{line, FakeController, Harness, Override};
@@ -13,12 +18,34 @@ use proptest::prelude::*;
 use rapi::link::{Health, LinkConfig, TargetKind};
 use rapi::Feature;
 
+/// One element of a received byte stream.
+#[derive(Clone, Debug)]
+enum Piece {
+    Raw(Vec<u8>),
+    /// A checksummed line `$<body>^XK\r`.
+    Line(String),
+    /// Same with a wrong checksum.
+    Corrupt(String),
+    /// `$OK|$NK <data> :SS` with SS the sequence id of the last emitted frame: a spoofed
+    /// or duplicated reply that the link may take as the answer to the command in flight.
+    EchoLast {
+        ok: bool,
+        data: &'static str,
+    },
+}
+
 #[derive(Clone, Debug)]
 enum Step {
     Advance(u64),
-    Target { kind: TargetKind, gen_delta: i8 },
+    Target {
+        kind: TargetKind,
+        gen_delta: i8,
+    },
     Core(Option<TargetKind>),
-    Reboot { notified: bool, state_after: u8 },
+    Reboot {
+        notified: bool,
+        state_after: u8,
+    },
     Mute(bool),
     Garbage(Vec<u8>),
     StateEvent(u8),
@@ -27,6 +54,100 @@ enum Step {
     NovaRestart,
     Feature(Feature, bool),
     GeFlags(u16),
+    Stream {
+        pieces: Vec<Piece>,
+        cuts: Vec<(usize, u64)>,
+    },
+}
+
+fn payload() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(vec![
+        "",
+        "16",
+        "6",
+        "garbage",
+        "30 6 0",
+        "30 6 2",
+        "9.0.0.core 5.2.1",
+        "32 0040",
+        "6 80 16 32",
+        "03 100 01 0000",
+        "03 0 01 4000",
+        "16000 240000",
+        "0",
+        "1",
+    ])
+}
+
+fn async_line() -> impl Strategy<Value = String> {
+    prop_oneof![
+        (any::<u8>(), 1u8..5, 0u8..=80, any::<u16>()).prop_map(
+            |(st, pilot, amps, vflags)| format!("AT {st:02x} {pilot:02x} {amps} {vflags:04x}")
+        ),
+        (
+            prop::sample::select(vec![0u8, 7, 8, 9, 0x11]),
+            prop::sample::select(vec!["9.0.0.core", "8.2.3.T2", "7.0.0"])
+        )
+            .prop_map(|(code, v)| format!("AB {code:02x} {v}")),
+        (any::<u8>(), payload()).prop_map(|(seq, data)| format!("OK {data} :{seq:02X}")),
+        (any::<u8>(), payload()).prop_map(|(seq, data)| format!("NK {data} :{seq:02X}")),
+        Just("NK".to_string()),
+        (0u8..3).prop_map(|n| format!("AN {n}")),
+        (0u8..4).prop_map(|n| format!("WF {n:x}")),
+    ]
+}
+
+fn piece() -> impl Strategy<Value = Piece> {
+    prop_oneof![
+        2 => prop::collection::vec(any::<u8>(), 0..48).prop_map(Piece::Raw),
+        3 => async_line().prop_map(Piece::Line),
+        1 => async_line().prop_map(Piece::Corrupt),
+        2 => (any::<bool>(), payload()).prop_map(|(ok, data)| Piece::EchoLast { ok, data }),
+    ]
+}
+
+fn stream_step() -> impl Strategy<Value = Step> {
+    (
+        prop::collection::vec(piece(), 1..8),
+        prop::collection::vec((1usize..40, 0u64..3000), 1..8),
+    )
+        .prop_map(|(pieces, cuts)| Step::Stream { pieces, cuts })
+}
+
+fn render(h: &Harness, piece: &Piece) -> Vec<u8> {
+    match piece {
+        Piece::Raw(bytes) => bytes.clone(),
+        Piece::Line(body) => line(body),
+        Piece::Corrupt(body) => {
+            let mut l = line(body);
+            // `^XK\r`: flip one checksum digit to another hex digit.
+            let i = l.len() - 2;
+            l[i] = if l[i] == b'0' { b'1' } else { b'0' };
+            l
+        }
+        Piece::EchoLast { ok, data } => {
+            let seq = h.sent.last().map_or(1, |s| s.seq);
+            let status = if *ok { "OK" } else { "NK" };
+            line(&format!("{status} {data} :{seq:02X}"))
+        }
+    }
+}
+
+/// Deliver the pieces cut at random points; the tail after the last cut goes in one chunk.
+fn deliver_stream(h: &mut Harness, pieces: &[Piece], cuts: &[(usize, u64)]) {
+    let mut bytes = Vec::new();
+    for p in pieces {
+        // Rendered at delivery start, so `EchoLast` sees the frame in flight now.
+        bytes.extend(render(h, p));
+    }
+    let mut rest = bytes.as_slice();
+    for &(len, advance_ms) in cuts {
+        let (chunk, tail) = rest.split_at(len.min(rest.len()));
+        h.inject(chunk);
+        h.advance(advance_ms);
+        rest = tail;
+    }
+    h.inject(rest);
 }
 
 fn feature() -> impl Strategy<Value = Feature> {
@@ -70,6 +191,7 @@ fn step() -> impl Strategy<Value = Step> {
         1 => Just(Step::NovaRestart),
         2 => (feature(), any::<bool>()).prop_map(|(f, e)| Step::Feature(f, e)),
         1 => any::<u16>().prop_map(Step::GeFlags),
+        3 => stream_step(),
     ]
 }
 
@@ -115,35 +237,110 @@ fn apply(h: &mut Harness, step: Step) {
             let _ = h.request_feature(feature, enabled);
         }
         Step::GeFlags(flags) => h.ctl.ge_flags = flags,
+        Step::Stream { pieces, cuts } => deliver_stream(h, &pieces, &cuts),
     }
 }
 
+/// Run one random sequence from a charging controller, then a quiet period on a healthy
+/// line. Every frame has been checked by the harness when this returns.
+fn run_sequence(
+    steps: Vec<Step>,
+    boot_lock: bool,
+    hb_configured: bool,
+    version: &'static str,
+) -> Harness {
+    let mut ctl = FakeController::charging_v9();
+    ctl.version = version;
+    ctl.boot_lock_enabled = boot_lock;
+    if !hb_configured {
+        ctl.hb_interval_s = 0;
+    }
+    let mut h = Harness::new(LinkConfig::default(), ctl);
+    h.core = Some(TargetKind::Run { current_a: 16 });
+    h.start();
+    for s in steps {
+        apply(&mut h, s);
+    }
+    h.ctl.mute = false;
+    h.advance(30_000);
+    h
+}
+
+fn versions() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(vec!["9.0.0.core", "8.2.3.T2", "7.0.0"])
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(ProptestConfig::with_cases(512))]
 
     #[test]
     fn scenario_random_operation_sequences(
-        steps in prop::collection::vec(step(), 1..40),
+        steps in prop::collection::vec(step(), 1..60),
         boot_lock in any::<bool>(),
         hb_configured in any::<bool>(),
-        version in prop::sample::select(vec!["9.0.0.core", "8.2.3.T2", "7.0.0"]),
+        version in versions(),
     ) {
-        let mut ctl = FakeController::charging_v9();
-        ctl.version = version;
-        ctl.boot_lock_enabled = boot_lock;
-        if !hb_configured {
-            ctl.hb_interval_s = 0;
-        }
-        let mut h = Harness::new(LinkConfig::default(), ctl);
-        h.core = Some(TargetKind::Run { current_a: 16 });
-        h.start();
-        for s in steps {
-            apply(&mut h, s);
-        }
-        h.ctl.mute = false;
-        h.advance(30_000);
+        let h = run_sequence(steps, boot_lock, hb_configured, version);
         // Recovers once the line is healthy, unless the controller was declared
-        // unsupported (an override `$NK` on an essential read) and no `$AB` followed.
+        // unsupported (an override `$NK` on an essential read, or a spoofed one) and no
+        // `$AB` followed.
         prop_assert!(matches!(h.link.health(), Health::Up | Health::Unsupported));
     }
+}
+
+/// Spec "Garbage stream": 64 KiB of random bytes in random chunks, interleaved with ticks,
+/// while the fake controller keeps answering. The link has no allocator (`rapi` is
+/// `no_std` without `alloc`), so its memory is its fixed buffers by construction.
+#[test]
+fn scenario_garbage_stream() {
+    proptest!(ProptestConfig::with_cases(16), |(
+        chunks in prop::collection::vec(
+            (prop::collection::vec(any::<u8>(), 1..1024), 0u64..700),
+            128..129,
+        ),
+    )| {
+        let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Run { current_a: 16 }));
+        let mut total = 0;
+        for (bytes, advance_ms) in &chunks {
+            h.inject(bytes);
+            h.advance(*advance_ms);
+            total += bytes.len();
+        }
+        // Top up to exactly 64 KiB.
+        let pad: Vec<u8> = (0..(64 * 1024usize).saturating_sub(total)).map(|i| (i * 131 % 251) as u8).collect();
+        h.inject(&pad);
+        h.advance(30_000);
+        prop_assert_eq!(h.link.health(), Health::Up);
+        let c = h.link.counters();
+        prop_assert!(c.corrupt_frames + c.unchecked_frames + c.malformed_frames + c.over_long_lines > 0);
+    });
+}
+
+/// Spec "Codec built with installer commands" (task 6.2): with `--features installer` the
+/// persistent `$SC n` and hardware-max `$SC n M` encoders exist, yet no link operation
+/// emits them. The harness already rejects them per frame; this asserts it again over the
+/// whole emitted log.
+#[cfg(feature = "installer")]
+#[test]
+fn scenario_codec_built_with_installer_commands() {
+    use rapi::{encode, Command, SeqId};
+    // The installer encoders are compiled in for this run.
+    assert!(encode(&Command::SetHardwareMax(32), SeqId::FIRST).is_ok());
+    assert!(encode(&Command::SetCurrentPersistent(16), SeqId::FIRST).is_ok());
+    proptest!(ProptestConfig::with_cases(256), |(
+        steps in prop::collection::vec(step(), 1..60),
+        boot_lock in any::<bool>(),
+        hb_configured in any::<bool>(),
+        version in versions(),
+    )| {
+        let h = run_sequence(steps, boot_lock, hb_configured, version);
+        for body in h.bodies() {
+            let tokens: Vec<&str> = body.split(' ').collect();
+            if tokens[0] == "SC" {
+                prop_assert!(!body.ends_with('M'), "hardware max: {}", body);
+                prop_assert!(tokens.len() == 3 && tokens[2] == "V", "persistent SC: {}", body);
+            }
+            prop_assert!(!matches!(tokens[0], "FD" | "FC" | "Z0" | "SK"), "forbidden: {}", body);
+        }
+    });
 }

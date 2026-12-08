@@ -99,7 +99,7 @@ After every resync Nova SHALL report, as a prominent warning, each controller sa
 - **THEN** a "safety check disabled: boot lock" warning is reported and charging is not blocked
 
 ### Requirement: Controller reboot is handled immediately
-On `$AB`, Nova SHALL fail the in-flight command with reason "controller rebooted", mark the heartbeat unavailable and applied settings unknown, re-send at once the target in force, if any (`$FS` if pause, else `$SC <target A> V`), then start a resync. An `$AB` during resync SHALL restart it. POST-failure postcodes (07, 08, 09, 11) SHALL be reported as a controller fault.
+On `$AB`, Nova SHALL fail the in-flight command with reason "controller rebooted", mark the heartbeat unavailable and applied settings unknown, re-send at once the target in force, if any (`$FS` if pause, else `$SC <target A> V`, capped at 6 A unless synced with a fresh current-generation target), then start a resync. An `$AB` during resync SHALL restart it. POST-failure postcodes (07, 08, 09, 11) SHALL be reported as a controller fault.
 
 #### Scenario: Reboot while a command is pending
 - **WHEN** `$GG :30` is pending, the target in force is 16 A and `$AB 00 9.0.0.core` arrives
@@ -108,6 +108,10 @@ On `$AB`, Nova SHALL fail the in-flight command with reason "controller rebooted
 #### Scenario: Boot lock disabled and controller reboots during charge
 - **WHEN** the boot lock is disabled, the target in force is 10 A, and `$AB` arrives
 - **THEN** `$SC 10 V` is the first frame sent after `$AB`, before `$GV`
+
+#### Scenario: Controller reboot while the link is down
+- **WHEN** the boot lock is disabled, the target in force is 16 A, the link is down after 3 timeouts, and `$AB 00 9.0.0.core` arrives (the controller restarts at its 32 A EEPROM maximum)
+- **THEN** `$SC 6 V` is the first frame sent after `$AB`, before `$GV`; `$SC 16 V` is sent only after the resync completes and the core sends a current-generation target
 
 #### Scenario: POST failure at boot
 - **WHEN** `$AB 08 9.0.0.core` arrives

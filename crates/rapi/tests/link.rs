@@ -290,6 +290,56 @@ fn scenario_boot_lock_disabled_and_controller_reboots_during_charge() {
 }
 
 #[test]
+fn scenario_controller_reboot_while_the_link_is_down() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.boot_lock_enabled = false;
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    h.advance(3000);
+    h.ctl.mute = true;
+    h.advance_until(10_000, |h| h.link.health() == Health::Down);
+    h.ctl.mute = false;
+    let from = h.sent.len();
+    let ab = h.ctl.reboot(h.now, 0x03);
+    assert_eq!(h.ctl.capacity_a, 32);
+    h.inject(&ab);
+    // Nova cannot vouch for the 16 A target while down: comms-loss value only (D8).
+    assert_eq!(h.bodies_from(from)[..2], ["SC 6 V", "GV"]);
+    h.advance(3000);
+    assert_eq!(h.link.health(), Health::Up);
+    assert!(h.bodies_from(from).contains(&"SC 16 V"));
+    assert_eq!(h.ctl.capacity_a, 16);
+}
+
+#[test]
+fn controller_reboot_with_a_stale_target_resends_the_comms_loss_value() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.boot_lock_enabled = false;
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    h.advance(3000);
+    // Core stalls: the 16 A target is older than the 10 s TTL.
+    h.core = None;
+    h.advance(11_000);
+    assert_eq!(h.link.health(), Health::Up);
+    let from = h.sent.len();
+    let ab = h.ctl.reboot(h.now, 0x03);
+    h.inject(&ab);
+    assert_eq!(h.bodies_from(from)[..2], ["SC 6 V", "GV"]);
+}
+
+#[test]
+fn reboot_resend_keeps_a_pause_target() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Pause));
+    h.advance(3000);
+    h.ctl.mute = true;
+    h.advance_until(10_000, |h| h.link.health() == Health::Down);
+    h.ctl.mute = false;
+    let from = h.sent.len();
+    let ab = h.ctl.reboot(h.now, 0x03);
+    h.inject(&ab);
+    assert_eq!(h.bodies_from(from)[..2], ["FS", "GV"]);
+}
+
+#[test]
 fn scenario_post_failure_at_boot() {
     let mut h = Harness::started(FakeController::idle_v9(), None);
     let from = h.sent.len();

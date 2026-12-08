@@ -368,9 +368,19 @@ impl Link {
             });
         }
         self.emit(LinkEvent::ControllerRebooted { lost_notice });
+        // Re-send the target in force at once (D8). Unless it is a fresh target of the
+        // current generation while synced, Nova cannot vouch for it (link down or
+        // resyncing, core stalled): a run target is re-sent at the comms-loss value only,
+        // never as an older, higher decision.
+        let vouched = self.current_target().is_some() && self.target_fresh();
+        self.reboot_resend = self.target.map(|t| match t.kind {
+            TargetKind::Run { current_a } if !vouched => TargetKind::Run {
+                current_a: current_a.min(HEARTBEAT_FALLBACK_A),
+            },
+            kind => kind,
+        });
         self.reset_boot();
         self.finish_feature(FeatureOutcome::Failed);
-        self.reboot_resend = self.target.map(|t| t.kind);
         self.phase = Phase::Resync(Step::Gv);
     }
 

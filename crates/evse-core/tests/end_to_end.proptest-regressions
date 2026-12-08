@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f39364e644d456c8381caee6ab7bf85eb4d11b5d476efd7af4e9e21bf5096ad0 # shrinks to ops = [Mute(true), Advance(993), Advance(6007), Reboot { notified: true, boot_lock: false }]

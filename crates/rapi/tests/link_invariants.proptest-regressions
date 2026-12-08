@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b8a173018b024f0e9aa32b59b18dd342e2104c9484fa9e789575fbc03276b9e1 # shrinks to steps = [Override("GE", 3), Feature(ButtonEnable, false), Stream { pieces: [EchoLast { ok: true, data: "30 6 0" }], cuts: [(1, 0)] }], boot_lock = false, hb_configured = false, version = "9.0.0.core"
+cc d6be80513c3958659a84ad9bc2a439657d47834a22570c14bb716c9bc29e1657 # shrinks to steps = [Mute(true), Stream { pieces: [Line("AB 00 9.0.0.core")], cuts: [(1, 0)] }, Advance(4000)], boot_lock = false, hb_configured = false, version = "9.0.0.core"

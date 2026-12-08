@@ -9,3 +9,5 @@ license = "GPL-3.0-only"
 
 [dev-dependencies]
 proptest = "1"
+# End-to-end tests only (fake controller -> link -> resolver); not a runtime dependency (design D1).
+rapi = { path = "../rapi" }
