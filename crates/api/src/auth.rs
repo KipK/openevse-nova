@@ -19,6 +19,21 @@ pub struct PinGate(());
 #[derive(Debug)]
 pub struct LoginGate(());
 
+impl Authorized {
+    /// Minted only from a live-session proof, which `Sessions` alone can build.
+    pub fn from_session(_proof: &crate::session::LiveSession) -> Self {
+        Self(())
+    }
+}
+
+impl LoginGate {
+    /// Minted only from an admitted lockout attempt. Task 4.4 adds the credentials-state check
+    /// (`recovery_required`) in front of this.
+    pub fn from_attempt(_proof: &crate::lockout::Attempt) -> Self {
+        Self(())
+    }
+}
+
 #[cfg(test)] // 4.x replaces these with constructors taking the session, lockout or PIN state
 impl Authorized {
     pub(crate) const fn mint() -> Self {
