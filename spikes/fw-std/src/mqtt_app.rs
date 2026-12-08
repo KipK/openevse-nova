@@ -21,6 +21,9 @@ pub fn spawn(host: &'static str) -> anyhow::Result<()> {
     let url = format!("mqtt://{host}:1883");
     let conf = MqttClientConfiguration {
         client_id: Some("nova-spike-std"),
+        // Optional broker credentials, build time only (never committed).
+        username: option_env!("NOVA_MQTT_USER"),
+        password: option_env!("NOVA_MQTT_PASS"),
         keep_alive_interval: Some(Duration::from_secs(30)),
         reconnect_timeout: Some(Duration::from_secs(5)),
         task_stack: 5120,

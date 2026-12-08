@@ -13,7 +13,7 @@ cargo build --release --no-default-features --features esp32           # without
 ```
 
 Build-time configuration (env vars, never committed): `NOVA_WIFI_SSID`, `NOVA_WIFI_PSK`,
-`NOVA_MQTT_HOST`, `NOVA_TLS_HOST` (+ `NOVA_TLS_PORT`), `NOVA_OTA_URL` (http only),
+`NOVA_MQTT_HOST` (+ optional `NOVA_MQTT_USER`, `NOVA_MQTT_PASS`), `NOVA_TLS_HOST` (+ `NOVA_TLS_PORT`), `NOVA_OTA_URL` (http only),
 `NOVA_OTA_AUTOCONFIRM=0`, `NOVA_OTA_FAIL_BOOT=1` (deliberately failing image for rollback tests).
 
 Pins (see `src/board.rs`): classic ESP32 `openevse_wifi_v1` has RAPI on GPIO1/GPIO3 (UART1

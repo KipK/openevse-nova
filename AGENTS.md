@@ -52,6 +52,7 @@ Run from `openevse-nova/`. Host commands need `source ~/.cargo/env`; firmware co
 | Same with installer-only commands | `cargo clippy -p rapi --all-targets --features installer -- -D warnings && cargo test -p rapi --features installer` |
 | Relay tests (L1) | `cd tools/nova-rapi-relay && .venv/bin/pytest -q` (create the venv per its README) |
 | Build spike images (+ size report) | `spikes/fw-nostd/build.sh <esp32\|esp32s3> <tls\|notls>`, `spikes/fw-std/build.sh <esp32\|esp32s3> <tls\|notls>` → `dist/*.bin` and `*.merged.bin`; espflash prints `App/part. size` |
+| Bench image with Wi-Fi/MQTT settings (L3 prep) | `cp spikes/bench.env.example .local/bench.env` (fill in, never committed), then `spikes/build-bench.sh <fw-nostd\|fw-std> [esp32\|esp32s3] [tls\|notls] [--fail-boot]` |
 | L2 smoke (esp-emu ↔ relay ↔ simulator) | `PATH=$HOME/.local/bin:$PATH tests/l2/ci-run.sh <fw-nostd\|fw-std> all` (details: `tests/l2/README.md`) |
 | Flash a board (L3, owner only, never the production EmonEVSE) | `espflash flash --chip esp32 --flash-size 4mb --partition-table partitions/min_spiffs.csv <elf>` (unverified until task 5.3); 4 MB table `min_spiffs.csv`, 16 MB `openevse_16mb.csv` |
 | OpenSpec | `openspec list`, `openspec validate <change> --strict`, `openspec instructions apply --change <change> --json` |

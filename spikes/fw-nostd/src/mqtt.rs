@@ -19,13 +19,16 @@ use rust_mqtt::{
         options::{ConnectOptions, PublicationOptions, SubscriptionOptions, TopicReference},
     },
     config::KeepAlive,
-    types::{MqttString, TopicFilter, TopicName},
+    types::{MqttBinary, MqttString, TopicFilter, TopicName},
 };
 
 use crate::heap;
 
 const HOST: Option<&str> = option_env!("NOVA_MQTT_HOST");
 const PORT: u16 = 1883;
+/// Optional broker credentials, build time only (never committed).
+const USER: Option<&str> = option_env!("NOVA_MQTT_USER");
+const PASS: Option<&str> = option_env!("NOVA_MQTT_PASS");
 const TOPIC_STATUS: &str = "nova/spike/status";
 const TOPIC_CMD: &str = "nova/spike/cmd";
 
@@ -82,9 +85,15 @@ async fn session(
     let mut buffer = AllocBuffer;
     let mut client = Client::<'_, '_, _, _, 1, 1, 1, 1, 8, 0, 0>::new(&mut buffer);
 
-    let options = ConnectOptions::new()
+    let mut options = ConnectOptions::new()
         .clean_start()
         .keep_alive(KeepAlive::Seconds(NonZero::new(30).ok_or("keepalive")?));
+    if let Some(user) = USER {
+        options = options.user_name(MqttString::from_str(user).map_err(|_| "mqtt user")?);
+    }
+    if let Some(pass) = PASS {
+        options = options.password(MqttBinary::try_from(pass).map_err(|_| "mqtt password")?);
+    }
     let client_id = MqttString::from_str("nova-spike-nostd").map_err(|_| "client id")?;
     client
         .connect(socket, &options, Some(client_id))
