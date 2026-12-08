@@ -40,7 +40,8 @@ None. No specs exist yet.
 
 The codec is the only path by which Nova will emit controller commands.
 
-- Normal code cannot encode the forbidden commands: `$SC n M`, `$FF <safety> 0`, `$Z0`, `$FF E`, `$SK` without argument, `$FC`.
+- Normal code cannot encode the forbidden commands: `$SC n M`, persistent `$SC n`, `$FF <safety> 0` (including `$FF P 0` PP cap and `$FF L 0` boot lock), `$Z0`, `$FF E`, `$SK` without argument, `$FC`.
+- The heartbeat fallback is fixed at 6 A; the interval is bounded to 1–60 s.
 - A frame the AVR controller would silently drop (over 31 chars) is rejected at encode time.
 - No current is commanded to real hardware in this change. Spike firmwares only send read commands (`$GV`, `$GS`, `$GG`) to the bench controller.
 

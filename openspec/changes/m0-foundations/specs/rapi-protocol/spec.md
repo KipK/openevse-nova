@@ -18,14 +18,18 @@ Nova SHALL encode every command as `$` + command + space-separated arguments + `
 - **THEN** the next sequence id is 0x01, not 0x00
 
 ### Requirement: Frame length limit
-Nova SHALL refuse to encode any frame whose length from `$` to the checksum, CR excluded, exceeds 31 bytes. It SHALL also refuse frames with more than 10 tokens. The AVR controller silently drops such frames without replying.
+Nova SHALL refuse to encode any frame whose length from `$` to the checksum, CR excluded, exceeds 31 bytes. It SHALL also refuse frames with more than 10 tokens. The AVR controller (`ESRAPI_BUFLEN` 32) silently drops over-long frames without replying, and answers a bare `$NK` (no sequence id) to frames with more than 10 tokens.
 
 #### Scenario: Over-long LCD text is rejected
 - **WHEN** Nova encodes an `FP` command whose frame would be 32 bytes long
 - **THEN** encoding fails with a "frame too long" error and no bytes are produced
 
+#### Scenario: Too many tokens is rejected
+- **WHEN** Nova encodes a command that would have 11 tokens
+- **THEN** encoding fails and no bytes are produced
+
 ### Requirement: Forbidden commands are not encodable by normal code
-The normal command interface SHALL NOT be able to produce `$SC <n> M`, `$FF <D|F|G|R|T|V|O|Z> 0`, `$Z0`, `$FF E <x>`, `$SK` without argument, or `$FC`.
+The normal command interface SHALL NOT be able to produce `$SC <n> M`, persistent `$SC <n>`, `$FF <D|F|G|R|T|V|O|Z|P|L> 0`, `$Z0`, `$FF E <x>`, `$SK` without argument, or `$FC`. `$FF P 0` removes the PP cable-rating cap and `$FF L 0` removes the post-reboot boot lock, both persistently. LCD text SHALL NOT contain `$`, `^`, `*` or `:`.
 
 #### Scenario: Write-once hardware max is blocked
 - **WHEN** normal code requests a current-capacity command with the `M` flag
@@ -34,6 +38,25 @@ The normal command interface SHALL NOT be able to produce `$SC <n> M`, `$FF <D|F
 #### Scenario: Safety check disable is blocked
 - **WHEN** normal code requests `FF G 0`
 - **THEN** no frame is produced and a "forbidden command" error is returned
+
+#### Scenario: PP auto-ampacity disable is blocked
+- **WHEN** normal code requests `FF P 0`
+- **THEN** no frame is produced and a "forbidden command" error is returned
+
+### Requirement: Heartbeat commands
+Nova SHALL be able to encode the heartbeat configuration `$SY <interval> 6`, the bare pulse `$SY` and the acknowledgement `$SY 165`. The fallback current SHALL always be 6 A, and the interval SHALL be 1 to 60 s. The controller only lowers current when the fallback is below the present current, and its interval timer overflows above 65 s on AVR.
+
+#### Scenario: Heartbeat configuration
+- **WHEN** Nova encodes a heartbeat configuration with a 30 s interval
+- **THEN** the frame body is `SY 30 6`
+
+#### Scenario: Out-of-range heartbeat interval
+- **WHEN** Nova encodes a heartbeat configuration with a 0 s or 61 s interval
+- **THEN** encoding fails and no bytes are produced
+
+#### Scenario: Heartbeat pulse
+- **WHEN** Nova encodes a heartbeat pulse
+- **THEN** the frame body is `SY`
 
 ### Requirement: Line reception
 Nova SHALL treat CR as the only line terminator and ignore LF bytes. It SHALL discard bytes received before a `$` and restart the line on any `$`. It SHALL drop lines longer than its bounded buffer without failing.
@@ -81,7 +104,7 @@ Nova SHALL decode `$AT`, `$AB`, `$AN` and `$WF` as typed events, whether or not 
 - **THEN** a controller-boot event is emitted with postcode 0x00 and version `8.2.3.T2`
 
 ### Requirement: Typed responses for used commands
-Nova SHALL decode the replies of `GV`, `GS`, `GG`, `GU`, `GC`, `GE`, `GF`, `GP`, `SC` and `SY` into typed values. Hex fields (state, pilot, vflags, flags, fault counters) and decimal fields SHALL be parsed in their actual base. Units SHALL be integers: mA, mV, Ws/Wh, s, 0.1 °C.
+Nova SHALL decode the replies of `GV`, `GS`, `GG`, `GU`, `GC`, `GE`, `GF`, `GP`, `SC`, `SB` and `SY` into typed values. Hex fields (state, pilot, vflags, flags, fault counters) and decimal fields SHALL be parsed in their actual base. Units SHALL be integers: mA, mV, Ws/Wh, s, 0.1 °C.
 
 #### Scenario: Status reply
 - **WHEN** the reply to `GS` is `$OK 03 1234 03 0140`
@@ -90,6 +113,10 @@ Nova SHALL decode the replies of `GV`, `GS`, `GG`, `GU`, `GC`, `GE`, `GF`, `GP`,
 #### Scenario: Clamped current is reported
 - **WHEN** the reply to `SC 40 V` is `$NK 32`
 - **THEN** it decodes as "clamped", with the applied current 32 A
+
+#### Scenario: Boot lock release refused
+- **WHEN** the reply to `SB` is `$OK 1`
+- **THEN** it decodes as "refused" (controller in fault), not as success
 
 #### Scenario: Absent temperature sensor
 - **WHEN** a `GP` reply contains `-2560` for a sensor
