@@ -154,7 +154,8 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
 
 ### D8. Limits
 - Body ≤ 1024 B.
-- Path ≤ 64 B, Host ≤ 64 B, Origin ≤ 128 B, Authorization ≤ 80 B. A Host or Origin over its bound is 403, an Authorization over its bound 401.
+- Path ≤ 64 B, Host ≤ 64 B, Origin ≤ 128 B. A Host or Origin over its bound is 403.
+- Authorization ≤ 80 B, checked only on installer and auth routes (over the bound: 401). User routes drop the header unread, whatever its length, so a pause is never refused because of it.
 - ≤ 4 concurrent HTTP connections, ≤ 3 WS clients, 5 s request read timeout (firmware).
 - Relay cycling is bounded in the core (charge-control D11: no `$FE` within 60000 ms of a `$FS`, any path), not by an API rate limit, because the button and future MQTT would bypass an API rate limit. Flash wear is bounded by `m1-config` D6.
 
@@ -196,14 +197,14 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
 
 ### D12. First PIN
 - While unclaimed:
-  - `POST /auth/pin {new_pin}` sets the first PIN without a session (trust on first use, owner Q2); `current_pin` is ignored. Once claimed, a change without `current_pin` is 400;
+  - `POST /auth/pin {new_pin}` sets the first PIN without a session (trust on first use, owner Q2); `current_pin` is ignored. Once claimed, the session check comes first: without a session the answer is 401 whatever the body; only an authenticated change without `current_pin` is 400;
   - installer routes answer 409 `pin_not_set`.
 - **The claim is serialised:** from the moment a first-PIN request is accepted for writing, the unit counts as claimed. A concurrent or later claim gets 409 `pin_already_set`. If the write fails, the claim is released and the request gets 503.
 - Once claimed, `/auth/pin` without a session gets 401.
 - Conditions from the safety review for Q2:
   - lost credentials never reopen the claim (`m1-config` D4, recovery required);
-  - the provisioning AP is not open (WPA2 with a per-unit password, defined in the firmware integration change);
-  - the first-run UI treats 409 `pin_already_set` on a unit the user believes fresh as a possible compromise and tells the user to erase the unit over USB.
+  - the provisioning AP is not open (WPA2 with a per-unit password, defined in the firmware integration change). The password is random (stored, or printed on the unit) and never derived from the MAC, `device_id` or hostname, which are public;
+  - the first-run UI treats any refused first claim (409 `pin_already_set`, or 401 with `pin_status` "claimed") on a unit the user believes fresh as a possible compromise and tells the user to erase the unit over USB.
 
 ### D13. Installer RAPI commands (plan M1 item 10; review item 8)
 - `rapi` drops the `installer` feature. `InstallerCommand { SetCurrentPersistent(u8), SetHardwareMax(u8), HeartbeatAck }` holds every command that must not run unauthenticated.

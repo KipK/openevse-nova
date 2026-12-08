@@ -71,8 +71,8 @@ Agent routing: `architect` for 1.1 (contract artefact, no code); `senior-dev` fo
 
 ## Workflow follow-up
 
-- Firmware integration change: picoserve binding of `guard`/`route`/`render`; the core-1 channel with a one-shot reply and 1000 ms timeout; re-submission of the stored installer maximum; event fan-out with lag detection; RNG seeding after Wi-Fi start; the restart action; the socket budget (4 HTTP + 3 WS); **a non-open provisioning AP (WPA2, per-unit password)**; image size with serde. It unblocks group 8.
-- Web UI change (M1 item 8): codes against `api/openapi.yaml`; shows `resume_in_ms` and `too_soon` countdowns; treats 409 `pin_already_set` on a unit believed fresh as a possible compromise (USB erase instructions); explains `recovery_required`; warns that commissioning with a vehicle plugged in starts charging after the 60 s resume dwell; shows `saved: false` on an installer decrease.
+- Firmware integration change: picoserve binding of `guard`/`route`/`render`; the core-1 channel with a one-shot reply and 1000 ms timeout; re-submission of the stored installer maximum; event fan-out with lag detection; RNG seeding after Wi-Fi start; the restart action; the socket budget (4 HTTP + 3 WS); **a non-open provisioning AP (WPA2, per-unit password that is random or printed on the unit, never derived from the MAC, `device_id` or hostname)**; image size with serde. It unblocks group 8.
+- Web UI change (M1 item 8): codes against `api/openapi.yaml`; shows `resume_in_ms` and `too_soon` countdowns; treats any refused first claim (409 `pin_already_set`, or 401 with `pin_status` "claimed") on a unit believed fresh as a possible compromise (USB erase instructions); explains `recovery_required`; warns that commissioning with a vehicle plugged in starts charging after the 60 s resume dwell; shows `saved: false` on an installer decrease.
 - `charge-control` follow-up: expose active warnings as levels in `ChargerState`.
 - M3 HA integration: bearer token support; no automatic retry after 504.
 - Archive after `m1-config`, 7.2 and the group 8 reports.

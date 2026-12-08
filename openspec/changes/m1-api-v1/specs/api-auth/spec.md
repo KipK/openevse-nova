@@ -77,7 +77,7 @@ While unclaimed, POST /api/v1/auth/pin SHALL set the first PIN without a session
 - **THEN** the second gets 409 "pin_already_set"
 
 #### Scenario: Claim attempt on a claimed unit
-- **WHEN** a client without a session posts a new PIN on a claimed unit
+- **WHEN** a client without a session posts a new PIN on a claimed unit, with or without `current_pin`
 - **THEN** the response is 401 and the PIN is unchanged
 
 #### Scenario: Change with a stolen token
