@@ -50,5 +50,5 @@ The API is the main remote path into charging current, mode and installer limits
 ## Impact
 
 - New `api/openapi.yaml` and `crates/api`. New dependencies: `serde-json-core` (no_std, no alloc), `sha2` and `hmac` (RustCrypto, no_std).
-- `crates/rapi`: feature removed; `InstallerCommand` and `InstallerGrant` added; `forbid(unsafe_code)` becomes `deny` with one allow.
+- `crates/rapi`: feature removed; `InstallerCommand` and `InstallerGrant` added. Root `Cargo.toml`: `[workspace.lints.rust] unsafe_code = "forbid"` for all targets; `rapi` and `api` use `deny` with the D13 allow sites.
 - Depends on `m1-charge-control` (types, tasks 4.6 and 5.3) and `m1-config`.

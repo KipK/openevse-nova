@@ -136,19 +136,31 @@ All routes SHALL be under /api/v1. Within v1, changes SHALL only add optional re
 - **THEN** api_version starts with "1."
 
 ### Requirement: Installer limits resource applies in place
-With an installer session, PUT /api/v1/installer/limits SHALL validate and store the installer maximum, then apply it to the running charger without a restart. If storage succeeded but the charger has not confirmed within 1000 ms, the response SHALL be 504 "stored_apply_pending" and the value SHALL still be applied.
+With an installer session, PUT /api/v1/installer/limits SHALL validate and store the installer maximum, then apply it without a restart. Installer writes SHALL be serialised, and the charger SHALL only ever receive the value stored at that moment, so an older value never lands after a newer one. If not confirmed within 1000 ms, the response SHALL be 504 "stored_apply_pending".
 
 #### Scenario: Installer lowers the maximum through the API
 - **WHEN** an installer session PUTs {"max_current_ma": 16000} while charging at 32000 mA
 - **THEN** the response is 200 and `$SC 16 V` is the next control frame, without a restart
 
+#### Scenario: Two PUTs with a stalled core
+- **WHEN** a PUT of 32000 mA gets 504 because the charger loop stalls, then a PUT of 16000 mA is stored before the loop resumes
+- **THEN** once the loop resumes the charger applies 16000 mA and never 32000 mA, and the stored value is 16000 mA
+
+#### Scenario: Commissioning sets the running limit
+- **WHEN** an installer session PUTs {"max_current_ma": 32000} on a fresh unit
+- **THEN** the running permanent limit is 32000 mA, not 6000 mA, and the stored user record holds 32000 mA
+
 #### Scenario: Invalid installer value
 - **WHEN** an installer session PUTs {"max_current_ma": 100000}
 - **THEN** the response is 422 with code "invalid_field", field "max_current_ma", and nothing is stored or applied
 
-#### Scenario: Storage failure
-- **WHEN** the record write fails during a PUT
+#### Scenario: Storage failure on an increase
+- **WHEN** the record write fails during a PUT that raises the maximum
 - **THEN** the response is 503 "storage_error" and the running maximum is unchanged
+
+#### Scenario: Storage failure on a decrease
+- **WHEN** the record write fails during a PUT that lowers the maximum
+- **THEN** the lower maximum is applied, the response is 200 with "saved": false, and the warning "installer configuration not saved" is shown
 
 ### Requirement: Installer system resource applies at restart
 With an installer session, GET /api/v1/installer/system SHALL return voltage, hostname, Wi-Fi and SNTP settings with secrets reported only as set or not. PUT SHALL validate and store them in one write, keep a secret whose field is absent, and report that a restart is required.

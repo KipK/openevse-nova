@@ -39,7 +39,8 @@ This change decides the installer maximum and the user settings the `Charger` st
 - On a commissioned unit, a missing or unreadable user record means mode Off at 6000 mA.
 - Record validity uses absolute ranges; the charger bounds user limits to the installer maximum.
 - Commissioning and factory reset write and erase in orders whose every prefix is safe.
-- Power loss can bring back an older user setting: a limit up to 30 s old, a mode up to 1 s old. That setting is still bounded by every cap.
+- Power loss can bring back an older user setting: a limit up to 30 s old, an Off up to 1 s old. That setting is still bounded by every cap. An installer decrease applies even if its write fails.
+- Commissioning sets the running and stored user limit to the new maximum.
 - L1 now. Backend power cuts, flash stalls and UART loss are L2/L3 (group 6). `safety-reviewer` reviews design and diff.
 
 ## Impact

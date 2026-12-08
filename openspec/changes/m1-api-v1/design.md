@@ -33,12 +33,13 @@
   - `auth`: PIN, sessions, lockout, grant;
   - `ws`: per-client session;
   - `reset`: the factory-reset flow as a sans-IO state machine.
+  - `installer`: the installer-maximum applier (D3), sans-IO.
 - Input is `Request { method, path, host, origin, content_type, authorization, body: &[u8] }`. These are plain values, so the crate depends on no server crate.
 - Firmware glue (later change):
   - read the published `ChargerState` for GET;
   - send commands and `set_installer_max` to core 1 over a bounded channel with a one-shot reply;
   - run `config` writes.
-- `no_std`, no allocator. `#![deny(unsafe_code)]`, with one `allow` (D13). Rejected: depending on picoserve types. Rejected: a separate `security` crate (one consumer).
+- `no_std`, no allocator. `unsafe_code = "deny"` for all targets, with one production `allow` (D13). Rejected: depending on picoserve types. Rejected: a separate `security` crate (one consumer).
 
 ### D2. JSON with serde + `serde-json-core`, wire DTOs separate from domain types
 - DTOs in `api::dto` derive serde, and `render` converts domain types to them. Domain types stay serde-free (charge-control D9). Contract tests (task 3.3) catch drift.
@@ -68,7 +69,12 @@
 
 - Commands map 1:1 to `Command`. A POST always carries a JSON object, even `{}`.
 - Review item 7: **one resource = one record = one atomic write.**
-  - `limits` is persisted, then applied in place (charge-control D12). A decrease is the next control frame; latches and the dwell are kept. On a fresh unit, the first PUT is commissioning (`m1-config` D4: the user record is written first).
+  - `limits` is persisted, then applied in place (charge-control D12). A decrease is the next control frame; latches and the dwell are kept. A decrease whose write fails is still applied (`m1-config` D6 exception), and the response is 200 `{saved: false}` with the warning shown in the state.
+  - On a fresh unit the first PUT is commissioning (`m1-config` D4). The user record is written first, and the apply message runs `set_installer_max(max)` then `SetPermanentLimit(max)` on core 1 back to back, so the running limit is the new maximum and not 6000 mA. With a vehicle plugged in, charging starts after the 60 s resume dwell; the UI says so.
+- **Installer applier** (re-review item 1). Without it, a stale value could be re-applied: PUT 32000 is stored, core 1 stalls, 504; PUT 16000 is stored and applied; then the pending 32000 lands and the charger runs at 32000 while 16000 is stored. The fix has two parts:
+  - **Serialised writes:** an installer PUT holds one lock across validate → persist → `stored_gen += 1`. Two sessions therefore cannot persist in one order and apply in the other.
+  - **One applier**, `api::installer::Applier`, a sans-IO state machine. It holds `(stored_gen, stored_max, commissioning)` and `applied_gen`, and has at most one submission in flight. `poll_submit()` returns the value stored *now*, tagged with its generation, and only when nothing is in flight and `applied_gen < stored_gen`. `confirmed(gen)` records the reply. A superseded value is never queued, because only the current one is ever read. Core 1 processes messages in order, and the applier waits for each reply however long it takes, so an older value can never land after a newer one.
+  - The PUT handler waits ≤ 1000 ms for `applied_gen ≥ its gen`: 200 if reached, otherwise 504 `stored_apply_pending`. The applier keeps going; at boot the stored value is applied by `Charger::new`.
   - `system` applies at restart. `wifi_psk` absent means keep, `""` means clear, a string means set.
 - **Factory reset** (review follow-up), run by `api::reset` as a state machine:
   1. Check `current_pin`; it counts toward the lockout.
@@ -94,7 +100,7 @@ Body: `{"error": {"code": "<snake_case>", ...params}}`. There is no human messag
 | lockout or a verification in progress | 429 + `Retry-After` | `locked_out {retry_after_s}` |
 | core channel full (not applied) | 503 | `busy` |
 | command queued, no reply in 1000 ms | 504 | `outcome_unknown` |
-| installer maximum stored, core not yet confirmed | 504 | `stored_apply_pending` (the firmware re-submits the stored value until the core confirms) |
+| installer maximum stored, core not yet confirmed | 504 | `stored_apply_pending` (the applier keeps submitting the value stored now; superseded values are dropped) |
 | storage write failed (nothing applied) | 503 | `storage_error` |
 | reset pause not confirmed | 503 | `pause_not_confirmed` |
 | too many WebSocket clients | 503 | `too_many_clients` |
@@ -170,7 +176,7 @@ The field list is finalised in `api/openapi.yaml` (task 1.1). `warnings` carries
   - while locked, or while a verification runs, requests get 429 without hashing.
   - Documented limits:
     - a LAN attacker sending one wrong PIN every 900 s keeps the installer locked out indefinitely, and physical recovery is then the only way in;
-    - a Nova restart clears the counter, which a remote attacker cannot trigger without a session.
+    - a Nova restart, including a power cycle, clears the counter. A remote attacker cannot restart Nova without a session; a power cycle needs physical access, which already allows recovery.
 - **PIN change and factory reset** need a session plus `current_pin`, which counts toward the lockout.
 - **PIN status `recovery_required`** (`m1-config` D4): login and `/auth/pin` answer 409 `recovery_required`, and the UI explains the USB erase.
 
@@ -194,11 +200,15 @@ The field list is finalised in `api/openapi.yaml` (task 1.1). `warnings` carries
   - no `Clone`, `Copy`, `Default` or serde, and no public field, so it cannot be copied or built from a struct literal;
   - its only constructor is `pub unsafe fn new(expires_ms)`, whose safety contract is "the caller has verified a live installer session";
   - `encode(self, seq, grant: InstallerGrant, now_ms)` consumes the grant by value and refuses it when expired.
-- **Compiler enforcement:**
-  - every workspace crate sets `#![forbid(unsafe_code)]`, except `rapi` and `api`, which use `#![deny(unsafe_code)]`;
-  - each has exactly one `#[allow(unsafe_code)]`: `InstallerGrant::new` in `rapi` and `api::auth::Sessions::grant` in `api`;
-  - any other call needs `unsafe` and fails to compile;
-  - the firmware crate needs `unsafe` for the HAL, so a CI check forbids `InstallerGrant` there, and a workspace test counts the `allow(unsafe_code)` sites.
+- **Compiler enforcement**, for **all targets** (lib, tests, examples, benches; re-review item 9: a crate-root attribute does not cover `tests/` and `examples/`, which are separate crates):
+  - the root `Cargo.toml` sets `[workspace.lints.rust] unsafe_code = "forbid"`, and every member crate inherits it with `[lints] workspace = true`;
+  - except `rapi` and `api`: Cargo cannot override an inherited lint, so they declare `[lints.rust] unsafe_code = "deny"` themselves. That still applies to all their targets;
+  - exactly 3 `#[allow(unsafe_code)]` sites exist in the workspace:
+    1. `InstallerGrant::new` in `rapi/src`;
+    2. `Sessions::grant` in `api/src/auth`;
+    3. a `#[cfg(test)]` grant helper in `rapi/src` for rapi's own unit tests of installer encoding. It is invisible to integration tests and examples.
+  - Any other construction needs `unsafe` and fails to compile in every target. `unsafe { InstallerGrant::new(..) }` in `crates/rapi/examples/link_host.rs` is a deny error.
+  - A workspace test checks the `[lints]` tables, scans `src/`, `tests/`, `examples/` and `benches/` for `allow(unsafe_code)` (exactly 3 sites), and forbids naming `InstallerGrant` in `firmware/`, which needs `unsafe` for the HAL and is outside the host workspace.
 - `Sessions::grant(token, now_ms)` mints a grant only for a live session, with an expiry ≤ now + 10000 ms. A revocation therefore takes effect within 10 s at worst.
 - No sender in M1: the link has no installer entry point and there is no HTTP route. The first installer-tool change adds `Link::submit_installer`, which re-checks expiry at send time.
 - Rejected: keeping the feature (one wrong flag enables unauthenticated persistent writes). Rejected: a grep-only check (bypassable with `use … as`). Rejected: deleting `$SY 165` (the `rapi-protocol` spec requires the encoding).
@@ -209,7 +219,9 @@ The field list is finalised in `api/openapi.yaml` (task 1.1). `warnings` carries
 |---|---|
 | Core 1 busy or channel full | 503 `busy`, not applied |
 | Command reply lost after enqueue | 504 `outcome_unknown`; re-read state before any retry; no automatic retry in HA |
-| Installer maximum stored, apply not confirmed | 504 `stored_apply_pending`; the firmware re-submits until the core confirms; a restart applies it from storage |
+| Installer maximum stored, apply not confirmed | 504 `stored_apply_pending`; the applier submits only the value stored now, one at a time, so a newer PUT is never overtaken; a restart applies it from storage |
+| Two installer PUTs race (two sessions, stalled core) | persists serialised by the lock; the applier converges on the last stored value |
+| Installer decrease, flash write fails | applied in RAM, 200 `{saved: false}`, warning, write retried (`m1-config` D6) |
 | RAPI link down | commands accepted and applied at resync (charge-control); `link: down` shown |
 | Pause/resume or Off/Normal flood from the LAN | core minimum off time: ≤ 1 relay cycle per 60 s; `too_soon` |
 | Charger event queue overflow | `seq` gap; next state within 1000 ms |

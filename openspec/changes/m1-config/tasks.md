@@ -21,8 +21,8 @@ Agent routing: `senior-dev` for 3.1, 3.3, 3.4 and 5.1 (safety defaults, write/er
 ## 3. Configuration manager (sans-IO, design D1, D4, D6, D8)
 
 - [ ] 3.1 Implement `load` with the D4 table ("present" vs readable, fresh = installer absent, user absent on a commissioned unit → Off/6000 mA, credentials → unclaimed / claimed / recovery required); verify scenarios "Fresh unit does not charge" (with the resolver gate), "Unreadable user record", "Missing user record on a commissioned unit", "Unreadable installer record while charging", "Corrupted credentials on a commissioned unit", "Credentials missing on a commissioned unit" [L1]
-- [ ] 3.2 Implement `observe_settings` with the value reference (last stored or in flight), the mode class (≤ 1000 ms, ≤ 1 per 10000 ms) and the limit class (30000 ms), `poll_write`/`done`, retries and the "settings not saved" warning; verify scenarios "Limit restored after restart", "Mode stored promptly", "Automation tracking a limit", "Mode toggling flood", "Change survives a dropped event", "Write recovers", and that resetting `settings_rev` to 0 with changed values still triggers a write [L1]
-- [ ] 3.3 Implement `stage_installer`/`stage_system`/`stage_credentials` with persist-then-apply ("applied" only after `done(ok)`), commissioning that writes the user record before the installer record, and in-place application through `set_installer_max` with the clamped user record stored afterwards; verify scenarios "Commissioning opens the gate", "Power cut during commissioning", "Installer lowers the maximum", "Storage failure on installer change" [L1]
+- [ ] 3.2 Implement `observe_settings` with the value reference (last stored or in flight), Off always within 1000 ms, Normal within 1000 ms but ≤ 1 per 10000 ms and the limit class (30000 ms), `poll_write`/`done`, retries and the "settings not saved" warning; verify scenarios "Limit restored after restart", "Mode stored promptly", "Automation tracking a limit", "Mode toggling flood" (also checking Off writes ≤ Normal writes + 1), "Change survives a dropped event", "Write recovers", and that resetting `settings_rev` to 0 with changed values still triggers a write [L1]
+- [ ] 3.3 Implement `stage_installer`/`stage_system`/`stage_credentials` with persist-then-apply ("applied" only after `done(ok)`), the decrease exception (apply in RAM, warning, write retried every 1000 ms), commissioning that writes the user record before the installer record and whose apply is one core message running `set_installer_max(max)` then `command(SetPermanentLimit { limit_ma: max })`, and in-place application with the clamped user record stored afterwards; verify scenarios "Commissioning opens the gate" (running and stored permanent limit both = max after 30000 ms), "Power cut during commissioning", "Installer lowers the maximum", "Storage failure on an installer increase", "Storage failure on an installer decrease" [L1]
 - [ ] 3.4 Implement `factory_reset` as erases in the order installer, user, system, credentials; verify scenarios "Reset interrupted after the installer record", "Reset completed", and a test that interrupts after each erase, reloads, and checks the unit is never commissioned and unclaimed [L1]
 
 ## 4. Wall clock and SNTP (`config::clock`, spec `wall-clock`)
@@ -34,7 +34,7 @@ Agent routing: `senior-dev` for 3.1, 3.3, 3.4 and 5.1 (safety defaults, write/er
 
 ## 5. Integration with the charger
 
-- [ ] 5.1 Add `crates/config/tests/restart.rs` with a restart-invariant proptest: random commands, installer changes, clock samples, write failures and power cuts at any write or erase (dropping pending writes, optionally the one in flight), then a new manager and `Charger` from the map. Check: restored settings equal the last completed write per record or the fail-safe; never Normal from an unreadable record; never above the stored installer maximum; never commissioned and unclaimed. Verify scenario "Random power cuts" with ≥ 5000 cases [L1]
+- [ ] 5.1 Add `crates/config/tests/restart.rs` with a restart-invariant proptest: random commands, installer changes, clock samples, write failures and power cuts at any write or erase (dropping pending writes, optionally the one in flight), then a new manager and `Charger` from the map. Check: the settings the charger applies equal the last completed write per record as clamped by the charger, or the fail-safe; never Normal from an unreadable record; never above the stored installer maximum; never commissioned and unclaimed. Verify scenario "Random power cuts" with ≥ 5000 cases [L1]
 - [ ] 5.2 Send the `crates/config` diff to `safety-reviewer`; verify verdict OK (or FIX items resolved) before archive
 
 ## 6. Firmware-level verification (needs the firmware integration change; L2/L3)
@@ -46,6 +46,7 @@ Agent routing: `senior-dev` for 3.1, 3.3, 3.4 and 5.1 (safety defaults, write/er
 
 ## Workflow follow-up
 
-- Firmware integration change: flash backend (`sequential-storage` map on `nvs`, partition read at 0x8000), SNTP UDP client, RNG nonce, `BUILD_UNIX_S`, first-run commissioning in the UI; it unblocks group 6.
+- Firmware integration change: flash backend (`sequential-storage` map on `nvs`, partition read at 0x8000), SNTP UDP client, RNG nonce, `BUILD_UNIX_S`; it unblocks group 6.
+- Web UI change: first-run commissioning, warning that a plugged-in vehicle starts charging after the 60 s resume dwell once the maximum is set.
 - Later changes add the MQTT (M3), energy (M2) and RFID (M4) records under design D2–D7.
 - Archive after `m1-charge-control`, 5.2 and the group 6 reports.

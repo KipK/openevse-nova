@@ -7,14 +7,14 @@ Keeps Nova's user settings, installer settings, system settings and credentials 
 ## ADDED Requirements
 
 ### Requirement: Settings survive a restart
-Nova SHALL store user settings, installer settings, system settings and credentials as separate records and restore them at start. User settings SHALL be stored whenever they differ in value from the last stored settings: a mode change within 1000 ms (at most one mode write per 10000 ms), a limit-only change within 30000 ms, latest value first.
+Nova SHALL store user settings, installer settings, system settings and credentials as separate records and restore them at start. User settings SHALL be stored whenever they differ in value from the last stored settings, latest value first: a change to Off within 1000 ms always, a change to Normal within 1000 ms but at most once per 10000 ms, a limit-only change within 30000 ms.
 
 #### Scenario: Limit restored after restart
 - **WHEN** the user sets a permanent limit of 10000 mA, 30000 ms pass, and Nova restarts
 - **THEN** the charger starts with a permanent limit of 10000 mA
 
 #### Scenario: Mode stored promptly
-- **WHEN** the mode has not changed for 10000 ms, the user sets mode Off, and Nova loses power 1500 ms later
+- **WHEN** the user sets mode Off, even right after other mode changes, and Nova loses power 1500 ms later
 - **THEN** Nova restarts in mode Off
 
 #### Scenario: Automation tracking a limit
@@ -22,8 +22,8 @@ Nova SHALL store user settings, installer settings, system settings and credenti
 - **THEN** at most 21 user record writes happen and the last holds the latest value
 
 #### Scenario: Mode toggling flood
-- **WHEN** the mode alternates between Off and Normal every 100 ms for 60000 ms
-- **THEN** at most 7 user record writes happen
+- **WHEN** the mode alternates between Off and Normal every 100 ms for 60000 ms, then stays Off
+- **THEN** at most 15 user record writes happen, and the stored mode is Off 1000 ms after the last change
 
 #### Scenario: Change survives a dropped event
 - **WHEN** the event queue overflows after the user selects mode Off
@@ -64,7 +64,7 @@ When no installer record is present, the installer maximum SHALL be 0 mA, user s
 
 #### Scenario: Commissioning opens the gate
 - **WHEN** the installer stores a maximum of 32000 mA on a fresh unit
-- **THEN** the user record is written first with 32000 mA, then the installer record, the gate opens and the user limit is 32000 mA
+- **THEN** the user record is written first with 32000 mA, then the installer record, the gate opens, and 30000 ms later both the running and the stored permanent limit are 32000 mA
 
 #### Scenario: Power cut during commissioning
 - **WHEN** power is lost after the user record and before the installer record is written
@@ -115,11 +115,15 @@ After an installer maximum is stored, Nova SHALL apply it to the running charger
 - **THEN** the next control command sets 16 A and the stored user record becomes 16000 mA
 
 ### Requirement: Installer, system and credential changes are stored before they apply
-A change to installer, system or credential settings SHALL take effect only after its record was written successfully. A failed write SHALL leave both running and stored settings unchanged and SHALL be reported. System settings SHALL apply at the next restart.
+A change to installer, system or credential settings SHALL take effect only after its record was written successfully; a failed write SHALL leave running and stored settings unchanged and be reported. Exception: a lower installer maximum SHALL apply even if its write fails, with a warning and a write retry at least every 1000 ms. System settings SHALL apply at the next restart.
 
-#### Scenario: Storage failure on installer change
-- **WHEN** the installer submits a maximum of 16000 mA and the write fails
-- **THEN** the charger keeps its previous maximum and a storage error is reported
+#### Scenario: Storage failure on an installer increase
+- **WHEN** the installer maximum is 16000 mA, the installer submits 32000 mA and the write fails
+- **THEN** the charger keeps 16000 mA and a storage error is reported
+
+#### Scenario: Storage failure on an installer decrease
+- **WHEN** the installer maximum is 32000 mA, the installer submits 16000 mA and the write fails
+- **THEN** the charger applies 16000 mA at once, the warning "installer configuration not saved" is exposed, and the write is retried until it succeeds
 
 ### Requirement: Failed user writes are retried
 A failed user settings write SHALL be retried at least every 1000 ms with the latest settings, and the warning "settings not saved" SHALL be exposed until a write succeeds.
@@ -129,11 +133,11 @@ A failed user settings write SHALL be retried at least every 1000 ms with the la
 - **THEN** the stored record holds the latest settings and the warning is cleared
 
 ### Requirement: Restarts never raise settings
-For any sequence of settings changes, write failures and power cuts, the settings restored after a restart SHALL be the last successfully stored ones or the fail-safe values, and SHALL never be mode Normal from an unreadable record nor exceed the stored installer maximum.
+For any sequence of settings changes, write failures and power cuts, the settings the charger applies after a restart SHALL be the last successfully stored records, as clamped by the charger, or the fail-safe values. They SHALL never be mode Normal from an unreadable record, and the applied limit SHALL never exceed the stored installer maximum.
 
 #### Scenario: Random power cuts
 - **WHEN** random commands, write failures and power cuts at any write are applied and Nova restarts
-- **THEN** the restored settings equal the last completed write of each record, or its fail-safe value
+- **THEN** the applied settings equal the last completed write of each record as clamped by the charger, or its fail-safe value
 
 ### Requirement: Secrets are never readable through Nova interfaces
 The Wi-Fi password, the MQTT password and the installer PIN hash SHALL NOT appear in any API response, event, log or diagnostic output. Interfaces SHALL report only whether each secret is set. The PIN SHALL be stored only as a salted hash.
