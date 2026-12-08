@@ -1,0 +1,297 @@
+//! Resolver invariants (spec `charge-constraints` "Resolver invariants", design D12).
+
+use evse_core::constraints::{
+    resolve, CapSource, CapState, ControllerTarget, Inputs, Reading, Resolution, TemporaryLimit,
+    UserLimit, COMMS_LOSS_CAP_MA, MIN_CHARGE_MA, SAFE_CAP_MA,
+};
+use proptest::prelude::*;
+
+const CASES: u32 = 10_000;
+
+fn current_ma() -> impl Strategy<Value = u32> {
+    prop_oneof![
+        Just(0u32),
+        Just(u32::MAX),
+        Just(MIN_CHARGE_MA - 1),
+        Just(MIN_CHARGE_MA),
+        0u32..80_000,
+        any::<u32>(),
+    ]
+}
+
+fn now_ms() -> impl Strategy<Value = u64> {
+    prop_oneof![
+        Just(0u64),
+        Just(u64::MAX),
+        u64::MAX - 200_000..=u64::MAX,
+        0u64..10_000_000,
+        any::<u64>(),
+    ]
+}
+
+/// Observation time relative to `now_ms`: in the past by an offset, in the future, or anywhere.
+#[derive(Debug, Clone, Copy)]
+enum When {
+    Ago(u64),
+    Ahead(u64),
+    Absolute(u64),
+}
+
+fn when() -> impl Strategy<Value = When> {
+    prop_oneof![
+        (0u64..200_000).prop_map(When::Ago),
+        (1u64..10_000).prop_map(When::Ahead),
+        any::<u64>().prop_map(When::Absolute),
+    ]
+}
+
+fn max_age_ms() -> impl Strategy<Value = u32> {
+    prop_oneof![Just(0u32), Just(u32::MAX), 0u32..200_000]
+}
+
+fn place(now_ms: u64, when: When) -> u64 {
+    match when {
+        When::Ago(age) => now_ms.saturating_sub(age),
+        When::Ahead(ahead) => now_ms.saturating_add(ahead),
+        When::Absolute(at) => at,
+    }
+}
+
+fn reading<T: core::fmt::Debug + Clone>(
+    value: impl Strategy<Value = T>,
+) -> impl Strategy<Value = Option<(T, When, u32)>> {
+    proptest::option::weighted(0.9, (value, when(), max_age_ms()))
+}
+
+fn to_reading<T>(now_ms: u64, (value, when, max_age_ms): (T, When, u32)) -> Reading<T> {
+    Reading {
+        value,
+        observed_at_ms: place(now_ms, when),
+        max_age_ms,
+    }
+}
+
+fn user_limit() -> impl Strategy<Value = UserLimit> {
+    (current_ma(), proptest::option::of((current_ma(), now_ms()))).prop_map(
+        |(permanent_ma, temporary)| UserLimit {
+            permanent_ma,
+            temporary: temporary.map(|(limit_ma, until_ms)| TemporaryLimit { limit_ma, until_ms }),
+        },
+    )
+}
+
+prop_compose! {
+    fn inputs()(
+        now_ms in now_ms(),
+        installer_max_ma in current_ma(),
+        controller_max in reading(current_ma()),
+        cable in reading(proptest::option::of(current_ma())),
+        user in user_limit(),
+        link_up in any::<bool>(),
+        fault in reading(any::<bool>()),
+        heartbeat_available in any::<bool>(),
+        controller_supported in any::<bool>(),
+        mode_off in any::<bool>(),
+    ) -> Inputs {
+        Inputs {
+            now_ms,
+            installer_max_ma,
+            controller_max_ma: controller_max.map(|raw| to_reading(now_ms, raw)),
+            cable_cap_ma: cable.map(|raw| to_reading(now_ms, raw)),
+            user,
+            link_up,
+            controller_fault: fault.map(|raw| to_reading(now_ms, raw)),
+            heartbeat_available,
+            controller_supported,
+            mode_off,
+        }
+    }
+}
+
+/// Total order on what the controller is allowed to deliver: pause < run at fewer amps.
+fn target_rank(resolution: &Resolution) -> u16 {
+    match resolution.target {
+        ControllerTarget::Pause => 0,
+        ControllerTarget::Run { current_a } => u16::from(current_a),
+    }
+}
+
+/// `after` neither permits more current nor lets the controller deliver more than `before`.
+fn not_raised(before: &Inputs, after: &Inputs) -> Result<(), TestCaseError> {
+    let before = resolve(before);
+    let after = resolve(after);
+    prop_assert!(
+        after.permitted_ma <= before.permitted_ma,
+        "permitted raised: {:?} -> {:?}",
+        before,
+        after
+    );
+    prop_assert!(
+        target_rank(&after) <= target_rank(&before),
+        "target raised: {:?} -> {:?}",
+        before,
+        after
+    );
+    Ok(())
+}
+
+/// A reading that is stale at `now_ms` with the same value.
+fn make_stale<T>(reading: Reading<T>, now_ms: u64) -> Reading<T> {
+    // At u64::MAX nothing is in the future; observed at 0 with max age 0 is stale instead.
+    let observed_at_ms = now_ms.checked_add(1).unwrap_or_default();
+    Reading {
+        value: reading.value,
+        observed_at_ms,
+        max_age_ms: 0,
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(CASES))]
+
+    #[test]
+    fn scenario_arbitrary_inputs(inputs in inputs()) {
+        let resolution = resolve(&inputs);
+
+        // Permitted <= every active cap (stale caps carry their safe value).
+        for cap in resolution.caps {
+            if let Some(value_ma) = cap.state.value_ma() {
+                prop_assert!(resolution.permitted_ma <= value_ma, "{:?}", resolution);
+            }
+            if let CapState::Stale { value_ma } = cap.state {
+                prop_assert!(value_ma <= SAFE_CAP_MA);
+            }
+        }
+        prop_assert!(resolution.permitted_ma <= inputs.installer_max_ma);
+        prop_assert!(resolution.permitted_ma <= inputs.user.effective_ma(inputs.now_ms));
+
+        // Permitted = binding cap value.
+        prop_assert_eq!(
+            resolution.cap(resolution.binding).state.value_ma(),
+            Some(resolution.permitted_ma)
+        );
+
+        // Ties resolved by enum order: no earlier source has the same value.
+        for cap in resolution.caps {
+            if cap.source < resolution.binding {
+                prop_assert_ne!(cap.state.value_ma(), Some(resolution.permitted_ma));
+            }
+        }
+
+        if !inputs.link_up {
+            prop_assert!(resolution.permitted_ma <= COMMS_LOSS_CAP_MA);
+        }
+
+        match resolution.target {
+            ControllerTarget::Run { current_a } => {
+                prop_assert!(current_a >= 6);
+                prop_assert!(u32::from(current_a) * 1000 <= resolution.permitted_ma);
+                prop_assert!(resolution.charging_allowed());
+            }
+            ControllerTarget::Pause => prop_assert!(!resolution.charging_allowed()),
+        }
+        if !resolution.closed.is_empty() {
+            prop_assert_eq!(resolution.target, ControllerTarget::Pause);
+        }
+    }
+
+    #[test]
+    fn future_reading_is_stale(inputs in inputs(), ahead in 1u64..1_000_000, max_age_ms in max_age_ms()) {
+        let now_ms = inputs.now_ms.min(u64::MAX - 1);
+        let observed_at_ms = now_ms.saturating_add(ahead);
+        let future = Inputs {
+            controller_max_ma: Some(Reading { value: 32000, observed_at_ms, max_age_ms }),
+            cable_cap_ma: Some(Reading { value: Some(20000), observed_at_ms, max_age_ms }),
+            now_ms,
+            ..inputs
+        };
+        let resolution = resolve(&future);
+        let cable_stale = matches!(resolution.cap(CapSource::Cable).state, CapState::Stale { .. });
+        let max_stale =
+            matches!(resolution.cap(CapSource::ControllerMax).state, CapState::Stale { .. });
+        prop_assert!(cable_stale && max_stale, "{:?}", resolution);
+    }
+
+    #[test]
+    fn lowering_a_cap_never_raises(inputs in inputs(), factor in 0u32..=1000) {
+        let lower = |value: u32| (u64::from(value) * u64::from(factor) / 1000) as u32;
+        not_raised(&inputs, &Inputs { installer_max_ma: lower(inputs.installer_max_ma), ..inputs })?;
+        not_raised(&inputs, &Inputs {
+            user: UserLimit { permanent_ma: lower(inputs.user.permanent_ma), ..inputs.user },
+            ..inputs
+        })?;
+        if let Some(temporary) = inputs.user.temporary {
+            not_raised(&inputs, &Inputs {
+                user: UserLimit {
+                    temporary: Some(TemporaryLimit { limit_ma: lower(temporary.limit_ma), ..temporary }),
+                    ..inputs.user
+                },
+                ..inputs
+            })?;
+        }
+        if let Some(reading) = inputs.controller_max_ma {
+            not_raised(&inputs, &Inputs {
+                controller_max_ma: Some(Reading { value: lower(reading.value), ..reading }),
+                ..inputs
+            })?;
+        }
+        if let Some(reading) = inputs.cable_cap_ma {
+            if let Some(value) = reading.value {
+                not_raised(&inputs, &Inputs {
+                    cable_cap_ma: Some(Reading { value: Some(lower(value)), ..reading }),
+                    ..inputs
+                })?;
+            }
+        }
+    }
+
+    /// Min-combination: an extra active cap (cable limit reported, link lost) never raises.
+    #[test]
+    fn adding_an_optional_cap_never_raises(inputs in inputs(), cable_ma in current_ma()) {
+        not_raised(&inputs, &Inputs { link_up: false, ..inputs })?;
+        if let Some(reading) = inputs.cable_cap_ma {
+            if reading.value.is_none() {
+                not_raised(&inputs, &Inputs {
+                    cable_cap_ma: Some(Reading { value: Some(cable_ma), ..reading }),
+                    ..inputs
+                })?;
+            }
+        }
+    }
+
+    #[test]
+    fn ageing_a_reading_never_raises(inputs in inputs()) {
+        let now_ms = inputs.now_ms;
+        if let Some(reading) = inputs.controller_max_ma {
+            not_raised(&inputs, &Inputs {
+                controller_max_ma: Some(make_stale(reading, now_ms)),
+                ..inputs
+            })?;
+        }
+        if let Some(reading) = inputs.cable_cap_ma {
+            not_raised(&inputs, &Inputs {
+                cable_cap_ma: Some(make_stale(reading, now_ms)),
+                ..inputs
+            })?;
+        }
+        if let Some(reading) = inputs.controller_fault {
+            not_raised(&inputs, &Inputs {
+                controller_fault: Some(make_stale(reading, now_ms)),
+                ..inputs
+            })?;
+        }
+    }
+
+    #[test]
+    fn closing_a_gate_never_raises(inputs in inputs()) {
+        not_raised(&inputs, &Inputs { mode_off: true, ..inputs })?;
+        not_raised(&inputs, &Inputs { heartbeat_available: false, ..inputs })?;
+        not_raised(&inputs, &Inputs { controller_supported: false, ..inputs })?;
+        if let Some(reading) = inputs.controller_fault {
+            not_raised(&inputs, &Inputs {
+                controller_fault: Some(Reading { value: true, ..reading }),
+                ..inputs
+            })?;
+        }
+    }
+}

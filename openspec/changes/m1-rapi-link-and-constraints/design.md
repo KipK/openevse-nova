@@ -149,10 +149,10 @@ pub fn resolve(inputs: &Inputs) -> Resolution;
 // Resolution { permitted_ma, binding: CapSource, caps: [CapStatus; N], closed: Gates, target: ControllerTarget }
 ```
 - Stale means: age > max_age, never observed, **or** `observed_at_ms > now_ms` (clock fault).
-- Safe values: controller maximum and cable cap → 6000 mA; fault state → "fault present".
+- Safe values: controller maximum and cable cap → min(6000 mA, last observed value), 6000 mA if never observed (a plain 6000 would let ageing raise a cap below 6 A); fault state → "fault present". The resolution reports the fault state as clear / present / stale.
 - Tie order (enum order): comms loss, cable, controller maximum, installer, user.
 - Target: `permitted_ma / 1000`, saturated to 255, `Pause` below 6 A or when any gate is closed.
-- Invariants proven by proptest (review item 6): permitted ≤ every active cap or safe value; permitted = binding cap value; `link_up = false` ⇒ permitted ≤ 6000 mA; `Run` ⇒ 6 ≤ amps ≤ 255; removing an optional cap, lowering a cap or ageing a reading never raises the result; a future-timestamped reading is stale.
+- Invariants proven by proptest (review item 6): permitted ≤ every active cap or safe value; permitted = binding cap value; `link_up = false` ⇒ permitted ≤ 6000 mA; `Run` ⇒ 6 ≤ amps ≤ 255; adding an optional cap, lowering a cap, losing the link, closing a gate or ageing a reading never raises the result (removing a cap may raise it, by design); a future-timestamped reading is stale.
 - **Adding a source** (shedding, solar ceiling, OCPP profile) = one enum variant, one `Inputs` field and one line in the caps array. The exhaustive `match` flags every place to update.
 - Rejected: a `Constraint` trait with dynamic registration (speculative, allocates, makes the invariants harder to prove). Rejected: a `Vec<Cap>` input (duplicates, missing mandatory sources not caught at compile time).
 - Comms loss is a **cap** (6000 mA), not a gate, because the controller keeps charging at the fallback. It mostly informs the UI, since Nova cannot command while down.

@@ -1,0 +1,11 @@
+[package]
+name = "evse-core"
+version = "0.1.0"
+edition = "2021"
+description = "Nova charging domain: constraint resolver (no_std, no dependencies)"
+license = "GPL-3.0-only"
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "1"

@@ -1,0 +1,455 @@
+//! One test per scenario of spec `charge-constraints` (change `m1-rapi-link-and-constraints`).
+//! "Arbitrary inputs" lives in `properties.rs`.
+
+use evse_core::constraints::{
+    resolve, CapSource, CapState, ControllerTarget, FaultStatus, Gate, Inputs, Reading,
+    TemporaryLimit, UserLimit,
+};
+
+const NOW_MS: u64 = 10_000_000;
+const MAX_AGE_MS: u32 = 90_000;
+
+fn fresh<T>(value: T) -> Option<Reading<T>> {
+    observed_ago(value, 1000)
+}
+
+fn observed_ago<T>(value: T, age_ms: u64) -> Option<Reading<T>> {
+    Some(Reading {
+        value,
+        observed_at_ms: NOW_MS - age_ms,
+        max_age_ms: MAX_AGE_MS,
+    })
+}
+
+/// Every input fresh, every gate open, every cap at 32000 mA, no cable limit.
+fn baseline() -> Inputs {
+    Inputs {
+        now_ms: NOW_MS,
+        installer_max_ma: 32000,
+        controller_max_ma: fresh(32000),
+        cable_cap_ma: fresh(None),
+        user: UserLimit {
+            permanent_ma: 32000,
+            temporary: None,
+        },
+        link_up: true,
+        controller_fault: fresh(false),
+        heartbeat_available: true,
+        controller_supported: true,
+        mode_off: false,
+    }
+}
+
+fn closed_gates(inputs: &Inputs) -> Vec<Gate> {
+    resolve(inputs).closed.iter().collect()
+}
+
+#[test]
+fn baseline_charges_at_32_a() {
+    let resolution = resolve(&baseline());
+    assert!(resolution.charging_allowed());
+    assert_eq!(resolution.target, ControllerTarget::Run { current_a: 32 });
+}
+
+#[test]
+fn scenario_most_restrictive_cap_wins() {
+    let inputs = Inputs {
+        cable_cap_ma: fresh(Some(20000)),
+        user: UserLimit {
+            permanent_ma: 16000,
+            temporary: None,
+        },
+        ..baseline()
+    };
+    let resolution = resolve(&inputs);
+    assert_eq!(resolution.permitted_ma, 16000);
+    assert_eq!(resolution.binding, CapSource::User);
+}
+
+#[test]
+fn scenario_optional_cap_absent() {
+    let inputs = Inputs {
+        cable_cap_ma: fresh(None),
+        user: UserLimit {
+            permanent_ma: 16000,
+            temporary: None,
+        },
+        ..baseline()
+    };
+    let resolution = resolve(&inputs);
+    assert_eq!(resolution.permitted_ma, 16000);
+    assert_eq!(resolution.cap(CapSource::Cable).state, CapState::Absent);
+}
+
+#[test]
+fn scenario_invalid_installer_maximum() {
+    let inputs = Inputs {
+        installer_max_ma: 0,
+        ..baseline()
+    };
+    let resolution = resolve(&inputs);
+    assert!(!resolution.charging_allowed());
+    assert!(resolution.closed.contains(Gate::InstallerConfigInvalid));
+    assert_eq!(
+        Gate::InstallerConfigInvalid.reason(),
+        "installer configuration invalid"
+    );
+    assert_eq!(resolution.target, ControllerTarget::Pause);
+}
+
+#[test]
+fn scenario_limited_by_cable() {
+    let inputs = Inputs {
+        cable_cap_ma: fresh(Some(20000)),
+        ..baseline()
+    };
+    let resolution = resolve(&inputs);
+    assert_eq!(resolution.binding, CapSource::Cable);
+    assert_eq!(resolution.permitted_ma, 20000);
+    assert_eq!(
+        resolution.cap(CapSource::Cable).state,
+        CapState::Fresh { value_ma: 20000 }
+    );
+}
+
+#[test]
+fn scenario_tie_between_caps() {
+    let inputs = Inputs {
+        installer_max_ma: 16000,
+        user: UserLimit {
+            permanent_ma: 16000,
+            temporary: None,
+        },
+        ..baseline()
+    };
+    let first = resolve(&inputs);
+    // Documented tie order: installer before user.
+    assert_eq!(first.binding, CapSource::Installer);
+    for _ in 0..100 {
+        assert_eq!(resolve(&inputs).binding, first.binding);
+    }
+}
+
+#[test]
+fn scenario_mode_off_and_controller_fault_together() {
+    let inputs = Inputs {
+        mode_off: true,
+        controller_fault: fresh(true),
+        ..baseline()
+    };
+    let resolution = resolve(&inputs);
+    assert!(!resolution.charging_allowed());
+    assert_eq!(
+        closed_gates(&inputs),
+        vec![Gate::ModeOff, Gate::ControllerFault]
+    );
+    assert_eq!(resolution.controller_fault, FaultStatus::Present);
+    assert_eq!(resolution.target, ControllerTarget::Pause);
+}
+
+#[test]
+fn scenario_higher_user_limit_does_not_reopen_a_gate() {
+    let off = Inputs {
+        mode_off: true,
+        user: UserLimit {
+            permanent_ma: 10000,
+            temporary: None,
+        },
+        ..baseline()
+    };
+    let raised = Inputs {
+        user: UserLimit {
+            permanent_ma: 32000,
+            temporary: None,
+        },
+        ..off
+    };
+    let resolution = resolve(&raised);
+    assert!(!resolution.charging_allowed());
+    assert!(resolution.closed.contains(Gate::ModeOff));
+    assert_eq!(resolution.target, ControllerTarget::Pause);
+}
+
+#[test]
+fn scenario_stale_cable_cap() {
+    let inputs = Inputs {
+        cable_cap_ma: observed_ago(Some(20000), 120_000),
+        ..baseline()
+    };
+    let resolution = resolve(&inputs);
+    assert_eq!(
+        resolution.cap(CapSource::Cable).state,
+        CapState::Stale { value_ma: 6000 }
+    );
+    assert!(resolution.permitted_ma <= 6000);
+}
+
+#[test]
+fn scenario_fresh_controller_maximum_does_not_refresh_the_cable_cap() {
+    let inputs = Inputs {
+        controller_max_ma: observed_ago(32000, 1000),
+        cable_cap_ma: observed_ago(Some(20000), 120_000),
+        ..baseline()
+    };
+    let resolution = resolve(&inputs);
+    assert_eq!(
+        resolution.cap(CapSource::ControllerMax).state,
+        CapState::Fresh { value_ma: 32000 }
+    );
+    assert!(matches!(
+        resolution.cap(CapSource::Cable).state,
+        CapState::Stale { .. }
+    ));
+    let stale: Vec<CapSource> = resolution
+        .caps
+        .iter()
+        .filter(|cap| matches!(cap.state, CapState::Stale { .. }))
+        .map(|cap| cap.source)
+        .collect();
+    assert_eq!(stale, vec![CapSource::Cable]);
+}
+
+#[test]
+fn scenario_stale_fault_state() {
+    let inputs = Inputs {
+        controller_fault: observed_ago(false, u64::from(MAX_AGE_MS) + 1),
+        ..baseline()
+    };
+    let resolution = resolve(&inputs);
+    assert!(resolution.closed.contains(Gate::ControllerFault));
+    assert_eq!(resolution.controller_fault, FaultStatus::Stale);
+    assert_eq!(resolution.target, ControllerTarget::Pause);
+
+    let never_observed = Inputs {
+        controller_fault: None,
+        ..baseline()
+    };
+    assert_eq!(
+        resolve(&never_observed).controller_fault,
+        FaultStatus::Stale
+    );
+}
+
+#[test]
+fn scenario_link_lost_during_charge() {
+    let charging = Inputs {
+        user: UserLimit {
+            permanent_ma: 16000,
+            temporary: None,
+        },
+        ..baseline()
+    };
+    assert_eq!(resolve(&charging).permitted_ma, 16000);
+
+    let lost = Inputs {
+        link_up: false,
+        ..charging
+    };
+    let resolution = resolve(&lost);
+    assert_eq!(resolution.permitted_ma, 6000);
+    assert_eq!(resolution.binding, CapSource::CommsLoss);
+    assert_eq!(
+        CapSource::CommsLoss.reason(),
+        "controller link lost (heartbeat fallback)"
+    );
+
+    // Readings ageing during the outage tie at 6000 mA; comms loss stays the binding reason.
+    let lost_and_stale = Inputs {
+        controller_max_ma: None,
+        cable_cap_ma: None,
+        ..lost
+    };
+    assert_eq!(resolve(&lost_and_stale).binding, CapSource::CommsLoss);
+}
+
+#[test]
+fn scenario_link_restored() {
+    let inputs = Inputs {
+        link_up: true,
+        cable_cap_ma: fresh(Some(20000)),
+        user: UserLimit {
+            permanent_ma: 16000,
+            temporary: None,
+        },
+        ..baseline()
+    };
+    let resolution = resolve(&inputs);
+    assert_eq!(resolution.cap(CapSource::CommsLoss).state, CapState::Absent);
+    assert_eq!(resolution.permitted_ma, 16000);
+}
+
+#[test]
+fn scenario_temporary_limit_ends() {
+    let user = UserLimit {
+        permanent_ma: 32000,
+        temporary: Some(TemporaryLimit {
+            limit_ma: 10000,
+            until_ms: 7_200_000,
+        }),
+    };
+    let inputs = Inputs {
+        now_ms: 7_200_000,
+        controller_max_ma: Some(Reading {
+            value: 32000,
+            observed_at_ms: 7_199_000,
+            max_age_ms: MAX_AGE_MS,
+        }),
+        cable_cap_ma: Some(Reading {
+            value: None,
+            observed_at_ms: 7_199_000,
+            max_age_ms: MAX_AGE_MS,
+        }),
+        controller_fault: Some(Reading {
+            value: false,
+            observed_at_ms: 7_199_000,
+            max_age_ms: MAX_AGE_MS,
+        }),
+        user,
+        ..baseline()
+    };
+    let resolution = resolve(&inputs);
+    assert_eq!(
+        resolution.cap(CapSource::User).state,
+        CapState::Fresh { value_ma: 32000 }
+    );
+    let before_end = Inputs {
+        now_ms: 7_199_999,
+        ..inputs
+    };
+    assert_eq!(
+        resolve(&before_end).cap(CapSource::User).state,
+        CapState::Fresh { value_ma: 10000 }
+    );
+}
+
+#[test]
+fn scenario_user_lowers_the_limit_during_charge() {
+    let charging = Inputs {
+        user: UserLimit {
+            permanent_ma: 16000,
+            temporary: None,
+        },
+        ..baseline()
+    };
+    assert_eq!(resolve(&charging).permitted_ma, 16000);
+
+    let lowered = Inputs {
+        user: UserLimit {
+            permanent_ma: 10000,
+            temporary: None,
+        },
+        ..charging
+    };
+    let resolution = resolve(&lowered);
+    assert_eq!(resolution.permitted_ma, 10000);
+    assert_eq!(resolution.target, ControllerTarget::Run { current_a: 10 });
+}
+
+#[test]
+fn scenario_rounding_down() {
+    let inputs = Inputs {
+        user: UserLimit {
+            permanent_ma: 15999,
+            temporary: None,
+        },
+        ..baseline()
+    };
+    let resolution = resolve(&inputs);
+    assert_eq!(resolution.permitted_ma, 15999);
+    assert_eq!(resolution.target, ControllerTarget::Run { current_a: 15 });
+}
+
+#[test]
+fn scenario_below_the_j1772_minimum() {
+    let inputs = Inputs {
+        user: UserLimit {
+            permanent_ma: 5999,
+            temporary: None,
+        },
+        ..baseline()
+    };
+    let resolution = resolve(&inputs);
+    assert_eq!(resolution.permitted_ma, 5999);
+    assert_eq!(resolution.target, ControllerTarget::Pause);
+    assert_eq!(closed_gates(&inputs), vec![Gate::BelowMinimum]);
+    assert_eq!(Gate::BelowMinimum.reason(), "below minimum current");
+}
+
+#[test]
+fn scenario_observation_time_in_the_future() {
+    let inputs = Inputs {
+        cable_cap_ma: Some(Reading {
+            value: Some(20000),
+            observed_at_ms: NOW_MS + 5000,
+            max_age_ms: MAX_AGE_MS,
+        }),
+        ..baseline()
+    };
+    let resolution = resolve(&inputs);
+    assert_eq!(
+        resolution.cap(CapSource::Cable).state,
+        CapState::Stale { value_ma: 6000 }
+    );
+    assert_eq!(resolution.permitted_ma, 6000);
+}
+
+#[test]
+fn scenario_controller_rebooted() {
+    let inputs = Inputs {
+        heartbeat_available: false,
+        ..baseline()
+    };
+    let resolution = resolve(&inputs);
+    assert!(!resolution.charging_allowed());
+    assert_eq!(closed_gates(&inputs), vec![Gate::HeartbeatUnavailable]);
+    assert_eq!(Gate::HeartbeatUnavailable.reason(), "heartbeat unavailable");
+    assert_eq!(resolution.target, ControllerTarget::Pause);
+}
+
+#[test]
+fn unsupported_controller_closes_its_gate() {
+    let inputs = Inputs {
+        controller_supported: false,
+        ..baseline()
+    };
+    assert_eq!(closed_gates(&inputs), vec![Gate::UnsupportedController]);
+}
+
+#[test]
+fn huge_caps_saturate_target_at_255_a() {
+    let inputs = Inputs {
+        installer_max_ma: u32::MAX,
+        controller_max_ma: fresh(u32::MAX),
+        user: UserLimit {
+            permanent_ma: u32::MAX,
+            temporary: None,
+        },
+        ..baseline()
+    };
+    assert_eq!(
+        resolve(&inputs).target,
+        ControllerTarget::Run { current_a: 255 }
+    );
+}
+
+/// A stale reading below the 6000 mA safe value keeps its last value, so ageing cannot turn a
+/// pause into a 6 A run.
+#[test]
+fn scenario_ageing_a_reading_below_the_safe_value_does_not_raise() {
+    let low = Inputs {
+        controller_max_ma: fresh(5000),
+        ..baseline()
+    };
+    assert_eq!(resolve(&low).target, ControllerTarget::Pause);
+
+    let aged = Inputs {
+        controller_max_ma: observed_ago(5000, 120_000),
+        ..low
+    };
+    let resolution = resolve(&aged);
+    assert_eq!(
+        resolution.cap(CapSource::ControllerMax).state,
+        CapState::Stale { value_ma: 5000 }
+    );
+    assert_eq!(resolution.target, ControllerTarget::Pause);
+}

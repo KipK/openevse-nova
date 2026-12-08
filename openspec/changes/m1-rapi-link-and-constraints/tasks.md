@@ -9,15 +9,15 @@ Agent routing: `senior-dev` for groups 2–5 (safety-path state machines, AGENTS
 
 ## 1. `evse-core` crate scaffold
 
-- [ ] 1.1 Create `crates/evse-core` (`#![no_std]`, `#![forbid(unsafe_code)]`, no dependencies, `proptest` dev-dependency) with the D12 types (`Reading`, `Inputs`, `UserLimit`, `CapSource`, `Gate`, `Gates`, `CapStatus`, `Resolution`, `ControllerTarget`) and a stub `resolve`; verify `cargo build -p evse-core` and clippy pass
+- [x] 1.1 Create `crates/evse-core` (`#![no_std]`, `#![forbid(unsafe_code)]`, no dependencies, `proptest` dev-dependency) with the D12 types (`Reading`, `Inputs`, `UserLimit`, `CapSource`, `Gate`, `Gates`, `CapStatus`, `Resolution`, `ControllerTarget`) and a stub `resolve`; verify `cargo build -p evse-core` and clippy pass
 
 ## 2. Constraint resolver (`evse-core::constraints`, spec `charge-constraints`)
 
-- [ ] 2.1 Implement cap collection, min-combination, binding source with the D12 tie order, and per-cap status; verify scenarios "Most restrictive cap wins", "Optional cap absent", "Limited by cable", "Tie between caps" [L1]
-- [ ] 2.2 Implement per-source freshness (age > max age, never observed, observation in the future → stale; safe values per D12); verify scenarios "Stale cable cap", "Fresh controller maximum does not refresh the cable cap", "Stale fault state", "Observation time in the future" [L1]
-- [ ] 2.3 Implement gates (mode Off, controller fault, heartbeat unavailable, unsupported controller, installer configuration invalid, below minimum) and the controller-target conversion (floor, saturate 255, pause); verify scenarios "Invalid installer maximum", "Mode Off and controller fault together", "Higher user limit does not reopen a gate", "Rounding down", "Below the J1772 minimum", "Controller rebooted" [L1]
-- [ ] 2.4 Implement the user limit (permanent/temporary on monotonic ms) and the comms-loss cap; verify scenarios "Temporary limit ends", "User lowers the limit during charge", "Link lost during charge", "Link restored" [L1]
-- [ ] 2.5 Add proptest invariants (D12 list): permitted ≤ every active cap or safe value; permitted = binding value; `link_up = false` ⇒ permitted ≤ 6000 mA; `Run` ⇒ 6 ≤ amps ≤ 255 and amps × 1000 ≤ permitted; removing an optional cap, lowering a cap or ageing a reading never raises; any closed gate ⇒ pause; no panic on extreme values. Verify scenario "Arbitrary inputs" with ≥ 10 000 cases [L1]
+- [x] 2.1 Implement cap collection, min-combination, binding source with the D12 tie order, and per-cap status; verify scenarios "Most restrictive cap wins", "Optional cap absent", "Limited by cable", "Tie between caps" [L1]
+- [x] 2.2 Implement per-source freshness (age > max age, never observed, observation in the future → stale; safe values per D12); verify scenarios "Stale cable cap", "Fresh controller maximum does not refresh the cable cap", "Stale fault state", "Observation time in the future" [L1]
+- [x] 2.3 Implement gates (mode Off, controller fault, heartbeat unavailable, unsupported controller, installer configuration invalid, below minimum) and the controller-target conversion (floor, saturate 255, pause); verify scenarios "Invalid installer maximum", "Mode Off and controller fault together", "Higher user limit does not reopen a gate", "Rounding down", "Below the J1772 minimum", "Controller rebooted" [L1]
+- [x] 2.4 Implement the user limit (permanent/temporary on monotonic ms) and the comms-loss cap; verify scenarios "Temporary limit ends", "User lowers the limit during charge", "Link lost during charge", "Link restored" [L1]
+- [x] 2.5 Add proptest invariants (D12 list): permitted ≤ every active cap or safe value; permitted = binding value; `link_up = false` ⇒ permitted ≤ 6000 mA; `Run` ⇒ 6 ≤ amps ≤ 255 and amps × 1000 ≤ permitted; removing an optional cap, lowering a cap or ageing a reading never raises; any closed gate ⇒ pause; no panic on extreme values. Verify scenario "Arbitrary inputs" with ≥ 10 000 cases [L1]
 
 ## 3. Link skeleton and transport rules (`rapi::link`, spec `rapi-link`)
 

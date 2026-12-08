@@ -47,7 +47,7 @@ Charging SHALL be allowed only when every gate is open. Gates in this change: mo
 - **THEN** charging is still not allowed
 
 ### Requirement: Per-source freshness
-Each measured input (controller maximum, cable cap, controller fault state) SHALL carry its observation time and a per-source maximum age. A stale input SHALL be replaced by its source's safe value: 6000 mA for the controller maximum and cable cap, and "fault present" for the fault state. Refreshing one source SHALL NOT refresh another.
+Each measured input (controller maximum, cable cap, controller fault state) SHALL carry its observation time and a per-source maximum age. A stale input SHALL be replaced by its source's safe value: for the controller maximum and cable cap, the lower of 6000 mA and the last observed value (6000 mA if never observed); "fault present" for the fault state. Refreshing one source SHALL NOT refresh another.
 
 #### Scenario: Stale cable cap
 - **WHEN** the cable cap of 20000 mA was last observed 120000 ms ago and its maximum age is 90000 ms
@@ -56,6 +56,10 @@ Each measured input (controller maximum, cable cap, controller fault state) SHAL
 #### Scenario: Fresh controller maximum does not refresh the cable cap
 - **WHEN** the controller maximum was observed 1000 ms ago and the cable cap 120000 ms ago
 - **THEN** only the cable cap is stale
+
+#### Scenario: Ageing a reading below the safe value does not raise
+- **WHEN** the controller maximum of 5000 mA becomes stale
+- **THEN** it counts as 5000 mA with status "stale", not 6000 mA, and the target stays paused
 
 #### Scenario: Stale fault state
 - **WHEN** the controller fault state has not been observed within its maximum age
@@ -95,7 +99,7 @@ The resolution SHALL include a controller target: run with whole amps equal to t
 - **THEN** the target is pause with the closed gate "below minimum current"
 
 ### Requirement: Resolver invariants
-For every input the resolver SHALL return without panicking. The permitted current SHALL not exceed any active cap or safe value and SHALL equal the binding cap's value. Removing an optional cap, lowering a cap, or making an input stale SHALL never raise it. With the link down it SHALL be at most 6000 mA. A run target SHALL be 6 to 255 A.
+For every input the resolver SHALL return without panicking. The permitted current SHALL not exceed any active cap or safe value and SHALL equal the binding cap's value. Adding an optional cap, lowering a cap, losing the link, closing a gate or making an input stale SHALL never raise it. With the link down it SHALL be at most 6000 mA. A run target SHALL be 6 to 255 A.
 
 #### Scenario: Arbitrary inputs
 - **WHEN** the resolver is evaluated on randomly generated inputs, including 0 mA, u32::MAX mA and times near u64::MAX ms
