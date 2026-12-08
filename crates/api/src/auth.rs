@@ -5,22 +5,38 @@
 //!
 //! Each witness comes from real state: [`Authorized`] from a live session
 //! ([`crate::session::Sessions::authorize`]), [`LoginGate`] from a lockout [`Attempt`]
-//! ([`crate::lockout::Lockout::begin`]). [`PinGate`] is still test-only: task 4.4 mints it from
-//! the PIN state. A test scans the sources for any other `::mint(` call.
+//! ([`crate::lockout::Lockout::begin`]), [`PinGate`] from a live session or from an
+//! [`Unclaimed`] proof, which only [`crate::installer_auth`] builds. The `mint` constructors
+//! exist only in tests; a test scans the sources for any `::mint(` call outside this file and
+//! the test files.
 
+use crate::installer_auth::Unclaimed;
 use crate::lockout::Attempt;
 
 /// A live installer session.
 #[derive(Debug)]
 pub struct Authorized(());
 
-/// `/auth/pin`: a live installer session, or a unit that is still unclaimed.
+/// `/auth/pin`: a live installer session, or a unit that is unclaimed with no claim pending.
 #[derive(Debug)]
 pub struct PinGate(());
 
+impl PinGate {
+    /// The first PIN, on a unit that is unclaimed with no claim pending.
+    pub fn claim(_proof: Unclaimed) -> Self {
+        Self(())
+    }
+
+    /// A PIN change by a live installer session (the current PIN is checked afterwards).
+    pub fn change(_session: Authorized) -> Self {
+        Self(())
+    }
+}
+
 /// `/auth/login`: not locked out, no verification in progress. It owns the admitted
 /// [`Attempt`], so one attempt cannot open two gates and a gate cannot outlive its attempt.
-/// Task 4.4 adds the credentials-state check (`recovery_required`) in front of it.
+/// [`crate::installer_auth::InstallerAuth::begin_login`] builds it only after the PIN-state
+/// checks (`recovery_required`, `pin_not_set`).
 #[derive(Debug)]
 pub struct LoginGate(Attempt);
 
@@ -42,7 +58,7 @@ impl Authorized {
     }
 }
 
-#[cfg(test)] // 4.4 replaces the PinGate one with a constructor taking the PIN state
+#[cfg(test)]
 impl Authorized {
     pub(crate) const fn mint() -> Self {
         Self(())

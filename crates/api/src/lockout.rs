@@ -10,6 +10,8 @@
 //! is the only code that calls `fail` or `succeed`. An attempt that is dropped or stalls without
 //! a verdict holds the slot for [`LEASE_MS`], then the next `begin` takes it over and counts one
 //! failure, so a client that disconnects mid-hash cannot dodge the count nor block PIN operations.
+//! An attempt whose request is refused before any PIN reaches a verification (a malformed body)
+//! is handed back with [`Lockout::release`], uncounted.
 
 use crate::pin::PinVerifier;
 use config::PinRecord;
@@ -155,6 +157,21 @@ impl Lockout {
         Ok(Attempt {
             generation: self.generation,
         })
+    }
+
+    /// Frees the slot of an attempt that never reached a [`Verification`], without counting a
+    /// failure: its request was refused before any PIN was checked (a body that is not JSON, or
+    /// a PIN over 32 bytes, design D11). An attempt inside a verification cannot get here, since
+    /// the verification owns it.
+    pub fn release(&mut self, attempt: Attempt) {
+        if self.owns(&attempt) {
+            self.lease_started_ms = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn failures(&self) -> u32 {
+        self.failures
     }
 
     /// Whether `attempt` is the live one (not taken over, not finished).
@@ -351,6 +368,21 @@ mod tests {
         assert_eq!(l.failures, 0);
         assert!(l.begin(LEASE_MS + 1).is_ok());
         assert_eq!(l.failures, 1);
+    }
+
+    #[test]
+    fn a_released_attempt_frees_the_slot_without_counting() {
+        let mut l = Lockout::new();
+        let a = l.begin(0).unwrap();
+        l.release(a);
+        assert_eq!(l.failures, 0);
+        let b = l.begin(1).unwrap();
+        // A taken-over attempt cannot free the slot of the attempt that replaced it.
+        let stale = Attempt { generation: 0 };
+        l.release(stale);
+        assert_eq!(l.begin(2).unwrap_err(), Refused::Busy);
+        l.release(b);
+        assert!(l.begin(3).is_ok());
     }
 
     #[test]

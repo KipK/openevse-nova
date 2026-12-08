@@ -3,3 +3,12 @@ resolver = "2"
 members = ["crates/*"]
 # Spikes need the Xtensa toolchain and must never be built by `cargo test --workspace`.
 exclude = ["spikes"]
+
+# The PIN tests run thousands of PBKDF2 iterations per proptest case. The HMAC and digest code
+# is generic, so it is compiled into `api` itself: unoptimised, the `api` suite takes minutes
+# instead of seconds. Debug assertions and overflow checks stay on; release builds are unaffected.
+[profile.dev.package.api]
+opt-level = 2
+
+[profile.dev.package.sha2]
+opt-level = 3
