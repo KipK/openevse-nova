@@ -4,7 +4,7 @@ Agent routing: `senior-dev` for groups 2–5 (safety-path state machines, AGENTS
 
 ## 0. Gate before implementation
 
-- [ ] 0.1 Send `design.md` (D3–D8, D11, D12, failure modes) and both spec deltas to `safety-reviewer`; verify a recorded verdict OK, or FIX items folded back into the artifacts and `openspec validate m1-rapi-link-and-constraints --strict` still passing
+- [x] 0.1 Send `design.md` (D3–D8, D11, D12, failure modes) and both spec deltas to `safety-reviewer`; verify a recorded verdict OK, or FIX items folded back into the artifacts and `openspec validate m1-rapi-link-and-constraints --strict` still passing
 - [ ] 0.2 Get the owner's answers to design Q1–Q3 (or explicit acceptance of the defaults); verify they are recorded in `design.md` and in plan M1 item 10
 
 ## 1. `evse-core` crate scaffold
@@ -30,7 +30,7 @@ Agent routing: `senior-dev` for groups 2–5 (safety-path state machines, AGENTS
 
 - [ ] 4.1 Implement the resync sequence (`$GV $GY [$SY i 6 only if $GY differs] $SV $GE $GC $GS` → `Synced{generation+1}`), resync-step rejection handling and the `Unsupported` state; verify scenarios "Heartbeat already configured", "Heartbeat configuration differs", "Resync step fails", "Controller without heartbeat supervision", "Controller with a voltmeter rejects SV", "Unsupported controller" [L1]
 - [ ] 4.2 Implement `$AB` handling: fail in-flight, clear heartbeat availability, immediate re-send of the target in force before `$GV`, restart on `$AB` during resync, POST-failure reporting; verify scenarios "Reboot while a command is pending", "Boot lock disabled and controller reboots during charge", "POST failure at boot" [L1]
-- [ ] 4.3 Implement lost-reboot detection (vflag 0x4000 after release, `$GG` voltage ≠ accepted `$SV`, `$GS` elapsed decrease in state 0x03); verify scenarios "Reboot notice lost with boot lock enabled", "Reboot notice lost with boot lock disabled", "Elapsed charge time resets" [L1]
+- [ ] 4.3 Implement lost-reboot detection (vflag 0x4000 after release, `$GG` voltage ≠ accepted `$SV`, `$GS` elapsed decrease in state 0x03); verify scenarios "Unplug and replug is not a reboot", "Reboot notice lost with boot lock enabled", "Reboot notice lost with boot lock disabled", "Elapsed charge time resets" [L1]
 - [ ] 4.4 Implement sync generations and target acceptance (synced + current generation only), per-boot heartbeat availability, and `$GY` trigger-2 handling deferred until a current-generation target exists; verify scenarios "Restart while charging emits no FS", "Target received during a resync", "Target from a previous generation", "Heartbeat echo mismatch", "Controller fell back while Nova was rebooting", "Restart loop does not hold off the fallback" [L1]
 - [ ] 4.5 Implement pulses every interval/3 gated on synced + heartbeat available + current-generation target fresher than 10000 ms, and missed-pulse recovery (`$SY i 6` then `$SC`); update the codec doc comments of `HeartbeatPulse`/`HeartbeatAck` to point to D7; verify scenarios "Pulse period", "Control loop stalled", "Link down", "Missed pulse while Nova is alive" [L1]
 - [ ] 4.6 Implement boot-lock release ordering and refused-`$SB` retry; verify scenarios "Controller rebooted mid-session", "No target yet", "Boot lock release refused" [L1]
@@ -45,7 +45,7 @@ Agent routing: `senior-dev` for groups 2–5 (safety-path state machines, AGENTS
 
 ## 6. Cross-cutting verification
 
-- [ ] 6.1 Add proptests over random byte streams interleaved with random ticks, targets (random generations) and feature requests, checking the spec "Link output invariants": every `$SC n V` has n ≤ target in force; no `$FE`/`$SB` while the target is pause, absent or of another generation; every `$SY a b` has a = configured interval, b = 6; never `$SY 165`, `$SY 0 x` or `$FD`; no pulse while down or with a stale target; at most one command in flight; no panic. Verify scenarios "Random operation sequences" and "Garbage stream" [L1]
+- [ ] 6.1 Add proptests over random byte streams interleaved with random ticks, targets (random generations) and feature requests, checking the spec "Link output invariants": every `$SC n V` has n ≤ target in force; no `$FE`/`$SB` while the target is pause, absent or of another generation; no `$FS` from another generation's target (except the post-`$AB` re-send); every `$SY a b` has a = configured interval, b = 6; never `$SY 165`, `$SY 0 x` or `$FD`; no pulse while down or with a stale target; at most one command in flight; no panic. Verify scenarios "Random operation sequences" and "Garbage stream" [L1]
 - [ ] 6.2 Run the link test suite with `cargo test -p rapi --features installer` and assert that no emitted frame is persistent `SC n` or `SC n M`; verify scenario "Codec built with installer commands" [L1]
 - [ ] 6.3 Add end-to-end L1 tests in `evse-core` (dev-dependency on `rapi`): fake controller → link snapshot → resolver → link target at 1 Hz, for "user lowers the limit during charge", "controller reboot mid-session" (boot lock on and off) and "restart while charging emits no `$FS`"; verify that no `$SC` value exceeds the resolver's permitted current at any step and that no `$FS`/`$FE` pair is emitted across a Nova restart [L1]
 - [ ] 6.4 Add a host harness (`crates/rapi/examples/link_host.rs`, std-only example) that listens on TCP for `nova-rapi-relay --strict` connected to OpenEVSE_Emulator; script resync, plug, target change, `inject esp $AB …`, `cut 10`. Verify with `tests/l2/link_host.sh`, and record the simulator gaps (`$SY`/`$SB`) and the expected fail-closed result in the emulation addendum §7 [L2]
@@ -65,6 +65,6 @@ Agent routing: `senior-dev` for groups 2–5 (safety-path state machines, AGENTS
 
 - Follow-up change (auth/config, plan M1 item 6): `InstallerCommand` + `InstallerGrant` + `Link::submit_installer`, remove the `installer` cargo feature (design D9).
 - Follow-up change (config, plan M1 item 5): persist the temporary user limit across reboot before the firmware exposes it.
-- Follow-up change (mode/energy): hysteresis / minimum dwell for automatic pause → run transitions (design D3).
+- Follow-up change (mode/energy): hysteresis / minimum dwell for automatic pause → run transitions (design D3), including a fault reading going stale on a noisy link that never reaches Down (or refresh the fault reading from `$AT`).
 - Follow-up change (firmware integration, after the runtime decision): runtime glue loop, watchdog, firmware L2 scenarios 1, 4, 5, 6, 7 of addendum §4, CI check that the firmware build never enables `installer`.
 - Archive after 6.6 and the L3 reports of group 7.

@@ -114,7 +114,7 @@ On `$AB`, Nova SHALL fail the in-flight command with reason "controller rebooted
 - **THEN** a controller fault "POST failed (08)" is reported and the resync still begins
 
 ### Requirement: Lost reboot notices are detected
-While synced, Nova SHALL treat as a controller reboot, handled like `$AB`: vflag 0x4000 set after the boot lock was released; a `$GG` voltage different from the value set with `$SV`, when `$SV` was accepted; or a `$GS` elapsed time that decreased between two polls both in state 0x03.
+While synced, Nova SHALL treat as a controller reboot, handled like `$AB`: vflag 0x4000 set after the boot lock was released; a `$GG` voltage different from the value set with `$SV`, when `$SV` was accepted; or a `$GS` elapsed time that decreased between two polls both in state 0x03 with no other state observed in between (polls or `$AT`). The voltage check cannot detect a reboot when the configured voltage equals the controller default (240000 or 120000 mV); the 5 s `$GC` poll and the above-target correction still bound the exposure.
 
 #### Scenario: Reboot notice lost with boot lock enabled
 - **WHEN** the link is synced with the boot lock released and a `$GS` reply shows vflags with bit 0x4000 set
@@ -125,8 +125,12 @@ While synced, Nova SHALL treat as a controller reboot, handled like `$AB`: vflag
 - **THEN** the link re-sends the target in force and restarts the resync from `$GV`
 
 #### Scenario: Elapsed charge time resets
-- **WHEN** two consecutive `$GS` replies in state 0x03 report elapsed times 1200 s then 3 s
+- **WHEN** two consecutive `$GS` replies in state 0x03 report elapsed times 1200 s then 3 s, with no `$AT` in between
 - **THEN** the link re-sends the target in force and restarts the resync from `$GV`
+
+#### Scenario: Unplug and replug is not a reboot
+- **WHEN** `$GS` reports state 0x03 with 1200 s, then `$AT` reports state 0x01 and 0x03, then `$GS` reports 0x03 with 3 s
+- **THEN** the link does not treat it as a controller reboot
 
 ### Requirement: Resync sequence
 On Nova start, after a controller reboot and when the link recovers, Nova SHALL send in order `$GV`, `$GY`, `$SY <interval> 6` only when the `$GY` interval or fallback differ from the configured values, `$SV <voltage_mV>`, `$GE`, `$GC`, `$GS`, then report the link synced with a new sync generation number.
@@ -280,7 +284,7 @@ The link SHALL offer no operation that emits persistent `$SC <n>`, `$SC <n> M`, 
 - **THEN** no emitted frame body starts with `SC` and ends with `M`, and no `SC <n>` frame without `V` is emitted
 
 ### Requirement: Link output invariants
-For any sequence of inputs, every `$SC <n> V` SHALL have n ≤ the target current in force when sent; no `$FE` or `$SB` SHALL be sent while the target is pause, absent or of another generation; every `$SY a b` SHALL have a = configured interval and b = 6.
+For any sequence of inputs, every `$SC <n> V` SHALL have n ≤ the target current in force when sent; no `$FE` or `$SB` SHALL be sent while the target is pause, absent or of another generation; no `$FS` SHALL be sent from a target of another generation (except the immediate re-send of the target in force after `$AB`); every `$SY a b` SHALL have a = configured interval and b = 6.
 
 #### Scenario: Random operation sequences
 - **WHEN** random byte streams, ticks, targets, generations and feature requests are applied
