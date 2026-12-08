@@ -46,8 +46,8 @@ fn pin_body(new: &str, current: Option<&str>) -> std::string::String {
 }
 
 #[allow(clippy::large_enum_variant)] // test-only, short-lived
-enum LoginStep {
-    Pending(Verification),
+enum Stepped {
+    Pending(Login),
     /// The `Authorization` header of the new session.
     Session(Vec<u8>),
     Wrong,
@@ -107,7 +107,7 @@ impl Rig {
             .set_pin(gated, req.authorization, self.now_ms, salt, ITERATIONS)
     }
 
-    fn begin_login(&mut self, pin: &str) -> Result<Verification, ApiError> {
+    fn begin_login(&mut self, pin: &str) -> Result<Login, ApiError> {
         let body = format!(r#"{{"pin":"{pin}"}}"#);
         let req = request("/api/v1/auth/login", &body, None);
         let Call::Login(gated) = dispatch(&POLICY, &req)? else {
@@ -117,25 +117,44 @@ impl Rig {
     }
 
     /// One step of a login; a match opens a session and yields its `Authorization` header.
-    fn step_login(&mut self, v: Verification, iterations: u32) -> LoginStep {
-        match v.step(self.auth.lockout_mut(), iterations, self.now_ms) {
-            Step::Pending(v) => LoginStep::Pending(v),
-            Step::Matched(m) => {
-                let random = self.random();
-                let token = self.auth.sessions_mut().login(m, random, self.now_ms);
-                LoginStep::Session(format!("Bearer {}", token.as_str()).into_bytes())
+    fn step_login(&mut self, login: Login, iterations: u32) -> Stepped {
+        let random = self.random();
+        match self
+            .auth
+            .step_login(login, iterations, self.now_ms, || random)
+        {
+            Ok(LoginStep::Pending(login)) => Stepped::Pending(login),
+            Ok(LoginStep::Session(token)) => {
+                Stepped::Session(format!("Bearer {}", token.as_str()).into_bytes())
             }
-            Step::Wrong => LoginStep::Wrong,
+            Err(e) => {
+                assert_eq!(e, ApiError::WrongPin);
+                Stepped::Wrong
+            }
         }
     }
 
     fn login(&mut self, pin: &str) -> Result<Vec<u8>, ApiError> {
-        let mut v = self.begin_login(pin)?;
+        let mut login = self.begin_login(pin)?;
         loop {
-            match self.step_login(v, STEP_ITERATIONS) {
-                LoginStep::Session(header) => return Ok(header),
-                LoginStep::Pending(next) => v = next,
-                LoginStep::Wrong => return Err(ApiError::WrongPin),
+            match self.step_login(login, STEP_ITERATIONS) {
+                Stepped::Session(header) => return Ok(header),
+                Stepped::Pending(next) => login = next,
+                Stepped::Wrong => return Err(ApiError::WrongPin),
+            }
+        }
+    }
+
+    /// A whole current-PIN check (factory reset path).
+    fn pin_check(&mut self, pin: &str) -> Result<(), ApiError> {
+        let mut check = self.auth.begin_pin_check(self.now_ms, pin.as_bytes())?;
+        loop {
+            match self
+                .auth
+                .step_pin_check(check, STEP_ITERATIONS, self.now_ms)?
+            {
+                PinCheckStep::Pending(next) => check = next,
+                PinCheckStep::Matched(_) => return Ok(()),
             }
         }
     }
@@ -226,7 +245,7 @@ fn scenario_claim_attempt_on_a_claimed_unit() {
         assert_eq!((e.status(), e.code()), (401, "unauthorized"));
     }
     assert!(rig.nothing_staged());
-    assert_eq!(rig.auth.lockout_mut().failures(), 0);
+    assert_eq!(rig.auth.lockout.failures(), 0);
     assert!(rig.login("482916").is_ok());
 }
 
@@ -238,7 +257,7 @@ fn scenario_change_with_a_stolen_token() {
         .unwrap();
     let e = rig.finish(true).unwrap_err();
     assert_eq!((e.status(), e.code()), (401, "wrong_pin"));
-    assert_eq!(rig.auth.lockout_mut().failures(), 1);
+    assert_eq!(rig.auth.lockout.failures(), 1);
     assert!(rig.nothing_staged());
     // The PIN is unchanged and the session lives on.
     assert!(rig.auth.authorize(Some(&token), rig.now_ms).is_ok());
@@ -269,7 +288,7 @@ fn scenario_claim_on_a_unit_with_lost_credentials() {
         rig.auth.authorize(None, 0).unwrap_err(),
         ApiError::RecoveryRequired
     );
-    assert!(rig.auth.lockout_mut().begin(0).is_ok());
+    assert!(rig.auth.lockout.begin(0).is_ok());
 }
 
 #[test]
@@ -327,21 +346,34 @@ fn a_claim_runs_to_its_end_without_its_client() {
 fn a_change_without_current_pin_is_400_and_does_not_count() {
     let mut rig = Rig::claimed("482916");
     let t = rig.login("482916").unwrap();
+    // A missing `current_pin` is 400 even when the new PIN is also invalid (400 before 422).
     for body in [
         pin_body("739105", None),
+        pin_body("4829", None),
         pin_body("739105", Some(&"1".repeat(33))),
     ] {
         assert_eq!(rig.set_pin(&body, Some(&t)), Err(ApiError::InvalidBody));
     }
-    assert_eq!(
-        rig.set_pin(&pin_body("4829", Some("482916")), Some(&t)),
-        Err(ApiError::InvalidField {
-            field: "new_pin",
-            min: Some(6),
-            max: Some(32)
-        })
-    );
-    assert_eq!(rig.auth.lockout_mut().failures(), 0);
+    // An invalid new PIN is 422, before the current PIN is checked: a wrong one is not counted.
+    let length = ApiError::InvalidField {
+        field: "new_pin",
+        min: Some(6),
+        max: Some(32),
+    };
+    let character = ApiError::InvalidField {
+        field: "new_pin",
+        min: None,
+        max: None,
+    };
+    for (new, current, want) in [
+        ("4829", "482916", length),
+        ("4829", "000000", length),
+        ("123456é", "000000", character),
+    ] {
+        let body = pin_body(new, Some(current));
+        assert_eq!(rig.set_pin(&body, Some(&t)), Err(want));
+    }
+    assert_eq!(rig.auth.lockout.failures(), 0);
     // The slot is free at once, not after the lease.
     assert!(rig.login("482916").is_ok());
 }
@@ -351,7 +383,7 @@ fn an_over_long_login_pin_is_400_and_does_not_count() {
     let mut rig = Rig::claimed("482916");
     let long = "1".repeat(33);
     assert_eq!(rig.begin_login(&long).unwrap_err(), ApiError::InvalidBody);
-    assert_eq!(rig.auth.lockout_mut().failures(), 0);
+    assert_eq!(rig.auth.lockout.failures(), 0);
     assert!(rig.login("482916").is_ok());
 }
 
@@ -453,6 +485,110 @@ fn pin_errors_have_their_contract_status_and_code() {
     }
 }
 
+#[test]
+fn scenario_pin_too_short_on_a_claim_takes_no_claim() {
+    let mut rig = Rig::fresh();
+    let e = rig.set_pin(&pin_body("4829", None), None).unwrap_err();
+    assert_eq!((e.status(), e.code()), (422, "invalid_field"));
+    assert_eq!(rig.auth.pin_status(), PinStatus::Unclaimed);
+    assert!(rig.nothing_staged());
+}
+
+#[test]
+fn a_refused_stage_ends_the_write_with_503_busy() {
+    let mut rig = Rig::fresh();
+    rig.set_pin(&pin_body("482916", None), None).unwrap();
+    let PinPoll::Stage(credentials) = rig.auth.poll_pin(0, u32::MAX) else {
+        panic!("stage expected");
+    };
+    // A factory reset started meanwhile: the manager refuses the job.
+    rig.config.factory_reset(0);
+    let result = rig.config.stage_credentials(credentials);
+    assert_eq!(result, Err(StageError::Resetting));
+    rig.auth.staged(result);
+    let Some((_, Err(e))) = rig.poll(1) else {
+        panic!("the write should end");
+    };
+    assert_eq!((e.status(), e.code()), (503, "busy"));
+    assert_eq!(rig.auth.pin_status(), PinStatus::Unclaimed);
+}
+
+#[test]
+fn a_recovery_refusal_from_the_manager_is_adopted() {
+    let mut rig = Rig::fresh();
+    rig.set_pin(&pin_body("482916", None), None).unwrap();
+    assert!(matches!(rig.auth.poll_pin(0, u32::MAX), PinPoll::Stage(_)));
+    rig.auth.staged(Err(StageError::RecoveryRequired));
+    assert_eq!(rig.poll(1).unwrap().1, Err(ApiError::RecoveryRequired));
+    assert_eq!(rig.auth.pin_status(), PinStatus::RecoveryRequired);
+}
+
+#[test]
+fn foreign_completions_are_ignored() {
+    let mut rig = Rig::fresh();
+    // No write: nothing to complete.
+    rig.auth.completed(Completion::CredentialsStored);
+    assert_eq!(rig.auth.pin_status(), PinStatus::Unclaimed);
+    rig.set_pin(&pin_body("482916", None), None).unwrap();
+    // Still hashing: a credentials completion is not this write's.
+    assert!(matches!(rig.auth.poll_pin(0, 1), PinPoll::Yield));
+    rig.auth.completed(Completion::CredentialsStored);
+    assert!(matches!(rig.auth.pin, Pin::Unclaimed));
+    assert!(matches!(rig.auth.poll_pin(0, u32::MAX), PinPoll::Stage(_)));
+    // Writing: completions of other records change nothing.
+    for c in [
+        Completion::UserStored,
+        Completion::SystemStored,
+        Completion::Erased(RecordKey::Credentials),
+    ] {
+        rig.auth.completed(c);
+        assert!(matches!(rig.auth.poll_pin(0, 1), PinPoll::Idle));
+    }
+    assert!(matches!(rig.auth.pin, Pin::Unclaimed));
+    rig.auth.completed(Completion::CredentialsStored);
+    assert_eq!(rig.poll(1).unwrap().1, Ok(()));
+}
+
+#[test]
+fn a_pin_check_counts_and_follows_the_pin_state() {
+    assert_eq!(Rig::fresh().pin_check("482916"), Err(ApiError::PinNotSet));
+    assert_eq!(
+        Rig::lost_credentials().pin_check("482916"),
+        Err(ApiError::RecoveryRequired)
+    );
+    let mut rig = Rig::claimed("482916");
+    assert_eq!(rig.pin_check("000000"), Err(ApiError::WrongPin));
+    assert_eq!(rig.auth.lockout.failures(), 1);
+    assert_eq!(rig.pin_check("482916"), Ok(()));
+    assert_eq!(rig.auth.lockout.failures(), 0);
+    // A pin check opens no session.
+    assert!(rig.auth.sessions.is_empty());
+    let t = rig.login("482916").unwrap();
+    rig.set_pin(&pin_body("739105", Some("482916")), Some(&t))
+        .unwrap();
+    assert_eq!(
+        rig.pin_check("482916"),
+        Err(ApiError::LockedOut { retry_after_s: 1 })
+    );
+    assert_eq!(rig.finish(true), Ok(()));
+    assert_eq!(rig.pin_check("482916"), Err(ApiError::WrongPin));
+    assert_eq!(rig.pin_check("739105"), Ok(()));
+}
+
+#[test]
+fn logout_ends_only_the_named_session() {
+    let mut rig = Rig::claimed("482916");
+    let a = rig.login("482916").unwrap();
+    let b = rig.login("482916").unwrap();
+    assert_eq!(rig.auth.logout(Some(&a), 1), Ok(()));
+    assert_eq!(rig.auth.logout(Some(&a), 2), Err(ApiError::Unauthorized));
+    assert_eq!(
+        rig.auth.authorize(Some(&a), 3).unwrap_err(),
+        ApiError::Unauthorized
+    );
+    assert!(rig.auth.authorize(Some(&b), 3).is_ok());
+}
+
 // ---- interleaved claims, changes and logins ----
 
 /// New PINs are drawn from the first two; the third is only ever a wrong guess.
@@ -530,9 +666,53 @@ struct PendingWrite {
     new: usize,
 }
 
+/// The session table as the spec defines it (D11): 2 slots, idle 600 s, absolute 3600 s, a
+/// new login evicts the oldest, a use refreshes the idle timer.
+#[derive(Default)]
+struct SessionModel {
+    /// Header, created, last used.
+    slots: [Option<(Vec<u8>, u64, u64)>; 2],
+}
+
+impl SessionModel {
+    fn expire(&mut self, now: u64) {
+        for slot in &mut self.slots {
+            if let Some((_, created, last)) = slot {
+                if now - *last > 600_000 || now - *created > 3_600_000 {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    fn login(&mut self, header: Vec<u8>, now: u64) {
+        self.expire(now);
+        let index = match self.slots.iter().position(Option::is_none) {
+            Some(i) => i,
+            None => (0..2)
+                .min_by_key(|&i| self.slots[i].as_ref().map_or(0, |s| s.1))
+                .unwrap(),
+        };
+        self.slots[index] = Some((header, now, now));
+    }
+
+    /// Whether `header` names a live session; refreshes it if so.
+    fn authorize(&mut self, header: &[u8], now: u64) -> bool {
+        self.expire(now);
+        for slot in self.slots.iter_mut().flatten() {
+            if slot.0 == header {
+                slot.2 = now;
+                return true;
+            }
+        }
+        false
+    }
+}
+
 /// What the test expects, kept apart from the code under test, plus the open client state.
 #[derive(Default)]
 struct Model {
+    sessions: SessionModel,
     recovery: bool,
     pin: Option<usize>,
     pending: Option<PendingWrite>,
@@ -544,7 +724,7 @@ struct Model {
     matches_since_revoke: u32,
     tokens: Vec<Vec<u8>>,
     /// Open logins: verification, whether its PIN was right at admission, attempt id.
-    logins: Vec<(Verification, bool, u32)>,
+    logins: Vec<(Login, bool, u32)>,
 }
 
 impl Model {
@@ -578,11 +758,12 @@ impl Model {
         } else if self.pin.is_none() && self.pending.is_some() {
             // Pending: 409. Stored but its outcome not yet collected: claimed, so 401 (no
             // session can exist yet).
-            prop_assert!(
-                matches!(r, Err(ApiError::PinAlreadySet | ApiError::Unauthorized)),
-                "a second claim got {:?}",
-                r
-            );
+            let want = if rig.config.pin_status() == PinStatus::Claimed {
+                ApiError::Unauthorized
+            } else {
+                ApiError::PinAlreadySet
+            };
+            prop_assert_eq!(r, Err(want), "a second claim");
         } else if self.pin.is_none() {
             // An unclaimed unit takes the claim; `current_pin` is ignored.
             let ticket = r.unwrap();
@@ -591,10 +772,12 @@ impl Model {
                 change: None,
                 new,
             });
-        } else if header.is_none() {
+        } else if !header
+            .as_deref()
+            .is_some_and(|h| self.sessions.authorize(h, now))
+        {
+            // No header, or an evicted, revoked or expired session: refused before the lockout.
             prop_assert_eq!(r, Err(ApiError::Unauthorized));
-        } else if r == Err(ApiError::Unauthorized) {
-            // An evicted, revoked or expired session: refused before the lockout.
         } else if self.pending.is_some() {
             prop_assert_eq!(r, Err(ApiError::LockedOut { retry_after_s: 1 }));
         } else {
@@ -661,26 +844,39 @@ impl Model {
         let (v, right, id) = self.logins.remove(index % self.logins.len());
         let owner = self.live.map(|(_, live)| live) == Some(id);
         match rig.step_login(v, iterations) {
-            LoginStep::Pending(v) => self.logins.push((v, right, id)),
-            LoginStep::Session(header) => {
+            Stepped::Pending(v) => self.logins.push((v, right, id)),
+            Stepped::Session(header) => {
                 prop_assert!(owner && right, "session without a matched PIN");
                 self.live = None;
                 self.failures = 0;
                 self.matches_since_revoke += 1;
+                self.sessions.login(header.clone(), rig.now_ms);
                 self.tokens.push(header);
                 if self.tokens.len() > 3 {
                     self.tokens.remove(0);
                 }
             }
-            LoginStep::Wrong if owner => {
+            Stepped::Wrong if owner => {
                 prop_assert!(!right, "the right PIN was refused");
                 self.live = None;
                 self.failures += 1;
             }
             // Taken over: counted at the takeover.
-            LoginStep::Wrong => {}
+            Stepped::Wrong => {}
         }
         Ok(())
+    }
+
+    /// One flash-writer turn. A change stored by it revokes every session at once, before its
+    /// outcome is collected: seen as new credentials in the manager.
+    fn flash(&mut self, rig: &mut Rig, ok: bool) {
+        let hash = |rig: &Rig| rig.config.credentials().map(|c| c.installer_pin.hash);
+        let before = hash(rig);
+        rig.flash(ok);
+        let changed = before.is_some() && hash(rig) != before;
+        if changed && self.pending.as_ref().is_some_and(|p| p.change.is_some()) {
+            self.sessions = SessionModel::default();
+        }
     }
 
     /// One poll; returns whether the write ended.
@@ -717,6 +913,7 @@ impl Model {
                     self.claims_stored += 1;
                 } else {
                     self.matches_since_revoke = 0;
+                    self.sessions = SessionModel::default();
                     for t in &self.tokens {
                         prop_assert!(rig.auth.authorize(Some(t), rig.now_ms).is_err());
                     }
@@ -734,7 +931,7 @@ impl Model {
         prop_assert!(self.claims_stored <= 1, "two claims succeeded");
         if self.matches_since_revoke == 0 {
             prop_assert!(
-                rig.auth.sessions_mut().is_empty(),
+                rig.auth.sessions.is_empty(),
                 "session without a matched PIN"
             );
         }
@@ -746,7 +943,7 @@ impl Model {
             );
         } else if self.pending.is_none() {
             prop_assert_eq!(
-                rig.auth.lockout_mut().failures(),
+                rig.auth.lockout.failures(),
                 self.failures,
                 "a wrong PIN went uncounted"
             );
@@ -774,7 +971,9 @@ fn run(start: Start, ops: Vec<Op>) -> Result<(), TestCaseError> {
             let mut rig = Rig::claimed(PINS[0]);
             m.pin = Some(0);
             m.claims_stored = 1;
-            m.tokens.push(rig.login(PINS[0]).unwrap());
+            let header = rig.login(PINS[0]).unwrap();
+            m.sessions.login(header.clone(), rig.now_ms);
+            m.tokens.push(header);
             m.matches_since_revoke = 1;
             rig
         }
@@ -792,13 +991,13 @@ fn run(start: Start, ops: Vec<Op>) -> Result<(), TestCaseError> {
             Op::Poll(iterations) => {
                 m.poll(&mut rig, iterations)?;
             }
-            Op::Flash(ok) => rig.flash(ok),
+            Op::Flash(ok) => m.flash(&mut rig, ok),
             Op::Drive(ok) => {
                 for _ in 0..8 {
                     if m.poll(&mut rig, u32::MAX)? {
                         break;
                     }
-                    rig.flash(ok);
+                    m.flash(&mut rig, ok);
                 }
             }
             Op::Tick(ms) => rig.now_ms += ms,

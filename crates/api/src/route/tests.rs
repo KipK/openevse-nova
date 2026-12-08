@@ -296,14 +296,9 @@ fn installer_limits_out_of_range_is_422() {
 
 #[test]
 fn pin_request_validation() {
-    assert_eq!(
-        pin_request(r#"{"new_pin":"12345"}"#).unwrap_err(),
-        invalid_field("new_pin", 6, 32)
-    );
-    assert_eq!(
-        pin_request(r#"{"new_pin":"123456é"}"#).unwrap_err(),
-        format_error("new_pin")
-    );
+    // The router checks the shape only; the new PIN's 422 comes from the handler (task 4.4).
+    assert!(pin_request(r#"{"new_pin":"12345"}"#).is_ok());
+    assert!(pin_request(r#"{"new_pin":"123456é"}"#).is_ok());
     assert_eq!(
         pin_request(r#"{"new_pin":"123456789012345678901234567890123"}"#).unwrap_err(),
         ApiError::InvalidBody

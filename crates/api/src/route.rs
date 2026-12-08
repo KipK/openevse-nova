@@ -385,27 +385,11 @@ fn invalid_field(e: FieldError) -> ApiError {
     }
 }
 
-/// 6 to 32 printable ASCII characters (design D11); the upper bound is the buffer, so a longer
-/// PIN is already a 400. `config` has no validator for a new PIN, which it stores only hashed.
-fn check_new_pin(pin: &str) -> Result<(), ApiError> {
-    let field = |min, max| ApiError::InvalidField {
-        field: "new_pin",
-        min,
-        max,
-    };
-    if pin.len() < 6 {
-        Err(field(Some(6), Some(32)))
-    } else if !pin.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
-        Err(field(None, None))
-    } else {
-        Ok(())
-    }
-}
-
+/// Shape only (400). The new PIN's rule (422) is checked by the handler once `current_pin` is
+/// known to be present, so a missing field is 400 even when the new PIN is also invalid
+/// (design D5: 400 before 422).
 fn parse_pin_request(body: &[u8]) -> Result<PinRequest, ApiError> {
-    let r: PinRequest = parse(body)?;
-    check_new_pin(&r.new_pin)?;
-    Ok(r)
+    parse(body)
 }
 
 fn parse_installer_limits(body: &[u8]) -> Result<Installer, ApiError> {

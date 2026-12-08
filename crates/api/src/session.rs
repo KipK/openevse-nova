@@ -88,7 +88,7 @@ impl Sessions {
 
     /// Opens a session after a successful PIN check, which `matched` proves. Expired sessions are dropped first; when
     /// both slots are still live the oldest is revoked.
-    pub fn login(&mut self, _matched: PinMatched, random: [u8; 16], now_ms: u64) -> Token {
+    pub(crate) fn login(&mut self, _matched: PinMatched, random: [u8; 16], now_ms: u64) -> Token {
         self.expire(now_ms);
         let index = self
             .slots

@@ -113,15 +113,15 @@ Body: `{"error": {"code": "<snake_case>", ...params}}`. There is no human messag
 | missing, invalid or expired token | 401 + `WWW-Authenticate: Bearer` | `unauthorized` |
 | wrong PIN | 401 | `wrong_pin` |
 | PIN state conflicts | 409 | `pin_not_set`, `pin_already_set`, `recovery_required` |
-| lockout or a verification in progress | 429 + `Retry-After` | `locked_out {retry_after_s}` |
-| core channel full (not applied) | 503 | `busy` |
+| lockout, a verification in progress, or a PIN write pending | 429 + `Retry-After` | `locked_out {retry_after_s}` (1 while a check or write runs) |
+| core channel full, or a factory reset running (not applied) | 503 | `busy` |
 | command queued, no reply in 1000 ms | 504 | `outcome_unknown` |
 | installer maximum stored, core not yet confirmed | 504 | `stored_apply_pending` (the applier keeps submitting the value stored now; superseded values are dropped) |
 | storage write failed (nothing applied) | 503 | `storage_error` |
 | reset pause not confirmed | 503 | `pause_not_confirmed` |
 | too many WebSocket clients | 503 | `too_many_clients` |
 
-- **Precedence** (code review of group 2): 403 (Host, Origin) → 404 → 405 → 413 → 415 → for a user route, body 400/422; for every other route, access control (401, 409 `pin_not_set`, 429, 409 `recovery_required`) and only then the body 400/422. `api::route` enforces it by type: a non-user route returns its body unparsed in a `Pending<T, W>`, readable only with a witness (`Authorized`, `PinGate`, `LoginGate`) that only `api::auth` can mint. `maxLength` counts UTF-8 bytes of the decoded string; raw control characters, lone surrogates and `-0` are 400. `HEAD` and `OPTIONS` are 405.
+- **Precedence** (code review of group 2): 403 (Host, Origin) → 404 → 405 → 413 → 415 → for a user route, body 400/422; for every other route, access control and only then the body 400/422. Access control runs in this order (task 4.4 review): the PIN-state 409 (`recovery_required`; `pin_not_set` on an unclaimed unit, where a pending first claim counts as claimed; `pin_already_set` for a first PIN while a claim is pending), then 401, then 429 (lockout, a verification running, or a PIN write pending). `api::route` enforces it by type: a non-user route returns its body unparsed in a `Pending<T, W>`, readable only with a witness (`Authorized`, `PinGate`, `LoginGate`) that only `api::auth` can mint. `maxLength` counts UTF-8 bytes of the decoded string; raw control characters, lone surrogates and `-0` are 400. `HEAD` and `OPTIONS` are 405.
 - **After a 504** (review follow-up): retries are not always neutral. A retried `Resume` may hit `too_soon`, a retried `Pause` may undo a resume made meanwhile from elsewhere, and a retried temporary limit restarts its duration. Clients must re-read `/state` before retrying, and the HA integration must not retry automatically. The OpenAPI file states this.
 
 ### D5. JSON conventions and versioning
@@ -223,7 +223,7 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
   - failures 1–4 are free;
   - the 5th failure locks for 30 s, and each further failure doubles the lock up to 900 s;
   - a success resets the counter;
-  - while locked, or while a verification runs, requests get 429 without hashing.
+  - while locked, while a verification runs, or while a PIN write (first claim or change) is pending, requests get 429 without hashing. Refusing PIN checks during a write is what keeps a login from opening a session with a PIN being replaced.
   - **Lease:** a verification holds the slot for at most 10 s from `begin`. A later request that finds the slot older than that takes it over and counts it as one failure, so a client that disconnects mid-hash neither escapes the count nor blocks PIN operations; the taken-over verification can no longer reset the count or open a session. A taken-over verification stops hashing at its next step, so takeovers never stack hashes. The PIN iteration count is capped at 100 000 (`m1-config`): at 27–53 µs per iteration on a classic ESP32 a count above about 190 000 cannot finish inside the lease. Task 4.2 must confirm that the default count, and this cap, stay well under the lease.
   - Every verdict is counted by construction: the verification owns the attempt, and only its final step records the failure or the success (which alone yields the `PinMatched` witness that `login` requires).
   - Documented limits:
@@ -231,7 +231,7 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
     - the lockout can also be held from the web: a page under a residual name (D9), or anyone behind an unauthenticated internet-facing reverse proxy, can send wrong PINs;
     - a poisoned UI under any allowed name over plain HTTP can capture the PIN typed into it (D9 residual); installer access then follows, still bounded by the controller's own maximum. HTTPS (M6) and the host shown on the login form are the mitigations;
     - a Nova restart, including a power cycle, clears the counter. A remote attacker cannot restart Nova without a session; a power cycle needs physical access, which already allows recovery.
-- **PIN change and factory reset** need a session plus `current_pin`, which counts toward the lockout. A PIN that cannot be valid (wrong length or characters, ≤ 32 bytes) is a wrong PIN and counts; one over 32 bytes is 400 and does not.
+- **PIN change and factory reset** need a session plus `current_pin`, which counts toward the lockout. A PIN that cannot be valid (wrong length or characters, ≤ 32 bytes) is a wrong PIN and counts; one over 32 bytes is 400 and does not. On a PIN change the body is checked before `current_pin`: a missing `current_pin` is 400, then an invalid `new_pin` is 422; both release the lockout attempt without checking `current_pin`, so nothing is counted and nothing is learnt about the current PIN.
 - **PIN status `recovery_required`** (`m1-config` D4): login and `/auth/pin` answer 409 `recovery_required`, and the UI explains the USB erase.
 
 ### D12. First PIN

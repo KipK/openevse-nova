@@ -12,6 +12,11 @@
 //! failure, so a client that disconnects mid-hash cannot dodge the count nor block PIN operations.
 //! An attempt whose request is refused before any PIN reaches a verification (a malformed body)
 //! is handed back with [`Lockout::release`], uncounted.
+//!
+//! Root of trust: `begin`, `release`, `Verification::new` and `Verification::step` are
+//! crate-private. Outside the crate, PIN checks run only through
+//! [`crate::installer_auth::InstallerAuth`], which builds every verification against the stored
+//! PIN record, so no caller can verify a made-up record and obtain [`PinMatched`].
 
 use crate::pin::PinVerifier;
 use config::PinRecord;
@@ -90,7 +95,7 @@ pub enum Step {
 }
 
 impl Verification {
-    pub fn new(attempt: Attempt, record: &PinRecord, pin: &[u8]) -> Self {
+    pub(crate) fn new(attempt: Attempt, record: &PinRecord, pin: &[u8]) -> Self {
         Self {
             attempt,
             verifier: PinVerifier::new(record, pin),
@@ -99,7 +104,7 @@ impl Verification {
 
     /// Runs up to `max_iterations`. The final step consumes the attempt: a wrong PIN counts as a
     /// failure at `now_ms`, a right one resets the count and yields [`PinMatched`].
-    pub fn step(mut self, lockout: &mut Lockout, max_iterations: u32, now_ms: u64) -> Step {
+    pub(crate) fn step(mut self, lockout: &mut Lockout, max_iterations: u32, now_ms: u64) -> Step {
         // A taken-over attempt was counted at takeover; it must not keep hashing, or repeated
         // takeovers would stack hashes on core 0.
         if !lockout.owns(&self.attempt) {
@@ -139,7 +144,7 @@ impl Lockout {
     /// Admits one verification, or refuses it. Check order: lock first (the client can act on
     /// `retry_after_s`), then busy. A slot held longer than [`LEASE_MS`] is taken over and
     /// counted as one failure.
-    pub fn begin(&mut self, now_ms: u64) -> Result<Attempt, Refused> {
+    pub(crate) fn begin(&mut self, now_ms: u64) -> Result<Attempt, Refused> {
         if let Some(start) = self.lease_started_ms {
             if now_ms.saturating_sub(start) <= LEASE_MS {
                 return Err(Refused::Busy);
@@ -163,7 +168,7 @@ impl Lockout {
     /// failure: its request was refused before any PIN was checked (a body that is not JSON, or
     /// a PIN over 32 bytes, design D11). An attempt inside a verification cannot get here, since
     /// the verification owns it.
-    pub fn release(&mut self, attempt: Attempt) {
+    pub(crate) fn release(&mut self, attempt: Attempt) {
         if self.owns(&attempt) {
             self.lease_started_ms = None;
         }

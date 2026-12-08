@@ -41,12 +41,12 @@ impl PinGate {
 pub struct LoginGate(Attempt);
 
 impl LoginGate {
-    pub fn new(attempt: Attempt) -> Self {
+    pub(crate) fn new(attempt: Attempt) -> Self {
         Self(attempt)
     }
 
     /// Hands the attempt to the [`crate::lockout::Verification`] that will check the PIN.
-    pub fn into_attempt(self) -> Attempt {
+    pub(crate) fn into_attempt(self) -> Attempt {
         self.0
     }
 }

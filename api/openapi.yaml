@@ -44,10 +44,12 @@ info:
     - **precedence** when several refusals apply: 403 (Host, Origin), 404, 405, 413 (body over
       1024 bytes), 415 (writes), then, for a user route, 400/422 on the body. For every other
       route (login, logout, PIN, installer) access control comes next, and the body is read
-      only after it: 401 (bad or missing token, `Authorization` over its bound), 409
-      `pin_not_set`, 429 `locked_out`, 409 `recovery_required`, whichever applies, and only
-      then 400/422. A request without a valid session therefore never learns whether its body
-      was well-formed;
+      only after it, in this order: the PIN-state 409 (`recovery_required`; `pin_not_set` on
+      an unclaimed unit, where a pending first claim counts as claimed; `pin_already_set` for a
+      first PIN while a claim is pending), then 401 (bad or missing token, `Authorization` over
+      its bound), then 429 `locked_out` (lockout, a verification running, or a PIN write
+      pending), and only then 400/422. A request without a valid session therefore never
+      learns whether its body was well-formed;
     - any input, however malformed, gets a status and, for an error, a body matching `Error`
       (scenario "Arbitrary request").
 
@@ -751,17 +753,26 @@ paths:
         "429":
           $ref: "#/components/responses/LockedOut"
         "503":
-          description: The credentials write failed. Nothing changed; a first claim is released.
+          description: |
+            Nothing changed; a first claim is released. `storage_error`: the credentials write
+            failed. `busy`: the write could not be queued (a factory reset is running).
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorStorageError"
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorStorageError"
+                  - $ref: "#/components/schemas/ErrorBusy"
               examples:
                 storage_error:
                   summary: Flash write failed
                   value:
                     error:
                       code: storage_error
+                busy:
+                  summary: Factory reset running
+                  value:
+                    error:
+                      code: busy
   /api/v1/installer/limits:
     get:
       tags: [installer]
@@ -1368,7 +1379,7 @@ components:
                 error:
                   code: recovery_required
     LockedOut:
-      description: PIN checks are locked, or another verification is running. No hash computed.
+      description: PIN checks are locked, another verification is running, or a PIN write is pending. No hash computed.
       headers:
         Retry-After:
           $ref: "#/components/headers/Retry-After"
@@ -2669,7 +2680,7 @@ components:
             code:
               const: recovery_required
     ErrorLockedOut:
-      description: 429, with `Retry-After`. PIN checks locked or a verification running.
+      description: 429, with `Retry-After`. PIN checks locked, a verification running, or a PIN write pending.
       type: object
       additionalProperties: false
       required: [error]
@@ -2823,7 +2834,7 @@ components:
               minimum: 1
               maximum: 60
     ErrorBusy:
-      description: 503. Charger channel full; nothing applied.
+      description: 503. Nothing applied; retrying is safe (charger channel full, or a factory reset running).
       type: object
       additionalProperties: false
       required: [error]
