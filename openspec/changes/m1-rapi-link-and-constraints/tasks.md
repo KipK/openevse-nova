@@ -50,7 +50,7 @@ Agent routing: `senior-dev` for groups 2–5 (safety-path state machines, AGENTS
 - [x] 6.3 Add end-to-end L1 tests in `evse-core` (dev-dependency on `rapi`): fake controller → link snapshot → resolver → link target at 1 Hz, for "user lowers the limit during charge", "controller reboot mid-session" (boot lock on and off) and "restart while charging emits no `$FS`"; verify that no `$SC` value exceeds the resolver's permitted current at any step and that no `$FS`/`$FE` pair is emitted across a Nova restart [L1]
 - [x] 6.4 Add a host harness (`crates/rapi/examples/link_host.rs`, std-only example) that listens on TCP for `nova-rapi-relay --strict` connected to OpenEVSE_Emulator; script resync, plug, target change, `inject esp $AB …`, `cut 10`. Verify with `tests/l2/link_host.sh`, and record the simulator gaps (`$SY`/`$SB`) and the expected fail-closed result in the emulation addendum §7 [L2]
 - [x] 6.5 Update the `rapi-protocol` skill and audit §3.6 cross-references if implementation found a divergence from D3/D7/D8/D10; verify `grep -n "SY 165" .claude/skills/rapi-protocol/SKILL.md` shows only the "never in normal paths" wording
-- [ ] 6.6 Send the full diff to `safety-reviewer`; verify verdict OK (or FIX items resolved) before archive
+- [x] 6.6 Send the full diff to `safety-reviewer`; verify verdict OK (or FIX items resolved) before archive
 
 ## 7. Hardware verification (L3, human only: bench controller v9 and spare charger v8.2, never the production EmonEVSE)
 
