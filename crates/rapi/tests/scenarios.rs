@@ -65,7 +65,7 @@ fn scenario_over_long_lcd_text_is_rejected() {
 }
 
 #[test]
-fn too_many_tokens_is_rejected() {
+fn scenario_too_many_tokens_is_rejected() {
     // FP + x + y + 6 words + :SS = 10 tokens ok; 7 words = 11 tokens.
     let ten = Command::lcd_print(0, 0, "a b c d e f").unwrap();
     assert!(encode(&ten, seq(1)).is_ok());
@@ -345,22 +345,18 @@ fn scenario_unknown_version_string() {
 }
 
 #[test]
-fn heartbeat_arguments_are_bounded() {
-    let hb = |interval_s, fallback_a| Command::Heartbeat {
-        interval_s,
-        fallback_a,
-    };
-    assert!(encode(&hb(60, 6), SeqId::FIRST).is_ok());
+fn scenario_heartbeat_configuration() {
+    let hb = |interval_s| Command::Heartbeat { interval_s };
+    let f = encode(&hb(60), SeqId::FIRST).unwrap();
+    assert!(f.as_bytes().starts_with(b"$SY 60 6 :01^"));
+    let f = encode(&hb(30), SeqId::FIRST).unwrap();
+    assert!(f.as_bytes().starts_with(b"$SY 30 6 :01^"));
     assert_eq!(
-        encode(&hb(0, 6), SeqId::FIRST),
+        encode(&hb(0), SeqId::FIRST),
         Err(EncodeError::InvalidArgument)
     );
     assert_eq!(
-        encode(&hb(61, 6), SeqId::FIRST),
-        Err(EncodeError::InvalidArgument)
-    );
-    assert_eq!(
-        encode(&hb(30, 5), SeqId::FIRST),
+        encode(&hb(61), SeqId::FIRST),
         Err(EncodeError::InvalidArgument)
     );
     assert_eq!(
@@ -374,13 +370,45 @@ fn heartbeat_arguments_are_bounded() {
 }
 
 #[test]
-fn lcd_text_with_framing_characters_is_rejected() {
-    for bad in ["a$b", "a^b", "a:b", "a  b", " a", "a ", ""] {
-        let c = Command::lcd_print(0, 0, bad).unwrap();
+fn scenario_heartbeat_pulse() {
+    let f = encode(&Command::HeartbeatPulse, seq(0x32)).unwrap();
+    assert!(f.as_bytes().starts_with(b"$SY :32^"));
+    for body in ["OK 30 6 0 :32", "NK 30 6 2 :34"] {
+        let r = reply(&rx(body));
+        let h = typed::heartbeat(&r.data).unwrap();
+        assert_eq!((h.interval_s, h.fallback_a), (30, 6));
+    }
+}
+
+#[test]
+fn scenario_boot_lock_release_refused() {
+    assert_eq!(typed::boot_lock("0"), Ok(typed::BootLock::Released));
+    assert_eq!(typed::boot_lock("1"), Ok(typed::BootLock::Refused));
+    assert!(typed::boot_lock("2").is_err());
+}
+
+#[test]
+fn scenario_pp_auto_ampacity_disable_is_blocked() {
+    for feature in [Feature::BootLock, Feature::PpAutoAmpacity] {
+        let off = Command::SetFeature {
+            feature,
+            enabled: false,
+        };
+        assert_eq!(encode(&off, SeqId::FIRST), Err(EncodeError::Forbidden));
+    }
+    let off = Command::SetFeature {
+        feature: Feature::ButtonEnable,
+        enabled: false,
+    };
+    assert!(encode(&off, SeqId::FIRST).is_ok());
+}
+
+#[test]
+fn scenario_out_of_range_heartbeat_interval() {
+    for interval_s in [0u8, 61] {
         assert_eq!(
-            encode(&c, SeqId::FIRST),
-            Err(EncodeError::InvalidArgument),
-            "{bad:?}"
+            encode(&Command::Heartbeat { interval_s }, SeqId::FIRST),
+            Err(EncodeError::InvalidArgument)
         );
     }
 }

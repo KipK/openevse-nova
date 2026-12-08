@@ -1,0 +1,119 @@
+# status.rapi - read-only queries ($GV $GS $GG $GU $GC $GE $GF $GP $GZ), incl. EV connect/charge transitions
+# Golden RAPI frames derived from OpenEVSE controller source (open_evse HEAD 843596c, 8.2.3-83-g843596c = 'v9.0').
+# Build modelled: PlatformIO env m328p_core: VERSION "9.0.0.core", RAPIVER "6.0.0" (platformio.ini common.version 9.0.0).
+# Flags (platformio.ini common + m328p_core): AMMETER RAPI RAPI_SERIAL RAPI_WF RAPI_BTN MENNEKES_LOCK PP_AUTO_AMPACITY
+#   BOOTLOCK HEARTBEAT_SUPERVISION TEMPERATURE_THROTTLING OEV6 RELAY_PWM RELAY_ZC_SWITCH TARGET_M328P; defaults: L2, 24 A, hw max 80 A.
+#   No BTN_MENU/RGBLCD (=> no $AN, $WF, $FF B, $F0/$FP/$FB), no TIME_LIMIT/CHARGE_LIMIT (=> no $S3/$SH), no VOLTMETER (nominal mV).
+# Paths below are relative to /home/alib/openevse/open_evse/firmware/open_evse/ (rapi_proc.cpp, J1772EvseController.cpp, main.cpp, open_evse.h).
+# Frame format: replies  '$OK|$NK [data] [ :SS]^XX\r'  (appendChk rapi_proc.cpp:958-968: XOR of every byte from '$' up to '^', '^%02X', then CR).
+# Host commands use the same layout: '$CC p1 p2 :SS^XX\r'. Host-side frames are modelled on the same format (XOR, uppercase hex).
+# Dynamic values (vflags/pilot in $AT/$GS, flags in $GE, counters) are examples consistent with the code; EEPROM-dependent ones are flagged UNSURE.
+# Starting point: boot lock cleared, state A, cap 24, $SV 230000 applied (so $GG voltage = 230000 mV).
+
+# src: host command; handler: rapi_proc.cpp:868-874 GetVerStr + ' ' + RAPIVER (rapi_proc.h:406 "6.0.0")
+1400 > $GV :11^2F\r
+
+# src: rapi_proc.cpp:868-874 GetVerStr + ' ' + RAPIVER (rapi_proc.h:406 "6.0.0")
+#! expect=ok
+1412 < $OK 9.0.0.core 6.0.0 :11^00\r
+
+# src: host command; handler: rapi_proc.cpp:841-852 '%02x %ld %02x %04x' state elapsed_s pilot vflags (hex except elapsed)
+1812 > $GS :12^29\r
+
+# src: rapi_proc.cpp:841-852 '%02x %ld %02x %04x' state elapsed_s pilot vflags (hex except elapsed)
+# UNSURE: vflags 0200 = SESSION_ENDED only (idle, no EV).
+#! expect=ok
+1824 < $OK 01 0 01 0200 :12^0B\r
+# EV plugged in and starts charging; the async $AT lines come from Update() (J1772EvseController.cpp:2204 / :1536).
+
+# src: J1772EvseController.cpp:2204; rapi_proc.cpp:171 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1192 RapiSendEvseState
+# UNSURE: vflags in transitional $AT (0300 = EV_CONNECTED|SESSION_ENDED; 0540 when charging = EV_CONNECTED|EV_CONNECTED_PREV|CHARGING_ON)
+# UNSURE: derived from J1772EvseController.h:102-125 and Update(), not captured.
+#! expect=at
+4324 < $AT 02 02 24 0300^34\r
+# Host sent $GS :13 just before the controller emitted the B->C $AT: $AT arrives BEFORE the $OK of the pending command.
+
+# src: host command; handler rapi_proc.cpp:841-852 (v9) / :775-790 (v8.2)
+7324 > $GS :13^28\r
+
+# src: J1772EvseController.cpp:2204 Update() runs before RapiDoCmd; rapi_proc.cpp:171 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1192 RapiSendEvseState
+#! expect=at
+7329 < $AT 03 03 24 0540^36\r
+
+# src: rapi_proc.cpp:841-852; rapi_proc.cpp:971-988 response(); seq rapi_proc.cpp:990-993
+#! expect=ok
+7336 < $OK 03 0 03 0540 :13^09\r
+
+# src: host command; handler: rapi_proc.cpp:841-852
+1507336 > $GS :14^2F\r
+
+# src: rapi_proc.cpp:841-852
+#! expect=ok
+1507348 < $OK 03 1534 03 0540 :14^3D\r
+
+# src: host command; handler: rapi_proc.cpp:769-775 '%ld %ld' charging current mA, voltage mV (nominal, set by $SV)
+1507748 > $GG :15^3A\r
+
+# src: rapi_proc.cpp:769-775 '%ld %ld' charging current mA, voltage mV (nominal, set by $SV)
+#! expect=ok
+1507760 < $OK 15980 230000 :15^0A\r
+
+# src: host command; handler: rapi_proc.cpp:862-866 '%lu %lu' session Ws, total Wh (EnergyMeter.h:40-41)
+1508160 > $GU :16^2B\r
+
+# src: rapi_proc.cpp:862-866 '%lu %lu' session Ws, total Wh (EnergyMeter.h:40-41)
+#! expect=ok
+1508172 < $OK 5637412 41250 :16^3F\r
+
+# src: host command; handler: rapi_proc.cpp:710-723 '%d %d %d %d' min(6), hw max (80 at L2), current cap, persisted max
+1508572 > $GC :17^3C\r
+
+# src: rapi_proc.cpp:710-723 '%d %d %d %d' min(6), hw max (80 at L2), current cap, persisted max
+#! expect=ok
+1508584 < $OK 6 80 24 24 :17^02\r
+
+# src: host command; handler: rapi_proc.cpp:744-750 '%d %04x' current cap, ECF flags
+1508984 > $GE :18^35\r
+
+# src: rapi_proc.cpp:744-750 '%d %04x' current cap, ECF flags
+# UNSURE: flags are EEPROM/board dependent: 0x1121 = CGMI(1000)|MONO_LCD(0100)|AUTO_SVC_LEVEL_DISABLED(0020)|L2(0001), assuming a V6.5+ board with CGMI.
+#! expect=ok
+1508996 < $OK 24 1121 :18^36\r
+
+# src: host command; handler: rapi_proc.cpp:751-767 '%x %x %x' gfi trips, no-ground trips, stuck-relay trips (hex: 10, 0, 17)
+1509396 > $GF :19^37\r
+
+# src: rapi_proc.cpp:751-767 '%x %x %x' gfi trips, no-ground trips, stuck-relay trips (hex: 10, 0, 17)
+#! expect=ok
+1509408 < $OK a 0 11 :19^43\r
+
+# src: host command; handler: rapi_proc.cpp:826-839 '%d %d %d' DS3231, MCP9808, TMP007 in 0.1 degC
+1509808 > $GP :1A^59\r
+
+# src: rapi_proc.cpp:826-839 '%d %d %d' DS3231, MCP9808, TMP007 in 0.1 degC; TEMPERATURE_NOT_INSTALLED=-2560 (open_evse.h:880)
+# UNSURE: which sensors are populated depends on the board; 245 = 24.5 degC on the MCP9808.
+#! expect=ok
+1509820 < $OK -2560 245 -2560 :1A^59\r
+
+# src: host command; handler: rapi_proc.cpp:826-839 all sensors absent
+1510220 > $GP :1B^5A\r
+
+# src: rapi_proc.cpp:826-839 all sensors absent
+#! expect=ok
+1510232 < $OK -2560 -2560 -2560 :1B^45\r
+
+# src: host command; handler: rapi_proc.cpp:884-888 '%u' AC frequency x100 (RELAY_ZC_SWITCH in m328p_core)
+1510632 > $GZ :1C^51\r
+
+# src: rapi_proc.cpp:884-888 '%u' AC frequency x100 (RELAY_ZC_SWITCH in m328p_core)
+#! expect=ok
+1510644 < $OK 5002 :1C^6F\r
+# Checksum-less command (chktype 0 is accepted, rapi_proc.cpp:236); the reply still carries ^XX and no seq id.
+
+# src: host; rapi_proc.cpp:236 chktype==0 accepted
+#! expect=unchecked
+1512644 > $GV\r
+
+# src: rapi_proc.cpp:868-874; rapi_proc.cpp:971-988 response(); seq rapi_proc.cpp:990-993 (no seq id echoed because none sent)
+#! expect=ok
+1512656 < $OK 9.0.0.core 6.0.0^1A\r

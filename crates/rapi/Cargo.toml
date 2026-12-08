@@ -6,7 +6,9 @@ description = "OpenEVSE RAPI codec (no_std, no alloc)"
 license = "MIT"
 
 [features]
-# Installer-only commands (persistent current, hardware max). Never enabled by normal firmware.
+# Installer-only commands (persistent current, hardware max).
+# MUST NOT be enabled in the device firmware build until M1 splits these into a separate
+# InstallerCommand type gated by installer authorization.
 installer = []
 
 [dependencies]

@@ -1,0 +1,41 @@
+# button.rapi - front-button events ($AN) and Wi-Fi mode request ($WF); present in v8.2 (BTN_MENU + RAPI_BTN), absent in v9.0 m328p_core
+# Golden RAPI frames derived from OpenEVSE controller source at commit 5a2cf42 (tag 8.2.x era), EmonEVSE build.
+# Build modelled: PlatformIO env emonevse: VERSION "8.2.3.T2" (platformio.ini common.version=8.2.3 + '.T2'), RAPIVER "5.2.1" (rapi_proc.h:366).
+# Flags: common (OEV6 RELAY_PWM SHOW_DISABLED_TESTS AMMETER RAPI RAPI_SERIAL RAPI_WF RAPI_BTN MENNEKES_LOCK BOOTLOCK) + eu_build_flags
+#   (NO_AUTOSVCLEVEL, DEFAULT_CURRENT_CAPACITY_L2=32, MAX_CURRENT_CAPACITY_L2=32, OVERCURRENT_THRESHOLD=5) + PP_AUTO_AMPACITY.
+#   From open_evse.h (outside the !PLATFORMIO block): HEARTBEAT_SUPERVISION, MCU_ID_LEN(10), RGBLCD->LCD16X2->BTN_MENU, TEMPERATURE_MONITORING, KWH_RECORDING.
+#   NOT defined: TIME_LIMIT/CHARGE_LIMIT ('#-D' commented in platformio.ini; open_evse.h:78/82 are inside the !PLATFORMIO block) => $S3/$SH answer $NK.
+# Paths below refer to `git show 5a2cf42:firmware/open_evse/<file>` (rapi_proc.cpp, J1772EvseController.cpp, main.cpp, open_evse.h).
+# Frame format identical to v9.0: '$OK|$NK [data] [ :SS]^XX\r', XOR from '$' up to '^', '^%02X' (rapi_proc.cpp:872-884).
+# Dynamic values are examples consistent with the code; EEPROM/board dependent ones are flagged UNSURE.
+# $AN is only sent while the front button is DISABLED ($FF B 0 -> ECF_BUTTON_DISABLED): the host then owns the button (main.cpp:2181-2196 BtnHandler::ChkBtn).
+# When the button is enabled the controller handles it locally (manual stop/start) and sends nothing.
+
+# src: host command; handler: rapi_proc.cpp:301-310 case 'F','B' (BTN_MENU) -> ButtonEnable(0) J1772EvseController.h:574
+1000 > $FF B 0 :61^4B\r
+
+# src: rapi_proc.cpp:301-310 case 'F','B' (BTN_MENU) -> ButtonEnable(0) J1772EvseController.h:574; no data
+#! expect=ok
+1012 < $OK :61^3D\r
+# Short press -> sendButtonPress(0); long press -> sendButtonPress(1). Format '$AN %d' (rapi_proc.cpp:184-192): single digit, no seq id.
+
+# src: main.cpp:2188-2189 shortPress -> RapiSendButtonPress(0); rapi_proc.cpp:184-192 sendButtonPress '$AN %d'
+#! expect=an
+15000 < $AN 0^3B\r
+
+# src: main.cpp:2190-2191 longPress -> RapiSendButtonPress(1); rapi_proc.cpp:184-192
+#! expect=an
+42000 < $AN 1^3A\r
+# Very long press (BTN_PRESS_VERYLONG, 10 s) asks the Wi-Fi module for AP mode: '$WF %02x' with WIFI_MODE_AP_DEFAULT=2 (rapi_proc.h:370).
+
+# src: main.cpp:1036 RapiSetWifiMode(WIFI_MODE_AP_DEFAULT); rapi_proc.cpp:173-182 setWifiMode '$WF %02x'
+# UNSURE: whether the very-long-press path still fires while the button is disabled via $FF B 0 was not traced (Btn::read runs regardless; main.cpp:1030-1037).
+#! expect=wf
+70000 < $WF 02^17\r
+
+# src: host command; handler: rapi_proc.cpp:308-310 ButtonEnable(1): controller handles the button locally again
+80000 > $FF B 1 :62^49\r
+
+# src: rapi_proc.cpp:308-310 ButtonEnable(1): controller handles the button locally again
+#! expect=ok
+80012 < $OK :62^3E\r

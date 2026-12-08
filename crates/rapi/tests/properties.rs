@@ -32,10 +32,8 @@ fn all_commands() -> impl Strategy<Value = Command> {
         Just(Command::HeartbeatAck),
         any::<u8>().prop_map(Command::SetCurrentVolatile),
         any::<u32>().prop_map(Command::SetVoltage),
-        (any::<u8>(), any::<u8>()).prop_map(|(interval_s, fallback_a)| Command::Heartbeat {
-            interval_s,
-            fallback_a
-        }),
+        Just(Command::HeartbeatPulse),
+        any::<u8>().prop_map(|interval_s| Command::Heartbeat { interval_s }),
         (features, any::<bool>())
             .prop_map(|(feature, enabled)| Command::SetFeature { feature, enabled }),
         (any::<u8>(), any::<u8>(), "[ -~]{0,20}").prop_filter_map("too long", |(x, y, t)| {
@@ -70,12 +68,16 @@ proptest! {
         // SC <n> M, SC without V (persistent): not producible without `installer`.
         #[cfg(not(feature = "installer"))]
         prop_assert!(!(t[0] == "SC" && t.get(2) != Some(&"V")), "{t:?}");
-        // FF <D F G R T V O Z> 0 and FF E.
+        // FF <D F G R T V O Z P L> 0 and FF E.
         if t[0] == "FF" {
             prop_assert!(t[1] != "E");
-            if "DFGRTVOZ".contains(t[1]) {
+            if "DFGRTVOZPL".contains(t[1]) {
                 prop_assert_eq!(t[2], "1");
             }
+        }
+        // Heartbeat fallback is always 6 A.
+        if t[0] == "SY" && t.len() == 3 && t[1] != "165" {
+            prop_assert_eq!(t[2], "6");
         }
         // $Z0, $FC, bare $SK.
         prop_assert!(t[0] != "Z0" && t[0] != "FC" && !(t[0] == "SK" && t.len() == 2), "{t:?}");

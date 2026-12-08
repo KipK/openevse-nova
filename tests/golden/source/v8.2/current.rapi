@@ -1,0 +1,94 @@
+# current.rapi - $SC volatile/clamped (cable-limited) / persisted, $FS, $FE
+# Golden RAPI frames derived from OpenEVSE controller source at commit 5a2cf42 (tag 8.2.x era), EmonEVSE build.
+# Build modelled: PlatformIO env emonevse: VERSION "8.2.3.T2" (platformio.ini common.version=8.2.3 + '.T2'), RAPIVER "5.2.1" (rapi_proc.h:366).
+# Flags: common (OEV6 RELAY_PWM SHOW_DISABLED_TESTS AMMETER RAPI RAPI_SERIAL RAPI_WF RAPI_BTN MENNEKES_LOCK BOOTLOCK) + eu_build_flags
+#   (NO_AUTOSVCLEVEL, DEFAULT_CURRENT_CAPACITY_L2=32, MAX_CURRENT_CAPACITY_L2=32, OVERCURRENT_THRESHOLD=5) + PP_AUTO_AMPACITY.
+#   From open_evse.h (outside the !PLATFORMIO block): HEARTBEAT_SUPERVISION, MCU_ID_LEN(10), RGBLCD->LCD16X2->BTN_MENU, TEMPERATURE_MONITORING, KWH_RECORDING.
+#   NOT defined: TIME_LIMIT/CHARGE_LIMIT ('#-D' commented in platformio.ini; open_evse.h:78/82 are inside the !PLATFORMIO block) => $S3/$SH answer $NK.
+# Paths below refer to `git show 5a2cf42:firmware/open_evse/<file>` (rapi_proc.cpp, J1772EvseController.cpp, main.cpp, open_evse.h).
+# Frame format identical to v9.0: '$OK|$NK [data] [ :SS]^XX\r', XOR from '$' up to '^', '^%02X' (rapi_proc.cpp:872-884).
+# Dynamic values are examples consistent with the code; EEPROM/board dependent ones are flagged UNSURE.
+# Start: charging (state C) on a 20 A cable: cap 20, last $AT sent = 03 03 20 0540. Persisted max 32 (default), PP cap 20.
+
+# src: host command; handler: rapi_proc.cpp:461-495 case 'C'
+2400 > $SC 16 V :21^7C\r
+
+# src: rapi_proc.cpp:461-495 case 'C'; volatile when 3 tokens; SetCurrentCapacity J1772EvseController.cpp:2029
+#! expect=ok
+2412 < $OK 16 :21^1E\r
+
+# src: rapi_proc.cpp:866 RapiSendEvseState() after reply; rapi_proc.cpp:163-170 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1105 RapiSendEvseState
+#! expect=at
+2420 < $AT 03 03 16 0540^37\r
+
+# src: host command; handler: rapi_proc.cpp:461-495 case 'C'
+2820 > $SC 32 V :22^79\r
+
+# src: rapi_proc.cpp:461-495 case 'C'; volatile when 3 tokens; SetCurrentCapacity J1772EvseController.cpp:2029; maxcurrentcap=GetMaxCurrentCapacity()=min(32,PP 20)=20 (J1772EvseController.cpp:2034-2046): clamped, rc=2, applied. NK carries the clamped value 20
+#! expect=nk
+2832 < $NK 20 :22^19\r
+
+# src: rapi_proc.cpp:866; rapi_proc.cpp:163-170 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1105 RapiSendEvseState
+#! expect=at
+2840 < $AT 03 03 20 0540^32\r
+
+# src: host command; handler: rapi_proc.cpp:461-495 case 'C'
+#! expect=refused
+3240 > $SC 5 V :23^4C\r
+
+# src: rapi_proc.cpp:461-495 case 'C'; volatile when 3 tokens; SetCurrentCapacity J1772EvseController.cpp:2029; below 6 A: clamped to 6, rc=1
+#! expect=nk
+3252 < $NK 6 :23^2C\r
+
+# src: rapi_proc.cpp:866; rapi_proc.cpp:163-170 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1105 RapiSendEvseState
+#! expect=at
+3260 < $AT 03 03 6 0540^06\r
+
+# src: host command; handler: rapi_proc.cpp:461-495 case 'C'
+3660 > $SC 16 V :24^79\r
+
+# src: rapi_proc.cpp:461-495 case 'C'; volatile when 3 tokens; SetCurrentCapacity J1772EvseController.cpp:2029
+#! expect=ok
+3672 < $OK 16 :24^1B\r
+
+# src: rapi_proc.cpp:866; rapi_proc.cpp:163-170 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1105 RapiSendEvseState
+#! expect=at
+3680 < $AT 03 03 16 0540^37\r
+
+# src: host command; handler: rapi_proc.cpp:361-364 Sleep() J1772EvseController.cpp:554
+8680 > $FS :25^2C\r
+
+# src: rapi_proc.cpp:361-364 Sleep() J1772EvseController.cpp:554
+#! expect=ok
+8692 < $OK :25^3D\r
+
+# src: rapi_proc.cpp:866; rapi_proc.cpp:163-170 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1105 RapiSendEvseState
+# UNSURE: as in v9: pilot keeps last sensed value, relay still closed.
+#! expect=at
+8700 < $AT fe 03 16 0540^37\r
+
+# src: host command; handler: rapi_proc.cpp:297-300 Enable() J1772EvseController.cpp:516 (state UNKNOWN -> no $AT after the reply)
+13700 > $FE :26^39\r
+
+# src: rapi_proc.cpp:297-300 Enable() J1772EvseController.cpp:516 (state UNKNOWN -> no $AT after the reply)
+#! expect=ok
+13712 < $OK :26^3E\r
+
+# src: J1772EvseController.cpp:1970 Update() after resume; rapi_proc.cpp:163-170 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1105 RapiSendEvseState
+# UNSURE: timing/vflags of the post-resume $AT not derived exactly; shape only.
+#! expect=at
+15512 < $AT 03 03 16 0500^33\r
+# v8.2 difference: the PP cable clamp in SetCurrentCapacity (J1772EvseController.cpp:2039-2046) sits OUTSIDE 'if (nosave)',
+# so a PERSISTED $SC n while in B/C is also clamped to the cable rating AND written to EEPROM (v9.0 applies the clamp only to volatile
+# $SC n V, J1772EvseController.cpp:2272-2282). Below, a persisted $SC 32 on a 20 A cable overwrites the EEPROM max with 20.
+
+# src: host command; handler: rapi_proc.cpp:461-495 tokenCnt==2 (persisted)
+35512 > $SC 32 :27^0A\r
+
+# src: rapi_proc.cpp:461-495 tokenCnt==2 (persisted); J1772EvseController.cpp:2039-2046 clamp to PP 20, rc=2; J1772EvseController.cpp:2060-2065 eeprom_write_byte(20)
+#! expect=nk
+35524 < $NK 20 :27^1C\r
+
+# src: rapi_proc.cpp:866; rapi_proc.cpp:163-170 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1105 RapiSendEvseState
+#! expect=at
+35532 < $AT 03 03 20 0540^32\r

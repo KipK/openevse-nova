@@ -1,0 +1,75 @@
+# heartbeat.rapi - $SY heartbeat supervision: config, pulse, miss, NK pulse, $SY 165 ack, re-apply current
+# Golden RAPI frames derived from OpenEVSE controller source (open_evse HEAD 843596c, 8.2.3-83-g843596c = 'v9.0').
+# Build modelled: PlatformIO env m328p_core: VERSION "9.0.0.core", RAPIVER "6.0.0" (platformio.ini common.version 9.0.0).
+# Flags (platformio.ini common + m328p_core): AMMETER RAPI RAPI_SERIAL RAPI_WF RAPI_BTN MENNEKES_LOCK PP_AUTO_AMPACITY
+#   BOOTLOCK HEARTBEAT_SUPERVISION TEMPERATURE_THROTTLING OEV6 RELAY_PWM RELAY_ZC_SWITCH TARGET_M328P; defaults: L2, 24 A, hw max 80 A.
+#   No BTN_MENU/RGBLCD (=> no $AN, $WF, $FF B, $F0/$FP/$FB), no TIME_LIMIT/CHARGE_LIMIT (=> no $S3/$SH), no VOLTMETER (nominal mV).
+# Paths below are relative to /home/alib/openevse/open_evse/firmware/open_evse/ (rapi_proc.cpp, J1772EvseController.cpp, main.cpp, open_evse.h).
+# Frame format: replies  '$OK|$NK [data] [ :SS]^XX\r'  (appendChk rapi_proc.cpp:958-968: XOR of every byte from '$' up to '^', '^%02X', then CR).
+# Host commands use the same layout: '$CC p1 p2 :SS^XX\r'. Host-side frames are modelled on the same format (XOR, uppercase hex).
+# Dynamic values (vflags/pilot in $AT/$GS, flags in $GE, counters) are examples consistent with the code; EEPROM-dependent ones are flagged UNSURE.
+# Start: charging, cap 16 (volatile), persisted max 24, last $AT sent = 03 03 16 0540. HS_ACK_COOKIE = 0xA5 = 165 (J1772EvseController.h:130).
+# Every $SY reply carries 'interval fallback trigger' (rapi_proc.cpp:634); trigger 0 = never missed, 2 = missed & not acked, 1 = missed & acked.
+
+# src: host command; handler: rapi_proc.cpp:618-626 config (tokenCnt==3) -> HeartbeatSupervision J1772EvseController.cpp:2319
+5000 > $SY 30 6 :31^03\r
+
+# src: rapi_proc.cpp:618-626 config (tokenCnt==3) -> HeartbeatSupervision J1772EvseController.cpp:2319; rapi_proc.cpp:971-988 response(); seq rapi_proc.cpp:990-993
+#! expect=ok
+5012 < $OK 30 6 0 :31^1D\r
+
+# src: host command; handler: rapi_proc.cpp:615-617 pulse (tokenCnt==1 after seq strip) -> HsPulse J1772EvseController.cpp:2354 rc 0
+15012 > $SY :32^35\r
+
+# src: rapi_proc.cpp:615-617 pulse (tokenCnt==1 after seq strip) -> HsPulse J1772EvseController.cpp:2354 rc 0
+#! expect=ok
+15024 < $OK 30 6 0 :32^1E\r
+
+# src: host command; handler: rapi_proc.cpp:615-617 pulse
+25024 > $SY :33^34\r
+
+# src: rapi_proc.cpp:615-617 pulse
+#! expect=ok
+25036 < $OK 30 6 0 :33^1F\r
+# Host goes silent for > 30 s: HsExpirationCheck() (J1772EvseController.cpp:2408, called from Update :2104) lowers cap to the fallback 6 A
+# (never below 6, never stops) and sets trigger=2; the $AT is emitted by Update() itself.
+
+# src: J1772EvseController.cpp:2417-2421 SetCurrentCapacity(m_IFallback,1,1) then J1772EvseController.cpp:2204; rapi_proc.cpp:171 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1192 RapiSendEvseState
+#! expect=at
+56036 < $AT 03 03 6 0540^06\r
+
+# src: host command; handler: rapi_proc.cpp:615-617 HsPulse rc=1 while m_HsTriggered==HS_MISSEDPULSE_NOACK (J1772EvseController.cpp:2360)
+57536 > $SY :34^33\r
+
+# src: rapi_proc.cpp:615-617 HsPulse rc=1 while m_HsTriggered==HS_MISSEDPULSE_NOACK (J1772EvseController.cpp:2360); rapi_proc.cpp:944 -> $NK with data
+#! expect=nk
+57548 < $NK 30 6 2 :34^1B\r
+
+# src: host command; handler: rapi_proc.cpp:627-630 ack -> HsAckMissedPulse J1772EvseController.cpp:2432 -> HsRestoreAmpacity J1772EvseController.cpp:2374 SetCurrentCapacity(GetMaxCurrentCapacity()=24,1,1)
+57848 > $SY 165 :35^20\r
+
+# src: rapi_proc.cpp:627-630 ack -> HsAckMissedPulse J1772EvseController.cpp:2432 -> HsRestoreAmpacity J1772EvseController.cpp:2374 SetCurrentCapacity(GetMaxCurrentCapacity()=24,1,1); trigger becomes 1
+#! expect=ok
+57860 < $OK 30 6 1 :35^18\r
+
+# src: rapi_proc.cpp:952; rapi_proc.cpp:171 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1192 RapiSendEvseState - ack restored the EEPROM max (24), not the previous volatile 16
+#! expect=at
+57868 < $AT 03 03 24 0540^36\r
+
+# src: host command; handler: rapi_proc.cpp:503-536 volatile re-apply after ack
+58068 > $SC 16 V :36^7A\r
+
+# src: rapi_proc.cpp:503-536 volatile re-apply after ack
+#! expect=ok
+58080 < $OK 16 :36^18\r
+
+# src: rapi_proc.cpp:952; rapi_proc.cpp:171 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1192 RapiSendEvseState
+#! expect=at
+58088 < $AT 03 03 16 0540^37\r
+
+# src: host command; handler: rapi_proc.cpp:615-617 pulse after ack: HsPulse rc 0 (m_HsTriggered=HS_MISSEDPULSE(1) is a permanent record)
+67088 > $SY :37^30\r
+
+# src: rapi_proc.cpp:615-617 pulse after ack: HsPulse rc 0 (m_HsTriggered=HS_MISSEDPULSE(1) is a permanent record)
+#! expect=ok
+67100 < $OK 30 6 1 :37^1A\r

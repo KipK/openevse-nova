@@ -1,0 +1,94 @@
+# current.rapi - $SC (volatile / clamped / persisted), $FS, $FE
+# Golden RAPI frames derived from OpenEVSE controller source (open_evse HEAD 843596c, 8.2.3-83-g843596c = 'v9.0').
+# Build modelled: PlatformIO env m328p_core: VERSION "9.0.0.core", RAPIVER "6.0.0" (platformio.ini common.version 9.0.0).
+# Flags (platformio.ini common + m328p_core): AMMETER RAPI RAPI_SERIAL RAPI_WF RAPI_BTN MENNEKES_LOCK PP_AUTO_AMPACITY
+#   BOOTLOCK HEARTBEAT_SUPERVISION TEMPERATURE_THROTTLING OEV6 RELAY_PWM RELAY_ZC_SWITCH TARGET_M328P; defaults: L2, 24 A, hw max 80 A.
+#   No BTN_MENU/RGBLCD (=> no $AN, $WF, $FF B, $F0/$FP/$FB), no TIME_LIMIT/CHARGE_LIMIT (=> no $S3/$SH), no VOLTMETER (nominal mV).
+# Paths below are relative to /home/alib/openevse/open_evse/firmware/open_evse/ (rapi_proc.cpp, J1772EvseController.cpp, main.cpp, open_evse.h).
+# Frame format: replies  '$OK|$NK [data] [ :SS]^XX\r'  (appendChk rapi_proc.cpp:958-968: XOR of every byte from '$' up to '^', '^%02X', then CR).
+# Host commands use the same layout: '$CC p1 p2 :SS^XX\r'. Host-side frames are modelled on the same format (XOR, uppercase hex).
+# Dynamic values (vflags/pilot in $AT/$GS, flags in $GE, counters) are examples consistent with the code; EEPROM-dependent ones are flagged UNSURE.
+# Start: charging (state C), cap 24 == persisted max 24, last $AT sent = 03 03 24 0540. Every command is followed by $AT when
+# state/pilot/cap/vflags changed (processCmd calls RapiSendEvseState() after the reply, rapi_proc.cpp:952).
+
+# src: host command; handler: rapi_proc.cpp:503-536 case 'C'
+2400 > $SC 16 V :21^7C\r
+
+# src: rapi_proc.cpp:503-536 case 'C'; volatile when 3 tokens (nosave=1), SetCurrentCapacity J1772EvseController.cpp:2267; rc 0, buffer=GetCurrentCapacity() '%d' (rapi_proc.cpp:532)
+#! expect=ok
+2412 < $OK 16 :21^1E\r
+
+# src: rapi_proc.cpp:952 RapiSendEvseState() after reply; rapi_proc.cpp:171 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1192 RapiSendEvseState
+#! expect=at
+2420 < $AT 03 03 16 0540^37\r
+
+# src: host command; handler: rapi_proc.cpp:503-536 case 'C'
+2820 > $SC 32 V :22^79\r
+
+# src: rapi_proc.cpp:503-536 case 'C'; volatile when 3 tokens (nosave=1), SetCurrentCapacity J1772EvseController.cpp:2267; 32 > persisted max 24 (GetMaxCurrentCapacity J1772EvseController.cpp:799): clamped to 24, rc=2 -> $NK 24 but the value WAS applied (m_CurrentCapacity=24)
+#! expect=nk
+2832 < $NK 24 :22^1D\r
+
+# src: rapi_proc.cpp:952; rapi_proc.cpp:171 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1192 RapiSendEvseState
+#! expect=at
+2840 < $AT 03 03 24 0540^36\r
+
+# src: host command; handler: rapi_proc.cpp:503-536 case 'C'
+#! expect=refused
+3240 > $SC 5 V :23^4C\r
+
+# src: rapi_proc.cpp:503-536 case 'C'; volatile when 3 tokens (nosave=1), SetCurrentCapacity J1772EvseController.cpp:2267; 5 < MIN_CURRENT_CAPACITY_J1772(6): clamped to 6, rc=1 -> $NK 6, applied
+#! expect=nk
+3252 < $NK 6 :23^2C\r
+
+# src: rapi_proc.cpp:952; rapi_proc.cpp:171 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1192 RapiSendEvseState
+#! expect=at
+3260 < $AT 03 03 6 0540^06\r
+
+# src: host command; handler: rapi_proc.cpp:503-536 case 'C'
+3660 > $SC 16 V :24^79\r
+
+# src: rapi_proc.cpp:503-536 case 'C'; volatile when 3 tokens (nosave=1), SetCurrentCapacity J1772EvseController.cpp:2267
+#! expect=ok
+3672 < $OK 16 :24^1B\r
+
+# src: rapi_proc.cpp:952; rapi_proc.cpp:171 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1192 RapiSendEvseState
+#! expect=at
+3680 < $AT 03 03 16 0540^37\r
+# Pause / resume. $FS = Sleep(): state fe, pilot +12V, relay opens later; $AT is sent after the reply (not inside the command: g_inRapiCommand=1).
+
+# src: host command; handler: rapi_proc.cpp:403-406 case 'F','S' -> Sleep() J1772EvseController.cpp:748
+8680 > $FS :25^2C\r
+
+# src: rapi_proc.cpp:403-406 case 'F','S' -> Sleep() J1772EvseController.cpp:748; no data
+#! expect=ok
+8692 < $OK :25^3D\r
+
+# src: rapi_proc.cpp:952; rapi_proc.cpp:171 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1192 RapiSendEvseState
+# UNSURE: pilot field keeps the last sensed value (03) until Update() re-reads it; relay still closed (0540) right after $FS.
+#! expect=at
+8700 < $AT fe 03 16 0540^37\r
+
+# src: host command; handler: rapi_proc.cpp:308-311 case 'F','E' -> Enable() J1772EvseController.cpp:710 sets state UNKNOWN: no $AT after the reply (AT is only sent when state != UNKNOWN)
+13700 > $FE :26^39\r
+
+# src: rapi_proc.cpp:308-311 case 'F','E' -> Enable() J1772EvseController.cpp:710 sets state UNKNOWN: no $AT after the reply (AT is only sent when state != UNKNOWN)
+#! expect=ok
+13712 < $OK :26^3E\r
+
+# src: J1772EvseController.cpp:2204 Update() after resume; rapi_proc.cpp:171 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1192 RapiSendEvseState
+# UNSURE: timing and vflags (0500: relay open, EV_CONNECTED|PREV) of the async $AT after resume were not derived exactly; shape only.
+#! expect=at
+15512 < $AT 03 03 16 0500^33\r
+# Persisted current (EEPROM write on every call; installer use only, kept here to pin the reply format).
+
+# src: host command; handler: rapi_proc.cpp:503-536 tokenCnt==2 -> nosave=0, EEPROM write J1772EvseController.cpp:2299-2304
+35512 > $SC 20 :27^09\r
+
+# src: rapi_proc.cpp:503-536 tokenCnt==2 -> nosave=0, EEPROM write J1772EvseController.cpp:2299-2304
+#! expect=ok
+35524 < $OK 20 :27^1D\r
+
+# src: rapi_proc.cpp:952; rapi_proc.cpp:171 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1192 RapiSendEvseState
+#! expect=at
+35532 < $AT 03 03 20 0500^36\r

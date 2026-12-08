@@ -1,0 +1,54 @@
+# boot.rapi - controller power-up/reboot sequence, then the host re-applies volatile state
+# Golden RAPI frames derived from OpenEVSE controller source (open_evse HEAD 843596c, 8.2.3-83-g843596c = 'v9.0').
+# Build modelled: PlatformIO env m328p_core: VERSION "9.0.0.core", RAPIVER "6.0.0" (platformio.ini common.version 9.0.0).
+# Flags (platformio.ini common + m328p_core): AMMETER RAPI RAPI_SERIAL RAPI_WF RAPI_BTN MENNEKES_LOCK PP_AUTO_AMPACITY
+#   BOOTLOCK HEARTBEAT_SUPERVISION TEMPERATURE_THROTTLING OEV6 RELAY_PWM RELAY_ZC_SWITCH TARGET_M328P; defaults: L2, 24 A, hw max 80 A.
+#   No BTN_MENU/RGBLCD (=> no $AN, $WF, $FF B, $F0/$FP/$FB), no TIME_LIMIT/CHARGE_LIMIT (=> no $S3/$SH), no VOLTMETER (nominal mV).
+# Paths below are relative to /home/alib/openevse/open_evse/firmware/open_evse/ (rapi_proc.cpp, J1772EvseController.cpp, main.cpp, open_evse.h).
+# Frame format: replies  '$OK|$NK [data] [ :SS]^XX\r'  (appendChk rapi_proc.cpp:958-968: XOR of every byte from '$' up to '^', '^%02X', then CR).
+# Host commands use the same layout: '$CC p1 p2 :SS^XX\r'. Host-side frames are modelled on the same format (XOR, uppercase hex).
+# Dynamic values (vflags/pilot in $AT/$GS, flags in $GE, counters) are examples consistent with the code; EEPROM-dependent ones are flagged UNSURE.
+# Sequence at boot: Init() forces $AT (state still 00), POST, $AB, then main.cpp EvseReset() prints a stray '0'/'1' line.
+# Then setup() spins in ProcessInputs() until $SB clears the boot lock (BOOTLOCK).
+
+# src: J1772EvseController.cpp:1341 RapiSendEvseState(1) force; rapi_proc.cpp:171 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1192 RapiSendEvseState
+# UNSURE: values at forced send: m_EvseState=UNKNOWN(00), m_PilotState=0 and m_CurrentCapacity=0 (zero-initialised statics, SetSvcLevel runs later),
+# UNSURE: vflags=ECVF_SESSION_ENDED|ECVF_BOOT_LOCK=0x4200. Reasoned from code, not captured from hardware.
+#! expect=at
+120 < $AT 00 00 0 4200^07\r
+
+# src: rapi_proc.cpp:157-166 sendBootNotification '$AB %02x <ver>' (state=GetState()=00); called J1772EvseController.cpp:1393; GetVerStr targets/m328p/strings.h:26 -> VERSTR=VERSION
+#! expect=ab
+1900 < $AB 00 9.0.0.core^2B\r
+
+# src: main.cpp:2442 Serial.println(g_ACCController.IsEnabled()) in EvseReset(): prints 0 (PP auto-ampacity off) or 1, terminated CR LF; not a RAPI frame
+# UNSURE: the printed digit is 0 unless PP auto-ampacity ($FF P 1) is enabled in EEPROM; CR+LF terminator (Arduino println).
+#! expect=junk
+1905 < 0\r\n
+# Host re-applies state (rapi-protocol skill order): $SB, $SV, heartbeat.
+
+# src: host; handled rapi_proc.cpp:491-501 case 'B' (BOOTLOCK)
+2500 > $SB :01^2E\r
+
+# src: rapi_proc.cpp:491-501 not in fault state -> ClearBootLock(), buffer="0", rc=0; rapi_proc.cpp:971-988 response(); seq rapi_proc.cpp:990-993
+#! expect=ok
+2512 < $OK 0 :01^2B\r
+
+# src: J1772EvseController.cpp:2204 end of Update() RapiSendEvseState(); rapi_proc.cpp:171 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1192 RapiSendEvseState
+# UNSURE: first AT after unlock: state A, pilot A(01), cap 24 (DEFAULT_CURRENT_CAPACITY_L2), vflags 0x0200 (boot lock cleared, no EV). Exact timing vs. $SB reply not captured.
+#! expect=at
+2560 < $AT 01 01 24 0200^35\r
+
+# src: host; rapi_proc.cpp:605-610 case 'V' (KWH_RECORDING && !VOLTMETER)
+2600 > $SV 230000 :02^18\r
+
+# src: rapi_proc.cpp:605-610 SetMV, no data (bufCnt=0); rapi_proc.cpp:971-988 response(); seq rapi_proc.cpp:990-993
+#! expect=ok
+2611 < $OK :02^38\r
+
+# src: host; rapi_proc.cpp:618-626 tokenCnt==3 (after seq strip) -> HeartbeatSupervision(30,6)
+2700 > $SY 30 6 :03^02\r
+
+# src: rapi_proc.cpp:634 sprintf "%d %d %d" interval current trigger; J1772EvseController.cpp:2319 HeartbeatSupervision clears trigger; rapi_proc.cpp:971-988 response(); seq rapi_proc.cpp:990-993
+#! expect=ok
+2715 < $OK 30 6 0 :03^1C\r

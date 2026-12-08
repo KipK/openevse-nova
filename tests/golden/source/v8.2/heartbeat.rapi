@@ -1,0 +1,73 @@
+# heartbeat.rapi - $SY config, pulse, miss, NK pulse, $SY 165 ack, re-apply current (identical code to v9.0)
+# Golden RAPI frames derived from OpenEVSE controller source at commit 5a2cf42 (tag 8.2.x era), EmonEVSE build.
+# Build modelled: PlatformIO env emonevse: VERSION "8.2.3.T2" (platformio.ini common.version=8.2.3 + '.T2'), RAPIVER "5.2.1" (rapi_proc.h:366).
+# Flags: common (OEV6 RELAY_PWM SHOW_DISABLED_TESTS AMMETER RAPI RAPI_SERIAL RAPI_WF RAPI_BTN MENNEKES_LOCK BOOTLOCK) + eu_build_flags
+#   (NO_AUTOSVCLEVEL, DEFAULT_CURRENT_CAPACITY_L2=32, MAX_CURRENT_CAPACITY_L2=32, OVERCURRENT_THRESHOLD=5) + PP_AUTO_AMPACITY.
+#   From open_evse.h (outside the !PLATFORMIO block): HEARTBEAT_SUPERVISION, MCU_ID_LEN(10), RGBLCD->LCD16X2->BTN_MENU, TEMPERATURE_MONITORING, KWH_RECORDING.
+#   NOT defined: TIME_LIMIT/CHARGE_LIMIT ('#-D' commented in platformio.ini; open_evse.h:78/82 are inside the !PLATFORMIO block) => $S3/$SH answer $NK.
+# Paths below refer to `git show 5a2cf42:firmware/open_evse/<file>` (rapi_proc.cpp, J1772EvseController.cpp, main.cpp, open_evse.h).
+# Frame format identical to v9.0: '$OK|$NK [data] [ :SS]^XX\r', XOR from '$' up to '^', '^%02X' (rapi_proc.cpp:872-884).
+# Dynamic values are examples consistent with the code; EEPROM/board dependent ones are flagged UNSURE.
+# Start: charging on a 20 A cable, cap 16 (volatile), last $AT sent = 03 03 16 0540. HsPulse/HsAck code is byte-identical to v9.0
+# (diff of J1772EvseController.cpp HsPulse..HEARTBEAT end). Restore target = GetMaxCurrentCapacity() = min(32, PP 20) = 20.
+
+# src: host command; handler: rapi_proc.cpp:577-583 config -> J1772EvseController.cpp:2080
+5000 > $SY 30 6 :31^03\r
+
+# src: rapi_proc.cpp:577-583 config -> J1772EvseController.cpp:2080
+#! expect=ok
+5012 < $OK 30 6 0 :31^1D\r
+
+# src: host command; handler: rapi_proc.cpp:575-577 pulse -> HsPulse J1772EvseController.cpp:2115
+15012 > $SY :32^35\r
+
+# src: rapi_proc.cpp:575-577 pulse -> HsPulse J1772EvseController.cpp:2115
+#! expect=ok
+15024 < $OK 30 6 0 :32^1E\r
+
+# src: host command; handler: rapi_proc.cpp:575-577 pulse
+25024 > $SY :33^34\r
+
+# src: rapi_proc.cpp:575-577 pulse
+#! expect=ok
+25036 < $OK 30 6 0 :33^1F\r
+
+# src: J1772EvseController.cpp:2169 HsExpirationCheck (called :1870) then :1970; rapi_proc.cpp:163-170 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1105 RapiSendEvseState
+#! expect=at
+56036 < $AT 03 03 6 0540^06\r
+
+# src: host command; handler: rapi_proc.cpp:575-577 HsPulse rc=1 (trigger 2)
+57536 > $SY :34^33\r
+
+# src: rapi_proc.cpp:575-577 HsPulse rc=1 (trigger 2)
+#! expect=nk
+57548 < $NK 30 6 2 :34^1B\r
+
+# src: host command; handler: rapi_proc.cpp:586-588 ack -> J1772EvseController.cpp:2193 -> HsRestoreAmpacity J1772EvseController.cpp:2135 SetCurrentCapacity(20,1,1)
+57848 > $SY 165 :35^20\r
+
+# src: rapi_proc.cpp:586-588 ack -> J1772EvseController.cpp:2193 -> HsRestoreAmpacity J1772EvseController.cpp:2135 SetCurrentCapacity(20,1,1)
+#! expect=ok
+57860 < $OK 30 6 1 :35^18\r
+
+# src: rapi_proc.cpp:866; rapi_proc.cpp:163-170 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1105 RapiSendEvseState - ack restored max (20 here, cable-limited), not the previous 16
+#! expect=at
+57868 < $AT 03 03 20 0540^32\r
+
+# src: host command; handler: rapi_proc.cpp:461-495 volatile re-apply
+58068 > $SC 16 V :36^7A\r
+
+# src: rapi_proc.cpp:461-495 volatile re-apply
+#! expect=ok
+58080 < $OK 16 :36^18\r
+
+# src: rapi_proc.cpp:866; rapi_proc.cpp:163-170 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1105 RapiSendEvseState
+#! expect=at
+58088 < $AT 03 03 16 0540^37\r
+
+# src: host command; handler: rapi_proc.cpp:575-577 pulse after ack
+67088 > $SY :37^30\r
+
+# src: rapi_proc.cpp:575-577 pulse after ack
+#! expect=ok
+67100 < $OK 30 6 1 :37^1A\r

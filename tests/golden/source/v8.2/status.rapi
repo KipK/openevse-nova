@@ -1,0 +1,97 @@
+# status.rapi - read-only queries ($GV $GS $GG $GU $GC $GE $GF $GP), PP-limited charging (20 A cable)
+# Golden RAPI frames derived from OpenEVSE controller source at commit 5a2cf42 (tag 8.2.x era), EmonEVSE build.
+# Build modelled: PlatformIO env emonevse: VERSION "8.2.3.T2" (platformio.ini common.version=8.2.3 + '.T2'), RAPIVER "5.2.1" (rapi_proc.h:366).
+# Flags: common (OEV6 RELAY_PWM SHOW_DISABLED_TESTS AMMETER RAPI RAPI_SERIAL RAPI_WF RAPI_BTN MENNEKES_LOCK BOOTLOCK) + eu_build_flags
+#   (NO_AUTOSVCLEVEL, DEFAULT_CURRENT_CAPACITY_L2=32, MAX_CURRENT_CAPACITY_L2=32, OVERCURRENT_THRESHOLD=5) + PP_AUTO_AMPACITY.
+#   From open_evse.h (outside the !PLATFORMIO block): HEARTBEAT_SUPERVISION, MCU_ID_LEN(10), RGBLCD->LCD16X2->BTN_MENU, TEMPERATURE_MONITORING, KWH_RECORDING.
+#   NOT defined: TIME_LIMIT/CHARGE_LIMIT ('#-D' commented in platformio.ini; open_evse.h:78/82 are inside the !PLATFORMIO block) => $S3/$SH answer $NK.
+# Paths below refer to `git show 5a2cf42:firmware/open_evse/<file>` (rapi_proc.cpp, J1772EvseController.cpp, main.cpp, open_evse.h).
+# Frame format identical to v9.0: '$OK|$NK [data] [ :SS]^XX\r', XOR from '$' up to '^', '^%02X' (rapi_proc.cpp:872-884).
+# Dynamic values are examples consistent with the code; EEPROM/board dependent ones are flagged UNSURE.
+# Starting point: boot lock cleared, state A, cap 32, $SV 230000 applied.
+
+# src: host command; handler: rapi_proc.cpp:798-804 GetVerStr + ' ' + RAPIVER
+1400 > $GV :11^2F\r
+
+# src: rapi_proc.cpp:798-804 GetVerStr + ' ' + RAPIVER
+#! expect=ok
+1412 < $OK 8.2.3.T2 5.2.1 :11^7D\r
+
+# src: host command; handler: rapi_proc.cpp:775-790 '%02x %ld %02x %04x'
+1812 > $GS :12^29\r
+
+# src: rapi_proc.cpp:775-790 '%02x %ld %02x %04x'
+#! expect=ok
+1824 < $OK 01 0 01 0200 :12^0B\r
+# EV with a 20 A cable (PP 680 ohm) connects: StateTransitionReqFunc/AutoSetCurrentCapacity (main.cpp:2446-2470,
+# AutoCurrentCapacityController.cpp) lowers the cap 32 -> 20 on the A->B transition.
+
+# src: J1772EvseController.cpp:1970/1317; rapi_proc.cpp:163-170 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1105 RapiSendEvseState
+# UNSURE: cap 20 in the B-state $AT assumes SetCurrentCapacity(ppMaxAmps) runs before the AT of the transition; vflags as in v9 notes.
+#! expect=at
+4324 < $AT 02 02 20 0300^30\r
+
+# src: host command; handler rapi_proc.cpp:841-852 (v9) / :775-790 (v8.2)
+7324 > $GS :13^28\r
+
+# src: J1772EvseController.cpp:1970 Update() precedes RapiDoCmd; rapi_proc.cpp:163-170 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1105 RapiSendEvseState
+#! expect=at
+7329 < $AT 03 03 20 0540^32\r
+
+# src: rapi_proc.cpp:775-790; rapi_proc.cpp:885-902 response(); seq rapi_proc.cpp:904
+#! expect=ok
+7336 < $OK 03 0 03 0540 :13^09\r
+
+# src: host command; handler: rapi_proc.cpp:775-790
+1507336 > $GS :14^2F\r
+
+# src: rapi_proc.cpp:775-790
+#! expect=ok
+1507348 < $OK 03 1534 03 0540 :14^3D\r
+
+# src: host command; handler: rapi_proc.cpp:707-713 '%ld %ld' mA, mV
+1507748 > $GG :15^3A\r
+
+# src: rapi_proc.cpp:707-713 '%ld %ld' mA, mV
+#! expect=ok
+1507760 < $OK 19870 230000 :15^08\r
+
+# src: host command; handler: rapi_proc.cpp:792-796 '%lu %lu' session Ws, total Wh
+1508160 > $GU :16^2B\r
+
+# src: rapi_proc.cpp:792-796 '%lu %lu' session Ws, total Wh
+#! expect=ok
+1508172 < $OK 6986100 52300 :16^39\r
+
+# src: host command; handler: rapi_proc.cpp:648-661
+1508572 > $GC :17^3C\r
+
+# src: rapi_proc.cpp:648-661; GetMaxCurrentCapacity capped by PP in states B/C (J1772EvseController.cpp:614-621) -> 20
+# UNSURE: 4th field = min(EEPROM/default 32, PP 20) = 20 only while in B/C.
+#! expect=ok
+1508584 < $OK 6 32 20 20 :17^0B\r
+
+# src: host command; handler: rapi_proc.cpp:682-688 '%d %04x'
+1508984 > $GE :18^35\r
+
+# src: rapi_proc.cpp:682-688 '%d %04x'
+# UNSURE: flags 0x0021 = AUTO_SVC_LEVEL_DISABLED(0020)|L2(0001); EEPROM dependent. v8.2 flag bits differ from v9 (0x0040 = AUTO_START_DISABLED in v8.2, PP_AUTO_AMPACITY in v9; no 0x2000 boot-lock-disable / 0x4000 / 0x0800 bits).
+#! expect=ok
+1508996 < $OK 20 0021 :18^32\r
+
+# src: host command; handler: rapi_proc.cpp:689-705 '%x %x %x'
+1509396 > $GF :19^37\r
+
+# src: rapi_proc.cpp:689-705 '%x %x %x'
+#! expect=ok
+1509408 < $OK 0 0 0 :19^22\r
+
+# src: host command; handler: rapi_proc.cpp:760-770 '%d %d %d' (TEMPERATURE_NOT_INSTALLED=-2560, open_evse.h:980)
+1509808 > $GP :1A^59\r
+
+# src: rapi_proc.cpp:760-770 '%d %d %d' (TEMPERATURE_NOT_INSTALLED=-2560, open_evse.h:980)
+# UNSURE: populated sensors depend on the board.
+#! expect=ok
+1509820 < $OK -2560 238 -2560 :1A^53\r
+# $GI exists in v8.2 (MCU_ID_LEN=10, rapi_proc.cpp:723) but its reply embeds 6 RAW signature bytes after a space (TARGET_M328P branch):
+# not representable as printable text and unsafe for a line parser; deliberately not included.

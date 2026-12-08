@@ -246,9 +246,11 @@ pub fn temperatures(data: &str) -> Result<Temperatures, DecodeError> {
 pub enum CurrentResult {
     /// `$OK n`: applied as requested.
     Applied(u8),
-    /// `$NK n`: the controller clamped the request to `n` and still applied it.
+    /// `$NK n`: the reply carries the current now in force `n`. Either the request was
+    /// clamped to `n` and applied, or a raise was refused during over-temperature and `n`
+    /// is the unchanged current. Compare with the request to tell them apart.
     Clamped(u8),
-    /// `$NK` without a value: refused (e.g. raise during over-temperature).
+    /// `$NK` without a value: refused.
     Rejected,
 }
 
@@ -286,4 +288,24 @@ pub fn heartbeat(data: &str) -> Result<Heartbeat, DecodeError> {
     };
     no_trailing(it)?;
     Ok(h)
+}
+
+/// Result of `$SB`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootLock {
+    /// `$OK 0`: boot lock released.
+    Released,
+    /// `$OK 1`: refused (controller in fault); stays locked.
+    Refused,
+}
+
+pub fn boot_lock(data: &str) -> Result<BootLock, DecodeError> {
+    let mut it = tokens(data);
+    let r = match field::<u8>(it.next(), 10)? {
+        0 => BootLock::Released,
+        1 => BootLock::Refused,
+        _ => return Err(DecodeError::BadField),
+    };
+    no_trailing(it)?;
+    Ok(r)
 }

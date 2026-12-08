@@ -1,0 +1,73 @@
+# errors.rapi - bad checksum, unknown/unsupported commands, POST failure boot, $SB refused
+# Golden RAPI frames derived from OpenEVSE controller source (open_evse HEAD 843596c, 8.2.3-83-g843596c = 'v9.0').
+# Build modelled: PlatformIO env m328p_core: VERSION "9.0.0.core", RAPIVER "6.0.0" (platformio.ini common.version 9.0.0).
+# Flags (platformio.ini common + m328p_core): AMMETER RAPI RAPI_SERIAL RAPI_WF RAPI_BTN MENNEKES_LOCK PP_AUTO_AMPACITY
+#   BOOTLOCK HEARTBEAT_SUPERVISION TEMPERATURE_THROTTLING OEV6 RELAY_PWM RELAY_ZC_SWITCH TARGET_M328P; defaults: L2, 24 A, hw max 80 A.
+#   No BTN_MENU/RGBLCD (=> no $AN, $WF, $FF B, $F0/$FP/$FB), no TIME_LIMIT/CHARGE_LIMIT (=> no $S3/$SH), no VOLTMETER (nominal mV).
+# Paths below are relative to /home/alib/openevse/open_evse/firmware/open_evse/ (rapi_proc.cpp, J1772EvseController.cpp, main.cpp, open_evse.h).
+# Frame format: replies  '$OK|$NK [data] [ :SS]^XX\r'  (appendChk rapi_proc.cpp:958-968: XOR of every byte from '$' up to '^', '^%02X', then CR).
+# Host commands use the same layout: '$CC p1 p2 :SS^XX\r'. Host-side frames are modelled on the same format (XOR, uppercase hex).
+# Dynamic values (vflags/pilot in $AT/$GS, flags in $GE, counters) are examples consistent with the code; EEPROM-dependent ones are flagged UNSURE.
+# Bad checksum: tokenize() fails (rapi_proc.cpp:236-239), doCmd() answers response(0) with curReceivedSeqId reset: $NK WITHOUT seq id and no data.
+
+# src: host; checksum deliberately off by one; rapi_proc.cpp:133-140
+#! expect=corrupt
+2000 > $GS :41^30\r
+
+# src: rapi_proc.cpp:136-139 reset(); curReceivedSeqId=INVALID; response(0); rapi_proc.cpp:971-988 (no seq appended: rapi_proc.cpp:980)
+#! expect=nk
+2012 < $NK^21\r
+# Unknown command: switch default, rc stays -1, bufCnt=0 -> $NK echoing the seq id.
+
+# src: host command; handler: rapi_proc.cpp:939-941 default
+2400 > $XX :42^38\r
+
+# src: rapi_proc.cpp:939-941 default; rapi_proc.cpp:943-945 response(0)
+#! expect=nk
+2412 < $NK :42^3D\r
+# Not compiled into m328p_core: $FF B (needs BTN_MENU), $S3 (needs TIME_LIMIT; open_evse.h:130 is inside the !PLATFORMIO block). Both -> $NK.
+
+# src: host command; handler: rapi_proc.cpp:312-373 case 'B' compiled out (BTN_MENU undefined) -> default rc=-1
+2812 > $FF B 0 :43^4B\r
+
+# src: rapi_proc.cpp:312-373 case 'B' compiled out (BTN_MENU undefined) -> default rc=-1
+#! expect=nk
+2824 < $NK :43^3C\r
+
+# src: host command; handler: rapi_proc.cpp:440-449 compiled out (TIME_LIMIT undefined) -> rc=-1
+3224 > $S3 10 :44^7F\r
+
+# src: rapi_proc.cpp:440-449 compiled out (TIME_LIMIT undefined) -> rc=-1
+#! expect=nk
+3236 < $NK :44^3B\r
+# Missing argument: $SC with no value (tokenCnt==1) -> rc stays -1 -> $NK.
+
+# src: host command; handler: rapi_proc.cpp:503-504 requires tokenCnt 2 or 3
+3636 > $SC :45^2F\r
+
+# src: rapi_proc.cpp:503-504 requires tokenCnt 2 or 3
+#! expect=nk
+3648 < $NK :45^3A\r
+# POST failure boot (e.g. stuck relay, postcode 08): UL_COMPLIANT hard fault. Note: $AB carries the fault state, no '0' junk line follows
+# (EvseReset never returns). Controller still serves RAPI in the spin loop.
+
+# src: J1772EvseController.cpp:1341 force; rapi_proc.cpp:171 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1192 RapiSendEvseState
+# UNSURE: same forced-AT assumptions as boot.rapi.
+#! expect=at
+30000 < $AT 00 00 0 4200^07\r
+
+# src: J1772EvseController.cpp:1365 RapiSendBootNotification() in fault path; rapi_proc.cpp:159 state=08 (EVSE_STATE_STUCK_RELAY, J1772EvseController.h:34)
+#! expect=ab
+32000 < $AB 08 9.0.0.core^23\r
+
+# src: J1772EvseController.cpp:1366 RapiSendEvseState(1); rapi_proc.cpp:171 sendEvseState '$AT %02x %02x %d %04x'; sent via rapi_proc.cpp:1192 RapiSendEvseState
+# UNSURE: pilot/cap/vflags at fault time assumed unchanged from the first forced AT.
+#! expect=at
+32010 < $AT 08 00 0 4200^0F\r
+
+# src: host command; handler rapi_proc.cpp:491-501 (v9) / :449-459 (v8.2)
+33000 > $SB :46^2D\r
+
+# src: rapi_proc.cpp:491-494 InFaultState() (states 04..11, J1772EvseController.h:30,44) -> buffer="1", rc=0 (refused is still $OK, data 1); rapi_proc.cpp:971-988 response(); seq rapi_proc.cpp:990-993
+#! expect=ok
+33012 < $OK 1 :46^29\r

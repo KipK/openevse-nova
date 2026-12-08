@@ -2,7 +2,10 @@
 //!
 //! Format: `#` comments; `#! expect=<kind>` annotates the next record; records are
 //! `<ms> <dir> <bytes>` with `>` Nova->EVSE and `<` EVSE->Nova, bytes escaped with
-//! `\r \n \\ \xHH`. Kinds: ok nk at ab an wf junk corrupt unchecked.
+//! `\r \n \\ \xHH`. Kinds: ok nk at ab an wf junk corrupt unchecked (for `<` records; `corrupt` also on a `>` record that has a deliberately
+//! wrong checksum, `unchecked` on one without) and
+//! `refused` (for `>` records): the command must map to our `Command` AND `encode` must
+//! return Err, proving Nova refuses to send it. Without `refused`, a refusal fails.
 use rapi::typed::Variant;
 use rapi::*;
 use std::fs;
@@ -20,6 +23,7 @@ enum Expect {
     Junk,
     Corrupt,
     Unchecked,
+    Refused,
 }
 
 struct Record {
@@ -70,6 +74,7 @@ fn parse_expect(kind: &str, at: &str) -> Expect {
         "junk" => Expect::Junk,
         "corrupt" => Expect::Corrupt,
         "unchecked" => Expect::Unchecked,
+        "refused" => Expect::Refused,
         other => panic!("{at}: unknown expect kind {other:?}"),
     }
 }
@@ -183,10 +188,12 @@ fn command_from_tokens(t: &[&str]) -> Option<Command> {
         ["SB"] => Command::ClearBootLock,
         ["SV", mv] => Command::SetVoltage(mv.parse().ok()?),
         ["SY", "165"] => Command::HeartbeatAck,
-        ["SY", i, a] => Command::Heartbeat {
+        ["SY"] => Command::HeartbeatPulse,
+        ["SY", i, a] if *a == "6" => Command::Heartbeat {
             interval_s: i.parse().ok()?,
-            fallback_a: a.parse().ok()?,
         },
+        // Other fallbacks are not representable: the fallback is fixed at 6 A.
+        ["SY", _, _] => return None,
         ["FP", x, y, text @ ..] if !text.is_empty() => {
             Command::lcd_print(x.parse().ok()?, y.parse().ok()?, &text.join(" ")).ok()?
         }
@@ -222,15 +229,23 @@ fn check_outbound(at: &str, rec: &Record) {
         line.first() == Some(&b'$'),
         "{at}: command must start with $"
     );
+    if rec.expect == Expect::Unchecked {
+        // Checksum-less command the controller tolerates; Nova never sends it.
+        assert!(!line.contains(&b'^'), "{at}: expected no checksum");
+        return;
+    }
     let caret = line
         .iter()
         .rposition(|&b| b == b'^')
         .unwrap_or_else(|| panic!("{at}: no checksum"));
     let expected = format!("{:02X}", checksum(&line[..caret]));
-    assert!(
-        line[caret + 1..].eq_ignore_ascii_case(expected.as_bytes()),
-        "{at}: bad checksum, expected {expected}"
-    );
+    let sum_ok = line[caret + 1..].eq_ignore_ascii_case(expected.as_bytes());
+    if rec.expect == Expect::Corrupt {
+        // Deliberately corrupted command (controller must answer a seq-less $NK).
+        assert!(!sum_ok, "{at}: expected a bad checksum");
+        return;
+    }
+    assert!(sum_ok, "{at}: bad checksum, expected {expected}");
 
     let body = std::str::from_utf8(&line[1..caret]).unwrap_or_else(|_| panic!("{at}: non-utf8"));
     let mut tokens: Vec<&str> = body.split(' ').collect();
@@ -244,10 +259,16 @@ fn check_outbound(at: &str, rec: &Record) {
         .and_then(SeqId::new);
     let seq = seq.unwrap_or_else(|| panic!("{at}: bad sequence id {seq_tok}"));
 
-    if let Some(cmd) = command_from_tokens(&tokens) {
+    let cmd = command_from_tokens(&tokens);
+    if rec.expect == Expect::Refused {
+        let cmd = cmd.unwrap_or_else(|| panic!("{at}: refused record is not representable"));
+        assert!(
+            encode(&cmd, seq).is_err(),
+            "{at}: encoder accepted {cmd:?}, expected refusal"
+        );
+    } else if let Some(cmd) = cmd {
         let frame =
             encode(&cmd, seq).unwrap_or_else(|e| panic!("{at}: encoder refused {cmd:?}: {e:?}"));
-        // Compare checksums case-insensitively: real traffic is uppercase, encoder is too.
         assert_eq!(
             frame.as_bytes(),
             bytes.as_slice(),

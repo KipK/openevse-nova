@@ -4,8 +4,9 @@ use core::fmt::Write;
 /// Safety features togglable with `$FF <letter> <0|1>`.
 ///
 /// Disabling the checks D, F, G, R, T, V, O, Z is persistent on the controller (EEPROM),
-/// so [`Command::SetFeature`] with `enabled: false` for those is refused with
-/// [`EncodeError::Forbidden`]. Echo (`E`) is not representable at all (controller echo bug).
+/// and so is disabling `P` (PP cable ampacity cap, v9) and `L` (boot lock). Therefore
+/// [`Command::SetFeature`] with `enabled: false` for any of those is refused with
+/// [`EncodeError::Forbidden`]. Only the front button (`B`) may be switched off. Echo (`E`) is not representable at all (controller echo bug).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
     ButtonEnable,
@@ -38,11 +39,13 @@ impl Feature {
         }
     }
 
-    /// True for the safety checks whose persistent disable is forbidden.
+    /// True for the safety features whose persistent disable is forbidden.
     fn is_safety_check(self) -> bool {
         matches!(
             self,
-            Feature::DiodeCheck
+            Feature::BootLock
+                | Feature::PpAutoAmpacity
+                | Feature::DiodeCheck
                 | Feature::GfiSelfTest
                 | Feature::GroundCheck
                 | Feature::StuckRelayCheck
@@ -83,16 +86,21 @@ pub enum Command {
     ClearBootLock,
     /// `$SV mv`.
     SetVoltage(u32),
-    /// `$SY interval fallback`: interval 1..=60 s (AVR overflow bug above 60; 0 would
-    /// disable supervision), fallback at least 6 A.
+    /// `$SY interval 6`: interval 1..=60 s (AVR overflow bug above 60; 0 would disable
+    /// supervision). The fallback is always 6 A (project decision, spec section 21.5), and
+    /// is deliberately not a parameter: the controller only lowers the current on a missed
+    /// pulse when the fallback is below the present current, so a higher fallback would
+    /// silently disable comms-loss protection.
     Heartbeat {
         interval_s: u8,
-        fallback_a: u8,
     },
+    /// `$SY`: bare heartbeat pulse (send every interval/3). A `$NK` reply means a pulse
+    /// was missed: follow with [`Command::HeartbeatAck`].
+    HeartbeatPulse,
     /// `$SY 165`: acknowledge a missed heartbeat pulse. The caller must resend its
     /// `SetCurrentVolatile` afterwards, because the ack restores the EEPROM maximum.
     HeartbeatAck,
-    /// `$FP x y text`: text is printable ASCII without `$ ^ :`, single spaces only.
+    /// `$FP x y text`: text is printable ASCII without `$ ^ : *`, single spaces only.
     LcdPrint {
         x: u8,
         y: u8,
@@ -141,15 +149,13 @@ impl Command {
             Command::Disable => out.write_str("FD"),
             Command::ClearBootLock => out.write_str("SB"),
             Command::SetVoltage(mv) => write!(out, "SV {mv}"),
-            Command::Heartbeat {
-                interval_s,
-                fallback_a,
-            } => {
-                if !(1..=60).contains(interval_s) || *fallback_a < 6 {
+            Command::Heartbeat { interval_s } => {
+                if !(1..=60).contains(interval_s) {
                     return Err(EncodeError::InvalidArgument);
                 }
-                write!(out, "SY {interval_s} {fallback_a}")
+                write!(out, "SY {interval_s} 6")
             }
+            Command::HeartbeatPulse => out.write_str("SY"),
             Command::HeartbeatAck => out.write_str("SY 165"),
             Command::LcdPrint { x, y, text } => {
                 check_lcd_text(text)?;
@@ -181,12 +187,13 @@ impl Command {
 }
 
 /// The controller tokenizes on single spaces and restores them for `$FP`, so doubled,
-/// leading or trailing spaces would be lost or shift tokens.
+/// leading or trailing spaces would be lost or shift tokens. `*` is the controller's
+/// additive-checksum marker and makes it answer a bare `$NK`.
 fn check_lcd_text(text: &str) -> Result<(), EncodeError> {
     let bytes = text.as_bytes();
     let printable = bytes
         .iter()
-        .all(|b| (0x20..0x7F).contains(b) && !matches!(b, b'$' | b'^' | b':'));
+        .all(|b| (0x20..0x7F).contains(b) && !matches!(b, b'$' | b'^' | b':' | b'*'));
     let spacing_ok = !bytes.is_empty()
         && bytes.first() != Some(&b' ')
         && bytes.last() != Some(&b' ')
