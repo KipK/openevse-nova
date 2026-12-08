@@ -1042,3 +1042,29 @@ fn scenario_sleep_after_an_answered_resume_needs_a_resume() {
     assert_eq!(h.count(from, "FE"), 1);
     assert_eq!(h.ctl.state, 0x03);
 }
+
+/// Regression (review H follow-up): a `$FS` still pending on a cut line, sent in the same
+/// millisecond right after a delivered `$FE`, explains a later sleep (D5: pending is
+/// Nova's). The oracle must order frames by when they were sent, not by their time.
+#[test]
+fn scenario_sleep_after_lost_fs_sent_with_a_delivered_fe_in_the_same_ms() {
+    let mut ctl = at_events(FakeController::charging_v9());
+    ctl.boot_lock_enabled = false;
+    let mut h = ChargerHarness::started(ctl, 32_000);
+    let bytes = h.ctl.sleep_by_itself(h.now, Cause::Own);
+    h.inject(&bytes);
+    h.advance(60_000);
+    h.command(Command::Resume).unwrap();
+    assert_eq!(h.ctl.state, 3);
+    let from = h.sent.len();
+    h.ctl.mute = true;
+    let _ = h.command(Command::SetMode(Mode::Off));
+    h.advance(500);
+    let _ = h.command(Command::SetMode(Mode::Normal));
+    h.ctl.mute = false;
+    let bytes = h.ctl.sleep_by_itself(h.now, Cause::Own);
+    h.inject(&bytes);
+    assert_eq!(h.count(from, "FS"), 1);
+    // The harness oracles run on every frame sent from here on.
+    h.advance(120_000);
+}

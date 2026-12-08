@@ -509,16 +509,22 @@ impl ChargerHarness {
     /// after that `$FS` (it provably did not sleep from it), or the controller rebooted.
     fn lost_pause_before(&self, idx: usize) -> bool {
         let at_ms = self.ctl.transitions[idx].at_ms;
-        // Frames sent strictly before the transition (same-ms order is unknown). The latest `$FS`
-        // (spec: "the latest `$FS` of the current controller boot"), lost,
-        // and no run frame after it that the controller did get.
-        let frames = || self.run_frames.iter().filter(|(t, _, _)| *t < at_ms);
-        let Some(&(sent_ms, _, _)) = frames().rev().find(|(_, fs, _)| *fs) else {
+        // Frames sent strictly before the transition (same-ms order against it is unknown).
+        // The latest `$FS` (spec: "the latest `$FS` of the current controller boot") must be
+        // lost, and no run frame sent after it may have reached the controller.
+        let frames: Vec<_> = self
+            .run_frames
+            .iter()
+            .filter(|(t, _, _)| *t < at_ms)
+            .collect();
+        // Order within the list is the order sent (several frames can share a ms).
+        let Some(last_fs) = frames.iter().rposition(|(_, fs, _)| *fs) else {
             return false;
         };
-        if frames().any(|(t, _, lost)| *t >= sent_ms && !*lost) {
+        if frames[last_fs..].iter().any(|(_, _, lost)| !*lost) {
             return false;
         }
+        let sent_ms = frames[last_fs].0;
         let read_since = self.active_reads.iter().any(|&r| r > sent_ms && r <= at_ms);
         let rebooted = self.ctl.transitions[..idx]
             .iter()
