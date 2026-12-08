@@ -93,6 +93,7 @@ Objectif : lever les risques techniques avant d'écrire du fonctionnel.
        - Wi-Fi : étape avec scan des réseaux et choix du SSID dans la liste, plus saisie manuelle du SSID (réseau masqué).
        - Réglages découpés en rubriques (pas une seule page) : Wi-Fi/réseau, MQTT, Home Assistant, délestage, solaire, installateur, système, et une **zone développeur** (debug, heap, infos runtime). Les rubriques M2+ sont prévues dans la navigation dès la v1.
        - Penser **application** : la partie fonctionnelle (dashboard Charge) tient sur un écran fixe, sans scroll, en plein écran quand c'est utile. Réglages et historique peuvent défiler.
+       - **Retour v2** : affiner la présentation desktop ; la page Charge manque de télémétrie (temps écoulé, état de connexion du véhicule, SOC, délestage, solaire, etc.). L'UI doit pouvoir accueillir ces données au fil des milestones sans casser l'écran fixe.
 9. ☐ Scénarios L2 1 à 7 automatisés (addendum §4).
 10. ☐ **Suites de la revue sécurité du codec M0** (2026-12-08) :
     - commandes installateur : remplacer la feature cargo `installer` par un type `InstallerCommand` encodable uniquement avec un jeton émis par le module d'authentification (la feature ne doit jamais être activée dans le firmware avant ça) ;
