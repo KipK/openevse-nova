@@ -1,5 +1,5 @@
 //! picoserve: `GET /` (text), `GET /status` (heap + Wi-Fi), `GET /ws` (WebSocket echo), and the
-//! OTA test hooks. Two tasks per stack (STA and AP), one connection each.
+//! OTA upload (`POST /update`) and confirm/rollback hooks. Two tasks per stack (STA and AP), one connection each.
 
 use alloc::{format, string::String};
 use core::convert::Infallible;
@@ -12,7 +12,7 @@ use picoserve::{
     response::ws::{
         Message, ReadMessageError, SocketRx, SocketTx, WebSocketCallback, WebSocketUpgrade,
     },
-    routing::{PathRouter, get},
+    routing::{PathRouter, get, post},
 };
 
 use crate::{heap, ota, wifi};
@@ -53,6 +53,16 @@ impl WebSocketCallback for EchoSocket {
     }
 }
 
+const CONTENT_TYPE_HTML: (&str, &str) = ("Content-Type", "text/html; charset=utf-8");
+const INDEX_HTML: &str = "<!doctype html><title>nova fw-nostd</title><h1>OpenEVSE Nova spike (fw-nostd)</h1>\
+<p><a href=/status>status</a></p><h2>firmware upload</h2>\
+<input type=file id=f><button onclick=up()>upload</button> <span id=m></span>\
+<script>function up(){var x=document.getElementById('f').files[0];if(!x)return;\
+m.textContent='uploading...';fetch('/update',{method:'POST',\
+headers:{'Content-Type':'application/octet-stream'},body:x})\
+.then(r=>r.text().then(t=>m.textContent=r.status+' '+t))\
+.catch(e=>m.textContent='error '+e)}</script>";
+
 async fn status() -> String {
     format!(
         "free_heap={}\nap_fallback={}\nota={}\n",
@@ -64,16 +74,15 @@ async fn status() -> String {
 
 fn app() -> Router<impl PathRouter> {
     Router::new()
-        .route("/", get(|| async { "OpenEVSE Nova spike (fw-nostd)\n" }))
+        .route("/", get(|| async { (CONTENT_TYPE_HTML, INDEX_HTML) }))
         .route("/status", get(status))
         .route(
             "/ws",
             get(|upgrade: WebSocketUpgrade| async move { upgrade.on_upgrade(EchoSocket) }),
         )
-        .route(
-            "/ota/start",
-            get(|| async { ota::request(ota::Command::Start) }),
-        )
+        // Contract: raw `application/octet-stream` body = the .bin app image (not multipart).
+        // Spike: no auth. Production OTA needs installer auth (M1).
+        .route("/update", post(|_: ota::Uploaded| async { "rebooting\n" }))
         .route(
             "/ota/confirm",
             get(|| async { ota::request(ota::Command::Confirm) }),

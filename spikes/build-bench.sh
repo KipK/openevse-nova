@@ -6,7 +6,7 @@
 #   --fail-boot  deliberately failing image for the rollback test
 #                (fw-nostd: NOVA_OTA_FAIL_BOOT=1, fw-std: --features fail-boot)
 # Config file: .local/bench.env (template: spikes/bench.env.example); override with NOVA_BENCH_ENV=path.
-# Output: spikes/<spike>/dist/<spike>-<chip>-<tls>.bin (OTA / app slot) and, for fw-nostd and fw-std,
+# Output: spikes/<spike>/dist/<spike>-<chip>-<tls>.bin (app slot; upload it with `curl --data-binary @file.bin http://<ip>/update`) and, for fw-nostd and fw-std,
 #         .merged.bin (full flash from 0x0: replaces the bootloader and erases nvs/otadata).
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)

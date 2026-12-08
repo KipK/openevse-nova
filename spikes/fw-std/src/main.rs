@@ -1,6 +1,6 @@
 //! M0 runtime spike, ESP-IDF std variant (design D6). Disposable: nothing here is product code.
 //! Feature list: Wi-Fi STA + reconnect, AP fallback, HTTP + WS echo, MQTT, one TLS GET, mDNS,
-//! UART1 RAPI round-trip ($GV/$GS/$GG), OTA from URL with rollback, periodic heap log.
+//! UART1 RAPI round-trip ($GV/$GS/$GG), OTA by upload (POST /update) with rollback, periodic heap log.
 mod creds;
 mod diag;
 mod mqtt_app;

@@ -121,7 +121,7 @@ async fn main(spawner: Spawner) -> ! {
     #[cfg(feature = "tls")]
     spawner.spawn(tls::tls_task(sta_stack, trng).expect("tls task"));
     let flash = esp_storage::FlashStorage::new(peripherals.FLASH);
-    spawner.spawn(ota::ota_task(sta_stack, flash).expect("ota task"));
+    spawner.spawn(ota::ota_task(flash).expect("ota task"));
     spawner.spawn(heap::heap_task().expect("heap task"));
 
     heap::log("all-spawned");

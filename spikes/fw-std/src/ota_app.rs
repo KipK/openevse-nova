@@ -1,12 +1,18 @@
-//! OTA from an HTTP URL (EspOta) and mark-valid / rollback handling (D6, D8d).
+//! OTA by uploading the image to `POST /update` (EspOta) and mark-valid / rollback handling (D6, D8d).
+//! The device never pulls firmware from a URL. Production OTA needs installer auth (M1); the spike has none.
 use crate::{diag, state};
-use anyhow::{bail, Result};
-use embedded_svc::http::client::Client;
-use esp_idf_svc::http::client::{Configuration, EspHttpConnection};
+use embedded_svc::io::Read;
 use esp_idf_svc::ota::EspOta;
 use log::{error, info, warn};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+/// HTTP status + short reason for a refused upload.
+pub struct Reject(pub u16, pub String);
+
+fn reject(status: u16, msg: impl Into<String>) -> Reject {
+    Reject(status, msg.into())
+}
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 /// The new image must prove itself for this long before it is marked valid.
@@ -55,81 +61,136 @@ pub fn spawn_mark_valid() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Start an OTA download in a background thread. Returns false if one is already running.
-pub fn start_from_url(url: &str) -> bool {
-    if !(url.starts_with("http://") || url.starts_with("https://")) || url.len() > 200 {
-        return false;
+/// Cleared on drop, so every error path releases the slot for the next upload.
+struct BusyGuard;
+
+impl BusyGuard {
+    fn acquire() -> Option<Self> {
+        (!BUSY.swap(true, Ordering::AcqRel)).then_some(Self)
     }
-    if BUSY.swap(true, Ordering::AcqRel) {
-        return false;
-    }
-    let url = url.to_string();
-    let spawned = std::thread::Builder::new()
-        .name("ota".into())
-        .stack_size(8192)
-        .spawn(move || {
-            match run(&url) {
-                Ok(()) => {
-                    info!("ota: complete, restarting");
-                    std::thread::sleep(Duration::from_secs(1));
-                    esp_idf_svc::hal::reset::restart();
-                }
-                Err(e) => error!("ota: failed: {e:?}"),
-            }
-            BUSY.store(false, Ordering::Release);
-        });
-    if spawned.is_err() {
-        BUSY.store(false, Ordering::Release);
-        return false;
-    }
-    true
 }
 
-fn run(url: &str) -> Result<()> {
-    diag::log_heap("ota:start");
-    let conn = EspHttpConnection::new(&Configuration {
-        buffer_size: Some(2048),
-        timeout: Some(Duration::from_secs(20)),
-        #[cfg(feature = "tls")]
-        crt_bundle_attach: Some(esp_idf_svc::sys::esp_crt_bundle_attach),
-        ..Default::default()
-    })?;
-    let mut client = Client::wrap(conn);
-    let mut resp = client.get(url)?.submit()?;
-    if resp.status() != 200 {
-        bail!("http status {}", resp.status());
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        BUSY.store(false, Ordering::Release);
     }
-    let size = resp
-        .header("Content-Length")
-        .and_then(|v| v.parse::<usize>().ok());
-    info!("ota: downloading {size:?} bytes");
-    let mut ota = EspOta::new()?;
-    let mut update = match size {
-        Some(n) => ota.initiate_update_with_known_size(n)?,
-        None => ota.initiate_update()?,
+}
+
+/// Generic ESP image header check (`esp_image_header_t`): magic 0xE9 and 1..=16 segments.
+/// Deliberately not Nova-specific: images of other ESP32 apps (upstream OpenEVSE) must pass (spec 21.7).
+fn check_image_header(chunk: &[u8]) -> Result<(), &'static str> {
+    if chunk.len() < 24 {
+        return Err("too short for an ESP image");
+    }
+    if chunk[0] != 0xE9 {
+        return Err("not an ESP image (bad magic)");
+    }
+    if !(1..=16).contains(&chunk[1]) {
+        return Err("not an ESP image (bad segment count)");
+    }
+    Ok(())
+}
+
+/// Log the app descriptor (header 24 + segment header 8 = offset 32) when present; informational only.
+fn log_app_desc(chunk: &[u8]) {
+    const MAGIC: u32 = 0xABCD_5432;
+    let text = |r: core::ops::Range<usize>| {
+        let b = &chunk[r];
+        let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+        String::from_utf8_lossy(&b[..end]).into_owned()
     };
-    let mut buf = [0u8; 2048];
-    let mut total = 0usize;
-    loop {
-        let n = match resp.read(&mut buf) {
-            Ok(n) => n,
-            Err(e) => {
-                let _ = update.abort();
-                bail!("read error after {total} bytes: {e:?}");
-            }
-        };
+    if chunk.len() >= 112 && chunk[32..36] == MAGIC.to_le_bytes() {
+        info!(
+            "ota: incoming image project={:?} version={:?}",
+            text(80..112),
+            text(48..80)
+        );
+    } else {
+        info!("ota: incoming image has no app descriptor");
+    }
+}
+
+fn read_full<R: Read>(r: &mut R, buf: &mut [u8]) -> Result<usize, R::Error> {
+    let mut len = 0;
+    while len < buf.len() {
+        let n = r.read(&mut buf[len..])?;
         if n == 0 {
             break;
         }
-        if let Err(e) = update.write(&buf[..n]) {
-            let _ = update.abort();
-            bail!("flash write error after {total} bytes: {e:?}");
-        }
-        total += n;
+        len += n;
     }
-    update.complete()?;
+    Ok(len)
+}
+
+fn next_slot_size() -> usize {
+    // SAFETY: NULL asks for the partition after the running one; the result is null or static.
+    let p = unsafe { esp_idf_svc::sys::esp_ota_get_next_update_partition(core::ptr::null()) };
+    if p.is_null() {
+        0
+    } else {
+        // SAFETY: non-null partition descriptors live for the whole program.
+        unsafe { (*p).size as usize }
+    }
+}
+
+/// Stream the request body into the inactive slot and make it the boot slot. The caller replies
+/// and reboots on `Ok`. Never holds more than one 2 KB chunk in RAM.
+pub fn receive<R: Read>(body: &mut R, content_len: Option<u64>) -> Result<usize, Reject> {
+    let Some(_guard) = BusyGuard::acquire() else {
+        return Err(reject(409, "another upload is in progress"));
+    };
+    let len = match content_len {
+        Some(n) if n > 0 => n as usize,
+        _ => return Err(reject(411, "Content-Length required")),
+    };
+    let slot = next_slot_size();
+    if len > slot {
+        return Err(reject(413, format!("image {len} B > slot {slot} B")));
+    }
+    diag::log_heap("ota:start");
+    let mut buf = [0u8; 2048];
+    // Validate the header before the slot is touched (esp_ota_begin erases it).
+    let mut n = read_full(body, &mut buf).map_err(|e| reject(400, format!("read: {e:?}")))?;
+    check_image_header(&buf[..n]).map_err(|m| reject(400, m))?;
+    log_app_desc(&buf[..n]);
+
+    let mut ota = EspOta::new().map_err(|e| reject(503, format!("ota busy: {e:?}")))?;
+    let mut update = ota
+        .initiate_update_with_known_size(len)
+        .map_err(|e| reject(500, format!("begin: {e:?}")))?;
+    let mut total = 0usize;
+    while n > 0 {
+        total += n;
+        if total > len {
+            return Err(reject(400, "body longer than Content-Length"));
+        }
+        update
+            .write(&buf[..n])
+            .map_err(|e| reject(400, format!("flash write at {total}: {e:?}")))?;
+        if total == len {
+            break;
+        }
+        n = body
+            .read(&mut buf)
+            .map_err(|e| reject(400, format!("read at {total}: {e:?}")))?;
+    }
+    if total != len {
+        return Err(reject(400, format!("truncated: {total}/{len} B")));
+    }
+    // esp_ota_end validates the whole image (checksum, chip id); dropping `update` aborts on error.
+    update
+        .complete()
+        .map_err(|e| reject(400, format!("image rejected: {e:?}")))?;
     info!("ota: {total} bytes written, boot slot switched");
     diag::log_heap("ota:done");
-    diag::log_stack("ota");
-    Ok(())
+    diag::log_stack("ota-upload");
+    Ok(total)
+}
+
+/// Reboot into the new image after the HTTP reply had time to leave.
+pub fn reboot_soon() {
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(1));
+        esp_idf_svc::hal::reset::restart();
+    });
 }

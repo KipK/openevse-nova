@@ -1,5 +1,5 @@
 //! MQTT pub/sub without TLS to a LAN broker (D6). Topics: `nova/spike/#`.
-use crate::{diag, ota_app, state};
+use crate::{diag, state};
 use embedded_svc::mqtt::client::{EventPayload, QoS};
 use esp_idf_svc::mqtt::client::{EspMqttClient, MqttClientConfiguration};
 use log::{info, warn};
@@ -57,15 +57,7 @@ pub fn spawn(host: &'static str) -> anyhow::Result<()> {
                     EventPayload::Received { topic, data, .. } => {
                         let topic = topic.unwrap_or("");
                         info!("mqtt: rx {topic} ({} bytes)", data.len());
-                        if topic.ends_with("/ota") {
-                            let url = String::from_utf8_lossy(data);
-                            info!(
-                                "mqtt: ota request, started={}",
-                                ota_app::start_from_url(url.trim())
-                            );
-                        } else {
-                            let _ = tx.send(Action::Echo(data.to_vec()));
-                        }
+                        let _ = tx.send(Action::Echo(data.to_vec()));
                     }
                     EventPayload::Error(e) => warn!("mqtt: error {e:?}"),
                     _ => {}
