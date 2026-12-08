@@ -1,0 +1,259 @@
+//! Boundary types of the charger (change `m1-charge-control`, design D8–D10): plain,
+//! `Copy`, fixed-size data with integer units. No allocator, no serialisation yet; the API
+//! and config changes add their formats without changing these types.
+use rapi::link::{LinkConfig, SafetyCheck};
+
+use crate::constraints::{CapSource, ControllerTarget, Gates, MIN_CHARGE_MA};
+
+/// Lowest user limit: the J1772 minimum.
+pub const MIN_LIMIT_MA: u32 = MIN_CHARGE_MA;
+/// Duration range of a temporary limit (design D7).
+pub const TEMPORARY_MIN_S: u32 = 60;
+pub const TEMPORARY_MAX_S: u32 = 86_400;
+/// Default dwell before an automatic resume (design D5; tuning is an open question).
+pub const DEFAULT_RESUME_DWELL_MS: u32 = 60_000;
+/// Capacity of the event queue (design D10).
+pub const EVENT_QUEUE_CAP: usize = 32;
+
+/// Installer configuration read by the core; owned and persisted by the config change.
+/// Changing it means building a new [`Charger`](super::Charger).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChargerConfig {
+    pub installer_max_ma: u32,
+    pub link: LinkConfig,
+    /// Every gate must have stayed open this long before Nova resumes a pause it made
+    /// itself. Pauses never wait.
+    pub resume_dwell_ms: u32,
+}
+
+impl ChargerConfig {
+    /// Default link tuning and dwell.
+    pub fn new(installer_max_ma: u32) -> ChargerConfig {
+        ChargerConfig {
+            installer_max_ma,
+            link: LinkConfig::default(),
+            resume_dwell_ms: DEFAULT_RESUME_DWELL_MS,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    /// Persistent "do not charge": the target is a pause.
+    Off,
+}
+
+/// A temporary user limit as persisted: wall-clock bounds (design D7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TemporarySetting {
+    pub limit_ma: u32,
+    /// Wall-clock time the limit was set; a clock earlier than this is not plausible.
+    pub set_at_unix_s: u64,
+    pub until_unix_s: u64,
+}
+
+/// User settings, persisted by the config change whenever
+/// [`ChargerState::settings_rev`] changes. A user pause is not part of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UserSettings {
+    pub mode: Mode,
+    pub permanent_ma: u32,
+    pub temporary: Option<TemporarySetting>,
+}
+
+impl UserSettings {
+    /// Normal, the installer maximum, no temporary limit.
+    pub fn defaults(cfg: &ChargerConfig) -> UserSettings {
+        UserSettings {
+            mode: Mode::Normal,
+            permanent_ma: cfg.installer_max_ma,
+            temporary: None,
+        }
+    }
+}
+
+/// A user command (design D8). Transports must not retain or replay them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    SetMode(Mode),
+    SetPermanentLimit {
+        limit_ma: u32,
+    },
+    SetTemporaryLimit {
+        limit_ma: u32,
+        duration_s: u32,
+    },
+    ClearTemporaryLimit,
+    /// Transient: pause until a resume, never persisted.
+    Pause,
+    /// Transient: end a user pause or an external stop.
+    Resume,
+}
+
+/// The intent is recorded and applied to the target; the controller state confirms it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Accepted {
+    pub settings_rev: u32,
+}
+
+/// Why a command changed nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rejected {
+    LimitOutOfRange {
+        min_ma: u32,
+        max_ma: u32,
+    },
+    DurationOutOfRange {
+        min_s: u32,
+        max_s: u32,
+    },
+    /// A temporary limit needs the wall clock (owner decision Q2).
+    ClockNotSet,
+    ModeOff,
+    /// The listed gates are closed.
+    GateClosed(Gates),
+    ControllerDisabled,
+}
+
+/// Link health as reported to users.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkStatus {
+    Syncing,
+    Up,
+    Down,
+    Unsupported,
+}
+
+/// Why Nova holds the controller paused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PauseCause {
+    ModeOff,
+    UserPause,
+    /// A closed gate, or the dwell after it reopened.
+    Gate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PausedBy {
+    /// The controller stopped on its own (button, delay timer, another firmware) or was
+    /// found sleeping at Nova start; held until a resume (design D5).
+    External,
+    Nova(PauseCause),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChargeStatus {
+    /// Before the first resync, link down, or state reading too old.
+    Unknown,
+    Disconnected,
+    Connected,
+    Charging,
+    Paused {
+        by: PausedBy,
+    },
+    /// State 0xFF (`$FD` by someone else).
+    Disabled,
+    Fault {
+        state: u8,
+    },
+}
+
+/// A measured value with its observation time; `stale` is computed at the time the state
+/// is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Value<T> {
+    pub value: T,
+    pub observed_at_ms: u64,
+    pub stale: bool,
+}
+
+/// Canonical charger state (design D9), read by the API and the config layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChargerState {
+    /// Sequence number of the last event emitted.
+    pub seq: u32,
+    pub link: LinkStatus,
+    pub status: ChargeStatus,
+    pub settings: UserSettings,
+    pub settings_rev: u32,
+    pub permitted_ma: u32,
+    pub binding: CapSource,
+    pub closed: Gates,
+    pub requested: ControllerTarget,
+    pub controller_capacity_ma: Option<Value<u32>>,
+    pub measured_current_ma: Option<Value<i32>>,
+    pub voltage_mv: Option<Value<i32>>,
+    pub session_energy_wh: Option<Value<u32>>,
+    pub temperature_dc: Option<Value<i16>>,
+    /// When an automatic resume is due (dwell end), if one is pending.
+    pub resume_at_ms: Option<u64>,
+    /// `$GE` shows the controller button disabled (`$FF B 0`): presses arrive as `$AN`.
+    pub button_owned: bool,
+    pub events_dropped: u32,
+}
+
+/// One event; `seq` is one greater than the previous event's (design D10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Event {
+    pub seq: u32,
+    pub at_ms: u64,
+    pub kind: EventKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventKind {
+    Status(ChargeStatus),
+    Limit {
+        permitted_ma: u32,
+        binding: CapSource,
+    },
+    Gates(Gates),
+    Settings(UserSettings),
+    Link(LinkStatus),
+    ControllerRebooted {
+        lost_notice: bool,
+    },
+    HeartbeatMissed {
+        while_away: bool,
+    },
+    ControllerFault(ControllerFault),
+    Button {
+        long_press: bool,
+        action: ButtonAction,
+    },
+    Warning(Warning),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControllerFault {
+    /// `$AB` with a POST-failure postcode.
+    PostFailed { postcode: u8 },
+    /// A fault state (0x04..=0x11) was entered.
+    State { state: u8 },
+}
+
+/// What a front-button press did (design D6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonAction {
+    Paused,
+    Resumed,
+    /// A resume refused because these gates are closed.
+    ResumeRefused(Gates),
+    /// Mode Off is authoritative: the press does nothing.
+    IgnoredModeOff,
+    /// Reported only (unplugged, fault, long press).
+    Reported,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Warning {
+    SafetyCheckDisabled(SafetyCheck),
+    UntestedController,
+    TargetStale,
+    BootLockRefused,
+    /// A restored setting was out of range and was clamped.
+    SettingsClamped,
+    /// `$FF B 0` was refused or failed: local presses act on the controller.
+    ButtonNotOwned,
+}

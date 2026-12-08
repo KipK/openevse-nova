@@ -43,9 +43,7 @@ impl Link {
     ) -> Result<RequestId, Rejected> {
         self.advance_clock(now_ms);
         self.check_timers();
-        let accepted = self.accept_feature(feature, enabled);
-        self.schedule();
-        accepted
+        self.accept_feature(feature, enabled)
     }
 
     fn accept_feature(&mut self, feature: Feature, enabled: bool) -> Result<RequestId, Rejected> {

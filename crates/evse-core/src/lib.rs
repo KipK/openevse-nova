@@ -1,10 +1,14 @@
-//! Nova charging domain, independent of the controller transport.
+//! Nova charging domain.
 //!
 //! [`constraints`] decides the permitted current and whether charging may run, from every
-//! current cap (min-combined) and permission gate (AND-ed). It does not depend on `rapi`: the
-//! firmware glue maps the link snapshot to [`constraints::Inputs`] and the resulting
-//! [`constraints::ControllerTarget`] back to a link target (design D1).
+//! current cap (min-combined) and permission gate (AND-ed). It stays transport-free: it
+//! does not depend on `rapi`, so other transports (OCPP profiles) enter as one more cap.
+//!
+//! [`charger`] owns the RAPI link and maps its snapshot to [`constraints::Inputs`] and the
+//! resolution back to a link target (change `m1-charge-control`, design D1, which amends
+//! the earlier D1: only `charger` imports `rapi`).
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod charger;
 pub mod constraints;

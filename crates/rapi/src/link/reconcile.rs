@@ -11,15 +11,25 @@
 //!   or the state changed, so a clamp or an over-temperature refusal (`$NK n`) never
 //!   becomes a 1 Hz loop.
 //!
-//! Run state: `$FS`/`$FE` once per target change. `$FS` is re-sent (rate-limited) when a
-//! state observed after the last `$FS`/`$FE` reply shows the controller active again.
-//! `$FE` is not re-sent when the controller goes to sleep by itself (local button, its
-//! own limits): resuming against a local stop is the core's decision, made through a
-//! target change, not the link's. Never `$FD`, and nothing while the controller reports a
-//! fault state: `$FS` would move it out of the fault into sleeping, which is a fault clear
-//! by RAPI.
-use super::ops::Op;
-use super::{Link, RunState, TargetKind, HEARTBEAT_FALLBACK_A, STATE_SLEEPING};
+//! Run state (change `m1-charge-control`, design D3/D4):
+//! - `$FS` once per target change, re-sent (rate-limited) when a state observed after the
+//!   last `$FS`/`$FE` reply shows the controller active again. Before it, a state reading
+//!   older than `status_ms + reply_timeout_ms` is refreshed with `$GS`, since a pause sent
+//!   into a fault would clear the fault.
+//! - `$FE` only for a run target marked [`Start::Wake`], once its current is applied and
+//!   the boot lock released, while the controller sleeps or was paused by Nova in this
+//!   generation. The link never resumes on its own: not at a new generation, not on a
+//!   pause → run change, not when the controller goes to sleep by itself (local button,
+//!   delay timer, its own limits). Ending a stop is the core's decision (safety finding F3).
+//! - Never `$FD`, and nothing to a disabled controller (0xFF) or while it reports a fault
+//!   state: `$FS` would move it out of the fault into sleeping, which is a fault clear by
+//!   RAPI.
+use super::ops::{Op, Poll};
+use super::types::RunOp;
+use super::{
+    Link, RunState, Start, TargetKind, HEARTBEAT_FALLBACK_A, STATE_BOOT, STATE_DISABLED,
+    STATE_SLEEPING, VFLAG_BOOT_LOCK,
+};
 
 /// The next control command a target needs.
 #[derive(Clone, Copy, Debug)]
@@ -38,7 +48,7 @@ pub(crate) fn is_fault_state(state: u8) -> bool {
 }
 
 /// States in which the controller is not paused: A, B, C.
-fn is_active(state: u8) -> bool {
+pub(crate) fn is_active(state: u8) -> bool {
     matches!(state, 0x01..=0x03)
 }
 
@@ -48,9 +58,9 @@ impl Link {
             TargetKind::Pause => self.reconcile_pause(),
             // A current command pending or rate-limited holds `$FE` back: never resume
             // with the capacity above the target.
-            TargetKind::Run { current_a } => self
+            TargetKind::Run { current_a, start } => self
                 .reconcile_current(current_a)
-                .or_else(|| self.reconcile_enable()),
+                .or_else(|| self.reconcile_enable(start)),
         }
     }
 
@@ -93,7 +103,7 @@ impl Link {
     }
 
     fn reconcile_pause(&self) -> Option<Action> {
-        if self.observed_state().is_some_and(is_fault_state) {
+        if self.observed_state().is_some_and(untouchable) {
             return None;
         }
         let sleep = |ready_at_ms| {
@@ -112,9 +122,14 @@ impl Link {
         None
     }
 
-    fn reconcile_enable(&self) -> Option<Action> {
+    fn reconcile_enable(&self, start: Start) -> Option<Action> {
+        if start != Start::Wake {
+            return None;
+        }
         let state = self.observed_state();
-        if state.is_some_and(is_fault_state) {
+        // State 0x00 is the boot state (locked until `$SB`): a pause of the previous boot
+        // does not carry over, and `$FE` could bypass the lock.
+        if state.is_some_and(untouchable) || state == Some(STATE_BOOT) || self.boot_locked() {
             return None;
         }
         let enable = |ready_at_ms| {
@@ -125,13 +140,30 @@ impl Link {
             })
         };
         match self.boot.run_applied {
-            // Pause → run within this generation.
+            // Paused by Nova in this generation.
             Some(RunState::Pause) => enable(0),
-            // First run target of the generation: resume only a sleeping controller. A
-            // disabled one (0xFF, `$FD` by someone else) is left alone.
+            // Not answered in this generation: only a sleeping controller.
             None if state == Some(STATE_SLEEPING) => enable(0),
             _ => None,
         }
+    }
+
+    /// The latest vflags show the boot lock and `$SB` was not accepted in this generation,
+    /// or a reading after the accepted `$SB` showed it again: `$FE` waits.
+    fn boot_locked(&self) -> bool {
+        let shown = self
+            .snapshot
+            .vflags
+            .is_some_and(|v| v.value & VFLAG_BOOT_LOCK != 0);
+        (shown && !self.boot.lock_release_done) || self.boot.relock_seen
+    }
+
+    /// The last state reading (`$GS` or `$AT`) is too old to send `$FS` on (design D3).
+    fn state_reading_stale(&self) -> bool {
+        let max_age_ms = u64::from(self.cfg.polls.status_ms) + u64::from(self.cfg.reply_timeout_ms);
+        self.snapshot
+            .state
+            .is_none_or(|s| self.now_ms.saturating_sub(s.observed_at_ms) >= max_age_ms)
     }
 
     fn run_resend_ready_at(&self) -> u64 {
@@ -147,23 +179,40 @@ impl Link {
         self.snapshot.state.map(|s| s.value)
     }
 
-    /// Control command of class `decrease` that may be sent now.
+    /// Control command of class `decrease` that may be sent now. A `$FS` on a stale state
+    /// reading becomes a `$GS` re-read first, at most once per retry spacing; meanwhile no
+    /// `$FS` (spec "Pause only on a current state reading").
     pub(super) fn control_op(&self, kind: TargetKind, decrease: bool) -> Option<Op> {
-        self.reconcile(kind)
+        let op = self
+            .reconcile(kind)
             .filter(|a| a.decrease == decrease && self.now_ms >= a.ready_at_ms)
-            .map(|a| a.op)
+            .map(|a| a.op)?;
+        if op == Op::Sleep && self.state_reading_stale() {
+            return (self.now_ms >= self.state_read_retry_at_ms).then_some(Op::Poll(Poll::Status));
+        }
+        Some(op)
     }
 
     /// Remember when control commands left, for the rate limits above.
     pub(super) fn control_sent(&mut self, op: Op) {
         match op {
-            Op::SetCurrent(a) | Op::RebootResend(TargetKind::Run { current_a: a }) => {
+            Op::SetCurrent(a) | Op::RebootResend(TargetKind::Run { current_a: a, .. }) => {
                 self.last_current_cmd = Some((a, self.now_ms));
             }
-            Op::Sleep | Op::Enable | Op::RebootResend(TargetKind::Pause) => {
+            Op::Sleep | Op::RebootResend(TargetKind::Pause) => {
                 self.last_run_cmd_ms = Some(self.now_ms);
+                self.run_command_sent(RunOp::Sleep);
+            }
+            Op::Enable => {
+                self.last_run_cmd_ms = Some(self.now_ms);
+                self.run_command_sent(RunOp::Enable);
             }
             _ => {}
         }
     }
+}
+
+/// States Nova sends no `$FS`/`$FE` to: faults, and disabled (0xFF, `$FD` by someone else).
+fn untouchable(state: u8) -> bool {
+    is_fault_state(state) || state == STATE_DISABLED
 }

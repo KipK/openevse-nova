@@ -6,12 +6,22 @@
 //! `$FF` flag writes, `$NK` for commands not compiled in, and one-shot reply overrides. It is
 //! not a protocol oracle: golden frames remain the reference for formats.
 //!
+//! Change `m1-charge-control` (task 2.3) adds, all opt-in so earlier scenarios keep their
+//! exchanges: the real `$AT` order (after the reply, v9 `processCmd` l.943–952), a trailing
+//! `$AT` that reaches Nova after its next command, `$AT` before the reply in a separate rx
+//! chunk, the real boot order (`$AT 00`, `$AT FE` under the delay timer, `$AB`), a build
+//! without `BTN_MENU` (`$FF B` refused), autonomous sleep and wake, the front button (local
+//! toggle, or `$AN 0`/`$AN 1` when disabled by flag 0x8000), fault entry and recovery, and
+//! a ground-truth record of who caused each change into or out of sleeping.
+//!
 //! The harness checks the spec "Link output invariants" on every emitted frame (see
 //! [`Harness::check_invariants`]). The `evse-core` end-to-end tests include this module by
 //! `#[path]` and drive the link with the constraint resolver through [`CoreFn`].
 #![allow(dead_code)]
 
-use rapi::link::{Health, Link, LinkConfig, LinkEvent, Rejected, RequestId, Target, TargetKind};
+use rapi::link::{
+    Health, Link, LinkConfig, LinkEvent, Rejected, RequestId, Start, Target, TargetKind,
+};
 use rapi::Feature;
 use rapi::{checksum, decode, Event, Inbound, LineReader, ReplyKind};
 
@@ -37,6 +47,30 @@ pub fn ff_letter(letter: &str) -> Option<(u16, bool, bool)> {
 
 /// `$AB` postcodes meaning POST failed (v9 `main.cpp`; 0x11 on SAMD). Independent copy.
 pub const POST_FAILURE_CODES: [u8; 4] = [0x07, 0x08, 0x09, 0x11];
+
+/// Who changed the controller state (ground truth for the oracles).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// A RAPI command from Nova (`$FS`, `$FE`, `$SB`).
+    Nova,
+    /// The front button, acted on locally (button enabled).
+    Button,
+    /// The delay timer (sleep at boot or at its start time).
+    DelayTimer,
+    /// The controller on its own: other autonomous sleep or wake, fault entry or recovery.
+    Own,
+    /// A power cycle.
+    Boot,
+}
+
+/// One state change of the fake controller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Transition {
+    pub at_ms: u64,
+    pub from: u8,
+    pub to: u8,
+    pub cause: Cause,
+}
 
 /// One-shot reply override for the next command with a given name.
 #[derive(Clone, Debug)]
@@ -80,6 +114,24 @@ pub struct FakeController {
     overrides: Vec<(&'static str, Override)>,
     /// Every frame body received (without seq), with its time.
     pub log: Vec<(u64, String)>,
+    /// J1772 state when awake (the pilot reading): 0x01, 0x02 or 0x03.
+    pub awake_state: u8,
+    /// After each command, send `$AT` if state, pilot, capacity or vflags changed since the
+    /// last one, after the reply (`RapiSendEvseState` is a no-op inside `processCmd`).
+    pub at_events: bool,
+    /// The trailing `$AT` of a command reaches Nova after its next command was sent: it is
+    /// delivered first in the next answer, as a separate chunk.
+    pub late_at: bool,
+    /// Robustness case (not the controller's order): the trailing `$AT` comes before the
+    /// reply, in a separate chunk.
+    pub at_before_reply: bool,
+    /// `$FF B` compiled in (`BTN_MENU`); without it `$FF B x` is answered `$NK`.
+    pub btn_menu: bool,
+    /// Last `$AT` content sent: (state, pilot, capacity, vflags).
+    at_sent: Option<(u8, u8, u8, u16)>,
+    deferred_at: Vec<u8>,
+    /// Ground truth: every state change made through the methods of this fake.
+    pub transitions: Vec<Transition>,
 }
 
 impl FakeController {
@@ -108,12 +160,21 @@ impl FakeController {
             mute: false,
             overrides: Vec::new(),
             log: Vec::new(),
+            awake_state: 0x03,
+            at_events: false,
+            late_at: false,
+            at_before_reply: false,
+            btn_menu: true,
+            at_sent: None,
+            deferred_at: Vec::new(),
+            transitions: Vec::new(),
         }
     }
 
     pub fn idle_v9() -> FakeController {
         FakeController {
             state: 0x01,
+            awake_state: 0x01,
             elapsed_s: 0,
             ..FakeController::charging_v9()
         }
@@ -185,28 +246,178 @@ impl FakeController {
         } else {
             state_after
         };
+        self.power_cycle(now_ms);
+        self.set_state(now_ms, state_after, Cause::Boot);
+        self.ab_line(postcode)
+    }
+
+    fn power_cycle(&mut self, now_ms: u64) {
         self.capacity_a = self.eeprom_max_a;
         self.voltage_mv = 240_000;
         self.boot_locked = self.boot_lock_enabled;
         self.hb_trigger = 0;
         self.hb_last_pulse_ms = now_ms;
-        self.state = state_after;
         self.elapsed_s = 0;
+        self.deferred_at.clear();
+    }
+
+    fn ab_line(&self, postcode: u8) -> Vec<u8> {
         let mut bytes = line(&format!("AB {postcode:02X} {}", self.version));
         // v9 prints a junk line after `$AB`.
         bytes.extend_from_slice(b"0\r\n");
         bytes
     }
 
+    /// Power cycle in the real boot order: `Init()` force-sends `$AT 00`, the delay timer
+    /// (`asleep`) then sleeps with `$AT FE`, and `$AB` comes last (v9 `main.cpp` l.2427,
+    /// l.2435; `J1772EvseController.cpp` l.1341, l.1384, l.1393). Awake, the controller stays
+    /// in state 0x00 until `$SB` when the boot lock is enabled, else it reports its pilot
+    /// state after `$AB`. Returns every byte in order (callers may drop some).
+    pub fn boot(&mut self, now_ms: u64, asleep: bool) -> Vec<u8> {
+        self.power_cycle(now_ms);
+        self.set_state(now_ms, 0x00, Cause::Boot);
+        let mut bytes = self.at_line();
+        if asleep {
+            self.set_state(now_ms, 0xFE, Cause::DelayTimer);
+            bytes.extend(self.at_line());
+        }
+        bytes.extend(self.ab_line(0x00));
+        if !asleep && !self.boot_locked {
+            self.set_state(now_ms, self.awake_state, Cause::Boot);
+            bytes.extend(self.at_line());
+        }
+        bytes
+    }
+
+    fn set_state(&mut self, now_ms: u64, state: u8, cause: Cause) {
+        if state != self.state {
+            self.transitions.push(Transition {
+                at_ms: now_ms,
+                from: self.state,
+                to: state,
+                cause,
+            });
+        }
+        self.state = state;
+    }
+
+    fn at_content(&self) -> (u8, u8, u8, u16) {
+        (self.state, self.awake_state, self.capacity_a, self.vflags())
+    }
+
+    /// `$AT` with the current state, recorded as sent.
+    pub fn at_line(&mut self) -> Vec<u8> {
+        let (state, pilot, amps, vflags) = self.at_content();
+        self.at_sent = Some(self.at_content());
+        line(&format!("AT {state:02x} {pilot:02x} {amps} {vflags:04x}"))
+    }
+
+    /// `RapiSendEvseState()`: an `$AT` only if something changed since the last one.
+    fn at_if_changed(&mut self) -> Option<Vec<u8>> {
+        match self.at_sent {
+            None => {
+                // The controller reported its state before the test started.
+                self.at_sent = Some(self.at_content());
+                None
+            }
+            Some(sent) if sent == self.at_content() => None,
+            Some(_) => Some(self.at_line()),
+        }
+    }
+
+    /// Sleep on its own (delay timer or another reason); returns the `$AT`.
+    pub fn sleep_by_itself(&mut self, now_ms: u64, cause: Cause) -> Vec<u8> {
+        self.set_state(now_ms, 0xFE, cause);
+        self.at_line()
+    }
+
+    /// Wake on its own (e.g. delay timer start time); returns the `$AT`.
+    pub fn wake_by_itself(&mut self, now_ms: u64) -> Vec<u8> {
+        self.set_state(now_ms, self.awake_state, Cause::Own);
+        self.at_line()
+    }
+
+    /// Enter a fault state (0x04..=0x11); returns the `$AT`.
+    pub fn enter_fault(&mut self, now_ms: u64, fault: u8) -> Vec<u8> {
+        self.set_state(now_ms, fault, Cause::Own);
+        self.at_line()
+    }
+
+    /// Recover from a fault by itself (e.g. GFCI retry); returns the `$AT`.
+    pub fn recover(&mut self, now_ms: u64) -> Vec<u8> {
+        self.set_state(now_ms, self.awake_state, Cause::Own);
+        self.at_line()
+    }
+
+    /// Front button press. Disabled (`$GE` flag 0x8000, `$FF B 0`): the press is only sent
+    /// as `$AN 0` (short) or `$AN 1` (long). Enabled: a short press toggles sleep locally
+    /// and is reported by `$AT`; a long press opens the menu (not modelled, nothing sent).
+    pub fn press_button(&mut self, now_ms: u64, long_press: bool) -> Vec<u8> {
+        if self.ge_flags & 0x8000 != 0 {
+            return line(if long_press { "AN 1" } else { "AN 0" });
+        }
+        if long_press {
+            return Vec::new();
+        }
+        match self.state {
+            0xFE => self.set_state(now_ms, self.awake_state, Cause::Button),
+            0x01..=0x03 => self.set_state(now_ms, 0xFE, Cause::Button),
+            _ => return Vec::new(),
+        }
+        self.at_line()
+    }
+
+    /// The latest change into sleeping, if the controller sleeps now.
+    pub fn sleep_cause(&self) -> Option<Cause> {
+        if self.state != 0xFE {
+            return None;
+        }
+        self.transitions
+            .iter()
+            .rev()
+            .find(|t| t.to == 0xFE)
+            .map(|t| t.cause)
+    }
+
     /// Answer one frame. Panics on a malformed frame: the link must emit only valid ones.
     pub fn on_frame(&mut self, now_ms: u64, frame: &[u8]) -> Vec<u8> {
+        self.on_frame_chunks(now_ms, frame).concat()
+    }
+
+    /// Answer one frame as the rx chunks Nova receives, in order: a deferred `$AT` of the
+    /// previous command first, then the reply with its trailing `$AT` (same chunk), or the
+    /// `$AT` then the reply (two chunks) in the `at_before_reply` case.
+    pub fn on_frame_chunks(&mut self, now_ms: u64, frame: &[u8]) -> Vec<Vec<u8>> {
         self.tick(now_ms);
         let (body, seq) = parse_frame(frame);
         self.log.push((now_ms, body.clone()));
         if self.mute {
+            // Cut line: what the controller sends is lost too.
+            self.deferred_at.clear();
             return Vec::new();
         }
+        let mut chunks = vec![core::mem::take(&mut self.deferred_at)];
         let tokens: Vec<&str> = body.split(' ').collect();
+        let answer = self.answer(now_ms, &tokens, seq);
+        let trailing = if self.at_events {
+            self.at_if_changed()
+        } else {
+            None
+        };
+        match trailing {
+            Some(at) if self.at_before_reply => chunks.extend([at, answer]),
+            Some(at) if self.late_at => {
+                chunks.push(answer);
+                self.deferred_at = at;
+            }
+            Some(at) => chunks.push([answer, at].concat()),
+            None => chunks.push(answer),
+        }
+        chunks.retain(|c| !c.is_empty());
+        chunks
+    }
+
+    fn answer(&mut self, now_ms: u64, tokens: &[&str], seq: u8) -> Vec<u8> {
         let name = tokens[0];
         if let Some(i) = self.overrides.iter().position(|(n, _)| *n == name) {
             let (_, o) = self.overrides.remove(i);
@@ -216,7 +427,7 @@ impl FakeController {
                 Override::Ok(data) => reply(true, data, seq),
                 Override::Nk(data) => reply(false, data, seq),
                 Override::ReplyLost => {
-                    let _ = self.execute(now_ms, &tokens);
+                    let _ = self.execute(now_ms, tokens);
                     Vec::new()
                 }
             };
@@ -224,7 +435,7 @@ impl FakeController {
         if self.absent.contains(&name) {
             return reply(false, "", seq);
         }
-        let (ok, data) = self.execute(now_ms, &tokens);
+        let (ok, data) = self.execute(now_ms, tokens);
         reply(ok, &data, seq)
     }
 
@@ -288,15 +499,16 @@ impl FakeController {
                 }
             }
             ["FS"] => {
-                self.state = 0xFE;
+                self.set_state(now_ms, 0xFE, Cause::Nova);
                 (true, String::new())
             }
             ["FE"] => {
                 if self.state == 0xFE {
-                    self.state = 0x03;
+                    self.set_state(now_ms, self.awake_state, Cause::Nova);
                 }
                 (true, String::new())
             }
+            ["FF", "B", _] if !self.btn_menu => (false, String::new()),
             ["FF", letter, v] => {
                 let v9_only = matches!(*letter, "L" | "O" | "P" | "Z");
                 match ff_letter(letter) {
@@ -317,6 +529,10 @@ impl FakeController {
                     (true, "1".to_string())
                 } else {
                     self.boot_locked = false;
+                    if self.state == 0x00 {
+                        // Boot lock released: the controller starts, unless it sleeps.
+                        self.set_state(now_ms, self.awake_state, Cause::Nova);
+                    }
                     (true, "0".to_string())
                 }
             }
@@ -431,6 +647,12 @@ pub struct Harness {
     vouched_at_delivery: bool,
     /// Bound of the post-reboot re-send: 6 A (comms-loss value) unless vouched.
     resend_cap_a: u8,
+    /// Mirror of the controller state as delivered to the link (`$AT`, or a `$GS` reply
+    /// matched within its reply timeout): (state, time). Independent of the link.
+    pub seen_state: Option<(u8, u64)>,
+    /// The latest delivered vflags show the boot lock, and no `$SB` was answered `$OK 0`
+    /// since. Set by `$AB` (unknown until the resync `$GS`).
+    lock_shown: bool,
 }
 
 impl Harness {
@@ -455,6 +677,8 @@ impl Harness {
             resend_window: false,
             vouched_at_delivery: false,
             resend_cap_a: 6,
+            seen_state: None,
+            lock_shown: false,
             core_fn: None,
             core_ceiling_ma: None,
             accepted_ceiling_ma: None,
@@ -484,6 +708,7 @@ impl Harness {
         self.outstanding_since_ms = None;
         self.resend_window = false;
         self.gy_mismatch = false;
+        self.seen_state = None;
         self.start();
     }
 
@@ -503,18 +728,28 @@ impl Harness {
     }
 
     pub fn set_target_gen(&mut self, generation: u32, kind: TargetKind) {
+        self.set_target_gen_only(generation, kind);
+        self.pump();
+    }
+
+    /// Hand a current-generation target to the link without taking any frame.
+    pub fn set_target_only(&mut self, kind: TargetKind) {
+        let generation = self.link.snapshot().sync_generation;
+        self.set_target_gen_only(generation, kind);
+    }
+
+    fn set_target_gen_only(&mut self, generation: u32, kind: TargetKind) {
         if self.link.health() == Health::Up && generation == self.link.snapshot().sync_generation {
             self.last_accepted_ms = Some(self.now);
             self.accepted_ceiling_ma = self.core_ceiling_ma;
             // `$SC` refuses < 6 A: the link reads a sub-minimum run as a pause.
             let kind = match kind {
-                TargetKind::Run { current_a } if current_a < 6 => TargetKind::Pause,
+                TargetKind::Run { current_a, .. } if current_a < 6 => TargetKind::Pause,
                 kind => kind,
             };
             self.accepted = Some(Target { generation, kind });
         }
         self.link.set_target(self.now, Target { generation, kind });
-        self.pump();
     }
 
     fn has_core(&self) -> bool {
@@ -542,6 +777,25 @@ impl Harness {
         self.pump();
     }
 
+    /// Deliver bytes without taking any frame afterwards (lazy scheduling, design D3).
+    pub fn receive(&mut self, bytes: &[u8]) {
+        self.deliver(bytes);
+    }
+
+    /// Take one frame and deliver the controller's answer, chunk by chunk. Returns false
+    /// when the link had nothing to send.
+    pub fn step(&mut self) -> bool {
+        match self.send_one() {
+            Some(chunks) => {
+                for chunk in chunks {
+                    self.deliver(&chunk);
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Hand received bytes to the link. Only a reply with the sequence id of the last
     /// frame, a bare `$NK` (the controller could not read it) or `$AB` closes the command
     /// in flight; anything else leaves the outstanding window open until the timeout.
@@ -551,7 +805,13 @@ impl Harness {
         for &byte in bytes {
             let reply = match self.rx_mirror.push(byte).map(decode) {
                 Some(Ok(Inbound::Reply(reply))) => reply,
+                Some(Ok(Inbound::Event(Event::State(at)))) => {
+                    self.seen_state = Some((at.state, self.now));
+                    self.lock_shown = at.vflags & 0x4000 != 0;
+                    continue;
+                }
                 Some(Ok(Inbound::Event(Event::Boot(boot)))) => {
+                    self.lock_shown = true;
                     self.outstanding_since_ms = None;
                     self.pending_ge = None;
                     self.gy_mismatch = false;
@@ -566,6 +826,23 @@ impl Harness {
             // stale for the link (nothing in flight any more).
             let matched = self.outstanding_since_ms.is_some()
                 && reply.seq.is_some_and(|s| Some(s.get()) == last_seq);
+            let timeout_ms = u64::from(self.link.config().reply_timeout_ms);
+            let live = matched
+                && self
+                    .outstanding_since_ms
+                    .is_some_and(|since| self.now < since + timeout_ms);
+            if live && reply.kind == ReplyKind::Ok {
+                match last.map(|s| s.body.as_str()) {
+                    Some("GS") => {
+                        if let Ok(status) = rapi::typed::status(&reply.data) {
+                            self.seen_state = Some((status.state, self.now));
+                            self.lock_shown = status.vflags & 0x4000 != 0;
+                        }
+                    }
+                    Some("SB") if reply.data == "0" => self.lock_shown = false,
+                    _ => {}
+                }
+            }
             if matched || (reply.seq.is_none() && reply.kind == ReplyKind::Nk) {
                 self.outstanding_since_ms = None;
             }
@@ -616,9 +893,18 @@ impl Harness {
             if self.drain_events() {
                 self.refresh_core();
             }
-            let Some(frame) = self.link.poll_transmit() else {
+            if !self.step() {
                 return;
-            };
+            }
+        }
+        panic!("more than 1000 frames at t = {} ms", self.now);
+    }
+
+    /// Take one frame from the link, check and log it, and return the controller's answer
+    /// as rx chunks, not delivered yet.
+    pub fn send_one(&mut self) -> Option<Vec<Vec<u8>>> {
+        let frame = self.link.poll_transmit(self.now)?;
+        {
             let (body, seq) = parse_frame(frame.as_bytes());
             self.check_invariants(&body);
             self.outstanding_since_ms = Some(self.now);
@@ -641,12 +927,8 @@ impl Harness {
                 body,
                 seq,
             });
-            let answer = self.ctl.on_frame(self.now, frame.as_bytes());
-            if !answer.is_empty() {
-                self.deliver(&answer);
-            }
         }
-        panic!("more than 1000 frames at t = {} ms", self.now);
+        Some(self.ctl.on_frame_chunks(self.now, frame.as_bytes()))
     }
 
     /// Returns true if a `Synced` event was drained.
@@ -750,6 +1032,7 @@ impl Harness {
         let interval = link.config().heartbeat_interval_s.to_string();
         let state = link.snapshot().state.map(|s| s.value);
         let in_fault = state.is_some_and(|s| matches!(s, 0x04..=0x11));
+        let seen = self.seen_state.map(|(s, _)| s);
         let name = tokens[0];
         if matches!(name, "FS" | "FE") {
             // `$FS` turns a fault (a POST failure included) into sleeping: a fault clear.
@@ -761,6 +1044,16 @@ impl Harness {
                 up || !self.no_fs_resend,
                 "{body} re-sent after a POST-failure $AB or a lost reboot"
             );
+            if up {
+                // Spec "Run state reconciliation" (change `m1-charge-control`): nothing to a
+                // disabled (0xFF) or faulted controller, judged on the delivered bytes too.
+                for s in [state, seen].into_iter().flatten() {
+                    assert!(
+                        s != 0xFF && !matches!(s, 0x04..=0x11),
+                        "{body} to a controller in state {s:#04x}"
+                    );
+                }
+            }
         }
         assert!(
             !matches!(name, "FD" | "FC" | "Z0" | "SK"),
@@ -822,7 +1115,7 @@ impl Harness {
                 );
                 let n: u8 = tokens[1].parse().unwrap();
                 let run_a = match target.map(|t| t.kind) {
-                    Some(TargetKind::Run { current_a }) => Some(current_a),
+                    Some(TargetKind::Run { current_a, .. }) => Some(current_a),
                     _ => None,
                 };
                 if up {
@@ -879,18 +1172,36 @@ impl Harness {
                 );
                 if up {
                     assert!(current_gen.is_some(), "FS from another generation");
+                    // Spec "Pause only on a current state reading": younger than the `$GS`
+                    // period plus the reply timeout.
+                    let cfg = link.config();
+                    let max_age_ms =
+                        u64::from(cfg.polls.status_ms) + u64::from(cfg.reply_timeout_ms);
+                    let (_, seen_at) = self.seen_state.expect("FS without any state reading");
+                    assert!(
+                        self.now < seen_at + max_age_ms,
+                        "FS at {} on a state reading from {seen_at}",
+                        self.now
+                    );
                 } else {
                     assert!(self.resend_window, "FS while not synced, not a re-send");
                 }
             }
+            // Change `m1-charge-control` (design D4): the link never resumes on its own.
+            // `$FE` only for a fresh current-generation run target marked wake, after the
+            // boot lock was released; `$SB` never for a held run target.
             "FE" | "SB" => {
                 assert!(up, "{body} while not synced");
-                assert!(
-                    matches!(current_gen.map(|t| t.kind), Some(TargetKind::Run { .. })),
-                    "{body} with target {target:?}"
-                );
+                assert!(fresh, "{body} with a stale target at {}", self.now);
+                let start = match current_gen.map(|t| t.kind) {
+                    Some(TargetKind::Run { start, .. }) => start,
+                    _ => panic!("{body} with target {target:?}"),
+                };
                 if name == "FE" {
-                    assert!(fresh, "FE with a stale target at {}", self.now);
+                    assert_eq!(start, Start::Wake, "FE with target {target:?}");
+                    assert!(!self.lock_shown, "FE before the boot lock was released");
+                } else {
+                    assert_ne!(start, Start::Hold, "SB with target {target:?}");
                 }
             }
             _ => {}

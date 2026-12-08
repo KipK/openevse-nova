@@ -13,11 +13,59 @@ pub struct Target {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetKind {
-    /// Charge at up to `current_a` amps. Values below 6 A are treated as `Pause`.
-    Run {
-        current_a: u8,
-    },
+    /// Charge at up to `current_a` amps. Values below 6 A are treated as `Pause`. `start`
+    /// says whether the link may end a pause (change `m1-charge-control`, design D4).
+    Run { current_a: u8, start: Start },
+    /// `$FS`. Never `$SB`.
     Pause,
+}
+
+/// Start policy of a run target: whether the link may release the boot lock (`$SB`) and
+/// resume a sleeping controller (`$FE`). The link never resumes on its own: ending a pause
+/// is the core's decision (design D4, closes safety finding F3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// Neither `$SB` nor `$FE`: a stop (Nova's, the user's or the controller's own) is held.
+    Hold,
+    /// `$SB` per "Boot lock is released last", no `$FE`: the normal case.
+    Unlock,
+    /// `$SB`, then `$FE` once the current is applied, while the controller sleeps (0xFE) or
+    /// was paused by Nova in this generation.
+    Wake,
+}
+
+/// `$FS` or `$FE`, as recorded in [`RunCommand`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunOp {
+    Sleep,
+    Enable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunOutcome {
+    /// Sent, no final answer yet.
+    Pending,
+    /// `$OK`.
+    Accepted,
+    /// `$NK` with the matching sequence id: final, never retried.
+    Refused,
+    /// The last attempt timed out or got a bare `$NK`; the controller may or may not have
+    /// executed it.
+    Unconfirmed,
+}
+
+/// The latest `$FS`/`$FE` of the current controller boot (design D4 "run-command level").
+/// A level, so it survives event-queue overflow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunCommand {
+    pub op: RunOp,
+    /// When the latest attempt was taken by the runtime.
+    pub sent_at_ms: u64,
+    pub outcome: RunOutcome,
+    /// An active state (0x01..=0x03) was received after the outcome (final reply or last
+    /// failed attempt). An `$AT` received while the command was pending does not count: it
+    /// may have left the controller before the command was processed.
+    pub active_after_outcome: bool,
 }
 
 /// Link health (design D6).

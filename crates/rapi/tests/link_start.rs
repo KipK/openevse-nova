@@ -1,0 +1,804 @@
+//! Scenarios of the `rapi-link` delta of change `m1-charge-control` (task group 1): the
+//! next command chosen when the frame is taken (D3), the `$GS` re-read before a pause, the
+//! start policy of run targets (D4) and the run-command level of the snapshot. Task 2.3:
+//! one harness test per new fake-controller behaviour. Every emitted frame is also checked
+//! by `link_support::Harness::check_invariants`.
+mod link_support;
+
+use link_support::{line, Cause, FakeController, Harness, Override};
+use rapi::link::{
+    FeatureOutcome, Health, LinkConfig, LinkEvent, RunCommand, RunOp, RunOutcome, Start, TargetKind,
+};
+use rapi::Feature;
+
+fn run(current_a: u8, start: Start) -> TargetKind {
+    TargetKind::Run { current_a, start }
+}
+
+fn unlock(current_a: u8) -> TargetKind {
+    run(current_a, Start::Unlock)
+}
+
+fn hold(current_a: u8) -> TargetKind {
+    run(current_a, Start::Hold)
+}
+
+fn wake(current_a: u8) -> TargetKind {
+    run(current_a, Start::Wake)
+}
+
+fn index_of(h: &Harness, from: usize, body: &str) -> Option<usize> {
+    h.sent[from..]
+        .iter()
+        .position(|s| s.body == body)
+        .map(|i| i + from)
+}
+
+fn count(h: &Harness, from: usize, body: &str) -> usize {
+    h.sent[from..].iter().filter(|s| s.body == body).count()
+}
+
+fn times(h: &Harness, from: usize, body: &str) -> Vec<u64> {
+    h.sent[from..]
+        .iter()
+        .filter(|s| s.body == body)
+        .map(|s| s.at_ms)
+        .collect()
+}
+
+/// Jump the virtual clock without waking the link.
+fn jump(h: &mut Harness, ms: u64) {
+    h.now += ms;
+    h.ctl.tick(h.now);
+}
+
+/// Split received bytes after every CR, one line per chunk (a leading LF, as after the
+/// junk line that follows `$AB`, stays with the next line).
+fn lines(bytes: &[u8]) -> Vec<Vec<u8>> {
+    bytes
+        .split_inclusive(|b| *b == b'\r')
+        .map(<[u8]>::to_vec)
+        .collect()
+}
+
+/// Advance until the next `$GS` has been answered; returns its time.
+fn until_state_read(h: &mut Harness) -> u64 {
+    let before = count(h, 0, "GS");
+    h.advance_until(10_000, |h| count(h, 0, "GS") > before);
+    h.now
+}
+
+fn run_command(h: &Harness) -> Option<RunCommand> {
+    h.link.snapshot().run_command
+}
+
+/// The core stops refreshing and the controller is left alone until the last state
+/// reading is `age_ms` old: no tick, so no poll and no timeout in between.
+fn age_state_reading(h: &mut Harness, age_ms: u64) {
+    h.core = None;
+    let at = h.link.snapshot().state.expect("state read").observed_at_ms;
+    assert!(at + age_ms >= h.now);
+    jump(h, at + age_ms - h.now);
+}
+
+// ---------------------------------------------------------------- 1.1 lazy scheduling
+
+#[test]
+fn scenario_target_replaced_before_the_frame_is_taken() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(unlock(16)));
+    h.advance(3000);
+    // GFCI fault: the core closes its fault gate, the link sends nothing into the fault.
+    h.ctl.state = 0x06;
+    h.inject(&line("AT 06 03 16 0000"));
+    h.core = Some(TargetKind::Pause);
+    h.advance(2000);
+    let from = h.sent.len();
+    assert_eq!(count(&h, 0, "FS"), 0);
+    // Fault gone: the `$AT 03` is received, then the core recomputes before any frame.
+    h.ctl.state = 0x03;
+    h.receive(&line("AT 03 03 16 0040"));
+    h.core = Some(unlock(16));
+    h.set_target(unlock(16));
+    h.advance(10_000);
+    assert_eq!(count(&h, from, "FS"), 0, "{:?}", h.bodies_from(from));
+    assert_eq!(h.ctl.state, 0x03, "no relay cycle after the fault");
+}
+
+#[test]
+fn scenario_decrease_set_between_two_frames() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(unlock(16)));
+    h.advance(3000);
+    h.core = None;
+    h.ctl.override_next("GG", Override::Mute);
+    h.advance_until(2000, |h| h.ctl.pending_overrides() == 0);
+    let gg = h.sent.last().unwrap().clone();
+    assert_eq!(gg.body, "GG");
+    // Long enough for other polls (`$GU`, `$GS`) to be due when the reply lands.
+    jump(&mut h, 10_500);
+    let from = h.sent.len();
+    h.receive(&line(&format!("OK 16000 230000 :{:02X}", gg.seq)));
+    assert_eq!(h.sent.len(), from, "no frame taken by the reply itself");
+    h.core = Some(unlock(10));
+    h.set_target(unlock(10));
+    assert_eq!(
+        h.bodies_from(from)[0],
+        "SC 10 V",
+        "{:?}",
+        h.bodies_from(from)
+    );
+}
+
+// ---------------------------------------------------------------- 1.2 state re-read
+
+#[test]
+fn scenario_stale_state_before_a_pause() {
+    for (state, fs_expected) in [(0x06u8, false), (0x03, true)] {
+        let mut h = Harness::started(FakeController::charging_v9(), Some(unlock(16)));
+        h.advance(3000);
+        age_state_reading(&mut h, 12_000);
+        h.ctl.state = state; // changed without `$AT` (lost)
+        let from = h.sent.len();
+        h.core = Some(TargetKind::Pause);
+        h.set_target(TargetKind::Pause);
+        assert_eq!(h.bodies_from(from)[0], "GS", "{:?}", h.bodies_from(from));
+        h.advance(10_000);
+        assert_eq!(count(&h, from, "FS") > 0, fs_expected, "state {state:#04x}");
+        if fs_expected {
+            assert!(index_of(&h, from, "GS") < index_of(&h, from, "FS"));
+            assert_eq!(h.ctl.state, 0xFE);
+        } else {
+            assert_eq!(h.ctl.state, 0x06, "fault not cleared");
+        }
+    }
+}
+
+#[test]
+fn scenario_recent_state_reading() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(unlock(16)));
+    h.advance(3000);
+    age_state_reading(&mut h, 6500);
+    let from = h.sent.len();
+    h.core = Some(TargetKind::Pause);
+    h.set_target(TargetKind::Pause);
+    assert_eq!(h.bodies_from(from)[0], "FS", "{:?}", h.bodies_from(from));
+}
+
+#[test]
+fn scenario_state_read_refused() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(unlock(16)));
+    h.advance(3000);
+    age_state_reading(&mut h, 12_000);
+    h.ctl.override_next("GS", Override::Nk(""));
+    let from = h.sent.len();
+    let t0 = h.now;
+    h.core = Some(TargetKind::Pause);
+    h.set_target(TargetKind::Pause);
+    assert_eq!(h.bodies_from(from)[0], "GS");
+    h.advance(999);
+    assert_eq!(count(&h, from, "FS"), 0);
+    assert_eq!(times(&h, from, "GS"), [t0], "no GS within 1000 ms");
+    h.advance(1001);
+    let gs = times(&h, from, "GS");
+    assert!(gs.len() >= 2 && gs[1] >= t0 + 1000, "{gs:?}");
+    let fs = index_of(&h, from, "FS").expect("pause after the accepted GS");
+    assert!(index_of(&h, from + 1, "GS").unwrap() < fs);
+}
+
+#[test]
+fn scenario_state_read_keeps_being_refused() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(unlock(16)));
+    h.advance(3000);
+    age_state_reading(&mut h, 12_000);
+    for _ in 0..3 {
+        h.ctl.override_next("GS", Override::Nk(""));
+    }
+    let from = h.sent.len();
+    h.core = Some(TargetKind::Pause);
+    h.set_target(TargetKind::Pause);
+    h.advance(5000);
+    assert_eq!(count(&h, from, "GS"), 3);
+    assert_eq!(count(&h, from, "FS"), 0);
+    assert!(h.has_event(LinkEvent::Unsupported));
+    assert_eq!(h.link.health(), Health::Unsupported);
+}
+
+/// Task 1.2: "Off during charge" keeps its 2000 ms bound when the pause lands just before
+/// a `$GS` poll while a `$GG` is in flight and times out (worst case).
+#[test]
+fn pause_just_before_a_state_poll_meets_2000_ms() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(unlock(16)));
+    h.advance(3000);
+    let read_at = until_state_read(&mut h);
+    // The `$GG` sent in (3000, 4000] ms after the reading is unanswered: still in flight
+    // when the pause lands at 4990 ms, 10 ms before the next `$GS` poll.
+    h.advance(3000);
+    h.ctl.override_next("GG", Override::Mute);
+    h.advance_until(1000, |h| h.ctl.pending_overrides() == 0);
+    h.advance(read_at + 4990 - h.now);
+    assert_eq!(h.sent.last().unwrap().body, "GG");
+    let from = h.sent.len();
+    let t0 = h.now;
+    h.core = Some(TargetKind::Pause);
+    h.set_target(TargetKind::Pause);
+    h.advance(3000);
+    let fs = index_of(&h, from, "FS").expect("FS");
+    assert!(h.sent[fs].at_ms <= t0 + 2000, "FS at {}", h.sent[fs].at_ms);
+    assert_eq!(fs, from, "FS is the next frame: {:?}", h.bodies_from(from));
+}
+
+// ---------------------------------------------------------------- 1.3 start policy
+
+#[test]
+fn scenario_run_target_without_wake_leaves_a_sleeping_controller() {
+    for target in [unlock(16), hold(16)] {
+        let mut ctl = FakeController::charging_v9();
+        ctl.state = 0xFE;
+        let mut h = Harness::started(ctl, Some(target));
+        h.advance(30_000);
+        assert_eq!(count(&h, 0, "FE"), 0, "{target:?}");
+        assert_eq!(h.ctl.state, 0xFE);
+        assert!(h.bodies().contains(&"SC 16 V"), "current still applied");
+    }
+}
+
+#[test]
+fn scenario_controller_sleeps_by_itself_under_a_run_target() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(unlock(16)));
+    h.advance(3000);
+    let from = h.sent.len();
+    let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
+    h.inject(&at);
+    h.advance(30_000);
+    assert_eq!(count(&h, from, "FE"), 0);
+    assert_eq!(count(&h, from, "FS"), 0);
+    assert_eq!(h.ctl.state, 0xFE);
+}
+
+#[test]
+fn scenario_wake_target_resumes_a_paused_controller() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Pause));
+    h.advance(3000);
+    assert_eq!(h.ctl.state, 0xFE);
+    assert_eq!(
+        run_command(&h).map(|r| (r.op, r.outcome)),
+        Some((RunOp::Sleep, RunOutcome::Accepted))
+    );
+    let from = h.sent.len();
+    h.core = Some(wake(16));
+    h.set_target(wake(16));
+    let sc = index_of(&h, from, "SC 16 V").expect("SC");
+    let fe = index_of(&h, from, "FE").expect("FE");
+    assert!(sc < fe, "{:?}", h.bodies_from(from));
+    assert_eq!(h.ctl.state, 0x03);
+}
+
+#[test]
+fn scenario_wake_waits_for_the_boot_lock_release() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.state = 0xFE;
+    ctl.boot_locked = true;
+    let mut h = Harness::started(ctl, Some(wake(16)));
+    h.advance(5000);
+    assert!(h.link.snapshot().heartbeat_available);
+    let sc = index_of(&h, 6, "SC 16 V").expect("SC");
+    let sb = index_of(&h, 6, "SB").expect("SB");
+    let fe = index_of(&h, 6, "FE").expect("FE");
+    assert!(sc < sb && sb < fe, "{:?}", h.bodies());
+    assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x03, false));
+}
+
+#[test]
+fn scenario_disabled_controller_is_left_alone() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.state = 0xFF;
+    let mut h = Harness::started(ctl, Some(TargetKind::Pause));
+    h.advance(10_000);
+    h.core = Some(wake(16));
+    h.advance(10_000);
+    assert_eq!(count(&h, 0, "FS"), 0);
+    assert_eq!(count(&h, 0, "FE"), 0);
+    assert_eq!(h.ctl.state, 0xFF);
+}
+
+/// Controller rebooted (real boot order, boot lock on) while the core holds it.
+fn held_after_reboot() -> (Harness, usize) {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    let mut h = Harness::started(ctl, Some(unlock(16)));
+    h.advance(3000);
+    h.core = Some(hold(16));
+    let from = h.sent.len();
+    let boot = h.ctl.boot(h.now, false);
+    h.inject(&boot);
+    h.advance(20_000);
+    (h, from)
+}
+
+#[test]
+fn scenario_held_run_target_keeps_the_lock() {
+    let (h, from) = held_after_reboot();
+    assert!(h.has_event(LinkEvent::Synced { generation: 2 }));
+    assert_eq!(h.link.snapshot().state.unwrap().value, 0x00);
+    let synced = h
+        .event_index(LinkEvent::Synced { generation: 2 })
+        .map(|i| h.events[i].sent_before)
+        .unwrap();
+    assert!(index_of(&h, synced, "SC 16 V").is_some());
+    assert_eq!(count(&h, from, "SB"), 0);
+    assert_eq!(count(&h, from, "FE"), 0);
+    assert!(h.ctl.boot_locked);
+    assert_eq!(h.ctl.state, 0x00);
+}
+
+#[test]
+fn scenario_hold_lifted() {
+    let (mut h, _) = held_after_reboot();
+    let from = h.sent.len();
+    h.core = Some(wake(16));
+    h.advance(2000);
+    assert_eq!(count(&h, from, "SB"), 1, "{:?}", h.bodies_from(from));
+    assert!(!h.ctl.boot_locked);
+    assert_eq!(h.ctl.state, 0x03);
+}
+
+// ---------------------------------------------------------------- 1.4 run command
+
+#[test]
+fn scenario_trailing_state_report_after_the_pause_is_sent() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.late_at = true;
+    let mut h = Harness::started(ctl, Some(unlock(16)));
+    h.advance(3000);
+    h.core = None;
+    // `$SC 10 V` changes the capacity: its trailing `$AT 03` is still on the wire when
+    // `$FS` leaves.
+    h.set_target_only(unlock(10));
+    assert!(h.step());
+    assert_eq!(h.sent.last().unwrap().body, "SC 10 V");
+    h.set_target_only(TargetKind::Pause);
+    let chunks = h.send_one().expect("FS");
+    assert_eq!(h.sent.last().unwrap().body, "FS");
+    assert!(chunks[0].starts_with(b"$AT 03"), "{chunks:?}");
+    assert_eq!(
+        run_command(&h).map(|r| r.outcome),
+        Some(RunOutcome::Pending)
+    );
+    h.receive(&chunks[0]);
+    let rc = run_command(&h).expect("FS recorded");
+    assert_eq!(rc.outcome, RunOutcome::Pending);
+    assert!(
+        !rc.active_after_outcome,
+        "received while pending: not counted"
+    );
+    for chunk in &chunks[1..] {
+        h.receive(chunk);
+    }
+    let rc = run_command(&h).expect("FS recorded");
+    assert_eq!((rc.op, rc.outcome), (RunOp::Sleep, RunOutcome::Accepted));
+    assert!(!rc.active_after_outcome, "the trailing $AT 03 predates FS");
+    // The `$AT FE` of `$FS` arrives with the next answer (the next poll).
+    h.advance(1500);
+    assert_eq!(h.link.snapshot().state.unwrap().value, 0xFE);
+    let rc = run_command(&h).unwrap();
+    assert_eq!(rc.outcome, RunOutcome::Accepted);
+    assert!(!rc.active_after_outcome);
+}
+
+#[test]
+fn scenario_state_report_before_the_reply() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.at_before_reply = true;
+    let mut h = Harness::started(ctl, Some(unlock(16)));
+    h.advance(3000);
+    h.core = None;
+    h.set_target_only(TargetKind::Pause);
+    let chunks = h.send_one().expect("FS");
+    assert_eq!(h.sent.last().unwrap().body, "FS");
+    assert_eq!(chunks.len(), 2, "{chunks:?}");
+    h.receive(&chunks[0]);
+    assert_eq!(h.link.snapshot().state.unwrap().value, 0xFE);
+    let rc = run_command(&h).unwrap();
+    assert_eq!((rc.op, rc.outcome), (RunOp::Sleep, RunOutcome::Pending));
+    h.receive(&chunks[1]);
+    assert_eq!(
+        run_command(&h).map(|r| r.outcome),
+        Some(RunOutcome::Accepted)
+    );
+}
+
+#[test]
+fn scenario_boot_state_report_clears_the_run_command() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Pause));
+    h.advance(3000);
+    assert_eq!(
+        run_command(&h).map(|r| r.outcome),
+        Some(RunOutcome::Accepted)
+    );
+    let boot = h.ctl.boot(h.now, true);
+    let parts = lines(&boot);
+    assert!(parts[0].starts_with(b"$AT 00") && parts[1].starts_with(b"$AT fe"));
+    assert!(parts[2].starts_with(b"$AB"));
+    h.receive(&parts[0]);
+    assert_eq!(run_command(&h), None, "cleared at $AT 00");
+    h.receive(&parts[1]);
+    assert_eq!(h.link.snapshot().state.unwrap().value, 0xFE);
+    assert_eq!(run_command(&h), None, "no FS when 0xFE is observed");
+    for part in &parts[2..] {
+        h.receive(part);
+    }
+    assert_eq!(run_command(&h), None);
+    h.pump();
+    // The re-send after `$AB` is the first run command of the new boot.
+    assert_eq!(
+        run_command(&h).map(|r| r.op),
+        Some(RunOp::Sleep),
+        "{:?}",
+        h.bodies()
+    );
+}
+
+#[test]
+fn scenario_controller_reboot_clears_the_run_command() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Pause));
+    h.advance(3000);
+    assert!(run_command(&h).is_some());
+    let ab = h.ctl.reboot(h.now, 0x03);
+    h.receive(&ab);
+    assert_eq!(run_command(&h), None);
+    // Until the next `$FS`/`$FE`: here the post-`$AB` re-send of the pause target.
+    let at_ab = h.sent.len();
+    h.pump();
+    assert_eq!(h.sent[at_ab].body, "FS");
+    let rc = run_command(&h).unwrap();
+    assert_eq!(rc.sent_at_ms, h.sent[at_ab].at_ms);
+    // Lost reboot (no `$AB`): also cleared.
+    h.advance(3000);
+    assert!(run_command(&h).is_some());
+    let _lost = h.ctl.reboot(h.now, 0x03);
+    h.advance(1500);
+    assert!(h.has_event(LinkEvent::ControllerRebooted { lost_notice: true }));
+    assert!(run_command(&h).is_none_or(|r| r.sent_at_ms > h.sent[at_ab].at_ms));
+}
+
+#[test]
+fn scenario_resume_refused() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Pause));
+    h.advance(3000);
+    h.ctl.override_next("FE", Override::Nk(""));
+    let from = h.sent.len();
+    h.core = Some(wake(16));
+    h.advance(5000);
+    assert_eq!(count(&h, from, "FE"), 1, "final, not retried");
+    let rc = run_command(&h).unwrap();
+    assert_eq!((rc.op, rc.outcome), (RunOp::Enable, RunOutcome::Refused));
+    assert_eq!(h.ctl.state, 0xFE);
+}
+
+#[test]
+fn scenario_pause_reply_lost() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(unlock(16)));
+    h.advance(3000);
+    until_state_read(&mut h);
+    h.ctl.mute = true;
+    let from = h.sent.len();
+    h.core = Some(TargetKind::Pause);
+    h.set_target(TargetKind::Pause);
+    h.advance_until(10_000, |h| h.link.health() == Health::Down);
+    assert_eq!(h.bodies_from(from)[..3], ["FS", "FS", "FS"]);
+    let rc = run_command(&h).unwrap();
+    assert_eq!((rc.op, rc.outcome), (RunOp::Sleep, RunOutcome::Unconfirmed));
+    assert!(!rc.active_after_outcome);
+    // A state received after the last failed attempt counts.
+    h.ctl.mute = false;
+    h.inject(&line("AT 03 03 16 0040"));
+    assert!(run_command(&h).unwrap().active_after_outcome);
+}
+
+#[test]
+fn active_state_after_the_reply_is_recorded() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Pause));
+    h.advance(3000);
+    assert!(!run_command(&h).unwrap().active_after_outcome);
+    // Local resume: active state after the accepted `$FS` (before the link re-pauses).
+    let at = h.ctl.press_button(h.now, false);
+    h.receive(&at);
+    assert!(run_command(&h).unwrap().active_after_outcome);
+    h.pump();
+    assert_eq!(h.sent.last().unwrap().body, "FS", "re-paused");
+    assert!(!run_command(&h).unwrap().active_after_outcome);
+}
+
+// ---------------------------------------------------------------- 2.3 fake controller
+
+#[test]
+fn fake_reports_state_after_the_reply() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    let mut h = Harness::started(ctl, Some(unlock(16)));
+    h.advance(3000);
+    h.core = None;
+    h.set_target_only(TargetKind::Pause);
+    let chunks = h.send_one().unwrap();
+    assert_eq!(chunks.len(), 1);
+    let text = String::from_utf8(chunks[0].clone()).unwrap();
+    let ok = text.find("$OK").unwrap();
+    let at = text.find("$AT fe").unwrap();
+    assert!(ok < at, "{text:?}");
+    // Nothing changed: no `$AT` after a poll.
+    h.receive(&chunks[0]);
+    h.set_target_only(TargetKind::Pause);
+    while let Some(chunks) = h.send_one() {
+        assert!(chunks.iter().all(|c| !c.starts_with(b"$AT")), "{chunks:?}");
+        for c in chunks {
+            h.receive(&c);
+        }
+        if h.sent.len() > 40 {
+            break;
+        }
+    }
+}
+
+#[test]
+fn fake_delivers_a_trailing_state_report_late() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.late_at = true;
+    let mut h = Harness::started(ctl, Some(unlock(16)));
+    h.advance(3000);
+    h.core = None;
+    h.set_target_only(unlock(10));
+    let first = h.send_one().unwrap();
+    assert!(first.iter().all(|c| !c.starts_with(b"$AT")), "{first:?}");
+    for c in first {
+        h.receive(&c);
+    }
+    jump(&mut h, 1000);
+    let next = h.send_one().expect("a poll");
+    assert!(next[0].starts_with(b"$AT 03 03 10"), "{next:?}");
+    assert!(next[1].starts_with(b"$OK"), "{next:?}");
+}
+
+#[test]
+fn fake_reports_state_before_the_reply_in_a_separate_chunk() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.at_before_reply = true;
+    let mut h = Harness::started(ctl, Some(unlock(16)));
+    h.advance(3000);
+    h.core = None;
+    h.set_target_only(unlock(10));
+    let chunks = h.send_one().unwrap();
+    assert_eq!(chunks.len(), 2);
+    assert!(chunks[0].starts_with(b"$AT") && chunks[1].starts_with(b"$OK"));
+}
+
+#[test]
+fn fake_boots_in_the_real_order() {
+    let mut ctl = FakeController::charging_v9();
+    // Asleep under the delay timer.
+    let parts = lines(&ctl.boot(1000, true));
+    let heads: Vec<&[u8]> = parts.iter().map(|p| &p[..6.min(p.len())]).collect();
+    assert_eq!(heads[..3], [&b"$AT 00"[..], b"$AT fe", b"$AB 00"]);
+    assert_eq!((ctl.state, ctl.boot_locked), (0xFE, true));
+    assert_eq!(ctl.sleep_cause(), Some(Cause::DelayTimer));
+    // Awake with the boot lock: state 0x00 until `$SB`.
+    let parts = lines(&ctl.boot(2000, false));
+    assert!(parts[0].starts_with(b"$AT 00") && parts[1].starts_with(b"$AB"));
+    assert_eq!(ctl.state, 0x00);
+    // Awake without the boot lock: the pilot state is reported after `$AB`.
+    ctl.boot_lock_enabled = false;
+    let parts = lines(&ctl.boot(3000, false));
+    let last = String::from_utf8(parts.last().unwrap().clone()).unwrap();
+    assert!(last.trim_start().starts_with("$AT 03"), "{parts:?}");
+}
+
+#[test]
+fn fake_reboots_into_state_0x00_with_the_boot_lock() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(unlock(16)));
+    h.advance(3000);
+    let boot = h.ctl.boot(h.now, false);
+    h.inject(&boot);
+    h.advance(5000);
+    // An unlock run target releases the lock; the controller then starts.
+    assert!(h.bodies().contains(&"SB"));
+    assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x03, false));
+    let causes: Vec<Cause> = h.ctl.transitions.iter().map(|t| t.cause).collect();
+    assert_eq!(causes, [Cause::Boot, Cause::Nova]);
+}
+
+#[test]
+fn fake_without_btn_menu_refuses_the_button_feature() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.btn_menu = false;
+    let mut h = Harness::started(ctl, Some(unlock(16)));
+    h.advance(2000);
+    let from = h.sent.len();
+    h.request_feature(Feature::ButtonEnable, false).unwrap();
+    h.advance(2000);
+    assert_eq!(count(&h, from, "FF B 0"), 1);
+    assert!(h.events.iter().any(|e| matches!(
+        e.event,
+        LinkEvent::FeatureDone {
+            outcome: FeatureOutcome::RejectedByController,
+            ..
+        }
+    )));
+    // Still enabled: a press toggles sleep locally.
+    let at = h.ctl.press_button(h.now, false);
+    h.inject(&at);
+    assert_eq!(h.ctl.sleep_cause(), Some(Cause::Button));
+}
+
+#[test]
+fn fake_button_enabled_and_disabled() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(unlock(16)));
+    h.advance(2000);
+    // Enabled: local toggle, reported by `$AT`.
+    let at = h.ctl.press_button(h.now, false);
+    assert!(at.starts_with(b"$AT fe"));
+    h.inject(&at);
+    assert_eq!(h.ctl.sleep_cause(), Some(Cause::Button));
+    let at = h.ctl.press_button(h.now, false);
+    h.inject(&at);
+    assert_eq!(h.ctl.state, 0x03);
+    assert!(
+        h.ctl.press_button(h.now, true).is_empty(),
+        "long press: menu"
+    );
+    // Disabled by Nova (`$FF B 0`): presses arrive as `$AN`, nothing changes locally.
+    h.request_feature(Feature::ButtonEnable, false).unwrap();
+    h.advance(2000);
+    assert_eq!(h.ctl.ge_flags & 0x8000, 0x8000);
+    for long_press in [false, true] {
+        let an = h.ctl.press_button(h.now, long_press);
+        h.inject(&an);
+        assert!(h.has_event(LinkEvent::Button { long_press }));
+    }
+    assert_eq!(h.ctl.state, 0x03);
+}
+
+#[test]
+fn fake_sleeps_and_wakes_by_itself() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(unlock(16)));
+    h.advance(2000);
+    let at = h.ctl.sleep_by_itself(h.now, Cause::Own);
+    h.inject(&at);
+    assert_eq!(h.link.snapshot().state.unwrap().value, 0xFE);
+    assert_eq!(h.ctl.sleep_cause(), Some(Cause::Own));
+    let at = h.ctl.wake_by_itself(h.now);
+    h.inject(&at);
+    assert_eq!(h.link.snapshot().state.unwrap().value, 0x03);
+    assert_eq!(h.ctl.sleep_cause(), None);
+}
+
+#[test]
+fn fake_fault_entry_and_recovery() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(unlock(16)));
+    h.advance(2000);
+    let at = h.ctl.enter_fault(h.now, 0x06);
+    h.inject(&at);
+    assert!(
+        h.has_event(LinkEvent::Fault(rapi::link::Fault::ControllerState {
+            state: 0x06
+        }))
+    );
+    let at = h.ctl.recover(h.now);
+    h.inject(&at);
+    assert_eq!(h.link.snapshot().state.unwrap().value, 0x03);
+    let causes: Vec<(u8, Cause)> = h.ctl.transitions.iter().map(|t| (t.to, t.cause)).collect();
+    assert_eq!(causes, [(0x06, Cause::Own), (0x03, Cause::Own)]);
+}
+
+#[test]
+fn fake_records_who_caused_each_sleep() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    let mut h = Harness::started(ctl, Some(TargetKind::Pause));
+    h.advance(3000);
+    assert_eq!(h.ctl.sleep_cause(), Some(Cause::Nova));
+    let boot = h.ctl.boot(h.now, true);
+    h.inject(&boot);
+    // The post-`$AB` `$FS` re-send finds it asleep already: still the delay timer's sleep.
+    assert_eq!(h.ctl.sleep_cause(), Some(Cause::DelayTimer));
+    let into_sleep: Vec<Cause> = h
+        .ctl
+        .transitions
+        .iter()
+        .filter(|t| t.to == 0xFE)
+        .map(|t| t.cause)
+        .collect();
+    assert_eq!(into_sleep, [Cause::Nova, Cause::DelayTimer]);
+}
+
+#[test]
+fn config_threshold_follows_the_poll_period() {
+    // The re-read threshold is `status_ms + reply_timeout_ms`, not a constant.
+    let cfg = LinkConfig {
+        polls: rapi::link::PollPeriods {
+            status_ms: 20_000,
+            ..Default::default()
+        },
+        ..LinkConfig::default()
+    };
+    let mut h = Harness::new(cfg, FakeController::charging_v9());
+    h.core = Some(unlock(16));
+    h.start();
+    h.advance(3000);
+    age_state_reading(&mut h, 12_000);
+    let from = h.sent.len();
+    h.core = Some(TargetKind::Pause);
+    h.set_target(TargetKind::Pause);
+    assert_eq!(h.bodies_from(from)[0], "FS");
+}
+
+/// Regression (found by the task 1.5 proptest): the controller reboots unseen (`$AB` lost)
+/// and boots asleep with the boot lock. The trailing `$AT` of the next `$SC` shows the
+/// lock again, but `$SB` was accepted earlier in this generation: `$FE` must still wait
+/// (it could bypass the lock), until the resync and a new `$SB`.
+#[test]
+fn fe_waits_after_a_relock_seen_in_the_same_generation() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.boot_locked = true;
+    let mut h = Harness::started(ctl, Some(unlock(16)));
+    assert!(h.bodies().contains(&"SB"));
+    h.ctl.at_events = true;
+    h.core = Some(TargetKind::Pause);
+    h.advance(2000);
+    assert_eq!(h.ctl.state, 0xFE);
+    let _lost = h.ctl.boot(h.now, true);
+    let from = h.sent.len();
+    h.core = None;
+    h.set_target(wake(6));
+    assert!(h.link.snapshot().vflags.unwrap().value & 0x4000 != 0);
+    assert_eq!(count(&h, from, "FE"), 0, "{:?}", h.bodies_from(from));
+    // The next `$GS` poll detects the lost reboot; after the resync, `$SB` then `$FE`.
+    h.core = Some(wake(6));
+    h.advance(10_000);
+    assert!(h.has_event(LinkEvent::ControllerRebooted { lost_notice: true }));
+    let sb = index_of(&h, from, "SB").expect("SB after the resync");
+    let fe = index_of(&h, from, "FE").expect("FE after SB");
+    assert!(sb < fe, "{:?}", h.bodies_from(from));
+    assert_eq!(h.ctl.state, 0x03);
+}
+
+/// Spec "Pause only on a current state reading": a failed (timed-out) `$GS` is retried at
+/// most once per 1000 ms after the failure, and no `$FS` goes out meanwhile.
+#[test]
+fn failed_state_read_is_retried_after_1000_ms() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(unlock(16)));
+    h.advance(3000);
+    age_state_reading(&mut h, 12_000);
+    h.ctl.override_next("GS", Override::Mute);
+    let from = h.sent.len();
+    let t0 = h.now;
+    h.core = Some(TargetKind::Pause);
+    h.set_target(TargetKind::Pause);
+    h.advance(4000);
+    let gs = times(&h, from, "GS");
+    assert!(gs.len() >= 2, "{:?}", h.bodies_from(from));
+    assert_eq!(gs[0], t0);
+    assert!(gs[1] >= t0 + 2000 + 1000, "{gs:?}");
+    let fs = index_of(&h, from, "FS").expect("pause after the retried GS");
+    assert!(h.sent[fs].at_ms >= gs[1]);
+}
+
+/// State 0x00 is the boot state: a pause of the previous boot does not carry over, so a
+/// wake target sends no `$FE` to it (here a reboot whose `$AB` was lost, boot lock off).
+#[test]
+fn no_fe_in_the_boot_state() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.boot_lock_enabled = false;
+    let mut h = Harness::started(ctl, Some(TargetKind::Pause));
+    h.advance(3000);
+    assert_eq!(h.ctl.state, 0xFE);
+    let boot = h.ctl.boot(h.now, false);
+    // Only the `$AT 00` boot marker arrives.
+    h.receive(&lines(&boot)[0]);
+    assert_eq!(h.link.snapshot().state.unwrap().value, 0x00);
+    let from = h.sent.len();
+    h.core = None;
+    h.set_target(wake(16));
+    assert_eq!(count(&h, from, "FE"), 0, "{:?}", h.bodies_from(from));
+}

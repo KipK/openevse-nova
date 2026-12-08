@@ -8,15 +8,29 @@ use link_support::{line, FakeController, Harness, Override};
 use rapi::link::variant::{auto_start_disabled, pp_auto_ampacity_active};
 use rapi::link::{
     Family, Fault, FeatureOutcome, Health, LinkConfig, LinkEvent, Rejected, SafetyCheck, Snapshot,
-    TargetKind,
+    Start, TargetKind,
 };
 use rapi::typed::Variant;
 use rapi::Feature;
 
-const RUN_16: TargetKind = TargetKind::Run { current_a: 16 };
+const RUN_16: TargetKind = TargetKind::Run {
+    current_a: 16,
+    start: Start::Unlock,
+};
 
+/// A run target that may release the boot lock but never resumes (the old plain run).
 fn run(current_a: u8) -> TargetKind {
-    TargetKind::Run { current_a }
+    TargetKind::Run {
+        current_a,
+        start: Start::Unlock,
+    }
+}
+
+fn wake(current_a: u8) -> TargetKind {
+    TargetKind::Run {
+        current_a,
+        start: Start::Wake,
+    }
 }
 
 fn index_of(h: &Harness, from: usize, body: &str) -> Option<usize> {
@@ -228,11 +242,16 @@ fn controller_sleeping_by_itself_is_not_resumed() {
     h.inject(&line("AT fe 01 16 0000"));
     h.advance(10_000);
     assert_eq!(count(&h, 0, "FE"), 0);
+    // Change `m1-charge-control` (D4): a pause → run change alone no longer resumes; only
+    // a run target marked wake does.
     h.core = Some(TargetKind::Pause);
     h.advance(2000);
     h.core = Some(RUN_16);
     h.advance(2000);
-    assert_eq!(count(&h, 0, "FE"), 1, "resumed by the pause → run change");
+    assert_eq!(count(&h, 0, "FE"), 0, "no implicit resume on pause → run");
+    h.core = Some(wake(16));
+    h.advance(2000);
+    assert_eq!(count(&h, 0, "FE"), 1, "resumed by the wake target");
     assert_eq!(h.ctl.state, 0x03);
 }
 

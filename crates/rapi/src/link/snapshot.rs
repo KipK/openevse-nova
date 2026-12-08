@@ -1,3 +1,4 @@
+use super::types::RunCommand;
 use super::variant::{self, Family, SafetyCheck};
 use crate::typed::{CurrentRange, Energy, Meter, Settings, Temperatures, Variant, Version};
 
@@ -34,6 +35,10 @@ pub struct Snapshot {
     pub meter: Option<Observed<Meter>>,
     pub energy: Option<Observed<Energy>>,
     pub temperatures: Option<Observed<Temperatures>>,
+    /// Latest `$FS`/`$FE` of the current controller boot, including the re-send after
+    /// `$AB`. Cleared by an `$AT` reporting state 0x00 (sent at every controller boot,
+    /// before `$AB`), by `$AB` and by a detected lost reboot; kept while the link is down.
+    pub run_command: Option<RunCommand>,
 }
 
 impl Snapshot {

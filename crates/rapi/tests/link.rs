@@ -5,13 +5,21 @@ mod link_support;
 
 use link_support::{line, FakeController, Harness, Override};
 use rapi::link::{
-    BootLockRefusal, CommandKind, FailReason, Fault, Health, LinkConfig, LinkEvent, TargetKind,
+    BootLockRefusal, CommandKind, FailReason, Fault, Health, LinkConfig, LinkEvent, Start,
+    TargetKind,
 };
 
-const RUN_16: TargetKind = TargetKind::Run { current_a: 16 };
+const RUN_16: TargetKind = TargetKind::Run {
+    current_a: 16,
+    start: Start::Unlock,
+};
 
+/// A run target that may release the boot lock but never resumes (the old plain run).
 fn run(current_a: u8) -> TargetKind {
-    TargetKind::Run { current_a }
+    TargetKind::Run {
+        current_a,
+        start: Start::Unlock,
+    }
 }
 
 fn index_of(h: &Harness, from: usize, body: &str) -> Option<usize> {

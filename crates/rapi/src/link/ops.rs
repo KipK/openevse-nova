@@ -64,7 +64,7 @@ impl Op {
             interval_s: cfg.heartbeat_interval_s,
         };
         match self {
-            Op::RebootResend(TargetKind::Run { current_a }) | Op::SetCurrent(current_a) => {
+            Op::RebootResend(TargetKind::Run { current_a, .. }) | Op::SetCurrent(current_a) => {
                 Command::SetCurrentVolatile(current_a)
             }
             Op::RebootResend(TargetKind::Pause) | Op::Sleep => Command::Sleep,
@@ -87,7 +87,7 @@ impl Op {
 
     pub(crate) fn kind(self) -> CommandKind {
         match self {
-            Op::RebootResend(TargetKind::Run { current_a }) | Op::SetCurrent(current_a) => {
+            Op::RebootResend(TargetKind::Run { current_a, .. }) | Op::SetCurrent(current_a) => {
                 CommandKind::SetCurrent { current_a }
             }
             Op::RebootResend(TargetKind::Pause) | Op::Sleep => CommandKind::Sleep,

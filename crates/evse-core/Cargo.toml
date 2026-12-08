@@ -2,12 +2,14 @@
 name = "evse-core"
 version = "0.1.0"
 edition = "2021"
-description = "Nova charging domain: constraint resolver (no_std, no dependencies)"
+description = "Nova charging domain: constraint resolver and charger core (no_std, no allocator)"
 license = "GPL-3.0-only"
 
 [dependencies]
+# The charger owns the RAPI link (change `m1-charge-control`, design D1); no_std, no allocator.
+rapi = { path = "../rapi" }
+# Bounded event queue of the charger (design D10); no_std, already used by `rapi`.
+heapless = "0.8"
 
 [dev-dependencies]
 proptest = "1"
-# End-to-end tests only (fake controller -> link -> resolver); not a runtime dependency (design D1).
-rapi = { path = "../rapi" }

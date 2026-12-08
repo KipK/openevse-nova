@@ -3,7 +3,9 @@
 //!
 //! The example listens on TCP for the relay's ESP side, drives the link with a wall clock
 //! and a scripted core (target refreshed at 1 Hz and right after every `Synced`), and
-//! plays a fixed script: resync, plug (simulator HTTP API), target 16 A → 10 A, `$AB`
+//! plays a fixed script: resync, plug (simulator HTTP API), target 16 A → 10 A, pause,
+//! run 10 A marked wake (change `m1-charge-control`, design D4: the only way the link
+//! sends `$FE`; the core goes back to a plain run target once `$FE` is sent), `$AB`
 //! injected through the relay control port, then `cut 10`. Every frame and event is
 //! printed with its time; the checks at the end decide the exit code.
 //!
@@ -23,7 +25,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
-use rapi::link::{Health, Link, LinkConfig, LinkEvent, Target, TargetKind};
+use rapi::link::{Health, Link, LinkConfig, LinkEvent, Start, Target, TargetKind};
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
@@ -95,6 +97,8 @@ enum Phase {
     WaitSync,
     Plug,
     Lower,
+    Pause,
+    Wake,
     Reboot,
     Cut,
     Settle,
@@ -109,6 +113,9 @@ struct Seen {
     events: Vec<(u64, LinkEvent)>,
     /// Index in `tx` of the first frame after the injected `$AB` was received.
     after_reboot: Option<usize>,
+    /// Index in `tx` when the core switched to pause, then to the wake run target.
+    paused_at: Option<usize>,
+    woken_at: Option<usize>,
     /// Time the link went down during the cut.
     down_at: Option<u64>,
     /// Time of the first `Synced` after that.
@@ -127,7 +134,7 @@ fn main() -> Res<()> {
     let start = Instant::now();
     let now_ms = || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut link = Link::new(LinkConfig::default());
-    let mut core = TargetKind::Run { current_a: 16 };
+    let mut core = run(16, Start::Unlock);
     let mut next_core_ms = 0u64;
     let mut phase = Phase::WaitSync;
     let mut phase_at = 0u64;
@@ -185,9 +192,13 @@ fn main() -> Res<()> {
             );
             next_core_ms = now + 1000;
         }
-        while let Some(frame) = link.poll_transmit() {
+        while let Some(frame) = link.poll_transmit(now) {
             let text = escape(frame.as_bytes());
             println!("{now:>6} TX {text}");
+            if body(&text) == "FE" {
+                // Resume decided and sent: back to a plain run target, as the core does.
+                core = run(10, Start::Unlock);
+            }
             seen.tx.push((now, text, link.health()));
             uart.write_all(frame.as_bytes())?;
         }
@@ -207,7 +218,19 @@ fn main() -> Res<()> {
             }
             Phase::Lower if since > 6000 => {
                 println!("{now:>6} CORE target 16 A -> 10 A");
-                core = TargetKind::Run { current_a: 10 };
+                core = run(10, Start::Unlock);
+                Some(Phase::Pause)
+            }
+            Phase::Pause if since > 6000 => {
+                println!("{now:>6} CORE pause");
+                core = TargetKind::Pause;
+                seen.paused_at = Some(seen.tx.len());
+                Some(Phase::Wake)
+            }
+            Phase::Wake if since > 5000 => {
+                println!("{now:>6} CORE run 10 A, wake");
+                core = run(10, Start::Wake);
+                seen.woken_at = Some(seen.tx.len());
                 Some(Phase::Reboot)
             }
             Phase::Reboot if since > 6000 => {
@@ -241,6 +264,10 @@ fn main() -> Res<()> {
     report(&link, &seen, a.augment)
 }
 
+fn run(current_a: u8, start: Start) -> TargetKind {
+    TargetKind::Run { current_a, start }
+}
+
 fn body(frame: &str) -> &str {
     let f = frame.strip_prefix('$').unwrap_or(frame);
     f.split(" :").next().unwrap_or(f)
@@ -262,6 +289,21 @@ fn report(link: &Link, seen: &Seen, augment: bool) -> Res<()> {
         "resync completes on the simulator",
     );
     check(bodies.contains(&"SC 10 V"), "target change sends SC 10 V");
+    let fe: Vec<usize> = (0..bodies.len()).filter(|&i| bodies[i] == "FE").collect();
+    println!(
+        "INFO FE at {fe:?}, pause at {:?}, wake at {:?}",
+        seen.paused_at, seen.woken_at
+    );
+    match (seen.paused_at, seen.woken_at) {
+        (Some(p), Some(w)) => {
+            check(bodies[p..w].contains(&"FS"), "pause target sends FS");
+            check(
+                fe.len() == 1 && fe[0] >= w,
+                "exactly one FE, only after the run target marked wake",
+            );
+        }
+        _ => check(false, "pause and wake steps played"),
+    }
     match seen.after_reboot {
         Some(i) => {
             check(

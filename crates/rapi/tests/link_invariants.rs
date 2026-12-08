@@ -11,11 +11,19 @@
 //! Received byte streams mix random bytes with well-formed, corrupt and spoofed controller
 //! lines (replies echoing the last sequence id, `$AT`, `$AB`, bare `$NK`), cut at random
 //! points and interleaved with ticks.
+//!
+//! Change `m1-charge-control` (task 1.5): run targets carry a random start policy, and the
+//! checker adds the D3/D4 rules: `$FE` only for a fresh current-generation run target
+//! marked wake, after the boot lock was released; no `$SB` for pause, hold, absent or
+//! other-generation targets; nothing to a disabled or faulted controller; `$FS` only on a
+//! state reading younger than `status_ms + reply_timeout_ms`. The fake controller's new
+//! behaviours are mixed in: real `$AT` order, late or early `$AT`, real boot order (also
+//! asleep), button presses, autonomous sleep and wake, a build without `BTN_MENU`.
 mod link_support;
 
-use link_support::{line, FakeController, Harness, Override};
+use link_support::{line, Cause, FakeController, Harness, Override};
 use proptest::prelude::*;
-use rapi::link::{Health, LinkConfig, LinkEvent, TargetKind};
+use rapi::link::{Health, LinkConfig, LinkEvent, Start, TargetKind};
 use rapi::Feature;
 
 /// One element of a received byte stream.
@@ -56,6 +64,21 @@ enum Step {
     NovaRestart,
     Feature(Feature, bool),
     GeFlags(u16),
+    FakeMode {
+        at_events: bool,
+        late_at: bool,
+        at_before_reply: bool,
+        btn_menu: bool,
+    },
+    Boot {
+        asleep: bool,
+        notified: bool,
+    },
+    Button {
+        long_press: bool,
+    },
+    SleepByItself,
+    WakeByItself,
     Stream {
         pieces: Vec<Piece>,
         cuts: Vec<(usize, u64)>,
@@ -168,10 +191,14 @@ fn feature() -> impl Strategy<Value = Feature> {
     ])
 }
 
+fn start() -> impl Strategy<Value = Start> {
+    prop::sample::select(vec![Start::Hold, Start::Unlock, Start::Wake])
+}
+
 fn kind() -> impl Strategy<Value = TargetKind> {
     prop_oneof![
         Just(TargetKind::Pause),
-        (0u8..=40).prop_map(|current_a| TargetKind::Run { current_a }),
+        (0u8..=40, start()).prop_map(|(current_a, start)| TargetKind::Run { current_a, start }),
     ]
 }
 
@@ -202,6 +229,19 @@ fn step() -> impl Strategy<Value = Step> {
         2 => (feature(), any::<bool>()).prop_map(|(f, e)| Step::Feature(f, e)),
         1 => any::<u16>().prop_map(Step::GeFlags),
         3 => stream_step(),
+        1 => (any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()).prop_map(
+            |(at_events, late_at, at_before_reply, btn_menu)| Step::FakeMode {
+                at_events,
+                late_at,
+                at_before_reply,
+                btn_menu,
+            }
+        ),
+        1 => (any::<bool>(), any::<bool>())
+            .prop_map(|(asleep, notified)| Step::Boot { asleep, notified }),
+        1 => any::<bool>().prop_map(|long_press| Step::Button { long_press }),
+        1 => Just(Step::SleepByItself),
+        1 => Just(Step::WakeByItself),
     ]
 }
 
@@ -249,6 +289,35 @@ fn apply(h: &mut Harness, step: Step) {
         }
         Step::GeFlags(flags) => h.ctl.ge_flags = flags,
         Step::Stream { pieces, cuts } => deliver_stream(h, &pieces, &cuts),
+        Step::FakeMode {
+            at_events,
+            late_at,
+            at_before_reply,
+            btn_menu,
+        } => {
+            h.ctl.at_events = at_events;
+            h.ctl.late_at = late_at;
+            h.ctl.at_before_reply = at_before_reply;
+            h.ctl.btn_menu = btn_menu;
+        }
+        Step::Boot { asleep, notified } => {
+            let bytes = h.ctl.boot(h.now, asleep);
+            if notified {
+                h.inject(&bytes);
+            }
+        }
+        Step::Button { long_press } => {
+            let bytes = h.ctl.press_button(h.now, long_press);
+            h.inject(&bytes);
+        }
+        Step::SleepByItself => {
+            let bytes = h.ctl.sleep_by_itself(h.now, Cause::Own);
+            h.inject(&bytes);
+        }
+        Step::WakeByItself => {
+            let bytes = h.ctl.wake_by_itself(h.now);
+            h.inject(&bytes);
+        }
     }
 }
 
@@ -267,7 +336,10 @@ fn run_sequence(
         ctl.hb_interval_s = 0;
     }
     let mut h = Harness::new(LinkConfig::default(), ctl);
-    h.core = Some(TargetKind::Run { current_a: 16 });
+    h.core = Some(TargetKind::Run {
+        current_a: 16,
+        start: Start::Unlock,
+    });
     h.start();
     for s in steps {
         apply(&mut h, s);
@@ -281,8 +353,12 @@ fn versions() -> impl Strategy<Value = &'static str> {
     prop::sample::select(vec!["9.0.0.core", "8.2.3.T2", "7.0.0"])
 }
 
+/// Spec "Random operation sequences" (change `m1-charge-control`, task 1.5): at least
+/// 10 000 cases.
+const RANDOM_SEQUENCE_CASES: u32 = 10_000;
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(ProptestConfig::with_cases(RANDOM_SEQUENCE_CASES))]
 
     #[test]
     fn scenario_random_operation_sequences(
@@ -384,7 +460,7 @@ fn scenario_garbage_stream() {
             128..129,
         ),
     )| {
-        let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Run { current_a: 16 }));
+        let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Run { current_a: 16, start: Start::Unlock }));
         let mut total = 0;
         for (bytes, advance_ms) in &chunks {
             h.inject(bytes);

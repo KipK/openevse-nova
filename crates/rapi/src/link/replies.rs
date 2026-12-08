@@ -1,11 +1,12 @@
 //! Inbound frames: replies to the command in flight and asynchronous events.
 use super::ops::{Op, Poll, Step};
-use super::reconcile::is_fault_state;
+use super::reconcile::{is_active, is_fault_state};
 use super::snapshot::observed;
+use super::types::RunOutcome;
 use super::variant::{self, Family};
 use super::{
     BootLockRefusal, FailReason, Fault, FeatureOutcome, InFlight, Link, LinkEvent, Phase, RunState,
-    TargetKind, VoltageCheck, HEARTBEAT_FALLBACK_A, STATE_CHARGING, VFLAG_BOOT_LOCK,
+    TargetKind, VoltageCheck, HEARTBEAT_FALLBACK_A, STATE_BOOT, STATE_CHARGING, VFLAG_BOOT_LOCK,
 };
 use crate::decode::{correlate, Correlation, DecodeError, Event, Inbound, Reply, ReplyKind};
 use crate::typed::{self, BootLock, CurrentResult};
@@ -51,8 +52,14 @@ impl Link {
                 }
             }
             Event::State(at) => {
+                if at.state == STATE_BOOT {
+                    // `Init()` force-sends `$AT 00` at every controller boot, before `$AB`
+                    // and before a delay-timer sleep (v9 `J1772EvseController.cpp` l.1341,
+                    // l.1384, l.1393): the previous boot's `$FS`/`$FE` no longer applies.
+                    self.snapshot.run_command = None;
+                }
                 self.observe_state(at.state);
-                self.snapshot.vflags = observed(at.vflags, self.now_ms);
+                self.observe_vflags(at.vflags);
                 self.observe_capacity(at.current_a);
                 if at.state != STATE_CHARGING {
                     self.boot.charge_elapsed_s = None;
@@ -99,8 +106,9 @@ impl Link {
         match f.op {
             Op::RebootResend(kind) => {
                 self.reboot_resend = None;
-                if let TargetKind::Run { current_a } = kind {
-                    self.current_reply(current_a, reply);
+                match kind {
+                    TargetKind::Run { current_a, .. } => self.current_reply(current_a, reply),
+                    TargetKind::Pause => self.run_command_outcome(run_outcome(ok)),
                 }
             }
             Op::Resync(step) => return self.resync_reply(step, f, reply),
@@ -117,6 +125,7 @@ impl Link {
                     RunState::Run
                 });
                 self.boot.state_since_run_cmd = None;
+                self.run_command_outcome(run_outcome(ok));
             }
             Op::FeatureRead => {
                 if !ok {
@@ -155,10 +164,19 @@ impl Link {
             Op::ClearBootLock => self.boot_lock_reply(reply),
             Op::Poll(poll) => {
                 self.poll_due_ms[poll.index()] = self.now_ms + self.poll_period_ms(poll);
-                if ok && self.poll_reply(poll, &reply.data).is_err() {
+                let parsed = ok && self.poll_reply(poll, &reply.data).is_ok();
+                if ok && !parsed {
                     self.counters.bad_payloads = self.counters.bad_payloads.saturating_add(1);
                 }
-                // `$NK` with seq: final for this period, polled again next period.
+                // `$NK` with seq: final for this period, polled again next period. A `$GS`
+                // is also re-read before a pause (design D3): pace and count its failures.
+                if poll == Poll::Status && self.phase == Phase::Synced {
+                    match (ok, parsed) {
+                        (true, true) => self.state_read_refusals = 0,
+                        (true, false) => self.state_read_failed(),
+                        (false, _) => self.state_read_refused(),
+                    }
+                }
             }
         }
         Ok(())
@@ -293,7 +311,7 @@ impl Link {
         Ok(())
     }
 
-    fn unsupported(&mut self) {
+    pub(super) fn unsupported(&mut self) {
         self.phase = Phase::Unsupported;
         self.finish_feature(FeatureOutcome::Failed);
         self.emit(LinkEvent::Unsupported);
@@ -324,6 +342,11 @@ impl Link {
         let prev = self.observed_state();
         self.snapshot.state = observed(state, now);
         self.boot.state_since_run_cmd = Some(state);
+        if let Some(rc) = self.snapshot.run_command.as_mut() {
+            if rc.outcome != RunOutcome::Pending && is_active(state) {
+                rc.active_after_outcome = true;
+            }
+        }
         if prev == Some(state) {
             return;
         }
@@ -342,6 +365,13 @@ impl Link {
             // Keep the 5 s B/C period (D3) when entering B/C from sleep or a fault.
             let active = now + u64::from(self.cfg.polls.current_range_active_ms);
             self.poll_due_ms[gc] = self.poll_due_ms[gc].min(active);
+        }
+    }
+
+    fn observe_vflags(&mut self, vflags: u16) {
+        self.snapshot.vflags = observed(vflags, self.now_ms);
+        if vflags & VFLAG_BOOT_LOCK != 0 && self.boot.lock_release_done {
+            self.boot.relock_seen = true;
         }
     }
 
@@ -431,11 +461,20 @@ impl Link {
     fn observe_status(&mut self, status: typed::Status) {
         let now = self.now_ms;
         self.observe_state(status.state);
-        self.snapshot.vflags = observed(status.vflags, now);
+        self.observe_vflags(status.vflags);
         self.snapshot.elapsed_s = observed(status.elapsed_s, now);
         self.boot.charge_elapsed_s = (status.state == STATE_CHARGING).then_some(status.elapsed_s);
         if status.vflags & VFLAG_BOOT_LOCK == 0 {
             self.boot.lock_released_seen = true;
         }
+    }
+}
+
+/// Final answer to `$FS`/`$FE`: `$NK` with sequence id is a refusal, never retried (D5).
+fn run_outcome(ok: bool) -> RunOutcome {
+    if ok {
+        RunOutcome::Accepted
+    } else {
+        RunOutcome::Refused
     }
 }

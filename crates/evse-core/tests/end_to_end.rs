@@ -3,9 +3,8 @@
 //!
 //! The fake controller, virtual clock and per-frame invariant checker of the `rapi` link
 //! tests are included by path rather than exported from `rapi`, so no test-only API or
-//! feature leaks into the codec crate. `rapi` is a dev-dependency only: `evse-core` keeps no
-//! runtime dependency (design D1). The snapshot → inputs mapping below is the glue the
-//! firmware will own.
+//! feature leaks into the codec crate. The snapshot → inputs mapping is
+//! `evse_core::charger::resolver_inputs` (change `m1-charge-control`, task 2.2).
 //!
 //! On top of the `rapi-link` invariants, the harness checks every `$SC n V` against the
 //! permitted current of the latest resolution (n × 1000 ≤ `permitted_ma`).
@@ -15,62 +14,36 @@ mod link_support;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use evse_core::constraints::{resolve, ControllerTarget, Inputs, Reading, UserLimit};
+use evse_core::charger::{resolver_inputs, MaxAges};
+use evse_core::constraints::{resolve, ControllerTarget, Inputs, UserLimit};
 use link_support::{FakeController, Harness};
 use proptest::prelude::*;
-use rapi::link::{Health, Link, LinkConfig, LinkEvent, Observed, TargetKind};
+use rapi::link::{Health, Link, LinkConfig, LinkEvent, Start, TargetKind};
 
 const INSTALLER_MAX_MA: u32 = 32_000;
-/// Three `$GC` periods while idle (30 s each): the slowest poll of the value.
-const CURRENT_RANGE_MAX_AGE_MS: u32 = 90_000;
-/// Three `$GS` periods (5 s each).
-const STATE_MAX_AGE_MS: u32 = 15_000;
-
-/// J1772 fault states (`$GS`/`$AT` field 1), as in `rapi::link`.
-fn is_fault_state(state: u8) -> bool {
-    matches!(state, 0x04..=0x11)
-}
-
-fn reading<T, U>(o: &Observed<T>, max_age_ms: u32, f: impl Fn(&T) -> U) -> Reading<U> {
-    Reading {
-        value: f(&o.value),
-        observed_at_ms: o.observed_at_ms,
-        max_age_ms,
-    }
-}
 
 /// Firmware glue: link snapshot and health → resolver inputs.
 fn inputs(link: &Link, now_ms: u64, user: UserLimit) -> Inputs {
-    let s = link.snapshot();
-    let health = link.health();
-    Inputs {
+    let ages = MaxAges::from_link(link.config());
+    resolver_inputs(
+        link.snapshot(),
+        link.health(),
+        ages,
         now_ms,
-        installer_max_ma: INSTALLER_MAX_MA,
-        controller_max_ma: s
-            .controller_max_a
-            .as_ref()
-            .map(|o| reading(o, CURRENT_RANGE_MAX_AGE_MS, |a| u32::from(*a) * 1000)),
-        cable_cap_ma: s.cable_cap_a.as_ref().map(|o| {
-            reading(o, CURRENT_RANGE_MAX_AGE_MS, |a| {
-                a.map(|a| u32::from(a) * 1000)
-            })
-        }),
+        INSTALLER_MAX_MA,
         user,
-        // Comms loss is the controller's heartbeat fallback: only while the link is down.
-        link_up: health != Health::Down,
-        controller_fault: s
-            .state
-            .as_ref()
-            .map(|o| reading(o, STATE_MAX_AGE_MS, |st| is_fault_state(*st))),
-        heartbeat_available: s.heartbeat_available,
-        controller_supported: health != Health::Unsupported,
-        mode_off: false,
-    }
+        false,
+    )
 }
 
 fn target_kind(target: ControllerTarget) -> TargetKind {
     match target {
-        ControllerTarget::Run { current_a } => TargetKind::Run { current_a },
+        // The core's start policy (change `m1-charge-control`, D4) is not modelled here: a
+        // run target may release the boot lock and never resumes a sleeping controller.
+        ControllerTarget::Run { current_a } => TargetKind::Run {
+            current_a,
+            start: Start::Unlock,
+        },
         ControllerTarget::Pause => TargetKind::Pause,
     }
 }
@@ -274,7 +247,7 @@ proptest! {
         prop_assert_eq!(h.link.health(), Health::Up);
         // Settled: the controller follows the resolver's target.
         match h.link.target_in_force().map(|t| t.kind) {
-            Some(TargetKind::Run { current_a }) => {
+            Some(TargetKind::Run { current_a, .. }) => {
                 prop_assert!(h.ctl.capacity_a <= current_a);
                 prop_assert!(u32::from(current_a) * 1000 <= h.core_ceiling_ma.unwrap_or(0));
             }

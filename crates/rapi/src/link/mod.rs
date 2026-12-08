@@ -1,7 +1,10 @@
-//! Sans-IO RAPI link state machine (change `m1-rapi-link-and-constraints`, design D2–D8).
+//! Sans-IO RAPI link state machine (change `m1-rapi-link-and-constraints`, design D2–D8;
+//! amended by change `m1-charge-control`, design D3/D4).
 //!
-//! The runtime feeds received bytes, timer ticks and core targets, writes every frame
-//! returned by [`Link::poll_transmit`] to the UART and drains [`Link::poll_event`]. Time is
+//! The runtime feeds received bytes, timer ticks and core targets, then calls
+//! [`Link::poll_transmit`] and writes the frame it returns to the UART, and drains
+//! [`Link::poll_event`]. The next command is chosen inside `poll_transmit`, so the core can
+//! update its target from the latest snapshot between an input and the next frame. Time is
 //! a monotonic `now_ms` passed in by the caller; a value lower than one already seen is
 //! treated as no elapsed time.
 //!
@@ -16,12 +19,15 @@
 //!   immediate re-send after `$AB` of the target in force (`$SC 6 V` if there is none);
 //! - pulses only while synced, with the heartbeat verified in this controller boot and a
 //!   current-generation target fresher than the target TTL;
-//! - `$SB` last, after heartbeat, voltage and the run target are applied;
+//! - `$SB` last, after heartbeat, voltage and a run target that does not hold the controller
+//!   are applied; `$FE` only for a run target marked wake (D4): the link never resumes on its
+//!   own;
 //! - capacity above the target always corrected, below it never chased (D3);
 //! - a stale target never raises the current: no below-target `$SC`, no `$FE`, and any
 //!   `$SC` it causes is capped at the 6 A comms-loss value;
-//! - no `$FS`/`$FE` while the controller reports a fault state, nor as the re-send after
-//!   a POST-failure `$AB`.
+//! - no `$FS`/`$FE` while the controller reports a fault state or is disabled (0xFF), nor
+//!   as the re-send after a POST-failure `$AB`; no `$FS` on a state reading older than
+//!   `status_ms + reply_timeout_ms` (a `$GS` is read first).
 mod config;
 mod events;
 mod feature;
@@ -37,7 +43,7 @@ pub use events::EVENT_QUEUE_CAP;
 pub use snapshot::{Observed, Snapshot};
 pub use types::{
     BootLockRefusal, CommandKind, Counters, FailReason, Fault, FeatureOutcome, Health, LinkEvent,
-    Rejected, RequestId, Target, TargetKind,
+    Rejected, RequestId, RunCommand, RunOp, RunOutcome, Start, Target, TargetKind,
 };
 pub use variant::{Family, SafetyCheck};
 
@@ -53,11 +59,21 @@ const VFLAG_BOOT_LOCK: u16 = 0x4000;
 const STATE_CHARGING: u8 = 0x03;
 /// J1772 state: sleeping (`$FS`).
 const STATE_SLEEPING: u8 = 0xFE;
+/// State reported by `$AT` at every controller boot (forced by `Init()`), before `$AB`.
+const STATE_BOOT: u8 = 0x00;
+/// J1772 state: disabled (`$FD`). Nova never sends `$FS`/`$FE` to it.
+const STATE_DISABLED: u8 = 0xFF;
+/// Minimum spacing between a failed or refused `$GS` and the next one (spec "Pause only on
+/// a current state reading").
+const STATE_READ_RETRY_MS: u64 = 1000;
+/// Consecutive `$GS` refusals (`$NK` with sequence id) that mark the controller unsupported.
+const STATE_READ_REFUSALS_FOR_UNSUPPORTED: u8 = 3;
 /// The only heartbeat fallback current Nova configures (spec section 21.5).
 const HEARTBEAT_FALLBACK_A: u8 = 6;
 /// Post-reboot re-send when Nova has no run target it can vouch for or apply (design D8).
 const COMMS_LOSS: TargetKind = TargetKind::Run {
     current_a: HEARTBEAT_FALLBACK_A,
+    start: Start::Hold,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +135,10 @@ struct BootState {
     lock_released_seen: bool,
     /// `$SB` accepted in this generation.
     lock_release_done: bool,
+    /// A reading received after `$SB` was accepted shows the lock again: the controller
+    /// rebooted unseen (lost `$AB`). Readings arrive in wire order, so such a reading left
+    /// the controller after `$SB` was processed. `$FE` waits for the resync.
+    relock_seen: bool,
     /// `$SB` refused with `$OK 1`; cleared by a `$GS` without fault.
     lock_release_refused: bool,
     /// `$SB` rejected with `$NK`: not compiled in.
@@ -135,7 +155,6 @@ pub struct Link {
     now_ms: u64,
     next_seq: SeqId,
     in_flight: Option<InFlight>,
-    tx: Option<Frame>,
     events: EventQueue,
     counters: Counters,
     phase: Phase,
@@ -159,6 +178,10 @@ pub struct Link {
     unplugged_max_a: Option<u8>,
     feature: Option<FeatureRequest>,
     next_request_id: u32,
+    /// No `$GS` before this time: the last one failed or was refused (design D3).
+    state_read_retry_at_ms: u64,
+    /// Consecutive `$GS` polls answered `$NK` with sequence id.
+    state_read_refusals: u8,
 }
 
 impl Link {
@@ -171,7 +194,6 @@ impl Link {
             now_ms: 0,
             next_seq: SeqId::FIRST,
             in_flight: None,
-            tx: None,
             events: EventQueue::default(),
             counters: Counters::default(),
             phase: Phase::Resync(Step::Gv),
@@ -190,6 +212,8 @@ impl Link {
             unplugged_max_a: None,
             feature: None,
             next_request_id: 0,
+            state_read_retry_at_ms: 0,
+            state_read_refusals: 0,
         }
     }
 
@@ -208,18 +232,18 @@ impl Link {
             self.handle_inbound(decoded);
         }
         self.check_timers();
-        self.schedule();
     }
 
     /// Call at [`Link::next_deadline_ms`] (or any time).
     pub fn handle_tick(&mut self, now_ms: u64) {
         self.advance_clock(now_ms);
         self.check_timers();
-        self.schedule();
     }
 
     /// Set the desired controller state. Ignored (and counted) unless the link is synced
-    /// and `target.generation` is the current sync generation (design D3).
+    /// and `target.generation` is the current sync generation (design D3). Only the target
+    /// in force when the next frame is taken counts (spec "Next command is chosen when the
+    /// frame is taken").
     pub fn set_target(&mut self, now_ms: u64, target: Target) {
         self.advance_clock(now_ms);
         let target = normalize(target);
@@ -240,12 +264,17 @@ impl Link {
             self.counters.ignored_targets = self.counters.ignored_targets.saturating_add(1);
         }
         self.check_timers();
-        self.schedule();
     }
 
-    /// The next frame to write to the UART, if any. At most one is outstanding.
-    pub fn poll_transmit(&mut self) -> Option<Frame> {
-        self.tx.take()
+    /// The next frame to write to the UART, if any; write it at once. At most one command
+    /// is outstanding. The command is chosen here, from the target in force and the
+    /// controller state at `now_ms`, and its reply timer starts now (change
+    /// `m1-charge-control`, design D3): a target set after an input and before this call
+    /// replaces anything derived from the previous one.
+    pub fn poll_transmit(&mut self, now_ms: u64) -> Option<Frame> {
+        self.advance_clock(now_ms);
+        self.check_timers();
+        self.schedule()
     }
 
     pub fn poll_event(&mut self) -> Option<LinkEvent> {
@@ -263,6 +292,10 @@ impl Link {
             consider(f.sent_at_ms + u64::from(self.cfg.reply_timeout_ms));
             return deadline;
         }
+        if self.pick().is_some() {
+            // A frame is ready: the runtime must call `poll_transmit` now.
+            consider(self.now_ms);
+        }
         match self.phase {
             Phase::Down => consider(self.next_probe_ms),
             Phase::Synced => {
@@ -276,8 +309,12 @@ impl Link {
                         consider(last + self.cfg.pulse_period_ms());
                     }
                 }
-                if let Some(&due) = self.poll_due_ms.iter().min() {
+                if let Some(due) = Poll::ALL.into_iter().map(|p| self.poll_ready_at(p)).min() {
                     consider(due);
+                }
+                if self.state_read_retry_at_ms > self.now_ms {
+                    // A pause waiting for its `$GS` re-read.
+                    consider(self.state_read_retry_at_ms);
                 }
             }
             Phase::Resync(_) | Phase::Unsupported => {}
@@ -323,7 +360,6 @@ impl Link {
         if let Some(f) = self.in_flight {
             if self.now_ms >= f.sent_at_ms + u64::from(self.cfg.reply_timeout_ms) {
                 self.in_flight = None;
-                self.tx = None;
                 self.attempt_failed(f, FailReason::Timeout);
             }
         }
@@ -336,8 +372,13 @@ impl Link {
     /// Timeout or bare `$NK` (design D5). The scheduler picks again; nothing is re-sent
     /// from the failed frame.
     fn attempt_failed(&mut self, f: InFlight, reason: FailReason) {
-        if let Op::FeatureWrite(..) = f.op {
-            self.feature_written();
+        match f.op {
+            Op::FeatureWrite(..) => self.feature_written(),
+            Op::Sleep | Op::Enable | Op::RebootResend(TargetKind::Pause) => {
+                self.run_command_outcome(RunOutcome::Unconfirmed);
+            }
+            Op::Poll(Poll::Status) => self.state_read_failed(),
+            _ => {}
         }
         if self.phase == Phase::Down {
             self.next_probe_ms = f.sent_at_ms + u64::from(self.cfg.probe_period_ms);
@@ -369,7 +410,6 @@ impl Link {
     /// postcode reports a POST failure.
     fn controller_rebooted(&mut self, lost_notice: bool, post_failed: bool) {
         if let Some(f) = self.in_flight.take() {
-            self.tx = None;
             self.emit(LinkEvent::CommandFailed {
                 command: f.op.kind(),
                 reason: FailReason::ControllerRebooted,
@@ -387,8 +427,9 @@ impl Link {
         // maybe) is unknown until the resync reads `$GS`, which then applies `$FS`.
         // `$SC 6 V` instead: it never clears a fault.
         self.reboot_resend = Some(match self.target.map(|t| t.kind) {
-            Some(TargetKind::Run { current_a }) if !vouched => TargetKind::Run {
+            Some(TargetKind::Run { current_a, start }) if !vouched => TargetKind::Run {
                 current_a: current_a.min(HEARTBEAT_FALLBACK_A),
+                start,
             },
             Some(TargetKind::Pause) if post_failed || lost_notice => COMMS_LOSS,
             Some(kind) => kind,
@@ -397,6 +438,8 @@ impl Link {
             None => COMMS_LOSS,
         });
         self.reset_boot();
+        // A new controller boot: the previous boot's `$FS`/`$FE` says nothing about it.
+        self.snapshot.run_command = None;
         self.finish_feature(FeatureOutcome::Failed);
         self.phase = Phase::Resync(Step::Gv);
     }
@@ -425,6 +468,7 @@ impl Link {
         self.boot.run_applied = None;
         self.boot.lock_release_done = false;
         self.boot.lock_release_refused = false;
+        self.state_read_refusals = 0;
         // Requests belong to one generation; resyncs are preceded by a cancel anyway.
         self.finish_feature(FeatureOutcome::Failed);
         for poll in Poll::ALL {
@@ -479,27 +523,28 @@ impl Link {
         self.boot.heartbeat_available && self.current_target().is_some() && self.target_fresh()
     }
 
-    fn schedule(&mut self) {
+    /// Take the next command, if any (only from `poll_transmit`: the frame must be sent).
+    #[must_use]
+    fn schedule(&mut self) -> Option<Frame> {
         if self.in_flight.is_some() {
-            return;
+            return None;
         }
-        let Some(op) = self.pick() else {
-            return;
-        };
+        let op = self.pick()?;
         let seq = self.next_seq;
         self.next_seq = seq.next();
         match encode(&op.command(&self.cfg), seq) {
             Ok(frame) => {
                 self.control_sent(op);
-                self.tx = Some(frame);
                 self.in_flight = Some(InFlight {
                     op,
                     seq,
                     sent_at_ms: self.now_ms,
                 });
+                Some(frame)
             }
             Err(_) => {
                 self.counters.encode_errors = self.counters.encode_errors.saturating_add(1);
+                None
             }
         }
     }
@@ -561,11 +606,15 @@ impl Link {
         self.due_poll().map(Op::Poll)
     }
 
-    /// Spec "Boot lock is released last".
+    /// Spec "Boot lock is released last": never for a held run target (design D4), since
+    /// releasing the lock of a controller rebooted while stopped would start a charge.
     fn boot_lock_release_due(&self) -> bool {
-        let Some(TargetKind::Run { current_a }) = self.current_target() else {
+        let Some(TargetKind::Run { current_a, start }) = self.current_target() else {
             return false;
         };
+        if start == Start::Hold {
+            return false;
+        }
         let locked = self
             .snapshot
             .vflags
@@ -587,15 +636,55 @@ impl Link {
     fn due_poll(&self) -> Option<Poll> {
         Poll::ALL
             .into_iter()
-            .filter(|p| self.poll_due_ms[p.index()] <= self.now_ms)
-            .min_by_key(|p| self.poll_due_ms[p.index()])
+            .filter(|p| self.poll_ready_at(*p) <= self.now_ms)
+            .min_by_key(|p| self.poll_ready_at(*p))
+    }
+
+    /// A poll's due time; a `$GS` also waits for the retry spacing after a failed one.
+    fn poll_ready_at(&self, poll: Poll) -> u64 {
+        let due = self.poll_due_ms[poll.index()];
+        match poll {
+            Poll::Status => due.max(self.state_read_retry_at_ms),
+            _ => due,
+        }
+    }
+
+    /// A `$GS` poll timed out, got a bare `$NK` or an unreadable payload.
+    fn state_read_failed(&mut self) {
+        self.state_read_retry_at_ms = self.now_ms + STATE_READ_RETRY_MS;
+    }
+
+    /// A `$GS` poll answered `$NK` with sequence id. Without this limit a controller that
+    /// keeps refusing `$GS` would never go down, and a pause would wait forever (design D3).
+    fn state_read_refused(&mut self) {
+        self.state_read_failed();
+        self.state_read_refusals = self.state_read_refusals.saturating_add(1);
+        if self.state_read_refusals >= STATE_READ_REFUSALS_FOR_UNSUPPORTED {
+            self.unsupported();
+        }
+    }
+
+    fn run_command_sent(&mut self, op: RunOp) {
+        self.snapshot.run_command = Some(RunCommand {
+            op,
+            sent_at_ms: self.now_ms,
+            outcome: RunOutcome::Pending,
+            active_after_outcome: false,
+        });
+    }
+
+    fn run_command_outcome(&mut self, outcome: RunOutcome) {
+        if let Some(rc) = self.snapshot.run_command.as_mut() {
+            rc.outcome = outcome;
+            rc.active_after_outcome = false;
+        }
     }
 }
 
 fn normalize(target: Target) -> Target {
     match target.kind {
         // `$SC` refuses < 6 A; pausing is the safe reading of a sub-minimum run.
-        TargetKind::Run { current_a } if current_a < 6 => Target {
+        TargetKind::Run { current_a, .. } if current_a < 6 => Target {
             kind: TargetKind::Pause,
             ..target
         },
@@ -611,21 +700,27 @@ mod tests {
     fn time_step_backwards_triggers_no_timeout() {
         let mut link = Link::new(LinkConfig::default());
         link.handle_tick(5000);
-        assert!(link.poll_transmit().is_some(), "GV sent at 5000");
+        assert!(link.poll_transmit(5000).is_some(), "GV sent at 5000");
         link.handle_tick(1000);
         link.handle_tick(6999);
-        assert!(link.poll_transmit().is_none());
+        assert!(link.poll_transmit(6999).is_none());
         assert_eq!(link.consecutive_failures, 0);
         link.handle_tick(7000);
         assert_eq!(link.consecutive_failures, 1);
-        assert!(link.poll_transmit().is_some(), "GV re-sent after timeout");
+        assert!(
+            link.poll_transmit(7000).is_some(),
+            "GV re-sent after timeout"
+        );
     }
 
     #[test]
     fn sub_minimum_run_target_is_a_pause() {
         let t = normalize(Target {
             generation: 1,
-            kind: TargetKind::Run { current_a: 5 },
+            kind: TargetKind::Run {
+                current_a: 5,
+                start: Start::Wake,
+            },
         });
         assert_eq!(t.kind, TargetKind::Pause);
     }
