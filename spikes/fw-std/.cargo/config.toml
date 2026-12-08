@@ -1,0 +1,25 @@
+[build]
+target = "xtensa-esp32-espidf"
+
+[target.xtensa-esp32-espidf]
+linker = "ldproxy"
+runner = "espflash flash --monitor"
+rustflags = ["--cfg", "espidf_time64"]
+
+[target.xtensa-esp32s3-espidf]
+linker = "ldproxy"
+runner = "espflash flash --monitor"
+rustflags = ["--cfg", "espidf_time64"]
+
+[unstable]
+build-std = ["std", "panic_abort"]
+
+[env]
+# Default chip is the hardware target. build.sh overrides MCU for the esp32s3 (L2 emulation) build.
+MCU = "esp32"
+# Pinned ESP-IDF (design D6: v5.5.x). Tools and the IDF clone live in ./.embuild (gitignored).
+ESP_IDF_VERSION = "v5.5.6"
+ESP_IDF_TOOLS_INSTALL_DIR = "workspace"
+# Component manager downloads espressif/mdns (version pinned in Cargo.toml metadata).
+# Needed so the `cc` crate does not inject host flags into the Xtensa C build.
+CRATE_CC_NO_DEFAULTS = "1"

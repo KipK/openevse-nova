@@ -1,0 +1,2 @@
+# ESP32-S3, L2 emulation build (esp-emu). Console stays on UART0; RAPI on UART1 (GPIO17/18).
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y

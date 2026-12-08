@@ -1,0 +1,9 @@
+/target*/
+/.embuild/
+/managed_components/
+/sdkconfig
+/sdkconfig.old
+/dist/
+/sdkconfig.*-tls
+/sdkconfig.*-notls
+/sdkconfig.defaults.partition

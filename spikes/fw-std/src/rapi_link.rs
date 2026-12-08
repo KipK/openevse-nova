@@ -1,0 +1,195 @@
+//! UART1 RAPI round-trip: `$GV`, `$GS`, `$GG` (read commands only), using `crates/rapi`.
+//! Every raw byte run is logged in the golden-capture shape `<ms> <TX|RX> <escaped bytes>`.
+use crate::{diag, state};
+use esp_idf_svc::hal::delay::TickType;
+use esp_idf_svc::hal::gpio::{AnyIOPin, Pins};
+use esp_idf_svc::hal::uart::{config::Config, UartDriver, UART1};
+use esp_idf_svc::hal::units::Hertz;
+use log::{info, warn};
+use rapi::{
+    correlate, decode, encode, typed, Command, Correlation, Inbound, LineReader, ReplyKind, SeqId,
+};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+const REPLY_TIMEOUT: Duration = Duration::from_millis(1500);
+const CYCLE: Duration = Duration::from_secs(3);
+const RAW_CAP: usize = 128;
+
+/// ESP32 (openevse_wifi_v1): upstream RAPI wiring is GPIO1 TX / GPIO3 RX (RAPI_PORT=Serial);
+/// the spike moves it onto the UART1 peripheral via the GPIO matrix.
+/// ESP32-S3 (esp-emu L2): free pins 17/18; the emulator bridges UART1 regardless of pins.
+#[cfg(esp32)]
+fn rapi_pins(pins: Pins) -> (AnyIOPin<'static>, AnyIOPin<'static>) {
+    (
+        pins.gpio1.degrade_input_output(),
+        pins.gpio3.degrade_input_output(),
+    )
+}
+#[cfg(not(esp32))]
+fn rapi_pins(pins: Pins) -> (AnyIOPin<'static>, AnyIOPin<'static>) {
+    (
+        pins.gpio17.degrade_input_output(),
+        pins.gpio18.degrade_input_output(),
+    )
+}
+
+fn escape(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() + 8);
+    for &b in bytes {
+        match b {
+            b'\r' => s.push_str("\\r"),
+            b'\n' => s.push_str("\\n"),
+            b'\\' => s.push_str("\\\\"),
+            0x20..=0x7e => s.push(b as char),
+            _ => s.push_str(&format!("\\x{b:02x}")),
+        }
+    }
+    s
+}
+
+fn log_raw(dir: &str, bytes: &[u8]) {
+    info!(target: "rapi", "{} {} {}", diag::uptime_ms(), dir, escape(bytes));
+}
+
+pub fn spawn(uart1: UART1<'static>, pins: Pins) -> anyhow::Result<()> {
+    let (tx, rx) = rapi_pins(pins);
+    let uart = UartDriver::new(
+        uart1,
+        tx,
+        rx,
+        Option::<AnyIOPin>::None,
+        Option::<AnyIOPin>::None,
+        &Config::new().baudrate(Hertz(115_200)),
+    )?;
+    std::thread::Builder::new()
+        .name("rapi".into())
+        .stack_size(6144)
+        .spawn(move || run(uart))?;
+    Ok(())
+}
+
+struct Pending {
+    seq: SeqId,
+    cmd: Command,
+    sent: Instant,
+}
+
+fn run(uart: UartDriver<'static>) {
+    let mut reader = LineReader::new();
+    let mut seq = SeqId::FIRST;
+    let cycle = [Command::GetVersion, Command::GetState, Command::GetMeter];
+    let mut next_cmd = 0usize;
+    let mut pending: Option<Pending> = None;
+    let mut last_cycle = Instant::now() - CYCLE;
+    let mut raw: heapless::Vec<u8, RAW_CAP> = heapless::Vec::new();
+    let mut last_stack_log = Instant::now();
+
+    loop {
+        // Send the next read command when idle.
+        if pending.is_none() && last_cycle.elapsed() >= CYCLE {
+            let cmd = cycle[next_cmd % cycle.len()].clone();
+            next_cmd += 1;
+            last_cycle = Instant::now();
+            match encode(&cmd, seq) {
+                Ok(frame) => {
+                    log_raw("TX", frame.as_bytes());
+                    if let Err(e) = uart.write(frame.as_bytes()) {
+                        warn!("rapi: uart write failed: {e:?}");
+                    } else {
+                        pending = Some(Pending {
+                            seq,
+                            cmd,
+                            sent: Instant::now(),
+                        });
+                        seq = seq.next();
+                    }
+                }
+                Err(e) => warn!("rapi: encode {cmd:?}: {e:?}"),
+            }
+        }
+        if let Some(p) = &pending {
+            if p.sent.elapsed() >= REPLY_TIMEOUT {
+                warn!("rapi: timeout waiting for {:?} seq={}", p.cmd, p.seq.get());
+                pending = None;
+            }
+        }
+
+        let mut buf = [0u8; 32];
+        let n = match uart.read(&mut buf, TickType::new_millis(50).ticks()) {
+            Ok(n) => n,
+            Err(e) => {
+                warn!("rapi: uart read failed: {e:?}");
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+        };
+        for &b in &buf[..n] {
+            // Raw capture: flush a run at every line terminator (junk like the boot "0" included).
+            if !(raw.is_empty() && b == b'\n') {
+                if raw.push(b).is_err() {
+                    log_raw("RX", &raw);
+                    raw.clear();
+                    let _ = raw.push(b);
+                }
+                if b == b'\r' || b == b'\n' {
+                    log_raw("RX", &raw);
+                    raw.clear();
+                }
+            }
+            if let Some(line) = reader.push(b) {
+                handle_line(line, &mut pending);
+            }
+        }
+        if last_stack_log.elapsed() >= Duration::from_secs(30) {
+            last_stack_log = Instant::now();
+            diag::log_stack("rapi");
+        }
+    }
+}
+
+fn handle_line(line: &[u8], pending: &mut Option<Pending>) {
+    state::RAPI_RX_LINES.fetch_add(1, Ordering::Relaxed);
+    let inbound = match decode(line) {
+        Ok(i) => i,
+        Err(e) => {
+            warn!("rapi: decode error {e:?}");
+            return;
+        }
+    };
+    match inbound {
+        Inbound::Reply(reply) => {
+            let Some(p) = pending.as_ref() else {
+                warn!("rapi: unsolicited reply {reply:?}");
+                return;
+            };
+            match correlate(p.seq, &reply) {
+                Correlation::Matched => {
+                    if reply.kind == ReplyKind::Ok {
+                        report(&p.cmd, reply.data.as_str());
+                    } else {
+                        warn!("rapi: {:?} rejected ($NK)", p.cmd);
+                    }
+                    *pending = None;
+                }
+                Correlation::ControllerChecksumError => {
+                    warn!("rapi: controller checksum error for {:?}", p.cmd);
+                    *pending = None;
+                }
+                Correlation::Stale => warn!("rapi: stale reply discarded"),
+            }
+        }
+        Inbound::Event(ev) => info!("rapi: event {ev:?}"),
+        Inbound::Corrupt => warn!("rapi: corrupt frame (bad checksum)"),
+        Inbound::Unchecked => warn!("rapi: frame without checksum"),
+    }
+}
+
+fn report(cmd: &Command, data: &str) {
+    match cmd {
+        Command::GetVersion => info!("rapi: version {:?}", typed::version(data)),
+        Command::GetState => info!("rapi: status {:?}", typed::status(data)),
+        Command::GetMeter => info!("rapi: meter {:?}", typed::meter(data)),
+        other => info!("rapi: {other:?} -> {data}"),
+    }
+}

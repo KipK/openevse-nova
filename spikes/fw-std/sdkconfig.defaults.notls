@@ -1,0 +1,6 @@
+# Layered on top of sdkconfig.defaults by build.sh when building with --no-default-features:
+# drop every TLS consumer so the linker can discard mbedtls TLS and the CA bundle.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=n
+CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=n
+CONFIG_MQTT_TRANSPORT_SSL=n
+CONFIG_MQTT_TRANSPORT_WEBSOCKET_SECURE=n

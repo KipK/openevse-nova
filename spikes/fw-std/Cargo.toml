@@ -1,0 +1,43 @@
+[package]
+name = "fw-std"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "M0 runtime spike: ESP-IDF std (esp-idf-svc) variant of the D6 feature list. Disposable."
+
+# Own workspace: the spike never joins the host workspace (design D1).
+[workspace]
+
+[features]
+default = ["tls"]
+# HTTPS GET with the ESP-IDF certificate bundle (D6). Also build with
+# `--no-default-features` plus sdkconfig.defaults.notls to measure the size without TLS.
+tls = []
+# Deliberately failing image: panics before mark-valid so the bootloader must roll back (D6 OTA test).
+fail-boot = []
+
+[dependencies]
+esp-idf-svc = { version = "=0.54.2", features = ["experimental"] }
+embedded-svc = "=0.29.0"
+log = "=0.4.35"
+anyhow = "=1.0.105"
+rapi = { path = "../../crates/rapi" }
+heapless = "=0.8.0"
+
+[build-dependencies]
+embuild = "=0.33.7"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+debug = false
+strip = false
+panic = "abort"
+
+[profile.dev]
+opt-level = "s"
+debug = true
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/mdns", version = "==1.15.1" }

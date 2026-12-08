@@ -32,7 +32,7 @@
 
 - [x] 4.0 Copy upstream `min_spiffs.csv` and `openevse_16mb.csv` unchanged into `partitions/`; verify a checksum diff against `../openevse_esp32_firmware` is identical
 - [ ] 4.1 Build `spikes/fw-nostd` (esp-hal + esp-radio + Embassy, pinned versions) with the D6 feature list for `xtensa-esp32`; verify it compiles and report app image size
-- [ ] 4.2 Build `spikes/fw-std` (esp-idf-svc, pinned ESP-IDF 5.5) with the same feature list; verify it compiles and report app image size
+- [x] 4.2 Build `spikes/fw-std` (esp-idf-svc, pinned ESP-IDF 5.5) with the same feature list; verify it compiles and report app image size
 - [ ] 4.3 Run both spikes on esp-emu (ESP32-S3 build) with HTTP via `hostfwd` and MQTT via the host gateway; verify HTTP + WS + MQTT respond [L2]
 - [ ] 4.4 Prove the chain esp-emu UART1 ↔ relay ↔ OpenEVSE_Emulator: `$GV`/`$GS` round-trip from each spike; verify with an automated pytest smoke script [L2]
 - [ ] 4.5 Attempt the same on esp-emu classic ESP32 model; verify outcome (works / fails + reason) is recorded in the emulation addendum [L2]

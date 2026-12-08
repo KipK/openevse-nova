@@ -23,3 +23,24 @@ toolchain from the root `rust-toolchain.toml` and never needs Xtensa.
 
 Known risk (design): the Xtensa fork had ICE/miscompile bugs in 2026 — do not bump the version
 without re-running the spikes and L3 smoke checks.
+
+## fw-std (ESP-IDF std spike)
+
+| Component | Version |
+|---|---|
+| ESP-IDF | v5.5.6 (`ESP_IDF_VERSION` in `fw-std/.cargo/config.toml`) |
+| esp-idf-svc / esp-idf-hal / esp-idf-sys | =0.54.2 / 0.48.0 / 0.39.0 (exact in `Cargo.lock`) |
+| embuild (build dep) | =0.33.7 |
+| ESP-IDF xtensa-esp-elf GCC (installed by embuild, used for the IDF C build) | esp-14.2.0_20260121 |
+| cmake / ninja (installed by embuild, none needed on PATH) | 3.30.2 / 1.12.1 |
+| espressif/mdns managed component | 1.15.1 (pinned in `fw-std/Cargo.toml`) |
+
+Extra tools: none beyond the table at the top (`ldproxy`, `espflash`). ESP-IDF tools and the IDF clone
+live in `spikes/fw-std/.embuild/` (`ESP_IDF_TOOLS_INSTALL_DIR=workspace`, about 4.5 GB, gitignored).
+The first build clones IDF with submodules and installs its Python env and tools (~4 min on top of
+the compile); later builds are incremental. Needs network for the IDF clone and the component registry.
+`idf_tools.py` refuses to run inside a Python venv, so `fw-std/build.sh` strips venv dirs from `PATH`.
+
+Build: `cd spikes/fw-std && . ~/export-esp.sh && ./build.sh <esp32|esp32s3> <tls|notls>`
+(output `dist/fw-std-<chip>-<tls|notls>.bin`, per-variant `target/<chip>-<tls|notls>/`).
+Credentials are build-time env only: `NOVA_WIFI_SSID`, `NOVA_WIFI_PSK`, `NOVA_MQTT_HOST`, `NOVA_TLS_URL`.

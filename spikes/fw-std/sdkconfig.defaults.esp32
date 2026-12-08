@@ -1,0 +1,10 @@
+# Classic ESP32, openevse_wifi_v1 (hardware target, no PSRAM).
+# Upstream wires the RAPI link to GPIO1 (TX) / GPIO3 (RX) = the UART0 pins (RAPI_PORT=Serial).
+# The spike drives those pins from the UART1 peripheral (GPIO matrix), so the ESP-IDF console
+# (UART0 peripheral) is remapped to GPIO16 TX only, the same pin upstream uses for its debug
+# port (TX1=16). ESP-IDF custom console only allows UART0/UART1, hence UART0 remapped.
+CONFIG_ESP_CONSOLE_UART_CUSTOM=y
+CONFIG_ESP_CONSOLE_UART_CUSTOM_NUM_0=y
+CONFIG_ESP_CONSOLE_UART_TX_GPIO=16
+CONFIG_ESP_CONSOLE_UART_RX_GPIO=-1
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
