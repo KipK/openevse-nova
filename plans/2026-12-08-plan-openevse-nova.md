@@ -83,6 +83,12 @@ Objectif : lever les risques techniques avant d'écrire du fonctionnel.
    - **Décisions propriétaire (2026-12-08, changes `m1-config` / `m1-api-v1`)** : borne neuve sans charge tant que le max installateur n'est pas réglé ; horloge par SNTP seul en M1 ; accès utilisateur ouvert sur le LAN (PIN utilisateur optionnel peut-être plus tard) ; premier PIN installateur au premier venu sur une borne non configurée (code affiché sur le LCD gardé comme option pour M4).
    - **Décision propriétaire (2026-12-08, noms d'hôte, `m1-api-v1` D9 / `m1-config` D3)** : le nom donné par la box (`nova.lan`, `nova.fritz.box`, `nova.home`) était refusé en 403. Ajouts : (1) Nova lit le domaine du bail DHCP (option 15) et accepte `<hostname>.<domaine>`, en suivant le bail (renouvellement, changement, perte) ; un domaine à un seul label n'est accepté que s'il vaut `lan`, `home`, `internal`, `localdomain` ou `corp` (un serveur DHCP qui distribuerait `com` ne doit pas rendre `<hostname>.com` acceptable) ; (2) jusqu'à 4 noms supplémentaires exacts saisis par l'installateur (≤ 64 octets, pas d'IP, ni `localhost`, ni `.local`), stockés dans l'enregistrement système, appliqués au redémarrage. Origin accepte `http://` ou `https://` (reverse proxy TLS) sur les mêmes noms, WebSocket compris.
 8. ☐ **Web UI v1** (Svelte 5, mobile-first, budget < 100 Ko gzip, FR et EN) : écran « Charge » uniquement (voir §UI).
+   - **Décisions propriétaire (2026-12-08, UI)** :
+     - UI légère pour tenir dans le flash : framework CSS léger seulement s'il se justifie, sinon CSS maison, bien organisé (tokens, composants).
+     - Design moderne et agréable ; thème jour/nuit ; mobile-first, mais adapté au desktop.
+     - Textes entièrement localisables par fichiers JSON (un par langue) ; aucun texte en dur dans les composants.
+     - **Maquettes d'abord** : un agent UX propose des maquettes, validées par le propriétaire avant tout développement de l'UI.
+     - Étape ultérieure (après le plan M1–M5) : charger une langue au choix depuis le dépôt GitHub, à la référence (commit) de la build, au lieu de compiler toutes les langues dans le firmware. Le format JSON et le chargeur de l'UI doivent le permettre dès la v1.
 9. ☐ Scénarios L2 1 à 7 automatisés (addendum §4).
 10. ☐ **Suites de la revue sécurité du codec M0** (2026-12-08) :
     - commandes installateur : remplacer la feature cargo `installer` par un type `InstallerCommand` encodable uniquement avec un jeton émis par le module d'authentification (la feature ne doit jamais être activée dans le firmware avant ça) ;
@@ -206,7 +212,7 @@ La maquette fournie est un dashboard générique de wallbox (logo « MRS »). El
 Réglages = Utilisateur | 🔒 Installateur | Système/Diagnostic
 ```
 
-☐ Action UI : passer de ce wireframe à une maquette HTML cliquable (Svelte), à valider sur téléphone avant M1-8.
+☐ Action UI : passer de ce wireframe à des maquettes HTML (agent UX, jour/nuit, téléphone et desktop), à valider par le propriétaire avant M1-8.
 
 ---
 
