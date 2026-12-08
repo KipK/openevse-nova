@@ -1,7 +1,7 @@
 # fw-std (disposable M0 spike)
 
 ESP-IDF v5.5.6 + esp-idf-svc 0.54.2 implementation of the D6 feature list. See `../TOOLCHAIN.md`.
-Build with `./build.sh <esp32|esp32s3> <tls|notls> [--features fail-boot]`.
+Build with `./build.sh <esp32|esp32s3> <tls|notls> [--features fail-boot]`. Besides the app image `dist/fw-std-<chip>-<tls>.bin` it writes a merged full flash image `dist/fw-std-<chip>-<tls>.merged.bin` (bootloader + partition table + app) for esp-emu (L2).
 
 - HTTP: `GET /` status page, `POST /prov` (ssid=..&psk=.. stored in NVS, reboots), `POST /ota` (body = http(s) URL), WebSocket echo `/ws`.
 - MQTT (no TLS) to `NOVA_MQTT_HOST:1883`: subscribes `nova/spike/cmd/#` (`.../ota` payload = URL), echoes to `nova/spike/echo`, publishes `nova/spike/status` every 10 s.

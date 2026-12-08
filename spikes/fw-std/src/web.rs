@@ -100,6 +100,7 @@ pub fn start(nvs: creds::SharedNvs) -> Result<EspHttpServer<'static>> {
                 return Ok(());
             }
             let (frame_type, len) = ws.recv(&mut [])?;
+            info!("ws: frame {frame_type:?} len={len}");
             if len > MAX_BODY {
                 warn!("ws: frame of {len} bytes refused");
                 ws.send(FrameType::Close, &[])?;
@@ -108,6 +109,7 @@ pub fn start(nvs: creds::SharedNvs) -> Result<EspHttpServer<'static>> {
             let mut buf = [0u8; MAX_BODY + 1];
             ws.recv(&mut buf[..len])?;
             ws.send(frame_type, &buf[..len])?;
+            info!("ws: echoed {len} bytes");
             Ok(())
         },
     )?;

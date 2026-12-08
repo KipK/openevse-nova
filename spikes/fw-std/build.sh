@@ -25,3 +25,8 @@ mkdir -p dist
 elf=$CARGO_TARGET_DIR/xtensa-$chip-espidf/release/fw-std
 espflash save-image --chip "$chip" --flash-size 4mb --partition-table "$part" "$elf" "dist/fw-std-$chip-$tls.bin"
 ls -l "dist/fw-std-$chip-$tls.bin"
+# Full flash image (bootloader + partition table + app) for esp-emu, built with the IDF bootloader of this build.
+rel=$CARGO_TARGET_DIR/xtensa-$chip-espidf/release
+espflash save-image --chip "$chip" --flash-size 4mb --partition-table "$part" --bootloader "$rel/bootloader.bin" \
+  --merge "$elf" "dist/fw-std-$chip-$tls.merged.bin"
+ls -l "dist/fw-std-$chip-$tls.merged.bin"

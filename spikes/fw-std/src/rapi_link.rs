@@ -118,6 +118,8 @@ fn run(uart: UartDriver<'static>) {
         let mut buf = [0u8; 32];
         let n = match uart.read(&mut buf, TickType::new_millis(50).ticks()) {
             Ok(n) => n,
+            // esp-idf-hal reports "no byte within the timeout" as an error: not a failure.
+            Err(e) if e.code() == esp_idf_svc::sys::ESP_ERR_TIMEOUT as i32 => 0,
             Err(e) => {
                 warn!("rapi: uart read failed: {e:?}");
                 std::thread::sleep(Duration::from_millis(100));
