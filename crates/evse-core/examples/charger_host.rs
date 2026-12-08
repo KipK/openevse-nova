@@ -5,9 +5,10 @@
 //! The example listens on TCP for the relay's ESP side, drives the charger with a wall
 //! clock and plays a fixed script through user commands, the simulator HTTP API and the
 //! relay control port. Every frame and event is printed with its time; every frame is
-//! checked as it is sent (no `$SC n V` above the permitted current, no forbidden command,
-//! no `$FE`/`$SB` while Off), and each step checks its expected outcome. Any failed check
-//! makes the exit code non-zero.
+//! checked as it is sent (no `$SC n V` above the user limit handed in and the installer
+//! maximum, not the core's own `permitted_ma`; no forbidden command; no `$FE`/`$SB` while
+//! Off), and each step checks its expected outcome. Any failed check makes the exit code
+//! non-zero.
 //!
 //! With `--augment` (relay `--augment`: heartbeat, `$SV`, `$SB`, `$FF` emulated):
 //! 1. resync, EV plugged, charge at 16 A (`$SB` after the 60 s minimum off time from
@@ -17,13 +18,16 @@
 //! 3. limit 10000 mA → `$SC 10 V`;
 //! 4. `$AN 0` (button owned through `$FF B 0`) → `$FS`; a press inside the window is
 //!    refused (`ResumeRefusedTooSoon`), one after it → `$FE`;
-//! 5. relay `reboot lock` → resync and `$SB`, no `$FS`/`$FE`;
+//! 5. relay `reboot lock` mid-charge → resync, `$SB` 60 s after the reboot (D11), no
+//!    `$FS`/`$FE`;
 //! 6. `cut 10` → down, resync, no `$FE`;
 //! 7. external stop (task 6.4): the simulator sleeps by itself (`POST /api/evse/disable`),
 //!    then `cut 10` and `reboot lock`: status "paused externally", no `$FE`/`$SB`.
 //!
 //! Without `--augment` the simulator has no heartbeat: Nova must fail closed (heartbeat
-//! gate closed, no `$FE`, no `$SB`, no pulse) across Off/Normal, `$AB` and a cut.
+//! gate closed, no `$FE`, no `$SB`, no pulse) across Off/Normal, `$AB` and a cut. After
+//! Normal it waits past the minimum off time and the resume dwell before the `$AB`, so a
+//! resume the closed gate failed to hold would show.
 //!
 //! ```sh
 //! cargo run -p evse-core --example charger_host -- [--listen 127.0.0.1:5556] \
@@ -117,6 +121,8 @@ struct Host {
     a: Args,
     /// (time, body) of every frame sent.
     tx: Vec<(u64, String)>,
+    /// Ground truth for the `$SC` bound: the user limit as handed in.
+    user_limit_ma: u32,
     events: Vec<(u64, EventKind)>,
     failures: Vec<String>,
     rx_line: Vec<u8>,
@@ -185,11 +191,10 @@ impl Host {
                 .and_then(|t| t.parse().ok())
                 .unwrap_or(u32::MAX);
             let volatile = tokens.next() == Some("V");
-            if !volatile || n.saturating_mul(1000) > st.permitted_ma.max(6000) {
-                self.check(
-                    false,
-                    &format!("{b} within {} mA, volatile", st.permitted_ma),
-                );
+            // The comms-loss value (6 A) is always allowed.
+            let bound_ma = self.user_limit_ma.clamp(6000, INSTALLER_MAX_MA);
+            if !volatile || n.saturating_mul(1000) > bound_ma {
+                self.check(false, &format!("{b} within {bound_ma} mA, volatile"));
             }
         }
         if matches!(name, "FD" | "FC" | "Z0" | "SK") || b == "SY 165" {
@@ -227,6 +232,8 @@ impl Host {
         println!("{now:>7} CMD {cmd:?}: {r:?}");
         if r.is_err() {
             self.check(false, &format!("{cmd:?} accepted"));
+        } else if let Command::SetPermanentLimit { limit_ma } = cmd {
+            self.user_limit_ma = limit_ma;
         }
     }
 
@@ -320,6 +327,7 @@ fn main() -> Res<()> {
         permanent_ma: 16_000,
         temporary: None,
     };
+    let user_limit_ma = settings.permanent_ma;
     let augment = a.augment;
     let mut h = Host {
         ch: Charger::new(ChargerConfig::new(INSTALLER_MAX_MA), settings),
@@ -327,6 +335,7 @@ fn main() -> Res<()> {
         start: Instant::now(),
         a,
         tx: Vec::new(),
+        user_limit_ma,
         events: Vec::new(),
         failures: Vec::new(),
         rx_line: Vec::new(),
@@ -447,11 +456,18 @@ fn augmented(h: &mut Host) -> Res<()> {
     let ok = h.wait_until(10_000, charging)?;
     h.check(ok, "charging again after the button resume");
 
-    // 5. Controller reboot with the boot lock.
+    // 5. Controller reboot with the boot lock, mid-charge: the minimum off time starts at
+    // the reboot (safety review 6.6 item 1, owner decision Q5).
     let from = h.tx.len();
+    let rebooted = h.now();
     h.reboot("reboot lock")?;
-    let ok = h.wait_until(10_000, |h| h.sent_since(from, "SB") > 0)?;
+    let ok = h.wait_until(MIN_OFF_MS + 10_000, |h| h.sent_since(from, "SB") > 0)?;
     h.check(ok, "reboot lock: SB after the resync");
+    let sb = h.time_of(from, "SB").unwrap_or(0);
+    h.check(
+        sb >= rebooted + MIN_OFF_MS,
+        "reboot lock: SB not before 60000 ms after the reboot (D11)",
+    );
     h.run_for(5000)?;
     h.check(
         h.sent_since(from, "FS") + h.sent_since(from, "FE") == 0,
@@ -504,7 +520,15 @@ fn fail_closed(h: &mut Host) -> Res<()> {
     h.command(Command::SetMode(Mode::Off));
     h.run_for(5000)?;
     h.command(Command::SetMode(Mode::Normal));
-    h.run_for(10_000)?;
+    // Past the minimum off time and the dwell: a resume the closed gate failed to hold
+    // would be sent here (code review C6).
+    let dwell_ms = u64::from(h.ch.config().resume_dwell_ms);
+    h.run_for(MIN_OFF_MS + dwell_ms + 5000)?;
+    h.check(
+        h.tx.iter()
+            .all(|(_, b)| !matches!(b.split(' ').next(), Some("FE" | "SB" | "SY"))),
+        "Off then Normal without heartbeat: no FE, SB or SY before the $AB",
+    );
     h.reboot("bare $AB")?;
     h.run_for(5000)?;
     h.cut("bare")?;
@@ -523,7 +547,7 @@ fn fail_closed(h: &mut Host) -> Res<()> {
         "fail closed: no FE, no SB",
     );
     h.check(
-        h.tx.iter().all(|(_, b)| b != "SY"),
+        h.tx.iter().all(|(_, b)| b.split(' ').next() != Some("SY")),
         "fail closed: no heartbeat pulse",
     );
     Ok(())

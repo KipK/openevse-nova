@@ -26,7 +26,7 @@ Nova SHALL report a charge status (unknown, disconnected, connected, charging, p
 - **THEN** the status is "disabled" and neither `$FS` nor `$FE` is sent
 
 ### Requirement: Pause cause is reported
-A controller held only by the minimum off time SHALL be reported as paused by Nova for that cause, with the time the hold ends. A sleeping controller that Nova neither paused nor is resuming SHALL be reported as paused externally, since only a resume ends it.
+A controller held only by the minimum off time SHALL be reported as paused by Nova for that cause, with the time the hold ends. From an accepted `$FE` until the next state reading, a sleeping controller SHALL be reported as paused by Nova (resuming). A sleeping controller that Nova neither paused nor is resuming SHALL be reported as paused externally, since only a resume ends it.
 
 #### Scenario: Power restore with the boot lock
 - **WHEN** Nova and the controller start together, the controller in state 0x00 with its boot lock, every gate open
@@ -35,6 +35,10 @@ A controller held only by the minimum off time SHALL be reported as paused by No
 #### Scenario: Cancelled resume leaves an external stop
 - **WHEN** the user resumed an external stop and a closing gate cancelled the resume before `$FE` was sent
 - **THEN** once the gate reopens the status is "paused externally" with no resume time, and no `$FE` is sent
+
+#### Scenario: Resume accepted before the state report
+- **WHEN** Nova resumes its pause and `$FE` is answered `$OK` before any `$AT` or `$GS` reply shows the new state
+- **THEN** the status is "paused by Nova (resuming)" until the next state reading, which decides between "charging" and "paused externally"
 
 ### Requirement: Target follows every input
 Nova SHALL recompute the controller target from the resolver after every controller input, command and clock tick, and at least once per 1000 ms without input, tagged with the current sync generation. The link SHALL act only on the target computed from its latest snapshot.
@@ -208,7 +212,7 @@ Nova SHALL NOT send `$FE`, nor release the boot lock while a pause is held, with
 - **THEN** at most 10 `$FE` frames are sent
 
 ### Requirement: The off time starts when the relay may open
-The off time SHALL start at Nova's start, at a `$FS` sent while the controller was last known in state 0x02 or 0x03 (the re-send after `$AB` included), and at an observed 0x02/0x03 → 0xFE transition. A `$FS` sent to a controller last known in state 0x00 (a reboot whose boot report was received) or sleeping SHALL NOT restart it. Inside the off time Nova SHALL NOT release the boot lock, even when no pause is latched yet.
+The off time SHALL start at Nova's start; at a `$FS` sent while the controller was last known in state 0x01 to 0x03 (the re-send after `$AB` included); at an observed 0x02/0x03 → 0xFE transition; and at a controller reboot from state 0x02 or 0x03. A `$FE` or `$SB` not yet followed by a state reading SHALL count as state 0x03. Other `$FS` (to state 0x00 or sleeping) SHALL NOT restart it. Inside the off time Nova SHALL NOT release the boot lock, even with no pause latched yet.
 
 #### Scenario: Resyncs do not extend the minimum off time
 - **WHEN** Nova paused a charge with `$FS` at t = 0 for mode Off, and the controller reboots or the link resyncs at t = 20000 ms and t = 40000 ms, each followed by a `$FS` to the rebooted or sleeping controller
@@ -217,6 +221,18 @@ The off time SHALL start at Nova's start, at a `$FS` sent while the controller w
 #### Scenario: Pause re-sent after a lost boot report
 - **WHEN** the controller was last known charging, mode Off is accepted, and the controller reboots before `$FS` is sent, its `$AT 00` boot report lost and its `$AB` received
 - **THEN** the `$FS` re-sent after `$AB` starts the minimum off time, and a resume 30000 ms later is refused as too soon
+
+#### Scenario: Controller reboot mid-charge
+- **WHEN** the controller charges at 16 A in mode Normal with no pause held and reboots at t = 0 (`$AT 00`, `$AB`) with the boot lock enabled
+- **THEN** `$SC 16 V` is sent at once, the status is "paused by Nova (minimum off time)" with a resume time of t = 60000 ms, a short press before it is refused as too soon, and `$SB` is sent at t = 60000 ms, not before
+
+#### Scenario: Reboot right after a resume
+- **WHEN** Nova's `$FE` is answered `$OK`, or its `$SB` releases the boot lock, and the controller reboots before any state reading shows it active
+- **THEN** the minimum off time starts at the reboot
+
+#### Scenario: Pause from state A
+- **WHEN** the controller was last known in state 0x01 and Nova sends `$FS` for mode Off at t = 0
+- **THEN** a resume at t = 30000 ms is refused as too soon
 
 #### Scenario: Controller reboot inside the minimum off time keeps the lock
 - **WHEN** Nova sends `$FS` at t = 0 for a closed gate, the gate reopens, and the controller reboots into state 0x00 with the boot lock before reporting state 0xFE
@@ -238,7 +254,7 @@ Nova SHALL accept a new installer maximum at run time without losing its pause a
 - **THEN** nothing panics, the user limit is 6000 mA, and the closed gate "installer configuration invalid" is reported
 
 ### Requirement: External stops are respected
-A transition into sleeping (0xFE) SHALL latch an external stop unless the latest `$FS` of the current controller boot is pending, unconfirmed, or accepted with no active state received after its reply. It SHALL be reported as "paused externally" even if Nova also pauses, and Nova SHALL NOT resume it nor release the boot lock until a resume. A controller reboot SHALL NOT clear it; an active state received afterwards SHALL.
+A transition into sleeping (0xFE) SHALL latch an external stop unless the latest `$FS` of the current controller boot is pending, unconfirmed, or accepted with no active state since its reply. A first reading of 0xFE with no known previous state (Nova start, lost reboot) SHALL latch one regardless. It SHALL be reported as "paused externally", and Nova SHALL NOT resume it nor release the boot lock until a resume. A reboot SHALL NOT clear it; a later active state SHALL.
 
 #### Scenario: Local stop during charge
 - **WHEN** the controller charges at 16 A in mode Normal and reports state 0xFE on its own (its button is still enabled)
@@ -255,6 +271,10 @@ A transition into sleeping (0xFE) SHALL latch an external stop unless the latest
 #### Scenario: Controller boots asleep
 - **WHEN** Nova had paused the controller with an accepted `$FS`, and the controller reboots sending `$AT 00`, then `$AT FE` (delay timer), then `$AB`
 - **THEN** the stop is latched as external, because the `$AT 00` ended the previous boot's `$FS`
+
+#### Scenario: Lost reboot into sleep
+- **WHEN** Nova paused the controller with an accepted `$FS` for mode Off, and the controller reboots into its delay timer's sleep while every byte it sends is lost, then the link detects the reboot
+- **THEN** the first state reading (0xFE, no known previous state) latches an external stop: setting mode Normal sends no `$FE` and no `$SB`, and only a resume command does
 
 #### Scenario: Held after a controller reboot
 - **WHEN** an external stop is latched and the controller reboots into state 0x00 with the boot lock enabled

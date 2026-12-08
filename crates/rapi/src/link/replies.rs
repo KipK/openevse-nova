@@ -6,8 +6,8 @@ use super::types::RunOutcome;
 use super::variant::{self, Family};
 use super::{
     after, BootLockRefusal, FailReason, Fault, FeatureOutcome, InFlight, Link, LinkEvent, Phase,
-    RunState, TargetKind, VoltageCheck, HEARTBEAT_FALLBACK_A, STATE_BOOT, STATE_CHARGING,
-    VFLAG_BOOT_LOCK,
+    RunState, TargetKind, VoltageCheck, COMMS_LOSS, HEARTBEAT_FALLBACK_A, STATE_BOOT,
+    STATE_CHARGING, VFLAG_BOOT_LOCK,
 };
 use crate::decode::{correlate, Correlation, DecodeError, Event, Inbound, Reply, ReplyKind};
 use crate::typed::{self, BootLock, CurrentResult};
@@ -109,7 +109,14 @@ impl Link {
                 self.reboot_resend = None;
                 match kind {
                     TargetKind::Run { current_a, .. } => self.current_reply(current_a, reply),
-                    TargetKind::Pause => self.run_command_outcome(run_outcome(ok)),
+                    TargetKind::Pause => {
+                        self.run_command_outcome(run_outcome(ok));
+                        // The reboot reset the current to the EEPROM maximum and a pause
+                        // target carries none: cap it too, so a wake by the controller
+                        // itself before Nova re-pauses runs at the comms-loss value
+                        // (change `m1-charge-control`, safety review 6.6 item 2).
+                        self.reboot_resend = Some(COMMS_LOSS);
+                    }
                 }
             }
             Op::Resync(step) => return self.resync_reply(step, f, reply),

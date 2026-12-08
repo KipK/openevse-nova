@@ -226,7 +226,7 @@ impl FakeController {
         if self.heartbeat_supported
             && self.hb_interval_s > 0
             && self.hb_trigger != 2
-            && now_ms > self.hb_last_pulse_ms + interval_ms
+            && now_ms > self.hb_last_pulse_ms.saturating_add(interval_ms)
         {
             self.hb_trigger = 2;
             self.capacity_a = self.capacity_a.min(self.hb_fallback_a);
@@ -312,6 +312,14 @@ impl FakeController {
         line(&format!("AT {state:02x} {pilot:02x} {amps} {vflags:04x}"))
     }
 
+    /// The `$AT` of a change the controller makes by itself, after a deferred `$AT` of an
+    /// earlier change (`late_at`): the wire keeps the order of the changes.
+    fn spontaneous_at(&mut self) -> Vec<u8> {
+        let mut bytes = core::mem::take(&mut self.deferred_at);
+        bytes.extend(self.at_line());
+        bytes
+    }
+
     /// `RapiSendEvseState()`: an `$AT` only if something changed since the last one, and
     /// never in state 0x00 (`EVSE_STATE_UNKNOWN`) unless forced at boot (v9 `rapi_proc.cpp`
     /// l.1204–1205).
@@ -333,25 +341,25 @@ impl FakeController {
     /// Sleep on its own (delay timer or another reason); returns the `$AT`.
     pub fn sleep_by_itself(&mut self, now_ms: u64, cause: Cause) -> Vec<u8> {
         self.set_state(now_ms, 0xFE, cause);
-        self.at_line()
+        self.spontaneous_at()
     }
 
     /// Wake on its own (e.g. delay timer start time); returns the `$AT`.
     pub fn wake_by_itself(&mut self, now_ms: u64) -> Vec<u8> {
         self.set_state(now_ms, self.awake_state, Cause::Own);
-        self.at_line()
+        self.spontaneous_at()
     }
 
     /// Enter a fault state (0x04..=0x11); returns the `$AT`.
     pub fn enter_fault(&mut self, now_ms: u64, fault: u8) -> Vec<u8> {
         self.set_state(now_ms, fault, Cause::Own);
-        self.at_line()
+        self.spontaneous_at()
     }
 
     /// Recover from a fault by itself (e.g. GFCI retry); returns the `$AT`.
     pub fn recover(&mut self, now_ms: u64) -> Vec<u8> {
         self.set_state(now_ms, self.awake_state, Cause::Own);
-        self.at_line()
+        self.spontaneous_at()
     }
 
     /// Front button press. Disabled (`$GE` flag 0x8000, `$FF B 0`): the press is only sent
@@ -369,7 +377,7 @@ impl FakeController {
             0x01..=0x03 => self.set_state(now_ms, 0xFE, Cause::Button),
             _ => return Vec::new(),
         }
-        self.at_line()
+        self.spontaneous_at()
     }
 
     /// The latest change into sleeping, if the controller sleeps now.

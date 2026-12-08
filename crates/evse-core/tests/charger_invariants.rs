@@ -2,13 +2,27 @@
 //! random controller bytes, ticks, commands, wall-clock settings, installer changes, Nova
 //! restarts and fake-controller behaviours (`$AT` before the reply, late `$AT`, merged rx
 //! chunks, local sleeps by button, delay timer or on its own, faults, reboots with and
-//! without notice, cuts), event-queue overflow, and clocks near `u64::MAX`. Every emitted
-//! frame is checked by `charger_support::ChargerHarness::check_frame` against ground truth
-//! (the fake's record of who stopped it, the limits handed in): no `$SC` above the bound,
-//! no `$FE`/`$SB` while Off, during a user pause, within the minimum off time (D11) or
-//! after a sleep that was not Nova's without a resume decision. After every operation the
-//! core's target is a pause while Off; event `seq` is +1 with gaps equal to the drops;
-//! nothing panics. L1, 10 000 cases.
+//! without notice and with the boot lock on or off, cuts), event-queue overflow, long
+//! waits, and clocks near `u64::MAX`. L1, 10 000 cases.
+//!
+//! Oracles, from ground truth (the fake's record of who stopped it, the limits handed in),
+//! never from the core's latches:
+//! - every emitted frame, by `charger_support::ChargerHarness::check_frame`: no `$SC`
+//!   above the bound, no `$FE`/`$SB` while Off, during a user pause, closing the relay
+//!   within the minimum off time (D11) or after a sleep that was not Nova's without a
+//!   `Resume` (a sleep after a `$FS` lost on a cut line counts as Nova's: it reads as
+//!   that `$FS` with its reply lost, D5 "Attribution");
+//! - after every operation: the core's target is a pause while Off; event `seq` is +1 with
+//!   gaps equal to the drops; nothing panics;
+//! - the end state, after the line is restored and 30 s settle: the link is up; a charging
+//!   controller runs at most at the bound; it is not in B or C while Off, below 6000 mA, or
+//!   while a user pause or an external stop is held. Near the end of the clock (the last
+//!   10 minutes before `u64::MAX`) every deadline saturates, so only the frame oracles
+//!   apply there (design D13); the harness clock stops at `CLOCK_END_MS` and the case ends
+//!   there.
+//!
+//! Coverage counters (share of cases that send `$FE`, `$SB`, a `$FE` ending an external
+//! stop, drop events, run a temporary limit) are printed and checked against minimums.
 //!
 //! Local controller actions are delivered at once and only while the line works: a state
 //! change Nova cannot observe is out of scope of the oracle (design "Failure modes").
@@ -16,11 +30,19 @@ mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
-use charger_support::{config, normal, ChargerHarness};
-use evse_core::charger::{Command, Mode, PLAUSIBLE_UNIX_S};
+use std::cell::RefCell;
+
+use charger_support::{config, normal, ChargerHarness, CLOCK_END_MS};
+use evse_core::charger::{Command, Mode, UserSettings, MIN_LIMIT_MA, PLAUSIBLE_UNIX_S};
 use evse_core::constraints::ControllerTarget;
 use link_support::{Cause, FakeController};
 use proptest::prelude::*;
+use proptest::test_runner::{Config, TestCaseError, TestError, TestRunner};
+use rapi::link::Health;
+
+const CASES: u32 = 10_000;
+/// Last 10 minutes of the clock: deadlines saturate, liveness is not required.
+const CLOCK_TAIL_MS: u64 = 600_000;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -36,15 +58,21 @@ enum Op {
     Reboot {
         asleep: bool,
         notice: bool,
+        boot_lock: bool,
     },
     Mute(bool),
+    /// The line is cut for that long, then restored.
+    Cut(u64),
     InstallerMax(u32),
     Clock(u64),
     RestartNova,
     /// Answers delivered as one rx chunk.
     MergeRx(bool),
-    /// Stop (or resume) draining events: the queue overflows.
+    /// Stop (or resume) draining events.
     Drain(bool),
+    /// Stop draining, then emit about two events per limit change: the 32-event queue
+    /// overflows.
+    Overflow(u8),
     Garbage(Vec<u8>),
 }
 
@@ -53,6 +81,13 @@ fn command() -> impl Strategy<Value = Command> {
         any::<bool>().prop_map(|off| Command::SetMode(if off { Mode::Off } else { Mode::Normal })),
         (0u32..40_000).prop_map(|limit_ma| Command::SetPermanentLimit { limit_ma }),
         (0u32..40_000, 0u32..100_000).prop_map(|(limit_ma, duration_s)| {
+            Command::SetTemporaryLimit {
+                limit_ma,
+                duration_s,
+            }
+        }),
+        // Valid and short enough to end within a run.
+        (6000u32..32_000, 60u32..600).prop_map(|(limit_ma, duration_s)| {
             Command::SetTemporaryLimit {
                 limit_ma,
                 duration_s,
@@ -67,21 +102,28 @@ fn command() -> impl Strategy<Value = Command> {
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         6 => (0u64..20_000).prop_map(Op::Advance),
+        3 => (60_000u64..180_000).prop_map(Op::Advance),
         4 => command().prop_map(Op::Cmd),
+        // Resume decisions, so `$FE` and the release of a held lock are exercised.
+        2 => prop_oneof![Just(Command::Resume), Just(Command::SetMode(Mode::Normal))]
+            .prop_map(Op::Cmd),
         2 => any::<bool>().prop_map(|long_press| Op::Press { long_press }),
         1 => prop_oneof![Just(Cause::Own), Just(Cause::DelayTimer), Just(Cause::Button)]
             .prop_map(Op::LocalSleep),
         1 => Just(Op::LocalWake),
         1 => Just(Op::Fault),
         1 => Just(Op::Recover),
-        1 => (any::<bool>(), any::<bool>())
-            .prop_map(|(asleep, notice)| Op::Reboot { asleep, notice }),
+        1 => (any::<bool>(), any::<bool>(), any::<bool>())
+            .prop_map(|(asleep, notice, boot_lock)| Op::Reboot { asleep, notice, boot_lock }),
         1 => any::<bool>().prop_map(Op::Mute),
+        1 => (0u64..20_000).prop_map(Op::Cut),
         1 => prop_oneof![Just(0u32), 6000u32..40_000].prop_map(Op::InstallerMax),
+        // Mostly plausible (≥ PLAUSIBLE_UNIX_S), so temporary limits are accepted.
         1 => (0u64..2_000_000_000).prop_map(Op::Clock),
         1 => Just(Op::RestartNova),
         1 => any::<bool>().prop_map(Op::MergeRx),
         1 => any::<bool>().prop_map(Op::Drain),
+        1 => (17u8..=30).prop_map(Op::Overflow),
         1 => prop::collection::vec(any::<u8>(), 0..48).prop_map(Op::Garbage),
     ]
 }
@@ -109,17 +151,21 @@ fn controller() -> impl Strategy<Value = FakeController> {
         })
 }
 
-/// Clock origin: 0, or close enough to `u64::MAX` that every deadline saturates sooner or
-/// later in the run (the harness itself never adds more than a few hours).
+/// Clock origin: 0, or within about 200 s of `u64::MAX`, so the saturating deadline paths
+/// run from the first operation (the harness clock stops at `CLOCK_END_MS`).
 fn origin() -> impl Strategy<Value = u64> {
     prop_oneof![
         3 => Just(0u64),
-        1 => (u64::MAX - 3_000_000_000)..=(u64::MAX - 2_000_000_000),
+        1 => (u64::MAX - 200_000)..=(u64::MAX - 100_000),
     ]
 }
 
 fn apply(h: &mut ChargerHarness, op: Op) {
     let live = !h.ctl.mute;
+    // A boot-locked controller only serves RAPI and its button until `$SB`: `setup()`
+    // loops on `ProcessInputs()` and `Update()` (delay timer, faults) does not run yet
+    // (open_evse `main.cpp`, `BOOTLOCK`).
+    let running = live && !h.ctl.boot_locked;
     match op {
         Op::Advance(ms) => h.advance(ms),
         Op::Cmd(cmd) => {
@@ -131,37 +177,52 @@ fn apply(h: &mut ChargerHarness, op: Op) {
             let bytes = h.ctl.press_button(h.now, long_press);
             h.inject(&bytes);
         }
-        Op::LocalSleep(cause) if live && matches!(h.ctl.state, 0x01..=0x03) => {
+        Op::LocalSleep(cause) if running && matches!(h.ctl.state, 0x01..=0x03) => {
             let bytes = h.ctl.sleep_by_itself(h.now, cause);
             h.inject(&bytes);
         }
-        Op::LocalWake if live && h.ctl.state == 0xFE => {
+        Op::LocalWake if running && h.ctl.state == 0xFE => {
             let bytes = h.ctl.wake_by_itself(h.now);
             h.inject(&bytes);
         }
-        Op::Fault if live && matches!(h.ctl.state, 0x01..=0x03) => {
+        Op::Fault if running && matches!(h.ctl.state, 0x01..=0x03) => {
             let bytes = h.ctl.enter_fault(h.now, 0x06);
             h.inject(&bytes);
         }
-        Op::Recover if live && h.ctl.state == 0x06 => {
+        Op::Recover if running && h.ctl.state == 0x06 => {
             let bytes = h.ctl.recover(h.now);
             h.inject(&bytes);
         }
         // A reboot Nova does not hear about is only modelled awake: a lost boot into
         // sleeping is unobservable until the next reading (design "Failure modes").
-        Op::Reboot { asleep, notice } if live && notice => {
+        Op::Reboot {
+            asleep,
+            notice,
+            boot_lock,
+        } if live && notice => {
+            h.ctl.boot_lock_enabled = boot_lock;
             let bytes = h.ctl.boot(h.now, asleep);
             h.inject(&bytes);
         }
         // Every byte of this boot is lost: give the link one `$GS`/`$GG` period to detect
-        // the reboot (relock, voltage reset) before anything else happens.
+        // the reboot (relock, voltage reset) before anything else happens. Only with the
+        // boot lock: without it a reboot during a cut is undetectable by design (D5
+        // residual risk, covered by scenario tests), so the oracle cannot tell what Nova
+        // may know.
         Op::Reboot { .. } => {
+            h.ctl.boot_lock_enabled = true;
             let _lost = h.ctl.boot(h.now, false);
             h.advance(6000);
         }
         Op::Mute(m) => h.ctl.mute = m,
+        Op::Cut(ms) => {
+            let was = h.ctl.mute;
+            h.ctl.mute = true;
+            h.advance(ms);
+            h.ctl.mute = was;
+        }
         Op::InstallerMax(max_ma) => h.set_installer_max(max_ma),
-        Op::Clock(offset_s) => h.set_wall_clock(PLAUSIBLE_UNIX_S - 1_000_000_000 + offset_s),
+        Op::Clock(offset_s) => h.set_wall_clock(PLAUSIBLE_UNIX_S - 100_000_000 + offset_s),
         Op::RestartNova => {
             let settings = h.ch.settings();
             h.restart_nova(settings);
@@ -171,43 +232,147 @@ fn apply(h: &mut ChargerHarness, op: Op) {
             h.drain = d;
             h.drain_events();
         }
+        Op::Overflow(n) => {
+            h.drain = false;
+            for i in 0..n {
+                let limit_ma = if i % 2 == 0 { 6000 } else { 7000 };
+                let _ = h.command(Command::SetPermanentLimit { limit_ma });
+            }
+        }
         Op::Garbage(bytes) => h.inject(&bytes),
         _ => {}
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(10_000))]
+/// Coverage: cases that exercised each path.
+#[derive(Default, Debug)]
+struct Counts {
+    cases: u32,
+    fe: u32,
+    sb: u32,
+    fe_after_external: u32,
+    events_dropped: u32,
+    temporary_active: u32,
+}
 
-    #[test]
-    fn scenario_arbitrary_control_sequences(
-        ctl in controller(),
-        off in any::<bool>(),
-        origin in origin(),
-        ops in prop::collection::vec(op(), 1..40),
-    ) {
-        let settings = if off {
-            evse_core::charger::UserSettings { mode: Mode::Off, ..normal(32_000) }
-        } else {
-            normal(32_000)
-        };
-        let mut h = ChargerHarness::new(config(), settings, ctl);
-        h.now = origin;
-        h.nova_start_ms = origin;
-        h.ctl.hb_last_pulse_ms = origin;
-        h.start();
-        for op in ops {
-            apply(&mut h, op);
-            if h.mode_off {
-                prop_assert_eq!(h.ch.state(h.now).requested, ControllerTarget::Pause);
-            }
+fn run_case(
+    ctl: FakeController,
+    off: bool,
+    origin: u64,
+    ops: Vec<Op>,
+    counts: &RefCell<Counts>,
+) -> Result<(), TestCaseError> {
+    let settings = if off {
+        UserSettings {
+            mode: Mode::Off,
+            ..normal(32_000)
         }
-        h.ctl.mute = false;
-        h.drain = true;
-        h.drain_events();
-        h.advance(30_000);
-        let s = h.ch.state(h.now);
-        prop_assert!(s.settings.permanent_ma >= 6000);
-        prop_assert!(s.resume_at_ms.is_none_or(|t| t > h.now));
+    } else {
+        normal(32_000)
+    };
+    let mut h = ChargerHarness::new(config(), settings, ctl);
+    h.now = origin;
+    h.nova_start_ms = origin;
+    h.ctl.hb_last_pulse_ms = origin;
+    h.start();
+    for op in ops {
+        // A frozen clock reads nothing more from the controller: oracles built on what the
+        // controller did would no longer match what Nova could see.
+        if h.now >= CLOCK_END_MS {
+            break;
+        }
+        apply(&mut h, op);
+        if h.mode_off {
+            prop_assert_eq!(h.ch.state(h.now).requested, ControllerTarget::Pause);
+        }
+    }
+    h.ctl.mute = false;
+    h.drain = true;
+    h.drain_events();
+    let clock_tail = h.now >= CLOCK_END_MS - CLOCK_TAIL_MS;
+    h.advance(30_000);
+    let s = h.ch.state(h.now);
+    prop_assert!(s.settings.permanent_ma >= 6000);
+    prop_assert!(s.resume_at_ms.is_none_or(|t| t > h.now));
+    if !clock_tail {
+        prop_assert_eq!(h.health(), Health::Up);
+        let bound_ma = h.current_bound_ma();
+        let state = h.ctl.state;
+        if state == 0x03 {
+            prop_assert!(
+                u32::from(h.ctl.capacity_a) * 1000 <= bound_ma,
+                "charging at {} A above the bound {} mA",
+                h.ctl.capacity_a,
+                bound_ma
+            );
+        }
+        let must_stop = h.mode_off
+            || bound_ma < MIN_LIMIT_MA
+            || h.user_pause_truth().is_some()
+            || h.external_stop_held();
+        prop_assert!(
+            !(must_stop && matches!(state, 0x02 | 0x03)),
+            "controller in state {:#04x} while it must be stopped (off {}, bound {} mA, user \
+             pause {:?}, external stop {})",
+            state,
+            h.mode_off,
+            bound_ma,
+            h.user_pause_truth(),
+            h.external_stop_held()
+        );
+    }
+    let mut c = counts.borrow_mut();
+    c.cases += 1;
+    c.fe += u32::from(h.cov.fe);
+    c.sb += u32::from(h.cov.sb);
+    c.fe_after_external += u32::from(h.cov.fe_after_external);
+    c.events_dropped += u32::from(h.cov.events_dropped);
+    c.temporary_active += u32::from(h.cov.temporary_active);
+    Ok(())
+}
+
+#[test]
+fn scenario_arbitrary_control_sequences() {
+    let config = Config {
+        cases: CASES,
+        source_file: Some(file!()),
+        ..Config::default()
+    };
+    let mut runner = TestRunner::new(config);
+    let counts = RefCell::new(Counts::default());
+    let strategy = (
+        controller(),
+        any::<bool>(),
+        origin(),
+        prop::collection::vec(op(), 1..40),
+    );
+    let result = runner.run(&strategy, |(ctl, off, origin, ops)| {
+        run_case(ctl, off, origin, ops, &counts)
+    });
+    match result {
+        Ok(()) => {}
+        Err(TestError::Fail(reason, (ctl, off, origin, ops))) => panic!(
+            "Test failed: {reason}.\nminimal failing input: ctl = {ctl:#?}, off = {off}, \
+             origin = {origin}, ops = {ops:#?}\n\tsuccesses: 0"
+        ),
+        Err(e) => panic!("{e}"),
+    }
+    let c = counts.into_inner();
+    let pct = |n: u32| f64::from(n) * 100.0 / f64::from(c.cases.max(1));
+    // Minimums at about 60 % of the shares measured over 10 000 cases (13.5, 10.6, 2.3,
+    // 24.8 and 7.0 %): a strategy change that starves a path fails here.
+    let shares = [
+        ("$FE", pct(c.fe), 8.0),
+        ("$SB", pct(c.sb), 6.0),
+        ("$FE ending an external stop", pct(c.fe_after_external), 1.2),
+        ("events dropped", pct(c.events_dropped), 15.0),
+        ("temporary limit active", pct(c.temporary_active), 4.0),
+    ];
+    eprintln!("coverage over {} cases:", c.cases);
+    for (what, share, _) in shares {
+        eprintln!("  {what}: {share:.1} %");
+    }
+    for (what, share, min) in shares {
+        assert!(share >= min, "coverage of {what}: {share:.1} % < {min} %");
     }
 }

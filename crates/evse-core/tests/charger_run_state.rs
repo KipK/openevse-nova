@@ -814,3 +814,231 @@ fn scenario_pause_resent_after_a_lost_boot_report() {
     h.advance(t1 + MIN_OFF_MS - 1 - h.now);
     assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
 }
+
+/// Regression (proptest seed of the 6.6 verification): after a local wake ended Nova's
+/// pause, a user pause taken while the link is down must survive the resync. The run
+/// command still shows the old `$FS` followed by an active state; only the wake itself is
+/// a local resume, not every later active reading.
+#[test]
+fn scenario_user_pause_during_a_cut_after_a_local_wake() {
+    let mut h = charging_local_button();
+    h.command(Command::Pause).unwrap();
+    h.advance(2000);
+    assert_eq!(h.ctl.state, 0xFE);
+    h.advance(MIN_OFF_MS);
+    let at = h.ctl.press_button(h.now, false);
+    h.inject(&at);
+    h.advance(2000);
+    assert_eq!(
+        h.status(),
+        ChargeStatus::Charging,
+        "local wake ends the pause"
+    );
+    h.ctl.mute = true;
+    h.advance_until(20_000, |h| h.health() == Health::Down);
+    h.command(Command::Pause).unwrap();
+    let from = h.sent.len();
+    h.ctl.mute = false;
+    h.advance(MIN_OFF_MS + 10_000);
+    assert_eq!(h.health(), Health::Up);
+    assert_eq!(h.status(), by_nova(PauseCause::UserPause));
+    assert_eq!(h.ctl.state, 0xFE);
+    assert!(h.count(from, "FS") >= 1);
+    assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
+}
+
+/// Safety review 6.6 item 4: from the `$OK` to `$FE` until the next state reading the
+/// status is "resuming", not "paused externally"; that reading decides.
+#[test]
+fn scenario_accepted_resume_reports_resuming_until_the_next_reading() {
+    let mut h = charging();
+    h.ctl.override_next("FE", Override::Ok(""));
+    let t0 = gate_pause_then_reopen(&mut h);
+    // Up to the dwell end, then frame by frame.
+    h.advance(t0 + 65_000 - 1 - h.now);
+    h.jump(10);
+    h.ch.handle_tick(h.now);
+    let mut answered_fe = false;
+    for _ in 0..50 {
+        let Some(chunks) = h.send_one() else { break };
+        let body = h.sent.last().unwrap().body.clone();
+        for c in chunks {
+            h.receive(&c);
+        }
+        if body == "FE" {
+            answered_fe = true;
+            assert_eq!(h.ctl.state, 0xFE, "accepted but still asleep");
+            assert_eq!(h.status(), by_nova(PauseCause::Resuming));
+        } else if answered_fe && matches!(body.as_str(), "GS" | "GE" | "GC") {
+            break;
+        }
+    }
+    assert!(answered_fe, "{:?}", h.control_frames_from(0));
+    h.advance(10_000);
+    assert_eq!(h.status(), EXTERNAL, "a later reading shows it asleep");
+}
+
+/// Safety review 6.6 item 3: a `$FS` sent while the controller was last known in state A
+/// starts the minimum off time too (a vehicle may have been plugged in since).
+#[test]
+fn scenario_pause_from_state_a_starts_the_off_time() {
+    let mut ctl = at_events(FakeController::idle_v9());
+    ctl.awake_state = 0x01;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.advance(MIN_OFF_MS);
+    assert_eq!(h.ctl.state, 0x01);
+    let from = h.sent.len();
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    let fs = h.index_of(from, "FS").expect("FS");
+    let fs_at = h.sent[fs].at_ms;
+    h.advance(10_000);
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    assert_eq!(h.ch.state(h.now).resume_at_ms, Some(fs_at + MIN_OFF_MS));
+    h.advance(fs_at + MIN_OFF_MS - 1 - h.now);
+    assert_eq!(h.count(from, "FE"), 0);
+    h.advance(2000);
+    assert_eq!(h.count(from, "FE"), 1);
+}
+
+/// Found by the 6.1 proptest with the reboot oracle (safety review 6.6 item 1): the
+/// controller reboots right after Nova's `$FE` closed the relay, before its `$AT 03` was
+/// read (a supply dip at the closure). The reboot starts the minimum off time all the same.
+#[test]
+fn scenario_reboot_right_after_a_resume_starts_the_off_time() {
+    let mut h = charging();
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(MIN_OFF_MS + 1000);
+    h.ctl.late_at = true;
+    let from = h.sent.len();
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    assert_eq!(h.count(from, "FE"), 1);
+    assert_eq!(h.ctl.state, 0x03, "the relay closed");
+    let rebooted_at = h.now;
+    let _lost = h.ctl.boot(h.now, false);
+    h.advance(rebooted_at + MIN_OFF_MS - 1 - h.now);
+    assert_eq!(h.count(from, "SB"), 0, "{:?}", h.control_frames_from(from));
+    assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x00, true));
+    h.advance(5000);
+    assert_eq!(h.ctl.state, 0x03);
+}
+
+/// Found by the 6.1 proptest (6.6 verification): the same with the `$SB` that releases
+/// the boot lock. The controller reboots right after it closed the relay, before Nova
+/// read the new state; the last state Nova knows is 0x00. The reboot starts the minimum
+/// off time all the same.
+#[test]
+fn scenario_reboot_right_after_the_boot_lock_release_starts_the_off_time() {
+    let mut ctl = at_events(FakeController::charging_v9());
+    let _boot = ctl.boot(0, false);
+    ctl.late_at = true;
+    let mut h = ChargerHarness::new(config(), normal(16_000), ctl);
+    h.start();
+    // Up to the end of the window from Nova's start, then frame by frame until `$SB`.
+    h.advance(MIN_OFF_MS - 1 - h.now);
+    h.jump(10);
+    h.ch.handle_tick(h.now);
+    while h.sent.last().is_none_or(|s| s.body != "SB") {
+        let chunks = h.send_one().expect("SB once the window ends");
+        for c in chunks {
+            h.receive(&c);
+        }
+    }
+    assert_eq!(
+        h.ctl.state, 0x03,
+        "the relay closed, its `$AT 03` not read yet"
+    );
+    let rebooted_at = h.now;
+    let from = h.sent.len();
+    let _lost = h.ctl.boot(h.now, false);
+    h.advance(rebooted_at + MIN_OFF_MS - 1 - h.now);
+    assert_eq!(h.count(from, "SB"), 0, "{:?}", h.control_frames_from(from));
+    assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x00, true));
+    h.advance(5000);
+    assert_eq!(h.ctl.state, 0x03);
+}
+
+/// Found by the 6.1 proptest: a user pause, then a link cut during which the controller
+/// reboots with the boot lock disabled (undetectable, D5 residual risk) and wakes into C.
+/// The wake first seen after the cut could be that reboot as well as a local press: it is
+/// not a local resume, the user pause stays and Nova re-pauses.
+#[test]
+fn scenario_wake_seen_after_a_cut_keeps_the_user_pause() {
+    let mut h = charging_local_button();
+    h.ctl.boot_lock_enabled = false;
+    h.command(Command::Pause).unwrap();
+    h.advance(2000);
+    assert_eq!(h.ctl.state, 0xFE);
+    h.ctl.mute = true;
+    let _lost = h.ctl.boot(h.now, false);
+    assert_eq!(h.ctl.state, 0x03, "boot lock disabled: charging again");
+    h.advance_until(20_000, |h| h.health() == Health::Down);
+    h.ctl.mute = false;
+    let from = h.sent.len();
+    h.advance(10_000);
+    assert_eq!(h.health(), Health::Up);
+    assert_eq!(h.status(), by_nova(PauseCause::UserPause));
+    assert!(h.count(from, "FS") >= 1);
+    assert_eq!(h.ctl.state, 0xFE);
+}
+
+/// Code review C8 (D5 "first reading with no known previous state"): a reboot into the
+/// delay timer's sleep whose every byte is lost. The link detects the reboot (boot lock
+/// shown again), so the next reading has no known previous state: the sleep is an
+/// external stop even though Nova's `$FS` had been accepted, and Off → Normal does not
+/// end it; only `Resume` does.
+#[test]
+fn scenario_lost_reboot_into_sleep_reads_as_an_external_stop() {
+    let mut h = charging();
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(2000);
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
+    h.ctl.mute = true;
+    let _lost = h.ctl.boot(h.now, true);
+    assert_eq!(h.ctl.state, 0xFE, "the delay timer sleeps at boot");
+    h.advance(1000);
+    h.ctl.mute = false;
+    h.advance_until(20_000, |h| h.status() == EXTERNAL);
+    assert_eq!(h.status(), EXTERNAL, "first reading after a lost reboot");
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    let from = h.sent.len();
+    h.advance(2 * MIN_OFF_MS);
+    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
+    h.command(Command::Resume).unwrap();
+    h.advance(2000);
+    assert_eq!(h.count(from, "FE"), 1);
+    assert_eq!(h.ctl.state, 0x03);
+}
+
+/// Proptest seed of the 6.6 verification (spec "Pause ownership survives a link cut": a
+/// controller still sleeping after an answered `$FE` is a stop only a new resume ends).
+/// The wake's `$AT 03` is lost in a cut and the controller then sleeps by itself: Nova
+/// reads 0xFE right after its `$FE` was answered. Off then Normal must not resume it.
+#[test]
+fn scenario_sleep_after_an_answered_resume_needs_a_resume() {
+    let mut h = charging();
+    h.ctl.late_at = true;
+    h.command(Command::Pause).unwrap();
+    h.advance(MIN_OFF_MS + 1000);
+    let from = h.sent.len();
+    h.command(Command::Resume).unwrap();
+    assert_eq!(h.count(from, "FE"), 1);
+    assert_eq!(h.ctl.state, 0x03, "woke, its `$AT 03` deferred");
+    h.ctl.mute = true;
+    h.advance(1000);
+    h.ctl.mute = false;
+    let at = h.ctl.sleep_by_itself(h.now, Cause::Own);
+    h.inject(&at);
+    assert_eq!(h.status(), EXTERNAL);
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(2000);
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    let from = h.sent.len();
+    h.advance(2 * MIN_OFF_MS);
+    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
+    h.command(Command::Resume).unwrap();
+    h.advance(2000);
+    assert_eq!(h.count(from, "FE"), 1);
+    assert_eq!(h.ctl.state, 0x03);
+}

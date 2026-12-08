@@ -20,7 +20,7 @@
 - `charge-control`: canonical charger state, commands and their validation, modes Normal/Off, user limit lifecycle, run-state ownership and resume policy, event stream.
 
 ### Modified Capabilities
-- `rapi-link`: "Run state reconciliation", "Boot lock is released last", "Link output invariants" modified; three requirements added. The capability is still in flight in `m1-rapi-link-and-constraints`, which must be archived first.
+- `rapi-link`: "Run state reconciliation", "Boot lock is released last", "Controller reboot is handled immediately" (a pause target is re-sent as `$FS` then `$SC 6 V`), "Link output invariants" modified; four requirements added. The capability is still in flight in `m1-rapi-link-and-constraints`, which must be archived first.
 
 ## Out of scope
 

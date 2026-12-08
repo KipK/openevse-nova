@@ -8,7 +8,7 @@ mod link_support;
 use charger_support::{by_nova, config, normal, ChargerHarness, EXTERNAL, INSTALLER_MAX_MA};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, Mode, PauseCause, Rejected,
-    TemporarySetting, UserSettings, Warning, PLAUSIBLE_UNIX_S,
+    TemporarySetting, UserSettings, Warning, MIN_OFF_MS, PLAUSIBLE_UNIX_S,
 };
 use evse_core::constraints::{CapSource, Gate, Gates};
 use link_support::{line, Cause, FakeController, Override};
@@ -533,11 +533,15 @@ fn scenario_short_press_while_held_after_a_reboot() {
     assert!(!h.ctl.boot_locked);
 }
 
-/// 0x00 with the boot lock about to be released (no pause held, past the start window):
-/// a press is only reported, it is not a resume.
+/// 0x00 with the boot lock about to be released (no pause held, past the start window,
+/// rebooted from state A so the relay was open): a press is only reported, not a resume.
 #[test]
 fn short_press_while_the_boot_lock_is_about_to_be_released() {
-    let mut h = charging(16_000);
+    let mut ctl = at_events(FakeController::charging_v9());
+    ctl.state = 0x01;
+    ctl.awake_state = 0x01;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.advance(60_000);
     let boot = h.ctl.boot(h.now, false);
     h.receive(&boot);
     assert_eq!(h.ctl.state, 0x00);
@@ -550,10 +554,42 @@ fn short_press_while_the_boot_lock_is_about_to_be_released() {
     );
     h.pump();
     h.advance(5000);
+    assert_eq!(h.ctl.state, 0x01, "reboot from A: the lock is released");
+    assert!(!h.ctl.boot_locked);
+}
+
+/// Scenario "Controller reboot mid-charge": a reboot during a charge starts the minimum
+/// off time (safety review 6.6 item 1, owner decision Q5). The current is re-sent at once,
+/// the press is a resume attempt, refused as too soon, and the lock is released 60000 ms
+/// after the reboot.
+#[test]
+fn scenario_controller_reboot_mid_charge() {
+    let mut h = charging(16_000);
+    let rebooted_at = h.now;
+    let from = h.sent.len();
+    let boot = h.ctl.boot(h.now, false);
+    h.inject(&boot);
+    assert_eq!(h.sent[from].body, "SC 16 V");
+    h.advance(1000);
+    assert_eq!(h.status(), by_nova(PauseCause::MinOffTime));
     assert_eq!(
-        h.ctl.state, 0x03,
-        "mid-session reboot: the lock is released"
+        h.ch.state(h.now).resume_at_ms,
+        Some(rebooted_at + MIN_OFF_MS)
     );
+    let events = h.events.len();
+    let an = line("AN 0");
+    h.receive(&an);
+    assert_eq!(
+        button_events(&h, events),
+        vec![(false, ButtonAction::ResumeRefusedTooSoon)]
+    );
+    h.pump();
+    h.advance(rebooted_at + MIN_OFF_MS - 1000 - h.now);
+    assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x00, true));
+    h.advance(2000);
+    let sb = h.sent.iter().rev().find(|s| s.body == "SB").expect("SB");
+    assert!(sb.at_ms >= rebooted_at + MIN_OFF_MS);
+    assert_eq!(h.ctl.state, 0x03);
 }
 
 #[test]

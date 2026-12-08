@@ -339,8 +339,9 @@ fn controller_reboot_with_a_stale_target_resends_the_comms_loss_value() {
     assert_eq!(h.bodies_from(from)[..2], ["SC 6 V", "GV"]);
 }
 
+/// Scenario "Reboot with a pause target" (change `m1-charge-control`).
 #[test]
-fn reboot_resend_keeps_a_pause_target() {
+fn scenario_reboot_with_a_pause_target() {
     let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Pause));
     h.advance(3000);
     h.ctl.mute = true;
@@ -349,7 +350,9 @@ fn reboot_resend_keeps_a_pause_target() {
     let from = h.sent.len();
     let ab = h.ctl.reboot(h.now, 0x03);
     h.inject(&ab);
-    assert_eq!(h.bodies_from(from)[..2], ["FS", "GV"]);
+    // Safety review 6.6 item 2: the reboot reset the current to the EEPROM maximum.
+    assert_eq!(h.bodies_from(from)[..3], ["FS", "SC 6 V", "GV"]);
+    assert_eq!(h.ctl.capacity_a, 6);
 }
 
 #[test]

@@ -12,10 +12,13 @@
 //!   known previous state: a sleeping controller is then an external stop (owner decision
 //!   Q1). A link cut alone keeps the previous state and the run command: the latches
 //!   describe the controller, not the line (design D5, review B1).
-//! - The minimum off time (D11, as amended by the safety re-review) starts at Nova start,
-//!   at a `$FS` sent while the last known state was 0x02/0x03, and at an observed
-//!   0x02/0x03 → 0xFE transition. A `$FS` that cannot open the relay (post-`$AB` re-send,
-//!   per-generation `$FS` to a sleeping controller) does not restart it.
+//! - The minimum off time (D11, as amended by the safety reviews) starts at Nova start, at
+//!   a `$FS` sent while the last known state was 0x01–0x03, at an observed 0x02/0x03 →
+//!   0xFE transition, and at a controller reboot while last known in 0x02/0x03 (its
+//!   `$AT 00`, or the reboot notice when that was not seen). A `$FS` to a controller last
+//!   known in 0x00 or sleeping (post-`$AB` re-send after the boot report, per-generation
+//!   `$FS` to a sleeping controller) does not restart it. A `$FE` or `$SB` not yet
+//!   followed by a state reading counts as a last known 0x03 (D5 "Unconfirmed wake").
 use rapi::link::{RunCommand, RunOp, RunOutcome, Start};
 
 use super::types::MIN_OFF_MS;
@@ -71,6 +74,21 @@ pub(crate) struct RunLatches {
     boot_marker: bool,
     /// Start of the minimum off time window.
     off_since_ms: u64,
+    /// Nova's `$FE` got `$OK` and no state was read since: the status stays "resuming"
+    /// until the controller shows whether it woke (safety review 6.6 item 4).
+    wake_reply_pending: bool,
+    /// Nova's `$FE` got a final answer (`$OK` or `$NK`) and no state was read since.
+    wake_answered: bool,
+    /// The link went down and no state was read since: a wake first seen after the cut may
+    /// be a reboot Nova did not detect (boot lock disabled, D5 residual risk) as well as a
+    /// local press, so it is not a local resume (safe side: the user pause stays).
+    after_cut: bool,
+    /// Nova's `$FE` (or the `$SB` releasing the boot lock) was taken and no state was read
+    /// after its reply: the relay may have closed, so a reboot now (e.g. a supply dip at
+    /// the closure, its `$AT 03` not read yet) starts the minimum off time like a reboot
+    /// from B or C. A reading before the reply (a late `$AT` of an earlier command) may
+    /// predate the wake and does not count.
+    wake_unconfirmed: bool,
 }
 
 impl RunLatches {
@@ -84,14 +102,25 @@ impl RunLatches {
             prev_state: None,
             boot_marker: false,
             off_since_ms: now_ms,
+            wake_reply_pending: false,
+            wake_answered: false,
+            wake_unconfirmed: false,
+            after_cut: false,
         }
     }
 
-    /// `$AB` or a lost reboot detected by the link.
-    pub(crate) fn controller_rebooted(&mut self) {
+    /// `$AB` or a lost reboot detected by the link, at `now_ms`. A reboot of a controller
+    /// last known in B or C opened its relay: the minimum off time starts (D11, owner
+    /// decision Q5), so a supply that dips at every relay closure cannot cycle the
+    /// contactor faster than once a minute.
+    pub(crate) fn controller_rebooted(&mut self, now_ms: u64) {
         if !self.boot_marker {
+            if self.prev_state.is_some_and(relay_may_close) || self.wake_unconfirmed {
+                self.start_off_window(now_ms);
+            }
             self.prev_state = None;
         }
+        self.wake_unconfirmed = false;
         self.boot_marker = false;
     }
 
@@ -106,16 +135,33 @@ impl RunLatches {
     ) {
         let prev = self.prev_state;
         self.prev_state = Some(state);
+        self.wake_reply_pending = false;
+        let wake_answered = core::mem::replace(&mut self.wake_answered, false);
+        let after_cut = core::mem::replace(&mut self.after_cut, false);
+        // The relay may have been closed: last known in B or C, or a wake not confirmed.
+        let relay_maybe_closed = prev.is_some_and(relay_may_close) || self.wake_unconfirmed;
+        let wake_pending =
+            rc.is_some_and(|rc| rc.op == RunOp::Enable && rc.outcome == RunOutcome::Pending);
+        if !wake_pending {
+            self.wake_unconfirmed = false;
+        }
         if state == STATE_BOOT {
-            if prev != Some(STATE_BOOT) {
+            // A new `$AT 00` after an unconfirmed `$SB` is a new boot too.
+            if prev != Some(STATE_BOOT) || relay_maybe_closed {
                 self.boot_marker = prev.is_some();
+                // The `$AT 00` of a reboot from B or C: the relay opened.
+                if relay_maybe_closed {
+                    self.start_off_window(now_ms);
+                }
             }
         } else {
             self.boot_marker = false;
         }
         if state == STATE_SLEEPING && prev != Some(STATE_SLEEPING) {
-            if prev.is_some_and(relay_may_close) {
-                self.off_since_ms = self.off_since_ms.max(now_ms);
+            // From B or C, or after an unconfirmed wake: the relay may have closed and
+            // opened again between two readings.
+            if relay_maybe_closed {
+                self.start_off_window(now_ms);
             }
             if prev.is_some() && nova_stop(rc) {
                 self.nova_paused = true;
@@ -123,6 +169,14 @@ impl RunLatches {
                 self.external_stop = true;
                 self.cancel_resume();
             }
+        }
+        // The first reading after Nova's answered `$FE` shows the controller asleep: nothing
+        // of Nova's holds it (status "paused externally", D9), so it is latched as an
+        // external stop that only a resume ends, not Off → Normal nor a later Nova pause
+        // on top of it (proptest seed of the 6.6 verification: a wake and a local sleep,
+        // both unseen during a cut).
+        if state == STATE_SLEEPING && wake_answered {
+            self.external_stop = true;
         }
         if is_active(state) {
             self.external_stop = false;
@@ -133,12 +187,17 @@ impl RunLatches {
                 self.nova_paused = false;
             }
             // A local resume after Nova's accepted pause: a transient user pause yields to
-            // it, unless Nova owns the button (then the wake is the delay timer's).
-            let local_resume = rc.is_some_and(|rc| {
-                rc.op == RunOp::Sleep
-                    && rc.outcome == RunOutcome::Accepted
-                    && rc.active_after_outcome
-            });
+            // it, unless Nova owns the button (then the wake is the delay timer's). Only the
+            // wake itself counts, seen while the link was up: a pause taken after it (e.g.
+            // during a link cut, when no new `$FS` replaces the run command) must survive
+            // later active readings, and a wake first seen after a cut may be a reboot.
+            let local_resume = prev == Some(STATE_SLEEPING)
+                && !after_cut
+                && rc.is_some_and(|rc| {
+                    rc.op == RunOp::Sleep
+                        && rc.outcome == RunOutcome::Accepted
+                        && rc.active_after_outcome
+                });
             if local_resume && !button_owned && self.intent == UserIntent::Pause {
                 self.intent = UserIntent::None;
             }
@@ -155,17 +214,41 @@ impl RunLatches {
     /// Nova's `$FE` got a final answer (`$OK` or `$NK`): the resume decision is consumed,
     /// whether or not the controller woke up. Nova does not repeat it on its own (review
     /// S2); a new decision (command, button, a new Nova pause and its dwell) does.
-    pub(crate) fn resume_answered(&mut self) {
+    pub(crate) fn resume_answered(&mut self, accepted: bool) {
         self.cancel_resume();
         self.nova_paused = false;
+        self.wake_reply_pending = accepted;
+        self.wake_answered = true;
+    }
+
+    /// `$FE` was accepted and no state was read since.
+    pub(crate) fn wake_reply_pending(&self) -> bool {
+        self.wake_reply_pending
+    }
+
+    /// The link went down (the previous state and run command are kept, D5).
+    pub(crate) fn link_cut(&mut self) {
+        self.after_cut = true;
+    }
+
+    /// Nova's `$FE`, or the `$SB` that releases the boot lock, was taken by the runtime.
+    pub(crate) fn wake_sent(&mut self) {
+        self.wake_unconfirmed = true;
+    }
+
+    fn start_off_window(&mut self, now_ms: u64) {
+        self.off_since_ms = self.off_since_ms.max(now_ms);
     }
 
     /// `$FS` taken by the runtime, the post-`$AB` re-send included (D11 as decided after
     /// the code review: with the `$AT 00` boot marker lost, the last known state is the
-    /// previous boot's and may be active); `last_state`: the last state observed.
+    /// previous boot's and may be active); `last_state`: the last state observed. Any
+    /// active state counts (safety review 6.6 item 3): from A the vehicle may have been
+    /// plugged in since the last reading. So does a wake (`$FE`, `$SB`) not confirmed by a
+    /// reading after its reply: the controller may be charging already.
     pub(crate) fn pause_sent(&mut self, now_ms: u64, last_state: Option<u8>) {
-        if last_state.is_some_and(relay_may_close) {
-            self.off_since_ms = self.off_since_ms.max(now_ms);
+        if last_state.is_some_and(is_active) || self.wake_unconfirmed {
+            self.start_off_window(now_ms);
         }
     }
 
@@ -291,14 +374,14 @@ mod tests {
     fn boot_marker_keeps_the_previous_state_across_the_reboot_notice() {
         let mut r = charging();
         r.on_state(10, STATE_BOOT, None, true);
-        r.controller_rebooted();
+        r.controller_rebooted(20);
         r.on_state(20, STATE_SLEEPING, fs(RunOutcome::Pending, false), true);
         assert!(
             r.nova_paused && !r.external_stop,
             "post-$AB re-send of Nova's pause"
         );
         let mut r = charging();
-        r.controller_rebooted();
+        r.controller_rebooted(20);
         r.on_state(20, STATE_SLEEPING, fs(RunOutcome::Pending, false), true);
         assert!(r.external_stop, "boot marker lost: unknown previous state");
     }
@@ -309,8 +392,14 @@ mod tests {
         assert_eq!(r.min_off_end_ms(), 61_000);
         r.pause_sent(5000, Some(STATE_SLEEPING));
         r.pause_sent(5000, None);
-        r.pause_sent(5000, Some(0x01));
+        r.pause_sent(5000, Some(STATE_BOOT));
         assert_eq!(r.min_off_end_ms(), 61_000);
+        r.pause_sent(4000, Some(0x01));
+        assert_eq!(
+            r.min_off_end_ms(),
+            64_000,
+            "a $FS from state A counts (6.6 item 3)"
+        );
         r.pause_sent(5000, Some(0x02));
         assert_eq!(r.min_off_end_ms(), 65_000);
         r.on_state(6000, 0x03, None, true);
@@ -318,6 +407,94 @@ mod tests {
         assert_eq!(r.min_off_end_ms(), 67_000);
         assert_eq!(r.too_soon_s(66_001), 1);
         assert_eq!(r.too_soon_s(67_000), 0);
+    }
+
+    #[test]
+    fn reboot_from_b_or_c_starts_the_window() {
+        // `$AT 00` seen.
+        let mut r = charging();
+        r.on_state(70_000, STATE_BOOT, None, true);
+        r.controller_rebooted(70_010);
+        assert_eq!(r.min_off_end_ms(), 130_000);
+        // Boot report lost: the notice starts it.
+        let mut r = charging();
+        r.controller_rebooted(70_010);
+        assert_eq!(r.min_off_end_ms(), 130_010);
+        // `$FE` taken, its `$AT 03` not read yet: the relay may have closed.
+        let mut r = charging();
+        r.on_state(1000, STATE_SLEEPING, fs(RunOutcome::Accepted, false), true);
+        r.wake_sent();
+        r.controller_rebooted(70_010);
+        assert_eq!(r.min_off_end_ms(), 130_010);
+        // From A or sleeping: the relay was open already.
+        let mut r = RunLatches::new(0);
+        r.on_state(0, 0x01, None, true);
+        r.on_state(70_000, STATE_BOOT, None, true);
+        r.controller_rebooted(70_010);
+        assert_eq!(r.min_off_end_ms(), 60_000);
+    }
+
+    /// Proptest seeds of the 6.6 verification: `$SB` taken from 0x00, the `$AT 03` not
+    /// read, then a reboot. Its `$AT 00` repeats the last known state, or the first reading
+    /// is the delay timer's sleep: either starts the window.
+    #[test]
+    fn reboot_after_an_unconfirmed_boot_lock_release_starts_the_window() {
+        let locked = || {
+            let mut r = RunLatches::new(0);
+            r.on_state(1000, STATE_BOOT, None, true);
+            r.wake_sent();
+            r
+        };
+        let mut r = locked();
+        r.on_state(66_000, STATE_BOOT, None, true);
+        r.controller_rebooted(66_000);
+        assert_eq!(r.min_off_end_ms(), 126_000);
+        let mut r = locked();
+        r.on_state(66_000, STATE_SLEEPING, None, true);
+        r.controller_rebooted(66_000);
+        assert_eq!(r.min_off_end_ms(), 126_000);
+        // Confirmed by a reading first (state A, no vehicle): the relay stayed open.
+        let mut r = locked();
+        r.on_state(2000, 0x01, None, true);
+        r.on_state(66_000, STATE_SLEEPING, None, true);
+        assert_eq!(r.min_off_end_ms(), 60_000);
+    }
+
+    #[test]
+    fn accepted_wake_stays_resuming_until_the_next_reading() {
+        let mut r = charging();
+        r.resume_answered(true);
+        assert!(r.wake_reply_pending());
+        r.on_state(10, STATE_SLEEPING, None, true);
+        assert!(!r.wake_reply_pending());
+        assert!(
+            r.external_stop,
+            "still asleep after the answer: only a resume ends it"
+        );
+        let mut r = charging();
+        r.resume_answered(false);
+        assert!(!r.wake_reply_pending(), "refused: nothing pending");
+        r.on_state(10, 0x03, None, true);
+        assert!(!r.external_stop, "woke after all");
+    }
+
+    #[test]
+    fn user_pause_after_a_local_wake_is_kept() {
+        let accepted_then_active = fs(RunOutcome::Accepted, true);
+        let mut r = charging();
+        r.on_state(10, STATE_SLEEPING, fs(RunOutcome::Accepted, false), false);
+        r.on_state(20, 0x03, accepted_then_active, false);
+        r.pause();
+        // Later readings of the same active state (e.g. after a link cut) are not a wake.
+        r.on_state(30, 0x03, accepted_then_active, false);
+        assert!(
+            r.user_pause(),
+            "regression: proptest seed of the 6.6 verification"
+        );
+        // The wake itself still ends a pause taken before it.
+        r.on_state(40, STATE_SLEEPING, fs(RunOutcome::Accepted, false), false);
+        r.on_state(50, 0x03, accepted_then_active, false);
+        assert!(!r.user_pause());
     }
 
     #[test]

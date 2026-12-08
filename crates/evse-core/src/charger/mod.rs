@@ -279,6 +279,9 @@ impl Charger {
             // The window may have restarted: hand the link the new start policy now.
             self.update();
         } else {
+            if is_wake_frame(&frame) {
+                self.run.wake_sent();
+            }
             self.observe();
             self.emit_changes();
         }
@@ -410,11 +413,14 @@ impl Charger {
             // Cannot fail: the link queue holds at most as many events.
             let _ = link_events.push(e);
         }
+        if link_events.iter().any(|e| matches!(e, LinkEvent::Down)) {
+            self.run.link_cut();
+        }
         if link_events
             .iter()
             .any(|e| matches!(e, LinkEvent::ControllerRebooted { .. }))
         {
-            self.run.controller_rebooted();
+            self.run.controller_rebooted(now);
         }
         let snap = self.link.snapshot();
         let rc = snap.run_command;
@@ -433,7 +439,9 @@ impl Charger {
                         self.run.pause_accepted_while_sleeping();
                     }
                     (RunOp::Sleep, _) => {}
-                    (RunOp::Enable, _) => self.run.resume_answered(),
+                    (RunOp::Enable, outcome) => {
+                        self.run.resume_answered(outcome == RunOutcome::Accepted);
+                    }
                 }
             }
         }
@@ -729,6 +737,9 @@ impl Charger {
             PauseCause::UserPause
         } else if !self.other_gates_closed().is_empty() {
             PauseCause::Gate
+        } else if state == Some(STATE_SLEEPING) && r.wake_reply_pending() {
+            // `$FE` accepted, the next reading tells whether the controller woke.
+            PauseCause::Resuming
         } else if state == Some(STATE_SLEEPING) && nothing_of_nova {
             return PausedBy::External;
         } else {
@@ -827,4 +838,12 @@ impl Charger {
 /// `$FS`, whatever its sequence id (`$FS :SS^XK\r`).
 fn is_sleep_frame(frame: &Frame) -> bool {
     matches!(frame.as_bytes(), [b'$', b'F', b'S', b' ' | b'^', ..])
+}
+
+/// `$FE` or `$SB`: either may close the relay before Nova reads the new state.
+fn is_wake_frame(frame: &Frame) -> bool {
+    matches!(
+        frame.as_bytes(),
+        [b'$', b'F', b'E', b' ' | b'^', ..] | [b'$', b'S', b'B', b' ' | b'^', ..]
+    )
 }

@@ -82,9 +82,11 @@ the controller itself: real heartbeat and boot-lock behaviour stays L3.
 `[NOVA_L2_AUGMENT=0|1] tests/l2/charger_host.sh [repo root] [out dir]` runs the charger core
 (`evse_core::charger::Charger`: link, resolver, run state, minimum off time) on the host
 (`crates/evse-core/examples/charger_host.rs`) through `nova-rapi-relay --strict` to the pinned simulator
-image. Every frame is checked as it is sent (no `$SC n V` above the permitted current, no `$FD`/`$FC`/`$Z0`/
-`SY 165`, no `$FE`/`$SB` while Off), and each step checks its outcome. Exit 0 means every check passed.
-It takes about 5 min augmented and 2 min bare, because the 60 s minimum off time (design D11) is a constant.
+image. Every frame is checked as it is sent (no `$SC n V` above the user limit handed in and the installer
+maximum, no `$FD`/`$FC`/`$Z0`/`SY 165`, no `$FE`/`$SB` while Off), and each step checks its outcome. Exit 0
+means every check passed. It takes about 6 min augmented and 4 min bare, because the 60 s minimum off time
+(design D11) is a constant. The script fails if the simulator port never opens, and `NOVA_L2_TIMEOUT_S`
+(default 900) bounds the host run, so a relay that never connects fails instead of hanging.
 
 `NOVA_L2_AUGMENT=1` (default) steps:
 1. resync, EV plugged (simulator API), charge at 16 A; `$SB` not before 60 s from Nova's start (owner decision Q5);
@@ -93,17 +95,19 @@ It takes about 5 min augmented and 2 min bare, because the 60 s minimum off time
 3. limit 10000 mA → `$SC 10 V` within 2000 ms;
 4. button owned (`$FF B 0` answered by the relay): `inject esp $AN 0` → `$FS`; a press 5 s later →
    `ResumeRefusedTooSoon`, no `$FE`; a press after the window → `$FE`;
-5. relay `reboot lock` → resync and `$SB`, no `$FS`/`$FE`;
+5. relay `reboot lock` mid-charge → resync, `$SB` not before 60 s after the reboot (safety review 6.6 item 1),
+   no `$FS`/`$FE`;
 6. `cut 10` → down, resync, no `$FE`;
 7. external stop (task 6.4): the simulator sleeps by itself (`POST /api/evse/disable`), then `cut 10` and
    `reboot lock`: status "paused externally", no `$FE`/`$SB`, simulator still sleeping.
 
 `NOVA_L2_AUGMENT=0`: the heartbeat is unavailable, so Nova must fail closed: status "paused by Nova (gate)" with
-the heartbeat gate closed, then no `$FE`, no `$SB`, no pulse across Off/Normal, an injected `$AB` and a cut. After
+the heartbeat gate closed, then no `$FE`, no `$SB`, no pulse across Off/Normal (waiting past the minimum off time
+and the resume dwell before the `$AB`), an injected `$AB` and a cut. After
 the `$AB` the simulator is still asleep and sends no `$AT 00`, so Nova reads an external stop (design D5) and the
 status says "paused externally"; the closed gate stays reported in `closed`.
 
-Last run (2026-12-08, pinned simulator digest): exit 0 in both modes (35 checks augmented, 9 bare).
+Last run (2026-12-08, pinned simulator digest): exit 0 in both modes (36 checks augmented, 10 bare).
 
 Limits (L2, not L3): the relay's `reboot` only sends `$AB` and resets the emulated heartbeat and boot lock;
 the simulator itself keeps its state (asleep or charging) and sends no `$AT 00`, so a controller rebooting awake in 0x00, or asleep under its delay timer,

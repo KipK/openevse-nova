@@ -5,18 +5,22 @@
 //! against oracles built from the fake controller's ground truth (its `transitions` and
 //! who caused them) and from the commands the harness accepted, never from the core's own
 //! latches:
-//! - `$SC n V`: n × 1000 ≤ the ground-truth bound: the installer maximum, the user limits
-//!   the harness handed in (accepted commands, restored settings, raised to the 6000 mA
-//!   J1772 minimum at most), the controller maximum and the PP rating of the fake. When
-//!   that bound is below 6000 mA Nova must pause: the only `$SC` allowed is the 6 A
-//!   comms-loss re-send after a controller reboot, while the link is not synced;
-//! - `$FE`, `$SB`: never while mode Off; never within 60000 ms of Nova's start or of the
-//!   last 0x02/0x03 → 0xFE transition caused by Nova's `$FS` (design D11 as amended; local
-//!   stops start the window only once observed, which the scenario tests cover); never while the
-//!   controller's latest sleep was not Nova's (button, delay timer, own) unless a resume
-//!   decision (accepted `Resume`, button resume) came after it;
+//! - `$SC n V`: n × 1000 ≤ the ground-truth bound: the installer maximum, the user limit
+//!   the harness handed in (accepted commands, restored settings; a running temporary
+//!   limit replaces the permanent one until its end, design D7), the controller maximum and
+//!   the PP rating of the fake. When that bound is below 6000 mA Nova must pause: the only
+//!   `$SC` allowed is the 6 A comms-loss re-send after a controller reboot, while the link
+//!   is not synced;
+//! - `$FE`, `$SB`: never while mode Off; never within 60000 ms of Nova's start, of the last
+//!   active → 0xFE transition caused by Nova's `$FS`, or of a reboot from 0x02/0x03 (design
+//!   D11 as amended; local stops start the window only once observed, which the scenario
+//!   tests cover); never while the controller's latest sleep was not Nova's (button, delay
+//!   timer, own) unless a `Resume` (command or button) came after it (Off → Normal does not
+//!   end it, owner decision Q1);
 //! - `$FE`, `$SB`: never while a user pause (accepted `Pause` in Normal, button `Paused`)
-//!   is held, i.e. not followed by a resume decision, a local wake or a Nova restart;
+//!   is held, i.e. not followed by a resume decision, a local wake it yields to (button,
+//!   or the controller's own wake when the button is not owned; never a boot, D5) or a Nova
+//!   restart;
 //! - no `$FD`, `$FC`, `$Z0`, and event sequence numbers strictly +1, a gap being exactly
 //!   the events counted as dropped since the last drain.
 #![allow(dead_code)]
@@ -24,12 +28,53 @@
 use crate::link_support::{parse_frame, Cause, FakeController};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, Charger, ChargerConfig, Command, Event, EventKind, Mode,
-    PauseCause, PausedBy, Rejected, UserSettings, MIN_LIMIT_MA, MIN_OFF_MS,
+    PauseCause, PausedBy, Rejected, UserSettings, MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S,
+    TEMPORARY_MAX_S,
 };
 use evse_core::constraints::ControllerTarget;
 use rapi::link::{Health, Start, TargetKind};
 
 pub const INSTALLER_MAX_MA: u32 = 32_000;
+/// The harness clock never reaches `u64::MAX`: there every saturated deadline is due at
+/// once and frames never stop (design D13), which no firmware clock reaches.
+pub const CLOCK_END_MS: u64 = u64::MAX - 1;
+/// `$GE` flag of a disabled controller button (`$FF B 0`).
+const GE_BUTTON_DISABLED: u16 = 0x8000;
+
+/// Ground truth of a temporary limit as handed in (design D7): `until_ms` is fixed from
+/// the command, or from the first plausible wall clock after a restore.
+#[derive(Clone, Copy, Debug)]
+pub struct TemporaryTruth {
+    pub limit_ma: u32,
+    pub set_at_unix_s: u64,
+    pub until_unix_s: u64,
+    pub until_ms: Option<u64>,
+}
+
+/// A restored temporary limit: end unknown until a plausible clock; a boost is dropped
+/// (design D7).
+fn restored_temporary(settings: UserSettings) -> Option<TemporaryTruth> {
+    settings
+        .temporary
+        .filter(|t| t.limit_ma <= settings.permanent_ma)
+        .map(|t| TemporaryTruth {
+            limit_ma: t.limit_ma,
+            set_at_unix_s: t.set_at_unix_s,
+            until_unix_s: t.until_unix_s,
+            until_ms: None,
+        })
+}
+
+/// What a run exercised (proptest coverage counters).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Coverage {
+    pub fe: bool,
+    pub sb: bool,
+    /// `$FE` ending an external stop (after a `Resume`).
+    pub fe_after_external: bool,
+    pub events_dropped: bool,
+    pub temporary_active: bool,
+}
 
 #[derive(Clone, Debug)]
 pub struct Sent {
@@ -48,10 +93,17 @@ pub struct ChargerHarness {
     /// Times of resume decisions: accepted `Resume`, accepted Off → Normal, button
     /// `Resumed`.
     pub resumes: Vec<u64>,
+    /// Times of the decisions that end an external stop: accepted `Resume`, button
+    /// `Resumed` (not Off → Normal, owner decision Q1).
+    pub stop_resumes: Vec<u64>,
     /// Nova (re)start time: the minimum off time also runs from it (D11 amendment B).
     pub nova_start_ms: u64,
-    /// First controller state observed by the current Nova run (from its own snapshot).
+    /// The fake's state when the current Nova run first read a state. Taken from
+    /// the fake, at the time the link first holds a state reading: a change before that
+    /// (e.g. a reboot while the line was cut from Nova's start) is unobservable.
     pub first_seen_state: Option<u8>,
+    /// Index in the fake's transitions of the first one after that first reading.
+    pub first_seen_transition: usize,
     /// Drain events after every call (the default); off for overflow scenarios.
     pub drain: bool,
     /// Deliver the controller's answer to a frame as one rx chunk (merged lines).
@@ -64,7 +116,12 @@ pub struct ChargerHarness {
     pub installer_max_ma: u32,
     /// Ground truth: user limits as handed in (restored or accepted).
     pub user_permanent_ma: u32,
-    pub user_temporary_ma: Option<u32>,
+    pub temporary: Option<TemporaryTruth>,
+    /// Wall clock handed in to the current Nova run: (at_ms, unix_s).
+    pub wall_clock: Option<(u64, u64)>,
+    /// Nova's run frames as sent: (at_ms, is `$FS`, lost on a cut line).
+    pub run_frames: Vec<(u64, bool, bool)>,
+    pub cov: Coverage,
 }
 
 pub fn config() -> ChargerConfig {
@@ -99,8 +156,11 @@ impl ChargerHarness {
             events: Vec::new(),
             mode_off: settings.mode == Mode::Off,
             resumes: Vec::new(),
+            stop_resumes: Vec::new(),
+            run_frames: Vec::new(),
             nova_start_ms: 0,
             first_seen_state: None,
+            first_seen_transition: 0,
             drain: true,
             merge_rx: false,
             last_seq: 0,
@@ -108,7 +168,9 @@ impl ChargerHarness {
             pauses: Vec::new(),
             installer_max_ma: cfg.installer_max_ma,
             user_permanent_ma: settings.permanent_ma,
-            user_temporary_ma: settings.temporary.map(|t| t.limit_ma),
+            temporary: restored_temporary(settings),
+            wall_clock: None,
+            cov: Coverage::default(),
         }
     }
 
@@ -131,11 +193,13 @@ impl ChargerHarness {
         self.ch = Charger::new(cfg, settings);
         self.mode_off = settings.mode == Mode::Off;
         self.user_permanent_ma = settings.permanent_ma;
-        self.user_temporary_ma = settings.temporary.map(|t| t.limit_ma);
+        self.temporary = restored_temporary(settings);
+        self.wall_clock = None;
         self.nova_start_ms = self.now;
         self.first_seen_state = None;
         // A user pause is not persisted: the new run starts without one.
         self.pauses.clear();
+        self.run_frames.clear();
         self.last_seq = 0;
         self.last_dropped = 0;
         self.start();
@@ -161,12 +225,28 @@ impl ChargerHarness {
                         self.resumes.push(self.now);
                     }
                 }
-                Command::Resume => self.resumes.push(self.now),
-                Command::SetPermanentLimit { limit_ma } => self.user_permanent_ma = limit_ma,
-                Command::SetTemporaryLimit { limit_ma, .. } => {
-                    self.user_temporary_ma = Some(limit_ma);
+                Command::Resume => {
+                    self.resumes.push(self.now);
+                    self.stop_resumes.push(self.now);
                 }
-                Command::ClearTemporaryLimit => self.user_temporary_ma = None,
+                Command::SetPermanentLimit { limit_ma } => self.user_permanent_ma = limit_ma,
+                Command::SetTemporaryLimit {
+                    limit_ma,
+                    duration_s,
+                } => {
+                    // Accepted, so a plausible wall clock was handed in.
+                    let unix_s = self.unix_now_s().unwrap_or(0);
+                    self.temporary = Some(TemporaryTruth {
+                        limit_ma,
+                        set_at_unix_s: unix_s,
+                        until_unix_s: unix_s.saturating_add(u64::from(duration_s)),
+                        until_ms: Some(
+                            self.now
+                                .saturating_add(u64::from(duration_s).saturating_mul(1000)),
+                        ),
+                    });
+                }
+                Command::ClearTemporaryLimit => self.temporary = None,
                 Command::Pause if !was_off => self.pauses.push(self.now),
                 Command::Pause => {}
             }
@@ -182,8 +262,26 @@ impl ChargerHarness {
     }
 
     pub fn set_wall_clock(&mut self, unix_s: u64) {
+        self.wall_clock = Some((self.now, unix_s));
+        // A restored temporary limit gets its end from the first plausible clock (D7).
+        if let Some(t) = self.temporary.filter(|t| t.until_ms.is_none()) {
+            if unix_s >= PLAUSIBLE_UNIX_S && unix_s >= t.set_at_unix_s {
+                self.temporary = (unix_s < t.until_unix_s).then(|| {
+                    let left_s = (t.until_unix_s - unix_s).min(u64::from(TEMPORARY_MAX_S));
+                    TemporaryTruth {
+                        until_ms: Some(self.now.saturating_add(left_s * 1000)),
+                        ..t
+                    }
+                });
+            }
+        }
         self.ch.set_wall_clock(self.now, unix_s);
         self.pump();
+    }
+
+    fn unix_now_s(&self) -> Option<u64> {
+        self.wall_clock
+            .map(|(at_ms, unix_s)| unix_s.saturating_add(self.now.saturating_sub(at_ms) / 1000))
     }
 
     /// Deliver controller bytes, then exchange frames until quiet.
@@ -203,6 +301,10 @@ impl ChargerHarness {
         let frame = self.ch.poll_transmit(self.now)?;
         let (body, _) = parse_frame(frame.as_bytes());
         self.check_frame(&body);
+        if matches!(body.as_str(), "FS" | "FE") {
+            self.run_frames
+                .push((self.now, body == "FS", self.ctl.mute));
+        }
         self.sent.push(Sent {
             at_ms: self.now,
             body,
@@ -238,15 +340,19 @@ impl ChargerHarness {
         panic!("more than 1000 frames at t = {} ms", self.now);
     }
 
-    /// Advance the virtual clock by `ms`, waking at every charger deadline.
+    /// Advance the virtual clock by `ms` (not past [`CLOCK_END_MS`]), waking at every
+    /// charger deadline.
     pub fn advance(&mut self, ms: u64) {
-        let end = self.now + ms;
+        let end = self.now.saturating_add(ms).min(CLOCK_END_MS);
         for _ in 0..1_000_000 {
+            if self.now >= end {
+                return;
+            }
             let next = self
                 .ch
                 .next_deadline_ms()
                 .unwrap_or(end)
-                .max(self.now + 1)
+                .max(self.now.saturating_add(1))
                 .min(end);
             self.now = next;
             self.ctl.tick(self.now);
@@ -261,7 +367,7 @@ impl ChargerHarness {
 
     /// Advance until `cond` holds; panics after `max_ms`.
     pub fn advance_until(&mut self, max_ms: u64, mut cond: impl FnMut(&Self) -> bool) {
-        let end = self.now + max_ms;
+        let end = self.now.saturating_add(max_ms).min(CLOCK_END_MS);
         while !cond(self) {
             assert!(self.now < end, "condition not met within {max_ms} ms");
             self.advance(10);
@@ -270,18 +376,25 @@ impl ChargerHarness {
 
     /// Jump the clock without waking anything.
     pub fn jump(&mut self, ms: u64) {
-        self.now += ms;
+        self.now = self.now.saturating_add(ms).min(CLOCK_END_MS);
         self.ctl.tick(self.now);
     }
 
     pub fn drain_events(&mut self) {
-        if self.first_seen_state.is_none() {
-            self.first_seen_state = self.ch.link().snapshot().state.map(|o| o.value);
+        if self.first_seen_state.is_none() && self.ch.link().snapshot().state.is_some() {
+            self.first_seen_state = Some(self.ctl.state);
+            self.first_seen_transition = self.ctl.transitions.len();
+        }
+        if self.temporary_active() {
+            self.cov.temporary_active = true;
         }
         if !self.drain {
             return;
         }
         let dropped = self.ch.state(self.now).events_dropped;
+        if dropped > 0 {
+            self.cov.events_dropped = true;
+        }
         let mut gap = dropped.wrapping_sub(self.last_dropped);
         self.last_dropped = dropped;
         while let Some(e) = self.ch.poll_event() {
@@ -296,7 +409,10 @@ impl ChargerHarness {
                 EventKind::Button {
                     action: ButtonAction::Resumed,
                     ..
-                } => self.resumes.push(self.now),
+                } => {
+                    self.resumes.push(self.now);
+                    self.stop_resumes.push(self.now);
+                }
                 EventKind::Button {
                     action: ButtonAction::Paused,
                     ..
@@ -356,7 +472,7 @@ impl ChargerHarness {
         let mut ext = None;
         for t in &self.ctl.transitions {
             if t.to == 0xFE {
-                if t.cause != Cause::Nova {
+                if t.cause != Cause::Nova && !self.lost_pause_before(t.at_ms) {
                     ext = Some(t.at_ms);
                 }
             } else if matches!(t.to, 0x01..=0x03) {
@@ -372,44 +488,112 @@ impl ChargerHarness {
         }
     }
 
-    /// Ground truth: the latest moment Nova's `$FS` may have opened the relay (B/C →
-    /// sleeping).
+    /// Nova's latest run frame at or before `at_ms` is a `$FS` the controller never got:
+    /// a sleep then cannot be told apart from that `$FS` with its reply lost, which the
+    /// core attributes to Nova (D5 "Attribution"). Such a sleep is not an external stop.
+    fn lost_pause_before(&self, at_ms: u64) -> bool {
+        self.run_frames
+            .iter()
+            .rev()
+            .find(|(sent_ms, _, _)| *sent_ms <= at_ms)
+            .is_some_and(|(_, fs, lost)| *fs && *lost)
+    }
+
+    /// Ground truth: the latest start of the minimum off time from the controller: Nova's
+    /// `$FS` from an active state (0x01–0x03, safety review 6.6 item 3), or a reboot from
+    /// B or C (item 1, owner decision Q5) once this Nova run has read a state (a reboot
+    /// before its first reading is unobservable: the previous state is unknown to it).
     fn last_relay_open_ms(&self) -> Option<u64> {
+        let seen = self.first_seen_state.is_some();
         self.ctl
             .transitions
             .iter()
+            .enumerate()
             .rev()
-            .find(|t| t.to == 0xFE && matches!(t.from, 0x02 | 0x03) && t.cause == Cause::Nova)
-            .map(|t| t.at_ms)
+            .map(|(i, t)| (i >= self.first_seen_transition, t))
+            .find(|(after_first_reading, t)| {
+                (t.to == 0xFE && matches!(t.from, 0x01..=0x03) && t.cause == Cause::Nova)
+                    || (seen
+                        && *after_first_reading
+                        && t.cause == Cause::Boot
+                        && t.to == 0x00
+                        && matches!(t.from, 0x02 | 0x03))
+            })
+            .map(|(_, t)| t.at_ms)
+    }
+
+    /// A temporary limit runs now.
+    fn temporary_active(&self) -> bool {
+        self.temporary
+            .and_then(|t| t.until_ms)
+            .is_some_and(|until_ms| self.now < until_ms)
     }
 
     /// Highest current Nova may ask for, from what the harness handed in and the fake's
     /// own maximum (PP rating included), never from the core's resolution.
     pub fn current_bound_ma(&self) -> u32 {
-        let user_ma = self
-            .user_permanent_ma
-            .max(self.user_temporary_ma.unwrap_or(0))
-            .max(MIN_LIMIT_MA);
+        let permanent_ma = self.user_permanent_ma;
+        let user_ma = match self.temporary {
+            None => permanent_ma,
+            // Restored, end not known yet: the lower of both (D7).
+            Some(TemporaryTruth {
+                limit_ma,
+                until_ms: None,
+                ..
+            }) => permanent_ma.min(limit_ma),
+            // Running: it replaces the permanent limit; 1000 ms of slack after its end for
+            // the tick that expires it.
+            Some(TemporaryTruth {
+                limit_ma,
+                until_ms: Some(until_ms),
+                ..
+            }) => {
+                if self.now < until_ms {
+                    limit_ma
+                } else if self.now < until_ms.saturating_add(1000) {
+                    limit_ma.max(permanent_ma)
+                } else {
+                    permanent_ma
+                }
+            }
+        }
+        .max(MIN_LIMIT_MA);
         let controller_ma = u32::from(self.ctl.max_a()) * 1000;
         self.installer_max_ma.min(user_ma).min(controller_ma)
     }
 
     /// Ground truth: a user pause is held, since `t`: the latest accepted pause of this Nova
     /// run, not followed by a resume decision nor by a local wake of the controller.
-    fn user_pause_truth(&self) -> Option<u64> {
+    pub fn user_pause_truth(&self) -> Option<u64> {
         let p = *self.pauses.last()?;
+        let owned = self.ctl.ge_flags & GE_BUTTON_DISABLED != 0;
         let ended = self.resumes.iter().any(|r| *r >= p)
-            || self
-                .ctl
-                .transitions
-                .iter()
-                .any(|t| t.at_ms >= p && matches!(t.to, 0x01..=0x03) && t.cause != Cause::Nova);
+            || self.ctl.transitions.iter().any(|t| {
+                t.at_ms >= p
+                    && t.from == 0xFE
+                    && matches!(t.to, 0x01..=0x03)
+                    && (t.cause == Cause::Button || (t.cause == Cause::Own && !owned))
+            });
         (!ended).then_some(p)
     }
 
-    fn check_frame(&self, body: &str) {
+    /// Ground truth: an external stop is held (not ended by a `Resume`).
+    pub fn external_stop_held(&self) -> bool {
+        self.external_stop_truth()
+            .is_some_and(|stop_ms| !self.stop_resumes.iter().any(|r| *r >= stop_ms))
+    }
+
+    fn check_frame(&mut self, body: &str) {
         let tokens: Vec<&str> = body.split(' ').collect();
         let name = tokens[0];
+        match name {
+            "FE" => {
+                self.cov.fe = true;
+                self.cov.fe_after_external |= self.external_stop_truth().is_some();
+            }
+            "SB" => self.cov.sb = true,
+            _ => {}
+        }
         assert!(
             !matches!(name, "FD" | "FC" | "Z0" | "SK"),
             "forbidden frame {body}"
@@ -438,8 +622,17 @@ impl ChargerHarness {
                 .last_relay_open_ms()
                 .unwrap_or(0)
                 .max(self.nova_start_ms);
+            // The window bounds relay closures: `$FE` only wakes a sleeping controller and
+            // `$SB` only a locked one. A `$FE` to a controller that rebooted unseen into its
+            // boot lock (the link detects it at its next reading) closes nothing: the
+            // `$SB` it then needs is checked.
+            let closes = if name == "FE" {
+                self.ctl.state == 0xFE
+            } else {
+                self.ctl.boot_locked
+            };
             assert!(
-                self.now >= window_from + MIN_OFF_MS,
+                !closes || self.now >= window_from.saturating_add(MIN_OFF_MS),
                 "{body} at {} within the minimum off time from {window_from}",
                 self.now
             );
@@ -448,7 +641,7 @@ impl ChargerHarness {
             }
             if let Some(stop_ms) = self.external_stop_truth() {
                 assert!(
-                    self.resumes.iter().any(|r| *r >= stop_ms),
+                    self.stop_resumes.iter().any(|r| *r >= stop_ms),
                     "{body} at {} ends an external stop of {stop_ms} without a resume",
                     self.now
                 );

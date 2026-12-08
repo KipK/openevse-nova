@@ -13,8 +13,10 @@ mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
-use charger_support::{normal, ChargerHarness, EXTERNAL};
-use evse_core::charger::{ChargeStatus, Command, EventKind, Mode, UserSettings, MIN_OFF_MS};
+use charger_support::{by_nova, normal, ChargerHarness, EXTERNAL};
+use evse_core::charger::{
+    ChargeStatus, Command, EventKind, Mode, PauseCause, UserSettings, MIN_OFF_MS,
+};
 use link_support::{Cause, FakeController};
 use rapi::link::Health;
 
@@ -58,8 +60,10 @@ fn scenario_user_lowers_the_limit_during_charge() {
 }
 
 /// A controller reboot during a charge, in the real boot order (`$AT 00`, `$AB`, then the
-/// pilot state when unlocked). With the boot lock Nova releases it after re-sending the
-/// limit; no pause, no resume.
+/// pilot state when unlocked). The reboot opened the relay, so it starts the minimum off
+/// time (safety review 6.6 item 1, owner decision Q5): with the boot lock Nova re-sends the
+/// limit at once and releases the lock 60000 ms after the reboot; no pause, no resume.
+/// Without the boot lock the controller resumes by itself, which Nova cannot hold.
 fn reboot_mid_session(boot_lock: bool) {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
@@ -67,11 +71,13 @@ fn reboot_mid_session(boot_lock: bool) {
     let mut h = charging(ctl, 16_000);
     let generation = h.ch.link().snapshot().sync_generation;
     let from = h.sent.len();
+    let rebooted_at = h.now;
     let boot = h.ctl.boot(h.now, false);
     assert_eq!(h.ctl.boot_locked, boot_lock);
     h.inject(&boot);
     // The target in force is re-sent before the resync (rapi-link D8).
     assert_eq!(h.sent[from].body, "SC 16 V");
+    assert_eq!(h.sent[from + 1].body, "GV");
     h.advance(10_000);
     assert_eq!(h.health(), Health::Up);
     assert_eq!(h.ch.link().snapshot().sync_generation, generation + 1);
@@ -79,7 +85,15 @@ fn reboot_mid_session(boot_lock: bool) {
     assert_eq!(h.ctl.capacity_a, 16);
     assert!(h.ch.link().snapshot().heartbeat_available);
     if boot_lock {
+        assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x00, true));
+        assert_eq!(h.status(), by_nova(PauseCause::MinOffTime));
+        assert_eq!(
+            h.ch.state(h.now).resume_at_ms,
+            Some(rebooted_at + MIN_OFF_MS)
+        );
+        h.advance(rebooted_at + MIN_OFF_MS + 5000 - h.now);
         let sb = h.index_of(from, "SB").expect("SB after the reboot");
+        assert!(h.sent[sb].at_ms >= rebooted_at + MIN_OFF_MS);
         let sc = h.index_of(from + 1, "SC 16 V").expect("post-sync SC");
         assert!(sc < sb, "SB after the post-sync SC");
         assert!(!h.ctl.boot_locked);
@@ -138,6 +152,7 @@ fn reboot_notice_while_down_resends_the_comms_loss_current() {
     let ab = h.ctl.reboot(h.now, 0x03);
     h.inject(&ab);
     assert_eq!(h.sent[from].body, "SC 6 V", "comms-loss value");
+    assert_eq!(h.sent[from + 1].body, "GV");
     h.advance(5000);
     assert_eq!(h.health(), Health::Up);
     assert!(h.index_of(from + 1, "SC 10 V").is_some());
@@ -207,6 +222,11 @@ fn scenario_restart_while_off_then_reboot_and_cut() {
     });
     // Found sleeping at Nova's start: an external stop (Q1), which wins over Off (D9).
     assert_eq!(h.status(), EXTERNAL);
-    // A pause target carries no current (rapi-link D8): Nova holds the rebooted
-    // controller asleep with `$FS`, whatever maximum its reboot set.
+    // A pause target carries no current, so after the reboot's `$FS` re-send Nova also
+    // sends `$SC 6 V` (safety review 6.6 item 2): a wake by the controller itself before
+    // Nova re-pauses cannot run at the EEPROM maximum its reboot set.
+    let ab = h.index_of(0, "SC 6 V").expect("SC 6 V after the reboot");
+    assert_eq!(h.sent[ab - 1].body, "FS");
+    assert_eq!(h.sent[ab + 1].body, "GV");
+    assert_eq!(h.ctl.capacity_a, 6);
 }
