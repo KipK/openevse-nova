@@ -45,7 +45,7 @@ Every record SHALL carry its key, a schema version and an integrity check. A rec
 - **THEN** the record is readable and the charger clamps the limit to 32000 mA
 
 #### Scenario: Arbitrary stored bytes
-- **WHEN** any byte sequence up to 512 bytes, including envelopes with a valid integrity check, is loaded as any record
+- **WHEN** any byte sequence up to 1024 bytes, including envelopes with a valid integrity check, is loaded as any record
 - **THEN** loading returns a configuration within every valid range, without panic
 
 ### Requirement: Older versions are migrated
@@ -106,6 +106,25 @@ Nova SHALL accept an installer maximum of 6000 to 80000 mA and a nominal voltage
 #### Scenario: Voltage too low
 - **WHEN** a nominal voltage of 50000 mV is submitted
 - **THEN** it is refused with field "nominal_voltage_mv" and bounds 100000 to 260000 mV
+
+### Requirement: Extra host names are validated
+The system settings SHALL hold 0 to 4 extra host names, each 1 to 64 bytes of lowercase RFC 1123 labels joined by single dots, whose last label is not all digits, and which is neither localhost nor under .localhost or .local. Any other list SHALL be refused with the field "extra_host_names", storing nothing, and a stored record breaking this rule SHALL be unreadable.
+
+#### Scenario: Extra host names accepted
+- **WHEN** system settings with the extra host names "nova.lan", "nova.fritz.box", "evse" and "xn--borne-6ta.example.org" are submitted
+- **THEN** they are stored and restored unchanged after a restart
+
+#### Scenario: Invalid extra host name
+- **WHEN** system settings with any one of the extra host names "Nova.lan", "nova.lan.", "192.168.1.20", "localhost", "dev.localhost", "garage.local", "-nova.lan", "nova..lan" or a 65-byte name are submitted
+- **THEN** each is refused with field "extra_host_names" and length bounds 1 to 64, and the stored record is unchanged
+
+#### Scenario: Too many extra host names
+- **WHEN** system settings with 5 extra host names are submitted
+- **THEN** they are refused with field "extra_host_names" and the stored record is unchanged
+
+#### Scenario: Stored extra host name outside the rule
+- **WHEN** a system record with a valid integrity check holds the extra host name "localhost"
+- **THEN** the record is unreadable and the system fail-safe values apply, with no extra host names
 
 ### Requirement: Installer maximum applies in place and bounds user limits
 After an installer maximum is stored, Nova SHALL apply it to the running charger without a restart and SHALL store the user limits clamped into 6000 mA to the new maximum.

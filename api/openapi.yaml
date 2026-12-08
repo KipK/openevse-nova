@@ -52,10 +52,23 @@ info:
     ## Cross-origin protection (D9)
     The API is plain HTTP on the LAN (HTTPS is post-v1). Header rules, checked on every request
     including the WebSocket upgrade:
-    - `Host`, compared case-insensitively without its port, must be a current IPv4 address of
-      the device, `<hostname>` or `<hostname>.local`. A trailing dot or any other value: 403.
-    - `Origin`, when present, must be `http://` + an allowed host, any port. `null` and any other
-      origin: 403. An absent Origin (curl, Home Assistant) is allowed.
+    - `Host`, compared case-insensitively without its port, must be an allowed host name. A
+      trailing dot or any other value: 403. The allowed names are exactly:
+      - a current IPv4 address of the device;
+      - `<hostname>` and `<hostname>.local`;
+      - `<hostname>.<dhcp-domain>`, while the current DHCPv4 lease carries an acceptable domain
+        name (option 15). It follows the lease (renewal, change, expiry, disconnect) and is
+        shown as `dhcp_domain` in `GET /api/v1/installer/system`. Acceptable: a valid DNS name
+        after lowercasing, `<hostname>.<dhcp-domain>` within 64 bytes, not under `localhost` or
+        `local`, and, if it has a single label, one of `lan`, `home`, `internal`, `localdomain`,
+        `corp` (so a server handing out `com` cannot make `<hostname>.com` an allowed name);
+      - the installer's `extra_host_names` (exact match, at most 4, applied at restart).
+    - `Origin`, when present, must be `http://` or `https://` + an allowed host name, any port
+      (`https://` serves a TLS reverse proxy). `null` and any other origin: 403. An absent Origin
+      (curl, Home Assistant) is allowed.
+    - Every route, including the WebSocket upgrade, uses the same name set for Host and Origin.
+      Installer routes need a bearer token in any case, so an allowed name never grants more
+      than user-level access.
     - POST and PUT need `Content-Type: application/json`, case-insensitive, with at most the
       parameter `charset=utf-8`. Anything else: 415. This forces a CORS preflight, and Nova sends
       no CORS headers, so cross-site writes fail.
@@ -84,7 +97,7 @@ servers:
     variables:
       host:
         default: nova-a1b2c3.local
-        description: "`<hostname>.local`, `<hostname>` or a current IPv4 address of the device."
+        description: "`<hostname>.local`, `<hostname>`, `<hostname>.<dhcp-domain>`, an installer extra host name, or a current IPv4 address of the device."
 tags:
   - name: state
     description: Canonical charger state and device information.
@@ -907,7 +920,9 @@ paths:
       tags: [installer]
       operationId: getInstallerSystem
       summary: Read the system settings
-      description: Secrets are reported only as set or not (`wifi_psk_set`).
+      description: |
+        Secrets are reported only as set or not (`wifi_psk_set`). `dhcp_domain` is live, not
+        stored: the DHCP domain currently accepted for host names (D9), or null.
       security:
         - bearerAuth: []
       responses:
@@ -923,6 +938,18 @@ paths:
                   value:
                     nominal_voltage_mv: 230000
                     hostname: nova-a1b2c3
+                    extra_host_names: []
+                    dhcp_domain: lan
+                    wifi_ssid: home
+                    wifi_psk_set: true
+                    sntp_server: pool.ntp.org
+                extra_names:
+                  summary: "Scenario: Extra host names stored (GET after the PUT); no DHCP domain"
+                  value:
+                    nominal_voltage_mv: 230000
+                    hostname: nova-garage
+                    extra_host_names: [nova.lan, evse.example.org]
+                    dhcp_domain: null
                     wifi_ssid: home
                     wifi_psk_set: true
                     sntp_server: pool.ntp.org
@@ -954,6 +981,15 @@ paths:
                 value:
                   nominal_voltage_mv: 230000
                   hostname: nova-garage
+                  extra_host_names: []
+                  wifi_ssid: home
+                  sntp_server: pool.ntp.org
+              extra_names:
+                summary: "Scenario: Extra host names stored"
+                value:
+                  nominal_voltage_mv: 230000
+                  hostname: nova-garage
+                  extra_host_names: [nova.lan, evse.example.org]
                   wifi_ssid: home
                   sntp_server: pool.ntp.org
               out_of_range_hostname:
@@ -961,6 +997,23 @@ paths:
                 value:
                   nominal_voltage_mv: 230000
                   hostname: Nova-Garage
+                  extra_host_names: []
+                  wifi_ssid: home
+                  sntp_server: pool.ntp.org
+              loopback_extra_name:
+                summary: "Scenario: Loopback extra host name (422)"
+                value:
+                  nominal_voltage_mv: 230000
+                  hostname: nova-garage
+                  extra_host_names: [localhost]
+                  wifi_ssid: home
+                  sntp_server: pool.ntp.org
+              invalid_too_many_extra_names:
+                summary: "Scenario: Too many extra host names (400, schema-level)"
+                value:
+                  nominal_voltage_mv: 230000
+                  hostname: nova-garage
+                  extra_host_names: [a.lan, b.lan, c.lan, d.lan, e.lan]
                   wifi_ssid: home
                   sntp_server: pool.ntp.org
       responses:
@@ -1002,6 +1055,14 @@ paths:
                       field: hostname
                       min: 1
                       max: 32
+                extra_host_names:
+                  summary: "Scenario: Loopback extra host name"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: extra_host_names
+                      min: 1
+                      max: 64
                 voltage:
                   summary: Nominal voltage of 400000 mV
                   value:
@@ -1212,8 +1273,9 @@ components:
                   code: invalid_body
     OriginRejected:
       description: |
-        Host not allowed (not a device address, `<hostname>` or `<hostname>.local`, or with a
-        trailing dot), or an Origin other than `http://` + an allowed host. Nothing applied.
+        Host not allowed (not a device address, `<hostname>`, `<hostname>.local`,
+        `<hostname>.<dhcp-domain>` or an extra host name, or with a trailing dot), or an Origin
+        other than `http://` or `https://` + an allowed host. Nothing applied.
       content:
         application/json:
           schema:
@@ -1958,7 +2020,7 @@ components:
     InstallerSystem:
       type: object
       additionalProperties: false
-      required: [nominal_voltage_mv, hostname, wifi_ssid, wifi_psk_set, sntp_server]
+      required: [nominal_voltage_mv, hostname, extra_host_names, dhcp_domain, wifi_ssid, wifi_psk_set, sntp_server]
       properties:
         nominal_voltage_mv:
           type: integer
@@ -1967,6 +2029,21 @@ components:
         hostname:
           type: string
           maxLength: 32
+        extra_host_names:
+          type: array
+          maxItems: 4
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+          description: Stored extra host names accepted in Host and Origin after the next restart.
+        dhcp_domain:
+          type: [string, "null"]
+          maxLength: 62
+          description: |
+            Live, not stored: the domain from the current DHCPv4 lease that makes
+            `<hostname>.<dhcp_domain>` an allowed host name, or null when the lease has none or it
+            was refused (D9).
         wifi_ssid:
           type: string
           maxLength: 32
@@ -1981,7 +2058,7 @@ components:
     InstallerSystemUpdate:
       type: object
       additionalProperties: false
-      required: [nominal_voltage_mv, hostname, wifi_ssid, sntp_server]
+      required: [nominal_voltage_mv, hostname, extra_host_names, wifi_ssid, sntp_server]
       description: |
         The schema states type-level bounds only (u32, `maxLength`); a violation is 400. Range
         and format rules are in each `description`; a well-typed value that breaks one is 422
@@ -1998,6 +2075,20 @@ components:
           description: |
             One RFC 1123 label, lowercase, no dot (`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`). Applies at
             restart; becomes `<hostname>.local`.
+        extra_host_names:
+          type: array
+          maxItems: 4
+          items:
+            type: string
+            maxLength: 64
+          description: |
+            Additional exact host names accepted in Host and Origin (D9), for a router-assigned
+            name or a reverse proxy; `[]` for none. Applies at restart. Each name: lowercase DNS
+            labels per RFC 1123 (`[a-z0-9]`, `-` inside, 1 to 63 bytes) joined by single dots, 1 to
+            64 bytes in all, last label not all digits (no IP literals), not `localhost` or under
+            `.localhost`, not under `.local`. Duplicates are accepted. A violation is 422
+            `invalid_field` with field `extra_host_names`, min 1, max 64. A name that the owner does
+            not control lets a web page under that name reach user-level routes.
         wifi_ssid:
           type: string
           maxLength: 32

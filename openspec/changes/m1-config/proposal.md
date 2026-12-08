@@ -6,7 +6,7 @@
 
 ## What Changes
 
-- New crate `crates/config` (`no_std`, no allocator, host-tested). It holds four versioned records with an integrity check, defaults, validation and migration: user settings, installer (maximum current), system (voltage, hostname, Wi-Fi, SNTP server) and credentials.
+- New crate `crates/config` (`no_std`, no allocator, host-tested). It holds four versioned records with an integrity check, defaults, validation and migration: user settings, installer (maximum current), system (voltage, hostname, extra host names, Wi-Fi, SNTP server) and credentials.
 - A sans-IO configuration manager: the firmware hands it the stored bytes at boot and performs the writes and erases it asks for.
   - User settings are persisted when they differ in value from the last stored ones: a mode change within 1 s, a limit change coalesced over 30 s.
   - The installer maximum is applied in place through `Charger::set_installer_max` (amended in `m1-charge-control`).

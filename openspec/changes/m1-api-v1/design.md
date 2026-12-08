@@ -63,7 +63,7 @@
 | POST `/api/v1/auth/logout` `{}` | installer | revoke the session | 200 `{}` |
 | POST `/api/v1/auth/pin` `{new_pin, current_pin?}` | none if unclaimed, else installer | D12 | 200 `{}` |
 | GET / PUT `/api/v1/installer/limits` `{max_current_ma}` | installer | `installer` record → `set_installer_max` in place | 200 `{max_current_ma, saved, apply_pending}` |
-| GET / PUT `/api/v1/installer/system` `{nominal_voltage_mv, hostname, wifi_ssid, wifi_psk?, sntp_server}` | installer | `system` record, applied at restart | 200 `{restart_required: true}` |
+| GET / PUT `/api/v1/installer/system` `{nominal_voltage_mv, hostname, extra_host_names, wifi_ssid, wifi_psk?, sntp_server}`; GET adds read-only `dhcp_domain` (D9) | installer | `system` record, applied at restart | 200 `{restart_required: true}` |
 | POST `/api/v1/installer/restart` `{}` | installer | restart after the response | 202 `{}` |
 | POST `/api/v1/installer/factory-reset` `{confirm: "factory-reset", current_pin}` | installer | pause flow, then `config` erase, restart | 202 `{}` |
 
@@ -155,13 +155,32 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
 ### D8. Limits
 - Body ≤ 1024 B.
 - Path ≤ 64 B, Host ≤ 64 B, Origin ≤ 128 B. A Host or Origin over its bound is 403.
+- The largest valid system PUT (4 extra names of 64 B, worst-case JSON escaping of SSID and PSK) is about 820 B, inside the body bound.
 - Authorization ≤ 80 B, checked only on installer and auth routes (over the bound: 401). User routes drop the header unread, whatever its length, so a pause is never refused because of it.
 - ≤ 4 concurrent HTTP connections, ≤ 3 WS clients, 5 s request read timeout (firmware).
 - Relay cycling is bounded in the core (charge-control D11: no `$FE` within 60000 ms of a `$FS`, any path), not by an API rate limit, because the button and future MQTT would bypass an API rate limit. Flash wear is bounded by `m1-config` D6.
 
 ### D9. Cross-origin protection (plain HTTP on a LAN)
-- **Host allow-list:** compared case-insensitively, without the port. It must be a current IPv4 of the device, `<hostname>` or `<hostname>.local`. A trailing dot and anything else get 403 (DNS rebinding).
-- **Origin:** if present, it must be `http://` + an allowed host (any port). `null` and other origins get 403. This applies to every method and to the WS upgrade (CSRF, cross-site WebSocket hijacking). An absent Origin (curl, HA) is allowed.
+- **Host allow-list:** compared case-insensitively, without the port. A trailing dot and anything not in the list get 403 (DNS rebinding). The allowed names are:
+  1. a current IPv4 of the device;
+  2. `<hostname>` and `<hostname>.local`;
+  3. `<hostname>.<dhcp-domain>`, while the current DHCPv4 lease supplies an acceptable domain (below);
+  4. the installer's extra host names (below).
+- **Origin:** if present, it must be `http://` or `https://` + an allowed host (any port). `null` and other origins get 403. This applies to every method and to the WS upgrade (CSRF, cross-site WebSocket hijacking), with the same name set as Host. An absent Origin (curl, HA) is allowed.
+  - `https://` is accepted for a TLS-terminating reverse proxy (an extra host name) and for M6 HTTPS. It does not widen the set: a page with that origin must be served under an allowed name, which only the name's owner (or a LAN/DNS attacker, who already has user-level access) can do.
+- **Why names are safe to add (threat model).** A rebinding page needs a name that the attacker can make resolve first to their server, then to the device. A name is safe when only the owner's LAN DNS or the owner's own zone answers for it. Installer routes are never reachable this way (bearer token, not a cookie), so the worst case of an unsafe name is user-level access from a web page, the level D10 already grants to every LAN client, under every cap and the minimum off time.
+- **DHCP domain** (owner decision 2026-12-08). The firmware reads DHCPv4 option 15 (domain name) from the station lease and hands the raw bytes to `HostPolicy::set_dhcp_domain`; `None` clears it.
+  - Normalisation: trailing NUL bytes are stripped (RFC 2132 asks servers not to send them; some do, unverified), then ASCII is lowercased. No IDNA mapping: A-labels (`xn--…`) pass as LDH, any non-ASCII byte makes the domain invalid. Option 119 (search list) is ignored.
+  - Acceptable when: lowercase LDH labels per RFC 1123 (1–63 bytes, alphanumeric at both ends), no empty label (so no leading or trailing dot), last label not all digits, `len(hostname) + 1 + len(domain) ≤ 64` (the D8 Host bound; a longer name could never match), and not `localhost`, `*.localhost`, `local` or `*.local` (mDNS: Nova does not announce those names, so only another host could answer for them).
+  - **A single-label domain is accepted only if it is one of `lan`, `home`, `internal`, `localdomain`, `corp`.** None is a delegated TLD (IANA root list version 2026120800, checked 2026-12-08); `home` and `corp` are withheld by ICANN for name collision and `internal` is reserved for private use (unverified beyond press). Any other single label (`com`, `box`, `io`, …) is ignored: with it, `<hostname>.<label>` could be a name registered by anyone. Multi-label domains (`fritz.box`, `home.arpa`, `attlocal.net`) are accepted.
+  - An invalid or refused domain is ignored as if absent; nothing is logged per request. The domain in force is shown as `dhcp_domain` (or `null`) in `GET /installer/system`, so an installer facing a 403 can add the name by hand.
+  - It follows the lease: each DHCPACK (bind, renew, rebind) replaces it; an ACK without a valid option 15, a lease expiry, a new lease without it or a station disconnect clears it. It is never persisted. Open WebSockets are not closed when it changes (rebinding needs a new connection, and the upgrade was checked).
+- **Extra host names** (owner decision 2026-12-08): `extra_host_names` in the system record (`m1-config` D3), at most 4, each ≤ 64 bytes, exact match only (no wildcard, no suffix match). Edited by `PUT /installer/system`, shown by `GET`, applied at the next restart like every system field. Validation (422 `invalid_field`, field `extra_host_names`, length bounds 1–64): lowercase LDH labels as above, single-label names allowed (dotless names cannot be registered publicly), last label not all digits (no IPv4 literals), not `localhost`/`*.localhost` (a dev server on the user's PC would otherwise pass the Origin check), not `*.local` (`<hostname>.local` is already allowed; any other `.local` name would be answered by another host). An extra name is a deliberate installer act: a name the owner does not control is a rebinding vector they chose, which the UI says.
+- **Rejected for the DHCP domain:**
+  - accept any syntactically valid domain: a misconfigured server handing out `com` makes `<hostname>.com` a public name (a rogue server already means a LAN attacker, but a misconfigured legitimate one does not);
+  - embed the IANA TLD list or the Public Suffix List: 10 KiB to 200 KiB of flash, stale after each ICANN round, and still no better for `co.uk`-style suffixes than the rule above;
+  - an installer switch to disable it: adds a field and UI that nobody flips without first diagnosing the risk; it can be added later as an additive field.
+- `HostPolicy` (in `guard`) holds the IPv4 set, the hostname, the DHCP domain and the extra names: about 400 bytes of RAM, on core 0 only. The LDH name check is one function in `config` (it validates stored extra names), reused by `guard` for the DHCP domain.
 - **Writes need the exact media type `application/json`:** case-insensitive, with an optional `charset=utf-8` parameter and nothing else. This forces a CORS preflight, and Nova sends no CORS headers.
 - **Installer auth uses `Authorization: Bearer`**, never a cookie.
 
@@ -249,6 +268,9 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
 | Concurrent first-PIN claims | serialised; the second gets 409 `pin_already_set` |
 | Lost credentials on a commissioned unit | `recovery_required`; no claim, no login |
 | CSRF, DNS rebinding, cross-site WS | 403; no CORS |
+| DHCP lease lost, renewed with another domain, or domain invalid | allowed names follow the lease; the old `<hostname>.<domain>` gets 403; IPv4, `<hostname>.local` and extra names still work |
+| DHCP server hands out a public single-label domain (`com`) | ignored; `<hostname>.com` gets 403 |
+| DHCP server hands out a multi-label public suffix (`co.uk`) | accepted (residual risk, D9): user-level access from a web page if the hostname is guessed and the browser resolves it publicly |
 | Hostile bytes | bounded buffers, total parsing, 400/413; fuzzed |
 | Token sniffed on the LAN (no TLS) | valid ≤ 3600 s; cannot change the PIN or factory-reset without `current_pin` |
 | Clock unset | temporary limit → 409 `clock_not_set` |
@@ -257,7 +279,9 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
 
 - [PIN and token travel in clear on the LAN] → short sessions; `current_pin` for the PIN and factory reset; HTTPS is M6; the UI says so.
 - [The global lockout can be held indefinitely by a LAN attacker] → documented; physical recovery; visible in the state.
-- [The Host allow-list blocks custom DNS names and reverse proxies] → IP and mDNS work; an "extra host names" setting can come later.
+- [The Host allow-list blocks custom DNS names and reverse proxies] → router names via the DHCP domain, anything else via up to 4 extra host names (D9).
+- [A multi-label public suffix from DHCP, or an extra name the owner does not control, is a rebinding vector] → bounded to user level (D10); installer routes need the bearer token; documented in the UI.
+- [Reading option 15 depends on the network stack] → smoltcp 0.14 offers `set_parameter_request_list` and the raw packet in `Config.packet` (docs.rs); whether embassy-net exposes them is unverified (firmware follow-up).
 - [Charger warnings are events only] → charge-control follow-up: warning levels in `ChargerState`.
 - [serde code size] → measured in integration; fallback is hand-written state serialisation.
 - [Token and salt entropy depend on a true RNG (on ESP32, radio enabled)] → task 8.2 (L3).
@@ -270,6 +294,8 @@ New API, no prior Nova clients. The removal of the `installer` feature changes t
 ## Owner questions
 
 **Owner answers (2026-12-08):** Q1 = recommended (user level open on the LAN); an optional user PIN may come later. Q2 = recommended (trust on first use under the D12 conditions); the LCD-displayed claim code is kept as a later option (M4, LCD).
+
+**Owner decision (2026-12-08), Host names:** the router's name for the charger was refused with 403. Approved: accept `<hostname>.<dhcp-domain>` from the DHCPv4 lease (option 15), and up to 4 installer-configured extra host names in the system record. Details, the single-label rule and the rejected alternatives are in D9.
 
 - **Q1. User-level access on the LAN.** Recommended: **open** (no login for state and charging commands; Host/Origin protections; installer actions need the PIN). Safety review: safe given the minimum off time (charge-control D11). Alternative: an optional user PIN.
 - **Q2. First installer PIN.** Recommended: **trust on first use while unclaimed**, forced by the first-run UI, under the three conditions of D12 (no reopened claim, a WPA2 provisioning AP, the UI warning on `pin_already_set`). Alternative: a code on the LCD (needs M4).

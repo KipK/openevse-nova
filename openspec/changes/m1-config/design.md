@@ -38,7 +38,7 @@
   - `poll_write(now_ms) -> Option<Op>`, where `Op` is a write `{ key, bytes }` or an erase `{ key }`; the firmware reports `done(key, ok)`;
   - `next_deadline_ms()`.
 - Tests drive it with a `BTreeMap` in test code; that is the "in-memory store". The firmware backend is a loop of about 20 lines around the flash map.
-- `no_std`, no allocator: records are at most 256 bytes (`heapless::Vec`).
+- `no_std`, no allocator: records are at most 512 bytes (`heapless::Vec`). The largest is `system`, about 470 bytes with 4 extra host names of 64 bytes (D3); it was 256 before them.
 - The `Charger` is never rebuilt for configuration in M1 (charge-control D12). If a later change needs a rebuild, it must start from the live `state().settings`, not from the stored record.
 - Rejected: a `Store` trait. The likely backend (`sequential-storage`) is async while host tests are sync, so a trait would force async into the domain crate or a blocking shim into firmware. A trait would also hide the ordering that D6 and D8 must control.
 - Rejected: putting the code in `evse-core`. Persistence is not charging logic.
@@ -55,11 +55,12 @@
 |---|---|---|
 | user | mode, `permanent_ma`, temporary {`limit_ma`, `set_at_unix_s`, `until_unix_s`} | mode Normal/Off; limits 6000..=80000 mA; `set_at_unix_s` ≥ 1767225600; 60 ≤ `until − set_at` ≤ 86400 s |
 | installer | `max_current_ma` | 6000..=80000 mA |
-| system | `nominal_voltage_mv`, `hostname`, `wifi_ssid`, `wifi_psk` (secret), `sntp_server` | 100000..=260000 mV; RFC 1123 label ≤ 32 (lowercase, no trailing dot); SSID empty or 1..=32 bytes; PSK empty or 8..=63 printable ASCII; host name or IPv4 ≤ 64, empty = SNTP off |
+| system | `nominal_voltage_mv`, `hostname`, `wifi_ssid`, `wifi_psk` (secret), `sntp_server`, `extra_host_names` (last field) | 100000..=260000 mV; RFC 1123 label ≤ 32 (lowercase, no trailing dot); SSID empty or 1..=32 bytes; PSK empty or 8..=63 printable ASCII; host name or IPv4 ≤ 64, empty = SNTP off; extra host names: 0..=4 entries, each a host name per the rule below |
 | credentials | `installer_pin: PinRecord { alg u8, iterations u32, salt [u8;16], hash [u8;32] }` | alg = 1, iterations 1000..=1000000; produced and checked by `m1-api-v1` |
 
 - Review item 4: **record validity uses absolute ranges only.** A user limit within 6000..=80000 mA but above the installer maximum is valid, and the charger clamps it (charge-control "User settings boundary").
 - `ChargerConfig` = `installer.max_current_ma` + `LinkConfig::default()` with `voltage_mv` from `system`. The heartbeat stays 30 s (review item 5: an interval below about 10 s would cause spurious 6 A fallbacks, given the 2000 ms reply timeout, the controller blocking 1–5 s (audit §3) and flash stalls). `resume_dwell_ms` stays the default.
+- **Extra host name rule** (owner decision 2026-12-08, `m1-api-v1` D9): 1..=64 bytes; lowercase LDH labels per RFC 1123 (1..=63 bytes, `[a-z0-9]` at both ends, `-` inside) joined by single dots, so no leading, trailing or double dot; last label not all digits (no IPv4 literal); not `localhost` or `*.localhost`; not `*.local`. Single-label names and duplicates are valid. A refusal names `extra_host_names` with length bounds 1..=64. The label check is one public function (`config::validate`), reused by `api::guard` for the DHCP domain, so stored names and lease names follow one syntax.
 - Validation runs on read and on write. A refused write names the field and its bounds.
 - Run-time application:
   - installer maximum → `set_installer_max` in place (charge-control D12): a decrease is the next control frame, and user limits are clamped and then persisted (they differ in value);
@@ -77,7 +78,7 @@
 | user present but unreadable | **Off**, 6000 mA, no temporary, warning |
 | credentials absent, installer absent | unclaimed (trust on first use, `m1-api-v1` Q2) |
 | credentials absent while installer present, or credentials unreadable | **recovery required**: no claim and no login; installer routes answer `recovery_required`; only a physical NVS erase recovers (D8) |
-| system absent or unreadable | no STA, hostname `nova-<id>`, SNTP `pool.ntp.org`, 230000 mV; warning if it was unreadable |
+| system absent or unreadable | no STA, hostname `nova-<id>`, SNTP `pool.ntp.org`, 230000 mV, no extra host names; warning if it was unreadable |
 
 - A newer-version record (downgrade) counts as unreadable. It is overwritten at the next save of that domain, except credentials, which stay in recovery. A downgrade can therefore need recovery; this is documented.
 - **Commissioning** = storing an installer maximum while no installer record is present.
@@ -91,7 +92,7 @@
 ### D5. Migration
 - One decode function per stored version, each migrating to the current DTO. v1 is the only version now.
 - Golden records for every released version live in `crates/config/tests/golden/` and never change. A test decodes each one.
-- Adding a field means a new version.
+- Adding a field means a new version **once that version has shipped** in a released Nova image; the golden records of a released version never change. No Nova image has been released, so v1 is still open: `extra_host_names` is appended to `SystemV1` in place, the version stays 1, and the unreleased golden `system_v1.bin` is regenerated (task 2.5). The first release freezes v1.
 
 ### D6. Write semantics and wear
 - **Backend contract** (firmware integration): replacing or erasing one record is atomic. After a power loss the record reads as the complete old bytes or the complete new bytes (or as absent, for an erase). The CRC turns any violation into "unreadable", which D4 handles safely. Recommended backend: `sequential-storage` map on `nvs`; its power-fail behaviour is unverified until the power-cut task (L3).
@@ -180,6 +181,8 @@ New crate, no previous Nova data. Upstream data in `nvs` is ignored (unknown key
 ## Owner questions
 
 **Owner answers (2026-12-08):** Q1 = recommended (no charging until the installer sets the maximum). Q2 = recommended (SNTP only in M1).
+
+**Owner decision (2026-12-08), Host names (`m1-api-v1` D9):** the system record gains `extra_host_names` (at most 4, rule in D3), edited through `PUT /api/v1/installer/system` and applied at restart. The DHCP domain is runtime state of the API guard and is never stored here.
 
 - **Q1. Fresh unit without installer configuration.** Recommended: **no charging until the installer sets the maximum current** (gate closed, first-run flow). Alternative: 6000 mA until commissioned. Safety review: safe.
 - **Q2. Clock source when SNTP is unavailable.** Recommended: **SNTP only in M1**, so offline installs cannot use temporary limits. Alternative: an additive browser-time command while SNTP has never synced this boot. Safety review: safe.

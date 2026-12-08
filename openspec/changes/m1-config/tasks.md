@@ -7,6 +7,8 @@ Agent routing: `senior-dev` for 3.1, 3.3, 3.4 and 5.1 (safety defaults, write/er
 - [x] 0.1 Send the revised `design.md` (D3, D4, D6, D8, D9, failure modes) and both spec deltas to `safety-reviewer` (second pass after the FIX verdict of 2026-12-08); verify a recorded verdict OK, or FIX items folded back and `openspec validate m1-config --strict` still passing
 - [x] 0.2 Record the owner answers to Q1 (fresh unit blocked until commissioning) and Q2 (SNTP only) in `design.md` and plan M1 item 6; verify the plan text matches, and update specs/tasks if an answer differs from the recommended default
 
+- [ ] 0.3 Host-name amendment (owner decision 2026-12-08: `extra_host_names` in the system record, design D1/D3/D4/D5): reviewed together with `m1-api-v1` task 0.3; verify that verdict covers this change and `openspec validate m1-config --strict` passes
+
 ## 1. Crate scaffold
 
 - [x] 1.1 Create `crates/config` (`#![no_std]`, `#![forbid(unsafe_code)]`, no `alloc`) with dependencies `evse-core`, `rapi`, `serde` (derive, no default features), `postcard` (no default features), `heapless`; give a one-line justification per dependency in the task report; verify `cargo build -p config` and `cargo build -p config --target riscv32imc-unknown-none-elf` (install the target with rustup if missing)
@@ -17,6 +19,8 @@ Agent routing: `senior-dev` for 3.1, 3.3, 3.4 and 5.1 (safety defaults, write/er
 - [x] 2.2 Implement read and write validation with absolute ranges and field-named errors (D3); verify scenarios "Installer maximum too high", "Voltage too low", "Stored limit above the installer maximum", plus boundaries at 6000/80000 mA, 100000/260000 mV, temporary duration 59/60/86400/86401 s, SSID 32/33 bytes, PSK 7/8/63/64 chars, hostname with a trailing dot refused [L1]
 - [x] 2.3 Implement `Secret<N>` (redacting `Debug`, no `Display`, `expose()`) and the display view with `*_set` flags (D7); verify scenarios "Configuration read", "Debug output", and a test that searches the formatted output of every config type for a known secret [L1]
 - [x] 2.4 Add two proptests: arbitrary bytes (≤ 512) as each key, and structured envelopes with a valid CRC, any key/version and arbitrary postcard payloads; verify scenario "Arbitrary stored bytes" with ≥ 10 000 cases each: no panic, every value within D3 ranges or the D4 fail-safe [L1]
+
+- [ ] 2.5 Append `extra_host_names: heapless::Vec<heapless::String<64>, 4>` as the last field of `SystemV1` and of the system config/view types (version stays 1: v1 is unreleased, design D5); raise `MAX_RECORD_LEN` to 512 and the "does not fit" messages; add the public LDH name check of design D3 (`config::validate`, used by `api::guard` later) and the extra host name rule on read and write; system fail-safe with an empty list; regenerate the unreleased golden `system_v1.bin` with two extra names; raise the task 2.4 proptests to arbitrary bytes ≤ 1024. Verify scenarios "Extra host names accepted", "Invalid extra host name", "Too many extra host names", "Stored extra host name outside the rule", "Arbitrary stored bytes", that a worst-case system record (every field at its maximum) encodes within 512 bytes, and that the formatted output of the system types still redacts the PSK [L1]
 
 ## 3. Configuration manager (sans-IO, design D1, D4, D6, D8)
 

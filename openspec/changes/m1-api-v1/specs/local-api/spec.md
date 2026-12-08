@@ -81,7 +81,7 @@ If a command cannot be queued to the charger, the API SHALL return 503 "busy" an
 - **THEN** the response is 504 with code "outcome_unknown"
 
 ### Requirement: Cross-origin requests are refused
-The API SHALL refuse with 403 any request whose Host, compared case-insensitively without port, is not a device address, its hostname or hostname.local, or ends with a dot, and any request or WebSocket upgrade with an Origin other than http:// plus an allowed host. It SHALL never send CORS headers.
+The API SHALL refuse with 403 any request whose Host, compared case-insensitively without port, is not an allowed host name or ends with a dot, and any request or WebSocket upgrade with an Origin other than http:// or https:// plus an allowed host name. It SHALL never send CORS headers.
 
 #### Scenario: CSRF from another site
 - **WHEN** a browser page from http://evil.example posts to /api/v1/commands/mode with Origin http://evil.example
@@ -98,6 +98,48 @@ The API SHALL refuse with 403 any request whose Host, compared case-insensitivel
 #### Scenario: Non-browser client
 - **WHEN** a request without an Origin header and with Host "NOVA-A1B2C3.local" posts a valid command
 - **THEN** it is processed normally
+
+#### Scenario: Origin from an allowed name with a foreign scheme
+- **WHEN** a request arrives with Host "nova-a1b2c3.local" and Origin "ftp://nova-a1b2c3.local"
+- **THEN** the response is 403
+
+### Requirement: Allowed host names
+The allowed host names SHALL be exactly: a current IPv4 address of the device, its hostname, hostname.local, hostname.<domain> while the current DHCPv4 lease supplies an acceptable domain, and the installer's extra host names, each matched exactly. The same names SHALL apply to Host and Origin on every route and on the WebSocket upgrade.
+
+#### Scenario: Installer extra host name
+- **WHEN** the stored extra host names contain "evse.example.org", Nova has restarted, and a request arrives with Host "evse.example.org" and Origin "https://evse.example.org"
+- **THEN** it is processed normally
+
+#### Scenario: Rebinding through a configured name is still refused for other names
+- **WHEN** the DHCP domain is "lan", the extra host names are ["garage.example.org"], and requests arrive with Host "evil.lan", "nova-a1b2c3.example.org" or "x.garage.example.org"
+- **THEN** each gets 403
+
+### Requirement: Host names from the DHCP lease
+Nova SHALL take the domain from the DHCPv4 option 15 of the current station lease, lowercased, and SHALL accept it only if it is a valid DNS name, keeps hostname.<domain> within 64 bytes, is not under localhost or local, and, when it has a single label, is one of lan, home, internal, localdomain or corp. The domain SHALL follow the lease and SHALL be cleared when the lease ends or no longer carries a valid one.
+
+#### Scenario: Name from the router's DHCP domain
+- **WHEN** the current lease carries the domain "Lan" and a browser posts a valid command with Host "nova-a1b2c3.lan" and Origin "http://nova-a1b2c3.lan"
+- **THEN** it is processed normally
+
+#### Scenario: Event stream through the router's name
+- **WHEN** the current lease carries the domain "fritz.box" and a WebSocket upgrade arrives with Origin "http://nova-a1b2c3.fritz.box:80"
+- **THEN** the upgrade is accepted
+
+#### Scenario: DHCP domain changes
+- **WHEN** the lease carried the domain "lan" and is renewed with the domain "home"
+- **THEN** a request with Host "nova-a1b2c3.lan" gets 403 and one with Host "nova-a1b2c3.home" is processed
+
+#### Scenario: DHCP lease lost
+- **WHEN** the lease that carried the domain "lan" expires or the station disconnects
+- **THEN** a request with Host "nova-a1b2c3.lan" gets 403, and Host "nova-a1b2c3.local" is still processed
+
+#### Scenario: Public top-level domain from DHCP
+- **WHEN** the current lease carries the domain "com"
+- **THEN** a request with Host "nova-a1b2c3.com" gets 403
+
+#### Scenario: Invalid DHCP domain
+- **WHEN** the current lease carries a domain with a non-ASCII byte, an empty label, or a length that makes hostname.<domain> longer than 64 bytes
+- **THEN** it is ignored as if absent and GET /api/v1/installer/system reports dhcp_domain null
 
 ### Requirement: Event stream starts with a snapshot
 On every WebSocket connection to /api/v1/events, the first message SHALL be a complete state with its sequence number. Then Nova SHALL send each charger event with its sequence number, and a state when it changed, at most once per 1000 ms and at least every 30 s. States are display snapshots and may lag an event already sent.
@@ -171,11 +213,26 @@ With an installer session, PUT /api/v1/installer/limits SHALL validate and store
 - **THEN** once the loop resumes the charger ends at 16000 mA and never stays at 32000 mA
 
 ### Requirement: Installer system resource applies at restart
-With an installer session, GET /api/v1/installer/system SHALL return voltage, hostname, Wi-Fi and SNTP settings with secrets reported only as set or not. PUT SHALL validate and store them in one write, keep a secret whose field is absent, and report that a restart is required.
+With an installer session, GET /api/v1/installer/system SHALL return voltage, hostname, extra host names, Wi-Fi and SNTP settings with secrets reported only as set or not, plus the DHCP domain currently accepted for host names, or null. PUT SHALL validate and store them in one write, keep a secret whose field is absent, and report that a restart is required.
 
 #### Scenario: Wi-Fi password kept
 - **WHEN** an installer session PUTs a system document without wifi_psk
 - **THEN** the stored password is unchanged, the response has restart_required true and contains no password
+
+#### Scenario: Extra host names stored
+- **WHEN** an installer session PUTs a system document with extra_host_names ["nova.lan", "evse.example.org"]
+- **THEN** the response has restart_required true and a following GET returns the same two names
+
+### Requirement: Extra host names are validated
+PUT /api/v1/installer/system SHALL refuse with 400 more than 4 extra host names or one over 64 bytes, and with 422 "invalid_field" and field "extra_host_names" a well-typed name outside the configuration rule, storing nothing.
+
+#### Scenario: Loopback extra host name
+- **WHEN** an installer session PUTs a system document with extra_host_names ["localhost"]
+- **THEN** the response is 422 with code "invalid_field" and field "extra_host_names", and nothing is stored
+
+#### Scenario: Too many extra host names
+- **WHEN** an installer session PUTs a system document with 5 extra host names
+- **THEN** the response is 400 with code "invalid_body" and nothing is stored
 
 ### Requirement: Restart and factory reset
 With an installer session, Nova SHALL restart on POST /api/v1/installer/restart. A factory reset SHALL need the confirmation "factory-reset" and the current PIN, SHALL pause charging and wait up to 10000 ms for the controller to stop or the link to be down before erasing, and SHALL answer 202 before erasing.
