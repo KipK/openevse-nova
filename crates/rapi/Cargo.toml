@@ -2,7 +2,7 @@
 name = "rapi"
 version = "0.1.0"
 edition = "2021"
-description = "OpenEVSE RAPI codec (no_std, no alloc)"
+description = "OpenEVSE RAPI codec and sans-IO link state machine (no_std, no alloc)"
 license = "GPL-3.0-only"
 
 [features]

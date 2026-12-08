@@ -1,6 +1,6 @@
 //! Link snapshot → resolver inputs (design D2). Moved from the `m1-rapi-link-and-constraints`
 //! end-to-end test glue unchanged, with maximum ages derived from the link poll periods.
-use rapi::link::{Health, LinkConfig, Observed, Snapshot};
+use rapi::link::{is_fault_state, Health, LinkConfig, Observed, Snapshot};
 
 use crate::constraints::{Inputs, Reading, UserLimit};
 
@@ -27,12 +27,6 @@ impl MaxAges {
                 .saturating_mul(READING_POLL_PERIODS),
         }
     }
-}
-
-/// Controller fault states (`$GS`/`$AT` field 1), including the reserved 0x0C/0x0D, as in
-/// `rapi::link`.
-pub fn is_fault_state(state: u8) -> bool {
-    matches!(state, 0x04..=0x11)
 }
 
 fn reading<T, U>(o: &Observed<T>, max_age_ms: u32, f: impl Fn(&T) -> U) -> Reading<U> {

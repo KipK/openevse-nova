@@ -1,3 +1,8 @@
+/// Range of the `$SV` voltage: 100 V to 415 V nominal with about 15 % margin. Outside it
+/// the value is a configuration error; it is clamped rather than sent as is.
+pub const MIN_VOLTAGE_MV: u32 = 80_000;
+pub const MAX_VOLTAGE_MV: u32 = 480_000;
+
 /// Poll periods while synced (spec `rapi-link`, "Polling schedule").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PollPeriods {
@@ -74,6 +79,7 @@ impl LinkConfig {
         self.failures_for_down = self.failures_for_down.max(1);
         self.probe_period_ms = self.probe_period_ms.max(1);
         self.target_ttl_ms = self.target_ttl_ms.max(1);
+        self.voltage_mv = self.voltage_mv.clamp(MIN_VOLTAGE_MV, MAX_VOLTAGE_MV);
         let p = &mut self.polls;
         for period in [
             &mut p.meter_ms,

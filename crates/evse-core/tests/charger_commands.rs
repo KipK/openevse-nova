@@ -346,19 +346,18 @@ fn scenario_restored_before_the_clock_is_set() {
 }
 
 #[test]
-fn scenario_restored_higher_limit_without_a_clock() {
+fn scenario_boost_not_restored_after_a_restart() {
     let mut h = restored(16_000, 32_000, 1_798_758_000, 1_798_761_600);
-    assert_eq!(h.ch.state(h.now).user_limit_ma, 16_000);
+    let s = h.ch.state(h.now);
+    assert_eq!((s.user_limit_ma, s.settings.temporary), (16_000, None));
+    assert_eq!(s.settings_rev, 1, "persisted without the boost");
+    assert!(h.has_event(EventKind::Settings(normal(16_000))));
+    assert!(!h.has_event(EventKind::Warning(Warning::SettingsClamped)));
+    // A plausible clock (right or wrong) does not bring it back.
     h.set_wall_clock(1_798_758_100);
-    assert_eq!(h.ch.state(h.now).user_limit_ma, 32_000);
-    h.advance(3_500_000 - 1000);
-    assert_eq!(h.ch.state(h.now).user_limit_ma, 32_000);
-    h.advance(2000);
-    assert_eq!(
-        h.ch.state(h.now).user_limit_ma,
-        16_000,
-        "ends at the record's time"
-    );
+    h.advance(10_000);
+    assert_eq!(h.ch.state(h.now).user_limit_ma, 16_000);
+    assert!(h.ch.state(h.now).permitted_ma <= 16_000);
 }
 
 #[test]
@@ -734,4 +733,63 @@ fn scenario_installer_maximum_zero() {
             max_ma: 0
         })
     );
+}
+
+// ---- review fixes ------------------------------------------------------------------------
+
+/// A refused command changes nothing, not even through an evaluation it would trigger:
+/// a temporary limit that ended since the last call is not dropped by it (no `Settings`
+/// event), and the next tick drops it.
+#[test]
+fn refused_command_emits_no_event() {
+    let mut h = charging(32_000);
+    h.set_wall_clock(1_798_758_000);
+    h.command(Command::SetTemporaryLimit {
+        limit_ma: 10_000,
+        duration_s: 60,
+    })
+    .unwrap();
+    let rev = h.ch.state(h.now).settings_rev;
+    h.jump(61_000);
+    let events = h.events.len();
+    for cmd in [
+        Command::SetPermanentLimit { limit_ma: 5000 },
+        Command::SetTemporaryLimit {
+            limit_ma: 10_000,
+            duration_s: 10,
+        },
+    ] {
+        // Directly: the harness would also take frames, which is an input call.
+        assert!(h.ch.command(h.now, cmd).is_err());
+        h.drain_events();
+    }
+    assert_eq!(h.events.len(), events, "{:?}", &h.events[events..]);
+    assert_eq!(h.ch.state(h.now).settings_rev, rev);
+    h.advance(10);
+    assert_eq!(h.ch.state(h.now).settings.temporary, None);
+    assert_eq!(h.ch.state(h.now).settings_rev, rev + 1);
+}
+
+/// "Button not under Nova control" is a change, not a per-resync report.
+#[test]
+fn button_warning_is_not_repeated_at_every_resync() {
+    let mut ctl = at_events(FakeController::charging_v9());
+    ctl.btn_menu = false;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    for _ in 0..2 {
+        let generation = h.ch.link().snapshot().sync_generation;
+        h.ctl.mute = true;
+        h.advance_until(20_000, |h| h.health() == Health::Down);
+        h.ctl.mute = false;
+        h.advance_until(30_000, |h| {
+            h.health() == Health::Up && h.ch.link().snapshot().sync_generation > generation
+        });
+        h.advance(5000);
+    }
+    let warnings = h
+        .events
+        .iter()
+        .filter(|e| e.kind == EventKind::Warning(Warning::ButtonNotOwned))
+        .count();
+    assert_eq!(warnings, 1);
 }

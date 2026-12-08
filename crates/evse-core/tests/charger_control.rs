@@ -243,3 +243,30 @@ fn settings_change_events_carry_the_settings() {
     assert_eq!(h.ch.state(h.now).requested, ControllerTarget::Pause);
     assert_eq!(h.target(), Some(TargetKind::Pause));
 }
+
+/// Review S4: times near the end of the monotonic clock never panic (saturating
+/// deadlines), whatever the call.
+#[test]
+fn times_near_the_end_of_the_clock_do_not_panic() {
+    use evse_core::charger::{Charger, Command, Mode};
+    let mut ch = Charger::new(config(), normal(16_000));
+    for now in [u64::MAX - 10, u64::MAX - 1, u64::MAX] {
+        ch.handle_tick(now);
+        // At `u64::MAX` every reply deadline saturates to "now": each frame times out at
+        // once and the next one is due. Bounded here; the clock never gets there.
+        for _ in 0..50 {
+            if ch.poll_transmit(now).is_none() {
+                break;
+            }
+        }
+        ch.handle_bytes(now, b"$AT 03 03 16 0040^2C\r$AB 00 9.0.0.core^00\r");
+        let _ = ch.command(now, Command::SetMode(Mode::Off));
+        let _ = ch.command(now, Command::Resume);
+        ch.set_wall_clock(now, u64::MAX);
+        ch.set_installer_max(now, 16_000);
+        let _ = ch.next_deadline_ms();
+        let s = ch.state(now);
+        assert!(s.resume_at_ms.is_none_or(|t| t >= now));
+        while ch.poll_event().is_some() {}
+    }
+}

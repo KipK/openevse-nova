@@ -116,8 +116,13 @@ fn parse_hex_byte(s: &[u8]) -> Option<u8> {
 }
 
 fn reply(kind: ReplyKind, body: &str) -> Result<Inbound, DecodeError> {
-    // `body` starts with the two-letter status; the rest is data plus optional `:SS`.
-    let rest = body[2..].trim();
+    // `body` starts with the two-letter status, possibly after spaces (the caller found it
+    // with `split_ascii_whitespace`); the rest is data plus optional `:SS`.
+    let rest = body
+        .trim_start()
+        .get(2..)
+        .ok_or(DecodeError::Malformed)?
+        .trim();
     let (data, seq) = match rest.rsplit_once(' ').or(Some(("", rest))) {
         Some((head, last)) if last.starts_with(':') => (head.trim_end(), Some(parse_seq(last)?)),
         _ => (rest, None),

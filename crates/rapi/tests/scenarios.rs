@@ -435,3 +435,28 @@ fn scenario_extra_trailing_fields_are_ignored() {
     assert!(typed::meter("16000").is_err());
     assert!(typed::meter("x 240000").is_err());
 }
+
+#[test]
+fn lcd_text_longer_than_the_lcd_line_is_an_invalid_argument() {
+    assert!(Command::lcd_print(0, 0, "abcdefghijklmnop").is_ok());
+    assert_eq!(
+        Command::lcd_print(0, 0, "abcdefghijklmnopq"),
+        Err(EncodeError::InvalidArgument)
+    );
+}
+
+#[test]
+fn reply_status_after_leading_spaces_is_decoded() {
+    let r = reply(&rx(" OK 16 :01"));
+    assert_eq!(
+        (r.kind, r.data.as_str(), r.seq),
+        (ReplyKind::Ok, "16", Some(seq(1)))
+    );
+}
+
+#[test]
+fn signed_fields_reject_a_plus_sign() {
+    assert!(typed::meter("+16000 240000").is_err());
+    assert!(typed::meter("16000 +240000").is_err());
+    assert_eq!(typed::meter("-1 -1").unwrap().current_ma, -1);
+}

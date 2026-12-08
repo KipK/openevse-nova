@@ -7,7 +7,7 @@ Defines how Nova turns controller observations, user commands and the constraint
 ## ADDED Requirements
 
 ### Requirement: Charge status comes from fresh observations
-Nova SHALL report a charge status (unknown, disconnected, connected, charging, paused by Nova with its cause: mode Off, user pause or gate; paused externally; disabled; fault) from the latest controller observations. Before the first completed resync, while the link is down, or when the state reading is older than its maximum age, the status SHALL be unknown. Each measured value SHALL carry its observation time and a stale flag.
+Nova SHALL report a charge status (unknown, disconnected, connected, charging, paused by Nova with its cause: mode Off, user pause, gate, minimum off time or resuming; paused externally; disabled; fault) from the latest controller observations. Before the first completed resync, while the link is down, or when the state reading is older than its maximum age, the status SHALL be unknown. Each measured value SHALL carry its observation time and a stale flag.
 
 #### Scenario: Nova restart while charging
 - **WHEN** Nova starts while the controller charges in state 0x03
@@ -24,6 +24,17 @@ Nova SHALL report a charge status (unknown, disconnected, connected, charging, p
 #### Scenario: Disabled controller
 - **WHEN** the controller reports state 0xFF
 - **THEN** the status is "disabled" and neither `$FS` nor `$FE` is sent
+
+### Requirement: Pause cause is reported
+A controller held only by the minimum off time SHALL be reported as paused by Nova for that cause, with the time the hold ends. A sleeping controller that Nova neither paused nor is resuming SHALL be reported as paused externally, since only a resume ends it.
+
+#### Scenario: Power restore with the boot lock
+- **WHEN** Nova and the controller start together, the controller in state 0x00 with its boot lock, every gate open
+- **THEN** the status is "paused by Nova (minimum off time)" with a resume time 60000 ms after Nova's start, and `$SB` is sent at that time, not before
+
+#### Scenario: Cancelled resume leaves an external stop
+- **WHEN** the user resumed an external stop and a closing gate cancelled the resume before `$FE` was sent
+- **THEN** once the gate reopens the status is "paused externally" with no resume time, and no `$FE` is sent
 
 ### Requirement: Target follows every input
 Nova SHALL recompute the controller target from the resolver after every controller input, command and clock tick, and at least once per 1000 ms without input, tagged with the current sync generation. The link SHALL act only on the target computed from its latest snapshot.
@@ -166,6 +177,17 @@ Nova SHALL end a pause (by `$FE`, or by releasing the boot lock while a pause is
 - **WHEN** Nova paused the controller, the dwell is running, and the controller reboots with the boot lock enabled (state 0x00)
 - **THEN** `$SB` is not sent before the dwell has passed
 
+### Requirement: Pause ownership survives a link cut
+A link cut alone SHALL NOT change who paused the controller. Each resume decision SHALL send at most one `$FE` that gets a final answer; a controller still sleeping after it is then a stop only a new resume ends.
+
+#### Scenario: Nova pause survives a link flap
+- **WHEN** Nova paused the controller for mode Off, the link goes down and resyncs, and the user sets mode Normal after the minimum off time
+- **THEN** the status after the resync is "paused by Nova (mode Off)", and `$FE` is sent when mode Normal is accepted
+
+#### Scenario: One resume per decision
+- **WHEN** Nova resumes its own pause after the dwell and the controller answers `$FE` with `$OK` (or `$NK`) but stays in state 0xFE
+- **THEN** exactly one `$FE` is sent, the status becomes "paused externally", and a later resume command sends one more `$FE`
+
 ### Requirement: Minimum off time before a resume
 Nova SHALL NOT send `$FE`, nor release the boot lock while a pause is held, within 60000 ms of the start of the off time, whatever the path (command, button, mode change, automatic resume). A resume command inside that time SHALL be refused with the remaining seconds; a mode change to Normal SHALL be accepted and its resume deferred. Pausing SHALL never wait.
 
@@ -186,11 +208,15 @@ Nova SHALL NOT send `$FE`, nor release the boot lock while a pause is held, with
 - **THEN** at most 10 `$FE` frames are sent
 
 ### Requirement: The off time starts when the relay may open
-The off time SHALL start at Nova's start, at a `$FS` sent while the controller was last known in state 0x02 or 0x03, and at an observed 0x02/0x03 → 0xFE transition. A `$FS` re-sent after a controller reboot, or sent to a sleeping controller, SHALL NOT restart it. Inside the off time Nova SHALL NOT release the boot lock, even when no pause is latched yet.
+The off time SHALL start at Nova's start, at a `$FS` sent while the controller was last known in state 0x02 or 0x03 (the re-send after `$AB` included), and at an observed 0x02/0x03 → 0xFE transition. A `$FS` sent to a controller last known in state 0x00 (a reboot whose boot report was received) or sleeping SHALL NOT restart it. Inside the off time Nova SHALL NOT release the boot lock, even when no pause is latched yet.
 
 #### Scenario: Resyncs do not extend the minimum off time
 - **WHEN** Nova paused a charge with `$FS` at t = 0 for mode Off, and the controller reboots or the link resyncs at t = 20000 ms and t = 40000 ms, each followed by a `$FS` to the rebooted or sleeping controller
 - **THEN** a resume at t = 60000 ms is not deferred or refused as too soon
+
+#### Scenario: Pause re-sent after a lost boot report
+- **WHEN** the controller was last known charging, mode Off is accepted, and the controller reboots before `$FS` is sent, its `$AT 00` boot report lost and its `$AB` received
+- **THEN** the `$FS` re-sent after `$AB` starts the minimum off time, and a resume 30000 ms later is refused as too soon
 
 #### Scenario: Controller reboot inside the minimum off time keeps the lock
 - **WHEN** Nova sends `$FS` at t = 0 for a closed gate, the gate reopens, and the controller reboots into state 0x00 with the boot lock before reporting state 0xFE
@@ -274,7 +300,7 @@ The user SHALL set a permanent limit, or a temporary limit for 60 to 86400 s, ea
 - **THEN** the target becomes 16 A and the settings change without temporary limit is reported
 
 ### Requirement: Temporary limit across a restart
-A temporary limit SHALL end at an absolute wall-clock time and SHALL be refused while the wall clock is not set. When restored after a restart, it SHALL apply as the lower of the permanent and temporary limits until a plausible wall clock (not earlier than the time the limit was set) is known, then until its end time. It SHALL never be extended.
+A temporary limit SHALL end at an absolute wall-clock time and SHALL be refused while the wall clock is not set. When restored after a restart, a temporary limit above the permanent limit SHALL be dropped (a wrong wall clock could otherwise extend it); a lower one SHALL apply as the lower of the permanent and temporary limits until a plausible wall clock (not earlier than the time the limit was set) is known, then until its end time. It SHALL never be extended.
 
 #### Scenario: Temporary limit without a clock
 - **WHEN** the wall clock is not set and the user sets a temporary limit of 10000 mA for 3600 s
@@ -284,9 +310,9 @@ A temporary limit SHALL end at an absolute wall-clock time and SHALL be refused 
 - **WHEN** Nova restarts with a permanent limit of 32000 mA and a temporary limit of 10000 mA ending at 1798761600 s, and no wall clock yet
 - **THEN** the user limit is 10000 mA
 
-#### Scenario: Restored higher limit without a clock
-- **WHEN** Nova restarts with a permanent limit of 16000 mA and a temporary limit of 32000 mA, and no wall clock yet
-- **THEN** the user limit is 16000 mA until the wall clock is set
+#### Scenario: Boost not restored after a restart
+- **WHEN** Nova restarts with a permanent limit of 16000 mA and a temporary limit of 32000 mA that has not ended, and the wall clock is then set
+- **THEN** the user limit stays 16000 mA, the temporary limit is dropped, and the settings revision is incremented
 
 #### Scenario: Clock set after the end time
 - **WHEN** a restored temporary limit ends at 1798761600 s and the wall clock is then set to 1798765200 s

@@ -146,12 +146,48 @@ fn make_stale<T>(reading: Reading<T>, now_ms: u64) -> Reading<T> {
     }
 }
 
+/// Freshness computed here from the inputs, independently of `Reading::is_fresh`: observed
+/// at or before `now_ms` and at most `max_age_ms` ago.
+fn fresh<T>(r: &Reading<T>, now_ms: u64) -> bool {
+    r.observed_at_ms <= now_ms && now_ms - r.observed_at_ms <= u64::from(r.max_age_ms)
+}
+
+/// Upper bound of a measured cap from the inputs alone (review R2): a fresh value v bounds
+/// the permitted current by v; a stale one by min(6000, last); none observed by 6000.
+fn measured_bound(r: Option<Reading<u32>>, now_ms: u64) -> u32 {
+    match r {
+        Some(r) if fresh(&r, now_ms) => r.value,
+        Some(r) => r.value.min(SAFE_CAP_MA),
+        None => SAFE_CAP_MA,
+    }
+}
+
+/// Same for the cable: a fresh "no cable limit" bounds nothing.
+fn cable_bound(r: Option<Reading<Option<u32>>>, now_ms: u64) -> u32 {
+    match r {
+        Some(r) if fresh(&r, now_ms) => r.value.unwrap_or(u32::MAX),
+        Some(r) => r.value.map_or(SAFE_CAP_MA, |v| v.min(SAFE_CAP_MA)),
+        None => SAFE_CAP_MA,
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(CASES))]
 
     #[test]
     fn scenario_arbitrary_inputs(inputs in inputs()) {
         let resolution = resolve(&inputs);
+        let now_ms = inputs.now_ms;
+
+        // Oracles from the inputs, not from `resolution.caps` (code under test).
+        prop_assert!(
+            resolution.permitted_ma <= measured_bound(inputs.controller_max_ma, now_ms),
+            "controller maximum: {:?} {:?}", inputs, resolution
+        );
+        prop_assert!(
+            resolution.permitted_ma <= cable_bound(inputs.cable_cap_ma, now_ms),
+            "cable: {:?} {:?}", inputs, resolution
+        );
 
         // Permitted <= every active cap (stale caps carry their safe value).
         for cap in resolution.caps {

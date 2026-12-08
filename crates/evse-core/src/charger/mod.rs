@@ -18,7 +18,8 @@ mod run_state;
 mod types;
 mod user;
 
-pub use inputs::{is_fault_state, resolver_inputs, MaxAges, READING_POLL_PERIODS};
+#[doc(hidden)]
+pub use inputs::{resolver_inputs, MaxAges, READING_POLL_PERIODS};
 pub use types::{
     Accepted, ButtonAction, ChargeStatus, ChargerConfig, ChargerState, Command, ControllerFault,
     Event, EventKind, LinkStatus, Mode, PauseCause, PausedBy, Rejected, TemporarySetting,
@@ -27,14 +28,19 @@ pub use types::{
 };
 
 use rapi::link::{
-    variant, Fault, FeatureOutcome, Health, Link, LinkEvent, Observed, RequestId, RunCommand,
-    RunOp, RunOutcome, Start, Target, TargetKind,
+    is_fault_state, variant, Fault, FeatureOutcome, Health, Link, LinkEvent, Observed, RequestId,
+    RunCommand, RunOp, RunOutcome, Start, Target, TargetKind,
 };
 use rapi::{Feature, Frame};
 
 use crate::constraints::{resolve, CapSource, ControllerTarget, Gate, Gates, Resolution};
 use events::EventQueue;
 use run_state::{RunLatches, STATE_BOOT, STATE_DISABLED, STATE_SLEEPING};
+
+/// `t + ms`, saturating (times near `u64::MAX` never panic).
+fn after(t: u64, ms: impl Into<u64>) -> u64 {
+    t.saturating_add(ms.into())
+}
 use user::UserState;
 
 /// The target is refreshed at least this often without input (spec "Target follows every
@@ -55,10 +61,6 @@ struct Emitted {
 struct Observer {
     last_state: Option<Observed<u8>>,
     last_rc: Option<RunCommand>,
-    /// Run commands sent at or before this time are not vouched for: the link went down
-    /// after them, and the controller may have rebooted unseen.
-    untrusted_up_to_ms: Option<u64>,
-    down: bool,
 }
 
 /// See the module documentation.
@@ -76,6 +78,9 @@ pub struct Charger {
     /// Sync generation whose `$GE` flags were checked for the button (0: none yet).
     button_checked_gen: u32,
     button_request: Option<RequestId>,
+    /// `Warning(ButtonNotOwned)` was emitted and the button has not been owned since: it is
+    /// not repeated at every resync (warn on change only).
+    button_warned: bool,
     /// Last time every gate except mode Off reopened (D5 dwell).
     gates_open_since_ms: Option<u64>,
     resolution: Resolution,
@@ -116,6 +121,7 @@ impl Charger {
             obs: Observer::default(),
             button_checked_gen: 0,
             button_request: None,
+            button_warned: false,
             gates_open_since_ms: None,
             resolution,
             requested: ControllerTarget::Pause,
@@ -135,7 +141,8 @@ impl Charger {
         self.user.settings
     }
 
-    /// Read-only view of the link, for diagnostics and tests.
+    /// Read-only view of the link, for tests.
+    #[doc(hidden)]
     pub fn link(&self) -> &Link {
         &self.link
     }
@@ -181,36 +188,41 @@ impl Charger {
         self.update();
     }
 
-    /// Validate and apply a command in this call (D8). A refused command changes nothing.
+    /// Validate and apply a command in this call (D8). A refused command changes nothing:
+    /// it is validated before the call evaluates anything (no expiry, no event).
     pub fn command(&mut self, now_ms: u64, cmd: Command) -> Result<Accepted, Rejected> {
         self.begin(now_ms);
+        self.validate(cmd)?;
         self.observe();
         self.evaluate();
         let max_ma = self.cfg.installer_max_ma;
         let now = self.now_ms;
+        // Validated above: the setters cannot refuse any more.
         let changed = match cmd {
             Command::SetMode(mode) => {
                 let from_off = self.user.settings.mode == Mode::Off && mode == Mode::Normal;
                 let changed = self.user.set_mode(mode);
                 match mode {
-                    Mode::Off => self.run.user_resume = false,
-                    Mode::Normal if from_off => {
-                        self.run.user_pause = false;
-                        // Normal resumes Nova's pause only (Q1); an external stop needs
-                        // `Resume`. Deferred to the end of the minimum off time (D11).
-                        if self.other_gates_closed().is_empty() && !self.run.external_stop {
-                            self.run.user_resume = true;
-                        }
-                    }
+                    Mode::Off => self.run.cancel_resume(),
+                    // Normal resumes Nova's pause only (Q1); an external stop needs
+                    // `Resume`. Deferred to the end of the minimum off time (D11).
+                    Mode::Normal if from_off => self
+                        .run
+                        .leave_off(self.other_gates_closed().is_empty() && !self.run.external_stop),
                     Mode::Normal => {}
                 }
                 changed
             }
-            Command::SetPermanentLimit { limit_ma } => self.user.set_permanent(limit_ma, max_ma)?,
+            Command::SetPermanentLimit { limit_ma } => {
+                self.user.set_permanent(limit_ma, max_ma).unwrap_or(false)
+            }
             Command::SetTemporaryLimit {
                 limit_ma,
                 duration_s,
-            } => self.user.set_temporary(now, limit_ma, duration_s, max_ma)?,
+            } => self
+                .user
+                .set_temporary(now, limit_ma, duration_s, max_ma)
+                .unwrap_or(false),
             Command::ClearTemporaryLimit => self.user.clear_temporary(),
             Command::Pause => {
                 if self.user.settings.mode == Mode::Normal {
@@ -219,7 +231,9 @@ impl Charger {
                 false
             }
             Command::Resume => {
-                self.try_resume()?;
+                if let Ok(true) = self.resume_check(&self.resolution) {
+                    self.run.resume();
+                }
                 false
             }
         };
@@ -232,27 +246,42 @@ impl Charger {
         })
     }
 
+    /// Side-effect free validation of a command at `now_ms` (D8).
+    fn validate(&self, cmd: Command) -> Result<(), Rejected> {
+        let max_ma = self.cfg.installer_max_ma;
+        match cmd {
+            Command::SetPermanentLimit { limit_ma } => UserState::check_limit(limit_ma, max_ma),
+            Command::SetTemporaryLimit {
+                limit_ma,
+                duration_s,
+            } => self
+                .user
+                .check_temporary(self.now_ms, limit_ma, duration_s, max_ma)
+                .map(|_| ()),
+            Command::Resume => self.resume_check(&self.resolve_now()).map(|_| ()),
+            Command::SetMode(_) | Command::ClearTemporaryLimit | Command::Pause => Ok(()),
+        }
+    }
+
     /// The next frame to write to the UART, chosen now (link design D3).
     pub fn poll_transmit(&mut self, now_ms: u64) -> Option<Frame> {
         self.begin(now_ms);
         self.observe();
         self.update();
-        let synced = self.link.health() == Health::Up;
         let frame = self.link.poll_transmit(self.now_ms)?;
-        let rc = self.link.snapshot().run_command;
-        let pause_taken = rc.is_some_and(|rc| {
-            rc.op == RunOp::Sleep
-                && rc.outcome == RunOutcome::Pending
-                && rc.sent_at_ms == self.now_ms
-                && self.obs.last_rc != Some(rc)
-        });
-        if pause_taken && synced {
-            // Not the post-`$AB` re-send (link resyncing): D11 amendment A.
+        if is_sleep_frame(&frame) {
+            // Every `$FS`, the post-`$AB` re-send included: with the `$AT 00` boot marker
+            // lost the last known state is the previous boot's, and it may be active (D11,
+            // coordinator decision after the code review). A `$FS` to a controller last
+            // seen sleeping or in 0x00 does not restart the window (amendment A).
             let last = self.obs.last_state.map(|o| o.value);
             self.run.pause_sent(self.now_ms, last);
+            // The window may have restarted: hand the link the new start policy now.
+            self.update();
+        } else {
+            self.observe();
+            self.emit_changes();
         }
-        self.observe();
-        self.update();
         Some(frame)
     }
 
@@ -271,7 +300,7 @@ impl Charger {
         };
         consider(Some(self.next_refresh_ms));
         let snap = self.link.snapshot();
-        let expiry = |at: Option<u64>, age_ms: u32| at.map(|at| at + u64::from(age_ms) + 1);
+        let expiry = |at: Option<u64>, age_ms: u32| at.map(|at| after(after(at, age_ms), 1u64));
         consider(expiry(
             snap.state.map(|o| o.observed_at_ms),
             self.ages.state_ms,
@@ -287,7 +316,7 @@ impl Charger {
         consider(self.user.until_ms());
         consider(
             self.gates_open_since_ms
-                .map(|t| t + u64::from(self.cfg.resume_dwell_ms)),
+                .map(|t| after(t, self.cfg.resume_dwell_ms)),
         );
         consider(Some(self.run.min_off_end_ms()));
         deadline
@@ -361,8 +390,12 @@ impl Charger {
         if !self.started {
             self.started = true;
             self.run = RunLatches::new(self.now_ms);
-            if self.clamped_at_start {
+            // Restored settings changed (clamped, or a boost dropped): report them so the
+            // config layer persists them (`settings_rev` > 0).
+            if self.user.rev > 0 {
                 self.settings_changed();
+            }
+            if self.clamped_at_start {
                 self.emit(EventKind::Warning(Warning::SettingsClamped));
             }
         }
@@ -377,16 +410,6 @@ impl Charger {
             // Cannot fail: the link queue holds at most as many events.
             let _ = link_events.push(e);
         }
-        let health = self.link.health();
-        if health == Health::Down {
-            if !self.obs.down {
-                self.obs.down = true;
-                self.obs.untrusted_up_to_ms = Some(now);
-                self.run.link_down();
-            }
-        } else {
-            self.obs.down = false;
-        }
         if link_events
             .iter()
             .any(|e| matches!(e, LinkEvent::ControllerRebooted { .. }))
@@ -394,21 +417,23 @@ impl Charger {
             self.run.controller_rebooted();
         }
         let snap = self.link.snapshot();
-        let rc_raw = snap.run_command;
-        let untrusted = self.obs.untrusted_up_to_ms;
-        let rc = rc_raw.filter(|rc| untrusted.is_none_or(|t| rc.sent_at_ms > t));
+        let rc = snap.run_command;
         let state = snap.state;
-        if let Some(c) = rc.filter(|c| c.outcome == RunOutcome::Accepted) {
+        let final_answer =
+            |c: &RunCommand| matches!(c.outcome, RunOutcome::Accepted | RunOutcome::Refused);
+        if let Some(c) = rc.filter(final_answer) {
             let newly = self.obs.last_rc.is_none_or(|p| {
-                p.sent_at_ms != c.sent_at_ms || p.op != c.op || p.outcome != RunOutcome::Accepted
+                p.sent_at_ms != c.sent_at_ms || p.op != c.op || p.outcome != c.outcome
             });
             if newly {
-                match c.op {
-                    RunOp::Sleep if state.is_some_and(|s| s.value == STATE_SLEEPING) => {
+                match (c.op, c.outcome) {
+                    (RunOp::Sleep, RunOutcome::Accepted)
+                        if state.is_some_and(|s| s.value == STATE_SLEEPING) =>
+                    {
                         self.run.pause_accepted_while_sleeping();
                     }
-                    RunOp::Sleep => {}
-                    RunOp::Enable => self.run.user_resume = false,
+                    (RunOp::Sleep, _) => {}
+                    (RunOp::Enable, _) => self.run.resume_answered(),
                 }
             }
         }
@@ -417,7 +442,7 @@ impl Charger {
             let owned = self.button_owned();
             self.run.on_state(now, o.value, rc, owned);
         }
-        self.obs.last_rc = rc_raw;
+        self.obs.last_rc = rc;
         for e in link_events {
             self.on_link_event(e);
         }
@@ -448,12 +473,12 @@ impl Charger {
             LinkEvent::BootLockRefused(_) => EventKind::Warning(Warning::BootLockRefused),
             LinkEvent::FeatureDone { id, outcome } if Some(id) == self.button_request => {
                 self.button_request = None;
-                match outcome {
-                    FeatureOutcome::AlreadySet | FeatureOutcome::Applied => return,
-                    FeatureOutcome::RejectedByController | FeatureOutcome::Failed => {
-                        EventKind::Warning(Warning::ButtonNotOwned)
-                    }
-                }
+                let owned = matches!(
+                    outcome,
+                    FeatureOutcome::AlreadySet | FeatureOutcome::Applied
+                );
+                self.button_ownership(owned);
+                return;
             }
             // Levels (health, gates, current) are reported by change-only events.
             LinkEvent::Synced { .. }
@@ -473,15 +498,7 @@ impl Charger {
         if self.user.expire(now) {
             self.settings_changed();
         }
-        let r = resolve(&resolver_inputs(
-            self.link.snapshot(),
-            self.link.health(),
-            self.ages,
-            now,
-            self.cfg.installer_max_ma,
-            self.user.limit(),
-            self.user.settings.mode == Mode::Off,
-        ));
+        let r = self.resolve_now();
         self.resolution = r;
         if self.other_gates_closed().is_empty() {
             self.gates_open_since_ms.get_or_insert(now);
@@ -490,16 +507,29 @@ impl Charger {
         }
         if !r.closed.is_empty() {
             // A closing gate (or Off) cancels a resume decision (D5).
-            self.run.user_resume = false;
+            self.run.cancel_resume();
         }
         self.start = self
             .run
             .start(now, r.closed.is_empty(), self.dwell_passed(now));
-        self.requested = if self.run.user_pause {
+        self.requested = if self.run.user_pause() {
             ControllerTarget::Pause
         } else {
             r.target
         };
+    }
+
+    /// The resolution at `now_ms` from the current snapshot and settings. Pure.
+    fn resolve_now(&self) -> Resolution {
+        resolve(&resolver_inputs(
+            self.link.snapshot(),
+            self.link.health(),
+            self.ages,
+            self.now_ms,
+            self.cfg.installer_max_ma,
+            self.user.limit(),
+            self.user.settings.mode == Mode::Off,
+        ))
     }
 
     fn update(&mut self) {
@@ -515,7 +545,7 @@ impl Charger {
         let generation = self.link.snapshot().sync_generation;
         self.link
             .set_target(self.now_ms, Target { generation, kind });
-        self.next_refresh_ms = self.now_ms + REFRESH_MS;
+        self.next_refresh_ms = after(self.now_ms, REFRESH_MS);
         // `set_target` may report a stale target; take it now.
         self.observe();
         self.emit_changes();
@@ -542,8 +572,8 @@ impl Charger {
             return;
         }
         self.button_checked_gen = generation;
-        let warn = match self.button_enabled() {
-            Some(false) => false,
+        let owned = match self.button_enabled() {
+            Some(false) => true,
             Some(true) => {
                 match self
                     .link
@@ -551,14 +581,22 @@ impl Charger {
                 {
                     Ok(id) => {
                         self.button_request = Some(id);
-                        false
+                        return;
                     }
-                    Err(_) => true,
+                    Err(_) => false,
                 }
             }
-            None => true,
+            None => false,
         };
-        if warn {
+        self.button_ownership(owned);
+    }
+
+    /// Warn when the button stops (or fails) to be Nova's, once until it is owned again.
+    fn button_ownership(&mut self, owned: bool) {
+        if owned {
+            self.button_warned = false;
+        } else if !self.button_warned {
+            self.button_warned = true;
             self.emit(EventKind::Warning(Warning::ButtonNotOwned));
         }
     }
@@ -586,17 +624,23 @@ impl Charger {
     }
 
     fn button_resume(&mut self) -> ButtonAction {
-        match self.try_resume() {
-            Ok(()) => ButtonAction::Resumed,
+        match self.resume_check(&self.resolution) {
+            Ok(something) => {
+                if something {
+                    self.run.resume();
+                }
+                ButtonAction::Resumed
+            }
             Err(Rejected::GateClosed(gates)) => ButtonAction::ResumeRefused(gates),
             Err(Rejected::TooSoon { .. }) => ButtonAction::ResumeRefusedTooSoon,
             Err(_) => ButtonAction::Reported,
         }
     }
 
-    /// `Resume` (D8, D11): refused in Off, on a disabled controller, with a closed gate
-    /// or inside the minimum off time; an accepted no-op with nothing to resume.
-    fn try_resume(&mut self) -> Result<(), Rejected> {
+    /// `Resume` (D8, D11) against `r`: refused in Off, on a disabled controller, with a
+    /// closed gate or inside the minimum off time; `Ok(false)`: an accepted no-op, nothing
+    /// to resume. Pure.
+    fn resume_check(&self, r: &Resolution) -> Result<bool, Rejected> {
         if self.user.settings.mode == Mode::Off {
             return Err(Rejected::ModeOff);
         }
@@ -604,21 +648,19 @@ impl Charger {
         if state == Some(STATE_DISABLED) {
             return Err(Rejected::ControllerDisabled);
         }
-        let closed = self.resolution.closed;
-        if !closed.is_empty() {
-            return Err(Rejected::GateClosed(closed));
+        if !r.closed.is_empty() {
+            return Err(Rejected::GateClosed(r.closed));
         }
         let paused_state = matches!(state, Some(STATE_SLEEPING | STATE_BOOT));
-        let r = &self.run;
-        if !(r.user_pause || r.external_stop || r.nova_paused || paused_state) {
-            return Ok(());
+        let run = &self.run;
+        if !(run.user_pause() || run.external_stop || run.nova_paused || paused_state) {
+            return Ok(false);
         }
-        let retry_after_s = self.run.too_soon_s(self.now_ms);
+        let retry_after_s = run.too_soon_s(self.now_ms);
         if retry_after_s > 0 {
             return Err(Rejected::TooSoon { retry_after_s });
         }
-        self.run.resume();
-        Ok(())
+        Ok(true)
     }
 
     // ---- state and events -------------------------------------------------------------
@@ -636,27 +678,73 @@ impl Charger {
         gates
     }
 
-    fn dwell_passed(&self, now_ms: u64) -> bool {
+    fn dwell_end_ms(&self) -> Option<u64> {
         self.gates_open_since_ms
-            .is_some_and(|t| now_ms >= t.saturating_add(u64::from(self.cfg.resume_dwell_ms)))
+            .map(|t| after(t, self.cfg.resume_dwell_ms))
     }
 
+    fn dwell_passed(&self, now_ms: u64) -> bool {
+        self.dwell_end_ms().is_some_and(|end| now_ms >= end)
+    }
+
+    /// When Nova will end the pause it holds, if it will without a new command: the later
+    /// of the minimum off time and, for its own pause, the dwell (D5, D11). This also
+    /// covers a controller held in 0x00 only by the minimum off time, e.g. at power-on.
     fn resume_at_ms(&self, now_ms: u64) -> Option<u64> {
         let r = &self.run;
-        let may = self.user.settings.mode == Mode::Normal
-            && self.resolution.closed.is_empty()
-            && !r.user_pause
-            && !r.external_stop
-            && (r.user_resume || r.nova_paused);
-        if !may {
+        let open = self.user.settings.mode == Mode::Normal && self.resolution.closed.is_empty();
+        if !open || r.user_pause() || r.external_stop {
             return None;
         }
-        let mut due = r.min_off_end_ms();
-        if !r.user_resume {
-            let since = self.gates_open_since_ms?;
-            due = due.max(since.saturating_add(u64::from(self.cfg.resume_dwell_ms)));
+        let state = self.link.snapshot().state.map(|o| o.value);
+        let held_boot = state == Some(STATE_BOOT) && self.start == Start::Hold;
+        let mut due = if r.user_resume() || r.nova_paused || held_boot {
+            r.min_off_end_ms()
+        } else {
+            return None;
+        };
+        if r.nova_paused && !r.user_resume() {
+            due = due.max(self.dwell_end_ms()?);
         }
         (due > now_ms).then_some(due)
+    }
+
+    /// Why the controller is held (state 0xFE, or 0x00 under `Hold`/pause), D9:
+    /// - an external stop, mode Off, a user pause, a closed gate: as named;
+    /// - sleeping with nothing of Nova's holding it (no Nova pause, no pending resume): an
+    ///   external stop too, because only `Resume` ends it (e.g. a resumed external stop
+    ///   whose resume a closing gate cancelled before `$FE`);
+    /// - Nova's pause waiting for the dwell or the minimum off time: whichever ends later;
+    /// - otherwise a resume is under way (`$FE` not answered yet).
+    fn paused_by(&self, now_ms: u64) -> PausedBy {
+        let r = &self.run;
+        let state = self.link.snapshot().state.map(|o| o.value);
+        let nothing_of_nova = !r.nova_paused && !r.user_resume();
+        if r.external_stop {
+            return PausedBy::External;
+        }
+        let cause = if self.user.settings.mode == Mode::Off {
+            PauseCause::ModeOff
+        } else if r.user_pause() {
+            PauseCause::UserPause
+        } else if !self.other_gates_closed().is_empty() {
+            PauseCause::Gate
+        } else if state == Some(STATE_SLEEPING) && nothing_of_nova {
+            return PausedBy::External;
+        } else {
+            let min_off_end = r.min_off_end_ms();
+            let dwell_running = self
+                .dwell_end_ms()
+                .is_some_and(|end| now_ms < end && end >= min_off_end);
+            if r.nova_paused && !r.user_resume() && dwell_running {
+                PauseCause::Gate
+            } else if now_ms < min_off_end {
+                PauseCause::MinOffTime
+            } else {
+                PauseCause::Resuming
+            }
+        };
+        PausedBy::Nova(cause)
     }
 
     fn link_status(&self) -> LinkStatus {
@@ -665,18 +753,6 @@ impl Charger {
             Health::Up => LinkStatus::Up,
             Health::Down => LinkStatus::Down,
             Health::Unsupported => LinkStatus::Unsupported,
-        }
-    }
-
-    fn paused_by(&self) -> PausedBy {
-        if self.run.external_stop {
-            PausedBy::External
-        } else if self.user.settings.mode == Mode::Off {
-            PausedBy::Nova(PauseCause::ModeOff)
-        } else if self.run.user_pause {
-            PausedBy::Nova(PauseCause::UserPause)
-        } else {
-            PausedBy::Nova(PauseCause::Gate)
         }
     }
 
@@ -699,14 +775,14 @@ impl Charger {
         let held = self.start == Start::Hold || self.requested == ControllerTarget::Pause;
         match o.value {
             STATE_BOOT if held => ChargeStatus::Paused {
-                by: self.paused_by(),
+                by: self.paused_by(now_ms),
             },
             0x01 => ChargeStatus::Disconnected,
             0x02 => ChargeStatus::Connected,
             0x03 => ChargeStatus::Charging,
             s if is_fault_state(s) => ChargeStatus::Fault { state: s },
             STATE_SLEEPING => ChargeStatus::Paused {
-                by: self.paused_by(),
+                by: self.paused_by(now_ms),
             },
             STATE_DISABLED => ChargeStatus::Disabled,
             // 0x00 with the boot lock about to be released, or an unknown state.
@@ -746,4 +822,9 @@ impl Charger {
             self.emit(EventKind::Link(link));
         }
     }
+}
+
+/// `$FS`, whatever its sequence id (`$FS :SS^XK\r`).
+fn is_sleep_frame(frame: &Frame) -> bool {
+    matches!(frame.as_bytes(), [b'$', b'F', b'S', b' ' | b'^', ..])
 }

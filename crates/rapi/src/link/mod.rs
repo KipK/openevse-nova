@@ -38,8 +38,9 @@ mod snapshot;
 mod types;
 pub mod variant;
 
-pub use config::{LinkConfig, PollPeriods};
+pub use config::{LinkConfig, PollPeriods, MAX_VOLTAGE_MV, MIN_VOLTAGE_MV};
 pub use events::EVENT_QUEUE_CAP;
+pub use reconcile::is_fault_state;
 pub use snapshot::{Observed, Snapshot};
 pub use types::{
     BootLockRefusal, CommandKind, Counters, FailReason, Fault, FeatureOutcome, Health, LinkEvent,
@@ -75,6 +76,12 @@ const COMMS_LOSS: TargetKind = TargetKind::Run {
     current_a: HEARTBEAT_FALLBACK_A,
     start: Start::Hold,
 };
+
+/// `t + ms`, saturating: a deadline far in the future rather than an overflow panic when
+/// the runtime's clock is near `u64::MAX`.
+pub(crate) fn after(t: u64, ms: impl Into<u64>) -> u64 {
+    t.saturating_add(ms.into())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
@@ -182,6 +189,9 @@ pub struct Link {
     state_read_retry_at_ms: u64,
     /// Consecutive `$GS` polls answered `$NK` with sequence id.
     state_read_refusals: u8,
+    /// A target not marked wake was accepted since the last `$FE` was sent: a later wake
+    /// target is a new resume decision, so a final `$FE` answer no longer blocks it.
+    wake_rearmed: bool,
 }
 
 impl Link {
@@ -214,6 +224,7 @@ impl Link {
             next_request_id: 0,
             state_read_retry_at_ms: 0,
             state_read_refusals: 0,
+            wake_rearmed: false,
         }
     }
 
@@ -257,6 +268,15 @@ impl Link {
                 // controller's own (local button, its limits) is not undone by the link.
                 self.boot.run_applied = Some(RunState::Run);
             }
+            if !matches!(
+                target.kind,
+                TargetKind::Run {
+                    start: Start::Wake,
+                    ..
+                }
+            ) {
+                self.wake_rearmed = true;
+            }
             self.target = Some(target);
             self.target_ref_ms = self.now_ms;
             self.target_stale_reported = false;
@@ -286,10 +306,10 @@ impl Link {
         let mut deadline: Option<u64> = None;
         let mut consider = |t: u64| deadline = Some(deadline.map_or(t, |d| d.min(t)));
         if self.phase == Phase::Synced && !self.target_stale_reported {
-            consider(self.target_ref_ms + u64::from(self.cfg.target_ttl_ms));
+            consider(after(self.target_ref_ms, self.cfg.target_ttl_ms));
         }
         if let Some(f) = self.in_flight {
-            consider(f.sent_at_ms + u64::from(self.cfg.reply_timeout_ms));
+            consider(after(f.sent_at_ms, self.cfg.reply_timeout_ms));
             return deadline;
         }
         if self.pick().is_some() {
@@ -306,7 +326,7 @@ impl Link {
                 }
                 if self.heartbeat_allowed() && !self.boot.heartbeat_clear_pending {
                     if let Some(last) = self.boot.last_pulse_ms {
-                        consider(last + self.cfg.pulse_period_ms());
+                        consider(after(last, self.cfg.pulse_period_ms()));
                     }
                 }
                 if let Some(due) = Poll::ALL.into_iter().map(|p| self.poll_ready_at(p)).min() {
@@ -358,7 +378,7 @@ impl Link {
 
     fn check_timers(&mut self) {
         if let Some(f) = self.in_flight {
-            if self.now_ms >= f.sent_at_ms + u64::from(self.cfg.reply_timeout_ms) {
+            if self.now_ms >= after(f.sent_at_ms, self.cfg.reply_timeout_ms) {
                 self.in_flight = None;
                 self.attempt_failed(f, FailReason::Timeout);
             }
@@ -381,7 +401,7 @@ impl Link {
             _ => {}
         }
         if self.phase == Phase::Down {
-            self.next_probe_ms = f.sent_at_ms + u64::from(self.cfg.probe_period_ms);
+            self.next_probe_ms = after(f.sent_at_ms, self.cfg.probe_period_ms);
             return;
         }
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
@@ -397,11 +417,16 @@ impl Link {
     fn go_down(&mut self) {
         self.phase = Phase::Down;
         self.consecutive_failures = 0;
-        self.next_probe_ms = self.now_ms + u64::from(self.cfg.probe_period_ms);
+        self.next_probe_ms = after(self.now_ms, self.cfg.probe_period_ms);
         // While down only the probe may be sent (spec "Link down after consecutive
         // failures"); the resync re-applies the target once a new one arrives.
         self.reboot_resend = None;
+        // The controller may reboot unseen during the cut. One fact survives: a boot lock
+        // seen released before the cut and shown again by the resync `$GS` is a reboot
+        // (change `m1-charge-control`, spec "Reboot during a link cut").
+        let lock_released_seen = self.boot.lock_released_seen;
         self.reset_boot();
+        self.boot.lock_released_seen = lock_released_seen;
         self.finish_feature(FeatureOutcome::Failed);
         self.emit(LinkEvent::Down);
     }
@@ -474,7 +499,7 @@ impl Link {
         for poll in Poll::ALL {
             let due = match poll {
                 // Just read by the resync.
-                Poll::Status | Poll::CurrentRange => self.now_ms + self.poll_period_ms(poll),
+                Poll::Status | Poll::CurrentRange => after(self.now_ms, self.poll_period_ms(poll)),
                 Poll::Meter | Poll::Energy | Poll::Temperatures => self.now_ms,
             };
             self.poll_due_ms[poll.index()] = due;
@@ -543,10 +568,25 @@ impl Link {
                 Some(frame)
             }
             Err(_) => {
-                self.counters.encode_errors = self.counters.encode_errors.saturating_add(1);
+                debug_assert!(false, "link op {op:?} failed to encode");
+                self.encode_failed(op, seq);
                 None
             }
         }
+    }
+
+    /// Unreachable by construction. Counted as a failed attempt so the normal retry and
+    /// `Down` path applies, instead of `pick` returning the same op forever.
+    fn encode_failed(&mut self, op: Op, seq: SeqId) {
+        self.counters.encode_errors = self.counters.encode_errors.saturating_add(1);
+        self.attempt_failed(
+            InFlight {
+                op,
+                seq,
+                sent_at_ms: self.now_ms,
+            },
+            FailReason::Timeout,
+        );
     }
 
     /// Design D4 priority order. Re-evaluated after every completion or failed attempt.
@@ -582,7 +622,7 @@ impl Link {
             let due = self
                 .boot
                 .last_pulse_ms
-                .is_none_or(|last| self.now_ms >= last + self.cfg.pulse_period_ms());
+                .is_none_or(|last| self.now_ms >= after(last, self.cfg.pulse_period_ms()));
             if due {
                 return Some(Op::Pulse);
             }
@@ -651,7 +691,7 @@ impl Link {
 
     /// A `$GS` poll timed out, got a bare `$NK` or an unreadable payload.
     fn state_read_failed(&mut self) {
-        self.state_read_retry_at_ms = self.now_ms + STATE_READ_RETRY_MS;
+        self.state_read_retry_at_ms = after(self.now_ms, STATE_READ_RETRY_MS);
     }
 
     /// A `$GS` poll answered `$NK` with sequence id. Without this limit a controller that
@@ -711,6 +751,46 @@ mod tests {
             link.poll_transmit(7000).is_some(),
             "GV re-sent after timeout"
         );
+    }
+
+    /// Review R1: an encode error used to leave `pick` returning the same op with a
+    /// deadline of "now" forever. It now counts as a failed attempt.
+    #[test]
+    fn encode_error_is_a_failed_attempt_leading_to_down() {
+        let mut link = Link::new(LinkConfig::default());
+        link.handle_tick(1000);
+        for _ in 0..3 {
+            let op = link.pick().expect("an op");
+            link.encode_failed(op, SeqId::FIRST);
+        }
+        assert_eq!(link.health(), Health::Down);
+        assert_eq!(link.counters().encode_errors, 3);
+        assert!(link.poll_transmit(1000).is_none(), "probe waits its period");
+        assert_eq!(link.next_deadline_ms(), Some(6000));
+    }
+
+    #[test]
+    fn times_near_the_end_of_the_clock_do_not_overflow() {
+        let mut link = Link::new(LinkConfig::default());
+        for now in [u64::MAX - 10, u64::MAX] {
+            link.handle_tick(now);
+            let _ = link.poll_transmit(now);
+            let _ = link.next_deadline_ms();
+            link.handle_bytes(now, b"$NK^20\r");
+            link.handle_tick(now);
+        }
+        assert_eq!(after(u64::MAX - 1, 5u32), u64::MAX);
+    }
+
+    #[test]
+    fn voltage_is_clamped_to_a_mains_range() {
+        let cfg = |voltage_mv| LinkConfig {
+            voltage_mv,
+            ..LinkConfig::default()
+        };
+        assert_eq!(Link::new(cfg(0)).config().voltage_mv, MIN_VOLTAGE_MV);
+        assert_eq!(Link::new(cfg(u32::MAX)).config().voltage_mv, MAX_VOLTAGE_MV);
+        assert_eq!(Link::new(cfg(230_000)).config().voltage_mv, 230_000);
     }
 
     #[test]

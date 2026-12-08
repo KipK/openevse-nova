@@ -259,7 +259,7 @@ fn scenario_controller_sleeps_by_itself_under_a_run_target() {
 /// itself; a later `Wake` target must send `$FE` ("while the controller sleeps"). Before
 /// the fix the generation's `run_applied = Run` blocked it until the next resync.
 #[test]
-fn wake_target_resumes_a_controller_that_slept_by_itself_in_this_generation() {
+fn scenario_wake_resumes_a_controller_that_slept_by_itself() {
     let mut h = Harness::started(FakeController::charging_v9(), Some(unlock(16)));
     h.advance(3000);
     let at = h.ctl.sleep_by_itself(h.now, Cause::Button);
@@ -830,4 +830,105 @@ fn no_fe_in_the_boot_state() {
     h.core = None;
     h.set_target(wake(16));
     assert_eq!(count(&h, from, "FE"), 0, "{:?}", h.bodies_from(from));
+}
+
+// ------------------------------------------- review fixes (change `m1-charge-control`)
+
+/// Paused by `$FS`, then a wake target whose `$FE` gets `$OK` but leaves the controller
+/// asleep: one `$FE` per resume decision, not one per `$GS` poll (review S2).
+#[test]
+fn scenario_resume_accepted_but_controller_still_asleep() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Pause));
+    h.advance(3000);
+    assert_eq!(h.ctl.state, 0xFE);
+    let from = h.sent.len();
+    h.ctl.override_next("FE", Override::Ok(""));
+    h.core = Some(wake(16));
+    h.set_target(wake(16));
+    h.advance(60_000);
+    assert_eq!(count(&h, from, "FE"), 1, "{:?}", h.bodies_from(from));
+    assert_eq!(h.ctl.state, 0xFE);
+    // A new decision (a target not marked wake, then wake again) re-arms one `$FE`.
+    h.core = Some(unlock(16));
+    h.advance(2000);
+    h.core = Some(wake(16));
+    h.advance(5000);
+    assert_eq!(count(&h, from, "FE"), 2, "{:?}", h.bodies_from(from));
+    assert_eq!(h.ctl.state, 0x03);
+}
+
+/// A `$FE` refused by `$NK` is not re-sent by the resync of a link flap (review S3: the
+/// guard covers every branch of the wake path).
+#[test]
+fn scenario_refused_resume_not_repeated_after_a_resync() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Pause));
+    h.advance(3000);
+    let from = h.sent.len();
+    h.ctl.override_next("FE", Override::Nk(""));
+    h.core = Some(wake(16));
+    h.set_target(wake(16));
+    h.advance(5000);
+    assert_eq!(count(&h, from, "FE"), 1);
+    let generation = h.link.snapshot().sync_generation;
+    h.ctl.mute = true;
+    h.advance_until(20_000, |h| h.link.health() == Health::Down);
+    h.ctl.mute = false;
+    h.advance_until(20_000, |h| h.link.health() == Health::Up);
+    assert!(h.link.snapshot().sync_generation > generation);
+    h.advance(30_000);
+    assert_eq!(count(&h, from, "FE"), 1, "{:?}", h.bodies_from(from));
+    assert_eq!(
+        run_command(&h).map(|r| (r.op, r.outcome)),
+        Some((RunOp::Enable, RunOutcome::Refused))
+    );
+}
+
+/// Spec "Reboot during a link cut": the boot lock was seen released, the controller
+/// reboots unseen while the line is cut (boot lock on, delay timer asleep), and the
+/// resync `$GS` shows the lock again: a lost reboot, which clears the run command.
+#[test]
+fn scenario_reboot_during_a_link_cut() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Pause));
+    h.advance(3000);
+    assert!(run_command(&h).is_some());
+    h.ctl.mute = true;
+    h.advance_until(20_000, |h| h.link.health() == Health::Down);
+    let _lost = h.ctl.boot(h.now, true);
+    h.ctl.mute = false;
+    let events = h.events.len();
+    h.advance_until(30_000, |h| h.link.health() == Health::Up);
+    assert!(
+        h.events[events..]
+            .iter()
+            .any(|e| e.event == LinkEvent::ControllerRebooted { lost_notice: true }),
+        "{:?} {:?}",
+        h.events[events..]
+            .iter()
+            .map(|e| e.event)
+            .collect::<Vec<_>>(),
+        h.bodies_from(h.sent.len() - 20)
+    );
+    assert!(
+        run_command(&h).is_none_or(|rc| rc.sent_at_ms >= h.events[events].at_ms),
+        "the run command of the previous boot is cleared: {:?} {:?}",
+        run_command(&h),
+        h.events[events..]
+            .iter()
+            .map(|e| (e.at_ms, e.event))
+            .collect::<Vec<_>>()
+    );
+
+    // Without a reboot, a cut keeps the run command and reports no reboot.
+    let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Pause));
+    h.advance(3000);
+    let rc = run_command(&h);
+    h.ctl.mute = true;
+    h.advance_until(20_000, |h| h.link.health() == Health::Down);
+    h.ctl.mute = false;
+    let events = h.events.len();
+    h.advance_until(30_000, |h| h.link.health() == Health::Up);
+    assert!(!h.events[events..]
+        .iter()
+        .any(|e| matches!(e.event, LinkEvent::ControllerRebooted { .. })));
+    assert_eq!(run_command(&h).map(|r| r.op), rc.map(|r| r.op));
 }

@@ -59,6 +59,8 @@ impl Charger {
 - Today `Link::handle_bytes` ends with `schedule()` (`crates/rapi/src/link/mod.rs`). A reply that ends a fault can therefore make the link pick `$FS` from the previous pause target before the core sees the new state: a relay cycle after every GFCI recovery, and the same lag for every gate change.
 - Fix: scheduling moves into `Link::poll_transmit(now_ms)` (new `now_ms` argument: TTL, freshness and the reply timer start use it). `handle_*`/`set_target` only update state. The runtime loop is unchanged apart from passing the time. Existing scenarios keep their meaning.
 - Also in the link: before `$FS` (except the immediate re-send after `$AB`, covered by the postcode rule of prior D8), a state reading older than `status_ms + reply_timeout_ms` (7000 ms) is refreshed with `$GS` first. `$FS` is dropped if that reading shows a fault, because `Sleep()` would overwrite the fault. When replies are on time, the threshold leaves no gap in the poll cycle and Off sends `$FS` within 2000 ms. A timeout of the command in flight can add one `$GS` round trip. A failed or refused `$GS` is retried at most once per 1000 ms, and meanwhile no `$FS` is sent. A dead link goes Down. A controller that answers `$GS` with a sequence-id `$NK` 3 times in a row is marked Unsupported, which closes the gate; otherwise it would never go Down and Off would never be sent.
+- Reboot during a link cut (code review B1): `lock_released_seen` survives `Down`. A resync `$GS` that shows the boot lock again after it was seen released is a lost reboot (`ControllerRebooted { lost_notice: true }`, run command cleared, resync again). The other lost-reboot checks (voltage, elapsed time) are per boot and cannot see across a cut: `$SV` is re-sent by the resync.
+- An encode error (unreachable by construction) counts as a failed attempt, so the normal retry and `Down` path applies instead of a busy loop.
 - Rejected: re-feeding the link byte by byte, or "un-scheduling" a taken frame (more state, same effect).
 
 ### D4. Start policy is a core decision: `TargetKind::Run { current_a, start }` (`rapi-link` MODIFIED, closes F3)
@@ -67,7 +69,8 @@ impl Charger {
   - `Unlock`: `$SB` allowed per "Boot lock is released last", no `$FE`;
   - `Wake`: `$SB`, then `$FE` once the `$SC` is applied, while the controller sleeps (0xFE) or was paused by Nova.
   - `Pause` never sends `$SB`. Nothing is sent to 0xFF or to a fault.
-- The link no longer resumes on its own: the generation-start and implicit pause → run `$FE` are removed. A boot-lock release is a resume too: after a controller reboot (state 0x00), `$SB` would start a charge that was stopped. So it is gated by the same decision (review item 3).
+- The link no longer resumes on its own: the generation-start and implicit pause → run `$FE` are removed.
+- One `$FE` per resume decision (code review S2, S3): after a `$FE` gets a final answer (`$OK` or `$NK`) with no active state since (`Snapshot::run_command`), no branch of the wake path sends another, across resyncs too, until the core sets a target not marked wake. A controller that answers `$OK` and stays asleep therefore gets one `$FE`, not one per `$GS` poll. A boot-lock release is a resume too: after a controller reboot (state 0x00), `$SB` would start a charge that was stopped. So it is gated by the same decision (review item 3).
 - **Run-command level.** The snapshot gains `run_command: Option<RunCommand { op: Sleep|Enable, sent_at_ms, outcome: Pending|Accepted|Refused|Unconfirmed, active_after_outcome }>`.
   - It covers the current controller boot only. It is cleared on an `$AT` reporting 0x00 (the boot marker, which precedes `$AB`), on `$AB` and on a detected lost reboot. It is then set again by every `$FS`/`$FE`, including the post-`$AB` re-send and the post-resync `$FS`.
   - `active_after_outcome` counts only active states received after the final reply, or after the last failed attempt. An `$AT` already in flight when `$FS` left therefore does not count.
@@ -81,11 +84,14 @@ impl Charger {
 ### D5. Run-state ownership in the core
 Latches change only on **transitions into 0xFE** (from any other state, or the first observation after Nova starts) and on later observations:
 - **Attribution of a transition into 0xFE.** The stop is Nova's if `run_command` (current controller boot) is a `$FS` that is pending, unconfirmed, or accepted with `active_after_outcome = false`. This covers the real order (`$OK`, then `$AT FE`), a trailing `$AT 03` received after `$FS` left, the robustness case of `$AT FE` before `$OK`, and a lost reply. Any other transition latches `external_stop`. That includes the first observation at Nova start (Q1) and a controller booting asleep under its delay timer: the boot's `$AT 00` already cleared the previous `$FS`.
-- `nova_paused`: set by a Nova-attributed transition, or when Nova's `$FS` is accepted while the controller already sleeps and no external stop is latched. Cleared by an active state (0x01–0x03) received after the `$FS` outcome. A `$FE` refused by `$NK` clears nothing.
+- **Link cuts (code review B1).** The previous state and the run command are kept across `Down` and the resync: the latches describe the controller, not the line, so a resync does not turn Nova's own pause (Off, gate, user) into an external stop. They are reset only by a controller reboot: `$AT 00`, `$AB`, or a lost reboot the link detects (`ControllerRebooted { lost_notice }`, which clears the run command and makes the next observation one with no known previous state).
+- **Residual risk: a reboot unseen during a cut.** With the boot lock enabled, the link detects it at the resync (lock shown again after it was seen released, D3), so a delay-timer sleep entered by that boot is an external stop. With the boot lock disabled nothing on the wire tells it apart: if the controller reboots during the cut into a delay-timer sleep while Nova's pause was in force, the sleep reads as Nova's pause, and Nova may end it after the dwell or on Normal. The window is the cut itself (≥ 3 failed attempts, about 6000 ms, before `Down`). The effect is the one already listed for the delay timer ("a dwell resume of a Nova pause can override its window"): a charge outside the timer window, at the permitted current, with every gate and the controller's own safety checks in force. No current above the permitted one, no `$FE` to a fault.
+- `nova_paused`: set by a Nova-attributed transition, or when Nova's `$FS` is accepted while the controller already sleeps and no external stop is latched. Cleared by an active state (0x01–0x03) received after the `$FS` outcome, and by a final answer (`$OK` or `$NK`) to Nova's `$FE` (code review S2): the decision is spent; a controller still asleep is then held until a new decision, which is the safe direction.
 - `external_stop`:
   - cleared by an observed active state or an accepted resume;
   - not cleared by a Nova pause on top of it, and not by a controller reboot (0x00 clears neither latch);
   - because it latches only on a transition, a resume that clears it is not re-latched by the controller still being at 0xFE.
+- `user_pause` and `user_resume` are one transient `UserIntent { None, Pause, Resume }` (exclusive by construction).
 - `user_pause` (D6):
   - set by a pause command or a short press;
   - cleared by a resume, by Off → Normal, and by a Nova restart (not persisted);
@@ -94,14 +100,14 @@ Latches change only on **transitions into 0xFE** (from any other state, or the f
 - `user_resume`:
   - set by an accepted resume, by a short press that resumes, or by Off → Normal, and only when every gate is open at that moment;
   - cancelled by a closing gate, a new external stop, a pause or Off;
-  - consumed when an active state is observed or `$FE` is accepted.
+  - consumed when an active state is observed or `$FE` gets a final answer.
 - **Dwell.** `gates_open_since_ms` is the last time all gates (except mode Off) reopened. The dwell is satisfied when `now − gates_open_since_ms ≥ resume_dwell_ms` (default 60000, `ChargerConfig`). It only delays resumes; closing gates pause at once.
 - `resume = Normal ∧ gates open ∧ ¬user_pause ∧ ¬external_stop ∧ fresh state ∧ (user_resume ∨ (nova_paused ∧ dwell))`.
 - Start policy:
   - `Wake` if `resume`;
   - otherwise `Hold` if `external_stop ∨ nova_paused ∨ user_pause`;
   - otherwise `Unlock`. This is the normal case, e.g. a controller reboot mid-session.
-- Status: 0xFE, or 0x00 under `Hold` → `Paused { by: External }` if `external_stop` (even with `nova_paused`), else `Paused { by: Nova(cause) }`, with cause mode Off, user pause or gate. 0x00 under `Unlock` (boot lock about to be released) → Unknown. 0xFF → `Disabled`.
+- Status: 0xFE, or 0x00 under `Hold` → `Paused { by }` per D9. 0x00 under `Unlock` or `Wake` (boot lock about to be released) → Unknown. 0xFF → `Disabled`.
 
 ### D6. Modes, pause/resume commands and the controller button
 - `enum Mode { Normal, Off }`. Off sets `mode_off` in the accepting call, so the pause target reaches the link at once. While synced and not in a fault, `$FS` is a class-3 command (≤ 2000 ms). During a fault the link sends nothing, and `$FS` follows the fault's end because the target stays pause (D3).
@@ -124,6 +130,7 @@ Latches change only on **transitions into 0xFE** (from any other state, or the f
 - Commands: `SetPermanentLimit { limit_ma }`, `SetTemporaryLimit { limit_ma, duration_s }`, `ClearTemporaryLimit`. Range 6000 mA ..= installer maximum; duration 60..=86400 s.
 - A temporary limit needs the wall clock (`set_wall_clock`, from SNTP in firmware, owner decision Q2). It is stored as `TemporarySetting { limit_ma, set_at_unix_s, until_unix_s }` (persisted), plus its monotonic image `until_ms`, which the resolver uses and which is immune to later clock jumps. Without a clock the command is refused (`ClockNotSet`).
 - Restored temporary limit:
+  - above the permanent limit (a boost): dropped at the restart, `settings_rev` + 1 (config safety review). Its monotonic end would be fixed from the first plausible clock sample, and a plausible but wrong SNTP time could extend it by up to 86400 s; a dropped boost is the safe reading;
   - until a plausible clock is known, the resolver gets `permanent = min(permanent, temporary)` and no temporary limit;
   - a clock is plausible for the record when it is ≥ 2026-01-01 (1767225600) and ≥ `set_at_unix_s`;
   - once one is known: end passed ⇒ dropped; otherwise `until_ms = now_ms + remaining`, with remaining capped at 86400 s (corrupt record). Never extended, never silently raised (spec §5.2).
@@ -142,6 +149,14 @@ Latches change only on **transitions into 0xFE** (from any other state, or the f
   - `permitted_ma`, `binding: CapSource`, `closed: Gates`, `requested: ControllerTarget`;
   - `controller_capacity_ma`, `measured_current_ma`, `voltage_mv`, `session_energy_wh`, `temperature_dc`, each `Option<Value<T>> { value, observed_at_ms, stale }`;
   - `resume_at_ms: Option<u64>`, `button_owned: bool`, `events_dropped`.
+- `Paused { by }` (code review S1), first match:
+  1. `External`: an external stop is latched (even with a Nova pause);
+  2. `Nova(ModeOff)`, then `Nova(UserPause)`, then `Nova(Gate)` while a gate other than Off is closed;
+  3. `External`: sleeping (0xFE) with no Nova pause and no pending resume. Nothing of Nova's holds it and only `Resume` ends it, e.g. a resumed external stop whose resume a closing gate cancelled before `$FE`, or a `$FE` the controller refused. `Unknown` was rejected: the state is known and stable, and `Unknown` already means "no fresh reading";
+  4. Nova's pause waiting for the dwell → `Nova(Gate)`, or for the minimum off time → `Nova(MinOffTime)`, whichever ends later. `MinOffTime` also covers a controller held in 0x00 only by the window (power-on with the boot lock, a Nova restart);
+  5. otherwise `Nova(Resuming)`: the resume is decided and `$FE` not answered yet.
+- `PauseCause = { ModeOff, UserPause, Gate, MinOffTime, Resuming }`, `PausedBy = { External, Nova(PauseCause) }` (the API mirrors them).
+- `resume_at_ms`: in Normal with every gate open, no user pause and no external stop, when a resume is pending (`user_resume`, `nova_paused`, or 0x00 held only by the window): the end of the minimum off time, and for Nova's own pause without a resume decision the later of it and the dwell end; `None` when already due.
 - **Persistence reads the state, not events (review item 4).** The config layer persists `settings` whenever they differ **in value** from the last settings it stored (`m1-config` D6). `settings_rev` is a change hint for clients only, so it may restart from 0. A dropped `Settings` event cannot lose a lowered limit or Off.
 - `ChargerConfig { installer_max_ma, link: LinkConfig, resume_dwell_ms }` is read by the core and owned by the config change.
 - `UserSettings { mode, permanent_ma, temporary: Option<TemporarySetting> }` is persisted by the config change. Defaults: Normal, the installer maximum, no temporary limit. A user pause is not part of it.
@@ -163,7 +178,8 @@ Latches change only on **transitions into 0xFE** (from any other state, or the f
   - the Nova start time, so a Nova crash or restart cannot shorten the bound;
   - the send time of a `$FS` taken while synced and while the last known state was 0x02/0x03 (from `Snapshot::run_command`);
   - an observed 0x02/0x03 → 0xFE transition.
-  A `$FS` that cannot open the relay does not restart it: the post-`$AB` re-send, and the per-generation `$FS` to a controller already sleeping. Otherwise a link resyncing less than 60 s apart would defer a resume forever.
+  A `$FS` sent while the last known state was 0x00 or 0xFE does not restart it: the post-`$AB` re-send after the `$AT 00` boot report, and the per-generation `$FS` to a controller already sleeping. Otherwise a link resyncing less than 60 s apart would defer a resume forever.
+  The post-`$AB` re-send does restart it when the `$AT 00` boot report was lost and the last known state was 0x02/0x03 (coordinator decision after the code review, the more conservative reading: Nova cannot tell when the controller stopped). The taken `$FS` is recognised from the frame itself.
 - Inside the window `Unlock` is downgraded to `Hold` (amendment B): after Nova's `$FS`, a controller reboot can come before any transition into 0xFE latched `nova_paused`, and releasing the boot lock would then close the relay within seconds.
 - Paths:
   - `Resume` inside the window is refused with `TooSoon { retry_after_s }`; the API returns 409.
@@ -187,12 +203,20 @@ Latches change only on **transitions into 0xFE** (from any other state, or the f
 - Because latches are kept, a unit commissioned with a vehicle plugged in (maximum 0, then set) has `nova_paused` from the pause the closed gate caused: charging starts after the 60 s dwell once the maximum is set (accepted).
 - No other `ChargerConfig` field is changed at run time in M1: the heartbeat interval is not exposed, and the voltage applies at a Nova restart. `seq` keeps counting, so a WebSocket client that sees a gap re-reads the state, whose `seq` is the last event. Events are for display and forwarding only: no core decision and no persistence depends on them (D4, D9).
 
+### D13. Firmware integration notes
+- `Charger` is about 3 KB (link, snapshot, queues): place it in a `static` (`StaticCell`) owned by the core-1 task, not on a task stack.
+- After every input call (`handle_bytes`, `handle_tick`, `command`, `set_wall_clock`, `set_installer_max`), call `poll_transmit(now_ms)` until it returns `None`, writing each frame at once; then drain `poll_event`.
+- `next_deadline_ms()` may already be due (a frame is ready): call `handle_tick`/`poll_transmit` at once rather than sleeping.
+- `observed_at_ms`, `resume_at_ms` and `Event::at_ms` are in the runtime's monotonic milliseconds: convert them to wall-clock time at the API edge. Every deadline saturates at `u64::MAX`.
+
 ## Failure modes
 
 | Failure | Detection | Behaviour |
 |---|---|---|
 | Stale state reading (noisy link, not yet down) | age > 15000 ms | fault gate closed → pause, but the link re-reads `$GS` before `$FS` (D3); status Unknown; resume only when fresh and after the dwell |
-| Link down | `Health::Down` | comms-loss cap 6 A (controller heartbeat fallback); status Unknown; commands accepted and applied at the next resync; Off cannot be enforced until then |
+| Link down | `Health::Down` | comms-loss cap 6 A (controller heartbeat fallback); status Unknown; commands accepted and applied at the next resync; Off cannot be enforced until then; latches and the run command kept, so the pause owner is unchanged after the resync |
+| Controller reboot during a link cut | resync `$GS` shows the boot lock after it was seen released | lost reboot: run command cleared, next observation has no previous state (a sleep is external). Boot lock disabled: undetected (D5 residual risk) |
+| `$FE` answered `$OK` (or `$NK`) and the controller stays asleep | run command `$FE` final, no active state after | one `$FE` per decision; Nova's pause and the resume decision are spent; status paused externally until a new resume |
 | `$AT` sent before `$FS` was processed but received after it (trailing `$AT` of `$SC`, B→C); `$AT FE` before `$OK`; `$FS` reply lost | `run_command` pending/unconfirmed/accepted, `active_after_outcome` | attributed to Nova (D5), not an external stop |
 | Controller boots asleep (delay timer) | `$AT 00` (clears `run_command`), `$AT FE`, `$AB` | external stop |
 | Controller refuses `$GS` repeatedly | 3 consecutive sequence-id `$NK` | Unsupported → gate closed |
@@ -211,6 +235,7 @@ Latches change only on **transitions into 0xFE** (from any other state, or the f
 | Gate flapping | gate changes | pause at once, resume after the dwell: at most one relay cycle per dwell |
 | Clock missing or implausible | no or bad `set_wall_clock` | temporary limits refused; a restored one applies as the lower limit |
 | Corrupt restored settings | range check | clamped to 6000 mA..=installer maximum, `settings_rev` incremented, warning |
+| Restored temporary boost, wrong SNTP time | temporary above permanent at restart | boost dropped at restart, `settings_rev` incremented |
 | Event consumer too slow | queue full | oldest dropped, counted; seq gap visible; persistence unaffected (`settings_rev`) |
 | Control loop stall | no target for 10000 ms | link stops pulses → controller at 6 A (prior D7) |
 | Hostile input (UART bytes, commands) | codec, range checks | total functions, bounded memory; proptest |

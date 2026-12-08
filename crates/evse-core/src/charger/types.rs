@@ -141,14 +141,21 @@ pub enum LinkStatus {
 pub enum PauseCause {
     ModeOff,
     UserPause,
-    /// A closed gate, or the dwell after it reopened.
+    /// A closed gate, or the dwell after it reopened (`resume_at_ms` while it runs).
     Gate,
+    /// The minimum off time (design D11) after Nova's last pause, or after Nova's start:
+    /// `resume_at_ms` is its end. At power-on with the boot lock this holds the
+    /// controller in 0x00 for up to 60000 ms.
+    MinOffTime,
+    /// Nova decided to resume and the controller has not answered `$FE` yet.
+    Resuming,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PausedBy {
-    /// The controller stopped on its own (button, delay timer, another firmware) or was
-    /// found sleeping at Nova start; held until a resume (design D5).
+    /// The controller stopped on its own (button, delay timer, another firmware), was
+    /// found sleeping at Nova start, or sleeps with nothing of Nova's holding it (e.g. its
+    /// `$FE` was refused); held until a resume (design D5, D9).
     External,
     Nova(PauseCause),
 }

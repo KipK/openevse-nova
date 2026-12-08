@@ -15,12 +15,14 @@ fn tokens(data: &str) -> impl Iterator<Item = &str> {
 // error flags) may append fields; that must not make a valid reply undecodable.
 // Missing or malformed known fields still fail.
 
-/// Signed decimal field (`%d` / `%ld`).
+/// Signed decimal field (`%d` / `%ld`): an optional `-`, then digits. `+5`, which
+/// `i32::from_str` accepts, is not a controller format.
 fn signed(token: Option<&str>) -> Result<i32, DecodeError> {
-    token
-        .ok_or(DecodeError::MissingField)?
-        .parse()
-        .map_err(|_| DecodeError::BadField)
+    let token = token.ok_or(DecodeError::MissingField)?;
+    if token.starts_with('+') {
+        return Err(DecodeError::BadField);
+    }
+    token.parse().map_err(|_| DecodeError::BadField)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

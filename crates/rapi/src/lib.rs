@@ -1,13 +1,14 @@
-//! OpenEVSE RAPI codec: `no_std`, no allocator, bounded buffers.
+//! OpenEVSE RAPI codec and link: `no_std`, no allocator, bounded buffers.
 //!
-//! Three independent parts, all pure and stateless apart from the line buffer:
+//! The codec has three independent parts, pure and stateless apart from the line buffer:
 //! - [`encode`]: `Command` + `SeqId` -> checksummed [`Frame`];
 //! - [`LineReader`]: bytes -> complete `$...^XK` lines;
 //! - [`decode`]: line -> [`Inbound`] (reply or async event), then [`typed`] parsers
 //!   for the payload of each reply.
 //!
-//! Link management (one command in flight, timeouts, resync, heartbeat) lives in the
-//! sans-IO [`link`] module, built on these parts.
+//! Link management (one command in flight, timeouts, resync, heartbeat, the controller
+//! snapshot and target reconciliation) is the stateful, sans-IO [`link`] module, built on
+//! these parts.
 #![no_std]
 #![forbid(unsafe_code)]
 

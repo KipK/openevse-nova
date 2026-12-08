@@ -5,8 +5,9 @@ use super::snapshot::observed;
 use super::types::RunOutcome;
 use super::variant::{self, Family};
 use super::{
-    BootLockRefusal, FailReason, Fault, FeatureOutcome, InFlight, Link, LinkEvent, Phase, RunState,
-    TargetKind, VoltageCheck, HEARTBEAT_FALLBACK_A, STATE_BOOT, STATE_CHARGING, VFLAG_BOOT_LOCK,
+    after, BootLockRefusal, FailReason, Fault, FeatureOutcome, InFlight, Link, LinkEvent, Phase,
+    RunState, TargetKind, VoltageCheck, HEARTBEAT_FALLBACK_A, STATE_BOOT, STATE_CHARGING,
+    VFLAG_BOOT_LOCK,
 };
 use crate::decode::{correlate, Correlation, DecodeError, Event, Inbound, Reply, ReplyKind};
 use crate::typed::{self, BootLock, CurrentResult};
@@ -163,7 +164,7 @@ impl Link {
             }
             Op::ClearBootLock => self.boot_lock_reply(reply),
             Op::Poll(poll) => {
-                self.poll_due_ms[poll.index()] = self.now_ms + self.poll_period_ms(poll);
+                self.poll_due_ms[poll.index()] = after(self.now_ms, self.poll_period_ms(poll));
                 let parsed = ok && self.poll_reply(poll, &reply.data).is_ok();
                 if ok && !parsed {
                     self.counters.bad_payloads = self.counters.bad_payloads.saturating_add(1);
@@ -302,8 +303,15 @@ impl Link {
                     return Ok(());
                 }
                 let status = typed::status(data).map_err(|_| BadPayload)?;
+                // The boot lock was seen released before a link cut and is shown again:
+                // the controller rebooted during the cut (spec "Reboot during a link cut").
+                let relocked = self.boot.lock_released_seen && status.vflags & VFLAG_BOOT_LOCK != 0;
                 self.observe_status(status);
-                self.synced();
+                if relocked {
+                    self.controller_rebooted(true, false);
+                } else {
+                    self.synced();
+                }
                 return Ok(());
             }
         };
@@ -363,7 +371,7 @@ impl Link {
             self.poll_due_ms[gc] = now;
         } else if is_plugged(Some(state)) {
             // Keep the 5 s B/C period (D3) when entering B/C from sleep or a fault.
-            let active = now + u64::from(self.cfg.polls.current_range_active_ms);
+            let active = after(now, self.cfg.polls.current_range_active_ms);
             self.poll_due_ms[gc] = self.poll_due_ms[gc].min(active);
         }
     }

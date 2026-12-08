@@ -18,17 +18,20 @@
 //!   into a fault would clear the fault.
 //! - `$FE` only for a run target marked [`Start::Wake`], once its current is applied and
 //!   the boot lock released, while the controller sleeps or was paused by Nova in this
-//!   generation, or was running in this generation and then seen sleeping. The link never
-//!   resumes on its own: not at a new generation, not on a
+//!   generation, or was running in this generation and then seen sleeping. One `$FE` per
+//!   resume decision: after a final answer (`$OK` or `$NK`) and no active state since, no
+//!   other `$FE` until the core sets a target not marked wake (a new decision), across
+//!   resyncs too. The link never resumes on its own: not at a new generation, not on a
 //!   pause → run change, not when the controller goes to sleep by itself (local button,
-//!   delay timer, its own limits). Ending a stop is the core's decision (safety finding F3).
+//!   delay timer, its own limits). Ending a stop is the core's decision (safety finding
+//!   F3).
 //! - Never `$FD`, and nothing to a disabled controller (0xFF) or while it reports a fault
 //!   state: `$FS` would move it out of the fault into sleeping, which is a fault clear by
 //!   RAPI.
 use super::ops::{Op, Poll};
 use super::types::{RunOp, RunOutcome};
 use super::{
-    Link, RunState, Start, TargetKind, HEARTBEAT_FALLBACK_A, STATE_BOOT, STATE_DISABLED,
+    after, Link, RunState, Start, TargetKind, HEARTBEAT_FALLBACK_A, STATE_BOOT, STATE_DISABLED,
     STATE_SLEEPING, VFLAG_BOOT_LOCK,
 };
 
@@ -42,9 +45,10 @@ pub(crate) struct Action {
     pub(crate) ready_at_ms: u64,
 }
 
-/// Controller fault range `EVSE_FAULT_STATE_BEGIN..=EVSE_FAULT_STATE_END` (v9 `J1772EvseController.h`
-/// l.30, l.44), including the reserved 0x0C/0x0D so an unknown state in the range is a fault.
-pub(crate) fn is_fault_state(state: u8) -> bool {
+/// Controller fault range `EVSE_FAULT_STATE_BEGIN..=EVSE_FAULT_STATE_END` (v9
+/// `J1772EvseController.h` l.30, l.44), including the reserved 0x0C/0x0D so an unknown state
+/// in the range is a fault. The one definition shared with the charger core.
+pub fn is_fault_state(state: u8) -> bool {
     matches!(state, 0x04..=0x11)
 }
 
@@ -92,7 +96,7 @@ impl Link {
         let capacity = b.capacity_a?;
         if capacity > target_a {
             let ready = match self.last_current_cmd {
-                Some((a, sent_ms)) if a == send_a => sent_ms + self.resend_interval_ms(),
+                Some((a, sent_ms)) if a == send_a => after(sent_ms, self.resend_interval_ms()),
                 _ => 0,
             };
             return set(true, ready);
@@ -129,8 +133,15 @@ impl Link {
         }
         let state = self.observed_state();
         // State 0x00 is the boot state (locked until `$SB`): a pause of the previous boot
-        // does not carry over, and `$FE` could bypass the lock.
-        if state.is_some_and(untouchable) || state == Some(STATE_BOOT) || self.boot_locked() {
+        // does not carry over, and `$FE` could bypass the lock. A resume decision already
+        // answered is not repeated, by any branch below (a controller that answers `$OK`
+        // but stays asleep would otherwise get a `$FE` per `$GS` poll, and a `$NK` one per
+        // resync).
+        if state.is_some_and(untouchable)
+            || state == Some(STATE_BOOT)
+            || self.boot_locked()
+            || self.enable_spent()
+        {
             return None;
         }
         let enable = |ready_at_ms| {
@@ -146,12 +157,8 @@ impl Link {
             // Not answered in this generation: only a sleeping controller.
             None if state == Some(STATE_SLEEPING) => enable(0),
             // Running in this generation, then seen sleeping (it slept by itself): the
-            // wake target resumes it, rate-limited, but a `$FE` refused by `$NK` is final
-            // until the controller is seen active again.
-            Some(RunState::Run)
-                if self.boot.state_since_run_cmd == Some(STATE_SLEEPING)
-                    && !self.enable_refused() =>
-            {
+            // wake target resumes it, rate-limited.
+            Some(RunState::Run) if self.boot.state_since_run_cmd == Some(STATE_SLEEPING) => {
                 enable(self.run_resend_ready_at())
             }
             _ => None,
@@ -170,23 +177,30 @@ impl Link {
 
     /// The last state reading (`$GS` or `$AT`) is too old to send `$FS` on (design D3).
     fn state_reading_stale(&self) -> bool {
-        let max_age_ms = u64::from(self.cfg.polls.status_ms) + u64::from(self.cfg.reply_timeout_ms);
+        let max_age_ms = after(
+            u64::from(self.cfg.polls.status_ms),
+            self.cfg.reply_timeout_ms,
+        );
         self.snapshot
             .state
             .is_none_or(|s| self.now_ms.saturating_sub(s.observed_at_ms) >= max_age_ms)
     }
 
-    /// The latest run command is a `$FE` refused with `$NK`, and no active state was seen
-    /// after it.
-    fn enable_refused(&self) -> bool {
-        self.snapshot.run_command.is_some_and(|rc| {
-            rc.op == RunOp::Enable && rc.outcome == RunOutcome::Refused && !rc.active_after_outcome
-        })
+    /// The latest run command of this controller boot is a `$FE` with a final answer
+    /// (accepted or refused) and no active state was seen after it, and no target other
+    /// than wake was set since it was sent.
+    fn enable_spent(&self) -> bool {
+        !self.wake_rearmed
+            && self.snapshot.run_command.is_some_and(|rc| {
+                rc.op == RunOp::Enable
+                    && matches!(rc.outcome, RunOutcome::Accepted | RunOutcome::Refused)
+                    && !rc.active_after_outcome
+            })
     }
 
     fn run_resend_ready_at(&self) -> u64 {
         self.last_run_cmd_ms
-            .map_or(0, |sent_ms| sent_ms + self.resend_interval_ms())
+            .map_or(0, |sent_ms| after(sent_ms, self.resend_interval_ms()))
     }
 
     fn resend_interval_ms(&self) -> u64 {
@@ -223,6 +237,7 @@ impl Link {
             }
             Op::Enable => {
                 self.last_run_cmd_ms = Some(self.now_ms);
+                self.wake_rearmed = false;
                 self.run_command_sent(RunOp::Enable);
             }
             _ => {}

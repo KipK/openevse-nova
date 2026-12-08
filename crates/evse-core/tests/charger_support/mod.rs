@@ -5,7 +5,11 @@
 //! against oracles built from the fake controller's ground truth (its `transitions` and
 //! who caused them) and from the commands the harness accepted, never from the core's own
 //! latches:
-//! - `$SC n V`: n × 1000 ≤ the latest permitted current;
+//! - `$SC n V`: n × 1000 ≤ the ground-truth bound: the installer maximum, the user limits
+//!   the harness handed in (accepted commands, restored settings, raised to the 6000 mA
+//!   J1772 minimum at most), the controller maximum and the PP rating of the fake. When
+//!   that bound is below 6000 mA Nova must pause: the only `$SC` allowed is the 6 A
+//!   comms-loss re-send after a controller reboot, while the link is not synced;
 //! - `$FE`, `$SB`: never while mode Off; never within 60000 ms of Nova's start or of the
 //!   last 0x02/0x03 → 0xFE transition caused by Nova's `$FS` (design D11 as amended; local
 //!   stops start the window only once observed, which the scenario tests cover); never while the
@@ -18,7 +22,7 @@
 use crate::link_support::{parse_frame, Cause, FakeController};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, Charger, ChargerConfig, Command, Event, EventKind, Mode,
-    PauseCause, PausedBy, Rejected, UserSettings, MIN_OFF_MS,
+    PauseCause, PausedBy, Rejected, UserSettings, MIN_LIMIT_MA, MIN_OFF_MS,
 };
 use evse_core::constraints::ControllerTarget;
 use rapi::link::{Health, Start, TargetKind};
@@ -47,6 +51,11 @@ pub struct ChargerHarness {
     /// Drain events after every call (the default); off for overflow scenarios.
     pub drain: bool,
     last_seq: u32,
+    /// Ground truth for the `$SC` bound: installer maximum as handed in.
+    pub installer_max_ma: u32,
+    /// Ground truth: user limits as handed in (restored or accepted).
+    pub user_permanent_ma: u32,
+    pub user_temporary_ma: Option<u32>,
 }
 
 pub fn config() -> ChargerConfig {
@@ -84,6 +93,9 @@ impl ChargerHarness {
             nova_start_ms: 0,
             drain: true,
             last_seq: 0,
+            installer_max_ma: cfg.installer_max_ma,
+            user_permanent_ma: settings.permanent_ma,
+            user_temporary_ma: settings.temporary.map(|t| t.limit_ma),
         }
     }
 
@@ -105,6 +117,8 @@ impl ChargerHarness {
         let cfg = *self.ch.config();
         self.ch = Charger::new(cfg, settings);
         self.mode_off = settings.mode == Mode::Off;
+        self.user_permanent_ma = settings.permanent_ma;
+        self.user_temporary_ma = settings.temporary.map(|t| t.limit_ma);
         self.nova_start_ms = self.now;
         self.last_seq = 0;
         self.start();
@@ -131,7 +145,12 @@ impl ChargerHarness {
                     }
                 }
                 Command::Resume => self.resumes.push(self.now),
-                _ => {}
+                Command::SetPermanentLimit { limit_ma } => self.user_permanent_ma = limit_ma,
+                Command::SetTemporaryLimit { limit_ma, .. } => {
+                    self.user_temporary_ma = Some(limit_ma);
+                }
+                Command::ClearTemporaryLimit => self.user_temporary_ma = None,
+                Command::Pause => {}
             }
         }
         self.pump();
@@ -139,6 +158,7 @@ impl ChargerHarness {
     }
 
     pub fn set_installer_max(&mut self, max_ma: u32) {
+        self.installer_max_ma = max_ma;
         self.ch.set_installer_max(self.now, max_ma);
         self.pump();
     }
@@ -317,6 +337,17 @@ impl ChargerHarness {
             .map(|t| t.at_ms)
     }
 
+    /// Highest current Nova may ask for, from what the harness handed in and the fake's
+    /// own maximum (PP rating included), never from the core's resolution.
+    pub fn current_bound_ma(&self) -> u32 {
+        let user_ma = self
+            .user_permanent_ma
+            .max(self.user_temporary_ma.unwrap_or(0))
+            .max(MIN_LIMIT_MA);
+        let controller_ma = u32::from(self.ctl.max_a()) * 1000;
+        self.installer_max_ma.min(user_ma).min(controller_ma)
+    }
+
     fn check_frame(&self, body: &str) {
         let tokens: Vec<&str> = body.split(' ').collect();
         let name = tokens[0];
@@ -327,12 +358,20 @@ impl ChargerHarness {
         if name == "SC" {
             assert_eq!(tokens.get(2), Some(&"V"), "non-volatile {body}");
             let n: u32 = tokens[1].parse().unwrap();
-            let permitted = self.ch.state(self.now).permitted_ma;
-            assert!(
-                n * 1000 <= permitted.max(6000),
-                "{body} above the permitted {permitted} mA at {}",
-                self.now
-            );
+            let bound = self.current_bound_ma();
+            if bound < MIN_LIMIT_MA {
+                assert!(
+                    n == 6 && self.ch.link().health() != Health::Up,
+                    "{body} at {} with a bound of {bound} mA: Nova must pause",
+                    self.now
+                );
+            } else {
+                assert!(
+                    n * 1000 <= bound,
+                    "{body} above the ground-truth bound {bound} mA at {}",
+                    self.now
+                );
+            }
         }
         if matches!(name, "FE" | "SB") {
             assert!(!self.mode_off, "{body} while mode Off at {}", self.now);

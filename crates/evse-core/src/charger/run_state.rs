@@ -7,10 +7,11 @@
 //! - A transition into sleeping (0xFE) is Nova's when the latest `$FS` of the current
 //!   controller boot is pending, or answered (accepted or unconfirmed) with no active
 //!   state received after its outcome; otherwise it latches an external stop. The first
-//!   observation after Nova starts, after the link was down, or after a controller reboot
-//!   whose `$AT 00` boot marker was not seen has no known previous state: a sleeping
-//!   controller is then an external stop (owner decision Q1, and the safe reading when the
-//!   controller may have rebooted unseen).
+//!   observation after Nova starts, or after a controller reboot whose `$AT 00` boot marker
+//!   was not seen (lost `$AB`, or a reboot during a link cut detected by the link), has no
+//!   known previous state: a sleeping controller is then an external stop (owner decision
+//!   Q1). A link cut alone keeps the previous state and the run command: the latches
+//!   describe the controller, not the line (design D5, review B1).
 //! - The minimum off time (D11, as amended by the safety re-review) starts at Nova start,
 //!   at a `$FS` sent while the last known state was 0x02/0x03, and at an observed
 //!   0x02/0x03 → 0xFE transition. A `$FS` that cannot open the relay (post-`$AB` re-send,
@@ -33,6 +34,16 @@ fn relay_may_close(state: u8) -> bool {
     matches!(state, 0x02 | 0x03)
 }
 
+/// The user's transient intent (design D5, D6): never persisted, at most one at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UserIntent {
+    None,
+    /// Pause command or short press: hold until a resume.
+    Pause,
+    /// An explicit resume decision waiting for the controller.
+    Resume,
+}
+
 /// The run command shows a `$FS` of Nova that can explain a transition into sleeping.
 fn nova_stop(rc: Option<RunCommand>) -> bool {
     rc.is_some_and(|rc| {
@@ -51,10 +62,7 @@ fn nova_stop(rc: Option<RunCommand>) -> bool {
 pub(crate) struct RunLatches {
     pub(crate) nova_paused: bool,
     pub(crate) external_stop: bool,
-    /// Pause command or short press; never persisted (D6).
-    pub(crate) user_pause: bool,
-    /// An explicit resume decision waiting for the controller (D5).
-    pub(crate) user_resume: bool,
+    pub(crate) intent: UserIntent,
     /// Last state used for transitions; `None`: the next observation has no known
     /// previous state.
     prev_state: Option<u8>,
@@ -72,18 +80,11 @@ impl RunLatches {
         RunLatches {
             nova_paused: false,
             external_stop: false,
-            user_pause: false,
-            user_resume: false,
+            intent: UserIntent::None,
             prev_state: None,
             boot_marker: false,
             off_since_ms: now_ms,
         }
-    }
-
-    /// The link went down: the controller may reboot unseen.
-    pub(crate) fn link_down(&mut self) {
-        self.prev_state = None;
-        self.boot_marker = false;
     }
 
     /// `$AB` or a lost reboot detected by the link.
@@ -120,12 +121,12 @@ impl RunLatches {
                 self.nova_paused = true;
             } else {
                 self.external_stop = true;
-                self.user_resume = false;
+                self.cancel_resume();
             }
         }
         if is_active(state) {
             self.external_stop = false;
-            self.user_resume = false;
+            self.cancel_resume();
             let pause_pending =
                 rc.is_some_and(|rc| rc.op == RunOp::Sleep && rc.outcome == RunOutcome::Pending);
             if !pause_pending {
@@ -138,8 +139,8 @@ impl RunLatches {
                     && rc.outcome == RunOutcome::Accepted
                     && rc.active_after_outcome
             });
-            if local_resume && !button_owned {
-                self.user_pause = false;
+            if local_resume && !button_owned && self.intent == UserIntent::Pause {
+                self.intent = UserIntent::None;
             }
         }
     }
@@ -151,7 +152,17 @@ impl RunLatches {
         }
     }
 
-    /// `$FS` taken by the runtime while synced; `last_state`: the last state observed.
+    /// Nova's `$FE` got a final answer (`$OK` or `$NK`): the resume decision is consumed,
+    /// whether or not the controller woke up. Nova does not repeat it on its own (review
+    /// S2); a new decision (command, button, a new Nova pause and its dwell) does.
+    pub(crate) fn resume_answered(&mut self) {
+        self.cancel_resume();
+        self.nova_paused = false;
+    }
+
+    /// `$FS` taken by the runtime, the post-`$AB` re-send included (D11 as decided after
+    /// the code review: with the `$AT 00` boot marker lost, the last known state is the
+    /// previous boot's and may be active); `last_state`: the last state observed.
     pub(crate) fn pause_sent(&mut self, now_ms: u64, last_state: Option<u8>) {
         if last_state.is_some_and(relay_may_close) {
             self.off_since_ms = self.off_since_ms.max(now_ms);
@@ -170,14 +181,33 @@ impl RunLatches {
 
     /// A pause (or a resume decision) is held: neither `$SB` nor `$FE` without a resume.
     pub(crate) fn held(&self) -> bool {
-        self.external_stop || self.nova_paused || self.user_pause || self.user_resume
+        self.external_stop || self.nova_paused || self.intent != UserIntent::None
+    }
+
+    pub(crate) fn user_pause(&self) -> bool {
+        self.intent == UserIntent::Pause
+    }
+
+    pub(crate) fn user_resume(&self) -> bool {
+        self.intent == UserIntent::Resume
+    }
+
+    /// A closing gate, Off, a new external stop or an observed active state cancels a
+    /// pending resume decision; a user pause stays.
+    pub(crate) fn cancel_resume(&mut self) {
+        if self.intent == UserIntent::Resume {
+            self.intent = UserIntent::None;
+        }
     }
 
     /// The resume decision (D5), before the gates and the minimum off time.
     pub(crate) fn resume_wanted(&self, dwell_ok: bool) -> bool {
-        !self.user_pause
-            && !self.external_stop
-            && (self.user_resume || (self.nova_paused && dwell_ok))
+        !self.external_stop
+            && match self.intent {
+                UserIntent::Pause => false,
+                UserIntent::Resume => true,
+                UserIntent::None => self.nova_paused && dwell_ok,
+            }
     }
 
     /// Start policy of the run target (D5, D11): `may_resume` = mode Normal and every gate
@@ -196,14 +226,21 @@ impl RunLatches {
 
     /// Accept an explicit resume (command, short press, Off → Normal).
     pub(crate) fn resume(&mut self) {
-        self.user_pause = false;
         self.external_stop = false;
-        self.user_resume = true;
+        self.intent = UserIntent::Resume;
     }
 
     pub(crate) fn pause(&mut self) {
-        self.user_pause = true;
-        self.user_resume = false;
+        self.intent = UserIntent::Pause;
+    }
+
+    /// Off → Normal ends a user pause; `resume`: the implied resume of Nova's pause.
+    pub(crate) fn leave_off(&mut self, resume: bool) {
+        self.intent = if resume {
+            UserIntent::Resume
+        } else {
+            UserIntent::None
+        };
     }
 }
 

@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Run state reconciliation
-Nova SHALL pause with `$FS` to match a pause target, re-sent at most once per 1000 ms while the controller is observed active after it. Nova SHALL resume with `$FE` only for a run target marked wake, once its current is applied and the boot lock released, while the controller sleeps (0xFE) or was paused by Nova. Nova SHALL send neither `$FS` nor `$FE` to a disabled (0xFF) or faulted controller, SHALL NOT send `$FD`, and SHALL NOT attempt to clear a fault.
+Nova SHALL pause with `$FS` to match a pause target, re-sent at most once per 1000 ms while the controller is observed active after it. Nova SHALL resume with `$FE` only for a run target marked wake, once its current is applied and the boot lock released, while the controller sleeps (0xFE) or was paused by Nova. After a `$FE` gets a final answer (`$OK` or `$NK`) with no active state received since, Nova SHALL NOT send another `$FE`, across resyncs too, until a target not marked wake was set. Nova SHALL send neither `$FS` nor `$FE` to a disabled (0xFF) or faulted controller, SHALL NOT send `$FD`, and SHALL NOT attempt to clear a fault.
 
 #### Scenario: Pause requested
 - **WHEN** the target becomes "pause" and the controller state is 0x03
@@ -28,6 +28,18 @@ Nova SHALL pause with `$FS` to match a pause target, re-sent at most once per 10
 #### Scenario: Wake waits for the boot-lock release
 - **WHEN** the controller sleeps with the boot-lock flag 0x4000 set, the heartbeat is available, and the target is "run at 16 A" with wake
 - **THEN** the frames are sent in the order `$SC 16 V`, `$SB`, `$FE`
+
+#### Scenario: Wake resumes a controller that slept by itself
+- **WHEN** the controller was running under a run target of the current generation, then reports state 0xFE on its own, and the target becomes "run at 16 A" with wake
+- **THEN** `$FE` is sent once in the same generation
+
+#### Scenario: Resume accepted but controller still asleep
+- **WHEN** the target is "run at 16 A" with wake and `$FE` is answered `$OK` while the controller keeps reporting state 0xFE
+- **THEN** no other `$FE` is sent, and one more is sent only after the target changed to a run target without wake and back to wake
+
+#### Scenario: Refused resume not repeated after a resync
+- **WHEN** `$FE` is answered `$NK` with the matching sequence id, then the link goes down and resyncs with the same wake target
+- **THEN** no other `$FE` is sent
 
 #### Scenario: Disabled controller is left alone
 - **WHEN** the controller reports state 0xFF and the target is "pause", then "run at 16 A" with wake
@@ -121,3 +133,10 @@ Before sending `$FS`, except the re-send right after `$AB`, the link SHALL hold 
 #### Scenario: State read keeps being refused
 - **WHEN** `$GS` is answered `$NK` with sequence id 3 times in a row while a pause is pending
 - **THEN** the link reports the controller unsupported, which closes the "unsupported controller" gate
+
+### Requirement: Reboot during a link cut
+When the boot lock was seen released before the link went down and the resync `$GS` shows the boot-lock flag 0x4000 again, Nova SHALL treat it as a controller reboot whose notice was lost: report it, clear the run command, and resync again. A link cut without such evidence SHALL keep the run command.
+
+#### Scenario: Reboot during a link cut
+- **WHEN** the boot lock was released, the link goes down, the controller reboots unseen with its boot lock enabled, and the link resyncs
+- **THEN** a "controller rebooted (notice lost)" is reported and the run command of the previous boot is cleared

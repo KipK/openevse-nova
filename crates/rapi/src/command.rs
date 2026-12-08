@@ -122,10 +122,11 @@ pub enum Command {
 }
 
 impl Command {
-    /// Build an LCD print; fails if the text does not fit or has illegal characters.
+    /// Build an LCD print; fails with `InvalidArgument` if the text is longer than the
+    /// 16-character LCD line or has illegal characters.
     pub fn lcd_print(x: u8, y: u8, text: &str) -> Result<Command, EncodeError> {
         let mut s = heapless::String::new();
-        s.push_str(text).map_err(|_| EncodeError::FrameTooLong)?;
+        s.push_str(text).map_err(|_| EncodeError::InvalidArgument)?;
         Ok(Command::LcdPrint { x, y, text: s })
     }
 
