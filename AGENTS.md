@@ -38,6 +38,10 @@ Main session (Opus) talks with the user, drives OpenSpec, coordinates agents and
 | Cross-cutting design, OpenSpec proposal/design drafting or challenge, architecture review, runtime/storage/OTA/API decisions | `architect` | opus / high (writes specs/docs, no code) |
 | Hard implementation: concurrency, safety-path state machines (RAPI link manager, constraint resolver, comms loss), memory/size problems, bugs a first agent failed to fix | `senior-dev` | opus / high |
 
+- **Three review kinds, by an agent that did not write the work** (in addition to the coordinator's own fmt/clippy/test check):
+  - *Design review* (functional and technical): a fresh `architect` challenges each new `design.md` + spec deltas before implementation (coherence with the plan and other changes, missing cases, feasibility on target: RAM, flash, latency). Runs before the `safety-reviewer` gate 0.1.
+  - *Code review*: a read-only `senior-dev` (or `rust-dev` for routine code) reviews each implemented task group before it is committed as done: spec conformance, test oracles that really assert their scenario, panics/overflow on embedded, API shape, simplicity, `nova-rust` conventions.
+  - *Safety review*: `safety-reviewer` on designs and diffs touching RAPI, current, authorization, energy.
 - Give agents a narrow brief: the OpenSpec change name, task ids, files. Don't paste docs; point to sections.
 - Escalate to the Opus agents only when it pays: `senior-dev` for subtle or safety-path code and for a second attempt after a sonnet agent failed; `architect` for decisions that span crates or milestones. Routine tasks stay on `rust-dev` / `esp-firmware-dev`.
 - Don't delegate a lookup you can do in 1–2 tool calls.
