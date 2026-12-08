@@ -21,8 +21,8 @@ use heapless::Deque;
 
 use crate::error::{DecodeError, FieldError};
 use crate::record::{
-    charger_config, decode_credentials, decode_installer, decode_system, decode_user, encode,
-    Credentials, Record, RecordBytes, RecordKey, SystemConfig,
+    charger_config, decode_credentials, decode_installer, decode_system_report, decode_user,
+    encode, Credentials, Record, RecordBytes, RecordKey, SystemConfig,
 };
 use crate::validate::validate_installer_max;
 
@@ -118,6 +118,9 @@ pub struct Warnings {
     pub user_settings_lost: bool,
     /// Cleared when a system record is stored.
     pub system_unreadable: bool,
+    /// "extra_host_names_dropped": the stored extra host names broke the current rule and
+    /// were emptied; cleared when a system record is stored (design D3).
+    pub extra_host_names_dropped: bool,
     /// "settings not saved": a user write failed and the latest settings are not stored.
     pub settings_not_saved: bool,
     /// "installer configuration not saved": a decrease runs unsaved and is being retried.
@@ -185,6 +188,8 @@ struct InstallerJob {
     user_written: bool,
 }
 
+// No allocator in this crate: boxing the system record is not available.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 enum InFlight {
     User {
@@ -393,7 +398,7 @@ impl ConfigManager {
         let find = |key: RecordKey| stored.iter().rev().find(|(k, _)| *k == key).map(|e| e.1);
         let user = find(RecordKey::User).map(decode_user);
         let installer = find(RecordKey::Installer).map(decode_installer);
-        let system = find(RecordKey::System).map(decode_system);
+        let system = find(RecordKey::System).map(decode_system_report);
         let credentials = find(RecordKey::Credentials).map(decode_credentials);
         let statuses = [
             status_of(&user),
@@ -427,6 +432,10 @@ impl ConfigManager {
             installer_unreadable: matches!(installer, Some(Err(_))),
             user_settings_lost: user_lost,
             system_unreadable: matches!(system, Some(Err(_))),
+            extra_host_names_dropped: matches!(
+                &system,
+                Some(Ok(s)) if s.extra_host_names_dropped
+            ),
             ..Warnings::default()
         };
         ConfigManager {
@@ -450,7 +459,7 @@ impl ConfigManager {
                 failed: false,
             },
             system: match system {
-                Some(Ok(s)) => s,
+                Some(Ok(s)) => s.config,
                 _ => SystemConfig::fail_safe(device_id),
             },
             credentials: credentials.and_then(Result::ok),
@@ -713,6 +722,7 @@ impl ConfigManager {
             InFlight::System(s) => Some(if ok {
                 self.system = s;
                 self.warnings.system_unreadable = false;
+                self.warnings.extra_host_names_dropped = false;
                 Completion::SystemStored
             } else {
                 Completion::SystemRefused

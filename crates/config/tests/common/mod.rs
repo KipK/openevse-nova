@@ -78,11 +78,28 @@ pub fn credentials_bytes(salt: u8, hash: u8) -> Vec<u8> {
     envelope(4, 1, &p)
 }
 
-/// System payload for the v1 schema.
+/// System payload for the v1 schema, with no extra host names.
 pub fn system_payload(mv: u32, host: &str, ssid: &str, psk: &str, sntp: &str) -> Vec<u8> {
+    system_payload_with(mv, host, ssid, psk, sntp, &[])
+}
+
+/// System payload for the v1 schema with a list of extra host names (postcard: a varint
+/// count, then each name as a length-prefixed string).
+pub fn system_payload_with(
+    mv: u32,
+    host: &str,
+    ssid: &str,
+    psk: &str,
+    sntp: &str,
+    extra: &[&str],
+) -> Vec<u8> {
     let mut p = varint(u64::from(mv));
     for s in [host, ssid, psk, sntp] {
         p.extend(string(s));
+    }
+    p.extend(varint(extra.len() as u64));
+    for n in extra {
+        p.extend(string(n));
     }
     p
 }

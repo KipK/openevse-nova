@@ -846,6 +846,7 @@ fn system_settings_are_stored_before_they_apply() {
         wifi_ssid: "HomeNet",
         wifi_psk: "correct horse",
         sntp_server: "",
+        extra_host_names: &[],
     })
     .unwrap();
     n.failing.insert(RecordKey::System as u8);
@@ -1087,6 +1088,7 @@ fn manager_and_ops_never_format_a_secret() {
         wifi_ssid: "x",
         wifi_psk: PSK,
         sntp_server: "",
+        extra_host_names: &[],
     })
     .unwrap();
     m.stage_system(sys).unwrap();
@@ -1239,6 +1241,7 @@ fn system_input(sntp: &str) -> SystemInput<'_> {
         wifi_ssid: "",
         wifi_psk: "",
         sntp_server: sntp,
+        extra_host_names: &[],
     }
 }
 
@@ -1449,3 +1452,60 @@ fn a_dropped_restored_boost_is_stored_without_it() {
 }
 
 const BUILD_S: u64 = 1_767_225_600;
+
+// ---- 2.5 extra host names ----
+
+fn flash_with_system(extra: &[&str]) -> Flash {
+    let mut flash = commissioned(32_000, 32_000);
+    flash.insert(
+        RecordKey::System as u8,
+        envelope(
+            3,
+            1,
+            &system_payload_with(
+                240_000,
+                "garage",
+                "HomeNet",
+                "correct horse",
+                "time.example.org",
+                extra,
+            ),
+        ),
+    );
+    flash
+}
+
+#[test]
+fn scenario_stored_extra_host_name_outside_the_rule() {
+    let mut n = Nova::boot(
+        flash_with_system(&["nova.lan", "localhost"]),
+        FakeController::idle_v9(),
+    );
+    let s = n.m.system();
+    assert_eq!(s.nominal_voltage_mv, 240_000);
+    assert_eq!(s.hostname.as_str(), "garage");
+    assert_eq!(s.wifi_ssid.as_str(), "HomeNet");
+    assert_eq!(s.wifi_psk.expose(), b"correct horse");
+    assert_eq!(s.sntp_server.as_str(), "time.example.org");
+    assert!(s.extra_host_names.is_empty());
+    assert!(n.m.warnings().extra_host_names_dropped);
+    assert!(!n.m.warnings().system_unreadable);
+    // The warning stays until the next successful system write, then goes.
+    n.advance(1_000);
+    assert!(n.m.warnings().extra_host_names_dropped);
+    let kept = n.m.system().clone();
+    n.m.stage_system(kept).unwrap();
+    n.flush();
+    assert!(!n.m.warnings().extra_host_names_dropped);
+    let n = n.power_cut();
+    assert!(!n.m.warnings().extra_host_names_dropped);
+}
+
+#[test]
+fn scenario_stored_system_record_that_does_not_decode() {
+    let names = ["a.lan", "b.lan", "c.lan", "d.lan", "e.lan"];
+    let n = Nova::boot(flash_with_system(&names), FakeController::idle_v9());
+    assert_eq!(*n.m.system(), config::SystemConfig::fail_safe(DEVICE_ID));
+    assert!(n.m.warnings().system_unreadable);
+    assert!(!n.m.warnings().extra_host_names_dropped);
+}

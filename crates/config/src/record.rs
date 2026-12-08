@@ -12,11 +12,12 @@ use crate::dto::{CredentialsV1, InstallerV1, ModeV1, SystemV1, TemporaryV1, User
 use crate::error::{DecodeError, FieldError};
 use crate::secret::Secret;
 use crate::validate::{
-    validate_installer_max, validate_pin_record, validate_system, validate_user, SystemInput,
+    is_valid_host_name, validate_installer_max, validate_pin_record, validate_system,
+    validate_user, SystemInput,
 };
 
 /// Largest record (envelope included); also the buffer size the backend must provide.
-pub const MAX_RECORD_LEN: usize = 256;
+pub const MAX_RECORD_LEN: usize = 512;
 /// Highest schema version this firmware writes and reads.
 pub const SCHEMA_VERSION: u8 = 1;
 /// Nominal voltage when the system record is absent or unreadable (design D4).
@@ -71,6 +72,8 @@ pub struct SystemConfig {
     pub wifi_psk: Secret<63>,
     /// Empty = SNTP disabled.
     pub sntp_server: String<64>,
+    /// Extra names the API accepts in Host and Origin; see `is_valid_host_name`.
+    pub extra_host_names: Vec<String<64>, 4>,
 }
 
 impl SystemConfig {
@@ -92,6 +95,7 @@ impl SystemConfig {
             wifi_ssid: String::new(),
             wifi_psk: Secret::empty(),
             sntp_server,
+            extra_host_names: Vec::new(),
         }
     }
 }
@@ -104,6 +108,7 @@ impl fmt::Debug for SystemConfig {
             .field("wifi_ssid", &self.wifi_ssid)
             .field("wifi_psk", &self.wifi_psk)
             .field("sntp_server", &self.sntp_server)
+            .field("extra_host_names", &self.extra_host_names)
             .finish()
     }
 }
@@ -116,6 +121,7 @@ pub struct SystemView {
     pub wifi_ssid: String<32>,
     pub wifi_psk_set: bool,
     pub sntp_server: String<64>,
+    pub extra_host_names: Vec<String<64>, 4>,
 }
 
 impl From<&SystemConfig> for SystemView {
@@ -126,6 +132,7 @@ impl From<&SystemConfig> for SystemView {
             wifi_ssid: s.wifi_ssid.clone(),
             wifi_psk_set: s.wifi_psk.is_set(),
             sntp_server: s.sntp_server.clone(),
+            extra_host_names: s.extra_host_names.clone(),
         }
     }
 }
@@ -157,6 +164,8 @@ pub struct Credentials {
 }
 
 /// A decoded, valid record.
+// No allocator in this crate: boxing the system record is not available.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum Record {
     User(UserSettings),
@@ -221,7 +230,7 @@ pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
         }
     };
     let mut out = RecordBytes::new();
-    let too_big = || FieldError::format("record", "does not fit in 256 bytes");
+    let too_big = || FieldError::format("record", "does not fit in 512 bytes");
     out.push(record.key() as u8).map_err(|_| too_big())?;
     out.push(SCHEMA_VERSION).map_err(|_| too_big())?;
     out.extend_from_slice(&payload[..used])
@@ -235,7 +244,7 @@ pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
 fn to_payload<T: serde::Serialize>(v: &T, buf: &mut [u8]) -> Result<usize, FieldError> {
     postcard::to_slice(v, buf)
         .map(|s| s.len())
-        .map_err(|_| FieldError::format("record", "does not fit in 256 bytes"))
+        .map_err(|_| FieldError::format("record", "does not fit in 512 bytes"))
 }
 
 /// Check the envelope stored under `key`: length, CRC, key and version. Returns the
@@ -302,20 +311,49 @@ pub fn decode_installer(bytes: &[u8]) -> Result<Installer, DecodeError> {
 }
 
 pub fn decode_system(bytes: &[u8]) -> Result<SystemConfig, DecodeError> {
+    decode_system_report(bytes).map(|r| r.config)
+}
+
+/// A readable system record, and whether its extra host names were dropped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedSystem {
+    pub config: SystemConfig,
+    /// The stored list broke the current rule and was replaced by an empty one (design
+    /// D3); the manager raises `extra_host_names_dropped`.
+    pub extra_host_names_dropped: bool,
+}
+
+/// Like [`decode_system`]. A list breaking the extra host name rule does not make the
+/// record unreadable: it is emptied, which fails closed (fewer allowed names). A record
+/// that does not decode (more than 4 names, a name over 64 bytes) stays unreadable.
+pub fn decode_system_report(bytes: &[u8]) -> Result<DecodedSystem, DecodeError> {
     match open(RecordKey::System, bytes)? {
         (1, payload) => {
             let d = parse::<SystemV1>(payload)?;
-            validate_system(&SystemInput {
+            let names = name_refs(&d.extra_host_names);
+            let dropped = !names.iter().all(|n| is_valid_host_name(n));
+            let kept: &[&str] = if dropped { &[] } else { &names };
+            let config = validate_system(&SystemInput {
                 nominal_voltage_mv: d.nominal_voltage_mv,
                 hostname: &d.hostname,
                 wifi_ssid: &d.wifi_ssid,
                 wifi_psk: &d.wifi_psk,
                 sntp_server: &d.sntp_server,
+                extra_host_names: kept,
             })
-            .map_err(DecodeError::Invalid)
+            .map_err(DecodeError::Invalid)?;
+            Ok(DecodedSystem {
+                config,
+                extra_host_names_dropped: dropped,
+            })
         }
         (v, _) => Err(DecodeError::UnknownVersion(v)),
     }
+}
+
+fn name_refs(names: &Vec<String<64>, 4>) -> Vec<&str, 4> {
+    // Cannot overflow: the source holds at most 4.
+    names.iter().map(String::as_str).collect()
 }
 
 pub fn decode_credentials(bytes: &[u8]) -> Result<Credentials, DecodeError> {
@@ -384,6 +422,7 @@ fn system_to_dto(s: &SystemConfig) -> Result<SystemV1, FieldError> {
         wifi_ssid: &s.wifi_ssid,
         wifi_psk: psk,
         sntp_server: &s.sntp_server,
+        extra_host_names: &name_refs(&s.extra_host_names),
     })?;
     Ok(SystemV1 {
         nominal_voltage_mv: s.nominal_voltage_mv,
@@ -391,5 +430,6 @@ fn system_to_dto(s: &SystemConfig) -> Result<SystemV1, FieldError> {
         wifi_ssid: s.wifi_ssid.clone(),
         wifi_psk: String::try_from(psk).map_err(|_| FieldError::length("wifi_psk", 0, 63))?,
         sntp_server: s.sntp_server.clone(),
+        extra_host_names: s.extra_host_names.clone(),
     })
 }

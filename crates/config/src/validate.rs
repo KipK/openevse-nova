@@ -5,6 +5,8 @@ use core::ops::RangeInclusive;
 
 use evse_core::charger::{UserSettings, MIN_LIMIT_MA, TEMPORARY_MAX_S, TEMPORARY_MIN_S};
 
+use heapless::{String, Vec};
+
 use crate::error::FieldError;
 use crate::record::{Installer, PinRecord, SystemConfig};
 use crate::secret::Secret;
@@ -86,6 +88,7 @@ pub struct SystemInput<'a> {
     pub wifi_ssid: &'a str,
     pub wifi_psk: &'a str,
     pub sntp_server: &'a str,
+    pub extra_host_names: &'a [&'a str],
 }
 
 /// Known limits, by design:
@@ -101,8 +104,14 @@ pub fn validate_system(i: &SystemInput<'_>) -> Result<SystemConfig, FieldError> 
     check_ssid(i.wifi_ssid)?;
     check_psk(i.wifi_psk)?;
     check_sntp_server(i.sntp_server)?;
+    check_extra_host_names(i.extra_host_names)?;
     // Lengths were checked above, so the conversions cannot fail.
     let fit = |f: &'static str, max: usize| FieldError::length(f, 0, max);
+    let mut extra_host_names = Vec::new();
+    for n in i.extra_host_names {
+        let name = String::try_from(*n).map_err(|_| names_error())?;
+        extra_host_names.push(name).map_err(|_| names_error())?;
+    }
     Ok(SystemConfig {
         nominal_voltage_mv: i.nominal_voltage_mv,
         hostname: i.hostname.try_into().map_err(|_| fit("hostname", 32))?,
@@ -112,7 +121,46 @@ pub fn validate_system(i: &SystemInput<'_>) -> Result<SystemConfig, FieldError> 
             .sntp_server
             .try_into()
             .map_err(|_| fit("sntp_server", 64))?,
+        extra_host_names,
     })
+}
+
+/// Most extra host names a system record holds.
+pub const EXTRA_HOST_NAMES_MAX: usize = 4;
+/// Longest host name, in bytes: the API Host bound (`m1-api-v1` D8).
+pub const HOST_NAME_MAX_LEN: usize = 64;
+
+fn names_error() -> FieldError {
+    FieldError::length("extra_host_names", 1, HOST_NAME_MAX_LEN)
+}
+
+fn check_extra_host_names(names: &[&str]) -> Result<(), FieldError> {
+    if names.len() > EXTRA_HOST_NAMES_MAX {
+        return Err(FieldError::format("extra_host_names", "at most 4 names"));
+    }
+    if names.iter().all(|n| is_valid_host_name(n)) {
+        Ok(())
+    } else {
+        Err(names_error())
+    }
+}
+
+/// The host name rule of design D3, shared by stored extra host names and the API's DHCP
+/// domain (`m1-api-v1` D9): 1..=64 bytes of lowercase RFC 1123 labels joined by single
+/// dots, last label not all digits (no IPv4 literal), and neither `localhost` nor `local`
+/// nor under them (mDNS: another host would answer for those names). Single-label names
+/// pass; callers that must refuse them (the DHCP domain) do so themselves. Total.
+pub fn is_valid_host_name(name: &str) -> bool {
+    let reserved =
+        |r: &str| name == r || name.strip_suffix(r).is_some_and(|stem| stem.ends_with('.'));
+    (1..=HOST_NAME_MAX_LEN).contains(&name.len())
+        && name.split('.').all(|l| is_label(l, true))
+        && name
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| !last.bytes().all(|c| c.is_ascii_digit()))
+        && !reserved("localhost")
+        && !reserved("local")
 }
 
 fn is_label(s: &str, lowercase_only: bool) -> bool {

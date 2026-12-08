@@ -23,7 +23,12 @@ fn sys_input<'a>() -> SystemInput<'a> {
         wifi_ssid: "HomeNet",
         wifi_psk: "correct horse",
         sntp_server: "pool.ntp.org",
+        extra_host_names: &[],
     }
+}
+
+fn names(s: &SystemConfig) -> Vec<&str> {
+    s.extra_host_names.iter().map(|n| n.as_str()).collect()
 }
 
 fn pin() -> PinRecord {
@@ -70,6 +75,7 @@ fn scenario_released_version_decodes() {
     assert_eq!(s.wifi_ssid.as_str(), "HomeNet");
     assert_eq!(s.wifi_psk.expose(), b"correct horse");
     assert_eq!(s.sntp_server.as_str(), "pool.ntp.org");
+    assert_eq!(names(&s), ["nova.lan", "nova.fritz.box"]);
     let c = decode_credentials(&golden("credentials_v1.bin")).expect("credentials golden");
     assert_eq!(pin_fields(&c.installer_pin), pin_fields(&pin()));
 }
@@ -145,7 +151,7 @@ fn trailing_payload_bytes_are_unreadable() {
 fn short_and_long_inputs() {
     assert_eq!(decode_user(&[]).err(), Some(DecodeError::TooShort));
     assert_eq!(decode_user(&[0; 5]).err(), Some(DecodeError::TooShort));
-    assert_eq!(decode_user(&[0; 257]).err(), Some(DecodeError::TooLong));
+    assert_eq!(decode_user(&[0; 513]).err(), Some(DecodeError::TooLong));
 }
 
 #[test]
@@ -306,6 +312,7 @@ fn boundaries_system_strings() {
             wifi_ssid: "x",
             wifi_psk: "",
             sntp_server: "",
+            extra_host_names: &[],
         };
         f(&mut i);
         config::validate_system(&i).map_err(|e| e.field)
@@ -496,4 +503,175 @@ fn assert_no_secret(outputs: &[String]) {
         assert!(!o.contains("90, 90"), "{o}");
         assert!(!o.contains("165, 165"), "{o}");
     }
+}
+
+// ---- 2.5 extra host names ----
+
+fn with_names<'a>(extra: &'a [&'a str]) -> SystemInput<'a> {
+    SystemInput {
+        extra_host_names: extra,
+        ..sys_input()
+    }
+}
+
+fn names_error() -> FieldError {
+    FieldError {
+        field: "extra_host_names",
+        bounds: Bounds::Length { min: 1, max: 64 },
+    }
+}
+
+#[test]
+fn scenario_extra_host_names_accepted() {
+    let list = [
+        "nova.lan",
+        "nova.fritz.box",
+        "evse",
+        "xn--borne-6ta.example.org",
+    ];
+    let sys = config::validate_system(&with_names(&list)).unwrap();
+    assert_eq!(names(&sys), list);
+    // Stored and restored unchanged (a restart is a decode of the stored bytes).
+    let bytes = encode(&Record::System(sys.clone())).unwrap();
+    assert_eq!(names(&decode_system(&bytes).unwrap()), list);
+    assert_eq!(
+        SystemView::from(&sys).extra_host_names,
+        sys.extra_host_names
+    );
+    // Single-label names and duplicates are valid.
+    assert!(config::validate_system(&with_names(&["evse", "evse"])).is_ok());
+}
+
+#[test]
+fn scenario_invalid_extra_host_name() {
+    let long = "a.".repeat(32) + "bc";
+    assert_eq!(long.len(), 66);
+    let long = &long[..65];
+    for bad in [
+        "Nova.lan",
+        "nova.lan.",
+        "192.168.1.20",
+        "localhost",
+        "dev.localhost",
+        "local",
+        "garage.local",
+        "-nova.lan",
+        "nova..lan",
+        "",
+        ".lan",
+        "nova-.lan",
+        "nova_x.lan",
+        "n\u{f6}va.lan",
+        "nova.123",
+        "nova lan",
+        long,
+    ] {
+        let r = config::validate_system(&with_names(&["ok.lan", bad])).map(|_| ());
+        assert_eq!(r, Err(names_error()), "{bad:?}");
+    }
+    // Look-alikes of the reserved names are fine.
+    for good in ["localhost2", "mylocal", "local.example.org", "a.localhosts"] {
+        assert!(
+            config::validate_system(&with_names(&[good])).is_ok(),
+            "{good}"
+        );
+    }
+    // Length boundaries: 64 bytes pass, 65 do not; a label is at most 63.
+    let n64 = format!("{}.{}", "a".repeat(30), "b".repeat(33));
+    assert_eq!(n64.len(), 64);
+    assert!(config::is_valid_host_name(&n64));
+    assert!(!config::is_valid_host_name(&format!("{n64}c")));
+    assert!(config::is_valid_host_name(&"a".repeat(63)));
+    assert!(!config::is_valid_host_name(&"a".repeat(64)));
+}
+
+#[test]
+fn scenario_too_many_extra_host_names() {
+    let r = config::validate_system(&with_names(&["a.lan", "b.lan", "c.lan", "d.lan", "e.lan"]))
+        .map(|_| ());
+    assert!(matches!(
+        r,
+        Err(FieldError {
+            field: "extra_host_names",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn stored_lists_beyond_the_dto_do_not_decode() {
+    let five = ["a.lan", "b.lan", "c.lan", "d.lan", "e.lan"];
+    let bytes = envelope(
+        3,
+        1,
+        &system_payload_with(230_000, "nova", "", "", "", &five),
+    );
+    assert_eq!(decode_system(&bytes).err(), Some(DecodeError::Payload));
+    let long = "a".repeat(65);
+    let bytes = envelope(
+        3,
+        1,
+        &system_payload_with(230_000, "nova", "", "", "", &[&long]),
+    );
+    assert_eq!(decode_system(&bytes).err(), Some(DecodeError::Payload));
+}
+
+#[test]
+fn a_stored_list_breaking_the_rule_is_emptied_not_the_record() {
+    let bytes = envelope(
+        3,
+        1,
+        &system_payload_with(230_000, "nova", "Net", "", "", &["nova.lan", "x.local"]),
+    );
+    let got = config::decode_system_report(&bytes).unwrap();
+    assert!(got.extra_host_names_dropped);
+    assert!(got.config.extra_host_names.is_empty());
+    assert_eq!(got.config.wifi_ssid.as_str(), "Net");
+    // A bad field elsewhere still makes it unreadable.
+    let bytes = envelope(
+        3,
+        1,
+        &system_payload_with(50_000, "nova", "Net", "", "", &["x.local"]),
+    );
+    assert!(matches!(
+        decode_system(&bytes),
+        Err(DecodeError::Invalid(FieldError {
+            field: "nominal_voltage_mv",
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn fail_safe_has_no_extra_host_names() {
+    assert!(SystemConfig::fail_safe([1, 2, 3])
+        .extra_host_names
+        .is_empty());
+}
+
+#[test]
+fn worst_case_system_record_fits_in_512_bytes() {
+    let names = [
+        "a".repeat(63),
+        format!("{}.{}", "a".repeat(31), "b".repeat(32)),
+        format!("{}.{}", "c".repeat(31), "d".repeat(32)),
+        format!("{}.{}", "e".repeat(31), "f".repeat(32)),
+    ];
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (ssid, psk, host) = ("s".repeat(32), "p".repeat(63), "h".repeat(32));
+    let sntp = format!("{}.{}", "x".repeat(30), "y".repeat(33));
+    assert_eq!(sntp.len(), 64);
+    let sys = config::validate_system(&SystemInput {
+        nominal_voltage_mv: 260_000,
+        hostname: &host,
+        wifi_ssid: &ssid,
+        wifi_psk: &psk,
+        sntp_server: &sntp,
+        extra_host_names: &refs,
+    })
+    .unwrap();
+    let bytes = encode(&Record::System(sys)).unwrap();
+    assert_eq!(config::MAX_RECORD_LEN, 512);
+    assert!(bytes.len() <= 512, "{}", bytes.len());
+    assert!(bytes.len() > 256, "the old bound would have refused it");
 }

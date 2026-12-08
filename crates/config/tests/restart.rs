@@ -612,6 +612,7 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
                     wifi_ssid: "",
                     wifi_psk: "",
                     sntp_server: "",
+                    extra_host_names: &[],
                 };
                 if let Ok(s) = validate_system(&input) {
                     if sim.m.stage_system(s).is_ok() {

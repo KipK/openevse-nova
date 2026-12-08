@@ -14,7 +14,7 @@ rapi = { path = "../rapi" }
 serde = { version = "1", default-features = false, features = ["derive"] }
 # Compact, stable 1.x wire format for the record payloads; no std, no alloc, no heapless feature.
 postcard = { version = "1", default-features = false }
-# Bounded strings and vectors (records are at most 256 bytes); already used by `rapi`.
+# Bounded strings and vectors (records are at most 512 bytes); already used by `rapi`.
 heapless = { version = "0.8", features = ["serde"] }
 
 [dev-dependencies]

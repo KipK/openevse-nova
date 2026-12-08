@@ -49,6 +49,8 @@ fn assert_valid(rec: &Record) {
             assert!(psk.is_empty() || (8..=63).contains(&psk.len()));
             assert!(psk.iter().all(|b| (0x20..=0x7e).contains(b)));
             assert!(s.sntp_server.len() <= 64);
+            assert!(s.extra_host_names.len() <= 4);
+            assert!(s.extra_host_names.iter().all(|n| host_name_oracle(n)));
         }
         Record::Credentials(c) => {
             assert_eq!(c.installer_pin.alg, 1);
@@ -59,6 +61,25 @@ fn assert_valid(rec: &Record) {
     assert!(bytes.len() <= MAX_RECORD_LEN);
     let again = decode(rec.key(), &bytes).expect("a re-encoded record decodes");
     assert_eq!(encode(&again).as_deref(), Ok(bytes.as_slice()));
+}
+
+/// Independent statement of the D3 extra host name rule, over bytes.
+fn host_name_oracle(n: &str) -> bool {
+    let labels: Vec<&[u8]> = n.as_bytes().split(|&b| b == b'.').collect();
+    let label_ok = |l: &&[u8]| {
+        (1..=63).contains(&l.len())
+            && l.iter()
+                .all(|&b| b.is_ascii_digit() || b.is_ascii_lowercase() || b == b'-')
+            && l[0] != b'-'
+            && l[l.len() - 1] != b'-'
+    };
+    let last = labels[labels.len() - 1];
+    let under = |r: &str| n == r || n.ends_with(&format!(".{r}"));
+    (1..=64).contains(&n.len())
+        && labels.iter().all(label_ok)
+        && !last.iter().all(u8::is_ascii_digit)
+        && !under("localhost")
+        && !under("local")
 }
 
 fn check(key: RecordKey, bytes: &[u8]) {
@@ -242,7 +263,20 @@ fn credentials_records_with_arbitrary_fields() {
 
 // ---- system ----
 
-fn system_fields() -> impl Strategy<Value = (u32, String, String, String, String)> {
+type SystemFields = (u32, String, String, String, String, Vec<String>);
+
+fn extra_names() -> impl Strategy<Value = Vec<String>> {
+    let name = prop_oneof![
+        6 => "[a-z0-9]{1,8}(\\.[a-z0-9]{1,8}){0,3}",
+        1 => Just("localhost".to_string()),
+        1 => "[a-z0-9]{1,8}\\.(local|localhost)",
+        1 => "[a-zA-Z0-9.-]{0,70}",
+        1 => "[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}",
+    ];
+    prop_oneof![3 => prop::collection::vec(name.clone(), 0..=4), 1 => prop::collection::vec(name, 0..=5)]
+}
+
+fn system_fields() -> impl Strategy<Value = SystemFields> {
     (
         near_u32(100_000, 260_000),
         prop_oneof![
@@ -259,16 +293,30 @@ fn system_fields() -> impl Strategy<Value = (u32, String, String, String, String
             2 => "[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}",
             1 => "[a-z0-9.-]{0,70}",
         ],
+        extra_names(),
     )
 }
 
 #[test]
 fn system_records_with_arbitrary_fields() {
-    let decoded = count_cases(system_fields(), |(mv, host, ssid, psk, sntp)| {
-        let bytes = envelope(3, 1, &system_payload(mv, &host, &ssid, &psk, &sntp));
+    let dropped = Cell::new(0u32);
+    let decoded = count_cases(system_fields(), |(mv, host, ssid, psk, sntp, extra)| {
+        let refs: Vec<&str> = extra.iter().map(String::as_str).collect();
+        let bytes = envelope(
+            3,
+            1,
+            &system_payload_with(mv, &host, &ssid, &psk, &sntp, &refs),
+        );
         check(RecordKey::System, &bytes);
         let got = decode_system(&bytes);
         if let Ok(s) = &got {
+            // The list is kept whole when every name follows the rule, else emptied.
+            let all_ok = extra.iter().all(|n| host_name_oracle(n));
+            let kept: Vec<&str> = s.extra_host_names.iter().map(|n| n.as_str()).collect();
+            assert_eq!(kept, if all_ok { refs.clone() } else { Vec::new() });
+            if !all_ok {
+                dropped.set(dropped.get() + 1);
+            }
             // What decodes is exactly what was encoded.
             assert_eq!(
                 (
@@ -284,6 +332,7 @@ fn system_records_with_arbitrary_fields() {
         got.is_ok()
     });
     assert!(decoded >= 1_000, "only {decoded} system records decoded");
+    assert!(dropped.get() >= 100, "only {} lists dropped", dropped.get());
     assert!(decoded < CASES);
 }
 
@@ -292,10 +341,13 @@ fn system_records_with_arbitrary_fields() {
 /// Any DTO payload, or raw bytes.
 fn payload() -> impl Strategy<Value = Vec<u8>> {
     prop_oneof![
-        prop::collection::vec(any::<u8>(), 0..=250),
+        prop::collection::vec(any::<u8>(), 0..=1024),
         user_fields().prop_map(|f| user_payload(&f)),
         near_u32(6_000, 80_000).prop_map(|ma| varint(u64::from(ma))),
-        system_fields().prop_map(|(mv, h, s, p, n)| system_payload(mv, &h, &s, &p, &n)),
+        system_fields().prop_map(|(mv, h, s, p, n, x)| {
+            let refs: Vec<&str> = x.iter().map(String::as_str).collect();
+            system_payload_with(mv, &h, &s, &p, &n, &refs)
+        }),
     ]
 }
 
@@ -304,7 +356,7 @@ proptest! {
 
     /// Spec "Arbitrary stored bytes", part 1: raw bytes as each key.
     #[test]
-    fn scenario_arbitrary_stored_bytes(bytes in prop::collection::vec(any::<u8>(), 0..=512)) {
+    fn scenario_arbitrary_stored_bytes(bytes in prop::collection::vec(any::<u8>(), 0..=1024)) {
         for key in KEYS {
             check(key, &bytes);
         }
