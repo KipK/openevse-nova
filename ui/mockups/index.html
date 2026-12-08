@@ -1,0 +1,1054 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenEVSE Nova - UI mockups</title>
+<!-- MOCKUP ONLY. Self-contained: no external request, system fonts, inline SVG, vanilla JS for the toggles.
+     Everything between "MOCK CONTROLS" markers is scaffolding and is not part of the product UI. -->
+<style>
+/* ===== 1. Design tokens (CSS custom properties). Light = default, dark = system preference or manual. ===== */
+:root{
+  --bg:#f3f5f7; --surface:#ffffff; --sunken:#e9edf1; --text:#14202b; --muted:#4a5865;
+  --border:#8794a1; --line:#d5dce3;
+  --accent:#0a56c4; --on-accent:#ffffff; --focus:#0a56c4;
+  --ok:#0b6b36; --ok-bg:#e2f4e8; --warn:#7a4a00; --warn-bg:#fff1d1;
+  --danger:#b0261b; --danger-bg:#fde7e4; --info:#0a5086; --info-bg:#e3f0fb;
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:24px; --s6:32px;
+  --r-s:8px; --r-m:14px; --r-l:22px;
+  --fs-xs:.8125rem; --fs-s:.9375rem; --fs-m:1rem; --fs-l:1.25rem; --fs-xl:1.75rem; --fs-hero:3.25rem;
+  --touch:48px;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme=light]){
+    --bg:#0d1217; --surface:#161d24; --sunken:#10161b; --text:#e9eef3; --muted:#9fadba;
+    --border:#6f7e8c; --line:#27323c; --accent:#6aa9ff; --on-accent:#04101f; --focus:#9cc7ff;
+    --ok:#5fd48a; --ok-bg:#12301f; --warn:#f3bd55; --warn-bg:#38290a;
+    --danger:#ff8f84; --danger-bg:#401a17; --info:#7cc0ff; --info-bg:#12293d; color-scheme:dark;
+  }
+}
+:root[data-theme=dark]{
+  --bg:#0d1217; --surface:#161d24; --sunken:#10161b; --text:#e9eef3; --muted:#9fadba;
+  --border:#6f7e8c; --line:#27323c; --accent:#6aa9ff; --on-accent:#04101f; --focus:#9cc7ff;
+  --ok:#5fd48a; --ok-bg:#12301f; --warn:#f3bd55; --warn-bg:#38290a;
+  --danger:#ff8f84; --danger-bg:#401a17; --info:#7cc0ff; --info-bg:#12293d; color-scheme:dark;
+}
+
+/* ===== 2. Base ===== */
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--text);
+  font:var(--fs-m)/1.45 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+h1,h2,h3,p{margin:0}
+h2{font-size:var(--fs-l);line-height:1.25}
+h3{font-size:var(--fs-m);font-weight:650}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.icon{width:1.25em;height:1.25em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.muted{color:var(--muted)} .small{font-size:var(--fs-s)} .xs{font-size:var(--fs-xs)}
+.num{font-variant-numeric:tabular-nums}
+[hidden]{display:none!important}
+
+/* ===== 3. Components ===== */
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-m);padding:var(--s4);display:flex;flex-direction:column;gap:var(--s3)}
+.card.dashed{border:2px dashed var(--border);background:transparent}
+.card>header{display:flex;align-items:center;justify-content:space-between;gap:var(--s2)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--s2);min-height:var(--touch);padding:0 var(--s4);
+  border-radius:var(--r-s);border:1.5px solid var(--border);background:var(--surface);cursor:pointer;font-weight:600}
+.btn:disabled,.btn[aria-disabled=true]{opacity:.55;cursor:not-allowed}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn.danger{background:var(--danger);border-color:var(--danger);color:var(--surface)}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--accent)}
+.btn.big{min-height:56px;font-size:var(--fs-l);width:100%}
+.btn.sm{min-height:44px;padding:0 var(--s3)}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:99px;font-size:var(--fs-xs);font-weight:650;background:var(--sunken);color:var(--muted)}
+.pill.ok{background:var(--ok-bg);color:var(--ok)} .pill.warn{background:var(--warn-bg);color:var(--warn)}
+.pill.danger{background:var(--danger-bg);color:var(--danger)} .pill.info{background:var(--info-bg);color:var(--info)}
+.badge{font-size:var(--fs-xs);font-weight:700;border:1.5px solid var(--border);color:var(--muted);border-radius:6px;padding:0 6px}
+.seg{display:flex;gap:var(--s1);padding:var(--s1);background:var(--sunken);border-radius:var(--r-s)}
+.seg label{flex:1;position:relative}
+.seg input{position:absolute;opacity:0;inset:0;width:100%;height:100%;margin:0;cursor:pointer}
+.seg span{display:flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 var(--s2);border-radius:6px;font-weight:600;text-align:center;font-size:var(--fs-s)}
+.seg input:checked+span{background:var(--surface);box-shadow:0 0 0 1.5px var(--accent) inset;color:var(--accent)}
+.seg input:focus-visible+span{outline:3px solid var(--focus);outline-offset:1px}
+.seg input:disabled+span{opacity:.55;cursor:not-allowed}
+.field{display:flex;flex-direction:column;gap:6px}
+.field label,.label{font-weight:600;font-size:var(--fs-s)}
+.field input,.field select{min-height:var(--touch);padding:0 var(--s3);border:1.5px solid var(--border);border-radius:var(--r-s);background:var(--surface);width:100%}
+.field input[readonly]{background:var(--sunken);color:var(--muted)}
+.hint{font-size:var(--fs-xs);color:var(--muted)}
+.err{font-size:var(--fs-s);color:var(--danger);font-weight:600;display:flex;gap:6px;align-items:flex-start}
+.input-row{display:flex;gap:var(--s2)}
+.banner{display:flex;gap:var(--s3);align-items:flex-start;padding:var(--s3) var(--s4);border-radius:var(--r-s);border:1px solid currentColor;font-size:var(--fs-s)}
+.banner .grow{flex:1;color:var(--text)} .banner b{display:block}
+.banner.warn{background:var(--warn-bg);color:var(--warn)} .banner.danger{background:var(--danger-bg);color:var(--danger)}
+.banner.info{background:var(--info-bg);color:var(--info)} .banner.ok{background:var(--ok-bg);color:var(--ok)}
+.banner .btn{min-height:44px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:var(--s2) var(--s4);margin:0;font-size:var(--fs-s)}
+.kv dt{color:var(--muted)} .kv dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;word-break:break-all}
+.list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.list li{display:flex;align-items:center;gap:var(--s3);padding:var(--s3) 0;border-top:1px solid var(--line);min-height:var(--touch)}
+.list li:first-child{border-top:0}
+.skel{height:14px;border-radius:7px;background:var(--sunken)}
+.chips{display:flex;flex-wrap:wrap;gap:var(--s2)}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1.5px solid var(--border);border-radius:99px;padding:0 4px 0 12px;min-height:44px}
+.chip button{width:44px;height:44px;margin:-4px 0;border:0;background:transparent;border-radius:50%;cursor:pointer}
+input[type=range]{width:100%;height:44px;accent-color:var(--accent);margin:0}
+dialog{border:1px solid var(--line);border-radius:var(--r-m);background:var(--surface);color:var(--text);padding:var(--s5);max-width:min(440px,92vw)}
+dialog::backdrop{background:rgb(0 0 0/.55)}
+.toasts{position:absolute;left:var(--s3);right:var(--s3);bottom:76px;display:flex;flex-direction:column;gap:var(--s2);pointer-events:none;z-index:5}
+.toasts .banner{pointer-events:auto;background:var(--surface);box-shadow:0 6px 20px rgb(0 0 0/.25)}
+
+/* ===== 4. App shell: container queries so the phone frame and the real viewport behave the same ===== */
+.stage{flex:1;min-height:0;display:flex;justify-content:center;align-items:stretch;padding:0}
+.stage.phone{padding:var(--s3);background:var(--sunken)}
+.stage.phone .app{width:390px;max-height:844px;border-radius:26px;border:2px solid var(--border);overflow:hidden;align-self:center;height:100%}
+.app{position:relative;width:100%;height:100%;container-type:inline-size;background:var(--bg)}
+.shell{height:100%;display:grid;grid-template-rows:auto auto 1fr auto;grid-template-areas:"head" "ban" "main" "nav"}
+.head{grid-area:head;display:flex;align-items:center;gap:var(--s2);padding:var(--s2) var(--s4);background:var(--surface);border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:var(--s2);font-weight:750;flex:1;min-width:0}
+.brand small{font-weight:500;color:var(--muted)}
+.brand span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.head .seg{padding:2px} .head .seg span{min-height:40px;padding:0 10px}
+.iconbtn{width:44px;height:44px;border-radius:var(--r-s);border:1.5px solid var(--border);background:var(--surface);display:grid;place-items:center;cursor:pointer}
+#banners{grid-area:ban;display:flex;flex-direction:column;gap:var(--s2);padding:0 var(--s4)}
+#banners:not(:empty){padding-top:var(--s3)}
+main{grid-area:main;overflow:auto;padding:var(--s4);display:flex;flex-direction:column;gap:var(--s4)}
+.view{display:flex;flex-direction:column;gap:var(--s4);width:100%;max-width:680px;margin:0 auto}
+.tabbar{grid-area:nav;display:flex;background:var(--surface);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+.tabbar button{flex:1;min-height:60px;border:0;background:transparent;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:var(--fs-xs);font-weight:650;color:var(--muted);cursor:pointer}
+.tabbar button[aria-current=page]{color:var(--accent);box-shadow:inset 0 3px 0 var(--accent)}
+.grid{display:grid;gap:var(--s4);grid-template-columns:minmax(0,1fr)} .col{display:flex;flex-direction:column;gap:var(--s4);min-width:0}
+.view,main,.card{min-width:0}
+.seg.wrap{flex-wrap:wrap} .seg.wrap label{flex:1 1 calc(50% - 4px)}
+.sub{display:flex;gap:var(--s2);overflow-x:auto}
+.sub button{flex:1;min-height:44px;padding:0 var(--s3);border:1.5px solid var(--border);border-radius:99px;background:var(--surface);font-weight:600;white-space:nowrap;cursor:pointer}
+.sub button[aria-current=page]{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+@container (max-width:479px){ .sub button{font-size:var(--fs-s);padding:0 10px} .brand small,.ct{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)} .head{gap:6px;padding:var(--s2) var(--s3)} .hero .big-n{font-size:2.75rem} }
+@container (min-width:900px){
+  .shell{grid-template-columns:230px 1fr;grid-template-rows:auto auto 1fr;grid-template-areas:"head head" "nav ban" "nav main"}
+  .tabbar{flex-direction:column;justify-content:flex-start;border-top:0;border-right:1px solid var(--line);padding:var(--s3);gap:var(--s1)}
+  .tabbar button{flex:none;flex-direction:row;justify-content:flex-start;gap:var(--s3);min-height:48px;padding:0 var(--s3);border-radius:var(--r-s);font-size:var(--fs-m)}
+  .tabbar button[aria-current=page]{background:var(--info-bg);box-shadow:none}
+  .head{padding:var(--s2) var(--s5)} main{padding:var(--s5)} #banners{padding:0 var(--s5)}
+  .view{max-width:1100px}
+  .grid.two{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);align-items:start}
+  .grid.eq{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}
+  .toasts{left:auto;width:420px;right:var(--s5);bottom:var(--s5)}
+}
+@container (min-width:640px) and (max-width:899px){ .grid.eq{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start} }
+
+/* ===== 5. Charge screen ===== */
+.hero{border-left:8px solid var(--border);gap:var(--s3)}
+.hero.ok{border-left-color:var(--ok)} .hero.warn{border-left-color:var(--warn)} .hero.danger{border-left-color:var(--danger)} .hero.info{border-left-color:var(--info)}
+.hero h1{margin:0;font-size:var(--fs-xl);line-height:1.15;display:flex;gap:var(--s2);align-items:center}
+.hero .big-n{font-size:var(--fs-hero);font-weight:750;line-height:1;font-variant-numeric:tabular-nums}
+.hero .big-n small{font-size:var(--fs-l);font-weight:600;color:var(--muted)}
+.hero .row{display:flex;gap:var(--s5);flex-wrap:wrap;align-items:baseline}
+.hero .stale{opacity:.6}
+.reason{display:flex;gap:var(--s2);align-items:flex-start;padding:var(--s3);border-radius:var(--r-s);background:var(--sunken);font-size:var(--fs-s)}
+.reason.warn{background:var(--warn-bg);color:var(--warn)} .reason.danger{background:var(--danger-bg);color:var(--danger)}
+.reason.info{background:var(--info-bg);color:var(--info)} .reason b{color:var(--text)}
+.reason.warn b,.reason.danger b,.reason.info b{color:inherit}
+.triple{display:grid;grid-template-columns:repeat(3,1fr);gap:var(--s2);text-align:center}
+.triple>div{background:var(--sunken);border-radius:var(--r-s);padding:var(--s3) var(--s1)}
+.triple .v{font-size:var(--fs-l);font-weight:700;font-variant-numeric:tabular-nums}
+.triple .k{font-size:var(--fs-xs);color:var(--muted);font-weight:650}
+.limit-val{font-size:var(--fs-xl);font-weight:750}
+.scale{display:flex;justify-content:space-between;font-size:var(--fs-xs);color:var(--muted)}
+.steps{display:flex;gap:var(--s2);font-size:var(--fs-xs);color:var(--muted)}
+.steps li{list-style:none;flex:1;border-top:4px solid var(--line);padding-top:4px}
+.steps li.on{border-color:var(--accent);color:var(--text);font-weight:700}
+.steps{padding:0;margin:0}
+
+/* ===== 6. Mock controls (scaffolding, not product) ===== */
+.mockbar{background:#1f2933;color:#f3f5f7;padding:var(--s2) var(--s3);font-size:var(--fs-xs);display:flex;flex-wrap:wrap;gap:var(--s2) var(--s4);align-items:center;border-bottom:3px solid #f3bd55}
+.mockbar select{min-height:32px;background:#323f4b;color:#fff;border:1px solid #7b8794;border-radius:6px}
+.mockbar label{display:inline-flex;gap:6px;align-items:center;white-space:nowrap}
+.mockbar b{color:#f3bd55}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+
+<!-- ===== MOCK CONTROLS (not product UI) ===== -->
+<div class="mockbar" id="mockbar">
+  <b>MOCKUP</b>
+  <label>Screen <select id="m-screen">
+    <option value="charge">Charge</option>
+    <option value="firstrun">First run: claim PIN</option>
+    <option value="login">Installer: login</option>
+    <option value="installer">Installer: logged in</option>
+    <option value="prefs">Settings: preferences + language</option>
+    <option value="diag">Settings: diagnostics, about, warnings</option>
+    <option value="history">History (M2+)</option>
+    <option value="solar">Solar (M2+)</option>
+  </select></label>
+  <label>Charge state <select id="m-state">
+    <option value="disconnected">disconnected</option>
+    <option value="connected">connected, waiting</option>
+    <option value="charging" selected>charging</option>
+    <option value="limited">charging, limited (installer)</option>
+    <option value="temp">charging, temporary limit</option>
+    <option value="paused_user">paused by user</option>
+    <option value="countdown">min off time countdown</option>
+    <option value="mode_off">mode Off</option>
+    <option value="external">external stop</option>
+    <option value="gate">paused by a gate</option>
+    <option value="fault">controller fault</option>
+    <option value="link_down">controller link down</option>
+    <option value="fresh">fresh unit, not commissioned</option>
+  </select></label>
+  <span>Feedback:</span>
+  <label><input type="checkbox" data-fb="offline"> offline / reconnecting</label>
+  <label><input type="checkbox" data-fb="stale"> stale data</label>
+  <label><input type="checkbox" data-fb="busy"> 503 busy</label>
+  <label><input type="checkbox" data-fb="pending"> 504 apply pending</label>
+  <label><input type="checkbox" data-fb="unsaved"> setting not saved</label>
+  <label><input type="checkbox" data-fb="lockout"> PIN lockout</label>
+  <label><input type="checkbox" data-fb="refused"> claim refused</label>
+  <label><input type="checkbox" data-fb="recovery"> PIN recovery required</label>
+  <label><input type="checkbox" data-fb="allwarn"> all warnings</label>
+  <label><input type="checkbox" data-fb="noclock"> no clock</label>
+  <label><input type="checkbox" id="m-phone"> phone frame (390 px)</label>
+</div>
+<!-- ===== /MOCK CONTROLS ===== -->
+
+<div class="stage" id="stage">
+<div class="app" id="app">
+<div class="shell">
+
+  <header class="head">
+    <div class="brand">
+      <svg class="icon" aria-hidden="true"><use href="#i-bolt"/></svg>
+      <span>OpenEVSE Nova <small id="hostname">openevse-a1b2</small></span>
+    </div>
+    <span class="pill" id="conn" role="status"></span>
+    <fieldset class="seg" style="border:0;margin:0;min-width:0" id="langseg" role="radiogroup" data-i18n-attr="aria-label:app.language">
+      <label><input type="radio" name="lang" value="fr" checked><span>FR</span></label>
+      <label><input type="radio" name="lang" value="en"><span>EN</span></label>
+    </fieldset>
+    <button class="iconbtn" id="themebtn" type="button"><svg class="icon" aria-hidden="true"><use id="themeicon" href="#i-auto"/></svg></button>
+  </header>
+
+  <div id="banners"></div>
+
+  <main id="main">
+
+    <!-- ================= CHARGE ================= -->
+    <section class="view" id="v-charge" aria-labelledby="h-charge">
+      <h2 class="sr" id="h-charge" data-i18n="nav.charge"></h2>
+      <div class="grid two">
+        <div class="col">
+          <article class="card hero" id="hero" aria-live="polite"></article>
+          <article class="card" id="currents"></article>
+        </div>
+        <div class="col">
+          <article class="card" id="modecard"></article>
+          <article class="card" id="limitcard"></article>
+          <article class="card dashed" id="solarph">
+            <header><h3 data-i18n="solar.title"></h3><span class="badge">M2+</span></header>
+            <p class="small muted" data-i18n="solar.hidden"></p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= HISTORY (M2+ placeholder) ================= -->
+    <section class="view" id="v-history" hidden>
+      <article class="card dashed">
+        <header><h2 data-i18n="history.title"></h2><span class="badge">M2+</span></header>
+        <p class="small muted" data-i18n="history.desc"></p>
+        <ul class="list" aria-hidden="true">
+          <li><div style="flex:1;display:flex;flex-direction:column;gap:8px"><div class="skel" style="width:55%"></div><div class="skel" style="width:35%"></div></div><div class="skel" style="width:56px"></div></li>
+          <li><div style="flex:1;display:flex;flex-direction:column;gap:8px"><div class="skel" style="width:48%"></div><div class="skel" style="width:30%"></div></div><div class="skel" style="width:56px"></div></li>
+          <li><div style="flex:1;display:flex;flex-direction:column;gap:8px"><div class="skel" style="width:60%"></div><div class="skel" style="width:40%"></div></div><div class="skel" style="width:56px"></div></li>
+        </ul>
+        <p class="hint" data-i18n="history.nodata"></p>
+      </article>
+    </section>
+
+    <!-- ================= SOLAR (M2+ placeholder) ================= -->
+    <section class="view" id="v-solar" hidden>
+      <article class="card dashed">
+        <header><h2 data-i18n="solar.title"></h2><span class="badge">M2+</span></header>
+        <p class="small muted" data-i18n="solar.desc"></p>
+        <div class="triple" aria-hidden="true"><div><div class="skel" style="margin:6px 12px"></div></div><div><div class="skel" style="margin:6px 12px"></div></div><div><div class="skel" style="margin:6px 12px"></div></div></div>
+        <p class="hint" data-i18n="solar.hidden"></p>
+      </article>
+    </section>
+
+    <!-- ================= SETTINGS ================= -->
+    <section class="view" id="v-settings" hidden>
+      <nav class="sub" aria-label="Settings" id="subnav">
+        <button type="button" data-sub="prefs" data-i18n="set.prefs"></button>
+        <button type="button" data-sub="installer"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>&nbsp;<span data-i18n="set.installer"></span></button>
+        <button type="button" data-sub="diag" data-i18n="set.diag"></button>
+      </nav>
+
+      <!-- user preferences -->
+      <div class="col" id="p-prefs">
+        <article class="card">
+          <h2 data-i18n="pref.appearance"></h2>
+          <div class="seg" role="radiogroup" data-i18n-attr="aria-label:pref.appearance" id="themeseg">
+            <label><input type="radio" name="theme" value="auto" checked><span data-i18n="pref.theme.auto"></span></label>
+            <label><input type="radio" name="theme" value="light"><span data-i18n="pref.theme.light"></span></label>
+            <label><input type="radio" name="theme" value="dark"><span data-i18n="pref.theme.dark"></span></label>
+          </div>
+          <p class="hint" data-i18n="pref.theme.hint"></p>
+        </article>
+        <article class="card">
+          <h2 data-i18n="pref.language"></h2>
+          <ul class="list" id="langlist"></ul>
+        </article>
+        <article class="card dashed" id="langdl">
+          <header><h2 data-i18n="pref.dl.title"></h2><span class="badge" data-i18n="pref.dl.badge"></span></header>
+          <p class="small muted" data-i18n="pref.dl.desc"></p>
+          <ul class="list" id="dllist"></ul>
+          <p class="hint" data-i18n="pref.dl.source" id="dlsource"></p>
+        </article>
+        <article class="card">
+          <h2 data-i18n="pref.user.title"></h2>
+          <p class="small muted" data-i18n="pref.user.desc"></p>
+          <button class="btn" type="button" data-goto="charge" data-i18n="pref.user.goto"></button>
+        </article>
+      </div>
+
+      <!-- installer -->
+      <div class="col" id="p-installer" hidden>
+
+        <article class="card" id="i-claim" hidden>
+          <ol class="steps" aria-label="Setup steps">
+            <li class="on" data-i18n="claim.step1"></li><li data-i18n="claim.step2"></li><li data-i18n="claim.step3"></li>
+          </ol>
+          <h2 data-i18n="claim.title"></h2>
+          <p class="small" data-i18n="claim.desc"></p>
+          <div class="banner danger" id="claim-refused" role="alert" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+            <div class="grow"><b data-i18n="error.pin_already_set.title"></b><span data-i18n="error.pin_already_set.body"></span></div>
+          </div>
+          <form class="col" onsubmit="return false" style="gap:12px">
+            <div class="field"><label for="np1" data-i18n="claim.pin"></label>
+              <div class="input-row"><input id="np1" type="password" autocomplete="new-password" minlength="6" maxlength="32" aria-describedby="np-h">
+              <button class="iconbtn" type="button" data-reveal="np1" data-i18n-attr="aria-label:app.reveal"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button></div>
+              <span class="hint" id="np-h" data-i18n="claim.rules"></span></div>
+            <div class="field"><label for="np2" data-i18n="claim.confirm"></label><input id="np2" type="password" autocomplete="new-password" maxlength="32" aria-describedby="np-e"></div>
+            <p class="err" id="np-e" role="alert" hidden><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span data-i18n="claim.mismatch"></span></p>
+            <button class="btn primary big" type="submit" id="claim-go" data-i18n="claim.go"></button>
+          </form>
+          <p class="hint" data-i18n="claim.warn"></p>
+        </article>
+
+        <article class="card" id="i-login" hidden>
+          <h2><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg> <span data-i18n="login.title"></span></h2>
+          <div id="login-normal" class="col" style="gap:12px">
+            <p class="small muted" data-i18n="login.desc"></p>
+            <div class="banner danger" id="login-lock" role="alert" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+              <div class="grow"><b data-i18n="error.locked_out.title"></b><span id="lock-txt"></span></div>
+            </div>
+            <form class="col" onsubmit="return false" style="gap:12px">
+              <div class="field"><label for="lp" data-i18n="login.pin"></label>
+                <div class="input-row"><input id="lp" type="password" autocomplete="current-password" maxlength="32">
+                <button class="iconbtn" type="button" data-reveal="lp" data-i18n-attr="aria-label:app.reveal"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button></div></div>
+              <button class="btn primary big" type="submit" id="login-go" data-i18n="login.go"></button>
+            </form>
+            <p class="hint" data-i18n="login.hint"></p>
+          </div>
+          <div id="login-recovery" class="col" hidden>
+            <div class="banner warn"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><div class="grow"><b data-i18n="error.recovery_required.title"></b><span data-i18n="error.recovery_required.body"></span></div></div>
+          </div>
+        </article>
+
+        <div id="i-main" class="col">
+          <div class="banner info" id="restart-req" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>
+            <div class="grow"><b data-i18n="inst.restart_required"></b><span data-i18n="inst.restart_hint"></span></div>
+            <button class="btn sm" type="button" data-restart data-i18n="inst.restart"></button>
+          </div>
+          <div class="row" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <span class="pill ok"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span id="sess-txt"></span></span>
+            <button class="btn sm" type="button" id="logout" data-i18n="inst.logout"></button>
+          </div>
+          <div class="grid eq">
+            <div class="col">
+              <article class="card" id="limits-card">
+                <h2 data-i18n="inst.limits.title"></h2>
+                <div class="banner warn" id="fresh-note" hidden>
+                  <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+                  <div class="grow"><b data-i18n="inst.fresh.title"></b><span data-i18n="inst.fresh.body"></span></div>
+                </div>
+                <div class="field"><label for="imax" data-i18n="inst.max"></label>
+                  <input id="imax" type="number" inputmode="numeric" min="6" max="80" step="1" value="32" aria-describedby="imax-h"><span class="hint" id="imax-h" data-i18n="inst.max.hint"></span></div>
+                <div id="limits-status"></div>
+                <button class="btn primary" type="button" id="limits-save" data-i18n="inst.save"></button>
+              </article>
+              <article class="card">
+                <h2 data-i18n="inst.pin.title"></h2>
+                <div class="field"><label for="cp" data-i18n="inst.pin.current"></label><input id="cp" type="password" autocomplete="current-password" maxlength="32"></div>
+                <div class="field"><label for="np3" data-i18n="inst.pin.new"></label><input id="np3" type="password" autocomplete="new-password" maxlength="32"><span class="hint" data-i18n="claim.rules"></span></div>
+                <button class="btn" type="button" data-toast="ok:toast.saved" data-i18n="inst.pin.change"></button>
+              </article>
+              <article class="card" style="border-color:var(--danger)">
+                <h2 data-i18n="inst.danger.title"></h2>
+                <div class="input-row" style="flex-wrap:wrap">
+                  <button class="btn" type="button" data-restart data-i18n="inst.restart"></button>
+                  <button class="btn danger" type="button" id="reset-open"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span data-i18n="inst.reset.open"></span></button>
+                </div>
+                <p class="hint" data-i18n="inst.reset.hint"></p>
+              </article>
+            </div>
+            <article class="card" id="system-card">
+              <h2 data-i18n="inst.sys.title"></h2>
+              <div class="field"><label for="hn" data-i18n="inst.sys.hostname"></label><input id="hn" value="openevse-a1b2" maxlength="32"></div>
+              <div class="field"><span class="label" data-i18n="inst.sys.extra"></span>
+                <div class="chips" id="extra"></div>
+                <div class="input-row"><input id="extra-in" maxlength="64" data-i18n-attr="placeholder:inst.sys.extra.ph,aria-label:inst.sys.extra" style="flex:1;min-height:48px;padding:0 12px;border:1.5px solid var(--border);border-radius:8px;background:var(--surface)">
+                  <button class="btn" type="button" id="extra-add"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="inst.sys.extra.add"></span></button></div>
+                <span class="hint" id="extra-h"></span></div>
+              <div class="field"><label for="dom"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg> <span data-i18n="inst.sys.domain"></span></label>
+                <input id="dom" value="fritz.box" readonly aria-describedby="dom-h"><span class="hint" id="dom-h" data-i18n="inst.sys.domain.hint"></span></div>
+              <div class="field"><label for="ssid" data-i18n="inst.sys.ssid"></label><input id="ssid" value="Maison-5G" maxlength="32"></div>
+              <div class="field"><span class="label" data-i18n="inst.sys.psk"></span>
+                <div class="seg" role="radiogroup" data-i18n-attr="aria-label:inst.sys.psk" id="pskseg">
+                  <label><input type="radio" name="psk" value="keep" checked><span data-i18n="inst.sys.psk.keep"></span></label>
+                  <label><input type="radio" name="psk" value="set"><span data-i18n="inst.sys.psk.set"></span></label>
+                  <label><input type="radio" name="psk" value="clear"><span data-i18n="inst.sys.psk.clear"></span></label>
+                </div>
+                <input id="psk" type="password" autocomplete="new-password" maxlength="63" hidden data-i18n-attr="aria-label:inst.sys.psk.new">
+                <span class="hint" id="psk-h" data-i18n="inst.sys.psk.keep.hint"></span></div>
+              <div class="field"><label for="volt" data-i18n="inst.sys.volt"></label><input id="volt" type="number" inputmode="numeric" value="230"></div>
+              <div class="field"><label for="sntp" data-i18n="inst.sys.sntp"></label><input id="sntp" value="pool.ntp.org" maxlength="64"></div>
+              <button class="btn primary" type="button" id="system-save" data-i18n="inst.save"></button>
+              <p class="hint" data-i18n="inst.sys.apply"></p>
+            </article>
+          </div>
+        </div>
+      </div>
+
+      <!-- diagnostics -->
+      <div class="col" id="p-diag" hidden>
+        <article class="card" id="warncard"></article>
+        <div class="grid eq">
+          <article class="card" id="diagcard"></article>
+          <article class="card" id="aboutcard"></article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar" id="tabbar" data-i18n-attr="aria-label:nav.main">
+    <button type="button" data-tab="charge"><svg class="icon" aria-hidden="true"><use href="#i-bolt"/></svg><span data-i18n="nav.charge"></span></button>
+    <button type="button" data-tab="history"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg><span data-i18n="nav.history"></span></button>
+    <button type="button" data-tab="settings"><svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg><span data-i18n="nav.settings"></span></button>
+  </nav>
+</div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<dialog id="reset-dlg" aria-labelledby="rd-t">
+  <form method="dialog" class="col" style="gap:12px" onsubmit="return false">
+    <h2 id="rd-t" data-i18n="inst.reset.title"></h2>
+    <p class="small" data-i18n="inst.reset.body"></p>
+    <div class="field"><label for="rd-c" data-i18n="inst.reset.confirm"></label><input id="rd-c" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="factory-reset"></div>
+    <div class="field"><label for="rd-p" data-i18n="inst.pin.current"></label><input id="rd-p" type="password" maxlength="32" autocomplete="current-password"></div>
+    <div class="input-row" style="justify-content:flex-end;flex-wrap:wrap">
+      <button class="btn" type="button" id="rd-cancel" data-i18n="app.cancel"></button>
+      <button class="btn danger" type="button" id="rd-go" disabled data-i18n="inst.reset.go"></button>
+    </div>
+  </form>
+</dialog>
+</div>
+</div>
+
+<!-- Inline SVG sprite, drawn for this mockup (24x24 grid, stroke icons). -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z"/></symbol>
+<symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0"/></symbol>
+<symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></symbol>
+<symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2 20h20zM12 10v4M12 17.5v.5"/></symbol>
+<symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 19.5v.5"/></symbol>
+<symbol id="i-wifioff" viewBox="0 0 24 24"><path d="M3 3l18 18M8.5 16a5 5 0 0 1 7 0M5 12.5a10 10 0 0 1 4-2.3M12 19.5v.5M2 9a15 15 0 0 1 5-3M16 6.2A15 15 0 0 1 22 9M14 10.2a10 10 0 0 1 5 2.3"/></symbol>
+<symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"/></symbol>
+<symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></symbol>
+<symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v18" /><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+<symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></symbol>
+<symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.5M3 12h.5M3 18h.5"/></symbol>
+<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14-4L4 9M4 4v5h5M4 13a8 8 0 0 0 14 4l2-2M20 20v-5h-5"/></symbol>
+<symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12M7 11l5 5 5-5M4 20h16"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+<symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/><path d="M3 3l18 18"/></symbol>
+<symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5" fill="currentColor"/></symbol>
+</defs></svg>
+
+<!-- ===== Language packs. Same shape as the proposed on-disk file ui/i18n/<code>.json ===== -->
+<script type="application/json" id="lang-fr">
+{
+  "meta": {"format": 1, "code": "fr", "name": "Français", "english_name": "French", "dir": "ltr", "ui_version": "0.1.0", "ui_commit": "mockup"},
+  "strings": {
+    "app.language": "Langue", "app.reveal": "Afficher ou masquer le code", "app.cancel": "Annuler", "app.retry": "Réessayer", "app.dismiss": "Fermer",
+    "app.theme.auto": "Thème : automatique", "app.theme.light": "Thème : clair", "app.theme.dark": "Thème : sombre",
+    "nav.main": "Navigation principale", "nav.charge": "Charge", "nav.history": "Historique", "nav.settings": "Réglages",
+    "conn.live": "En direct", "conn.reconnecting": "Reconnexion…", "conn.offline": "Hors ligne",
+    "state.unknown": "État inconnu", "state.disconnected": "Véhicule débranché", "state.connected": "Véhicule branché", "state.charging": "En charge",
+    "state.paused": "En pause", "state.disabled": "Désactivée", "state.fault": "Défaut du contrôleur",
+    "state.fresh": "Borne non configurée", "state.link_down": "Contrôleur injoignable",
+    "sub.disconnected": "Branchez le véhicule pour démarrer.", "sub.connected": "En attente du démarrage par le véhicule.",
+    "sub.charging": "La charge est en cours.", "sub.resume": "Reprise en cours.",
+    "sub.fault": "Le contrôleur a signalé un défaut (code {code}). Aucune charge n'est possible.", "sub.fault.hint": "Débranchez le véhicule puis contactez l'installateur si le défaut persiste.",
+    "sub.link_down": "Plus de réponse du contrôleur. Il applique son courant de repli.", "sub.link_down.hint": "Vos commandes seront appliquées au retour de la liaison.",
+    "sub.fresh": "Aucun courant n'est autorisé tant que l'installateur n'a pas fixé le maximum.",
+    "paused.user_pause": "Vous avez mis la charge en pause.", "paused.mode_off": "Le mode est Off : la charge est désactivée.",
+    "paused.external": "Arrêt externe : le contrôleur s'est arrêté de lui-même (bouton, minuterie ou autre). Il reste en pause jusqu'à une reprise.",
+    "paused.gate": "Une condition bloque la charge :",
+    "paused.countdown": "Reprise dans {time} (durée minimale d'arrêt pour protéger le relais).",
+    "gate.mode_off": "mode Off", "gate.controller_fault": "défaut du contrôleur", "gate.heartbeat_unavailable": "surveillance de liaison indisponible",
+    "gate.unsupported_controller": "contrôleur non pris en charge", "gate.installer_config_invalid": "configuration installateur illisible", "gate.below_minimum": "courant autorisé sous le minimum de 6 A",
+    "reason.title": "Courant limité par", "reason.none": "Courant autorisé par",
+    "reason.binding.user": "votre limite ({a})", "reason.binding.installer": "le maximum de l'installateur ({a})", "reason.binding.cable": "le câble détecté ({a})",
+    "reason.binding.controller_max": "le maximum du contrôleur ({a})", "reason.binding.comms_loss": "le repli du contrôleur sans liaison ({a})",
+    "reason.temp": "votre limite temporaire ({a}) jusqu'à {time}",
+    "act.pause": "Mettre en pause", "act.resume": "Reprendre la charge", "act.resume.wait": "Reprise dans {time}", "act.mode_normal": "Passer en mode Normal", "act.configure": "Configurer la borne", "act.none.disconnected": "Aucune action disponible",
+    "cur.measured": "Mesuré", "cur.requested": "Demandé", "cur.permitted": "Autorisé", "cur.pause": "Pause",
+    "cur.legend": "Demandé : envoyé au contrôleur. Autorisé : le plus bas de toutes les limites. Mesuré : lu sur le contrôleur.",
+    "cur.power.est": "≈ {p} (calculé : tension × courant)", "cur.session": "Session : {e}", "cur.age": "Mesure d'il y a {age}",
+    "mode.title": "Mode", "mode.normal": "Normal", "mode.off": "Off", "mode.solar": "Solaire", "mode.schedule": "Programmé", "mode.m2": "arrive dans une prochaine version",
+    "limit.title": "Courant maximal", "limit.scope": "Durée de la limite", "limit.permanent": "Permanent", "limit.temporary": "Temporaire", "limit.duration": "Pendant",
+    "limit.range": "{min} à {max} (maximum de l'installateur)", "limit.apply": "Appliquer la limite",
+    "limit.permanent.hint": "Conservée après un redémarrage.", "limit.temporary.hint": "Revient ensuite à votre limite permanente ({a}).",
+    "limit.noclock": "Limite temporaire indisponible : l'horloge de la borne n'est pas réglée (pas de serveur de temps joignable).",
+    "limit.active": "Limite temporaire de {a} jusqu'à {time}", "limit.cancel": "Annuler la limite temporaire",
+    "limit.fresh": "Réglable après la mise en service par l'installateur.",
+    "dur.hours.one": "{count} heure", "dur.hours.other": "{count} heures", "dur.min.other": "{count} minutes",
+    "solar.title": "Solaire", "solar.hidden": "Cette carte n'apparaît que si un compteur externe fournit la production. Non disponible en v1.", "solar.desc": "Surplus solaire et mode Solaire : prévus dans une version ultérieure, avec un compteur externe.",
+    "history.title": "Historique des séances", "history.desc": "Liste des séances passées : date, énergie, durée. Prévue dans une version ultérieure.", "history.nodata": "Maquette : la borne ne stocke pas encore les séances.",
+    "fb.offline.title": "Connexion à la borne perdue", "fb.offline.body": "Nouvelle tentative dans {s} s. Les valeurs affichées peuvent être périmées.",
+    "fb.stale.title": "Données anciennes", "fb.stale.body": "Dernière mesure il y a {age}. Ne vous y fiez pas pour décider.",
+    "fb.linkdown.title": "Liaison avec le contrôleur perdue", "fb.linkdown.body": "Le contrôleur est sur son courant de repli ({a}).",
+    "fb.unsaved.title": "Réglage non enregistré", "fb.unsaved.body": "La borne le garde en mémoire et réessaie. Il sera perdu en cas de coupure de courant.",
+    "fb.pending.title": "Enregistré, application en attente", "fb.pending.body": "La valeur est stockée mais le contrôleur ne l'a pas encore confirmée. Vérifiez l'état avant de réessayer.",
+    "toast.saved": "Enregistré", "toast.applied": "Limite appliquée", "toast.mock": "Maquette : aucune action réelle", "toast.mode": "Mode modifié", "toast.restart": "Redémarrage de la borne…",
+    "error.busy.title": "Borne occupée", "error.busy.body": "La commande n'a pas été appliquée. Réessayez dans un instant.",
+    "error.outcome_unknown.title": "Résultat inconnu", "error.outcome_unknown.body": "Relisez l'état avant de réessayer.",
+    "error.stored_apply_pending.title": "Enregistré, application en attente", "error.stored_apply_pending.body": "Relisez l'état avant de réessayer.",
+    "error.clock_not_set": "L'horloge n'est pas réglée : limite temporaire refusée.",
+    "error.too_soon": "Trop tôt : réessayez dans {retry_after_s} s.",
+    "error.limit_out_of_range": "Limite hors plage ({min_ma} à {max_ma} mA).",
+    "error.locked_out.title": "Trop d'essais", "error.locked_out.body": "Réessayez dans {time}.",
+    "error.pin_already_set.title": "Un code PIN existe déjà sur cette borne", "error.pin_already_set.body": "Si vous veniez de l'installer, quelqu'un d'autre l'a configurée avant vous. Effacez la borne par USB et recommencez.",
+    "error.recovery_required.title": "Récupération requise", "error.recovery_required.body": "Le code PIN stocké est illisible. Il faut effacer la borne par USB pour la reconfigurer ; le Wi-Fi ne peut pas le faire.",
+    "claim.step1": "1. Code PIN", "claim.step2": "2. Limites", "claim.step3": "3. Terminé",
+    "claim.title": "Bienvenue : choisissez le code PIN installateur", "claim.desc": "Ce code protège les réglages électriques et le Wi-Fi. Le premier qui le définit devient installateur : faites-le maintenant, depuis le réseau de la borne.",
+    "claim.pin": "Nouveau code PIN", "claim.confirm": "Confirmer le code PIN", "claim.rules": "6 à 32 caractères ASCII imprimables (lettres, chiffres, symboles).", "claim.mismatch": "Les deux codes sont différents.",
+    "claim.go": "Définir le code PIN", "claim.warn": "Notez ce code : il n'y a pas de récupération à distance. En cas de perte, la borne doit être effacée par USB.",
+    "login.title": "Accès installateur", "login.desc": "Entrez le code PIN installateur pour modifier les limites et le système.", "login.pin": "Code PIN", "login.go": "Se connecter",
+    "login.hint": "La session expire après 10 minutes d'inactivité. Le code n'est jamais enregistré dans le navigateur.",
+    "set.prefs": "Préférences", "set.installer": "Installateur", "set.diag": "Diagnostic",
+    "pref.appearance": "Apparence", "pref.theme.auto": "Auto", "pref.theme.light": "Clair", "pref.theme.dark": "Sombre", "pref.theme.hint": "Auto suit le réglage de votre appareil.",
+    "pref.language": "Langue", "pref.lang.installed": "Installée",
+    "pref.dl.title": "Télécharger une langue", "pref.dl.badge": "Aperçu", "pref.dl.desc": "Les langues supplémentaires ne sont pas stockées dans la borne par défaut. Choisissez-en une : elle sera téléchargée puis conservée dans la borne.",
+    "pref.dl.source": "Source : dépôt GitHub du projet, version {commit}. Votre téléphone doit avoir accès à Internet. Le contenu est vérifié (taille, clés) et affiché comme du texte.",
+    "pref.dl.get": "Télécharger", "pref.dl.size": "{kb} Ko",
+    "pref.user.title": "Mode et limite de courant", "pref.user.desc": "Ces réglages utilisateur se trouvent sur l'écran Charge.", "pref.user.goto": "Ouvrir l'écran Charge",
+    "diag.warnings": "Avertissements", "diag.nowarn": "Aucun avertissement.", "diag.status": "État", "diag.about": "À propos",
+    "diag.link": "Liaison contrôleur", "diag.clock": "Horloge", "diag.clock.synced": "synchronisée (il y a {age})", "diag.clock.unset": "non réglée",
+    "diag.temp": "Température contrôleur", "diag.capacity": "Capacité du contrôleur", "diag.dropped": "Événements perdus", "diag.seq": "Séquence", "diag.button": "Bouton géré par Nova", "diag.yes": "oui", "diag.no": "non",
+    "link.up": "établie", "link.syncing": "synchronisation", "link.down": "perdue", "link.unsupported": "contrôleur non pris en charge",
+    "about.fw": "Firmware", "about.build": "Build", "about.api": "Version de l'API", "about.id": "Identifiant", "about.host": "Nom d'hôte", "about.ui": "Interface", "about.lang": "Langue chargée",
+    "warn.installer_config_unreadable": "Configuration installateur illisible", "warn.installer_config_unreadable.help": "La charge est bloquée. Reconnectez-vous en installateur et saisissez de nouveau le maximum.",
+    "warn.installer_config_not_saved": "Maximum installateur non enregistré", "warn.installer_config_not_saved.help": "Une baisse de courant est appliquée mais pas encore stockée ; nouvelle tentative en cours.",
+    "warn.user_settings_lost": "Réglages utilisateur perdus", "warn.user_settings_lost.help": "La borne a redémarré en mode Off à 6 A. Choisissez de nouveau votre mode et votre limite.",
+    "warn.settings_not_saved": "Réglages non enregistrés", "warn.settings_not_saved.help": "L'écriture a échoué ; nouvelle tentative chaque seconde. Une coupure de courant les perdrait.",
+    "warn.system_config_unreadable": "Réglages système illisibles", "warn.system_config_unreadable.help": "Les valeurs par défaut sont utilisées. Vérifiez le Wi-Fi dans l'espace installateur.",
+    "warn.extra_host_names_dropped": "Noms d'hôte supplémentaires ignorés", "warn.extra_host_names_dropped.help": "Les noms stockés ne respectent plus les règles de ce firmware. Enregistrez-les de nouveau.",
+    "warn.clock_jump": "Saut d'horloge", "warn.clock_jump.help": "L'heure a changé de plus d'une minute depuis le démarrage.",
+    "warn.reset_stalled": "Réinitialisation bloquée", "warn.reset_stalled.help": "Une étape de l'effacement échoue ; la borne réessaie sans arrêt. Coupez puis rétablissez l'alimentation ou effacez par USB.",
+    "inst.logout": "Fermer la session", "inst.session": "Session installateur : expire dans {time}", "inst.save": "Enregistrer",
+    "inst.limits.title": "Limites et mise en service", "inst.max": "Courant maximal de la borne (A)", "inst.max.hint": "À fixer selon le disjoncteur et la section du câble. Le contrôleur applique aussi son propre maximum.",
+    "inst.fresh.title": "Première mise en service", "inst.fresh.body": "Tant que ce maximum n'est pas enregistré, la borne ne charge pas. Une fois validé, la charge démarre après 60 s si un véhicule est branché.",
+    "inst.status.saved": "Enregistré et appliqué", "inst.status.unsaved": "Appliqué mais non enregistré, nouvelle tentative en cours", "inst.status.pending": "Enregistré, application en attente",
+    "inst.pin.title": "Changer le code PIN", "inst.pin.current": "Code PIN actuel", "inst.pin.new": "Nouveau code PIN", "inst.pin.change": "Changer le code PIN",
+    "inst.sys.title": "Système et réseau", "inst.sys.hostname": "Nom d'hôte", "inst.sys.extra": "Noms d'hôte supplémentaires", "inst.sys.extra.ph": "ex. borne.mondomaine.fr", "inst.sys.extra.add": "Ajouter",
+    "inst.sys.extra.hint": "{n} sur 4. Pour un nom DNS personnalisé ou un proxy inverse. Correspondance exacte.",
+    "inst.sys.domain": "Domaine DHCP (lecture seule)", "inst.sys.domain.hint": "Fourni par le routeur : la borne répond à nom-d-hôte + ce domaine. Vide si le routeur n'en envoie pas.",
+    "inst.sys.ssid": "Réseau Wi-Fi (SSID)", "inst.sys.psk": "Mot de passe Wi-Fi", "inst.sys.psk.keep": "Conserver", "inst.sys.psk.set": "Changer", "inst.sys.psk.clear": "Effacer", "inst.sys.psk.new": "Nouveau mot de passe Wi-Fi",
+    "inst.sys.psk.keep.hint": "Le mot de passe actuel est conservé. Il n'est jamais affiché.", "inst.sys.psk.set.hint": "Saisissez le nouveau mot de passe.", "inst.sys.psk.clear.hint": "Le mot de passe sera effacé (réseau ouvert).",
+    "inst.sys.volt": "Tension nominale (V)", "inst.sys.sntp": "Serveur de temps (SNTP)", "inst.sys.apply": "Les réglages système s'appliquent au prochain redémarrage.",
+    "inst.restart_required": "Redémarrage requis", "inst.restart_hint": "Les réglages système enregistrés s'appliqueront après le redémarrage.", "inst.restart": "Redémarrer",
+    "inst.danger.title": "Zone sensible", "inst.reset.open": "Réinitialisation d'usine", "inst.reset.hint": "Efface tous les réglages, y compris le code PIN. La charge est d'abord mise en mode Off.",
+    "inst.reset.title": "Réinitialiser la borne ?", "inst.reset.body": "Tous les réglages seront effacés, y compris Wi-Fi, limites et code PIN. La charge est arrêtée avant l'effacement, puis la borne redémarre.",
+    "inst.reset.confirm": "Tapez factory-reset pour confirmer", "inst.reset.go": "Tout effacer"
+  }
+}
+</script>
+<script type="application/json" id="lang-en">
+{
+  "meta": {"format": 1, "code": "en", "name": "English", "english_name": "English", "dir": "ltr", "ui_version": "0.1.0", "ui_commit": "mockup"},
+  "strings": {
+    "app.language": "Language", "app.reveal": "Show or hide the PIN", "app.cancel": "Cancel", "app.retry": "Retry", "app.dismiss": "Dismiss",
+    "app.theme.auto": "Theme: automatic", "app.theme.light": "Theme: light", "app.theme.dark": "Theme: dark",
+    "nav.main": "Main navigation", "nav.charge": "Charge", "nav.history": "History", "nav.settings": "Settings",
+    "conn.live": "Live", "conn.reconnecting": "Reconnecting…", "conn.offline": "Offline",
+    "state.unknown": "State unknown", "state.disconnected": "Vehicle unplugged", "state.connected": "Vehicle connected", "state.charging": "Charging",
+    "state.paused": "Paused", "state.disabled": "Disabled", "state.fault": "Controller fault",
+    "state.fresh": "Charger not set up", "state.link_down": "Controller unreachable",
+    "sub.disconnected": "Plug in the vehicle to start.", "sub.connected": "Waiting for the vehicle to start.",
+    "sub.charging": "Charging is in progress.", "sub.resume": "Resuming.",
+    "sub.fault": "The controller reported a fault (code {code}). No charging is possible.", "sub.fault.hint": "Unplug the vehicle, then contact the installer if the fault persists.",
+    "sub.link_down": "The controller stopped answering. It applies its fallback current.", "sub.link_down.hint": "Your commands will be applied when the link returns.",
+    "sub.fresh": "No current is allowed until the installer sets the maximum.",
+    "paused.user_pause": "You paused charging.", "paused.mode_off": "Mode is Off: charging is disabled.",
+    "paused.external": "External stop: the controller stopped by itself (button, timer or other). It stays paused until you resume.",
+    "paused.gate": "A condition blocks charging:",
+    "paused.countdown": "Resuming in {time} (minimum off time to protect the relay).",
+    "gate.mode_off": "mode Off", "gate.controller_fault": "controller fault", "gate.heartbeat_unavailable": "link supervision unavailable",
+    "gate.unsupported_controller": "unsupported controller", "gate.installer_config_invalid": "installer configuration unreadable", "gate.below_minimum": "allowed current below the 6 A minimum",
+    "reason.title": "Current limited by", "reason.none": "Current allowed by",
+    "reason.binding.user": "your limit ({a})", "reason.binding.installer": "the installer maximum ({a})", "reason.binding.cable": "the detected cable ({a})",
+    "reason.binding.controller_max": "the controller maximum ({a})", "reason.binding.comms_loss": "the controller fallback without a link ({a})",
+    "reason.temp": "your temporary limit ({a}) until {time}",
+    "act.pause": "Pause charging", "act.resume": "Resume charging", "act.resume.wait": "Resuming in {time}", "act.mode_normal": "Switch to Normal mode", "act.configure": "Set up the charger", "act.none.disconnected": "No action available",
+    "cur.measured": "Measured", "cur.requested": "Requested", "cur.permitted": "Allowed", "cur.pause": "Pause",
+    "cur.legend": "Requested: sent to the controller. Allowed: the lowest of all limits. Measured: read from the controller.",
+    "cur.power.est": "≈ {p} (computed: voltage × current)", "cur.session": "Session: {e}", "cur.age": "Reading from {age}",
+    "mode.title": "Mode", "mode.normal": "Normal", "mode.off": "Off", "mode.solar": "Solar", "mode.schedule": "Scheduled", "mode.m2": "coming in a later version",
+    "limit.title": "Maximum current", "limit.scope": "Limit duration", "limit.permanent": "Permanent", "limit.temporary": "Temporary", "limit.duration": "For",
+    "limit.range": "{min} to {max} (installer maximum)", "limit.apply": "Apply limit",
+    "limit.permanent.hint": "Kept after a restart.", "limit.temporary.hint": "Then returns to your permanent limit ({a}).",
+    "limit.noclock": "Temporary limit unavailable: the charger clock is not set (no time server reachable).",
+    "limit.active": "Temporary limit of {a} until {time}", "limit.cancel": "Cancel the temporary limit",
+    "limit.fresh": "Adjustable once the installer has commissioned the charger.",
+    "dur.hours.one": "{count} hour", "dur.hours.other": "{count} hours", "dur.min.other": "{count} minutes",
+    "solar.title": "Solar", "solar.hidden": "This card only appears when an external meter provides production data. Not available in v1.", "solar.desc": "Solar surplus and Solar mode: planned for a later version, with an external meter.",
+    "history.title": "Session history", "history.desc": "List of past sessions: date, energy, duration. Planned for a later version.", "history.nodata": "Mockup: the charger does not store sessions yet.",
+    "fb.offline.title": "Connection to the charger lost", "fb.offline.body": "Retrying in {s} s. Displayed values may be out of date.",
+    "fb.stale.title": "Old data", "fb.stale.body": "Last reading {age} ago. Do not rely on it.",
+    "fb.linkdown.title": "Link to the controller lost", "fb.linkdown.body": "The controller is on its fallback current ({a}).",
+    "fb.unsaved.title": "Setting not saved", "fb.unsaved.body": "The charger keeps it in memory and retries. A power cut would lose it.",
+    "fb.pending.title": "Stored, apply pending", "fb.pending.body": "The value is stored but the controller has not confirmed it yet. Check the state before retrying.",
+    "toast.saved": "Saved", "toast.applied": "Limit applied", "toast.mock": "Mockup: no real action", "toast.mode": "Mode changed", "toast.restart": "Restarting the charger…",
+    "error.busy.title": "Charger busy", "error.busy.body": "The command was not applied. Try again in a moment.",
+    "error.outcome_unknown.title": "Outcome unknown", "error.outcome_unknown.body": "Re-read the state before retrying.",
+    "error.stored_apply_pending.title": "Stored, apply pending", "error.stored_apply_pending.body": "Re-read the state before retrying.",
+    "error.clock_not_set": "The clock is not set: temporary limit refused.",
+    "error.too_soon": "Too soon: try again in {retry_after_s} s.",
+    "error.limit_out_of_range": "Limit out of range ({min_ma} to {max_ma} mA).",
+    "error.locked_out.title": "Too many attempts", "error.locked_out.body": "Try again in {time}.",
+    "error.pin_already_set.title": "A PIN already exists on this charger", "error.pin_already_set.body": "If you just installed it, someone else set it up before you. Erase the charger over USB and start again.",
+    "error.recovery_required.title": "Recovery required", "error.recovery_required.body": "The stored PIN is unreadable. The charger must be erased over USB to be set up again; Wi-Fi cannot do it.",
+    "claim.step1": "1. PIN", "claim.step2": "2. Limits", "claim.step3": "3. Done",
+    "claim.title": "Welcome: choose the installer PIN", "claim.desc": "This PIN protects the electrical settings and Wi-Fi. Whoever sets it first becomes the installer: do it now, from the charger's own network.",
+    "claim.pin": "New PIN", "claim.confirm": "Confirm the PIN", "claim.rules": "6 to 32 printable ASCII characters (letters, digits, symbols).", "claim.mismatch": "The two codes differ.",
+    "claim.go": "Set the PIN", "claim.warn": "Write this PIN down: there is no remote recovery. If lost, the charger must be erased over USB.",
+    "login.title": "Installer access", "login.desc": "Enter the installer PIN to change limits and system settings.", "login.pin": "PIN", "login.go": "Sign in",
+    "login.hint": "The session ends after 10 minutes of inactivity. The PIN is never stored in the browser.",
+    "set.prefs": "Preferences", "set.installer": "Installer", "set.diag": "Diagnostics",
+    "pref.appearance": "Appearance", "pref.theme.auto": "Auto", "pref.theme.light": "Light", "pref.theme.dark": "Dark", "pref.theme.hint": "Auto follows your device setting.",
+    "pref.language": "Language", "pref.lang.installed": "Installed",
+    "pref.dl.title": "Download a language", "pref.dl.badge": "Preview", "pref.dl.desc": "Extra languages are not stored in the charger by default. Pick one: it is downloaded, then kept in the charger.",
+    "pref.dl.source": "Source: the project's GitHub repository, version {commit}. Your phone needs Internet access. The content is checked (size, keys) and shown as plain text.",
+    "pref.dl.get": "Download", "pref.dl.size": "{kb} KB",
+    "pref.user.title": "Mode and current limit", "pref.user.desc": "These user settings live on the Charge screen.", "pref.user.goto": "Open the Charge screen",
+    "diag.warnings": "Warnings", "diag.nowarn": "No warnings.", "diag.status": "Status", "diag.about": "About",
+    "diag.link": "Controller link", "diag.clock": "Clock", "diag.clock.synced": "synchronised ({age} ago)", "diag.clock.unset": "not set",
+    "diag.temp": "Controller temperature", "diag.capacity": "Controller capacity", "diag.dropped": "Events dropped", "diag.seq": "Sequence", "diag.button": "Button handled by Nova", "diag.yes": "yes", "diag.no": "no",
+    "link.up": "up", "link.syncing": "syncing", "link.down": "down", "link.unsupported": "unsupported controller",
+    "about.fw": "Firmware", "about.build": "Build", "about.api": "API version", "about.id": "Device ID", "about.host": "Hostname", "about.ui": "Interface", "about.lang": "Loaded language",
+    "warn.installer_config_unreadable": "Installer configuration unreadable", "warn.installer_config_unreadable.help": "Charging is blocked. Sign in as installer and enter the maximum again.",
+    "warn.installer_config_not_saved": "Installer maximum not saved", "warn.installer_config_not_saved.help": "A decrease is applied but not stored yet; retrying.",
+    "warn.user_settings_lost": "User settings lost", "warn.user_settings_lost.help": "The charger restarted in Off mode at 6 A. Choose your mode and limit again.",
+    "warn.settings_not_saved": "Settings not saved", "warn.settings_not_saved.help": "The write failed; retrying every second. A power cut would lose them.",
+    "warn.system_config_unreadable": "System settings unreadable", "warn.system_config_unreadable.help": "Defaults are in use. Check Wi-Fi in the installer area.",
+    "warn.extra_host_names_dropped": "Extra host names ignored", "warn.extra_host_names_dropped.help": "The stored names break this firmware's rules. Save them again.",
+    "warn.clock_jump": "Clock jump", "warn.clock_jump.help": "The time changed by more than a minute since start-up.",
+    "warn.reset_stalled": "Reset stalled", "warn.reset_stalled.help": "A reset step keeps failing; the charger retries forever. Power-cycle it or erase it over USB.",
+    "inst.logout": "End session", "inst.session": "Installer session: expires in {time}", "inst.save": "Save",
+    "inst.limits.title": "Limits and commissioning", "inst.max": "Charger maximum current (A)", "inst.max.hint": "Set it from the breaker and cable rating. The controller also enforces its own maximum.",
+    "inst.fresh.title": "First commissioning", "inst.fresh.body": "Until this maximum is saved, the charger does not charge. Once saved, charging starts after 60 s if a vehicle is plugged in.",
+    "inst.status.saved": "Saved and applied", "inst.status.unsaved": "Applied but not saved, retrying", "inst.status.pending": "Stored, apply pending",
+    "inst.pin.title": "Change PIN", "inst.pin.current": "Current PIN", "inst.pin.new": "New PIN", "inst.pin.change": "Change PIN",
+    "inst.sys.title": "System and network", "inst.sys.hostname": "Hostname", "inst.sys.extra": "Extra host names", "inst.sys.extra.ph": "e.g. charger.mydomain.com", "inst.sys.extra.add": "Add",
+    "inst.sys.extra.hint": "{n} of 4. For a custom DNS name or a reverse proxy. Exact match only.",
+    "inst.sys.domain": "DHCP domain (read-only)", "inst.sys.domain.hint": "Supplied by the router: the charger answers to hostname + this domain. Empty if the router sends none.",
+    "inst.sys.ssid": "Wi-Fi network (SSID)", "inst.sys.psk": "Wi-Fi password", "inst.sys.psk.keep": "Keep", "inst.sys.psk.set": "Change", "inst.sys.psk.clear": "Clear", "inst.sys.psk.new": "New Wi-Fi password",
+    "inst.sys.psk.keep.hint": "The current password is kept. It is never shown.", "inst.sys.psk.set.hint": "Enter the new password.", "inst.sys.psk.clear.hint": "The password will be cleared (open network).",
+    "inst.sys.volt": "Nominal voltage (V)", "inst.sys.sntp": "Time server (SNTP)", "inst.sys.apply": "System settings apply at the next restart.",
+    "inst.restart_required": "Restart required", "inst.restart_hint": "Saved system settings take effect after the restart.", "inst.restart": "Restart",
+    "inst.danger.title": "Sensitive area", "inst.reset.open": "Factory reset", "inst.reset.hint": "Erases every setting, including the PIN. Charging is first set to Off.",
+    "inst.reset.title": "Reset the charger?", "inst.reset.body": "Every setting will be erased, including Wi-Fi, limits and the PIN. Charging stops before the erase, then the charger restarts.",
+    "inst.reset.confirm": "Type factory-reset to confirm", "inst.reset.go": "Erase everything"
+  }
+}
+</script>
+
+<script>
+"use strict";
+/* ========== i18n runtime (proposal: ~40 lines in the real UI) ========== */
+const PACKS = {fr: JSON.parse(document.getElementById('lang-fr').textContent), en: JSON.parse(document.getElementById('lang-en').textContent)};
+let lang = 'fr';
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function t(key, p = {}) {
+  const cur = PACKS[lang].strings, fb = PACKS.en.strings;
+  const pick = D => {
+    const c = 'count' in p ? new Intl.PluralRules(lang).select(p.count) : null;
+    return [c && key + '.' + c, 'count' in p && key + '.other', key].find(k => k && k in D);
+  };
+  const k1 = pick(cur), k2 = pick(fb);
+  const s = k1 ? cur[k1] : k2 ? fb[k2] : key;            /* fallback: English, then the key itself */
+  return s.replace(/\{(\w+)\}/g, (m, n) => n in p ? p[n] : m);
+}
+const T = (k, p) => esc(t(k, p));                          /* values are always escaped: text, never HTML */
+/* numbers, units, dates: Intl only */
+/* Intl.NumberFormat 'unit' style has no ampere/volt/watt (only 'celsius' among ours): format the number with Intl, append the SI symbol */
+const num = (v, d = 1) => new Intl.NumberFormat(lang, {maximumFractionDigits: d}).format(v);
+const nf = (v, unit) => new Intl.NumberFormat(lang, {style: 'unit', unit, maximumFractionDigits: 1}).format(v);
+const fA = ma => num(ma / 1000) + '\u00a0A';
+const fKW = w => num(w / 1000) + '\u00a0kW';
+const fKWh = wh => num(wh / 1000) + '\u00a0kWh';
+const fTime = unix => new Intl.DateTimeFormat(lang, {timeStyle: 'short'}).format(new Date(unix * 1000));
+const fAge = s => new Intl.RelativeTimeFormat(lang, {numeric: 'always', style: 'short'}).format(-s, 'second').replace(/^(il y a |)/, '').replace(/ ago$/, '');
+const mmss = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const icon = n => `<svg class="icon" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+
+function applyStatic() {
+  document.documentElement.lang = lang;
+  $$('[data-i18n]').forEach(e => e.textContent = t(e.dataset.i18n, e.dataset.i18n === 'pref.dl.source' ? {commit: 'a1b2c3d'} : {}));
+  $$('[data-i18n-attr]').forEach(e => e.dataset.i18nAttr.split(',').forEach(pair => {
+    const [a, k] = pair.split(':'); e.setAttribute(a, t(k));
+  }));
+}
+
+/* ========== Mock charger state (shape = GET /api/v1/state, openapi State) ========== */
+const M = (v, age = 800, stale = false) => ({value: v, age_ms: age, stale});
+const NOW = Math.floor(Date.now() / 1000);
+function mk(name) {
+  const s = {seq: 42, link: 'up', status: {kind: 'charging', paused_by: null, fault_state: null}, mode: 'normal',
+    limits: {permanent_ma: 16000, temporary: null, user_limit_ma: 16000, installer_max_ma: 32000, permitted_ma: 16000, binding: 'user'},
+    settings_rev: 7, closed_gates: [], requested: {kind: 'run', current_ma: 16000},
+    measurements: {current_ma: M(15800), voltage_mv: M(231000), session_energy_wh: M(12400, 3700), temperature_ddegc: M(298, 3700), controller_capacity_ma: M(32000, 60000)},
+    resume_in_ms: null, button_owned: true, events_dropped: 0, clock: {state: 'synced', last_sync_age_s: 300}, installer: {pin_status: 'claimed', commissioned: true}, warnings: []};
+  const idle = () => { s.measurements.current_ma = M(0); s.requested = {kind: 'pause', current_ma: null}; };
+  const paused = by => { s.status = {kind: 'paused', paused_by: by, fault_state: null}; idle(); };
+  switch (name) {
+    case 'disconnected': s.status.kind = 'disconnected'; s.measurements.current_ma = M(0); s.measurements.session_energy_wh = null; break;
+    case 'connected': s.status.kind = 'connected'; s.measurements.current_ma = M(0); s.measurements.session_energy_wh = M(0); break;
+    case 'limited': Object.assign(s.limits, {permanent_ma: 32000, user_limit_ma: 32000, installer_max_ma: 16000, binding: 'installer'}); s.measurements.current_ma = M(15700); break;
+    case 'temp': Object.assign(s.limits, {permanent_ma: 32000, user_limit_ma: 10000, permitted_ma: 10000, temporary: {limit_ma: 10000, until_unix_s: NOW + 5400}}); s.requested.current_ma = 10000; s.measurements.current_ma = M(9900); break;
+    case 'paused_user': paused('user_pause'); break;
+    case 'countdown': paused('user_pause'); s.resume_in_ms = 42000; break;
+    case 'mode_off': paused('mode_off'); s.mode = 'off'; s.closed_gates = ['mode_off']; break;
+    case 'external': paused('external'); break;
+    case 'gate': paused('gate'); s.closed_gates = ['heartbeat_unavailable']; break;
+    case 'fault': s.status = {kind: 'fault', paused_by: null, fault_state: 4}; s.closed_gates = ['controller_fault']; idle(); break;
+    case 'link_down': s.link = 'down'; s.status.kind = 'unknown'; Object.assign(s.limits, {permitted_ma: 6000, binding: 'comms_loss'}); s.requested.current_ma = 6000;
+      for (const k of ['current_ma', 'voltage_mv', 'session_energy_wh', 'temperature_ddegc']) s.measurements[k] = Object.assign({}, s.measurements[k], {age_ms: 95000, stale: true}); break;
+    case 'fresh': s.status.kind = 'connected'; s.installer.commissioned = false; Object.assign(s.limits, {permanent_ma: 6000, user_limit_ma: 6000, installer_max_ma: 0, permitted_ma: 0, binding: 'installer'});
+      s.closed_gates = ['installer_config_invalid']; s.measurements.current_ma = M(0); idle(); break;
+  }
+  return s;
+}
+
+/* ========== Mock UI state ========== */
+const fb = {};                       /* feedback toggles */
+let stateName = 'charging', S = mk(stateName), screen = 'charge', tab = 'charge', sub = 'prefs', auth = 'in';
+let theme = 'auto', countdown = 0, retryIn = 12, lockLeft = 28, ticker = null;
+let ui = {limit: 16, scope: 'permanent', dur: 7200, extras: ['borne.example.org']};
+let sessionLeft = 598;
+
+function effective() {  /* apply feedback overlays on top of the mock state */
+  const s = JSON.parse(JSON.stringify(S));
+  if (fb.stale) for (const k of Object.keys(s.measurements)) if (s.measurements[k]) Object.assign(s.measurements[k], {age_ms: 45000, stale: true});
+  if (fb.noclock) s.clock = {state: 'unset', last_sync_age_s: null};
+  const w = new Set(s.warnings);
+  if (fb.unsaved) { w.add('settings_not_saved'); w.add('installer_config_not_saved'); }
+  if (fb.allwarn) ['installer_config_unreadable', 'user_settings_lost', 'system_config_unreadable', 'extra_host_names_dropped', 'clock_jump', 'reset_stalled'].forEach(x => w.add(x));
+  s.warnings = [...w];
+  if (countdown > 0) s.resume_in_ms = countdown * 1000;
+  return s;
+}
+
+/* ========== Charge view model ========== */
+function hero(s) {
+  const k = s.status.kind, p = s.status.paused_by, m = s.measurements;
+  const v = {tone: 'info', ic: 'plug', title: 'state.' + k, sub: '', subP: {}, hint: '', primary: null, reason: null};
+  const lim = s.limits;
+  if (!s.installer.commissioned) { Object.assign(v, {tone: 'warn', ic: 'alert', title: 'state.fresh', sub: 'sub.fresh', primary: {id: 'configure', label: 'act.configure', icon: 'lock', cls: 'primary'}}); return v; }
+  if (s.link === 'down') { Object.assign(v, {tone: 'danger', ic: 'link', title: 'state.link_down', sub: 'sub.link_down', hint: 'sub.link_down.hint'}); return v; }
+  switch (k) {
+    case 'disconnected': Object.assign(v, {tone: 'info', ic: 'plug', sub: 'sub.disconnected'}); break;
+    case 'connected': Object.assign(v, {tone: 'info', ic: 'plug', sub: 'sub.connected', primary: {id: 'pause', label: 'act.pause', icon: 'pause', cls: ''}}); break;
+    case 'charging': Object.assign(v, {tone: 'ok', ic: 'bolt', sub: 'sub.charging', primary: {id: 'pause', label: 'act.pause', icon: 'pause', cls: ''}}); break;
+    case 'fault': Object.assign(v, {tone: 'danger', ic: 'alert', sub: 'sub.fault', subP: {code: s.status.fault_state}, hint: 'sub.fault.hint'}); break;
+    case 'paused': {
+      v.tone = 'warn'; v.ic = 'pause'; v.sub = 'paused.' + p;
+      if (p === 'user_pause') v.primary = s.resume_in_ms ? {id: 'wait', label: 'act.resume.wait', P: {time: mmss(s.resume_in_ms / 1000)}, icon: 'clock', disabled: true} : {id: 'resume', label: 'act.resume', icon: 'play', cls: 'primary'};
+      if (p === 'external') v.primary = {id: 'resume', label: 'act.resume', icon: 'play', cls: 'primary'};
+      if (p === 'mode_off') v.primary = {id: 'normal', label: 'act.mode_normal', icon: 'bolt', cls: 'primary'};
+      break; }
+  }
+  return v;
+}
+function reasonHtml(s) {
+  const k = s.status.kind, lim = s.limits;
+  if (s.link === 'down' || !s.installer.commissioned || k === 'fault' || k === 'disconnected') return '';
+  if (k === 'paused') {
+    const p = s.status.paused_by;
+    if (p === 'gate') return `<div class="reason warn">${icon('alert')}<div>${T('paused.gate')} <b>${s.closed_gates.map(g => T('gate.' + g)).join(', ')}</b></div></div>`;
+    if (s.resume_in_ms) return `<div class="reason info">${icon('clock')}<div>${T('paused.countdown', {time: mmss(s.resume_in_ms / 1000)})}</div></div>`;
+    return '';
+  }
+  const a = fA(lim.permitted_ma);
+  if (lim.temporary && lim.binding === 'user') return `<div class="reason info">${icon('clock')}<div>${T('reason.title')} <b>${T('reason.temp', {a: fA(lim.temporary.limit_ma), time: fTime(lim.temporary.until_unix_s)})}</b></div></div>`;
+  if (lim.binding !== 'user') return `<div class="reason warn">${icon('alert')}<div>${T('reason.title')} <b>${T('reason.binding.' + lim.binding, {a})}</b></div></div>`;
+  return `<div class="reason">${icon('info')}<div>${T('reason.none')} <b>${T('reason.binding.user', {a})}</b></div></div>`;
+}
+function renderCharge() {
+  const s = effective(), v = hero(s), m = s.measurements, cur = m.current_ma, stale = Object.values(m).some(x => x && x.stale);
+  const volt = m.voltage_mv, kw = cur && volt && cur.value > 0 ? fKW(cur.value * volt.value / 1e6) : null;
+  const k = s.status.kind;
+  const nums = (s.link !== 'down' && k !== 'fault' && s.installer.commissioned) || stale;
+  $('#hero').className = 'card hero ' + v.tone;
+  $('#hero').innerHTML = `
+    <h1><span class="pill ${v.tone}" style="padding:6px">${icon(v.ic)}</span>${T(v.title)}</h1>
+    ${v.sub ? `<p class="small">${T(v.sub, v.subP)}</p>` : ''}
+    ${v.hint ? `<p class="small muted">${T(v.hint)}</p>` : ''}
+    ${nums && cur ? `<div class="row ${stale ? 'stale' : ''}"><span class="big-n num">${esc(fA(cur.value).replace(/\s?A$/, ''))}<small> A</small></span>
+       <span class="small muted num">${kw ? T('cur.power.est', {p: kw}) : ''}</span></div>
+       ${m.session_energy_wh ? `<p class="small muted num ${stale ? 'stale' : ''}">${T('cur.session', {e: fKWh(m.session_energy_wh.value)})}${stale ? ' · ' + icon('clock') + T('cur.age', {age: fAge(Math.round(cur.age_ms / 1000))}) : ''}</p>` : ''}` : ''}
+    ${reasonHtml(s)}
+    ${v.primary ? `<button class="btn big ${v.primary.cls || ''}" type="button" data-act="${v.primary.id}" ${v.primary.disabled ? 'disabled' : ''}>${icon(v.primary.icon)}${T(v.primary.label, v.primary.P)}</button>`
+      : (k === 'disconnected' ? '' : '')}`;
+
+  /* requested / allowed / measured */
+  const req = s.requested.kind === 'run' ? fA(s.requested.current_ma) : t('cur.pause');
+  $('#currents').innerHTML = `<div class="triple ${stale ? 'stale' : ''}">
+    <div><div class="v">${esc(req)}</div><div class="k">${T('cur.requested')}</div></div>
+    <div><div class="v">${esc(fA(s.limits.permitted_ma))}</div><div class="k">${T('cur.permitted')}</div></div>
+    <div><div class="v">${cur ? esc(fA(cur.value)) : '—'}</div><div class="k">${T('cur.measured')}</div></div></div>
+    <p class="hint">${T('cur.legend')}</p>`;
+
+  /* mode */
+  $('#modecard').innerHTML = `<h3>${T('mode.title')}</h3>
+    <div class="seg wrap" role="radiogroup" aria-label="${T('mode.title')}">
+      <label><input type="radio" name="mode" value="normal" ${s.mode === 'normal' ? 'checked' : ''}><span>${icon('bolt')}${T('mode.normal')}</span></label>
+      <label><input type="radio" name="mode" value="off" ${s.mode === 'off' ? 'checked' : ''}><span>${icon('power')}${T('mode.off')}</span></label>
+      <label><input type="radio" name="mode" value="solar" disabled><span>${icon('sun')}${T('mode.solar')}</span></label>
+      <label><input type="radio" name="mode" value="schedule" disabled><span>${icon('clock')}${T('mode.schedule')}</span></label>
+    </div><p class="hint"><span class="badge">M2+</span> ${T('mode.solar')}, ${T('mode.schedule')}: ${T('mode.m2')}.</p>`;
+
+  /* limit */
+  const maxA = s.installer.commissioned ? s.limits.installer_max_ma / 1000 : 32, minA = 6;
+  const noclock = s.clock.state === 'unset', dis = !s.installer.commissioned;
+  if (noclock && ui.scope === 'temporary') ui.scope = 'permanent';
+  const durs = [1800, 3600, 7200, 14400, 28800, 86400];
+  const durLabel = d => d < 3600 ? t('dur.min', {count: d / 60}) : t('dur.hours', {count: d / 3600});
+  $('#limitcard').innerHTML = `<header><h3>${T('limit.title')}</h3><span class="limit-val num" id="lim-out">${esc(fA(ui.limit * 1000))}</span></header>
+    ${s.limits.temporary ? `<div class="reason info">${icon('clock')}<div style="flex:1">${T('limit.active', {a: fA(s.limits.temporary.limit_ma), time: fTime(s.limits.temporary.until_unix_s)})}</div><button class="btn sm" type="button" data-act="cleartemp">${T('limit.cancel')}</button></div>` : ''}
+    <input type="range" id="lim" min="${minA}" max="${maxA}" step="1" value="${Math.min(ui.limit, maxA)}" ${dis ? 'disabled' : ''} aria-label="${T('limit.title')}" aria-describedby="lim-h">
+    <div class="scale"><span>${fA(minA * 1000)}</span><span id="lim-h">${T('limit.range', {min: fA(minA * 1000), max: fA(maxA * 1000)})}</span><span>${fA(maxA * 1000)}</span></div>
+    ${dis ? `<p class="hint">${T('limit.fresh')}</p>` : ''}
+    <div class="label">${T('limit.scope')}</div>
+    <div class="seg" role="radiogroup" aria-label="${T('limit.scope')}">
+      <label><input type="radio" name="scope" value="permanent" ${ui.scope === 'permanent' ? 'checked' : ''} ${dis ? 'disabled' : ''}><span>${T('limit.permanent')}</span></label>
+      <label><input type="radio" name="scope" value="temporary" ${ui.scope === 'temporary' ? 'checked' : ''} ${dis || noclock ? 'disabled' : ''} ${noclock ? 'aria-describedby="noclock"' : ''}><span>${noclock ? icon('clock') : ''}${T('limit.temporary')}</span></label>
+    </div>
+    ${noclock ? `<p class="err" id="noclock" style="color:var(--warn)">${icon('alert')}<span>${T('limit.noclock')}</span></p>` : ''}
+    ${ui.scope === 'temporary' ? `<div class="field"><label for="dur">${T('limit.duration')}</label><select id="dur">${durs.map(d => `<option value="${d}" ${d === ui.dur ? 'selected' : ''}>${esc(durLabel(d))}</option>`).join('')}</select></div>
+      <p class="hint">${T('limit.temporary.hint', {a: fA(s.limits.permanent_ma)})}</p>` : `<p class="hint">${T('limit.permanent.hint')}</p>`}
+    <button class="btn" type="button" data-act="applylimit" ${dis ? 'disabled' : ''}>${T('limit.apply')}</button>`;
+
+  renderBanners(s); renderConn(s); renderDiag(s);
+}
+
+/* ========== Banners, connection pill, toasts ========== */
+function banner(tone, ic, title, body, btn) {
+  return `<div class="banner ${tone}" role="${tone === 'danger' ? 'alert' : 'status'}">${icon(ic)}<div class="grow"><b>${title}</b>${body}</div>${btn || ''}</div>`;
+}
+function renderBanners(s) {
+  let h = '';
+  if (fb.offline) h += banner('danger', 'wifioff', T('fb.offline.title'), T('fb.offline.body', {s: retryIn}), `<button class="btn sm" type="button" data-act="retry">${T('app.retry')}</button>`);
+  if (s.link === 'down') h += banner('danger', 'link', T('fb.linkdown.title'), T('fb.linkdown.body', {a: fA(s.limits.permitted_ma)}));
+  const stale = Object.values(s.measurements).some(x => x && x.stale);
+  if (stale && s.link !== 'down') h += banner('warn', 'clock', T('fb.stale.title'), T('fb.stale.body', {age: fAge(45)}));
+  if (s.warnings.includes('settings_not_saved')) h += banner('warn', 'alert', T('fb.unsaved.title'), T('fb.unsaved.body'));
+  if (fb.pending) h += banner('warn', 'info', T('fb.pending.title'), T('fb.pending.body'), `<button class="btn sm" type="button" data-act="retry">${T('app.retry')}</button>`);
+  $('#banners').innerHTML = h;
+  $('#toasts').innerHTML = fb.busy ? banner('danger', 'alert', T('error.busy.title'), T('error.busy.body'), `<button class="btn sm" type="button" data-act="retry">${T('app.retry')}</button>`) : $('#toasts').dataset.t ? $('#toasts').innerHTML : '';
+}
+function renderConn(s) {
+  const c = $('#conn');
+  const [cls, ic, k] = fb.offline ? ['danger', 'wifioff', 'conn.reconnecting'] : ['ok', 'wifi', 'conn.live'];
+  c.className = 'pill ' + cls; c.innerHTML = icon(ic) + `<span class="ct">${T(k)}</span>`;
+}
+function toast(tone, ic, msg) {
+  const el = $('#toasts'); el.dataset.t = '1';
+  el.insertAdjacentHTML('beforeend', `<div class="banner ${tone}" role="status">${icon(ic)}<div class="grow">${esc(msg)}</div></div>`);
+  const node = el.lastElementChild; setTimeout(() => { node.remove(); if (!el.children.length) delete el.dataset.t; }, 3200);
+}
+
+/* ========== Diagnostics, about, warnings ========== */
+function renderDiag(s) {
+  $('#warncard').innerHTML = `<h2>${T('diag.warnings')}</h2>` + (s.warnings.length
+    ? `<ul class="list">${s.warnings.map(w => `<li>${icon('alert')}<div><b>${T('warn.' + w)}</b><div class="small muted">${T('warn.' + w + '.help')}</div></div></li>`).join('')}</ul>`
+    : `<p class="small muted">${icon('check')} ${T('diag.nowarn')}</p>`);
+  const m = s.measurements, kv = (k, v) => `<dt>${T(k)}</dt><dd>${v}</dd>`;
+  $('#diagcard').innerHTML = `<h2>${T('diag.status')}</h2><dl class="kv">
+    ${kv('diag.link', T('link.' + s.link))}
+    ${kv('diag.clock', s.clock.state === 'synced' ? T('diag.clock.synced', {age: esc(mmss(s.clock.last_sync_age_s))}) : T('diag.clock.unset'))}
+    ${kv('diag.temp', m.temperature_ddegc ? esc(nf(m.temperature_ddegc.value / 10, 'celsius')) : '—')}
+    ${kv('diag.capacity', m.controller_capacity_ma ? esc(fA(m.controller_capacity_ma.value)) : '—')}
+    ${kv('diag.dropped', s.events_dropped)} ${kv('diag.seq', s.seq)}
+    ${kv('diag.button', T(s.button_owned ? 'diag.yes' : 'diag.no'))}</dl>`;
+  const meta = PACKS[lang].meta;
+  $('#aboutcard').innerHTML = `<h2>${T('diag.about')}</h2><dl class="kv">
+    ${kv('about.fw', '0.1.0-m1')} ${kv('about.build', '20261208-c92016e')} ${kv('about.api', '1.0')}
+    ${kv('about.id', 'a4cf12b9e07d')} ${kv('about.host', 'openevse-a1b2')} ${kv('about.ui', esc(meta.ui_version))} ${kv('about.lang', esc(meta.name + ' (' + meta.code + ')'))}</dl>`;
+}
+
+/* ========== Settings: language list, download preview, installer ========== */
+function renderLang() {
+  $('#langlist').innerHTML = Object.values(PACKS).map(p => `<li><label style="display:flex;gap:12px;align-items:center;flex:1;min-height:44px;cursor:pointer">
+    <input type="radio" name="uilang" value="${esc(p.meta.code)}" ${p.meta.code === lang ? 'checked' : ''} style="width:24px;height:24px;accent-color:var(--accent)">
+    <span style="flex:1"><b>${esc(p.meta.name)}</b> <span class="muted small">${esc(p.meta.code)}</span></span><span class="pill">${T('pref.lang.installed')}</span></label></li>`).join('');
+  const more = [['Deutsch', 'de', 4.1], ['Español', 'es', 4.3], ['Italiano', 'it', 4.0], ['Nederlands', 'nl', 4.2]];
+  $('#dllist').innerHTML = more.map(([n, c, kb]) => `<li><span style="flex:1"><b>${esc(n)}</b> <span class="muted small">${c} · ${T('pref.dl.size', {kb: new Intl.NumberFormat(lang).format(kb)})}</span></span>
+    <button class="btn sm" type="button" data-toast="info:toast.mock">${icon('down')}${T('pref.dl.get')}</button></li>`).join('');
+}
+function renderExtras() {
+  $('#extra').innerHTML = ui.extras.map((n, i) => `<span class="chip">${esc(n)}<button type="button" data-rm="${i}" aria-label="${esc(t('app.dismiss'))}: ${esc(n)}">${icon('x')}</button></span>`).join('');
+  $('#extra-h').textContent = t('inst.sys.extra.hint', {n: ui.extras.length});
+  $('#extra-add').disabled = ui.extras.length >= 4; $('#extra-in').disabled = ui.extras.length >= 4;
+}
+function renderInstaller() {
+  const s = effective(), fresh = !s.installer.commissioned;
+  $('#i-claim').hidden = auth !== 'unclaimed'; $('#i-login').hidden = auth !== 'login'; $('#i-main').hidden = auth !== 'in';
+  $('#claim-refused').hidden = !fb.refused;
+  const locked = !!fb.lockout;
+  $('#login-lock').hidden = !locked; $('#login-go').disabled = locked; $('#lp').disabled = locked;
+  $('#login-normal').hidden = !!fb.recovery; $('#login-recovery').hidden = !fb.recovery;
+  $('#lock-txt').textContent = t('error.locked_out.body', {time: mmss(lockLeft)});
+  $('#fresh-note').hidden = !fresh;
+  $('#sess-txt').textContent = t('inst.session', {time: mmss(sessionLeft)});
+  $('#limits-status').innerHTML = fb.unsaved ? banner('warn', 'alert', T('inst.status.unsaved'), '')
+    : fb.pending ? banner('warn', 'info', T('inst.status.pending'), '') : fresh ? '' : banner('ok', 'check', T('inst.status.saved'), '');
+  renderExtras();
+  const psk = $('input[name=psk]:checked').value;
+  $('#psk').hidden = psk !== 'set'; $('#psk-h').textContent = t('inst.sys.psk.' + psk + '.hint');
+}
+
+/* ========== Navigation / screens ========== */
+function show() {
+  const views = {charge: 'charge', history: 'history', solar: 'solar', settings: 'settings'};
+  const v = tab === 'history' && screen === 'solar' ? 'solar' : tab;
+  $$('.view').forEach(e => e.hidden = e.id !== 'v-' + v);
+  $$('#tabbar button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  $$('#subnav button').forEach(b => b.dataset.sub === sub ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  ['prefs', 'installer', 'diag'].forEach(p => $('#p-' + p).hidden = p !== sub);
+  $('#m-screen').value = screen;
+}
+function goScreen(sc) {
+  screen = sc;
+  if (sc === 'charge') tab = 'charge';
+  else if (sc === 'history' || sc === 'solar') tab = 'history';
+  else { tab = 'settings'; sub = {firstrun: 'installer', login: 'installer', installer: 'installer', prefs: 'prefs', diag: 'diag'}[sc]; }
+  if (sc === 'firstrun') auth = 'unclaimed'; if (sc === 'login') auth = 'login'; if (sc === 'installer') auth = 'in';
+  renderAll();
+}
+function setState(n) {
+  stateName = n; S = mk(n); countdown = S.resume_in_ms ? S.resume_in_ms / 1000 : 0;
+  ui.limit = Math.min(S.limits.permanent_ma, S.installer.commissioned ? S.limits.installer_max_ma : 32000) / 1000; ui.scope = 'permanent'; $('#m-state').value = n; renderAll();
+}
+function renderAll() { applyStatic(); renderCharge(); renderLang(); renderInstaller(); show(); syncThemeBtn(); }
+
+/* ========== Theme ========== */
+function syncThemeBtn() {
+  const r = document.documentElement;
+  theme === 'auto' ? r.removeAttribute('data-theme') : r.setAttribute('data-theme', theme);
+  $('#themeicon').setAttribute('href', '#i-' + (theme === 'auto' ? 'auto' : theme === 'light' ? 'sun' : 'moon'));
+  $('#themebtn').setAttribute('aria-label', t('app.theme.' + theme)); $('#themebtn').title = t('app.theme.' + theme);
+  $$('input[name=theme]').forEach(i => i.checked = i.value === theme);
+}
+
+/* ========== Events ========== */
+document.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.id === 'themebtn') { theme = {auto: 'light', light: 'dark', dark: 'auto'}[theme]; syncThemeBtn(); return; }
+  if (b.dataset.tab) { goScreen(b.dataset.tab === 'settings' ? 'prefs' : b.dataset.tab); return; }
+  if (b.dataset.sub) { goScreen({prefs: 'prefs', diag: 'diag', installer: auth === 'in' ? 'installer' : auth === 'unclaimed' ? 'firstrun' : 'login'}[b.dataset.sub]); return; }
+  if (b.dataset.goto) { goScreen(b.dataset.goto); return; }
+  if (b.dataset.toast) { const [tone, k] = b.dataset.toast.split(':'); toast(tone, tone === 'ok' ? 'check' : 'info', t(k)); return; }
+  if (b.dataset.reveal) { const i = $('#' + b.dataset.reveal); i.type = i.type === 'password' ? 'text' : 'password'; return; }
+  if (b.dataset.rm) { ui.extras.splice(+b.dataset.rm, 1); renderExtras(); return; }
+  if (b.dataset.restart !== undefined) { toast('info', 'refresh', t('toast.restart')); return; }
+  switch (b.dataset.act) {
+    case 'pause': setState('paused_user'); break;
+    case 'resume': stateName = 'countdown'; S = mk('countdown'); countdown = 60; $('#m-state').value = 'countdown'; renderAll(); break;
+    case 'normal': setState('charging'); break;
+    case 'configure': goScreen('firstrun'); break;
+    case 'cleartemp': setState('charging'); break;
+    case 'retry': toast('info', 'refresh', t('toast.mock')); break;
+    case 'applylimit': fb.busy ? 0 : toast('ok', 'check', t('toast.applied')); break;
+  }
+  switch (b.id) {
+    case 'extra-add': { const i = $('#extra-in'), v = i.value.trim().toLowerCase(); if (v && ui.extras.length < 4) { ui.extras.push(v); i.value = ''; renderExtras(); } break; }
+    case 'claim-go': if ($('#np1').value && $('#np1').value === $('#np2').value) { auth = 'in'; renderAll(); } else $('#np-e').hidden = false; break;
+    case 'login-go': auth = 'in'; renderAll(); break;
+    case 'logout': auth = 'login'; renderAll(); break;
+    case 'limits-save': case 'system-save': toast(fb.unsaved ? 'warn' : 'ok', fb.unsaved ? 'alert' : 'check', t(fb.unsaved ? 'inst.status.unsaved' : 'toast.saved'));
+      if (b.id === 'system-save') $('#restart-req').hidden = false; break;
+    case 'reset-open': $('#reset-dlg').showModal(); break;
+    case 'rd-cancel': $('#reset-dlg').close(); break;
+    case 'rd-go': $('#reset-dlg').close(); toast('info', 'refresh', t('toast.restart')); break;
+  }
+});
+document.addEventListener('change', e => {
+  const i = e.target;
+  if (i.name === 'lang' || i.name === 'uilang') { lang = i.value; $$('input[name=lang]').forEach(x => x.checked = x.value === lang); renderAll(); }
+  if (i.name === 'theme') { theme = i.value; syncThemeBtn(); }
+  if (i.name === 'mode') { setState(i.value === 'off' ? 'mode_off' : 'charging'); toast('ok', 'check', t('toast.mode')); }
+  if (i.name === 'scope') { ui.scope = i.value; renderCharge(); }
+  if (i.id === 'dur') ui.dur = +i.value;
+  if (i.name === 'psk') renderInstaller();
+  if (i.dataset && i.dataset.fb) { fb[i.dataset.fb] = i.checked; renderAll(); }
+  if (i.id === 'm-screen') goScreen(i.value);
+  if (i.id === 'm-state') { goScreen('charge'); setState(i.value); }
+  if (i.id === 'm-phone') $('#stage').classList.toggle('phone', i.checked);
+});
+document.addEventListener('input', e => {
+  if (e.target.id === 'lim') { ui.limit = +e.target.value; $('#lim-out').textContent = fA(ui.limit * 1000); }
+  if (e.target.id === 'rd-c' || e.target.id === 'rd-p') $('#rd-go').disabled = !($('#rd-c').value === 'factory-reset' && $('#rd-p').value.length >= 6);
+  if (e.target.id === 'np2' || e.target.id === 'np1') $('#np-e').hidden = !$('#np2').value || $('#np1').value === $('#np2').value;
+});
+
+/* one-second ticker for the countdowns (minimum off time, reconnect, lockout, session) */
+setInterval(() => {
+  if (countdown > 0) { countdown--; if (countdown <= 0 && stateName === 'countdown') { setState('charging'); return; } if (screen === 'charge' && document.activeElement.id !== 'lim') renderCharge(); }
+  if (fb.offline) { retryIn = retryIn > 1 ? retryIn - 1 : 12; renderBanners(effective()); }
+  if (fb.lockout) { lockLeft = lockLeft > 0 ? lockLeft - 1 : 28; $('#lock-txt').textContent = t('error.locked_out.body', {time: mmss(lockLeft)}); }
+  sessionLeft = sessionLeft > 0 ? sessionLeft - 1 : 598; $('#sess-txt').textContent = t('inst.session', {time: mmss(sessionLeft)});
+}, 1000);
+
+/* Deep links for review, e.g. index.html?screen=charge&state=limited&theme=dark&lang=en&fb=stale,busy&phone=1 */
+const q = new URLSearchParams(location.search);
+if (q.get('lang') in PACKS) lang = q.get('lang');
+$$('input[name=lang]').forEach(x => x.checked = x.value === lang);
+if (q.get('theme')) theme = q.get('theme');
+(q.get('fb') || '').split(',').filter(Boolean).forEach(k => { fb[k] = true; const c = $(`[data-fb=${k}]`); if (c) c.checked = true; });
+if (q.get('phone')) { $('#m-phone').checked = true; $('#stage').classList.add('phone'); }
+if (q.get('mock') === '0') $('#mockbar').hidden = true;
+if (q.get('state')) setState(q.get('state'));
+goScreen(q.get('screen') || 'charge');
+</script>
+</body>
+</html>
