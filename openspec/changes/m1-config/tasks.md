@@ -39,7 +39,7 @@ Agent routing: `senior-dev` for 3.1, 3.3, 3.4 and 5.1 (safety defaults, write/er
 ## 5. Integration with the charger
 
 - [x] 5.1 Add `crates/config/tests/restart.rs` with a restart-invariant proptest: random commands, installer changes, clock samples, write failures and power cuts at any write or erase (dropping pending writes, optionally the one in flight), then a new manager and `Charger` from the map. Check: the settings the charger applies equal the last completed write per record as clamped by the charger, or the fail-safe; never Normal from an unreadable record; never above the stored installer maximum; never commissioned and unclaimed. Verify scenario "Random power cuts" with ≥ 5000 cases [L1]
-- [ ] 5.2 Send the `crates/config` diff to `safety-reviewer`; verify verdict OK (or FIX items resolved) before archive
+- [x] 5.2 Send the `crates/config` diff to `safety-reviewer`; verify verdict OK (or FIX items resolved) before archive
 
 ## 6. Firmware-level verification (needs the firmware integration change; L2/L3)
 
