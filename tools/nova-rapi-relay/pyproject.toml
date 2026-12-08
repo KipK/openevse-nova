@@ -3,6 +3,7 @@ name = "nova-rapi-relay"
 version = "0.1.0"
 description = "Test relay between an emulated ESP32 UART and the OpenEVSE controller simulator, with fault injection"
 requires-python = ">=3.11"
+license = "GPL-3.0-only"
 dependencies = []
 
 [project.optional-dependencies]

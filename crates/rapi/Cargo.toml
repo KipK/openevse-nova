@@ -3,7 +3,7 @@ name = "rapi"
 version = "0.1.0"
 edition = "2021"
 description = "OpenEVSE RAPI codec (no_std, no alloc)"
-license = "MIT"
+license = "GPL-3.0-only"
 
 [features]
 # Installer-only commands (persistent current, hardware max).

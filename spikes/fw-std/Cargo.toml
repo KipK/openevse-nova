@@ -3,6 +3,7 @@ name = "fw-std"
 version = "0.0.0"
 edition = "2021"
 publish = false
+license = "GPL-3.0-only"
 description = "M0 runtime spike: ESP-IDF std (esp-idf-svc) variant of the D6 feature list. Disposable."
 
 # Own workspace: the spike never joins the host workspace (design D1).
