@@ -93,7 +93,7 @@ Objectif : lever les risques techniques avant d'écrire du fonctionnel.
        - Wi-Fi : étape avec scan des réseaux et choix du SSID dans la liste, plus saisie manuelle du SSID (réseau masqué).
        - Réglages découpés en rubriques (pas une seule page) : Wi-Fi/réseau, MQTT, Home Assistant, délestage, solaire, installateur, système, et une **zone développeur** (debug, heap, infos runtime). Les rubriques M2+ sont prévues dans la navigation dès la v1.
        - Penser **application** : la partie fonctionnelle (dashboard Charge) tient sur un écran fixe, sans scroll, en plein écran quand c'est utile. Réglages et historique peuvent défiler.
-       - **Retour v2** : affiner la présentation desktop ; la page Charge manque de télémétrie (temps écoulé, état de connexion du véhicule, SOC, délestage, solaire, etc.). L'UI doit pouvoir accueillir ces données au fil des milestones sans casser l'écran fixe.
+       - **Retour v2** : affiner la présentation desktop ; la page Charge manque de télémétrie (temps écoulé, temps restant, état de connexion du véhicule, SOC, délestage, solaire, etc.), **sur mobile comme sur desktop**. L'UI doit pouvoir accueillir ces données au fil des milestones sans casser l'écran fixe. Le contrôle de limite accueille aussi les limites de session (durée, SOC), voir M2-4 et M3-4.
 9. ☐ Scénarios L2 1 à 7 automatisés (addendum §4).
 10. ☐ **Suites de la revue sécurité du codec M0** (2026-12-08) :
     - commandes installateur : remplacer la feature cargo `installer` par un type `InstallerCommand` encodable uniquement avec un jeton émis par le module d'authentification (la feature ne doit jamais être activée dans le firmware avant ça) ;
@@ -118,6 +118,7 @@ Objectif : lever les risques techniques avant d'écrire du fonctionnel.
    - nouvel algorithme : régulateur PI borné, hystérésis, réserve d'export, temporisations de démarrage et d'arrêt, prise en compte de la batterie si les données existent ;
    - **comparaison** avec l'algorithme upstream sur les 14 journées PV de `divert_sim/data` (utilisées comme données uniquement).
 4. ☐ Mode **Scheduled** (plages horaires) et **Boost** (sémantique à figer : durée, et pas de contournement des contraintes dures).
+   - **Limites de session (décision propriétaire 2026-12-08)** : arrêter une charge après une durée donnée (ex. 2 h), sans matériel en plus ; une seule limite de session active ; affichage de la progression et du temps restant ; état « limite atteinte ». Limite en énergie (kWh) à évaluer dans le même change.
 5. ☐ `meter-feeder` pour les tests L2 ; scénarios 9 à 11.
 
 **Sortie M2** : tests reproductibles sur surplus variable, surcharge, données périmées et transitions de mode.
@@ -139,7 +140,8 @@ Objectif : lever les risques techniques avant d'écrire du fonctionnel.
    - republication sur `homeassistant/status` ;
    - commandes non retenues et idempotentes.
 3. ☐ **Mode combiné** sans entités dupliquées (discovery MQTT désactivée pour les entités déjà fournies par l'intégration).
-4. ☐ **Données véhicule** génériques, avec TTL et effacement au débranchement. En v1, affichage seulement : le SOC cible est une option.
+4. ☐ **Données véhicule** génériques, avec TTL et effacement au débranchement. Affichage du SOC, du SOC cible et du temps restant.
+   - **Limite de session au SOC (décision propriétaire 2026-12-08)** : arrêter la charge à un SOC cible (ex. 80 %) quand le SOC du véhicule est disponible et frais ; option désactivée avec sa raison sinon ; si la donnée devient périmée pendant la charge, comportement à définir (arrêt ou poursuite jusqu'à une borne de sécurité).
 
 ---
 
