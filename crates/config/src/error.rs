@@ -3,7 +3,7 @@
 pub enum Bounds {
     /// Inclusive numeric range, in the field's unit.
     Range { min: u64, max: u64 },
-    /// Inclusive length range, in bytes (0 = may be empty only if `min` is 0).
+    /// Inclusive length range in bytes; the field may be empty only when `min` is 0.
     Length { min: usize, max: usize },
     /// Format rule, described for the user.
     Format(&'static str),
@@ -47,7 +47,8 @@ pub enum DecodeError {
     BadCrc,
     /// The key inside the envelope is not the key the record was stored under.
     WrongKey,
-    /// Version 0 or a version this firmware has never released.
+    /// A version at or below [`SCHEMA_VERSION`](crate::SCHEMA_VERSION) that was never
+    /// released (today only 0).
     UnknownVersion(u8),
     /// A version above the highest known one (downgrade); the record is replaced by the
     /// next write of its domain, except credentials (design D4).

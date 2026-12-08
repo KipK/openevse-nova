@@ -1,15 +1,31 @@
+//! Spec "Arbitrary stored bytes" (task 2.4) and "Arbitrary datagram" (task 4.4).
+//!
+//! Raw bytes rarely get past the CRC, and random payloads rarely get past the first field,
+//! so each DTO also has its own strategy: arbitrary field values, biased towards the
+//! validity boundaries, encoded with the independent builders of `common`. Those tests
+//! count successful decodes and assert a minimum, so every validator (temporary limits,
+//! PIN records, system strings) is exercised, and compare each decode with an oracle
+//! computed from the generated fields.
 mod common;
+
+use std::cell::Cell;
 
 use common::*;
 use config::clock::{parse_reply, Refusal};
-use config::{decode, encode, Record, RecordKey, MAX_RECORD_LEN};
-use evse_core::charger::Mode;
+use config::{
+    decode, decode_credentials, decode_installer, decode_system, decode_user, encode, Record,
+    RecordKey, MAX_RECORD_LEN,
+};
+use evse_core::charger::{Mode, TemporarySetting, UserSettings};
 use proptest::prelude::*;
+use proptest::test_runner::{Config, TestRunner};
 
 const KEYS: [RecordKey; 4] = RecordKey::ALL;
+const CASES: u32 = 10_000;
+const FLOOR_S: u64 = 1_767_225_600;
 
-/// Whatever decodes must be inside every D3 range, and must re-encode to a record that
-/// decodes to the same value (so no accepted value is unrepresentable).
+/// Whatever decodes must be inside every D3 range (literal bounds, not the crate's
+/// constants), and must re-encode to the same bytes it decodes from again.
 fn assert_valid(rec: &Record) {
     match rec {
         Record::User(u) => {
@@ -17,16 +33,18 @@ fn assert_valid(rec: &Record) {
             assert!(matches!(u.mode, Mode::Normal | Mode::Off));
             if let Some(t) = u.temporary {
                 assert!((6_000..=80_000).contains(&t.limit_ma));
-                assert!(t.set_at_unix_s >= 1_767_225_600);
+                assert!(t.set_at_unix_s >= FLOOR_S);
                 let d = t.until_unix_s - t.set_at_unix_s;
                 assert!((60..=86_400).contains(&d));
             }
         }
-        Record::Installer(i) => assert!((6_000..=80_000).contains(&i.max_current_ma)),
+        Record::Installer(i) => assert!((6_000..=80_000).contains(&i.max_current_ma())),
         Record::System(s) => {
             assert!((100_000..=260_000).contains(&s.nominal_voltage_mv));
             assert!((1..=32).contains(&s.hostname.len()));
+            assert_ne!(s.hostname.as_str(), "localhost");
             assert!(s.wifi_ssid.len() <= 32);
+            assert!(s.wifi_ssid.bytes().all(|b| b >= 0x20));
             let psk = s.wifi_psk.expose();
             assert!(psk.is_empty() || (8..=63).contains(&psk.len()));
             assert!(psk.iter().all(|b| (0x20..=0x7e).contains(b)));
@@ -39,7 +57,8 @@ fn assert_valid(rec: &Record) {
     }
     let bytes = encode(rec).expect("a decoded record re-encodes");
     assert!(bytes.len() <= MAX_RECORD_LEN);
-    assert_eq!(decode(rec.key(), &bytes).as_ref(), Ok(rec));
+    let again = decode(rec.key(), &bytes).expect("a re-encoded record decodes");
+    assert_eq!(encode(&again).as_deref(), Ok(bytes.as_slice()));
 }
 
 fn check(key: RecordKey, bytes: &[u8]) {
@@ -49,35 +68,239 @@ fn check(key: RecordKey, bytes: &[u8]) {
     }
 }
 
-/// Payloads biased towards parsable shapes: random bytes rarely get past the CRC and the
-/// first varint, so mix in valid-looking prefixes.
+/// Run `cases` cases and return how many `f` counted.
+fn count_cases<S: Strategy>(strategy: S, f: impl Fn(S::Value) -> bool) -> u32 {
+    let hits = Cell::new(0u32);
+    let mut runner = TestRunner::new(Config::with_cases(CASES));
+    runner
+        .run(&strategy, |v| {
+            if f(v) {
+                hits.set(hits.get() + 1);
+            }
+            Ok(())
+        })
+        .unwrap();
+    hits.get()
+}
+
+/// Mostly near the valid range, sometimes anything.
+fn near_u32(lo: u32, hi: u32) -> impl Strategy<Value = u32> {
+    prop_oneof![9 => lo.saturating_sub(10)..=hi.saturating_add(10), 1 => any::<u32>()]
+}
+
+// ---- user ----
+
+#[derive(Clone, Debug)]
+struct UserFields {
+    mode: u32,
+    permanent_ma: u32,
+    option_tag: u8,
+    limit_ma: u32,
+    set_at_unix_s: u64,
+    until_unix_s: u64,
+}
+
+fn user_fields() -> impl Strategy<Value = UserFields> {
+    (
+        prop_oneof![9 => 0u32..=1, 1 => any::<u32>()],
+        near_u32(6_000, 80_000),
+        prop_oneof![4 => Just(0u8), 5 => Just(1u8), 1 => any::<u8>()],
+        near_u32(6_000, 80_000),
+        prop_oneof![9 => FLOOR_S - 10..FLOOR_S + 1_000_000_000, 1 => any::<u64>()],
+        prop_oneof![9 => 50u64..=86_410, 1 => any::<u64>()],
+    )
+        .prop_map(
+            |(mode, permanent_ma, option_tag, limit_ma, set_at, d)| UserFields {
+                mode,
+                permanent_ma,
+                option_tag,
+                limit_ma,
+                set_at_unix_s: set_at,
+                until_unix_s: set_at.wrapping_add(d),
+            },
+        )
+}
+
+fn user_payload(f: &UserFields) -> Vec<u8> {
+    let mut p = varint(u64::from(f.mode));
+    p.extend(varint(u64::from(f.permanent_ma)));
+    p.push(f.option_tag);
+    if f.option_tag == 1 {
+        p.extend(varint(u64::from(f.limit_ma)));
+        p.extend(varint(f.set_at_unix_s));
+        p.extend(varint(f.until_unix_s));
+    }
+    p
+}
+
+/// Independent oracle: the settings the fields stand for, if valid (design D3).
+fn user_oracle(f: &UserFields) -> Option<UserSettings> {
+    let mode = match f.mode {
+        0 => Mode::Normal,
+        1 => Mode::Off,
+        _ => return None,
+    };
+    let limit_ok = |ma: u32| (6_000..=80_000).contains(&ma);
+    if !limit_ok(f.permanent_ma) {
+        return None;
+    }
+    let temporary = match f.option_tag {
+        0 => None,
+        1 => {
+            let d = f.until_unix_s.checked_sub(f.set_at_unix_s)?;
+            let ok =
+                limit_ok(f.limit_ma) && f.set_at_unix_s >= FLOOR_S && (60..=86_400).contains(&d);
+            if !ok {
+                return None;
+            }
+            Some(TemporarySetting {
+                limit_ma: f.limit_ma,
+                set_at_unix_s: f.set_at_unix_s,
+                until_unix_s: f.until_unix_s,
+            })
+        }
+        _ => return None,
+    };
+    Some(UserSettings {
+        mode,
+        permanent_ma: f.permanent_ma,
+        temporary,
+    })
+}
+
+#[test]
+fn user_records_with_arbitrary_fields() {
+    let with_temporary = Cell::new(0u32);
+    let decoded = count_cases(user_fields(), |f| {
+        let bytes = envelope(1, 1, &user_payload(&f));
+        let got = decode_user(&bytes).ok();
+        assert_eq!(got, user_oracle(&f), "{f:?}");
+        check(RecordKey::User, &bytes);
+        if got.is_some_and(|u| u.temporary.is_some()) {
+            with_temporary.set(with_temporary.get() + 1);
+        }
+        got.is_some()
+    });
+    assert!(decoded >= 3_000, "only {decoded} user records decoded");
+    let t = with_temporary.get();
+    assert!(t >= 1_500, "only {t} user records with a temporary limit");
+    assert!(decoded < CASES, "the invalid side is exercised too");
+}
+
+// ---- installer ----
+
+#[test]
+fn installer_records_with_arbitrary_fields() {
+    let decoded = count_cases(near_u32(6_000, 80_000), |ma| {
+        let bytes = envelope(2, 1, &varint(u64::from(ma)));
+        let got = decode_installer(&bytes).ok().map(|i| i.max_current_ma());
+        let expect = (6_000..=80_000).contains(&ma).then_some(ma);
+        assert_eq!(got, expect, "{ma}");
+        check(RecordKey::Installer, &bytes);
+        got.is_some()
+    });
+    assert!(decoded >= 5_000, "only {decoded} installer records decoded");
+    assert!(decoded < CASES);
+}
+
+// ---- credentials ----
+
+#[test]
+fn credentials_records_with_arbitrary_fields() {
+    let fields = (
+        prop_oneof![9 => Just(1u8), 1 => any::<u8>()],
+        near_u32(1_000, 1_000_000),
+        any::<[u8; 16]>(),
+        any::<[u8; 32]>(),
+    );
+    let decoded = count_cases(fields, |(alg, iterations, salt, hash)| {
+        // postcard: `u8` as one raw byte, `u32` as a varint, byte arrays as raw bytes.
+        let mut p = vec![alg];
+        p.extend(varint(u64::from(iterations)));
+        p.extend(salt);
+        p.extend(hash);
+        let bytes = envelope(4, 1, &p);
+        let got = decode_credentials(&bytes).ok().map(|c| {
+            (
+                c.installer_pin.alg,
+                c.installer_pin.iterations,
+                c.installer_pin.salt,
+                c.installer_pin.hash,
+            )
+        });
+        let valid = alg == 1 && (1_000..=1_000_000).contains(&iterations);
+        assert_eq!(got, valid.then_some((alg, iterations, salt, hash)));
+        check(RecordKey::Credentials, &bytes);
+        got.is_some()
+    });
+    assert!(
+        decoded >= 5_000,
+        "only {decoded} credentials records decoded"
+    );
+    assert!(decoded < CASES);
+}
+
+// ---- system ----
+
+fn system_fields() -> impl Strategy<Value = (u32, String, String, String, String)> {
+    (
+        near_u32(100_000, 260_000),
+        prop_oneof![
+            6 => "[a-z0-9][a-z0-9-]{0,31}",
+            1 => Just("localhost".to_string()),
+            1 => "[a-zA-Z0-9.-]{0,34}",
+            1 => any::<String>(),
+        ],
+        prop_oneof![6 => "[ -~]{0,32}", 1 => "[\\x00-\\x7f]{0,33}", 1 => "\\PC{0,12}"],
+        prop_oneof![4 => Just(String::new()), 4 => "[ -~]{8,63}", 1 => "[ -~]{0,64}", 1 => "\\PC{0,20}"],
+        prop_oneof![
+            3 => Just(String::new()),
+            3 => "[a-z0-9]{1,10}(\\.[a-z0-9]{1,10}){0,3}",
+            2 => "[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}",
+            1 => "[a-z0-9.-]{0,70}",
+        ],
+    )
+}
+
+#[test]
+fn system_records_with_arbitrary_fields() {
+    let decoded = count_cases(system_fields(), |(mv, host, ssid, psk, sntp)| {
+        let bytes = envelope(3, 1, &system_payload(mv, &host, &ssid, &psk, &sntp));
+        check(RecordKey::System, &bytes);
+        let got = decode_system(&bytes);
+        if let Ok(s) = &got {
+            // What decodes is exactly what was encoded.
+            assert_eq!(
+                (
+                    s.nominal_voltage_mv,
+                    s.hostname.as_str(),
+                    s.wifi_ssid.as_str(),
+                    s.sntp_server.as_str()
+                ),
+                (mv, host.as_str(), ssid.as_str(), sntp.as_str())
+            );
+            assert_eq!(s.wifi_psk.expose(), psk.as_bytes());
+        }
+        got.is_ok()
+    });
+    assert!(decoded >= 1_000, "only {decoded} system records decoded");
+    assert!(decoded < CASES);
+}
+
+// ---- whole envelopes ----
+
+/// Any DTO payload, or raw bytes.
 fn payload() -> impl Strategy<Value = Vec<u8>> {
     prop_oneof![
         prop::collection::vec(any::<u8>(), 0..=250),
-        (
-            any::<u64>(),
-            any::<u64>(),
-            prop::collection::vec(any::<u8>(), 0..=40)
-        )
-            .prop_map(|(a, b, tail)| {
-                let mut p = varint(a % 3);
-                p.extend(varint(b % 200_000));
-                p.extend(tail);
-                p
-            }),
-        (
-            any::<u32>(),
-            "[ -~]{0,40}",
-            "[ -~]{0,40}",
-            "[ -~]{0,70}",
-            "[a-z0-9.-]{0,70}"
-        )
-            .prop_map(|(mv, h, s, p, n)| system_payload(mv % 300_000, &h, &s, &p, &n)),
+        user_fields().prop_map(|f| user_payload(&f)),
+        near_u32(6_000, 80_000).prop_map(|ma| varint(u64::from(ma))),
+        system_fields().prop_map(|(mv, h, s, p, n)| system_payload(mv, &h, &s, &p, &n)),
     ]
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(10_000))]
+    #![proptest_config(ProptestConfig::with_cases(CASES))]
 
     /// Spec "Arbitrary stored bytes", part 1: raw bytes as each key.
     #[test]
@@ -87,7 +310,7 @@ proptest! {
         }
     }
 
-    /// Part 2: envelopes with a valid CRC, any key byte, any version, arbitrary payload.
+    /// Part 2: envelopes with a valid CRC, any key byte, any version, any payload.
     #[test]
     fn scenario_arbitrary_stored_bytes_with_valid_crc(
         key_byte in prop_oneof![1u8..=4, any::<u8>()],

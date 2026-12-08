@@ -3,8 +3,10 @@
 mod common;
 
 use config::clock::{ClockStatus, ReplyOutcome, SntpClient, REQUEST_LEN};
-use config::{charger_config, decode, encode, Installer, Record, RecordKey, SystemConfig};
-use evse_core::charger::{Charger, ChargerConfig, Command, Mode, Rejected, UserSettings};
+use config::{charger_config, decode_user, encode, validate_installer_max, Record, SystemConfig};
+use evse_core::charger::{
+    Charger, ChargerConfig, Command, EventKind, Mode, Rejected, UserSettings, Warning,
+};
 
 const BUILD: u64 = 1_767_225_600;
 const NONCE: [u8; 8] = [9, 8, 7, 6, 5, 4, 3, 2];
@@ -34,7 +36,7 @@ fn client() -> SntpClient {
 }
 
 fn sync(c: &mut SntpClient, ch: &mut Charger, now_ms: u64, unix_s: u64) -> ReplyOutcome {
-    c.poll_query(now_ms, NONCE).expect("a query is due");
+    c.start_query(now_ms, NONCE).expect("a query is due");
     let out = c.on_reply(now_ms, &reply(unix_s));
     if let ReplyOutcome::Accepted { unix_s, .. } = out {
         ch.set_wall_clock(now_ms, unix_s);
@@ -43,19 +45,21 @@ fn sync(c: &mut SntpClient, ch: &mut Charger, now_ms: u64, unix_s: u64) -> Reply
 }
 
 #[test]
-fn scenario_stored_limit_above_the_installer_maximum_is_clamped_by_the_charger() {
+fn scenario_stored_limit_above_the_installer_maximum() {
     let rec = encode(&Record::User(normal(40_000))).unwrap();
-    let Ok(Record::User(stored)) = decode(RecordKey::User, &rec) else {
-        panic!("a limit above the installer maximum must stay readable")
-    };
-    let cfg = charger_config(
-        &Installer {
-            max_current_ma: 32_000,
-        },
-        &SystemConfig::fail_safe([0; 3]),
-    );
-    let ch = Charger::new(cfg, stored);
+    let stored = decode_user(&rec).expect("a limit above the installer maximum stays readable");
+    assert_eq!(stored.permanent_ma, 40_000);
+    let installer = validate_installer_max(32_000).unwrap();
+    let cfg = charger_config(Some(&installer), &SystemConfig::fail_safe([0; 3]));
+    let mut ch = Charger::new(cfg, stored);
+    ch.handle_tick(0);
     assert_eq!(ch.settings().permanent_ma, 32_000);
+    assert_eq!(ch.state(0).user_limit_ma, 32_000);
+    let mut clamped = false;
+    while let Some(e) = ch.poll_event() {
+        clamped |= e.kind == EventKind::Warning(Warning::SettingsClamped);
+    }
+    assert!(clamped, "the clamp raises a warning");
 }
 
 #[test]

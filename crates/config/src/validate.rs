@@ -3,13 +3,17 @@
 //! are not made here: the charger clamps (review item 4).
 use core::ops::RangeInclusive;
 
-use evse_core::charger::{Mode, UserSettings, MIN_LIMIT_MA, TEMPORARY_MAX_S, TEMPORARY_MIN_S};
+use evse_core::charger::{UserSettings, MIN_LIMIT_MA, TEMPORARY_MAX_S, TEMPORARY_MIN_S};
 
 use crate::error::FieldError;
 use crate::record::{Installer, PinRecord, SystemConfig};
 use crate::secret::Secret;
 
 pub const INSTALLER_MAX_MA_RANGE: RangeInclusive<u32> = MIN_LIMIT_MA..=80_000;
+/// Absolute range of a stored user limit. Equal to the installer range today, kept separate
+/// so the two cannot drift silently: the charger, not the record, bounds a user limit to
+/// the installer maximum (review item 4).
+pub const USER_LIMIT_MA_RANGE: RangeInclusive<u32> = MIN_LIMIT_MA..=80_000;
 pub const VOLTAGE_MV_RANGE: RangeInclusive<u32> = 100_000..=260_000;
 /// 2026-01-01T00:00:00Z: no stored or sampled time may precede it.
 pub const BUILD_FLOOR_UNIX_S: u64 = 1_767_225_600;
@@ -38,13 +42,11 @@ pub fn validate_nominal_voltage(nominal_voltage_mv: u32) -> Result<u32, FieldErr
     Ok(nominal_voltage_mv)
 }
 
-/// Mode is always valid; limits use the J1772 minimum and the installer ceiling as
-/// absolute bounds.
+/// Every mode is valid; limits use [`USER_LIMIT_MA_RANGE`] as absolute bounds.
 pub fn validate_user(s: &UserSettings) -> Result<(), FieldError> {
-    let _: Mode = s.mode;
-    range_u32("permanent_ma", s.permanent_ma, &INSTALLER_MAX_MA_RANGE)?;
+    range_u32("permanent_ma", s.permanent_ma, &USER_LIMIT_MA_RANGE)?;
     if let Some(t) = s.temporary {
-        range_u32("temporary_limit_ma", t.limit_ma, &INSTALLER_MAX_MA_RANGE)?;
+        range_u32("temporary_limit_ma", t.limit_ma, &USER_LIMIT_MA_RANGE)?;
         if t.set_at_unix_s < BUILD_FLOOR_UNIX_S {
             return Err(FieldError::range(
                 "temporary_set_at_unix_s",
@@ -86,12 +88,17 @@ pub struct SystemInput<'a> {
     pub sntp_server: &'a str,
 }
 
+/// Known limits, by design:
+/// - the SSID is a `&str`, so an SSID that is not valid UTF-8 cannot be configured; it
+///   must not contain U+0000..=U+001F, because a NUL truncates it in the C ESP-IDF APIs;
+/// - the PSK is a passphrase of 8..=63 printable ASCII characters: a raw 64-hex-digit PMK
+///   is refused;
+/// - the hostname `localhost` is reserved: the API's Host/Origin allow-list includes
+///   `<hostname>`.
 pub fn validate_system(i: &SystemInput<'_>) -> Result<SystemConfig, FieldError> {
     validate_nominal_voltage(i.nominal_voltage_mv)?;
     check_hostname(i.hostname)?;
-    if i.wifi_ssid.len() > 32 {
-        return Err(FieldError::length("wifi_ssid", 0, 32));
-    }
+    check_ssid(i.wifi_ssid)?;
     check_psk(i.wifi_psk)?;
     check_sntp_server(i.sntp_server)?;
     // Lengths were checked above, so the conversions cannot fail.
@@ -126,6 +133,9 @@ fn check_hostname(h: &str) -> Result<(), FieldError> {
     if h.is_empty() || h.len() > 32 {
         return Err(FieldError::length("hostname", 1, 32));
     }
+    if h == "localhost" {
+        return Err(FieldError::format("hostname", "localhost is reserved"));
+    }
     if is_label(h, true) {
         Ok(())
     } else {
@@ -134,6 +144,16 @@ fn check_hostname(h: &str) -> Result<(), FieldError> {
             "lowercase letters, digits and '-', no leading or trailing '-', no dots",
         ))
     }
+}
+
+fn check_ssid(s: &str) -> Result<(), FieldError> {
+    if s.len() > 32 {
+        return Err(FieldError::length("wifi_ssid", 0, 32));
+    }
+    if s.bytes().any(|c| c < 0x20) {
+        return Err(FieldError::format("wifi_ssid", "no control characters"));
+    }
+    Ok(())
 }
 
 fn check_psk(p: &str) -> Result<(), FieldError> {

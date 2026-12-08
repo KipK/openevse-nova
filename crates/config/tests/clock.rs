@@ -47,7 +47,7 @@ fn scenario_spoofed_reply() {
     let mut c = SntpClient::new(BUILD);
     c.set_server_configured(0, true);
     c.network_up(0);
-    c.poll_query(0, NONCE).unwrap();
+    c.start_query(0, NONCE).unwrap();
     assert_eq!(
         c.on_reply(10, &reply(BUILD + 5, other)),
         ReplyOutcome::Refused(Refusal::NonceMismatch)
@@ -71,7 +71,7 @@ fn scenario_kiss_o_death() {
     let mut c = SntpClient::new(BUILD);
     c.set_server_configured(0, true);
     c.network_up(0);
-    c.poll_query(0, NONCE).unwrap();
+    c.start_query(0, NONCE).unwrap();
     assert_eq!(c.next_deadline_ms(), Some(30_000));
     assert_eq!(
         c.on_reply(100, &r),
@@ -79,7 +79,46 @@ fn scenario_kiss_o_death() {
     );
     assert_eq!(c.status(100), ClockStatus::Unset);
     assert!(c.next_deadline_ms().unwrap() >= 100 + 3_600_000);
-    assert!(c.poll_query(30_000, NONCE).is_none());
+    assert!(c.start_query(30_000, NONCE).is_none());
+}
+
+/// Regression (review item 1): a network flap or a server toggle used to reschedule a
+/// query at once and reset the backoff, bypassing the 3600 s kiss-o'-death wait.
+#[test]
+fn kiss_o_death_wait_survives_a_network_flap_and_a_server_toggle() {
+    let mut kod = reply(BUILD + 5, NONCE);
+    kod[1] = 0;
+    let mut c = SntpClient::new(BUILD);
+    c.set_server_configured(0, true);
+    c.network_up(0);
+    c.start_query(0, NONCE).unwrap();
+    c.on_reply(100, &kod);
+    let wait_end = 100 + 3_600_000;
+    c.network_down();
+    c.network_up(1_000);
+    c.set_server_configured(2_000, false);
+    c.set_server_configured(3_000, true);
+    c.network_down();
+    c.network_up(4_000);
+    for now in (4_000..wait_end).step_by(10_000) {
+        assert!(!c.query_due(now), "query due at {now} ms, inside the wait");
+        assert!(c.start_query(now, NONCE).is_none());
+    }
+    assert!(!c.query_due(wait_end - 1));
+    assert!(c.query_due(wait_end));
+    assert!(c.start_query(wait_end, NONCE).is_some());
+}
+
+#[test]
+fn no_query_is_started_when_none_is_due() {
+    let mut c = SntpClient::new(BUILD);
+    c.set_server_configured(0, true);
+    c.network_up(0);
+    assert!(c.query_due(0));
+    c.start_query(0, NONCE).unwrap();
+    assert!(!c.query_due(29_999));
+    assert!(c.start_query(29_999, NONCE).is_none());
+    assert!(c.query_due(30_000));
 }
 
 #[test]
@@ -89,7 +128,7 @@ fn a_kiss_o_death_with_a_wrong_nonce_cannot_delay_the_client() {
     let mut c = SntpClient::new(BUILD);
     c.set_server_configured(0, true);
     c.network_up(0);
-    c.poll_query(0, NONCE).unwrap();
+    c.start_query(0, NONCE).unwrap();
     c.on_reply(100, &r);
     assert_eq!(c.next_deadline_ms(), Some(30_000));
 }
@@ -183,7 +222,7 @@ fn scenario_time_in_1970() {
     let mut c = SntpClient::new(BUILD);
     c.set_server_configured(0, true);
     c.network_up(0);
-    c.poll_query(0, NONCE).unwrap();
+    c.start_query(0, NONCE).unwrap();
     assert_eq!(
         c.on_reply(10, &r),
         ReplyOutcome::Refused(Refusal::Implausible)
@@ -214,7 +253,7 @@ fn scenario_server_unreachable() {
     let mut sent = Vec::new();
     let mut now = 0;
     while sent.len() < 8 {
-        if c.poll_query(now, NONCE).is_some() {
+        if c.start_query(now, NONCE).is_some() {
             sent.push(now / 1000);
         }
         now = c.next_deadline_ms().unwrap();
@@ -228,14 +267,14 @@ fn empty_server_disables_queries() {
     let mut c = SntpClient::new(BUILD);
     c.network_up(0);
     assert_eq!(c.next_deadline_ms(), None);
-    assert!(c.poll_query(0, NONCE).is_none());
+    assert!(c.start_query(0, NONCE).is_none());
     c.set_server_configured(5, true);
-    assert!(c.poll_query(5, NONCE).is_some());
+    assert!(c.start_query(5, NONCE).is_some());
     c.set_server_configured(6, false);
-    assert!(c.poll_query(10_000_000, NONCE).is_none());
+    assert!(c.start_query(10_000_000, NONCE).is_none());
     c.set_server_configured(7, true);
     c.network_down();
-    assert!(c.poll_query(10_000_000, NONCE).is_none());
+    assert!(c.start_query(10_000_000, NONCE).is_none());
 }
 
 #[test]
@@ -244,7 +283,7 @@ fn scenario_first_valid_reply() {
     c.set_server_configured(0, true);
     c.network_up(0);
     assert_eq!(c.status(0), ClockStatus::Unset);
-    c.poll_query(0, NONCE).unwrap();
+    c.start_query(0, NONCE).unwrap();
     let out = c.on_reply(40, &reply(BUILD + 100, NONCE));
     assert_eq!(
         out,
@@ -274,10 +313,10 @@ fn failed_refresh_retries_with_the_short_backoff() {
     let mut c = SntpClient::new(BUILD);
     c.set_server_configured(0, true);
     c.network_up(0);
-    c.poll_query(0, NONCE).unwrap();
+    c.start_query(0, NONCE).unwrap();
     c.on_reply(10, &reply(BUILD, NONCE));
     let t = 10 + 3_600_000;
-    assert!(c.poll_query(t, NONCE).is_some());
+    assert!(c.start_query(t, NONCE).is_some());
     assert_eq!(c.next_deadline_ms(), Some(t + 30_000));
     assert!(matches!(c.status(t), ClockStatus::Synced { .. }));
 }
@@ -289,12 +328,12 @@ fn scenario_clock_steps_forward_clock_side() {
     let mut c = SntpClient::new(BUILD);
     c.set_server_configured(0, true);
     c.network_up(0);
-    c.poll_query(0, NONCE).unwrap();
+    c.start_query(0, NONCE).unwrap();
     c.on_reply(0, &reply(BUILD, NONCE));
     assert!(!c.jump_warning());
     // 3600 s later the server says +1800 s more than the running clock expects.
     let now = 3_600_000;
-    c.poll_query(now, NONCE).unwrap();
+    c.start_query(now, NONCE).unwrap();
     let out = c.on_reply(now, &reply(BUILD + 3_600 + 1_800, NONCE));
     assert_eq!(
         out,
@@ -307,7 +346,7 @@ fn scenario_clock_steps_forward_clock_side() {
     assert_eq!(c.jump_count(), 1);
     // A small step does not raise it, and clears the warning.
     let now2 = now + 3_600_000;
-    c.poll_query(now2, NONCE).unwrap();
+    c.start_query(now2, NONCE).unwrap();
     let out = c.on_reply(now2, &reply(BUILD + 5_400 + 3_600 + 59, NONCE));
     assert!(matches!(out, ReplyOutcome::Accepted { jump_s: None, .. }));
     assert!(!c.jump_warning());
@@ -319,9 +358,9 @@ fn a_backward_step_is_reported_too() {
     let mut c = SntpClient::new(BUILD);
     c.set_server_configured(0, true);
     c.network_up(0);
-    c.poll_query(0, NONCE).unwrap();
+    c.start_query(0, NONCE).unwrap();
     c.on_reply(0, &reply(BUILD + 1_000, NONCE));
-    c.poll_query(3_600_000, NONCE).unwrap();
+    c.start_query(3_600_000, NONCE).unwrap();
     let out = c.on_reply(3_600_000, &reply(BUILD + 1_000, NONCE));
     assert_eq!(
         out,

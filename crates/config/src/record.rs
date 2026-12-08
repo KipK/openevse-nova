@@ -50,9 +50,17 @@ impl RecordKey {
     }
 }
 
+/// A validated installer maximum. Built only by [`validate_installer_max`] (directly or
+/// through a decoder), so no unvalidated value reaches a `ChargerConfig`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Installer {
-    pub max_current_ma: u32,
+    pub(crate) max_current_ma: u32,
+}
+
+impl Installer {
+    pub fn max_current_ma(&self) -> u32 {
+        self.max_current_ma
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -122,8 +130,9 @@ impl From<&SystemConfig> for SystemView {
     }
 }
 
-/// Salted installer PIN hash, produced and checked by `m1-api-v1`.
-#[derive(Clone, PartialEq, Eq)]
+/// Salted installer PIN hash, produced and checked by `m1-api-v1`. No `PartialEq`:
+/// comparing a hash must use a constant-time compare, which belongs to the API crate.
+#[derive(Clone)]
 pub struct PinRecord {
     pub alg: u8,
     pub iterations: u32,
@@ -142,13 +151,13 @@ impl fmt::Debug for PinRecord {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Credentials {
     pub installer_pin: PinRecord,
 }
 
 /// A decoded, valid record.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum Record {
     User(UserSettings),
     Installer(Installer),
@@ -169,8 +178,10 @@ impl Record {
 
 /// `ChargerConfig` from the stored records: the heartbeat and every other link setting
 /// stay at their defaults (design D3, review item 5); only the voltage comes from `system`.
-pub fn charger_config(installer: &Installer, system: &SystemConfig) -> ChargerConfig {
-    let mut cfg = ChargerConfig::new(installer.max_current_ma);
+/// `None` (no readable installer record) gives the fail-safe 0 mA, which closes the gate
+/// "installer configuration invalid" (design D4).
+pub fn charger_config(installer: Option<&Installer>, system: &SystemConfig) -> ChargerConfig {
+    let mut cfg = ChargerConfig::new(installer.map_or(0, Installer::max_current_ma));
     cfg.link.voltage_mv = system.nominal_voltage_mv;
     cfg
 }
@@ -227,8 +238,9 @@ fn to_payload<T: serde::Serialize>(v: &T, buf: &mut [u8]) -> Result<usize, Field
         .map_err(|_| FieldError::format("record", "does not fit in 256 bytes"))
 }
 
-/// Total over arbitrary bytes: never panics. `key` is the key the bytes were stored under.
-pub fn decode(key: RecordKey, bytes: &[u8]) -> Result<Record, DecodeError> {
+/// Check the envelope stored under `key`: length, CRC, key and version. Returns the
+/// version and the payload. Total over arbitrary bytes.
+fn open(key: RecordKey, bytes: &[u8]) -> Result<(u8, &[u8]), DecodeError> {
     if bytes.len() < HEADER_LEN + CRC_LEN {
         return Err(DecodeError::TooShort);
     }
@@ -236,18 +248,90 @@ pub fn decode(key: RecordKey, bytes: &[u8]) -> Result<Record, DecodeError> {
         return Err(DecodeError::TooLong);
     }
     let (body, crc_bytes) = bytes.split_at(bytes.len() - CRC_LEN);
-    let stored = u32::from_le_bytes([crc_bytes[0], crc_bytes[1], crc_bytes[2], crc_bytes[3]]);
+    let stored = crc_bytes
+        .try_into()
+        .map(u32::from_le_bytes)
+        .map_err(|_| DecodeError::TooShort)?;
     if crc32(body) != stored {
         return Err(DecodeError::BadCrc);
     }
-    if body[0] != key as u8 {
+    let [stored_key, version, payload @ ..] = body else {
+        return Err(DecodeError::TooShort);
+    };
+    if *stored_key != key as u8 {
         return Err(DecodeError::WrongKey);
     }
-    let payload = &body[HEADER_LEN..];
-    match body[1] {
-        SCHEMA_VERSION => decode_v1(key, payload),
+    match *version {
         0 => Err(DecodeError::UnknownVersion(0)),
-        v => Err(DecodeError::NewerVersion(v)),
+        v if v > SCHEMA_VERSION => Err(DecodeError::NewerVersion(v)),
+        v => Ok((v, payload)),
+    }
+}
+
+/// Total over arbitrary bytes: never panics. `key` is the key the bytes were stored under.
+/// Kept for fuzzing and generic code; prefer the typed decoders.
+pub fn decode(key: RecordKey, bytes: &[u8]) -> Result<Record, DecodeError> {
+    match key {
+        RecordKey::User => decode_user(bytes).map(Record::User),
+        RecordKey::Installer => decode_installer(bytes).map(Record::Installer),
+        RecordKey::System => decode_system(bytes).map(Record::System),
+        RecordKey::Credentials => decode_credentials(bytes).map(Record::Credentials),
+    }
+}
+
+/// The user record. One arm per released version (design D5).
+pub fn decode_user(bytes: &[u8]) -> Result<UserSettings, DecodeError> {
+    match open(RecordKey::User, bytes)? {
+        (1, payload) => {
+            let u = user_from_dto(parse::<UserV1>(payload)?);
+            validate_user(&u).map_err(DecodeError::Invalid)?;
+            Ok(u)
+        }
+        (v, _) => Err(DecodeError::UnknownVersion(v)),
+    }
+}
+
+pub fn decode_installer(bytes: &[u8]) -> Result<Installer, DecodeError> {
+    match open(RecordKey::Installer, bytes)? {
+        (1, payload) => {
+            let d = parse::<InstallerV1>(payload)?;
+            validate_installer_max(d.max_current_ma).map_err(DecodeError::Invalid)
+        }
+        (v, _) => Err(DecodeError::UnknownVersion(v)),
+    }
+}
+
+pub fn decode_system(bytes: &[u8]) -> Result<SystemConfig, DecodeError> {
+    match open(RecordKey::System, bytes)? {
+        (1, payload) => {
+            let d = parse::<SystemV1>(payload)?;
+            validate_system(&SystemInput {
+                nominal_voltage_mv: d.nominal_voltage_mv,
+                hostname: &d.hostname,
+                wifi_ssid: &d.wifi_ssid,
+                wifi_psk: &d.wifi_psk,
+                sntp_server: &d.sntp_server,
+            })
+            .map_err(DecodeError::Invalid)
+        }
+        (v, _) => Err(DecodeError::UnknownVersion(v)),
+    }
+}
+
+pub fn decode_credentials(bytes: &[u8]) -> Result<Credentials, DecodeError> {
+    match open(RecordKey::Credentials, bytes)? {
+        (1, payload) => {
+            let d = parse::<CredentialsV1>(payload)?;
+            let pin = PinRecord {
+                alg: d.alg,
+                iterations: d.iterations,
+                salt: d.salt,
+                hash: d.hash,
+            };
+            validate_pin_record(&pin).map_err(DecodeError::Invalid)?;
+            Ok(Credentials { installer_pin: pin })
+        }
+        (v, _) => Err(DecodeError::UnknownVersion(v)),
     }
 }
 
@@ -257,46 +341,6 @@ fn parse<'a, T: serde::Deserialize<'a>>(payload: &'a [u8]) -> Result<T, DecodeEr
         Ok(v)
     } else {
         Err(DecodeError::Payload)
-    }
-}
-
-fn decode_v1(key: RecordKey, payload: &[u8]) -> Result<Record, DecodeError> {
-    let invalid = DecodeError::Invalid;
-    match key {
-        RecordKey::User => {
-            let u = user_from_dto(parse::<UserV1>(payload)?);
-            validate_user(&u).map_err(invalid)?;
-            Ok(Record::User(u))
-        }
-        RecordKey::Installer => {
-            let d = parse::<InstallerV1>(payload)?;
-            validate_installer_max(d.max_current_ma)
-                .map(Record::Installer)
-                .map_err(invalid)
-        }
-        RecordKey::System => {
-            let d = parse::<SystemV1>(payload)?;
-            validate_system(&SystemInput {
-                nominal_voltage_mv: d.nominal_voltage_mv,
-                hostname: &d.hostname,
-                wifi_ssid: &d.wifi_ssid,
-                wifi_psk: &d.wifi_psk,
-                sntp_server: &d.sntp_server,
-            })
-            .map(Record::System)
-            .map_err(invalid)
-        }
-        RecordKey::Credentials => {
-            let d = parse::<CredentialsV1>(payload)?;
-            let pin = PinRecord {
-                alg: d.alg,
-                iterations: d.iterations,
-                salt: d.salt,
-                hash: d.hash,
-            };
-            validate_pin_record(&pin).map_err(invalid)?;
-            Ok(Record::Credentials(Credentials { installer_pin: pin }))
-        }
     }
 }
 

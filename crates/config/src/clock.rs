@@ -141,14 +141,18 @@ pub enum ReplyOutcome {
     Refused(Refusal),
 }
 
-/// Sans-IO SNTP schedule. One request is outstanding at a time; the runtime sends what
-/// [`SntpClient::poll_query`] returns and feeds datagrams to [`SntpClient::on_reply`].
+/// Sans-IO SNTP schedule. One request is outstanding at a time. When
+/// [`SntpClient::query_due`] holds, the runtime draws a fresh nonce, sends what
+/// [`SntpClient::start_query`] returns and feeds datagrams to [`SntpClient::on_reply`].
 #[derive(Debug)]
 pub struct SntpClient {
     build_unix_s: u64,
     server_set: bool,
     net_up: bool,
     next_query_ms: Option<u64>,
+    /// No query before this time: set by a kiss-o'-death and kept across network and
+    /// server changes, so a Wi-Fi flap cannot shorten the wait (spec "Kiss-o'-death").
+    kiss_until_ms: u64,
     backoff_ms: u64,
     pending: Option<([u8; 8], u64)>,
     /// (monotonic ms, unix ms) of the last accepted sample.
@@ -166,6 +170,7 @@ impl SntpClient {
             server_set: false,
             net_up: false,
             next_query_ms: None,
+            kiss_until_ms: 0,
             backoff_ms: FIRST_RETRY_MS,
             pending: None,
             anchor: None,
@@ -201,12 +206,19 @@ impl SntpClient {
     fn reschedule(&mut self, now_ms: u64) {
         self.pending = None;
         self.backoff_ms = FIRST_RETRY_MS;
-        self.next_query_ms = (self.server_set && self.net_up).then_some(now_ms);
+        self.next_query_ms =
+            (self.server_set && self.net_up).then_some(now_ms.max(self.kiss_until_ms));
     }
 
-    /// The request to send now, if one is due. `nonce` must be fresh random bytes.
-    pub fn poll_query(&mut self, now_ms: u64, nonce: [u8; 8]) -> Option<[u8; REQUEST_LEN]> {
-        if self.next_query_ms? > now_ms {
+    /// Whether a query is due: check before drawing a nonce.
+    pub fn query_due(&self, now_ms: u64) -> bool {
+        self.next_query_ms.is_some_and(|t| t <= now_ms)
+    }
+
+    /// The request to send now, or `None` if no query is due. `nonce` must be fresh
+    /// random bytes.
+    pub fn start_query(&mut self, now_ms: u64, nonce: [u8; 8]) -> Option<[u8; REQUEST_LEN]> {
+        if !self.query_due(now_ms) {
             return None;
         }
         self.pending = Some((nonce, now_ms));
@@ -221,19 +233,22 @@ impl SntpClient {
 
     pub fn on_reply(&mut self, now_ms: u64, datagram: &[u8]) -> ReplyOutcome {
         let Some((nonce, sent_ms)) = self.pending else {
-            self.ignored += 1;
+            self.ignored = self.ignored.saturating_add(1);
             return ReplyOutcome::Refused(Refusal::Unsolicited);
         };
         match parse_reply(datagram, nonce, sent_ms, now_ms, self.build_unix_s) {
             Ok(sample) => self.accept(now_ms, sample),
             Err(r) => {
-                self.ignored += 1;
+                self.ignored = self.ignored.saturating_add(1);
                 match r {
-                    Refusal::Implausible => self.implausible += 1,
+                    Refusal::Implausible => self.implausible = self.implausible.saturating_add(1),
                     Refusal::KissODeath => {
                         self.pending = None;
-                        let wait = now_ms.saturating_add(KISS_WAIT_MS);
-                        self.next_query_ms = Some(self.next_query_ms.map_or(wait, |n| n.max(wait)));
+                        self.kiss_until_ms = now_ms.saturating_add(KISS_WAIT_MS);
+                        self.next_query_ms = Some(
+                            self.next_query_ms
+                                .map_or(self.kiss_until_ms, |n| n.max(self.kiss_until_ms)),
+                        );
                     }
                     _ => {}
                 }
@@ -251,7 +266,7 @@ impl SntpClient {
         });
         self.jump_warning = jump_s.is_some();
         if jump_s.is_some() {
-            self.jumps += 1;
+            self.jumps = self.jumps.saturating_add(1);
         }
         self.anchor = Some((now_ms, sample.unix_ms));
         self.pending = None;

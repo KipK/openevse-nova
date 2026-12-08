@@ -2,8 +2,9 @@ mod common;
 
 use common::*;
 use config::{
-    charger_config, decode, encode, Bounds, Credentials, DecodeError, FieldError, Installer,
-    PinRecord, Record, RecordKey, Secret, SystemConfig, SystemInput, SystemView,
+    charger_config, decode, decode_credentials, decode_installer, decode_system, decode_user,
+    encode, validate_installer_max, Bounds, Credentials, DecodeError, FieldError, PinRecord,
+    Record, RecordKey, Secret, SystemConfig, SystemInput, SystemView,
 };
 use evse_core::charger::{Mode, TemporarySetting, UserSettings};
 
@@ -34,20 +35,22 @@ fn pin() -> PinRecord {
     }
 }
 
+/// Field-wise comparison for tests only: `PinRecord` has no `PartialEq` on purpose.
+fn pin_fields(p: &PinRecord) -> (u8, u32, [u8; 16], [u8; 32]) {
+    (p.alg, p.iterations, p.salt, p.hash)
+}
+
 // ---- 2.1 envelope, golden records ----
 
 #[test]
 fn scenario_released_version_decodes() {
     let bytes = golden("user_v1_off_12000.bin");
-    assert_eq!(
-        decode(RecordKey::User, &bytes),
-        Ok(Record::User(user(Mode::Off, 12_000)))
-    );
+    assert_eq!(decode_user(&bytes), Ok(user(Mode::Off, 12_000)));
 
-    let t = decode(RecordKey::User, &golden("user_v1_temporary.bin")).unwrap();
+    let t = decode_user(&golden("user_v1_temporary.bin")).unwrap();
     assert_eq!(
         t,
-        Record::User(UserSettings {
+        UserSettings {
             mode: Mode::Normal,
             permanent_ma: 16_000,
             temporary: Some(TemporarySetting {
@@ -55,28 +58,20 @@ fn scenario_released_version_decodes() {
                 set_at_unix_s: 1_767_225_600,
                 until_unix_s: 1_767_229_200,
             }),
-        })
+        }
     );
     assert_eq!(
-        decode(RecordKey::Installer, &golden("installer_v1_32000.bin")),
-        Ok(Record::Installer(Installer {
-            max_current_ma: 32_000
-        }))
+        decode_installer(&golden("installer_v1_32000.bin")).map(|i| i.max_current_ma()),
+        Ok(32_000)
     );
-    let Ok(Record::System(s)) = decode(RecordKey::System, &golden("system_v1.bin")) else {
-        panic!("system golden unreadable")
-    };
+    let s = decode_system(&golden("system_v1.bin")).expect("system golden readable");
     assert_eq!(s.nominal_voltage_mv, 230_000);
     assert_eq!(s.hostname.as_str(), "nova-a1b2c3");
     assert_eq!(s.wifi_ssid.as_str(), "HomeNet");
     assert_eq!(s.wifi_psk.expose(), b"correct horse");
     assert_eq!(s.sntp_server.as_str(), "pool.ntp.org");
-    assert_eq!(
-        decode(RecordKey::Credentials, &golden("credentials_v1.bin")),
-        Ok(Record::Credentials(Credentials {
-            installer_pin: pin()
-        }))
-    );
+    let c = decode_credentials(&golden("credentials_v1.bin")).expect("credentials golden");
+    assert_eq!(pin_fields(&c.installer_pin), pin_fields(&pin()));
 }
 
 #[test]
@@ -96,8 +91,9 @@ fn golden_records_are_the_current_encoding() {
     }
 }
 
+/// Codec half of spec "Corrupted byte"; the warning is checked through the manager.
 #[test]
-fn scenario_corrupted_byte() {
+fn codec_corrupted_byte() {
     let good = golden("installer_v1_32000.bin");
     for i in 0..good.len() {
         for bit in [0x01u8, 0x80] {
@@ -108,29 +104,31 @@ fn scenario_corrupted_byte() {
     }
     let mut bad = good.clone();
     bad[3] ^= 0x10;
-    assert_eq!(decode(RecordKey::Installer, &bad), Err(DecodeError::BadCrc));
+    assert_eq!(decode_installer(&bad).err(), Some(DecodeError::BadCrc));
 }
 
+/// Codec half of spec "Record from a newer firmware"; the replacement is checked through
+/// the manager.
 #[test]
-fn scenario_record_from_a_newer_firmware() {
+fn codec_record_from_a_newer_firmware() {
     let mut payload = varint(1);
     payload.extend(varint(12_000));
     payload.push(0);
     let newer = envelope(RecordKey::User as u8, 2, &payload);
     assert_eq!(
-        decode(RecordKey::User, &newer),
-        Err(DecodeError::NewerVersion(2))
+        decode_user(&newer).err(),
+        Some(DecodeError::NewerVersion(2))
     );
     assert_eq!(
-        decode(RecordKey::User, &envelope(1, 0, &payload)),
-        Err(DecodeError::UnknownVersion(0))
+        decode_user(&envelope(1, 0, &payload)).err(),
+        Some(DecodeError::UnknownVersion(0))
     );
 }
 
 #[test]
 fn record_under_the_wrong_key_is_unreadable() {
     let bytes = golden("installer_v1_32000.bin");
-    assert_eq!(decode(RecordKey::User, &bytes), Err(DecodeError::WrongKey));
+    assert_eq!(decode_user(&bytes).err(), Some(DecodeError::WrongKey));
 }
 
 #[test]
@@ -138,28 +136,23 @@ fn trailing_payload_bytes_are_unreadable() {
     let mut p = varint(32_000);
     p.push(0);
     assert_eq!(
-        decode(RecordKey::Installer, &envelope(2, 1, &p)),
-        Err(DecodeError::Payload)
+        decode_installer(&envelope(2, 1, &p)).err(),
+        Some(DecodeError::Payload)
     );
 }
 
 #[test]
 fn short_and_long_inputs() {
-    assert_eq!(decode(RecordKey::User, &[]), Err(DecodeError::TooShort));
-    assert_eq!(decode(RecordKey::User, &[0; 5]), Err(DecodeError::TooShort));
-    assert_eq!(
-        decode(RecordKey::User, &[0; 257]),
-        Err(DecodeError::TooLong)
-    );
+    assert_eq!(decode_user(&[]).err(), Some(DecodeError::TooShort));
+    assert_eq!(decode_user(&[0; 5]).err(), Some(DecodeError::TooShort));
+    assert_eq!(decode_user(&[0; 257]).err(), Some(DecodeError::TooLong));
 }
 
 #[test]
 fn encode_decode_round_trip() {
     let recs = [
         Record::User(user(Mode::Normal, 6_000)),
-        Record::Installer(Installer {
-            max_current_ma: 80_000,
-        }),
+        Record::Installer(validate_installer_max(80_000).unwrap()),
         Record::System(config::validate_system(&sys_input()).unwrap()),
         Record::Credentials(Credentials {
             installer_pin: pin(),
@@ -167,33 +160,40 @@ fn encode_decode_round_trip() {
     ];
     for r in recs {
         let bytes = encode(&r).unwrap();
-        assert_eq!(decode(r.key(), &bytes), Ok(r));
+        let back = decode(r.key(), &bytes).unwrap();
+        assert_eq!(format!("{back:?}"), format!("{r:?}"));
+        assert_eq!(encode(&back).unwrap(), bytes);
     }
+    let Ok(Record::Credentials(c)) = decode(
+        RecordKey::Credentials,
+        &encode(&Record::Credentials(Credentials {
+            installer_pin: pin(),
+        }))
+        .unwrap(),
+    ) else {
+        panic!("credentials round trip")
+    };
+    assert_eq!(pin_fields(&c.installer_pin), pin_fields(&pin()));
 }
 
+/// Codec half of spec "Stored limit above the installer maximum": the record stays
+/// readable. The clamp is asserted through the manager and a `Charger` (tests/charger.rs).
 #[test]
-fn scenario_stored_limit_above_the_installer_maximum() {
-    let bytes = encode(&Record::User(user(Mode::Normal, 40_000))).unwrap();
+fn codec_user_limit_above_the_installer_maximum_stays_readable() {
+    let mut p = varint(0); // Normal
+    p.extend(varint(40_000));
+    p.push(0); // no temporary
     assert_eq!(
-        decode(RecordKey::User, &bytes),
-        Ok(Record::User(user(Mode::Normal, 40_000)))
+        decode_user(&envelope(1, 1, &p)),
+        Ok(user(Mode::Normal, 40_000))
     );
-    // The charger clamps against the installer maximum; the record only has to stay readable.
-    let installer = config::validate_installer_max(32_000).unwrap();
-    let cfg = charger_config(&installer, &SystemConfig::fail_safe([0; 3]));
-    assert_eq!(cfg.installer_max_ma, 32_000);
 }
 
 #[test]
 fn charger_config_takes_voltage_and_keeps_link_defaults() {
     let mut s = SystemConfig::fail_safe([1, 2, 3]);
     s.nominal_voltage_mv = 240_000;
-    let cfg = charger_config(
-        &Installer {
-            max_current_ma: 16_000,
-        },
-        &s,
-    );
+    let cfg = charger_config(Some(&validate_installer_max(16_000).unwrap()), &s);
     assert_eq!(cfg.link.voltage_mv, 240_000);
     let expect = rapi::link::LinkConfig {
         voltage_mv: 240_000,
@@ -201,6 +201,8 @@ fn charger_config_takes_voltage_and_keeps_link_defaults() {
     };
     assert_eq!(cfg.link, expect);
     assert_eq!(s.hostname.as_str(), "nova-010203");
+    // No readable installer record: the fail-safe 0 mA (design D4).
+    assert_eq!(charger_config(None, &s).installer_max_ma, 0);
 }
 
 // ---- 2.2 validation ----
@@ -218,12 +220,8 @@ fn scenario_installer_maximum_too_high() {
         config::validate_installer_max(100_000),
         Err(range("max_current_ma", 6000, 80_000))
     );
-    assert_eq!(
-        encode(&Record::Installer(Installer {
-            max_current_ma: 100_000
-        })),
-        Err(range("max_current_ma", 6000, 80_000))
-    );
+    // An `Installer` exists only through validation, so 100000 mA cannot be encoded; the
+    // "stored record is unchanged" half is checked through the manager.
 }
 
 #[test]
@@ -330,6 +328,39 @@ fn boundaries_system_strings() {
     assert_eq!(ok(&|i| i.hostname = "Nova"), Err("hostname"));
     assert_eq!(ok(&|i| i.hostname = "-nova"), Err("hostname"));
     assert_eq!(ok(&|i| i.hostname = "a.b"), Err("hostname"));
+    // Reserved: the API's Host/Origin allow-list includes `<hostname>`.
+    let localhost = config::validate_system(&SystemInput {
+        hostname: "localhost",
+        ..sys_input()
+    });
+    assert!(matches!(
+        localhost,
+        Err(FieldError {
+            field: "hostname",
+            bounds: Bounds::Format(_)
+        })
+    ));
+    assert!(ok(&|i| i.hostname = "localhost2").is_ok());
+    // SSID: no C0 control character (a NUL truncates it in the C ESP-IDF APIs).
+    for bad in ["Home\0Net", "\0", "a\u{1f}", "\tTab", "line\n"] {
+        let r = config::validate_system(&SystemInput {
+            wifi_ssid: bad,
+            ..sys_input()
+        });
+        assert!(
+            matches!(
+                r,
+                Err(FieldError {
+                    field: "wifi_ssid",
+                    bounds: Bounds::Format(_)
+                })
+            ),
+            "{bad:?}"
+        );
+    }
+    for good in ["Caf\u{e9} \u{1F600}", " space ", "~!\u{7f}"] {
+        assert!(ok(&|i| i.wifi_ssid = good).is_ok(), "{good:?}");
+    }
     assert!(ok(&|i| i.hostname = s32).is_ok());
     assert_eq!(ok(&|i| i.hostname = s33), Err("hostname"));
     for (h, good) in [
@@ -447,9 +478,20 @@ fn formatted_config_types_never_contain_a_secret() {
             decode(RecordKey::Credentials, &encode(&rec_cred).unwrap())
         ),
     ];
+    assert_no_secret(&outputs);
+}
+
+/// No PSK text or bytes (decimal or hex), no salt or hash bytes of `formatted_config_types…`.
+fn assert_no_secret(outputs: &[String]) {
     let hash_dec = format!("{:?}", [0x5Au8; 32]);
-    for o in &outputs {
+    let psk_dec = format!("{:?}", PSK.as_bytes());
+    let psk_hex: String = PSK.bytes().map(|b| format!("{b:02x}")).collect();
+    for o in outputs {
         assert!(!o.contains(PSK), "{o}");
+        assert!(!o.contains(&psk_dec[1..psk_dec.len() - 1]), "{o}");
+        assert!(!o.contains(&psk_hex[..12]), "{o}");
+        assert!(!o.to_lowercase().contains("a5a5"), "{o}");
+        assert!(!o.to_lowercase().contains("5a5a"), "{o}");
         assert!(!o.contains(&hash_dec[1..8]), "{o}");
         assert!(!o.contains("90, 90"), "{o}");
         assert!(!o.contains("165, 165"), "{o}");

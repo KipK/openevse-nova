@@ -55,7 +55,7 @@
 |---|---|---|
 | user | mode, `permanent_ma`, temporary {`limit_ma`, `set_at_unix_s`, `until_unix_s`} | mode Normal/Off; limits 6000..=80000 mA; `set_at_unix_s` ≥ 1767225600; 60 ≤ `until − set_at` ≤ 86400 s |
 | installer | `max_current_ma` | 6000..=80000 mA |
-| system | `nominal_voltage_mv`, `hostname`, `wifi_ssid`, `wifi_psk` (secret), `sntp_server`, `extra_host_names` (last field) | 100000..=260000 mV; RFC 1123 label ≤ 32 (lowercase, no trailing dot); SSID empty or 1..=32 bytes; PSK empty or 8..=63 printable ASCII; host name or IPv4 ≤ 64, empty = SNTP off; extra host names: 0..=4 entries, each a host name per the rule below |
+| system | `nominal_voltage_mv`, `hostname`, `wifi_ssid`, `wifi_psk` (secret), `sntp_server`, `extra_host_names` (last field) | 100000..=260000 mV; RFC 1123 label ≤ 32 (lowercase, no trailing dot, not `localhost`: the API Host/Origin allow-list includes it); SSID empty or 1..=32 bytes of UTF-8 without U+0000..=U+001F (NUL truncates in the C ESP-IDF APIs); PSK empty or 8..=63 printable ASCII (no raw 64-hex PMK); host name or IPv4 ≤ 64, empty = SNTP off; extra host names: 0..=4 entries, each a host name per the rule below |
 | credentials | `installer_pin: PinRecord { alg u8, iterations u32, salt [u8;16], hash [u8;32] }` | alg = 1, iterations 1000..=1000000; produced and checked by `m1-api-v1` |
 
 - Review item 4: **record validity uses absolute ranges only.** A user limit within 6000..=80000 mA but above the installer maximum is valid, and the charger clamps it (charge-control "User settings boundary").
