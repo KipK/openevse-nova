@@ -63,35 +63,35 @@ fn format_error(field: &'static str) -> ApiError {
 
 fn limits(body: &str) -> Result<Installer, ApiError> {
     match put("/api/v1/installer/limits", body)? {
-        Call::PutInstallerLimits(p) => p.parse(&Authorized::mint()),
+        Call::PutInstallerLimits(p) => p.open(&Authorized::mint()),
         other => panic!("{other:?}"),
     }
 }
 
 fn system(body: &str) -> Result<SystemUpdate, ApiError> {
     match put("/api/v1/installer/system", body)? {
-        Call::PutInstallerSystem(p) => p.parse(&Authorized::mint()),
+        Call::PutInstallerSystem(p) => p.open(&Authorized::mint()),
         other => panic!("{other:?}"),
     }
 }
 
 fn pin_request(body: &str) -> Result<PinRequest, ApiError> {
     match post("/api/v1/auth/pin", body)? {
-        Call::SetPin(p) => p.parse(&PinGate::mint()),
+        Call::SetPin(p) => p.open(&PinGate::mint()),
         other => panic!("{other:?}"),
     }
 }
 
 fn login(body: &str) -> Result<LoginRequest, ApiError> {
     match post("/api/v1/auth/login", body)? {
-        Call::Login(p) => p.parse(&LoginGate::mint()),
+        Call::Login(p) => p.open(&LoginGate::mint()),
         other => panic!("{other:?}"),
     }
 }
 
 fn factory_reset(body: &str) -> Result<FactoryReset, ApiError> {
     match post("/api/v1/installer/factory-reset", body)? {
-        Call::FactoryReset(p) => p.parse(&Authorized::mint()),
+        Call::FactoryReset(p) => p.open(&Authorized::mint()),
         other => panic!("{other:?}"),
     }
 }
@@ -102,11 +102,11 @@ fn every_route_resolves() {
     assert!(matches!(get("/api/v1/info?x=1"), Ok(Call::GetInfo)));
     assert!(matches!(
         get("/api/v1/installer/limits"),
-        Ok(Call::GetInstallerLimits)
+        Ok(Call::GetInstallerLimits(_))
     ));
     assert!(matches!(
         get("/api/v1/installer/system"),
-        Ok(Call::GetInstallerSystem)
+        Ok(Call::GetInstallerSystem(_))
     ));
     let mut ws = req(b"GET", b"/api/v1/events", b"");
     ws.websocket_upgrade = true;
@@ -321,13 +321,16 @@ fn pin_request_validation() {
 fn json_strings_decode_per_rfc_8259() {
     let pin = |json_string: &str| login(&format!(r#"{{"pin":"{json_string}"}}"#));
     // Surrogate pair: U+1F600 is four bytes in UTF-8.
-    assert_eq!(pin(r"😀abc").unwrap().pin.as_str(), "\u{1f600}abc");
-    assert_eq!(pin(r"A\/").unwrap().pin.as_str(), "A/");
+    assert_eq!(
+        pin(r"\ud83d\ude00abc").unwrap().pin.as_str(),
+        "\u{1f600}abc"
+    );
+    assert_eq!(pin(r"\u0041\/").unwrap().pin.as_str(), "A/");
     // A lone half, a reversed pair, a bad escape or a short escape is a 400.
     for bad in [
         r"\ud83d",
         r"\ud83dabc",
-        r"\ud83dA",
+        r"\ud83d\u0041",
         r"\ude00",
         r"\ude00\ud83d",
         r"\x41",
@@ -352,6 +355,46 @@ fn json_strings_decode_per_rfc_8259() {
     assert_eq!(pin(&thirty_three).unwrap_err(), ApiError::InvalidBody);
     assert!(pin(&"é".repeat(16)).is_ok());
     assert_eq!(pin(&"é".repeat(17)).unwrap_err(), ApiError::InvalidBody);
+}
+
+/// Every char as a `\u` escape (a surrogate pair above the BMP), as a JSON string body.
+fn escape_all(text: &str) -> String {
+    let mut out = String::new();
+    let mut units = [0u16; 2];
+    for c in text.chars() {
+        for unit in c.encode_utf16(&mut units) {
+            out.push_str(&format!("\\u{unit:04x}"));
+        }
+    }
+    out
+}
+
+proptest! {
+    // Escaped text round-trips through `Text`, control characters included: the escaped form is
+    // legal JSON. Only a result over the buffer is refused.
+    #[test]
+    fn escaped_strings_decode_back(chars in proptest::collection::vec(any::<char>(), 0..40)) {
+        let text: String = chars.into_iter().collect();
+        let body = format!(r#"{{"pin":"{}"}}"#, escape_all(&text));
+        match login(&body) {
+            Ok(r) => {
+                prop_assert!(text.len() <= 32);
+                prop_assert_eq!(r.pin.as_str(), text.as_str());
+            }
+            Err(e) => {
+                prop_assert_eq!(e, ApiError::InvalidBody);
+                prop_assert!(text.len() > 32);
+            }
+        }
+    }
+
+    #[test]
+    fn raw_control_characters_are_refused(c in 0u8..0x20, at in 0usize..6) {
+        let mut raw = String::from("abcdef");
+        raw.insert(at, char::from(c));
+        let body = format!(r#"{{"pin":"{raw}"}}"#);
+        prop_assert_eq!(login(&body).unwrap_err(), ApiError::InvalidBody);
+    }
 }
 
 #[test]
@@ -439,6 +482,12 @@ fn debug_output_never_shows_a_secret() {
             .unwrap()
             .0
         ),
+        {
+            let long = b"Bearer 482916739105hunter2hunter2";
+            let mut r = req(b"POST", b"/api/v1/auth/pin", br#"{"new_pin":"739105"}"#);
+            r.authorization = Some(long);
+            format!("{r:?}")
+        },
         // Unparsed calls hold the raw body: it must not show either.
         format!("{:?}", post("/api/v1/auth/login", r#"{"pin":"482916"}"#)),
         format!(
@@ -453,6 +502,7 @@ fn debug_output_never_shows_a_secret() {
             )
         ),
     ];
+    assert!(outputs.iter().any(|o| o.contains("body_len")));
     for out in &outputs {
         for s in secrets {
             assert!(!out.contains(s), "{out}");

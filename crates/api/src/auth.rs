@@ -4,7 +4,8 @@
 //! (precedence: 403, 404, 405, 413, 415, access, then body).
 //!
 //! The constructors are the stub of task 4.x: sessions, the lockout and the PIN state will mint
-//! them after the real checks. Nothing outside this crate can build one.
+//! them after the real checks. Until then only test code can build one, and a test scans the
+//! sources for any other `::mint(` call.
 
 /// A live installer session.
 #[derive(Debug)]
@@ -18,23 +19,60 @@ pub struct PinGate(());
 #[derive(Debug)]
 pub struct LoginGate(());
 
-#[allow(dead_code)] // minted by the auth layer (tasks 4.x); built by the tests until then
+#[cfg(test)] // 4.x replaces these with constructors taking the session, lockout or PIN state
 impl Authorized {
     pub(crate) const fn mint() -> Self {
         Self(())
     }
 }
 
-#[allow(dead_code)] // see above
+#[cfg(test)]
 impl PinGate {
     pub(crate) const fn mint() -> Self {
         Self(())
     }
 }
 
-#[allow(dead_code)] // see above
+#[cfg(test)]
 impl LoginGate {
     pub(crate) const fn mint() -> Self {
         Self(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use std::string::String;
+    use std::vec::Vec;
+    use std::{fs, path::Path};
+
+    fn sources(dir: &Path, out: &mut Vec<(String, String)>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let name = path.to_string_lossy().into_owned();
+                out.push((name, fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+
+    /// Only `auth.rs` and test code may mint a witness: a handler module that did would bypass
+    /// access control.
+    #[test]
+    fn witnesses_are_minted_only_by_auth_and_tests() {
+        let mut files = Vec::new();
+        sources(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        assert!(files.len() >= 6);
+        for (name, text) in &files {
+            let allowed = name.ends_with("/auth.rs") || name.ends_with("/tests.rs");
+            let needle = ["::mint", "("].concat();
+            assert!(allowed || !text.contains(&needle), "{name} mints a witness");
+        }
     }
 }

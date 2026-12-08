@@ -5,7 +5,7 @@
 //! size 413, media type 415 (writes), then
 //! - user routes: body shape 400, range or format 422;
 //! - every other route: access control (`Authorization` bound 401 here; sessions, PIN state and
-//!   lockout in task 4.x), and only then the body, which stays unparsed in a [`Pending`] until
+//!   lockout in task 4.x), and only then the body, which stays unparsed in a [`Gated`] until
 //!   the caller presents a witness from [`crate::auth`].
 
 use core::fmt;
@@ -43,7 +43,7 @@ impl Method {
 /// Plain values taken from one HTTP request by the server glue. `path` has no scheme or host;
 /// a query string is allowed and ignored. `websocket_upgrade` is true when the request carries
 /// a valid `Upgrade: websocket` handshake.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub method: &'a [u8],
     pub path: &'a [u8],
@@ -53,6 +53,22 @@ pub struct Request<'a> {
     pub authorization: Option<&'a [u8]>,
     pub websocket_upgrade: bool,
     pub body: &'a [u8],
+}
+
+/// `Debug` shows only the lengths of the bearer token and the body, which may hold secrets.
+impl fmt::Debug for Request<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("host", &self.host)
+            .field("origin", &self.origin)
+            .field("content_type", &self.content_type)
+            .field("authorization_len", &self.authorization.map(<[u8]>::len))
+            .field("websocket_upgrade", &self.websocket_upgrade)
+            .field("body_len", &self.body.len())
+            .finish()
+    }
 }
 
 /// Who may call a route (design D10, D12).
@@ -71,28 +87,30 @@ pub enum Access {
 /// A request body that access control has not cleared yet. It can be read only with the witness
 /// `W`, so a handler cannot answer 400/422 before access control. `Debug` never shows the body,
 /// which may hold a PIN.
-pub struct Pending<'a, T, W> {
+pub struct Gated<'a, T, W> {
     body: &'a [u8],
     parse: fn(&[u8]) -> Result<T, ApiError>,
     witness: PhantomData<fn(&W)>,
 }
 
-impl<T, W> Pending<'_, T, W> {
-    /// Parses and validates the body (400, or 422 for a well-typed value out of range).
-    pub fn parse(self, _witness: &W) -> Result<T, ApiError> {
+impl<T, W> Gated<'_, T, W> {
+    /// Yields the action, parsing and validating the body when it has one (400, or 422 for a
+    /// well-typed value out of range). A handler cannot reach an installer action without the
+    /// witness. TODO(4.x): tie the witness to a per-request lifetime so it cannot outlive its request.
+    pub fn open(self, _witness: &W) -> Result<T, ApiError> {
         (self.parse)(self.body)
     }
 }
 
-impl<T, W> fmt::Debug for Pending<'_, T, W> {
+impl<T, W> fmt::Debug for Gated<'_, T, W> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Pending(<body withheld>)")
+        f.write_str("Gated(<withheld>)")
     }
 }
 
 /// The installer system document, validated by `config`. When `keep_psk` is set the request had
 /// no `wifi_psk` and `system.wifi_psk` is empty and must be ignored.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct SystemUpdate {
     pub system: SystemConfig,
     pub keep_psk: bool,
@@ -118,7 +136,7 @@ pub struct FactoryReset {
 }
 
 /// A routed request. User routes carry their parsed payload; every other route that has a body
-/// carries it [`Pending`]. Charger commands carry plain API-level values;
+/// carries it [`Gated`]. Charger commands carry plain API-level values;
 /// TODO(3.1): map them to `evse-core` commands.
 #[derive(Debug)]
 pub enum Call<'a> {
@@ -136,16 +154,16 @@ pub enum Call<'a> {
     Pause,
     Resume,
     Events,
-    Login(Pending<'a, LoginRequest, LoginGate>),
-    Logout(Pending<'a, (), Authorized>),
+    Login(Gated<'a, LoginRequest, LoginGate>),
+    Logout(Gated<'a, (), Authorized>),
     /// A claimed unit answers 401 without a session whatever the body (design D12).
-    SetPin(Pending<'a, PinRequest, PinGate>),
-    GetInstallerLimits,
-    PutInstallerLimits(Pending<'a, Installer, Authorized>),
-    GetInstallerSystem,
-    PutInstallerSystem(Pending<'a, SystemUpdate, Authorized>),
-    Restart(Pending<'a, (), Authorized>),
-    FactoryReset(Pending<'a, FactoryReset, Authorized>),
+    SetPin(Gated<'a, PinRequest, PinGate>),
+    GetInstallerLimits(Gated<'a, (), Authorized>),
+    PutInstallerLimits(Gated<'a, Installer, Authorized>),
+    GetInstallerSystem(Gated<'a, (), Authorized>),
+    PutInstallerSystem(Gated<'a, SystemUpdate, Authorized>),
+    Restart(Gated<'a, (), Authorized>),
+    FactoryReset(Gated<'a, FactoryReset, Authorized>),
 }
 
 impl Call<'_> {
@@ -163,9 +181,9 @@ impl Call<'_> {
             Self::Login(_) => Access::Open,
             Self::SetPin(_) => Access::ClaimOrInstaller,
             Self::Logout(_)
-            | Self::GetInstallerLimits
+            | Self::GetInstallerLimits(_)
             | Self::PutInstallerLimits(_)
-            | Self::GetInstallerSystem
+            | Self::GetInstallerSystem(_)
             | Self::PutInstallerSystem(_)
             | Self::Restart(_)
             | Self::FactoryReset(_) => Access::Installer,
@@ -286,11 +304,8 @@ fn route<'a>(req: &Request<'a>) -> Result<Call<'a>, ApiError> {
     build(route, method, req)
 }
 
-fn pending<'a, T, W>(
-    req: &Request<'a>,
-    parse: fn(&[u8]) -> Result<T, ApiError>,
-) -> Pending<'a, T, W> {
-    Pending {
+fn gated<'a, T, W>(req: &Request<'a>, parse: fn(&[u8]) -> Result<T, ApiError>) -> Gated<'a, T, W> {
+    Gated {
         body: req.body,
         parse,
         witness: PhantomData,
@@ -321,24 +336,21 @@ fn build<'a>(route: Route, method: Method, req: &Request<'a>) -> Result<Call<'a>
         Route::ClearTemporaryLimit => parse::<Empty>(body).map(|_| Call::ClearTemporaryLimit),
         Route::Pause => parse::<Empty>(body).map(|_| Call::Pause),
         Route::Resume => parse::<Empty>(body).map(|_| Call::Resume),
-        Route::Login => Ok(Call::Login(pending(req, parse::<LoginRequest>))),
-        Route::Logout => Ok(Call::Logout(pending(req, parse_empty))),
-        Route::Pin => Ok(Call::SetPin(pending(req, parse_pin_request))),
+        Route::Login => Ok(Call::Login(gated(req, parse::<LoginRequest>))),
+        Route::Logout => Ok(Call::Logout(gated(req, parse_empty))),
+        Route::Pin => Ok(Call::SetPin(gated(req, parse_pin_request))),
         Route::InstallerLimits => match method {
-            Method::Get => Ok(Call::GetInstallerLimits),
-            Method::Put => Ok(Call::PutInstallerLimits(pending(
-                req,
-                parse_installer_limits,
-            ))),
+            Method::Get => Ok(Call::GetInstallerLimits(gated(req, parse_none))),
+            Method::Put => Ok(Call::PutInstallerLimits(gated(req, parse_installer_limits))),
             Method::Post => Err(ApiError::MethodNotAllowed),
         },
         Route::InstallerSystem => match method {
-            Method::Get => Ok(Call::GetInstallerSystem),
-            Method::Put => Ok(Call::PutInstallerSystem(pending(req, parse_system))),
+            Method::Get => Ok(Call::GetInstallerSystem(gated(req, parse_none))),
+            Method::Put => Ok(Call::PutInstallerSystem(gated(req, parse_system))),
             Method::Post => Err(ApiError::MethodNotAllowed),
         },
-        Route::Restart => Ok(Call::Restart(pending(req, parse_empty))),
-        Route::FactoryReset => Ok(Call::FactoryReset(pending(req, parse_factory_reset))),
+        Route::Restart => Ok(Call::Restart(gated(req, parse_empty))),
+        Route::FactoryReset => Ok(Call::FactoryReset(gated(req, parse_factory_reset))),
     }
 }
 
@@ -348,6 +360,11 @@ fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
     serde_json_core::from_slice(body)
         .map(|(value, _)| value)
         .map_err(|_| ApiError::InvalidBody)
+}
+
+/// A GET has no body to read; the gate still guards the action.
+fn parse_none(_: &[u8]) -> Result<(), ApiError> {
+    Ok(())
 }
 
 fn parse_empty(body: &[u8]) -> Result<(), ApiError> {

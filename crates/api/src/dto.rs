@@ -50,7 +50,8 @@ pub struct TemporaryLimitCommand {
 /// result longer than `N` bytes is an error (400).
 ///
 /// `Debug` prints `<redacted>` because the type carries PINs and passwords.
-#[derive(Clone, PartialEq, Eq)]
+/// No `PartialEq`: a PIN must never be compared by accident in non-constant time.
+#[derive(Clone)]
 pub struct Text<const N: usize>(String<N>);
 
 impl<const N: usize> Text<N> {
