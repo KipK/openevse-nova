@@ -89,6 +89,10 @@ Objectif : lever les risques techniques avant d'écrire du fonctionnel.
      - Textes entièrement localisables par fichiers JSON (un par langue) ; aucun texte en dur dans les composants.
      - **Maquettes d'abord** : un agent UX propose des maquettes, validées par le propriétaire avant tout développement de l'UI.
      - Étape ultérieure (après le plan M1–M5) : charger une langue au choix depuis le dépôt GitHub, à la référence (commit) de la build, au lieu de compiler toutes les langues dans le firmware. Le format JSON et le chargeur de l'UI doivent le permettre dès la v1.
+     - **Retour sur les maquettes v1 (2026-12-08)** :
+       - Wi-Fi : étape avec scan des réseaux et choix du SSID dans la liste, plus saisie manuelle du SSID (réseau masqué).
+       - Réglages découpés en rubriques (pas une seule page) : Wi-Fi/réseau, MQTT, Home Assistant, délestage, solaire, installateur, système, et une **zone développeur** (debug, heap, infos runtime). Les rubriques M2+ sont prévues dans la navigation dès la v1.
+       - Penser **application** : la partie fonctionnelle (dashboard Charge) tient sur un écran fixe, sans scroll, en plein écran quand c'est utile. Réglages et historique peuvent défiler.
 9. ☐ Scénarios L2 1 à 7 automatisés (addendum §4).
 10. ☐ **Suites de la revue sécurité du codec M0** (2026-12-08) :
     - commandes installateur : remplacer la feature cargo `installer` par un type `InstallerCommand` encodable uniquement avec un jeton émis par le module d'authentification (la feature ne doit jamais être activée dans le firmware avant ça) ;
