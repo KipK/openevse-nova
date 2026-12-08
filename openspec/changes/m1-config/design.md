@@ -105,9 +105,9 @@
   - Estimates; the backend's garbage collection is not modelled.
 - **Power-loss windows:** a limit change can be lost within 30 s, which brings back an older limit, still bounded by every cap. An Off is lost only if power fails within 1 s of it; a Normal can be lost within 10 s under toggling (the safe direction). A lost Off after a power cut that also reboots the controller can let charging resume; the risk is accepted for the 1 s window and documented.
 - **Installer, system and credentials: persist, then apply**, with one exception:
-  - an installer **decrease** is applied in RAM even if its write fails (re-review item 6). Nova raises an "installer configuration not saved" warning and retries the write every 1000 ms. After a power loss before a successful retry, the previous, higher stored maximum returns; this is documented;
+  - an installer **decrease**, meaning below the value currently accepted and running (not the stored value), is accepted and applied even if its write fails (re-review item 6). Nova raises an "installer configuration not saved" warning and retries the write every 1000 ms. The retry always writes the latest accepted value: `stage_installer` replaces any queued installer write, and one flash writer processes writes in order, so a later change supersedes a pending retry. After a power loss before a successful retry, the previous, higher stored maximum returns; this is documented;
   - increases (including commissioning), system and credentials changes: if the write fails, nothing changes and the API reports a storage error.
-  - Ordering of concurrent installer changes is owned by the `m1-api-v1` applier (its D3): persists are serialised, and the core only ever receives the value stored now.
+  - The accepted value, the generation counter, the commissioning flag and the single submit path to the charger are owned by the `m1-api-v1` applier (its D3). Unsaved decreases go through it too.
 - A failed user write is retried at the next deadline (≥ 1000 ms) with a "settings not saved" warning.
 - **Flash stall:** a write or erase may stall both cores for up to a few hundred ms (Context). The RAPI link tolerates it: lost UART bytes become checksum or timeout failures that are retried, and the 10 s target TTL and 30 s heartbeat are much longer. Measured in group 6 (L2/L3).
 
@@ -156,7 +156,7 @@
 | Record from a newer Nova (downgrade) | unreadable; credentials → recovery required |
 | Write fails | user: retried every second, warning, RAM value in force; installer decrease: as below; others: refused, nothing applied |
 | Power loss within the coalescing window | older user setting returns (≤ 30 s for limits, ≤ 1 s for Off, ≤ 10 s for Normal under toggling), bounded by every cap |
-| Installer decrease, flash write fails | applied in RAM, warning, write retried each second; a power loss before the retry brings back the older maximum |
+| Installer decrease, flash write fails | accepted unsaved and applied through the `m1-api-v1` applier, warning; the retry writes the latest accepted value, superseded by any later change; a power loss before success brings back the older stored maximum |
 | Hostile write flood | user writes coalesced (D6); others need an installer session |
 | No SNTP | clock unset: temporary limits refused, restored ones apply as the lower limit (charge-control D7) |
 | Spoofed or implausible SNTP reply | nonce, mode and stratum checks; plausibility window; ignored and counted |

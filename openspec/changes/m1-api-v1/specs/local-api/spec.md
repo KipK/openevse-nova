@@ -136,7 +136,7 @@ All routes SHALL be under /api/v1. Within v1, changes SHALL only add optional re
 - **THEN** api_version starts with "1."
 
 ### Requirement: Installer limits resource applies in place
-With an installer session, PUT /api/v1/installer/limits SHALL validate and store the installer maximum, then apply it without a restart. Installer writes SHALL be serialised, and the charger SHALL only ever receive the value stored at that moment, so an older value never lands after a newer one. If not confirmed within 1000 ms, the response SHALL be 504 "stored_apply_pending".
+With an installer session, PUT /api/v1/installer/limits SHALL validate and store the installer maximum, then apply it without a restart. Installer writes SHALL be serialised, and the charger SHALL only ever receive the latest accepted value (stored, or an unsaved decrease), so an older value never lands after a newer one. If not confirmed within 1000 ms, the response SHALL be 504 "stored_apply_pending".
 
 #### Scenario: Installer lowers the maximum through the API
 - **WHEN** an installer session PUTs {"max_current_ma": 16000} while charging at 32000 mA
@@ -161,6 +161,14 @@ With an installer session, PUT /api/v1/installer/limits SHALL validate and store
 #### Scenario: Storage failure on a decrease
 - **WHEN** the record write fails during a PUT that lowers the maximum
 - **THEN** the lower maximum is applied, the response is 200 with "saved": false, and the warning "installer configuration not saved" is shown
+
+#### Scenario: Failed write above an unsaved decrease
+- **WHEN** 32000 mA is stored, 16000 mA is running unsaved, and a PUT of 24000 mA fails to write
+- **THEN** the response is 503 "storage_error" and the charger stays at 16000 mA
+
+#### Scenario: Unsaved decrease while an older value is in flight
+- **WHEN** a PUT of 32000 mA is waiting for the stalled charger loop and a PUT of 16000 mA fails to write
+- **THEN** once the loop resumes the charger ends at 16000 mA and never stays at 32000 mA
 
 ### Requirement: Installer system resource applies at restart
 With an installer session, GET /api/v1/installer/system SHALL return voltage, hostname, Wi-Fi and SNTP settings with secrets reported only as set or not. PUT SHALL validate and store them in one write, keep a secret whose field is absent, and report that a restart is required.

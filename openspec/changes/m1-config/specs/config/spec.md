@@ -115,7 +115,7 @@ After an installer maximum is stored, Nova SHALL apply it to the running charger
 - **THEN** the next control command sets 16 A and the stored user record becomes 16000 mA
 
 ### Requirement: Installer, system and credential changes are stored before they apply
-A change to installer, system or credential settings SHALL take effect only after its record was written successfully; a failed write SHALL leave running and stored settings unchanged and be reported. Exception: a lower installer maximum SHALL apply even if its write fails, with a warning and a write retry at least every 1000 ms. System settings SHALL apply at the next restart.
+A change to installer, system or credential settings SHALL take effect only after its record was written successfully; a failed write SHALL leave running and stored settings unchanged and be reported. Exception: an installer maximum below the one currently applied SHALL apply even if its write fails, with a warning and retries of the latest accepted value at least every 1000 ms. System settings SHALL apply at the next restart.
 
 #### Scenario: Storage failure on an installer increase
 - **WHEN** the installer maximum is 16000 mA, the installer submits 32000 mA and the write fails
@@ -124,6 +124,10 @@ A change to installer, system or credential settings SHALL take effect only afte
 #### Scenario: Storage failure on an installer decrease
 - **WHEN** the installer maximum is 32000 mA, the installer submits 16000 mA and the write fails
 - **THEN** the charger applies 16000 mA at once, the warning "installer configuration not saved" is exposed, and the write is retried until it succeeds
+
+#### Scenario: Retry superseded by a later change
+- **WHEN** a 16000 mA decrease is applied unsaved and the installer then stores 20000 mA before a retry succeeds
+- **THEN** the stored and applied maximum both end at 20000 mA
 
 ### Requirement: Failed user writes are retried
 A failed user settings write SHALL be retried at least every 1000 ms with the latest settings, and the warning "settings not saved" SHALL be exposed until a write succeeds.

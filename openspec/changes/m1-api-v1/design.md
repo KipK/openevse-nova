@@ -69,11 +69,24 @@
 
 - Commands map 1:1 to `Command`. A POST always carries a JSON object, even `{}`.
 - Review item 7: **one resource = one record = one atomic write.**
-  - `limits` is persisted, then applied in place (charge-control D12). A decrease is the next control frame; latches and the dwell are kept. A decrease whose write fails is still applied (`m1-config` D6 exception), and the response is 200 `{saved: false}` with the warning shown in the state.
+  - `limits` is persisted, then applied in place (charge-control D12). A decrease is the next control frame; latches and the dwell are kept. A decrease (defined below) whose write fails is still accepted and applied (`m1-config` D6 exception): the response is 200 `{saved: false}`, and the warning shows in the state.
   - On a fresh unit the first PUT is commissioning (`m1-config` D4). The user record is written first, and the apply message runs `set_installer_max(max)` then `SetPermanentLimit(max)` on core 1 back to back, so the running limit is the new maximum and not 6000 mA. With a vehicle plugged in, charging starts after the 60 s resume dwell; the UI says so.
-- **Installer applier** (re-review item 1). Without it, a stale value could be re-applied: PUT 32000 is stored, core 1 stalls, 504; PUT 16000 is stored and applied; then the pending 32000 lands and the charger runs at 32000 while 16000 is stored. The fix has two parts:
-  - **Serialised writes:** an installer PUT holds one lock across validate → persist → `stored_gen += 1`. Two sessions therefore cannot persist in one order and apply in the other.
-  - **One applier**, `api::installer::Applier`, a sans-IO state machine. It holds `(stored_gen, stored_max, commissioning)` and `applied_gen`, and has at most one submission in flight. `poll_submit()` returns the value stored *now*, tagged with its generation, and only when nothing is in flight and `applied_gen < stored_gen`. `confirmed(gen)` records the reply. A superseded value is never queued, because only the current one is ever read. Core 1 processes messages in order, and the applier waits for each reply however long it takes, so an older value can never land after a newer one.
+- **Installer applier** (re-reviews 2 and 3). The goal is that the charger, the stored record and the retry writer always converge on one value. Without the applier, a stale value could be re-applied: PUT 32000 is stored, core 1 stalls, 504; PUT 16000 is stored and applied; the pending 32000 then lands.
+  - **Accepted value.** `api::installer::Applier` (sans-IO) holds:
+    - `accepted = (gen, max_ma, saved)`, the latest value an installer PUT accepted: stored, or an unsaved decrease;
+    - `commission_pending`;
+    - `applied_gen`.
+    Every installer PUT runs under one lock, in this order: validate → decide → stage the write → wait for the write result → update `accepted` and `gen += 1`. There is one generation counter, bumped only under this lock.
+  - **Decrease** means `new < accepted.max_ma`, the value currently accepted and running, never the stored value. When the write fails:
+    - a decrease is accepted with `saved = false` (200 `{saved: false}`);
+    - anything else is refused with 503 `storage_error`, and neither `accepted` nor `gen` changes.
+    - Example: running 16000 unsaved, stored 32000, PUT 24000 is an increase against 16000, so a failed write refuses it and never raises the running current unstored (case C).
+  - **Retry writer.** While `saved = false`, `m1-config` retries the installer write. It always writes the applier's *current* `accepted` value: `stage_installer` replaces any queued installer write. One flash writer processes writes in order, so a later PUT supersedes a pending retry.
+    - Case A (PUT 16000 fails, then PUT 20000 is stored) ends with 20000 stored and running: the retry of 16000 is either replaced or written before 20000.
+    - A retry success sets `saved = true` only if `gen` is unchanged.
+  - **Single submit path.** `poll_submit()` returns `accepted` (gen, max, `commission_pending`) only when nothing is in flight and `applied_gen < accepted.gen`. `confirmed(gen)` records the reply. An unsaved decrease goes through the same path, so nothing overtakes an older value in flight (case B). Core 1 processes messages in order, and the applier waits for each reply however long it takes.
+  - **Commissioning flag.** `commission_pending` is set by the commissioning PUT and cleared only when an apply carrying it is confirmed. Until then every submission carries it, and core 1 runs `set_installer_max(max)` then `SetPermanentLimit(max)` for that submission's max. A commissioning PUT that got 504 and was superseded before core 1 applied it still sets the user limit.
+  - **Oracle** (task 4.5 proptest): once replies drain, `running = accepted.max_ma ≤ stored` (equal when saved).
   - The PUT handler waits ≤ 1000 ms for `applied_gen ≥ its gen`: 200 if reached, otherwise 504 `stored_apply_pending`. The applier keeps going; at boot the stored value is applied by `Charger::new`.
   - `system` applies at restart. `wifi_psk` absent means keep, `""` means clear, a string means set.
 - **Factory reset** (review follow-up), run by `api::reset` as a state machine:
@@ -208,7 +221,8 @@ The field list is finalised in `api/openapi.yaml` (task 1.1). `warnings` carries
     2. `Sessions::grant` in `api/src/auth`;
     3. a `#[cfg(test)]` grant helper in `rapi/src` for rapi's own unit tests of installer encoding. It is invisible to integration tests and examples.
   - Any other construction needs `unsafe` and fails to compile in every target. `unsafe { InstallerGrant::new(..) }` in `crates/rapi/examples/link_host.rs` is a deny error.
-  - A workspace test checks the `[lints]` tables, scans `src/`, `tests/`, `examples/` and `benches/` for `allow(unsafe_code)` (exactly 3 sites), and forbids naming `InstallerGrant` in `firmware/`, which needs `unsafe` for the HAL and is outside the host workspace.
+  - A workspace test checks the `[lints]` tables. It scans `src/`, `tests/`, `examples/` and `benches/` for **any** lint attribute naming `unsafe_code` (`allow`, `expect`, `warn`, and those forms inside `cfg_attr`); only the 3 sites above are allowed. It checks that no `.cargo/config*`, CI workflow or build script sets `RUSTFLAGS`/`rustflags` that lower `unsafe_code`. It forbids naming `InstallerGrant` in `firmware/`, which needs `unsafe` for the HAL and is outside the host workspace.
+  - `rapi` and `api` do not inherit any other `[workspace.lints]` entry, because Cargo inherits all or nothing. Any future workspace lint policy (clippy or rustc) must be copied into both, and the same test compares their `[lints]` tables with the workspace table minus `unsafe_code`.
 - `Sessions::grant(token, now_ms)` mints a grant only for a live session, with an expiry ≤ now + 10000 ms. A revocation therefore takes effect within 10 s at worst.
 - No sender in M1: the link has no installer entry point and there is no HTTP route. The first installer-tool change adds `Link::submit_installer`, which re-checks expiry at send time.
 - Rejected: keeping the feature (one wrong flag enables unauthenticated persistent writes). Rejected: a grep-only check (bypassable with `use … as`). Rejected: deleting `$SY 165` (the `rapi-protocol` spec requires the encoding).
@@ -220,8 +234,8 @@ The field list is finalised in `api/openapi.yaml` (task 1.1). `warnings` carries
 | Core 1 busy or channel full | 503 `busy`, not applied |
 | Command reply lost after enqueue | 504 `outcome_unknown`; re-read state before any retry; no automatic retry in HA |
 | Installer maximum stored, apply not confirmed | 504 `stored_apply_pending`; the applier submits only the value stored now, one at a time, so a newer PUT is never overtaken; a restart applies it from storage |
-| Two installer PUTs race (two sessions, stalled core) | persists serialised by the lock; the applier converges on the last stored value |
-| Installer decrease, flash write fails | applied in RAM, 200 `{saved: false}`, warning, write retried (`m1-config` D6) |
+| Two installer PUTs race (two sessions, stalled core) | PUTs serialised by the lock; the applier converges on the latest accepted value |
+| Installer decrease (below the accepted value), flash write fails | accepted unsaved and applied through the applier, 200 `{saved: false}`; the retry writes the latest accepted value and is superseded by any later PUT |
 | RAPI link down | commands accepted and applied at resync (charge-control); `link: down` shown |
 | Pause/resume or Off/Normal flood from the LAN | core minimum off time: ≤ 1 relay cycle per 60 s; `too_soon` |
 | Charger event queue overflow | `seq` gap; next state within 1000 ms |
