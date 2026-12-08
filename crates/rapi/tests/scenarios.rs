@@ -412,3 +412,15 @@ fn scenario_out_of_range_heartbeat_interval() {
         );
     }
 }
+
+#[test]
+fn lcd_text_with_framing_characters_is_rejected() {
+    for bad in ["a$b", "a^b", "a:b", "a*b", "a  b", " a", "a ", ""] {
+        let c = Command::lcd_print(0, 0, bad).unwrap();
+        assert_eq!(
+            encode(&c, SeqId::FIRST),
+            Err(EncodeError::InvalidArgument),
+            "{bad:?}"
+        );
+    }
+}

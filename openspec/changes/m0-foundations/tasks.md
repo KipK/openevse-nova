@@ -19,7 +19,7 @@
 - [x] 2.9 Add proptest over arbitrary byte streams (≤ 4096 bytes) for `LineReader` + `decode`; verify no panic and bounded memory [L1]
 - [x] 2.10 Add golden-frame replay test harness reading `tests/golden/**/*.rapi`; verify it passes on a sample file [L1]
 - [x] 2.11 Derive golden frames from controller source for v9.0 (HEAD) and v8.2 (tag `5a2cf42`), with a source-line citation per frame. Cover boot `$AB` + junk, `$AT`, `GV GS GG GU GC GE GF GP`, `SC V` clamp, `SY` miss and ack, `$NK` without seq. Verify the replay test passes [L1]
-- [ ] 2.12 Send the codec diff to `safety-reviewer`; verify verdict OK (or FIX items resolved)
+- [x] 2.12 Send the codec diff to `safety-reviewer`; verify verdict OK (or FIX items resolved)
 
 ## 3. Test relay (`tools/nova-rapi-relay`, spec `rapi-test-relay`)
 
