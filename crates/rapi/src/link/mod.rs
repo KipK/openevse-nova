@@ -18,7 +18,8 @@
 //!   current-generation target fresher than the target TTL;
 //! - `$SB` last, after heartbeat, voltage and the run target are applied;
 //! - capacity above the target always corrected, below it never chased (D3);
-//! - a stale target never raises the current: no below-target `$SC`, no `$FE`;
+//! - a stale target never raises the current: no below-target `$SC`, no `$FE`, and any
+//!   `$SC` it causes is capped at the 6 A comms-loss value;
 //! - no `$FS`/`$FE` while the controller reports a fault state, nor as the re-send after
 //!   a POST-failure `$AB`.
 mod config;

@@ -227,11 +227,15 @@ While the link is synced, the heartbeat is available and a target of the current
 - **THEN** no `$SY` pulse is sent until the next resync completes and a current-generation target arrives
 
 ### Requirement: A stale target never raises the current
-When no target of the current generation was received within the last 10000 ms, Nova SHALL NOT send `$FE` nor an `$SC` above the last observed controller capacity. Corrections of a capacity above the target SHALL still be sent.
+When no target of the current generation was received within the last 10000 ms, Nova SHALL NOT send `$FE` nor an `$SC` above the last observed controller capacity, and every `$SC` it sends SHALL be at most min(target, 6 A), the comms-loss value. Corrections of a capacity above the target SHALL still be sent, at that value.
 
 #### Scenario: Stale target after the heartbeat fallback
 - **WHEN** the target is 16 A, the core stops refreshing it at 5 s, the controller falls back to 6 A, and at 65 s `$AT` reports state 0x02 then 0x03 with capacity 6 A
 - **THEN** no `$SC 16 V` and no `$FE` are sent and the controller stays at 6 A
+
+#### Scenario: Stale-target correction after the heartbeat fallback
+- **WHEN** the target 10 A is stale, `$AT` frames report capacity 16 A, and the controller falls back to 6 A before the rate-limited correction is sent
+- **THEN** every correction is `$SC 6 V` and the controller stays at 6 A
 
 ### Requirement: Missed pulse is cleared without raising the current
 When a `$SY` pulse is answered with `$NK`, Nova SHALL report a heartbeat-missed event, re-send `$SY <interval> 6` and then re-apply the current target. Nova SHALL NOT send `$SY 165` nor any `$SY` with interval 0.

@@ -5,7 +5,8 @@
 //! - observed capacity **above** the target (`$AT` field 3, `$GC` field 3, `$GE` field 1)
 //!   is always corrected, whatever earlier clamp replies said, at most once per
 //!   `resend_min_interval_ms` for the same value: the controller raises current on its
-//!   own after a temperature throttle, a service-level change or a reboot (D3);
+//!   own after a temperature throttle, a service-level change or a reboot (D3); with a
+//!   stale target the correction is `$SC min(target, 6) V` (D7);
 //! - observed capacity **below** the target is re-sent only after the controller maximum
 //!   or the state changed, so a clamp or an over-temperature refusal (`$NK n`) never
 //!   becomes a 1 Hz loop.
@@ -18,7 +19,7 @@
 //! fault state: `$FS` would move it out of the fault into sleeping, which is a fault clear
 //! by RAPI.
 use super::ops::Op;
-use super::{Link, RunState, TargetKind, STATE_SLEEPING};
+use super::{Link, RunState, TargetKind, HEARTBEAT_FALLBACK_A, STATE_SLEEPING};
 
 /// The next control command a target needs.
 #[derive(Clone, Copy, Debug)]
@@ -53,21 +54,32 @@ impl Link {
 
     pub(super) fn reconcile_current(&self, target_a: u8) -> Option<Action> {
         let b = &self.boot;
+        // A stale target never raises the current (D7): every `$SC` it causes carries the
+        // comms-loss value, so a correction that goes out after the controller's heartbeat
+        // fallback cannot undo it (`SetCurrentCapacity` ignores the fallback flag).
+        let send_a = if self.target_fresh() {
+            target_a
+        } else {
+            target_a.min(HEARTBEAT_FALLBACK_A)
+        };
         let set = |decrease, ready_at_ms| {
             Some(Action {
-                op: Op::SetCurrent(target_a),
+                op: Op::SetCurrent(send_a),
                 decrease,
                 ready_at_ms,
             })
         };
-        if b.current_applied_for != Some(target_a) {
+        // While stale, a capped `$SC` counts as applied, so a refused one is re-sent under
+        // the rate limit below; once fresh again, the target value is sent at once.
+        let applied = b.current_applied_for;
+        if applied != Some(target_a) && applied != Some(send_a) {
             // An unknown capacity counts as a decrease (safety first).
             return set(b.capacity_a.is_none_or(|c| target_a < c), 0);
         }
         let capacity = b.capacity_a?;
         if capacity > target_a {
             let ready = match self.last_current_cmd {
-                Some((a, sent_ms)) if a == target_a => sent_ms + self.resend_interval_ms(),
+                Some((a, sent_ms)) if a == send_a => sent_ms + self.resend_interval_ms(),
                 _ => 0,
             };
             return set(true, ready);

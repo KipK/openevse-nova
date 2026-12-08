@@ -836,12 +836,14 @@ impl Harness {
                     let current_a = run_a.unwrap_or_else(|| panic!("{body} with {target:?}"));
                     assert!(n <= current_a, "{body} above target {current_a}");
                     if !fresh {
-                        // A stale target never raises the current (heartbeat fallback).
-                        let observed = link.snapshot().capacity_a.map(|c| c.value);
+                        // A stale target never raises the current: the controller may be
+                        // at its 6 A heartbeat fallback by the time any `$SC` lands, so
+                        // the comms-loss value is the bound, whatever the link observed.
                         assert!(
-                            observed.is_some_and(|c| n <= c),
-                            "{body} with a stale target at {}, capacity {observed:?}",
-                            self.now
+                            n <= 6,
+                            "{body} with a stale target at {}, controller at {} A",
+                            self.now,
+                            self.ctl.capacity_a
                         );
                     }
                 } else {

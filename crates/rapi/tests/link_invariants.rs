@@ -15,7 +15,7 @@ mod link_support;
 
 use link_support::{line, FakeController, Harness, Override};
 use proptest::prelude::*;
-use rapi::link::{Health, LinkConfig, TargetKind};
+use rapi::link::{Health, LinkConfig, LinkEvent, TargetKind};
 use rapi::Feature;
 
 /// One element of a received byte stream.
@@ -296,6 +296,80 @@ proptest! {
         // unsupported (an override `$NK` on an essential read, or a spoofed one) and no
         // `$AB` followed.
         prop_assert!(matches!(h.link.health(), Health::Up | Health::Unsupported));
+    }
+}
+
+/// A step after an unnotified controller reboot: time passing, or the next `$GS`/`$GG`
+/// answered differently (lost, unanswered, or another payload).
+#[derive(Clone, Debug)]
+enum LostStep {
+    Advance(u64),
+    Override(&'static str, u8),
+}
+
+fn lost_step() -> impl Strategy<Value = LostStep> {
+    prop_oneof![
+        3 => prop_oneof![1u64..=1, 0u64..6000].prop_map(LostStep::Advance),
+        1 => (prop::sample::select(vec!["GS", "GG"]), 0u8..6)
+            .prop_map(|(name, o)| LostStep::Override(name, o)),
+    ]
+}
+
+fn lost_override(name: &str, o: u8) -> Override {
+    let gs = [
+        "03 0 01 4000",
+        "08 0 01 0000",
+        "fe 0 01 0000",
+        "01 0 01 0000",
+    ];
+    let gg = ["16000 240000", "0 230000", "0 240000", "6000 230000"];
+    match o {
+        0 => Override::Mute,
+        1 => Override::ReplyLost,
+        n => {
+            let payloads = if name == "GS" { gs } else { gg };
+            Override::Ok(payloads[usize::from(n - 2) % payloads.len()])
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Safety review of task 6.6 (D8): a reboot detected without `$AB` while the target is
+    /// a pause leaves the post-reboot state unknown (a POST failure maybe), so the re-send
+    /// is never `$FS` (harness rule `no_fs_resend`). The reboot is detectable either by the
+    /// `$GG` voltage or, with a blind voltage check, by the `$GS` boot-lock flag.
+    #[test]
+    fn lost_reboot_with_a_pause_target_never_resends_fs(
+        by_vflag in any::<bool>(),
+        postcode in prop::sample::select(vec![0x00u8, 0x08]),
+        state_after in prop::sample::select(vec![0x01u8, 0x02, 0x03]),
+        before_ms in 2000u64..8000,
+        steps in prop::collection::vec(lost_step(), 0..12),
+    ) {
+        let mut ctl = FakeController::charging_v9();
+        ctl.boot_lock_enabled = by_vflag;
+        let cfg = LinkConfig {
+            // Blind voltage check: `$SV` value equal to the controller boot default.
+            voltage_mv: if by_vflag { 240_000 } else { 230_000 },
+            ..LinkConfig::default()
+        };
+        let mut h = Harness::new(cfg, ctl);
+        h.core = Some(TargetKind::Pause);
+        h.start();
+        h.advance(before_ms);
+        let _lost = h.ctl.reboot_with_postcode(h.now, state_after, postcode);
+        for step in steps {
+            match step {
+                LostStep::Advance(ms) => h.advance(ms),
+                LostStep::Override(name, o) => h.ctl.override_next(name, lost_override(name, o)),
+            }
+        }
+        h.advance(30_000);
+        let lost = h.has_event(LinkEvent::ControllerRebooted { lost_notice: true });
+        prop_assert!(lost || h.has_event(LinkEvent::Down), "reboot not detected");
+        prop_assert_eq!(h.link.health(), Health::Up);
     }
 }
 

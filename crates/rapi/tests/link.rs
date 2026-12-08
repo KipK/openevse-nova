@@ -724,6 +724,54 @@ fn scenario_stale_target_after_the_heartbeat_fallback() {
     assert_eq!(h.ctl.capacity_a, 16);
 }
 
+/// Safety follow-up of task 6.6: with a stale 10 A target the controller reports 16 A
+/// twice, so the second correction waits for its rate limit, and the heartbeat fallback
+/// lands in that window. A `$SC 10 V` correction would raise the 6 A fallback to 10 A.
+#[test]
+fn scenario_stale_target_correction_after_the_heartbeat_fallback() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(run(10)));
+    h.advance(5000);
+    h.core = None;
+    h.advance(12_000);
+    assert!(h.has_event(LinkEvent::TargetStale));
+    let fallback_ms = h.ctl.hb_last_pulse_ms + u64::from(h.ctl.hb_interval_s) * 1000;
+    h.advance(fallback_ms - 600 - h.now);
+    assert_eq!(h.ctl.hb_trigger, 0, "fallback not landed yet");
+    let from = h.sent.len();
+    // The controller raises its capacity on its own (e.g. a temperature throttle ends).
+    for _ in 0..2 {
+        h.ctl.capacity_a = 16;
+        h.inject(&line("AT 03 01 16 0000"));
+        h.advance(100);
+    }
+    h.advance(2000);
+    assert_eq!(h.ctl.hb_trigger, 2, "controller fell back");
+    let corrections: Vec<&str> = h
+        .bodies_from(from)
+        .into_iter()
+        .filter(|b| b.starts_with("SC"))
+        .collect();
+    assert_eq!(
+        corrections,
+        ["SC 6 V", "SC 6 V"],
+        "{:?}",
+        h.bodies_from(from)
+    );
+    let last_sc = h.sent[from..]
+        .iter()
+        .rfind(|s| s.body.starts_with("SC"))
+        .unwrap();
+    assert!(
+        last_sc.at_ms > fallback_ms,
+        "second correction after the fallback"
+    );
+    assert_eq!(h.ctl.capacity_a, 6, "comms-loss cap kept");
+    // A fresh target from the core resumes control.
+    h.core = Some(run(10));
+    h.advance(2000);
+    assert_eq!(h.ctl.capacity_a, 10);
+}
+
 #[test]
 fn scenario_link_down() {
     let (mut h, _) = down_harness();
