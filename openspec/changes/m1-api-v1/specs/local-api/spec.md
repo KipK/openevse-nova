@@ -104,7 +104,7 @@ The API SHALL refuse with 403 any request whose Host, compared case-insensitivel
 - **THEN** the response is 403
 
 ### Requirement: Allowed host names
-The allowed host names SHALL be exactly: a current IPv4 address of the device, its hostname, hostname.local, hostname.<domain> while the current DHCPv4 lease supplies an acceptable domain, and the installer's extra host names, each matched exactly. The same names SHALL apply to Host and Origin on every route and on the WebSocket upgrade.
+The allowed host names SHALL be exactly: a current IPv4 address of the device, its hostname, hostname.local, hostname.<domain> while the current DHCPv4 lease supplies an acceptable domain, and the installer's extra host names, each matched exactly. The same names SHALL apply on both network interfaces, to Host and Origin, on every route and on the WebSocket upgrade. The 64-byte name bound SHALL apply after the port is stripped. IPv6 literals SHALL be refused.
 
 #### Scenario: Installer extra host name
 - **WHEN** the stored extra host names contain "evse.example.org", Nova has restarted, and a request arrives with Host "evse.example.org" and Origin "https://evse.example.org"
@@ -114,8 +114,16 @@ The allowed host names SHALL be exactly: a current IPv4 address of the device, i
 - **WHEN** the DHCP domain is "lan", the extra host names are ["garage.example.org"], and requests arrive with Host "evil.lan", "nova-a1b2c3.example.org" or "x.garage.example.org"
 - **THEN** each gets 403
 
+#### Scenario: Longest name with a port
+- **WHEN** a 64-byte extra host name is stored and a request arrives with Host set to that name followed by ":8443"
+- **THEN** it is processed normally
+
+#### Scenario: IPv6 literal
+- **WHEN** a request arrives with Host "[fe80::1]"
+- **THEN** the response is 403
+
 ### Requirement: Host names from the DHCP lease
-Nova SHALL take the domain from the DHCPv4 option 15 of the current station lease, lowercased, and SHALL accept it only if it is a valid DNS name, keeps hostname.<domain> within 64 bytes, is not under localhost or local, and, when it has a single label, is one of lan, home, internal, localdomain or corp. The domain SHALL follow the lease and SHALL be cleared when the lease ends or no longer carries a valid one.
+Nova SHALL take the domain only from the DHCPv4 option 15 of the current station lease, lowercased, and SHALL accept it only if it is a valid DNS name, keeps hostname.<domain> within 64 bytes, is not under localhost or local, and, when it has a single label, is one of lan, home, internal, localdomain or corp. The domain SHALL follow the lease and SHALL be cleared when the lease ends or no longer carries a valid one.
 
 #### Scenario: Name from the router's DHCP domain
 - **WHEN** the current lease carries the domain "Lan" and a browser posts a valid command with Host "nova-a1b2c3.lan" and Origin "http://nova-a1b2c3.lan"
@@ -140,6 +148,10 @@ Nova SHALL take the domain from the DHCPv4 option 15 of the current station leas
 #### Scenario: Invalid DHCP domain
 - **WHEN** the current lease carries a domain with a non-ASCII byte, an empty label, or a length that makes hostname.<domain> longer than 64 bytes
 - **THEN** it is ignored as if absent and GET /api/v1/installer/system reports dhcp_domain null
+
+#### Scenario: Provisioning access point only
+- **WHEN** Nova runs only its provisioning access point, with no station lease
+- **THEN** dhcp_domain is null, and Host "nova-a1b2c3.local" and the access-point address are processed
 
 ### Requirement: Event stream starts with a snapshot
 On every WebSocket connection to /api/v1/events, the first message SHALL be a complete state with its sequence number. Then Nova SHALL send each charger event with its sequence number, and a state when it changed, at most once per 1000 ms and at least every 30 s. States are display snapshots and may lag an event already sent.

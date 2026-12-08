@@ -70,16 +70,22 @@ info:
       - `<hostname>.<dhcp-domain>`, while the current DHCPv4 lease carries an acceptable domain
         name (option 15). It follows the lease (renewal, change, expiry, disconnect) and is
         shown as `dhcp_domain` in `GET /api/v1/installer/system`. Acceptable: a valid DNS name
-        after lowercasing, `<hostname>.<dhcp-domain>` within 64 bytes, not under `localhost` or
-        `local`, and, if it has a single label, one of `lan`, `home`, `internal`, `localdomain`,
+        after lowercasing, `<hostname>.<dhcp-domain>` within 64 bytes, not `local` or `localhost`
+        nor under them, and, if it has a single label, one of `lan`, `home`, `internal`, `localdomain`,
         `corp` (so a server handing out `com` cannot make `<hostname>.com` an allowed name);
       - the installer's `extra_host_names` (exact match, at most 4, applied at restart).
+
+      The set is the same on the provisioning access point and the station interface; the
+      DHCP domain comes from the station lease only. IPv6 literals answer 403 until Nova
+      supports IPv6.
     - `Origin`, when present, must be `http://` or `https://` + an allowed host name, any port
       (`https://` serves a TLS reverse proxy). `null` and any other origin: 403. An absent Origin
       (curl, Home Assistant) is allowed.
     - Every route, including the WebSocket upgrade, uses the same name set for Host and Origin.
-      Installer routes need a bearer token in any case, so an allowed name never grants more
-      than user-level access.
+      Installer routes need a bearer token, so an allowed name never grants more than
+      user-level access, provided clients keep the token out of origin-scoped storage: the UI
+      holds it in memory (`sessionStorage` at most), never in `localStorage`, IndexedDB or a
+      cookie, since every allowed name is an origin of the UI.
     - POST and PUT need `Content-Type: application/json`, case-insensitive, with at most the
       parameter `charset=utf-8`. Anything else: 415. This forces a CORS preflight, and Nova sends
       no CORS headers, so cross-site writes fail.
@@ -87,8 +93,9 @@ info:
       ignore the Authorization header.
 
     ## Limits (D8)
-    - Request body ≤ 1024 bytes (else 413), path ≤ 64 bytes, `Host` ≤ 64, `Origin` ≤ 128. A
-      header over its bound answers 403.
+    - Request body ≤ 1024 bytes (else 413), path ≤ 64 bytes, `Origin` ≤ 128. `Host`: the raw
+      header ≤ 70 bytes and the name without its port ≤ 64 bytes. A header over its bound
+      answers 403.
     - `Authorization` ≤ 80 bytes on installer and auth routes (over: 401). User routes drop the
       header unread, whatever its length.
     - At most 4 concurrent HTTP connections and 3 WebSocket clients; requests must arrive within
@@ -1697,7 +1704,7 @@ components:
       enum: [unclaimed, claimed, recovery_required]
     StateWarning:
       type: string
-      enum: [installer_config_unreadable, installer_config_not_saved, user_settings_lost, settings_not_saved, system_config_unreadable, clock_jump]
+      enum: [installer_config_unreadable, installer_config_not_saved, user_settings_lost, settings_not_saved, system_config_unreadable, extra_host_names_dropped, clock_jump]
       description: |
         Active warning, present while its condition holds.
         - `installer_config_unreadable`: the installer record is unreadable; the
@@ -1707,6 +1714,8 @@ components:
           unit; Nova started in mode Off at 6000 mA.
         - `settings_not_saved`: a user settings write failed and is being retried.
         - `system_config_unreadable`: defaults are in use.
+        - `extra_host_names_dropped`: the stored extra host names break this firmware's rule and
+          are ignored (the rest of the system settings apply) until the next system write.
         - `clock_jump`: a wall-clock step of more than 60 s happened since Nova started.
     TemporaryLimit:
       type: object
@@ -2097,7 +2106,7 @@ components:
             name or a reverse proxy; `[]` for none. Applies at restart. Each name: lowercase DNS
             labels per RFC 1123 (`[a-z0-9]`, `-` inside, 1 to 63 bytes) joined by single dots, 1 to
             64 bytes in all, last label not all digits (no IP literals), not `localhost` or under
-            `.localhost`, not under `.local`. Duplicates are accepted. A violation is 422
+            `.localhost`, not `local` or under `.local`. Duplicates are accepted. A violation is 422
             `invalid_field` with field `extra_host_names`, min 1, max 64. A name that the owner does
             not control lets a web page under that name reach user-level routes.
         wifi_ssid:

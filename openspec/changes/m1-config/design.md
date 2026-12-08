@@ -60,7 +60,8 @@
 
 - Review item 4: **record validity uses absolute ranges only.** A user limit within 6000..=80000 mA but above the installer maximum is valid, and the charger clamps it (charge-control "User settings boundary").
 - `ChargerConfig` = `installer.max_current_ma` + `LinkConfig::default()` with `voltage_mv` from `system`. The heartbeat stays 30 s (review item 5: an interval below about 10 s would cause spurious 6 A fallbacks, given the 2000 ms reply timeout, the controller blocking 1–5 s (audit §3) and flash stalls). `resume_dwell_ms` stays the default.
-- **Extra host name rule** (owner decision 2026-12-08, `m1-api-v1` D9): 1..=64 bytes; lowercase LDH labels per RFC 1123 (1..=63 bytes, `[a-z0-9]` at both ends, `-` inside) joined by single dots, so no leading, trailing or double dot; last label not all digits (no IPv4 literal); not `localhost` or `*.localhost`; not `*.local`. Single-label names and duplicates are valid. A refusal names `extra_host_names` with length bounds 1..=64. The label check is one public function (`config::validate`), reused by `api::guard` for the DHCP domain, so stored names and lease names follow one syntax.
+- **Extra host name rule** (owner decision 2026-12-08, `m1-api-v1` D9): 1..=64 bytes; lowercase LDH labels per RFC 1123 (1..=63 bytes, `[a-z0-9]` at both ends, `-` inside) joined by single dots, so no leading, trailing or double dot; last label not all digits (no IPv4 literal); not `localhost` or `*.localhost`; not `local` or `*.local`. Single-label names and duplicates are valid. A refusal on write names `extra_host_names` with length bounds 1..=64.
+- **On read, a list breaking the rule is dropped, not the record** (design review 2026-12-08). The realistic trigger is a later firmware tightening the rule; making the whole system record unreadable would cost the Wi-Fi settings. If the record decodes and every other field is valid but any extra name breaks the rule, the whole list is replaced by an empty one and the warning `extra_host_names_dropped` is raised until the next successful system write. This fails closed (fewer allowed names). A record that does not decode (e.g. a name over 64 bytes or more than 4 names) stays unreadable (D4). The label check is one public function (`config::validate`), reused by `api::guard` for the DHCP domain, so stored names and lease names follow one syntax.
 - Validation runs on read and on write. A refused write names the field and its bounds.
 - Run-time application:
   - installer maximum → `set_installer_max` in place (charge-control D12): a decrease is the next control frame, and user limits are clamped and then persisted (they differ in value);
@@ -79,6 +80,7 @@
 | credentials absent, installer absent | unclaimed (trust on first use, `m1-api-v1` Q2) |
 | credentials absent while installer present, or credentials unreadable | **recovery required**: no claim and no login; installer routes answer `recovery_required`; only a physical NVS erase recovers (D8) |
 | system absent or unreadable | no STA, hostname `nova-<id>`, SNTP `pool.ntp.org`, 230000 mV, no extra host names; warning if it was unreadable |
+| system readable, an extra host name breaks the current rule | record kept, extra host names empty, warning `extra_host_names_dropped` (D3) |
 
 - A newer-version record (downgrade) counts as unreadable. It is overwritten at the next save of that domain, except credentials, which stay in recovery. A downgrade can therefore need recovery; this is documented.
 - **Commissioning** = storing an installer maximum while no installer record is present.
@@ -92,7 +94,7 @@
 ### D5. Migration
 - One decode function per stored version, each migrating to the current DTO. v1 is the only version now.
 - Golden records for every released version live in `crates/config/tests/golden/` and never change. A test decodes each one.
-- Adding a field means a new version **once that version has shipped** in a released Nova image; the golden records of a released version never change. No Nova image has been released, so v1 is still open: `extra_host_names` is appended to `SystemV1` in place, the version stays 1, and the unreleased golden `system_v1.bin` is regenerated (task 2.5). The first release freezes v1.
+- Adding a field means a new version **once that version is frozen**. A version freezes with the first image that writes configuration to flash on any unit, including a bench unit with a development image (design review 2026-12-08); from then on its golden records never change. No image has written configuration yet, so v1 is still open: `extra_host_names` is appended to `SystemV1` in place, the version stays 1, and the golden `system_v1.bin` is regenerated (task 2.5). Whoever first flashes a config-writing image records the freeze here.
 
 ### D6. Write semantics and wear
 - **Backend contract** (firmware integration): replacing or erasing one record is atomic. After a power loss the record reads as the complete old bytes or the complete new bytes (or as absent, for an erase). The CRC turns any violation into "unreadable", which D4 handles safely. Recommended backend: `sequential-storage` map on `nvs`; its power-fail behaviour is unverified until the power-cut task (L3).

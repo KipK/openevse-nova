@@ -139,7 +139,7 @@ Top-level fields:
 - `installer { pin_status: unclaimed|claimed|recovery_required, commissioned }`;
 - `warnings [codes]`.
 
-The field list is finalised in `api/openapi.yaml` (task 1.1), including the `warnings` codes: `installer_config_unreadable`, `installer_config_not_saved`, `user_settings_lost`, `settings_not_saved`, `system_config_unreadable`, `clock_jump` (a step > 60 s since Nova started). `warnings` carries config and clock warnings until the charger exposes warning levels (follow-up).
+The field list is finalised in `api/openapi.yaml` (task 1.1), including the `warnings` codes: `installer_config_unreadable`, `installer_config_not_saved`, `user_settings_lost`, `settings_not_saved`, `system_config_unreadable`, `extra_host_names_dropped` (`m1-config` D3), `clock_jump` (a step > 60 s since Nova started). `warnings` carries config and clock warnings until the charger exposes warning levels (follow-up).
 
 ### D7. WebSocket `/api/v1/events`
 - Messages go from server to client, as JSON text frames:
@@ -155,7 +155,7 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
 
 ### D8. Limits
 - Body ≤ 1024 B.
-- Path ≤ 64 B, Host ≤ 64 B, Origin ≤ 128 B. A Host or Origin over its bound is 403.
+- Path ≤ 64 B, Origin ≤ 128 B. Host: the raw header ≤ 70 B (a 64 B name, `:` and a port of up to 5 digits), and the name after stripping the port ≤ 64 B, so a 64 B allowed name works with any port (design review 2026-12-08). A Host or Origin over its bound is 403.
 - The largest valid system PUT (4 extra names of 64 B, worst-case JSON escaping of SSID and PSK) is about 820 B, inside the body bound.
 - Authorization ≤ 80 B, checked only on installer and auth routes (over the bound: 401). User routes drop the header unread, whatever its length, so a pause is never refused because of it.
 - ≤ 4 concurrent HTTP connections, ≤ 3 WS clients, 5 s request read timeout (firmware).
@@ -167,23 +167,28 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
   2. `<hostname>` and `<hostname>.local`;
   3. `<hostname>.<dhcp-domain>`, while the current DHCPv4 lease supplies an acceptable domain (below);
   4. the installer's extra host names (below).
+  - The same set applies on both interfaces (provisioning AP and station). The DHCP domain comes from the station lease only; in AP-only mode there is none.
+  - IPv6 literals (`[…]`) get 403 until Nova supports IPv6; adding the device's IPv6 addresses later is additive.
 - **Origin:** if present, it must be `http://` or `https://` + an allowed host (any port). `null` and other origins get 403. This applies to every method and to the WS upgrade (CSRF, cross-site WebSocket hijacking), with the same name set as Host. An absent Origin (curl, HA) is allowed.
   - `https://` is accepted for a TLS-terminating reverse proxy (an extra host name) and for M6 HTTPS. It does not widen the set: a page with that origin must be served under an allowed name, which only the name's owner (or a LAN/DNS attacker, who already has user-level access) can do.
-- **Why names are safe to add (threat model).** A rebinding page needs a name that the attacker can make resolve first to their server, then to the device. A name is safe when only the owner's LAN DNS or the owner's own zone answers for it. Installer routes are never reachable this way (bearer token, not a cookie), so the worst case of an unsafe name is user-level access from a web page, the level D10 already grants to every LAN client, under every cap and the minimum off time.
-- **DHCP domain** (owner decision 2026-12-08). The firmware reads DHCPv4 option 15 (domain name) from the station lease and hands the raw bytes to `HostPolicy::set_dhcp_domain`; `None` clears it.
+- **Why names are safe to add (threat model).** A rebinding page needs a name that the attacker can make resolve first to their server, then to the device. A name is safe when only the owner's LAN DNS or the owner's own zone answers for it. Every allowed name serves the UI under its own origin, so a rebinding page under an unsafe name is same-origin with the UI as it would be opened under that name. Installer routes stay out of its reach only because the token is never in origin-scoped storage: **the UI keeps the bearer token in memory only (`sessionStorage` at most, which is per tab), never in `localStorage`, IndexedDB or a cookie** (design review 2026-12-08; also D11). With that rule, the worst case of an unsafe name is user-level access from a web page, the level D10 already grants to every LAN client, under every cap and the minimum off time.
+- **DHCP domain** (owner decision 2026-12-08). The firmware reads DHCPv4 option 15 (domain name) from each station ACK and passes the raw bytes to the total function `guard::accept_dhcp_domain(hostname, bytes) -> Option<String<62>>`; it stores the result and lends it to the per-request `HostPolicy`. No shared mutable policy lives in `api`.
+  - **Feasibility** (design review 2026-12-08, from crate source): embassy-net 0.9.1 depends on smoltcp 0.13, builds the DHCP socket itself, sets no parameter request list (smoltcp's default asks for options 1, 3, 6 only) and keeps no raw packet (embassy-net `lib.rs` 700–736, 911–918). smoltcp 0.13.1 has `set_parameter_request_list` and `set_receive_packet_buffer`, and with the buffer every ACK raises a configured event. Path: a small embassy-net patch (request list including 15, plus a domain accessor) through `[patch.crates-io]`, offered upstream. ESP-IDF fallback: an lwIP DHCP option hook on the C side, unverified.
+  - **Degradation:** if option 15 cannot be read (stack, or a server that does not send it), `dhcp_domain` is null and the router's name gets 403; IPv4, `<hostname>.local` and extra host names still work, and an extra name covers the gap.
+  - **Nova must send its hostname in DHCP option 12** (embassy-net feature `dhcpv4-hostname`, or the lwIP equivalent). Otherwise the router registers a default name (`espressif`, a MAC-based one) and `<hostname>.<domain>` never resolves to Nova.
   - Normalisation: trailing NUL bytes are stripped (RFC 2132 asks servers not to send them; some do, unverified), then ASCII is lowercased. No IDNA mapping: A-labels (`xn--…`) pass as LDH, any non-ASCII byte makes the domain invalid. Option 119 (search list) is ignored.
   - Acceptable when: lowercase LDH labels per RFC 1123 (1–63 bytes, alphanumeric at both ends), no empty label (so no leading or trailing dot), last label not all digits, `len(hostname) + 1 + len(domain) ≤ 64` (the D8 Host bound; a longer name could never match), and not `localhost`, `*.localhost`, `local` or `*.local` (mDNS: Nova does not announce those names, so only another host could answer for them).
   - **A single-label domain is accepted only if it is one of `lan`, `home`, `internal`, `localdomain`, `corp`.** None is a delegated TLD (IANA root list version 2026120800, checked 2026-12-08); `home` and `corp` are withheld by ICANN for name collision and `internal` is reserved for private use (unverified beyond press). Any other single label (`com`, `box`, `io`, …) is ignored: with it, `<hostname>.<label>` could be a name registered by anyone. Multi-label domains (`fritz.box`, `home.arpa`, `attlocal.net`) are accepted.
   - An invalid or refused domain is ignored as if absent; nothing is logged per request. The domain in force is shown as `dhcp_domain` (or `null`) in `GET /installer/system`, so an installer facing a 403 can add the name by hand.
   - It follows the lease: each DHCPACK (bind, renew, rebind) replaces it; an ACK without a valid option 15, a lease expiry, a new lease without it or a station disconnect clears it. It is never persisted. Open WebSockets are not closed when it changes (rebinding needs a new connection, and the upgrade was checked).
-- **Extra host names** (owner decision 2026-12-08): `extra_host_names` in the system record (`m1-config` D3), at most 4, each ≤ 64 bytes, exact match only (no wildcard, no suffix match). Edited by `PUT /installer/system`, shown by `GET`, applied at the next restart like every system field. Validation (422 `invalid_field`, field `extra_host_names`, length bounds 1–64): lowercase LDH labels as above, single-label names allowed (dotless names cannot be registered publicly), last label not all digits (no IPv4 literals), not `localhost`/`*.localhost` (a dev server on the user's PC would otherwise pass the Origin check), not `*.local` (`<hostname>.local` is already allowed; any other `.local` name would be answered by another host). An extra name is a deliberate installer act: a name the owner does not control is a rebinding vector they chose, which the UI says.
+- **Extra host names** (owner decision 2026-12-08): `extra_host_names` in the system record (`m1-config` D3), at most 4, each ≤ 64 bytes, exact match only (no wildcard, no suffix match). Edited by `PUT /installer/system`, shown by `GET`, applied at the next restart like every system field. Validation (422 `invalid_field`, field `extra_host_names`, length bounds 1–64): lowercase LDH labels as above, single-label names allowed (dotless names cannot be registered publicly), last label not all digits (no IPv4 literals), not `localhost`/`*.localhost` (a dev server on the user's PC would otherwise pass the Origin check), not `local` or `*.local` (`<hostname>.local` is already allowed; any other `.local` name would be answered by another host). An extra name is a deliberate installer act: a name the owner does not control is a rebinding vector they chose, which the UI says.
 - **Rejected for the DHCP domain:**
   - accept any syntactically valid domain: a misconfigured server handing out `com` makes `<hostname>.com` a public name (a rogue server already means a LAN attacker, but a misconfigured legitimate one does not);
   - embed the IANA TLD list or the Public Suffix List: 10 KiB to 200 KiB of flash, stale after each ICANN round, and still no better for `co.uk`-style suffixes than the rule above;
   - an installer switch to disable it: adds a field and UI that nobody flips without first diagnosing the risk; it can be added later as an additive field.
-- `HostPolicy` (in `guard`) holds the IPv4 set, the hostname, the DHCP domain and the extra names: about 400 bytes of RAM, on core 0 only. The LDH name check is one function in `config` (it validates stored extra names), reused by `guard` for the DHCP domain.
+- `HostPolicy<'a>` (in `guard`) stays a borrowed per-request view: the IPv4 set, the hostname, `dhcp_domain: Option<&str>` and the extra names, all owned by the firmware's network task (about 400 bytes of RAM, core 0 only). The LDH name check is one function in `config` (it validates stored extra names), reused by `guard` for the DHCP domain.
 - **Writes need the exact media type `application/json`:** case-insensitive, with an optional `charset=utf-8` parameter and nothing else. This forces a CORS preflight, and Nova sends no CORS headers.
-- **Installer auth uses `Authorization: Bearer`**, never a cookie.
+- **Installer auth uses `Authorization: Bearer`**, never a cookie. The UI holds the token in memory (or `sessionStorage`), never in `localStorage` or IndexedDB (see the threat model above).
 
 ### D10. Access levels
 - User level (state, info, events, the six commands) is **open on the LAN** (owner Q1). The reviewer finds this safe only with the minimum off time (charge-control D11), which is now part of this design. Installer level needs a session.
@@ -203,7 +208,8 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
   - token = 16 bytes from the hardware RNG (passed in by the firmware), hex, compared in constant time;
   - RAM only, at most 2 (a new login evicts the oldest);
   - idle 600 s, absolute 3600 s;
-  - a PIN change or factory reset revokes all sessions; a restart loses them.
+  - a PIN change or factory reset revokes all sessions; a restart loses them;
+  - the UI keeps the token in memory only (`sessionStorage` at most), never in `localStorage`, IndexedDB or a cookie: every allowed host name is an origin of the UI, so origin-scoped persistent storage would be readable by a rebinding page under a residual name (D9).
 - **Lockout (global, RAM):**
   - failures 1–4 are free;
   - the 5th failure locks for 30 s, and each further failure doubles the lock up to 900 s;
@@ -282,7 +288,8 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
 - [The global lockout can be held indefinitely by a LAN attacker] → documented; physical recovery; visible in the state.
 - [The Host allow-list blocks custom DNS names and reverse proxies] → router names via the DHCP domain, anything else via up to 4 extra host names (D9).
 - [A multi-label public suffix from DHCP, or an extra name the owner does not control, is a rebinding vector] → bounded to user level (D10); installer routes need the bearer token; documented in the UI.
-- [Reading option 15 depends on the network stack] → smoltcp 0.14 offers `set_parameter_request_list` and the raw packet in `Config.packet` (docs.rs); whether embassy-net exposes them is unverified (firmware follow-up).
+- [Reading option 15 needs an embassy-net patch (D9 feasibility)] → if it slips, `dhcp_domain` stays null and extra host names cover the router's name.
+- [A router domain change makes a saved name answer 403] → HA (M3) should use `<hostname>.local`, the IP or an extra host name, not `<hostname>.<dhcp-domain>`.
 - [Charger warnings are events only] → charge-control follow-up: warning levels in `ChargerState`.
 - [serde code size] → measured in integration; fallback is hand-written state serialisation.
 - [Token and salt entropy depend on a true RNG (on ESP32, radio enabled)] → task 8.2 (L3).
