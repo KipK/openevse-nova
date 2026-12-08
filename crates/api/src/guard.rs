@@ -3,13 +3,18 @@
 
 use core::net::Ipv4Addr;
 
+use heapless::String;
+
 use crate::error::ApiError;
 
 /// Largest accepted request body.
 pub const MAX_BODY: usize = 1024;
 /// Largest accepted request path (including any query).
 pub const MAX_PATH: usize = 64;
-pub const MAX_HOST: usize = 64;
+/// Raw Host header: a 64 B name, `:` and a port of up to 5 digits (design D8).
+pub const MAX_HOST: usize = 70;
+/// A host name after the port is stripped (design D8).
+pub const MAX_HOST_NAME: usize = 64;
 pub const MAX_ORIGIN: usize = 128;
 pub const MAX_AUTHORIZATION: usize = 80;
 
@@ -20,6 +25,11 @@ pub struct HostPolicy<'a> {
     pub hostname: &'a str,
     /// Current IPv4 addresses of the device.
     pub ipv4: &'a [Ipv4Addr],
+    /// Domain of the current station lease, from [`accept_dhcp_domain`]; `None` in
+    /// access-point-only mode and while the lease supplies none (design D9).
+    pub dhcp_domain: Option<&'a str>,
+    /// The installer's extra host names, from the system record at boot.
+    pub extra_host_names: &'a [&'a str],
 }
 
 /// Host allow-list and Origin rule, for every method and for the WebSocket upgrade.
@@ -42,10 +52,13 @@ pub fn check_host_origin(
     }
 }
 
-/// `http://` plus an allowed host, any port. `null`, other schemes and any path are refused.
+/// `http://` or `https://` plus an allowed host, any port. `null`, other schemes and any
+/// path are refused. `https` is for a TLS-terminating proxy and M6; it does not widen the
+/// name set (design D9).
 fn origin_allowed(policy: &HostPolicy, origin: &[u8]) -> bool {
     origin
         .strip_prefix(b"http://")
+        .or_else(|| origin.strip_prefix(b"https://"))
         .is_some_and(|authority| host_allowed(policy, authority))
 }
 
@@ -54,16 +67,92 @@ fn host_allowed(policy: &HostPolicy, authority: &[u8]) -> bool {
     let Some(host) = strip_port(authority) else {
         return false;
     };
+    if host.is_empty() || host.len() > MAX_HOST_NAME {
+        return false;
+    }
     if let Some(ip) = parse_ipv4(host) {
         return policy.ipv4.contains(&ip);
     }
-    let name = policy.hostname.as_bytes();
-    if name.is_empty() {
-        return false;
+    let name = policy.hostname;
+    let own = !name.is_empty()
+        && (joined_eq(host, name, None)
+            || joined_eq(host, name, Some("local"))
+            || policy
+                .dhcp_domain
+                .is_some_and(|d| joined_eq(host, name, Some(d))));
+    own || policy
+        .extra_host_names
+        .iter()
+        .any(|n| joined_eq(host, n, None))
+}
+
+/// `host` equals `name` or `name.suffix`, ASCII case-insensitively and exactly: no prefix
+/// or suffix matching.
+fn joined_eq(host: &[u8], name: &str, suffix: Option<&str>) -> bool {
+    let name = name.as_bytes();
+    match suffix {
+        None => host.eq_ignore_ascii_case(name),
+        Some(s) => {
+            let s = s.as_bytes();
+            host.len() == name.len().saturating_add(1).saturating_add(s.len())
+                && host[..name.len()].eq_ignore_ascii_case(name)
+                && host[name.len()] == b'.'
+                && host[name.len() + 1..].eq_ignore_ascii_case(s)
+        }
     }
-    let (stem, suffix) = host.split_at(host.len().saturating_sub(b".local".len()));
-    host.eq_ignore_ascii_case(name)
-        || (suffix.eq_ignore_ascii_case(b".local") && stem.eq_ignore_ascii_case(name))
+}
+
+/// Single-label DHCP domains that are no delegated top-level domain (design D9).
+const SINGLE_LABEL_DOMAINS: [&str; 5] = ["lan", "home", "internal", "localdomain", "corp"];
+
+const DHCP_OPTION_DOMAIN: u8 = 15;
+const DHCP_OPTION_OVERLOAD: u8 = 52;
+
+/// The DHCP domain to use for `<hostname>.<domain>`, from the whole options area of a
+/// station ACK (the bytes after the magic cookie), or `None`. Total over arbitrary bytes.
+///
+/// Ignored when option 15 appears more than once or option 52 is present (a split
+/// encoding could otherwise be read as a different name), when the options are truncated,
+/// or when the domain is not acceptable (design D9): trailing NULs stripped, lowercased,
+/// a valid host name, `hostname.domain` within 64 bytes, and a single label only from a
+/// fixed list. The firmware stores the result and lends it to [`HostPolicy`].
+pub fn accept_dhcp_domain(hostname: &str, options: &[u8]) -> Option<String<62>> {
+    let mut domain: Option<&[u8]> = None;
+    let mut rest = options;
+    while let [code, tail @ ..] = rest {
+        match *code {
+            0 => rest = tail,
+            255 => break,
+            code => {
+                let (&len, tail) = tail.split_first()?;
+                let value = tail.get(..usize::from(len))?;
+                rest = &tail[usize::from(len)..];
+                if code == DHCP_OPTION_OVERLOAD || (code == DHCP_OPTION_DOMAIN && domain.is_some())
+                {
+                    return None;
+                }
+                if code == DHCP_OPTION_DOMAIN {
+                    domain = Some(value);
+                }
+            }
+        }
+    }
+    let mut value = domain?;
+    while let [head @ .., 0] = value {
+        value = head;
+    }
+    if !value.is_ascii() {
+        return None;
+    }
+    let mut out: String<62> = String::new();
+    for &b in value {
+        out.push(char::from(b.to_ascii_lowercase())).ok()?;
+    }
+    let acceptable = !hostname.is_empty()
+        && hostname.len().saturating_add(1).saturating_add(out.len()) <= MAX_HOST_NAME
+        && config::is_valid_host_name(&out)
+        && (out.contains('.') || SINGLE_LABEL_DOMAINS.contains(&out.as_str()));
+    acceptable.then_some(out)
 }
 
 /// Drops a `:port` (1 to 5 digits, at most 65535). `None` for a malformed port.
@@ -132,11 +221,15 @@ pub fn check_authorization_len(authorization: Option<&[u8]>) -> Result<(), ApiEr
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     const POLICY: HostPolicy = HostPolicy {
         hostname: "nova-a1b2c3",
         ipv4: &[Ipv4Addr::new(192, 168, 1, 50)],
+        dhcp_domain: None,
+        extra_host_names: &[],
     };
 
     fn hdr(h: &str, o: Option<&str>) -> Result<(), ApiError> {
@@ -210,9 +303,10 @@ mod tests {
             hdr("nova-a1b2c3.local", Some("http://evil.example:80")),
             Err(ApiError::OriginRejected)
         );
+        // Inverted by the D9 amendment: an https origin on an allowed name is accepted.
         assert_eq!(
             hdr("nova-a1b2c3.local", Some("https://nova-a1b2c3.local")),
-            Err(ApiError::OriginRejected)
+            Ok(())
         );
         assert_eq!(
             hdr("nova-a1b2c3.local", Some("http://nova-a1b2c3.local/")),
@@ -256,9 +350,430 @@ mod tests {
         let policy = HostPolicy {
             hostname: "",
             ipv4: &[],
+            dhcp_domain: Some("lan"),
+            extra_host_names: &[],
         };
         for h in [&b""[..], b".local", b"x"] {
             assert!(check_host_origin(&policy, Some(h), None).is_err());
+        }
+    }
+
+    // ---- m1-api-v1 2.4: names from the DHCP lease and the installer ----
+
+    const NOVA: &str = "nova-a1b2c3";
+    const IPV4: [Ipv4Addr; 1] = [Ipv4Addr::new(192, 168, 1, 50)];
+
+    fn policy<'a>(dhcp: Option<&'a str>, extra: &'a [&'a str]) -> HostPolicy<'a> {
+        HostPolicy {
+            hostname: NOVA,
+            ipv4: &IPV4,
+            dhcp_domain: dhcp,
+            extra_host_names: extra,
+        }
+    }
+
+    fn check(p: &HostPolicy, host: &str, origin: Option<&str>) -> Result<(), ApiError> {
+        check_host_origin(p, Some(host.as_bytes()), origin.map(str::as_bytes))
+    }
+
+    /// An options area as a router sends it: other options around option 15.
+    fn options(domain: &[u8]) -> std::vec::Vec<u8> {
+        let mut o = std::vec![53, 1, 5, 1, 4, 255, 255, 255, 0, 0];
+        o.extend([15, domain.len() as u8]);
+        o.extend(domain);
+        o.extend([6, 4, 192, 168, 1, 1, 255]);
+        o
+    }
+
+    fn domain(raw: &[u8]) -> Option<std::string::String> {
+        accept_dhcp_domain(NOVA, &options(raw)).map(|d| d.as_str().into())
+    }
+
+    #[test]
+    fn scenario_name_from_the_routers_dhcp_domain() {
+        assert_eq!(domain(b"Lan").as_deref(), Some("lan"));
+        let p = policy(Some("lan"), &[]);
+        assert_eq!(
+            check(&p, "nova-a1b2c3.lan", Some("http://nova-a1b2c3.lan")),
+            Ok(())
+        );
+        assert_eq!(check(&p, "NOVA-A1B2C3.LAN", None), Ok(()));
+    }
+
+    #[test]
+    fn scenario_event_stream_through_the_routers_name() {
+        assert_eq!(domain(b"fritz.box").as_deref(), Some("fritz.box"));
+        let p = policy(Some("fritz.box"), &[]);
+        assert_eq!(
+            check(
+                &p,
+                "nova-a1b2c3.fritz.box",
+                Some("http://nova-a1b2c3.fritz.box:80")
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn scenario_dhcp_domain_changes() {
+        let lan = policy(Some("lan"), &[]);
+        let home = policy(Some("home"), &[]);
+        assert_eq!(check(&lan, "nova-a1b2c3.lan", None), Ok(()));
+        assert!(check(&home, "nova-a1b2c3.lan", None).is_err());
+        assert_eq!(check(&home, "nova-a1b2c3.home", None), Ok(()));
+    }
+
+    #[test]
+    fn scenario_dhcp_lease_lost() {
+        let gone = policy(None, &[]);
+        assert!(check(&gone, "nova-a1b2c3.lan", None).is_err());
+        assert_eq!(check(&gone, "nova-a1b2c3.local", None), Ok(()));
+    }
+
+    #[test]
+    fn scenario_provisioning_access_point_only() {
+        let p = policy(None, &[]);
+        assert_eq!(check(&p, "nova-a1b2c3.local", None), Ok(()));
+        assert_eq!(check(&p, "192.168.1.50", None), Ok(()));
+        assert!(check(&p, "nova-a1b2c3.lan", None).is_err());
+    }
+
+    #[test]
+    fn scenario_renewal_without_a_domain() {
+        // An ACK with other options but no option 15.
+        let ack = [53, 1, 5, 1, 4, 255, 255, 255, 0, 255];
+        assert_eq!(accept_dhcp_domain(NOVA, &ack), None);
+        assert_eq!(accept_dhcp_domain(NOVA, &[]), None);
+        assert!(check(&policy(None, &[]), "nova-a1b2c3.lan", None).is_err());
+    }
+
+    #[test]
+    fn scenario_public_top_level_domain_from_dhcp() {
+        for d in ["com", "box", "io", "net", "local", "arpa"] {
+            assert_eq!(domain(d.as_bytes()), None, "{d}");
+        }
+        // With no accepted domain a request under it is refused.
+        assert!(check(&policy(None, &[]), "nova-a1b2c3.com", None).is_err());
+    }
+
+    #[test]
+    fn each_single_label_of_the_list_is_accepted() {
+        for d in ["lan", "home", "internal", "localdomain", "corp"] {
+            assert_eq!(domain(d.as_bytes()).as_deref(), Some(d), "{d}");
+        }
+    }
+
+    #[test]
+    fn scenario_invalid_dhcp_domain() {
+        let long = "a".repeat(62);
+        let mut cases: std::vec::Vec<&[u8]> = std::vec![
+            b"caf\xc3\xa9.lan",
+            b"a..lan",
+            b".lan",
+            b"-a.lan",
+            b"a-.lan",
+            b"a_b.lan",
+            b"a b.lan",
+            b"123",
+            b"192.168.1.1",
+            b"",
+            b"\0\0",
+        ];
+        cases.push(long.as_bytes());
+        for c in cases {
+            assert_eq!(domain(c), None, "{c:?}");
+        }
+        // hostname + '.' + domain over 64 bytes: 11 + 1 + 53 = 65 refused, 52 accepted.
+        let d53 = std::format!("{}.{}", "a".repeat(26), "b".repeat(26));
+        assert_eq!(d53.len(), 53);
+        assert_eq!(domain(d53.as_bytes()), None);
+        let d52 = &d53[..52];
+        assert_eq!(domain(d52.as_bytes()).as_deref(), Some(d52));
+        // A name that cannot fit also needs a hostname to measure against.
+        assert_eq!(accept_dhcp_domain("", &options(b"lan")), None);
+    }
+
+    #[test]
+    fn scenario_nul_terminated_dhcp_domain() {
+        assert_eq!(domain(b"lan\0").as_deref(), Some("lan"));
+        assert_eq!(domain(b"lan\0\0\0").as_deref(), Some("lan"));
+        assert_eq!(domain(b"la\0n"), None, "an inner NUL is no label byte");
+    }
+
+    #[test]
+    fn scenario_dhcp_domain_with_a_trailing_dot() {
+        assert_eq!(domain(b"lan."), None);
+        assert_eq!(domain(b"lan.\0"), None);
+    }
+
+    #[test]
+    fn scenario_loopback_or_mdns_dhcp_domain() {
+        for d in ["localhost", "x.local", "local", "a.b.localhost", "LOCAL"] {
+            assert_eq!(domain(d.as_bytes()), None, "{d}");
+        }
+    }
+
+    #[test]
+    fn scenario_reserved_home_domain() {
+        assert_eq!(domain(b"home.arpa").as_deref(), Some("home.arpa"));
+        let p = policy(Some("home.arpa"), &[]);
+        assert_eq!(check(&p, "nova-a1b2c3.home.arpa", None), Ok(()));
+    }
+
+    #[test]
+    fn scenario_split_or_overloaded_domain_option() {
+        let mut twice = std::vec![15, 2, b'a', b'.', 15, 3, b'c', b'o', b'm'];
+        assert_eq!(accept_dhcp_domain(NOVA, &twice), None);
+        twice.truncate(4);
+        twice.push(255);
+        assert_eq!(accept_dhcp_domain(NOVA, &twice), None, "truncated value");
+        let mut overload = options(b"lan");
+        overload.splice(0..0, [52, 1, 3]);
+        assert_eq!(accept_dhcp_domain(NOVA, &overload), None);
+        // Even when option 52 comes after the domain.
+        let mut late = options(b"lan");
+        late.pop();
+        late.extend([52, 1, 1, 255]);
+        assert_eq!(accept_dhcp_domain(NOVA, &late), None);
+        // Nothing after the end option counts.
+        let mut after_end = options(b"lan");
+        after_end.extend([52, 1, 1]);
+        assert_eq!(domain(b"lan").as_deref(), Some("lan"));
+        assert_eq!(accept_dhcp_domain(NOVA, &after_end).as_deref(), Some("lan"));
+        // Truncated option header or value: ignored, never a panic.
+        for bad in [&[15u8][..], &[15, 5, b'l', b'a'], &[7]] {
+            assert_eq!(accept_dhcp_domain(NOVA, bad), None);
+        }
+    }
+
+    #[test]
+    fn scenario_installer_extra_host_name() {
+        let p = policy(None, &["evse.example.org", "evse"]);
+        assert_eq!(
+            check(&p, "evse.example.org", Some("https://evse.example.org")),
+            Ok(())
+        );
+        assert_eq!(check(&p, "EVSE", None), Ok(()));
+    }
+
+    #[test]
+    fn scenario_rebinding_through_a_configured_name_is_still_refused_for_other_names() {
+        let p = policy(Some("lan"), &["garage.example.org"]);
+        for h in [
+            "evil.lan",
+            "nova-a1b2c3.example.org",
+            "x.garage.example.org",
+            "garage.example.org.evil.example",
+            "example.org",
+            "garage.example.org.",
+            ".lan",
+            "nova-a1b2c3.lan.evil.example",
+            "a-nova-a1b2c3.lan",
+        ] {
+            assert_eq!(check(&p, h, None), Err(ApiError::OriginRejected), "{h}");
+        }
+    }
+
+    #[test]
+    fn scenario_origin_from_an_allowed_name_with_a_foreign_scheme() {
+        for o in [
+            "ftp://nova-a1b2c3.local",
+            "ws://nova-a1b2c3.local",
+            "file://nova-a1b2c3.local",
+            "//nova-a1b2c3.local",
+            "nova-a1b2c3.local",
+            "HTTP2://nova-a1b2c3.local",
+        ] {
+            assert_eq!(
+                hdr("nova-a1b2c3.local", Some(o)),
+                Err(ApiError::OriginRejected),
+                "{o}"
+            );
+        }
+    }
+
+    #[test]
+    fn scenario_https_origin_from_another_site() {
+        assert_eq!(
+            hdr("nova-a1b2c3.local", Some("https://evil.example")),
+            Err(ApiError::OriginRejected)
+        );
+    }
+
+    #[test]
+    fn scenario_longest_name_with_a_port() {
+        let name = std::format!("{}.{}", "a".repeat(30), "b".repeat(33));
+        assert_eq!(name.len(), 64);
+        let extra = [name.as_str()];
+        let p = policy(None, &extra);
+        assert_eq!(check(&p, &name, None), Ok(()));
+        let with_port = std::format!("{name}:8443");
+        assert_eq!(with_port.len(), 69);
+        assert_eq!(
+            check(&p, &with_port, Some(&std::format!("https://{with_port}"))),
+            Ok(())
+        );
+        let max_port = std::format!("{name}:65535");
+        assert_eq!(max_port.len(), MAX_HOST);
+        assert_eq!(check(&p, &max_port, None), Ok(()));
+    }
+
+    #[test]
+    fn host_bounds() {
+        // A 65-byte name is refused with and without a port, even when configured.
+        let long = std::format!("{}.{}", "a".repeat(31), "b".repeat(33));
+        assert_eq!(long.len(), 65);
+        let extra = [long.as_str()];
+        let p = policy(None, &extra);
+        assert!(check(&p, &long, None).is_err());
+        assert!(check(&p, &std::format!("{long}:80"), None).is_err());
+        assert!(check(&p, &std::format!("https://{long}"), None).is_err());
+        assert!(check(
+            &p,
+            "nova-a1b2c3.local",
+            Some(&std::format!("http://{long}"))
+        )
+        .is_err());
+        // A 71-byte raw Host is refused.
+        let name64 = std::format!("{}.{}", "a".repeat(30), "b".repeat(33));
+        let extra = [name64.as_str()];
+        let p = policy(None, &extra);
+        let raw71 = std::format!("{name64}:655350");
+        assert_eq!(raw71.len(), 71);
+        assert!(check(&p, &raw71, None).is_err());
+        let padded = std::format!("{name64}:00080");
+        assert_eq!(padded.len(), 70);
+        assert_eq!(check(&p, &padded, None), Ok(()));
+    }
+
+    #[test]
+    fn scenario_ipv6_literal() {
+        let p = policy(Some("lan"), &["evse"]);
+        for h in [
+            "[fe80::1]",
+            "[fe80::1]:80",
+            "[::1]",
+            "[::ffff:192.168.1.50]:80",
+        ] {
+            assert_eq!(check(&p, h, None), Err(ApiError::OriginRejected), "{h}");
+        }
+    }
+
+    #[test]
+    fn a_configured_name_never_matches_an_empty_host() {
+        let p = policy(None, &["evse"]);
+        for h in ["", ":80", "."] {
+            assert!(check(&p, h, None).is_err(), "{h:?}");
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(ProptestConfig::with_cases(10_000))]
+
+        /// Whatever the options area, no panic; an accepted domain is a name of at most
+        /// 62 bytes of lowercase LDH labels that fits behind the hostname.
+        #[test]
+        fn arbitrary_options_areas(
+            options in prop_oneof![
+                proptest::collection::vec(any::<u8>(), 0..64),
+                // Option 15 with a plausible value, amid noise.
+                ("[A-Za-z0-9.-]{0,40}", 0u8..=3, any::<bool>()).prop_map(
+                    |(d, nuls, extra)| {
+                        let mut v = std::vec![53, 1, 5, 15, (d.len() + usize::from(nuls)) as u8];
+                        v.extend(d.bytes());
+                        v.extend(core::iter::repeat_n(0u8, usize::from(nuls)));
+                        if extra {
+                            v.extend([15, 1, b'x']);
+                        }
+                        v.push(255);
+                        v
+                    }
+                ),
+            ],
+            hostname in "[a-z0-9-]{0,32}",
+        ) {
+            if let Some(d) = accept_dhcp_domain(&hostname, &options) {
+                let d = d.as_str();
+                proptest::prop_assert!(d.len() <= 64);
+                proptest::prop_assert!(hostname.len() + 1 + d.len() <= 64);
+                proptest::prop_assert!(!d.is_empty());
+                let lowercase_ldh = d.split('.').all(|l| {
+                    (1..=63).contains(&l.len())
+                        && l.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_lowercase() || b == b'-')
+                        && !l.starts_with('-')
+                        && !l.ends_with('-')
+                });
+                proptest::prop_assert!(lowercase_ldh);
+                proptest::prop_assert!(d.contains('.') || SINGLE_LABEL_DOMAINS.contains(&d));
+            }
+        }
+
+        /// `Ok` implies the port-stripped Host equals, ASCII case-insensitively, one of the
+        /// enumerated names: no suffix or prefix matching, whatever the policy and header.
+        #[test]
+        fn host_matches_only_enumerated_names(
+            hostname in "[a-z0-9]{1,6}(-[a-z0-9]{1,4})?",
+            dhcp in proptest::option::of(prop_oneof![
+                Just(std::string::String::from("lan")),
+                Just(std::string::String::from("fritz.box")),
+                "[a-z]{1,3}(\\.[a-z]{1,3}){0,2}",
+            ]),
+            extra in proptest::collection::vec("[a-z0-9]{1,4}(\\.[a-z0-9]{1,4}){0,2}", 0..=4),
+            pick in 0usize..8,
+            mutation in 0u8..8,
+            junk in "[a-zA-Z0-9.:\\[\\]-]{0,6}",
+            port in prop_oneof![Just(""), Just(":80"), Just(":65535"), Just(":x"), Just(":")],
+            upper in any::<u32>(),
+            scheme in 0u8..3,
+        ) {
+            let ipv4 = [Ipv4Addr::new(10, 0, 0, 2)];
+            let extra_refs: std::vec::Vec<&str> = extra.iter().map(std::string::String::as_str).collect();
+            let p = HostPolicy {
+                hostname: &hostname,
+                ipv4: &ipv4,
+                dhcp_domain: dhcp.as_deref(),
+                extra_host_names: &extra_refs,
+            };
+            let mut names: std::vec::Vec<std::string::String> = std::vec![
+                "10.0.0.2".into(),
+                hostname.clone(),
+                std::format!("{hostname}.local"),
+            ];
+            if let Some(d) = &dhcp {
+                names.push(std::format!("{hostname}.{d}"));
+            }
+            names.extend(extra.iter().cloned());
+            let base = names[pick % names.len()].clone();
+            let mutated = match mutation {
+                0 => base,
+                1 => std::format!("{junk}{base}"),
+                2 => std::format!("{base}{junk}"),
+                3 => std::format!("{junk}.{base}"),
+                4 => std::format!("{base}.{junk}"),
+                5 => base.chars().skip(1).collect(),
+                6 => base.chars().take(base.len().saturating_sub(1)).collect(),
+                _ => junk.clone(),
+            };
+            let host: std::string::String = mutated
+                .chars()
+                .enumerate()
+                .map(|(i, c)| if upper >> (i % 32) & 1 == 1 { c.to_ascii_uppercase() } else { c })
+                .collect();
+            let header = std::format!("{host}{port}");
+            let origin = match scheme {
+                0 => None,
+                1 => Some(std::format!("http://{header}")),
+                _ => Some(std::format!("https://{header}")),
+            };
+            let ok = check_host_origin(&p, Some(header.as_bytes()), origin.as_deref().map(str::as_bytes)).is_ok();
+            if ok {
+                let stripped = header.rsplit_once(':').map_or(header.as_str(), |(h, _)| h);
+                proptest::prop_assert!(port != ":x" && port != ":");
+                proptest::prop_assert!(
+                    names.iter().any(|n| n.eq_ignore_ascii_case(stripped)),
+                    "{stripped} accepted but not in {names:?}"
+                );
+            }
         }
     }
 

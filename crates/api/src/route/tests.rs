@@ -15,6 +15,8 @@ use crate::error::ApiError;
 const POLICY: HostPolicy = HostPolicy {
     hostname: "nova-a1b2c3",
     ipv4: &[Ipv4Addr::new(192, 168, 1, 50)],
+    dhcp_domain: None,
+    extra_host_names: &[],
 };
 const JSON: &[u8] = b"application/json";
 
@@ -742,7 +744,10 @@ fn valid_host_strategy() -> impl Strategy<Value = Vec<u8>> {
 }
 
 fn origin_oracle(origin: &[u8]) -> bool {
-    origin.strip_prefix(b"http://").is_some_and(host_oracle)
+    origin
+        .strip_prefix(b"http://")
+        .or_else(|| origin.strip_prefix(b"https://"))
+        .is_some_and(host_oracle)
 }
 
 fn origin_strategy() -> impl Strategy<Value = Vec<u8>> {
