@@ -230,6 +230,10 @@ main.fixed{overflow:hidden}
 .mockbar select{min-height:32px;background:#323f4b;color:#fff;border:1px solid #7b8794;border-radius:6px}
 .mockbar label{display:inline-flex;gap:6px;align-items:center;white-space:nowrap}
 .mockbar b{color:#f3bd55}
+.mockbar .mock-hide{margin-left:auto;min-height:32px;padding:0 12px;background:#f3bd55;color:#1f2933;border:0;border-radius:6px;font-weight:600;cursor:pointer}
+.mock-show{position:fixed;right:0;top:45%;z-index:50;width:28px;height:56px;padding:0;border:0;border-radius:8px 0 0 8px;background:#1f2933;color:#f3bd55;font:600 11px/1 system-ui,sans-serif;writing-mode:vertical-rl;opacity:.55;cursor:pointer}
+.mock-show:hover,.mock-show:focus-visible{opacity:1}
+.mock-show[hidden]{display:none}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
 </style>
 </head>
@@ -299,7 +303,9 @@ main.fixed{overflow:hidden}
   <label><input type="checkbox" data-fb="noclock"> no clock</label>
   <label><input type="checkbox" data-fb="wififail"> Wi-Fi join fails</label>
   <label><input type="checkbox" data-fb="m2"> M2 slot: History tab</label>
+  <button type="button" class="mock-hide" id="mock-hide" aria-label="Hide the mockup bar">Masquer ✕</button>
 </div>
+<button type="button" class="mock-show" id="mock-show" hidden aria-label="Show the mockup bar">démo</button>
 <!-- ===== /MOCK CONTROLS ===== -->
 
 <div class="stage" id="stage">
@@ -1717,7 +1723,16 @@ function selfCheck() {
   $$('input[name=lang]').forEach(x => x.checked = x.value === lang);
   if (q.get('theme')) theme = q.get('theme');
   (q.get('fb') || '').split(',').filter(Boolean).forEach(k => { fb[k] = true; const c = $(`[data-fb=${k}]`); if (c) c.checked = true; });
-  if (q.get('mock') === '0') $('#mockbar').hidden = true;
+  /* Mock bar: hidden by default on narrow screens, toggle remembered in this browser. */
+  const setMock = (on, keep) => {
+    $('#mockbar').hidden = !on; $('#mock-show').hidden = on;
+    if (keep) { try { localStorage.setItem('nova-mockbar', on ? '1' : '0'); } catch (e) {} }
+    window.dispatchEvent(new Event('resize'));
+  };
+  let saved = null; try { saved = localStorage.getItem('nova-mockbar'); } catch (e) {}
+  setMock(q.get('mock') === '0' || location.hash === '#nomock' ? false : saved ? saved === '1' : window.innerWidth >= 700, false);
+  $('#mock-hide').addEventListener('click', () => setMock(false, true));
+  $('#mock-show').addEventListener('click', () => setMock(true, true));
   if (q.get('auth')) auth = q.get('auth');
   if (q.get('fault')) { faultCode = +q.get('fault'); $('#m-fault').value = faultCode; }
   if (q.get('state')) setState(q.get('state'));
