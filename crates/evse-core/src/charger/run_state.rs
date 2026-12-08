@@ -1,0 +1,292 @@
+//! Run-state ownership (design D4, D5, D11).
+//!
+//! Owner: the [`Charger`](super::Charger), single task. The latches change only on
+//! observations the charger feeds in wire order (one received line at a time), on
+//! commands and on button presses. Nothing here reads a clock: times are passed in.
+//!
+//! - A transition into sleeping (0xFE) is Nova's when the latest `$FS` of the current
+//!   controller boot is pending, or answered (accepted or unconfirmed) with no active
+//!   state received after its outcome; otherwise it latches an external stop. The first
+//!   observation after Nova starts, after the link was down, or after a controller reboot
+//!   whose `$AT 00` boot marker was not seen has no known previous state: a sleeping
+//!   controller is then an external stop (owner decision Q1, and the safe reading when the
+//!   controller may have rebooted unseen).
+//! - The minimum off time (D11, as amended by the safety re-review) starts at Nova start,
+//!   at a `$FS` sent while the last known state was 0x02/0x03, and at an observed
+//!   0x02/0x03 → 0xFE transition. A `$FS` that cannot open the relay (post-`$AB` re-send,
+//!   per-generation `$FS` to a sleeping controller) does not restart it.
+use rapi::link::{RunCommand, RunOp, RunOutcome, Start};
+
+use super::types::MIN_OFF_MS;
+
+pub(crate) const STATE_BOOT: u8 = 0x00;
+pub(crate) const STATE_SLEEPING: u8 = 0xFE;
+pub(crate) const STATE_DISABLED: u8 = 0xFF;
+
+/// J1772 A, B, C: the controller is not paused.
+pub(crate) fn is_active(state: u8) -> bool {
+    matches!(state, 0x01..=0x03)
+}
+
+/// B or C: a vehicle is connected, so the relay may be (or may become) closed.
+fn relay_may_close(state: u8) -> bool {
+    matches!(state, 0x02 | 0x03)
+}
+
+/// The run command shows a `$FS` of Nova that can explain a transition into sleeping.
+fn nova_stop(rc: Option<RunCommand>) -> bool {
+    rc.is_some_and(|rc| {
+        rc.op == RunOp::Sleep
+            && match rc.outcome {
+                RunOutcome::Pending => true,
+                // Safe reading of "unconfirmed": an active state seen after the failed
+                // attempt shows the controller did not sleep from it.
+                RunOutcome::Accepted | RunOutcome::Unconfirmed => !rc.active_after_outcome,
+                RunOutcome::Refused => false,
+            }
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RunLatches {
+    pub(crate) nova_paused: bool,
+    pub(crate) external_stop: bool,
+    /// Pause command or short press; never persisted (D6).
+    pub(crate) user_pause: bool,
+    /// An explicit resume decision waiting for the controller (D5).
+    pub(crate) user_resume: bool,
+    /// Last state used for transitions; `None`: the next observation has no known
+    /// previous state.
+    prev_state: Option<u8>,
+    /// The last observation was the `$AT 00` boot marker (a change into 0x00 from a known
+    /// state): the reboot notice that follows keeps the previous state known.
+    boot_marker: bool,
+    /// Start of the minimum off time window.
+    off_since_ms: u64,
+}
+
+impl RunLatches {
+    /// Nova starts at `now_ms`: the window starts too, so a Nova restart cannot shorten
+    /// the bound (D11 amendment B).
+    pub(crate) fn new(now_ms: u64) -> RunLatches {
+        RunLatches {
+            nova_paused: false,
+            external_stop: false,
+            user_pause: false,
+            user_resume: false,
+            prev_state: None,
+            boot_marker: false,
+            off_since_ms: now_ms,
+        }
+    }
+
+    /// The link went down: the controller may reboot unseen.
+    pub(crate) fn link_down(&mut self) {
+        self.prev_state = None;
+        self.boot_marker = false;
+    }
+
+    /// `$AB` or a lost reboot detected by the link.
+    pub(crate) fn controller_rebooted(&mut self) {
+        if !self.boot_marker {
+            self.prev_state = None;
+        }
+        self.boot_marker = false;
+    }
+
+    /// A new state observation, in wire order. `rc`: the run command of the current
+    /// controller boot that Nova can vouch for.
+    pub(crate) fn on_state(
+        &mut self,
+        now_ms: u64,
+        state: u8,
+        rc: Option<RunCommand>,
+        button_owned: bool,
+    ) {
+        let prev = self.prev_state;
+        self.prev_state = Some(state);
+        if state == STATE_BOOT {
+            if prev != Some(STATE_BOOT) {
+                self.boot_marker = prev.is_some();
+            }
+        } else {
+            self.boot_marker = false;
+        }
+        if state == STATE_SLEEPING && prev != Some(STATE_SLEEPING) {
+            if prev.is_some_and(relay_may_close) {
+                self.off_since_ms = self.off_since_ms.max(now_ms);
+            }
+            if prev.is_some() && nova_stop(rc) {
+                self.nova_paused = true;
+            } else {
+                self.external_stop = true;
+                self.user_resume = false;
+            }
+        }
+        if is_active(state) {
+            self.external_stop = false;
+            self.user_resume = false;
+            let pause_pending =
+                rc.is_some_and(|rc| rc.op == RunOp::Sleep && rc.outcome == RunOutcome::Pending);
+            if !pause_pending {
+                self.nova_paused = false;
+            }
+            // A local resume after Nova's accepted pause: a transient user pause yields to
+            // it, unless Nova owns the button (then the wake is the delay timer's).
+            let local_resume = rc.is_some_and(|rc| {
+                rc.op == RunOp::Sleep
+                    && rc.outcome == RunOutcome::Accepted
+                    && rc.active_after_outcome
+            });
+            if local_resume && !button_owned {
+                self.user_pause = false;
+            }
+        }
+    }
+
+    /// Nova's `$FS` accepted while the controller already sleeps.
+    pub(crate) fn pause_accepted_while_sleeping(&mut self) {
+        if !self.external_stop {
+            self.nova_paused = true;
+        }
+    }
+
+    /// `$FS` taken by the runtime while synced; `last_state`: the last state observed.
+    pub(crate) fn pause_sent(&mut self, now_ms: u64, last_state: Option<u8>) {
+        if last_state.is_some_and(relay_may_close) {
+            self.off_since_ms = self.off_since_ms.max(now_ms);
+        }
+    }
+
+    pub(crate) fn min_off_end_ms(&self) -> u64 {
+        self.off_since_ms.saturating_add(MIN_OFF_MS)
+    }
+
+    /// Seconds until the minimum off time ends, rounded up; 0 when it has.
+    pub(crate) fn too_soon_s(&self, now_ms: u64) -> u32 {
+        let left_ms = self.min_off_end_ms().saturating_sub(now_ms);
+        u32::try_from(left_ms.div_ceil(1000)).unwrap_or(u32::MAX)
+    }
+
+    /// A pause (or a resume decision) is held: neither `$SB` nor `$FE` without a resume.
+    pub(crate) fn held(&self) -> bool {
+        self.external_stop || self.nova_paused || self.user_pause || self.user_resume
+    }
+
+    /// The resume decision (D5), before the gates and the minimum off time.
+    pub(crate) fn resume_wanted(&self, dwell_ok: bool) -> bool {
+        !self.user_pause
+            && !self.external_stop
+            && (self.user_resume || (self.nova_paused && dwell_ok))
+    }
+
+    /// Start policy of the run target (D5, D11): `may_resume` = mode Normal and every gate
+    /// open (fresh state included). Inside the minimum off time `Unlock` becomes `Hold`
+    /// (D11 amendment B), since a pause may be held without a latch yet.
+    pub(crate) fn start(&self, now_ms: u64, may_resume: bool, dwell_ok: bool) -> Start {
+        let window_open = now_ms < self.min_off_end_ms();
+        if may_resume && !window_open && self.resume_wanted(dwell_ok) {
+            Start::Wake
+        } else if self.held() || window_open {
+            Start::Hold
+        } else {
+            Start::Unlock
+        }
+    }
+
+    /// Accept an explicit resume (command, short press, Off → Normal).
+    pub(crate) fn resume(&mut self) {
+        self.user_pause = false;
+        self.external_stop = false;
+        self.user_resume = true;
+    }
+
+    pub(crate) fn pause(&mut self) {
+        self.user_pause = true;
+        self.user_resume = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fs(outcome: RunOutcome, active_after_outcome: bool) -> Option<RunCommand> {
+        Some(RunCommand {
+            op: RunOp::Sleep,
+            sent_at_ms: 0,
+            outcome,
+            active_after_outcome,
+        })
+    }
+
+    fn charging() -> RunLatches {
+        let mut r = RunLatches::new(0);
+        r.on_state(0, 0x03, None, true);
+        r
+    }
+
+    #[test]
+    fn attribution_of_a_transition_into_sleeping() {
+        for (rc, nova) in [
+            (fs(RunOutcome::Pending, false), true),
+            (fs(RunOutcome::Accepted, false), true),
+            (fs(RunOutcome::Unconfirmed, false), true),
+            (fs(RunOutcome::Accepted, true), false),
+            (fs(RunOutcome::Unconfirmed, true), false),
+            (fs(RunOutcome::Refused, false), false),
+            (None, false),
+        ] {
+            let mut r = charging();
+            r.on_state(10, STATE_SLEEPING, rc, true);
+            assert_eq!((r.nova_paused, r.external_stop), (nova, !nova), "{rc:?}");
+        }
+    }
+
+    #[test]
+    fn first_observation_asleep_is_external_whatever_the_run_command() {
+        let mut r = RunLatches::new(0);
+        r.on_state(10, STATE_SLEEPING, fs(RunOutcome::Accepted, false), true);
+        assert!(r.external_stop && !r.nova_paused);
+    }
+
+    #[test]
+    fn boot_marker_keeps_the_previous_state_across_the_reboot_notice() {
+        let mut r = charging();
+        r.on_state(10, STATE_BOOT, None, true);
+        r.controller_rebooted();
+        r.on_state(20, STATE_SLEEPING, fs(RunOutcome::Pending, false), true);
+        assert!(
+            r.nova_paused && !r.external_stop,
+            "post-$AB re-send of Nova's pause"
+        );
+        let mut r = charging();
+        r.controller_rebooted();
+        r.on_state(20, STATE_SLEEPING, fs(RunOutcome::Pending, false), true);
+        assert!(r.external_stop, "boot marker lost: unknown previous state");
+    }
+
+    #[test]
+    fn window_starts_only_when_the_relay_may_open() {
+        let mut r = RunLatches::new(1000);
+        assert_eq!(r.min_off_end_ms(), 61_000);
+        r.pause_sent(5000, Some(STATE_SLEEPING));
+        r.pause_sent(5000, None);
+        r.pause_sent(5000, Some(0x01));
+        assert_eq!(r.min_off_end_ms(), 61_000);
+        r.pause_sent(5000, Some(0x02));
+        assert_eq!(r.min_off_end_ms(), 65_000);
+        r.on_state(6000, 0x03, None, true);
+        r.on_state(7000, STATE_SLEEPING, None, true);
+        assert_eq!(r.min_off_end_ms(), 67_000);
+        assert_eq!(r.too_soon_s(66_001), 1);
+        assert_eq!(r.too_soon_s(67_000), 0);
+    }
+
+    #[test]
+    fn unlock_inside_the_window_is_hold() {
+        let r = RunLatches::new(0);
+        assert_eq!(r.start(59_999, true, true), Start::Hold);
+        assert_eq!(r.start(60_000, true, true), Start::Unlock);
+    }
+}

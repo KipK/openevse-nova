@@ -312,8 +312,13 @@ impl FakeController {
         line(&format!("AT {state:02x} {pilot:02x} {amps} {vflags:04x}"))
     }
 
-    /// `RapiSendEvseState()`: an `$AT` only if something changed since the last one.
+    /// `RapiSendEvseState()`: an `$AT` only if something changed since the last one, and
+    /// never in state 0x00 (`EVSE_STATE_UNKNOWN`) unless forced at boot (v9 `rapi_proc.cpp`
+    /// l.1204–1205).
     fn at_if_changed(&mut self) -> Option<Vec<u8>> {
+        if self.state == 0x00 {
+            return None;
+        }
         match self.at_sent {
             None => {
                 // The controller reported its state before the test started.

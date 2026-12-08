@@ -254,6 +254,35 @@ fn scenario_controller_sleeps_by_itself_under_a_run_target() {
     assert_eq!(h.ctl.state, 0xFE);
 }
 
+/// Regression (found by the `charge-control` scenario "User resumes an external stop"):
+/// the controller was running when this generation's run target arrived, then slept by
+/// itself; a later `Wake` target must send `$FE` ("while the controller sleeps"). Before
+/// the fix the generation's `run_applied = Run` blocked it until the next resync.
+#[test]
+fn wake_target_resumes_a_controller_that_slept_by_itself_in_this_generation() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(unlock(16)));
+    h.advance(3000);
+    let at = h.ctl.sleep_by_itself(h.now, Cause::Button);
+    h.inject(&at);
+    h.advance(5000);
+    let generation = h.link.snapshot().sync_generation;
+    let from = h.sent.len();
+    h.core = Some(wake(16));
+    h.set_target(wake(16));
+    h.advance(2000);
+    assert_eq!(h.link.snapshot().sync_generation, generation);
+    assert_eq!(count(&h, from, "FE"), 1, "{:?}", h.bodies_from(from));
+    assert_eq!(h.ctl.state, 0x03);
+    // A `$FE` refused by `$NK` is final: not retried while the controller still sleeps.
+    let from = h.sent.len();
+    h.ctl.override_next("FE", Override::Nk(""));
+    let at = h.ctl.sleep_by_itself(h.now, Cause::Button);
+    h.inject(&at);
+    h.advance(30_000);
+    assert_eq!(count(&h, from, "FE"), 1, "{:?}", h.bodies_from(from));
+    assert_eq!(h.ctl.state, 0xFE);
+}
+
 #[test]
 fn scenario_wake_target_resumes_a_paused_controller() {
     let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Pause));

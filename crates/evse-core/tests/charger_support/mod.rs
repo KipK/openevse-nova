@@ -1,0 +1,365 @@
+//! Charger + fake controller + virtual clock (change `m1-charge-control`, groups 3–5).
+//!
+//! The fake controller of the `rapi` link tests (included by `#[path]` from each test
+//! file as `link_support`) answers the frames the [`Charger`] emits. Every frame is checked
+//! against oracles built from the fake controller's ground truth (its `transitions` and
+//! who caused them) and from the commands the harness accepted, never from the core's own
+//! latches:
+//! - `$SC n V`: n × 1000 ≤ the latest permitted current;
+//! - `$FE`, `$SB`: never while mode Off; never within 60000 ms of Nova's start or of the
+//!   last 0x02/0x03 → 0xFE transition caused by Nova's `$FS` (design D11 as amended; local
+//!   stops start the window only once observed, which the scenario tests cover); never while the
+//!   controller's latest sleep was not Nova's (button, delay timer, own) unless a resume
+//!   decision (accepted `Resume`, button resume) came after it;
+//! - no `$FD`, `$FC`, `$Z0`, and event sequence numbers strictly +1 (the harness drains
+//!   events after every call, so none is dropped).
+#![allow(dead_code)]
+
+use crate::link_support::{parse_frame, Cause, FakeController};
+use evse_core::charger::{
+    ButtonAction, ChargeStatus, Charger, ChargerConfig, Command, Event, EventKind, Mode,
+    PauseCause, PausedBy, Rejected, UserSettings, MIN_OFF_MS,
+};
+use evse_core::constraints::ControllerTarget;
+use rapi::link::{Health, Start, TargetKind};
+
+pub const INSTALLER_MAX_MA: u32 = 32_000;
+
+#[derive(Clone, Debug)]
+pub struct Sent {
+    pub at_ms: u64,
+    pub body: String,
+}
+
+pub struct ChargerHarness {
+    pub ch: Charger,
+    pub ctl: FakeController,
+    pub now: u64,
+    pub sent: Vec<Sent>,
+    pub events: Vec<Event>,
+    /// Oracle mirror of the persisted mode, from accepted commands.
+    pub mode_off: bool,
+    /// Times of resume decisions: accepted `Resume`, accepted Off → Normal, button
+    /// `Resumed`.
+    pub resumes: Vec<u64>,
+    /// Nova (re)start time: the minimum off time also runs from it (D11 amendment B).
+    pub nova_start_ms: u64,
+    /// Drain events after every call (the default); off for overflow scenarios.
+    pub drain: bool,
+    last_seq: u32,
+}
+
+pub fn config() -> ChargerConfig {
+    ChargerConfig::new(INSTALLER_MAX_MA)
+}
+
+pub fn normal(permanent_ma: u32) -> UserSettings {
+    UserSettings {
+        mode: Mode::Normal,
+        permanent_ma,
+        temporary: None,
+    }
+}
+
+pub fn by_nova(cause: PauseCause) -> ChargeStatus {
+    ChargeStatus::Paused {
+        by: PausedBy::Nova(cause),
+    }
+}
+
+pub const EXTERNAL: ChargeStatus = ChargeStatus::Paused {
+    by: PausedBy::External,
+};
+
+impl ChargerHarness {
+    pub fn new(cfg: ChargerConfig, settings: UserSettings, ctl: FakeController) -> Self {
+        ChargerHarness {
+            ch: Charger::new(cfg, settings),
+            ctl,
+            now: 0,
+            sent: Vec::new(),
+            events: Vec::new(),
+            mode_off: settings.mode == Mode::Off,
+            resumes: Vec::new(),
+            nova_start_ms: 0,
+            drain: true,
+            last_seq: 0,
+        }
+    }
+
+    /// Default config, limit `permanent_ma`, synced and settled for 5000 ms.
+    pub fn started(ctl: FakeController, permanent_ma: u32) -> Self {
+        let mut h = ChargerHarness::new(config(), normal(permanent_ma), ctl);
+        h.start();
+        h.advance(5000);
+        h
+    }
+
+    pub fn start(&mut self) {
+        self.ch.handle_tick(self.now);
+        self.pump();
+    }
+
+    /// Nova reboot: a fresh charger with the given settings, same controller and clock.
+    pub fn restart_nova(&mut self, settings: UserSettings) {
+        let cfg = *self.ch.config();
+        self.ch = Charger::new(cfg, settings);
+        self.mode_off = settings.mode == Mode::Off;
+        self.nova_start_ms = self.now;
+        self.last_seq = 0;
+        self.start();
+    }
+
+    pub fn status(&self) -> ChargeStatus {
+        self.ch.state(self.now).status
+    }
+
+    pub fn health(&self) -> Health {
+        self.ch.link().health()
+    }
+
+    pub fn command(&mut self, cmd: Command) -> Result<u32, Rejected> {
+        let was_off = self.mode_off;
+        let r = self.ch.command(self.now, cmd);
+        if r.is_ok() {
+            match cmd {
+                Command::SetMode(Mode::Off) => self.mode_off = true,
+                Command::SetMode(Mode::Normal) => {
+                    self.mode_off = false;
+                    if was_off {
+                        self.resumes.push(self.now);
+                    }
+                }
+                Command::Resume => self.resumes.push(self.now),
+                _ => {}
+            }
+        }
+        self.pump();
+        r.map(|a| a.settings_rev)
+    }
+
+    pub fn set_installer_max(&mut self, max_ma: u32) {
+        self.ch.set_installer_max(self.now, max_ma);
+        self.pump();
+    }
+
+    pub fn set_wall_clock(&mut self, unix_s: u64) {
+        self.ch.set_wall_clock(self.now, unix_s);
+        self.pump();
+    }
+
+    /// Deliver controller bytes, then exchange frames until quiet.
+    pub fn inject(&mut self, bytes: &[u8]) {
+        self.receive(bytes);
+        self.pump();
+    }
+
+    /// Deliver controller bytes without taking any frame.
+    pub fn receive(&mut self, bytes: &[u8]) {
+        self.ch.handle_bytes(self.now, bytes);
+        self.drain_events();
+    }
+
+    /// Take one frame and return the controller's answer as rx chunks, not delivered.
+    pub fn send_one(&mut self) -> Option<Vec<Vec<u8>>> {
+        let frame = self.ch.poll_transmit(self.now)?;
+        let (body, _) = parse_frame(frame.as_bytes());
+        self.check_frame(&body);
+        self.sent.push(Sent {
+            at_ms: self.now,
+            body,
+        });
+        let chunks = self.ctl.on_frame_chunks(self.now, frame.as_bytes());
+        self.drain_events();
+        Some(chunks)
+    }
+
+    pub fn step(&mut self) -> bool {
+        match self.send_one() {
+            Some(chunks) => {
+                for chunk in chunks {
+                    self.receive(&chunk);
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn pump(&mut self) {
+        self.drain_events();
+        for _ in 0..1000 {
+            if !self.step() {
+                return;
+            }
+        }
+        panic!("more than 1000 frames at t = {} ms", self.now);
+    }
+
+    /// Advance the virtual clock by `ms`, waking at every charger deadline.
+    pub fn advance(&mut self, ms: u64) {
+        let end = self.now + ms;
+        for _ in 0..1_000_000 {
+            let next = self
+                .ch
+                .next_deadline_ms()
+                .unwrap_or(end)
+                .max(self.now + 1)
+                .min(end);
+            self.now = next;
+            self.ctl.tick(self.now);
+            self.ch.handle_tick(self.now);
+            self.pump();
+            if self.now >= end {
+                return;
+            }
+        }
+        panic!("advance did not reach {end}");
+    }
+
+    /// Advance until `cond` holds; panics after `max_ms`.
+    pub fn advance_until(&mut self, max_ms: u64, mut cond: impl FnMut(&Self) -> bool) {
+        let end = self.now + max_ms;
+        while !cond(self) {
+            assert!(self.now < end, "condition not met within {max_ms} ms");
+            self.advance(10);
+        }
+    }
+
+    /// Jump the clock without waking anything.
+    pub fn jump(&mut self, ms: u64) {
+        self.now += ms;
+        self.ctl.tick(self.now);
+    }
+
+    pub fn drain_events(&mut self) {
+        if !self.drain {
+            return;
+        }
+        while let Some(e) = self.ch.poll_event() {
+            assert_eq!(e.seq, self.last_seq.wrapping_add(1), "event seq gap: {e:?}");
+            self.last_seq = e.seq;
+            if let EventKind::Button {
+                action: ButtonAction::Resumed,
+                ..
+            } = e.kind
+            {
+                self.resumes.push(self.now);
+            }
+            self.events.push(e);
+        }
+    }
+
+    pub fn count(&self, from: usize, body: &str) -> usize {
+        self.sent[from..].iter().filter(|s| s.body == body).count()
+    }
+
+    pub fn index_of(&self, from: usize, body: &str) -> Option<usize> {
+        self.sent[from..]
+            .iter()
+            .position(|s| s.body == body)
+            .map(|i| i + from)
+    }
+
+    pub fn bodies_from(&self, from: usize) -> Vec<&str> {
+        self.sent[from..].iter().map(|s| s.body.as_str()).collect()
+    }
+
+    pub fn control_frames_from(&self, from: usize) -> Vec<&str> {
+        self.sent[from..]
+            .iter()
+            .map(|s| s.body.as_str())
+            .filter(|b| {
+                b.starts_with("SC") || matches!(*b, "FS" | "FE" | "SB") || b.starts_with("FF")
+            })
+            .collect()
+    }
+
+    pub fn has_event(&self, kind: EventKind) -> bool {
+        self.events.iter().any(|e| e.kind == kind)
+    }
+
+    pub fn settings_events(&self) -> usize {
+        self.events
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::Settings(_)))
+            .count()
+    }
+
+    pub fn target(&self) -> Option<TargetKind> {
+        self.ch.link().target_in_force().map(|t| t.kind)
+    }
+
+    /// Ground truth: time of the latest sleep that was not Nova's, if the controller has
+    /// not been active since.
+    fn external_stop_truth(&self) -> Option<u64> {
+        let mut ext = None;
+        for t in &self.ctl.transitions {
+            if t.to == 0xFE {
+                if t.cause != Cause::Nova {
+                    ext = Some(t.at_ms);
+                }
+            } else if matches!(t.to, 0x01..=0x03) {
+                ext = None;
+            }
+        }
+        ext
+    }
+
+    /// Ground truth: the latest moment Nova's `$FS` may have opened the relay (B/C →
+    /// sleeping).
+    fn last_relay_open_ms(&self) -> Option<u64> {
+        self.ctl
+            .transitions
+            .iter()
+            .rev()
+            .find(|t| t.to == 0xFE && matches!(t.from, 0x02 | 0x03) && t.cause == Cause::Nova)
+            .map(|t| t.at_ms)
+    }
+
+    fn check_frame(&self, body: &str) {
+        let tokens: Vec<&str> = body.split(' ').collect();
+        let name = tokens[0];
+        assert!(
+            !matches!(name, "FD" | "FC" | "Z0" | "SK"),
+            "forbidden frame {body}"
+        );
+        if name == "SC" {
+            assert_eq!(tokens.get(2), Some(&"V"), "non-volatile {body}");
+            let n: u32 = tokens[1].parse().unwrap();
+            let permitted = self.ch.state(self.now).permitted_ma;
+            assert!(
+                n * 1000 <= permitted.max(6000),
+                "{body} above the permitted {permitted} mA at {}",
+                self.now
+            );
+        }
+        if matches!(name, "FE" | "SB") {
+            assert!(!self.mode_off, "{body} while mode Off at {}", self.now);
+            let window_from = self
+                .last_relay_open_ms()
+                .unwrap_or(0)
+                .max(self.nova_start_ms);
+            assert!(
+                self.now >= window_from + MIN_OFF_MS,
+                "{body} at {} within the minimum off time from {window_from}",
+                self.now
+            );
+            if let Some(stop_ms) = self.external_stop_truth() {
+                assert!(
+                    self.resumes.iter().any(|r| *r >= stop_ms),
+                    "{body} at {} ends an external stop of {stop_ms} without a resume",
+                    self.now
+                );
+            }
+        }
+    }
+}
+
+pub fn run_target(current_a: u8, start: Start) -> Option<TargetKind> {
+    Some(TargetKind::Run { current_a, start })
+}
+
+pub fn requested_run(current_a: u8) -> ControllerTarget {
+    ControllerTarget::Run { current_a }
+}

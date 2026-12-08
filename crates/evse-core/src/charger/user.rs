@@ -1,0 +1,245 @@
+//! User settings, wall clock and the temporary limit (design D7, D9, D12).
+//!
+//! Owner: the [`Charger`](super::Charger). A temporary limit is persisted with wall-clock
+//! bounds; the resolver uses its monotonic image `until_ms`, fixed once from a plausible
+//! clock and immune to later clock jumps. A restored limit whose image is not known yet
+//! applies as the lower of the permanent and temporary limits: never extended, never
+//! silently raised (architecture spec section 5.2).
+use super::types::{
+    Mode, Rejected, TemporarySetting, UserSettings, MIN_LIMIT_MA, PLAUSIBLE_UNIX_S,
+    TEMPORARY_MAX_S, TEMPORARY_MIN_S,
+};
+use crate::constraints::{TemporaryLimit, UserLimit};
+
+#[derive(Clone, Copy, Debug)]
+struct WallClock {
+    at_ms: u64,
+    unix_s: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct UserState {
+    pub(crate) settings: UserSettings,
+    pub(crate) rev: u32,
+    /// Monotonic end of `settings.temporary`; `None` while a restored one waits for a
+    /// plausible clock.
+    until_ms: Option<u64>,
+    clock: Option<WallClock>,
+}
+
+/// Clamp a user limit into 6000 mA ..= installer maximum (6000 mA if the maximum is lower).
+fn clamp_limit(limit_ma: u32, installer_max_ma: u32) -> u32 {
+    limit_ma.clamp(MIN_LIMIT_MA, installer_max_ma.max(MIN_LIMIT_MA))
+}
+
+impl UserState {
+    /// Restored settings, clamped into range. Returns whether a value was clamped.
+    pub(crate) fn restored(settings: UserSettings, installer_max_ma: u32) -> (UserState, bool) {
+        let mut user = UserState {
+            settings,
+            rev: 0,
+            until_ms: None,
+            clock: None,
+        };
+        let clamped = user.clamp(installer_max_ma);
+        (user, clamped)
+    }
+
+    /// Clamp the permanent and temporary limits; on a change, `rev` + 1 and `true`.
+    pub(crate) fn clamp(&mut self, installer_max_ma: u32) -> bool {
+        let before = self.settings;
+        let s = &mut self.settings;
+        s.permanent_ma = clamp_limit(s.permanent_ma, installer_max_ma);
+        if let Some(t) = s.temporary.as_mut() {
+            t.limit_ma = clamp_limit(t.limit_ma, installer_max_ma);
+        }
+        self.changed_from(before)
+    }
+
+    fn changed_from(&mut self, before: UserSettings) -> bool {
+        let changed = self.settings != before;
+        if changed {
+            self.rev = self.rev.wrapping_add(1);
+        }
+        changed
+    }
+
+    /// The limit entering the resolver (design D7 "unknown expiry ⇒ lower").
+    pub(crate) fn limit(&self) -> UserLimit {
+        let permanent_ma = self.settings.permanent_ma;
+        match (self.settings.temporary, self.until_ms) {
+            (Some(t), Some(until_ms)) => UserLimit {
+                permanent_ma,
+                temporary: Some(TemporaryLimit {
+                    limit_ma: t.limit_ma,
+                    until_ms,
+                }),
+            },
+            (Some(t), None) => UserLimit {
+                permanent_ma: permanent_ma.min(t.limit_ma),
+                temporary: None,
+            },
+            (None, _) => UserLimit {
+                permanent_ma,
+                temporary: None,
+            },
+        }
+    }
+
+    /// The temporary limit ends at `until_ms`; returns whether the settings changed.
+    pub(crate) fn expire(&mut self, now_ms: u64) -> bool {
+        match self.until_ms {
+            Some(until_ms) if now_ms >= until_ms => self.drop_temporary(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn until_ms(&self) -> Option<u64> {
+        self.until_ms.filter(|_| self.settings.temporary.is_some())
+    }
+
+    fn drop_temporary(&mut self) -> bool {
+        let before = self.settings;
+        self.settings.temporary = None;
+        self.until_ms = None;
+        self.changed_from(before)
+    }
+
+    fn unix_now_s(&self, now_ms: u64) -> Option<u64> {
+        self.clock.map(|c| {
+            c.unix_s
+                .saturating_add(now_ms.saturating_sub(c.at_ms) / 1000)
+        })
+    }
+
+    /// Store the wall clock; fix the image of a restored temporary limit once a clock
+    /// plausible for its record is known. Returns whether the settings changed.
+    pub(crate) fn set_wall_clock(&mut self, now_ms: u64, unix_s: u64) -> bool {
+        self.clock = Some(WallClock {
+            at_ms: now_ms,
+            unix_s,
+        });
+        let Some(t) = self.settings.temporary else {
+            return false;
+        };
+        if self.until_ms.is_some() || unix_s < PLAUSIBLE_UNIX_S || unix_s < t.set_at_unix_s {
+            return false;
+        }
+        if unix_s >= t.until_unix_s {
+            return self.drop_temporary();
+        }
+        // A corrupt record cannot extend the limit beyond the longest allowed duration.
+        let remaining_s = (t.until_unix_s - unix_s).min(u64::from(TEMPORARY_MAX_S));
+        self.until_ms = Some(now_ms.saturating_add(remaining_s * 1000));
+        false
+    }
+
+    fn check_limit(limit_ma: u32, installer_max_ma: u32) -> Result<(), Rejected> {
+        if (MIN_LIMIT_MA..=installer_max_ma).contains(&limit_ma) {
+            Ok(())
+        } else {
+            Err(Rejected::LimitOutOfRange {
+                min_ma: MIN_LIMIT_MA,
+                max_ma: installer_max_ma,
+            })
+        }
+    }
+
+    pub(crate) fn set_mode(&mut self, mode: Mode) -> bool {
+        let before = self.settings;
+        self.settings.mode = mode;
+        self.changed_from(before)
+    }
+
+    pub(crate) fn set_permanent(
+        &mut self,
+        limit_ma: u32,
+        installer_max_ma: u32,
+    ) -> Result<bool, Rejected> {
+        Self::check_limit(limit_ma, installer_max_ma)?;
+        let before = self.settings;
+        self.settings.permanent_ma = limit_ma;
+        Ok(self.changed_from(before))
+    }
+
+    pub(crate) fn set_temporary(
+        &mut self,
+        now_ms: u64,
+        limit_ma: u32,
+        duration_s: u32,
+        installer_max_ma: u32,
+    ) -> Result<bool, Rejected> {
+        Self::check_limit(limit_ma, installer_max_ma)?;
+        if !(TEMPORARY_MIN_S..=TEMPORARY_MAX_S).contains(&duration_s) {
+            return Err(Rejected::DurationOutOfRange {
+                min_s: TEMPORARY_MIN_S,
+                max_s: TEMPORARY_MAX_S,
+            });
+        }
+        let unix_s = self
+            .unix_now_s(now_ms)
+            .filter(|s| *s >= PLAUSIBLE_UNIX_S)
+            .ok_or(Rejected::ClockNotSet)?;
+        let before = self.settings;
+        self.settings.temporary = Some(TemporarySetting {
+            limit_ma,
+            set_at_unix_s: unix_s,
+            until_unix_s: unix_s.saturating_add(u64::from(duration_s)),
+        });
+        self.until_ms = Some(now_ms.saturating_add(u64::from(duration_s) * 1000));
+        Ok(self.changed_from(before))
+    }
+
+    pub(crate) fn clear_temporary(&mut self) -> bool {
+        self.drop_temporary()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(permanent_ma: u32, temporary: Option<TemporarySetting>) -> UserSettings {
+        UserSettings {
+            mode: Mode::Normal,
+            permanent_ma,
+            temporary,
+        }
+    }
+
+    #[test]
+    fn clamp_bounds_and_counts_a_change_once() {
+        let (u, clamped) = UserState::restored(settings(40_000, None), 32_000);
+        assert!(clamped);
+        assert_eq!((u.settings.permanent_ma, u.rev), (32_000, 1));
+        let (u, clamped) = UserState::restored(settings(16_000, None), 0);
+        assert!(clamped);
+        assert_eq!(u.settings.permanent_ma, MIN_LIMIT_MA);
+        let (u, clamped) = UserState::restored(settings(16_000, None), 32_000);
+        assert!(!clamped);
+        assert_eq!(u.rev, 0);
+    }
+
+    #[test]
+    fn corrupt_restored_record_is_capped_at_the_longest_duration() {
+        let t = TemporarySetting {
+            limit_ma: 10_000,
+            set_at_unix_s: PLAUSIBLE_UNIX_S,
+            until_unix_s: u64::MAX,
+        };
+        let (mut u, _) = UserState::restored(settings(32_000, Some(t)), 32_000);
+        assert!(!u.set_wall_clock(1000, PLAUSIBLE_UNIX_S));
+        assert_eq!(u.until_ms(), Some(1000 + u64::from(TEMPORARY_MAX_S) * 1000));
+    }
+
+    #[test]
+    fn wall_clock_far_in_the_future_does_not_overflow() {
+        let mut u = UserState::restored(settings(32_000, None), 32_000).0;
+        u.set_wall_clock(0, u64::MAX);
+        assert_eq!(
+            u.set_temporary(u64::MAX, 10_000, 60, 32_000),
+            Ok(true),
+            "saturating arithmetic"
+        );
+    }
+}

@@ -167,7 +167,7 @@ Nova SHALL end a pause (by `$FE`, or by releasing the boot lock while a pause is
 - **THEN** `$SB` is not sent before the dwell has passed
 
 ### Requirement: Minimum off time before a resume
-Nova SHALL NOT send `$FE`, nor release the boot lock while a pause is held, within 60000 ms of its last `$FS`, whatever the path (command, button, mode change, automatic resume). A resume command inside that time SHALL be refused with the remaining seconds; a mode change to Normal SHALL be accepted and its resume deferred. Pausing SHALL never wait.
+Nova SHALL NOT send `$FE`, nor release the boot lock while a pause is held, within 60000 ms of the start of the off time, whatever the path (command, button, mode change, automatic resume). A resume command inside that time SHALL be refused with the remaining seconds; a mode change to Normal SHALL be accepted and its resume deferred. Pausing SHALL never wait.
 
 #### Scenario: Resume right after a pause
 - **WHEN** the user sends pause at t = 0 and resume at t = 10000 ms with every gate open
@@ -184,6 +184,17 @@ Nova SHALL NOT send `$FE`, nor release the boot lock while a pause is held, with
 #### Scenario: Pause-resume flood
 - **WHEN** a client alternates pause and resume every 100 ms for 600000 ms
 - **THEN** at most 10 `$FE` frames are sent
+
+### Requirement: The off time starts when the relay may open
+The off time SHALL start at Nova's start, at a `$FS` sent while the controller was last known in state 0x02 or 0x03, and at an observed 0x02/0x03 → 0xFE transition. A `$FS` re-sent after a controller reboot, or sent to a sleeping controller, SHALL NOT restart it. Inside the off time Nova SHALL NOT release the boot lock, even when no pause is latched yet.
+
+#### Scenario: Resyncs do not extend the minimum off time
+- **WHEN** Nova paused a charge with `$FS` at t = 0 for mode Off, and the controller reboots or the link resyncs at t = 20000 ms and t = 40000 ms, each followed by a `$FS` to the rebooted or sleeping controller
+- **THEN** a resume at t = 60000 ms is not deferred or refused as too soon
+
+#### Scenario: Controller reboot inside the minimum off time keeps the lock
+- **WHEN** Nova sends `$FS` at t = 0 for a closed gate, the gate reopens, and the controller reboots into state 0x00 with the boot lock before reporting state 0xFE
+- **THEN** `$SB` is not sent before t = 60000 ms
 
 ### Requirement: Installer maximum changes in place
 Nova SHALL accept a new installer maximum at run time without losing its pause and stop state. In the same call it SHALL clamp the user limits into 6000 mA to the new maximum and recompute the target, so a decrease is the next control command. A maximum below 6000 mA SHALL close the gate "installer configuration invalid" without fault.

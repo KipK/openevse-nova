@@ -18,14 +18,15 @@
 //!   into a fault would clear the fault.
 //! - `$FE` only for a run target marked [`Start::Wake`], once its current is applied and
 //!   the boot lock released, while the controller sleeps or was paused by Nova in this
-//!   generation. The link never resumes on its own: not at a new generation, not on a
+//!   generation, or was running in this generation and then seen sleeping. The link never
+//!   resumes on its own: not at a new generation, not on a
 //!   pause → run change, not when the controller goes to sleep by itself (local button,
 //!   delay timer, its own limits). Ending a stop is the core's decision (safety finding F3).
 //! - Never `$FD`, and nothing to a disabled controller (0xFF) or while it reports a fault
 //!   state: `$FS` would move it out of the fault into sleeping, which is a fault clear by
 //!   RAPI.
 use super::ops::{Op, Poll};
-use super::types::RunOp;
+use super::types::{RunOp, RunOutcome};
 use super::{
     Link, RunState, Start, TargetKind, HEARTBEAT_FALLBACK_A, STATE_BOOT, STATE_DISABLED,
     STATE_SLEEPING, VFLAG_BOOT_LOCK,
@@ -144,6 +145,15 @@ impl Link {
             Some(RunState::Pause) => enable(0),
             // Not answered in this generation: only a sleeping controller.
             None if state == Some(STATE_SLEEPING) => enable(0),
+            // Running in this generation, then seen sleeping (it slept by itself): the
+            // wake target resumes it, rate-limited, but a `$FE` refused by `$NK` is final
+            // until the controller is seen active again.
+            Some(RunState::Run)
+                if self.boot.state_since_run_cmd == Some(STATE_SLEEPING)
+                    && !self.enable_refused() =>
+            {
+                enable(self.run_resend_ready_at())
+            }
             _ => None,
         }
     }
@@ -164,6 +174,14 @@ impl Link {
         self.snapshot
             .state
             .is_none_or(|s| self.now_ms.saturating_sub(s.observed_at_ms) >= max_age_ms)
+    }
+
+    /// The latest run command is a `$FE` refused with `$NK`, and no active state was seen
+    /// after it.
+    fn enable_refused(&self) -> bool {
+        self.snapshot.run_command.is_some_and(|rc| {
+            rc.op == RunOp::Enable && rc.outcome == RunOutcome::Refused && !rc.active_after_outcome
+        })
     }
 
     fn run_resend_ready_at(&self) -> u64 {

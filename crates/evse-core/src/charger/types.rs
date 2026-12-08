@@ -14,9 +14,16 @@ pub const TEMPORARY_MAX_S: u32 = 86_400;
 pub const DEFAULT_RESUME_DWELL_MS: u32 = 60_000;
 /// Capacity of the event queue (design D10).
 pub const EVENT_QUEUE_CAP: usize = 32;
+/// Minimum time between the relay opening and any resume (design D11): no `$FE`, and no
+/// `$SB` while a pause is held, within this window. A constant, not configurable in M1.
+pub const MIN_OFF_MS: u64 = 60_000;
+/// Earliest plausible wall clock, 2026-01-01T00:00:00Z (design D7).
+pub const PLAUSIBLE_UNIX_S: u64 = 1_767_225_600;
 
 /// Installer configuration read by the core; owned and persisted by the config change.
-/// Changing it means building a new [`Charger`](super::Charger).
+/// The installer maximum changes in place with
+/// [`Charger::set_installer_max`](super::Charger::set_installer_max) (design D12); other
+/// fields apply at a Nova restart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChargerConfig {
     pub installer_max_ma: u32,
@@ -114,6 +121,10 @@ pub enum Rejected {
     /// The listed gates are closed.
     GateClosed(Gates),
     ControllerDisabled,
+    /// A resume inside the minimum off time (design D11): retry after this many seconds.
+    TooSoon {
+        retry_after_s: u32,
+    },
 }
 
 /// Link health as reported to users.
@@ -177,6 +188,9 @@ pub struct ChargerState {
     pub status: ChargeStatus,
     pub settings: UserSettings,
     pub settings_rev: u32,
+    /// The user limit entering the resolver now: the temporary limit while it runs, the
+    /// lower of both while a restored one waits for a plausible clock (design D7).
+    pub user_limit_ma: u32,
     pub permitted_ma: u32,
     pub binding: CapSource,
     pub closed: Gates,
@@ -186,7 +200,7 @@ pub struct ChargerState {
     pub voltage_mv: Option<Value<i32>>,
     pub session_energy_wh: Option<Value<u32>>,
     pub temperature_dc: Option<Value<i16>>,
-    /// When an automatic resume is due (dwell end), if one is pending.
+    /// When a pending resume is due (dwell end or end of the minimum off time).
     pub resume_at_ms: Option<u64>,
     /// `$GE` shows the controller button disabled (`$FF B 0`): presses arrive as `$AN`.
     pub button_owned: bool,
@@ -240,6 +254,8 @@ pub enum ButtonAction {
     Resumed,
     /// A resume refused because these gates are closed.
     ResumeRefused(Gates),
+    /// A resume refused inside the minimum off time (design D11).
+    ResumeRefusedTooSoon,
     /// Mode Off is authoritative: the press does nothing.
     IgnoredModeOff,
     /// Reported only (unplugged, fault, long press).

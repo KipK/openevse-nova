@@ -1,0 +1,737 @@
+//! Spec `charge-control` scenarios of task group 4 (change `m1-charge-control`): command
+//! validation (D8), modes Normal/Off (D6), user limits and the wall clock (D7, D9), the
+//! controller button (D6) and the installer maximum changed in place (D12). L1.
+mod charger_support;
+#[path = "../../rapi/tests/link_support/mod.rs"]
+mod link_support;
+
+use charger_support::{by_nova, config, normal, ChargerHarness, EXTERNAL, INSTALLER_MAX_MA};
+use evse_core::charger::{
+    ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, Mode, PauseCause, Rejected,
+    TemporarySetting, UserSettings, Warning, PLAUSIBLE_UNIX_S,
+};
+use evse_core::constraints::{CapSource, Gate, Gates};
+use link_support::{line, Cause, FakeController, Override};
+use rapi::link::{Health, TargetKind};
+
+const OUT_OF_RANGE: Rejected = Rejected::LimitOutOfRange {
+    min_ma: 6000,
+    max_ma: INSTALLER_MAX_MA,
+};
+
+/// Charging, past Nova's start window (D11 amendment B), at `limit_ma`.
+fn charging(limit_ma: u32) -> ChargerHarness {
+    let mut h = ChargerHarness::started(at_events(FakeController::charging_v9()), limit_ma);
+    h.advance(60_000);
+    h
+}
+
+/// The controller reports its state changes with `$AT` after each reply, as v9 does.
+fn at_events(mut ctl: FakeController) -> FakeController {
+    ctl.at_events = true;
+    ctl
+}
+
+fn heartbeat_gate() -> Gates {
+    let mut g = Gates::NONE;
+    g.insert(Gate::HeartbeatUnavailable);
+    g
+}
+
+fn button_events(h: &ChargerHarness, from: usize) -> Vec<(bool, ButtonAction)> {
+    h.events[from..]
+        .iter()
+        .filter_map(|e| match e.kind {
+            EventKind::Button { long_press, action } => Some((long_press, action)),
+            _ => None,
+        })
+        .collect()
+}
+
+// ---- 4.1 validation ----------------------------------------------------------------------
+
+#[test]
+fn scenario_limit_below_the_j1772_minimum() {
+    let mut h = charging(16_000);
+    let rev = h.ch.state(h.now).settings_rev;
+    assert_eq!(
+        h.command(Command::SetPermanentLimit { limit_ma: 5000 }),
+        Err(OUT_OF_RANGE)
+    );
+    let s = h.ch.state(h.now);
+    assert_eq!((s.settings.permanent_ma, s.settings_rev), (16_000, rev));
+}
+
+#[test]
+fn scenario_limit_above_the_installer_maximum() {
+    let mut h = charging(16_000);
+    assert_eq!(
+        h.command(Command::SetPermanentLimit { limit_ma: 40_000 }),
+        Err(OUT_OF_RANGE)
+    );
+    assert_eq!(h.ch.settings().permanent_ma, 16_000);
+    assert_eq!(
+        h.command(Command::SetTemporaryLimit {
+            limit_ma: 40_000,
+            duration_s: 600
+        }),
+        Err(OUT_OF_RANGE)
+    );
+    assert_eq!(
+        h.command(Command::SetTemporaryLimit {
+            limit_ma: 10_000,
+            duration_s: 59
+        }),
+        Err(Rejected::DurationOutOfRange {
+            min_s: 60,
+            max_s: 86_400
+        })
+    );
+}
+
+#[test]
+fn scenario_repeated_mode_command() {
+    let mut h = charging(16_000);
+    let before = h.settings_events();
+    let a = h.command(Command::SetMode(Mode::Off));
+    let b = h.command(Command::SetMode(Mode::Off));
+    assert_eq!(a, b);
+    assert!(a.is_ok());
+    assert_eq!(h.settings_events(), before + 1);
+}
+
+#[test]
+fn scenario_resume_with_a_closed_gate() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.heartbeat_supported = false;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.advance(60_000);
+    assert!(h
+        .ch
+        .state(h.now)
+        .closed
+        .contains(Gate::HeartbeatUnavailable));
+    let from = h.sent.len();
+    let r = h.command(Command::Resume);
+    assert_eq!(r, Err(Rejected::GateClosed(heartbeat_gate())));
+    assert_eq!(Gate::HeartbeatUnavailable.reason(), "heartbeat unavailable");
+    h.advance(5000);
+    assert!(h.control_frames_from(from).is_empty());
+}
+
+// ---- 4.2 modes ---------------------------------------------------------------------------
+
+#[test]
+fn scenario_off_during_charge() {
+    let mut h = charging(16_000);
+    h.advance(100_000 - h.now - 1500);
+    // A `$GG` poll is in flight (its reply is lost) when Off is accepted.
+    h.ctl.override_next("GG", Override::Mute);
+    h.advance_until(2000, |h| h.sent.last().is_some_and(|s| s.body == "GG"));
+    let accepted_at = h.now;
+    let from = h.sent.len();
+    h.ch.command(h.now, Command::SetMode(Mode::Off)).unwrap();
+    h.mode_off = true;
+    // The link holds the pause target before any other call (D6).
+    assert_eq!(
+        h.target(),
+        Some(TargetKind::Pause),
+        "pause from the accepting call"
+    );
+    h.pump();
+    h.advance(2000);
+    assert_eq!(h.control_frames_from(from).first(), Some(&"FS"));
+    let fs = h.index_of(from, "FS").unwrap();
+    assert!(h.sent[fs].at_ms <= accepted_at + 2000);
+    h.advance(120_000);
+    assert_eq!(h.count(from, "FE"), 0);
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
+}
+
+#[test]
+fn scenario_off_during_a_controller_fault() {
+    let mut h = charging(16_000);
+    let fault = h.ctl.enter_fault(h.now, 0x06);
+    h.inject(&fault);
+    let from = h.sent.len();
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(10_000);
+    assert_eq!(h.count(from, "FS"), 0, "no $FS during the fault");
+    let from = h.sent.len();
+    let ok = h.ctl.recover(h.now);
+    h.inject(&ok);
+    assert_eq!(h.control_frames_from(from).first(), Some(&"FS"));
+}
+
+#[test]
+fn scenario_off_while_the_link_is_down() {
+    let mut h = charging(16_000);
+    h.ctl.mute = true;
+    h.advance_until(20_000, |h| h.health() == Health::Down);
+    assert!(h.command(Command::SetMode(Mode::Off)).is_ok());
+    assert_eq!(h.status(), ChargeStatus::Unknown);
+    let from = h.sent.len();
+    h.ctl.mute = false;
+    h.advance_until(20_000, |h| h.health() == Health::Up);
+    h.advance(3000);
+    let control = h.control_frames_from(from);
+    let fs = control.iter().position(|b| *b == "FS").expect("FS");
+    assert!(!control[..fs].contains(&"FE"));
+    assert_eq!(h.ctl.state, 0xFE);
+}
+
+#[test]
+fn scenario_local_resume_while_off() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.btn_menu = false; // the button stays local
+    ctl.at_events = true;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(2000);
+    assert_eq!(h.ctl.state, 0xFE);
+    let from = h.sent.len();
+    let pressed_at = h.now;
+    let at = h.ctl.press_button(h.now, false);
+    assert_eq!(h.ctl.state, 0x03);
+    h.inject(&at);
+    h.advance(1000);
+    let fs = h.index_of(from, "FS").expect("FS again");
+    assert!(h.sent[fs].at_ms <= pressed_at + 1000);
+    assert_eq!(h.ctl.state, 0xFE);
+}
+
+// ---- 4.3 limits --------------------------------------------------------------------------
+
+#[test]
+fn scenario_user_lowers_the_limit_during_charge() {
+    let mut h = charging(32_000);
+    h.advance(50_000 + 60_000 - h.now);
+    let at = h.now;
+    let from = h.sent.len();
+    h.command(Command::SetPermanentLimit { limit_ma: 10_000 })
+        .unwrap();
+    h.advance(2000);
+    assert_eq!(h.control_frames_from(from).first(), Some(&"SC 10 V"));
+    assert!(h.sent[h.index_of(from, "SC 10 V").unwrap()].at_ms <= at + 2000);
+    assert_eq!(h.ctl.capacity_a, 10);
+}
+
+#[test]
+fn scenario_raise_passes_through_the_caps() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.pp_cable_a = Some(20);
+    ctl.ge_flags |= 0x0040;
+    ctl.state = 0x01;
+    let mut h = ChargerHarness::started(ctl, 10_000);
+    h.advance(31_000);
+    h.ctl.state = 0x03;
+    let at = h.ctl.at_line();
+    h.inject(&at);
+    h.advance(5000);
+    assert_eq!(h.ctl.capacity_a, 10);
+    let from = h.sent.len();
+    h.command(Command::SetPermanentLimit { limit_ma: 32_000 })
+        .unwrap();
+    h.advance(2000);
+    assert_eq!(h.control_frames_from(from), vec!["SC 20 V"]);
+    assert_eq!(h.ch.state(h.now).binding, CapSource::Cable);
+}
+
+fn with_clock(limit_ma: u32) -> ChargerHarness {
+    let mut h = charging(limit_ma);
+    h.set_wall_clock(1_798_758_000);
+    h
+}
+
+#[test]
+fn scenario_temporary_limit_ends() {
+    let mut h = with_clock(32_000);
+    let t0 = h.now;
+    h.command(Command::SetTemporaryLimit {
+        limit_ma: 10_000,
+        duration_s: 7200,
+    })
+    .unwrap();
+    h.advance(1000);
+    assert_eq!(h.ctl.capacity_a, 10);
+    h.advance(t0 + 7_200_000 - 1 - h.now);
+    assert!(matches!(
+        h.target(),
+        Some(TargetKind::Run { current_a: 10, .. })
+    ));
+    let events = h.events.len();
+    h.advance(2000);
+    assert!(matches!(
+        h.target(),
+        Some(TargetKind::Run { current_a: 32, .. })
+    ));
+    assert_eq!(h.ctl.capacity_a, 32);
+    assert!(h.events[events..]
+        .iter()
+        .any(|e| e.kind == EventKind::Settings(normal(32_000))));
+    assert_eq!(h.ch.settings().temporary, None);
+}
+
+#[test]
+fn scenario_clear_the_temporary_limit() {
+    let mut h = with_clock(16_000);
+    h.command(Command::SetTemporaryLimit {
+        limit_ma: 10_000,
+        duration_s: 3600,
+    })
+    .unwrap();
+    h.advance(1000);
+    assert_eq!(h.ctl.capacity_a, 10);
+    let rev = h.command(Command::ClearTemporaryLimit).unwrap();
+    h.advance(1000);
+    assert_eq!(h.ctl.capacity_a, 16);
+    assert!(h.has_event(EventKind::Settings(normal(16_000))));
+    assert_eq!(
+        h.command(Command::ClearTemporaryLimit),
+        Ok(rev),
+        "idempotent"
+    );
+}
+
+// ---- 4.4 clock and restored settings ------------------------------------------------------
+
+#[test]
+fn scenario_temporary_limit_without_a_clock() {
+    let mut h = charging(32_000);
+    assert_eq!(
+        h.command(Command::SetTemporaryLimit {
+            limit_ma: 10_000,
+            duration_s: 3600
+        }),
+        Err(Rejected::ClockNotSet)
+    );
+    h.set_wall_clock(PLAUSIBLE_UNIX_S - 1);
+    assert_eq!(
+        h.command(Command::SetTemporaryLimit {
+            limit_ma: 10_000,
+            duration_s: 3600
+        }),
+        Err(Rejected::ClockNotSet),
+        "implausible clock"
+    );
+}
+
+fn restored(permanent_ma: u32, limit_ma: u32, set_at: u64, until: u64) -> ChargerHarness {
+    let settings = UserSettings {
+        mode: Mode::Normal,
+        permanent_ma,
+        temporary: Some(TemporarySetting {
+            limit_ma,
+            set_at_unix_s: set_at,
+            until_unix_s: until,
+        }),
+    };
+    let mut h = ChargerHarness::new(config(), settings, FakeController::charging_v9());
+    h.start();
+    h.advance(5000);
+    h
+}
+
+#[test]
+fn scenario_restored_before_the_clock_is_set() {
+    let mut h = restored(32_000, 10_000, 1_798_758_000, 1_798_761_600);
+    assert_eq!(h.ch.state(h.now).user_limit_ma, 10_000);
+    assert_eq!(h.ctl.capacity_a, 10);
+    h.advance(3_600_000);
+    assert_eq!(
+        h.ch.state(h.now).user_limit_ma,
+        10_000,
+        "never ends without a clock"
+    );
+}
+
+#[test]
+fn scenario_restored_higher_limit_without_a_clock() {
+    let mut h = restored(16_000, 32_000, 1_798_758_000, 1_798_761_600);
+    assert_eq!(h.ch.state(h.now).user_limit_ma, 16_000);
+    h.set_wall_clock(1_798_758_100);
+    assert_eq!(h.ch.state(h.now).user_limit_ma, 32_000);
+    h.advance(3_500_000 - 1000);
+    assert_eq!(h.ch.state(h.now).user_limit_ma, 32_000);
+    h.advance(2000);
+    assert_eq!(
+        h.ch.state(h.now).user_limit_ma,
+        16_000,
+        "ends at the record's time"
+    );
+}
+
+#[test]
+fn scenario_clock_set_after_the_end_time() {
+    let mut h = restored(32_000, 10_000, 1_798_758_000, 1_798_761_600);
+    h.set_wall_clock(1_798_765_200);
+    let s = h.ch.state(h.now);
+    assert_eq!(s.user_limit_ma, 32_000);
+    assert_eq!(s.settings.temporary, None);
+    assert!(h.has_event(EventKind::Settings(normal(32_000))));
+}
+
+#[test]
+fn scenario_clock_earlier_than_the_set_time() {
+    let mut h = restored(32_000, 10_000, 1_798_758_000, 1_798_761_600);
+    h.set_wall_clock(1_767_225_600);
+    let s = h.ch.state(h.now);
+    assert_eq!(s.user_limit_ma, 10_000);
+    assert!(s.settings.temporary.is_some());
+    // A plausible clock later fixes the end, never extending it.
+    h.set_wall_clock(1_798_761_000);
+    h.advance(599_000);
+    assert_eq!(h.ch.state(h.now).user_limit_ma, 10_000);
+    h.advance(2000);
+    assert_eq!(h.ch.state(h.now).user_limit_ma, 32_000);
+}
+
+#[test]
+fn scenario_restored_mode_off() {
+    let settings = UserSettings {
+        mode: Mode::Off,
+        ..normal(32_000)
+    };
+    let mut h = ChargerHarness::new(config(), settings, FakeController::charging_v9());
+    h.start();
+    h.advance(70_000);
+    let control = h.control_frames_from(0);
+    assert_eq!(control.first(), Some(&"FS"), "{control:?}");
+    assert_eq!(h.count(0, "FE"), 0);
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
+}
+
+#[test]
+fn scenario_restored_limit_above_the_installer_maximum() {
+    let mut h = ChargerHarness::new(config(), normal(40_000), FakeController::charging_v9());
+    h.start();
+    let s = h.ch.state(h.now);
+    assert_eq!(s.settings.permanent_ma, 32_000);
+    assert_eq!(s.settings_rev, 1);
+    assert!(h.has_event(EventKind::Warning(Warning::SettingsClamped)));
+}
+
+#[test]
+fn scenario_settings_change_survives_event_overflow() {
+    let mut h = charging(32_000);
+    let rev = h.ch.state(h.now).settings_rev;
+    h.drain = false;
+    h.ch.command(h.now, Command::SetPermanentLimit { limit_ma: 10_000 })
+        .unwrap();
+    let seq = h.ch.state(h.now).seq;
+    // 40 more events (long presses are only reported) before any is drained.
+    for _ in 0..40 {
+        let an = h.ctl.press_button(h.now, true);
+        h.ch.handle_bytes(h.now, &an);
+    }
+    let s = h.ch.state(h.now);
+    assert_eq!(s.seq, seq + 40);
+    assert!(s.events_dropped >= 8);
+    assert_eq!(s.settings.permanent_ma, 10_000);
+    assert_eq!(s.settings_rev, rev + 1);
+}
+
+// ---- 4.5 button --------------------------------------------------------------------------
+
+#[test]
+fn scenario_button_disabled_at_sync() {
+    let h = charging(16_000);
+    let ff = h.index_of(0, "FF B 0").expect("FF B 0");
+    assert_eq!(h.count(0, "FF B 0"), 1);
+    assert_eq!(h.sent[ff + 1].body, "GE", "verified with $GE");
+    assert!(h.ch.state(h.now).button_owned);
+    assert_eq!(h.ctl.ge_flags & 0x8000, 0x8000);
+    // Already disabled: nothing written.
+    let mut ctl = FakeController::charging_v9();
+    ctl.ge_flags |= 0x8000;
+    let h = ChargerHarness::started(ctl, 16_000);
+    assert!(!h.sent.iter().any(|s| s.body.starts_with("FF")));
+    assert!(h.ch.state(h.now).button_owned);
+}
+
+#[test]
+fn scenario_short_press_while_charging() {
+    let mut h = charging(16_000);
+    let from = h.sent.len();
+    let events = h.events.len();
+    let an = h.ctl.press_button(h.now, false);
+    assert_eq!(an, line("AN 0"));
+    h.inject(&an);
+    assert_eq!(h.control_frames_from(from).first(), Some(&"FS"));
+    assert_eq!(h.status(), by_nova(PauseCause::UserPause));
+    assert_eq!(
+        button_events(&h, events),
+        vec![(false, ButtonAction::Paused)]
+    );
+}
+
+#[test]
+fn scenario_short_press_while_paused_by_the_button() {
+    let cfg = ChargerConfig {
+        resume_dwell_ms: 600_000,
+        ..config()
+    };
+    let mut h = ChargerHarness::new(
+        cfg,
+        normal(16_000),
+        at_events(FakeController::charging_v9()),
+    );
+    h.start();
+    h.advance(65_000);
+    let an = h.ctl.press_button(h.now, false);
+    h.inject(&an);
+    assert_eq!(h.ctl.state, 0xFE);
+    h.advance(60_001);
+    let from = h.sent.len();
+    let an = h.ctl.press_button(h.now, false);
+    h.inject(&an);
+    assert!(
+        h.index_of(from, "FE").is_some(),
+        "{:?}",
+        h.control_frames_from(from)
+    );
+    assert_eq!(h.ctl.state, 0x03);
+}
+
+#[test]
+fn scenario_short_press_with_a_closed_gate() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.heartbeat_supported = false;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.advance(60_000);
+    assert_eq!(h.ctl.state, 0xFE, "held: heartbeat unavailable");
+    let from = h.sent.len();
+    let events = h.events.len();
+    let an = h.ctl.press_button(h.now, false);
+    h.inject(&an);
+    assert!(h.control_frames_from(from).is_empty());
+    assert_eq!(
+        button_events(&h, events),
+        vec![(false, ButtonAction::ResumeRefused(heartbeat_gate()))]
+    );
+}
+
+#[test]
+fn scenario_short_press_while_held_after_a_reboot() {
+    let mut h = charging(16_000);
+    let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
+    h.inject(&at);
+    assert_eq!(h.status(), EXTERNAL);
+    h.advance(1000);
+    let boot = h.ctl.boot(h.now, false);
+    h.inject(&boot);
+    h.advance(61_000);
+    assert_eq!(h.ctl.state, 0x00);
+    assert!(h.ctl.boot_locked);
+    let from = h.sent.len();
+    let an = h.ctl.press_button(h.now, false);
+    h.inject(&an);
+    assert!(
+        h.index_of(from, "SB").is_some(),
+        "{:?}",
+        h.control_frames_from(from)
+    );
+    assert!(!h.ctl.boot_locked);
+}
+
+/// 0x00 with the boot lock about to be released (no pause held, past the start window):
+/// a press is only reported, it is not a resume.
+#[test]
+fn short_press_while_the_boot_lock_is_about_to_be_released() {
+    let mut h = charging(16_000);
+    let boot = h.ctl.boot(h.now, false);
+    h.receive(&boot);
+    assert_eq!(h.ctl.state, 0x00);
+    let events = h.events.len();
+    let an = line("AN 0");
+    h.receive(&an);
+    assert_eq!(
+        button_events(&h, events),
+        vec![(false, ButtonAction::Reported)]
+    );
+    h.pump();
+    h.advance(5000);
+    assert_eq!(
+        h.ctl.state, 0x03,
+        "mid-session reboot: the lock is released"
+    );
+}
+
+#[test]
+fn scenario_short_press_while_unplugged() {
+    let mut h = ChargerHarness::started(FakeController::idle_v9(), 16_000);
+    h.advance(60_000);
+    let from = h.sent.len();
+    let events = h.events.len();
+    let an = h.ctl.press_button(h.now, false);
+    h.inject(&an);
+    h.advance(2000);
+    assert!(h.control_frames_from(from).is_empty());
+    assert_eq!(
+        button_events(&h, events),
+        vec![(false, ButtonAction::Reported)]
+    );
+}
+
+#[test]
+fn scenario_short_press_in_mode_off() {
+    let mut h = charging(16_000);
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(2000);
+    let from = h.sent.len();
+    let events = h.events.len();
+    let an = h.ctl.press_button(h.now, false);
+    h.inject(&an);
+    h.advance(2000);
+    assert!(h.control_frames_from(from).is_empty());
+    assert_eq!(
+        button_events(&h, events),
+        vec![(false, ButtonAction::IgnoredModeOff)]
+    );
+}
+
+#[test]
+fn scenario_long_press() {
+    let mut h = charging(16_000);
+    let from = h.sent.len();
+    let events = h.events.len();
+    let an = h.ctl.press_button(h.now, true);
+    assert_eq!(an, line("AN 1"));
+    h.inject(&an);
+    h.advance(2000);
+    assert!(h.control_frames_from(from).is_empty());
+    assert_eq!(
+        button_events(&h, events),
+        vec![(true, ButtonAction::Reported)]
+    );
+}
+
+#[test]
+fn scenario_button_cannot_be_disabled() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.btn_menu = false;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    assert!(h.has_event(EventKind::Warning(Warning::ButtonNotOwned)));
+    assert!(!h.ch.state(h.now).button_owned);
+    let at = h.ctl.press_button(h.now, false);
+    assert_eq!(h.ctl.state, 0xFE, "acted on locally");
+    h.inject(&at);
+    assert_eq!(h.status(), EXTERNAL);
+    h.advance(120_000);
+    assert_eq!(h.count(0, "FE"), 0);
+}
+
+#[test]
+fn scenario_local_resume_ends_a_user_pause() {
+    let mut ctl = at_events(FakeController::charging_v9());
+    ctl.btn_menu = false;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.command(Command::Pause).unwrap();
+    assert_eq!(h.ctl.state, 0xFE);
+    assert_eq!(h.status(), by_nova(PauseCause::UserPause));
+    h.advance(10_000);
+    let from = h.sent.len();
+    let at = h.ctl.press_button(h.now, false);
+    assert_eq!(h.ctl.state, 0x03);
+    h.inject(&at);
+    h.advance(10_000);
+    assert_eq!(h.count(from, "FS"), 0);
+    assert_eq!(h.ctl.state, 0x03);
+    assert_eq!(h.status(), ChargeStatus::Charging);
+}
+
+#[test]
+fn scenario_controller_wake_does_not_end_a_user_pause() {
+    let mut h = charging(16_000);
+    assert!(h.ch.state(h.now).button_owned);
+    h.command(Command::Pause).unwrap();
+    assert_eq!(h.ctl.state, 0xFE);
+    h.advance(10_000);
+    let from = h.sent.len();
+    let woke_at = h.now;
+    let at = h.ctl.wake_by_itself(h.now);
+    h.inject(&at);
+    h.advance(1000);
+    let fs = h.index_of(from, "FS").expect("FS again");
+    assert!(h.sent[fs].at_ms <= woke_at + 1000);
+    assert_eq!(h.status(), by_nova(PauseCause::UserPause));
+}
+
+#[test]
+fn scenario_short_press_during_a_fault() {
+    let mut h = charging(16_000);
+    let fault = h.ctl.enter_fault(h.now, 0x06);
+    h.inject(&fault);
+    let from = h.sent.len();
+    let events = h.events.len();
+    let an = h.ctl.press_button(h.now, false);
+    h.inject(&an);
+    h.advance(2000);
+    assert!(h.control_frames_from(from).is_empty());
+    assert_eq!(
+        button_events(&h, events),
+        vec![(false, ButtonAction::Reported)]
+    );
+}
+
+// ---- 4.6 installer maximum ---------------------------------------------------------------
+
+#[test]
+fn scenario_installer_lowers_the_maximum_during_a_charge() {
+    let mut h = charging(32_000);
+    assert_eq!(h.ctl.capacity_a, 32);
+    let rev = h.ch.state(h.now).settings_rev;
+    let from = h.sent.len();
+    h.set_installer_max(16_000);
+    assert_eq!(h.control_frames_from(from).first(), Some(&"SC 16 V"));
+    let s = h.ch.state(h.now);
+    assert_eq!(s.settings.permanent_ma, 16_000);
+    assert_eq!(s.settings_rev, rev + 1);
+    assert!(h.has_event(EventKind::Warning(Warning::SettingsClamped)));
+    assert_eq!(h.ctl.capacity_a, 16);
+}
+
+#[test]
+fn scenario_external_stop_kept_across_an_installer_change() {
+    let mut h = charging(16_000);
+    let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
+    h.inject(&at);
+    assert_eq!(h.status(), EXTERNAL);
+    let from = h.sent.len();
+    h.set_installer_max(20_000);
+    h.advance(70_000);
+    h.set_installer_max(10_000);
+    h.advance(70_000);
+    assert_eq!(h.count(from, "FE"), 0);
+    assert_eq!(h.status(), EXTERNAL);
+}
+
+#[test]
+fn scenario_installer_maximum_zero() {
+    let cfg = ChargerConfig::new(0);
+    let mut h = ChargerHarness::new(
+        cfg,
+        UserSettings::defaults(&cfg),
+        FakeController::charging_v9(),
+    );
+    h.start();
+    h.advance(5000);
+    let s = h.ch.state(h.now);
+    assert_eq!(s.settings.permanent_ma, 6000);
+    assert_eq!(s.user_limit_ma, 6000);
+    assert!(s.closed.contains(Gate::InstallerConfigInvalid));
+    assert_eq!(h.ctl.state, 0xFE, "paused");
+    // Set at run time.
+    let mut h = charging(16_000);
+    h.set_installer_max(0);
+    let s = h.ch.state(h.now);
+    assert_eq!(s.settings.permanent_ma, 6000);
+    assert!(s.closed.contains(Gate::InstallerConfigInvalid));
+    assert_eq!(
+        h.command(Command::SetPermanentLimit { limit_ma: 6000 }),
+        Err(Rejected::LimitOutOfRange {
+            min_ma: 6000,
+            max_ma: 0
+        })
+    );
+}

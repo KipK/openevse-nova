@@ -158,7 +158,13 @@ Latches change only on **transitions into 0xFE** (from any other state, or the f
 
 ### D11. Minimum off time before any resume (safety review of `m1-api-v1`, item 6)
 - User level is open on the LAN (`m1-api-v1` Q1), and an explicit resume skips the dwell (D5). Without a bound, any LAN client could cycle the relay under load through Pause/Resume or Off/Normal.
-- Rule: the core keeps `last_pause_sent_ms`, the send time of the latest `$FS` of this Nova run, taken from `Snapshot::run_command` and kept across controller reboots. No `$FE`, and no `$SB` that ends a held pause, is allowed before `last_pause_sent_ms + MIN_OFF_MS`. `MIN_OFF_MS` = 60000, a constant, not configurable in M1. The rule covers every path: API, button, mode change and automatic resume. Pausing never waits.
+- Rule: the core keeps the start of an off window, kept across controller reboots. No `$FE`, and no `$SB` that ends a held pause, is allowed before window start + `MIN_OFF_MS`. `MIN_OFF_MS` = 60000, a constant, not configurable in M1. The rule covers every path: API, button, mode change and automatic resume. Pausing never waits.
+- Window start (safety re-review amendments A and B), the latest of:
+  - the Nova start time, so a Nova crash or restart cannot shorten the bound;
+  - the send time of a `$FS` taken while synced and while the last known state was 0x02/0x03 (from `Snapshot::run_command`);
+  - an observed 0x02/0x03 → 0xFE transition.
+  A `$FS` that cannot open the relay does not restart it: the post-`$AB` re-send, and the per-generation `$FS` to a controller already sleeping. Otherwise a link resyncing less than 60 s apart would defer a resume forever.
+- Inside the window `Unlock` is downgraded to `Hold` (amendment B): after Nova's `$FS`, a controller reboot can come before any transition into 0xFE latched `nova_paused`, and releasing the boot lock would then close the relay within seconds.
 - Paths:
   - `Resume` inside the window is refused with `TooSoon { retry_after_s }`; the API returns 409.
   - A short press that would resume emits `Button { action: ResumeRefusedTooSoon }`.
@@ -178,6 +184,7 @@ Latches change only on **transitions into 0xFE** (from any other state, or the f
 - `Charger::set_installer_max(now_ms, max_ma)` replaces the "rebuild the `Charger`" path for the installer maximum. Latches, the user pause and the dwell are kept.
 - In the same call it updates `ChargerConfig.installer_max_ma`, clamps the permanent and temporary user limits into 6000..=max (`settings_rev` + 1 and a `SettingsClamped` warning when a value changes) and recomputes the target. A decrease is therefore the next control frame; an increase passes through every cap.
 - `0` (and any value < 6000) is accepted. It closes the gate "installer configuration invalid", user limits are clamped to 6000 mA, and nothing panics. `Charger::new` accepts it too (`m1-config` fresh unit).
+- Because latches are kept, a unit commissioned with a vehicle plugged in (maximum 0, then set) has `nova_paused` from the pause the closed gate caused: charging starts after the 60 s dwell once the maximum is set (accepted).
 - No other `ChargerConfig` field is changed at run time in M1: the heartbeat interval is not exposed, and the voltage applies at a Nova restart. `seq` keeps counting, so a WebSocket client that sees a gap re-reads the state, whose `seq` is the last event. Events are for display and forwarding only: no core decision and no persistence depends on them (D4, D9).
 
 ## Failure modes
@@ -192,7 +199,7 @@ Latches change only on **transitions into 0xFE** (from any other state, or the f
 | Nova down or hung with the button owned | — | the button does nothing (`$FF B 0` is in EEPROM); the only local stop is unplugging; the controller is at 6 A after the heartbeat interval (accepted risk, owner to confirm) |
 | Nova restart (crash, OTA) | new `Charger` | no target before sync (no `$FS`/`$FE` pair); a sleeping controller is an external stop (Q1); user pause lost (the controller stays asleep as an external stop); settings from the config layer |
 | Installer maximum changed | `set_installer_max` (D12) | in place: latches kept; a decrease is the next control frame; user limits clamped. Other installer values apply at a Nova restart (`m1-config`, `m1-api-v1` D3) |
-| Hostile or repeated pause/resume (API, button) | last `$FS` age | no `$FE`/pause-ending `$SB` within 60000 ms of the last `$FS` (D11): ≤ 1 relay cycle per minute |
+| Hostile or repeated pause/resume (API, button) | off window (D11) | no `$FE`/pause-ending `$SB` within 60000 ms of the last relay opening by Nova or of Nova's start, and `Unlock` held as `Hold` meanwhile: ≤ 1 relay cycle per minute |
 | Controller reboot | `ControllerRebooted`, state 0x00 | latches kept; `Hold` keeps the boot lock while stopped or the dwell runs; mid-session (no latch) `Unlock` resumes as before |
 | Controller reboot, boot lock disabled | `$AB` | the controller restarts on its own; an observed active state then ends a latched stop (controller behaviour; "boot lock disabled" warning already shown) |
 | Controller fault, then recovery | fault state | link sends nothing in fault; on recovery D3 lets the core's run target win: no `$FS`; Off: `$FS` right after the fault ends |
