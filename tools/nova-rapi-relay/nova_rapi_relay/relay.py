@@ -313,7 +313,9 @@ class Relay:
                 self.log_frame(EVSE_TO_ESP, "swallowed", raw)
                 return
         if self.cut_active:
-            if kind and self.strict and self.pending_seq:
+            # A response lost in the cut still consumes its request's seq id, with or
+            # without --augment, or every later response gets the previous one's.
+            if is_response and self.strict and self.pending_seq:
                 self.pending_seq.pop(0)
             self.log_frame(EVSE_TO_ESP, "dropped", raw)
             return

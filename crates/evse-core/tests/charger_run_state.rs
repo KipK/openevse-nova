@@ -706,7 +706,7 @@ fn nova_gate_pause_survives_a_link_flap() {
 
 /// Review S1: the power-on scenario. Nova and the controller start together (power
 /// restore), the controller with its boot lock in 0x00: the minimum off time from Nova's
-/// start holds the lock for 60000 ms (behaviour kept; owner question pending), and the
+/// start holds the lock for 60000 ms (owner decision Q5, option A: design D11), and the
 /// status says so with its end time.
 #[test]
 fn scenario_power_restore_with_the_boot_lock() {
@@ -721,6 +721,8 @@ fn scenario_power_restore_with_the_boot_lock() {
     assert_eq!((s.resume_at_ms, s.closed), (Some(MIN_OFF_MS), Gates::NONE));
     h.advance(MIN_OFF_MS - 1 - h.now);
     assert_eq!(h.count(0, "SB"), 0);
+    assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x00, true));
+    assert_eq!(h.status(), by_nova(PauseCause::MinOffTime));
     h.advance(2000);
     let sb = h.index_of(0, "SB").expect("SB once the window ends");
     assert!(h.sent[sb].at_ms >= MIN_OFF_MS);

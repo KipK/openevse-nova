@@ -15,8 +15,10 @@
 //!   stops start the window only once observed, which the scenario tests cover); never while the
 //!   controller's latest sleep was not Nova's (button, delay timer, own) unless a resume
 //!   decision (accepted `Resume`, button resume) came after it;
-//! - no `$FD`, `$FC`, `$Z0`, and event sequence numbers strictly +1 (the harness drains
-//!   events after every call, so none is dropped).
+//! - `$FE`, `$SB`: never while a user pause (accepted `Pause` in Normal, button `Paused`)
+//!   is held, i.e. not followed by a resume decision, a local wake or a Nova restart;
+//! - no `$FD`, `$FC`, `$Z0`, and event sequence numbers strictly +1, a gap being exactly
+//!   the events counted as dropped since the last drain.
 #![allow(dead_code)]
 
 use crate::link_support::{parse_frame, Cause, FakeController};
@@ -48,9 +50,16 @@ pub struct ChargerHarness {
     pub resumes: Vec<u64>,
     /// Nova (re)start time: the minimum off time also runs from it (D11 amendment B).
     pub nova_start_ms: u64,
+    /// First controller state observed by the current Nova run (from its own snapshot).
+    pub first_seen_state: Option<u8>,
     /// Drain events after every call (the default); off for overflow scenarios.
     pub drain: bool,
+    /// Deliver the controller's answer to a frame as one rx chunk (merged lines).
+    pub merge_rx: bool,
     last_seq: u32,
+    last_dropped: u32,
+    /// Times of accepted pauses (command in Normal, button `Paused` event).
+    pub pauses: Vec<u64>,
     /// Ground truth for the `$SC` bound: installer maximum as handed in.
     pub installer_max_ma: u32,
     /// Ground truth: user limits as handed in (restored or accepted).
@@ -91,8 +100,12 @@ impl ChargerHarness {
             mode_off: settings.mode == Mode::Off,
             resumes: Vec::new(),
             nova_start_ms: 0,
+            first_seen_state: None,
             drain: true,
+            merge_rx: false,
             last_seq: 0,
+            last_dropped: 0,
+            pauses: Vec::new(),
             installer_max_ma: cfg.installer_max_ma,
             user_permanent_ma: settings.permanent_ma,
             user_temporary_ma: settings.temporary.map(|t| t.limit_ma),
@@ -120,7 +133,11 @@ impl ChargerHarness {
         self.user_permanent_ma = settings.permanent_ma;
         self.user_temporary_ma = settings.temporary.map(|t| t.limit_ma);
         self.nova_start_ms = self.now;
+        self.first_seen_state = None;
+        // A user pause is not persisted: the new run starts without one.
+        self.pauses.clear();
         self.last_seq = 0;
+        self.last_dropped = 0;
         self.start();
     }
 
@@ -150,6 +167,7 @@ impl ChargerHarness {
                     self.user_temporary_ma = Some(limit_ma);
                 }
                 Command::ClearTemporaryLimit => self.user_temporary_ma = None,
+                Command::Pause if !was_off => self.pauses.push(self.now),
                 Command::Pause => {}
             }
         }
@@ -196,6 +214,10 @@ impl ChargerHarness {
 
     pub fn step(&mut self) -> bool {
         match self.send_one() {
+            Some(chunks) if self.merge_rx => {
+                self.receive(&chunks.concat());
+                true
+            }
             Some(chunks) => {
                 for chunk in chunks {
                     self.receive(&chunk);
@@ -253,18 +275,33 @@ impl ChargerHarness {
     }
 
     pub fn drain_events(&mut self) {
+        if self.first_seen_state.is_none() {
+            self.first_seen_state = self.ch.link().snapshot().state.map(|o| o.value);
+        }
         if !self.drain {
             return;
         }
+        let dropped = self.ch.state(self.now).events_dropped;
+        let mut gap = dropped.wrapping_sub(self.last_dropped);
+        self.last_dropped = dropped;
         while let Some(e) = self.ch.poll_event() {
-            assert_eq!(e.seq, self.last_seq.wrapping_add(1), "event seq gap: {e:?}");
+            assert_eq!(
+                e.seq,
+                self.last_seq.wrapping_add(1).wrapping_add(gap),
+                "event seq gap not explained by {gap} dropped: {e:?}"
+            );
+            gap = 0;
             self.last_seq = e.seq;
-            if let EventKind::Button {
-                action: ButtonAction::Resumed,
-                ..
-            } = e.kind
-            {
-                self.resumes.push(self.now);
+            match e.kind {
+                EventKind::Button {
+                    action: ButtonAction::Resumed,
+                    ..
+                } => self.resumes.push(self.now),
+                EventKind::Button {
+                    action: ButtonAction::Paused,
+                    ..
+                } => self.pauses.push(self.now),
+                _ => {}
             }
             self.events.push(e);
         }
@@ -311,7 +348,10 @@ impl ChargerHarness {
     }
 
     /// Ground truth: time of the latest sleep that was not Nova's, if the controller has
-    /// not been active since.
+    /// not been active since. Pause ownership is not persisted (design, M2 follow-up): a
+    /// stop from before the current Nova run is known to it only if the first state the
+    /// run observes is sleeping (owner decision Q1); after a controller reboot into 0x00
+    /// before that, nothing records it.
     fn external_stop_truth(&self) -> Option<u64> {
         let mut ext = None;
         for t in &self.ctl.transitions {
@@ -323,7 +363,13 @@ impl ChargerHarness {
                 ext = None;
             }
         }
-        ext
+        let forgotten =
+            ext.is_some_and(|t| t <= self.nova_start_ms) && self.first_seen_state != Some(0xFE);
+        if forgotten {
+            None
+        } else {
+            ext
+        }
     }
 
     /// Ground truth: the latest moment Nova's `$FS` may have opened the relay (B/C →
@@ -346,6 +392,19 @@ impl ChargerHarness {
             .max(MIN_LIMIT_MA);
         let controller_ma = u32::from(self.ctl.max_a()) * 1000;
         self.installer_max_ma.min(user_ma).min(controller_ma)
+    }
+
+    /// Ground truth: a user pause is held, since `t`: the latest accepted pause of this Nova
+    /// run, not followed by a resume decision nor by a local wake of the controller.
+    fn user_pause_truth(&self) -> Option<u64> {
+        let p = *self.pauses.last()?;
+        let ended = self.resumes.iter().any(|r| *r >= p)
+            || self
+                .ctl
+                .transitions
+                .iter()
+                .any(|t| t.at_ms >= p && matches!(t.to, 0x01..=0x03) && t.cause != Cause::Nova);
+        (!ended).then_some(p)
     }
 
     fn check_frame(&self, body: &str) {
@@ -384,6 +443,9 @@ impl ChargerHarness {
                 "{body} at {} within the minimum off time from {window_from}",
                 self.now
             );
+            if let Some(p) = self.user_pause_truth() {
+                panic!("{body} at {} during the user pause of {p}", self.now);
+            }
             if let Some(stop_ms) = self.external_stop_truth() {
                 assert!(
                     self.resumes.iter().any(|r| *r >= stop_ms),

@@ -1,143 +1,94 @@
-//! End-to-end L1 tests (task 6.3): fake controller → link snapshot → resolver → link
-//! target, refreshed at 1 Hz and right after every `Synced`.
+//! End-to-end L1 tests (change `m1-charge-control`, task 6.2): fake controller ↔
+//! [`Charger`] (link, resolver, run state, minimum off time) on a virtual clock.
 //!
-//! The fake controller, virtual clock and per-frame invariant checker of the `rapi` link
-//! tests are included by path rather than exported from `rapi`, so no test-only API or
-//! feature leaks into the codec crate. The snapshot → inputs mapping is
-//! `evse_core::charger::resolver_inputs` (change `m1-charge-control`, task 2.2).
+//! Every frame is checked by the `charger_support` oracles, built from the fake
+//! controller's ground truth and the settings handed in, never from the core's latches:
+//! `$SC n V` within the permitted current, no `$FE`/`$SB` while Off, inside the minimum off
+//! time, during a user pause or over an external stop without a resume decision. The
+//! random sequences of the former resolver-only proptest are covered by
+//! `charger_invariants` (its regression case is `reboot_notice_while_down_...` below).
 //!
-//! On top of the `rapi-link` invariants, the harness checks every `$SC n V` against the
-//! permitted current of the latest resolution (n × 1000 ≤ `permitted_ma`).
+//! [`Charger`]: evse_core::charger::Charger
+mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
-use std::cell::Cell;
-use std::rc::Rc;
+use charger_support::{normal, ChargerHarness, EXTERNAL};
+use evse_core::charger::{ChargeStatus, Command, EventKind, Mode, UserSettings, MIN_OFF_MS};
+use link_support::{Cause, FakeController};
+use rapi::link::Health;
 
-use evse_core::charger::{resolver_inputs, MaxAges};
-use evse_core::constraints::{resolve, ControllerTarget, Inputs, UserLimit};
-use link_support::{FakeController, Harness};
-use proptest::prelude::*;
-use rapi::link::{Health, Link, LinkConfig, LinkEvent, Start, TargetKind};
-
-const INSTALLER_MAX_MA: u32 = 32_000;
-
-/// Firmware glue: link snapshot and health → resolver inputs.
-fn inputs(link: &Link, now_ms: u64, user: UserLimit) -> Inputs {
-    let ages = MaxAges::from_link(link.config());
-    resolver_inputs(
-        link.snapshot(),
-        link.health(),
-        ages,
-        now_ms,
-        INSTALLER_MAX_MA,
-        user,
-        false,
-    )
+/// Charging at `limit_ma`, past the minimum off time from Nova's start (D11).
+fn charging(ctl: FakeController, limit_ma: u32) -> ChargerHarness {
+    let mut h = ChargerHarness::started(ctl, limit_ma);
+    h.advance(MIN_OFF_MS);
+    assert_eq!(h.status(), ChargeStatus::Charging);
+    h
 }
 
-fn target_kind(target: ControllerTarget) -> TargetKind {
-    match target {
-        // The core's start policy (change `m1-charge-control`, D4) is not modelled here: a
-        // run target may release the boot lock and never resumes a sleeping controller.
-        ControllerTarget::Run { current_a } => TargetKind::Run {
-            current_a,
-            start: Start::Unlock,
-        },
-        ControllerTarget::Pause => TargetKind::Pause,
-    }
-}
-
-fn user_limit(limit_a: u32) -> UserLimit {
-    UserLimit {
-        permanent_ma: limit_a * 1000,
-        temporary: None,
-    }
-}
-
-/// Harness whose core is the resolver; the returned cell is the user's limit.
-fn resolver_harness(ctl: FakeController, limit_a: u32) -> (Harness, Rc<Cell<UserLimit>>) {
-    let user = Rc::new(Cell::new(user_limit(limit_a)));
-    let mut h = Harness::new(LinkConfig::default(), ctl);
-    let core_user = Rc::clone(&user);
-    h.core_fn = Some(Box::new(move |link: &Link, now_ms: u64| {
-        let r = resolve(&inputs(link, now_ms, core_user.get()));
-        (target_kind(r.target), r.permitted_ma)
-    }));
-    h.start();
-    (h, user)
-}
-
-fn index_of(h: &Harness, from: usize, body: &str) -> Option<usize> {
-    h.sent[from..]
-        .iter()
-        .position(|s| s.body == body)
-        .map(|i| i + from)
-}
-
-fn count(h: &Harness, from: usize, body: &str) -> usize {
-    h.sent[from..].iter().filter(|s| s.body == body).count()
+fn rebooted(h: &ChargerHarness) -> bool {
+    h.has_event(EventKind::ControllerRebooted { lost_notice: false })
 }
 
 #[test]
-fn resolver_core_charges_at_the_user_limit() {
-    let (mut h, _) = resolver_harness(FakeController::charging_v9(), 16);
-    h.advance(5000);
-    assert_eq!(h.link.health(), Health::Up);
+fn charger_charges_at_the_user_limit() {
+    let h = charging(FakeController::charging_v9(), 16_000);
+    assert_eq!(h.health(), Health::Up);
     assert_eq!(h.ctl.capacity_a, 16);
-    assert!(h.bodies().contains(&"SC 16 V"));
-    assert!(count(&h, 0, "SY") > 0, "pulses run with the resolver core");
+    assert!(h.bodies_from(0).contains(&"SC 16 V"));
+    assert!(h.count(0, "SY") > 0, "heartbeat pulses run");
+    assert_eq!(h.count(0, "FS") + h.count(0, "FE") + h.count(0, "SB"), 0);
 }
 
 #[test]
 fn scenario_user_lowers_the_limit_during_charge() {
-    let (mut h, user) = resolver_harness(FakeController::charging_v9(), 32);
-    h.advance(5000);
+    let mut h = charging(FakeController::charging_v9(), 32_000);
     assert_eq!(h.ctl.capacity_a, 32);
     let from = h.sent.len();
     let changed_at = h.now;
-    user.set(user_limit(10));
+    h.command(Command::SetPermanentLimit { limit_ma: 10_000 })
+        .unwrap();
     h.advance(3000);
-    let sc = index_of(&h, from, "SC 10 V").expect("SC 10 V");
-    // The core refreshes at 1 Hz; the decrease goes first in the scheduler (D4).
+    let sc = h.index_of(from, "SC 10 V").expect("SC 10 V");
+    // The target follows every command (spec "Target follows every input").
     assert!(h.sent[sc].at_ms <= changed_at + 1000);
     assert_eq!(h.ctl.capacity_a, 10);
-    assert_eq!(h.core_ceiling_ma, Some(10_000));
+    assert_eq!(h.ch.state(h.now).permitted_ma, 10_000);
+    assert_eq!(h.count(from, "FS") + h.count(from, "FE"), 0);
 }
 
+/// A controller reboot during a charge, in the real boot order (`$AT 00`, `$AB`, then the
+/// pilot state when unlocked). With the boot lock Nova releases it after re-sending the
+/// limit; no pause, no resume.
 fn reboot_mid_session(boot_lock: bool) {
     let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
     ctl.boot_lock_enabled = boot_lock;
-    let (mut h, _) = resolver_harness(ctl, 16);
-    h.advance(5000);
-    assert_eq!(h.ctl.capacity_a, 16);
-    let generation = h.link.snapshot().sync_generation;
+    let mut h = charging(ctl, 16_000);
+    let generation = h.ch.link().snapshot().sync_generation;
     let from = h.sent.len();
-    let ab = h.ctl.reboot(h.now, 0x03);
-    h.inject(&ab);
-    // The target in force is re-sent before the resync starts (D8), within the latest
-    // resolution.
+    let boot = h.ctl.boot(h.now, false);
+    assert_eq!(h.ctl.boot_locked, boot_lock);
+    h.inject(&boot);
+    // The target in force is re-sent before the resync (rapi-link D8).
     assert_eq!(h.sent[from].body, "SC 16 V");
-    assert_eq!(h.core_ceiling_ma, Some(16_000));
-    assert_eq!(h.sent[from + 1].body, "GV");
     h.advance(10_000);
-    assert_eq!(h.link.health(), Health::Up);
-    assert_eq!(h.link.snapshot().sync_generation, generation + 1);
+    assert_eq!(h.health(), Health::Up);
+    assert_eq!(h.ch.link().snapshot().sync_generation, generation + 1);
+    assert!(rebooted(&h));
     assert_eq!(h.ctl.capacity_a, 16);
-    assert!(h.link.snapshot().heartbeat_available);
+    assert!(h.ch.link().snapshot().heartbeat_available);
     if boot_lock {
-        let sb = index_of(&h, from, "SB").expect("SB after the reboot");
-        let sc = h.sent[from + 1..]
-            .iter()
-            .position(|s| s.body == "SC 16 V")
-            .map(|i| i + from + 1);
-        assert!(sc.is_some_and(|sc| sc < sb), "SB after the post-sync SC");
+        let sb = h.index_of(from, "SB").expect("SB after the reboot");
+        let sc = h.index_of(from + 1, "SC 16 V").expect("post-sync SC");
+        assert!(sc < sb, "SB after the post-sync SC");
         assert!(!h.ctl.boot_locked);
     } else {
-        assert_eq!(count(&h, from, "SB"), 0);
+        assert_eq!(h.count(from, "SB"), 0);
     }
-    assert_eq!(count(&h, from, "FS"), 0, "no pause across the reboot");
-    assert!(h.has_event(LinkEvent::ControllerRebooted { lost_notice: false }));
+    assert_eq!(h.ctl.state, 0x03);
+    assert_eq!(h.status(), ChargeStatus::Charging);
+    assert_eq!(h.count(from, "FS") + h.count(from, "FE"), 0);
 }
 
 #[test]
@@ -152,107 +103,110 @@ fn scenario_controller_reboot_mid_session_boot_lock_off() {
 
 #[test]
 fn scenario_restart_while_charging_emits_no_fs() {
-    let (mut h, _) = resolver_harness(FakeController::charging_v9(), 16);
-    h.advance(5000);
-    assert_eq!(h.ctl.capacity_a, 16);
+    let mut h = charging(FakeController::charging_v9(), 16_000);
     let from = h.sent.len();
-    h.restart_nova();
-    h.advance(20_000);
-    assert_eq!(h.link.health(), Health::Up);
-    assert_eq!(h.link.snapshot().sync_generation, 1);
-    assert_eq!(count(&h, from, "FS"), 0);
-    assert_eq!(count(&h, from, "FE"), 0);
+    h.restart_nova(normal(16_000));
+    h.advance(MIN_OFF_MS + 20_000);
+    assert_eq!(h.health(), Health::Up);
+    assert_eq!(h.ch.link().snapshot().sync_generation, 1);
+    assert_eq!(
+        h.count(from, "FS") + h.count(from, "FE") + h.count(from, "SB"),
+        0
+    );
     assert_eq!(h.ctl.state, 0x03, "still charging");
     assert_eq!(h.ctl.capacity_a, 16);
+    assert_eq!(h.status(), ChargeStatus::Charging);
 }
 
-/// Found by the proptest below (design D8). While the link is down the resolver's
-/// decisions are not accepted (the comms-loss cap and a lowered user limit stay on the
-/// Nova side). An `$AB` received then must not replay the last accepted, higher target:
-/// the immediate re-send carries the comms-loss value, 6 A, until the resync completes.
+/// Regression from the former resolver-only proptest (rapi-link D8): while the link is
+/// down the comms-loss cap applies; an `$AB` then must not replay the last accepted,
+/// higher target. The re-send carries 6 A until the resync completes, then the lowered
+/// user limit.
 #[test]
 fn reboot_notice_while_down_resends_the_comms_loss_current() {
     let mut ctl = FakeController::charging_v9();
     ctl.boot_lock_enabled = false;
-    let (mut h, user) = resolver_harness(ctl, 16);
-    h.advance(5000);
+    let mut h = charging(ctl, 16_000);
     h.ctl.mute = true;
     h.advance(8000);
-    assert_eq!(h.link.health(), Health::Down);
-    user.set(user_limit(10));
+    assert_eq!(h.health(), Health::Down);
+    h.command(Command::SetPermanentLimit { limit_ma: 10_000 })
+        .unwrap();
     h.advance(1000);
-    // Link down: comms-loss cap and heartbeat gate.
-    assert_eq!(h.core_ceiling_ma, Some(6000));
     h.ctl.mute = false;
     let from = h.sent.len();
     let ab = h.ctl.reboot(h.now, 0x03);
     h.inject(&ab);
-    // 32 A (EEPROM maximum) -> 6 A (re-send) -> 10 A once synced.
     assert_eq!(h.sent[from].body, "SC 6 V", "comms-loss value");
-    assert_eq!(h.sent[from + 1].body, "GV");
     h.advance(5000);
-    assert_eq!(h.link.health(), Health::Up);
-    assert!(index_of(&h, from + 1, "SC 10 V").is_some());
-    assert_eq!(count(&h, from, "SC 16 V"), 0);
+    assert_eq!(h.health(), Health::Up);
+    assert!(h.index_of(from + 1, "SC 10 V").is_some());
+    assert_eq!(h.count(from, "SC 16 V"), 0);
     assert_eq!(h.ctl.capacity_a, 10);
 }
 
-#[derive(Clone, Debug)]
-enum Op {
-    Advance(u64),
-    UserLimit(u32),
-    Reboot { notified: bool, boot_lock: bool },
-    NovaRestart,
-    Mute(bool),
+// ---- F3: restart over a sleeping controller, reboot, cut ------------------------------
+
+/// F3: Nova restarts while the controller sleeps, the controller then reboots (`$AB`) with
+/// its boot lock, then the link is cut for 10 s. `stop` puts the controller to sleep and
+/// returns the mode Nova restarts with and the state the rebooted controller must be held
+/// in (0x00 locked, or 0xFE once Nova re-sent its pause). Nothing may end the stop: no
+/// `$FE`, no `$SB` (also checked frame by frame by the harness oracles), and no `$SC`
+/// above the limit.
+fn restart_reboot_cut(stop: impl FnOnce(&mut ChargerHarness) -> (Mode, u8)) -> ChargerHarness {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    let mut h = charging(ctl, 16_000);
+    let (mode, held) = stop(&mut h);
+    assert_eq!(h.ctl.state, 0xFE);
+    let from = h.sent.len();
+    h.advance(MIN_OFF_MS + 5000);
+    h.restart_nova(UserSettings {
+        mode,
+        ..normal(16_000)
+    });
+    h.advance(5000);
+    assert_eq!(h.ctl.state, 0xFE);
+
+    let boot = h.ctl.boot(h.now, false);
+    assert!(h.ctl.boot_locked);
+    h.inject(&boot);
+    h.advance(MIN_OFF_MS + 5000);
+    assert_eq!(h.health(), Health::Up);
+    assert!(rebooted(&h));
+    assert_eq!((h.ctl.state, h.ctl.boot_locked), (held, true));
+
+    h.ctl.mute = true;
+    h.advance(10_000);
+    h.ctl.mute = false;
+    h.advance(MIN_OFF_MS + 10_000);
+    assert_eq!(h.health(), Health::Up);
+    assert_eq!((h.ctl.state, h.ctl.boot_locked), (held, true));
+    assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
+    h
 }
 
-fn op() -> impl Strategy<Value = Op> {
-    prop_oneof![
-        4 => (0u64..8000).prop_map(Op::Advance),
-        3 => (0u32..=40).prop_map(Op::UserLimit),
-        1 => (any::<bool>(), any::<bool>())
-            .prop_map(|(notified, boot_lock)| Op::Reboot { notified, boot_lock }),
-        1 => Just(Op::NovaRestart),
-        1 => any::<bool>().prop_map(Op::Mute),
-    ]
+#[test]
+fn scenario_restart_over_an_external_stop_then_reboot_and_cut() {
+    let h = restart_reboot_cut(|h| {
+        let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
+        h.inject(&at);
+        (Mode::Normal, 0x00)
+    });
+    assert_eq!(h.status(), EXTERNAL);
+    // The run target re-applies the limit after the reboot reset it to the EEPROM maximum.
+    assert_eq!(h.ctl.capacity_a, 16);
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
-    /// Every `$SC n V` stays within the resolver's permitted current, and every
-    /// `rapi-link` invariant holds, over random limits, reboots, restarts and cuts.
-    #[test]
-    fn resolver_driven_link_never_exceeds_the_permitted_current(
-        ops in prop::collection::vec(op(), 1..30),
-    ) {
-        let (mut h, user) = resolver_harness(FakeController::charging_v9(), 16);
-        for op in ops {
-            match op {
-                Op::Advance(ms) => h.advance(ms),
-                Op::UserLimit(a) => user.set(user_limit(a)),
-                Op::Reboot { notified, boot_lock } => {
-                    h.ctl.boot_lock_enabled = boot_lock;
-                    let ab = h.ctl.reboot(h.now, 0x03);
-                    if notified {
-                        h.inject(&ab);
-                    }
-                }
-                Op::NovaRestart => h.restart_nova(),
-                Op::Mute(m) => h.ctl.mute = m,
-            }
-        }
-        h.ctl.mute = false;
-        h.advance(30_000);
-        prop_assert_eq!(h.link.health(), Health::Up);
-        // Settled: the controller follows the resolver's target.
-        match h.link.target_in_force().map(|t| t.kind) {
-            Some(TargetKind::Run { current_a, .. }) => {
-                prop_assert!(h.ctl.capacity_a <= current_a);
-                prop_assert!(u32::from(current_a) * 1000 <= h.core_ceiling_ma.unwrap_or(0));
-            }
-            Some(TargetKind::Pause) => prop_assert_eq!(h.ctl.state, 0xFE),
-            None => prop_assert!(false, "no target in force"),
-        }
-    }
+#[test]
+fn scenario_restart_while_off_then_reboot_and_cut() {
+    let h = restart_reboot_cut(|h| {
+        h.command(Command::SetMode(Mode::Off)).unwrap();
+        h.advance(5000);
+        (Mode::Off, 0xFE)
+    });
+    // Found sleeping at Nova's start: an external stop (Q1), which wins over Off (D9).
+    assert_eq!(h.status(), EXTERNAL);
+    // A pause target carries no current (rapi-link D8): Nova holds the rebooted
+    // controller asleep with `$FS`, whatever maximum its reboot set.
 }

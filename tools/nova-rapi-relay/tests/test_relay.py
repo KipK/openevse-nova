@@ -97,6 +97,23 @@ async def test_link_cut():
 
 
 @arun
+async def test_response_lost_in_a_cut_consumes_its_sequence_id():
+    """Regression: without --augment a response dropped by a cut left its seq id queued,
+    so every later response carried the previous request's id (charger_host.sh, L2)."""
+    async with Rig(strict=True) as rig:
+        await rig.esp.send(Rig.frame("$GS :07"))
+        assert await rig.evse.wait_rx(Rig.frame("$GS"))
+        assert await rig.ctl("cut 1") == "ok"
+        await rig.evse.send(b"$OK FE 1 02 0140\r\n")  # answered during the cut: lost
+        await asyncio.sleep(1.1)
+        await rig.esp.send(Rig.frame("$GV :08"))
+        assert await rig.evse.wait_rx(Rig.frame("$GV"))
+        await rig.evse.send(b"$OK 8.2.3 5.0.1\r\n")
+        assert await rig.esp.wait_rx(Rig.frame("$OK 8.2.3 5.0.1 :08"))
+        assert b":07" not in rig.esp.rx
+
+
+@arun
 async def test_injected_controller_reboot():
     async with Rig() as rig:
         assert await rig.ctl("inject esp $AB 00 9.0.0.core") == "ok"
