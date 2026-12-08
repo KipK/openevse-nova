@@ -67,6 +67,8 @@ Objectif : lever les risques techniques avant d'écrire du fonctionnel.
 
 ## M1 — Firmware minimal utile (≈ 4–6 semaines)
 
+> **Runtime provisoire (2026-12-08)** : le banc est reporté, donc M1 avance en émulation (L2) sur **esp-hal + Embassy (no_std)**, en double cœur : réseau sur le cœur 0, liaison RAPI et boucle de contrôle sur le cœur 1. Les deux spikes passent les critères mesurables en L2 (taille 1,24 Mo < 1,4 Mo). Décision définitive (M0 tâche 6.2) après les mesures banc ; les crates de domaine restent indépendantes du runtime, donc un retour à ESP-IDF ne coûterait que la couche firmware.
+
 1. ☐ **`rapi-manager`** : seul propriétaire de l'UART, une commande en vol, timeout d'environ 2 s avec retry.
    - Séquence de boot : `$SB`, `$SV`, heartbeat `$SY`, puis resync `$GV`/`$GS`/`$GE`/`$GC`.
    - Gestion de `$AB` : ré-application des réglages volatils.
