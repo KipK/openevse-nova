@@ -1,0 +1,199 @@
+use crate::frame::EncodeError;
+use core::fmt::Write;
+
+/// Safety features togglable with `$FF <letter> <0|1>`.
+///
+/// Disabling the checks D, F, G, R, T, V, O, Z is persistent on the controller (EEPROM),
+/// so [`Command::SetFeature`] with `enabled: false` for those is refused with
+/// [`EncodeError::Forbidden`]. Echo (`E`) is not representable at all (controller echo bug).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feature {
+    ButtonEnable,
+    BootLock,
+    PpAutoAmpacity,
+    DiodeCheck,
+    GfiSelfTest,
+    GroundCheck,
+    StuckRelayCheck,
+    TempCheck,
+    VentRequired,
+    OverCurrentCheck,
+    ZeroCrossingRelay,
+}
+
+impl Feature {
+    fn letter(self) -> char {
+        match self {
+            Feature::ButtonEnable => 'B',
+            Feature::BootLock => 'L',
+            Feature::PpAutoAmpacity => 'P',
+            Feature::DiodeCheck => 'D',
+            Feature::GfiSelfTest => 'F',
+            Feature::GroundCheck => 'G',
+            Feature::StuckRelayCheck => 'R',
+            Feature::TempCheck => 'T',
+            Feature::VentRequired => 'V',
+            Feature::OverCurrentCheck => 'O',
+            Feature::ZeroCrossingRelay => 'Z',
+        }
+    }
+
+    /// True for the safety checks whose persistent disable is forbidden.
+    fn is_safety_check(self) -> bool {
+        matches!(
+            self,
+            Feature::DiodeCheck
+                | Feature::GfiSelfTest
+                | Feature::GroundCheck
+                | Feature::StuckRelayCheck
+                | Feature::TempCheck
+                | Feature::VentRequired
+                | Feature::OverCurrentCheck
+                | Feature::ZeroCrossingRelay
+        )
+    }
+}
+
+/// Commands Nova may send. There is deliberately no raw-string variant: the forbidden
+/// commands (`$SC n M`, `$FF <safety> 0`, `$Z0`, `$FF E`, `$SK` without argument, `$FC`)
+/// have no representation here, except `SetFeature` which is checked at encode time and
+/// the installer-only variants below, compiled in only with the `installer` feature.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    GetVersion,
+    GetState,
+    /// `$GC`: min, max hardware, current and max configured amps.
+    GetCurrentRange,
+    GetSettings,
+    GetFaultCounters,
+    /// `$GG`: charging current (mA) and voltage (mV).
+    GetMeter,
+    GetEnergy,
+    GetTemperatures,
+    GetHeartbeat,
+    /// `$SC n V`: volatile current, 6..=255 A (controller clamps to its own maximum).
+    SetCurrentVolatile(u8),
+    /// `$FS`: graceful pause.
+    Sleep,
+    /// `$FE`: resume.
+    Enable,
+    /// `$FD`: hard disable. Exceptional use only.
+    Disable,
+    /// `$SB`: release the post-reboot boot lock.
+    ClearBootLock,
+    /// `$SV mv`.
+    SetVoltage(u32),
+    /// `$SY interval fallback`: interval 1..=60 s (AVR overflow bug above 60; 0 would
+    /// disable supervision), fallback at least 6 A.
+    Heartbeat {
+        interval_s: u8,
+        fallback_a: u8,
+    },
+    /// `$SY 165`: acknowledge a missed heartbeat pulse. The caller must resend its
+    /// `SetCurrentVolatile` afterwards, because the ack restores the EEPROM maximum.
+    HeartbeatAck,
+    /// `$FP x y text`: text is printable ASCII without `$ ^ :`, single spaces only.
+    LcdPrint {
+        x: u8,
+        y: u8,
+        text: heapless::String<16>,
+    },
+    SetFeature {
+        feature: Feature,
+        enabled: bool,
+    },
+    /// `$SC n`: persists to EEPROM on every call. Installer tools only.
+    #[cfg(feature = "installer")]
+    SetCurrentPersistent(u8),
+    /// `$SC n M`: write-once hardware maximum. Installer tools only.
+    #[cfg(feature = "installer")]
+    SetHardwareMax(u8),
+}
+
+impl Command {
+    /// Build an LCD print; fails if the text does not fit or has illegal characters.
+    pub fn lcd_print(x: u8, y: u8, text: &str) -> Result<Command, EncodeError> {
+        let mut s = heapless::String::new();
+        s.push_str(text).map_err(|_| EncodeError::FrameTooLong)?;
+        Ok(Command::LcdPrint { x, y, text: s })
+    }
+
+    /// Writes `CMD args` (no `$`, no seq id, no checksum).
+    pub(crate) fn write_body(&self, out: &mut heapless::String<64>) -> Result<(), EncodeError> {
+        let r = match self {
+            Command::GetVersion => out.write_str("GV"),
+            Command::GetState => out.write_str("GS"),
+            Command::GetCurrentRange => out.write_str("GC"),
+            Command::GetSettings => out.write_str("GE"),
+            Command::GetFaultCounters => out.write_str("GF"),
+            Command::GetMeter => out.write_str("GG"),
+            Command::GetEnergy => out.write_str("GU"),
+            Command::GetTemperatures => out.write_str("GP"),
+            Command::GetHeartbeat => out.write_str("GY"),
+            Command::SetCurrentVolatile(a) => {
+                if *a < 6 {
+                    return Err(EncodeError::InvalidArgument);
+                }
+                write!(out, "SC {a} V")
+            }
+            Command::Sleep => out.write_str("FS"),
+            Command::Enable => out.write_str("FE"),
+            Command::Disable => out.write_str("FD"),
+            Command::ClearBootLock => out.write_str("SB"),
+            Command::SetVoltage(mv) => write!(out, "SV {mv}"),
+            Command::Heartbeat {
+                interval_s,
+                fallback_a,
+            } => {
+                if !(1..=60).contains(interval_s) || *fallback_a < 6 {
+                    return Err(EncodeError::InvalidArgument);
+                }
+                write!(out, "SY {interval_s} {fallback_a}")
+            }
+            Command::HeartbeatAck => out.write_str("SY 165"),
+            Command::LcdPrint { x, y, text } => {
+                check_lcd_text(text)?;
+                write!(out, "FP {x} {y} {text}")
+            }
+            Command::SetFeature { feature, enabled } => {
+                if !*enabled && feature.is_safety_check() {
+                    return Err(EncodeError::Forbidden);
+                }
+                write!(out, "FF {} {}", feature.letter(), u8::from(*enabled))
+            }
+            #[cfg(feature = "installer")]
+            Command::SetCurrentPersistent(a) => {
+                if *a < 6 {
+                    return Err(EncodeError::InvalidArgument);
+                }
+                write!(out, "SC {a}")
+            }
+            #[cfg(feature = "installer")]
+            Command::SetHardwareMax(a) => {
+                if *a < 6 {
+                    return Err(EncodeError::InvalidArgument);
+                }
+                write!(out, "SC {a} M")
+            }
+        };
+        r.map_err(|_| EncodeError::FrameTooLong)
+    }
+}
+
+/// The controller tokenizes on single spaces and restores them for `$FP`, so doubled,
+/// leading or trailing spaces would be lost or shift tokens.
+fn check_lcd_text(text: &str) -> Result<(), EncodeError> {
+    let bytes = text.as_bytes();
+    let printable = bytes
+        .iter()
+        .all(|b| (0x20..0x7F).contains(b) && !matches!(b, b'$' | b'^' | b':'));
+    let spacing_ok = !bytes.is_empty()
+        && bytes.first() != Some(&b' ')
+        && bytes.last() != Some(&b' ')
+        && !text.contains("  ");
+    if printable && spacing_ok {
+        Ok(())
+    } else {
+        Err(EncodeError::InvalidArgument)
+    }
+}

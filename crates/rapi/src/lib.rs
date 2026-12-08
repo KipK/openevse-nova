@@ -1,0 +1,25 @@
+//! OpenEVSE RAPI codec: `no_std`, no allocator, bounded buffers.
+//!
+//! Three independent parts, all pure and stateless apart from the line buffer:
+//! - [`encode`]: `Command` + `SeqId` -> checksummed [`Frame`];
+//! - [`LineReader`]: bytes -> complete `$...^XK` lines;
+//! - [`decode`]: line -> [`Inbound`] (reply or async event), then [`typed`] parsers
+//!   for the payload of each reply.
+//!
+//! Link management (queue, timeouts, resync) is the caller's job (M1).
+#![no_std]
+#![forbid(unsafe_code)]
+
+mod command;
+mod decode;
+mod frame;
+mod reader;
+pub mod typed;
+
+pub use command::{Command, Feature};
+pub use decode::{
+    correlate, decode, BootEvent, Correlation, DecodeError, Event, Inbound, Reply, ReplyKind,
+    StateEvent,
+};
+pub use frame::{checksum, encode, EncodeError, Frame, SeqId, MAX_FRAME_LEN, MAX_FRAME_TOKENS};
+pub use reader::{LineReader, LINE_CAP};

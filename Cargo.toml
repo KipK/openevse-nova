@@ -1,0 +1,5 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+# Spikes need the Xtensa toolchain and must never be built by `cargo test --workspace`.
+exclude = ["spikes"]

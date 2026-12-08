@@ -1,0 +1,289 @@
+//! Typed parsing of reply payloads (`Reply::data`). Hex vs decimal follows the controller's
+//! `sprintf` formats in `rapi_proc.cpp`. Units are integers (mA, mV, Ws, Wh, s, 0.1 degC).
+use crate::decode::{field, DecodeError, Reply, ReplyKind};
+use core::str::FromStr;
+
+/// `$GP` reports this raw value for a missing sensor.
+const ABSENT_TEMP_DECI_C: i32 = -2560;
+
+fn tokens(data: &str) -> impl Iterator<Item = &str> {
+    data.split_ascii_whitespace()
+}
+
+fn no_trailing<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<(), DecodeError> {
+    match it.next() {
+        None => Ok(()),
+        Some(_) => Err(DecodeError::BadField),
+    }
+}
+
+/// Signed decimal field (`%d` / `%ld`).
+fn signed(token: Option<&str>) -> Result<i32, DecodeError> {
+    token
+        .ok_or(DecodeError::MissingField)?
+        .parse()
+        .map_err(|_| DecodeError::BadField)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Suffix {
+    None,
+    T2,
+    Core,
+    Legacy,
+    Samd,
+    NoWifi,
+}
+
+/// Controller build, derived from the `$GV` version string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Variant {
+    Known {
+        /// Major version: 8 (EmonEVSE `.T2`) or 9.
+        generation: u8,
+        minor: u8,
+        patch: u8,
+        suffix: Suffix,
+        /// False for generations other than 8 and 9: decoded but never validated.
+        tested: bool,
+    },
+    Unknown,
+}
+
+impl Variant {
+    /// Parse `M.m.p[.suffix]`. Anything else is `Unknown`, never an error.
+    pub fn parse(version: &str) -> Variant {
+        let mut parts = version.split('.');
+        let mut num = || parts.next().and_then(|p| field::<u8>(Some(p), 10).ok());
+        let (Some(generation), Some(minor), Some(patch)) = (num(), num(), num()) else {
+            return Variant::Unknown;
+        };
+        let suffix = match parts.next() {
+            None => Suffix::None,
+            Some(s) if s.eq_ignore_ascii_case("T2") => Suffix::T2,
+            Some(s) if s.eq_ignore_ascii_case("core") => Suffix::Core,
+            Some(s) if s.eq_ignore_ascii_case("legacy") => Suffix::Legacy,
+            Some(s) if s.eq_ignore_ascii_case("SAMD") => Suffix::Samd,
+            Some(s) if s.eq_ignore_ascii_case("noWIFI") => Suffix::NoWifi,
+            Some(_) => return Variant::Unknown,
+        };
+        if parts.next().is_some() {
+            return Variant::Unknown;
+        }
+        Variant::Known {
+            generation,
+            minor,
+            patch,
+            suffix,
+            tested: matches!(generation, 8 | 9),
+        }
+    }
+}
+
+/// `$GV` reply: `<firmware version> <rapi version>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Version {
+    pub firmware: heapless::String<24>,
+    pub rapi: heapless::String<16>,
+    pub variant: Variant,
+}
+
+pub fn version(data: &str) -> Result<Version, DecodeError> {
+    let mut it = tokens(data);
+    let firmware = it.next().ok_or(DecodeError::MissingField)?;
+    let rapi = it.next().ok_or(DecodeError::MissingField)?;
+    no_trailing(it)?;
+    Ok(Version {
+        firmware: heapless::String::from_str(firmware).map_err(|_| DecodeError::BadField)?,
+        rapi: heapless::String::from_str(rapi).map_err(|_| DecodeError::BadField)?,
+        variant: Variant::parse(firmware),
+    })
+}
+
+/// `$GS`: `%02x %ld %02x %04x`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub state: u8,
+    pub elapsed_s: u32,
+    pub pilot: u8,
+    pub vflags: u16,
+}
+
+pub fn status(data: &str) -> Result<Status, DecodeError> {
+    let mut it = tokens(data);
+    let s = Status {
+        state: field(it.next(), 16)?,
+        elapsed_s: field(it.next(), 10)?,
+        pilot: field(it.next(), 16)?,
+        vflags: field(it.next(), 16)?,
+    };
+    no_trailing(it)?;
+    Ok(s)
+}
+
+/// `$GG`: `%ld %ld`, charging current in mA and voltage in mV. Negative means unavailable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Meter {
+    pub current_ma: i32,
+    pub voltage_mv: i32,
+}
+
+pub fn meter(data: &str) -> Result<Meter, DecodeError> {
+    let mut it = tokens(data);
+    let m = Meter {
+        current_ma: signed(it.next())?,
+        voltage_mv: signed(it.next())?,
+    };
+    no_trailing(it)?;
+    Ok(m)
+}
+
+/// `$GU`: `%lu %lu`, session energy in Ws and lifetime total in Wh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Energy {
+    pub session_ws: u32,
+    pub total_wh: u32,
+}
+
+pub fn energy(data: &str) -> Result<Energy, DecodeError> {
+    let mut it = tokens(data);
+    let e = Energy {
+        session_ws: field(it.next(), 10)?,
+        total_wh: field(it.next(), 10)?,
+    };
+    no_trailing(it)?;
+    Ok(e)
+}
+
+/// `$GC`: `%d %d %d %d`, all amps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CurrentRange {
+    pub min_a: u8,
+    pub hw_max_a: u8,
+    pub current_a: u8,
+    pub max_a: u8,
+}
+
+pub fn current_range(data: &str) -> Result<CurrentRange, DecodeError> {
+    let mut it = tokens(data);
+    let c = CurrentRange {
+        min_a: field(it.next(), 10)?,
+        hw_max_a: field(it.next(), 10)?,
+        current_a: field(it.next(), 10)?,
+        max_a: field(it.next(), 10)?,
+    };
+    no_trailing(it)?;
+    Ok(c)
+}
+
+/// `$GE`: `%d %04x`, current in A (decimal) and settings flags (hex).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub current_a: u8,
+    pub flags: u16,
+}
+
+pub fn settings(data: &str) -> Result<Settings, DecodeError> {
+    let mut it = tokens(data);
+    let s = Settings {
+        current_a: field(it.next(), 10)?,
+        flags: field(it.next(), 16)?,
+    };
+    no_trailing(it)?;
+    Ok(s)
+}
+
+/// `$GF`: `%x %x %x`, all hex.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaultCounters {
+    pub gfi_trips: u32,
+    pub no_ground_trips: u32,
+    pub stuck_relay_trips: u32,
+}
+
+pub fn fault_counters(data: &str) -> Result<FaultCounters, DecodeError> {
+    let mut it = tokens(data);
+    let f = FaultCounters {
+        gfi_trips: field(it.next(), 16)?,
+        no_ground_trips: field(it.next(), 16)?,
+        stuck_relay_trips: field(it.next(), 16)?,
+    };
+    no_trailing(it)?;
+    Ok(f)
+}
+
+/// `$GP`: three sensors (DS3231, MCP9808, TMP007) in 0.1 degC; `None` when absent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Temperatures {
+    pub ds3231_deci_c: Option<i16>,
+    pub mcp9808_deci_c: Option<i16>,
+    pub tmp007_deci_c: Option<i16>,
+}
+
+fn temperature(token: Option<&str>) -> Result<Option<i16>, DecodeError> {
+    let raw = signed(token)?;
+    if raw == ABSENT_TEMP_DECI_C {
+        return Ok(None);
+    }
+    i16::try_from(raw)
+        .map(Some)
+        .map_err(|_| DecodeError::BadField)
+}
+
+pub fn temperatures(data: &str) -> Result<Temperatures, DecodeError> {
+    let mut it = tokens(data);
+    let t = Temperatures {
+        ds3231_deci_c: temperature(it.next())?,
+        mcp9808_deci_c: temperature(it.next())?,
+        tmp007_deci_c: temperature(it.next())?,
+    };
+    no_trailing(it)?;
+    Ok(t)
+}
+
+/// Result of `$SC n V`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurrentResult {
+    /// `$OK n`: applied as requested.
+    Applied(u8),
+    /// `$NK n`: the controller clamped the request to `n` and still applied it.
+    Clamped(u8),
+    /// `$NK` without a value: refused (e.g. raise during over-temperature).
+    Rejected,
+}
+
+pub fn current_result(reply: &Reply) -> Result<CurrentResult, DecodeError> {
+    let mut it = tokens(&reply.data);
+    let applied = it.next();
+    match (reply.kind, applied) {
+        (ReplyKind::Nk, None) => Ok(CurrentResult::Rejected),
+        (kind, token) => {
+            let a = field(token, 10)?;
+            no_trailing(it)?;
+            Ok(match kind {
+                ReplyKind::Ok => CurrentResult::Applied(a),
+                ReplyKind::Nk => CurrentResult::Clamped(a),
+            })
+        }
+    }
+}
+
+/// `$SY`/`$GY`: `%d %d %d` interval (s), fallback current (A), trigger state.
+/// After a `$SY` pulse a `$NK` reply means a pulse was missed (see `Command::HeartbeatAck`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Heartbeat {
+    pub interval_s: u16,
+    pub fallback_a: u8,
+    pub trigger: u16,
+}
+
+pub fn heartbeat(data: &str) -> Result<Heartbeat, DecodeError> {
+    let mut it = tokens(data);
+    let h = Heartbeat {
+        interval_s: field(it.next(), 10)?,
+        fallback_a: field(it.next(), 10)?,
+        trigger: field(it.next(), 10)?,
+    };
+    no_trailing(it)?;
+    Ok(h)
+}

@@ -1,0 +1,26 @@
+# Examples taken from specs/rapi-protocol/spec.md (checksums computed).
+
+0 > $SC 16 V :2A^0C\r
+5 < $OK 16 :2A^6E\r
+#! expect=nk
+10 < $NK 32 :2B^6A\r
+15 > $GS :2C^5B\r
+#! expect=at
+16 < $AT 03 03 16 0140^33\r
+#! expect=ok
+20 < $OK 03 1234 03 0140 :2C^4A\r
+#! expect=junk
+100 < 0\r\n
+#! expect=ab
+101 < 0\r\n$AB 00 9.0.0.core^2B\r
+#! expect=ab
+200 < $AB 00 8.2.3.T2^56\r
+#! expect=corrupt
+300 < $OK 9.0.0.core 6.0.0 :05^00\r
+#! expect=unchecked
+301 < $OK 1 :05\r
+#! expect=nk
+302 < $NK^21\r
+400 > $GV :01^2E\r
+#! expect=ok
+405 < $OK 8.2.3.T2 5.2.1 :01^7C\r

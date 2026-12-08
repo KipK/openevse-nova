@@ -1,0 +1,16 @@
+[package]
+name = "rapi"
+version = "0.1.0"
+edition = "2021"
+description = "OpenEVSE RAPI codec (no_std, no alloc)"
+license = "MIT"
+
+[features]
+# Installer-only commands (persistent current, hardware max). Never enabled by normal firmware.
+installer = []
+
+[dependencies]
+heapless = "0.8"
+
+[dev-dependencies]
+proptest = "1"

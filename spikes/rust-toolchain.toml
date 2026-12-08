@@ -1,0 +1,4 @@
+# Xtensa toolchain for the M0 runtime spikes (ESP32 / ESP32-S3).
+# Installed by espup; see TOOLCHAIN.md. The host workspace uses ../rust-toolchain.toml.
+[toolchain]
+channel = "esp"

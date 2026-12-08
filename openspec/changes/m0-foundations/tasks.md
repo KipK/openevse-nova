@@ -2,22 +2,22 @@
 
 ## 1. Workspace and toolchain
 
-- [ ] 1.1 Create the Cargo workspace (`Cargo.toml` with `crates/*` members, `rust-toolchain.toml` pinned to a stable host toolchain) and verify `cargo build --workspace` succeeds on an empty `crates/rapi` lib
+- [x] 1.1 Create the Cargo workspace (`Cargo.toml` with `crates/*` members, `rust-toolchain.toml` pinned to a stable host toolchain) and verify `cargo build --workspace` succeeds on an empty `crates/rapi` lib
 - [ ] 1.2 Install `espup`, pin the Xtensa toolchain version (`spikes/rust-toolchain.toml` + `spikes/TOOLCHAIN.md` with espup version and install command); verify it builds an esp-hal hello-world for `xtensa-esp32` and `xtensa-esp32s3`
 - [ ] 1.3 Add CI workflow running `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace` on host, verify it passes on a push of the empty crate
 
 ## 2. RAPI codec (`crates/rapi`, spec `rapi-protocol`)
 
-- [ ] 2.1 Implement checksum + frame encoding with sequence ids 01–FF and the 31-byte / 10-token limits; verify with unit tests for scenarios "Encode a command with arguments", "Sequence id zero is never used", "Over-long LCD text is rejected" [L1]
-- [ ] 2.2 Define the `Command` enum without raw-string access and the `installer` cargo feature for persistent/hardware-max commands; verify with tests that forbidden commands cannot be constructed without the feature and that `cargo build` without the feature exposes no such variant [L1]
-- [ ] 2.3 Implement `LineReader` (CR-only, LF ignored, restart on `$`, bounded buffer); verify scenarios "Boot junk is ignored" and "Restart on a new dollar sign" [L1]
-- [ ] 2.4 Implement checksum validation and `decode` into `Inbound` (OK/NK with optional seq id, unchecked, corrupt); verify scenario "Corrupted response" [L1]
-- [ ] 2.5 Implement the pure correlation function (matching, stale, NK-without-seq); verify the three correlation scenarios [L1]
-- [ ] 2.6 Decode async events `$AT`, `$AB`, `$AN`, `$WF`; verify scenarios "State change arrives before the response" and "Controller reboot" [L1]
-- [ ] 2.7 Typed decoding of `GV GS GG GU GC GE GF GP SC SY` replies with correct hex/decimal bases and integer units; verify scenarios "Status reply", "Clamped current is reported", "Absent temperature sensor" [L1]
-- [ ] 2.8 Controller variant detection from `GV`; verify scenarios "EmonEVSE v8" and "Unknown version string" [L1]
-- [ ] 2.9 Add proptest over arbitrary byte streams (≤ 4096 bytes) for `LineReader` + `decode`; verify no panic and bounded memory [L1]
-- [ ] 2.10 Add golden-frame replay test harness reading `tests/golden/**/*.rapi`; verify it passes on a sample file [L1]
+- [x] 2.1 Implement checksum + frame encoding with sequence ids 01–FF and the 31-byte / 10-token limits; verify with unit tests for scenarios "Encode a command with arguments", "Sequence id zero is never used", "Over-long LCD text is rejected" [L1]
+- [x] 2.2 Define the `Command` enum without raw-string access and the `installer` cargo feature for persistent/hardware-max commands; verify with tests that forbidden commands cannot be constructed without the feature and that `cargo build` without the feature exposes no such variant [L1]
+- [x] 2.3 Implement `LineReader` (CR-only, LF ignored, restart on `$`, bounded buffer); verify scenarios "Boot junk is ignored" and "Restart on a new dollar sign" [L1]
+- [x] 2.4 Implement checksum validation and `decode` into `Inbound` (OK/NK with optional seq id, unchecked, corrupt); verify scenario "Corrupted response" [L1]
+- [x] 2.5 Implement the pure correlation function (matching, stale, NK-without-seq); verify the three correlation scenarios [L1]
+- [x] 2.6 Decode async events `$AT`, `$AB`, `$AN`, `$WF`; verify scenarios "State change arrives before the response" and "Controller reboot" [L1]
+- [x] 2.7 Typed decoding of `GV GS GG GU GC GE GF GP SC SY` replies with correct hex/decimal bases and integer units; verify scenarios "Status reply", "Clamped current is reported", "Absent temperature sensor" [L1]
+- [x] 2.8 Controller variant detection from `GV`; verify scenarios "EmonEVSE v8" and "Unknown version string" [L1]
+- [x] 2.9 Add proptest over arbitrary byte streams (≤ 4096 bytes) for `LineReader` + `decode`; verify no panic and bounded memory [L1]
+- [x] 2.10 Add golden-frame replay test harness reading `tests/golden/**/*.rapi`; verify it passes on a sample file [L1]
 - [ ] 2.11 Derive golden frames from controller source for v9.0 (HEAD) and v8.2 (tag `5a2cf42`), with a source-line citation per frame. Cover boot `$AB` + junk, `$AT`, `GV GS GG GU GC GE GF GP`, `SC V` clamp, `SY` miss and ack, `$NK` without seq. Verify the replay test passes [L1]
 - [ ] 2.12 Send the codec diff to `safety-reviewer`; verify verdict OK (or FIX items resolved)
 
