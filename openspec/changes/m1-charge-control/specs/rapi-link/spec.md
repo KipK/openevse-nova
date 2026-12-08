@@ -77,11 +77,19 @@ The link SHALL choose its next command only when the runtime takes the next fram
 - **THEN** the next frame is `$SC 10 V`
 
 ### Requirement: Run command state is exposed
-The snapshot SHALL expose the latest `$FS` or `$FE` command as a level: which one, when it was sent, its outcome (pending, accepted, refused by `$NK`, unconfirmed after failed attempts or a reboot) and whether an active state (0x01 to 0x03) was observed after it was sent. It SHALL survive controller reboots and event-queue overflow.
+The snapshot SHALL expose, as a level that survives event-queue overflow, the latest `$FS` or `$FE` of the current controller boot (including the re-send after `$AB`): which one, when it was sent, its outcome (pending, accepted, refused by `$NK`, unconfirmed after failed attempts) and whether an active state (0x01 to 0x03) was received after that outcome. A controller reboot SHALL clear it.
+
+#### Scenario: Trailing state report after the pause is sent
+- **WHEN** the `$AT 03` emitted after a previous `$SC` reply is received after `$FS` was sent, then `$OK`, then `$AT FE`
+- **THEN** the snapshot shows `$FS` accepted with no active state received after its outcome
 
 #### Scenario: State report before the reply
-- **WHEN** `$FS` is sent and the controller emits `$AT FE` before its `$OK`
+- **WHEN** `$FS` is sent and an `$AT FE` is received before its `$OK` (not the controller's normal order)
 - **THEN** the snapshot shows state 0xFE together with `$FS` pending, then `$FS` accepted
+
+#### Scenario: Controller reboot clears the run command
+- **WHEN** `$FS` was accepted and `$AB` arrives with no target in force
+- **THEN** the snapshot shows no run command until the next `$FS` or `$FE` is sent
 
 #### Scenario: Resume refused
 - **WHEN** the reply to `$FE` is `$NK` with the matching sequence id
@@ -92,8 +100,16 @@ The snapshot SHALL expose the latest `$FS` or `$FE` command as a level: which on
 - **THEN** the snapshot shows `$FS` unconfirmed
 
 ### Requirement: Pause only on a current state reading
-Before sending `$FS`, the link SHALL hold a state reading younger than the `$GS` poll period (5000 ms by default). Otherwise it SHALL read `$GS` first and send `$FS` only if that reading shows no fault, because a pause would turn a fault into sleeping.
+Before sending `$FS`, except the re-send right after `$AB`, the link SHALL hold a state reading younger than the `$GS` poll period plus the reply timeout (7000 ms by default). Otherwise it SHALL read `$GS` first and send `$FS` only if that reading shows no fault, as a pause would turn a fault into sleeping. A failed or refused `$GS` SHALL be retried at most once per 1000 ms.
 
 #### Scenario: Stale state before a pause
 - **WHEN** the target becomes "pause" and the last state reading is 12000 ms old
 - **THEN** `$GS` is sent before `$FS`, and `$FS` is not sent if `$GS` reports state 0x06
+
+#### Scenario: Recent state reading
+- **WHEN** the target becomes "pause" and the last state reading is 6500 ms old
+- **THEN** `$FS` is sent without a `$GS` before it
+
+#### Scenario: State read refused
+- **WHEN** the target becomes "pause", the state reading is stale and `$GS` is answered `$NK` with sequence id
+- **THEN** `$FS` is not sent and `$GS` is not sent again within 1000 ms

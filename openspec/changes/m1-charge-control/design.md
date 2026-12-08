@@ -7,12 +7,13 @@
 - Runtime is provisionally esp-hal + Embassy (plan M1 note): network on core 0, link and control loop on core 1. Nothing here may assume async, threads, a clock source or an allocator.
 - Architecture spec §4.2 (state / command / event), §4.4 (one command handler, report actual separately from requested, resync before publishing state), §5.2 (temporary limit must not be silently lost or extended across reboot), §21.3 item 5 (AND-ed gates), §21.3 item 8 (button).
 - Controller facts used here (source level, v9 `843596c` unless stated; **not L3**):
-  - `Sleep()` emits `$AT` before `rapi_proc` replies to `$FS` (`J1772EvseController.cpp` l.748–766), so `$AT FE` can precede the `$OK`.
+  - `processCmd` sets `g_inRapiCommand`, and `RapiSendEvseState` is a no-op while it is set. The `$AT` caused by `$FS` is therefore sent at the end of `processCmd`, **after** the `$OK` (v9 `rapi_proc.cpp` l.249, l.943–952, l.1199; v8.2 `5a2cf42` l.243, l.863–866). The race is different: an `$AT` the controller sent before processing `$FS` can be received after Nova sent `$FS`. That `$AT` may be the trailing `$AT` of a previous `$SC` (l.952) or a B→C transition.
   - After a reboot with the boot lock on, the state is 0x00 until `$SB` (Init l.1135, `main.cpp` l.2507).
   - Only `$FD` disables (0xFF) (`rapi_proc.cpp` l.304); the local button toggles Sleep/Enable (`main.cpp` l.2135–2170).
   - With `ECF_BUTTON_DISABLED` 0x8000 set (`$FF B 0`, EEPROM; `J1772EvseController.h` l.91), a press is not acted on locally and is sent as `$AN 0` (short) / `$AN 1` (long) (`BtnHandler::ChkBtn` ≈ l.2175–2186; `RAPI_BTN`, `BTN_ENABLE_TOGGLE` in `open_evse.h` l.115, l.278).
   - Upstream WiFi firmware (`f3dea78f`, `src/lcd.cpp` ≈ l.180–186, l.984) sends `$FF B 0` at start and handles a short press as its manual start/stop toggle. Units that ran upstream therefore already have the button disabled.
-  - `ButtonEnable` is already in the link's D10 table (flag 0x8000, both families).
+  - `ButtonEnable` is already in the link's D10 table (flag 0x8000, both families). `$FF B` exists only when `BTN_MENU` is defined (`rapi_proc.cpp` l.318–321). `open_evse.h` l.270 has it commented out and l.373–375 undefines it without an LCD. The m328p PlatformIO env defines it (`firmware/targets/m328p/platformio.ini` l.61); the SAMD env does not. So `$FF B 0` can get `$NK`.
+  - The delay timer boots the controller asleep (Init l.1384): 0x00 → 0xFE without any `$FS`.
 
 ## Goals / Non-Goals
 
@@ -56,7 +57,7 @@ impl Charger {
 ### D3. The link chooses its next command when the frame is taken (`rapi-link` ADDED)
 - Today `Link::handle_bytes` ends with `schedule()` (`crates/rapi/src/link/mod.rs`). A reply that ends a fault can therefore make the link pick `$FS` from the previous pause target before the core sees the new state: a relay cycle after every GFCI recovery, and the same lag for every gate change.
 - Fix: scheduling moves into `Link::poll_transmit(now_ms)` (new `now_ms` argument: TTL, freshness and the reply timer start use it). `handle_*`/`set_target` only update state. The runtime loop is unchanged apart from passing the time. Existing scenarios keep their meaning.
-- Also in the link: before `$FS`, a state reading older than `status_ms` is refreshed with `$GS` first, and `$FS` is dropped if that reading shows a fault (`Sleep()` would overwrite the fault).
+- Also in the link: before `$FS` (except the immediate re-send after `$AB`, covered by the postcode rule of prior D8), a state reading older than `status_ms + reply_timeout_ms` (7000 ms) is refreshed with `$GS` first. `$FS` is dropped if that reading shows a fault, because `Sleep()` would overwrite the fault. The threshold leaves no gap in the poll cycle: an ordinary `$GS` poll keeps the reading under 7000 ms, so Off still sends `$FS` within 2000 ms. A failed or refused `$GS` is retried at most once per 1000 ms, and meanwhile no `$FS` is sent; a dead link goes Down anyway.
 - Rejected: re-feeding the link byte by byte, or "un-scheduling" a taken frame (more state, same effect).
 
 ### D4. Start policy is a core decision: `TargetKind::Run { current_a, start }` (`rapi-link` MODIFIED, closes F3)
@@ -66,7 +67,11 @@ impl Charger {
   - `Wake`: `$SB`, then `$FE` once the `$SC` is applied, while the controller sleeps (0xFE) or was paused by Nova.
   - `Pause` never sends `$SB`. Nothing is sent to 0xFF or to a fault.
 - The link no longer resumes on its own: the generation-start and implicit pause → run `$FE` are removed. A boot-lock release is a resume too: after a controller reboot (state 0x00), `$SB` would start a charge that was stopped. So it is gated by the same decision (review item 3).
-- **Run-command level (review item 1).** The snapshot gains `run_command: Option<RunCommand { op: Sleep|Enable, sent_at_ms, outcome: Pending|Accepted|Refused|Unconfirmed, active_seen_since }>`. It is a level, so it survives event-queue overflow (one large rx chunk can overflow the 16-entry link queue) and controller reboots. It replaces the `RunStateApplied` event of the first draft.
+- **Run-command level.** The snapshot gains `run_command: Option<RunCommand { op: Sleep|Enable, sent_at_ms, outcome: Pending|Accepted|Refused|Unconfirmed, active_after_outcome }>`.
+  - It covers the current controller boot only: it is cleared on `$AB` or a detected lost reboot, then set again by every `$FS`/`$FE`, including the post-`$AB` re-send and the post-resync `$FS`.
+  - `active_after_outcome` counts only active states received after the final reply, or after the last failed attempt. An `$AT` already in flight when `$FS` left therefore does not count.
+  - It is a level, so it survives event-queue overflow (one large rx chunk can overflow the 16-entry link queue). It replaces the `RunStateApplied` event of the first draft.
+  - The link keeps its per-generation `run_applied` bookkeeping for `$FS` re-sends unchanged.
 - Rejected:
   - two bools `wake`/`hold` (an invalid combination);
   - a one-shot `request_resume` (two paths to `$FE`);
@@ -74,13 +79,15 @@ impl Charger {
 
 ### D5. Run-state ownership in the core
 Latches change only on **transitions into 0xFE** (from any other state, or the first observation after Nova starts) and on later observations:
-- **Attribution of a transition into 0xFE.** The stop is Nova's if `run_command` is `$FS` that was not refused, sent before the observation, with no active state seen since it was sent. This covers the pending case (`$AT FE` before `$OK`) and the unconfirmed case (reply lost but applied). Any other transition latches `external_stop`, which includes the first observation at Nova start (Q1).
-- `nova_paused`: set by a Nova-attributed transition, or when Nova's `$FS` is accepted while the controller already sleeps and no external stop is latched. Cleared by an active state (0x01–0x03) observed after it. A `$FE` refused by `$NK` clears nothing.
+- **Attribution of a transition into 0xFE.** The stop is Nova's if `run_command` (current controller boot) is a `$FS` that is pending, unconfirmed, or accepted with `active_after_outcome = false`. This covers the real order (`$OK`, then `$AT FE`), a trailing `$AT 03` received after `$FS` left, the robustness case of `$AT FE` before `$OK`, and a lost reply. Any other transition latches `external_stop`. That includes the first observation at Nova start (Q1) and a controller booting asleep under its delay timer (no `$FS` in that boot).
+- `nova_paused`: set by a Nova-attributed transition, or when Nova's `$FS` is accepted while the controller already sleeps and no external stop is latched. Cleared by an active state (0x01–0x03) received after the `$FS` outcome. A `$FE` refused by `$NK` clears nothing.
 - `external_stop`:
   - cleared by an observed active state or an accepted resume;
   - not cleared by a Nova pause on top of it, and not by a controller reboot (0x00 clears neither latch);
   - because it latches only on a transition, a resume that clears it is not re-latched by the controller still being at 0xFE.
-- `user_pause` (D6): set by a pause command or a short press; cleared by a resume, by Off → Normal and by a Nova restart (not persisted).
+- `user_pause` (D6):
+  - set by a pause command or a short press;
+  - cleared by a resume, by Off → Normal, by a Nova restart (not persisted), and by an active state received after the `$FS` outcome. That last case is a local resume when the button is not owned: a transient user pause yields to it and does not fight it, while Off does.
 - `user_resume`:
   - set by an accepted resume, by a short press that resumes, or by Off → Normal, and only when every gate is open at that moment;
   - cancelled by a closing gate, a new external stop, a pause or Off;
@@ -91,7 +98,7 @@ Latches change only on **transitions into 0xFE** (from any other state, or the f
   - `Wake` if `resume`;
   - otherwise `Hold` if `external_stop ∨ nova_paused ∨ user_pause`;
   - otherwise `Unlock`. This is the normal case, e.g. a controller reboot mid-session.
-- Status: 0xFE → `Paused { by: External }` if `external_stop` (even with `nova_paused`), else `Paused { by: Nova(cause) }`, with cause mode Off, user pause or gate. 0xFF → `Disabled`.
+- Status: 0xFE, or 0x00 under `Hold` → `Paused { by: External }` if `external_stop` (even with `nova_paused`), else `Paused { by: Nova(cause) }`, with cause mode Off, user pause or gate. 0x00 under `Unlock` (boot lock about to be released) → Unknown. 0xFF → `Disabled`.
 
 ### D6. Modes, pause/resume commands and the controller button
 - `enum Mode { Normal, Off }`. Off sets `mode_off` in the accepting call, so the pause target reaches the link at once. While synced and not in a fault, `$FS` is a class-3 command (≤ 2000 ms). During a fault the link sends nothing, and `$FS` follows the fault's end because the target stays pause (D3).
@@ -99,9 +106,13 @@ Latches change only on **transitions into 0xFE** (from any other state, or the f
 - Explicit `Pause`/`Resume` commands rather than overloading `SetMode(Normal)` (review item 2). `SetMode` stays a pure, persisted, idempotent setting. `Pause`/`Resume` are transient actions that are never persisted, so a replayed `SetMode(Normal)` cannot undo a later stop. In M1 the UI's primary action maps to them; Off stays the persistent "do not charge".
 - **Button (owner decision, replaces Q3).**
   - Nova owns the button like upstream. After each `Synced`, if `$GE` shows 0x8000 clear, the core calls `request_feature(ButtonEnable, false)` once per generation. The write is read-verified and touches EEPROM only on change; `B` is not a safety letter.
-  - Link `Button { long_press: false }` in Normal acts as `Pause` while charging or connected, and as `Resume` while user-paused or externally stopped. Gates still apply: a resume refused by a gate yields an event.
+  - Link `Button { long_press: false }` in Normal:
+    - `Pause` in states 0x02/0x03;
+    - `Resume` in any paused or held state: 0xFE, held 0x00 after a reboot, Nova pause in a dwell or behind a closed gate. A resume refused by a closed gate yields an event;
+    - in state 0x01 the press is only reported.
   - In Off, a short press is only reported ("Off is authoritative"). A long press is only reported in M1.
-  - A refused or failed `$FF B 0` emits `Warning(ButtonNotOwned)`. A press then sleeps the controller locally and the external-stop path applies.
+  - A refused (`$NK`, e.g. a build without `BTN_MENU`) or failed `$FF B 0` emits `Warning(ButtonNotOwned)`. A press then sleeps the controller locally and the external-stop path applies.
+  - Accepted risk (owner to confirm): `$FF B 0` persists in EEPROM, so while Nova is down or hung the button does nothing. The only local stop is then unplugging, as with upstream firmware.
   - `external_stop` therefore covers autonomous sleeps: the delay timer, a button Nova could not take over, or another firmware.
   - Button events travel through the lossy link queue: a dropped press is a press the user repeats.
 - Later modes (Solar, Scheduled) add variants and resolver inputs; Boost is a command (spec §5.1).
@@ -148,7 +159,9 @@ Latches change only on **transitions into 0xFE** (from any other state, or the f
 |---|---|---|
 | Stale state reading (noisy link, not yet down) | age > 15000 ms | fault gate closed → pause, but the link re-reads `$GS` before `$FS` (D3); status Unknown; resume only when fresh and after the dwell |
 | Link down | `Health::Down` | comms-loss cap 6 A (controller heartbeat fallback); status Unknown; commands accepted and applied at the next resync; Off cannot be enforced until then |
-| `$AT FE` before the `$FS` reply, or `$FS` reply lost | `run_command` pending/unconfirmed | attributed to Nova (D5), not an external stop |
+| `$AT` sent before `$FS` was processed but received after it (trailing `$AT` of `$SC`, B→C); `$AT FE` before `$OK`; `$FS` reply lost | `run_command` pending/unconfirmed/accepted, `active_after_outcome` | attributed to Nova (D5), not an external stop |
+| Controller boots asleep (delay timer) | 0x00 → 0xFE, no `$FS` in this boot | external stop |
+| Nova down or hung with the button owned | — | the button does nothing (`$FF B 0` is in EEPROM); the only local stop is unplugging; the controller is at 6 A after the heartbeat interval (accepted risk, owner to confirm) |
 | Nova restart (crash, OTA) | new `Charger` | no target before sync (no `$FS`/`$FE` pair); a sleeping controller is an external stop (Q1); user pause lost (the controller stays asleep as an external stop); settings from the config layer |
 | Installer reconfiguration | new `Charger` | same as a Nova restart, without the resync: latches lost, so a sleeping controller becomes an external stop (safe side) |
 | Controller reboot | `ControllerRebooted`, state 0x00 | latches kept; `Hold` keeps the boot lock while stopped or the dwell runs; mid-session (no latch) `Unlock` resumes as before |
@@ -157,7 +170,7 @@ Latches change only on **transitions into 0xFE** (from any other state, or the f
 | Autonomous controller sleep (delay timer, button not owned) | transition into 0xFE without a Nova `$FS` | external stop: no `$FE`/`$SB` through resyncs, link flaps, gate blips, reboots; ends on an active state or a resume |
 | Delay timer configured on the controller | (not read: codec lacks `$GD`) | its sleeps latch external stops; a dwell resume of a Nova pause can override its window, because `Sleep()` while asleep is a no-op without `$AT` (risk) |
 | Button press lost (link queue overflow) | counter | the press has no effect; the user presses again |
-| `$FF B 0` refused or failed | `FeatureDone` | `Warning(ButtonNotOwned)`; local presses act locally → external-stop path; retried at the next sync |
+| `$FF B 0` refused (no `BTN_MENU`, e.g. SAMD/no-LCD builds) or failed | `FeatureDone` | `Warning(ButtonNotOwned)`; local presses act locally → external-stop path; a local resume ends a user pause; retried at the next sync |
 | Local resume while Off | active state while target pause | `$FS` within 1000 ms |
 | Gate flapping | gate changes | pause at once, resume after the dwell: at most one relay cycle per dwell |
 | Clock missing or implausible | no or bad `set_wall_clock` | temporary limits refused; a restored one applies as the lower limit |
@@ -184,7 +197,8 @@ No firmware uses the link yet. Archive `m1-rapi-link-and-constraints` first: thi
 
 - Q1. Controller found sleeping when Nova starts: **leave it asleep until the user resumes** (decided). In M1, setting Normal from Off resumes only a Nova pause; an external stop needs `Resume` (D6).
 - Q2. Temporary limit without a wall clock: **refused** (decided). SNTP is required anyway: follow-up in the config/network change.
-- Q3. Closed by the button decision (D6): Nova owns the controller button via `$FF B 0`; a short press toggles pause/resume in Normal and does nothing in Off.
+- Q3. Closed by the button decision (D6): Nova owns the controller button via `$FF B 0`; in Normal a short press pauses in B/C and resumes any paused or held state; it does nothing in Off or state A.
+- Q4 (risk acceptance, to confirm). With the button owned, it does nothing while Nova is down or hung, so the only local stop is unplugging (same as upstream). Recommended: accept.
 
 ## Open Questions
 

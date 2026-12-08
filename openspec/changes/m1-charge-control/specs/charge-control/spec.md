@@ -97,7 +97,7 @@ A pause command in mode Normal SHALL pause at once until a resume and SHALL NOT 
 - **THEN** no `$FE` is sent, and none is sent later without a new resume or the dwell
 
 ### Requirement: Nova owns the controller button
-After each resync, when the controller settings show its button enabled, Nova SHALL request once the read-verified `$FF B 0`, so presses arrive as `$AN`. A short press SHALL act as pause or resume in mode Normal (pause while charging or connected, resume while paused by a user pause or externally) and SHALL only be reported in mode Off. A long press SHALL only be reported.
+After each resync, when the controller settings show its button enabled, Nova SHALL request once the read-verified `$FF B 0`, so presses arrive as `$AN`. In mode Normal a short press SHALL pause in states 0x02/0x03 and act as a resume in any paused or held state; it SHALL only be reported in state 0x01, in mode Off, and for a long press.
 
 #### Scenario: Button disabled at sync
 - **WHEN** a resync completes and `$GE` shows flag 0x8000 clear
@@ -111,6 +111,18 @@ After each resync, when the controller settings show its button enabled, Nova SH
 - **WHEN** the controller was paused by a short press and `$AN 0` arrives with every gate open
 - **THEN** `$FE` is sent without waiting for the dwell
 
+#### Scenario: Short press with a closed gate
+- **WHEN** Nova holds the controller because the heartbeat is unavailable and `$AN 0` arrives
+- **THEN** no control frame is sent and a "resume refused: heartbeat unavailable" event is emitted
+
+#### Scenario: Short press while held after a reboot
+- **WHEN** an external stop is latched, the controller rebooted into state 0x00 with the boot lock, and `$AN 0` arrives with every gate open
+- **THEN** `$SB` is sent
+
+#### Scenario: Short press while unplugged
+- **WHEN** the controller is in state 0x01 and `$AN 0` arrives
+- **THEN** no control frame is sent and the press is reported
+
 #### Scenario: Short press in mode Off
 - **WHEN** the mode is Off and `$AN 0` arrives
 - **THEN** no control frame is sent and a "button ignored: mode Off" event is emitted
@@ -120,11 +132,15 @@ After each resync, when the controller settings show its button enabled, Nova SH
 - **THEN** a "long press" event is emitted and no control frame is sent
 
 #### Scenario: Button cannot be disabled
-- **WHEN** `$FF B 0` is refused with `$NK` and a local press later makes the controller report state 0xFE
+- **WHEN** `$FF B 0` is refused with `$NK` (controller built without `BTN_MENU`) and a local press later makes the controller report state 0xFE
 - **THEN** a "controller button not under Nova control" warning was emitted and the stop is latched as external
 
+#### Scenario: Local resume ends a user pause
+- **WHEN** the button is not owned, the user paused with a pause command, and a local press makes the controller report state 0x03 after the `$FS` reply
+- **THEN** the user pause ends and no `$FS` is sent again
+
 ### Requirement: Nova resumes only what it paused or the user resumes
-Nova SHALL resume the controller (release the boot lock, or send `$FE`) only in mode Normal with every gate open and no external stop, and no user pause, and either after an accepted resume or mode change from Off, or when Nova paused it itself and every gate has stayed open for the resume dwell (default 60000 ms) since they last reopened. Pausing SHALL never wait.
+Nova SHALL end a pause (by `$FE`, or by releasing the boot lock while a pause is held) only in mode Normal with every gate open, no external stop and no user pause, and either after an accepted resume or mode change from Off, or when Nova paused it itself and every gate has stayed open for the resume dwell (default 60000 ms) since they last reopened. Pausing SHALL never wait.
 
 #### Scenario: Resume after Off
 - **WHEN** Nova paused the controller for mode Off and the user sets mode Normal with every gate open
@@ -143,15 +159,27 @@ Nova SHALL resume the controller (release the boot lock, or send `$FE`) only in 
 - **THEN** `$SB` is not sent before the dwell has passed
 
 ### Requirement: External stops are respected
-A transition of the controller into sleeping (0xFE) not caused by a Nova `$FS` (controller timer, a button Nova could not take over, another firmware) (pending, accepted or unconfirmed, and sent after the last active state) SHALL latch an external stop, reported as "paused externally" even if Nova also pauses. Nova SHALL NOT resume it nor release the boot lock until a resume. A controller reboot SHALL NOT clear it; an active state observed afterwards SHALL.
+A transition into sleeping (0xFE) SHALL latch an external stop unless the latest `$FS` of the current controller boot is pending, unconfirmed, or accepted with no active state received after its reply. It SHALL be reported as "paused externally" even if Nova also pauses, and Nova SHALL NOT resume it nor release the boot lock until a resume. A controller reboot SHALL NOT clear it; an active state received afterwards SHALL.
 
 #### Scenario: Local stop during charge
 - **WHEN** the controller charges at 16 A in mode Normal and reports state 0xFE on its own (its button is still enabled)
 - **THEN** the status is "paused externally", no `$FE` is sent, and later user limit changes still send `$SC n V`
 
+#### Scenario: Trailing state report during a pause
+- **WHEN** Nova sends `$FS` for mode Off, then receives the `$AT 03` left from a previous `$SC`, then `$OK`, then `$AT FE`
+- **THEN** the status is "paused by Nova (mode Off)", not "paused externally", and setting mode Normal sends `$FE`
+
 #### Scenario: State report before the pause reply
-- **WHEN** Nova sends `$FS` for mode Off and the controller emits `$AT FE` before the `$OK`
-- **THEN** the status is "paused by Nova", not "paused externally"
+- **WHEN** Nova sends `$FS` for mode Off and receives `$AT FE` before the `$OK`
+- **THEN** the status is "paused by Nova (mode Off)", not "paused externally"
+
+#### Scenario: Controller boots asleep
+- **WHEN** Nova had paused the controller, the controller reboots and its delay timer makes it go from state 0x00 to 0xFE
+- **THEN** the stop is latched as external, because no `$FS` was sent in this controller boot
+
+#### Scenario: Held after a controller reboot
+- **WHEN** an external stop is latched and the controller reboots into state 0x00 with the boot lock enabled
+- **THEN** the status is "paused externally", not "unknown"
 
 #### Scenario: Sleeping controller at Nova start
 - **WHEN** Nova starts in mode Normal and the resync finds the controller in state 0xFE
@@ -246,7 +274,7 @@ Each event SHALL carry a sequence number one greater than the previous event, an
 - **THEN** a "controller rebooted" event is emitted with the next sequence number
 
 ### Requirement: Control invariants
-For any sequence of controller bytes, ticks, commands and clock settings, Nova SHALL NOT panic and SHALL use bounded memory. It SHALL NOT send `$SC n V` with n × 1000 above the latest permitted current, and SHALL NOT send `$FE` or `$SB` while the mode is Off or an external stop is latched, nor without a resume decision.
+For any sequence of controller bytes, ticks, commands and clock settings, Nova SHALL NOT panic and SHALL use bounded memory. It SHALL NOT send `$SC n V` with n × 1000 above the latest permitted current, and SHALL NOT send `$FE`, nor an `$SB` that ends a pause (external stop, Nova pause or user pause held), while the mode is Off, an external stop is latched, or without a resume decision. Releasing the boot lock with no pause held is not a resume.
 
 #### Scenario: Arbitrary control sequences
 - **WHEN** random byte streams, ticks, commands, wall-clock settings and controller behaviours are applied
