@@ -1,21 +1,23 @@
 //! Sans-IO configuration manager (design D1, D4, D6, D8).
 //!
 //! Ownership: one task (the flash writer) owns the manager. It hands the stored records to
-//! [`ConfigManager::load`] at boot, then loops: [`ConfigManager::poll_write`] → perform the
-//! write or erase → [`ConfigManager::done`]. It calls `poll_write` again after every
-//! `done`, `observe_settings`, `stage_*` and `factory_reset` (staged writes are due at
-//! once), and at [`ConfigManager::next_deadline_ms`]. One operation is in flight at a
-//! time, so records reach flash in the order chosen here. There is no cancellation: an
-//! operation in flight completes or fails before the next one starts. A reboot drops
-//! everything not yet written; the next `load` sees the flash as it is, and D4 makes every
-//! prefix safe.
+//! [`ConfigManager::load`] at boot, then loops on [`ConfigManager::poll_write`]: a
+//! [`Step::Run`] is performed on flash and reported with [`ConfigManager::done`]; a
+//! [`Step::Report`] is delivered as is. It polls again after every `done`,
+//! `observe_settings`, `stage_*` and `factory_reset` (staged writes are due at once), and
+//! at [`ConfigManager::next_deadline_ms`]. One operation is in flight at a time, so records
+//! reach flash in the order chosen here. There is no cancellation: an operation in flight
+//! completes or fails before the next one starts. A reboot drops everything not yet
+//! written; the next `load` sees the flash as it is, and D4 makes every prefix safe.
 //!
-//! The installer applier of `m1-api-v1` owns the generation counter, the commissioning
-//! flag and the single submit path to the charger: the manager reports what was stored
-//! ([`Completion`]) and the applier applies it. The manager keeps its own copy of the
-//! accepted installer maximum to tell a decrease, compared when the write result is
-//! known; the applier updates its copy in the same serialised flow, so they agree.
+//! The manager owns the installer verdict (design D6): the accepted maximum, whether it is
+//! saved, and whether a failed write is a decrease. The `m1-api-v1` applier keeps only its
+//! generation counter, the commissioning flag and the submit path to the charger, and
+//! adopts the [`Completion`] whose [`InstallerTicket`] matches the job its request staged.
+//! Every staged installer, system or credentials job ends with exactly one completion,
+//! through `done` or a [`Step::Report`]; retries carry no ticket.
 use evse_core::charger::{ChargerConfig, Mode, UserSettings, MIN_LIMIT_MA};
+use heapless::Deque;
 
 use crate::error::{DecodeError, FieldError};
 use crate::record::{
@@ -28,11 +30,14 @@ use crate::validate::validate_installer_max;
 pub const NORMAL_WRITE_PERIOD_MS: u64 = 10_000;
 /// A change of limits only is written this long after the first unsaved change.
 pub const LIMIT_WRITE_DELAY_MS: u64 = 30_000;
-/// Failed user writes, unsaved installer decreases and reset erases are retried after this.
+/// Failed user writes, unsaved installer decreases and reset steps are retried after this.
 pub const RETRY_MS: u64 = 1_000;
+/// Consecutive failures of one reset step after which the reset is reported stalled.
+pub const RESET_STALLED_FAILURES: u32 = 3;
 
-/// Factory reset erase order (design D8): every prefix leaves the unit fresh, or
-/// commissioned and claimed, never commissioned and unclaimed.
+/// Factory reset erase order (design D8), after the user record was stored Off: every
+/// prefix leaves the unit fresh, or commissioned and claimed, never commissioned and
+/// unclaimed.
 pub const RESET_ORDER: [RecordKey; 4] = [
     RecordKey::Installer,
     RecordKey::User,
@@ -69,6 +74,21 @@ impl core::fmt::Debug for Op {
     }
 }
 
+/// The flash writer's next step.
+#[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // as `Op`
+pub enum Step {
+    /// Perform on flash, then call [`ConfigManager::done`].
+    Run(Op),
+    /// A job ended without a flash operation (dropped by a factory reset, or a record
+    /// that failed to encode): deliver it like a `done` result.
+    Report(Completion),
+}
+
+/// Identifies one staged installer job; its completion echoes it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstallerTicket(u32);
+
 /// How a record was found at boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordStatus {
@@ -102,28 +122,34 @@ pub struct Warnings {
     pub settings_not_saved: bool,
     /// "installer configuration not saved": a decrease runs unsaved and is being retried.
     pub installer_not_saved: bool,
+    /// A factory reset step failed [`RESET_STALLED_FAILURES`] times in a row; it is still
+    /// retried every [`RETRY_MS`].
+    pub reset_stalled: bool,
 }
 
-/// Result of a completed operation, for the applier and the API.
+/// Result of a job, for the applier and the API. Installer verdicts carry the ticket of
+/// the job (`None`: the retry of an unsaved decrease, never a request's result).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Completion {
     UserStored,
     /// Retried after [`RETRY_MS`] with the latest settings.
     UserFailed,
     /// Apply `max_ma` now. Commissioning: then `SetPermanentLimit { limit_ma: max_ma }` in
-    /// the same core message (design D4). `retry`: an unsaved decrease is now saved.
+    /// the same core message (design D4).
     InstallerStored {
+        ticket: Option<InstallerTicket>,
         max_ma: u32,
         commissioning: bool,
-        retry: bool,
     },
     /// A decrease (below the accepted value) whose write failed: apply it now anyway; the
-    /// latest accepted value is retried every [`RETRY_MS`] (design D6 exception).
+    /// accepted value is retried every [`RETRY_MS`] (design D6 exception).
     InstallerUnsaved {
+        ticket: Option<InstallerTicket>,
         max_ma: u32,
     },
-    /// The write failed: nothing applies; report a storage error.
+    /// Not stored: nothing applies; report a storage error.
     InstallerRefused {
+        ticket: InstallerTicket,
         max_ma: u32,
     },
     /// Applies at the next restart.
@@ -139,48 +165,50 @@ pub enum StageError {
     Invalid(FieldError),
     /// Credentials cannot be set while recovery is required.
     RecoveryRequired,
+    /// Installer changes need a claimed unit (defence in depth: the API already requires
+    /// an installer session).
+    NotClaimed,
+    /// A job for this record is queued or in flight; wait for its completion. For
+    /// credentials on an unclaimed unit: a first claim is pending.
+    Busy,
     /// A factory reset is running.
     Resetting,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InstallerKind {
-    /// No installer record present: the user record first, then the installer record.
-    Commissioning {
-        user_written: bool,
-    },
-    Change,
-    /// Rewrite the accepted, unsaved decrease.
-    Retry,
-}
-
 #[derive(Clone, Copy, Debug)]
 struct InstallerJob {
+    /// `None` for the retry of an unsaved decrease.
+    ticket: Option<InstallerTicket>,
     max_ma: u32,
-    kind: InstallerKind,
     not_before_ms: u64,
+    /// Commissioning, first half done: the user record is stored.
+    user_written: bool,
 }
 
 #[derive(Clone, Debug)]
 enum InFlight {
     User {
         value: UserSettings,
-        /// The commissioning maximum this write is the first half of.
-        commissioning: Option<u32>,
+        /// Set when this write is the first half of a commissioning.
+        commissioning: Option<InstallerTicket>,
         /// Write start, when it changes the mode to Normal (rate limit).
         normal_at_ms: Option<u64>,
     },
-    Installer(InstallerJob),
+    Installer {
+        job: InstallerJob,
+        commissioning: bool,
+    },
     System(SystemConfig),
     Credentials(Credentials),
+    ResetOff,
     Erase(RecordKey),
 }
 
 impl InFlight {
     fn key(&self) -> RecordKey {
         match self {
-            InFlight::User { .. } => RecordKey::User,
-            InFlight::Installer(_) => RecordKey::Installer,
+            InFlight::User { .. } | InFlight::ResetOff => RecordKey::User,
+            InFlight::Installer { .. } => RecordKey::Installer,
             InFlight::System(_) => RecordKey::System,
             InFlight::Credentials(_) => RecordKey::Credentials,
             InFlight::Erase(k) => *k,
@@ -195,10 +223,14 @@ struct UserWriter {
     /// Settings at boot, until the first observation.
     boot: UserSettings,
     observed: Option<UserSettings>,
-    /// Last value known complete in flash; `None` when absent or unreadable.
+    /// Last value known complete in flash (on a fresh unit: the boot settings, which an
+    /// absent record gives again); `None` when absent or unreadable.
     stored: Option<UserSettings>,
     in_flight: Option<UserSettings>,
-    /// When the observed value started to differ from the reference.
+    /// The installer maximum is below 6000 mA (absent or unreadable): the charger's clamp
+    /// is not the user's choice, so only mode changes are stored, with the stored limits.
+    hold_limits: bool,
+    /// When the candidate started to differ from the reference.
     dirty_since_ms: Option<u64>,
     /// Start of the last successful write that changed the mode to Normal.
     last_normal_ms: Option<u64>,
@@ -212,9 +244,22 @@ impl UserWriter {
         self.in_flight.or(self.stored)
     }
 
-    /// The observed settings, if they differ from the reference.
+    /// What would be written now: the observed settings, or with `hold_limits` the
+    /// reference limits with the observed mode.
+    fn candidate(&self) -> Option<UserSettings> {
+        let observed = self.observed?;
+        Some(match (self.hold_limits, self.reference()) {
+            (true, Some(r)) => UserSettings {
+                mode: observed.mode,
+                ..r
+            },
+            _ => observed,
+        })
+    }
+
+    /// The candidate, if it differs from the reference.
     fn pending(&self) -> Option<UserSettings> {
-        self.observed.filter(|o| self.reference() != Some(*o))
+        self.candidate().filter(|c| self.reference() != Some(*c))
     }
 
     fn mode_changed(&self, value: &UserSettings) -> bool {
@@ -222,7 +267,8 @@ impl UserWriter {
     }
 
     /// Off: at once. Normal: at once, at most once per 10000 ms. Limits only: 30000 ms
-    /// after the first unsaved change. After a failure: [`RETRY_MS`] after it.
+    /// after the first unsaved change. After a failure: [`RETRY_MS`] after it, but never
+    /// before the Normal floor.
     fn due_ms(&self) -> Option<u64> {
         let value = self.pending()?;
         let since = self.dirty_since_ms.unwrap_or(0);
@@ -239,9 +285,12 @@ impl UserWriter {
         Some(self.retry_at_ms.unwrap_or(base).max(floor))
     }
 
+    /// Back at the reference: nothing is unsaved, so no failure or retry remains (S3).
     fn refresh_dirty(&mut self, now_ms: u64) {
         if self.pending().is_none() {
             self.dirty_since_ms = None;
+            self.retry_at_ms = None;
+            self.failed = false;
         } else if self.dirty_since_ms.is_none() {
             self.dirty_since_ms = Some(now_ms);
         }
@@ -253,17 +302,38 @@ struct InstallerState {
     /// A record is present in flash, readable or not: the unit is commissioned.
     present: bool,
     /// The value accepted and running (design D6): stored, or an unsaved decrease; 0 when
-    /// the record is absent or unreadable.
+    /// the record is absent or unreadable. The next write is a commissioning while it is 0.
     accepted_ma: u32,
     saved: bool,
     job: Option<InstallerJob>,
+    next_ticket: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct Reset {
+    /// The user record to store first (mode Off); `None` once stored.
+    off: Option<UserSettings>,
     /// Index into [`RESET_ORDER`] of the next erase.
     next: usize,
     not_before_ms: u64,
+    /// Consecutive failures of the current step.
+    failures: u32,
+}
+
+impl Reset {
+    fn finished(&self) -> bool {
+        self.off.is_none() && self.next >= RESET_ORDER.len()
+    }
+
+    fn step_done(&mut self, now_ms: u64, ok: bool) {
+        if ok {
+            self.failures = 0;
+            self.not_before_ms = now_ms;
+        } else {
+            self.failures = self.failures.saturating_add(1);
+            self.not_before_ms = now_ms.saturating_add(RETRY_MS);
+        }
+    }
 }
 
 /// See the module documentation. `Debug` shows no secret (`SystemConfig` and `Credentials`
@@ -281,6 +351,8 @@ pub struct ConfigManager {
     credentials_job: Option<Credentials>,
     in_flight: Option<InFlight>,
     reset: Option<Reset>,
+    /// Completions of jobs dropped by a factory reset: at most one per record kind.
+    reports: Deque<Completion, 3>,
 }
 
 fn status_index(key: RecordKey) -> usize {
@@ -308,6 +380,11 @@ fn fail_safe_user(mode: Mode) -> UserSettings {
     }
 }
 
+fn write(key: RecordKey, record: &Record) -> Option<Op> {
+    let bytes = encode(record).ok()?;
+    Some(Op::Write { key, bytes })
+}
+
 impl ConfigManager {
     /// Boot from the stored records (design D4). "Present" means the key is listed,
     /// readable or not; a key listed twice: the last entry wins. `device_id` is the last
@@ -332,8 +409,12 @@ impl ConfigManager {
         };
         let (boot, stored_user, user_lost) = match (user, present) {
             (Some(Ok(u)), _) => (u, Some(u), false),
-            // Fresh: Normal; the limit follows the installer maximum (0, so 6000 mA).
-            (None, false) => (fail_safe_user(Mode::Normal), None, false),
+            // Fresh: Normal; the limit follows the installer maximum (0, so 6000 mA). An
+            // absent record gives these settings again, so there is nothing to write.
+            (None, false) => {
+                let fresh = fail_safe_user(Mode::Normal);
+                (fresh, Some(fresh), false)
+            }
             // Absent and unreadable are indistinguishable after a fault: Off.
             _ => (fail_safe_user(Mode::Off), None, true),
         };
@@ -355,12 +436,14 @@ impl ConfigManager {
                 accepted_ma,
                 saved: true,
                 job: None,
+                next_ticket: 0,
             },
             user: UserWriter {
                 boot,
                 observed: None,
                 stored: stored_user,
                 in_flight: None,
+                hold_limits: accepted_ma < MIN_LIMIT_MA,
                 dirty_since_ms: None,
                 last_normal_ms: None,
                 retry_at_ms: None,
@@ -377,6 +460,7 @@ impl ConfigManager {
             credentials_job: None,
             in_flight: None,
             reset: None,
+            reports: Deque::new(),
         }
     }
 
@@ -395,7 +479,8 @@ impl ConfigManager {
         self.user.boot
     }
 
-    pub fn status(&self, key: RecordKey) -> RecordStatus {
+    /// How the record was found by `load`; not updated by later writes.
+    pub fn boot_status(&self, key: RecordKey) -> RecordStatus {
         self.statuses[status_index(key)]
     }
 
@@ -417,15 +502,24 @@ impl ConfigManager {
         self.installer.present
     }
 
-    /// The installer maximum accepted and running (stored, or an unsaved decrease).
+    /// The installer maximum accepted and running (stored, or an unsaved decrease). The
+    /// applier seeds itself from this at boot.
     pub fn accepted_installer_max_ma(&self) -> u32 {
         self.installer.accepted_ma
     }
 
+    /// A factory reset was started: the API refuses user commands until the restart.
+    pub fn is_resetting(&self) -> bool {
+        self.reset.is_some()
+    }
+
     pub fn warnings(&self) -> Warnings {
         Warnings {
-            settings_not_saved: self.user.failed && self.user.pending().is_some(),
+            settings_not_saved: self.user.failed,
             installer_not_saved: !self.installer.saved,
+            reset_stalled: self
+                .reset
+                .is_some_and(|r| r.failures >= RESET_STALLED_FAILURES),
             ..self.warnings
         }
     }
@@ -442,35 +536,50 @@ impl ConfigManager {
         self.user.refresh_dirty(now_ms);
     }
 
-    /// Validate and stage an installer maximum: persist, then apply (design D4, D6). On a
-    /// unit without installer record this is commissioning. Replaces any queued installer
-    /// write, a retry included; a write in flight completes first.
-    pub fn stage_installer(&mut self, now_ms: u64, max_ma: u32) -> Result<(), StageError> {
+    /// Validate and stage an installer maximum: persist, then apply (design D4, D6). The
+    /// returned ticket comes back in the job's completion. Replaces a queued retry; refused
+    /// while another staged installer job is queued or in flight. Whether the write is a
+    /// commissioning is decided when it starts.
+    pub fn stage_installer(
+        &mut self,
+        now_ms: u64,
+        max_ma: u32,
+    ) -> Result<InstallerTicket, StageError> {
         if self.reset.is_some() {
             return Err(StageError::Resetting);
+        }
+        if self.pin != PinStatus::Claimed {
+            return Err(StageError::NotClaimed);
         }
         let max_ma = validate_installer_max(max_ma)
             .map_err(StageError::Invalid)?
             .max_current_ma();
-        let kind = if self.installer.present {
-            InstallerKind::Change
-        } else {
-            InstallerKind::Commissioning {
-                user_written: false,
-            }
+        let ticketed_in_flight = match &self.in_flight {
+            Some(InFlight::Installer { job, .. }) => job.ticket.is_some(),
+            Some(InFlight::User { commissioning, .. }) => commissioning.is_some(),
+            _ => false,
         };
+        if ticketed_in_flight || self.installer.job.is_some_and(|j| j.ticket.is_some()) {
+            return Err(StageError::Busy);
+        }
+        let ticket = InstallerTicket(self.installer.next_ticket);
+        self.installer.next_ticket = self.installer.next_ticket.wrapping_add(1);
         self.installer.job = Some(InstallerJob {
+            ticket: Some(ticket),
             max_ma,
-            kind,
             not_before_ms: now_ms,
+            user_written: false,
         });
-        Ok(())
+        Ok(ticket)
     }
 
     /// Stage system settings: persist; they apply at the next restart.
     pub fn stage_system(&mut self, system: SystemConfig) -> Result<(), StageError> {
         if self.reset.is_some() {
             return Err(StageError::Resetting);
+        }
+        if self.system_job.is_some() || matches!(self.in_flight, Some(InFlight::System(_))) {
+            return Err(StageError::Busy);
         }
         // The fields are public: validate now, so a refusal is reported at staging time.
         encode(&Record::System(system.clone())).map_err(StageError::Invalid)?;
@@ -479,7 +588,8 @@ impl ConfigManager {
     }
 
     /// Stage credentials: persist, then the PIN status becomes claimed. Refused while
-    /// recovery is required (spec "Lost credentials never reopen the claim").
+    /// recovery is required (spec "Lost credentials never reopen the claim") and while
+    /// another credentials job is pending (a first claim is never replaced).
     /// Authorisation is the API's job.
     pub fn stage_credentials(&mut self, credentials: Credentials) -> Result<(), StageError> {
         if self.reset.is_some() {
@@ -488,53 +598,95 @@ impl ConfigManager {
         if self.pin == PinStatus::RecoveryRequired {
             return Err(StageError::RecoveryRequired);
         }
+        let in_flight = matches!(self.in_flight, Some(InFlight::Credentials(_)));
+        if self.credentials_job.is_some() || in_flight {
+            return Err(StageError::Busy);
+        }
         encode(&Record::Credentials(credentials.clone())).map_err(StageError::Invalid)?;
         self.credentials_job = Some(credentials);
         Ok(())
     }
 
-    /// Start a factory reset (design D8): queued writes are dropped, later inputs are
-    /// ignored, and the records are erased in [`RESET_ORDER`], each erase retried until it
-    /// succeeds, never skipped. The caller has paused charging, and restarts Nova once
+    /// Start a factory reset (design D8). The caller has applied mode Off (and refuses user
+    /// commands while [`ConfigManager::is_resetting`]); the manager stores the user record
+    /// with mode Off, then erases the records in [`RESET_ORDER`], each step retried until it
+    /// succeeds, never skipped. Queued jobs end with a refused completion (a
+    /// [`Step::Report`]); later inputs are ignored. The caller restarts Nova once
     /// [`ConfigManager::reset_complete`] holds.
     pub fn factory_reset(&mut self, now_ms: u64) {
-        self.installer.job = None;
-        self.system_job = None;
-        self.credentials_job = None;
+        if self.reset.is_some() {
+            return;
+        }
+        let dropped = [
+            self.installer.job.take().and_then(|j| {
+                let ticket = j.ticket?;
+                Some(Completion::InstallerRefused {
+                    ticket,
+                    max_ma: j.max_ma,
+                })
+            }),
+            self.system_job.take().map(|_| Completion::SystemRefused),
+            self.credentials_job
+                .take()
+                .map(|_| Completion::CredentialsRefused),
+        ];
+        for c in dropped.into_iter().flatten() {
+            // Cannot fail: one job per kind, and staging is refused from now on.
+            let _ = self.reports.push_back(c);
+        }
+        let live = self.user.observed.unwrap_or(self.user.boot);
         self.user.observed = None;
         self.user.dirty_since_ms = None;
         self.user.retry_at_ms = None;
-        self.reset.get_or_insert(Reset {
+        self.reset = Some(Reset {
+            off: Some(UserSettings {
+                mode: Mode::Off,
+                ..live
+            }),
             next: 0,
             not_before_ms: now_ms,
+            failures: 0,
         });
     }
 
     pub fn reset_complete(&self) -> bool {
-        self.in_flight.is_none() && self.reset.is_some_and(|r| r.next >= RESET_ORDER.len())
+        self.in_flight.is_none()
+            && self.reports.is_empty()
+            && self.reset.is_some_and(|r| r.finished())
     }
 
     // ---- flash writer loop ----
 
-    /// The next operation, if one is due and none is in flight. Priority: reset erases,
-    /// installer, credentials, system, then user settings (rate-limited by class).
-    pub fn poll_write(&mut self, now_ms: u64) -> Option<Op> {
+    /// The next step, if one is due. Reports first; then, when nothing is in flight, by
+    /// priority: reset steps, installer, credentials, system, user settings (rate-limited
+    /// by class).
+    pub fn poll_write(&mut self, now_ms: u64) -> Option<Step> {
+        if let Some(c) = self.reports.pop_front() {
+            return Some(Step::Report(c));
+        }
         if self.in_flight.is_some() {
             return None;
         }
-        let (in_flight, op) = self.next_op(now_ms)?;
-        self.in_flight = Some(in_flight);
-        Some(op)
+        match self.next_op(now_ms)? {
+            Ok((in_flight, op)) => {
+                self.in_flight = Some(in_flight);
+                Some(Step::Run(op))
+            }
+            Err(c) => Some(Step::Report(c)),
+        }
     }
 
     /// When `poll_write` must be called next, absent other input (`None` while an
-    /// operation is in flight: call it after `done`).
+    /// operation is in flight and nothing is to report: call it after `done`).
     pub fn next_deadline_ms(&self) -> Option<u64> {
+        if !self.reports.is_empty() {
+            return Some(0);
+        }
         if self.in_flight.is_some() {
             return None;
         }
         if let Some(r) = self.reset {
-            return (r.next < RESET_ORDER.len()).then_some(r.not_before_ms);
+            return (!r.finished()).then_some(r.not_before_ms);
         }
         if self.credentials_job.is_some() || self.system_job.is_some() {
             return Some(0);
@@ -543,7 +695,8 @@ impl ConfigManager {
         [installer, self.user.due_ms()].into_iter().flatten().min()
     }
 
-    /// The result of the operation in flight. A key that is not in flight is ignored.
+    /// The result of the operation in flight. `key` is a consistency check: a key that
+    /// is not the one in flight is ignored and returns `None`.
     pub fn done(&mut self, now_ms: u64, key: RecordKey, ok: bool) -> Option<Completion> {
         if self.in_flight.as_ref().map(InFlight::key) != Some(key) {
             return None;
@@ -554,7 +707,9 @@ impl ConfigManager {
                 commissioning,
                 normal_at_ms,
             } => self.user_done(now_ms, value, commissioning, normal_at_ms, ok),
-            InFlight::Installer(job) => Some(self.installer_done(now_ms, job, ok)),
+            InFlight::Installer { job, commissioning } => {
+                Some(self.installer_done(now_ms, job, commissioning, ok))
+            }
             InFlight::System(s) => Some(if ok {
                 self.system = s;
                 self.warnings.system_unreadable = false;
@@ -569,77 +724,112 @@ impl ConfigManager {
             } else {
                 Completion::CredentialsRefused
             }),
+            InFlight::ResetOff => {
+                let r = self.reset.as_mut()?;
+                if ok {
+                    r.off = None;
+                }
+                r.step_done(now_ms, ok);
+                None
+            }
             InFlight::Erase(k) => {
                 let r = self.reset.as_mut()?;
                 if ok {
                     r.next = r.next.saturating_add(1);
-                    r.not_before_ms = now_ms;
-                    Some(Completion::Erased(k))
-                } else {
-                    r.not_before_ms = now_ms.saturating_add(RETRY_MS);
-                    None
                 }
+                r.step_done(now_ms, ok);
+                ok.then_some(Completion::Erased(k))
             }
         }
     }
 
-    fn next_op(&mut self, now_ms: u64) -> Option<(InFlight, Op)> {
+    /// The next operation, or the completion of a job that cannot be encoded (unreachable:
+    /// every job was validated when staged).
+    fn next_op(&mut self, now_ms: u64) -> Option<Result<(InFlight, Op), Completion>> {
         if let Some(r) = self.reset {
+            if r.not_before_ms > now_ms {
+                return None;
+            }
+            if let Some(off) = r.off {
+                // The live settings always encode; the fail-safe keeps the reset moving if not.
+                let op = write(RecordKey::User, &Record::User(off))
+                    .or_else(|| write(RecordKey::User, &Record::User(fail_safe_user(Mode::Off))))?;
+                return Some(Ok((InFlight::ResetOff, op)));
+            }
             let key = *RESET_ORDER.get(r.next)?;
-            return (r.not_before_ms <= now_ms)
-                .then_some((InFlight::Erase(key), Op::Erase { key }));
+            return Some(Ok((InFlight::Erase(key), Op::Erase { key })));
         }
         if let Some(job) = self.installer.job.filter(|j| j.not_before_ms <= now_ms) {
-            if matches!(
-                job.kind,
-                InstallerKind::Commissioning {
-                    user_written: false
-                }
-            ) {
-                // The job stays queued until its user record is stored.
-                let value = UserSettings {
-                    mode: self.user.observed.unwrap_or(self.user.boot).mode,
-                    permanent_ma: job.max_ma,
-                    temporary: None,
-                };
-                return self.user_op(now_ms, value, Some(job.max_ma));
-            }
-            self.installer.job = None;
-            let installer = validate_installer_max(job.max_ma).ok()?;
-            let bytes = encode(&Record::Installer(installer)).ok()?;
-            let key = RecordKey::Installer;
-            return Some((InFlight::Installer(job), Op::Write { key, bytes }));
+            return self.installer_op(now_ms, job);
         }
         if let Some(c) = self.credentials_job.take() {
-            let bytes = encode(&Record::Credentials(c.clone())).ok()?;
-            let key = RecordKey::Credentials;
-            return Some((InFlight::Credentials(c), Op::Write { key, bytes }));
+            return Some(
+                match write(RecordKey::Credentials, &Record::Credentials(c.clone())) {
+                    Some(op) => Ok((InFlight::Credentials(c), op)),
+                    None => Err(Completion::CredentialsRefused),
+                },
+            );
         }
         if let Some(s) = self.system_job.take() {
-            let bytes = encode(&Record::System(s.clone())).ok()?;
-            let key = RecordKey::System;
-            return Some((InFlight::System(s), Op::Write { key, bytes }));
+            return Some(match write(RecordKey::System, &Record::System(s.clone())) {
+                Some(op) => Ok((InFlight::System(s), op)),
+                None => Err(Completion::SystemRefused),
+            });
         }
         let value = self.user.pending()?;
         if self.user.due_ms()? > now_ms {
             return None;
         }
-        self.user_op(now_ms, value, None)
+        self.user_op(now_ms, value, None).map(Ok)
+    }
+
+    /// Commissioning when no readable installer maximum runs (absent or unreadable
+    /// record, S4): the user record (current mode, permanent limit = the new maximum)
+    /// first, then the installer record. The job stays queued until its user record is
+    /// stored.
+    fn installer_op(
+        &mut self,
+        now_ms: u64,
+        job: InstallerJob,
+    ) -> Option<Result<(InFlight, Op), Completion>> {
+        // A retry (no ticket) only exists while a decrease runs unsaved, so never here.
+        let commissioning = self.installer.accepted_ma < MIN_LIMIT_MA && job.ticket.is_some();
+        let refused = job.ticket.map(|ticket| Completion::InstallerRefused {
+            ticket,
+            max_ma: job.max_ma,
+        });
+        if commissioning && !job.user_written {
+            let value = UserSettings {
+                mode: self.user.observed.unwrap_or(self.user.boot).mode,
+                permanent_ma: job.max_ma,
+                temporary: None,
+            };
+            if let Some(started) = self.user_op(now_ms, value, job.ticket) {
+                return Some(Ok(started));
+            }
+            self.installer.job = None;
+            return refused.map(Err);
+        }
+        self.installer.job = None;
+        let op = validate_installer_max(job.max_ma)
+            .ok()
+            .and_then(|i| write(RecordKey::Installer, &Record::Installer(i)));
+        match op {
+            Some(op) => Some(Ok((InFlight::Installer { job, commissioning }, op))),
+            None => refused.map(Err),
+        }
     }
 
     fn user_op(
         &mut self,
         now_ms: u64,
         value: UserSettings,
-        commissioning: Option<u32>,
+        commissioning: Option<InstallerTicket>,
     ) -> Option<(InFlight, Op)> {
-        let Ok(bytes) = encode(&Record::User(value)) else {
+        let Some(op) = write(RecordKey::User, &Record::User(value)) else {
             // Unreachable with settings from a `Charger`; fail without looping.
             self.user.failed = true;
             self.user.retry_at_ms = Some(now_ms.saturating_add(RETRY_MS));
-            if commissioning.is_some() {
-                self.installer.job = None;
-            }
             return None;
         };
         let normal_at_ms =
@@ -652,15 +842,14 @@ impl ConfigManager {
             commissioning,
             normal_at_ms,
         };
-        let key = RecordKey::User;
-        Some((in_flight, Op::Write { key, bytes }))
+        Some((in_flight, op))
     }
 
     fn user_done(
         &mut self,
         now_ms: u64,
         value: UserSettings,
-        commissioning: Option<u32>,
+        commissioning: Option<InstallerTicket>,
         normal_at_ms: Option<u64>,
         ok: bool,
     ) -> Option<Completion> {
@@ -679,66 +868,74 @@ impl ConfigManager {
         }
         u.dirty_since_ms = None;
         u.refresh_dirty(now_ms);
-        let Some(max_ma) = commissioning else {
+        let Some(ticket) = commissioning else {
             return Some(if ok {
                 Completion::UserStored
             } else {
                 Completion::UserFailed
             });
         };
-        // Commissioning, first half. A newer commissioning job rewrites its own user record.
-        let job = self.installer.job.as_mut().filter(|j| {
-            j.max_ma == max_ma
-                && matches!(
-                    j.kind,
-                    InstallerKind::Commissioning {
-                        user_written: false
-                    }
-                )
-        })?;
+        // Commissioning, first half. A job dropped by a factory reset was already reported.
+        let job = self
+            .installer
+            .job
+            .as_mut()
+            .filter(|j| j.ticket == Some(ticket))?;
         if ok {
-            job.kind = InstallerKind::Commissioning { user_written: true };
+            job.user_written = true;
             job.not_before_ms = now_ms;
             None
         } else {
+            let max_ma = job.max_ma;
             self.installer.job = None;
-            Some(Completion::InstallerRefused { max_ma })
+            Some(Completion::InstallerRefused { ticket, max_ma })
         }
     }
 
-    fn installer_done(&mut self, now_ms: u64, job: InstallerJob, ok: bool) -> Completion {
+    fn installer_done(
+        &mut self,
+        now_ms: u64,
+        job: InstallerJob,
+        commissioning: bool,
+        ok: bool,
+    ) -> Completion {
         let s = &mut self.installer;
         let max_ma = job.max_ma;
-        if ok {
+        let ticket = job.ticket;
+        let completion = if ok {
             s.present = true;
             s.accepted_ma = max_ma;
             s.saved = true;
             self.warnings.installer_unreadable = false;
-            return Completion::InstallerStored {
+            Completion::InstallerStored {
+                ticket,
                 max_ma,
-                commissioning: matches!(job.kind, InstallerKind::Commissioning { .. }),
-                retry: job.kind == InstallerKind::Retry,
-            };
-        }
-        // Decrease = below the value accepted now (not the stored one), decided with the
-        // write result so an earlier completion cannot turn an increase into one.
-        let completion = match job.kind {
-            InstallerKind::Change if max_ma < s.accepted_ma => {
-                s.accepted_ma = max_ma;
-                s.saved = false;
-                Completion::InstallerUnsaved { max_ma }
+                commissioning,
             }
-            InstallerKind::Retry => Completion::InstallerUnsaved { max_ma },
-            _ => Completion::InstallerRefused { max_ma },
+        } else {
+            // Decrease = below the value accepted now (not the stored one), decided with the
+            // write result so an earlier completion cannot turn an increase into one.
+            match ticket {
+                None => Completion::InstallerUnsaved { ticket, max_ma },
+                Some(_) if !commissioning && max_ma < s.accepted_ma => {
+                    s.accepted_ma = max_ma;
+                    s.saved = false;
+                    Completion::InstallerUnsaved { ticket, max_ma }
+                }
+                Some(ticket) => Completion::InstallerRefused { ticket, max_ma },
+            }
         };
         // Keep retrying the accepted value unless a newer write is queued.
         if !s.saved && s.job.is_none() {
             s.job = Some(InstallerJob {
+                ticket: None,
                 max_ma: s.accepted_ma,
-                kind: InstallerKind::Retry,
                 not_before_ms: now_ms.saturating_add(RETRY_MS),
+                user_written: false,
             });
         }
+        self.user.hold_limits = s.accepted_ma < MIN_LIMIT_MA;
+        self.user.refresh_dirty(now_ms);
         completion
     }
 }

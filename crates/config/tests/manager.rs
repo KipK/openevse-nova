@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use charger_support::ChargerHarness;
 use common::*;
 use config::{
-    validate_system, Completion, ConfigManager, Credentials, Op, PinRecord, PinStatus, RecordKey,
-    RecordStatus, StageError, SystemInput, RETRY_MS,
+    validate_system, Completion, ConfigManager, Credentials, InstallerTicket, Op, PinRecord,
+    PinStatus, RecordKey, RecordStatus, StageError, Step, SystemInput, RETRY_MS,
 };
 use evse_core::charger::{ChargeStatus, Command, Mode, PauseCause, PausedBy, UserSettings};
 use evse_core::constraints::{ControllerTarget, Gate};
@@ -67,6 +67,19 @@ fn commissioned(max_ma: u32, user_ma: u32) -> Flash {
         (RecordKey::Installer, installer_bytes(max_ma)),
         (RecordKey::Credentials, credentials_bytes(0xA5, 0x5A)),
     ])
+}
+
+/// Fresh (no installer record) but claimed: commissioning is allowed.
+fn claimed_fresh() -> Flash {
+    flash_of(&[(RecordKey::Credentials, credentials_bytes(0xA5, 0x5A))])
+}
+
+/// The operation `poll_write` starts now (panics on a report or nothing due).
+fn run(m: &mut ConfigManager, now: u64) -> Op {
+    match m.poll_write(now) {
+        Some(Step::Run(op)) => op,
+        other => panic!("expected an operation, got {other:?}"),
+    }
 }
 
 fn corrupt(mut bytes: Vec<u8>) -> Vec<u8> {
@@ -124,8 +137,14 @@ impl Nova {
         self.observe();
         for _ in 0..100 {
             let now = self.h.now;
-            let Some(op) = self.m.poll_write(now) else {
-                return;
+            let op = match self.m.poll_write(now) {
+                None => return,
+                Some(Step::Report(c)) => {
+                    self.completions.push((now, c));
+                    self.apply(c);
+                    continue;
+                }
+                Some(Step::Run(op)) => op,
             };
             let key = op.key();
             let ok = !self.failing.contains(&(key as u8));
@@ -169,7 +188,7 @@ impl Nova {
                         .expect("the new maximum is a valid limit");
                 }
             }
-            Completion::InstallerUnsaved { max_ma } => self.h.set_installer_max(max_ma),
+            Completion::InstallerUnsaved { max_ma, .. } => self.h.set_installer_max(max_ma),
             _ => {}
         }
     }
@@ -189,10 +208,25 @@ impl Nova {
         self.flush();
     }
 
-    fn stage_installer(&mut self, max_ma: u32) {
+    fn stage_installer(&mut self, max_ma: u32) -> InstallerTicket {
         let now = self.h.now;
-        self.m.stage_installer(now, max_ma).expect("valid maximum");
+        let ticket = self.m.stage_installer(now, max_ma).expect("valid maximum");
         self.flush();
+        ticket
+    }
+
+    /// The completion of `ticket`'s job, if delivered (never more than one).
+    fn verdict(&self, ticket: InstallerTicket) -> Option<Completion> {
+        let ours = |c: &Completion| match c {
+            Completion::InstallerStored { ticket: t, .. }
+            | Completion::InstallerUnsaved { ticket: t, .. } => *t == Some(ticket),
+            Completion::InstallerRefused { ticket: t, .. } => *t == ticket,
+            _ => false,
+        };
+        let mut it = self.completions.iter().map(|c| c.1).filter(ours);
+        let first = it.next();
+        assert!(it.next().is_none(), "one completion per ticket");
+        first
     }
 
     fn user_writes(&self, from_ms: u64) -> Vec<&Attempt> {
@@ -260,7 +294,7 @@ fn scenario_unreadable_user_record() {
     );
     assert!(n.m.warnings().user_settings_lost);
     assert!(matches!(
-        n.m.status(RecordKey::User),
+        n.m.boot_status(RecordKey::User),
         RecordStatus::Unreadable(_)
     ));
     n.advance(5_000);
@@ -285,7 +319,7 @@ fn scenario_missing_user_record_on_a_commissioned_unit() {
         (Mode::Off, 6_000, None)
     );
     assert!(n.m.warnings().user_settings_lost);
-    assert_eq!(n.m.status(RecordKey::User), RecordStatus::Absent);
+    assert_eq!(n.m.boot_status(RecordKey::User), RecordStatus::Absent);
 }
 
 #[test]
@@ -332,7 +366,7 @@ fn scenario_record_from_a_newer_firmware() {
     flash.insert(1, envelope(1, 2, &p));
     let mut n = Nova::boot(flash, FakeController::idle_v9());
     assert!(matches!(
-        n.m.status(RecordKey::User),
+        n.m.boot_status(RecordKey::User),
         RecordStatus::Unreadable(config::DecodeError::NewerVersion(2))
     ));
     assert_eq!(n.settings().mode, Mode::Off);
@@ -593,7 +627,7 @@ fn settings_rev_restart_with_changed_values_still_writes() {
     assert_eq!(ch.state(0).settings_rev, 0);
     m.observe_settings(0, &ch.state(0).settings);
     assert!(m.poll_write(29_999).is_none());
-    let Some(Op::Write { key, bytes }) = m.poll_write(30_000) else {
+    let Op::Write { key, bytes } = run(&mut m, 30_000) else {
         panic!("a write is due")
     };
     assert_eq!(key, RecordKey::User);
@@ -604,12 +638,20 @@ fn settings_rev_restart_with_changed_values_still_writes() {
 
 #[test]
 fn scenario_commissioning_opens_the_gate() {
-    let mut n = Nova::boot(Flash::new(), connected());
+    let mut n = Nova::boot(claimed_fresh(), connected());
     n.advance(2_000);
     assert!(n.closed(Gate::InstallerConfigInvalid));
     let from = n.attempts.len();
     let t0 = n.now();
-    n.stage_installer(32_000);
+    let ticket = n.stage_installer(32_000);
+    assert_eq!(
+        n.verdict(ticket),
+        Some(Completion::InstallerStored {
+            ticket: Some(ticket),
+            max_ma: 32_000,
+            commissioning: true
+        })
+    );
     let order: Vec<_> = n.attempts[from..].iter().map(|a| a.key).collect();
     assert_eq!(order, [RecordKey::User, RecordKey::Installer]);
     assert_eq!(
@@ -644,25 +686,22 @@ fn scenario_commissioning_opens_the_gate() {
 
 #[test]
 fn scenario_power_cut_during_commissioning() {
-    let mut n = Nova::boot(Flash::new(), FakeController::idle_v9());
+    let mut n = Nova::boot(claimed_fresh(), FakeController::idle_v9());
     n.advance(2_000);
     let now = n.now();
     n.m.stage_installer(now, 32_000).unwrap();
     // The flash writer stores the user record, then power fails before the installer one.
-    let Some(Op::Write { key, bytes }) = n.m.poll_write(now) else {
+    let Op::Write { key, bytes } = run(&mut n.m, now) else {
         panic!("user record first")
     };
     assert_eq!(key, RecordKey::User);
     n.flash.insert(1, bytes.to_vec());
     assert_eq!(n.m.done(now, key, true), None);
-    assert_eq!(
-        n.m.poll_write(now).map(|op| op.key()),
-        Some(RecordKey::Installer)
-    );
+    assert_eq!(run(&mut n.m, now).key(), RecordKey::Installer);
     let mut n = n.power_cut();
     assert!(!n.m.is_commissioned(), "fresh");
     assert!(n.closed(Gate::InstallerConfigInvalid));
-    assert_eq!(n.m.pin_status(), PinStatus::Unclaimed);
+    assert_eq!(n.m.pin_status(), PinStatus::Claimed);
     n.stage_installer(32_000);
     assert_eq!(
         n.stored(RecordKey::Installer),
@@ -695,10 +734,13 @@ fn scenario_storage_failure_on_an_installer_increase() {
     let mut n = Nova::boot(commissioned(16_000, 16_000), FakeController::idle_v9());
     n.advance(1_000);
     n.failing.insert(RecordKey::Installer as u8);
-    n.stage_installer(32_000);
+    let ticket = n.stage_installer(32_000);
     assert_eq!(
-        n.completions.last().map(|c| c.1),
-        Some(Completion::InstallerRefused { max_ma: 32_000 })
+        n.verdict(ticket),
+        Some(Completion::InstallerRefused {
+            ticket,
+            max_ma: 32_000
+        })
     );
     n.advance(5_000);
     assert_eq!(n.h.ch.config().installer_max_ma, 16_000);
@@ -776,10 +818,13 @@ fn failed_increase_during_an_unsaved_decrease_keeps_retrying_the_decrease() {
     n.failing.insert(RecordKey::Installer as u8);
     n.stage_installer(16_000);
     n.advance(1_500);
-    n.stage_installer(24_000);
+    let ticket = n.stage_installer(24_000);
     assert_eq!(
-        n.completions.last().map(|c| c.1),
-        Some(Completion::InstallerRefused { max_ma: 24_000 })
+        n.verdict(ticket),
+        Some(Completion::InstallerRefused {
+            ticket,
+            max_ma: 24_000
+        })
     );
     assert_eq!(n.h.ch.config().installer_max_ma, 16_000);
     n.advance(1_500);
@@ -857,15 +902,17 @@ fn credentials_are_stored_before_the_unit_is_claimed() {
 
 // ---- 3.4 factory reset (design D8) ----
 
-fn reset_erasing(mut n: Nova, erases_done: usize) -> Nova {
+/// Start a reset and complete `steps_done` of its operations (the Off write, then erases).
+fn reset_steps(mut n: Nova, steps_done: usize) -> Nova {
     let now = n.now();
     n.m.factory_reset(now);
-    for _ in 0..erases_done {
-        let Some(Op::Erase { key }) = n.m.poll_write(now) else {
-            panic!("an erase is due")
+    for _ in 0..steps_done {
+        let op = run(&mut n.m, now);
+        match &op {
+            Op::Write { key, bytes } => n.flash.insert(*key as u8, bytes.to_vec()),
+            Op::Erase { key } => n.flash.remove(&(*key as u8)),
         };
-        n.flash.remove(&(key as u8));
-        n.m.done(now, key, true);
+        n.m.done(now, op.key(), true);
     }
     n
 }
@@ -873,8 +920,9 @@ fn reset_erasing(mut n: Nova, erases_done: usize) -> Nova {
 #[test]
 fn scenario_reset_interrupted_after_the_installer_record() {
     let n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
-    let n = reset_erasing(n, 1);
+    let n = reset_steps(n, 2);
     assert_eq!(n.stored(RecordKey::Installer), None);
+    assert!(stored_mode_off(n.stored(RecordKey::User).unwrap()));
     let mut n = n.power_cut();
     assert!(n.closed(Gate::InstallerConfigInvalid));
     assert_eq!(
@@ -909,6 +957,7 @@ fn scenario_reset_completed() {
     assert_eq!(
         erased,
         [
+            (RecordKey::User, false),
             (RecordKey::Installer, true),
             (RecordKey::User, true),
             (RecordKey::System, true),
@@ -924,34 +973,106 @@ fn scenario_reset_completed() {
     assert_eq!(n.h.ch.state(n.now()).requested, ControllerTarget::Pause);
 }
 
+/// After every step of a reset, a restart is never commissioned and unclaimed, and never
+/// charges: Off while the installer record exists, gate closed after.
 #[test]
-fn reset_interrupted_after_any_erase_is_never_commissioned_and_unclaimed() {
-    for done in 0..=4 {
-        let n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
-        let n = reset_erasing(n, done).power_cut();
+fn reset_interrupted_after_any_step_is_safe() {
+    for done in 0..=5 {
+        let mut n = Nova::boot(commissioned(32_000, 32_000), connected());
+        n.advance(1_000);
+        let mut n = reset_steps(n, done).power_cut();
         let commissioned_unclaimed =
             n.m.is_commissioned() && n.m.pin_status() == PinStatus::Unclaimed;
-        assert!(!commissioned_unclaimed, "after {done} erases");
+        assert!(!commissioned_unclaimed, "after {done} steps");
+        n.advance(70_000);
+        let st = n.h.ch.state(n.now());
+        if done >= 1 {
+            let stopped = st.settings.mode == Mode::Off || !st.closed.is_empty();
+            assert!(stopped, "after {done} steps: {st:?}");
+            assert_eq!(st.requested, ControllerTarget::Pause, "after {done} steps");
+        }
     }
 }
 
 #[test]
-fn a_failed_erase_is_retried_and_never_skipped() {
+fn scenario_reset_step_keeps_failing() {
     let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
     n.failing.insert(RecordKey::User as u8);
     let now = n.now();
     n.m.factory_reset(now);
-    n.advance(3_000);
+    assert!(n.m.is_resetting());
+    n.advance(1_100);
+    assert!(!n.m.warnings().reset_stalled, "one failure is not a stall");
+    n.advance(2_000);
+    assert!(n.m.warnings().reset_stalled);
     assert!(
-        n.stored(RecordKey::Credentials).is_some(),
-        "credentials wait"
+        n.stored(RecordKey::Installer).is_some(),
+        "the Off write is not skipped"
     );
     assert!(!n.m.reset_complete());
     assert!(n.m.stage_installer(n.now(), 16_000) == Err(StageError::Resetting));
     n.failing.clear();
+    n.failing.insert(RecordKey::System as u8);
+    n.advance(5_000);
+    assert!(
+        n.stored(RecordKey::Credentials).is_some(),
+        "credentials wait"
+    );
+    assert!(n.m.warnings().reset_stalled);
+    n.failing.clear();
     n.advance(1_000);
     assert!(n.m.reset_complete());
+    assert!(!n.m.warnings().reset_stalled);
     assert!(n.flash.is_empty());
+}
+
+/// Item 2: every staged job ends with a completion, also when a reset drops it.
+#[test]
+fn a_reset_refuses_every_queued_job() {
+    let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+    let now = n.now();
+    let ticket = n.m.stage_installer(now, 16_000).unwrap();
+    n.m.stage_system(validate_system(&system_input("")).unwrap())
+        .unwrap();
+    n.m.stage_credentials(pin(7)).unwrap();
+    n.m.factory_reset(now);
+    n.flush();
+    assert_eq!(
+        n.verdict(ticket),
+        Some(Completion::InstallerRefused {
+            ticket,
+            max_ma: 16_000
+        })
+    );
+    let refused = |c: Completion| n.completions.iter().filter(|x| x.1 == c).count();
+    assert_eq!(refused(Completion::SystemRefused), 1);
+    assert_eq!(refused(Completion::CredentialsRefused), 1);
+    assert_eq!(n.stored(RecordKey::Installer), None);
+    assert!(n.m.reset_complete());
+}
+
+/// A reset while a commissioning's user write is in flight: its ticket is refused once.
+#[test]
+fn a_reset_during_commissioning_refuses_it_once() {
+    let mut n = Nova::boot(claimed_fresh(), FakeController::idle_v9());
+    let now = n.now();
+    let ticket = n.m.stage_installer(now, 32_000).unwrap();
+    let op = run(&mut n.m, now);
+    assert_eq!(op.key(), RecordKey::User);
+    n.m.factory_reset(now);
+    assert_eq!(n.m.done(now, RecordKey::User, true), None);
+    n.flush();
+    assert_eq!(
+        n.verdict(ticket),
+        Some(Completion::InstallerRefused {
+            ticket,
+            max_ma: 32_000
+        })
+    );
+    assert!(n
+        .attempts
+        .iter()
+        .all(|a| a.key != RecordKey::Installer || a.bytes.is_none()));
 }
 
 // ---- secrets ----
@@ -970,7 +1091,7 @@ fn manager_and_ops_never_format_a_secret() {
     .unwrap();
     m.stage_system(sys).unwrap();
     let queued = format!("{m:?}");
-    let op = m.poll_write(0).expect("system write");
+    let op = run(&mut m, 0);
     let outputs = [
         queued,
         format!("{m:?}"),
@@ -983,4 +1104,296 @@ fn manager_and_ops_never_format_a_secret() {
         assert!(!o.contains(&psk_dec[1..psk_dec.len() - 1]), "{o}");
         assert!(!o.contains("165, 165") && !o.contains("90, 90"), "{o}");
     }
+}
+
+// ---- review fixes (2026-12-08): regression tests ----
+
+/// S2: with the installer record unreadable, the charger clamps the user limit to 6000 mA;
+/// that clamp must not overwrite the user's stored limit.
+#[test]
+fn scenario_stored_user_limit_kept_while_the_installer_record_is_unreadable() {
+    let mut flash = commissioned(32_000, 16_000);
+    flash.insert(2, corrupt(installer_bytes(32_000)));
+    let mut n = Nova::boot(flash, FakeController::idle_v9());
+    assert_eq!(n.settings().permanent_ma, 6_000, "clamped");
+    n.advance(35_000);
+    assert_eq!(
+        n.stored(RecordKey::User),
+        Some(&user_bytes(false, 16_000, None))
+    );
+    // A mode change is still stored, with the stored limits kept.
+    n.command(Command::SetMode(Mode::Off));
+    n.advance(1_000);
+    assert_eq!(
+        n.stored(RecordKey::User),
+        Some(&user_bytes(true, 16_000, None))
+    );
+}
+
+/// S3: a failure followed by a return to the stored value leaves no stale retry: the next
+/// limit change waits the full 30000 ms.
+#[test]
+fn return_to_the_stored_value_clears_a_failed_write() {
+    let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+    n.advance(1_000);
+    n.failing.insert(RecordKey::User as u8);
+    n.command(Command::SetMode(Mode::Off));
+    n.command(Command::SetMode(Mode::Normal));
+    assert!(!n.m.warnings().settings_not_saved);
+    n.failing.clear();
+    n.advance(20_000);
+    let t0 = n.now();
+    n.command(Command::SetPermanentLimit { limit_ma: 12_000 });
+    n.advance(29_000);
+    assert!(n.user_writes(t0).is_empty(), "{:?}", n.user_writes(t0));
+    n.advance(1_100);
+    assert_eq!(
+        n.stored(RecordKey::User),
+        Some(&user_bytes(false, 12_000, None))
+    );
+}
+
+#[test]
+fn fresh_boot_writes_no_user_record() {
+    let mut n = Nova::boot(Flash::new(), FakeController::idle_v9());
+    n.advance(40_000);
+    assert!(n.attempts.is_empty(), "{:?}", n.attempts);
+    n.command(Command::SetMode(Mode::Off));
+    n.advance(1_000);
+    assert_eq!(
+        n.stored(RecordKey::User),
+        Some(&user_bytes(true, 6_000, None))
+    );
+}
+
+/// S4: an unreadable installer record is replaced as a commissioning: user record first.
+#[test]
+fn scenario_unreadable_installer_record_replaced() {
+    let mut flash = commissioned(32_000, 16_000);
+    flash.insert(2, corrupt(installer_bytes(32_000)));
+    let mut n = Nova::boot(flash, connected());
+    n.advance(1_000);
+    let from = n.attempts.len();
+    n.stage_installer(20_000);
+    let order: Vec<_> = n.attempts[from..]
+        .iter()
+        .map(|a| (a.key, a.bytes.clone()))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            (RecordKey::User, Some(user_bytes(false, 20_000, None))),
+            (RecordKey::Installer, Some(installer_bytes(20_000)))
+        ]
+    );
+    assert!(!n.closed(Gate::InstallerConfigInvalid));
+    assert_eq!(
+        n.settings().permanent_ma,
+        20_000,
+        "running limit = the new maximum"
+    );
+}
+
+#[test]
+fn scenario_commissioning_needs_a_claimed_unit() {
+    let mut n = Nova::boot(Flash::new(), FakeController::idle_v9());
+    let now = n.now();
+    assert_eq!(
+        n.m.stage_installer(now, 32_000),
+        Err(StageError::NotClaimed)
+    );
+    n.advance(2_000);
+    assert_eq!(n.stored(RecordKey::Installer), None);
+}
+
+/// Coordinator decision 2026-12-08: a reset first stores mode Off, so a power cut before
+/// the installer erase restarts Off.
+#[test]
+fn reset_stores_off_before_the_erases() {
+    let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+    n.advance(1_000);
+    let from = n.attempts.len();
+    let now = n.now();
+    n.m.factory_reset(now);
+    n.flush();
+    let keys: Vec<_> = n.attempts[from..]
+        .iter()
+        .map(|a| (a.key, a.bytes.as_ref().map(|b| stored_mode_off(b))))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            (RecordKey::User, Some(true)),
+            (RecordKey::Installer, None),
+            (RecordKey::User, None),
+            (RecordKey::System, None),
+            (RecordKey::Credentials, None),
+        ]
+    );
+}
+
+fn system_input(sntp: &str) -> SystemInput<'_> {
+    SystemInput {
+        nominal_voltage_mv: 230_000,
+        hostname: "garage",
+        wifi_ssid: "",
+        wifi_psk: "",
+        sntp_server: sntp,
+    }
+}
+
+fn pin(byte: u8) -> Credentials {
+    Credentials {
+        installer_pin: PinRecord {
+            alg: 1,
+            iterations: 10_000,
+            salt: [byte; 16],
+            hash: [byte; 32],
+        },
+    }
+}
+
+/// Item 1 repro: a decrease to 16000 fails, its retry is in flight, then a PUT of 10000 is
+/// staged. The retry's completion carries no ticket, so it is never the PUT's verdict.
+#[test]
+fn a_retry_completion_is_never_a_later_request_verdict() {
+    for retry_ok in [true, false] {
+        let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+        n.advance(1_000);
+        n.failing.insert(RecordKey::Installer as u8);
+        let first = n.stage_installer(16_000);
+        assert_eq!(
+            n.verdict(first),
+            Some(Completion::InstallerUnsaved {
+                ticket: Some(first),
+                max_ma: 16_000
+            })
+        );
+        n.failing.clear();
+        let now = n.now() + RETRY_MS;
+        n.h.advance(RETRY_MS);
+        let retry = run(&mut n.m, now);
+        assert_eq!(retry.key(), RecordKey::Installer, "the retry is in flight");
+        let later = n.m.stage_installer(now, 10_000).unwrap();
+        let c = n.m.done(now, RecordKey::Installer, retry_ok).unwrap();
+        let expected = if retry_ok {
+            Completion::InstallerStored {
+                ticket: None,
+                max_ma: 16_000,
+                commissioning: false,
+            }
+        } else {
+            Completion::InstallerUnsaved {
+                ticket: None,
+                max_ma: 16_000,
+            }
+        };
+        assert_eq!(c, expected);
+        n.completions.push((now, c));
+        assert_eq!(n.verdict(later), None, "not yet");
+        n.flush();
+        assert_eq!(
+            n.verdict(later),
+            Some(Completion::InstallerStored {
+                ticket: Some(later),
+                max_ma: 10_000,
+                commissioning: false
+            })
+        );
+        assert_eq!(
+            n.stored(RecordKey::Installer),
+            Some(&installer_bytes(10_000))
+        );
+        assert_eq!(n.h.ch.config().installer_max_ma, 10_000);
+        assert!(!n.m.warnings().installer_not_saved);
+    }
+}
+
+/// `m1-api-v1` D3 case A with the retry in flight when the later PUT is staged: 20000 ends
+/// stored and running, whether the retry of 16000 succeeds or fails.
+#[test]
+fn case_a_with_the_retry_in_flight() {
+    for retry_ok in [true, false] {
+        let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+        n.advance(1_000);
+        n.failing.insert(RecordKey::Installer as u8);
+        n.stage_installer(16_000);
+        n.h.advance(RETRY_MS);
+        let now = n.now();
+        let retry = run(&mut n.m, now);
+        let later = n.m.stage_installer(now, 20_000).unwrap();
+        if retry_ok {
+            n.flash.insert(2, installer_bytes(16_000));
+        }
+        let c = n.m.done(now, retry.key(), retry_ok).unwrap();
+        n.completions.push((now, c));
+        n.apply(c);
+        n.failing.clear();
+        n.flush();
+        n.advance(3_000);
+        assert_eq!(
+            n.verdict(later),
+            Some(Completion::InstallerStored {
+                ticket: Some(later),
+                max_ma: 20_000,
+                commissioning: false
+            })
+        );
+        assert_eq!(
+            n.stored(RecordKey::Installer),
+            Some(&installer_bytes(20_000))
+        );
+        assert_eq!(n.h.ch.config().installer_max_ma, 20_000);
+        assert_eq!(n.m.accepted_installer_max_ma(), 20_000);
+        assert!(!n.m.warnings().installer_not_saved);
+    }
+}
+
+/// One staged job per record at a time; a first claim is never silently replaced.
+#[test]
+fn a_pending_job_refuses_another() {
+    let mut n = Nova::boot(Flash::new(), FakeController::idle_v9());
+    n.m.stage_credentials(pin(1)).unwrap();
+    assert_eq!(n.m.stage_credentials(pin(2)), Err(StageError::Busy));
+    n.flush();
+    assert_eq!(
+        n.stored(RecordKey::Credentials),
+        Some(&credentials_bytes(1, 1))
+    );
+    let now = n.now();
+    let t = n.m.stage_installer(now, 32_000).unwrap();
+    assert_eq!(n.m.stage_installer(now, 16_000), Err(StageError::Busy));
+    let _user_half = run(&mut n.m, now);
+    assert_eq!(n.m.stage_installer(now, 16_000), Err(StageError::Busy));
+    n.m.done(now, RecordKey::User, true);
+    n.flush();
+    assert!(matches!(
+        n.verdict(t),
+        Some(Completion::InstallerStored { .. })
+    ));
+    let sys = validate_system(&system_input("")).unwrap();
+    n.m.stage_system(sys.clone()).unwrap();
+    assert_eq!(n.m.stage_system(sys), Err(StageError::Busy));
+}
+
+#[test]
+fn scenario_reset_interrupted_after_mode_off_is_stored() {
+    let mut n = Nova::boot(commissioned(32_000, 32_000), connected());
+    n.advance(70_000);
+    assert_eq!(
+        n.h.ch.state(n.now()).requested,
+        ControllerTarget::Run { current_a: 32 }
+    );
+    // The API applies Off, then starts the reset; power fails after its first step.
+    n.h.command(Command::SetMode(Mode::Off)).unwrap();
+    assert!(
+        !stored_mode_off(n.stored(RecordKey::User).unwrap()),
+        "not stored yet"
+    );
+    let mut n = reset_steps(n, 1).power_cut();
+    assert!(n.m.is_commissioned());
+    assert_eq!(n.m.pin_status(), PinStatus::Claimed);
+    assert_eq!(n.settings().mode, Mode::Off);
+    n.advance(70_000);
+    assert_eq!(n.h.ch.state(n.now()).requested, ControllerTarget::Pause);
 }

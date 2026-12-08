@@ -4,7 +4,7 @@ mod common;
 
 use common::{installer_bytes, user_bytes};
 use config::clock::{ClockStatus, ReplyOutcome, SntpClient, REQUEST_LEN};
-use config::{ConfigManager, Op, RecordKey, RecordStatus};
+use config::{ConfigManager, Op, RecordKey, RecordStatus, Step};
 use evse_core::charger::{
     Charger, ChargerConfig, Command, EventKind, Mode, Rejected, UserSettings, Warning,
 };
@@ -57,7 +57,7 @@ fn scenario_stored_limit_above_the_installer_maximum() {
         (RecordKey::Installer, installer.as_slice()),
     ];
     let mut m = ConfigManager::load(&flash, [0; 3]);
-    assert_eq!(m.status(RecordKey::User), RecordStatus::Loaded);
+    assert_eq!(m.boot_status(RecordKey::User), RecordStatus::Loaded);
     assert_eq!(m.boot_settings().permanent_ma, 40_000);
     let mut ch = Charger::new(m.charger_config(), m.boot_settings());
     ch.handle_tick(0);
@@ -69,7 +69,7 @@ fn scenario_stored_limit_above_the_installer_maximum() {
     }
     assert!(clamped, "the clamp raises a warning");
     m.observe_settings(0, &ch.state(0).settings);
-    let Some(Op::Write { bytes, .. }) = m.poll_write(30_000) else {
+    let Some(Step::Run(Op::Write { bytes, .. })) = m.poll_write(30_000) else {
         panic!("the clamped limit is stored")
     };
     assert_eq!(bytes.to_vec(), user_bytes(false, 32_000, None));

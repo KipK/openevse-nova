@@ -56,7 +56,7 @@ Nova SHALL read every record version it has ever released and convert it to the 
 - **THEN** the restored settings are mode Off and 12000 mA
 
 ### Requirement: A unit without installer record is fresh
-When no installer record is present, the installer maximum SHALL be 0 mA, user settings SHALL be the stored ones or else mode Normal with a limit following the installer maximum, and the unit SHALL be unclaimed only if no credentials record is present. Commissioning SHALL write the user record before the installer record.
+When no installer record is present, the installer maximum SHALL be 0 mA, user settings SHALL be the stored ones or else mode Normal with a limit following the installer maximum, and the unit SHALL be unclaimed only if no credentials record is present. Commissioning, meaning storing an installer maximum while no readable one is stored, SHALL require a claimed unit and SHALL write the user record before the installer record.
 
 #### Scenario: Fresh unit does not charge
 - **WHEN** Nova starts with no stored records and a vehicle is connected
@@ -66,12 +66,20 @@ When no installer record is present, the installer maximum SHALL be 0 mA, user s
 - **WHEN** the installer stores a maximum of 32000 mA on a fresh unit
 - **THEN** the user record is written first with 32000 mA, then the installer record, the gate opens, and 30000 ms later both the running and the stored permanent limit are 32000 mA
 
+#### Scenario: Commissioning needs a claimed unit
+- **WHEN** an installer maximum is staged on a unit without credentials
+- **THEN** it is refused and nothing is stored
+
+#### Scenario: Unreadable installer record replaced
+- **WHEN** the installer record is unreadable and the installer stores a maximum of 20000 mA
+- **THEN** the user record is written first with 20000 mA, then the installer record, and the running permanent limit is 20000 mA
+
 #### Scenario: Power cut during commissioning
 - **WHEN** power is lost after the user record and before the installer record is written
 - **THEN** after restart the unit is fresh, the gate is closed, and commissioning can be repeated
 
 ### Requirement: Unreadable or missing records fail safe
-With an installer record present, a missing or unreadable user record SHALL yield mode Off, 6000 mA and no temporary limit. An unreadable installer record SHALL yield an installer maximum of 0 mA. None SHALL cause a resume, a boot-lock release or a higher current.
+With an installer record present, a missing or unreadable user record SHALL yield mode Off, 6000 mA and no temporary limit. An unreadable installer record SHALL yield an installer maximum of 0 mA. None SHALL cause a resume, a boot-lock release or a higher current. While the installer maximum is 0 mA, the clamped user limits SHALL NOT replace the stored ones.
 
 #### Scenario: Unreadable user record
 - **WHEN** the stored user record is unreadable and the installer maximum is 32000 mA
@@ -84,6 +92,10 @@ With an installer record present, a missing or unreadable user record SHALL yiel
 #### Scenario: Unreadable installer record while charging
 - **WHEN** Nova restarts during a charge and the installer record is unreadable
 - **THEN** the charge is paused and the closed gate "installer configuration invalid" is reported
+
+#### Scenario: Stored user limit kept while the installer record is unreadable
+- **WHEN** the installer record is unreadable, the stored user limit is 16000 mA, and the user switches to mode Off
+- **THEN** the user record stored afterwards is mode Off with 16000 mA, never the clamped 6000 mA
 
 ### Requirement: Lost credentials never reopen the claim
 If the credentials record is unreadable, from a newer version, or missing while an installer record is present, Nova SHALL enter "recovery required": no PIN can be set, no installer login succeeds, and only a physical erase of the configuration storage recovers.
@@ -166,7 +178,7 @@ A failed user settings write SHALL be retried at least every 1000 ms with the la
 For any sequence of settings changes, write failures and power cuts, the settings the charger applies after a restart SHALL be the last successfully stored records, as clamped by the charger, or the fail-safe values. They SHALL never be mode Normal from an unreadable record, and the applied limit SHALL never exceed the stored installer maximum.
 
 #### Scenario: Random power cuts
-- **WHEN** random commands, write failures and power cuts at any write are applied and Nova restarts
+- **WHEN** random commands, installer, system and credential changes, factory resets, write failures and power cuts at any write or erase are applied and Nova restarts
 - **THEN** the applied settings equal the last completed write of each record as clamped by the charger, or its fail-safe value
 
 ### Requirement: Secrets are never readable through Nova interfaces
@@ -181,7 +193,15 @@ The Wi-Fi password, the MQTT password and the installer PIN hash SHALL NOT appea
 - **THEN** the password field is rendered as "<redacted>"
 
 ### Requirement: Factory reset erases in a safe order
-A factory reset SHALL erase the installer, user, system and credentials records in that order, then restart Nova. A reset interrupted at any point SHALL leave a state that is fresh or still commissioned and claimed, never commissioned and unclaimed.
+A factory reset SHALL store mode Off, then erase the installer, user, system and credentials records in that order, retrying a failed step until it succeeds, then restart Nova. An interrupted reset SHALL never leave a unit commissioned and unclaimed, nor charge once mode Off is stored. User commands SHALL be refused while it runs, and a step that keeps failing SHALL be reported.
+
+#### Scenario: Reset interrupted after mode Off is stored
+- **WHEN** power is lost after the Off user record is stored and before the installer record is erased
+- **THEN** after restart the unit is commissioned and claimed, in mode Off, and no charge is requested
+
+#### Scenario: Reset step keeps failing
+- **WHEN** a step of a factory reset fails 3 times in a row
+- **THEN** the warning "reset stalled" is exposed, the step is retried every 1000 ms, and no later step runs before it succeeds
 
 #### Scenario: Reset interrupted after the installer record
 - **WHEN** power is lost after the installer record is erased and before the credentials record is erased

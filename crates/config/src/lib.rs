@@ -17,8 +17,9 @@ mod validate;
 
 pub use error::{Bounds, DecodeError, FieldError};
 pub use manager::{
-    Completion, ConfigManager, Op, PinStatus, RecordStatus, StageError, Warnings,
-    LIMIT_WRITE_DELAY_MS, NORMAL_WRITE_PERIOD_MS, RESET_ORDER, RETRY_MS,
+    Completion, ConfigManager, InstallerTicket, Op, PinStatus, RecordStatus, StageError, Step,
+    Warnings, LIMIT_WRITE_DELAY_MS, NORMAL_WRITE_PERIOD_MS, RESET_ORDER, RESET_STALLED_FAILURES,
+    RETRY_MS,
 };
 pub use record::{
     charger_config, decode, decode_credentials, decode_installer, decode_system, decode_user,

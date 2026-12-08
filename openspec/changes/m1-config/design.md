@@ -34,8 +34,8 @@
 ### D1. New crate `crates/config`, sans-IO, no storage trait
 - The `ConfigManager` takes the stored records at boot (`load(&[(RecordKey, &[u8])])`) and returns the decoded configuration with a status per record. At run time:
   - `observe_settings(now_ms, &UserSettings)` stages a user write when the settings differ **in value** from the last settings stored or in flight (review item 3). The reference is a value, so it survives anything that restarts `settings_rev`;
-  - `stage_installer`/`stage_system`/`stage_credentials` validate and stage;
-  - `poll_write(now_ms) -> Option<Op>`, where `Op` is a write `{ key, bytes }` or an erase `{ key }`; the firmware reports `done(key, ok)`;
+  - `stage_installer`/`stage_system`/`stage_credentials` validate and stage. `stage_installer` returns an `InstallerTicket` that the job's completion echoes back (D6). One job per record is pending at a time: staging another while one is queued or in flight is refused with `Busy` (a retry of an unsaved decrease is replaced instead);
+  - `poll_write(now_ms) -> Option<Step>`: `Step::Run(Op)`, where `Op` is a write `{ key, bytes }` or an erase `{ key }`, which the firmware performs and reports with `done(key, ok)` (`key` is a consistency check); or `Step::Report(Completion)`, the end of a job that needed no flash operation (dropped by a factory reset, or a record that failed to encode). Every staged installer, system or credentials job ends with exactly one completion, so the API's wait for it needs no timeout;
   - `next_deadline_ms()`.
 - Tests drive it with a `BTreeMap` in test code; that is the "in-memory store". The firmware backend is a loop of about 20 lines around the flash map.
 - `no_std`, no allocator: records are at most 512 bytes (`heapless::Vec`). The largest is `system`, about 470 bytes with 4 extra host names of 64 bytes (D3); it was 256 before them.
@@ -74,7 +74,7 @@
 |---|---|
 | installer absent | installer max 0 → gate closed until commissioning (owner Q1) |
 | installer present but unreadable | installer max 0 → gate closed, warning |
-| user absent, installer absent (fresh) | Normal, limit follows the installer max (6000 mA while it is 0), no temporary |
+| user absent, installer absent (fresh) | Normal, limit follows the installer max (6000 mA while it is 0), no temporary; nothing is written, because an absent record gives the same settings again |
 | user absent, installer present | **Off**, 6000 mA, no temporary, warning (absent and unreadable are indistinguishable after a fault) |
 | user present but unreadable | **Off**, 6000 mA, no temporary, warning |
 | credentials absent, installer absent | unclaimed (trust on first use, `m1-api-v1` Q2) |
@@ -83,10 +83,11 @@
 | system readable, an extra host name breaks the current rule | record kept, extra host names empty, warning `extra_host_names_dropped` (D3) |
 
 - A newer-version record (downgrade) counts as unreadable. It is overwritten at the next save of that domain, except credentials, which stay in recovery. A downgrade can therefore need recovery; this is documented.
-- **Commissioning** = storing an installer maximum while no installer record is present.
+- **Commissioning** = storing an installer maximum while no readable installer maximum runs: the record is absent, or present but unreadable (S4). It is decided when the write starts, not when it is staged. Staging an installer maximum needs a claimed unit (`StageError::NotClaimed`): defence in depth, since installer routes already need a session, and the reason a commissioned unit never lacks credentials.
   - Write order: the user record first (current mode, permanent limit = the new maximum, no temporary), then the installer record. A cut between the two leaves "fresh" with a user record, and commissioning runs again.
   - Re-review item 2: `set_installer_max` only clamps, so the live permanent limit would stay at 6000 mA and value-based persistence would write 6000 back after 30 s. The commissioning apply is therefore one core-1 message that runs `set_installer_max(max)` and then `command(SetPermanentLimit { limit_ma: max })` back to back, using existing charge-control calls only. After it, the running and stored permanent limits are both the new maximum.
   - With a vehicle plugged in, commissioning opens the gate, and charging starts after the 60 s resume dwell (the closed gate was a Nova pause). The UI must say so (UI follow-up).
+- **Installer maximum below 6000 mA** (absent or unreadable record): the charger clamps the user limits to 6000 mA, which is not the user's choice (S2). User writes then keep the stored limits and store only a mode change; a change of limits only is not written.
 - `<id>` is passed in by the firmware (last 3 MAC bytes, hex).
 - Rejected: falling back to 6000 mA for an unreadable installer record. It would charge on an installation whose rating Nova no longer knows.
 - Rejected: an unclaimed state after lost credentials. A LAN client could claim the unit and raise the maximum to 80000 mA above the real installation rating. The only bound left would then be the controller's own maximum.
@@ -97,20 +98,22 @@
 - Adding a field means a new version **once that version is frozen**. A version freezes with the first image that writes configuration to flash on any unit, including a bench unit with a development image (design review 2026-12-08); from then on its golden records never change. No image has written configuration yet, so v1 is still open: `extra_host_names` is appended to `SystemV1` in place, the version stays 1, and the golden `system_v1.bin` is regenerated (task 2.5). Whoever first flashes a config-writing image records the freeze here.
 
 ### D6. Write semantics and wear
-- **Backend contract** (firmware integration): replacing or erasing one record is atomic. After a power loss the record reads as the complete old bytes or the complete new bytes (or as absent, for an erase). The CRC turns any violation into "unreadable", which D4 handles safely. Recommended backend: `sequential-storage` map on `nvs`; its power-fail behaviour is unverified until the power-cut task (L3).
+- **Backend contract** (firmware integration): replacing or erasing one record is atomic. After a power loss the record reads as the complete old bytes or the complete new bytes (or as absent, for an erase). The CRC turns any violation into "unreadable", which D4 handles safely. The backend reports `done(ok = false)` only when the old record is intact; if it cannot tell, it reports `ok = true` or treats the record as torn (unreadable at the next boot), never "failed" over changed bytes, because a failed installer increase is reported as "nothing changed". Recommended backend: `sequential-storage` map on `nvs`; its power-fail behaviour is unverified until the power-cut task (L3).
 - **User settings: apply, then persist, coalesced by class:**
   - a pending change to **Off** is always written within 1000 ms, never rate-limited (re-review item 7);
   - a pending change to **Normal** is written within 1000 ms, at most one Normal write per 10000 ms. Because writes follow value changes, Off writes ≤ Normal writes + 1;
   - a change of limits only (permanent, temporary, expiry) is written 30000 ms after the first unsaved change, latest value.
+  - The Normal floor (10000 ms after the last Normal write) takes precedence over the 1000 ms retry of a failed write.
+  - When the settings return to the stored value, nothing is unsaved: a pending failure and its retry are cleared, so the next change waits its full class delay (S3).
 - **Wear estimate** (about 48 B per write including backend overhead, 5 × 4 KiB sectors, 10^5 erase cycles):
   - an automation changing the limit every second → 1 write/30 s → ≈ 34 sector erases/day spread over 5 → about 39 years;
   - hostile mode toggling → ≤ 2 writes per 10 s ≈ 17280 writes/day → about 7 years of continuous attack.
   - Estimates; the backend's garbage collection is not modelled.
 - **Power-loss windows:** a limit change can be lost within 30 s, which brings back an older limit, still bounded by every cap. An Off is lost only if power fails within 1 s of it; a Normal can be lost within 10 s under toggling (the safe direction). A lost Off after a power cut that also reboots the controller can let charging resume; the risk is accepted for the 1 s window and documented.
 - **Installer, system and credentials: persist, then apply**, with one exception:
-  - an installer **decrease**, meaning below the value currently accepted and running (not the stored value), is accepted and applied even if its write fails (re-review item 6). Nova raises an "installer configuration not saved" warning and retries the write every 1000 ms. The retry always writes the latest accepted value: `stage_installer` replaces any queued installer write, and one flash writer processes writes in order, so a later change supersedes a pending retry. After a power loss before a successful retry, the previous, higher stored maximum returns; this is documented;
+  - an installer **decrease**, meaning below the value currently accepted and running (not the stored value), is accepted and applied even if its write fails (re-review item 6). Nova raises an "installer configuration not saved" warning and retries the write every 1000 ms. The retry always writes the latest accepted value: `stage_installer` replaces a queued retry (and is refused with `Busy` while another staged installer job is pending), and one flash writer processes writes in order, so a later change supersedes a pending retry. After a power loss before a successful retry, the previous, higher stored maximum returns; this is documented;
   - increases (including commissioning), system and credentials changes: if the write fails, nothing changes and the API reports a storage error.
-  - The accepted value, the generation counter, the commissioning flag and the single submit path to the charger are owned by the `m1-api-v1` applier (its D3). Unsaved decreases go through it too.
+  - **One owner of the verdict** (config safety review): the manager owns the accepted value, whether it is saved, and whether a failed write is a decrease, compared with the accepted value when the write result is known. Its `Completion` (`InstallerStored`, `InstallerUnsaved`, `InstallerRefused`) carries the `InstallerTicket` of the staged job; a retry's completion carries no ticket and is never a request's result. The `m1-api-v1` applier (its D3) keeps only the generation counter, the commissioning flag and the single submit path to the charger, adopts the verdict for its ticket without re-comparing, and is seeded at boot from `accepted_installer_max_ma()`. Unsaved decreases go through its submit path too.
 - A failed user write is retried at the next deadline (≥ 1000 ms) with a "settings not saved" warning.
 - **Flash stall:** a write or erase may stall both cores for up to a few hundred ms (Context). The RAPI link tolerates it: lost UART bytes become checksum or timeout failures that are retried, and the 10 s target TTL and 30 s heartbeat are much longer. Measured in group 6 (L2/L3).
 
@@ -120,11 +123,14 @@
 - The Wi-Fi PSK and the MQTT password are stored readable (Nova must present them). Only flash encryption protects them, and it is out of v1 (spec §13.2). A physical flash read reveals them, as with upstream.
 
 ### D8. Factory reset and recovery
-- `factory_reset()` yields erases in this order: **installer, user, system, credentials**, then the firmware restarts. Every prefix of that sequence is safe under D4:
+- `factory_reset()` first stores the user record with mode Off (the live settings, mode Off), then yields erases in this order: **installer, user, system, credentials**, then the firmware restarts (coordinator decision 2026-12-08). Every prefix of that sequence is safe under D4:
+  - Off stored, installer still present → restarts commissioned, claimed and Off;
   - installer gone → fresh, gate closed;
   - credentials still present → still claimed;
   - credentials go last, so a cut never leaves "installer present, credentials absent" from a reset.
-- Before the erases, the API pauses charging and waits for the controller to confirm (`m1-api-v1` D3).
+- Each step is retried every 1000 ms until it succeeds, never skipped. After 3 consecutive failures of one step the warning `reset_stalled` is raised for the API to report; the retries go on.
+- Queued installer, system and credentials jobs end with a refused completion; staging is refused (`Resetting`) and settings observations are ignored until the restart.
+- Before the reset, the API applies mode Off and waits for the controller to confirm it is not charging (`m1-api-v1` D3). While `is_resetting()`, the API refuses user commands as busy.
 - Physical recovery in M1 (also the way out of "recovery required"): erase `nvs` over USB (`espflash erase-region 0x9000 0x5000`). The GPIO0 gesture comes in M4.
 
 **Charging on these paths:**
@@ -143,7 +149,7 @@
 - Time = transmit time + round trip / 2. NTP era: a seconds value below the build epoch's NTP value is read as era 1, so the code is correct past 2036-02-07.
 - **Plausibility:** accepted when `BUILD_UNIX_S ≤ t ≤ BUILD_UNIX_S + 20 years`. `BUILD_UNIX_S` is a firmware constant and never below 1767225600.
 - **Set:** the clock is set after the first accepted sample of each boot (no RTC battery). Every accepted sample calls `set_wall_clock`. Active temporary limits follow their monotonic image (charge-control D7).
-- **Jumps after the first sync** (review follow-up): they are not bounded, because a sample needs the nonce, so only an on-path attacker can forge one. Their effect is limited to when a *new* temporary limit ends and to the `until_unix_s` stored for a restart. Every cap still applies, so they cannot raise the current above the user's own permanent limit or the installer maximum. A step above 60 s raises a `clock_jump` warning and is counted.
+- **Jumps after the first sync** (review follow-up): they are not bounded, because a sample needs the nonce, so only an on-path attacker can forge one. Their effect is limited to when a *new* temporary limit ends and to the `until_unix_s` stored for a restart. A plausible but wrong clock can therefore shift when a restored temporary limit ends, so a temporary limit above the permanent limit could last longer than intended. Every cap still applies (never above the installer maximum), and after a restart a temporary limit above the permanent limit is not restored (charge-control D7, rule being added by that change), so a wrong clock cannot carry a raised limit across a restart. A step above 60 s raises a `clock_jump` warning and is counted.
 - Status for clients: `unset` or `synced { last_sync_age_s }`.
 - **Schedule** (firmware, testable sans-IO): query at network up, retry after 30 s doubling to 300 s until the first success, then every 3600 s; a kiss-o'-death waits 3600 s.
 - Rejected: the `sntpc` crate (its documented reply check covers only a zero timestamp, unverified beyond docs.rs; we fuzz our own 100 lines).
@@ -153,7 +159,8 @@
 | Failure | Behaviour |
 |---|---|
 | Power loss during a write | backend atomic; else CRC → D4 unreadable (safe side) |
-| Power loss during a factory reset | every prefix of the D8 order is safe; never "commissioned and unclaimed" |
+| Power loss during a factory reset | every prefix of the D8 sequence is safe: Off once its user record is stored, gate closed once the installer record is erased; never "commissioned and unclaimed" |
+| Factory reset step keeps failing | retried every 1000 ms, never skipped; `reset_stalled` after 3 failures in a row |
 | Power loss during commissioning | user written first; re-commissioning repeats it |
 | Bit rot in a record | CRC → D4 unreadable, warning; credentials → recovery required |
 | Record from a newer Nova (downgrade) | unreadable; credentials → recovery required |

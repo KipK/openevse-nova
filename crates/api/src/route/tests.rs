@@ -154,7 +154,7 @@ fn every_route_resolves() {
     assert_eq!(
         limits(r#"{"max_current_ma":16000}"#)
             .unwrap()
-            .max_current_ma,
+            .max_current_ma(),
         16000
     );
     let sys = system(
