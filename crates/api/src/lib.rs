@@ -1,0 +1,12 @@
+//! Nova local API v1 as pure functions between an HTTP server and the domain
+//! (OpenSpec change `m1-api-v1`, design D1). No server binding, no allocator.
+#![no_std]
+
+#[cfg(test)]
+extern crate std;
+
+pub mod auth;
+pub mod dto;
+pub mod error;
+pub mod guard;
+pub mod route;

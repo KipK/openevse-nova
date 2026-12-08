@@ -1,0 +1,170 @@
+//! Strict request DTOs (design D2, D5). Every struct denies unknown fields, matching
+//! `additionalProperties: false` in `api/openapi.yaml`. String fields use fixed buffers sized to
+//! the contract `maxLength` (UTF-8 bytes), so an over-long string is a deserialisation error
+//! (400). Secrets are held in [`Text`], whose `Debug` is redacted.
+
+use core::fmt;
+use core::ops::Deref;
+
+use heapless::String;
+use serde::{de::Error as _, Deserialize, Deserializer};
+
+/// `{}`: the body of the commands and routes that carry no data.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Empty {}
+
+/// Persistent mode. TODO(3.1): map to the `evse-core` mode type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Normal,
+    Off,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModeCommand {
+    pub mode: Mode,
+}
+
+/// Range checks belong to the charger (422 `limit_out_of_range`, task 3.1); only the JSON type
+/// (u32) is checked here.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PermanentLimitCommand {
+    pub limit_ma: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemporaryLimitCommand {
+    pub limit_ma: u32,
+    pub duration_s: u32,
+}
+
+/// A JSON string of at most `N` UTF-8 bytes, escapes decoded. `serde-json-core` hands escapes
+/// through verbatim, which would silently alter a PIN or password containing `"` or `\`, so
+/// this decodes them itself (RFC 8259): the two-character escapes, `\uXXXX`, and surrogate
+/// pairs. A lone surrogate, an unknown escape, a raw control character U+0000 to U+001F or a
+/// result longer than `N` bytes is an error (400).
+///
+/// `Debug` prints `<redacted>` because the type carries PINs and passwords.
+/// No `PartialEq`: a PIN must never be compared by accident in non-constant time.
+#[derive(Clone)]
+pub struct Text<const N: usize>(String<N>);
+
+impl<const N: usize> Text<N> {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<const N: usize> Deref for Text<N> {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<const N: usize> fmt::Debug for Text<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+/// Four hex digits of a `\u` escape.
+fn hex4(chars: &mut core::str::Chars<'_>) -> Option<u32> {
+    (0..4).try_fold(0u32, |code, _| {
+        chars.next()?.to_digit(16).map(|d| code * 16 + d)
+    })
+}
+
+/// The character after a backslash, with the iterator past the escape.
+fn unescape(chars: &mut core::str::Chars<'_>) -> Option<char> {
+    Some(match chars.next()? {
+        e @ ('"' | '\\' | '/') => e,
+        'b' => '\u{8}',
+        'f' => '\u{c}',
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        'u' => match hex4(chars)? {
+            high @ 0xD800..=0xDBFF => {
+                // A high half must be followed by a low half; the pair is one scalar value.
+                if chars.next()? != '\\' || chars.next()? != 'u' {
+                    return None;
+                }
+                let low = hex4(chars).filter(|l| (0xDC00..=0xDFFF).contains(l))?;
+                char::from_u32(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))?
+            }
+            // A lone low half is not a scalar value, so `from_u32` refuses it.
+            code => char::from_u32(code)?,
+        },
+        _ => return None,
+    })
+}
+
+impl<'de, const N: usize> Deserialize<'de> for Text<N> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let bad = || D::Error::custom("invalid string");
+        let raw = <&str>::deserialize(d)?;
+        let mut out = String::new();
+        let mut chars = raw.chars();
+        while let Some(c) = chars.next() {
+            let decoded = match c {
+                '\\' => unescape(&mut chars).ok_or_else(bad)?,
+                '\0'..='\u{1f}' => return Err(bad()),
+                c => c,
+            };
+            out.push(decoded).map_err(|()| bad())?;
+        }
+        Ok(Self(out))
+    }
+}
+
+/// For an optional field whose explicit `null` is a wrong type: absent is `None` (via
+/// `default`), present is `Some`.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginRequest {
+    pub pin: Text<32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinRequest {
+    pub new_pin: Text<32>,
+    #[serde(default, deserialize_with = "present")]
+    pub current_pin: Option<Text<32>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallerLimitsUpdate {
+    pub max_current_ma: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallerSystemUpdate {
+    pub nominal_voltage_mv: u32,
+    pub hostname: Text<32>,
+    pub wifi_ssid: Text<32>,
+    /// Absent keeps the stored password, `""` clears it, otherwise sets it.
+    #[serde(default, deserialize_with = "present")]
+    pub wifi_psk: Option<Text<63>>,
+    pub sntp_server: Text<64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactoryResetRequest {
+    /// Must equal `"factory-reset"`; anything else is an unconfirmed reset (400).
+    pub confirm: Text<16>,
+    pub current_pin: Text<32>,
+}

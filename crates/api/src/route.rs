@@ -1,0 +1,443 @@
+//! Method + path + body to a [`Call`] (design D1, D3, D4, D5). Pure and total: any bytes yield a
+//! call or an [`ApiError`]. [`dispatch`] is the only entry point.
+//!
+//! Precedence of refusals (design D4): Host/Origin 403, unknown path 404, wrong method 405, body
+//! size 413, media type 415 (writes), then
+//! - user routes: body shape 400, range or format 422;
+//! - every other route: access control (`Authorization` bound 401 here; sessions, PIN state and
+//!   lockout in task 4.x), and only then the body, which stays unparsed in a [`Gated`] until
+//!   the caller presents a witness from [`crate::auth`].
+
+use core::fmt;
+use core::marker::PhantomData;
+
+use config::{Bounds, FieldError, Installer, SystemConfig, SystemInput};
+use serde::de::DeserializeOwned;
+
+use crate::auth::{Authorized, LoginGate, PinGate};
+use crate::dto::{
+    Empty, FactoryResetRequest, InstallerLimitsUpdate, InstallerSystemUpdate, LoginRequest, Mode,
+    ModeCommand, PermanentLimitCommand, PinRequest, TemporaryLimitCommand, Text,
+};
+use crate::error::ApiError;
+use crate::guard::{self, HostPolicy};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Method {
+    Get,
+    Post,
+    Put,
+}
+
+impl Method {
+    fn parse(raw: &[u8]) -> Option<Self> {
+        match raw {
+            b"GET" => Some(Self::Get),
+            b"POST" => Some(Self::Post),
+            b"PUT" => Some(Self::Put),
+            _ => None,
+        }
+    }
+}
+
+/// Plain values taken from one HTTP request by the server glue. `path` has no scheme or host;
+/// a query string is allowed and ignored. `websocket_upgrade` is true when the request carries
+/// a valid `Upgrade: websocket` handshake.
+#[derive(Clone, Copy)]
+pub struct Request<'a> {
+    pub method: &'a [u8],
+    pub path: &'a [u8],
+    pub host: Option<&'a [u8]>,
+    pub origin: Option<&'a [u8]>,
+    pub content_type: Option<&'a [u8]>,
+    pub authorization: Option<&'a [u8]>,
+    pub websocket_upgrade: bool,
+    pub body: &'a [u8],
+}
+
+/// `Debug` shows only the lengths of the bearer token and the body, which may hold secrets.
+impl fmt::Debug for Request<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("host", &self.host)
+            .field("origin", &self.origin)
+            .field("content_type", &self.content_type)
+            .field("authorization_len", &self.authorization.map(<[u8]>::len))
+            .field("websocket_upgrade", &self.websocket_upgrade)
+            .field("body_len", &self.body.len())
+            .finish()
+    }
+}
+
+/// Who may call a route (design D10, D12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// Open on the LAN.
+    User,
+    /// No session needed (login); the lockout still applies.
+    Open,
+    /// Needs an installer session.
+    Installer,
+    /// First PIN without a session while unclaimed, else an installer session.
+    ClaimOrInstaller,
+}
+
+/// A request body that access control has not cleared yet. It can be read only with the witness
+/// `W`, so a handler cannot answer 400/422 before access control. `Debug` never shows the body,
+/// which may hold a PIN.
+pub struct Gated<'a, T, W> {
+    body: &'a [u8],
+    parse: fn(&[u8]) -> Result<T, ApiError>,
+    witness: PhantomData<fn(&W)>,
+}
+
+impl<T, W> Gated<'_, T, W> {
+    /// Yields the action, parsing and validating the body when it has one (400, or 422 for a
+    /// well-typed value out of range). A handler cannot reach an installer action without the
+    /// witness. TODO(4.x): tie the witness to a per-request lifetime so it cannot outlive its request.
+    pub fn open(self, _witness: &W) -> Result<T, ApiError> {
+        (self.parse)(self.body)
+    }
+}
+
+impl<T, W> fmt::Debug for Gated<'_, T, W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Gated(<withheld>)")
+    }
+}
+
+/// The installer system document, validated by `config`. When `keep_psk` is set the request had
+/// no `wifi_psk` and `system.wifi_psk` is empty and must be ignored.
+#[derive(Clone)]
+pub struct SystemUpdate {
+    pub system: SystemConfig,
+    pub keep_psk: bool,
+}
+
+impl fmt::Debug for SystemUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SystemUpdate")
+            .field("nominal_voltage_mv", &self.system.nominal_voltage_mv)
+            .field("hostname", &self.system.hostname)
+            .field("wifi_ssid", &self.system.wifi_ssid)
+            .field("wifi_psk", &"<redacted>")
+            .field("sntp_server", &self.system.sntp_server)
+            .field("keep_psk", &self.keep_psk)
+            .finish()
+    }
+}
+
+/// A confirmed factory-reset request.
+#[derive(Debug)]
+pub struct FactoryReset {
+    pub current_pin: Text<32>,
+}
+
+/// A routed request. User routes carry their parsed payload; every other route that has a body
+/// carries it [`Gated`]. Charger commands carry plain API-level values;
+/// TODO(3.1): map them to `evse-core` commands.
+#[derive(Debug)]
+pub enum Call<'a> {
+    GetState,
+    GetInfo,
+    SetMode(Mode),
+    SetPermanentLimit {
+        limit_ma: u32,
+    },
+    SetTemporaryLimit {
+        limit_ma: u32,
+        duration_s: u32,
+    },
+    ClearTemporaryLimit,
+    Pause,
+    Resume,
+    Events,
+    Login(Gated<'a, LoginRequest, LoginGate>),
+    Logout(Gated<'a, (), Authorized>),
+    /// A claimed unit answers 401 without a session whatever the body (design D12).
+    SetPin(Gated<'a, PinRequest, PinGate>),
+    GetInstallerLimits(Gated<'a, (), Authorized>),
+    PutInstallerLimits(Gated<'a, Installer, Authorized>),
+    GetInstallerSystem(Gated<'a, (), Authorized>),
+    PutInstallerSystem(Gated<'a, SystemUpdate, Authorized>),
+    Restart(Gated<'a, (), Authorized>),
+    FactoryReset(Gated<'a, FactoryReset, Authorized>),
+}
+
+impl Call<'_> {
+    pub fn access(&self) -> Access {
+        match self {
+            Self::GetState
+            | Self::GetInfo
+            | Self::SetMode(_)
+            | Self::SetPermanentLimit { .. }
+            | Self::SetTemporaryLimit { .. }
+            | Self::ClearTemporaryLimit
+            | Self::Pause
+            | Self::Resume
+            | Self::Events => Access::User,
+            Self::Login(_) => Access::Open,
+            Self::SetPin(_) => Access::ClaimOrInstaller,
+            Self::Logout(_)
+            | Self::GetInstallerLimits(_)
+            | Self::PutInstallerLimits(_)
+            | Self::GetInstallerSystem(_)
+            | Self::PutInstallerSystem(_)
+            | Self::Restart(_)
+            | Self::FactoryReset(_) => Access::Installer,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Route {
+    State,
+    Info,
+    Events,
+    Mode,
+    PermanentLimit,
+    TemporaryLimit,
+    ClearTemporaryLimit,
+    Pause,
+    Resume,
+    Login,
+    Logout,
+    Pin,
+    InstallerLimits,
+    InstallerSystem,
+    Restart,
+    FactoryReset,
+}
+
+impl Route {
+    fn access(self) -> Access {
+        match self {
+            Self::State
+            | Self::Info
+            | Self::Events
+            | Self::Mode
+            | Self::PermanentLimit
+            | Self::TemporaryLimit
+            | Self::ClearTemporaryLimit
+            | Self::Pause
+            | Self::Resume => Access::User,
+            Self::Login => Access::Open,
+            Self::Pin => Access::ClaimOrInstaller,
+            Self::Logout
+            | Self::InstallerLimits
+            | Self::InstallerSystem
+            | Self::Restart
+            | Self::FactoryReset => Access::Installer,
+        }
+    }
+}
+
+const GET: &[Method] = &[Method::Get];
+const POST: &[Method] = &[Method::Post];
+const GET_PUT: &[Method] = &[Method::Get, Method::Put];
+
+/// Every path with its route and allowed methods: the only place paths are named.
+const ROUTES: &[(&[u8], Route, &[Method])] = &[
+    (b"/api/v1/state", Route::State, GET),
+    (b"/api/v1/info", Route::Info, GET),
+    (b"/api/v1/events", Route::Events, GET),
+    (b"/api/v1/commands/mode", Route::Mode, POST),
+    (
+        b"/api/v1/commands/permanent-limit",
+        Route::PermanentLimit,
+        POST,
+    ),
+    (
+        b"/api/v1/commands/temporary-limit",
+        Route::TemporaryLimit,
+        POST,
+    ),
+    (
+        b"/api/v1/commands/clear-temporary-limit",
+        Route::ClearTemporaryLimit,
+        POST,
+    ),
+    (b"/api/v1/commands/pause", Route::Pause, POST),
+    (b"/api/v1/commands/resume", Route::Resume, POST),
+    (b"/api/v1/auth/login", Route::Login, POST),
+    (b"/api/v1/auth/logout", Route::Logout, POST),
+    (b"/api/v1/auth/pin", Route::Pin, POST),
+    (b"/api/v1/installer/limits", Route::InstallerLimits, GET_PUT),
+    (b"/api/v1/installer/system", Route::InstallerSystem, GET_PUT),
+    (b"/api/v1/installer/restart", Route::Restart, POST),
+    (
+        b"/api/v1/installer/factory-reset",
+        Route::FactoryReset,
+        POST,
+    ),
+];
+
+/// The whole request pipeline in front of the handlers: guard, then route.
+pub fn dispatch<'a>(policy: &HostPolicy, req: &Request<'a>) -> Result<Call<'a>, ApiError> {
+    guard::check_host_origin(policy, req.host, req.origin)?;
+    route(req)
+}
+
+/// Routes a request whose Host and Origin were already checked.
+fn route<'a>(req: &Request<'a>) -> Result<Call<'a>, ApiError> {
+    if req.path.len() > guard::MAX_PATH {
+        return Err(ApiError::NotFound);
+    }
+    let path = req.path.split(|&b| b == b'?').next().unwrap_or_default();
+    let &(_, route, methods) = ROUTES
+        .iter()
+        .find(|(p, _, _)| *p == path)
+        .ok_or(ApiError::NotFound)?;
+    let method = Method::parse(req.method)
+        .filter(|m| methods.contains(m))
+        .ok_or(ApiError::MethodNotAllowed)?;
+    guard::check_body_len(req.body.len())?;
+    if method != Method::Get {
+        guard::check_content_type(req.content_type)?;
+    }
+    // Installer and auth routes read `Authorization`; user routes drop it unread (design D8).
+    if route.access() != Access::User {
+        guard::check_authorization_len(req.authorization)?;
+    }
+    build(route, method, req)
+}
+
+fn gated<'a, T, W>(req: &Request<'a>, parse: fn(&[u8]) -> Result<T, ApiError>) -> Gated<'a, T, W> {
+    Gated {
+        body: req.body,
+        parse,
+        witness: PhantomData,
+    }
+}
+
+fn build<'a>(route: Route, method: Method, req: &Request<'a>) -> Result<Call<'a>, ApiError> {
+    let body = req.body;
+    match route {
+        Route::State => Ok(Call::GetState),
+        Route::Info => Ok(Call::GetInfo),
+        Route::Events if req.websocket_upgrade => Ok(Call::Events),
+        Route::Events => Err(ApiError::UpgradeRequired),
+        Route::Mode => Ok(Call::SetMode(parse::<ModeCommand>(body)?.mode)),
+        Route::PermanentLimit => {
+            let c: PermanentLimitCommand = parse(body)?;
+            Ok(Call::SetPermanentLimit {
+                limit_ma: c.limit_ma,
+            })
+        }
+        Route::TemporaryLimit => {
+            let c: TemporaryLimitCommand = parse(body)?;
+            Ok(Call::SetTemporaryLimit {
+                limit_ma: c.limit_ma,
+                duration_s: c.duration_s,
+            })
+        }
+        Route::ClearTemporaryLimit => parse::<Empty>(body).map(|_| Call::ClearTemporaryLimit),
+        Route::Pause => parse::<Empty>(body).map(|_| Call::Pause),
+        Route::Resume => parse::<Empty>(body).map(|_| Call::Resume),
+        Route::Login => Ok(Call::Login(gated(req, parse::<LoginRequest>))),
+        Route::Logout => Ok(Call::Logout(gated(req, parse_empty))),
+        Route::Pin => Ok(Call::SetPin(gated(req, parse_pin_request))),
+        Route::InstallerLimits => match method {
+            Method::Get => Ok(Call::GetInstallerLimits(gated(req, parse_none))),
+            Method::Put => Ok(Call::PutInstallerLimits(gated(req, parse_installer_limits))),
+            Method::Post => Err(ApiError::MethodNotAllowed),
+        },
+        Route::InstallerSystem => match method {
+            Method::Get => Ok(Call::GetInstallerSystem(gated(req, parse_none))),
+            Method::Put => Ok(Call::PutInstallerSystem(gated(req, parse_system))),
+            Method::Post => Err(ApiError::MethodNotAllowed),
+        },
+        Route::Restart => Ok(Call::Restart(gated(req, parse_empty))),
+        Route::FactoryReset => Ok(Call::FactoryReset(gated(req, parse_factory_reset))),
+    }
+}
+
+/// Strict JSON: exactly one value (the codec refuses trailing bytes), escapes decoded into the
+/// fixed buffers.
+fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
+    serde_json_core::from_slice(body)
+        .map(|(value, _)| value)
+        .map_err(|_| ApiError::InvalidBody)
+}
+
+/// A GET has no body to read; the gate still guards the action.
+fn parse_none(_: &[u8]) -> Result<(), ApiError> {
+    Ok(())
+}
+
+fn parse_empty(body: &[u8]) -> Result<(), ApiError> {
+    parse::<Empty>(body).map(|_| ())
+}
+
+/// `config`'s refusal as a 422: value bounds or length bounds, none for a format rule.
+fn invalid_field(e: FieldError) -> ApiError {
+    let (min, max) = match e.bounds {
+        Bounds::Range { min, max } => (u32::try_from(min).ok(), u32::try_from(max).ok()),
+        Bounds::Length { min, max } => (u32::try_from(min).ok(), u32::try_from(max).ok()),
+        Bounds::Format(_) => (None, None),
+    };
+    ApiError::InvalidField {
+        field: e.field,
+        min,
+        max,
+    }
+}
+
+/// 6 to 32 printable ASCII characters (design D11); the upper bound is the buffer, so a longer
+/// PIN is already a 400. `config` has no validator for a new PIN, which it stores only hashed.
+fn check_new_pin(pin: &str) -> Result<(), ApiError> {
+    let field = |min, max| ApiError::InvalidField {
+        field: "new_pin",
+        min,
+        max,
+    };
+    if pin.len() < 6 {
+        Err(field(Some(6), Some(32)))
+    } else if !pin.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+        Err(field(None, None))
+    } else {
+        Ok(())
+    }
+}
+
+fn parse_pin_request(body: &[u8]) -> Result<PinRequest, ApiError> {
+    let r: PinRequest = parse(body)?;
+    check_new_pin(&r.new_pin)?;
+    Ok(r)
+}
+
+fn parse_installer_limits(body: &[u8]) -> Result<Installer, ApiError> {
+    let r: InstallerLimitsUpdate = parse(body)?;
+    config::validate_installer_max(r.max_current_ma).map_err(invalid_field)
+}
+
+fn parse_system(body: &[u8]) -> Result<SystemUpdate, ApiError> {
+    let r: InstallerSystemUpdate = parse(body)?;
+    let system = config::validate_system(&SystemInput {
+        nominal_voltage_mv: r.nominal_voltage_mv,
+        hostname: &r.hostname,
+        wifi_ssid: &r.wifi_ssid,
+        wifi_psk: r.wifi_psk.as_deref().unwrap_or_default(),
+        sntp_server: &r.sntp_server,
+    })
+    .map_err(invalid_field)?;
+    Ok(SystemUpdate {
+        system,
+        keep_psk: r.wifi_psk.is_none(),
+    })
+}
+
+fn parse_factory_reset(body: &[u8]) -> Result<FactoryReset, ApiError> {
+    let r: FactoryResetRequest = parse(body)?;
+    if &*r.confirm != "factory-reset" {
+        return Err(ApiError::InvalidBody);
+    }
+    Ok(FactoryReset {
+        current_pin: r.current_pin,
+    })
+}
+
+#[cfg(test)]
+mod tests;

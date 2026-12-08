@@ -1,0 +1,910 @@
+//! Routing scenarios (OpenSpec change `m1-api-v1`, task 2.3), L1. In-crate because the witnesses
+//! that unlock a non-user body can be minted only inside `api`.
+
+use std::format;
+use std::string::String;
+use std::vec::Vec;
+
+use config::Installer;
+use core::net::Ipv4Addr;
+use proptest::prelude::*;
+
+use super::*;
+use crate::error::ApiError;
+
+const POLICY: HostPolicy = HostPolicy {
+    hostname: "nova-a1b2c3",
+    ipv4: &[Ipv4Addr::new(192, 168, 1, 50)],
+};
+const JSON: &[u8] = b"application/json";
+
+fn req<'a>(method: &'a [u8], path: &'a [u8], body: &'a [u8]) -> Request<'a> {
+    Request {
+        method,
+        path,
+        host: Some(b"nova-a1b2c3.local"),
+        origin: None,
+        content_type: Some(JSON),
+        authorization: None,
+        websocket_upgrade: false,
+        body,
+    }
+}
+
+fn post<'a>(path: &'a str, body: &'a str) -> Result<Call<'a>, ApiError> {
+    dispatch(&POLICY, &req(b"POST", path.as_bytes(), body.as_bytes()))
+}
+
+fn put<'a>(path: &'a str, body: &'a str) -> Result<Call<'a>, ApiError> {
+    dispatch(&POLICY, &req(b"PUT", path.as_bytes(), body.as_bytes()))
+}
+
+fn get(path: &str) -> Result<Call<'_>, ApiError> {
+    dispatch(&POLICY, &req(b"GET", path.as_bytes(), b""))
+}
+
+fn invalid_field(field: &'static str, min: u32, max: u32) -> ApiError {
+    ApiError::InvalidField {
+        field,
+        min: Some(min),
+        max: Some(max),
+    }
+}
+
+fn format_error(field: &'static str) -> ApiError {
+    ApiError::InvalidField {
+        field,
+        min: None,
+        max: None,
+    }
+}
+
+// Parsing of the non-user bodies, with a witness minted as the auth layer would.
+
+fn limits(body: &str) -> Result<Installer, ApiError> {
+    match put("/api/v1/installer/limits", body)? {
+        Call::PutInstallerLimits(p) => p.open(&Authorized::mint()),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn system(body: &str) -> Result<SystemUpdate, ApiError> {
+    match put("/api/v1/installer/system", body)? {
+        Call::PutInstallerSystem(p) => p.open(&Authorized::mint()),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn pin_request(body: &str) -> Result<PinRequest, ApiError> {
+    match post("/api/v1/auth/pin", body)? {
+        Call::SetPin(p) => p.open(&PinGate::mint()),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn login(body: &str) -> Result<LoginRequest, ApiError> {
+    match post("/api/v1/auth/login", body)? {
+        Call::Login(p) => p.open(&LoginGate::mint()),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn factory_reset(body: &str) -> Result<FactoryReset, ApiError> {
+    match post("/api/v1/installer/factory-reset", body)? {
+        Call::FactoryReset(p) => p.open(&Authorized::mint()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn every_route_resolves() {
+    assert!(matches!(get("/api/v1/state"), Ok(Call::GetState)));
+    assert!(matches!(get("/api/v1/info?x=1"), Ok(Call::GetInfo)));
+    assert!(matches!(
+        get("/api/v1/installer/limits"),
+        Ok(Call::GetInstallerLimits(_))
+    ));
+    assert!(matches!(
+        get("/api/v1/installer/system"),
+        Ok(Call::GetInstallerSystem(_))
+    ));
+    let mut ws = req(b"GET", b"/api/v1/events", b"");
+    ws.websocket_upgrade = true;
+    assert!(matches!(dispatch(&POLICY, &ws), Ok(Call::Events)));
+    assert!(matches!(
+        post("/api/v1/commands/mode", r#"{"mode":"off"}"#),
+        Ok(Call::SetMode(Mode::Off))
+    ));
+    assert!(matches!(
+        post("/api/v1/commands/permanent-limit", r#"{"limit_ma":10000}"#),
+        Ok(Call::SetPermanentLimit { limit_ma: 10000 })
+    ));
+    assert!(matches!(
+        post(
+            "/api/v1/commands/temporary-limit",
+            r#" {"limit_ma": 8000, "duration_s": 3600} "#
+        ),
+        Ok(Call::SetTemporaryLimit {
+            limit_ma: 8000,
+            duration_s: 3600
+        })
+    ));
+    assert!(matches!(
+        post("/api/v1/commands/clear-temporary-limit", "{}"),
+        Ok(Call::ClearTemporaryLimit)
+    ));
+    assert!(matches!(
+        post("/api/v1/commands/pause", "{}"),
+        Ok(Call::Pause)
+    ));
+    assert!(matches!(
+        post("/api/v1/commands/resume", "{}"),
+        Ok(Call::Resume)
+    ));
+    assert!(matches!(
+        post("/api/v1/auth/logout", "{}"),
+        Ok(Call::Logout(_))
+    ));
+    assert!(matches!(
+        post("/api/v1/installer/restart", "{}"),
+        Ok(Call::Restart(_))
+    ));
+    assert_eq!(login(r#"{"pin":"482916"}"#).unwrap().pin.as_str(), "482916");
+    assert!(pin_request(r#"{"new_pin":"482916"}"#).is_ok());
+    assert_eq!(
+        limits(r#"{"max_current_ma":16000}"#)
+            .unwrap()
+            .max_current_ma,
+        16000
+    );
+    let sys = system(
+        r#"{"nominal_voltage_mv":230000,"hostname":"nova-a1b2c3","wifi_ssid":"home","sntp_server":"pool.ntp.org"}"#,
+    )
+    .unwrap();
+    assert!(sys.keep_psk);
+    assert_eq!(sys.system.hostname.as_str(), "nova-a1b2c3");
+    assert!(factory_reset(r#"{"confirm":"factory-reset","current_pin":"482916"}"#).is_ok());
+}
+
+#[test]
+fn access_levels() {
+    assert_eq!(get("/api/v1/state").unwrap().access(), Access::User);
+    assert_eq!(
+        post("/api/v1/auth/login", "{}").unwrap().access(),
+        Access::Open
+    );
+    assert_eq!(
+        post("/api/v1/installer/restart", "{}").unwrap().access(),
+        Access::Installer
+    );
+    assert_eq!(
+        post("/api/v1/auth/pin", "{}").unwrap().access(),
+        Access::ClaimOrInstaller
+    );
+    // The table and the call agree on the level of every route.
+    for (method, path, body) in VALID {
+        let r = req(method.as_bytes(), path.as_bytes(), body.as_bytes());
+        let call = dispatch(&POLICY, &r).unwrap();
+        assert_eq!(
+            call.access(),
+            is_known(path.as_bytes(), method.as_bytes())
+                .unwrap()
+                .access()
+        );
+    }
+}
+
+#[test]
+fn non_user_bodies_are_not_parsed_before_access_control() {
+    // Garbage on a non-user route routes fine: 400/422 are decided only after the witness.
+    for path in [
+        "/api/v1/auth/login",
+        "/api/v1/auth/logout",
+        "/api/v1/auth/pin",
+        "/api/v1/installer/restart",
+        "/api/v1/installer/factory-reset",
+    ] {
+        assert!(post(path, "garbage").is_ok(), "{path}");
+    }
+    assert!(put("/api/v1/installer/limits", r#"{"max_current_ma":1}"#).is_ok());
+    assert!(put("/api/v1/installer/system", "[]").is_ok());
+    // User routes parse at once.
+    assert_eq!(
+        post("/api/v1/commands/pause", "garbage").unwrap_err(),
+        ApiError::InvalidBody
+    );
+}
+
+#[test]
+fn scenario_misspelled_field() {
+    let err = post("/api/v1/commands/permanent-limit", r#"{"limit_a": 10}"#).unwrap_err();
+    assert_eq!(err, ApiError::InvalidBody);
+    assert_eq!((err.status(), err.code()), (400, "invalid_body"));
+}
+
+#[test]
+fn scenario_non_browser_client() {
+    // No Origin, upper-case Host, a valid command: processed normally.
+    let mut r = req(b"POST", b"/api/v1/commands/mode", br#"{"mode":"off"}"#);
+    r.host = Some(b"NOVA-A1B2C3.local");
+    assert!(matches!(
+        dispatch(&POLICY, &r),
+        Ok(Call::SetMode(Mode::Off))
+    ));
+}
+
+#[test]
+fn malformed_bodies_are_400() {
+    let p = "/api/v1/commands/permanent-limit";
+    for body in [
+        "",
+        "{",
+        "[]",
+        "null",
+        r#"{"limit_ma":"10"}"#,
+        r#"{"limit_ma":-1}"#,
+        r#"{"limit_ma":-0}"#,
+        r#"{"limit_ma":4294967296}"#,
+        r#"{"limit_ma":10.5}"#,
+        r#"{"limit_ma":10000,"extra":1}"#,
+        r#"{"limit_ma":10000,"limit_ma":1}"#,
+        r#"{"limit_ma":10000} x"#,
+        r#"{"limit_ma":10000}{}"#,
+        "{}",
+    ] {
+        assert_eq!(post(p, body).unwrap_err(), ApiError::InvalidBody, "{body}");
+    }
+    assert_eq!(
+        post("/api/v1/commands/mode", r#"{"mode":"solar"}"#).unwrap_err(),
+        ApiError::InvalidBody
+    );
+    assert_eq!(
+        post("/api/v1/commands/pause", r#"{"x":1}"#).unwrap_err(),
+        ApiError::InvalidBody
+    );
+}
+
+#[test]
+fn range_values_are_left_to_the_charger() {
+    // Out-of-range limits and durations are 422 from the charger (task 3.1), not the router.
+    assert!(post("/api/v1/commands/permanent-limit", r#"{"limit_ma":40000}"#).is_ok());
+    assert!(post(
+        "/api/v1/commands/temporary-limit",
+        r#"{"limit_ma":8000,"duration_s":5}"#
+    )
+    .is_ok());
+}
+
+#[test]
+fn installer_limits_out_of_range_is_422() {
+    let err = limits(r#"{"max_current_ma":100000}"#).unwrap_err();
+    assert_eq!(err, invalid_field("max_current_ma", 6000, 80000));
+    assert_eq!(err.status(), 422);
+    assert_eq!(limits(r#"{"max_current_ma":5999}"#).unwrap_err(), err);
+    // Beyond u32 is a wrong type: 400.
+    assert_eq!(
+        limits(r#"{"max_current_ma":4294967296}"#).unwrap_err(),
+        ApiError::InvalidBody
+    );
+    assert_eq!(
+        limits(r#"{"max_current_ma":-0}"#).unwrap_err(),
+        ApiError::InvalidBody
+    );
+}
+
+#[test]
+fn pin_request_validation() {
+    assert_eq!(
+        pin_request(r#"{"new_pin":"12345"}"#).unwrap_err(),
+        invalid_field("new_pin", 6, 32)
+    );
+    assert_eq!(
+        pin_request(r#"{"new_pin":"123456é"}"#).unwrap_err(),
+        format_error("new_pin")
+    );
+    assert_eq!(
+        pin_request(r#"{"new_pin":"123456789012345678901234567890123"}"#).unwrap_err(),
+        ApiError::InvalidBody
+    );
+    assert_eq!(
+        pin_request(r#"{"new_pin":"482916","current_pin":null}"#).unwrap_err(),
+        ApiError::InvalidBody
+    );
+    let ok = pin_request(r#"{"new_pin":"482916","current_pin":"111111"}"#).unwrap();
+    assert_eq!(ok.current_pin.as_deref(), Some("111111"));
+    // Escaped quote and backslash are printable ASCII and must survive decoding.
+    let esc = pin_request(r#"{"new_pin":"a\"b\\cde"}"#).unwrap();
+    assert_eq!(esc.new_pin.as_str(), "a\"b\\cde");
+}
+
+#[test]
+fn json_strings_decode_per_rfc_8259() {
+    let pin = |json_string: &str| login(&format!(r#"{{"pin":"{json_string}"}}"#));
+    // Surrogate pair: U+1F600 is four bytes in UTF-8.
+    assert_eq!(
+        pin(r"\ud83d\ude00abc").unwrap().pin.as_str(),
+        "\u{1f600}abc"
+    );
+    assert_eq!(pin(r"\u0041\/").unwrap().pin.as_str(), "A/");
+    // A lone half, a reversed pair, a bad escape or a short escape is a 400.
+    for bad in [
+        r"\ud83d",
+        r"\ud83dabc",
+        r"\ud83d\u0041",
+        r"\ude00",
+        r"\ude00\ud83d",
+        r"\x41",
+        r"\u12",
+        r"\u12g4",
+        "\\",
+    ] {
+        assert_eq!(pin(bad).unwrap_err(), ApiError::InvalidBody, "{bad}");
+    }
+    // A raw control character inside a string is a 400; the escaped form decodes.
+    assert_eq!(
+        login("{\"pin\":\"ab\u{1}cdef\"}").unwrap_err(),
+        ApiError::InvalidBody
+    );
+    assert_eq!(
+        login("{\"pin\":\"ab\ncdef\"}").unwrap_err(),
+        ApiError::InvalidBody
+    );
+    assert_eq!(pin(r"ab\ncdef").unwrap().pin.as_str(), "ab\ncdef");
+    // The buffer counts UTF-8 bytes of the decoded string.
+    let thirty_three = "a".repeat(33);
+    assert_eq!(pin(&thirty_three).unwrap_err(), ApiError::InvalidBody);
+    assert!(pin(&"é".repeat(16)).is_ok());
+    assert_eq!(pin(&"é".repeat(17)).unwrap_err(), ApiError::InvalidBody);
+}
+
+/// Every char as a `\u` escape (a surrogate pair above the BMP), as a JSON string body.
+fn escape_all(text: &str) -> String {
+    let mut out = String::new();
+    let mut units = [0u16; 2];
+    for c in text.chars() {
+        for unit in c.encode_utf16(&mut units) {
+            out.push_str(&format!("\\u{unit:04x}"));
+        }
+    }
+    out
+}
+
+proptest! {
+    // Escaped text round-trips through `Text`, control characters included: the escaped form is
+    // legal JSON. Only a result over the buffer is refused.
+    #[test]
+    fn escaped_strings_decode_back(chars in proptest::collection::vec(any::<char>(), 0..40)) {
+        let text: String = chars.into_iter().collect();
+        let body = format!(r#"{{"pin":"{}"}}"#, escape_all(&text));
+        match login(&body) {
+            Ok(r) => {
+                prop_assert!(text.len() <= 32);
+                prop_assert_eq!(r.pin.as_str(), text.as_str());
+            }
+            Err(e) => {
+                prop_assert_eq!(e, ApiError::InvalidBody);
+                prop_assert!(text.len() > 32);
+            }
+        }
+    }
+
+    #[test]
+    fn raw_control_characters_are_refused(c in 0u8..0x20, at in 0usize..6) {
+        let mut raw = String::from("abcdef");
+        raw.insert(at, char::from(c));
+        let body = format!(r#"{{"pin":"{raw}"}}"#);
+        prop_assert_eq!(login(&body).unwrap_err(), ApiError::InvalidBody);
+    }
+}
+
+#[test]
+fn system_resource_validation() {
+    let body = |v: &str, host: &str, psk: &str| {
+        format!(
+            r#"{{"nominal_voltage_mv":{v},"hostname":"{host}","wifi_ssid":"x","sntp_server":"pool.ntp.org"{psk}}}"#
+        )
+    };
+    assert!(system(&body("230000", "nova", "")).is_ok());
+    let cleared = system(&body("230000", "nova", r#","wifi_psk":"""#)).unwrap();
+    assert!(!cleared.keep_psk && !cleared.system.wifi_psk.is_set());
+    let set = system(&body("230000", "nova", r#","wifi_psk":"longenough""#)).unwrap();
+    assert!(!set.keep_psk && set.system.wifi_psk.expose() == b"longenough");
+    assert_eq!(
+        system(&body("90000", "nova", "")).unwrap_err(),
+        invalid_field("nominal_voltage_mv", 100_000, 260_000)
+    );
+    assert_eq!(
+        system(&body("230000", "", "")).unwrap_err(),
+        invalid_field("hostname", 1, 32)
+    );
+    for host in ["-nova", "nova-", "No", "a.b", "a b"] {
+        assert_eq!(
+            system(&body("230000", host, "")).unwrap_err(),
+            format_error("hostname"),
+            "{host:?}"
+        );
+    }
+    assert_eq!(
+        system(&body("230000", "nova", r#","wifi_psk":"short""#)).unwrap_err(),
+        invalid_field("wifi_psk", 8, 63)
+    );
+    assert_eq!(
+        system(&body("230000", "nova", r#","wifi_psk":null"#)).unwrap_err(),
+        ApiError::InvalidBody
+    );
+    // A string over its buffer is a wrong type.
+    assert_eq!(
+        system(&body("230000", &"a".repeat(33), "")).unwrap_err(),
+        ApiError::InvalidBody
+    );
+    // `config` also validates the SNTP server.
+    let bad_sntp = r#"{"nominal_voltage_mv":230000,"hostname":"nova","wifi_ssid":"x","sntp_server":"pool.ntp.org."}"#;
+    assert_eq!(system(bad_sntp).unwrap_err(), format_error("sntp_server"));
+}
+
+#[test]
+fn unconfirmed_factory_reset_is_400() {
+    assert_eq!(
+        factory_reset(r#"{"current_pin":"482916"}"#).unwrap_err(),
+        ApiError::InvalidBody
+    );
+    assert_eq!(
+        factory_reset(r#"{"confirm":"yes","current_pin":"482916"}"#).unwrap_err(),
+        ApiError::InvalidBody
+    );
+}
+
+#[test]
+fn debug_output_never_shows_a_secret() {
+    let secrets = ["482916", "739105", "hunter2hunter2"];
+    let outputs: Vec<String> = std::vec![
+        format!("{:?}", login(r#"{"pin":"482916"}"#).unwrap()),
+        format!(
+            "{:?}",
+            pin_request(r#"{"new_pin":"739105","current_pin":"482916"}"#).unwrap()
+        ),
+        format!(
+            "{:?}",
+            factory_reset(r#"{"confirm":"factory-reset","current_pin":"482916"}"#).unwrap()
+        ),
+        format!(
+            "{:?}",
+            system(
+                r#"{"nominal_voltage_mv":230000,"hostname":"nova","wifi_ssid":"x","sntp_server":"","wifi_psk":"hunter2hunter2"}"#
+            )
+            .unwrap()
+        ),
+        format!(
+            "{:?}",
+            serde_json_core::from_slice::<InstallerSystemUpdate>(
+                br#"{"nominal_voltage_mv":230000,"hostname":"nova","wifi_ssid":"x","sntp_server":"","wifi_psk":"hunter2hunter2"}"#
+            )
+            .unwrap()
+            .0
+        ),
+        {
+            let long = b"Bearer 482916739105hunter2hunter2";
+            let mut r = req(b"POST", b"/api/v1/auth/pin", br#"{"new_pin":"739105"}"#);
+            r.authorization = Some(long);
+            format!("{r:?}")
+        },
+        // Unparsed calls hold the raw body: it must not show either.
+        format!("{:?}", post("/api/v1/auth/login", r#"{"pin":"482916"}"#)),
+        format!(
+            "{:?}",
+            post("/api/v1/auth/pin", r#"{"new_pin":"739105"}"#)
+        ),
+        format!(
+            "{:?}",
+            put(
+                "/api/v1/installer/system",
+                r#"{"wifi_psk":"hunter2hunter2"}"#
+            )
+        ),
+    ];
+    assert!(outputs.iter().any(|o| o.contains("body_len")));
+    for out in &outputs {
+        for s in secrets {
+            assert!(!out.contains(s), "{out}");
+        }
+    }
+}
+
+#[test]
+fn not_found_and_method_not_allowed() {
+    for path in [
+        "/",
+        "/api/v1",
+        "/api/v1/state/",
+        "/api/v2/state",
+        "/api/v1/%73tate",
+        "/api/v1/commands",
+        "/API/v1/state",
+    ] {
+        assert_eq!(get(path).unwrap_err(), ApiError::NotFound, "{path}");
+    }
+    let long = format!("/api/v1/state?{}", "a".repeat(64));
+    assert_eq!(get(&long).unwrap_err(), ApiError::NotFound);
+
+    assert_eq!(
+        post("/api/v1/state", "{}").unwrap_err(),
+        ApiError::MethodNotAllowed
+    );
+    assert_eq!(
+        get("/api/v1/commands/pause").unwrap_err(),
+        ApiError::MethodNotAllowed
+    );
+    assert_eq!(
+        put("/api/v1/commands/pause", "{}").unwrap_err(),
+        ApiError::MethodNotAllowed
+    );
+    assert_eq!(
+        post("/api/v1/installer/limits", "{}").unwrap_err(),
+        ApiError::MethodNotAllowed
+    );
+    assert_eq!(ApiError::NotFound.status(), 404);
+    assert_eq!(ApiError::MethodNotAllowed.status(), 405);
+}
+
+#[test]
+fn options_head_and_other_methods_are_405_on_every_route() {
+    for (path, _, _) in ROUTES {
+        for method in [&b"OPTIONS"[..], b"HEAD", b"DELETE", b"PATCH", b"get", b""] {
+            assert_eq!(
+                dispatch(&POLICY, &req(method, path, b"")).unwrap_err(),
+                ApiError::MethodNotAllowed
+            );
+        }
+    }
+}
+
+#[test]
+fn events_without_upgrade_is_426() {
+    let err = get("/api/v1/events").unwrap_err();
+    assert_eq!((err.status(), err.code()), (426, "upgrade_required"));
+}
+
+#[test]
+fn scenario_oversized_body_on_every_route() {
+    let big = [b' '; 2000];
+    for (path, _, methods) in ROUTES {
+        for (name, method) in [
+            (&b"GET"[..], Method::Get),
+            (b"POST", Method::Post),
+            (b"PUT", Method::Put),
+        ] {
+            if !methods.contains(&method) {
+                continue;
+            }
+            // 413 comes before the media type and access control, so it applies to all of them.
+            let mut r = req(name, path, &big);
+            r.content_type = None;
+            assert_eq!(
+                dispatch(&POLICY, &r).unwrap_err(),
+                ApiError::BodyTooLarge,
+                "{}",
+                String::from_utf8_lossy(path)
+            );
+        }
+    }
+    let at_limit = [b' '; 1024];
+    assert_eq!(
+        dispatch(&POLICY, &req(b"POST", b"/api/v1/auth/login", &at_limit)).map(|_| ()),
+        Ok(())
+    );
+}
+
+#[test]
+fn precedence_guard_then_size_then_media_type_then_access() {
+    let mut r = req(b"POST", b"/api/v1/commands/mode", br#"{"mode":"off"}"#);
+    r.origin = Some(b"http://evil.example");
+    assert_eq!(dispatch(&POLICY, &r).unwrap_err(), ApiError::OriginRejected);
+    // Even an unknown path is 403 before 404.
+    let mut r = req(b"GET", b"/nope", b"");
+    r.host = Some(b"evil.example");
+    assert_eq!(dispatch(&POLICY, &r).unwrap_err(), ApiError::OriginRejected);
+
+    let mut r = req(b"POST", b"/api/v1/commands/mode", br#"{"mode":"off"}"#);
+    r.content_type = Some(b"text/plain; application/json");
+    assert_eq!(
+        dispatch(&POLICY, &r).unwrap_err(),
+        ApiError::UnsupportedMediaType
+    );
+    // 415 comes before the Authorization bound.
+    let long = [b'a'; 81];
+    let mut r = req(b"POST", b"/api/v1/installer/restart", b"{}");
+    r.content_type = Some(b"text/plain");
+    r.authorization = Some(&long);
+    assert_eq!(
+        dispatch(&POLICY, &r).unwrap_err(),
+        ApiError::UnsupportedMediaType
+    );
+    // Reads need no media type.
+    let mut r = req(b"GET", b"/api/v1/state", b"");
+    r.content_type = None;
+    assert!(dispatch(&POLICY, &r).is_ok());
+}
+
+#[test]
+fn long_authorization_is_401_on_installer_and_auth_routes_only() {
+    let long = [b'a'; 81];
+    for (method, path, body) in [
+        (&b"POST"[..], &b"/api/v1/installer/restart"[..], &b"{}"[..]),
+        (b"GET", b"/api/v1/installer/limits", b""),
+        (b"GET", b"/api/v1/installer/system", b""),
+        (b"POST", b"/api/v1/auth/logout", b"{}"),
+        (b"POST", b"/api/v1/auth/pin", b"{}"),
+        (b"POST", b"/api/v1/auth/login", br#"{"pin":"482916"}"#),
+    ] {
+        let mut r = req(method, path, body);
+        r.authorization = Some(&long);
+        assert_eq!(dispatch(&POLICY, &r).unwrap_err(), ApiError::Unauthorized);
+    }
+    // User routes drop the header unread: a pause is never refused because of it.
+    for (method, path, body) in [
+        (&b"POST"[..], &b"/api/v1/commands/pause"[..], &b"{}"[..]),
+        (b"POST", b"/api/v1/commands/mode", br#"{"mode":"off"}"#),
+        (b"GET", b"/api/v1/state", b""),
+        (b"GET", b"/api/v1/info", b""),
+    ] {
+        let mut r = req(method, path, body);
+        r.authorization = Some(&long);
+        assert!(dispatch(&POLICY, &r).is_ok());
+    }
+    let mut ws = req(b"GET", b"/api/v1/events", b"");
+    ws.websocket_upgrade = true;
+    ws.authorization = Some(&long);
+    assert!(dispatch(&POLICY, &ws).is_ok());
+}
+
+// ---- properties ----
+
+/// Independent oracle for the Host rule: case-fold, drop a numeric `:port`, then compare with
+/// the three accepted spellings of `POLICY`.
+fn host_oracle(host: &[u8]) -> bool {
+    let Ok(text) = core::str::from_utf8(host) else {
+        return false;
+    };
+    let text = text.to_ascii_lowercase();
+    let stripped = match text.rsplit_once(':') {
+        Some((h, port)) => {
+            let numeric = !port.is_empty()
+                && port.len() <= 5
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u32>().is_ok_and(|p| p <= 65535);
+            if !numeric {
+                return false;
+            }
+            h
+        }
+        None => text.as_str(),
+    };
+    matches!(
+        stripped,
+        "nova-a1b2c3" | "nova-a1b2c3.local" | "192.168.1.50"
+    )
+}
+
+fn host_strategy() -> impl Strategy<Value = Vec<u8>> {
+    let base = prop_oneof![
+        Just("nova-a1b2c3"),
+        Just("nova-a1b2c3.local"),
+        Just("192.168.1.50"),
+        Just("nova-a1b2c3."),
+        Just("nova-a1b2c3.local."),
+        Just("192.168.1.50."),
+        Just("192.168.1.51"),
+        Just("evil.example"),
+        Just("nova-a1b2c3.local.evil.example"),
+        Just("")
+    ];
+    let port = prop_oneof![
+        Just(""),
+        Just(":80"),
+        Just(":65535"),
+        Just(":65536"),
+        Just(":"),
+        Just(":x")
+    ];
+    prop_oneof![
+        (base, port, any::<u32>()).prop_map(|(b, p, flips)| {
+            let mut s = format!("{b}{p}").into_bytes();
+            for (i, c) in s.iter_mut().enumerate() {
+                if flips >> (i % 32) & 1 == 1 {
+                    *c = c.to_ascii_uppercase();
+                }
+            }
+            s
+        }),
+        proptest::collection::vec(any::<u8>(), 0..80),
+    ]
+}
+
+fn valid_host_strategy() -> impl Strategy<Value = Vec<u8>> {
+    (
+        prop_oneof![
+            Just("nova-a1b2c3"),
+            Just("nova-a1b2c3.local"),
+            Just("192.168.1.50")
+        ],
+        prop_oneof![Just(""), Just(":80"), Just(":65535")],
+        any::<u32>(),
+    )
+        .prop_map(|(b, p, flips)| {
+            let mut s = format!("{b}{p}").into_bytes();
+            for (i, c) in s.iter_mut().enumerate() {
+                if flips >> (i % 32) & 1 == 1 {
+                    *c = c.to_ascii_uppercase();
+                }
+            }
+            s
+        })
+}
+
+fn origin_oracle(origin: &[u8]) -> bool {
+    origin.strip_prefix(b"http://").is_some_and(host_oracle)
+}
+
+fn origin_strategy() -> impl Strategy<Value = Vec<u8>> {
+    prop_oneof![
+        host_strategy().prop_map(|h| [&b"http://"[..], &h].concat()),
+        host_strategy().prop_map(|h| [&b"https://"[..], &h].concat()),
+        Just(b"null".to_vec()),
+        proptest::collection::vec(any::<u8>(), 0..140),
+    ]
+}
+
+/// A valid request per route: (method, path, body).
+const VALID: &[(&str, &str, &str)] = &[
+    ("GET", "/api/v1/state", ""),
+    ("GET", "/api/v1/info", ""),
+    ("GET", "/api/v1/installer/limits", ""),
+    ("GET", "/api/v1/installer/system", ""),
+    ("POST", "/api/v1/commands/mode", r#"{"mode":"normal"}"#),
+    (
+        "POST",
+        "/api/v1/commands/permanent-limit",
+        r#"{"limit_ma":10000}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/commands/temporary-limit",
+        r#"{"limit_ma":10000,"duration_s":600}"#,
+    ),
+    ("POST", "/api/v1/commands/clear-temporary-limit", "{}"),
+    ("POST", "/api/v1/commands/pause", "{}"),
+    ("POST", "/api/v1/commands/resume", "{}"),
+    ("POST", "/api/v1/auth/login", r#"{"pin":"482916"}"#),
+    ("POST", "/api/v1/auth/logout", "{}"),
+    ("POST", "/api/v1/auth/pin", r#"{"new_pin":"482916"}"#),
+    (
+        "PUT",
+        "/api/v1/installer/limits",
+        r#"{"max_current_ma":16000}"#,
+    ),
+    (
+        "PUT",
+        "/api/v1/installer/system",
+        r#"{"nominal_voltage_mv":230000,"hostname":"nova","wifi_ssid":"x","sntp_server":""}"#,
+    ),
+    ("POST", "/api/v1/installer/restart", "{}"),
+    (
+        "POST",
+        "/api/v1/installer/factory-reset",
+        r#"{"confirm":"factory-reset","current_pin":"482916"}"#,
+    ),
+];
+
+fn is_known(path: &[u8], method: &[u8]) -> Option<Route> {
+    let path = path.split(|&b| b == b'?').next()?;
+    let (_, route, methods) = ROUTES.iter().find(|(p, _, _)| *p == path)?;
+    let method = Method::parse(method)?;
+    methods.contains(&method).then_some(*route)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(20_000))]
+
+    // Scenario "Arbitrary request": a status code without panic, whatever the bytes, and every
+    // outcome is a defined route or a D4 error.
+    #[test]
+    fn scenario_arbitrary_request(
+        method in prop_oneof![
+            Just(b"GET".to_vec()), Just(b"POST".to_vec()), Just(b"PUT".to_vec()),
+            proptest::collection::vec(any::<u8>(), 0..8)
+        ],
+        path in prop_oneof![
+            proptest::sample::select(ROUTES.to_vec()).prop_map(|(p, _, _)| p.to_vec()),
+            proptest::sample::select(ROUTES.to_vec())
+                .prop_map(|(p, _, _)| [p, b"?a=b"].concat()),
+            proptest::collection::vec(any::<u8>(), 0..100)
+        ],
+        host in proptest::option::weighted(0.95, host_strategy()),
+        origin in proptest::option::of(origin_strategy()),
+        content_type in proptest::option::of(prop_oneof![
+            Just(b"application/json".to_vec()),
+            Just(b"Application/JSON; charset=UTF-8".to_vec()),
+            proptest::collection::vec(any::<u8>(), 0..40)
+        ]),
+        authorization in proptest::option::of(proptest::collection::vec(any::<u8>(), 0..100)),
+        upgrade in any::<bool>(),
+        body in prop_oneof![
+            proptest::collection::vec(any::<u8>(), 0..1100),
+            proptest::collection::vec(any::<u8>(), 1020..1030),
+            "[ -~]{0,200}".prop_map(String::into_bytes),
+            proptest::sample::select(VALID.to_vec()).prop_map(|(_, _, b)| b.as_bytes().to_vec()),
+        ],
+    ) {
+        let r = Request {
+            method: &method,
+            path: &path,
+            host: host.as_deref(),
+            origin: origin.as_deref(),
+            content_type: content_type.as_deref(),
+            authorization: authorization.as_deref(),
+            websocket_upgrade: upgrade,
+            body: &body,
+        };
+        let outcome = dispatch(&POLICY, &r);
+
+        let guard_ok = host.as_deref().is_some_and(host_oracle)
+            && origin.as_deref().is_none_or(origin_oracle);
+        if !guard_ok {
+            prop_assert_eq!(outcome.unwrap_err(), ApiError::OriginRejected);
+            return Ok(());
+        }
+        let route = is_known(&path, &method);
+        if route.is_some() && body.len() > 1024 {
+            // 413 comes before the media type and access control, on every route.
+            prop_assert_eq!(outcome.unwrap_err(), ApiError::BodyTooLarge);
+            return Ok(());
+        }
+        match outcome {
+            Ok(call) => {
+                let route = route.expect("an Ok outcome is a known path and an allowed method");
+                prop_assert!(body.len() <= 1024);
+                if method != b"GET" {
+                    prop_assert!(guard::check_content_type(content_type.as_deref()).is_ok());
+                }
+                if route.access() != Access::User {
+                    prop_assert!(authorization.as_deref().is_none_or(|a| a.len() <= 80));
+                }
+                prop_assert_eq!(call.access(), route.access());
+            }
+            Err(e) => {
+                prop_assert!(matches!(e.status(), 400 | 401 | 404 | 405 | 413 | 415 | 422 | 426));
+                prop_assert!(!e.code().is_empty());
+                if route.is_none() {
+                    prop_assert!(matches!(e, ApiError::NotFound | ApiError::MethodNotAllowed));
+                }
+            }
+        }
+    }
+
+    // The success paths run too: a valid request for every route is accepted whatever the
+    // spelling of the Host, the query and the surrounding whitespace.
+    #[test]
+    fn valid_requests_are_routed(
+        idx in 0..VALID.len(),
+        host in valid_host_strategy(),
+        query in prop_oneof![Just(""), Just("?x=1"), Just("?")],
+        pad in "[ \t\r\n]{0,5}",
+    ) {
+        let (method, path, body) = VALID[idx];
+        let path = format!("{path}{query}");
+        let body = if body.is_empty() { String::new() } else { format!("{pad}{body}{pad}") };
+        let mut r = req(method.as_bytes(), path.as_bytes(), body.as_bytes());
+        r.host = Some(&host);
+        let call = dispatch(&POLICY, &r);
+        prop_assert!(call.is_ok(), "{method} {path}: {call:?}");
+    }
+
+    // Host rule: accepted implies the case-folded, port-stripped Host is a policy address, the
+    // hostname or hostname.local; refused otherwise.
+    #[test]
+    fn host_rule(host in host_strategy(), origin in proptest::option::of(origin_strategy())) {
+        let accepted = guard::check_host_origin(&POLICY, Some(&host), origin.as_deref()).is_ok();
+        let expected = host_oracle(&host) && origin.as_deref().is_none_or(origin_oracle);
+        prop_assert_eq!(accepted, expected);
+    }
+}
