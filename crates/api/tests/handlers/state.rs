@@ -1,0 +1,268 @@
+//! Task 3.2: the state and info documents (D5, D6), from a real `Charger`.
+use api::render::{self, STATE_BUF};
+use api::route::Call;
+use api::state::{info_doc, state_doc, StateContext};
+use config::clock::ClockStatus;
+use config::{PinStatus, Warnings};
+use evse_core::charger::{
+    ChargeStatus, ChargerState, Command, LinkStatus, Mode, PauseCause, PausedBy, UserSettings,
+    Value, MIN_OFF_MS,
+};
+use evse_core::charger::{ChargerConfig, TemporarySetting};
+use evse_core::constraints::{CapSource, ControllerTarget, Gate, Gates};
+
+use crate::charger_support::{config, normal, ChargerHarness};
+use crate::link_support::{FakeController, Override};
+use crate::samples::{exchange, request, route, sample, write, Exchange};
+
+fn context(installer_max_ma: u32) -> StateContext {
+    StateContext {
+        installer_max_ma,
+        clock: ClockStatus::Synced {
+            last_sync_age_s: 812,
+        },
+        clock_jumped: false,
+        pin_status: PinStatus::Claimed,
+        commissioned: true,
+        warnings: Warnings::default(),
+    }
+}
+
+/// `GET /api/v1/state` as the firmware glue serves it: route, read the state, render.
+fn get_state(h: &ChargerHarness, now_ms: u64, ctx: &StateContext, case: &str) -> Exchange {
+    let call = route(&request("GET", "/api/v1/state", "")).expect("routed");
+    assert!(matches!(call, Call::GetState));
+    let s = h.ch.state(now_ms);
+    let ex = exchange(|buf| render::json(200, &state_doc(&s, now_ms, ctx), buf));
+    sample("State", case, &ex);
+    ex
+}
+
+#[test]
+fn scenario_requested_effective_and_measured_current() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.pp_cable_a = Some(20);
+    ctl.ge_flags |= 0x0040; // PP auto-ampacity active: the cable caps at 20 A
+    ctl.state = 0x01;
+    ctl.awake_state = 0x03;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.advance(31_000);
+    h.ctl.state = 0x03;
+    let at = h.ctl.at_line();
+    h.inject(&at);
+    h.advance(10_000);
+    h.ctl.override_next("GG", Override::Ok("15800 230000"));
+    h.advance_until(5000, |h| h.ctl.pending_overrides() == 0);
+
+    let ex = get_state(&h, h.now, &context(32_000), "charging_user_limit");
+    assert_eq!(ex.status, 200);
+    let limits = r#""limits":{"permanent_ma":16000,"temporary":null,"user_limit_ma":16000,"installer_max_ma":32000,"permitted_ma":16000,"binding":"user"}"#;
+    assert!(ex.body.contains(limits), "{}", ex.body);
+    assert!(
+        ex.body
+            .contains(r#""current_ma":{"value":15800,"age_ms":0,"stale":false}"#),
+        "{}",
+        ex.body
+    );
+    assert!(ex
+        .body
+        .contains(r#""requested":{"kind":"run","current_ma":16000}"#));
+
+    // The same reading, one second and a bit later, is older by exactly that much.
+    let later = get_state(
+        &h,
+        h.now + 1200,
+        &context(32_000),
+        "charging_user_limit_later",
+    );
+    assert!(
+        later
+            .body
+            .contains(r#""current_ma":{"value":15800,"age_ms":1200,"stale":false}"#),
+        "{}",
+        later.body
+    );
+}
+
+#[test]
+fn scenario_never_observed_measurement() {
+    // No frame was ever exchanged: no reading of any kind exists yet.
+    let h = ChargerHarness::new(config(), normal(16_000), FakeController::idle_v9());
+    let ex = get_state(&h, 0, &context(32_000), "never_observed");
+    assert!(ex.body.contains(r#""voltage_mv":null"#), "{}", ex.body);
+    assert!(ex.body.contains(r#""session_energy_wh":null"#));
+    assert!(ex
+        .body
+        .contains(r#""status":{"kind":"unknown","paused_by":null,"fault_state":null}"#));
+}
+
+#[test]
+fn scenario_version_reported() {
+    let doc = info_doc(
+        "0.1.0",
+        "2026-12-08.g1a2b3c4",
+        [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
+        "nova-a1b2c3",
+    );
+    let call = route(&request("GET", "/api/v1/info", "")).expect("routed");
+    assert!(matches!(call, Call::GetInfo));
+    let ex = exchange(|buf| render::json(200, &doc, buf));
+    write("Info", "version_reported", &ex);
+    assert_eq!(
+        ex.body,
+        r#"{"api_version":"1.0","firmware_version":"0.1.0","build":"2026-12-08.g1a2b3c4","device_id":"24a1b2a1b2c3","hostname":"nova-a1b2c3"}"#
+    );
+    assert!(api::state::API_VERSION.starts_with("1."));
+}
+
+#[test]
+fn mode_off_and_the_minimum_off_time_show_in_the_state() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.advance(60_000);
+    let from = h.sent.len();
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    let t0 = h.sent[h.index_of(from, "FS").expect("`$FS`")].at_ms;
+    h.advance(t0 + 10_000 - h.now);
+    let off = get_state(&h, h.now, &context(32_000), "mode_off");
+    assert!(off.body.contains(r#""mode":"off""#), "{}", off.body);
+    assert!(off
+        .body
+        .contains(r#""kind":"paused","paused_by":"mode_off""#));
+    assert!(off.body.contains(r#""closed_gates":["mode_off"]"#));
+    assert!(off
+        .body
+        .contains(r#""requested":{"kind":"pause","current_ma":null}"#));
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    assert_eq!(h.ch.state(h.now).resume_at_ms, Some(t0 + MIN_OFF_MS));
+    let waiting = get_state(&h, h.now, &context(32_000), "resume_countdown");
+    assert!(
+        waiting.body.contains(r#""resume_in_ms":50000"#),
+        "{}",
+        waiting.body
+    );
+}
+
+fn value<T>(value: T, observed_at_ms: u64) -> Value<T> {
+    Value {
+        value,
+        observed_at_ms,
+        stale: true,
+    }
+}
+
+fn full_state() -> ChargerState {
+    let mut closed = Gates::NONE;
+    for gate in Gate::ALL {
+        closed.insert(gate);
+    }
+    ChargerState {
+        seq: u32::MAX,
+        link: LinkStatus::Unsupported,
+        status: ChargeStatus::Paused {
+            by: PausedBy::Nova(PauseCause::UserPause),
+        },
+        settings: UserSettings {
+            mode: Mode::Normal,
+            permanent_ma: 80_000,
+            temporary: Some(TemporarySetting {
+                limit_ma: 80_000,
+                set_at_unix_s: u64::MAX,
+                until_unix_s: u64::MAX,
+            }),
+        },
+        settings_rev: u32::MAX,
+        user_limit_ma: 80_000,
+        permitted_ma: u32::MAX,
+        binding: CapSource::ControllerMax,
+        closed,
+        requested: ControllerTarget::Run { current_a: 255 },
+        controller_capacity_ma: Some(value(u32::MAX, 0)),
+        measured_current_ma: Some(value(i32::MIN, 0)),
+        voltage_mv: Some(value(i32::MIN, 0)),
+        session_energy_wh: Some(value(u32::MAX, 0)),
+        temperature_dc: Some(value(i16::MIN, 0)),
+        resume_at_ms: Some(u64::MAX),
+        button_owned: true,
+        events_dropped: u32::MAX,
+    }
+}
+
+#[test]
+fn the_worst_case_state_serialises_within_1536_bytes() {
+    let ctx = StateContext {
+        installer_max_ma: u32::MAX,
+        clock: ClockStatus::Synced {
+            last_sync_age_s: u32::MAX,
+        },
+        clock_jumped: true,
+        pin_status: PinStatus::RecoveryRequired,
+        commissioned: true,
+        warnings: Warnings {
+            installer_unreadable: true,
+            user_settings_lost: true,
+            system_unreadable: true,
+            extra_host_names_dropped: true,
+            settings_not_saved: true,
+            installer_not_saved: true,
+            reset_stalled: true,
+        },
+    };
+    let s = full_state();
+    // Observations at 0 and a resume at u64::MAX: `now` near 10^19 makes every age and the
+    // countdown 19 or 20 digits wide.
+    let now_ms = 10_000_000_000_000_000_000;
+    let mut buf = [0u8; STATE_BUF];
+    let reply = render::json(200, &state_doc(&s, now_ms, &ctx), &mut buf).expect("fits");
+    assert!(reply.len <= 1536, "{} bytes", reply.len);
+    let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
+    for gate in ["mode_off", "below_minimum", "installer_config_invalid"] {
+        assert!(body.contains(gate));
+    }
+    assert!(body.contains("reset_stalled") && body.contains("clock_jump"));
+    // A buffer one byte short is an error, never a truncated document.
+    let mut short = vec![0u8; reply.len - 1];
+    assert!(render::json(200, &state_doc(&s, now_ms, &ctx), &mut short).is_err());
+}
+
+#[test]
+fn clock_pin_and_warnings_follow_the_config_layer() {
+    let h = ChargerHarness::new(
+        ChargerConfig::new(0),
+        normal(6000),
+        FakeController::idle_v9(),
+    );
+    let ctx = StateContext {
+        installer_max_ma: 0,
+        clock: ClockStatus::Unset,
+        clock_jumped: false,
+        pin_status: PinStatus::Unclaimed,
+        commissioned: false,
+        warnings: Warnings::default(),
+    };
+    let fresh = get_state(&h, 0, &ctx, "fresh_unit");
+    assert!(fresh
+        .body
+        .contains(r#""clock":{"state":"unset","last_sync_age_s":null}"#));
+    assert!(fresh
+        .body
+        .contains(r#""installer":{"pin_status":"unclaimed","commissioned":false}"#));
+    assert!(fresh.body.ends_with(r#""warnings":[]}"#), "{}", fresh.body);
+
+    let unsaved = StateContext {
+        warnings: Warnings {
+            installer_not_saved: true,
+            ..Warnings::default()
+        },
+        clock_jumped: true,
+        ..ctx
+    };
+    let ex = get_state(&h, 0, &unsaved, "unsaved_decrease");
+    assert!(
+        ex.body
+            .ends_with(r#""warnings":["installer_config_not_saved","clock_jump"]}"#),
+        "{}",
+        ex.body
+    );
+}

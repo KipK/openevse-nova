@@ -1,6 +1,9 @@
 //! Errors the guard, the router and the installer authorization produce (design D4). Errors
 //! that come from the charger are added by task 3.1. No variant carries a secret.
 
+use evse_core::charger::Rejected;
+use evse_core::constraints::Gates;
+
 use crate::lockout::Refused;
 
 /// A refused request: an HTTP status and a snake_case code, no human message.
@@ -43,6 +46,28 @@ pub enum ApiError {
     Busy,
     /// 503: the storage write failed; nothing changed.
     StorageError,
+    /// 422: a current limit outside 6000 mA ..= the installer maximum.
+    LimitOutOfRange { min_ma: u32, max_ma: u32 },
+    /// 422: a temporary-limit duration outside its range.
+    DurationOutOfRange { min_s: u32, max_s: u32 },
+    /// 409: a temporary limit needs the wall clock.
+    ClockNotSet,
+    /// 409: mode Off.
+    ModeOff,
+    /// 409: these gates are closed.
+    GateClosed(Gates),
+    /// 409: the controller was disabled by someone else.
+    ControllerDisabled,
+    /// 409: a resume inside the minimum off time.
+    TooSoon { retry_after_s: u32 },
+    /// 504: queued, no reply within 1000 ms; the client must re-read the state.
+    OutcomeUnknown,
+    /// 504: installer maximum stored, charger not yet confirmed.
+    StoredApplyPending,
+    /// 503: factory-reset pause not confirmed; nothing erased.
+    PauseNotConfirmed,
+    /// 503: three WebSocket clients already connected.
+    TooManyClients,
 }
 
 impl ApiError {
@@ -56,10 +81,19 @@ impl ApiError {
             Self::BodyTooLarge => 413,
             Self::UnsupportedMediaType => 415,
             Self::InvalidField { .. } => 422,
-            Self::PinNotSet | Self::PinAlreadySet | Self::RecoveryRequired => 409,
+            Self::PinNotSet
+            | Self::PinAlreadySet
+            | Self::RecoveryRequired
+            | Self::ClockNotSet
+            | Self::ModeOff
+            | Self::GateClosed(_)
+            | Self::ControllerDisabled
+            | Self::TooSoon { .. } => 409,
+            Self::LimitOutOfRange { .. } | Self::DurationOutOfRange { .. } => 422,
+            Self::OutcomeUnknown | Self::StoredApplyPending => 504,
             Self::UpgradeRequired => 426,
             Self::LockedOut { .. } => 429,
-            Self::Busy | Self::StorageError => 503,
+            Self::Busy | Self::StorageError | Self::PauseNotConfirmed | Self::TooManyClients => 503,
         }
     }
 
@@ -81,6 +115,17 @@ impl ApiError {
             Self::LockedOut { .. } => "locked_out",
             Self::Busy => "busy",
             Self::StorageError => "storage_error",
+            Self::LimitOutOfRange { .. } => "limit_out_of_range",
+            Self::DurationOutOfRange { .. } => "duration_out_of_range",
+            Self::ClockNotSet => "clock_not_set",
+            Self::ModeOff => "mode_off",
+            Self::GateClosed(_) => "gate_closed",
+            Self::ControllerDisabled => "controller_disabled",
+            Self::TooSoon { .. } => "too_soon",
+            Self::OutcomeUnknown => "outcome_unknown",
+            Self::StoredApplyPending => "stored_apply_pending",
+            Self::PauseNotConfirmed => "pause_not_confirmed",
+            Self::TooManyClients => "too_many_clients",
         }
     }
 
@@ -100,6 +145,25 @@ impl From<Refused> for ApiError {
         match r {
             Refused::Locked { retry_after_s } => Self::LockedOut { retry_after_s },
             Refused::Busy => Self::LockedOut { retry_after_s: 1 },
+        }
+    }
+}
+
+/// The charger's refusal, one to one (design D4): nothing was changed.
+impl From<Rejected> for ApiError {
+    fn from(r: Rejected) -> Self {
+        match r {
+            Rejected::LimitOutOfRange { min_ma, max_ma } => {
+                Self::LimitOutOfRange { min_ma, max_ma }
+            }
+            Rejected::DurationOutOfRange { min_s, max_s } => {
+                Self::DurationOutOfRange { min_s, max_s }
+            }
+            Rejected::ClockNotSet => Self::ClockNotSet,
+            Rejected::ModeOff => Self::ModeOff,
+            Rejected::GateClosed(gates) => Self::GateClosed(gates),
+            Rejected::ControllerDisabled => Self::ControllerDisabled,
+            Rejected::TooSoon { retry_after_s } => Self::TooSoon { retry_after_s },
         }
     }
 }

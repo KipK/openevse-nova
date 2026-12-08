@@ -1,0 +1,12 @@
+//! Handler scenarios of `m1-api-v1` group 3 (commands, state, contract), L1. The real `Charger`
+//! is driven by the fake controller of the `rapi` and `evse-core` test suites, included here
+//! rather than duplicated.
+#[path = "../../../evse-core/tests/charger_support/mod.rs"]
+mod charger_support;
+#[path = "../../../rapi/tests/link_support/mod.rs"]
+mod link_support;
+
+mod commands;
+mod contract;
+mod samples;
+mod state;

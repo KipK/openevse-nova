@@ -14,7 +14,7 @@ use serde::{de::Error as _, Deserialize, Deserializer};
 #[serde(deny_unknown_fields)]
 pub struct Empty {}
 
-/// Persistent mode. TODO(3.1): map to the `evse-core` mode type.
+/// Persistent mode; `command::command_of` maps it to the `evse-core` mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {

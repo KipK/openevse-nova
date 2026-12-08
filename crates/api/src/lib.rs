@@ -6,11 +6,14 @@
 extern crate std;
 
 pub mod auth;
+pub mod command;
 pub mod dto;
 pub mod error;
 pub mod guard;
 pub mod installer_auth;
 pub mod lockout;
 pub mod pin;
+pub mod render;
 pub mod route;
 pub mod session;
+pub mod state;

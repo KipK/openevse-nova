@@ -1,0 +1,172 @@
+//! Status and JSON body of a response (design D2, D4), written into a caller-owned buffer so
+//! the crate needs no allocator. Domain types are converted to wire types here and in
+//! [`crate::state`]; they stay serde-free.
+
+use evse_core::constraints::Gate;
+use heapless::Vec;
+use serde::Serialize;
+
+use crate::error::ApiError;
+
+/// The buffer was too small for the document. Every document has a fixed worst case that a
+/// test keeps under its buffer, so this signals a sizing bug, not an input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BufferFull;
+
+/// A rendered response: the body is `buf[..len]` of the buffer it was rendered into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reply {
+    pub status: u16,
+    pub len: usize,
+    /// Value of the `Retry-After` header (429 only).
+    pub retry_after_s: Option<u32>,
+}
+
+/// Buffer sizes of the documents (design D2).
+pub const STATE_BUF: usize = 1536;
+pub const ERROR_BUF: usize = 192;
+
+pub fn json<T: Serialize>(status: u16, value: &T, buf: &mut [u8]) -> Result<Reply, BufferFull> {
+    let len = serde_json_core::to_slice(value, buf).map_err(|_| BufferFull)?;
+    Ok(Reply {
+        status,
+        len,
+        retry_after_s: None,
+    })
+}
+
+/// Wire name of a gate, as in the contract's `Gate` enum.
+pub const fn gate_name(gate: Gate) -> &'static str {
+    match gate {
+        Gate::ModeOff => "mode_off",
+        Gate::ControllerFault => "controller_fault",
+        Gate::HeartbeatUnavailable => "heartbeat_unavailable",
+        Gate::UnsupportedController => "unsupported_controller",
+        Gate::InstallerConfigInvalid => "installer_config_invalid",
+        Gate::BelowMinimum => "below_minimum",
+    }
+}
+
+#[derive(Serialize)]
+struct Envelope {
+    error: Detail,
+}
+
+/// `code` plus the parameters of the variant; the rest are absent from the JSON.
+#[derive(Serialize)]
+struct Detail {
+    code: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    field: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_ma: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_ma: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_s: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_s: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after_s: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gates: Option<Vec<&'static str, 6>>,
+}
+
+impl Detail {
+    fn new(code: &'static str) -> Self {
+        Detail {
+            code,
+            field: None,
+            min: None,
+            max: None,
+            min_ma: None,
+            max_ma: None,
+            min_s: None,
+            max_s: None,
+            retry_after_s: None,
+            gates: None,
+        }
+    }
+}
+
+fn detail(e: ApiError) -> Detail {
+    let mut d = Detail::new(e.code());
+    match e {
+        ApiError::InvalidField { field, min, max } => {
+            d.field = Some(field);
+            d.min = min;
+            d.max = max;
+        }
+        ApiError::LimitOutOfRange { min_ma, max_ma } => {
+            d.min_ma = Some(min_ma);
+            d.max_ma = Some(max_ma);
+        }
+        ApiError::DurationOutOfRange { min_s, max_s } => {
+            d.min_s = Some(min_s);
+            d.max_s = Some(max_s);
+        }
+        ApiError::LockedOut { retry_after_s } | ApiError::TooSoon { retry_after_s } => {
+            d.retry_after_s = Some(retry_after_s);
+        }
+        ApiError::GateClosed(gates) => {
+            let mut names = Vec::new();
+            for gate in gates.iter() {
+                // Cannot fail: six gates exist and the vector holds six.
+                let _ = names.push(gate_name(gate));
+            }
+            d.gates = Some(names);
+        }
+        _ => {}
+    }
+    d
+}
+
+/// The D4 error envelope `{"error": {"code": …}}` with the status of `e`.
+pub fn error(e: ApiError, buf: &mut [u8]) -> Result<Reply, BufferFull> {
+    let envelope = Envelope { error: detail(e) };
+    let mut reply = json(e.status(), &envelope, buf)?;
+    reply.retry_after_s = e.retry_after_s();
+    Ok(reply)
+}
+
+/// `{}`: the 200 of logout and PIN, the 202 of restart and factory reset.
+#[derive(Serialize)]
+pub struct EmptyDoc {}
+
+/// `{"restart_required": true}`: the 200 of a system PUT.
+#[derive(Serialize)]
+pub struct RestartRequired {
+    pub restart_required: bool,
+}
+
+/// 200 of a login.
+#[derive(Serialize)]
+pub struct LoginResult<'a> {
+    pub token: &'a str,
+    pub idle_timeout_s: u32,
+    pub expires_in_s: u32,
+}
+
+/// Body of `GET` and `PUT /installer/limits`.
+#[derive(Serialize)]
+pub struct InstallerLimitsDoc {
+    pub max_current_ma: Option<u32>,
+    pub saved: bool,
+    pub apply_pending: bool,
+}
+
+/// Body of `GET /installer/system`; secrets are reported only as set or not.
+#[derive(Serialize)]
+pub struct InstallerSystemDoc<'a> {
+    pub nominal_voltage_mv: u32,
+    pub hostname: &'a str,
+    pub extra_host_names: &'a [&'a str],
+    pub dhcp_domain: Option<&'a str>,
+    pub wifi_ssid: &'a str,
+    pub wifi_psk_set: bool,
+    pub sntp_server: &'a str,
+}

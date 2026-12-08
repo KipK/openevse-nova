@@ -137,7 +137,7 @@ pub struct FactoryReset {
 
 /// A routed request. User routes carry their parsed payload; every other route that has a body
 /// carries it [`Gated`]. Charger commands carry plain API-level values;
-/// TODO(3.1): map them to `evse-core` commands.
+/// `command::command_of` maps them to `evse-core` commands.
 #[derive(Debug)]
 pub enum Call<'a> {
     GetState,

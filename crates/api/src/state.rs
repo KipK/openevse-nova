@@ -1,0 +1,281 @@
+//! `GET /api/v1/state` and `GET /api/v1/info` documents (design D5, D6). Monotonic times become
+//! `age_ms` / `resume_in_ms` against the `now_ms` the state was read at; a reading never
+//! observed is `null`. Wire types here, domain types untouched.
+
+use config::clock::ClockStatus;
+use config::{PinStatus, Warnings};
+use evse_core::charger::{
+    ChargeStatus, ChargerState, LinkStatus, Mode, PauseCause, PausedBy, Value,
+};
+use evse_core::constraints::{CapSource, ControllerTarget};
+use heapless::{String, Vec};
+use serde::Serialize;
+
+use crate::render::gate_name;
+
+/// `info.api_version`: `1.<minor>`, additive within v1 (design D5).
+pub const API_VERSION: &str = "1.0";
+
+/// What the state document takes besides the charger's own state: the config layer's view.
+#[derive(Debug, Clone, Copy)]
+pub struct StateContext {
+    /// The installer maximum in force (the charger's configuration; 0 before commissioning).
+    pub installer_max_ma: u32,
+    pub clock: ClockStatus,
+    /// `jump_count() > 0` of the clock, not `jump_warning()`, which clears on the next sample
+    /// (design D6).
+    pub clock_jumped: bool,
+    pub pin_status: PinStatus,
+    /// An installer record is present.
+    pub commissioned: bool,
+    pub warnings: Warnings,
+}
+
+#[derive(Serialize)]
+pub struct StateDoc {
+    seq: u32,
+    link: &'static str,
+    status: StatusDoc,
+    mode: &'static str,
+    limits: LimitsDoc,
+    settings_rev: u32,
+    closed_gates: Vec<&'static str, 6>,
+    requested: RequestedDoc,
+    measurements: MeasurementsDoc,
+    resume_in_ms: Option<u64>,
+    button_owned: bool,
+    events_dropped: u32,
+    clock: ClockDoc,
+    installer: InstallerDoc,
+    warnings: Vec<&'static str, 8>,
+}
+
+#[derive(Serialize)]
+struct StatusDoc {
+    kind: &'static str,
+    paused_by: Option<&'static str>,
+    fault_state: Option<u8>,
+}
+
+#[derive(Serialize)]
+struct LimitsDoc {
+    permanent_ma: u32,
+    temporary: Option<TemporaryDoc>,
+    user_limit_ma: u32,
+    installer_max_ma: u32,
+    permitted_ma: u32,
+    binding: &'static str,
+}
+
+#[derive(Serialize)]
+struct TemporaryDoc {
+    limit_ma: u32,
+    until_unix_s: u64,
+}
+
+#[derive(Serialize)]
+struct RequestedDoc {
+    kind: &'static str,
+    current_ma: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct MeasurementDoc {
+    value: i64,
+    age_ms: u64,
+    stale: bool,
+}
+
+#[derive(Serialize)]
+struct MeasurementsDoc {
+    current_ma: Option<MeasurementDoc>,
+    voltage_mv: Option<MeasurementDoc>,
+    session_energy_wh: Option<MeasurementDoc>,
+    temperature_ddegc: Option<MeasurementDoc>,
+    controller_capacity_ma: Option<MeasurementDoc>,
+}
+
+#[derive(Serialize)]
+struct ClockDoc {
+    state: &'static str,
+    last_sync_age_s: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct InstallerDoc {
+    pin_status: &'static str,
+    commissioned: bool,
+}
+
+fn measurement<T: Into<i64> + Copy>(v: Option<Value<T>>, now_ms: u64) -> Option<MeasurementDoc> {
+    v.map(|v| MeasurementDoc {
+        value: v.value.into(),
+        age_ms: now_ms.saturating_sub(v.observed_at_ms),
+        stale: v.stale,
+    })
+}
+
+fn status(s: ChargeStatus) -> StatusDoc {
+    let (kind, paused_by, fault_state) = match s {
+        ChargeStatus::Unknown => ("unknown", None, None),
+        ChargeStatus::Disconnected => ("disconnected", None, None),
+        ChargeStatus::Connected => ("connected", None, None),
+        ChargeStatus::Charging => ("charging", None, None),
+        ChargeStatus::Paused { by } => ("paused", Some(paused_by(by)), None),
+        ChargeStatus::Disabled => ("disabled", None, None),
+        ChargeStatus::Fault { state } => ("fault", None, Some(state)),
+    };
+    StatusDoc {
+        kind,
+        paused_by,
+        fault_state,
+    }
+}
+
+/// The contract names four causes. Holding for the minimum off time and a resume waiting for
+/// the controller's answer are Nova holding the relay open until a condition passes, like a
+/// closed gate; `resume_in_ms` carries the countdown.
+fn paused_by(by: PausedBy) -> &'static str {
+    match by {
+        PausedBy::External => "external",
+        PausedBy::Nova(PauseCause::ModeOff) => "mode_off",
+        PausedBy::Nova(PauseCause::UserPause) => "user_pause",
+        PausedBy::Nova(PauseCause::Gate | PauseCause::MinOffTime | PauseCause::Resuming) => "gate",
+    }
+}
+
+const fn cap_name(c: CapSource) -> &'static str {
+    match c {
+        CapSource::CommsLoss => "comms_loss",
+        CapSource::Cable => "cable",
+        CapSource::ControllerMax => "controller_max",
+        CapSource::Installer => "installer",
+        CapSource::User => "user",
+    }
+}
+
+fn warning_names(w: &Warnings, clock_jumped: bool) -> Vec<&'static str, 8> {
+    let mut out = Vec::new();
+    let flags = [
+        (w.installer_unreadable, "installer_config_unreadable"),
+        (w.installer_not_saved, "installer_config_not_saved"),
+        (w.user_settings_lost, "user_settings_lost"),
+        (w.settings_not_saved, "settings_not_saved"),
+        (w.system_unreadable, "system_config_unreadable"),
+        (w.extra_host_names_dropped, "extra_host_names_dropped"),
+        (clock_jumped, "clock_jump"),
+        (w.reset_stalled, "reset_stalled"),
+    ];
+    for (on, name) in flags {
+        if on {
+            // Cannot fail: eight flags, capacity eight.
+            let _ = out.push(name);
+        }
+    }
+    out
+}
+
+/// The state document of `s`, which `Charger::state(now_ms)` computed at `now_ms`.
+pub fn state_doc(s: &ChargerState, now_ms: u64, ctx: &StateContext) -> StateDoc {
+    let mut closed_gates = Vec::new();
+    for gate in s.closed.iter() {
+        // Cannot fail: six gates exist and the vector holds six.
+        let _ = closed_gates.push(gate_name(gate));
+    }
+    let (requested_kind, requested_ma) = match s.requested {
+        ControllerTarget::Run { current_a } => ("run", Some(u32::from(current_a) * 1000)),
+        ControllerTarget::Pause => ("pause", None),
+    };
+    let (clock_state, last_sync_age_s) = match ctx.clock {
+        ClockStatus::Unset => ("unset", None),
+        ClockStatus::Synced { last_sync_age_s } => ("synced", Some(last_sync_age_s)),
+    };
+    StateDoc {
+        seq: s.seq,
+        link: match s.link {
+            LinkStatus::Syncing => "syncing",
+            LinkStatus::Up => "up",
+            LinkStatus::Down => "down",
+            LinkStatus::Unsupported => "unsupported",
+        },
+        status: status(s.status),
+        mode: match s.settings.mode {
+            Mode::Normal => "normal",
+            Mode::Off => "off",
+        },
+        limits: LimitsDoc {
+            permanent_ma: s.settings.permanent_ma,
+            temporary: s.settings.temporary.map(|t| TemporaryDoc {
+                limit_ma: t.limit_ma,
+                until_unix_s: t.until_unix_s,
+            }),
+            user_limit_ma: s.user_limit_ma,
+            installer_max_ma: ctx.installer_max_ma,
+            permitted_ma: s.permitted_ma,
+            binding: cap_name(s.binding),
+        },
+        settings_rev: s.settings_rev,
+        closed_gates,
+        requested: RequestedDoc {
+            kind: requested_kind,
+            current_ma: requested_ma,
+        },
+        measurements: MeasurementsDoc {
+            current_ma: measurement(s.measured_current_ma, now_ms),
+            voltage_mv: measurement(s.voltage_mv, now_ms),
+            session_energy_wh: measurement(s.session_energy_wh, now_ms),
+            temperature_ddegc: measurement(s.temperature_dc, now_ms),
+            controller_capacity_ma: measurement(s.controller_capacity_ma, now_ms),
+        },
+        resume_in_ms: s.resume_at_ms.map(|t| t.saturating_sub(now_ms)),
+        button_owned: s.button_owned,
+        events_dropped: s.events_dropped,
+        clock: ClockDoc {
+            state: clock_state,
+            last_sync_age_s,
+        },
+        installer: InstallerDoc {
+            pin_status: match ctx.pin_status {
+                PinStatus::Unclaimed => "unclaimed",
+                PinStatus::Claimed => "claimed",
+                PinStatus::RecoveryRequired => "recovery_required",
+            },
+            commissioned: ctx.commissioned,
+        },
+        warnings: warning_names(&ctx.warnings, ctx.clock_jumped),
+    }
+}
+
+/// `GET /api/v1/info`.
+#[derive(Serialize)]
+pub struct InfoDoc<'a> {
+    api_version: &'static str,
+    firmware_version: &'a str,
+    build: &'a str,
+    device_id: String<12>,
+    hostname: &'a str,
+}
+
+/// `mac` is the factory MAC, shown as 12 lowercase hex digits (design D3).
+pub fn info_doc<'a>(
+    firmware_version: &'a str,
+    build: &'a str,
+    mac: [u8; 6],
+    hostname: &'a str,
+) -> InfoDoc<'a> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut device_id = String::new();
+    for byte in mac {
+        for nibble in [byte >> 4, byte & 0xf] {
+            // Cannot fail: six bytes give twelve digits, the capacity.
+            let _ = device_id.push(char::from(HEX[usize::from(nibble)]));
+        }
+    }
+    InfoDoc {
+        api_version: API_VERSION,
+        firmware_version,
+        build,
+        device_id,
+        hostname,
+    }
+}

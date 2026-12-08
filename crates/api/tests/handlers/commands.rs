@@ -1,0 +1,263 @@
+//! Task 3.1: command mapping and the D4 render, against a real `Charger` driven by the fake
+//! controller. The request goes through the guard and the router, the command through the
+//! harness (which checks every frame against its oracles), the outcome through the renderer.
+use api::command::{command_of, render_outcome, Outcome};
+use evse_core::charger::{Accepted, Command, Mode};
+
+use crate::charger_support::{by_nova, ChargerHarness};
+use crate::link_support::FakeController;
+use crate::samples::{exchange, request, route, sample, Exchange};
+use evse_core::charger::PauseCause;
+
+/// Charging at 16 A with `$AT` reports, past Nova's start window (D11).
+pub fn charging(limit_ma: u32) -> ChargerHarness {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    let mut h = ChargerHarness::started(ctl, limit_ma);
+    h.advance(60_000);
+    h
+}
+
+/// POST `body` to a command route: guard, router, charger, renderer. `case` names the sample.
+pub fn post(h: &mut ChargerHarness, path: &str, body: &str, case: &str) -> Exchange {
+    let ex = match route(&request("POST", path, body)) {
+        Err(refused) => refused,
+        Ok(call) => {
+            let cmd = command_of(&call).expect("a command route");
+            let reply = h.command(cmd).map(|settings_rev| Accepted { settings_rev });
+            exchange(|buf| render_outcome(Outcome::Replied(reply), buf))
+        }
+    };
+    sample("CommandAccepted", case, &ex);
+    ex
+}
+
+fn accepted_body(settings_rev: u32) -> String {
+    format!("{{\"settings_rev\":{settings_rev}}}")
+}
+
+#[test]
+fn scenario_user_lowers_the_limit_during_a_charge() {
+    let mut h = charging(16_000);
+    let rev_before = h.ch.state(h.now).settings_rev;
+    let from = h.sent.len();
+    let ex = post(
+        &mut h,
+        "/api/v1/commands/permanent-limit",
+        r#"{"limit_ma": 10000}"#,
+        "permanent_limit_lowered",
+    );
+    let rev = h.ch.state(h.now).settings_rev;
+    assert_eq!(ex.status, 200);
+    assert_ne!(rev, rev_before, "the command changed the settings");
+    assert_eq!(ex.body, accepted_body(rev));
+    h.advance(2000);
+    assert_eq!(h.control_frames_from(from).first(), Some(&"SC 10 V"));
+    assert_eq!(h.ctl.capacity_a, 10);
+}
+
+#[test]
+fn scenario_mode_off() {
+    let mut h = charging(16_000);
+    let ex = post(
+        &mut h,
+        "/api/v1/commands/mode",
+        r#"{"mode": "off"}"#,
+        "mode_off",
+    );
+    assert_eq!(ex.status, 200);
+    h.advance(5000);
+    let s = h.ch.state(h.now);
+    assert_eq!(s.settings.mode, Mode::Off);
+    assert_eq!(s.status, by_nova(PauseCause::ModeOff));
+    assert_eq!(ex.body, accepted_body(s.settings_rev));
+    let back = post(
+        &mut h,
+        "/api/v1/commands/mode",
+        r#"{"mode": "normal"}"#,
+        "mode_normal",
+    );
+    assert_eq!(back.status, 200);
+}
+
+#[test]
+fn scenario_limit_above_the_installer_maximum() {
+    let mut h = charging(16_000);
+    let rev = h.ch.state(h.now).settings_rev;
+    let ex = post(
+        &mut h,
+        "/api/v1/commands/permanent-limit",
+        r#"{"limit_ma": 40000}"#,
+        "limit_out_of_range",
+    );
+    assert_eq!(ex.status, 422);
+    assert_eq!(
+        ex.body,
+        r#"{"error":{"code":"limit_out_of_range","min_ma":6000,"max_ma":32000}}"#
+    );
+    let s = h.ch.state(h.now);
+    assert_eq!(s.settings_rev, rev, "nothing applied");
+    assert_eq!(s.settings.permanent_ma, 16_000);
+}
+
+#[test]
+fn duration_outside_its_range_is_422_with_the_bounds() {
+    let mut h = charging(16_000);
+    h.set_wall_clock(1_798_758_000);
+    let ex = post(
+        &mut h,
+        "/api/v1/commands/temporary-limit",
+        r#"{"limit_ma": 10000, "duration_s": 30}"#,
+        "duration_out_of_range",
+    );
+    assert_eq!(ex.status, 422);
+    assert_eq!(
+        ex.body,
+        r#"{"error":{"code":"duration_out_of_range","min_s":60,"max_s":86400}}"#
+    );
+}
+
+#[test]
+fn scenario_temporary_limit_without_a_clock() {
+    let mut h = charging(32_000);
+    let ex = post(
+        &mut h,
+        "/api/v1/commands/temporary-limit",
+        r#"{"limit_ma": 10000, "duration_s": 3600}"#,
+        "clock_not_set",
+    );
+    assert_eq!(ex.status, 409);
+    assert_eq!(ex.body, r#"{"error":{"code":"clock_not_set"}}"#);
+    assert_eq!(h.ch.state(h.now).settings.temporary, None);
+    // With a plausible clock the same body is accepted, so the refusal was the clock's.
+    h.set_wall_clock(1_798_758_000);
+    let ok = post(
+        &mut h,
+        "/api/v1/commands/temporary-limit",
+        r#"{"limit_ma": 10000, "duration_s": 3600}"#,
+        "temporary_limit",
+    );
+    assert_eq!(ok.status, 200);
+    let cleared = post(
+        &mut h,
+        "/api/v1/commands/clear-temporary-limit",
+        "{}",
+        "clear_temporary_limit",
+    );
+    assert_eq!(cleared.status, 200);
+}
+
+#[test]
+fn scenario_resume_with_a_closed_gate() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.heartbeat_supported = false;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.advance(60_000);
+    let from = h.sent.len();
+    let ex = post(&mut h, "/api/v1/commands/resume", "{}", "gate_closed");
+    assert_eq!(ex.status, 409);
+    assert_eq!(
+        ex.body,
+        r#"{"error":{"code":"gate_closed","gates":["heartbeat_unavailable"]}}"#
+    );
+    h.advance(5000);
+    assert!(h.control_frames_from(from).is_empty(), "no `$FE`");
+}
+
+#[test]
+fn scenario_resume_too_soon_after_a_pause() {
+    let mut h = charging(16_000);
+    let from = h.sent.len();
+    let paused = post(&mut h, "/api/v1/commands/pause", "{}", "pause");
+    assert_eq!(paused.status, 200);
+    let fs = h.index_of(from, "FS").expect("the pause sends `$FS`");
+    let t0 = h.sent[fs].at_ms;
+    h.advance(t0 + 10_000 - h.now);
+    let ex = post(&mut h, "/api/v1/commands/resume", "{}", "too_soon");
+    assert_eq!(ex.status, 409);
+    assert_eq!(
+        ex.body,
+        r#"{"error":{"code":"too_soon","retry_after_s":50}}"#
+    );
+    h.advance(40_000);
+    assert_eq!(
+        h.count(from, "FE"),
+        0,
+        "no `$FE` before the minimum off time"
+    );
+}
+
+#[test]
+fn scenario_charger_loop_stalled() {
+    let mut h = charging(16_000);
+    let rev = h.ch.state(h.now).settings_rev;
+    // The command is queued; the loop does not run for 1000 ms (REPLY_TIMEOUT_MS), so the
+    // handler has no reply.
+    let queued = Command::SetPermanentLimit { limit_ma: 10_000 };
+    let ex = exchange(|buf| render_outcome(Outcome::NoReply, buf));
+    sample("CommandAccepted", "outcome_unknown", &ex);
+    assert_eq!(ex.status, 504);
+    assert_eq!(ex.body, r#"{"error":{"code":"outcome_unknown"}}"#);
+    assert_eq!(
+        h.ch.state(h.now).settings_rev,
+        rev,
+        "the stalled loop has applied nothing yet"
+    );
+    // The loop resumes and applies the queued command: the 504 did not mean "not applied",
+    // which is why the contract tells clients to re-read the state before any retry.
+    h.command(queued).expect("applied late");
+    assert_eq!(h.ch.state(h.now).settings.permanent_ma, 10_000);
+}
+
+#[test]
+fn a_full_charger_channel_is_busy_and_applies_nothing() {
+    let h = charging(16_000);
+    let rev = h.ch.state(h.now).settings_rev;
+    let ex = exchange(|buf| render_outcome(Outcome::QueueFull, buf));
+    sample("CommandAccepted", "busy", &ex);
+    assert_eq!(ex.status, 503);
+    assert_eq!(ex.body, r#"{"error":{"code":"busy"}}"#);
+    assert_eq!(h.ch.state(h.now).settings_rev, rev);
+}
+
+#[test]
+fn every_command_route_maps_to_one_command() {
+    let cases = [
+        (
+            "/api/v1/commands/mode",
+            r#"{"mode":"normal"}"#,
+            Command::SetMode(Mode::Normal),
+        ),
+        (
+            "/api/v1/commands/mode",
+            r#"{"mode":"off"}"#,
+            Command::SetMode(Mode::Off),
+        ),
+        (
+            "/api/v1/commands/permanent-limit",
+            r#"{"limit_ma":12000}"#,
+            Command::SetPermanentLimit { limit_ma: 12_000 },
+        ),
+        (
+            "/api/v1/commands/temporary-limit",
+            r#"{"limit_ma":9000,"duration_s":600}"#,
+            Command::SetTemporaryLimit {
+                limit_ma: 9000,
+                duration_s: 600,
+            },
+        ),
+        (
+            "/api/v1/commands/clear-temporary-limit",
+            "{}",
+            Command::ClearTemporaryLimit,
+        ),
+        ("/api/v1/commands/pause", "{}", Command::Pause),
+        ("/api/v1/commands/resume", "{}", Command::Resume),
+    ];
+    for (path, body, want) in cases {
+        let call = route(&request("POST", path, body)).expect("routed");
+        assert_eq!(command_of(&call), Some(want), "{path}");
+    }
+    let state = route(&request("GET", "/api/v1/state", "")).expect("routed");
+    assert_eq!(command_of(&state), None);
+}

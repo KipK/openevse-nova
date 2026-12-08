@@ -23,9 +23,9 @@ Agent routing: `architect` for 1.1 (contract artefact, no code); `senior-dev` fo
 
 ## 3. State, commands and contract tests
 
-- [ ] 3.1 Implement command mapping and the D4 render of `Accepted`/`Rejected` (including `too_soon`, 503 `busy`, 504 `outcome_unknown`); verify scenarios "User lowers the limit during a charge", "Mode Off", "Limit above the installer maximum", "Temporary limit without a clock", "Resume with a closed gate", "Resume too soon after a pause", "Charger loop stalled" against a real `Charger` driven by the fake controller [L1]
-- [ ] 3.2 Implement the state and info DTOs (D5, D6: `age_ms`, `null`, `resume_in_ms`, `pin_status`); verify scenarios "Requested, effective and measured current", "Never-observed measurement", "Version reported", and that the worst-case state serialises within 1536 bytes [L1]
-- [ ] 3.3 Make the test suite write every response body it produces to `target/api-samples/<schema>__<case>.json` and run `api/check.sh` on it; verify scenario "Response matches the contract" with at least one sample per route and per error code [L1]
+- [x] 3.1 Implement command mapping and the D4 render of `Accepted`/`Rejected` (including `too_soon`, 503 `busy`, 504 `outcome_unknown`); verify scenarios "User lowers the limit during a charge", "Mode Off", "Limit above the installer maximum", "Temporary limit without a clock", "Resume with a closed gate", "Resume too soon after a pause", "Charger loop stalled" against a real `Charger` driven by the fake controller [L1]
+- [x] 3.2 Implement the state and info DTOs (D5, D6: `age_ms`, `null`, `resume_in_ms`, `pin_status`); verify scenarios "Requested, effective and measured current", "Never-observed measurement", "Version reported", and that the worst-case state serialises within 1536 bytes [L1]
+- [x] 3.3 Make the test suite write every response body it produces to `target/api-samples/<schema>__<case>.json` and run `api/check.sh` on it; verify scenario "Response matches the contract" with at least one sample per route and per error code [L1]
 
 ## 4. Installer authorization and installer resources (spec `api-auth`, `local-api`)
 
