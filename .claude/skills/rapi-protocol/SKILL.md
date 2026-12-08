@@ -24,7 +24,7 @@ Full evidence is in `.local/docs/audit-m0-existing-firmware.md` §3. Source of t
 - One command in flight. Timeout about 2 s with retry: the controller can block 1–5 s (GFI self-test before each relay close, over-temperature, ZC wait).
 - `$AT st pilot amps vflags` can arrive **before** the reply to the current command, and follows every processed command. Route lines by prefix.
 - `$AT` is not sent for every change (e.g. relay state): poll `$GS` anyway.
-- `$AB postcode ver` means the controller rebooted. All volatile state is lost. Resync order (change `m1-rapi-link-and-constraints` D8): `$GV $GY`, `$SY <i> 6`, `$SV 230000`, `$GE $GC $GS`, then `$SC n V` (and `$FS` if paused), and `$SB` **last**: the boot lock keeps current off until Nova's limits are in place. Postcodes 07/08/09 (11 on SAMD) mean POST failed and the controller is stuck until a power cycle.
+- `$AB postcode ver` means the controller rebooted. All volatile state is lost. Handling (change `m1-rapi-link-and-constraints` D8): re-send the target in force (`$SC n V` or `$FS`) at once, then resync `$GV $GY`, `$SY <i> 6` **only if `$GY` differs** (`$SY i a` resets the heartbeat timer like a pulse), `$SV 230000`, `$GE $GC $GS`, then the post-sync target, and `$SB` **last**: the boot lock keeps current off until Nova's limits are in place. With the boot lock disabled (`$GE` 0x2000, v9) a lost `$AB` is not flagged by vflag 0x4000: detect it by `$GG` voltage ≠ `$SV`, `$GS` elapsed reset, or capacity > target. Postcodes 07/08/09 (11 on SAMD) mean POST failed and the controller is stuck until a power cycle.
 - `$FR` never replies: wait for `$AB`.
 
 ## Current control

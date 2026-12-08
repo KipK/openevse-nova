@@ -27,66 +27,88 @@ impl Link {
     pub fn new(config: LinkConfig) -> Link;              // starts in Syncing
     pub fn handle_bytes(&mut self, now_ms: u64, rx: &[u8]);
     pub fn handle_tick(&mut self, now_ms: u64);
-    pub fn set_target(&mut self, now_ms: u64, target: Target); // Target::{Run{current_a}, Pause}
+    pub fn set_target(&mut self, now_ms: u64, target: Target);
+    // Target { generation: u32, kind: Run { current_a: u8 } | Pause }
     pub fn request_feature(&mut self, now_ms: u64, f: Feature, enabled: bool)
         -> Result<RequestId, Rejected>;
     pub fn poll_transmit(&mut self) -> Option<Frame>;
     pub fn poll_event(&mut self) -> Option<LinkEvent>;
     pub fn next_deadline_ms(&self) -> Option<u64>;
-    pub fn snapshot(&self) -> &Snapshot;                  // values + observed_at_ms
-    pub fn health(&self) -> Health;                       // Syncing | Up | Down
+    pub fn snapshot(&self) -> &Snapshot;   // values + observed_at_ms, sync generation, heartbeat_available
+    pub fn health(&self) -> Health;        // Syncing | Up | Down | Unsupported
 }
 ```
 - The runtime loop is the same on both candidates: wait for UART bytes, the deadline, or a target update; feed the link; write every `poll_transmit` frame; drain events. On Embassy this is a `select`; on ESP-IDF it is a UART read with a timeout.
 - Time is injected (`now_ms`, monotonic). A decreasing `now_ms` is treated as no elapsed time.
-- `LinkConfig` carries: heartbeat interval (1–60 s, default 30), voltage (default 230000 mV), reply timeout 2000 ms, 3 attempts, probe period 5000 ms, target TTL 10000 ms, poll periods (spec "Polling schedule").
-- Edge events (`Synced`, `Down`, `ControllerRebooted`, `HeartbeatMissed`, `HeartbeatUnavailable`, `CurrentApplied{requested_a, applied_a}`, `FeatureDone{id, outcome}`, `SafetyCheckDisabled(..)`, `Fault`, `Button`, `TargetStale`) go to a bounded queue of 16. On overflow the oldest event is dropped and a counter increments; the snapshot stays the source of truth.
+- `LinkConfig` carries: heartbeat interval (1–60 s, default 30), voltage (default 230000 mV), reply timeout 2000 ms, 3 consecutive failures for down, probe period 5000 ms, target TTL 10000 ms, re-send rate limit 1000 ms, poll periods (spec "Polling schedule").
+- Edge events (`Synced{generation}`, `Down`, `ControllerRebooted{lost_notice}`, `HeartbeatMissed{while_away}`, `HeartbeatUnavailable`, `Unsupported`, `CurrentApplied{requested_a, applied_a}`, `FeatureDone{id, outcome}`, `SafetyCheckDisabled(..)`, `Fault`, `Button`, `TargetStale`) go to a bounded queue of 16. On overflow the oldest event is dropped and a counter increments; the snapshot stays the source of truth.
 - Rejected: an async `Transport` trait. It ties the link to one executor model and makes timing tests non-deterministic. Rejected: the core submitting raw `rapi::Command`s, which would spread resync and heartbeat knowledge into the core.
 
-### D3. Level-triggered target, one-shot requests only for `$FF`
-- Current and run state are a **desired state**: the core sets `Target`; the link sends `$SC n V`, `$FS` or `$FE` whenever the controller differs from it (target change, `$AB`, missed pulse, observed mismatch). Re-sends are rate-limited per spec. This makes resync and recovery the same code path as normal operation.
+### D3. Level-triggered target bound to a sync generation; one-shot requests only for `$FF`
+- Current and run state are a **desired state**: the core sets `Target`; the link sends `$SC n V`, `$FS` or `$FE` whenever the controller differs from it. This makes recovery the same code path as normal operation.
+- **Sync generation (review item 2).** `Synced` increments a generation number in the snapshot. The core tags each target with the generation of the snapshot it was derived from and re-sends it at ≥ 1 Hz even when unchanged. The link accepts a target only while synced and only for the current generation. Otherwise a target computed from pre-sync data could close a gate on a "never observed" reading: on every Nova restart that would send `$FS`, then `$FE` a second later (a relay cycle while charging). The "target in force" is the last accepted target. It survives `$AB` and resync, and it is what the immediate post-reboot re-send uses.
+- **Asymmetric reconciliation (review item 3).** Observed capacity (`$AT` field 3, `$GC` field 3, `$GE` field 1) above the target is always corrected, rate-limited to one re-send per 1000 ms. The controller raises current on its own in three cases (v9 source): it restores `GetMaxCurrentCapacity()` or sets half of it after a temperature throttle (`J1772EvseController.cpp` ≈ l.2107–2130); it applies `SetSvcLevel(2,1)` at the first state C after a POST with the EV plugged, which re-applies the EEPROM maximum (≈ l.1599–1602, 786–792); and it applies the EEPROM maximum after a reboot. Observed capacity **below** the target is re-sent only after the target, the controller maximum or the state changes. This avoids a 1 Hz loop on an over-temperature refusal (`$NK <current>`, `rapi_proc.cpp` ≈ l.517–523) or a PP/L1 clamp.
+- `$GC` is polled every 5000 ms in states B/C (every 30000 ms otherwise), so a self-raise not announced by `$AT` is corrected within ≈ 6 s.
 - Only `$FF` is a one-shot request with a completion, because it writes EEPROM.
-- `CurrentApplied` reports the `$SC` reply (`$NK n` = clamped). The resolver never uses it as a cap; that would latch a low value. The controller maximum comes from `$GC`.
+- `CurrentApplied` reports the `$SC` reply. The resolver never uses it as a cap; that would latch a low value. The controller maximum comes from `$GC`.
+- **Not added: a minimum dwell before an automatic pause → run.** With generations, the link sees no pre-sync transient. The remaining pause → run causes are real gate changes, such as a fault cleared or the heartbeat verified after a reboot. Hysteresis for energy-driven pause/resume belongs to the mode/energy logic, which knows the cause (follow-up change). The link cannot tell a user resume from an automatic one.
 
-### D4. Scheduler (one in flight)
+### D4. Scheduler (one in flight, re-evaluated after every completion or failed attempt)
 The next command is picked in this order:
-1. resync step;
-2. current decrease, or run → pause;
-3. heartbeat (reconfig after a miss, or pulse due);
-4. current increase, or pause → run;
-5. boot-lock release;
-6. pending `$FF` request;
-7. earliest due poll.
+1. immediate post-`$AB` re-send of the target in force;
+2. resync step;
+3. current decrease, or run → pause;
+4. heartbeat (reconfig after a miss, or pulse due);
+5. current increase, or pause → run;
+6. boot-lock release;
+7. pending `$FF` request;
+8. earliest due poll.
 
-A decrease is safety-relevant and goes first. The pulse period (interval/3) leaves two spare pulse windows, so the heartbeat cannot starve.
+- A failed attempt is not re-sent automatically. The scheduler picks again, so a target change pre-empts a retry (review item 5).
+- When `$SC`, `$FS` or `$FE` is picked again, its arguments are rebuilt from the target in force, never copied from the failed frame.
+- A decrease is safety-relevant and goes first. The pulse period (interval/3) leaves two spare pulse windows, so the heartbeat cannot starve.
 
-### D5. Retry classes
-| Class | Commands | On timeout or bare `$NK` |
+### D5. Failure and rejection semantics
+| Reply | Meaning | Action |
 |---|---|---|
-| Idempotent | all `$G*`, `$SC n V`, `$FS`, `$FE`, `$SB`, `$SV`, `$SY`, `$SY i 6` | re-send with a new seq id, 3 attempts in total |
-| EEPROM-writing | `$FF` | re-read `$GE`, re-send only if the flag still differs |
+| none within 2000 ms, or bare `$NK` | failed attempt | count toward link-down; scheduler picks again (same command keeps its priority) with a new seq id |
+| `$NK` with matching seq | final rejection (command unsupported or refused) | never retried, never counted toward down; per-command handling below |
+| `$NK n` to `$SC` | clamp or over-temperature refusal, `n` in force | report `CurrentApplied`; asymmetric rule of D3 |
 
-- `$SY i 6` writes EEPROM only when the values differ (v9 `J1772EvseController.cpp` `HeartbeatSupervision()` ≈ l.2337–2350; v8.2 `5a2cf42` ≈ l.2098), so it is safely repeatable.
-- A late bare `$NK` can hit the next command. That costs one attempt and is safe.
-- Exhausting the attempts → link `Down`.
+Rejection handling during resync (review item 4):
+- `$GY` / `$SY` → heartbeat unavailable (gate closed, owner decision Q1); continue.
+- `$SV` → skip (VOLTMETER builds); disable the voltage-based lost-reboot check.
+- `$GV` / `$GE` / `$GC` / `$GS` → `Unsupported`: no control commands, no pulses. Wait for `$AB`, report a fault, close the "unsupported controller" gate.
+- `$SB` → boot lock not compiled in; report, never retry.
+
+`$FF` is read-verified: after a failed attempt, `$GE` is re-read and `$FF` is re-sent only if the flag still differs, at most 3 attempts. `$SY i 6` writes EEPROM only when the values differ (v9 `HeartbeatSupervision()` ≈ l.2337–2350; v8.2 `5a2cf42` ≈ l.2098), so it is repeatable, but see D7: it is also a pulse. A late bare `$NK` can hit the next command: that costs one attempt and is safe.
 
 ### D6. Link health and comms loss
-- `Down` is entered when any command exhausts its attempts (about 6 s).
-- While down: only a `$GV` probe every 5000 ms, **no heartbeat pulse**, no control command. A pulse means "Nova is in control". If only the RX direction is dead, Nova must let the controller fall back to 6 A rather than keep it alive blindly.
-- The first valid frame → `Syncing` → full resync, because an `$AB` may have been missed.
+- `Down` after 3 consecutive failed attempts with no matched reply in between (≈ 6 s).
+- While down: only a `$GV` probe every 5000 ms, **no heartbeat pulse**, no control command, heartbeat marked unavailable. A pulse means "Nova is in control". If only the RX direction is dead, Nova must let the controller fall back to 6 A rather than keep it alive blindly.
+- The first matched reply → `Syncing` → full resync, because an `$AB` may have been missed.
 
-### D7. Heartbeat: clear a missed pulse with `$SY <i> 6`, not `$SY 165` (safety-review item)
-- Evidence (source, v9 HEAD; same logic in v8.2 `5a2cf42`): `$SY 165` → `HsAckMissedPulse()` → `HsRestoreAmpacity()` → `SetCurrentCapacity(GetMaxCurrentCapacity())`, which is the EEPROM maximum (PP-capped). `HeartbeatSupervision()` (`$SY i a`) instead sets `m_HsTriggered = 0`, resets `m_HsLastPulse` and leaves the current at the fallback.
-- **Chosen:** on a `$NK` pulse reply, send `$SY <i> 6`, then `$SC <target> V`. The current goes 6 A → target and never above it.
-- Rejected: `$SY 165` followed by an immediate `$SC n V`. That raises the current to the EEPROM maximum for at least one round trip (seconds if the controller is blocked in a GFI self-test), which breaks min-combined caps (a future shedding cap, a user limit).
-- Cost: the controller's semi-permanent "missed once" record (trigger 1) is lost. Nova records the event itself, and reads `$GY` before reconfiguring at resync to detect a miss that happened while Nova was away.
-- **Control-loop liveness:** pulses also require a fresh target (set within 10000 ms). A stalled core therefore stops the pulses. Worst case for a stall at t0: last pulse ≤ t0 + 10 s, controller at 6 A ≤ t0 + 40 s with the 30 s interval.
+### D7. Heartbeat: never `$SY 165`, never a pulse without control (review item 1)
+- Evidence (source, v9 HEAD; same logic in v8.2 `5a2cf42`): `$SY 165` → `HsAckMissedPulse()` → `HsRestoreAmpacity()` → `SetCurrentCapacity(GetMaxCurrentCapacity())`, which is the EEPROM maximum (PP-capped). `HeartbeatSupervision()` (`$SY i a`) sets `m_HsTriggered = 0`, **resets `m_HsLastPulse`** (l.2329–2330) and leaves the current at the fallback. `$SY 0 x` calls `HsRestoreAmpacity()` as well (`rapi_proc.cpp` ≈ l.620–624). The codec already refuses interval 0.
+- **Missed pulse while synced:** on a `$NK` pulse reply, send `$SY <i> 6`, then `$SC <target> V`. The current goes 6 A → target and never above it.
+- **Resync does not pulse.** `$SY i 6` resets the controller timer like a pulse. If the resync always sent it, a Nova crash loop or a flapping link with a period shorter than the interval would hold off the fallback forever at the last current. So the resync reads `$GY` and:
+  - if it echoes `<i> 6`, the heartbeat is verified and no `$SY` is sent;
+  - if the configuration differs (first install, interval changed), `$SY i 6` is sent once. It persists, so a loop cannot repeat it;
+  - if the trigger is 2 (missed while away), the event is reported and the clear (`$SY i 6` + `$SC`) waits until the link is synced **and** a target of the current generation exists. The first ordinary pulse would return `$NK` and take the same path.
+- **Pulses require:** synced, heartbeat available, and a current-generation target received within 10000 ms. A stalled core or a core that never produces a post-sync target therefore stops the pulses. Worst case for a stall at t0: last pulse ≤ t0 + 10 s, controller at 6 A ≤ t0 + 40 s with the 30 s interval (Q3).
+- `heartbeat_available` is per controller boot: it is set only by a `$GY`/`$SY` echo of `<i> 6`, and cleared on `$AB`, on a detected lost reboot and on `Down`.
+- Rejected: `$SY 165` followed by an immediate `$SC n V`. That raises the current to the EEPROM maximum for at least one round trip (seconds if the controller is blocked in a GFI self-test), which breaks min-combined caps.
+- Cost: the controller's semi-permanent "missed once" record (trigger 1) is lost. Nova records the event itself.
 
-### D8. Resync order and boot lock
-- Order: `$GV` (variant first) → `$GY` (read the outage before clearing it) → `$SY i 6` (protect as early as possible) → `$SV` → `$GE` → `$GC` → `$GS` → `Synced`. Then, only once the core has set a target: `$SC n V`, `$FS` if paused, `$SB` if locked, `$FE` if running and sleeping.
+### D8. Reboot handling, resync order and boot lock (review item 7)
+- **On `$AB`:** fail the in-flight command, then immediately re-send the target in force (`$SC <target> V`, or `$FS` if pause) **before** `$GV`. With the boot lock enabled this is harmless (still locked). With it disabled (`$GE` 0x2000 on v9) the controller is already charging at the EEPROM maximum, and this cuts that window to one round trip instead of a whole resync.
+- **Resync order:** `$GV` (variant first) → `$GY` → `$SY i 6` only if needed (D7) → `$SV` → `$GE` → `$GC` → `$GS` → `Synced{generation+1}`. Then, once a current-generation target exists: `$SC n V`, `$FS` if pause, `$SB` if locked and the heartbeat is available, `$FE` if running and sleeping.
 - Evidence (source, v9 `main.cpp` ≈ l.2503–2510): while boot-locked the controller loops on `ProcessInputs()` only. RAPI is served but the EVSE state machine is not running, so `$SC V`/`$FS` before `$SB` are accepted, and current cannot flow before `$SB`. Whether `$FS` survives `$SB` is the open bench item of audit §3.6b (L3).
-- The boot lock is Nova's ally: after a controller reboot nothing flows until Nova has applied its own limits. Without a target (core not ready) or without a working heartbeat, `$SB` is never sent.
-- A boot-lock flag seen while synced = lost `$AB` → resync.
+- **Lost `$AB` detection.** With the boot lock disabled, `Init()` never sets vflag 0x4000 (v9 `J1772EvseController.cpp` l.1308–1310), so that flag alone is not enough. Any of these is treated like `$AB`:
+  - (a) vflag 0x4000 after the lock was released;
+  - (b) the `$GG` voltage differs from the accepted `$SV` value. `m_Voltage` is volatile and reset to `MV_FOR_L2` (240000) at boot and by `SetSvcLevel`, l.779;
+  - (c) the `$GS` elapsed charge time decreased between two polls both in state C.
+  - False positives cost one resync and are harmless. In any case, the asymmetric rule of D3 corrects the current within ≤ 1 `$AT`/`$GC` cycle.
 
 ### D9. Installer commands: follow-up, not in this change
 - The M0 review asked for an `InstallerCommand` encodable only with an auth token. The token is meaningful only if it is minted by the module that verifies the installer PIN (config/auth, plan M1 item 6), which does not exist yet. A public constructor in `rapi` would be a token in name only.
@@ -119,7 +141,8 @@ pub struct Inputs {
     pub user: UserLimit,                               // permanent_ma + Option<{limit_ma, until_ms}>
     pub link_up: bool,
     pub controller_fault: Option<Reading<bool>>,
-    pub heartbeat_available: bool,
+    pub heartbeat_available: bool,                     // link's per-boot verification (D7)
+    pub controller_supported: bool,                    // false after a rejected $GV/$GE/$GC/$GS
     pub mode_off: bool,
 }
 pub fn resolve(inputs: &Inputs) -> Resolution;
@@ -129,6 +152,7 @@ pub fn resolve(inputs: &Inputs) -> Resolution;
 - Safe values: controller maximum and cable cap → 6000 mA; fault state → "fault present".
 - Tie order (enum order): comms loss, cable, controller maximum, installer, user.
 - Target: `permitted_ma / 1000`, saturated to 255, `Pause` below 6 A or when any gate is closed.
+- Invariants proven by proptest (review item 6): permitted ≤ every active cap or safe value; permitted = binding cap value; `link_up = false` ⇒ permitted ≤ 6000 mA; `Run` ⇒ 6 ≤ amps ≤ 255; removing an optional cap, lowering a cap or ageing a reading never raises the result; a future-timestamped reading is stale.
 - **Adding a source** (shedding, solar ceiling, OCPP profile) = one enum variant, one `Inputs` field and one line in the caps array. The exhaustive `match` flags every place to update.
 - Rejected: a `Constraint` trait with dynamic registration (speculative, allocates, makes the invariants harder to prove). Rejected: a `Vec<Cap>` input (duplicates, missing mandatory sources not caught at compile time).
 - Comms loss is a **cap** (6000 mA), not a gate, because the controller keeps charging at the fallback. It mostly informs the UI, since Nova cannot command while down.
@@ -141,26 +165,33 @@ The end time is a monotonic ms value. Turning it into wall-clock time and persis
 | Failure | Detection | Behaviour |
 |---|---|---|
 | Stale controller data (replies missing, link not yet down) | reading age > max age (3 poll periods) | resolver uses safe values → current lowered, never raised |
-| RAPI cut / controller mute | 3 timeouts (≈ 6 s) | `Down`; no pulses → controller at 6 A ≤ interval later; comms-loss cap shown; recovery = full resync, `$GY` reports the miss |
+| RAPI cut / controller mute | 3 consecutive failed attempts (≈ 6 s) | `Down`; heartbeat unavailable; no pulses → controller at 6 A ≤ interval later; comms-loss cap shown; recovery = full resync, `$GY` reports the miss |
 | RX-only failure | same as above | same: no blind pulses |
-| Controller reboot (`$AB`) | `$AB`, or boot-lock flag seen while synced | in-flight fails; resync; `$SB` only after target applied |
-| Nova reboot | link starts `Syncing` | no assumption that charging stopped; `$GY` detects a fallback; target applied after `Synced` |
-| Nova control loop stalls | target older than 10000 ms | pulses stop → 6 A |
+| Flapping link or Nova crash loop faster than the interval | — | resync never sends `$SY` when `$GY` already echoes `<i> 6`; no pulse without a post-sync target → fallback is not held off (D7) |
+| Controller reboot (`$AB`) | `$AB` | target in force re-sent at once; in-flight fails; resync; `$SB` only after a current-generation target is applied and the heartbeat is verified |
+| Controller reboot, boot lock disabled (`$GE` 0x2000) | `$AB`; if lost: voltage ≠ `$SV`, elapsed reset, capacity > target | controller charges at EEPROM max for ≤ 1 round trip after `$AB` (immediate re-send), or ≤ one `$AT`/`$GC` cycle (≤ 6 s) if `$AB` was lost; prominent warning (Q2) |
+| Lost `$AB`, boot lock enabled | vflag 0x4000 while synced | handled as `$AB` |
+| Controller raises current itself (temperature restore, service-level change) | `$AT`/`$GC`/`$GE` capacity > target | `$SC <target> V` within 1000 ms of observation, regardless of clamps |
+| Over-temperature refusal / PP or L1 clamp | `$NK n` with n < target | `CurrentApplied` reports it; no re-send until target, max or state changes |
+| Command not compiled in the controller | `$NK` with seq | final, never retried, link not marked down; per-step handling (D5) |
+| Nova reboot | link starts `Syncing` | no assumption that charging stopped; pre-sync targets ignored (no `$FS`/`$FE` relay cycle); `$GY` detects a fallback |
+| Nova control loop stalls | no current-generation target for 10000 ms | pulses stop → 6 A |
 | Nova crash or hang | no pulses | controller 6 A after interval (watchdog reboot is firmware follow-up) |
 | Whole-unit power loss | both reboot | controller boot-locked until Nova resyncs; temporary user limit lost (see risks) |
-| Heartbeat not supported or not echoed | `$SY i 6` reply | "heartbeat unavailable" gate closed → pause, no `$SB` |
-| Controller blocked 1–5 s (GFI self-test) | timeout | covered by 3 × 2000 ms |
-| Over-temperature refusal / PP clamp | `$NK n` | `CurrentApplied` reports it; no retry loop |
-| Garbage, flood, hostile frames | codec rejects; counters | bounded buffers; reconciliation rate-limited (1 re-send/s) |
+| Heartbeat not supported or not echoed | `$GY`/`$SY` reply | "heartbeat unavailable" gate closed → pause, no `$SB` (Q1) |
+| Controller blocked 1–5 s (GFI self-test) | timeouts | 3 consecutive failures needed for `Down`; a decrease pre-empts retries |
+| Garbage, flood, hostile frames | codec rejects; counters | bounded buffers; corrective re-sends rate-limited (1/s) |
 
 ## Risks / Trade-offs
 
-- [Source-level evidence only for D7/D8/D11] → L3 tasks 7.1–7.4 before any live charging with Nova.
+- [Source-level evidence only for D3 self-raise paths, D7, D8, D11] → L3 tasks 7.1–7.6 before any live charging with Nova.
+- [Lost-reboot heuristics (D8 b, c) can false-positive] → the cost is one resync; current safety does not depend on them (D3 asymmetric rule).
+- [No pause → run dwell in the link] → relay-cycle protection for automatic resumes is a follow-up in the mode/energy change (D3).
 - [Retries pile into the controller's serial RX buffer while it is blocked; 3 × 31 bytes may exceed a 64-byte Arduino buffer (unverified)] → a truncated frame gets a bare `$NK`, which fails safe; L3 task 7.5.
 - [The 10 s target TTL adds coupling between core and link] → it is the only way the controller fallback can cover a stalled control loop; the value is configurable.
 - [Temporary user limit lost on Nova reboot raises the current to the permanent limit] → acceptable only on the bench; the firmware must not expose temporary limits until the config change persists them (blocking follow-up).
 - [Heartbeat-unavailable gate blocks charging on a controller built without `HEARTBEAT_SUPERVISION`] → fail-closed, owner decision Q1.
-- [The codec still exposes `Command::HeartbeatAck`] → the link never emits it (property test); doc comments updated in task 2.4.
+- [The codec still exposes `Command::HeartbeatAck`] → the link never emits it (property test); doc comments updated in task 4.3.
 
 ## Owner decisions (2026-12-08)
 

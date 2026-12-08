@@ -36,7 +36,7 @@ Each resolution SHALL report the binding cap (source and value in mA) and the li
 - **THEN** the same binding source is reported on every evaluation of these inputs
 
 ### Requirement: Permission gates are AND-ed
-Charging SHALL be allowed only when every gate is open. Gates in this change: mode Off, controller fault, heartbeat unavailable, installer configuration invalid, permitted current below 6000 mA. Every closed gate SHALL be reported. No cap or request SHALL reopen a closed gate.
+Charging SHALL be allowed only when every gate is open. Gates in this change: mode Off, controller fault, heartbeat unavailable, unsupported controller, installer configuration invalid, permitted current below 6000 mA. Every closed gate SHALL be reported. No cap or request SHALL reopen a closed gate.
 
 #### Scenario: Mode Off and controller fault together
 - **WHEN** the mode is Off and the controller reports a GFCI fault
@@ -95,8 +95,19 @@ The resolution SHALL include a controller target: run with whole amps equal to t
 - **THEN** the target is pause with the closed gate "below minimum current"
 
 ### Requirement: Resolver invariants
-For every input, the resolver SHALL return a result without panicking, the permitted current SHALL not exceed any active cap or safe value, removing an optional cap SHALL never lower it, lowering any cap SHALL never raise it, and making any input stale SHALL never raise it.
+For every input the resolver SHALL return without panicking. The permitted current SHALL not exceed any active cap or safe value and SHALL equal the binding cap's value. Removing an optional cap, lowering a cap, or making an input stale SHALL never raise it. With the link down it SHALL be at most 6000 mA. A run target SHALL be 6 to 255 A.
 
 #### Scenario: Arbitrary inputs
 - **WHEN** the resolver is evaluated on randomly generated inputs, including 0 mA, u32::MAX mA and times near u64::MAX ms
 - **THEN** every invariant holds and no evaluation panics
+
+#### Scenario: Observation time in the future
+- **WHEN** a cable cap reading has an observation time 5000 ms later than the current time
+- **THEN** the reading is treated as stale and replaced by its safe value
+
+### Requirement: Heartbeat availability input
+The heartbeat-available input SHALL come from the link's per-boot verification and SHALL close the "heartbeat unavailable" gate whenever it is false, including right after a controller reboot or link loss and until the next verified echo.
+
+#### Scenario: Controller rebooted
+- **WHEN** the link reports a controller reboot and has not yet verified the heartbeat
+- **THEN** charging is not allowed and the closed gate "heartbeat unavailable" is reported
