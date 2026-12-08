@@ -8,7 +8,8 @@
 //! resolution back to a link target (change `m1-charge-control`, design D1, which amends
 //! the earlier D1: only `charger` imports `rapi`).
 #![no_std]
-#![forbid(unsafe_code)]
+// Cargo `[lints]` do not reach doctests (design D13).
+#![doc(test(attr(forbid(unsafe_code))))]
 
 pub mod charger;
 pub mod constraints;

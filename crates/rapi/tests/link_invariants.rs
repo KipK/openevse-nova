@@ -477,17 +477,12 @@ fn scenario_garbage_stream() {
     });
 }
 
-/// Spec "Codec built with installer commands" (task 6.2): with `--features installer` the
-/// persistent `$SC n` and hardware-max `$SC n M` encoders exist, yet no link operation
-/// emits them. The harness already rejects them per frame; this asserts it again over the
-/// whole emitted log.
-#[cfg(feature = "installer")]
+/// Spec "Codec built with installer commands" (task 6.2): the persistent `$SC n` and
+/// hardware-max `$SC n M` encoders are always compiled in, as `InstallerCommand`s (change
+/// `m1-api-v1`, design D13), yet no link operation emits them. The harness already rejects
+/// them per frame; this asserts it again over the whole emitted log.
 #[test]
 fn scenario_codec_built_with_installer_commands() {
-    use rapi::{encode, Command, SeqId};
-    // The installer encoders are compiled in for this run.
-    assert!(encode(&Command::SetHardwareMax(32), SeqId::FIRST).is_ok());
-    assert!(encode(&Command::SetCurrentPersistent(16), SeqId::FIRST).is_ok());
     proptest!(ProptestConfig::with_cases(256), |(
         steps in prop::collection::vec(step(), 1..60),
         boot_lock in any::<bool>(),

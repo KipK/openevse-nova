@@ -10,11 +10,13 @@
 //! snapshot and target reconciliation) is the stateful, sans-IO [`link`] module, built on
 //! these parts.
 #![no_std]
-#![forbid(unsafe_code)]
+// Cargo `[lints]` do not reach doctests (design D13).
+#![doc(test(attr(deny(unsafe_code))))]
 
 mod command;
 mod decode;
 mod frame;
+mod installer;
 pub mod link;
 mod reader;
 pub mod typed;
@@ -25,4 +27,5 @@ pub use decode::{
     StateEvent,
 };
 pub use frame::{checksum, encode, EncodeError, Frame, SeqId, MAX_FRAME_LEN, MAX_FRAME_TOKENS};
+pub use installer::{InstallerCommand, InstallerGrant};
 pub use reader::{LineReader, LINE_CAP};

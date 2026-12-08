@@ -4,7 +4,8 @@
 //! [`ConfigManager`] loads the records with the design D4 fail-safes and schedules every
 //! write and erase (design D1, D6, D8).
 #![no_std]
-#![forbid(unsafe_code)]
+// Cargo `[lints]` do not reach doctests (design D13).
+#![doc(test(attr(forbid(unsafe_code))))]
 
 pub mod clock;
 mod crc;

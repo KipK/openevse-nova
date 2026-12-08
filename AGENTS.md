@@ -53,7 +53,7 @@ Run from `openevse-nova/`. Host commands need `source ~/.cargo/env`; firmware co
 | What | Command |
 |---|---|
 | Host format / lint / tests (L1) | `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` |
-| Same with installer-only commands | `cargo clippy -p rapi --all-targets --features installer -- -D warnings && cargo test -p rapi --features installer` |
+| Installer-only commands (`InstallerCommand` + `InstallerGrant`, no cargo feature) and the workspace `unsafe_code` policy (L1; part of the host tests) | `cargo test -p rapi --test unsafe_policy` |
 | Relay tests (L1) | `cd tools/nova-rapi-relay && .venv/bin/pytest -q` (create the venv per its README) |
 | Build spike images (+ size report) | `spikes/fw-nostd/build.sh <esp32\|esp32s3> <tls\|notls>`, `spikes/fw-std/build.sh <esp32\|esp32s3> <tls\|notls>` → `dist/*.bin` and `*.merged.bin`; espflash prints `App/part. size` |
 | Bench image with Wi-Fi/MQTT settings (L3 prep) | `cp spikes/bench.env.example .local/bench.env` (fill in, never committed), then `spikes/build-bench.sh <fw-nostd\|fw-std> [esp32\|esp32s3] [tls\|notls] [--fail-boot]` |

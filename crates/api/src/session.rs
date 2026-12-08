@@ -125,6 +125,16 @@ impl Sessions {
         Ok(Authorized::from_session(&LiveSession(())))
     }
 
+    /// Proof that the header names a live session, for [`Sessions::grant`]. Unlike
+    /// [`Sessions::authorize`] it does not refresh the idle timer.
+    pub(crate) fn live(
+        &mut self,
+        authorization: Option<&[u8]>,
+        now_ms: u64,
+    ) -> Result<LiveSession, ApiError> {
+        self.find(authorization, now_ms).map(|_| LiveSession(()))
+    }
+
     /// Ends the session the header names; its token gets 401 afterwards.
     pub fn logout(&mut self, authorization: Option<&[u8]>, now_ms: u64) -> Result<(), ApiError> {
         let index = self.find(authorization, now_ms)?;

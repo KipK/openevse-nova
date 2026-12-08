@@ -4,6 +4,12 @@ members = ["crates/*"]
 # Spikes need the Xtensa toolchain and must never be built by `cargo test --workspace`.
 exclude = ["spikes"]
 
+# Every target of every member (lib, tests, examples, benches). `rapi` and `api` cannot inherit
+# this table: they declare `unsafe_code = "deny"` and must copy any other entry added here
+# (change `m1-api-v1`, design D13; `crates/rapi/tests/unsafe_policy.rs` checks it).
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
 # The PIN tests run thousands of PBKDF2 iterations per proptest case. The HMAC and digest code
 # is generic, so it is compiled into `api` itself: unoptimised, the `api` suite takes minutes
 # instead of seconds. Debug assertions and overflow checks stay on; release builds are unaffected.

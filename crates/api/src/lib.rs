@@ -1,6 +1,8 @@
 //! Nova local API v1 as pure functions between an HTTP server and the domain
 //! (OpenSpec change `m1-api-v1`, design D1). No server binding, no allocator.
 #![no_std]
+// Cargo `[lints]` do not reach doctests (design D13).
+#![doc(test(attr(deny(unsafe_code))))]
 
 #[cfg(test)]
 extern crate std;

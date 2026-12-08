@@ -5,14 +5,19 @@ edition = "2021"
 description = "OpenEVSE RAPI codec and sans-IO link state machine (no_std, no alloc)"
 license = "GPL-3.0-only"
 
-[features]
-# Installer-only commands (persistent current, hardware max).
-# MUST NOT be enabled in the device firmware build until M1 splits these into a separate
-# InstallerCommand type gated by installer authorization.
-installer = []
+# No cargo features: installer-only commands (persistent current, hardware maximum, `$SY 165`)
+# are `InstallerCommand`s, encodable only with an `InstallerGrant` whose constructor is
+# `unsafe`. Cargo cannot override an inherited lint, so `rapi` denies `unsafe_code` itself
+# instead of inheriting the workspace `forbid`. The allowed sites and the policy test are in
+# change `m1-api-v1`, design D13. Any other `[workspace.lints]` entry must be copied here.
+[lints.rust]
+unsafe_code = "deny"
 
 [dependencies]
 heapless = "0.8"
 
 [dev-dependencies]
 proptest = "1"
+# Parses the manifests in the workspace lint-policy test (tests/unsafe_policy.rs). Already in
+# Cargo.lock through `proc-macro-crate`; dev-only, so nothing reaches the firmware.
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }

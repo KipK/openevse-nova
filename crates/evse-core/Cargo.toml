@@ -5,6 +5,9 @@ edition = "2021"
 description = "Nova charging domain: constraint resolver and charger core (no_std, no allocator)"
 license = "GPL-3.0-only"
 
+[lints]
+workspace = true
+
 [dependencies]
 # The charger owns the RAPI link (change `m1-charge-control`, design D1); no_std, no allocator.
 rapi = { path = "../rapi" }

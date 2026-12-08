@@ -56,6 +56,8 @@ pub enum EncodeError {
     TooManyTokens,
     /// Argument outside the range Nova allows (see `Command` docs).
     InvalidArgument,
+    /// The [`crate::InstallerGrant`] has expired. No frame is produced.
+    GrantExpired,
 }
 
 /// XOR of all bytes, as the controller computes it over everything before `^`.
@@ -65,9 +67,17 @@ pub fn checksum(bytes: &[u8]) -> u8 {
 
 /// Encode `$<cmd> <args> :SS^XK\r`.
 pub fn encode(command: &Command, seq: SeqId) -> Result<Frame, EncodeError> {
+    frame_with(seq, |out| command.write_body(out))
+}
+
+/// Frames the body that `write_body` appends after `$`; shared with the installer encoder.
+pub(crate) fn frame_with(
+    seq: SeqId,
+    write_body: impl FnOnce(&mut heapless::String<64>) -> Result<(), EncodeError>,
+) -> Result<Frame, EncodeError> {
     let mut body: heapless::String<64> = heapless::String::new();
     body.push('$').map_err(|_| EncodeError::FrameTooLong)?;
-    command.write_body(&mut body)?;
+    write_body(&mut body)?;
     write!(body, " :{:02X}", seq.get()).map_err(|_| EncodeError::FrameTooLong)?;
 
     if body.split_ascii_whitespace().count() > MAX_FRAME_TOKENS {

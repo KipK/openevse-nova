@@ -75,8 +75,8 @@ fn scenario_too_many_tokens_is_rejected() {
 
 #[test]
 fn scenario_write_once_hardware_max_is_blocked() {
-    // Without the `installer` feature `Command::SetHardwareMax` does not exist (compile
-    // time). Here we check that no constructible normal command encodes to `SC n M`.
+    // `SC n M` is an `InstallerCommand`, encodable only with a grant (design D13; tested in
+    // the rapi unit tests). Here we check that no normal command encodes to `SC n M`.
     for a in 0..=255u8 {
         if let Ok(f) = encode(&Command::SetCurrentVolatile(a), SeqId::FIRST) {
             assert!(f.as_bytes().starts_with(b"$SC "));
@@ -115,15 +115,6 @@ fn scenario_safety_check_disable_is_blocked() {
         enabled: false,
     };
     assert_eq!(encode(&cmd, seq(5)), Err(EncodeError::Forbidden));
-}
-
-#[cfg(feature = "installer")]
-#[test]
-fn installer_commands_exist_only_with_feature() {
-    let f = encode(&Command::SetHardwareMax(32), SeqId::FIRST).unwrap();
-    assert!(f.as_bytes().starts_with(b"$SC 32 M :01^"));
-    let f = encode(&Command::SetCurrentPersistent(16), SeqId::FIRST).unwrap();
-    assert!(f.as_bytes().starts_with(b"$SC 16 :01^"));
 }
 
 #[test]
@@ -363,10 +354,7 @@ fn scenario_heartbeat_configuration() {
         encode(&Command::SetCurrentVolatile(5), SeqId::FIRST),
         Err(EncodeError::InvalidArgument)
     );
-    assert!(encode(&Command::HeartbeatAck, SeqId::FIRST)
-        .unwrap()
-        .as_bytes()
-        .starts_with(b"$SY 165 :01^"));
+    // `$SY 165` is an `InstallerCommand`, tested in the rapi unit tests (design D13).
 }
 
 #[test]

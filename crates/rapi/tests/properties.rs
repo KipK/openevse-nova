@@ -29,7 +29,6 @@ fn all_commands() -> impl Strategy<Value = Command> {
         Just(Command::Enable),
         Just(Command::Disable),
         Just(Command::ClearBootLock),
-        Just(Command::HeartbeatAck),
         any::<u8>().prop_map(Command::SetCurrentVolatile),
         any::<u32>().prop_map(Command::SetVoltage),
         Just(Command::HeartbeatPulse),
@@ -65,8 +64,8 @@ proptest! {
         let t = tokens_of(&frame);
         prop_assert!(t.len() <= MAX_FRAME_TOKENS);
         let t: Vec<&str> = t.iter().map(String::as_str).collect();
-        // SC <n> M, SC without V (persistent): not producible without `installer`.
-        #[cfg(not(feature = "installer"))]
+        // SC <n> M, SC without V (persistent), SY 165: installer commands only.
+        prop_assert!(!(t[0] == "SY" && t.get(1) == Some(&"165")), "{t:?}");
         prop_assert!(!(t[0] == "SC" && t.get(2) != Some(&"V")), "{t:?}");
         // FF <D F G R T V O Z P L> 0 and FF E.
         if t[0] == "FF" {

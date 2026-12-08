@@ -187,7 +187,8 @@ fn command_from_tokens(t: &[&str]) -> Option<Command> {
         ["FD"] => Command::Disable,
         ["SB"] => Command::ClearBootLock,
         ["SV", mv] => Command::SetVoltage(mv.parse().ok()?),
-        ["SY", "165"] => Command::HeartbeatAck,
+        // `$SY 165` is an `InstallerCommand`; its golden frame is checked in the unit tests.
+        ["SY", "165"] => return None,
         ["SY"] => Command::HeartbeatPulse,
         ["SY", i, a] if *a == "6" => Command::Heartbeat {
             interval_s: i.parse().ok()?,

@@ -5,6 +5,9 @@ edition = "2021"
 description = "Nova persisted configuration: records, codec, validation, wall clock (no_std, no alloc)"
 license = "GPL-3.0-only"
 
+[lints]
+workspace = true
+
 [dependencies]
 # Settings and charger-config types the records convert to and from.
 evse-core = { path = "../evse-core" }

@@ -59,8 +59,10 @@ impl Feature {
 
 /// Commands Nova may send. There is deliberately no raw-string variant: the forbidden
 /// commands (`$SC n M`, `$FF <safety> 0`, `$Z0`, `$FF E`, `$SK` without argument, `$FC`)
-/// have no representation here, except `SetFeature` which is checked at encode time and
-/// the installer-only variants below, compiled in only with the `installer` feature.
+/// have no representation here, except `SetFeature` which is checked at encode time.
+/// Commands that must not run unauthenticated (persistent current, hardware maximum,
+/// `$SY 165`) are [`crate::InstallerCommand`]s, encodable only with an
+/// [`crate::InstallerGrant`] (change `m1-api-v1`, design D13).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     GetVersion,
@@ -99,10 +101,6 @@ pub enum Command {
     /// current at the fallback, then re-send `SetCurrentVolatile` (change
     /// `m1-rapi-link-and-constraints`, design D7; [`crate::link`] does this).
     HeartbeatPulse,
-    /// `$SY 165`: acknowledge a missed heartbeat pulse. **Not used in normal paths**: the
-    /// ack restores the EEPROM maximum current until the next `$SC` arrives, which breaks
-    /// min-combined caps (design D7). [`crate::link`] never emits it.
-    HeartbeatAck,
     /// `$FP x y text`: text is printable ASCII without `$ ^ : *`, single spaces only.
     LcdPrint {
         x: u8,
@@ -113,12 +111,6 @@ pub enum Command {
         feature: Feature,
         enabled: bool,
     },
-    /// `$SC n`: persists to EEPROM on every call. Installer tools only.
-    #[cfg(feature = "installer")]
-    SetCurrentPersistent(u8),
-    /// `$SC n M`: write-once hardware maximum. Installer tools only.
-    #[cfg(feature = "installer")]
-    SetHardwareMax(u8),
 }
 
 impl Command {
@@ -160,7 +152,6 @@ impl Command {
                 write!(out, "SY {interval_s} 6")
             }
             Command::HeartbeatPulse => out.write_str("SY"),
-            Command::HeartbeatAck => out.write_str("SY 165"),
             Command::LcdPrint { x, y, text } => {
                 check_lcd_text(text)?;
                 write!(out, "FP {x} {y} {text}")
@@ -170,20 +161,6 @@ impl Command {
                     return Err(EncodeError::Forbidden);
                 }
                 write!(out, "FF {} {}", feature.letter(), u8::from(*enabled))
-            }
-            #[cfg(feature = "installer")]
-            Command::SetCurrentPersistent(a) => {
-                if *a < 6 {
-                    return Err(EncodeError::InvalidArgument);
-                }
-                write!(out, "SC {a}")
-            }
-            #[cfg(feature = "installer")]
-            Command::SetHardwareMax(a) => {
-                if *a < 6 {
-                    return Err(EncodeError::InvalidArgument);
-                }
-                write!(out, "SC {a} M")
             }
         };
         r.map_err(|_| EncodeError::FrameTooLong)
@@ -206,5 +183,70 @@ fn check_lcd_text(text: &str) -> Result<(), EncodeError> {
         Ok(())
     } else {
         Err(EncodeError::InvalidArgument)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{encode, SeqId};
+
+    /// Spec "Normal commands": the match is exhaustive, so a new variant must be listed here,
+    /// and none of the listed ones encodes a persistent `$SC n`, `$SC n M` or `$SY 165`.
+    #[test]
+    fn scenario_normal_commands() {
+        let samples = [
+            Command::GetVersion,
+            Command::GetState,
+            Command::GetCurrentRange,
+            Command::GetSettings,
+            Command::GetFaultCounters,
+            Command::GetMeter,
+            Command::GetEnergy,
+            Command::GetTemperatures,
+            Command::GetHeartbeat,
+            Command::SetCurrentVolatile(32),
+            Command::Sleep,
+            Command::Enable,
+            Command::Disable,
+            Command::ClearBootLock,
+            Command::SetVoltage(230_000),
+            Command::Heartbeat { interval_s: 30 },
+            Command::HeartbeatPulse,
+            Command::lcd_print(0, 0, "Nova").unwrap(),
+            Command::SetFeature {
+                feature: Feature::ButtonEnable,
+                enabled: false,
+            },
+        ];
+        for cmd in &samples {
+            // No wildcard: adding a variant fails to compile until it is reviewed here.
+            match cmd {
+                Command::GetVersion
+                | Command::GetState
+                | Command::GetCurrentRange
+                | Command::GetSettings
+                | Command::GetFaultCounters
+                | Command::GetMeter
+                | Command::GetEnergy
+                | Command::GetTemperatures
+                | Command::GetHeartbeat
+                | Command::SetCurrentVolatile(_)
+                | Command::Sleep
+                | Command::Enable
+                | Command::Disable
+                | Command::ClearBootLock
+                | Command::SetVoltage(_)
+                | Command::Heartbeat { .. }
+                | Command::HeartbeatPulse
+                | Command::LcdPrint { .. }
+                | Command::SetFeature { .. } => {}
+            }
+            let frame = encode(cmd, SeqId::FIRST).unwrap();
+            let text = core::str::from_utf8(frame.as_bytes()).unwrap();
+            let body = text.split(" :").next().unwrap();
+            assert!(!body.starts_with("$SC") || body.ends_with(" V"), "{body}");
+            assert_ne!(body, "$SY 165");
+        }
     }
 }

@@ -5,8 +5,9 @@ edition = "2021"
 description = "Nova local API v1: guard, routing and wire DTOs as pure functions (no_std, no alloc)"
 license = "GPL-3.0-only"
 
-# Cargo cannot override an inherited lint, so `api` declares its own (design D13); task 5.1
-# moves the rest of the workspace to `[workspace.lints]`.
+# Cargo cannot override an inherited lint, so `api` declares its own instead of inheriting the
+# workspace `forbid`: `auth` holds the one production `allow`, which mints installer grants
+# (design D13). Any other `[workspace.lints]` entry must be copied here.
 [lints.rust]
 unsafe_code = "deny"
 
