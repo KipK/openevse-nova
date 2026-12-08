@@ -23,6 +23,8 @@ RELAY_DIR = REPO / "tools" / "nova-rapi-relay"
 DEFAULT_IMAGE = REPO / "spikes/fw-std/dist/fw-std-esp32s3-tls.merged.bin"
 SIM_IMAGE = os.environ.get("NOVA_L2_SIM_IMAGE", "ghcr.io/jeremypoulter/openevse_emulator:latest")
 WAIT_S = float(os.environ.get("NOVA_L2_WAIT", "90"))
+# CI sets this so a missing image or tool fails the run instead of silently skipping it.
+STRICT = os.environ.get("NOVA_L2_STRICT") == "1"
 
 # Firmware log lines (fw-std spike format). Override per image through the environment.
 RX_OK = re.compile(r"(?:rapi:|RAPI) \d+ RX \$OK (?P<data>[^\\]*?) :(?P<seq>[0-9A-F]{2})\^[0-9A-F]{2}\\r")
@@ -36,6 +38,12 @@ def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def _skip_or_fail(reason: str) -> None:
+    if STRICT:
+        pytest.fail(reason)
+    pytest.skip(reason)
 
 
 def _chip_for(image: Path) -> str:
@@ -85,10 +93,10 @@ def artifacts() -> Path:
 def chain(artifacts):
     image = Path(os.environ.get("NOVA_L2_IMAGE", DEFAULT_IMAGE))
     if not image.is_file():
-        pytest.skip(f"firmware image not found: {image} (build it, or set NOVA_L2_IMAGE)")
+        _skip_or_fail(f"firmware image not found: {image} (build it, or set NOVA_L2_IMAGE)")
     for tool in ("esp-emu", "docker"):
         if not shutil.which(tool):
-            pytest.skip(f"{tool} not on PATH")
+            _skip_or_fail(f"{tool} not on PATH")
     chip = _chip_for(image)
     sim_port, uart_port, relay_ctl = _free_port(), _free_port(), _free_port()
     name = f"nova-l2-sim-{uuid.uuid4().hex[:8]}"

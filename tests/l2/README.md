@@ -29,7 +29,8 @@ The test is skipped when the image, `esp-emu` or `docker` is missing.
 | `NOVA_L2_CHIP` | `esp32s3` if the file name contains it, else `esp32` | esp-emu `--chip` |
 | `NOVA_L2_ELF` | unset | ELF for esp-emu backtraces |
 | `NOVA_L2_WAIT` | `90` | seconds to wait for the replies |
-| `NOVA_L2_SIM_IMAGE` | `ghcr.io/jeremypoulter/openevse_emulator:latest` | simulator image (pin a tag in CI) |
+| `NOVA_L2_SIM_IMAGE` | `ghcr.io/jeremypoulter/openevse_emulator:latest` | simulator image; CI pins it by digest (`...@sha256:...`) |
+| `NOVA_L2_STRICT` | unset | `1`: a missing image, `esp-emu` or `docker` fails the test instead of skipping it (CI) |
 | `NOVA_L2_ARTIFACTS` | `tests/l2/artifacts/` (gitignored) | `emu.log`, `relay.log`, `heap.txt`, `emu-host.log` |
 | `NOVA_L2_GV_DATA`, `NOVA_L2_GS_DATA` | regexes for the `$OK` payloads | the controller reply shapes |
 | `NOVA_L2_GV_DECODED`, `NOVA_L2_GS_DECODED` | `rapi: version Ok(` / `rapi: status Ok(` | firmware log lines proving the reply was decoded (fw-std format; override for other images) |
@@ -40,17 +41,23 @@ The classic ESP32 image works the same way: `NOVA_L2_IMAGE=.../fw-std-esp32-tls.
 
 ```sh
 cd spikes/fw-nostd && . ~/export-esp.sh
-NOVA_WIFI_SSID=myssid NOVA_WIFI_PSK=mypassword NOVA_MQTT_HOST=10.0.2.1 \
-  cargo build --release --no-default-features --features esp32s3,tls --target xtensa-esp32s3-none-elf
-espflash save-image --chip esp32s3 --merge --flash-size 4mb --partition-table ../../partitions/min_spiffs.csv \
-  target/xtensa-esp32s3-none-elf/release/fw-nostd dist/fw-nostd-esp32s3-tls.merged.bin
+NOVA_WIFI_SSID=myssid NOVA_WIFI_PSK=mypassword NOVA_MQTT_HOST=10.0.2.1 ./build.sh esp32s3 tls
 cd ../../tests/l2
 NOVA_L2_IMAGE=$PWD/../../spikes/fw-nostd/dist/fw-nostd-esp32s3-tls.merged.bin NOVA_L2_CHIP=esp32s3 \
   NOVA_L2_GV_DECODED='rapi: GV ' NOVA_L2_GS_DECODED='rapi: GS ' .venv/bin/pytest -q
 ```
 
+## CI
+
+`.github/workflows/l2.yml` runs this smoke for both spikes (fw-std and fw-nostd, ESP32-S3, TLS) on pushes
+to `main` that touch firmware or L2 code, and on manual dispatch. It pins esp-emu, the simulator image
+(by digest), espup/Xtensa/espflash, uploads `artifacts/` (`emu.log`, `relay.log`, `heap.txt`) on success
+and failure, and sets `NOVA_L2_STRICT=1`. `tests/l2/ci-run.sh <fw-nostd|fw-std> <build|pull|smoke|all>` is what the
+workflow runs; use it locally to reproduce a CI result (the simulator digest lives there).
+
 ## Known simulator divergence
 
 OpenEVSE_Emulator answers `$GG` with 4 fields (`$OK 0 240000 1 0`); the real controller sends 2
-(`rapi_proc.cpp:772`, `"%ld %ld"` mA mV). `rapi::typed::meter` correctly rejects the simulator's
-form, so the smoke only asserts `$GV` and `$GS`.
+(`rapi_proc.cpp:772`, `"%ld %ld"` mA mV). Nova's typed parsers ignore extra trailing
+fields (spec `rapi-protocol`, scenario "Extra trailing fields are ignored"), so the simulator
+form decodes too.

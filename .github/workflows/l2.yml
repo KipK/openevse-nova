@@ -1,0 +1,174 @@
+# L2 smoke: firmware image in esp-emu <-> nova-rapi-relay <-> OpenEVSE_Emulator ($GV/$GS round trip).
+# Separate from ci.yml so host CI stays fast. L2 evidence only, never hardware (see tests/l2/README.md).
+# The build and smoke commands live in tests/l2/ci-run.sh so they can be reproduced locally.
+name: l2
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "spikes/**"
+      - "tests/l2/**"
+      - "tools/nova-rapi-relay/**"
+      - "partitions/**"
+      - ".github/workflows/l2.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: l2-${{ github.ref }}
+  cancel-in-progress: false # a cancelled cold build saves no cache
+
+permissions:
+  contents: read
+
+env:
+  # Pins. Toolchain pins mirror spikes/TOOLCHAIN.md: change them together, and re-run the spikes.
+  ESP_EMU_VERSION: "1.5.0"
+  ESPUP_VERSION: "0.19.0"
+  XTENSA_RUST_VERSION: "1.97.0.0"
+  XTENSA_GCC_VERSION: "16.1.0_20260609"
+  ESPFLASH_VERSION: "4.7.0"
+  LDPROXY_VERSION: "0.3.5"
+  # The simulator image is pinned by digest inside tests/l2/ci-run.sh (NOVA_L2_SIM_IMAGE).
+  ESP_EMU_DISABLE_AUTOUPDATES: "1"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  smoke:
+    name: smoke (${{ matrix.spike }}, esp32s3, tls)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        spike: [fw-nostd, fw-std]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Disk before
+        run: df -h /
+
+      # --- Xtensa toolchain + flashing tools (shared by both spikes) -------------------------
+      - name: Restore Xtensa toolchain and tools cache
+        id: tools-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.rustup/toolchains/esp
+            ~/export-esp.sh
+            ~/.cargo/bin/espup
+            ~/.cargo/bin/espflash
+            ~/.cargo/bin/ldproxy
+          key: l2-tools-${{ runner.os }}-espup${{ env.ESPUP_VERSION }}-xtensa${{ env.XTENSA_RUST_VERSION }}-gcc${{ env.XTENSA_GCC_VERSION }}-espflash${{ env.ESPFLASH_VERSION }}-ldproxy${{ env.LDPROXY_VERSION }}
+
+      - name: Install pinned Xtensa toolchain, espflash, ldproxy
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # espup queries the GitHub API: avoid anonymous rate limits
+        working-directory: ${{ runner.temp }} # not the repo: its rust-toolchain.toml would pull stable for cargo install
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.cargo/bin
+          base=https://github.com/esp-rs
+          curl -fsSL -o ~/.cargo/bin/espup "$base/espup/releases/download/v${ESPUP_VERSION}/espup-x86_64-unknown-linux-gnu"
+          chmod +x ~/.cargo/bin/espup
+          tmp=$(mktemp -d)
+          curl -fsSL -o "$tmp/espflash.zip" "$base/espflash/releases/download/v${ESPFLASH_VERSION}/espflash-x86_64-unknown-linux-gnu.zip"
+          unzip -q "$tmp/espflash.zip" -d "$tmp"
+          install -m 0755 "$tmp/espflash" ~/.cargo/bin/espflash
+          cargo install ldproxy --version "$LDPROXY_VERSION" --locked
+          espup install --targets esp32,esp32s3 --toolchain-version "$XTENSA_RUST_VERSION" \
+            --crosstool-toolchain-version "$XTENSA_GCC_VERSION" --export-file ~/export-esp.sh
+
+      - name: Save Xtensa toolchain and tools cache
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            ~/.rustup/toolchains/esp
+            ~/export-esp.sh
+            ~/.cargo/bin/espup
+            ~/.cargo/bin/espflash
+            ~/.cargo/bin/ldproxy
+          key: ${{ steps.tools-cache.outputs.cache-primary-key }}
+
+      - name: Show tool versions
+        run: |
+          espup --version
+          espflash --version
+          cat ~/export-esp.sh
+
+      # --- Firmware build ---------------------------------------------------------------------
+      # Keyed on the lockfile and pins only, so it is saved once per dependency/toolchain change and
+      # stays under the 10 GB repository cache budget; source-only changes rebuild incrementally.
+      - name: Cache cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: l2-cargo-registry-${{ runner.os }}-${{ matrix.spike }}-${{ hashFiles(format('spikes/{0}/Cargo.lock', matrix.spike)) }}
+          restore-keys: l2-cargo-registry-${{ runner.os }}-${{ matrix.spike }}-
+
+      - name: Cache firmware build dir
+        id: build-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            spikes/${{ matrix.spike }}/target
+            spikes/${{ matrix.spike }}/.embuild
+          key: l2-build-${{ runner.os }}-${{ matrix.spike }}-${{ hashFiles(format('spikes/{0}/Cargo.lock', matrix.spike), format('spikes/{0}/Cargo.toml', matrix.spike), format('spikes/{0}/build.sh', matrix.spike), format('spikes/{0}/sdkconfig.defaults*', matrix.spike), 'spikes/rust-toolchain.toml', 'spikes/TOOLCHAIN.md', 'partitions/min_spiffs.csv') }}
+          restore-keys: l2-build-${{ runner.os }}-${{ matrix.spike }}-
+
+      - name: Build ${{ matrix.spike }} image (esp32s3, tls)
+        run: tests/l2/ci-run.sh ${{ matrix.spike }} build
+
+      - name: Save firmware build cache
+        if: steps.build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            spikes/${{ matrix.spike }}/target
+            spikes/${{ matrix.spike }}/.embuild
+          key: ${{ steps.build-cache.outputs.cache-primary-key }}
+
+      - name: Image sizes
+        run: ls -l spikes/${{ matrix.spike }}/dist/
+
+      # --- L2 smoke ---------------------------------------------------------------------------
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12" # the relay needs >= 3.11
+
+      - name: Install esp-emu ${{ env.ESP_EMU_VERSION }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/espressif/esp-emulator/main/install.sh \
+            | sh -s -- --version "$ESP_EMU_VERSION" --quiet
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/esp-emu" --version | grep -F "$ESP_EMU_VERSION"
+
+      - name: Pull simulator image (pinned by digest)
+        run: tests/l2/ci-run.sh ${{ matrix.spike }} pull
+
+      - name: L2 smoke
+        run: tests/l2/ci-run.sh ${{ matrix.spike }} smoke
+
+      - name: Upload L2 artifacts
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: l2-${{ matrix.spike }}-esp32s3-tls
+          path: |
+            tests/l2/artifacts/emu.log
+            tests/l2/artifacts/relay.log
+            tests/l2/artifacts/heap.txt
+            tests/l2/artifacts/emu-host.log
+            tests/l2/artifacts/relay.out
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Disk after
+        if: always()
+        run: df -h /

@@ -9,10 +9,7 @@ source ~/.cargo/env && . ~/export-esp.sh
 cargo build --release                                                  # classic ESP32
 cargo build --release --no-default-features --features esp32s3,tls --target xtensa-esp32s3-none-elf
 cargo build --release --no-default-features --features esp32           # without TLS (size check)
-espflash save-image --chip esp32 --flash-size 4mb --partition-table ../../partitions/min_spiffs.csv \
-    target/xtensa-esp32-none-elf/release/fw-nostd app.bin            # app image, slot = 1,966,080 B
-espflash save-image --merge --chip esp32s3 --flash-size 4mb --partition-table ../../partitions/min_spiffs.csv \
-    target/xtensa-esp32s3-none-elf/release/fw-nostd nova.bin          # merged image for esp-emu
+./build.sh esp32s3 tls    # release build + dist/fw-nostd-esp32s3-tls.bin (app, slot = 1,966,080 B) and .merged.bin (esp-emu)
 ```
 
 Build-time configuration (env vars, never committed): `NOVA_WIFI_SSID`, `NOVA_WIFI_PSK`,
