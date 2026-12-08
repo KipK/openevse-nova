@@ -67,6 +67,7 @@ Both spike firmwares implement the same feature list:
 - an mDNS announce;
 - a UART1 `$GV`/`$GS` round-trip using `crates/rapi`;
 - an OTA by uploading the image to the device (HTTP form / `POST /update`), with a rollback test. Nova never pulls firmware from arbitrary URLs; a pull from GitHub releases may come later.
+- a dual-core layout (owner request, 2026-12-08): Wi-Fi, network stack, HTTP, MQTT, TLS and OTA on core 0; the RAPI link (and later the control loop) on core 1, so a TLS handshake or a Wi-Fi reconnect cannot delay heartbeat pulses or current corrections. fw-nostd: a second executor started with `esp_rtos::start_second_core` (esp-rtos 0.4: main task pinned to core 0, `esp-radio` tasks pinned to core 0). fw-std: the RAPI thread pinned to core 1. Cross-core data goes through `embassy-sync` / std channels only.
 
 Measured on the 4 MB board:
 
@@ -79,6 +80,7 @@ Measured on the 4 MB board:
 | Wi-Fi | survives 20 AP reboots and reconnects every time |
 | Provisioning | AP fallback reachable after 60 s without STA |
 | OTA | update applied; a deliberately failing image rolls back |
+| RAPI latency under load | recorded: worst RAPI round-trip and worst gap between RAPI frames during a TLS session and during a Wi-Fi reconnect; must stay well below the 2000 ms reply timeout |
 | Dev experience | build time, debugging, esp-emu boot (S3 build) |
 
 Firmware-switching criteria (D8 a–c) are pass bars for both variants; (d) is recorded.
