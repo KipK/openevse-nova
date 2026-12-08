@@ -48,11 +48,11 @@ Nova SHALL refuse a time earlier than the firmware build time, which is never ea
 - **THEN** the decoded time is 2087942400 s Unix time
 
 ### Requirement: Later samples update the clock without moving active expiries
-Every later accepted sample SHALL update the wall clock. An active temporary limit SHALL keep the end time it had in monotonic time, so a clock step neither shortens nor extends it.
+Every later accepted sample SHALL update the wall clock. An active temporary limit SHALL keep the end time it had in monotonic time, so a clock step neither shortens nor extends it. A step of more than 60 s SHALL raise a "clock jump" warning.
 
 #### Scenario: Clock steps forward during a temporary limit
 - **WHEN** a temporary limit has 3600 s left and a new sample moves the clock 1800 s forward
-- **THEN** the temporary limit still ends 3600 s after the step
+- **THEN** the temporary limit still ends 3600 s after the step, and a "clock jump" warning is exposed
 
 ### Requirement: SNTP retry and refresh schedule
 Nova SHALL query SNTP when the network comes up, retry after 30 s doubling up to 300 s until a sample is accepted, then refresh every 3600 s. An empty SNTP server setting SHALL disable queries.

@@ -2,55 +2,53 @@
 
 ## Why
 
-The web UI (plan M1 item 8) and the Nova HA integration (M3) need one small, documented local API over the canonical state and the commands of `m1-charge-control`. Installer settings (`m1-config`) need an authorization level before anything exposes them. Nova has no legacy API to keep (spec §21.2), so the contract can be designed cleanly: written as OpenAPI first, then implemented (plan M1 item 7).
+The web UI (plan M1 item 8) and the Nova HA integration (M3) need one small, documented local API over the canonical state and the commands of `m1-charge-control`. Installer settings (`m1-config`) need an authorization level before anything exposes them. Nova has no legacy API to keep (spec §21.2), so the contract is designed cleanly: written as OpenAPI first, then implemented (plan M1 item 7).
 
 ## What Changes
 
 - `api/openapi.yaml` (OpenAPI 3.1): the v1 contract, written and linted before any handler code.
-- New crate `crates/api` (`no_std`, no allocator, host-tested), with no network stack:
-  - request guard: Host allow-list, Origin check, JSON content type, body ≤ 1024 bytes;
-  - routing to typed calls, JSON wire DTOs, error envelope;
-  - WebSocket session logic: snapshot on connect, `seq`, resync after a gap.
+- New crate `crates/api` (`no_std`, no allocator, host-tested, no network stack):
+  - request guard: Host allow-list, Origin check, exact JSON media type, body ≤ 1024 bytes;
+  - routing, JSON wire DTOs and error codes;
+  - WebSocket session logic: snapshot on connect, `seq`, resync;
+  - the factory-reset flow (pause first).
 - Resources:
   - `GET /api/v1/state` and `GET /api/v1/info`;
   - six user command endpoints, one per charge-control `Command`;
   - `GET /api/v1/events` (WebSocket);
   - login, logout and PIN endpoints;
-  - installer endpoints: config read and replace, restart, factory reset.
-- Installer authorization: PIN hashed with PBKDF2-HMAC-SHA256; RAM sessions with bearer tokens; a global lockout with exponential backoff.
-- `rapi`: the `installer` cargo feature is replaced by an `InstallerCommand` type that encodes only with an `InstallerGrant` minted by the auth module. M1 has no sender for it (plan M1 item 10).
+  - installer `limits` (applied in place), installer `system` (applied at restart), restart, and factory reset.
+- Installer authorization: PIN hashed with PBKDF2-HMAC-SHA256 on the network core only; RAM bearer sessions; a global lockout; a serialised first claim; the `recovery_required` state.
+- `rapi`: the `installer` cargo feature is replaced by `InstallerCommand` (including `$SY 165`), which encodes only by consuming an `InstallerGrant`. The grant's constructor is `unsafe`, and the compiler confines it to `api::auth` (plan M1 item 10).
+- `m1-charge-control` amendments: a 60 s minimum off time before any resume (D11), `set_installer_max` (D12).
 
 ## Capabilities
 
 ### New Capabilities
-- `local-api`: HTTP resources, command mapping, error codes, state and events contract, WebSocket behaviour, versioning, limits, cross-origin protection.
-- `api-auth`: access levels, installer PIN, sessions, lockout, first PIN, and installer-only RAPI commands.
+- `local-api`: HTTP resources, command mapping, error codes, state and events, WebSocket behaviour, versioning, limits, cross-origin protection, installer resources.
+- `api-auth`: access levels, installer PIN, hashing placement, sessions, lockout, first claim, recovery, installer-only RAPI commands.
 
 ### Modified Capabilities
-None. The `rapi-protocol` requirement "Forbidden commands are not encodable by normal code" still holds and becomes stronger.
+None here. `charge-control` (in flight) is amended inside `m1-charge-control`. `rapi-protocol` "Forbidden commands are not encodable by normal code" still holds and becomes stronger.
 
 ## Out of scope
 
-- Binding to an HTTP server, sockets and the Embassy tasks (firmware integration change).
-- The UI (M1 item 8), TLS/HTTPS (M6), MQTT (M3), diagnostics, OTA upload, and the browser clock (owner Q2 of `m1-config`).
-- Boost, vehicle data and solar endpoints, which arrive with their domain changes.
-- The legacy OpenEVSE API.
+- The HTTP server binding, sockets, Embassy tasks and the provisioning AP (firmware integration). The L2/L3 checks are listed in group 8.
+- The UI, TLS/HTTPS (M6), MQTT (M3), diagnostics, OTA upload, the browser clock (`m1-config` Q2), boost, vehicle and solar endpoints, and the legacy OpenEVSE API.
 
 ## Safety impact
 
 The API is the main remote path into charging current, mode and installer limits.
 
-- User commands go only through `Charger::command`: handlers hold no charging logic, so every cap and gate stays in force.
-- Installer maximum changes go through `m1-config` validation, persist-then-apply and a `Charger` rebuild. They can never exceed the controller's own maximum, because the resolver applies the minimum of all caps.
-- No raw RAPI and no installer RAPI path exist in M1.
-- Failure behaviour: an unreachable core returns 503 and applies nothing; a lost response leaves the client free to retry, because settings commands are idempotent.
-- Threats: CSRF, DNS rebinding and cross-site WebSocket reads are blocked by Host and Origin checks; PIN guessing is throttled.
-- Verified at L1; L2 lands with the firmware integration. `safety-reviewer` reviews design and diff.
+- User commands go only through `Charger::command`, so every cap, gate, dwell and minimum off time stays in force. Relay cycling from the open LAN level is bounded in the core to 1 per 60 s.
+- The installer maximum is persisted, then applied in place: a decrease is the next control frame. It never exceeds the controller's own maximum (min-combined).
+- No raw RAPI and no installer RAPI sender exist in M1. The grant is compiler-confined.
+- A factory reset pauses and waits for confirmation before erasing.
+- Unreachable core → 503, nothing applied; 504 means unknown outcome, so read state first and do not auto-retry.
+- Verified at L1; L2/L3 in group 8. `safety-reviewer` reviews design and diff.
 
 ## Impact
 
-- New `api/openapi.yaml`, new `crates/api`. New dependencies:
-  - `serde-json-core` (no_std, no alloc, rust-embedded);
-  - `sha2` and `hmac` (RustCrypto, no_std).
-- `crates/rapi`: the feature is removed. `InstallerCommand` and `InstallerGrant` are added.
-- Depends on the `m1-charge-control` types and on `m1-config` (validation, `PinRecord`).
+- New `api/openapi.yaml` and `crates/api`. New dependencies: `serde-json-core` (no_std, no alloc), `sha2` and `hmac` (RustCrypto, no_std).
+- `crates/rapi`: feature removed; `InstallerCommand` and `InstallerGrant` added; `forbid(unsafe_code)` becomes `deny` with one allow.
+- Depends on `m1-charge-control` (types, tasks 4.6 and 5.3) and `m1-config`.

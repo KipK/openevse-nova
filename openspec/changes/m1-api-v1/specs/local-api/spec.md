@@ -14,7 +14,7 @@ The API SHALL be described by an OpenAPI 3.1 document in the repository. Every r
 - **THEN** each body validates against `api/openapi.yaml`
 
 ### Requirement: State resource
-`GET /api/v1/state` SHALL return the charger's canonical state: status, mode, user, installer, permitted and binding limits, closed gates, requested current, measurements with their age and staleness, clock status, commissioning and PIN status, warnings, the settings revision and the last event sequence number.
+`GET /api/v1/state` SHALL return the charger's canonical state: status, mode, user, installer, permitted and binding limits, closed gates, requested current, measurements with their age and staleness, resume delay, clock status, commissioning and PIN status, warnings, the settings revision and the last event sequence number.
 
 #### Scenario: Requested, effective and measured current
 - **WHEN** the user limit is 16000 mA, the cable cap 20000 mA and the controller reports 15800 mA
@@ -25,7 +25,7 @@ The API SHALL be described by an OpenAPI 3.1 document in the repository. Every r
 - **THEN** voltage_mv is null
 
 ### Requirement: Commands map one-to-one to charger commands
-Each command endpoint SHALL submit exactly one charger command (mode, permanent limit, temporary limit, clear temporary limit, pause, resume) and SHALL return 200 with the settings revision when accepted. Handlers SHALL NOT apply limits or gates themselves.
+Each command endpoint SHALL submit exactly one charger command (mode, permanent limit, temporary limit, clear temporary limit, pause, resume) and SHALL return 200 with the settings revision when accepted. Handlers SHALL NOT apply limits, gates or timing rules themselves.
 
 #### Scenario: User lowers the limit during a charge
 - **WHEN** a client posts {"limit_ma": 10000} to /api/v1/commands/permanent-limit while charging at 16000 mA
@@ -36,7 +36,7 @@ Each command endpoint SHALL submit exactly one charger command (mode, permanent 
 - **THEN** the response is 200 and the state reports mode "off" and status paused by "mode_off" once the controller confirms
 
 ### Requirement: Refusals use explicit codes
-A refused command SHALL return 422 for out-of-range values with their bounds, and 409 for state conflicts (clock not set, mode Off, closed gate, controller disabled), with a machine-readable error code and no change applied.
+A refused command SHALL return 422 for out-of-range values with their bounds, and 409 for state conflicts (clock not set, mode Off, closed gate, controller disabled, too soon after a pause), with a machine-readable code and no change applied.
 
 #### Scenario: Limit above the installer maximum
 - **WHEN** a client posts {"limit_ma": 40000} with an installer maximum of 32000 mA
@@ -50,12 +50,20 @@ A refused command SHALL return 422 for out-of-range values with their bounds, an
 - **WHEN** a client posts to /api/v1/commands/resume while the heartbeat gate is closed
 - **THEN** the response is 409 with code "gate_closed" listing "heartbeat_unavailable"
 
+#### Scenario: Resume too soon after a pause
+- **WHEN** a client posts pause, then resume 10 s later, with every gate open
+- **THEN** the resume gets 409 with code "too_soon" and retry_after_s 50, and no `$FE` is sent
+
 ### Requirement: Requests are strict and bounded
-The API SHALL refuse with 400 a body that is not valid JSON, has an unknown field or a wrong type; with 413 a body over 1024 bytes; and with 415 a write without Content-Type application/json. No input SHALL cause a panic or unbounded memory use.
+The API SHALL refuse with 400 a body that is not valid JSON, has an unknown field or a wrong type; with 413 a body over 1024 bytes; and with 415 a write whose media type is not exactly application/json (an optional charset=utf-8 parameter allowed). No input SHALL cause a panic or unbounded memory use.
 
 #### Scenario: Misspelled field
 - **WHEN** a client posts {"limit_a": 10} to /api/v1/commands/permanent-limit
 - **THEN** the response is 400 with code "invalid_body" and the limit is unchanged
+
+#### Scenario: Look-alike media type
+- **WHEN** a client posts a valid body with Content-Type "text/plain; application/json"
+- **THEN** the response is 415 and nothing is applied
 
 #### Scenario: Oversized body
 - **WHEN** a client posts 2000 bytes to any endpoint
@@ -66,14 +74,14 @@ The API SHALL refuse with 400 a body that is not valid JSON, has an unknown fiel
 - **THEN** the API returns a status code without panic
 
 ### Requirement: Core unavailability is reported honestly
-If a command cannot be queued to the charger, the API SHALL return 503 "busy" and nothing is applied. If no reply arrives within 1000 ms after queueing, it SHALL return 504 "outcome_unknown".
+If a command cannot be queued to the charger, the API SHALL return 503 "busy" and apply nothing. If no reply arrives within 1000 ms after queueing, it SHALL return 504 "outcome_unknown", and the contract SHALL tell clients to re-read the state before any retry.
 
 #### Scenario: Charger loop stalled
 - **WHEN** a command is queued and the charger does not reply within 1000 ms
 - **THEN** the response is 504 with code "outcome_unknown"
 
 ### Requirement: Cross-origin requests are refused
-The API SHALL refuse with 403 any request whose Host is not a device address, its hostname or hostname.local, and any request or WebSocket upgrade carrying an Origin other than http:// with an allowed host. It SHALL never send CORS headers.
+The API SHALL refuse with 403 any request whose Host, compared case-insensitively without port, is not a device address, its hostname or hostname.local, or ends with a dot, and any request or WebSocket upgrade with an Origin other than http:// plus an allowed host. It SHALL never send CORS headers.
 
 #### Scenario: CSRF from another site
 - **WHEN** a browser page from http://evil.example posts to /api/v1/commands/mode with Origin http://evil.example
@@ -83,12 +91,16 @@ The API SHALL refuse with 403 any request whose Host is not a device address, it
 - **WHEN** a request arrives with Host evil.example resolved to the device address
 - **THEN** the response is 403
 
+#### Scenario: Host with a trailing dot
+- **WHEN** a request arrives with Host "nova-a1b2c3.local."
+- **THEN** the response is 403
+
 #### Scenario: Non-browser client
-- **WHEN** a request without an Origin header and with Host set to the device IP posts a valid command
+- **WHEN** a request without an Origin header and with Host "NOVA-A1B2C3.local" posts a valid command
 - **THEN** it is processed normally
 
 ### Requirement: Event stream starts with a snapshot
-On every WebSocket connection to /api/v1/events, the first message SHALL be a complete state with its sequence number. Then Nova SHALL send each charger event with its sequence number, and a state when it changed, at most once per 1000 ms and at least every 30 s.
+On every WebSocket connection to /api/v1/events, the first message SHALL be a complete state with its sequence number. Then Nova SHALL send each charger event with its sequence number, and a state when it changed, at most once per 1000 ms and at least every 30 s. States are display snapshots and may lag an event already sent.
 
 #### Scenario: Client connects
 - **WHEN** a client opens the event stream
@@ -123,28 +135,39 @@ All routes SHALL be under /api/v1. Within v1, changes SHALL only add optional re
 - **WHEN** a client reads /api/v1/info
 - **THEN** api_version starts with "1."
 
-### Requirement: Installer configuration resource
-With an installer session, GET /api/v1/installer/config SHALL return installer and network settings with secrets reported only as set or not set. PUT SHALL replace them after validation and storage, keep a secret when its field is absent, and report whether a restart is needed.
+### Requirement: Installer limits resource applies in place
+With an installer session, PUT /api/v1/installer/limits SHALL validate and store the installer maximum, then apply it to the running charger without a restart. If storage succeeded but the charger has not confirmed within 1000 ms, the response SHALL be 504 "stored_apply_pending" and the value SHALL still be applied.
 
 #### Scenario: Installer lowers the maximum through the API
-- **WHEN** an installer session PUTs a maximum of 16000 mA while charging at 32000 mA
-- **THEN** the response is 200 with restart_required false, and the permitted current becomes at most 16000 mA
+- **WHEN** an installer session PUTs {"max_current_ma": 16000} while charging at 32000 mA
+- **THEN** the response is 200 and `$SC 16 V` is the next control frame, without a restart
 
 #### Scenario: Invalid installer value
-- **WHEN** an installer session PUTs a heartbeat interval of 0 s
-- **THEN** the response is 422 with code "invalid_field", field "heartbeat_interval_s", and nothing is stored or applied
-
-#### Scenario: Wi-Fi password kept
-- **WHEN** an installer session PUTs a network document without wifi_psk
-- **THEN** the stored password is unchanged and the response contains no password
+- **WHEN** an installer session PUTs {"max_current_ma": 100000}
+- **THEN** the response is 422 with code "invalid_field", field "max_current_ma", and nothing is stored or applied
 
 #### Scenario: Storage failure
 - **WHEN** the record write fails during a PUT
-- **THEN** the response is 503 "storage_error" and the running configuration is unchanged
+- **THEN** the response is 503 "storage_error" and the running maximum is unchanged
+
+### Requirement: Installer system resource applies at restart
+With an installer session, GET /api/v1/installer/system SHALL return voltage, hostname, Wi-Fi and SNTP settings with secrets reported only as set or not. PUT SHALL validate and store them in one write, keep a secret whose field is absent, and report that a restart is required.
+
+#### Scenario: Wi-Fi password kept
+- **WHEN** an installer session PUTs a system document without wifi_psk
+- **THEN** the stored password is unchanged, the response has restart_required true and contains no password
 
 ### Requirement: Restart and factory reset
-With an installer session, Nova SHALL restart on POST /api/v1/installer/restart, and SHALL erase all configuration and restart on POST /api/v1/installer/factory-reset only when the body confirms with "factory-reset". Both SHALL answer 202 before acting.
+With an installer session, Nova SHALL restart on POST /api/v1/installer/restart. A factory reset SHALL need the confirmation "factory-reset" and the current PIN, SHALL pause charging and wait up to 10000 ms for the controller to stop or the link to be down before erasing, and SHALL answer 202 before erasing.
 
 #### Scenario: Unconfirmed factory reset
-- **WHEN** an installer session posts {} to /api/v1/installer/factory-reset
+- **WHEN** an installer session posts {"current_pin": "482916"} to /api/v1/installer/factory-reset
 - **THEN** the response is 400 and nothing is erased
+
+#### Scenario: Factory reset during a charge
+- **WHEN** a confirmed factory reset with the correct PIN arrives while charging
+- **THEN** `$FS` is sent, the erase starts only after the controller reports it stopped charging, and the response is 202
+
+#### Scenario: Pause not confirmed
+- **WHEN** the controller still reports charging 10000 ms after the reset's pause
+- **THEN** the response is 503 "pause_not_confirmed" and nothing is erased

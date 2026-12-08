@@ -108,7 +108,7 @@ After each resync, when the controller settings show its button enabled, Nova SH
 - **THEN** `$FS` is the next control frame and the status is "paused by Nova (user pause)"
 
 #### Scenario: Short press while paused by the button
-- **WHEN** the controller was paused by a short press and `$AN 0` arrives with every gate open
+- **WHEN** the controller was paused by a short press more than 60000 ms ago and `$AN 0` arrives with every gate open
 - **THEN** `$FE` is sent without waiting for the dwell
 
 #### Scenario: Short press with a closed gate
@@ -151,7 +151,7 @@ After each resync, when the controller settings show its button enabled, Nova SH
 Nova SHALL end a pause (by `$FE`, or by releasing the boot lock while a pause is held) only in mode Normal with every gate open, no external stop and no user pause, and either after an accepted resume or mode change from Off, or when Nova paused it itself and every gate has stayed open for the resume dwell (default 60000 ms) since they last reopened. Pausing SHALL never wait.
 
 #### Scenario: Resume after Off
-- **WHEN** Nova paused the controller for mode Off and the user sets mode Normal with every gate open
+- **WHEN** Nova paused the controller for mode Off more than 60000 ms ago and the user sets mode Normal with every gate open
 - **THEN** `$FE` is sent without waiting for the dwell
 
 #### Scenario: Automatic resume waits for the dwell
@@ -165,6 +165,40 @@ Nova SHALL end a pause (by `$FE`, or by releasing the boot lock while a pause is
 #### Scenario: Controller reboot during the dwell
 - **WHEN** Nova paused the controller, the dwell is running, and the controller reboots with the boot lock enabled (state 0x00)
 - **THEN** `$SB` is not sent before the dwell has passed
+
+### Requirement: Minimum off time before a resume
+Nova SHALL NOT send `$FE`, nor release the boot lock while a pause is held, within 60000 ms of its last `$FS`, whatever the path (command, button, mode change, automatic resume). A resume command inside that time SHALL be refused with the remaining seconds; a mode change to Normal SHALL be accepted and its resume deferred. Pausing SHALL never wait.
+
+#### Scenario: Resume right after a pause
+- **WHEN** the user sends pause at t = 0 and resume at t = 10000 ms with every gate open
+- **THEN** the resume is refused with reason "too soon" and retry_after_s 50, and no `$FE` is sent
+
+#### Scenario: Normal right after Off
+- **WHEN** mode Off is set at t = 0 during a charge and mode Normal at t = 10000 ms with every gate open
+- **THEN** mode Normal is accepted, the state shows a resume time of t = 60000 ms, and `$FE` is not sent before it
+
+#### Scenario: Button resume too soon
+- **WHEN** a short press paused the charge at t = 0 and another short press arrives at t = 5000 ms
+- **THEN** no `$FE` is sent and a "resume refused: too soon" button event is emitted
+
+#### Scenario: Pause-resume flood
+- **WHEN** a client alternates pause and resume every 100 ms for 600000 ms
+- **THEN** at most 10 `$FE` frames are sent
+
+### Requirement: Installer maximum changes in place
+Nova SHALL accept a new installer maximum at run time without losing its pause and stop state. In the same call it SHALL clamp the user limits into 6000 mA to the new maximum and recompute the target, so a decrease is the next control command. A maximum below 6000 mA SHALL close the gate "installer configuration invalid" without fault.
+
+#### Scenario: Installer lowers the maximum during a charge
+- **WHEN** the charger runs at 32000 mA with a user limit of 32000 mA and the installer maximum becomes 16000 mA
+- **THEN** `$SC 16 V` is the next control frame, the permanent limit becomes 16000 mA, and the settings revision is incremented
+
+#### Scenario: External stop kept across an installer change
+- **WHEN** an external stop is latched and the installer maximum changes
+- **THEN** no `$FE` is sent and the status stays "paused externally"
+
+#### Scenario: Installer maximum zero
+- **WHEN** Nova starts, or the maximum is set, with an installer maximum of 0 mA
+- **THEN** nothing panics, the user limit is 6000 mA, and the closed gate "installer configuration invalid" is reported
 
 ### Requirement: External stops are respected
 A transition into sleeping (0xFE) SHALL latch an external stop unless the latest `$FS` of the current controller boot is pending, unconfirmed, or accepted with no active state received after its reply. It SHALL be reported as "paused externally" even if Nova also pauses, and Nova SHALL NOT resume it nor release the boot lock until a resume. A controller reboot SHALL NOT clear it; an active state received afterwards SHALL.

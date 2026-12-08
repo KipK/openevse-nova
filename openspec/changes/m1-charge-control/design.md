@@ -22,7 +22,7 @@
 
 **Non-Goals:**
 - Storage, transports, the serialisation format, and SNTP (an owner-confirmed dependency of the config/network change).
-- Runtime reconfiguration of installer settings: a new `Charger` is built when they change (see failure modes).
+- Runtime reconfiguration of installer settings other than the maximum (D12): they apply at a Nova restart.
 - Vehicle-connected detection while paused (vflags bit unverified).
 - Long-press and multi-press gestures.
 
@@ -130,7 +130,7 @@ Latches change only on **transitions into 0xFE** (from any other state, or the f
 
 ### D8. Commands and rejections
 - `enum Command { SetMode(Mode), SetPermanentLimit{..}, SetTemporaryLimit{..}, ClearTemporaryLimit, Pause, Resume }`.
-- `Accepted { settings_rev: u32 }`. `Rejected::{ LimitOutOfRange { min_ma, max_ma }, DurationOutOfRange { min_s, max_s }, ClockNotSet, ModeOff, GateClosed(Gates), ControllerDisabled }`.
+- `Accepted { settings_rev: u32 }`. `Rejected::{ LimitOutOfRange { min_ma, max_ma }, DurationOutOfRange { min_s, max_s }, ClockNotSet, ModeOff, GateClosed(Gates), ControllerDisabled, TooSoon { retry_after_s } }` (`TooSoon`: D11).
 - Settings commands are idempotent (each sets a value). `Pause` in Off and `Resume` with nothing to resume are accepted no-ops. Transports must not retain or replay commands (MQTT non-retained, plan M3).
 - Accepted means "intent recorded and applied to the target"; confirmation is the controller state (spec §4.4).
 
@@ -142,7 +142,7 @@ Latches change only on **transitions into 0xFE** (from any other state, or the f
   - `permitted_ma`, `binding: CapSource`, `closed: Gates`, `requested: ControllerTarget`;
   - `controller_capacity_ma`, `measured_current_ma`, `voltage_mv`, `session_energy_wh`, `temperature_dc`, each `Option<Value<T>> { value, observed_at_ms, stale }`;
   - `resume_at_ms: Option<u64>`, `button_owned: bool`, `events_dropped`.
-- **Persistence reads the state, not events (review item 4).** The config layer persists `settings` whenever `settings_rev` differs from the last revision it stored. A dropped `Settings` event cannot lose a lowered limit or Off.
+- **Persistence reads the state, not events (review item 4).** The config layer persists `settings` whenever they differ **in value** from the last settings it stored (`m1-config` D6). `settings_rev` is a change hint for clients only, so it may restart from 0. A dropped `Settings` event cannot lose a lowered limit or Off.
 - `ChargerConfig { installer_max_ma, link: LinkConfig, resume_dwell_ms }` is read by the core and owned by the config change.
 - `UserSettings { mode, permanent_ma, temporary: Option<TemporarySetting> }` is persisted by the config change. Defaults: Normal, the installer maximum, no temporary limit. A user pause is not part of it.
 - All types are `Copy`, fixed size, integer units, no `String`/`Vec`, no allocator, no serde now. The API change adds serialisation without changing them. No legacy OpenEVSE field names.
@@ -154,7 +154,31 @@ Latches change only on **transitions into 0xFE** (from any other state, or the f
   - `Button { long_press, action }`;
   - `Warning(..)`: safety check disabled, untested controller, target stale, boot lock refused, settings clamped, button not owned.
 - Emitted on change only. Measurements are read through `state()`, so the telemetry rate is the API's choice.
-- Queue of 32 (`heapless::Deque`), drop-oldest with a counter. `seq` keeps counting, so a WebSocket client that sees a gap re-reads the state, whose `seq` is the last event. Events are for display and forwarding only: no core decision and no persistence depends on them (D4, D9).
+- Queue of 32 (`heapless::Deque`), drop-oldest with a counter.
+
+### D11. Minimum off time before any resume (safety review of `m1-api-v1`, item 6)
+- User level is open on the LAN (`m1-api-v1` Q1), and an explicit resume skips the dwell (D5). Without a bound, any LAN client could cycle the relay under load through Pause/Resume or Off/Normal.
+- Rule: the core keeps `last_pause_sent_ms`, the send time of the latest `$FS` of this Nova run, taken from `Snapshot::run_command` and kept across controller reboots. No `$FE`, and no `$SB` that ends a held pause, is allowed before `last_pause_sent_ms + MIN_OFF_MS`. `MIN_OFF_MS` = 60000, a constant, not configurable in M1. The rule covers every path: API, button, mode change and automatic resume. Pausing never waits.
+- Paths:
+  - `Resume` inside the window is refused with `TooSoon { retry_after_s }`; the API returns 409.
+  - A short press that would resume emits `Button { action: ResumeRefusedTooSoon }`.
+  - `SetMode(Normal)` from Off is a setting, so it is accepted. Its implied resume is deferred until the window ends, and `resume_at_ms` shows when.
+  - Automatic resumes already wait `resume_dwell_ms` (60000) from the reopening of the gates, which is never before the pause. The rule makes the bound independent of later dwell tuning.
+- Why 60000 ms:
+  - it bounds hostile cycling to ≤ 1440 relay operations a day. Contactor electrical life is typically ~10^5 operations (catalogue class figure, unverified for the controller's relay), so an attack needs months and stays visible;
+  - it matches the automatic dwell, so users see one rule;
+  - a human correcting a mistaken pause waits ≤ 60 s, with a countdown.
+- Upstream has a 600 s minimum *charge* time, but only for solar divert (audit §2.2), and no off-time bound on manual paths (unverified). Some EVs stop accepting a charge after repeated interruptions (anecdotal, unverified), which is another reason to bound cycling.
+- Rejected:
+  - an API rate limit (the button and future MQTT would bypass it);
+  - a per-client limit (IP addresses are a weak identity on a LAN);
+  - a minimum on-time (pausing must never wait).
+
+### D12. Installer maximum changed in place (`m1-api-v1` review item 7)
+- `Charger::set_installer_max(now_ms, max_ma)` replaces the "rebuild the `Charger`" path for the installer maximum. Latches, the user pause and the dwell are kept.
+- In the same call it updates `ChargerConfig.installer_max_ma`, clamps the permanent and temporary user limits into 6000..=max (`settings_rev` + 1 and a `SettingsClamped` warning when a value changes) and recomputes the target. A decrease is therefore the next control frame; an increase passes through every cap.
+- `0` (and any value < 6000) is accepted. It closes the gate "installer configuration invalid", user limits are clamped to 6000 mA, and nothing panics. `Charger::new` accepts it too (`m1-config` fresh unit).
+- No other `ChargerConfig` field is changed at run time in M1: the heartbeat interval is not exposed, and the voltage applies at a Nova restart. `seq` keeps counting, so a WebSocket client that sees a gap re-reads the state, whose `seq` is the last event. Events are for display and forwarding only: no core decision and no persistence depends on them (D4, D9).
 
 ## Failure modes
 
@@ -167,7 +191,8 @@ Latches change only on **transitions into 0xFE** (from any other state, or the f
 | Controller refuses `$GS` repeatedly | 3 consecutive sequence-id `$NK` | Unsupported → gate closed |
 | Nova down or hung with the button owned | — | the button does nothing (`$FF B 0` is in EEPROM); the only local stop is unplugging; the controller is at 6 A after the heartbeat interval (accepted risk, owner to confirm) |
 | Nova restart (crash, OTA) | new `Charger` | no target before sync (no `$FS`/`$FE` pair); a sleeping controller is an external stop (Q1); user pause lost (the controller stays asleep as an external stop); settings from the config layer |
-| Installer reconfiguration | new `Charger` | same as a Nova restart, without the resync: latches lost, so a sleeping controller becomes an external stop (safe side) |
+| Installer maximum changed | `set_installer_max` (D12) | in place: latches kept; a decrease is the next control frame; user limits clamped. Other installer values apply at a Nova restart (`m1-config`, `m1-api-v1` D3) |
+| Hostile or repeated pause/resume (API, button) | last `$FS` age | no `$FE`/pause-ending `$SB` within 60000 ms of the last `$FS` (D11): ≤ 1 relay cycle per minute |
 | Controller reboot | `ControllerRebooted`, state 0x00 | latches kept; `Hold` keeps the boot lock while stopped or the dwell runs; mid-session (no latch) `Unlock` resumes as before |
 | Controller reboot, boot lock disabled | `$AB` | the controller restarts on its own; an observed active state then ends a latched stop (controller behaviour; "boot lock disabled" warning already shown) |
 | Controller fault, then recovery | fault state | link sends nothing in fault; on recovery D3 lets the core's run target win: no `$FS`; Off: `$FS` right after the fault ends |
