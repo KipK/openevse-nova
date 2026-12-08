@@ -159,11 +159,11 @@ The end time is a monotonic ms value. Turning it into wall-clock time and persis
 - [Retries pile into the controller's serial RX buffer while it is blocked; 3 × 31 bytes may exceed a 64-byte Arduino buffer (unverified)] → a truncated frame gets a bare `$NK`, which fails safe; L3 task 7.5.
 - [The 10 s target TTL adds coupling between core and link] → it is the only way the controller fallback can cover a stalled control loop; the value is configurable.
 - [Temporary user limit lost on Nova reboot raises the current to the permanent limit] → acceptable only on the bench; the firmware must not expose temporary limits until the config change persists them (blocking follow-up).
-- [Heartbeat-unavailable gate blocks charging on a controller built without `HEARTBEAT_SUPERVISION`] → fail-closed is the default; owner question Q1.
+- [Heartbeat-unavailable gate blocks charging on a controller built without `HEARTBEAT_SUPERVISION`] → fail-closed, owner decision Q1.
 - [The codec still exposes `Command::HeartbeatAck`] → the link never emits it (property test); doc comments updated in task 2.4.
 
-## Open questions (owner; defaults are implemented unless answered)
+## Owner decisions (2026-12-08)
 
-- Q1. Controller without a working heartbeat: block charging (default) or allow it with a permanent warning?
-- Q2. Controller reports a safety check or the boot lock disabled: warn only (default) or also close a gate?
-- Q3. Target TTL 10 s (stall → 6 A within ≈ 40 s): acceptable?
+- Q1. Controller without a working heartbeat: **block charging** (decided).
+- Q2. Controller reports a safety check or the boot lock disabled: **warn only**, prominently; no gate (decided).
+- Q3. Target TTL **10 s** (stall → 6 A within ≈ 40 s) (decided).
