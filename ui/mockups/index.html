@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpenEVSE Nova - UI mockups v2</title>
+<title>OpenEVSE Nova - UI mockups v3</title>
 <!-- MOCKUP ONLY. Self-contained: no external request, system fonts, inline SVG, vanilla JS for the toggles.
      Everything between "MOCK CONTROLS" markers is scaffolding and is not part of the product UI. -->
 <style>
@@ -218,6 +218,72 @@ main.fixed{overflow:hidden}
 }
 @container (min-width:900px) and (max-height:720px){ .hero .big-n{font-size:2.75rem} }
 
+/* ===== 5b. Telemetry and session limit (v3) ===== */
+.tcg{display:grid;grid-template-columns:1fr 1fr;gap:var(--s2);flex:none}
+.tc{display:flex;align-items:center;gap:var(--s2);min-height:50px;padding:4px var(--s3);min-width:0;text-align:left;border:1.5px solid var(--border);border-radius:var(--r-m);background:var(--surface);cursor:pointer;color:var(--text)}
+.tc>.icon{color:var(--muted)}
+.tc .tcx{display:flex;flex-direction:column;min-width:0;flex:1;line-height:1.2}
+.tc .v{font-weight:700;font-size:var(--fs-m);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.tc .k{font-size:var(--fs-xs);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tc .k .icon{width:.9em;height:.9em;vertical-align:-1px}
+.tc.ok{border-color:var(--ok)} .tc.warn{border-color:var(--warn);background:var(--warn-bg)} .tc.info{border-color:var(--info)}
+.tc.is-stale{border-style:dashed} .tc.is-stale .v{opacity:.6}
+.tc.more{justify-content:center;flex-direction:column;gap:0;color:var(--accent)} .tc.more .k{color:var(--accent)}
+.tcg .tc:last-child:nth-child(odd){grid-column:span 2}
+.ms{display:none;font-size:.6875rem;font-weight:700;border:1px solid var(--border);color:var(--muted);border-radius:5px;padding:0 4px;line-height:1.5}
+.ms-on .ms{display:inline-block}
+.slim{display:flex;flex-direction:column;gap:4px;padding:2px var(--s3) var(--s2);border-radius:var(--r-s);background:var(--info-bg);color:var(--info);flex:none}
+.slim.done{background:var(--ok-bg);color:var(--ok)}
+.slr{display:flex;align-items:center;gap:var(--s2)}
+.slt{flex:1;min-width:0;display:flex;align-items:center;gap:var(--s2);min-height:44px;border:0;background:transparent;color:inherit;font-weight:650;text-align:left;cursor:pointer;font-size:var(--fs-s)}
+.slt span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.slim .iconbtn{border-color:currentColor;background:transparent;color:inherit}
+.bar{position:relative;height:8px;border-radius:4px;background:var(--sunken);flex:none}
+.bar i{position:absolute;inset:0 auto 0 0;border-radius:4px;background:var(--accent)}
+.bar.warn i{background:var(--warn)} .bar.ok i{background:var(--ok)}
+.bar b{position:absolute;top:-3px;bottom:-3px;width:3px;margin-left:-1px;background:var(--text);border-radius:2px}
+.slim .bar{background:rgb(0 0 0/.14)} .slim .bar i{background:currentColor}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none} .dot.stale{background:var(--warn)} .dot.off{background:var(--border)}
+.tele{display:none}
+.tl{min-width:0;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:space-between;gap:var(--s1);padding:var(--s3) var(--s4);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-m);border-left:6px solid var(--line)}
+.tl.ok{border-left-color:var(--ok)} .tl.warn{border-left-color:var(--warn)} .tl.info{border-left-color:var(--info)}
+.tl>header{display:flex;align-items:center;gap:var(--s2);color:var(--muted);font-weight:650;font-size:var(--fs-xs)}
+.tl>header .k{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tl .v{font-size:clamp(1.25rem,3.2cqh,2.5rem);font-weight:750;line-height:1.1;font-variant-numeric:tabular-nums;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.tl .s{font-size:var(--fs-s);color:var(--muted);min-height:1.2em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.tl footer{display:flex;align-items:center;gap:6px;font-size:.75rem;color:var(--muted);white-space:nowrap;overflow:hidden}
+.tl footer .icon{width:1em;height:1em}
+.tl.is-stale .v,.tl.is-stale .bar{opacity:.55}
+.srcs{padding:var(--s3) var(--s4);gap:var(--s2)}
+.srcs ul{list-style:none;margin:0;padding:0;flex:1;min-height:0;display:grid;grid-auto-rows:minmax(44px,72px)}
+.srcs li{display:flex;align-items:center;gap:var(--s3);border-top:1px solid var(--line)} .srcs li:first-child{border-top:0}
+.srcs li .grow{flex:1;min-width:0} .srcs .btn.sm{min-height:44px}
+.sheet .list li .pill .icon{width:1.1em;height:1.1em}
+@container (max-height:880px){ .tc{min-height:44px;padding-top:2px;padding-bottom:2px} }
+@container (max-height:680px){ .tc{min-height:44px;padding:2px var(--s2)} .tc .v{font-size:var(--fs-s)} .tcg{gap:6px} .slim{gap:2px;padding-bottom:6px} }
+@container (max-height:900px){ .hero:has(.slim) .subline{display:none} .hero .nums+p.xs{display:none} .hero:has(.slim) .big-n{font-size:2.5rem} .hero:has(.slim){gap:6px;padding-top:var(--s2);padding-bottom:var(--s2)} }
+@container (max-height:680px){ .hero:has(.slim) .duo{display:none} .hero:has(.slim) .nums{gap:var(--s2)} .hero .nums+p.xs{display:none} .reason{padding:4px var(--s3);font-size:var(--fs-xs)} .hero:has(.slim) .big-n{font-size:2rem} }
+@container (min-width:900px){
+  .charge{grid-template-columns:minmax(0,1fr) clamp(320px,26cqw,440px);grid-template-rows:auto minmax(0,1fr);grid-template-areas:"hero ctrl" "tele ctrl";gap:var(--s3) var(--s4)}
+  .charge>.hero{grid-area:hero} .charge>.tele{grid-area:tele} .charge>.rcol{grid-area:ctrl}
+  .tele{display:flex;flex-direction:column;gap:var(--s3);min-height:0}
+  .tgrid{flex:1 1 0;min-height:0;display:grid;grid-template-columns:repeat(var(--cols,3),minmax(0,1fr));grid-auto-rows:minmax(0,1fr);gap:var(--s3);max-height:calc(var(--rows,3) * 280px)}
+  .srcs{flex:0.01 1 auto;min-height:0}
+  .hero.w{flex:none;display:grid;grid-template-columns:minmax(0,1.25fr) auto minmax(0,1fr);grid-template-areas:"ha hb hc" "hs hs hs";align-items:center;gap:var(--s2) var(--s4);padding:var(--s3) var(--s4)}
+  .hero.w .ha{grid-area:ha;min-width:0;display:flex;flex-direction:column;gap:var(--s2)}
+  .hero.w .hb{grid-area:hb} .hero.w .hc{grid-area:hc;min-width:0;display:flex;flex-direction:column;gap:var(--s2)} .hero.w .hs{grid-area:hs}
+  .hero.w .nums{flex-direction:column;align-items:flex-start;gap:4px} .hero.w .nums .side{text-align:left}
+  .hero.w .big-n{font-size:clamp(3rem,8cqh,5.5rem)}
+  .hero.w .btn.big{min-height:48px;font-size:var(--fs-s);line-height:1.15;padding:0 var(--s2)}
+  .rcol .col{grid-template-columns:1fr 1fr!important}
+  .rcol .opt{flex-direction:row;justify-content:flex-start;text-align:left;padding:var(--s2) var(--s3)} .rcol .opt>div{flex:1}
+  .rcol .opt .badge{position:static}
+  .rcol>.card{flex:1 1 auto;justify-content:space-between}
+  .rcol>.card:first-child{justify-content:flex-start} .rcol>.card:first-child .col{flex:1;grid-auto-rows:minmax(44px,1fr)}
+}
+@container (min-width:900px) and (max-height:700px){ .rcol .opt{min-height:44px!important;padding:2px var(--s2)} .rcol .card{padding:var(--s2) var(--s3)!important;gap:4px!important} .rcol .seg span{min-height:40px!important} .rcol input[type=range]{height:28px} .rcol .btn.big{min-height:44px} .rcol .lim-row{gap:var(--s1)} .rcol .iconbtn.lg{width:40px!important;height:40px!important} .rcol>.card>h3{display:none} .rcol .reason{padding:2px var(--s2)} }
+@container (min-width:900px) and (min-height:900px){ .rcol .opt .d,.rcol .hint{display:block} .rcol .card{gap:var(--s3);padding:var(--s4)} .rcol .opt{min-height:64px} .rcol .scale{display:flex} }
+
 /* settings: list / detail on phone, sidebar + content on desktop */
 .settings{height:100%;min-height:0;display:grid;grid-template-columns:minmax(0,1fr);gap:0}
 .slist,.spage{min-height:0;overflow:auto}
@@ -241,7 +307,7 @@ main.fixed{overflow:hidden}
 
 <!-- ===== MOCK CONTROLS (not product UI) ===== -->
 <div class="mockbar" id="mockbar">
-  <b>MOCKUP v2</b>
+  <b>MOCKUP v3</b>
   <label>Screen <select id="m-screen">
     <optgroup label="Application">
       <option value="charge">Charge</option>
@@ -285,14 +351,20 @@ main.fixed{overflow:hidden}
     <option value="gate">paused by a gate</option>
     <option value="fault">controller fault</option>
     <option value="link_down">controller link down</option>
+    <option value="shed">charging, load shedding (M2)</option>
+    <option value="limit_reached">stop limit reached</option>
     <option value="fresh">fresh unit, not commissioned</option>
   </select></label>
+  <label>Data level <select id="m-level"><option value="m1min">M1 minimal</option><option value="m1full">M1 everything available</option><option value="full" selected>M2 + HA (full)</option></select></label>
+  <label>Stop limit <select id="m-sl"><option value="auto">auto (per level)</option><option value="none">none</option><option value="duration">duration</option><option value="energy">energy</option><option value="soc">charge level (needs HA)</option></select></label>
+  <label><input type="checkbox" id="m-ms" checked> milestone tags</label>
   <label>Fault code <select id="m-fault"></select></label>
   <label>Installer <select id="m-auth"><option value="in">signed in</option><option value="out">signed out</option><option value="unclaimed">PIN not claimed</option></select></label>
   <label>Phone frame <select id="m-phone"><option value="">off</option><option value="390x844">390 x 844</option><option value="360x640">360 x 640</option></select></label>
   <span>Feedback:</span>
   <label><input type="checkbox" data-fb="offline"> offline</label>
   <label><input type="checkbox" data-fb="stale"> stale data</label>
+  <label><input type="checkbox" data-fb="extstale"> external data stale</label>
   <label><input type="checkbox" data-fb="busy"> 503 busy</label>
   <label><input type="checkbox" data-fb="pending"> 504 pending</label>
   <label><input type="checkbox" data-fb="unsaved"> unsaved</label>
@@ -368,6 +440,12 @@ main.fixed{overflow:hidden}
 <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M2 12h4l3-8 4 16 3-8h6"/></symbol>
 <symbol id="i-radio" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></symbol>
 <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/></symbol>
+<symbol id="i-car" viewBox="0 0 24 24"><path d="M5 16v-5l2-5h10l2 5v5M3 16h18v3H3zM7 13h.5M16.5 13h.5"/></symbol>
+<symbol id="i-battery" viewBox="0 0 24 24"><rect x="3" y="7" width="16" height="10" rx="2"/><path d="M21 11v2M7 10v4M11 10v4"/></symbol>
+<symbol id="i-timer" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/></symbol>
+<symbol id="i-thermo" viewBox="0 0 24 24"><path d="M10 14V5a2 2 0 0 1 4 0v9a4 4 0 1 1-4 0z"/></symbol>
+<symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4M5 4h12l-2 4 2 4H5"/></symbol>
+<symbol id="i-hourglass" viewBox="0 0 24 24"><path d="M6 3h12M6 21h12M7 3c0 5 5 6 5 9s-5 4-5 9M17 3c0 5-5 6-5 9s5 4 5 9"/></symbol>
 </defs></svg>
 
 <script type="application/json" id="lang-fr">{
@@ -768,7 +846,91 @@ main.fixed{overflow:hidden}
   "m2.f.minA": "Courant minimal",
   "m2.v.mqtt_meter": "Compteur du logement via MQTT",
   "m2.v.mqtt_feed": "Production et réseau via MQTT",
-  "cur.power.note": "Calculé : tension × courant"
+  "cur.power.note": "Calculé : tension × courant",
+  "state.limit_reached": "Limite atteinte",
+  "paused.session_limit": "La charge s'est arrêtée : la limite de session est atteinte.",
+  "act.resume_nolimit": "Reprendre sans limite",
+  "reason.binding.shedding": "le délestage ({a})",
+  "tele.sheet.title": "Données de charge",
+  "tele.sheet.hint": "Chaque valeur indique sa source et son âge. Les valeurs périmées sont atténuées.",
+  "tele.more.aria": "Voir les {count} données",
+  "tele.k.vehicle": "Véhicule",
+  "tele.k.remaining": "Temps restant",
+  "tele.k.elapsed": "Durée de session",
+  "tele.k.soc": "Charge du véhicule (SOC)",
+  "tele.k.shed": "Délestage",
+  "tele.k.solar": "Solaire",
+  "tele.k.temp": "Température",
+  "tele.k.life": "Énergie cumulée",
+  "tele.v.unplugged": "Débranché",
+  "tele.v.plugged": "Branché",
+  "tele.v.waiting": "En attente",
+  "tele.v.charging": "En charge",
+  "tele.v.unknown": "Inconnu",
+  "tele.v.j1772": "État J1772 {s}",
+  "tele.s.since": "depuis {time}",
+  "tele.soc.sub": "Objectif du véhicule {t} %",
+  "tele.shed.on": "Max {a}",
+  "tele.shed.off": "Inactif",
+  "tele.shed.sub": "Maison {h} sur {m}, marge {r}",
+  "tele.solar.sub": "Export {x} · utilisé {u}",
+  "tele.temp.n.one": "{count} sonde",
+  "tele.temp.n.other": "{count} sondes",
+  "tele.life.sub": "Total du contrôleur",
+  "tele.rem.duration": "avant la fin de la limite de durée",
+  "tele.rem.energy": "pour ajouter {e} à la puissance actuelle",
+  "tele.rem.soc": "pour atteindre {t} %",
+  "tele.rem.vehicle": "jusqu'à l'objectif du véhicule ({t} %)",
+  "tele.src.controller": "Contrôleur",
+  "tele.src.ha": "Home Assistant",
+  "tele.src.mqtt": "Flux MQTT",
+  "tele.src.nova": "Estimation Nova",
+  "tele.fresh": "il y a {age}",
+  "tele.stale": "Périmé, {age}",
+  "tele.srcs.title": "Sources de données",
+  "tele.srcs.controller": "Liaison contrôleur",
+  "tele.srcs.clock": "Horloge",
+  "tele.srcs.wifi": "Wi-Fi",
+  "tele.srcs.mqtt": "Flux énergie (MQTT)",
+  "tele.srcs.ha": "Données véhicule (HA ou MQTT)",
+  "tele.srcs.ok": "Connecté",
+  "tele.srcs.down": "Interrompue",
+  "tele.srcs.none": "Non configuré",
+  "tele.srcs.setup": "Configurer",
+  "tele.srcs.synced": "Synchronisée",
+  "tele.srcs.unset": "Non réglée",
+  "sl.tab.current": "Courant",
+  "sl.tab.stop": "Arrêt de la charge",
+  "sl.k.duration": "Durée",
+  "sl.k.energy": "Énergie",
+  "sl.k.soc": "Niveau de charge",
+  "sl.duration.d": "S'arrête après cette durée de charge, comptée à partir de maintenant.",
+  "sl.energy.d": "S'arrête quand cette énergie est ajoutée, comptée à partir de maintenant.",
+  "sl.soc.d": "S'arrête quand le véhicule indique ce niveau de charge.",
+  "sl.soc.need": "Le niveau de charge nécessite les données du véhicule (Home Assistant ou MQTT). Non configuré.",
+  "sl.setup": "Configurer les données du véhicule",
+  "sl.dur.label": "Charger pendant",
+  "sl.energy.label": "Ajouter",
+  "sl.soc.label": "Arrêter à",
+  "sl.cancel": "Annuler la limite d'arrêt",
+  "sl.cancel.aria": "Annuler la limite d'arrêt",
+  "sl.one": "Une seule limite d'arrêt à la fois : une nouvelle remplace l'ancienne.",
+  "sl.line.duration": "Reste {left} sur {total}",
+  "sl.line.energy": "{e} sur {t} ajoutés",
+  "sl.line.soc": "{s} % → arrêt à {t} %",
+  "sl.reached.duration": "Arrêtée après {total}",
+  "sl.reached.energy": "Arrêtée à {e}",
+  "sl.reached.soc": "Arrêtée à {t} %",
+  "sl.toast": "Limite d'arrêt enregistrée",
+  "sl.toast.cancel": "Limite d'arrêt annulée",
+  "tele.c.vehicle": "Véhicule",
+  "tele.c.remaining": "Restant",
+  "tele.c.elapsed": "Session",
+  "tele.c.soc": "SOC",
+  "tele.c.shed": "Délestage",
+  "tele.c.solar": "Solaire",
+  "tele.c.temp": "Temp.",
+  "tele.c.life": "Cumul"
  }
 }</script>
 <script type="application/json" id="lang-en">{
@@ -1169,7 +1331,91 @@ main.fixed{overflow:hidden}
   "m2.f.minA": "Minimum current",
   "m2.v.mqtt_meter": "Home meter over MQTT",
   "m2.v.mqtt_feed": "Production and grid over MQTT",
-  "cur.power.note": "Computed: voltage × current"
+  "cur.power.note": "Computed: voltage × current",
+  "state.limit_reached": "Limit reached",
+  "paused.session_limit": "Charging stopped: the session limit was reached.",
+  "act.resume_nolimit": "Resume without limit",
+  "reason.binding.shedding": "load shedding ({a})",
+  "tele.sheet.title": "Charge data",
+  "tele.sheet.hint": "Each value shows its source and how old it is. Stale values are dimmed.",
+  "tele.more.aria": "Show all {count} data items",
+  "tele.k.vehicle": "Vehicle",
+  "tele.k.remaining": "Time remaining",
+  "tele.k.elapsed": "Session time",
+  "tele.k.soc": "Vehicle charge (SOC)",
+  "tele.k.shed": "Load shedding",
+  "tele.k.solar": "Solar",
+  "tele.k.temp": "Temperature",
+  "tele.k.life": "Lifetime energy",
+  "tele.v.unplugged": "Unplugged",
+  "tele.v.plugged": "Plugged in",
+  "tele.v.waiting": "Waiting",
+  "tele.v.charging": "Charging",
+  "tele.v.unknown": "Unknown",
+  "tele.v.j1772": "J1772 state {s}",
+  "tele.s.since": "since {time}",
+  "tele.soc.sub": "Vehicle target {t} %",
+  "tele.shed.on": "Max {a}",
+  "tele.shed.off": "Not active",
+  "tele.shed.sub": "Home {h} of {m}, headroom {r}",
+  "tele.solar.sub": "Export {x} · used {u}",
+  "tele.temp.n.one": "{count} probe",
+  "tele.temp.n.other": "{count} probes",
+  "tele.life.sub": "Controller total",
+  "tele.rem.duration": "until the time limit",
+  "tele.rem.energy": "to add {e} at the current power",
+  "tele.rem.soc": "to reach {t} %",
+  "tele.rem.vehicle": "to the vehicle target ({t} %)",
+  "tele.src.controller": "Controller",
+  "tele.src.ha": "Home Assistant",
+  "tele.src.mqtt": "MQTT feed",
+  "tele.src.nova": "Nova estimate",
+  "tele.fresh": "{age} ago",
+  "tele.stale": "Stale, {age}",
+  "tele.srcs.title": "Data sources",
+  "tele.srcs.controller": "Controller link",
+  "tele.srcs.clock": "Clock",
+  "tele.srcs.wifi": "Wi-Fi",
+  "tele.srcs.mqtt": "Energy feed (MQTT)",
+  "tele.srcs.ha": "Vehicle data (HA or MQTT)",
+  "tele.srcs.ok": "Connected",
+  "tele.srcs.down": "Down",
+  "tele.srcs.none": "Not configured",
+  "tele.srcs.setup": "Set up",
+  "tele.srcs.synced": "Synchronised",
+  "tele.srcs.unset": "Not set",
+  "sl.tab.current": "Current",
+  "sl.tab.stop": "Stop the charge",
+  "sl.k.duration": "Duration",
+  "sl.k.energy": "Energy",
+  "sl.k.soc": "Charge level",
+  "sl.duration.d": "Stops after this charging time, counted from now.",
+  "sl.energy.d": "Stops after this much energy is added, counted from now.",
+  "sl.soc.d": "Stops when the vehicle reports this charge level.",
+  "sl.soc.need": "Charge level needs vehicle data (Home Assistant or MQTT). Not configured.",
+  "sl.setup": "Set up vehicle data",
+  "sl.dur.label": "Charge for",
+  "sl.energy.label": "Add",
+  "sl.soc.label": "Stop at",
+  "sl.cancel": "Cancel the stop limit",
+  "sl.cancel.aria": "Cancel the stop limit",
+  "sl.one": "One stop limit at a time: a new one replaces the old.",
+  "sl.line.duration": "{left} left of {total}",
+  "sl.line.energy": "{e} of {t} added",
+  "sl.line.soc": "{s} % → stop at {t} %",
+  "sl.reached.duration": "Stopped after {total}",
+  "sl.reached.energy": "Stopped at {e}",
+  "sl.reached.soc": "Stopped at {t} %",
+  "sl.toast": "Stop limit set",
+  "sl.toast.cancel": "Stop limit cancelled",
+  "tele.c.vehicle": "Vehicle",
+  "tele.c.remaining": "Remaining",
+  "tele.c.elapsed": "Session",
+  "tele.c.soc": "SOC",
+  "tele.c.shed": "Shedding",
+  "tele.c.solar": "Solar",
+  "tele.c.temp": "Temp.",
+  "tele.c.life": "Total"
  }
 }</script>
 
@@ -1236,8 +1482,25 @@ function mk(name, fault = 6) {
       for (const k of ['current_ma', 'voltage_mv', 'session_energy_wh', 'temperature_ddegc']) s.measurements[k] = Object.assign({}, s.measurements[k], {age_ms: 95000, stale: true}); break;
     case 'fresh': s.status.kind = 'connected'; s.installer.commissioned = false; Object.assign(s.limits, {permanent_ma: 6000, user_limit_ma: 6000, installer_max_ma: 0, permitted_ma: 0, binding: 'installer'});
       s.closed_gates = ['installer_config_invalid']; s.measurements.current_ma = M(0); idle(); break;
+    case 'shed': Object.assign(s.limits, {permitted_ma: 10000, binding: 'shedding'}); s.requested.current_ma = 10000; s.measurements.current_ma = M(9900); break;
+    case 'limit_reached': paused('session_limit'); s.measurements.session_energy_wh = M(20000, 3700); break;
   }
+  mkTele(s, name);
   return s;
+}
+/* Telemetry data NOT in the v1 State yet: see README "Missing API data". Controller values carry age and stale like measurements; external values carry their own age. */
+function mkTele(s, name) {
+  const k = s.status.kind, sess = ['connected', 'charging', 'paused'].includes(k) && s.installer.commissioned;
+  const shed = name === 'shed';
+  s.tele = {
+    vehicle: ({disconnected: 'a', connected: 'b', charging: 'c', paused: 'b'})[k] ? M(({disconnected: 'a', connected: 'b', charging: 'c', paused: 'b'})[k]) : null,
+    elapsed: sess ? M(k === 'connected' ? 95 : 6120) : null,
+    temps: [M(298, 3700), M(412, 3700), M(355, 3700)], lifetime_energy_wh: M(1234567, 60000),
+    shed: {active: shed, house_w: shed ? 8900 : 5200, limit_w: 9000, cap_ma: shed ? 10000 : null, age_s: 4},
+    solar: {production_w: 3400, export_w: 600, surplus_used_w: 2800, age_s: 4},
+    ev: {soc_pct: k === 'connected' ? 58 : name === 'limit_reached' ? 80 : 62, target_soc_pct: 80, eta_s: k === 'charging' ? 3900 : null, age_s: 240}
+  };
+  if (s.link === 'down') for (const x of [s.tele.vehicle, s.tele.elapsed, ...s.tele.temps, s.tele.lifetime_energy_wh]) if (x) Object.assign(x, {age_ms: 95000, stale: true});
 }
 function recalc(s) {      /* what the charger would do after a limit change (mock only) */
   if (!s.installer.commissioned || s.link === 'down') return;
@@ -1254,7 +1517,7 @@ const fb = {}, form = {};
 let stateName = 'charging', faultCode = 6, S = mk(stateName);
 const route = {tab: 'charge', sec: null, wiz: null};
 let auth = 'in', theme = 'auto', countdown = 0, retryIn = 12, lockLeft = 28, sessionLeft = 598, restartReq = false, sheet = null, wide = false;
-const ui = {limit: 16, scope: 'permanent', dur: 7200, extras: ['borne.example.org'], psk: 'keep'};
+const ui = {limit: 16, scope: 'permanent', dur: 7200, extras: ['borne.example.org'], psk: 'keep', ltab: 'current', sk: 'duration', sdur: 7200, skwh: 20, ssoc: 80};
 const NETS = [{ssid: 'Maison-5G', rssi_dbm: -48, auth: 'wpa2'}, {ssid: 'Maison-2.4G', rssi_dbm: -56, auth: 'wpa2'}, {ssid: 'Livebox-4F2A', rssi_dbm: -71, auth: 'wpa3'},
   {ssid: 'Invites', rssi_dbm: -74, auth: 'open'}, {ssid: 'Voisin_2G', rssi_dbm: -83, auth: 'wpa2'}];
 const wifi = {phase: 'list', scanning: false, nets: null, pick: null, hidden: false, reveal: false, conn: 'connecting'};
@@ -1269,7 +1532,133 @@ function effective() {
   if (fb.allwarn) ['installer_config_unreadable', 'user_settings_lost', 'system_config_unreadable', 'extra_host_names_dropped', 'clock_jump', 'reset_stalled'].forEach(x => w.add(x));
   s.warnings = [...w];
   if (countdown > 0) s.resume_in_ms = countdown * 1000;
+  s.sl = effSL(s);
   return s;
+}
+
+/* ========== Telemetry (v3): data-driven tiles. Each tile exists only when its data exists. ========== */
+const LEVELS = ['m1min', 'm1full', 'full'];
+let level = 'full', slPick = 'auto', slUser, sessTick = 0;
+const EXP = {mqtt: 30, ha: 900};                              /* mock expiry per external source, seconds */
+const PRIO = ['vehicle', 'remaining', 'elapsed', 'soc', 'shed', 'solar', 'temp', 'life'];
+const fDur = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return h ? h + ' h ' + String(m).padStart(2, '0') : m + ' min'; };
+const hms = s => Math.floor(s / 3600) + ':' + String(Math.floor(s % 3600 / 60)).padStart(2, '0') + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+const fAgeS = s => s < 60 ? s + ' s' : s < 3600 ? Math.floor(s / 60) + ' min' : Math.floor(s / 3600) + ' h';
+
+/* Session stop limit: one at a time (duration, energy, or vehicle charge level when HA/MQTT data exists). */
+function effSL(s) {
+  const k = s.status.kind, reached = stateName === 'limit_reached';
+  if (!(s.installer.commissioned && s.link === 'up' && (k === 'charging' || k === 'connected' || k === 'paused') && stateName !== 'mode_off')) return null;
+  let kind = slPick;
+  if (slUser !== undefined) { if (!slUser) return null; kind = slUser.kind; }
+  else if (kind === 'auto') kind = reached ? (level === 'full' ? 'soc' : 'duration') : level === 'm1min' ? 'none' : level === 'full' ? 'soc' : 'duration';
+  if (kind === 'none' || (kind === 'soc' && level !== 'full')) return null;
+  const base = {duration: {target_s: 7200, elapsed_s: 2880}, energy: {target_wh: 20000, start_wh: 0}, soc: {target_pct: 80}}[kind];
+  return Object.assign({kind, reached}, base, slUser || {});
+}
+function slInfo(s) {
+  const sl = s.sl; if (!sl) return null;
+  const e = s.measurements.session_energy_wh ? s.measurements.session_energy_wh.value : 0, ev = s.tele.ev, m = s.measurements;
+  const P = m.current_ma && m.voltage_mv ? m.current_ma.value * m.voltage_mv.value / 1e6 : 0;
+  const o = {kind: sl.kind, reached: sl.reached, rem: null, src: 'nova'};
+  if (sl.kind === 'duration') {
+    const left = sl.reached ? 0 : Math.max(0, sl.target_s - sl.elapsed_s - (sessTick - (sl.t0 || 0)));
+    Object.assign(o, {frac: 1 - left / sl.target_s, rem: left, live: true, k: sl.reached ? 'sl.reached.duration' : 'sl.line.duration', p: {left: fDur(left), total: fDur(sl.target_s)}});
+  } else if (sl.kind === 'energy') {
+    const add = sl.reached ? sl.target_wh : Math.max(0, e - sl.start_wh);
+    Object.assign(o, {frac: add / sl.target_wh, rem: P > 0 && !sl.reached ? (sl.target_wh - add) / P * 3600 : null, k: sl.reached ? 'sl.reached.energy' : 'sl.line.energy', p: sl.reached ? {e: fKWh(sl.target_wh)} : {t: fKWh(sl.target_wh), e: fKWh(add)}});
+  } else {
+    const soc = sl.reached ? sl.target_pct : ev.soc_pct;
+    Object.assign(o, {src: 'ha', frac: Math.min(1, soc / sl.target_pct), rem: sl.reached ? null : ev.eta_s, k: sl.reached ? 'sl.reached.soc' : 'sl.line.soc', p: {t: sl.target_pct, s: soc}});
+  }
+  o.frac = Math.max(0, Math.min(1, o.frac));
+  return o;
+}
+function slStrip(s) {
+  const i = slInfo(s); if (!i) return '';
+  const pct = Math.round(i.frac * 100);
+  return `<div class="slim ${i.reached ? 'done' : ''}"><div class="slr"><button class="slt" type="button" data-act="sheet-stop">${icon(i.reached ? 'check' : 'flag')}<span ${i.live && !i.reached ? 'data-live="slline"' : ''}>${T(i.k, i.p)}</span></button><button class="iconbtn" type="button" data-act="cancelstop" aria-label="${T('sl.cancel.aria')}">${icon('x')}</button></div><div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div></div>`;
+}
+function teleTiles(s) {
+  const tl = s.tele, k = s.status.kind, lv = LEVELS.indexOf(level), down = s.link === 'down', out = [], m = s.measurements;
+  const age = x => fb.stale ? 45 : Math.max(1, Math.round(x.age_ms / 1000)), stl = x => !!(x.stale || fb.stale);
+  const ext = (a, exp) => fb.extstale ? exp * 2 + 5 : a;
+  const add = o => out.push(Object.assign({tone: '', sub: '', age: 1, stale: false}, o));
+  const vmap = {disconnected: 'unplugged', connected: 'plugged', charging: 'charging', paused: 'waiting'};
+  const vk = !down && vmap[k] ? vmap[k] : 'unknown', jv = tl.vehicle, vx = jv || {age_ms: 800, stale: down};
+  add({id: 'vehicle', ic: 'car', ms: 'M1', src: 'controller', val: T('tele.v.' + vk), sub: jv ? T('tele.v.j1772', {s: jv.value.toUpperCase()}) : '', tone: vk === 'charging' ? 'ok' : vk === 'unknown' ? '' : 'info', age: age(vx), stale: stl(vx)});
+  const si = slInfo(s), ev = tl.ev;
+  let rem = null;
+  if (si && !si.reached && si.rem != null) rem = {sec: si.rem, src: si.src, live: si.kind === 'duration', why: si.kind === 'duration' ? T('tele.rem.duration') : si.kind === 'energy' ? T('tele.rem.energy', {e: fKWh(s.sl.target_wh)}) : T('tele.rem.soc', {t: s.sl.target_pct})};
+  else if (!si && lv >= 2 && k === 'charging' && ev.eta_s) rem = {sec: ev.eta_s, src: 'ha', why: T('tele.rem.vehicle', {t: ev.target_soc_pct})};
+  if (rem) { const ha = rem.src === 'ha', a = ha ? ext(ev.age_s, EXP.ha) : age(m.current_ma);
+    add({id: 'remaining', ic: 'hourglass', ms: ha ? 'HA' : 'M1', src: rem.src, val: `<span ${rem.live ? 'data-live="rem"' : ''}>${esc(fDur(rem.sec))}</span>`, sub: rem.why, age: a, stale: ha ? a > EXP.ha : stl(m.current_ma)}); }
+  const e = tl.elapsed;
+  if (e) { const st = stl(e);
+    add({id: 'elapsed', ic: 'timer', ms: 'M1', src: 'controller', val: `<span ${st ? '' : 'data-live="elapsed"'}>${hms(e.value + (st ? 0 : sessTick))}</span>`, sub: s.clock.state === 'synced' ? T('tele.s.since', {time: fTime(NOW - e.value)}) : '', age: age(e), stale: st}); }
+  if (lv >= 2 && k !== 'disconnected' && ev) { const a = ext(ev.age_s, EXP.ha);
+    add({id: 'soc', ic: 'battery', ms: 'HA', src: 'ha', val: esc(num(ev.soc_pct, 0)) + ' %', sub: T('tele.soc.sub', {t: ev.target_soc_pct}), bar: {pct: ev.soc_pct, mark: ev.target_soc_pct}, age: a, stale: a > EXP.ha}); }
+  if (lv >= 2) { const sh = tl.shed, a = ext(sh.age_s, EXP.mqtt), on = sh.active;
+    add({id: 'shed', ic: 'home', ms: 'M2', src: 'mqtt', val: T(on ? 'tele.shed.on' : 'tele.shed.off', {a: fA(sh.cap_ma || 0)}), cv: on ? esc(fA(sh.cap_ma)) : T('tele.shed.off'), sub: T('tele.shed.sub', {h: fKW(sh.house_w), m: fKW(sh.limit_w), r: fKW(Math.max(0, sh.limit_w - sh.house_w))}), bar: {pct: sh.house_w / sh.limit_w * 100, tone: on ? 'warn' : ''}, tone: on ? 'warn' : '', attn: on, age: a, stale: a > EXP.mqtt});
+    const so = tl.solar, b = ext(so.age_s, EXP.mqtt);
+    add({id: 'solar', ic: 'sun', ms: 'M2', src: 'mqtt', val: esc(fKW(so.production_w)), sub: T('tele.solar.sub', {x: fKW(so.export_w), u: fKW(so.surplus_used_w)}), bar: {pct: so.surplus_used_w / so.production_w * 100, tone: 'ok'}, age: b, stale: b > EXP.mqtt}); }
+  if (lv >= 1) { const ps = tl.temps.filter(Boolean), mx = Math.max(...ps.map(p => p.value));
+    add({id: 'temp', ic: 'thermo', ms: 'M1', src: 'controller', val: esc(nf(mx / 10, 'celsius')), sub: esc(ps.map(p => num(p.value / 10)).join(' · ')) + ' · ' + T('tele.temp.n', {count: ps.length}), age: age(ps[0]), stale: stl(ps[0])});
+    const lf = tl.lifetime_energy_wh;
+    add({id: 'life', ic: 'bolt', ms: 'M1', src: 'controller', val: esc(num(lf.value / 1000, 0) + ' kWh'), sub: T('tele.life.sub'), age: age(lf), stale: stl(lf)}); }
+  const rank = t => PRIO.indexOf(t.id) - (t.attn ? 20 : 0);
+  return out.sort((a, b) => rank(a) - rank(b));
+}
+const freshTxt = t => t.stale ? T('tele.stale', {age: fAgeS(t.age)}) : T('tele.fresh', {age: fAgeS(t.age)});
+const srcFoot = t => `<span class="dot ${t.stale ? 'stale' : ''}"></span>${T('tele.src.' + t.src)} · ${t.stale ? icon('clock') : ''}${freshTxt(t)}`;
+const barHtml = b => `<div class="bar ${b.tone || ''}" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, b.pct))}%"></i>${b.mark ? `<b style="left:${b.mark}%"></b>` : ''}</div>`;
+const tileHtml = (t, span) => `<article class="tl ${t.tone} ${t.stale ? 'is-stale' : ''}" data-tile="${t.id}" ${span > 1 ? `style="grid-column:span ${span}"` : ''}><header>${icon(t.ic)}<span class="k">${T('tele.k.' + t.id)}</span><span class="ms">${t.ms}</span></header><div class="v">${t.val}</div>${t.bar ? barHtml(t.bar) : ''}<div class="s">${t.sub}</div><footer>${srcFoot(t)}</footer></article>`;
+const compactHtml = t => `<button class="tc ${t.tone} ${t.stale ? 'is-stale' : ''}" type="button" data-act="sheet-tele" data-tile="${t.id}" aria-label="${T('tele.k.' + t.id)}">${icon(t.ic)}<span class="tcx"><span class="v">${t.cv || t.val}</span><span class="k">${T('tele.c.' + t.id)} · ${t.stale ? icon('clock') : ''}${esc(fAgeS(t.age))}</span></span></button>`;
+/* Phone: compact tiles, 2 columns; as many rows as the height allows, the rest behind the last tile ("+N") in a sheet. */
+function phoneTele(tiles) {
+  const H = $('#app').clientHeight, slots = (H < 700 ? 2 : H < 880 ? 3 : 4) * 2, more = tiles.length > slots, shown = more ? tiles.slice(0, slots - 1) : tiles;
+  return `<div class="tcg" role="group" aria-label="${T('tele.sheet.title')}">${shown.map(compactHtml).join('')}${more ? `<button class="tc more" type="button" data-act="sheet-tele" aria-label="${T('tele.more.aria', {count: tiles.length})}"><span class="v">+${tiles.length - shown.length}</span><span class="k">${T('tele.sheet.title')}</span></button>` : ''}</div>`;
+}
+function srcsCard(s) {
+  const lv = LEVELS.indexOf(level), m = s.measurements.current_ma, up = s.link === 'up', a = fb.extstale ? 125 : 4;
+  const row = (nm, ms, dot, pill, extra) => `<li><span class="dot ${dot}"></span><span class="grow"><b>${T(nm)}</b> <span class="ms">${ms}</span></span>${pill}${extra || ''}</li>`;
+  const none = (nm, ms, sec) => row(nm, ms, 'off', `<span class="pill">${T('tele.srcs.none')}</span>`, `<button class="btn sm" type="button" data-go="set-${sec}">${T('tele.srcs.setup')}</button>`);
+  return `<article class="card srcs"><h3>${T('tele.srcs.title')}</h3><ul>
+    ${row('tele.srcs.controller', 'M1', up ? '' : 'stale', `<span class="pill ${up ? 'ok' : 'danger'}">${T(up ? 'tele.srcs.ok' : 'tele.srcs.down')} · ${esc(fAgeS(Math.max(1, Math.round(m.age_ms / 1000))))}</span>`)}
+    ${row('tele.srcs.clock', 'M1', s.clock.state === 'synced' ? '' : 'stale', `<span class="pill ${s.clock.state === 'synced' ? 'ok' : 'warn'}">${T(s.clock.state === 'synced' ? 'tele.srcs.synced' : 'tele.srcs.unset')}</span>`)}
+    ${row('tele.srcs.wifi', 'M1', '', `<span class="pill ok">${esc(CUR_SSID)} · −56 dBm</span>`)}
+    ${lv >= 2 ? row('tele.srcs.mqtt', 'M2', a > EXP.mqtt ? 'stale' : '', `<span class="pill ${a > EXP.mqtt ? 'warn' : 'ok'}">${T('tele.srcs.ok')} · ${fAgeS(a)}</span>`) : none('tele.srcs.mqtt', 'M2', 'mqtt')}
+    ${lv >= 2 ? row('tele.srcs.ha', 'HA', fb.extstale ? 'stale' : '', `<span class="pill ${fb.extstale ? 'warn' : 'ok'}">${T('tele.srcs.ok')} · ${fAgeS(fb.extstale ? 1265 : 240)}</span>`) : none('tele.srcs.ha', 'HA', 'ha')}
+  </ul></article>`;
+}
+function teleWide(tiles, s) {
+  const W = $('#app').clientWidth, N = tiles.length, cols = N <= 4 ? 2 : N <= 6 ? 3 : W >= 1500 || $('#app').clientHeight < 760 ? 4 : 3, rows = Math.ceil(N / cols), last = N - (rows - 1) * cols;
+  return `<div class="tele"><div class="tgrid" style="--cols:${cols};--rows:${rows}">${tiles.map((t, i) => tileHtml(t, i === N - 1 ? cols - last + 1 : 1)).join('')}</div>${srcsCard(s)}</div>`;
+}
+/* The data-sources card is a filler: it stays only if every tile keeps at least 130 px. */
+function fitTele() {
+  const sc = $('.srcs'); if (!sc) return;
+  if ($$('.tl').some(el => el.clientHeight < 130 || el.scrollHeight > el.clientHeight)) { sc.hidden = true; const g = $('.tgrid'); if (g) g.style.maxHeight = 'none'; }
+}
+function teleBody(s) {
+  return `<ul class="list">${teleTiles(s).map(t => `<li><span class="pill ${t.tone}">${icon(t.ic)}</span><div style="flex:1;min-width:0"><b>${T('tele.k.' + t.id)}</b> <span class="ms">${t.ms}</span><div class="small">${t.val}${t.sub ? ' · ' + t.sub : ''}</div><div class="xs muted">${srcFoot(t)}</div></div></li>`).join('')}</ul><p class="hint">${T('tele.sheet.hint')}</p>`;
+}
+/* Stop limit editor: one active limit at a time. Charge level is disabled, with the reason, when there is no vehicle data. */
+function stopBody(s) {
+  const hasSoc = level === 'full' && !!s.tele.ev, sl = s.sl, i = slInfo(s);
+  if (!hasSoc && ui.sk === 'soc') ui.sk = 'duration';
+  const durs = [1800, 3600, 7200, 10800, 14400, 21600, 28800], kwhs = [5, 10, 15, 20, 30, 40, 60];
+  const sel = (id, lab, arr, cur, f) => `<div class="field"><label for="${id}">${T(lab)}</label><select id="${id}">${arr.map(x => `<option value="${x}" ${x === cur ? 'selected' : ''}>${esc(f(x))}</option>`).join('')}</select></div>`;
+  const detail = ui.sk === 'duration' ? sel('sdur', 'sl.dur.label', durs, ui.sdur, fDur) : ui.sk === 'energy' ? sel('skwh', 'sl.energy.label', kwhs, ui.skwh, x => x + ' kWh')
+    : `<div class="field"><label for="ssoc">${T('sl.soc.label')} <b id="ssoc-o">${ui.ssoc} %</b></label><input type="range" id="ssoc" min="50" max="100" step="5" value="${ui.ssoc}"></div>`;
+  return `${i ? `<div class="reason info">${icon('flag')}<div style="flex:1">${T(i.k, i.p)}</div></div><button class="btn sm" type="button" data-act="cancelstop">${icon('x')}${T('sl.cancel')}</button>` : ''}
+    <div class="seg" role="radiogroup" aria-label="${T('sl.tab.stop')}">${['duration', 'energy', 'soc'].map(x => `<label><input type="radio" name="sk" value="${x}" ${ui.sk === x ? 'checked' : ''} ${x === 'soc' && !hasSoc ? 'disabled aria-describedby="sk-need"' : ''}><span>${x === 'soc' && !hasSoc ? icon('lock') : ''}${T('sl.k.' + x)}</span></label>`).join('')}</div>
+    ${hasSoc ? '' : `<p class="small err" id="sk-need" style="color:var(--warn)">${icon('info')}<span>${T('sl.soc.need')} <button class="btn sm ghost" type="button" data-go="set-ha" style="display:inline-flex">${T('sl.setup')}</button></span></p>`}
+    <p class="small muted">${T('sl.' + ui.sk + '.d')}</p>${detail}
+    <button class="btn primary big" type="button" data-act="applystop">${T('limit.apply')}</button><p class="hint">${T('sl.one')}</p>`;
+}
+function limitSheet(s) {
+  return `<div class="seg" role="radiogroup" aria-label="${T('limit.title')}">${['current', 'stop'].map(x => `<label><input type="radio" name="ltab" value="${x}" ${ui.ltab === x ? 'checked' : ''}><span>${T('sl.tab.' + x)}</span></label>`).join('')}</div>${ui.ltab === 'stop' ? stopBody(s) : limitBody(s)}`;
 }
 
 /* ========== Alerts: one compact strip, details in a sheet ========== */
@@ -1311,8 +1700,8 @@ function renderSheet() {
   const el = $('#scrim');
   if (!sheet) { el.hidden = true; el.innerHTML = ''; return; }
   const s = effective();
-  const body = {mode: modeBody, limit: limitBody, alerts: () => alerts(s).map(x => banner(x.tone, x.ic, x.title, x.body, x.act ? `<button class="btn sm" type="button" data-act="${x.act}">${T(x.act === 'restart' ? 'inst.restart' : 'app.retry')}</button>` : '')).join(''), reset: resetBody}[sheet](s);
-  const title = {mode: 'mode.title', limit: 'limit.title', alerts: 'alert.title', reset: 'inst.reset.title'}[sheet];
+  const body = {mode: modeBody, limit: limitSheet, tele: teleBody, alerts: () => alerts(s).map(x => banner(x.tone, x.ic, x.title, x.body, x.act ? `<button class="btn sm" type="button" data-act="${x.act}">${T(x.act === 'restart' ? 'inst.restart' : 'app.retry')}</button>` : '')).join(''), reset: resetBody}[sheet](s);
+  const title = {mode: 'mode.title', limit: 'limit.title', tele: 'tele.sheet.title', alerts: 'alert.title', reset: 'inst.reset.title'}[sheet];
   el.hidden = false;
   el.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sh-t"><div class="grab"></div><header><h2 id="sh-t">${T(title)}</h2><button class="iconbtn" type="button" data-act="closesheet" aria-label="${T('sheet.close')}">${icon('x')}</button></header>${body}</div>`;
 }
@@ -1334,6 +1723,7 @@ function hero(s) {
       else if (p === 'user_pause' || p === 'external') v.primary = {id: 'resume', label: 'act.resume', icon: 'play', cls: 'primary'};
       if (p === 'mode_off') v.primary = {id: 'normal', label: 'act.mode_normal', icon: 'bolt', cls: 'primary'};
       if (p === 'gate') v.sub = 'paused.gate';
+      if (p === 'session_limit') Object.assign(v, {tone: 'info', ic: 'check', title: 'state.limit_reached', sub: 'paused.session_limit', primary: {id: 'resume_free', label: 'act.resume_nolimit', icon: 'play', cls: 'primary'}});
       break;
   }
   return v;
@@ -1378,23 +1768,27 @@ function limitBody(s) {
 function renderCharge() {
   const s = effective(), v = hero(s), m = s.measurements, cur = m.current_ma, stale = Object.values(m).some(x => x && x.stale);
   const volt = m.voltage_mv, kw = cur && volt && cur.value > 0 ? fKW(cur.value * volt.value / 1e6) : null;
-  const heroHtml = `<article class="card hero ${v.tone}" id="hero" aria-live="polite">
-    <h1><span class="pill ${v.tone}" style="padding:6px">${icon(v.ic)}</span>${T(v.title, v.subP)}</h1>
+  const head = `<h1><span class="pill ${v.tone}" style="padding:6px">${icon(v.ic)}</span>${T(v.title, v.subP)}</h1>
     ${v.faultTxt ? `<p><b>${T(v.faultTxt.key)}</b> <span class="muted small">${T('fault.code', {code: v.faultTxt.code})}</span></p>` : ''}
-    ${v.sub ? `<p class="small ${v.faultTxt ? 'muted' : ''}">${T(v.sub, v.subP)}</p>` : ''}
-    ${v.hint ? `<p class="small muted">${T(v.hint)}</p>` : ''}
-    ${v.nums && cur ? `<div class="nums ${stale ? 'stale' : ''}"><div><span class="cap">${T('cur.measured')}</span><span class="big-n num">${esc(fA(cur.value).replace(/\s?A$/, ''))}<small> A</small></span></div>
+    ${v.sub ? `<p class="small subline ${v.faultTxt ? 'muted' : ''}">${T(v.sub, v.subP)}</p>` : ''}
+    ${v.hint ? `<p class="small muted">${T(v.hint)}</p>` : ''}`;
+  const nums = v.nums && cur ? `<div class="nums ${stale ? 'stale' : ''}"><div><span class="cap">${T('cur.measured')}</span><span class="big-n num">${esc(fA(cur.value).replace(/\s?A$/, ''))}<small> A</small></span></div>
        <div class="side">${kw ? `<div title="${T('cur.power.note')}">${T('cur.power.est', {p: kw})}</div>` : ''}${m.session_energy_wh ? `<div>${T('cur.session', {e: fKWh(m.session_energy_wh.value)})}</div>` : ''}</div></div>
-       ${stale ? `<p class="xs muted">${icon('clock')} ${T('cur.age', {age: fAge(Math.round(cur.age_ms / 1000))})}</p>` : ''}` : ''}
-    ${v.strip ? `<div class="duo ${stale ? 'stale' : ''}"><div><div class="v">${esc(s.requested.kind === 'run' ? fA(s.requested.current_ma) : t('cur.pause'))}</div><div class="k">${T('cur.requested')}</div></div>
-       <div><div class="v">${esc(fA(s.limits.permitted_ma))}</div><div class="k">${T('cur.permitted')}</div></div></div>` : ''}
-    ${reasonHtml(s)}</article>`;
+       ${stale ? `<p class="xs muted">${icon('clock')} ${T('cur.age', {age: fAge(Math.round(cur.age_ms / 1000))})}</p>` : ''}` : '';
+  const duo = v.strip ? `<div class="duo ${stale ? 'stale' : ''}"><div><div class="v">${esc(s.requested.kind === 'run' ? fA(s.requested.current_ma) : t('cur.pause'))}</div><div class="k">${T('cur.requested')}</div></div>
+       <div><div class="v">${esc(fA(s.limits.permitted_ma))}</div><div class="k">${T('cur.permitted')}</div></div></div>` : '';
   const primary = v.primary ? `<button class="btn big ${v.primary.cls || ''}" type="button" data-act="${v.primary.id}" ${v.primary.disabled ? 'disabled' : ''}>${icon(v.primary.icon)}${T(v.primary.label, v.primary.P)}</button>` : '';
+  const strip = slStrip(s), reason = reasonHtml(s), tiles = teleTiles(s);
+  if (wide) {
+    const right = `<div class="rcol"><article class="card"><h3>${T('mode.title')}</h3>${modeBody(s)}</article><article class="card"><h3>${T('limit.title')}</h3>${limitSheet(s)}</article></div>`;
+    $('#main').innerHTML = `<section class="charge" aria-label="${T('nav.charge')}"><article class="card hero w ${v.tone}" id="hero" aria-live="polite"><div class="ha">${head}${reason}</div>${nums ? `<div class="hb">${nums}</div>` : ''}<div class="hc">${duo}${primary}</div>${strip ? `<div class="hs">${strip}</div>` : ''}</article>${teleWide(tiles, s)}${right}</section>`;
+    fitTele();
+    return;
+  }
   const lim = s.limits, until = lim.temporary ? ' · ' + t('tile.until', {time: fTime(lim.temporary.until_unix_s)}) : '';
-  const tiles = `<div class="tiles"><button class="tile" type="button" data-act="sheet-mode">${icon(s.mode === 'off' ? 'power' : 'bolt')}<div><div class="k">${T('mode.title')}</div><div class="v">${T('mode.' + s.mode)}</div></div>${icon('chev')}</button>
+  const lt = `<div class="tiles"><button class="tile" type="button" data-act="sheet-mode">${icon(s.mode === 'off' ? 'power' : 'bolt')}<div><div class="k">${T('mode.title')}</div><div class="v">${T('mode.' + s.mode)}</div></div>${icon('chev')}</button>
     <button class="tile" type="button" data-act="sheet-limit">${icon(lim.temporary ? 'clock' : 'gauge')}<div><div class="k">${T('tile.limit')}</div><div class="v">${esc(fA(s.installer.commissioned ? lim.user_limit_ma : lim.permanent_ma) + until)}</div></div>${icon('chev')}</button></div>`;
-  const right = `<div class="rcol"><article class="card"><h3>${T('mode.title')}</h3>${modeBody(s)}</article><article class="card"><h3>${T('limit.title')}</h3>${limitBody(s)}</article></div>`;
-  $('#main').innerHTML = `<section class="charge" aria-label="${T('nav.charge')}"><div class="lcol">${heroHtml}${primary}</div>${wide ? right : tiles}</section>`;
+  $('#main').innerHTML = `<section class="charge" aria-label="${T('nav.charge')}"><div class="lcol"><article class="card hero ${v.tone}" id="hero" aria-live="polite">${head}${nums}${duo}${reason}${strip}</article>${phoneTele(tiles)}${primary}</div>${lt}</section>`;
 }
 
 /* ========== Settings ========== */
@@ -1596,8 +1990,9 @@ function go(scr) {
   render();
 }
 function closeSheetQuiet() { sheet = null; }
-function setState(n) {
-  stateName = n; S = mk(n, faultCode); countdown = S.resume_in_ms ? S.resume_in_ms / 1000 : 0;
+function setState(n, keep) {
+  if (!keep) slUser = undefined;
+  sessTick = 0; stateName = n; S = mk(n, faultCode); countdown = S.resume_in_ms ? S.resume_in_ms / 1000 : 0;
   ui.limit = Math.min(S.limits.permanent_ma, S.installer.commissioned ? S.limits.installer_max_ma : 32000) / 1000; ui.scope = 'permanent'; $('#m-state').value = n;
 }
 
@@ -1622,21 +2017,30 @@ document.addEventListener('click', e => {
   if (d.sec) { route.sec = d.sec; render(); const sp = $('#spage'); sp && sp.scrollTo(0, 0); return; }
   if (d.toast) { const [tone, k] = d.toast.split(':'); toast(tone, tone === 'ok' ? 'check' : 'info', t(k)); return; }
   if (d.reveal) { const i = $('#' + d.reveal); i.type = i.type === 'password' ? 'text' : 'password'; return; }
+  if (d.go) { go(d.go); return; }
   if (d.rm) { ui.extras.splice(+d.rm, 1); render(); return; }
   if (d.mode) { if (d.mode === 'off') { setState('mode_off'); } else if (S.mode === 'off') { setState('charging'); } sheet = null; render(); toast('ok', 'check', t('toast.mode')); return; }
   if (d.step) { ui.limit = Math.max(6, Math.min(ui.limit + +d.step, +$('#lim').max)); $('#lim').value = ui.limit; $('#lim-out').textContent = fA(ui.limit * 1000); return; }
   if (d.net !== undefined) { wifi.phase = 'pass'; wifi.pick = d.net === 'hidden' ? {hidden: true, ssid: '', auth: 'wpa2', rssi_dbm: 0} : Object.assign({}, wifi.nets[+d.net]); render(); return; }
   switch (d.act) {
-    case 'pause': setState('paused_user'); render(); break;
+    case 'pause': setState('paused_user', true); render(); break;
     case 'resume': stateName = 'countdown'; S = mk('countdown'); countdown = 45; $('#m-state').value = 'countdown'; render(); break;
-    case 'cancelresume': setState('paused_user'); render(); break;
-    case 'normal': setState('charging'); render(); break;
+    case 'cancelresume': setState('paused_user', true); render(); break;
+    case 'normal': setState('charging', true); render(); break;
+    case 'resume_free': stateName = 'countdown'; S = mk('countdown'); countdown = 45; $('#m-state').value = 'countdown'; slUser = null; sheet = null; render(); break;
+    case 'cancelstop': if (stateName === 'limit_reached') { stateName = 'countdown'; S = mk('countdown'); countdown = 45; $('#m-state').value = 'countdown'; slUser = null; } else slUser = null; sheet = null; render(); toast('ok', 'check', t('sl.toast.cancel')); break;
+    case 'applystop': {
+      if (stateName === 'limit_reached') setState('charging');
+      slUser = ui.sk === 'duration' ? {kind: 'duration', target_s: ui.sdur, elapsed_s: 0, t0: sessTick} : ui.sk === 'energy' ? {kind: 'energy', target_wh: ui.skwh * 1000, start_wh: S.measurements.session_energy_wh ? S.measurements.session_energy_wh.value : 0} : {kind: 'soc', target_pct: ui.ssoc};
+      sheet = null; render(); toast('ok', 'check', t('sl.toast')); break; }
+    case 'sheet-tele': openSheet('tele'); break;
+    case 'sheet-stop': ui.ltab = 'stop'; if (wide) renderCharge(); else openSheet('limit'); break;
     case 'configure': route.tab = 'charge'; route.wiz = {ap: false, step: 'pin'}; render(); break;
     case 'cleartemp': S.limits.temporary = null; recalc(S); render(); break;
     case 'retry': toast('info', 'refresh', t('toast.mock')); break;
     case 'alerts': openSheet('alerts'); break;
     case 'sheet-mode': openSheet('mode'); break;
-    case 'sheet-limit': openSheet('limit'); break;
+    case 'sheet-limit': ui.ltab = 'current'; openSheet('limit'); break;
     case 'sheet-reset': openSheet('reset'); break;
     case 'closesheet': closeSheet(); break;
     case 'back': route.sec = null; render(); break;
@@ -1667,6 +2071,13 @@ document.addEventListener('change', e => {
   else if (i.name === 'theme') { theme = i.value; render(); }
   else if (i.name === 'scope') { ui.scope = i.value; renderSheet(); if (wide) renderCharge(); }
   else if (i.id === 'dur') ui.dur = +i.value;
+  else if (i.name === 'ltab') { ui.ltab = i.value; renderSheet(); if (wide) renderCharge(); }
+  else if (i.name === 'sk') { ui.sk = i.value; renderSheet(); if (wide) renderCharge(); }
+  else if (i.id === 'sdur') ui.sdur = +i.value;
+  else if (i.id === 'skwh') ui.skwh = +i.value;
+  else if (i.id === 'm-level') { level = i.value; render(); }
+  else if (i.id === 'm-sl') { slPick = i.value; slUser = undefined; render(); }
+  else if (i.id === 'm-ms') document.body.classList.toggle('ms-on', i.checked);
   else if (i.dataset && i.dataset.fb) { fb[i.dataset.fb] = i.checked; render(); }
   else if (i.id === 'm-screen') go(i.value);
   else if (i.id === 'm-state') { go('charge'); setState(i.value); render(); }
@@ -1676,7 +2087,8 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('input', e => {
   const i = e.target;
-  if (i.id === 'lim') { ui.limit = +i.value; $('#lim-out').textContent = fA(ui.limit * 1000); }
+  if (i.id === 'ssoc') { ui.ssoc = +i.value; $('#ssoc-o').textContent = ui.ssoc + ' %'; }
+  else if (i.id === 'lim') { ui.limit = +i.value; $('#lim-out').textContent = fA(ui.limit * 1000); }
   else if (i.id === 'rd-c' || i.id === 'rd-p') { form[i.id] = i.value; $('#rd-go').disabled = !(form['rd-c'] === 'factory-reset' && (form['rd-p'] || '').length >= 6); }
   else if (i.id) { form[i.id] = i.value; if (i.id === 'np2' || i.id === 'np1') $('#np-e').hidden = !form.np2 || form.np1 === form.np2; }
 });
@@ -1691,11 +2103,18 @@ function setPhone(v) {
   if (v) { const [w, h] = v.split('x'); st.style.setProperty('--pw', w + 'px'); st.style.setProperty('--ph', h + 'px'); }
   $('#m-phone').value = v || ''; render();
 }
-new ResizeObserver(() => { const w = $('#app').clientWidth >= 900; if (w !== wide) render(); }).observe($('#app'));
+let lastBox = '';
+new ResizeObserver(() => { const a = $('#app'), w = a.clientWidth >= 900, box = w + ':' + (a.clientWidth >= 1500) + ':' + (a.clientHeight < 700 ? 2 : a.clientHeight < 880 ? 3 : 4); if (w !== wide || box !== lastBox) { lastBox = box; render(); } }).observe($('#app'));
 
 /* one-second ticker: countdowns update their own text, no full re-render except the charge screen */
 setInterval(() => {
-  if (countdown > 0) { countdown--; if (countdown <= 0 && stateName === 'countdown') { setState('charging'); render(); return; } if (route.tab === 'charge' && !route.wiz && !sheet) renderCharge(); }
+  if (countdown > 0) { countdown--; if (countdown <= 0 && stateName === 'countdown') { setState('charging', true); render(); return; } if (route.tab === 'charge' && !route.wiz && !sheet) renderCharge(); }
+  if (S.tele && S.tele.elapsed && S.link === 'up') {
+    sessTick++;
+    if (!fb.stale) $$('[data-live=elapsed]').forEach(e => e.textContent = hms(S.tele.elapsed.value + sessTick));
+    const i = slInfo(effective());
+    if (i && i.live && !i.reached) { $$('[data-live=rem]').forEach(e => e.textContent = fDur(i.rem)); $$('[data-live=slline]').forEach(e => e.textContent = t(i.k, i.p)); }
+  }
   if (fb.offline) { retryIn = retryIn > 1 ? retryIn - 1 : 12; renderBanners(effective()); }
   if (fb.lockout) { lockLeft = lockLeft > 0 ? lockLeft - 1 : 28; $$('[data-live=lock]').forEach(e => e.textContent = t('error.locked_out.body', {time: mmss(lockLeft)})); }
   sessionLeft = sessionLeft > 0 ? sessionLeft - 1 : 598; $$('[data-live=session]').forEach(e => e.textContent = t('inst.session', {time: mmss(sessionLeft)}));
@@ -1704,15 +2123,18 @@ setInterval(() => {
 /* ========== Self check (?check=1): the Charge screen must not scroll in any state ========== */
 function selfCheck() {
   const res = [], states = [...$('#m-state').options].map(o => o.value);
-  const sets = [[], ['offline', 'stale', 'busy', 'pending', 'unsaved', 'allwarn', 'noclock']];
-  for (const l of ['fr', 'en']) for (const set of sets) for (const st of states) for (const fc of (st === 'fault' ? FAULTS : [6])) {
-    lang = l; Object.keys(fb).forEach(k => delete fb[k]); set.forEach(k => fb[k] = true); faultCode = fc; route.wiz = null; route.tab = 'charge'; setState(st); countdown = 0; render();
-    const m = $('#main'), h = $('#hero'), r = $('.lcol'), rc = $('.rcol');
-    const parts = {main: m.scrollHeight - m.clientHeight, hero: h ? h.scrollHeight - h.clientHeight : 0, lcol: r ? r.scrollHeight - r.clientHeight : 0, rcol: wide && rc ? rc.scrollHeight - rc.clientHeight : 0, x: m.scrollWidth - m.clientWidth};
-    const over = Math.max(...Object.values(parts)), which = Object.entries(parts).filter(([, v]) => v > 0).map(([k]) => k).join('+');
-    if (over > 0) res.push(`${l}/${set.length ? 'fb' : 'plain'}/${st}${st === 'fault' ? fc : ''}:+${over}(${which})`);
+  const sets = [[], ['offline', 'stale', 'extstale', 'busy', 'pending', 'unsaved', 'allwarn', 'noclock']];
+  let n = 0;
+  for (const l of ['fr', 'en']) for (const lvl of LEVELS) for (const sp of ['auto', 'energy']) for (const set of sets) for (const st of states) for (const fc of (st === 'fault' ? FAULTS : [6])) {
+    lang = l; level = lvl; slPick = sp; Object.keys(fb).forEach(k => delete fb[k]); set.forEach(k => fb[k] = true); faultCode = fc; route.wiz = null; route.tab = 'charge'; setState(st); countdown = 0; render(); n++;
+    const m = $('#main'), h = $('#hero'), r = $('.lcol'), rc = $('.rcol'), tg = $('.tcg, .tele');
+    const over = el => el ? el.scrollHeight - el.clientHeight : 0;
+    const parts = {main: over(m), hero: over(h), lcol: over(r), rcol: wide ? over(rc) : 0, tele: over(tg), x: m.scrollWidth - m.clientWidth};
+    if (wide) { $$('.tl').forEach(el => { if (over(el) > 0) parts['tile-' + el.dataset.tile] = over(el); }); const g = $('.tgrid'); if (g) parts.tgrid = over(g); }
+    const bad = Object.entries(parts).filter(([, v]) => v > 0), mx = Math.max(0, ...bad.map(([, v]) => v));
+    if (mx > 0) res.push(`${l}/${lvl}/${sp}/${set.length ? 'fb' : 'plain'}/${st}${st === 'fault' ? fc : ''}:+${mx}(${bad.map(([k]) => k).join('+')})`);
   }
-  const out = document.createElement('pre'); out.id = 'chk'; out.textContent = `CHECK ${$('#app').clientWidth}x${$('#app').clientHeight} cases=${res.length ? 'FAIL ' + res.join(' ') : 'OK'}`; document.body.append(out);
+  const out = document.createElement('pre'); out.id = 'chk'; out.textContent = `CHECK ${$('#app').clientWidth}x${$('#app').clientHeight} cases=${res.length ? 'FAIL ' + res.join(' ') : 'OK'} (${n} renders)`; document.body.append(out);
 }
 
 /* Deep links for review, e.g. index.html?screen=charge&state=limited&theme=dark&lang=en&fb=stale,busy&phone=360x640 */
@@ -1735,6 +2157,11 @@ function selfCheck() {
   $('#mock-show').addEventListener('click', () => setMock(true, true));
   if (q.get('auth')) auth = q.get('auth');
   if (q.get('fault')) { faultCode = +q.get('fault'); $('#m-fault').value = faultCode; }
+  if (q.get('level') && LEVELS.includes(q.get('level'))) { level = q.get('level'); $('#m-level').value = level; }
+  if (q.get('sl')) { slPick = q.get('sl'); $('#m-sl').value = slPick; }
+  if (q.get('ms') === '0') { $('#m-ms').checked = false; }
+  document.body.classList.toggle('ms-on', $('#m-ms').checked);
+  if (q.get('ltab')) ui.ltab = q.get('ltab');
   if (q.get('state')) setState(q.get('state'));
   const ph = q.get('phone'); if (ph) setPhone(ph === '1' ? '390x844' : ph);
   go(q.get('screen') || 'charge');
