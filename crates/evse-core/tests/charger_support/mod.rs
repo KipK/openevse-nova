@@ -121,6 +121,9 @@ pub struct ChargerHarness {
     pub wall_clock: Option<(u64, u64)>,
     /// Nova's run frames as sent: (at_ms, is `$FS`, lost on a cut line).
     pub run_frames: Vec<(u64, bool, bool)>,
+    /// Ground truth: times at which the controller's answer carried an active state
+    /// (0x01-0x03) back to Nova on a live line (`$GS` reply or `$AT`).
+    pub active_reads: Vec<u64>,
     pub cov: Coverage,
 }
 
@@ -158,6 +161,7 @@ impl ChargerHarness {
             resumes: Vec::new(),
             stop_resumes: Vec::new(),
             run_frames: Vec::new(),
+            active_reads: Vec::new(),
             nova_start_ms: 0,
             first_seen_state: None,
             first_seen_transition: 0,
@@ -200,6 +204,7 @@ impl ChargerHarness {
         // A user pause is not persisted: the new run starts without one.
         self.pauses.clear();
         self.run_frames.clear();
+        self.active_reads.clear();
         self.last_seq = 0;
         self.last_dropped = 0;
         self.start();
@@ -305,11 +310,20 @@ impl ChargerHarness {
             self.run_frames
                 .push((self.now, body == "FS", self.ctl.mute));
         }
+        let is_gs = body == "GS";
         self.sent.push(Sent {
             at_ms: self.now,
             body,
         });
         let chunks = self.ctl.on_frame_chunks(self.now, frame.as_bytes());
+        let at_active = chunks.iter().any(|c| {
+            c.windows(7)
+                .any(|w| matches!(w, b"$AT 01 " | b"$AT 02 " | b"$AT 03 "))
+        });
+        let gs_active = is_gs && !chunks.is_empty() && matches!(self.ctl.state, 0x01..=0x03);
+        if at_active || gs_active {
+            self.active_reads.push(self.now);
+        }
         self.drain_events();
         Some(chunks)
     }
@@ -470,9 +484,9 @@ impl ChargerHarness {
     /// before that, nothing records it.
     fn external_stop_truth(&self) -> Option<u64> {
         let mut ext = None;
-        for t in &self.ctl.transitions {
+        for (i, t) in self.ctl.transitions.iter().enumerate() {
             if t.to == 0xFE {
-                if t.cause != Cause::Nova && !self.lost_pause_before(t.at_ms) {
+                if t.cause != Cause::Nova && !self.lost_pause_before(i) {
                     ext = Some(t.at_ms);
                 }
             } else if matches!(t.to, 0x01..=0x03) {
@@ -488,15 +502,28 @@ impl ChargerHarness {
         }
     }
 
-    /// Nova's latest run frame at or before `at_ms` is a `$FS` the controller never got:
-    /// a sleep then cannot be told apart from that `$FS` with its reply lost, which the
-    /// core attributes to Nova (D5 "Attribution"). Such a sleep is not an external stop.
-    fn lost_pause_before(&self, at_ms: u64) -> bool {
-        self.run_frames
+    /// Nova's latest run frame before transition `idx` is a `$FS` the controller never
+    /// got: a sleep then cannot be told apart from that `$FS` with its reply lost, which
+    /// the core attributes to Nova (D5 "Attribution"). Such a sleep is not an external
+    /// stop. The relaxation ends once Nova has read an active state from the controller
+    /// after that `$FS` (it provably did not sleep from it), or the controller rebooted.
+    fn lost_pause_before(&self, idx: usize) -> bool {
+        let at_ms = self.ctl.transitions[idx].at_ms;
+        // Frames sent strictly before the transition (same-ms order is unknown). The latest `$FS`
+        // (spec: "the latest `$FS` of the current controller boot"), lost,
+        // and no run frame after it that the controller did get.
+        let frames = || self.run_frames.iter().filter(|(t, _, _)| *t < at_ms);
+        let Some(&(sent_ms, _, _)) = frames().rev().find(|(_, fs, _)| *fs) else {
+            return false;
+        };
+        if frames().any(|(t, _, lost)| *t >= sent_ms && !*lost) {
+            return false;
+        }
+        let read_since = self.active_reads.iter().any(|&r| r > sent_ms && r <= at_ms);
+        let rebooted = self.ctl.transitions[..idx]
             .iter()
-            .rev()
-            .find(|(sent_ms, _, _)| *sent_ms <= at_ms)
-            .is_some_and(|(_, fs, lost)| *fs && *lost)
+            .any(|t| t.cause == Cause::Boot && t.at_ms > sent_ms);
+        !read_since && !rebooted
     }
 
     /// Ground truth: the latest start of the minimum off time from the controller: Nova's

@@ -254,7 +254,7 @@ Nova SHALL accept a new installer maximum at run time without losing its pause a
 - **THEN** nothing panics, the user limit is 6000 mA, and the closed gate "installer configuration invalid" is reported
 
 ### Requirement: External stops are respected
-A transition into sleeping (0xFE) SHALL latch an external stop unless the latest `$FS` of the current controller boot is pending, unconfirmed, or accepted with no active state since its reply. A first reading of 0xFE with no known previous state (Nova start, lost reboot) SHALL latch one regardless. It SHALL be reported as "paused externally", and Nova SHALL NOT resume it nor release the boot lock until a resume. A reboot SHALL NOT clear it; a later active state SHALL.
+A transition into sleeping (0xFE) SHALL latch an external stop unless the latest `$FS` of the current controller boot is pending, or is unconfirmed or accepted with no active state read since (since its reply, or since its last failed attempt). A first reading of 0xFE with no known previous state (Nova start, lost reboot) SHALL latch one regardless. It SHALL be reported as "paused externally", and Nova SHALL NOT resume it nor release the boot lock until a resume. A reboot SHALL NOT clear it; a later active state SHALL.
 
 #### Scenario: Local stop during charge
 - **WHEN** the controller charges at 16 A in mode Normal and reports state 0xFE on its own (its button is still enabled)

@@ -63,6 +63,13 @@ enum Op {
     Mute(bool),
     /// The line is cut for that long, then restored.
     Cut(u64),
+    /// A charging controller: Off then Normal on a cut line (the `$FS` is lost), the line
+    /// is restored, `read_ms` later the controller sleeps on its own. Whether that is an
+    /// external stop depends on an active state having been read in between (D5).
+    LostPauseThenLocalSleep {
+        cut_ms: u64,
+        read_ms: u64,
+    },
     InstallerMax(u32),
     Clock(u64),
     RestartNova,
@@ -117,6 +124,8 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(asleep, notice, boot_lock)| Op::Reboot { asleep, notice, boot_lock }),
         1 => any::<bool>().prop_map(Op::Mute),
         1 => (0u64..20_000).prop_map(Op::Cut),
+        2 => (500u64..8_000, 0u64..8_000)
+            .prop_map(|(cut_ms, read_ms)| Op::LostPauseThenLocalSleep { cut_ms, read_ms }),
         1 => prop_oneof![Just(0u32), 6000u32..40_000].prop_map(Op::InstallerMax),
         // Mostly plausible (≥ PLAUSIBLE_UNIX_S), so temporary limits are accepted.
         1 => (0u64..2_000_000_000).prop_map(Op::Clock),
@@ -221,6 +230,20 @@ fn apply(h: &mut ChargerHarness, op: Op) {
             h.advance(ms);
             h.ctl.mute = was;
         }
+        Op::LostPauseThenLocalSleep { cut_ms, read_ms }
+            if running && matches!(h.ctl.state, 0x01..=0x03) =>
+        {
+            h.ctl.mute = true;
+            let _ = h.command(Command::SetMode(Mode::Off));
+            h.advance(cut_ms);
+            let _ = h.command(Command::SetMode(Mode::Normal));
+            h.ctl.mute = false;
+            h.advance(read_ms);
+            if matches!(h.ctl.state, 0x01..=0x03) {
+                let bytes = h.ctl.sleep_by_itself(h.now, Cause::Own);
+                h.inject(&bytes);
+            }
+        }
         Op::InstallerMax(max_ma) => h.set_installer_max(max_ma),
         Op::Clock(offset_s) => h.set_wall_clock(PLAUSIBLE_UNIX_S - 100_000_000 + offset_s),
         Op::RestartNova => {
@@ -234,10 +257,14 @@ fn apply(h: &mut ChargerHarness, op: Op) {
         }
         Op::Overflow(n) => {
             h.drain = false;
+            let previous_ma = h.user_permanent_ma;
             for i in 0..n {
                 let limit_ma = if i % 2 == 0 { 6000 } else { 7000 };
                 let _ = h.command(Command::SetPermanentLimit { limit_ma });
             }
+            let _ = h.command(Command::SetPermanentLimit {
+                limit_ma: previous_ma,
+            });
         }
         Op::Garbage(bytes) => h.inject(&bytes),
         _ => {}
