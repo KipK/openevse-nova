@@ -7,7 +7,7 @@ Agent routing: `senior-dev` for 3.1, 3.3, 3.4 and 5.1 (safety defaults, write/er
 - [x] 0.1 Send the revised `design.md` (D3, D4, D6, D8, D9, failure modes) and both spec deltas to `safety-reviewer` (second pass after the FIX verdict of 2026-12-08); verify a recorded verdict OK, or FIX items folded back and `openspec validate m1-config --strict` still passing
 - [x] 0.2 Record the owner answers to Q1 (fresh unit blocked until commissioning) and Q2 (SNTP only) in `design.md` and plan M1 item 6; verify the plan text matches, and update specs/tasks if an answer differs from the recommended default
 
-- [ ] 0.3 Host-name amendment (owner decision 2026-12-08: `extra_host_names` in the system record, design D1/D3/D4/D5): reviewed together with `m1-api-v1` task 0.3; verify that verdict covers this change and `openspec validate m1-config --strict` passes
+- [x] 0.3 Host-name amendment (owner decision 2026-12-08: `extra_host_names` in the system record, design D1/D3/D4/D5): reviewed together with `m1-api-v1` task 0.3; verify that verdict covers this change and `openspec validate m1-config --strict` passes
 
 ## 1. Crate scaffold
 

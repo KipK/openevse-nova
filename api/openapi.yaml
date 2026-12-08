@@ -82,10 +82,13 @@ info:
       (`https://` serves a TLS reverse proxy). `null` and any other origin: 403. An absent Origin
       (curl, Home Assistant) is allowed.
     - Every route, including the WebSocket upgrade, uses the same name set for Host and Origin.
-      Installer routes need a bearer token, so an allowed name never grants more than
-      user-level access, provided clients keep the token out of origin-scoped storage: the UI
-      holds it in memory (`sessionStorage` at most), never in `localStorage`, IndexedDB or a
-      cookie, since every allowed name is an origin of the UI.
+      Every allowed name is an origin of the UI. Clients keep the bearer token in memory only,
+      never in `sessionStorage`, `localStorage`, IndexedDB or a cookie. That keeps a page under
+      an unsafe name at user level only while it never receives the PIN: a poisoned UI can
+      capture a PIN typed into it (design D9 residual; HTTPS is post-v1).
+    - UI responses (not API responses) carry `Content-Security-Policy: frame-ancestors 'none'`.
+    - A DHCP domain is ignored when option 15 appears more than once or option 52 (overload)
+      is present.
     - POST and PUT need `Content-Type: application/json`, case-insensitive, with at most the
       parameter `charset=utf-8`. Anything else: 415. This forces a CORS preflight, and Nova sends
       no CORS headers, so cross-site writes fail.
@@ -2108,7 +2111,10 @@ components:
             64 bytes in all, last label not all digits (no IP literals), not `localhost` or under
             `.localhost`, not `local` or under `.local`. Duplicates are accepted. A violation is 422
             `invalid_field` with field `extra_host_names`, min 1, max 64. A name that the owner does
-            not control lets a web page under that name reach user-level routes.
+            not control lets a web page under that name reach user-level routes. A reverse
+            proxy reachable from the internet must enforce its own authentication: user-level
+            routes (pause, mode Off, limits) are open, and wrong PINs through it can hold the
+            installer lockout.
         wifi_ssid:
           type: string
           maxLength: 32

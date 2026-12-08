@@ -99,6 +99,10 @@ The API SHALL refuse with 403 any request whose Host, compared case-insensitivel
 - **WHEN** a request without an Origin header and with Host "NOVA-A1B2C3.local" posts a valid command
 - **THEN** it is processed normally
 
+#### Scenario: HTTPS origin from another site
+- **WHEN** a request arrives with Host "nova-a1b2c3.local" and Origin "https://evil.example"
+- **THEN** the response is 403
+
 #### Scenario: Origin from an allowed name with a foreign scheme
 - **WHEN** a request arrives with Host "nova-a1b2c3.local" and Origin "ftp://nova-a1b2c3.local"
 - **THEN** the response is 403
@@ -123,7 +127,7 @@ The allowed host names SHALL be exactly: a current IPv4 address of the device, i
 - **THEN** the response is 403
 
 ### Requirement: Host names from the DHCP lease
-Nova SHALL take the domain only from the DHCPv4 option 15 of the current station lease, lowercased, and SHALL accept it only if it is a valid DNS name, keeps hostname.<domain> within 64 bytes, is not under localhost or local, and, when it has a single label, is one of lan, home, internal, localdomain or corp. The domain SHALL follow the lease and SHALL be cleared when the lease ends or no longer carries a valid one.
+Nova SHALL take the domain only from the DHCPv4 option 15 of the current station lease, SHALL ignore it when option 15 appears more than once or option 52 is present, SHALL strip trailing NUL bytes and lowercase it, and SHALL accept it only if it is a valid DNS name, keeps hostname.<domain> within 64 bytes, is not under localhost or local, and, when it has a single label, is one of lan, home, internal, localdomain or corp.
 
 #### Scenario: Name from the router's DHCP domain
 - **WHEN** the current lease carries the domain "Lan" and a browser posts a valid command with Host "nova-a1b2c3.lan" and Origin "http://nova-a1b2c3.lan"
@@ -133,6 +137,37 @@ Nova SHALL take the domain only from the DHCPv4 option 15 of the current station
 - **WHEN** the current lease carries the domain "fritz.box" and a WebSocket upgrade arrives with Origin "http://nova-a1b2c3.fritz.box:80"
 - **THEN** the upgrade is accepted
 
+#### Scenario: Public top-level domain from DHCP
+- **WHEN** the current lease carries the domain "com"
+- **THEN** a request with Host "nova-a1b2c3.com" gets 403
+
+#### Scenario: Invalid DHCP domain
+- **WHEN** the current lease carries a domain with a non-ASCII byte, an empty label, or a length that makes hostname.<domain> longer than 64 bytes
+- **THEN** it is ignored as if absent and GET /api/v1/installer/system reports dhcp_domain null
+
+#### Scenario: NUL-terminated DHCP domain
+- **WHEN** the current lease carries the domain bytes "lan" followed by a NUL byte
+- **THEN** Host "nova-a1b2c3.lan" is processed
+
+#### Scenario: DHCP domain with a trailing dot
+- **WHEN** the current lease carries the domain "lan."
+- **THEN** it is ignored and Host "nova-a1b2c3.lan" gets 403
+
+#### Scenario: Loopback or mDNS DHCP domain
+- **WHEN** the current lease carries the domain "localhost" or "x.local"
+- **THEN** it is ignored and dhcp_domain is null
+
+#### Scenario: Reserved home domain
+- **WHEN** the current lease carries the domain "home.arpa"
+- **THEN** Host "nova-a1b2c3.home.arpa" is processed
+
+#### Scenario: Split or overloaded domain option
+- **WHEN** an ACK carries option 15 twice, or carries option 52
+- **THEN** the domain is ignored and dhcp_domain is null
+
+### Requirement: DHCP domain follows the station lease
+Each DHCP acknowledgement on the station interface SHALL replace the DHCP domain, and the domain SHALL be cleared when the lease ends, the station disconnects or an acknowledgement carries no valid domain. In access-point-only mode there SHALL be no DHCP domain.
+
 #### Scenario: DHCP domain changes
 - **WHEN** the lease carried the domain "lan" and is renewed with the domain "home"
 - **THEN** a request with Host "nova-a1b2c3.lan" gets 403 and one with Host "nova-a1b2c3.home" is processed
@@ -141,13 +176,9 @@ Nova SHALL take the domain only from the DHCPv4 option 15 of the current station
 - **WHEN** the lease that carried the domain "lan" expires or the station disconnects
 - **THEN** a request with Host "nova-a1b2c3.lan" gets 403, and Host "nova-a1b2c3.local" is still processed
 
-#### Scenario: Public top-level domain from DHCP
-- **WHEN** the current lease carries the domain "com"
-- **THEN** a request with Host "nova-a1b2c3.com" gets 403
-
-#### Scenario: Invalid DHCP domain
-- **WHEN** the current lease carries a domain with a non-ASCII byte, an empty label, or a length that makes hostname.<domain> longer than 64 bytes
-- **THEN** it is ignored as if absent and GET /api/v1/installer/system reports dhcp_domain null
+#### Scenario: Renewal without a domain
+- **WHEN** the lease carried the domain "lan" and a renewal ACK carries no option 15
+- **THEN** dhcp_domain becomes null and Host "nova-a1b2c3.lan" gets 403
 
 #### Scenario: Provisioning access point only
 - **WHEN** Nova runs only its provisioning access point, with no station lease
