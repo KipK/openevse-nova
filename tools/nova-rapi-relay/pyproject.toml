@@ -1,0 +1,18 @@
+[project]
+name = "nova-rapi-relay"
+version = "0.1.0"
+description = "Test relay between an emulated ESP32 UART and the OpenEVSE controller simulator, with fault injection"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+nova-rapi-relay = "nova_rapi_relay.__main__:main"
+
+[tool.setuptools]
+packages = ["nova_rapi_relay"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -23,10 +23,10 @@
 
 ## 3. Test relay (`tools/nova-rapi-relay`, spec `rapi-test-relay`)
 
-- [ ] 3.1 Implement dual-client bridging with reconnect and the frame log; verify with a pytest using two local fake TCP servers (scenarios "Normal forwarding", "Simulator restarts", "Log a round-trip") [L1]
-- [ ] 3.2 Implement the 127.0.0.1 control port and fault injection (drop, delay, corrupt, inject, garbage, cut); verify scenarios "Response timeout", "Link cut", "Injected controller reboot" with pytest [L1]
-- [ ] 3.3 Implement strict mode (seq-id strip/echo, checksum recompute, CR-only, 31-byte drop); verify scenarios "Sequence id echoed" and "Over-long command silently dropped" [L1]
-- [ ] 3.4 Document usage in `tools/nova-rapi-relay/README.md` and verify the documented commands run as written against a local OpenEVSE_Emulator container
+- [x] 3.1 Implement dual-client bridging with reconnect and the frame log; verify with a pytest using two local fake TCP servers (scenarios "Normal forwarding", "Simulator restarts", "Log a round-trip") [L1]
+- [x] 3.2 Implement the 127.0.0.1 control port and fault injection (drop, delay, corrupt, inject, garbage, cut); verify scenarios "Response timeout", "Link cut", "Injected controller reboot" with pytest [L1]
+- [x] 3.3 Implement strict mode (seq-id strip/echo, checksum recompute, CR-only, 31-byte drop); verify scenarios "Sequence id echoed" and "Over-long command silently dropped" [L1]
+- [x] 3.4 Document usage in `tools/nova-rapi-relay/README.md` and verify the documented commands run as written against a local OpenEVSE_Emulator container
 
 ## 4. Runtime spike (design D6)
 
