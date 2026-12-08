@@ -1,0 +1,311 @@
+import asyncio
+
+import pytest
+
+from conftest import Rig, arun
+from nova_rapi_relay import Relay
+from nova_rapi_relay.augment import ControllerState
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.t = 100.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def reply_lines(rx: bytearray) -> list[bytes]:
+    return [x for x in bytes(rx).split(b"\r") if x]
+
+
+async def ask(rig: Rig, body: str, seq: str = "01") -> bytes:
+    """Send a strict command with seq id; return the (single) new reply line from the ESP side."""
+    n = len(reply_lines(rig.esp.rx))
+    await rig.esp.send(Rig.frame(f"{body} :{seq}"))
+    for _ in range(300):
+        if len(reply_lines(rig.esp.rx)) > n:
+            break
+        await asyncio.sleep(0.01)
+    return reply_lines(rig.esp.rx)[n]
+
+
+def body_of(line: bytes) -> str:
+    return line.rsplit(b"^", 1)[0].decode()
+
+
+# ---- state machine -----------------------------------------------------
+def test_sy_set_get_pulse_formats():
+    clk = FakeClock()
+    c = ControllerState(clk)
+    assert c.handle(b"$GY") == (b"$OK 0 0 0", None)
+    assert c.handle(b"$SY 15 6") == (b"$OK 15 6 0", None)
+    assert c.handle(b"$SY") == (b"$OK 15 6 0", None)
+    assert c.handle(b"$GY") == (b"$OK 15 6 0", None)
+    assert c.handle(b"$SY 1 2 3")[0].startswith(b"$NK")
+
+
+def test_expiry_missed_pulse_and_ack():
+    clk = FakeClock()
+    c = ControllerState(clk, max_amps=32)
+    c.handle(b"$SY 15 6")
+    c.note_sc(16)
+    clk.t += 15
+    assert c.tick() == (False, None)  # not strictly past the interval
+    clk.t += 0.1
+    assert c.tick() == (True, 6)
+    assert c.expired and c.hb_trigger == 2
+    assert c.handle(b"$GY")[0] == b"$OK 15 6 2"
+    assert c.handle(b"$SY")[0] == b"$NK 15 6 2"  # pulse reports the miss, still resets the timer
+    clk.t += 14
+    assert c.tick() == (False, None)
+    # wrong cookie
+    assert c.handle(b"$SY 7")[0].startswith(b"$NK")
+    # ack: restores EEPROM max, leaves the semi-permanent record 1
+    assert c.handle(b"$SY 165") == (b"$OK 15 6 1", 32)
+    assert not c.expired
+    assert c.handle(b"$SY")[0] == b"$OK 15 6 1"
+
+
+def test_expiry_does_not_raise_current():
+    clk = FakeClock()
+    c = ControllerState(clk)
+    c.handle(b"$SY 10 6")
+    c.note_sc(6)
+    clk.t += 11
+    assert c.tick() == (True, None)
+    assert c.hb_trigger == 2
+
+
+def test_sy_reconfig_clears_trigger_and_zero_restores():
+    clk = FakeClock()
+    c = ControllerState(clk)
+    c.handle(b"$SY 5 6")
+    clk.t += 6
+    c.tick()
+    assert c.handle(b"$SY 5 6") == (b"$OK 5 6 0", None)  # re-arming clears the flag
+    clk.t += 6
+    c.tick()
+    assert c.handle(b"$SY 0 0") == (b"$OK 0 0 0", 32)  # disabling restores ampacity after a miss
+    clk.t += 1000
+    assert c.tick() == (False, None)
+
+
+def test_sb_boot_lock_and_reboot():
+    c = ControllerState(FakeClock())
+    assert c.locked
+    assert c.handle(b"$SB") == (b"$OK 0", None)
+    assert not c.locked
+    c.handle(b"$SY 15 6")
+    c.handle(b"$SV 230000")
+    c.reboot()
+    assert c.locked and c.voltage_mv is None
+    assert c.handle(b"$GY")[0] == b"$OK 15 6 0"  # EEPROM-persisted
+    c.reboot(volatile_hb=True)
+    assert c.handle(b"$GY")[0] == b"$OK 0 0 0"
+    c.reboot(lock=False)
+    assert not c.locked and c.flags & 0x2000
+    c.reboot(lock=True)
+    assert c.locked
+
+
+def test_reboot_keeps_heartbeat_restarts_timer_clears_trigger():
+    clk = FakeClock()
+    c = ControllerState(clk)
+    c.handle(b"$SY 10 6")
+    clk.t += 11
+    c.tick()
+    assert c.hb_trigger == 2
+    clk.t += 5
+    c.reboot()
+    assert c.handle(b"$GY")[0] == b"$OK 10 6 0"
+    clk.t += 9
+    assert c.tick() == (False, None)
+    clk.t += 2
+    assert c.tick()[0]  # supervised from boot, no pulse
+
+
+def test_sb_refused_in_fault_state():
+    c = ControllerState(FakeClock())
+    c.rewrite_gs(b"$OK 04 0 01 0000")
+    assert c.handle(b"$SB") == (b"$OK 1", None) and c.locked
+    c.rewrite_at(b"$AT 03 01 16 0000")
+    assert c.handle(b"$SB") == (b"$OK 0", None) and not c.locked
+    for st, fault in ((b"01", 0), (b"11", 1), (b"12", 0), (b"fe", 0)):
+        c.rewrite_at(b"$AT " + st + b" 01 16 0000")
+        assert c.in_fault == bool(fault)
+
+
+def test_vflags_boot_lock():
+    c = ControllerState(FakeClock())
+    assert c.rewrite_gs(b"$OK 01 0 01 0000") == b"$OK 01 0 01 4000"
+    assert c.rewrite_at(b"$AT 01 01 16 0010") == b"$AT 01 01 16 4010"
+    c.handle(b"$SB")
+    assert c.rewrite_gs(b"$OK 01 0 01 0000") == b"$OK 01 0 01 0000"
+    assert c.rewrite_at(b"$AT 01 01 16 4010") == b"$AT 01 01 16 4010"
+
+
+def test_sv():
+    c = ControllerState(FakeClock())
+    assert c.handle(b"$SV 230000") == (b"$OK", None)
+    assert c.voltage_mv == 230000
+    assert c.handle(b"$SV")[0] == b"$NK"
+    assert c.handle(b"$SV abc")[0] == b"$NK"
+    assert c.rewrite_gg(b"$OK 0 240000 1 0") == b"$OK 0 230000 1 0"
+
+
+def test_ff_flags_and_ge():
+    c = ControllerState(FakeClock(), flags=0x0001)
+    assert c.handle(b"$FF D 0") == (b"$OK", None)
+    assert c.flags == 0x0003
+    c.handle(b"$FF D 1")
+    assert c.flags == 0x0001
+    c.handle(b"$FF L 0")
+    assert c.flags & 0x2000 and not c.boot_lock_enabled
+    c.handle(b"$FF P 1")
+    assert c.flags & 0x0040
+    c.handle(b"$FF P 0")
+    assert not c.flags & 0x0040
+    assert c.handle(b"$FF E 0")[0] == b"$OK" and c.flags == 0x2001
+    for bad in (b"$FF", b"$FF D", b"$FF D 2", b"$FF Q 0", b"$FF DD 0"):
+        assert c.handle(bad)[0] == b"$NK"
+    assert c.rewrite_ge(b"$OK 32 0") == b"$OK 32 2001"
+
+
+# ---- relay with a fake simulator ---------------------------------------
+@arun
+async def test_augmented_commands_answered_with_framing():
+    async with Rig(strict=True, augment=True) as rig:
+        r = await ask(rig, "$SY 15 6", "0A")
+        assert r.endswith(b"\r") is False  # split removed the CR
+        assert body_of(r) == "$OK 15 6 0 :0A"
+        assert Rig.frame("$OK 15 6 0 :0A")[:-1] == r
+        assert body_of(await ask(rig, "$GY", "0B")) == "$OK 15 6 0 :0B"
+        assert body_of(await ask(rig, "$SV 230000", "0C")) == "$OK :0C"
+        assert body_of(await ask(rig, "$SB", "0D")) == "$OK 0 :0D"
+        assert body_of(await ask(rig, "$FF D 0", "0E")) == "$OK :0E"
+        assert rig.evse.rx == b""  # nothing forwarded to the simulator
+
+
+@arun
+async def test_bad_checksum_still_nk_and_forwarding_unchanged():
+    async with Rig(strict=True, augment=True) as rig:
+        await rig.esp.send(b"$SY 15 6 :01^00\r")
+        for _ in range(100):
+            if rig.esp.rx:
+                break
+            await asyncio.sleep(0.01)
+        assert bytes(rig.esp.rx) == b"$NK^21\r"
+        assert rig.evse.rx == b""
+        await rig.esp.send(Rig.frame("$GV :02"))
+        assert await rig.evse.wait_rx(Rig.frame("$GV"))
+        await rig.evse.send(b"$OK 8.2.3 5.0.1\r")
+        assert await rig.esp.wait_rx(Rig.frame("$OK 8.2.3 5.0.1 :02"))
+        assert (await rig.ctl("state")).startswith("ok hb_interval=0")
+
+
+@arun
+async def test_gg_and_ge_rewritten():
+    async with Rig(strict=True, augment=True) as rig:
+        await ask(rig, "$SV 230000", "01")
+        await ask(rig, "$FF B 0", "02")
+        await rig.esp.send(Rig.frame("$GG :03"))
+        assert await rig.evse.wait_rx(Rig.frame("$GG"))
+        await rig.evse.send(b"$OK 0 240000 1 0\r")
+        assert await rig.esp.wait_rx(Rig.frame("$OK 0 230000 1 0 :03"))
+        await rig.esp.send(Rig.frame("$GE :04"))
+        assert await rig.evse.wait_rx(Rig.frame("$GE"))
+        await rig.evse.send(b"$OK 32 0\r")
+        assert await rig.esp.wait_rx(Rig.frame("$OK 32 8001 :04"))
+
+
+@arun
+async def test_expiry_forwards_sc_and_swallows_reply():
+    clk = FakeClock()
+    async with Rig(strict=True, augment=True, clock=clk) as rig:
+        await rig.esp.send(Rig.frame("$SC 16 V :01"))
+        assert await rig.evse.wait_rx(Rig.frame("$SC 16 V"))
+        await rig.evse.send(b"$OK 16\r")
+        assert await rig.esp.wait_rx(Rig.frame("$OK 16 :01"))
+        await ask(rig, "$SY 15 6", "02")
+        clk.t += 16
+        await rig.relay.tick()
+        assert await rig.evse.wait_rx(with_chk(b"$SC 6 V") + b"\r")
+        before = bytes(rig.esp.rx)
+        await rig.evse.send(b"$OK 6\r")  # reply to our own command
+        await asyncio.sleep(0.2)
+        assert bytes(rig.esp.rx) == before  # swallowed
+        st = await rig.ctl("state")
+        assert "hb_trigger=2" in st and "hb_expired=1" in st
+        assert body_of(await ask(rig, "$SY", "03")) == "$NK 15 6 2 :03"
+        # a forwarded command's reply is still matched to its seq id afterwards
+        await rig.esp.send(Rig.frame("$GS :04"))
+        assert await rig.evse.wait_rx(Rig.frame("$GS"))
+        await rig.evse.send(b"$OK 1 0\r")
+        assert await rig.esp.wait_rx(Rig.frame("$OK 1 0 :04"))
+        # ack
+        assert body_of(await ask(rig, "$SY 165", "05")) == "$OK 15 6 1 :05"
+        assert await rig.evse.wait_rx(with_chk(b"$SC 32 V") + b"\r")
+        assert any("$SY 165" in ln for ln in rig.relay.log_lines)  # logged loudly
+
+
+def with_chk(b: bytes) -> bytes:
+    from nova_rapi_relay import with_checksum
+    return with_checksum(b)
+
+
+@arun
+async def test_expiry_during_cut_still_reaches_simulator_and_real_timer_runs():
+    async with Rig(strict=True, augment=True) as rig:
+        await ask(rig, "$SY 1 6", "01")
+        assert await rig.ctl("cut 3") == "ok"
+        await rig.esp.send(Rig.frame("$SY :02"))  # dropped by the cut
+        assert await rig.evse.wait_rx(with_chk(b"$SC 6 V") + b"\r", timeout=3)
+        assert "hb_trigger=2" in await rig.ctl("state")
+
+
+@arun
+async def test_reboot_control_command():
+    async with Rig(strict=True, augment=True) as rig:
+        await ask(rig, "$SY 15 6", "01")
+        await ask(rig, "$SB", "02")
+        await ask(rig, "$SV 230000", "03")
+        assert "locked=0" in await rig.ctl("state")
+        assert await rig.ctl("reboot") == "ok"
+        assert await rig.esp.wait_rx(Rig.frame("$AB 00 8.2.3")[:-1])
+        st = await rig.ctl("state")
+        assert "hb_interval=15 hb_current=6 hb_trigger=0" in st
+        assert "locked=1" in st and "voltage_mv=-" in st
+        assert await rig.ctl("reboot nolock") == "ok"
+        st = await rig.ctl("state")
+        assert "locked=0" in st and "boot_lock=0" in st and "flags=2001" in st
+        assert (await rig.ctl("reboot bogus")).startswith("err")
+
+
+@arun
+async def test_augment_off_by_default_and_requires_strict():
+    async with Rig(strict=True) as rig:
+        assert (await rig.ctl("state")).startswith("err")
+        await rig.esp.send(Rig.frame("$GY :01"))
+        assert await rig.evse.wait_rx(Rig.frame("$GY"))  # forwarded as before
+    with pytest.raises(ValueError):
+        Relay(("127.0.0.1", 1), ("127.0.0.1", 2), augment=True)
+
+
+@arun
+async def test_integration_fake_simulator_session():
+    """Resync-like session: SY, SV, SC forwarded, GG/GE merged, SB last, then a link cut trips the heartbeat."""
+    async with Rig(strict=True, augment=True) as rig:
+        for i, body in enumerate(["$GY", "$SY 3 6", "$SV 230000", "$FF L 1"], 1):
+            assert body_of(await ask(rig, body, f"{i:02X}")).startswith("$OK")
+        await rig.esp.send(Rig.frame("$SC 10 V :10"))
+        assert await rig.evse.wait_rx(Rig.frame("$SC 10 V"))
+        await rig.evse.send(b"$OK 10\r")
+        assert await rig.esp.wait_rx(Rig.frame("$OK 10 :10"))
+        assert body_of(await ask(rig, "$SB", "11")) == "$OK 0 :11"
+        st = await rig.ctl("state")
+        assert "locked=0" in st and "voltage_mv=230000" in st and "commanded=10" in st
+        await asyncio.sleep(3.5)  # no pulse
+        st = await rig.ctl("state")
+        assert "hb_expired=1" in st and "commanded=6" in st
+        assert await rig.evse.wait_rx(with_chk(b"$SC 6 V") + b"\r")

@@ -9,7 +9,7 @@ Python >= 3.11, stdlib only. Tests need pytest.
 
 ```sh
 python -m nova_rapi_relay --esp 127.0.0.1:5556 --evse 127.0.0.1:8023 \
-    --control 127.0.0.1:5558 --log relay.log [--strict]
+    --control 127.0.0.1:5558 --log relay.log [--strict] [--augment]
 ```
 
 `--control` is refused unless it binds 127.0.0.1 (the control port is unauthenticated).
@@ -29,6 +29,8 @@ Line-based TCP on the control port; each command gets one reply line, `ok` or `e
 | `cut <seconds>` | no bytes pass in either direction for that long; traffic during the cut is lost |
 | `strict on\|off` | toggle strict framing |
 | `status` | connection state and pending faults |
+| `state` | (`--augment`) `ok hb_interval= hb_current= hb_trigger= hb_expired= locked= boot_lock= voltage_mv= flags= commanded=` |
+| `reboot [lock\|nolock] [volatile-hb]` | (`--augment`) simulated controller reboot: sends `$AB 00 8.2.3` to the ESP; keeps the heartbeat interval/current (EEPROM), clears the trigger and restarts the timer, resets voltage and re-locks (`volatile-hb` also clears the heartbeat); `nolock` also disables the boot lock (flag 0x2000), `lock` re-enables it |
 
 Example: `printf 'inject esp $AB 00 9.0.0.core\n' | nc -q1 127.0.0.1 5558`
 
@@ -41,10 +43,32 @@ Example: `printf 'inject esp $AB 00 9.0.0.core\n' | nc -q1 127.0.0.1 5558`
   are silently dropped and not forwarded. Empty lines are dropped.
 * A command with an invalid checksum is not forwarded: the relay answers `$NK^21` without sequence id, like the real controller (`rapi_proc.cpp` tokenize failure). Without `--strict` it is forwarded unchanged.
 
+## Controller augmentation (`--augment`, needs `--strict`, off by default)
+
+The OpenEVSE_Emulator simulator answers `$NK` to `$GY $SY $SV $SB $FF` and its `$GE`/`$GC` fields differ from
+a real controller. With `--augment` the relay emulates the controller behaviour itself (state in
+`nova_rapi_relay/augment.py`, injectable clock) so L2 tests can exercise heartbeat, boot lock and `$FF` paths.
+Intercepted commands are answered with strict framing (seq id echoed, checksum, CR) and not forwarded;
+everything else is forwarded as before. Bad checksums still get `$NK^21`. Controller 8.2.x behaviour:
+
+| Command | Reply / effect |
+|---|---|
+| `$SY <i> <a>` | set heartbeat (interval s, fallback A; 0 disables), clears the trigger, resets the timer; `$OK <i> <a> <trigger>`. `$SY 0 0` after a miss restores the max current (`$SC 32 V` to the simulator) |
+| `$SY` | pulse: `$OK <i> <a> <t>`, or `$NK <i> <a> 2` if a miss is unacknowledged (the timer is reset either way) |
+| `$GY` | `$OK <i> <a> <trigger>` (trigger 0 never, 2 missed and unacknowledged, 1 missed and acknowledged) |
+| expiry | no pulse for more than `i` s: trigger = 2, and if the commanded current (last `$SC n` seen) is above `a`, `$SC <a> V` is sent to the simulator (its reply is swallowed); logged as `EVENT heartbeat expired`. Works during a `cut` |
+| `$SY 165` | acknowledge: trigger 2 -> 1 and `$SC <max> V` (max 32) to the simulator; logged as a WARNING, the Nova link must never send it. Wrong cookie: `$NK` |
+| `$SV <mV>` | `$OK`, remembered; the simulator's `$GG` voltage field is rewritten to it |
+| `$SB` | `$OK 0`, clears the boot lock; `$OK 1` (refused) if the last state seen from the simulator (`$GS`/`$AT`) is a fault state 0x04-0x11. While locked (after start and after `reboot`) the vflags of the simulator's `$GS` reply and of async `$AT` carry 0x4000, which is what makes a link send `$SB` |
+| `$FF <letter> <0\|1>` | `$OK`, updates the flags word (letters B D F G L O P R T V Z, E accepted without a flag); anything else `$NK`. `$GE` flags field (`%04x`) is replaced by this word (initial 0001) |
+
+Differences from the real controller: the boot lock only changes the reported state (`state`: `locked`), the
+simulator is not told to stop charging; `$SV` is rejected unless it is one integer.
+
 ## Frame log
 
 One line per frame: `<monotonic ms since start> <ESP→EVSE|EVSE→ESP> <forwarded|injected|dropped> <escaped bytes>`
-(`\r`, `\n`, `\\`, `\xHH`), plus `EVENT ...` lines for connects, disconnects and cuts.
+(`\r`, `\n`, `\\`, `\xHH`; `swallowed` = simulator reply to a relay-originated command), plus `EVENT ...` lines for connects, disconnects and cuts.
 
 ## Tests
 

@@ -4,6 +4,9 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections.abc import Callable
+
+from .augment import AB_FW, INTERCEPTED, REWRITTEN, ControllerState
 
 ESP_TO_EVSE = "ESP→EVSE"
 EVSE_TO_ESP = "EVSE→ESP"
@@ -93,7 +96,10 @@ class Side:
 class Relay:
     def __init__(self, esp: tuple[str, int], evse: tuple[str, int],
                  control: tuple[str, int] = ("127.0.0.1", 0),
-                 log_path: str | None = None, strict: bool = False) -> None:
+                 log_path: str | None = None, strict: bool = False, augment: bool = False,
+                 clock: Callable[[], float] = time.monotonic, tick_s: float = 0.05) -> None:
+        if augment and not strict:
+            raise ValueError("augment needs strict framing")
         if control[0] not in ("127.0.0.1", "localhost"):
             raise ValueError("control interface may only bind 127.0.0.1")
         self.control_host = "127.0.0.1"
@@ -101,6 +107,10 @@ class Relay:
         self.esp = Side("esp", *esp)
         self.evse = Side("evse", *evse)
         self.strict = strict
+        self.ctl = ControllerState(clock) if augment else None
+        self.tick_s = tick_s
+        # FIFO of in-flight commands toward the simulator: command name (from the ESP) or b'int' (ours)
+        self.inflight: list[bytes] = []
         self.drop_n = 0
         self.delay_ms = 0
         self.corrupt_next = False
@@ -134,6 +144,8 @@ class Relay:
         self.control_port = self._server.sockets[0].getsockname()[1]
         for side, handler in ((self.esp, self._on_esp_line), (self.evse, self._on_evse_line)):
             self._tasks.append(asyncio.create_task(self._connect_loop(side, handler)))
+        if self.ctl:
+            self._tasks.append(asyncio.create_task(self._tick_loop()))
 
     async def stop(self) -> None:
         for t in self._tasks:
@@ -169,6 +181,7 @@ class Relay:
             side.writer = None
             writer.close()
             self.pending_seq.clear()
+            self.inflight.clear()
             self.log_event(f"{side.name} disconnected")
             await asyncio.sleep(RECONNECT_S)
 
@@ -188,6 +201,67 @@ class Relay:
             self.log_frame(direction, "dropped", data)
             return
         self.log_frame(direction, marker, data)
+
+    # ---- augmentation ----------------------------------------------------
+    @property
+    def augment_active(self) -> bool:
+        return self.ctl is not None and self.strict
+
+    async def _tick_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self.tick_s)
+            await self.tick()
+
+    async def tick(self) -> None:
+        """Heartbeat expiry check; forwards `$SC <hb> V` to the simulator so its state follows."""
+        if not self.augment_active:
+            return
+        expired, amps = self.ctl.tick()
+        if expired:
+            self.log_event(f"heartbeat expired: fallback={self.ctl.hb_current} A, trigger=2")
+        if amps is not None:
+            await self._send_internal_sc(amps)
+
+    async def _send_internal_sc(self, amps: int) -> None:
+        """Our own `$SC n V` to the simulator; works during a link cut (the cut is on the UART)."""
+        w = self.evse.writer
+        data = with_checksum(b"$SC %d V" % amps) + b"\r"
+        if w is None:
+            self.log_frame(ESP_TO_EVSE, "dropped", data)
+            return
+        self.inflight.append(b"int")
+        try:
+            w.write(data)
+            await w.drain()
+        except OSError:
+            self.inflight.pop()
+            self.log_frame(ESP_TO_EVSE, "dropped", data)
+            return
+        self.log_frame(ESP_TO_EVSE, "injected", data)
+
+    async def _augment_esp(self, body: bytes, seq: bytes | None, with_chk: bool) -> bool:
+        """Answer an augmented command. True when handled (not forwarded)."""
+        name = body.split(b" ", 1)[0].upper()
+        if name == b"$SC":
+            tokens = body.split()
+            if len(tokens) >= 2 and tokens[1].isdigit() and (len(tokens) == 2 or tokens[2].upper() == b"V"):
+                self.ctl.note_sc(int(tokens[1]))
+        if name not in INTERCEPTED:
+            return False
+        if name == b"$SY" and body.split()[1:] == [b"165"]:
+            self.log_event("WARNING: $SY 165 (heartbeat ack) received: the Nova link must never send it")
+        result = self.ctl.handle(body)
+        if result is None:
+            return False
+        reply, sc = result
+        if seq:
+            reply += b" " + seq
+        if with_chk or seq:
+            reply = with_checksum(reply)
+        await self._send(self.esp, EVSE_TO_ESP, reply + b"\r", "injected")
+        if sc is not None:
+            await self._send_internal_sc(sc)
+        return True
 
     # ---- ESP -> EVSE ---------------------------------------------------
     async def _on_esp_line(self, line: bytes, term: bytes) -> None:
@@ -217,25 +291,40 @@ class Relay:
             self.log_frame(ESP_TO_EVSE, "dropped", raw)
             await self._send(self.esp, EVSE_TO_ESP, with_checksum(b"$NK") + b"\r", "injected")
             return
+        if self.augment_active and body.startswith(b"$") and await self._augment_esp(body, seq, chk is not None):
+            return
         out = body if chk is None else with_checksum(body)
         if body.startswith(b"$"):
             self.pending_seq.append(seq or b"")
             del self.pending_seq[:-64]
+            if self.augment_active:
+                self.inflight.append(body.split(b" ", 1)[0].upper())
+                del self.inflight[:-64]
         await self._send(self.evse, ESP_TO_EVSE, out + b"\r", "forwarded")
 
     # ---- EVSE -> ESP ---------------------------------------------------
     async def _on_evse_line(self, line: bytes, term: bytes) -> None:
         raw = line + term
+        is_response = line.startswith((b"$OK", b"$NK"))
+        kind = b""
+        if self.augment_active and is_response:
+            kind = self.inflight.pop(0) if self.inflight else b"?"
+            if kind == b"int":
+                self.log_frame(EVSE_TO_ESP, "swallowed", raw)
+                return
         if self.cut_active:
+            if kind and self.strict and self.pending_seq:
+                self.pending_seq.pop(0)
             self.log_frame(EVSE_TO_ESP, "dropped", raw)
             return
-        is_response = line.startswith((b"$OK", b"$NK"))
         if is_response and self.drop_n > 0:
             self.drop_n -= 1
             if self.strict and self.pending_seq:
                 self.pending_seq.pop(0)
             self.log_frame(EVSE_TO_ESP, "dropped", raw)
             return
+        if kind in REWRITTEN or (self.augment_active and line.startswith(b"$AT")):
+            line = self._rewrite(kind if kind in REWRITTEN else b"$AT", line)
         out, add_term = line, term
         if self.strict:
             if not line:
@@ -257,6 +346,13 @@ class Relay:
         if is_response and self.delay_ms:
             await asyncio.sleep(self.delay_ms / 1000)
         await self._send(self.esp, EVSE_TO_ESP, out + add_term, "forwarded")
+
+    def _rewrite(self, kind: bytes, line: bytes) -> bytes:
+        body, _, chk = split_checksum(line)
+        rewrite = {b"$GG": self.ctl.rewrite_gg, b"$GE": self.ctl.rewrite_ge, b"$GS": self.ctl.rewrite_gs,
+                   b"$AT": self.ctl.rewrite_at}[kind]
+        body = rewrite(body)
+        return body if chk is None else with_checksum(body)
 
     # ---- control -------------------------------------------------------
     async def _control_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -315,12 +411,28 @@ class Relay:
                     return "err usage: strict on|off"
                 self.strict = rest == "on"
                 self.pending_seq.clear()
+                self.inflight.clear()
             elif cmd == "status":
                 cut = max(0.0, self.cut_until - time.monotonic())
                 return (f"ok esp={'up' if self.esp.connected else 'down'} "
                         f"evse={'up' if self.evse.connected else 'down'} "
                         f"strict={'on' if self.strict else 'off'} drop={self.drop_n} "
-                        f"delay={self.delay_ms} corrupt={int(self.corrupt_next)} cut={cut:.1f}")
+                        f"delay={self.delay_ms} corrupt={int(self.corrupt_next)} cut={cut:.1f} "
+                        f"augment={'on' if self.ctl else 'off'}")
+            elif cmd == "state":
+                if not self.ctl:
+                    return "err augment off"
+                return "ok " + self.ctl.state_text()
+            elif cmd == "reboot":
+                if not self.ctl:
+                    return "err augment off"
+                words = rest.split()
+                lock = {"lock": True, "nolock": False}
+                if any(w not in lock and w != "volatile-hb" for w in words):
+                    return "err usage: reboot [lock|nolock] [volatile-hb]"
+                self.ctl.reboot(next((lock[w] for w in words if w in lock), None), "volatile-hb" in words)
+                self.log_event(f"simulated controller reboot ({rest or 'boot lock unchanged'})")
+                await self._send(self.esp, EVSE_TO_ESP, with_checksum(b"$AB 00 " + AB_FW) + b"\r", "injected")
             elif cmd == "quit":
                 return None
             else:

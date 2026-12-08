@@ -1,0 +1,247 @@
+"""Controller augmentation: behaviour of the real OpenEVSE controller that the simulator lacks.
+
+Pure state machine (no I/O, injectable clock). Implemented from the observable behaviour of the
+controller firmware 8.2.x (rapi_proc.cpp, J1772EvseController.cpp): heartbeat supervision
+(`$SY`, `$GY`), voltage (`$SV`), boot lock (`$SB`), feature flags (`$FF`, `$GE`).
+"""
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+
+HS_ACK_COOKIE = 165  # `$SY 165` acknowledges a missed pulse (restores the EEPROM max current)
+HS_MISSEDPULSE = 1  # semi-permanent record: a pulse was missed and acknowledged
+HS_MISSEDPULSE_NOACK = 2  # a pulse was missed and not acknowledged yet
+
+ECF_L2 = 0x0001
+FLAG_BOOT_LOCK_DISABLED = 0x2000
+# `$FF <letter> <0|1>`: letter -> (flag bit, True when the bit means "disabled").
+# Mapping of controller 8.2.x (J1772EvseController.h ECF_*). P is the one positive flag.
+FF_FLAGS: dict[str, tuple[int, bool]] = {
+    "B": (0x8000, True),  # front button
+    "D": (0x0002, True),  # diode check
+    "F": (0x0200, True),  # GFI self test
+    "G": (0x0008, True),  # ground check
+    "L": (0x2000, True),  # boot lock
+    "O": (0x4000, True),  # overcurrent check
+    "P": (0x0040, False),  # PP auto ampacity (bit set = enabled)
+    "R": (0x0010, True),  # stuck relay check
+    "T": (0x0400, True),  # temperature monitoring
+    "V": (0x0004, True),  # vent required check
+    "Z": (0x0800, True),  # zero-crossing relay switch
+}
+FF_NO_FLAG = "E"  # command echo: accepted, no persistent flag bit
+
+AB_FW = b"8.2.3"  # firmware version announced by a simulated reboot (`$AB 00 <fw>`)
+INTERCEPTED = (b"$GY", b"$SY", b"$SV", b"$SB", b"$FF")
+VFLAG_BOOT_LOCK = 0x4000  # `$GS` / `$AT` vflags: locked at boot until `$SB`
+REWRITTEN = (b"$GG", b"$GE", b"$GS")
+
+
+def _int(token: bytes) -> int | None:
+    try:
+        return int(token, 10)
+    except ValueError:
+        return None
+
+
+class ControllerState:
+    def __init__(self, clock: Callable[[], float] = time.monotonic, max_amps: int = 32,
+                 flags: int = ECF_L2) -> None:
+        self.clock = clock
+        self.max_amps = max_amps
+        self.flags = flags & 0xFFFF
+        self.commanded: int | None = None  # last `$SC n` seen, to avoid raising on expiry
+        self.hb_interval = self.hb_current = 0
+        self.reboot(lock=None, volatile_hb=True)
+
+    # ---- state ---------------------------------------------------------
+    def reboot(self, lock: bool | None = True, volatile_hb: bool = False) -> None:
+        """Simulated controller reboot: volatile state lost.
+
+        The heartbeat interval and fallback current are EEPROM-persisted and kept (volatile_hb=True
+        clears them); the missed-pulse trigger is cleared and supervision restarts at boot.
+
+        lock=None keeps the boot-lock flag as is, True enables the boot lock (clears the
+        disabled bit), False disables it (sets 0x2000).
+        """
+        if lock is True:
+            self.flags &= ~FLAG_BOOT_LOCK_DISABLED
+        elif lock is False:
+            self.flags |= FLAG_BOOT_LOCK_DISABLED
+        if volatile_hb:
+            self.hb_interval = self.hb_current = 0
+        self.hb_trigger = 0
+        self.evse_state: int | None = None  # last state seen from the simulator ($GS / $AT)
+        self.last_pulse = self.clock()
+        self.voltage_mv: int | None = None
+        self._vlocked = True
+        self.commanded = None
+
+    @property
+    def boot_lock_enabled(self) -> bool:
+        return not self.flags & FLAG_BOOT_LOCK_DISABLED
+
+    @property
+    def locked(self) -> bool:
+        return self._vlocked and self.boot_lock_enabled
+
+    @property
+    def expired(self) -> bool:
+        """A heartbeat miss is outstanding (trigger 2, not acknowledged)."""
+        return self.hb_trigger == HS_MISSEDPULSE_NOACK
+
+    @property
+    def in_fault(self) -> bool:
+        """EVSE_FAULT_STATE_BEGIN..END: states 0x04 (D) to 0x11 (EEPROM failure)."""
+        return self.evse_state is not None and 0x04 <= self.evse_state <= 0x11
+
+    def note_sc(self, amps: int) -> None:
+        self.commanded = amps
+
+    def triple(self) -> bytes:
+        return b"%d %d %d" % (self.hb_interval, self.hb_current, self.hb_trigger)
+
+    def state_text(self) -> str:
+        return (f"hb_interval={self.hb_interval} hb_current={self.hb_current} hb_trigger={self.hb_trigger} "
+                f"hb_expired={int(self.expired)} locked={int(self.locked)} "
+                f"boot_lock={int(self.boot_lock_enabled)} "
+                f"voltage_mv={'-' if self.voltage_mv is None else self.voltage_mv} flags={self.flags:04x} "
+                f"evse_state={'-' if self.evse_state is None else format(self.evse_state, '02x')} "
+                f"commanded={'-' if self.commanded is None else self.commanded}")
+
+    # ---- heartbeat expiry ----------------------------------------------
+    def tick(self) -> tuple[bool, int | None]:
+        """Expiry check (controller HsExpirationCheck): (expired now, current to force or None)."""
+        if self.hb_interval == 0 or self.clock() - self.last_pulse <= self.hb_interval:
+            return False, None
+        self.hb_trigger = HS_MISSEDPULSE_NOACK
+        self.last_pulse = self.clock()
+        if self.commanded is None or self.hb_current < self.commanded:
+            self.commanded = self.hb_current
+            return True, self.hb_current
+        return True, None
+
+    def _restore(self) -> int | None:
+        """HsRestoreAmpacity: only when a miss ever happened; returns the current to force."""
+        if self.hb_trigger == 0:
+            return None
+        self.commanded = self.max_amps
+        return self.max_amps
+
+    # ---- commands --------------------------------------------------------
+    def handle(self, body: bytes) -> tuple[bytes, int | None] | None:
+        """Answer an augmented command. Returns (reply body, `$SC n V` to forward) or None.
+
+        `body` is the command without sequence id and checksum, e.g. b"$SY 15 6".
+        """
+        tokens = body.split()
+        if not tokens:
+            return None
+        cmd, args = tokens[0].upper(), tokens[1:]
+        if cmd == b"$GY":
+            return b"$OK " + self.triple(), None
+        if cmd == b"$SY":
+            return self._sy(args)
+        if cmd == b"$SV":
+            mv = _int(args[0]) if len(args) == 1 else None
+            if mv is None:
+                return b"$NK", None
+            self.voltage_mv = mv
+            return b"$OK", None
+        if cmd == b"$SB":
+            if self.in_fault:
+                return b"$OK 1", None  # refused: the lock stays
+            self._vlocked = False
+            return b"$OK 0", None
+        if cmd == b"$FF":
+            return self._ff(args), None
+        return None
+
+    def _sy(self, args: list[bytes]) -> tuple[bytes, int | None]:
+        sc = None
+        rc = 0
+        if len(args) == 0:  # pulse; a pending unacknowledged miss is reported with $NK
+            rc = 1 if self.hb_trigger == HS_MISSEDPULSE_NOACK else 0
+            self.last_pulse = self.clock()
+        elif len(args) == 2:
+            interval, current = _int(args[0]), _int(args[1])
+            interval = (interval or 0) & 0xFFFF
+            current = (current or 0) & 0xFF
+            if interval == 0:
+                sc = self._restore()
+            self.hb_interval, self.hb_current = interval, current
+            self.hb_trigger = 0
+            self.last_pulse = self.clock()
+        elif len(args) == 1:  # acknowledge a missed pulse
+            rc = 1
+            if (_int(args[0]) or 0) & 0xFF == HS_ACK_COOKIE:
+                rc = 0
+                if self.hb_trigger == HS_MISSEDPULSE_NOACK:
+                    sc = self._restore()
+                    self.hb_trigger = HS_MISSEDPULSE
+        else:
+            rc = 1
+        return (b"$OK " if rc == 0 else b"$NK ") + self.triple(), sc
+
+    def _ff(self, args: list[bytes]) -> bytes:
+        if len(args) != 2 or len(args[0]) != 1 or len(args[1]) != 1 or args[1] not in (b"0", b"1"):
+            return b"$NK"
+        letter, on = args[0].decode("ascii", "replace").upper(), args[1] == b"1"
+        if letter == FF_NO_FLAG:
+            return b"$OK"
+        if letter not in FF_FLAGS:
+            return b"$NK"
+        bit, disabled_bit = FF_FLAGS[letter]
+        if disabled_bit == on:  # bit set means disabled: clear it when enabling
+            self.flags &= ~bit
+        else:
+            self.flags |= bit
+        return b"$OK"
+
+    # ---- rewriting the simulator's replies -------------------------------
+    def rewrite_gg(self, body: bytes) -> bytes:
+        """`$OK <mA> <mV> ...`: report the voltage given with `$SV`."""
+        parts = body.split(b" ")
+        if self.voltage_mv is not None and parts[0] == b"$OK" and len(parts) >= 3:
+            parts[2] = b"%d" % self.voltage_mv
+            return b" ".join(parts)
+        return body
+
+    def _with_lock_vflag(self, field: bytes) -> bytes:
+        try:
+            v = int(field, 16)
+        except ValueError:
+            return field
+        return b"%04x" % (v | VFLAG_BOOT_LOCK if self.locked else v)
+
+    def _observe(self, field: bytes) -> None:
+        try:
+            self.evse_state = int(field, 16)
+        except ValueError:
+            pass
+
+    def rewrite_gs(self, body: bytes) -> bytes:
+        """`$OK <state> <elapsed> <pilot> <vflags>`: report the boot lock in the vflags (0x4000)."""
+        parts = body.split(b" ")
+        if parts[0] == b"$OK" and len(parts) == 5:
+            self._observe(parts[1])
+            parts[4] = self._with_lock_vflag(parts[4])
+            return b" ".join(parts)
+        return body
+
+    def rewrite_at(self, body: bytes) -> bytes:
+        """`$AT <state> <pilot> <amps> <vflags>` (async): same."""
+        parts = body.split(b" ")
+        if parts[0] == b"$AT" and len(parts) == 5:
+            self._observe(parts[1])
+            parts[4] = self._with_lock_vflag(parts[4])
+            return b" ".join(parts)
+        return body
+
+    def rewrite_ge(self, body: bytes) -> bytes:
+        """`$OK <amps> <flags>`: the flags word is the relay's (the simulator reports error flags there)."""
+        parts = body.split(b" ")
+        if parts[0] == b"$OK" and len(parts) >= 2:
+            return b"$OK " + parts[1] + b" %04x" % self.flags
+        return body

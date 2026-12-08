@@ -64,8 +64,15 @@ form decodes too.
 
 ## Host link run (`link_host.sh`)
 
-`tests/l2/link_host.sh [repo root] [out dir]` runs the `rapi::link` state machine on the host
-(`crates/rapi/examples/link_host.rs`) through `nova-rapi-relay --strict` to the pinned simulator
-image: resync, target change, injected `$AB`, cut and recovery, with a check of every emitted
-frame. Needs Docker and the relay venv. This verifies link logic at L2, not the ESP image. The
-simulator has no `$GY`/`$SV`/`$SB`/`$FF`, so heartbeat and boot-lock paths stay L1/L3.
+`[NOVA_L2_AUGMENT=0|1] tests/l2/link_host.sh [repo root] [out dir]` runs the `rapi::link` state machine
+on the host (`crates/rapi/examples/link_host.rs`) through `nova-rapi-relay --strict` to the pinned
+simulator image: resync, target change, injected `$AB`, cut and recovery, with a check of every
+emitted frame. Needs Docker and the relay venv. This verifies link logic at L2, not the ESP image.
+
+The simulator has no `$GY`/`$SY`/`$SV`/`$SB`/`$FF`. `NOVA_L2_AUGMENT=1` (default) starts the relay with
+`--augment`, which emulates them (and the boot-lock vflag in `$GS`/`$AT`, see the relay README), and the
+example asserts the augmented behaviour: heartbeat available, `SY 30 6` only when `$GY` differs,
+pulses every interval/3, `$SB` last in the resync, `$SV` accepted, never `SY 165`; the `$AB` is injected
+with the relay's `reboot` command. `NOVA_L2_AUGMENT=0` keeps the bare simulator: the link must fail
+closed (no pulse, no `$SB`). Augmented behaviour is a model of the controller (L2, relay code), not
+the controller itself: real heartbeat and boot-lock behaviour stays L3.

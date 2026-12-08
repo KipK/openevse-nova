@@ -9,13 +9,15 @@
 //!
 //! ```sh
 //! cargo run -p rapi --example link_host -- [--listen 127.0.0.1:5556] \
-//!     [--control 127.0.0.1:5558] [--sim-http 127.0.0.1:8080]
+//!     [--control 127.0.0.1:5558] [--sim-http 127.0.0.1:8080] [--augment]
 //! ```
 //!
-//! Expected simulator gaps (it is not a real controller): no `$GY` and no `$SB`, so the
+//! Without `--augment` the simulator is not a real controller: no `$GY` and no `$SB`, so the
 //! heartbeat stays unavailable (no pulse, no `$SB`) and the resolver would keep charging
 //! paused (fail closed, owner decision Q1). The scripted core here sends run targets
-//! anyway, to exercise the current path.
+//! anyway, to exercise the current path. With `--augment` (relay `--augment`) the relay
+//! emulates the heartbeat, `$SV`, `$SB` and `$FF`; the checks then assert them, and the
+//! `$AB` is injected with the relay's `reboot` command so the emulated state is reset too.
 use std::error::Error;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -29,6 +31,8 @@ struct Args {
     listen: String,
     control: String,
     sim_http: String,
+    /// The relay runs with `--augment`: heartbeat, `$SV`, `$SB` and `$FF` are emulated.
+    augment: bool,
 }
 
 fn args() -> Res<Args> {
@@ -36,9 +40,14 @@ fn args() -> Res<Args> {
         listen: "127.0.0.1:5556".into(),
         control: "127.0.0.1:5558".into(),
         sim_http: "127.0.0.1:8080".into(),
+        augment: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
+        if flag == "--augment" {
+            a.augment = true;
+            continue;
+        }
         let value = it.next().ok_or(format!("{flag} needs a value"))?;
         match flag.as_str() {
             "--listen" => a.listen = value,
@@ -208,7 +217,11 @@ fn main() -> Res<()> {
                     .as_ref()
                     .map(|v| v.value.firmware.as_str().to_string())
                     .unwrap_or_else(|| "sim".to_string());
-                let cmd = format!("inject esp $AB 00 {version}");
+                let cmd = if a.augment {
+                    "reboot".to_string()
+                } else {
+                    format!("inject esp $AB 00 {version}")
+                };
                 println!("{now:>6} CTL {cmd}: {}", control(&a.control, &cmd)?);
                 Some(Phase::Cut)
             }
@@ -225,7 +238,7 @@ fn main() -> Res<()> {
             phase_at = now;
         }
     }
-    report(&link, &seen)
+    report(&link, &seen, a.augment)
 }
 
 fn body(frame: &str) -> &str {
@@ -233,7 +246,7 @@ fn body(frame: &str) -> &str {
     f.split(" :").next().unwrap_or(f)
 }
 
-fn report(link: &Link, seen: &Seen) -> Res<()> {
+fn report(link: &Link, seen: &Seen, augment: bool) -> Res<()> {
     let mut failures = Vec::new();
     let mut check = |ok: bool, what: &str| {
         println!("{} {what}", if ok { "PASS" } else { "FAIL" });
@@ -291,9 +304,72 @@ fn report(link: &Link, seen: &Seen) -> Res<()> {
         "INFO heartbeat_available={hb} pulses={pulses} SB={sb} counters={:?}",
         link.counters()
     );
-    if !hb {
+    if augment {
+        let idx = |name: &str| {
+            bodies
+                .iter()
+                .position(|b| b.split(' ').next() == Some(name))
+        };
+        let syncs = seen
+            .events
+            .iter()
+            .filter(|(_, e)| matches!(e, LinkEvent::Synced { .. }))
+            .count();
+        let configure = bodies.iter().filter(|b| b.starts_with("SY ")).count();
+        check(hb, "heartbeat available (augmented relay)");
+        check(idx("GY").is_some(), "resync reads GY");
         check(
-            pulses == 0 && sb == 0,
+            configure == 1 && syncs >= 2,
+            "SY <interval> 6 sent once (first sync); later resyncs find GY equal and skip it",
+        );
+        if let Some(i) = seen.after_reboot {
+            check(
+                bodies[i..].contains(&"GY") && !bodies[i..].iter().any(|b| b.starts_with("SY ")),
+                "after $AB the resync reads GY (kept in EEPROM) and sends no SY <interval> 6",
+            );
+        }
+        check(
+            bodies.iter().any(|b| b.starts_with("SV ")),
+            "SV sent (accepted: resync completes)",
+        );
+        let pulse_times: Vec<u64> = seen
+            .tx
+            .iter()
+            .filter(|(_, f, _)| body(f) == "SY")
+            .map(|(t, _, _)| *t)
+            .collect();
+        let gaps: Vec<u64> = pulse_times.windows(2).map(|w| w[1] - w[0]).collect();
+        println!("INFO pulse gaps (ms): {gaps:?}");
+        check(pulse_times.len() >= 2, "heartbeat pulses are sent");
+        // Period is interval / 3; the first pulse after a resync may come sooner, and none while down.
+        let period = 1000 * u64::from(LinkConfig::default().heartbeat_interval_s) / 3;
+        check(
+            gaps.iter().filter(|g| **g <= period + 1500).count() >= 1,
+            "pulses sent every interval / 3 while up",
+        );
+        match (idx("SB"), idx("SV")) {
+            (Some(sb), Some(sv)) => {
+                let before = |n: &str| idx(n).is_some_and(|i| i < sb);
+                check(
+                    sv < sb && before("GE") && before("GC") && before("GS"),
+                    "first SB comes after SV and the GE/GC/GS reads (last step of the resync)",
+                );
+                check(
+                    pulse_times.first().is_none_or(|t| {
+                        seen.tx
+                            .iter()
+                            .position(|(tt, f, _)| tt == t && body(f) == "SY")
+                            .unwrap_or(0)
+                            > sb
+                    }),
+                    "no pulse before SB",
+                );
+            }
+            _ => check(false, "SB and SV sent"),
+        }
+    } else {
+        check(
+            !hb && pulses == 0 && sb == 0,
             "heartbeat unavailable: no pulse, no SB (fail closed)",
         );
     }

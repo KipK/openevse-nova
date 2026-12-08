@@ -1,4 +1,4 @@
-"""CLI: python -m nova_rapi_relay --esp H:P --evse H:P --control 127.0.0.1:P [--log FILE] [--strict]"""
+"""CLI: python -m nova_rapi_relay --esp H:P --evse H:P --control 127.0.0.1:P [--log FILE] [--strict] [--augment]"""
 from __future__ import annotations
 
 import argparse
@@ -23,14 +23,18 @@ def main(argv: list[str] | None = None) -> int:
                    help="control interface (127.0.0.1 only; default 127.0.0.1:5558)")
     p.add_argument("--log", help="frame log file (appended)")
     p.add_argument("--strict", action="store_true", help="emulate real-controller framing")
+    p.add_argument("--augment", action="store_true",
+                   help="emulate controller features the simulator lacks ($SY $GY $SV $SB $FF); needs --strict")
     args = p.parse_args(argv)
+    if args.augment and not args.strict:
+        p.error("--augment needs --strict")
     if args.control[0] not in ("127.0.0.1", "localhost"):
         p.error("--control must bind 127.0.0.1 (no authentication on the control port)")
 
     async def run() -> None:
-        relay = Relay(args.esp, args.evse, args.control, args.log, args.strict)
+        relay = Relay(args.esp, args.evse, args.control, args.log, args.strict, args.augment)
         await relay.start()
-        print(f"nova-rapi-relay: control on 127.0.0.1:{relay.control_port}, strict={'on' if args.strict else 'off'}",
+        print(f"nova-rapi-relay: control on 127.0.0.1:{relay.control_port}, strict={'on' if args.strict else 'off'} augment={'on' if args.augment else 'off'}",
               flush=True)
         await asyncio.Event().wait()
 
