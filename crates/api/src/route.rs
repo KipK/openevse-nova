@@ -421,7 +421,9 @@ fn parse_system(body: &[u8]) -> Result<SystemUpdate, ApiError> {
         wifi_ssid: &r.wifi_ssid,
         wifi_psk: r.wifi_psk.as_deref().unwrap_or_default(),
         sntp_server: &r.sntp_server,
-        // The DTO gains the field with the system resource task; until then a PUT stores none.
+        // TODO(m1-api-v1 4.5): when the DTO gains `extra_host_names`, a PUT without the field
+        // must keep the stored names, not wipe them (as `keep_psk` does for the PSK). Until
+        // then this passes none, so a PUT stores an empty list.
         extra_host_names: &[],
     })
     .map_err(invalid_field)?;

@@ -147,9 +147,9 @@ fn check_extra_host_names(names: &[&str]) -> Result<(), FieldError> {
 
 /// The host name rule of design D3, shared by stored extra host names and the API's DHCP
 /// domain (`m1-api-v1` D9): 1..=64 bytes of lowercase RFC 1123 labels joined by single
-/// dots, last label not all digits (no IPv4 literal), and neither `localhost` nor `local`
-/// nor under them (mDNS: another host would answer for those names). Single-label names
-/// pass; callers that must refuse them (the DHCP domain) do so themselves. Total.
+/// dots, last label not all digits (no IPv4 literal), and not one of [`RESERVED_NAMES`] nor
+/// under one. Single-label names pass; callers that must refuse them (the DHCP domain) do
+/// so themselves. Total.
 pub fn is_valid_host_name(name: &str) -> bool {
     let reserved =
         |r: &str| name == r || name.strip_suffix(r).is_some_and(|stem| stem.ends_with('.'));
@@ -159,9 +159,21 @@ pub fn is_valid_host_name(name: &str) -> bool {
             .rsplit('.')
             .next()
             .is_some_and(|last| !last.bytes().all(|c| c.is_ascii_digit()))
-        && !reserved("localhost")
-        && !reserved("local")
+        && !RESERVED_NAMES.iter().any(|r| reserved(r))
 }
+
+/// Reserved names and everything under them: loopback (`localhost` and the aliases of a
+/// stock `/etc/hosts`, which a dev server on the user's PC would answer for) and mDNS
+/// (`local`, which only another host could answer for).
+const RESERVED_NAMES: [&str; 7] = [
+    "localhost",
+    "localhost.localdomain",
+    "localhost4",
+    "localhost6",
+    "ip6-localhost",
+    "ip6-loopback",
+    "local",
+];
 
 fn is_label(s: &str, lowercase_only: bool) -> bool {
     let b = s.as_bytes();

@@ -19,6 +19,12 @@ pub const MAX_ORIGIN: usize = 128;
 pub const MAX_AUTHORIZATION: usize = 80;
 
 /// The names this device answers to, supplied by the firmware per request.
+///
+/// Every name in it must have been checked: the DHCP domain comes only from
+/// [`accept_dhcp_domain`] (a [`DhcpDomain`] cannot be built otherwise), and the extra host
+/// names only from a decoded system record (`config::decode_system`, which validates them
+/// with `config::is_valid_host_name`) or from `config::validate_system`. A name from any
+/// other source could widen the Host and Origin allow-list (design D9).
 #[derive(Debug, Clone, Copy)]
 pub struct HostPolicy<'a> {
     /// Lowercase hostname without the `.local` suffix; empty disables the name match.
@@ -27,9 +33,19 @@ pub struct HostPolicy<'a> {
     pub ipv4: &'a [Ipv4Addr],
     /// Domain of the current station lease, from [`accept_dhcp_domain`]; `None` in
     /// access-point-only mode and while the lease supplies none (design D9).
-    pub dhcp_domain: Option<&'a str>,
-    /// The installer's extra host names, from the system record at boot.
+    pub dhcp_domain: Option<&'a DhcpDomain>,
+    /// The installer's extra host names, from the decoded system record at boot.
     pub extra_host_names: &'a [&'a str],
+}
+
+/// A DHCP domain that passed [`accept_dhcp_domain`]: the only way to make one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DhcpDomain(String<62>);
+
+impl DhcpDomain {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// Host allow-list and Origin rule, for every method and for the WebSocket upgrade.
@@ -79,7 +95,7 @@ fn host_allowed(policy: &HostPolicy, authority: &[u8]) -> bool {
             || joined_eq(host, name, Some("local"))
             || policy
                 .dhcp_domain
-                .is_some_and(|d| joined_eq(host, name, Some(d))));
+                .is_some_and(|d| joined_eq(host, name, Some(d.as_str()))));
     own || policy
         .extra_host_names
         .iter()
@@ -92,13 +108,14 @@ fn joined_eq(host: &[u8], name: &str, suffix: Option<&str>) -> bool {
     let name = name.as_bytes();
     match suffix {
         None => host.eq_ignore_ascii_case(name),
-        Some(s) => {
-            let s = s.as_bytes();
-            host.len() == name.len().saturating_add(1).saturating_add(s.len())
-                && host[..name.len()].eq_ignore_ascii_case(name)
-                && host[name.len()] == b'.'
-                && host[name.len() + 1..].eq_ignore_ascii_case(s)
-        }
+        Some(s) => host
+            .split_at_checked(name.len())
+            .is_some_and(|(stem, rest)| {
+                stem.eq_ignore_ascii_case(name)
+                    && rest.split_first().is_some_and(|(&dot, tail)| {
+                        dot == b'.' && tail.eq_ignore_ascii_case(s.as_bytes())
+                    })
+            }),
     }
 }
 
@@ -116,7 +133,7 @@ const DHCP_OPTION_OVERLOAD: u8 = 52;
 /// or when the domain is not acceptable (design D9): trailing NULs stripped, lowercased,
 /// a valid host name, `hostname.domain` within 64 bytes, and a single label only from a
 /// fixed list. The firmware stores the result and lends it to [`HostPolicy`].
-pub fn accept_dhcp_domain(hostname: &str, options: &[u8]) -> Option<String<62>> {
+pub fn accept_dhcp_domain(hostname: &str, options: &[u8]) -> Option<DhcpDomain> {
     let mut domain: Option<&[u8]> = None;
     let mut rest = options;
     while let [code, tail @ ..] = rest {
@@ -125,8 +142,8 @@ pub fn accept_dhcp_domain(hostname: &str, options: &[u8]) -> Option<String<62>> 
             255 => break,
             code => {
                 let (&len, tail) = tail.split_first()?;
-                let value = tail.get(..usize::from(len))?;
-                rest = &tail[usize::from(len)..];
+                let (value, after) = tail.split_at_checked(usize::from(len))?;
+                rest = after;
                 if code == DHCP_OPTION_OVERLOAD || (code == DHCP_OPTION_DOMAIN && domain.is_some())
                 {
                     return None;
@@ -152,7 +169,7 @@ pub fn accept_dhcp_domain(hostname: &str, options: &[u8]) -> Option<String<62>> 
         && hostname.len().saturating_add(1).saturating_add(out.len()) <= MAX_HOST_NAME
         && config::is_valid_host_name(&out)
         && (out.contains('.') || SINGLE_LABEL_DOMAINS.contains(&out.as_str()));
-    acceptable.then_some(out)
+    acceptable.then_some(DhcpDomain(out))
 }
 
 /// Drops a `:port` (1 to 5 digits, at most 65535). `None` for a malformed port.
@@ -160,7 +177,8 @@ fn strip_port(authority: &[u8]) -> Option<&[u8]> {
     let Some(colon) = authority.iter().rposition(|&b| b == b':') else {
         return Some(authority);
     };
-    let (host, port) = (&authority[..colon], &authority[colon + 1..]);
+    let (host, port) = authority.split_at_checked(colon)?;
+    let port = port.get(1..)?; // past the colon
     let valid = (1..=5).contains(&port.len())
         && port.iter().all(u8::is_ascii_digit)
         && port.iter().fold(0u32, |n, &d| n * 10 + u32::from(d - b'0')) <= 65535;
@@ -350,7 +368,7 @@ mod tests {
         let policy = HostPolicy {
             hostname: "",
             ipv4: &[],
-            dhcp_domain: Some("lan"),
+            dhcp_domain: dd("lan"),
             extra_host_names: &[],
         };
         for h in [&b""[..], b".local", b"x"] {
@@ -363,13 +381,19 @@ mod tests {
     const NOVA: &str = "nova-a1b2c3";
     const IPV4: [Ipv4Addr; 1] = [Ipv4Addr::new(192, 168, 1, 50)];
 
-    fn policy<'a>(dhcp: Option<&'a str>, extra: &'a [&'a str]) -> HostPolicy<'a> {
+    fn policy<'a>(dhcp: Option<&'a DhcpDomain>, extra: &'a [&'a str]) -> HostPolicy<'a> {
         HostPolicy {
             hostname: NOVA,
             ipv4: &IPV4,
             dhcp_domain: dhcp,
             extra_host_names: extra,
         }
+    }
+
+    /// An accepted DHCP domain (leaked: the policy borrows it, and tests are short-lived).
+    fn dd(domain: &str) -> Option<&'static DhcpDomain> {
+        accept_dhcp_domain(NOVA, &options(domain.as_bytes()))
+            .map(|d| &*std::boxed::Box::leak(std::boxed::Box::new(d)))
     }
 
     fn check(p: &HostPolicy, host: &str, origin: Option<&str>) -> Result<(), ApiError> {
@@ -392,7 +416,7 @@ mod tests {
     #[test]
     fn scenario_name_from_the_routers_dhcp_domain() {
         assert_eq!(domain(b"Lan").as_deref(), Some("lan"));
-        let p = policy(Some("lan"), &[]);
+        let p = policy(dd("lan"), &[]);
         assert_eq!(
             check(&p, "nova-a1b2c3.lan", Some("http://nova-a1b2c3.lan")),
             Ok(())
@@ -403,7 +427,7 @@ mod tests {
     #[test]
     fn scenario_event_stream_through_the_routers_name() {
         assert_eq!(domain(b"fritz.box").as_deref(), Some("fritz.box"));
-        let p = policy(Some("fritz.box"), &[]);
+        let p = policy(dd("fritz.box"), &[]);
         assert_eq!(
             check(
                 &p,
@@ -416,8 +440,8 @@ mod tests {
 
     #[test]
     fn scenario_dhcp_domain_changes() {
-        let lan = policy(Some("lan"), &[]);
-        let home = policy(Some("home"), &[]);
+        let lan = policy(dd("lan"), &[]);
+        let home = policy(dd("home"), &[]);
         assert_eq!(check(&lan, "nova-a1b2c3.lan", None), Ok(()));
         assert!(check(&home, "nova-a1b2c3.lan", None).is_err());
         assert_eq!(check(&home, "nova-a1b2c3.home", None), Ok(()));
@@ -516,7 +540,7 @@ mod tests {
     #[test]
     fn scenario_reserved_home_domain() {
         assert_eq!(domain(b"home.arpa").as_deref(), Some("home.arpa"));
-        let p = policy(Some("home.arpa"), &[]);
+        let p = policy(dd("home.arpa"), &[]);
         assert_eq!(check(&p, "nova-a1b2c3.home.arpa", None), Ok(()));
     }
 
@@ -539,7 +563,12 @@ mod tests {
         let mut after_end = options(b"lan");
         after_end.extend([52, 1, 1]);
         assert_eq!(domain(b"lan").as_deref(), Some("lan"));
-        assert_eq!(accept_dhcp_domain(NOVA, &after_end).as_deref(), Some("lan"));
+        assert_eq!(
+            accept_dhcp_domain(NOVA, &after_end)
+                .as_ref()
+                .map(DhcpDomain::as_str),
+            Some("lan")
+        );
         // Truncated option header or value: ignored, never a panic.
         for bad in [&[15u8][..], &[15, 5, b'l', b'a'], &[7]] {
             assert_eq!(accept_dhcp_domain(NOVA, bad), None);
@@ -558,7 +587,7 @@ mod tests {
 
     #[test]
     fn scenario_rebinding_through_a_configured_name_is_still_refused_for_other_names() {
-        let p = policy(Some("lan"), &["garage.example.org"]);
+        let p = policy(dd("lan"), &["garage.example.org"]);
         for h in [
             "evil.lan",
             "nova-a1b2c3.example.org",
@@ -648,7 +677,7 @@ mod tests {
 
     #[test]
     fn scenario_ipv6_literal() {
-        let p = policy(Some("lan"), &["evse"]);
+        let p = policy(dd("lan"), &["evse"]);
         for h in [
             "[fe80::1]",
             "[fe80::1]:80",
@@ -667,114 +696,198 @@ mod tests {
         }
     }
 
-    proptest::proptest! {
-        #![proptest_config(ProptestConfig::with_cases(10_000))]
+    use core::cell::Cell;
 
-        /// Whatever the options area, no panic; an accepted domain is a name of at most
-        /// 62 bytes of lowercase LDH labels that fits behind the hostname.
-        #[test]
-        fn arbitrary_options_areas(
-            options in prop_oneof![
-                proptest::collection::vec(any::<u8>(), 0..64),
-                // Option 15 with a plausible value, amid noise.
-                ("[A-Za-z0-9.-]{0,40}", 0u8..=3, any::<bool>()).prop_map(
-                    |(d, nuls, extra)| {
-                        let mut v = std::vec![53, 1, 5, 15, (d.len() + usize::from(nuls)) as u8];
-                        v.extend(d.bytes());
-                        v.extend(core::iter::repeat_n(0u8, usize::from(nuls)));
-                        if extra {
-                            v.extend([15, 1, b'x']);
-                        }
-                        v.push(255);
-                        v
-                    }
-                ),
-            ],
-            hostname in "[a-z0-9-]{0,32}",
-        ) {
-            if let Some(d) = accept_dhcp_domain(&hostname, &options) {
-                let d = d.as_str();
-                proptest::prop_assert!(d.len() <= 64);
-                proptest::prop_assert!(hostname.len() + 1 + d.len() <= 64);
-                proptest::prop_assert!(!d.is_empty());
-                let lowercase_ldh = d.split('.').all(|l| {
-                    (1..=63).contains(&l.len())
-                        && l.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_lowercase() || b == b'-')
-                        && !l.starts_with('-')
-                        && !l.ends_with('-')
-                });
-                proptest::prop_assert!(lowercase_ldh);
-                proptest::prop_assert!(d.contains('.') || SINGLE_LABEL_DOMAINS.contains(&d));
-            }
-        }
+    use proptest::test_runner::{Config, TestRunner};
 
-        /// `Ok` implies the port-stripped Host equals, ASCII case-insensitively, one of the
-        /// enumerated names: no suffix or prefix matching, whatever the policy and header.
-        #[test]
-        fn host_matches_only_enumerated_names(
-            hostname in "[a-z0-9]{1,6}(-[a-z0-9]{1,4})?",
-            dhcp in proptest::option::of(prop_oneof![
+    const CASES: u32 = 10_000;
+
+    /// Whatever the options area, no panic; an accepted domain is a name of at most 62
+    /// bytes of lowercase LDH labels that fits behind the hostname.
+    #[test]
+    fn arbitrary_options_areas() {
+        let options = prop_oneof![
+            proptest::collection::vec(any::<u8>(), 0..64),
+            // Option 15 with a plausible value, amid noise.
+            ("[A-Za-z0-9.-]{0,40}", 0u8..=3, any::<bool>()).prop_map(|(d, nuls, extra)| {
+                let mut v = std::vec![53, 1, 5, 15, (d.len() + usize::from(nuls)) as u8];
+                v.extend(d.bytes());
+                v.extend(core::iter::repeat_n(0u8, usize::from(nuls)));
+                if extra {
+                    v.extend([15, 1, b'x']);
+                }
+                v.push(255);
+                v
+            }),
+        ];
+        let accepted = Cell::new(0u32);
+        let mut runner = TestRunner::new(Config::with_cases(CASES));
+        runner
+            .run(&(options, "[a-z0-9-]{0,32}"), |(options, hostname)| {
+                if let Some(d) = accept_dhcp_domain(&hostname, &options) {
+                    accepted.set(accepted.get() + 1);
+                    let d = d.as_str();
+                    prop_assert!(!d.is_empty() && d.len() <= 62);
+                    prop_assert!(hostname.len() + 1 + d.len() <= 64);
+                    let lowercase_ldh = d.split('.').all(|l| {
+                        (1..=63).contains(&l.len())
+                            && l.bytes()
+                                .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase() || b == b'-')
+                            && !l.starts_with('-')
+                            && !l.ends_with('-')
+                    });
+                    prop_assert!(lowercase_ldh);
+                    prop_assert!(d.contains('.') || SINGLE_LABEL_DOMAINS.contains(&d));
+                }
+                Ok(())
+            })
+            .unwrap();
+        let accepted = accepted.get();
+        assert!(accepted >= 100, "only {accepted} domains accepted");
+        assert!(accepted < CASES, "the refusing side is exercised too");
+    }
+
+    /// One header value made from an enumerated name, then mutated: prefixes, suffixes,
+    /// truncations, junk, case flips.
+    fn mangle(
+        names: &[std::string::String],
+        pick: usize,
+        mutation: u8,
+        junk: &str,
+        upper: u32,
+    ) -> std::string::String {
+        let base = names[pick % names.len()].clone();
+        let mutated: std::string::String = match mutation {
+            0 | 1 => base,
+            2 => std::format!("{junk}{base}"),
+            3 => std::format!("{base}{junk}"),
+            4 => std::format!("{junk}.{base}"),
+            5 => std::format!("{base}.{junk}"),
+            6 => base.chars().skip(1).collect(),
+            7 => base.chars().take(base.len().saturating_sub(1)).collect(),
+            _ => std::string::String::from(junk),
+        };
+        mutated
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                if upper >> (i % 32) & 1 == 1 {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect()
+    }
+
+    /// `Ok` implies the port-stripped Host equals, ASCII case-insensitively, one of the
+    /// enumerated names, and so does the Origin's authority, whose scheme is http or
+    /// https: no suffix or prefix matching, whatever the policy and the headers. The
+    /// Host and the Origin are picked and mutated independently.
+    #[test]
+    fn host_and_origin_match_only_enumerated_names() {
+        let hosts = (
+            0usize..8,
+            prop_oneof![5 => Just(0u8), 4 => 1u8..9],
+            "[a-zA-Z0-9.:\\[\\]-]{0,6}",
+            any::<u32>(),
+        );
+        let ports = prop_oneof![Just(""), Just(":80"), Just(":65535"), Just(":x"), Just(":")];
+        let policy_fields = (
+            "[a-z0-9]{1,6}(-[a-z0-9]{1,4})?",
+            proptest::option::of(prop_oneof![
                 Just(std::string::String::from("lan")),
                 Just(std::string::String::from("fritz.box")),
                 "[a-z]{1,3}(\\.[a-z]{1,3}){0,2}",
             ]),
-            extra in proptest::collection::vec("[a-z0-9]{1,4}(\\.[a-z0-9]{1,4}){0,2}", 0..=4),
-            pick in 0usize..8,
-            mutation in 0u8..8,
-            junk in "[a-zA-Z0-9.:\\[\\]-]{0,6}",
-            port in prop_oneof![Just(""), Just(":80"), Just(":65535"), Just(":x"), Just(":")],
-            upper in any::<u32>(),
-            scheme in 0u8..3,
-        ) {
-            let ipv4 = [Ipv4Addr::new(10, 0, 0, 2)];
-            let extra_refs: std::vec::Vec<&str> = extra.iter().map(std::string::String::as_str).collect();
-            let p = HostPolicy {
-                hostname: &hostname,
-                ipv4: &ipv4,
-                dhcp_domain: dhcp.as_deref(),
-                extra_host_names: &extra_refs,
-            };
-            let mut names: std::vec::Vec<std::string::String> = std::vec![
-                "10.0.0.2".into(),
-                hostname.clone(),
-                std::format!("{hostname}.local"),
-            ];
-            if let Some(d) = &dhcp {
-                names.push(std::format!("{hostname}.{d}"));
-            }
-            names.extend(extra.iter().cloned());
-            let base = names[pick % names.len()].clone();
-            let mutated = match mutation {
-                0 => base,
-                1 => std::format!("{junk}{base}"),
-                2 => std::format!("{base}{junk}"),
-                3 => std::format!("{junk}.{base}"),
-                4 => std::format!("{base}.{junk}"),
-                5 => base.chars().skip(1).collect(),
-                6 => base.chars().take(base.len().saturating_sub(1)).collect(),
-                _ => junk.clone(),
-            };
-            let host: std::string::String = mutated
-                .chars()
-                .enumerate()
-                .map(|(i, c)| if upper >> (i % 32) & 1 == 1 { c.to_ascii_uppercase() } else { c })
-                .collect();
-            let header = std::format!("{host}{port}");
-            let origin = match scheme {
-                0 => None,
-                1 => Some(std::format!("http://{header}")),
-                _ => Some(std::format!("https://{header}")),
-            };
-            let ok = check_host_origin(&p, Some(header.as_bytes()), origin.as_deref().map(str::as_bytes)).is_ok();
-            if ok {
-                let stripped = header.rsplit_once(':').map_or(header.as_str(), |(h, _)| h);
-                proptest::prop_assert!(port != ":x" && port != ":");
-                proptest::prop_assert!(
-                    names.iter().any(|n| n.eq_ignore_ascii_case(stripped)),
-                    "{stripped} accepted but not in {names:?}"
-                );
-            }
-        }
+            proptest::collection::vec("[a-z0-9]{1,4}(\\.[a-z0-9]{1,4}){0,2}", 0..=4),
+        );
+        let origin_fields = (hosts.clone(), ports.clone(), 0u8..6);
+        let strategy = (policy_fields, (hosts, ports), origin_fields);
+        let (both, host_only) = (Cell::new(0u32), Cell::new(0u32));
+        let mut runner = TestRunner::new(Config::with_cases(CASES));
+        runner
+            .run(
+                &strategy,
+                |(
+                    (hostname, dhcp, extra),
+                    (host_f, host_port),
+                    (origin_f, origin_port, scheme),
+                )| {
+                    let ipv4 = [Ipv4Addr::new(10, 0, 0, 2)];
+                    let domain = dhcp.as_deref().and_then(|s| dd(s));
+                    let extra_refs: std::vec::Vec<&str> =
+                        extra.iter().map(std::string::String::as_str).collect();
+                    let p = HostPolicy {
+                        hostname: &hostname,
+                        ipv4: &ipv4,
+                        dhcp_domain: domain,
+                        extra_host_names: &extra_refs,
+                    };
+                    let mut names = std::vec![
+                        std::string::String::from("10.0.0.2"),
+                        hostname.clone(),
+                        std::format!("{hostname}.local"),
+                    ];
+                    if let Some(d) = domain {
+                        names.push(std::format!("{hostname}.{}", d.as_str()));
+                    }
+                    names.extend(extra.iter().cloned());
+
+                    let host = std::format!(
+                        "{}{host_port}",
+                        mangle(&names, host_f.0, host_f.1, &host_f.2, host_f.3)
+                    );
+                    let origin_authority = std::format!(
+                        "{}{origin_port}",
+                        mangle(&names, origin_f.0, origin_f.1, &origin_f.2, origin_f.3)
+                    );
+                    let origin = match scheme {
+                        0 => None,
+                        1 | 2 => Some(std::format!("http://{origin_authority}")),
+                        3 => Some(std::format!("https://{origin_authority}")),
+                        4 => Some(std::format!("ftp://{origin_authority}")),
+                        _ => Some(std::string::String::from("null")),
+                    };
+                    let ok = check_host_origin(
+                        &p,
+                        Some(host.as_bytes()),
+                        origin.as_deref().map(str::as_bytes),
+                    )
+                    .is_ok();
+                    if !ok {
+                        return Ok(());
+                    }
+                    let in_names = |authority: &str| {
+                        let stripped = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
+                        names.iter().any(|n| n.eq_ignore_ascii_case(stripped))
+                    };
+                    prop_assert!(in_names(&host), "Host {host} accepted, not in {names:?}");
+                    match &origin {
+                        None => host_only.set(host_only.get() + 1),
+                        Some(o) => {
+                            let authority = o
+                                .strip_prefix("http://")
+                                .or_else(|| o.strip_prefix("https://"));
+                            prop_assert!(authority.is_some(), "scheme of {o}");
+                            let authority = authority.unwrap_or_default();
+                            prop_assert!(
+                                in_names(authority),
+                                "Origin {o} accepted, not in {names:?}"
+                            );
+                            both.set(both.get() + 1);
+                        }
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let (both, host_only) = (both.get(), host_only.get());
+        assert!(
+            host_only >= 100,
+            "only {host_only} hosts accepted without an Origin"
+        );
+        assert!(both >= 100, "only {both} Host and Origin pairs accepted");
     }
 
     #[test]

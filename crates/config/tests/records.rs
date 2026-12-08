@@ -522,7 +522,7 @@ fn names_error() -> FieldError {
 }
 
 #[test]
-fn scenario_extra_host_names_accepted() {
+fn codec_extra_host_names_round_trip() {
     let list = [
         "nova.lan",
         "nova.fritz.box",
@@ -553,6 +553,13 @@ fn scenario_invalid_extra_host_name() {
         "192.168.1.20",
         "localhost",
         "dev.localhost",
+        "localhost.localdomain",
+        "localhost4",
+        "localhost6",
+        "ip6-localhost",
+        "ip6-loopback",
+        "a.ip6-loopback",
+        "dev.localhost.localdomain",
         "local",
         "garage.local",
         "-nova.lan",
@@ -570,7 +577,16 @@ fn scenario_invalid_extra_host_name() {
         assert_eq!(r, Err(names_error()), "{bad:?}");
     }
     // Look-alikes of the reserved names are fine.
-    for good in ["localhost2", "mylocal", "local.example.org", "a.localhosts"] {
+    for good in [
+        "localhost2",
+        "mylocal",
+        "local.example.org",
+        "a.localhosts",
+        "localhost.example.org",
+        "ip6-localhost2",
+        "localdomain",
+        "my.localhost4x",
+    ] {
         assert!(
             config::validate_system(&with_names(&[good])).is_ok(),
             "{good}"
@@ -651,12 +667,8 @@ fn fail_safe_has_no_extra_host_names() {
 
 #[test]
 fn worst_case_system_record_fits_in_512_bytes() {
-    let names = [
-        "a".repeat(63),
-        format!("{}.{}", "a".repeat(31), "b".repeat(32)),
-        format!("{}.{}", "c".repeat(31), "d".repeat(32)),
-        format!("{}.{}", "e".repeat(31), "f".repeat(32)),
-    ];
+    let names = ["a", "b", "c", "d"].map(|c| format!("{}.{}", c.repeat(30), "z".repeat(33)));
+    assert!(names.iter().all(|n| n.len() == 64));
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let (ssid, psk, host) = ("s".repeat(32), "p".repeat(63), "h".repeat(32));
     let sntp = format!("{}.{}", "x".repeat(30), "y".repeat(33));

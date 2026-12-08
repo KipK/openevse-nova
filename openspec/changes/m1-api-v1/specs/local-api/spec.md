@@ -127,7 +127,7 @@ The allowed host names SHALL be exactly: a current IPv4 address of the device, i
 - **THEN** the response is 403
 
 ### Requirement: Host names from the DHCP lease
-Nova SHALL take the domain only from the DHCPv4 option 15 of the current station lease, SHALL ignore it when option 15 appears more than once or option 52 is present, SHALL strip trailing NUL bytes and lowercase it, and SHALL accept it only if it is a valid DNS name, keeps hostname.<domain> within 64 bytes, is not under localhost or local, and, when it has a single label, is one of lan, home, internal, localdomain or corp.
+Nova SHALL take the domain only from the DHCPv4 option 15 of the current station lease, SHALL ignore it when option 15 appears more than once or option 52 is present, SHALL strip trailing NUL bytes and lowercase it, and SHALL accept it only if it is a valid DNS name, keeps hostname.<domain> within 64 bytes, is not under localhost, local or a loopback alias, and, when it has a single label, is one of lan, home, internal, localdomain or corp.
 
 #### Scenario: Name from the router's DHCP domain
 - **WHEN** the current lease carries the domain "Lan" and a browser posts a valid command with Host "nova-a1b2c3.lan" and Origin "http://nova-a1b2c3.lan"
@@ -154,7 +154,7 @@ Nova SHALL take the domain only from the DHCPv4 option 15 of the current station
 - **THEN** it is ignored and Host "nova-a1b2c3.lan" gets 403
 
 #### Scenario: Loopback or mDNS DHCP domain
-- **WHEN** the current lease carries the domain "localhost" or "x.local"
+- **WHEN** the current lease carries the domain "localhost", "x.local" or "x.localhost6"
 - **THEN** it is ignored and dhcp_domain is null
 
 #### Scenario: Reserved home domain

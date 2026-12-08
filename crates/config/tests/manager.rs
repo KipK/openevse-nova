@@ -1509,3 +1509,61 @@ fn scenario_stored_system_record_that_does_not_decode() {
     assert!(n.m.warnings().system_unreadable);
     assert!(!n.m.warnings().extra_host_names_dropped);
 }
+
+#[test]
+fn scenario_extra_host_names_accepted() {
+    let list = [
+        "nova.lan",
+        "nova.fritz.box",
+        "evse",
+        "xn--borne-6ta.example.org",
+    ];
+    let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+    let sys = validate_system(&SystemInput {
+        extra_host_names: &list,
+        ..system_input("")
+    })
+    .unwrap();
+    n.m.stage_system(sys).unwrap();
+    n.flush();
+    // Stored, then restored unchanged by a manager booted from the flash map.
+    let n = n.power_cut();
+    let got: Vec<&str> =
+        n.m.system()
+            .extra_host_names
+            .iter()
+            .map(|s| s.as_str())
+            .collect();
+    assert_eq!(got, list);
+    assert!(!n.m.warnings().extra_host_names_dropped);
+}
+
+#[test]
+fn refused_extra_host_names_leave_the_stored_record_unchanged() {
+    let five = ["a.lan", "b.lan", "c.lan", "d.lan", "e.lan"];
+    let long = "a".repeat(65);
+    let lists: [&[&str]; 5] = [
+        &five,
+        &["Nova.lan"],
+        &["localhost6"],
+        &["nova.lan."],
+        &[&long],
+    ];
+    let n = Nova::boot(flash_with_system(&["nova.lan"]), FakeController::idle_v9());
+    let before_flash = n.flash.clone();
+    let before_sys = n.m.system().clone();
+    for list in lists {
+        let r = validate_system(&SystemInput {
+            extra_host_names: list,
+            ..system_input("")
+        });
+        assert_eq!(
+            r.err().map(|e| e.field),
+            Some("extra_host_names"),
+            "{list:?}"
+        );
+    }
+    assert_eq!(n.flash, before_flash);
+    assert_eq!(*n.m.system(), before_sys);
+    assert!(n.attempts.is_empty());
+}

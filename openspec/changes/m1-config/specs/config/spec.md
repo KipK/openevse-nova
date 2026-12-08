@@ -120,14 +120,14 @@ Nova SHALL accept an installer maximum of 6000 to 80000 mA and a nominal voltage
 - **THEN** it is refused with field "nominal_voltage_mv" and bounds 100000 to 260000 mV
 
 ### Requirement: Extra host names are validated
-The system settings SHALL hold 0 to 4 extra host names, each 1 to 64 bytes of lowercase RFC 1123 labels joined by single dots, whose last label is not all digits, and which is neither localhost nor local nor under .localhost or .local. Any other list SHALL be refused with the field "extra_host_names", storing nothing.
+The system settings SHALL hold 0 to 4 extra host names, each 1 to 64 bytes of lowercase RFC 1123 labels joined by single dots, whose last label is not all digits, and which is neither localhost nor local nor under .localhost or .local, nor one of localhost.localdomain, localhost4, localhost6, ip6-localhost and ip6-loopback or under them. Any other list SHALL be refused with the field "extra_host_names", storing nothing.
 
 #### Scenario: Extra host names accepted
 - **WHEN** system settings with the extra host names "nova.lan", "nova.fritz.box", "evse" and "xn--borne-6ta.example.org" are submitted
 - **THEN** they are stored and restored unchanged after a restart
 
 #### Scenario: Invalid extra host name
-- **WHEN** system settings with any one of the extra host names "Nova.lan", "nova.lan.", "192.168.1.20", "localhost", "dev.localhost", "local", "garage.local", "-nova.lan", "nova..lan" or a 65-byte name are submitted
+- **WHEN** system settings with any one of the extra host names "Nova.lan", "nova.lan.", "192.168.1.20", "localhost", "dev.localhost", "localhost.localdomain", "localhost6", "ip6-localhost", "local", "garage.local", "-nova.lan", "nova..lan" or a 65-byte name are submitted
 - **THEN** each is refused with field "extra_host_names" and length bounds 1 to 64, and the stored record is unchanged
 
 #### Scenario: Too many extra host names

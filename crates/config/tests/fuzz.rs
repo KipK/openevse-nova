@@ -314,6 +314,8 @@ fn system_records_with_arbitrary_fields() {
             let all_ok = extra.iter().all(|n| host_name_oracle(n));
             let kept: Vec<&str> = s.extra_host_names.iter().map(|n| n.as_str()).collect();
             assert_eq!(kept, if all_ok { refs.clone() } else { Vec::new() });
+            let report = config::decode_system_report(&bytes).unwrap();
+            assert_eq!(report.extra_host_names_dropped, !all_ok);
             if !all_ok {
                 dropped.set(dropped.get() + 1);
             }
