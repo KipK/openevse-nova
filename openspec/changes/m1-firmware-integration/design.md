@@ -303,6 +303,12 @@ Stays L3: classic ESP32 boot and every RAM figure, AP join with its password, wa
     - OTA `fw-nostd` → `fw-std` works (24 s).
     - A crashing image rolls back to the previous slot under the ESP-IDF 5.5 bootloader. This is not yet observed under the upstream bootloader on 4 MB.
     - Task 1.6 ports these fixes to `firmware/esp32`.
+  - *Third run, same board, upstream v6.0.0 pre-release flashed by USB.* This release has the bootloader, partitions and app of `openevse_wifi_v1` (ESP-IDF 4.4.7), Wi-Fi set by the owner through its AP. m0 D8 (a)–(d) were observed on 4 MB, with the spike operated from the VM and the owner at the bench:
+    - **(b)** upstream's `/update` accepts the `fw-nostd` image. v6 wants a raw body (`Content-Type: application/octet-stream`) and refuses multipart. The upload takes 76 s.
+    - **(a)** the image boots under the upstream bootloader: core 1 runs RAPI, Wi-Fi and TLS work, and the image is confirmed valid.
+    - **(d)** a deliberately failing image (panic at 10 s) is rolled back by the upstream bootloader to the previous Nova image. The spike's `/status` then names the aborted slot instead of the running one, which is a spike display bug.
+    - **(c)** Nova's `/update` takes the upstream v6.0.0 app (1,848,192 B) in 36 s. Upstream boots and keeps its Wi-Fi settings, because the spike does not touch `nvs`.
+    - Still open: the same round trip on the 16 MB board, `fw-std` under the upstream bootloader, and the 20 AP reboots and AP-fallback tests.
 - **Q2:** OK, OTA goes in a separate change.
 - **Q3:** TLS must stay possible on 4 MB, as upstream does today. The measured app images with TLS are `fw-nostd` 1,317,584 B and `fw-std` 1,240,480 B, both under the 1.4 MB bar.
 - **Factory reset on a disabled controller:** accepted. A faulted controller is still refused.
