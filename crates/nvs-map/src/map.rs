@@ -1,10 +1,14 @@
 //! The record map and its read-only latch (design D7 "Read-only mode" and "Run-time latch").
 //!
 //! One `sequential-storage` map item per record. Key: the record's [`map_code`]. Value, the
-//! frame: the code again, the record envelope (m1-config D2, at most [`MAX_RECORD_LEN`]
-//! bytes), then the trailer byte 0x00. An erase stores an empty envelope (a tombstone): one
-//! item write, as atomic as a store, where the crate's `remove_item` would mark every old item
-//! of the key one by one. Every record keeps an item: a store first writes a tombstone for any
+//! frame: the code again, zero pad bytes, the body, then the trailer byte 0x00. The body is
+//! the record envelope (m1-config D2, at most [`MAX_RECORD_LEN`] bytes, starting with its key,
+//! never 0), empty for a tombstone, `[0xA5]` for a poison. The pad makes the item's data (the
+//! crate's key byte, then the frame) one byte longer than a multiple of the flash word: the
+//! crate writes the whole words first, then the last word, which holds the trailer alone
+//! (8.0.2 `Item::write_raw`), so the key bytes are complete before the trailer is written.
+//! An erase stores a tombstone: one item write, as atomic as a store, where the crate's
+//! `remove_item` would mark every old item of the key one by one. Every record keeps an item: a store first writes a tombstone for any
 //! record without one, so a page that holds no record's newest version can be told.
 //!
 //! # Corruption and the crate's auto-repair (sequential-storage 8.0.2, checked in its source)
@@ -36,11 +40,14 @@
 //!   - last byte written, CRC failing: **damaged after it was written**. Its record is
 //!     unreadable (`load` reports it as an empty record, no envelope is empty) until stored
 //!     again. Which record: the one either key byte names, the map key or the frame's copy
-//!     (one damaged byte is no code: two of four bits set); if both were damaged, every
-//!     record whose code bits both hold (damage that only set bits), all of them if none.
-//!     Residuals: a cut inside the program of the last word on real NOR flash (L3) can leave
-//!     it written with earlier bytes not: unreadable, the fail-safe; damage that turns the
-//!     trailer into 0xFF (8 bit flips) reads as torn.
+//!     (one damaged byte is no code: two of four bits set). With the trailer 0x00 and both
+//!     key bytes damaged, every record whose code bits both hold (damage that only set
+//!     bits), all of them if none. A trailer neither 0x00 nor 0xFF is what a cut in the
+//!     trailer's own write leaves (key bytes complete): only a record a key byte names.
+//!     Residuals: that cut makes its own record unreadable (the fail-safe; a cut in a
+//!     credentials store then needs the recovery); damage that turns the trailer into 0xFF
+//!     (8 bit flips) reads as torn; damage to both key bytes and the trailer names no
+//!     record.
 //!
 //!   Before the next store the item becomes an erased item (header CRC 0), writing the flash
 //!   directly (the crate's cache is `Uncached`, it keeps no item positions), so the crate's
@@ -72,11 +79,16 @@
 //!   - its erase began (a marker reads unwritten, or bytes are left on an open page): the
 //!     crate erases it only after the migration. Erased first;
 //!   - intact and closed, the partially open page holding copies of its items only
-//!     (compared by header, in order, the last one may be torn): the crate redoes the
-//!     migration at the next store (its own repair, writes allowed). Reads are right
-//!     meanwhile (copies and originals are the same bytes);
-//!   - intact, closed, not empty, and the partially open page damaged: the crate's repair
-//!     was erasing the copies. That page is erased first;
+//!     (compared by header, in order, each of a key with no item on the pages between and
+//!     copied once; the last one may be cut short, its last byte unwritten): the crate
+//!     redoes the migration at the next store (its own repair, writes allowed). Reads are
+//!     right meanwhile (copies and originals are the same bytes);
+//!   - intact, closed, not empty, and the partially open page damaged with copies only
+//!     before the damage: the crate's repair was erasing the copies, or a copy was damaged.
+//!     That page is erased first;
+//!   - the partially open page holding an item that is no copy is the newest page: the
+//!     migration finished and the source's erase did not take (a flash fault). The first
+//!     rule erases the source; if a record still lacks an item elsewhere, it latches;
 //!   - anything else (the source damaged while it still holds a newest version) latches.
 //!
 //!   With no partially open page, the only open page holding bytes is the copies page whose
@@ -112,15 +124,19 @@ use check::{erased_header, Keys, Repair, Survey, Torn};
 
 /// Bytes the frame adds around a record (module doc): the key code before, the trailer after.
 const FRAME_LEN: usize = 2;
+/// The largest frame: the zero bytes that pad it are fewer than a flash word (module doc).
+const MAX_FRAME_LEN: usize = FRAME_LEN + FLASH_WORD - 1 + MAX_RECORD_LEN;
 /// The last byte of every item this adapter writes: never 0xFF, so an item whose last byte
 /// reads 0xFF was cut before its store finished (module doc).
 const TRAILER: u8 = 0x00;
-/// The body of a poison item (module doc): no record envelope is one byte long.
-const POISON: u8 = 0x00;
+/// The pad byte between the key code and the body (module doc).
+const PAD: u8 = 0x00;
+/// The body of a poison item (module doc): no record envelope is one byte long, and this is
+/// no pad byte.
+const POISON: u8 = 0xA5;
 
-/// The map's work buffer: the key byte plus the largest framed record, rounded up to a flash
-/// word.
-pub const DATA_BUFFER_LEN: usize = (1 + FRAME_LEN + MAX_RECORD_LEN).next_multiple_of(FLASH_WORD);
+/// The map's work buffer: the key byte plus the largest frame, rounded up to a flash word.
+pub const DATA_BUFFER_LEN: usize = (1 + MAX_FRAME_LEN).next_multiple_of(FLASH_WORD);
 
 /// The code that stands for `key` in the map (its `u8` key, repeated as the first value
 /// byte): two of four bits set, so that no code's bits hold another's. A key byte that a cut
@@ -138,13 +154,18 @@ pub const fn map_code(key: RecordKey) -> u8 {
 /// Read a framed value (module doc) written for `code`: `None` for a tombstone, an empty
 /// record (unreadable) for a poison or a frame this adapter does not write.
 fn unframe(code: u8, value: &[u8]) -> Option<RecordBytes> {
-    match value {
-        [c, body @ .., TRAILER] if *c == code => match body {
-            [] => None,
-            [POISON] => Some(RecordBytes::new()),
-            record => Some(RecordBytes::from_slice(record).unwrap_or_default()),
-        },
-        _ => Some(RecordBytes::new()),
+    let [c, padded @ .., TRAILER] = value else {
+        return Some(RecordBytes::new());
+    };
+    if *c != code {
+        return Some(RecordBytes::new());
+    }
+    // A body never starts with a pad byte (`store`).
+    let pad = padded.iter().take_while(|&&b| b == PAD).count();
+    match padded.get(pad..).unwrap_or_default() {
+        [] => None,
+        [POISON] => Some(RecordBytes::new()),
+        record => Some(RecordBytes::from_slice(record).unwrap_or_default()),
     }
 }
 
@@ -258,7 +279,7 @@ pub struct RecordMap<F: NorFlash> {
     map: Map<F>,
     buf: [u8; DATA_BUFFER_LEN],
     /// The framed value of the store in progress.
-    frame: [u8; FRAME_LEN + MAX_RECORD_LEN],
+    frame: [u8; MAX_FRAME_LEN],
     read_only: bool,
 }
 
@@ -278,7 +299,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         Ok(RecordMap {
             map: MapStorage::new(guard, config, Cache::new_uncached()),
             buf: [0; DATA_BUFFER_LEN],
-            frame: [0; FRAME_LEN + MAX_RECORD_LEN],
+            frame: [0; MAX_FRAME_LEN],
             read_only: false,
         })
     }
@@ -333,8 +354,9 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
 
     /// Replace `key`'s record with `bytes` (one map item).
     pub async fn store(&mut self, key: RecordKey, bytes: &[u8]) -> Result<(), MapError<F::Error>> {
-        // Neither a tombstone nor a poison (module doc).
-        if matches!(bytes, [] | [POISON]) || bytes.len() > MAX_RECORD_LEN {
+        // Neither a tombstone nor a poison, and no pad byte first (module doc). A record
+        // envelope starts with its key, never 0.
+        if matches!(bytes, [] | [POISON] | [PAD, ..]) || bytes.len() > MAX_RECORD_LEN {
             return Err(MapError::BadRecord);
         }
         self.write(key, bytes).await
@@ -362,8 +384,10 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         for suspect in survey.suspects.iter() {
             self.put(suspect, &[POISON]).await?;
         }
-        // Every record keeps an item, so a page none of them needs is known (module doc).
-        for missing in Keys::all().minus(survey.present).iter() {
+        // Every record keeps an item, so a page none of them needs is known (module doc). A
+        // suspect has its poison now.
+        let missing = Keys::all().minus(survey.present).minus(survey.suspects);
+        for missing in missing.iter() {
             if missing != key {
                 self.put(missing, &[]).await?;
             }
@@ -401,12 +425,17 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
     /// One crate store of `body` framed (module doc), read back.
     async fn put(&mut self, key: RecordKey, body: &[u8]) -> Result<(), MapError<F::Error>> {
         let code = map_code(key);
-        let len = body.len() + FRAME_LEN;
-        let Some([first, middle @ .., last]) = self.frame.get_mut(..len) else {
+        // The item's data (the crate's key byte, then the frame) ends one byte past a word, so
+        // the crate writes the trailer alone, after the rest (module doc).
+        let len = (FRAME_LEN + body.len()).next_multiple_of(word::<F>());
+        let Some([first, padded @ .., last]) = self.frame.get_mut(..len) else {
             return Err(MapError::BadRecord);
         };
         (*first, *last) = (code, TRAILER);
-        for (slot, byte) in middle.iter_mut().zip(body) {
+        let pad = padded.len() - body.len();
+        let (zeros, record) = padded.split_at_mut(pad);
+        zeros.fill(PAD);
+        for (slot, byte) in record.iter_mut().zip(body) {
             *slot = *byte;
         }
         let value = self.frame.get(..len).unwrap_or_default();
