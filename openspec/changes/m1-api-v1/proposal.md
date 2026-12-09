@@ -41,7 +41,7 @@ None here. `charge-control` (in flight) is amended inside `m1-charge-control`. `
 The API is the main remote path into charging current, mode and installer limits.
 
 - User commands go only through `Charger::command`, so every cap, gate, dwell and minimum off time stays in force. Relay cycling from the open LAN level is bounded in the core to 1 per 60 s.
-- The installer maximum is persisted, then applied in place: a decrease is the next control frame. It never exceeds the controller's own maximum (min-combined).
+- The installer maximum is persisted, then applied in place: a decrease is the next control frame once applied, within `RESUBMIT_MS` (1000 ms) plus one loop turn of its verdict (design D3). It never exceeds the controller's own maximum (min-combined).
 - No raw RAPI and no installer RAPI sender exist in M1. The grant is compiler-confined.
 - A factory reset pauses and waits for confirmation before erasing.
 - Unreachable core → 503, nothing applied; 504 means unknown outcome, so read state first and do not auto-retry.
