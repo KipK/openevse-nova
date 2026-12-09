@@ -154,6 +154,15 @@ Objectif : lever les risques techniques avant d'écrire du fonctionnel.
 4. ☐ **Boutons** : GPIO0 (AP et reset) et bouton façade selon le résultat de D2.
 5. ☐ **Espace installateur** : déverrouillage par PIN, verrouillage après échecs, reset par action physique.
 6. ☐ **Historique** des sessions : 50 sessions en ring buffer en flash, sans base de données temporelle.
+7. ☐ **LED RGB de la carte WiFi** (demande du propriétaire, 2026-12-09). Sur `openevse_wifi_v1`, ce sont des NeoPixel (WS2812) dont la ligne de données est sur GPIO17.
+   - **Comportement d'upstream à reprendre :**
+     - la couleur suit l'état de l'EVSE (la couleur du LCD) ;
+     - des effets indiquent l'état du Wi-Fi : point d'accès en attente, client connecté, connexion en cours ;
+     - un test rouge, vert, bleu au démarrage ;
+     - une luminosité réglable.
+   - **En plus d'upstream :** la LED ne reste pas allumée en permanence. Elle s'éteint ou baisse après une période d'inactivité (délai et luminosité réglables), puis se rallume brièvement à chaque changement d'état, à un appui sur le bouton ou à une alerte. Un défaut reste visible.
+   - **Minimum dès M1 :** Nova éteint les LED au démarrage. Les WS2812 gardent leur dernière couleur tant qu'elles sont alimentées, y compris celle laissée par upstream avant l'OTA.
+   - **GPIO17 ne doit servir à rien d'autre sur le matériel.** Les images d'émulation et la variante de banc du spike avec la console sur UART0 y déplacent le RAPI : sur une vraie carte, elles envoient des trames RAPI aux LED. Les images de diagnostic pour le banc doivent utiliser une autre broche.
 
 ---
 
