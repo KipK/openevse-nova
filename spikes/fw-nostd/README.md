@@ -4,7 +4,9 @@ esp-hal 1.2 + esp-rtos (Embassy) + esp-radio, with the D6 feature list. See `Car
 exact pins and `../TOOLCHAIN.md` for the toolchain. Features: `esp32` (default, hardware),
 `esp32s3` (L2 emulator), `tls` (default on).
 
-Feature `pin-bench` (off by default, not in any normal build): times `api::pin::PinVerifier` at boot (m1-api-v1 task 4.2) and logs `PINBENCH` lines. Build `./build.sh esp32s3 tls --features pin-bench`, run `esp-emu --chip esp32s3 --firmware dist/fw-nostd-esp32s3-tls.merged.bin --exit-on 'PINBENCH done'`. On the classic chip the bench image logs on UART0 and moves RAPI to GPIO17/18 (esp-emu only maps UART0), so it is an L2 image, not the board pin map. `./build.sh esp32s3 notls` does not build at HEAD (`http.rs` uses `tls` unconditionally); use `tls`.
+Feature `pin-bench` (off by default, not in any normal build): times `api::pin::PinVerifier` at boot (m1-api-v1 task 4.2) and logs `PINBENCH` lines. Build `./build.sh esp32s3 tls --features pin-bench`, run `esp-emu --chip esp32s3 --firmware dist/fw-nostd-esp32s3-tls.merged.bin --exit-on 'PINBENCH done'`. On the classic chip the bench image logs on UART0 and moves RAPI to GPIO17/18 (esp-emu only maps UART0), so it is an L2 image, not the board pin map. `notls` builds again (`/status` reports the TLS probe as `pending`).
+
+Classic-chip L2 image (emulator only, never for hardware; experiment 2026-12-09): esp-emu 1.5.0 does not deliver UART interrupts to the async esp-hal driver on the classic ESP32 (UART0 async TX and UART1 async RX, even with `rx_fifo_full_threshold = 1`, never complete), so the emulated image stalls on RAPI. Features: `emu-poll-rx` (poll the RAPI RX FIFO with `read_buffered`; this is what makes the link work), `emu-console-uart0` (console on UART0/GPIO1 via blocking `esp-println`, RAPI on UART1 GPIO17/18; esp-emu only captures UART0), `emu-rx-threshold-1` (RX FIFO full threshold 1; not sufficient on its own, kept for the record). Build and run: `L2_CHIP=esp32 L2_TLS=tls L2_BUILD_ARGS='--features emu-console-uart0,emu-poll-rx' tests/l2/ci-run.sh fw-nostd all`.
 
 ```sh
 source ~/.cargo/env && . ~/export-esp.sh

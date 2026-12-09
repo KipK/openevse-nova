@@ -49,7 +49,17 @@ pub extern "Rust" fn custom_halt() -> ! {
 const CORE1_STACK_BYTES: usize = 6144;
 static CORE1_STACK: ConstStaticCell<Stack<CORE1_STACK_BYTES>> = ConstStaticCell::new(Stack::new());
 static CORE1_EXECUTOR: StaticCell<esp_rtos::embassy::Executor> = StaticCell::new();
-// placeholder;
+
+/// RAPI UART config. `emu-rx-threshold-1` (classic ESP32 only, L2 emulator image, never for hardware)
+/// delivers every received byte at once: esp-emu does not emulate the RX-timeout interrupt on the
+/// classic chip (audit-m0 section 4.2), so bytes below the FIFO-full threshold (default 120) would
+/// never wake the reader.
+fn rapi_uart_config() -> UartConfig {
+    let cfg = UartConfig::default().with_baudrate(board::RAPI_BAUD);
+    #[cfg(all(feature = "esp32", feature = "emu-rx-threshold-1"))]
+    let cfg = cfg.with_rx(esp_hal::uart::RxConfig::default().with_fifo_full_threshold(1));
+    cfg
+}
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
@@ -60,7 +70,10 @@ async fn main(spawner: Spawner) -> ! {
     // Console log UART (never the RAPI UART on the classic ESP32 board).
     // `pin-bench` on the classic chip logs on UART0 (GPIO1) because esp-emu only maps UART0 to
     // its console; the RAPI pins move to GPIO17/18 below. L2 bench image only, not the board map.
-    #[cfg(all(feature = "esp32", feature = "pin-bench"))]
+    #[cfg(all(
+        feature = "esp32",
+        any(feature = "pin-bench", feature = "emu-console-uart0")
+    ))]
     let log_tx = UartTx::new(
         peripherals.UART0,
         esp_hal::uart::Config::default().with_baudrate(board::LOG_BAUD),
@@ -68,7 +81,10 @@ async fn main(spawner: Spawner) -> ! {
     .expect("log uart config")
     .with_tx(peripherals.GPIO1)
     .into_async();
-    #[cfg(all(feature = "esp32", not(feature = "pin-bench")))]
+    #[cfg(all(
+        feature = "esp32",
+        not(any(feature = "pin-bench", feature = "emu-console-uart0"))
+    ))]
     let log_tx = UartTx::new(
         peripherals.UART2,
         esp_hal::uart::Config::default().with_baudrate(board::LOG_BAUD),
@@ -114,22 +130,25 @@ async fn main(spawner: Spawner) -> ! {
         peripherals.CPU_CTRL,
         peripherals.FROM_CPU_INTR1,
     );
-    #[cfg(all(feature = "esp32", not(feature = "pin-bench")))]
+    #[cfg(all(
+        feature = "esp32",
+        not(any(feature = "pin-bench", feature = "emu-console-uart0"))
+    ))]
     let (rapi_tx_pin, rapi_rx_pin) = (peripherals.GPIO1, peripherals.GPIO3);
-    #[cfg(all(feature = "esp32", feature = "pin-bench"))]
+    #[cfg(all(
+        feature = "esp32",
+        any(feature = "pin-bench", feature = "emu-console-uart0")
+    ))]
     let (rapi_tx_pin, rapi_rx_pin) = (peripherals.GPIO17, peripherals.GPIO18);
     #[cfg(feature = "esp32s3")]
     let (rapi_tx_pin, rapi_rx_pin) = (peripherals.GPIO17, peripherals.GPIO18);
     esp_rtos::start_second_core(cpu_ctrl, intr1, core1_stack, move || {
         // See board.rs for the pins.
-        let rapi_uart = Uart::new(
-            rapi_uart1,
-            UartConfig::default().with_baudrate(board::RAPI_BAUD),
-        )
-        .expect("rapi uart config")
-        .with_tx(rapi_tx_pin)
-        .with_rx(rapi_rx_pin)
-        .into_async();
+        let rapi_uart = Uart::new(rapi_uart1, rapi_uart_config())
+            .expect("rapi uart config")
+            .with_tx(rapi_tx_pin)
+            .with_rx(rapi_rx_pin)
+            .into_async();
         let (rapi_rx, rapi_tx) = rapi_uart.split();
         CORE1_EXECUTOR
             .init(esp_rtos::embassy::Executor::new())

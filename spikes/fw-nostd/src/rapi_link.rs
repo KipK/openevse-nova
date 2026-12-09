@@ -71,6 +71,24 @@ fn log_raw(dir: &str, bytes: &[u8]) {
     info!(target: "rapi", "{} {} {}", Instant::now().as_millis(), dir, s);
 }
 
+/// Read at least one byte. With `emu-poll-rx` the FIFO is polled (esp-emu's classic ESP32 does not
+/// raise UART interrupts to the async driver); otherwise the interrupt-driven `read_async`.
+async fn read_chunk(
+    rx: &mut UartRx<'static, Async>,
+    buf: &mut [u8],
+) -> Result<usize, esp_hal::uart::RxError> {
+    #[cfg(feature = "emu-poll-rx")]
+    loop {
+        let n = rx.read_buffered(buf)?;
+        if n > 0 {
+            return Ok(n);
+        }
+        embassy_futures::yield_now().await;
+    }
+    #[cfg(not(feature = "emu-poll-rx"))]
+    rx.read_async(buf).await
+}
+
 #[embassy_executor::task]
 pub async fn rx_task(mut rx: UartRx<'static, Async>) -> ! {
     note_core();
@@ -82,9 +100,9 @@ pub async fn rx_task(mut rx: UartRx<'static, Async>) -> ! {
     loop {
         // Idle flush so a partial line (boot junk without CR) is still captured.
         let read = if raw.is_empty() {
-            Some(rx.read_async(&mut chunk).await)
+            Some(read_chunk(&mut rx, &mut chunk).await)
         } else {
-            with_timeout(Duration::from_millis(250), rx.read_async(&mut chunk))
+            with_timeout(Duration::from_millis(250), read_chunk(&mut rx, &mut chunk))
                 .await
                 .ok()
         };

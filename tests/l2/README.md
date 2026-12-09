@@ -47,6 +47,12 @@ NOVA_L2_IMAGE=$PWD/../../spikes/fw-nostd/dist/fw-nostd-esp32s3-tls.merged.bin NO
   NOVA_L2_GV_DECODED='rapi: GV ' NOVA_L2_GS_DECODED='rapi: GS ' .venv/bin/pytest -q
 ```
 
+### fw-nostd on the classic ESP32 (experiment)
+
+`L2_CHIP=esp32 L2_TLS=tls L2_BUILD_ARGS='--features emu-console-uart0,emu-poll-rx' tests/l2/ci-run.sh fw-nostd all`
+passes the smoke at L2 (see `spikes/fw-nostd/README.md` for why the two emulator-only features are needed).
+Not run in CI.
+
 ## CI
 
 `.github/workflows/l2.yml` runs this smoke for both spikes (fw-std and fw-nostd, ESP32-S3, TLS) on pushes

@@ -12,7 +12,7 @@ if [ "$tls" = tls ]; then features="$features,tls"; fi
 target=xtensa-$chip-none-elf
 cargo build --release --no-default-features --features "$features" --target "$target" "$@"
 part=../../partitions/min_spiffs.csv
-elf=target/$target/release/fw-nostd
+elf=${CARGO_TARGET_DIR:-target}/$target/release/fw-nostd
 mkdir -p dist
 espflash save-image --chip "$chip" --flash-size 4mb --partition-table "$part" "$elf" "dist/fw-nostd-$chip-$tls.bin"
 ls -l "dist/fw-nostd-$chip-$tls.bin"

@@ -26,6 +26,12 @@ esp32s3 = [
   "esp-hal/esp32s3", "esp-rtos/esp32s3", "esp-radio/esp32s3", "esp-alloc/esp32s3",
   "esp-bootloader-esp-idf/esp32s3", "esp-storage/esp32s3", "esp-backtrace/esp32s3", "esp-println/esp32s3",
 ]
+# L2 emulator only, classic ESP32 only: RAPI UART RX FIFO full threshold = 1 (esp-emu lacks the RX-timeout irq there).
+emu-rx-threshold-1 = []
+# L2 emulator only, classic ESP32 only: console on UART0/GPIO1 (esp-emu only captures UART0), RAPI on UART1 GPIO17/18, as pin-bench.
+emu-console-uart0 = []
+# L2 emulator only: poll the RAPI RX FIFO instead of the UART interrupt (esp-emu classic ESP32).
+emu-poll-rx = []
 # One HTTPS client connection (mbedtls-rs). Off to measure the size without TLS.
 tls = ["dep:mbedtls-rs"]
 # Times the installer PIN verifier (m1-api-v1 task 4.2) at boot, before Wi-Fi starts. Off by default.

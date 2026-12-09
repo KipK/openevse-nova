@@ -63,6 +63,9 @@ impl Log for PipeLogger {
         if !(record.target() == "picoserve" && record.level() >= log::Level::Info) {
             RING.lock(|r| r.borrow_mut().push(&line));
         }
+        // emu-console-uart0: blocking polled console (esp-println); esp-emu never completes the async UART0 TX on the classic chip.
+        #[cfg(all(feature = "esp32", feature = "emu-console-uart0"))]
+        esp_println::println!("{}", line);
         let _ = line.push_str("\r\n"); // may be cut when the record filled the buffer
         // Full pipe: drop the tail rather than block (a record is never worth a stall).
         let _ = LOG_PIPE.try_write(line.as_bytes());

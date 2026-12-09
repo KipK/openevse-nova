@@ -7,7 +7,9 @@ set -euo pipefail
 spike=${1:?spike fw-nostd|fw-std}; step=${2:?build|smoke|all}
 case "$spike" in fw-nostd|fw-std) ;; *) echo "unknown spike: $spike" >&2; exit 2 ;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd)
-chip=esp32s3; tls=tls
+# Override to try another variant, e.g. L2_CHIP=esp32 L2_TLS=notls
+# L2_BUILD_ARGS='--features emu-rx-threshold-1,emu-console-uart0' (fw-nostd classic-chip emulator image).
+chip=${L2_CHIP:-esp32s3}; tls=${L2_TLS:-tls}
 image=$root/spikes/$spike/dist/$spike-$chip-$tls.merged.bin
 # shellcheck disable=SC1091
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
@@ -18,7 +20,7 @@ build() {
   # esp-emu's soft AP is myssid/mypassword and its gateway 10.0.2.1 (tests/l2/README.md).
   export NOVA_WIFI_SSID=${NOVA_WIFI_SSID:-myssid} NOVA_WIFI_PSK=${NOVA_WIFI_PSK:-mypassword} \
          NOVA_MQTT_HOST=${NOVA_MQTT_HOST:-10.0.2.1}
-  (cd "$root/spikes/$spike" && ./build.sh "$chip" "$tls")
+  (cd "$root/spikes/$spike" && ./build.sh "$chip" "$tls" ${L2_BUILD_ARGS:-})
 }
 
 # Simulator image pinned by digest (the :latest tag moves). Override with NOVA_L2_SIM_IMAGE.
