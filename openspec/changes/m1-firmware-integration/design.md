@@ -324,6 +324,11 @@ Stays L3: classic ESP32 boot and every RAM figure, AP join with its password, wa
     - `free_heap` went 90,116 → 90,068 → 90,068 → 90,052 → 90,052 → 90,052 B: 64 B once, then flat, so no leak per reconnect. `min_free_heap` stayed at 40,580 B, set by the TLS probe at boot.
     - With the hotspot off for more than 60 s, the `nova-spike-setup` AP came up.
     - No controller was connected, so RAPI only timed out and RAPI latency under load is not measured here.
+  - *RAPI latency, `fw-nostd`, test EVSE (16 MB board, ESP32 v3.0, controller 8.2.3.EU, RAPI 5.2.1, no vehicle), 2026-12-09.* The spike polls `$GV`/`$GS`/`$GG` from core 1 about every 2 s, so the nominal gap between frames is about 2,000 ms.
+    - Boot, Wi-Fi join and one TLS session: worst round-trip 35 ms, worst gap 2,035 ms; no timeout.
+    - Plus 60 s of parallel HTTP load from the LAN: unchanged (35 ms, 2,036 ms).
+    - Plus an OTA upload aborted at 67 % (883 KB written to `app0`, sector by sector, with core 1 parked during each flash operation): worst round-trip 71 ms, worst gap 2,072 ms. So a flash write adds about 35 ms, far below the 2,000 ms reply timeout. The truncated upload was refused ("400 truncated body") and nothing was activated.
+    - Spike bug: after the refused upload, `/status` still showed `ota_msg=uploading…`. The next full upload (upstream v6.0.0) got no HTTP reply within 5 min, and the board then left the network. Under investigation.
   - Not run, owner decision 2026-12-09:
     - `fw-std` under the 4 MB upstream bootloader (ESP-IDF 4.4.7). The 16 MB run used upstream's ESP-IDF 5.5.5 bootloader; this run is needed only if `fw-std` is chosen;
     - the Wi-Fi loss test on `fw-std`. Skipped. Under the D6 rule, `fw-std` is chosen only if `fw-nostd` misses a pass bar, so its result cannot change the decision. If `fw-std` is chosen, the M1 soak runs this test on the real firmware.
