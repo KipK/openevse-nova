@@ -426,6 +426,33 @@ fn reboot_notice_resets_the_failure_count() {
     assert_eq!(h.link.health(), Health::Up);
 }
 
+/// Design D8: a third failure (bare `$NK`) takes the link down, and the `$AB` in the same
+/// chunk then finds it down: Nova no longer vouches for 16 A, the run target is re-sent
+/// at the comms-loss value.
+#[test]
+fn ab_in_the_chunk_that_takes_the_link_down() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    h.ctl.mute = true;
+    let from = h.sent.len();
+    // Two attempts timed out, the third is in flight: 2 consecutive failures.
+    h.advance_until(10_000, |h| h.sent.len() == from + 3);
+    let at = h.sent.len();
+    let mut rx = line("NK");
+    rx.extend(h.ctl.reboot(h.now, 0x03));
+    h.inject(&rx);
+    let down = h.event_index(LinkEvent::Down).expect("third failure");
+    let rebooted = h
+        .event_index(LinkEvent::ControllerRebooted { lost_notice: false })
+        .expect("AB handled");
+    assert!(down < rebooted, "events in stream order");
+    assert_eq!(h.bodies_from(at), ["SC 6 V"]);
+    h.ctl.mute = false;
+    h.advance(20_000);
+    assert_eq!(h.link.health(), Health::Up);
+    assert_eq!(h.ctl.capacity_a, 16);
+}
+
 // ---------------------------------------------------------------- 4.3 lost reboot
 
 /// A reboot detected without `$AB` leaves the post-reboot state unknown (a POST failure
@@ -502,8 +529,9 @@ fn ab_right_after_a_lost_reboot(core: TargetKind, postcode: u8) -> (Harness, usi
 
 /// Design D8: `$FS` is withheld after a lost reboot only while the post-reboot state is
 /// unknown. An `$AB 00` right after the detection reports the latest boot, POST passed
-/// (v9 sends `$AB` from `Init()`, before serving RAPI, so it cannot be older than the
-/// `$GG` reply ahead of it): the pause target is re-sent as `$FS` like after any `$AB`.
+/// (v9 sends `$AB` from `Init()` after the POST loop exits, reporting the state at that
+/// moment, so it is never older than the `$GG` reply ahead of it): the pause target is
+/// re-sent as `$FS` like after any `$AB`.
 /// Regression: proptest seed `2c1ae227…` (the harness judged the `$AB` before the lost
 /// reboot drained after it).
 #[test]

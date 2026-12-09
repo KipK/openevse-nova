@@ -954,9 +954,10 @@ impl Harness {
     /// Returns true if a `Synced` event was drained.
     fn drain_events(&mut self) -> bool {
         let mut synced = false;
-        // A reboot leaves the link resyncing for the rest of the chunk (no frame is sent
-        // while it is handled), so a second one in the same chunk is never vouched.
-        let mut rebooted = false;
+        // `vouched_at_delivery` is judged once per chunk. An event that ends the sync
+        // (a reboot, `Down`, `Unsupported`) holds for the rest of the chunk, as no frame
+        // is sent while it is handled: a reboot after it is never vouched.
+        let mut unvouched = false;
         while let Some(event) = self.link.poll_event() {
             synced |= matches!(event, LinkEvent::Synced { .. });
             match event {
@@ -969,15 +970,19 @@ impl Harness {
                         // reboot reports the latest boot, POST passed or not.
                         self.no_fs_resend = POST_FAILURE_CODES.contains(&postcode);
                     }
-                    self.resend_cap_a = if self.vouched_at_delivery && !rebooted {
+                    self.resend_cap_a = if self.vouched_at_delivery && !unvouched {
                         u8::MAX
                     } else {
                         6
                     };
-                    rebooted = true;
+                    unvouched = true;
                 }
                 // While down only the `$GV` probe may be sent.
-                LinkEvent::Down => self.resend_window = false,
+                LinkEvent::Down => {
+                    self.resend_window = false;
+                    unvouched = true;
+                }
+                LinkEvent::Unsupported => unvouched = true,
                 _ => {}
             }
             self.events.push(Logged {
