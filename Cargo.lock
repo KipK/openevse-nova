@@ -342,6 +342,7 @@ version = "0.1.0"
 dependencies = [
  "config",
  "embedded-storage-async",
+ "nvs-map",
  "proptest",
  "sequential-storage",
 ]

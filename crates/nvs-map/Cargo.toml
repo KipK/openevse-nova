@@ -19,5 +19,11 @@ sequential-storage = { version = "=8.0.2", default-features = false }
 # pinned like there.
 embedded-storage-async = "=0.4.2"
 
+[features]
+# `RecordMap::flash`: the flash under the map, bypassing the guard and the latch (L1 tests).
+test-util = []
+
 [dev-dependencies]
 proptest = "1"
+# The integration tests damage the flash through `RecordMap::flash`.
+nvs-map = { path = ".", features = ["test-util"] }

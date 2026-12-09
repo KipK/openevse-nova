@@ -8,7 +8,11 @@
 //! Fail-safe rules: no usable `nvs`, a read error, a format that failed, or a map that does not
 //! load (corruption, design D7) → the storage is read-only (no write or erase ever reaches the
 //! partition) and every record is unreadable (m1-config D4: gate closed, recovery required, no
-//! claim). Only blank or upstream data is formatted; a blank partition needs no erase.
+//! claim). Only blank or upstream data is formatted; a blank partition needs no erase. A
+//! format cut short by a power cut is finished at the next boot: a partition where no sector
+//! holds data the record map reads (`nvs_map::holds_map_data`; erased, upstream or partly
+//! erased sectors only) is formatted again, so it never latches. A sector of Nova's map in use
+//! always holds map data, so Nova's records are never formatted.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -21,6 +25,7 @@ use esp_storage::{FlashStorage, FlashStorageError};
 use log::{info, warn};
 use nvs_map::{
     MapError, NvsPartition, PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET, RecordMap, find_nvs,
+    holds_map_data,
 };
 
 use crate::flash::ParkedFlash;
@@ -118,23 +123,41 @@ fn locate(flash: &mut FlashStorage, buf: &mut [u8]) -> Option<NvsPartition> {
     }
 }
 
-/// The partition's verdict, sector by sector (the same fold as `classify_nvs` over all of
-/// them: any "other" sector wins, then any upstream one).
+/// The partition's verdict, sector by sector (the fold of `classify_nvs` over all of them: any
+/// "other" sector wins, then any upstream one), then the module doc's rule for "other": with
+/// no sector holding map data it is formatted too (`Interrupted`).
 fn classify(
     flash: &mut FlashStorage,
     part: NvsPartition,
     buf: &mut [u8],
-) -> Result<NvsContent, FlashStorageError> {
-    let mut verdict = NvsContent::Blank;
+) -> Result<Content, FlashStorageError> {
+    let (mut verdict, mut other) = (NvsContent::Blank, false);
     for sector in 0..part.sectors() {
         flash.read_nor(part.offset + sector * NVS_SECTOR_SIZE as u32, buf)?;
         match classify_nvs([&*buf]) {
-            NvsContent::Other => return Ok(NvsContent::Other),
+            NvsContent::Other if holds_map_data(buf) => return Ok(Content::Map),
+            NvsContent::Other => other = true,
             NvsContent::Upstream => verdict = NvsContent::Upstream,
             NvsContent::Blank => {}
         }
     }
-    Ok(verdict)
+    Ok(match (other, verdict) {
+        (true, _) => Content::Interrupted,
+        (false, NvsContent::Upstream) => Content::Upstream,
+        (false, _) => Content::Blank,
+    })
+}
+
+/// What the boot does with the partition.
+enum Content {
+    /// Erased: open the map as is.
+    Blank,
+    /// The upstream firmware's NVS: format.
+    Upstream,
+    /// No sector the map reads, but not blank or upstream either (a format cut short): format.
+    Interrupted,
+    /// Nova's map, or damage: open it, never format it.
+    Map,
 }
 
 async fn open(
@@ -145,19 +168,23 @@ async fn open(
 ) -> Option<Records> {
     let at = part.offset;
     let sound = match classify(&mut flash, part, buf) {
-        Ok(NvsContent::Upstream) => {
-            info!("nvs: upstream ESP-IDF NVS at {at:#x}, formatting");
+        Ok(found @ (Content::Upstream | Content::Interrupted)) => {
+            if matches!(found, Content::Upstream) {
+                info!("nvs: upstream ESP-IDF NVS at {at:#x}, formatting");
+            } else {
+                info!("nvs: no map data at {at:#x} (a format cut short?), formatting");
+            }
             let erased = flash.erase(at, at + part.size);
             if let Err(e) = erased {
                 warn!("nvs: format failed ({e:?})");
             }
             erased.is_ok()
         }
-        Ok(NvsContent::Blank) => {
+        Ok(Content::Blank) => {
             info!("nvs: blank at {at:#x}");
             true
         }
-        Ok(NvsContent::Other) => {
+        Ok(Content::Map) => {
             info!("nvs: Nova map (or damage) at {at:#x}");
             true
         }

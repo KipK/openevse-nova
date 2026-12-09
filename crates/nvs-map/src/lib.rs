@@ -17,7 +17,7 @@ mod map;
 mod partition;
 mod ram;
 
-pub use map::{MapError, RecordMap, DATA_BUFFER_LEN};
+pub use map::{holds_map_data, MapError, RecordMap, DATA_BUFFER_LEN, POISON};
 pub use partition::{
     find_nvs, NvsLookupError, NvsPartition, PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET,
 };

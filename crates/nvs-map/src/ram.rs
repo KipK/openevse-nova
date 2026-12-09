@@ -44,9 +44,10 @@ pub struct RamFlash<B> {
     /// When set, every write and erase reports success and changes nothing (a flash fault
     /// only a read-back can see).
     pub drop_writes: bool,
-    /// A power cut: when set, writes keep only this many more bytes, in address order; the
-    /// write that runs out, and every later write or erase, fail with
-    /// [`RamFlashError::Injected`] past that point.
+    /// A power cut: when set, writes and erases change only this many more bytes, in address
+    /// order (an erase cut short leaves the rest of its sector as it was: a model, a real
+    /// interrupted erase leaves the whole sector in an unknown state); the call that runs
+    /// out, and every later one, fail with [`RamFlashError::Injected`] past that point.
     pub cut_after: Option<usize>,
 }
 
@@ -141,21 +142,24 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> NorFlash for RamFlash<B> {
 
     async fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
         self.stats.erases += 1;
-        let (fail, drop, cut) = (
-            self.fail_writes,
-            self.drop_writes,
-            self.cut_after == Some(0),
-        );
+        let (fail, drop) = (self.fail_writes, self.drop_writes);
         let len = to.checked_sub(from).ok_or(RamFlashError::OutOfBounds)?;
         let len = usize::try_from(len).map_err(|_| RamFlashError::OutOfBounds)?;
+        let kept = self.cut_after.map_or(len, |left| left.min(len));
         let target = self.span(from, len, FLASH_SECTOR)?;
-        if fail || cut {
+        if fail {
             return Err(RamFlashError::Injected);
         }
         if drop {
             return Ok(());
         }
-        target.fill(0xFF);
+        target.iter_mut().take(kept).for_each(|b| *b = 0xFF);
+        if let Some(left) = self.cut_after.as_mut() {
+            *left -= kept;
+        }
+        if kept < len {
+            return Err(RamFlashError::Injected);
+        }
         Ok(())
     }
 }
