@@ -27,9 +27,10 @@ fn bounds() -> (usize, usize) {
 ///
 /// Never inlined: `marker` must sit in this function's own frame, below every byte of the
 /// caller's. Inlined into `main`'s poll function, whose frame grew past `MARGIN` when the boot
-/// configuration and the `Charger` were built there (task 3.1), `marker` landed in the middle of
-/// that frame and the paint overwrote its live part, spilled registers included: the next lock
-/// compared against 0xA5A5A5A5 and core 0 spun for ever before its first log line (L2, esp32s3).
+/// configuration and the `Charger` were built there (task 3.1; task 2.3's boot reads did the
+/// same), `marker` landed in the middle of that frame and the paint overwrote its live part,
+/// spilled registers included: the next lock compared against 0xA5A5A5A5 and core 0 spun for
+/// ever before its first log line (L2, esp32s3).
 #[inline(never)]
 pub fn paint() {
     let (limit, top) = bounds();

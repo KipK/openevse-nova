@@ -1,7 +1,8 @@
 //! Nova firmware skeleton: esp-hal + esp-rtos (Embassy) + esp-radio on the classic ESP32
 //! (`openevse_wifi_v1`, default) and the ESP32-S3 (L2 emulation). Change `m1-firmware-integration`,
-//! task 1.1: boots, logs and starts both cores; core 1 runs the control turn (task 3.1, design D4).
-//! The rest of the domain glue (config storage, HTTP, supervision) comes with the later tasks.
+//! task 1.1: boots, logs and starts both cores; core 1 runs the control turn (task 3.1, design D4);
+//! before it, the configuration records are read from `nvs` (task 2.3, design D7). The rest of the
+//! domain glue (the config task, HTTP, supervision) comes with the later tasks.
 #![no_std]
 #![no_main]
 #![deny(clippy::mem_forget)]
@@ -13,12 +14,14 @@ mod control;
 // `emu-console-uart0` is classic ESP32 only (build.rs).
 #[cfg(feature = "emu-console-uart0")]
 mod console;
+mod flash;
 mod heap;
 mod logger;
 mod net;
 mod rapi_link;
 mod shared;
 mod stack;
+mod storage;
 mod wifi;
 
 use core::sync::atomic::Ordering;
@@ -120,17 +123,19 @@ async fn main(spawner: Spawner) -> ! {
     esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
     heap::log("rtos-started");
 
-    // SEAM (task 2.4 replaces it): no flash owner yet, so boot from an empty store, i.e. a fresh
-    // unit: installer maximum unset, so the gate "installer configuration invalid" keeps charging
-    // paused, which is the intended fresh-unit behaviour. 2.4 loads the `nvs` records here instead.
+    // Configuration storage before core 1 starts (design D2): the first-boot format and the boot
+    // reads need no parking. The `config` task (task 2.4) takes it over.
+    let _storage = storage::boot(peripherals.FLASH, storage::device_id()).await;
+    heap::log("storage-loaded");
+
+    // SEAM (task 2.4 replaces it): the records are loaded above (task 2.3) but not yet handed to
+    // the control turn, so it boots from an empty store, i.e. a fresh unit: installer maximum
+    // unset, so the gate "installer configuration invalid" keeps charging paused, which is the
+    // intended fresh-unit behaviour. 2.4 builds the `Charger` from `_storage.config` instead.
     // The `Charger` and the installer `Applier` from that one state (design D2), before core 1.
     // Scoped so the `ConfigManager` is not kept in `main`'s future.
     let charger = {
-        let device_id = match esp_hal::efuse::base_mac_address().as_bytes() {
-            [.., a, b, c] => [*a, *b, *c],
-            _ => [0; 3],
-        };
-        let boot_config = config::ConfigManager::load(&[], device_id);
+        let boot_config = config::ConfigManager::load(&[], storage::device_id());
         control::build(&boot_config)
     };
 

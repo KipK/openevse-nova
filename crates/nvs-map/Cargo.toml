@@ -1,0 +1,29 @@
+[package]
+name = "nvs-map"
+version = "0.1.0"
+edition = "2021"
+description = "Nova's record map on the nvs partition: sequential-storage adapter with the corruption latch, partition table lookup, in-RAM flash (no_std, no alloc)"
+license = "GPL-3.0-only"
+
+[lints]
+workspace = true
+
+[dependencies]
+# `RecordKey` and `MAX_RECORD_LEN`: the map stores the record envelopes of m1-config D2.
+config = { path = "../config" }
+# The map itself (design D8). Pinned: the latch below depends on how this exact version reports
+# and auto-repairs corruption (`src/map.rs` doc). no_std, no alloc with default features off;
+# MIT OR Apache-2.0.
+sequential-storage = { version = "=8.0.2", default-features = false }
+# The async flash traits sequential-storage is written against; already in the firmware tree,
+# pinned like there.
+embedded-storage-async = "=0.4.2"
+
+[features]
+# `RecordMap::flash`: the flash under the map, bypassing the guard and the latch (L1 tests).
+test-util = []
+
+[dev-dependencies]
+proptest = "1"
+# The integration tests damage the flash through `RecordMap::flash`.
+nvs-map = { path = ".", features = ["test-util"] }

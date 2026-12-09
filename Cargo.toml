@@ -18,3 +18,11 @@ opt-level = 2
 
 [profile.dev.package.sha2]
 opt-level = 3
+
+# The nvs-map power-cut tests replay a store or a garbage collection once per byte it writes
+# or erases (tens of thousands of map operations).
+[profile.dev.package.nvs-map]
+opt-level = 2
+
+[profile.dev.package.sequential-storage]
+opt-level = 2
