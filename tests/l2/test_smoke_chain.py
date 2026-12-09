@@ -25,6 +25,13 @@ SIM_IMAGE = os.environ.get("NOVA_L2_SIM_IMAGE", "ghcr.io/jeremypoulter/openevse_
 WAIT_S = float(os.environ.get("NOVA_L2_WAIT", "90"))
 # CI sets this so a missing image or tool fails the run instead of silently skipping it.
 STRICT = os.environ.get("NOVA_L2_STRICT") == "1"
+# The firmware's first RAPI frame must not be sent before the relay is connected to esp-emu's UART1 TCP
+# bridge: esp-emu discards UART1 TX while no client is attached, and on the classic chip the lost reply
+# never timed out (timer wake-ups are not delivered there; CI run 48231011018). So the chip is held
+# in reset (`en low` on --control-tcp) until the relay reports both sides up. NOVA_L2_HOLD_FOR_RELAY=0
+# switches that off; NOVA_L2_RELAY_DELAY_S delays the relay start (test knob to reproduce the race).
+HOLD_FOR_RELAY = os.environ.get("NOVA_L2_HOLD_FOR_RELAY", "1") == "1"
+RELAY_DELAY_S = float(os.environ.get("NOVA_L2_RELAY_DELAY_S", "0"))
 
 # Firmware log lines: the raw `rapi: <ms> TX|RX <escaped>` line is identical in both spikes; the decoded-reply
 # lines differ (defaults are fw-std's). Override per image through the environment.
@@ -73,6 +80,34 @@ def _stop(proc: subprocess.Popen) -> None:
             proc.wait(5)
 
 
+def _control(port: int, line: str, timeout: float = 10) -> str:
+    """One newline-delimited command on a control port (esp-emu --control-tcp, relay --control)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=2) as s:
+                s.sendall(line.encode() + b"\n")
+                return s.makefile("r").readline().strip()
+        except OSError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.1)
+
+
+def _wait_relay_connected(relay_ctl: int, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    status = ""
+    while time.monotonic() < deadline:
+        try:
+            status = _control(relay_ctl, "status", 2)
+        except OSError:
+            status = "no control port"
+        if "esp=up" in status and "evse=up" in status:
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"relay not connected to esp-emu and the simulator within {timeout:.0f} s: {status}")
+
+
 def _sim_answers(port: int) -> bool:
     """The container port is mapped before the simulator listens: probe with a real command."""
     try:
@@ -102,7 +137,7 @@ def chain(artifacts):
         if not shutil.which(tool):
             _skip_or_fail(f"{tool} not on PATH")
     chip = _chip_for(image)
-    sim_port, uart_port, relay_ctl = _free_port(), _free_port(), _free_port()
+    sim_port, uart_port, relay_ctl, emu_ctl = _free_port(), _free_port(), _free_port(), _free_port()
     name = f"nova-l2-sim-{uuid.uuid4().hex[:8]}"
     procs: list[subprocess.Popen] = []
     try:
@@ -115,21 +150,36 @@ def chain(artifacts):
             assert time.monotonic() < deadline, "simulator did not answer $GV within 30 s"
             time.sleep(0.5)
 
-        relay = _spawn([sys.executable, "-m", "nova_rapi_relay", "--strict",
-                        "--esp", f"127.0.0.1:{uart_port}", "--evse", f"127.0.0.1:{sim_port}",
-                        "--control", f"127.0.0.1:{relay_ctl}", "--log", str(artifacts / "relay.log")],
-                       artifacts / "relay.out", cwd=RELAY_DIR)
-        procs.append(relay)
+        def start_relay() -> None:
+            procs.append(_spawn([sys.executable, "-m", "nova_rapi_relay", "--strict",
+                                 "--esp", f"127.0.0.1:{uart_port}", "--evse", f"127.0.0.1:{sim_port}",
+                                 "--control", f"127.0.0.1:{relay_ctl}", "--log", str(artifacts / "relay.log")],
+                                artifacts / "relay.out", cwd=RELAY_DIR))
 
         cmd = ["esp-emu", "--chip", chip, "--firmware", str(image),
-               "--uart1-tcp", f"127.0.0.1:{uart_port}", "--timeout", f"{int(WAIT_S) + 30}s",
+               "--uart1-tcp", f"127.0.0.1:{uart_port}", "--timeout", f"{int(WAIT_S) + 30 + int(RELAY_DELAY_S)}s",
                "--net", "user,net=10.0.2.0/24", "--log-file", str(artifacts / "emu-host.log")]
+        if HOLD_FOR_RELAY:
+            cmd += ["--control-tcp", f"127.0.0.1:{emu_ctl}"]
         elf = os.environ.get("NOVA_L2_ELF")
         if elf:
             cmd += ["--elf", elf]
         emu_log = artifacts / "emu.log"
-        emu = _spawn(cmd, emu_log, env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
-        procs.append(emu)
+        if HOLD_FOR_RELAY or RELAY_DELAY_S:
+            # Emulator first: the chip is held in reset as early as the control port answers.
+            emu = _spawn(cmd, emu_log, env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
+            procs.append(emu)
+            if HOLD_FOR_RELAY:
+                assert _control(emu_ctl, "en low") == "ok", "esp-emu refused `en low`"
+            time.sleep(RELAY_DELAY_S)
+            start_relay()
+            if HOLD_FOR_RELAY:
+                _wait_relay_connected(relay_ctl, 60)
+                assert _control(emu_ctl, "en high") == "ok", "esp-emu refused `en high`"
+        else:
+            start_relay()
+            emu = _spawn(cmd, emu_log, env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
+            procs.append(emu)
         yield {"emu_log": emu_log, "relay_log": artifacts / "relay.log", "emu": emu, "chip": chip}
     finally:
         for p in reversed(procs):

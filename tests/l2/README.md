@@ -31,6 +31,8 @@ The test is skipped when the image, `esp-emu` or `docker` is missing.
 | `NOVA_L2_WAIT` | `90` | seconds to wait for the replies |
 | `NOVA_L2_SIM_IMAGE` | `ghcr.io/jeremypoulter/openevse_emulator:latest` | simulator image; CI pins it by digest (`...@sha256:...`) |
 | `NOVA_L2_STRICT` | unset | `1`: a missing image, `esp-emu` or `docker` fails the test instead of skipping it (CI) |
+| `NOVA_L2_HOLD_FOR_RELAY` | `1` | holds the chip in reset (`en low` on esp-emu `--control-tcp`) until the relay reports both sides connected, then releases it (`en high`): esp-emu discards UART1 TX while no client is attached, so a firmware that boots first loses its first RAPI frame (CI run 48231011018). `0` restores the old order |
+| `NOVA_L2_RELAY_DELAY_S` | `0` | test knob: start the relay this many seconds late (reproduces the race with `NOVA_L2_HOLD_FOR_RELAY=0`) |
 | `NOVA_L2_ARTIFACTS` | `tests/l2/artifacts/` (gitignored) | `emu.log`, `relay.log`, `heap.txt`, `emu-host.log` |
 | `NOVA_L2_GV_DATA`, `NOVA_L2_GS_DATA` | regexes for the `$OK` payloads | the controller reply shapes |
 | `NOVA_L2_GV_DECODED`, `NOVA_L2_GS_DECODED` | `rapi: version Ok(` / `rapi: status Ok(` | firmware log lines proving the reply was decoded (fw-std format; override for other images). The raw `rapi: <ms> TX\|RX <escaped>` line is the same in both spikes |

@@ -10,7 +10,7 @@ use core::fmt::Write as _;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
-use embassy_time::{Duration, Instant, Timer, with_timeout};
+use embassy_time::{Duration, Instant, with_timeout};
 use esp_hal::{
     Async,
     uart::{UartRx, UartTx},
@@ -33,6 +33,38 @@ fn note_core() {
 }
 
 const REPLY_TIMEOUT: Duration = Duration::from_millis(1500);
+
+// Emulator image only. Under esp-emu 1.5.0 on the classic ESP32 Embassy time advances (~200 RX polls
+// per ms) but the timer alarm never wakes a task that is only waiting on it, so a reply lost before
+// the first RX byte (the first frame sent before the relay was attached to the UART1 TCP bridge, CI
+// run 48231011018) never timed out and the link waited forever. These waits therefore re-check
+// `Instant::now()` on every executor turn, like `read_chunk` polls the RX FIFO. Never compiled into
+// the release or test images, which keep the alarm-driven `with_timeout` / `Timer`.
+
+/// Wait for `d`.
+#[cfg(feature = "emu-poll-rx")]
+async fn pause_polled(d: Duration) {
+    let end = Instant::now() + d;
+    while Instant::now() < end {
+        embassy_futures::yield_now().await;
+    }
+}
+
+/// Next inbound item, or `None` once `remaining` has passed.
+#[cfg(feature = "emu-poll-rx")]
+async fn receive_polled(remaining: Duration) -> Option<Inbound> {
+    let end = Instant::now() + remaining;
+    loop {
+        if let Ok(item) = INBOUND.try_receive() {
+            return Some(item);
+        }
+        if Instant::now() >= end {
+            return None;
+        }
+        embassy_futures::yield_now().await;
+    }
+}
+
 const RAW_LINE_CAP: usize = 96;
 
 /// Log one raw chunk as `rapi: <ms> <dir> <escaped>`: `\r` `\n` `\\`, other non-printable as `\xhh`
@@ -154,8 +186,12 @@ async fn transact(
     let deadline = Instant::now() + REPLY_TIMEOUT;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        match with_timeout(remaining, INBOUND.receive()).await {
-            Ok(Inbound::Reply(reply)) => match rapi::correlate(seq, &reply) {
+        #[cfg(feature = "emu-poll-rx")]
+        let next = receive_polled(remaining).await;
+        #[cfg(not(feature = "emu-poll-rx"))]
+        let next = with_timeout(remaining, INBOUND.receive()).await.ok();
+        match next {
+            Some(Inbound::Reply(reply)) => match rapi::correlate(seq, &reply) {
                 rapi::Correlation::Matched => return Some(reply),
                 rapi::Correlation::Stale => warn!("rapi: stale reply ignored"),
                 rapi::Correlation::ControllerChecksumError => {
@@ -163,9 +199,9 @@ async fn transact(
                     return None;
                 }
             },
-            Ok(Inbound::Event(event)) => info!("rapi: async event {:?}", event),
-            Ok(other) => warn!("rapi: ignoring {:?}", other),
-            Err(_) => {
+            Some(Inbound::Event(event)) => info!("rapi: async event {:?}", event),
+            Some(other) => warn!("rapi: ignoring {:?}", other),
+            None => {
                 warn!("rapi: timeout waiting for reply to {:?}", command);
                 return None;
             }
@@ -182,11 +218,22 @@ pub async fn poll_task(mut tx: UartTx<'static, Async>) -> ! {
     );
     let mut seq = SeqId::FIRST;
     let mut cycle = 0u32;
+    #[cfg(feature = "emu-poll-rx")]
+    let mut gv_answered = false;
     loop {
         note_core();
-        // $GV first, then again every 30 cycles; $GS every cycle; $GG every 3rd.
-        if cycle.is_multiple_of(30) {
+        // $GV first, then again every 30 cycles; $GS every cycle; $GG every 3rd. The emulator image
+        // also repeats a $GV that got no reply, so a frame lost at start-up is not left for 60 s.
+        #[cfg(feature = "emu-poll-rx")]
+        let gv_due = cycle.is_multiple_of(30) || !gv_answered;
+        #[cfg(not(feature = "emu-poll-rx"))]
+        let gv_due = cycle.is_multiple_of(30);
+        if gv_due {
             if let Some(reply) = transact(&mut tx, &Command::GetVersion, seq).await {
+                #[cfg(feature = "emu-poll-rx")]
+                {
+                    gv_answered = true;
+                }
                 match (reply.kind, typed::version(&reply.data)) {
                     (ReplyKind::Ok, Ok(v)) => info!("rapi: GV {:?}", v),
                     other => warn!("rapi: GV reply {:?}", other),
@@ -211,6 +258,9 @@ pub async fn poll_task(mut tx: UartTx<'static, Async>) -> ! {
             seq = seq.next();
         }
         cycle = cycle.wrapping_add(1);
-        Timer::after(Duration::from_secs(2)).await;
+        #[cfg(feature = "emu-poll-rx")]
+        pause_polled(Duration::from_secs(2)).await;
+        #[cfg(not(feature = "emu-poll-rx"))]
+        embassy_time::Timer::after(Duration::from_secs(2)).await;
     }
 }
