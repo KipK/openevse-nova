@@ -227,7 +227,15 @@ While the link is synced, the heartbeat is available and a target of the current
 - **THEN** no `$SY` pulse is sent until the next resync completes and a current-generation target arrives
 
 ### Requirement: A stale target never raises the current
-When no target of the current generation was received within the last 10000 ms, Nova SHALL NOT send `$FE` nor an `$SC` above the last observed controller capacity, and every `$SC` it sends SHALL be at most min(target, 6 A), the comms-loss value. Corrections of a capacity above the target SHALL still be sent, at that value.
+When no target of the current generation was received within the last 10000 ms, Nova SHALL NOT send `$FE` nor an `$SC` above the last observed controller capacity, and every `$SC` it sends SHALL be at most min(target, 6 A), the comms-loss value. An observed controller capacity above that value, not only above the target, SHALL be corrected to it, with the rate limit of "Current above target is always corrected".
+
+#### Scenario: Stale target lowers the current to the comms-loss value
+- **WHEN** the target was raised to 32 A and applied, then the core stops refreshing it
+- **THEN** once the target is stale, and before the controller's heartbeat fallback, `$SC 6 V` is sent once and the controller is at 6 A; no further `$SC` follows the fallback
+
+#### Scenario: Undetected controller reboot with a stale target
+- **WHEN** the 32 A target is stale, the controller is at 6 A, and it reboots without evidence (`$AB` lost, voltmeter build, boot lock disabled, state B) back to its 32 A EEPROM value, reported by `$AT`
+- **THEN** `$SC 6 V` is sent within 1000 ms of that `$AT`, before the controller's own fallback
 
 #### Scenario: Stale target after the heartbeat fallback
 - **WHEN** the target is 16 A, the core stops refreshing it at 5 s, the controller falls back to 6 A, and at 65 s `$AT` reports state 0x02 then 0x03 with capacity 6 A
