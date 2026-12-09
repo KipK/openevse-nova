@@ -20,7 +20,9 @@ use picoserve::{
     routing::{PathRouter, get, post},
 };
 
-use crate::{heap, logger, net, ota, rapi_link, tls, wifi};
+#[cfg(feature = "tls")]
+use crate::tls;
+use crate::{heap, logger, net, ota, rapi_link, wifi};
 
 const HTTP_PORT: u16 = 80;
 
@@ -129,7 +131,29 @@ async fn status() -> String {
     )
 }
 
+#[cfg(feature = "tls")]
 use tls::stats as tls_stats;
+
+/// Without `tls` there is no probe: report it as never run (same `/status` keys).
+#[cfg(not(feature = "tls"))]
+mod no_tls {
+    pub struct Stats {
+        pub result: Option<Result<(), &'static str>>,
+        pub before: Option<usize>,
+        pub min: Option<usize>,
+        pub after: Option<usize>,
+    }
+    pub fn stats() -> Stats {
+        Stats {
+            result: None,
+            before: None,
+            min: None,
+            after: None,
+        }
+    }
+}
+#[cfg(not(feature = "tls"))]
+use no_tls::stats as tls_stats;
 
 /// `?since=<n>` of the request (0 when absent or unparsable).
 struct Since(u32);
