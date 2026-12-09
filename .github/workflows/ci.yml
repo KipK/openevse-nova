@@ -31,9 +31,11 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
+      # api/requirements.txt is locked with Python 3.13 (header); a 3.12 resolver needs extra
+      # markers (typing-extensions) that the hash-locked file does not carry.
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: "3.13"
       - run: cargo test -p api --test handlers
       - run: api/check.sh --require-samples
 
