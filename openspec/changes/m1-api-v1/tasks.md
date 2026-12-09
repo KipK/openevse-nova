@@ -62,8 +62,8 @@ Agent routing: `architect` for 1.1 (contract artefact, no code); `senior-dev` fo
 
 ## 7. Cross-cutting verification
 
-- [ ] 7.1 Add `crates/api/tests/end_to_end.rs`: fake controller → `Charger` → API calls and a WS session, with a `config` manager over a map; cover claim → login → commission → user limit → pause/resume flood → mode Off → factory reset → restart; verify no API sequence produces a target above the permitted current or a `$FE` within 60000 ms of a `$FS`, and every body validates with `api/check.sh` [L1]
-- [ ] 7.2 Send the `crates/api` and `crates/rapi` diff to `safety-reviewer`; verify verdict OK (or FIX items resolved) before archive
+- [x] 7.1 Add `crates/api/tests/end_to_end.rs`: fake controller → `Charger` → API calls and a WS session, with a `config` manager over a map; cover claim → login → commission → user limit → pause/resume flood → mode Off → factory reset → restart; verify no API sequence produces a target above the permitted current or a `$FE` within 60000 ms of a `$FS`, and every body validates with `api/check.sh` [L1]
+- [x] 7.2 Send the `crates/api` and `crates/rapi` diff to `safety-reviewer`; verify verdict OK (or FIX items resolved) before archive
 
 ## 8. Firmware-level verification (needs the firmware integration change; L2/L3)
 
