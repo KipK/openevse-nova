@@ -562,6 +562,16 @@ pub fn line(body: &str) -> Vec<u8> {
     l
 }
 
+/// The bytes of a controller boot without its `$AB` line (corrupted on the wire).
+pub fn without_boot_notice(bytes: &[u8]) -> Vec<u8> {
+    bytes
+        .split_inclusive(|&b| b == b'\r')
+        .filter(|l| !l.windows(3).any(|w| w == b"$AB"))
+        .flatten()
+        .copied()
+        .collect()
+}
+
 fn reply(ok: bool, data: &str, seq: u8) -> Vec<u8> {
     let status = if ok { "OK" } else { "NK" };
     if data.is_empty() {

@@ -16,7 +16,7 @@ write code, specs and commits in English.
 
 ## Hard rules
 - No legacy OpenEVSE API compatibility, no manufacturer vehicle APIs. TLS, OCPP 1.6J and TFT are **post-v1** (roadmap M6): don't implement them in v1 changes, but don't make choices that block them.
-- One RAPI owner. Never send `$SC n M`, `$FF <safety> 0`, `$Z0`, `$FF E`, `$FC` outside explicit installer tools. No raw RAPI passthrough in production.
+- One RAPI owner. Never send `$SC n M`, `$FF <safety> 0`, `$Z0`, `$FF E`, `$FC` outside explicit installer tools. No raw RAPI passthrough in production (the debug console sends only typed `ConsoleCommand`s: reads and bounded volatile sets, change `m1-debug-console` D1).
 - Current caps are min-combined; permission gates are AND-ed. External data expires per source.
 - Domain crates are `no_std` + `alloc` and must not depend on ESP-IDF.
 - Nova's architecture is not constrained by upstream firmware choices. Kept for OTA switching only while it costs nothing: upstream partition tables and booting under the existing bootloader. Nova owns `nvs` and the FS partition (spec §21.7).
@@ -56,7 +56,7 @@ Run from `openevse-nova/`. Host commands need `source ~/.cargo/env`; firmware co
 | Installer-only commands (`InstallerCommand` + `InstallerGrant`, no cargo feature) and the workspace `unsafe_code` policy (L1; part of the host tests). Any line naming `unsafe_code` in a member `.rs` file outside the test's allowlist fails, comments included | `cargo test -p rapi --test unsafe_policy` |
 | Relay tests (L1) | `cd tools/nova-rapi-relay && .venv/bin/pytest -q` (create the venv per its README) |
 | Build spike images (+ size report) | `spikes/fw-nostd/build.sh <esp32\|esp32s3> <tls\|notls>`, `spikes/fw-std/build.sh <esp32\|esp32s3> <tls\|notls>` → `dist/*.bin` and `*.merged.bin`; espflash prints `App/part. size` |
-| Build the firmware (+ size gate 1,474,560 B) | `firmware/esp32/build.sh <release\|test\|emu> <esp32\|esp32s3> [--nvs <image>]` → `firmware/esp32/dist/nova-<kind>-<chip>.bin` and `.merged.bin`; `firmware/esp32/check-guard.sh` checks that the forbidden feature combinations are refused. `emu` is esp-emu only, never flashed. L2 smoke: `L2_CHIP=<esp32s3\|esp32> tests/l2/ci-run.sh nova all` |
+| Build the firmware (+ size gate 1,074,560 B for every kind; TLS images from M6 get 1,474,560 B) | `firmware/esp32/build.sh <release\|test\|emu> <esp32\|esp32s3> [--nvs <image>]` → `firmware/esp32/dist/nova-<kind>-<chip>.bin` and `.merged.bin`; `firmware/esp32/check-guard.sh` checks that the forbidden feature combinations are refused. `emu` is esp-emu only, never flashed. L2 smoke: `L2_CHIP=<esp32s3\|esp32> tests/l2/ci-run.sh nova all` |
 | Bench image with Wi-Fi/MQTT settings (L3 prep) | `cp spikes/bench.env.example .local/bench.env` (fill in, never committed), then `spikes/build-bench.sh <fw-nostd\|fw-std> [esp32\|esp32s3] [tls\|notls] [--fail-boot]` |
 | L2 smoke (esp-emu ↔ relay ↔ simulator) | `PATH=$HOME/.local/bin:$PATH tests/l2/ci-run.sh <fw-nostd\|fw-std> all` (details: `tests/l2/README.md`) |
 | Flash a board (L3, owner only, never the production EmonEVSE) | `espflash flash --chip esp32 --flash-size 4mb --partition-table partitions/min_spiffs.csv <elf>` (unverified until task 5.3); 4 MB table `min_spiffs.csv`, 16 MB `openevse_16mb.csv` |

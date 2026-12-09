@@ -6,7 +6,8 @@
 //!   is always corrected, whatever earlier clamp replies said, at most once per
 //!   `resend_min_interval_ms` for the same value: the controller raises current on its
 //!   own after a temperature throttle, a service-level change or a reboot (D3); with a
-//!   stale target the correction is `$SC min(target, 6) V` (D7);
+//!   stale target the bound is `min(target, 6)`: any capacity above it is lowered with
+//!   `$SC min(target, 6) V` (D7);
 //! - observed capacity **below** the target is re-sent only after the controller maximum
 //!   or the state changed, so a clamp or an over-temperature refusal (`$NK n`) never
 //!   becomes a 1 Hz loop.
@@ -89,19 +90,23 @@ impl Link {
         // While stale, a capped `$SC` counts as applied, so a refused one is re-sent under
         // the rate limit below; once fresh again, the target value is sent at once.
         let applied = b.current_applied_for;
+        // Every comparison is against `send_a`, the most the link may send now: with a
+        // stale target a capacity between 6 A and the target (an unseen controller reboot
+        // to its EEPROM value, a raise just before the core stalled) is lowered at once
+        // instead of waiting up to one heartbeat interval for the controller's fallback.
         if applied != Some(target_a) && applied != Some(send_a) {
             // An unknown capacity counts as a decrease (safety first).
-            return set(b.capacity_a.is_none_or(|c| target_a < c), 0);
+            return set(b.capacity_a.is_none_or(|c| send_a < c), 0);
         }
         let capacity = b.capacity_a?;
-        if capacity > target_a {
+        if capacity > send_a {
             let ready = match self.last_current_cmd {
                 Some((a, sent_ms)) if a == send_a => after(sent_ms, self.resend_interval_ms()),
                 _ => 0,
             };
             return set(true, ready);
         }
-        if capacity < target_a && b.recheck_below {
+        if capacity < send_a && b.recheck_below {
             return set(false, 0);
         }
         None

@@ -109,7 +109,7 @@ jobs:
           (cd firmware/esp32 && cargo fmt --check)
           NOVA_LINT=1 firmware/esp32/build.sh ${{ matrix.kind }} ${{ matrix.chip }}
 
-      - name: Build ${{ matrix.kind }} ${{ matrix.chip }} (size gate 1,474,560 B)
+      - name: Build ${{ matrix.kind }} ${{ matrix.chip }} (size gate 1,074,560 B)
         run: |
           set -euo pipefail
           . ~/export-esp.sh

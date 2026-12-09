@@ -51,6 +51,7 @@ Agent routing: `senior-dev` for groups 2–5 (safety-path state machines, AGENTS
 - [x] 6.4 Add a host harness (`crates/rapi/examples/link_host.rs`, std-only example) that listens on TCP for `nova-rapi-relay --strict` connected to OpenEVSE_Emulator; script resync, plug, target change, `inject esp $AB …`, `cut 10`. Verify with `tests/l2/link_host.sh`, and record the simulator gaps (`$SY`/`$SB`) and the expected fail-closed result in the emulation addendum §7 [L2]
 - [x] 6.5 Update the `rapi-protocol` skill and audit §3.6 cross-references if implementation found a divergence from D3/D7/D8/D10; verify `grep -n "SY 165" .claude/skills/rapi-protocol/SKILL.md` shows only the "never in normal paths" wording
 - [x] 6.6 Send the full diff to `safety-reviewer`; verify verdict OK (or FIX items resolved) before archive
+- [ ] 6.7 Safety review 2026-12-10 (design D7 "A stale target lowers the current to 6 A"): compare the observed capacity with `min(target, 6)` while the target is stale, for the correction and for the decrease class; verify scenarios "Stale target lowers the current to the comms-loss value" and "Undetected controller reboot with a stale target", and the proptest `stale_target_brings_any_raise_back_to_the_comms_loss_value` [L1]
 
 ## 7. Hardware verification (L3, human only: bench controller v9 and spare charger v8.2, never the production EmonEVSE)
 

@@ -110,7 +110,21 @@ fn run_control(
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
-    let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+    #[cfg_attr(feature = "esp32s3", allow(unused_mut))]
+    let mut peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+    // Bench 2026-12-09 (task 1.6): after an OTA from another firmware the APP CPU is clock-enabled
+    // and not stalled when we start, so esp-hal's `start_app_core` returns `CoreAlreadyRunning`
+    // (esp-rtos then panics), and a flash operation at boot would see the other core running. Park
+    // it first, before anything uses the flash; `start_second_core` below starts it again on v3.0+
+    // chips. Older chips leave it parked for good (errata CPU-3.10, `cores`, design D16): a stalled
+    // CPU makes no bus access.
+    // Classic chip only: on esp32s3 under esp-emu a core parked like this never runs again (L2).
+    // SAFETY: nothing of ours runs on the APP CPU yet, and the core is not the one running this.
+    #[cfg(feature = "esp32")]
+    unsafe {
+        esp_hal::system::CpuControl::new(peripherals.CPU_CTRL.reborrow())
+            .park_core(esp_hal::system::Cpu::AppCpu);
+    }
     // The logger first: it only buffers until the drain task exists, so the messages of the stack
     // painting and the heap setup are not lost.
     logger::init(LevelFilter::Info);

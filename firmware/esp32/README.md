@@ -41,7 +41,11 @@ NOVA_LINT=1 firmware/esp32/build.sh <kind> <chip>   # clippy -D warnings for tha
 
 `build.sh` sets `NOVA_IMAGE`; `build.rs` refuses every other combination (design D13). Output:
 `dist/nova-<kind>-<chip>.bin` (app image) and `.merged.bin` (bootloader + partition table + optional
-`nvs` image + app, for esp-emu). The build fails above 1,474,560 B (`NOVA_SIZE_GATE` lowers it).
+`nvs` image + app, for esp-emu). The build fails above 1,074,560 B for every kind (the 1,474,560 B
+bound minus the 400,000 B kept for TLS, design D14; the TLS images of M6 get 1,474,560 B, for that kind only;
+`NOVA_SIZE_GATE` lowers the gate). On esp32 `build.sh` sets `ESP_HAL_CONFIG_MIN_CHIP_REVISION=100` so the image
+header accepts first-generation boards (ESP32 v1.0, esp-hal defaults to v3.0); not on esp32s3 (task 1.6).
+`.cargo/esp-config.toml` makes the linker refuse a core-0 stack below 32 KB.
 `NOVA_VERSION` (crate version + git describe, also in the app descriptor) and `BUILD_UNIX_S`
 (`SOURCE_DATE_EPOCH`, else the commit time, never below 2026-01-01) are functions of the commit, not of the
 wall clock; `build.sh` exports `SOURCE_DATE_EPOCH` (the bootloader crate's build time follows it) and remaps
@@ -51,6 +55,43 @@ Flashing a real board (L3, owner only): on `openevse_wifi_v1` the USB-serial bri
 RAPI line, so power the controller off or disconnect it while `espflash flash --monitor` runs.
 
 L2 smoke: `L2_CHIP=<esp32s3|esp32> tests/l2/ci-run.sh nova all` (see `tests/l2/README.md`).
+
+## L3: first boot of the esp32 test image on the 4 MB board (task 1.6, pending, owner only)
+
+Nothing below has been run on hardware. The image carries the 2026-12-09 bench fixes: the APP CPU is parked at
+the top of `main` (so `start_second_core` and the boot-time format never see a running core), the image header
+accepts chip v1.0, and the linker keeps the core-0 stack at 32 KB or more. Board: `openevse_wifi_v1`, 4 MB,
+ESP32 v1.0, running another firmware (upstream or the `fw-std` spike) under its own bootloader.
+
+1. Build and check the image (the `test` kind starts the radio without credentials: there is no network and no
+   OTA back, the way back is USB):
+   ```sh
+   source ~/.cargo/env && . ~/export-esp.sh
+   firmware/esp32/build.sh test esp32        # fails above 1,074,560 B; prints the size
+   python3 -c "import struct;d=open('firmware/esp32/dist/nova-test-esp32.bin','rb').read(24);print('min chip rev',struct.unpack('<H',d[15:17])[0])"
+   ```
+   The header must say 100 (a build without the setting says 300 and the 4 MB board's bootloader refuses it).
+2. Back up the board's flash first (`esptool read_flash 0 0x400000 backup.bin`), and attach a 3.3 V USB-serial
+   adapter to GPIO16 (the Nova log, TX only, 115200 8N1). Nova never prints on UART0/GPIO1.
+3. Send `dist/nova-test-esp32.bin` (the app image, not the `.merged.bin`) to the running firmware's `/update`
+   (upstream's page, or `curl -X POST --data-binary @firmware/esp32/dist/nova-test-esp32.bin -H 'Content-Type: application/octet-stream' http://<board>/update`,
+   as in the bench of 2026-12-09; add `-u user:pass` if its HTTP auth is on). The board reboots into Nova.
+4. Expected on the GPIO16 log, in order: `nova-esp32 0.0.0+<hash> built <epoch>`; `nvs: upstream ESP-IDF NVS at 0x9000,
+   formatting` (the format is a flash erase with the APP CPU parked; `nvs: blank at 0x9000` on a later boot, or
+   `nvs: Nova map (or damage)`); `config: commissioned=false installer_max_ma=0 pin=Unclaimed storage=writable` and five
+   `config: <record> Absent` lines; `HEAP core1-started`; with the controller attached, `rapi: <ms> TX $GV ...` and
+   `rapi: <ms> RX $OK ...` every second or two, then `charger: event .. Link(Up)`; `HEAP periodic` and
+   `STACK main high-water: <n> of <total> bytes` and `STACK core1 high-water: ...` every 10 s.
+5. Pass: no panic, no reset loop and no `CoreAlreadyRunning` over 10 minutes; the bootloader accepts the image
+   (no "Image requires chip rev"); `<total>` of the main stack at least 32,768 (the build gives 86,784 B for the release
+   image); main high-water under about 24,000 B (esp-emu esp32s3 measured 17,904 B; the spike's OTA code needed 19,296 B);
+   core 1 keeps polling RAPI. Copy the `HEAP` and `STACK` lines, the reset reason and the first 60 lines of the log
+   back to the task: they go into design D14.
+6. Not covered yet: a run-time write through `ParkedFlash` with core 1 running ("one write stored and read back")
+   needs the `config` task (task 2.4); the only flash write at boot is the format of step 4. The D7 reasoning that
+   `OtherCoreRunning` is never reached is in `src/flash.rs` and design D7.
+7. Way back: flash the previous image over USB (the board's USB-serial shares GPIO1/3 with the controller, so power the
+   controller off while `espflash` runs).
 
 ## Console and panics
 
