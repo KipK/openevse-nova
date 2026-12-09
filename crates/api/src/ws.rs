@@ -15,6 +15,12 @@
 //! **Ownership.** A [`Hub`] belongs to one executor context (it is not `Sync`); tasks of that
 //! executor share it by reference. A [`Client`] frees its slot when dropped, on every exit
 //! path including a cancelled connection task, so a leaked slot cannot end in a permanent 503.
+//!
+//! **Fan-out.** [`Hub::push_event`] is the only fan-out: a slow client shows as its own queue
+//! overflowing (then a resync state). Events lost before the hub, on the channel from core 1,
+//! show as a `seq` gap, answered by a state within 1000 ms. The glue must not add a second
+//! per-client fan-out; it should wake each client after `push_event` (e.g. a signal) so events
+//! do not wait for the poll timer.
 
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
@@ -171,9 +177,9 @@ impl Session {
     /// Renders the next message into `buf` and returns its length, or `None` when there is
     /// nothing to send at `now_ms`. Call again until `None`, after each event and on a timer of
     /// at most [`POLL_PERIOD_MS`] that does not depend on core 1 publishing: a stalled core
-    /// is shown as unknown only by polling its old snapshot. Order: a pending first or resync state, then queued events, then a
-    /// state that changed (at most one per [`STATE_MIN_INTERVAL_MS`]) or is
-    /// [`STATE_MAX_INTERVAL_MS`] old.
+    /// is shown as unknown only by polling its old snapshot. Order: a pending first or resync
+    /// state, then queued events, then a state that changed (at most one per
+    /// [`STATE_MIN_INTERVAL_MS`]) or is [`STATE_MAX_INTERVAL_MS`] old.
     pub fn poll(
         &mut self,
         now_ms: u64,
