@@ -63,10 +63,11 @@ static CONTROL_BODY: Mutex<CS, RefCell<Option<ControlBody>>> = Mutex::new(RefCel
 /// interrupt is bound to core 0, as it is to core 1 in the dual layout.
 pub fn start_control_thread(body: impl FnOnce() + Send + 'static) {
     CONTROL_BODY.lock(|b| *b.borrow_mut() = Some(Box::new(body)));
-    // esp-rtos's highest priority (31; esp-radio clamps its threads to it, so at worst one of them
-    // shares it, time-sliced), so a turn is not delayed by the network. The emulator image polls its UART and its deadlines with `yield_now` (`emu-poll-rx`),
-    // which never blocks: there the thread shares the main thread's priority (0, time-sliced),
-    // otherwise it would starve core 0.
+    // esp-rtos's highest priority (31; radio threads get the priority the blobs ask for, clamped
+    // to it, so at worst one of them shares it, time-sliced), so a turn is not delayed by the
+    // network. The emulator image polls its UART and its deadlines with `yield_now`
+    // (`emu-poll-rx`), which never blocks: there the thread shares the main thread's priority (0,
+    // time-sliced), otherwise it would starve core 0.
     let priority = if cfg!(feature = "emu-poll-rx") {
         0
     } else {
@@ -87,6 +88,7 @@ pub fn start_control_thread(body: impl FnOnce() + Send + 'static) {
 }
 
 extern "C" fn control_thread(_: *mut c_void) {
+    crate::stack::paint_thread(CONTROL_THREAD_STACK_BYTES);
     let body = CONTROL_BODY.lock(|b| b.borrow_mut().take());
     // `start_control_thread` stored it before creating this thread, which runs once.
     body.expect("control thread body")()
