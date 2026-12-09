@@ -2,18 +2,20 @@
 //! backoff and fallback, design D10) arrives with tasks 2.4 and 4.1; no credential is ever a
 //! build-time secret.
 //!
-//! Until then only `test-hooks` images join a network, and only esp-emu's public fixture access
-//! point (`myssid` / `mypassword`, tests/l2/README.md), so the radio, the station and the DHCP
-//! lease are exercised at L2 (task 1.3). A release image starts the radio without credentials.
+//! Until then only the esp32s3 `test` image (the L2 image, never flashed on a board) joins a
+//! network, and only esp-emu's public fixture access point (`myssid` / `mypassword`,
+//! tests/l2/README.md), so the radio, the station and the DHCP lease are exercised at L2
+//! (task 1.3). Every other image, bench esp32 `test` images included, starts the radio without
+//! credentials: a WPA2 network with public credentials is one anyone near the bench could host.
 
 use embassy_time::{Duration, Timer};
 use esp_radio::wifi::{AuthenticationMethodConfig, Config, WifiController, sta::StationConfig};
 use log::{info, warn};
 
 /// esp-emu's soft access point; replaced by the `system` record fixture of task 2.5.
-#[cfg(feature = "test-hooks")]
+#[cfg(all(feature = "test-hooks", feature = "esp32s3"))]
 const L2_STATION: Option<(&str, &str)> = Some(("myssid", "mypassword"));
-#[cfg(not(feature = "test-hooks"))]
+#[cfg(not(all(feature = "test-hooks", feature = "esp32s3")))]
 const L2_STATION: Option<(&str, &str)> = None;
 
 fn station_config() -> StationConfig {

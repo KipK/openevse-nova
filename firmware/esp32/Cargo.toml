@@ -66,6 +66,9 @@ embassy-sync = "=0.8.0"
 embassy-futures = "=0.1.2"
 embassy-net = { version = "=0.9.1", features = ["log", "dhcpv4", "proto-ipv4", "medium-ethernet", "tcp", "udp"] }
 log = "=0.4.35"
+# Already in the tree through esp-hal (its multi-core implementation); named here for the emu
+# console's per-record lock (`console.rs`). no_std, rust-embedded, no size change.
+critical-section = "=1.2.0"
 static_cell = "=2.1.1"
 heapless = "=0.9.4"
 rapi = { path = "../../crates/rapi" }

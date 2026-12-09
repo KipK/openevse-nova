@@ -102,6 +102,13 @@ jobs:
           key: fw-${{ runner.os }}-${{ matrix.kind }}-${{ matrix.chip }}-${{ hashFiles('firmware/esp32/Cargo.lock', 'firmware/esp32/Cargo.toml', 'firmware/esp32/build.sh', 'firmware/esp32/.cargo/*', 'firmware/esp32/rust-toolchain.toml', 'spikes/TOOLCHAIN.md') }}
           restore-keys: fw-${{ runner.os }}-${{ matrix.kind }}-${{ matrix.chip }}-
 
+      - name: Format and lint (clippy -D warnings, this image kind and chip)
+        run: |
+          set -euo pipefail
+          . ~/export-esp.sh
+          (cd firmware/esp32 && cargo fmt --check)
+          NOVA_LINT=1 firmware/esp32/build.sh ${{ matrix.kind }} ${{ matrix.chip }}
+
       - name: Build ${{ matrix.kind }} ${{ matrix.chip }} (size gate 1,474,560 B)
         run: |
           set -euo pipefail

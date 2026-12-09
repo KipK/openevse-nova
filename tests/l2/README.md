@@ -61,7 +61,7 @@ never flashed; its console prints `~` for every `$`). `L2_KIND` overrides the ki
 `nvs` image. Extra checks switched on by the script: `test_scenario_station_joins_the_emulated_access_point`
 (esp32s3 only: `NOVA_L2_STA_JOIN`, the station gets a 10.0.2.x lease) and
 `test_scenario_emulator_console_carries_a_rapi_frame` (emu image: `NOVA_L2_NO_DOLLAR`, raw frames logged with
-`~`, no `$` in any firmware line). On the classic chip esp-emu 1.5.0 never returns from the Wi-Fi controller setup
+`~`, no `$` in any firmware line). The `$OK` regex of the smoke accepts `~` only when `NOVA_L2_NO_DOLLAR` is set. On the classic chip esp-emu 1.5.0 never returns from the Wi-Fi controller setup
 (the `fw-nostd` spike stops at the same point), so the join check is esp32s3 only.
 `esp-emu --control-tcp <host:port>` answers `read-region <offset> <length> <file>`: it dumps flash bytes, checked
 against a `build.sh --nvs` image (design `m1-firmware-integration`, Open Questions).

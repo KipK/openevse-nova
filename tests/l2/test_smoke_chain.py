@@ -28,8 +28,10 @@ STRICT = os.environ.get("NOVA_L2_STRICT") == "1"
 
 # Firmware log lines: the raw `rapi: <ms> TX|RX <escaped>` line is identical in both spikes; the decoded-reply
 # lines differ (defaults are fw-std's). Override per image through the environment.
-# The `emu` image of firmware/esp32 prints `~` for every `$` (design D13), hence `[$~]`.
-RX_OK = re.compile(r"rapi: \d+ RX [$~]OK (?P<data>[^\\]*?) :(?P<seq>[0-9A-F]{2})\^[0-9A-F]{2}\\r")
+# The `emu` image of firmware/esp32 prints `~` for every `$` (design D13); ci-run.sh sets
+# NOVA_L2_NO_DOLLAR for it, and only then is `~` accepted in place of `$`.
+_SIGIL = r"~" if os.environ.get("NOVA_L2_NO_DOLLAR") else r"\$"
+RX_OK = re.compile(rf"rapi: \d+ RX {_SIGIL}OK (?P<data>[^\\]*?) :(?P<seq>[0-9A-F]{{2}})\^[0-9A-F]{{2}}\\r")
 GV_DATA = re.compile(os.environ.get("NOVA_L2_GV_DATA", r"^\d+\.\d+\.\d+ \d+\.\d+\.\d+$"))
 GS_DATA = re.compile(os.environ.get("NOVA_L2_GS_DATA", r"^[0-9A-Fa-f]{2} \d+ [0-9A-Fa-f]{2} [0-9A-Fa-f]{4}$"))
 GV_DECODED = re.compile(os.environ.get("NOVA_L2_GV_DECODED", r"rapi: version Ok\("))

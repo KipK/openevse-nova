@@ -9,7 +9,9 @@
 #         [+ nvs image] + app, for esp-emu), plus the size report. Fails when the app image is larger
 #         than 1,474,560 B (75 % of the 1,966,080 B OTA slot, spec firmware-runtime); NOVA_SIZE_GATE
 #         lowers it for the "Oversized image" check.
+# NOVA_LINT=1 runs `cargo clippy -D warnings` for the same kind and chip instead of building images.
 # Only this script sets NOVA_IMAGE; build.rs refuses every other combination (design D13).
+# Reproducible: SOURCE_DATE_EPOCH defaults to the commit time, and build-machine paths are remapped.
 set -euo pipefail
 kind=${1:?kind release|test|emu}; chip=${2:?chip esp32|esp32s3}; shift 2
 nvs=
@@ -34,7 +36,33 @@ cd "$(dirname "$0")"
 gate=${NOVA_SIZE_GATE:-1474560}
 target=xtensa-$chip-none-elf
 part=../../partitions/min_spiffs.csv
-NOVA_IMAGE=$kind cargo build --release --no-default-features --features "$features" --target "$target" "$@"
+
+# Two builds of one commit embed the same bytes (task 1.5): the build time of esp-bootloader-esp-idf
+# follows SOURCE_DATE_EPOCH, which defaults to the commit time (never "now").
+if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
+  SOURCE_DATE_EPOCH=$(git log -1 --format=%ct 2>/dev/null || true)
+fi
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1767225600}
+
+# Machine-independent paths in panic locations and debug info: no home directory in the image, and
+# the same bytes whatever the checkout and target directory. RUSTFLAGS replaces `.cargo/config.toml`
+# `build.rustflags`, so the linker flag of that file is repeated here. On a match the LAST remap
+# wins, so the more specific prefixes come last.
+root=$(cd ../.. && pwd)
+tdir=$(realpath -m "${CARGO_TARGET_DIR:-target}")
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
+sysroot=$(rustc --print sysroot)
+export RUSTFLAGS="-C link-arg=-nostartfiles \
+ --remap-path-prefix=$sysroot=/rust \
+ --remap-path-prefix=$cargo_home/registry/src=/cargo-registry \
+ --remap-path-prefix=$root=/nova \
+ --remap-path-prefix=$tdir=/target"
+
+export NOVA_IMAGE=$kind
+if [ "${NOVA_LINT:-}" = 1 ]; then
+  exec cargo clippy --release --no-default-features --features "$features" --target "$target" "$@" -- -D warnings
+fi
+cargo build --release --no-default-features --features "$features" --target "$target" "$@"
 elf=${CARGO_TARGET_DIR:-target}/$target/release/nova-esp32
 mkdir -p dist
 app=dist/nova-$kind-$chip.bin
@@ -50,6 +78,10 @@ espflash save-image --chip "$chip" --merge --flash-size 4mb --partition-table "$
 if [ -n "$nvs" ]; then
   # The merged image starts at flash offset 0, so a partition sits at its table offset.
   read -r off len < <(awk -F'[ ,]+' '$1=="nvs"{print $4, $5}' "$part")
+  if [ -z "${off:-}" ] || [ -z "${len:-}" ]; then
+    echo "FAIL: no nvs row in $part" >&2
+    exit 1
+  fi
   nvs_size=$(stat -c %s "$nvs")
   if [ "$nvs_size" -gt $((len)) ]; then
     echo "FAIL: nvs image $nvs_size B is larger than the nvs partition ($((len)) B)" >&2

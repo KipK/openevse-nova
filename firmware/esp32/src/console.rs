@@ -20,7 +20,11 @@ pub fn write_emu(bytes: &[u8]) {
     // SAFETY: the address is the documented ROM entry of the classic ESP32, a C function taking
     // one byte; this code is built only for the esp32 chip (`emu-console-uart0` is esp32 only).
     let tx: unsafe extern "C" fn(u8) -> i32 = unsafe { core::mem::transmute(ROM_UART_TX_ONE_CHAR) };
-    for &byte in bytes {
-        unsafe { tx(sanitize(byte)) };
-    }
+    // One lock per record: both cores log, and without it their bytes would interleave on the wire.
+    // Emulator image only, so holding interrupts off for a record is harmless here.
+    critical_section::with(|_| {
+        for &byte in bytes {
+            unsafe { tx(sanitize(byte)) };
+        }
+    });
 }

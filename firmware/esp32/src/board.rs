@@ -15,4 +15,6 @@
 //!   * Console on UART0 default pins (GPIO43 TX).
 
 pub const RAPI_BAUD: u32 = 115_200;
+/// Console UART speed (the emulator image writes through the ROM and needs none).
+#[cfg(not(feature = "emu-console-uart0"))]
 pub const LOG_BAUD: u32 = 115_200;

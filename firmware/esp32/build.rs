@@ -3,9 +3,12 @@
 //!
 //! The guard is default-deny: `NOVA_IMAGE` is set only by `build.sh` (`release`, `test` or `emu`).
 //! 1. any `emu-*` feature fails unless `NOVA_IMAGE=emu` (so also `NOVA_IMAGE=test` with `emu-*`);
-//! 2. a release-profile build with `test-hooks` fails unless `NOVA_IMAGE` is `test` or `emu`;
-//! 3. `NOVA_IMAGE=release` fails with any hook or emulator feature, in any profile;
-//! 4. the emulator image is the classic ESP32 only; exactly one chip feature is active.
+//! 2. `test-hooks` fails unless `NOVA_IMAGE` is `test` or `emu`, in EVERY profile (a dev build is
+//!    flashable too: `cargo run` uses the runner in `.cargo/config.toml`), so `NOVA_IMAGE=release`
+//!    with hooks fails as well;
+//! 3. the emulator image is the classic ESP32 only; exactly one chip feature is active;
+//! 4. a `--cfg feature="..."` in the rustflags would switch a feature on behind Cargo's back,
+//!    past every check above: it fails.
 
 use std::process::Command;
 
@@ -36,11 +39,16 @@ fn feature(name: &str) -> bool {
 /// Pure decision, so the rules read in one place: `Err` carries the reason.
 fn image_kind_verdict(
     image: Option<&str>,
-    release_profile: bool,
     test_hooks: bool,
     emu_features: &[&str],
     chips: &[&str],
+    rustflags: &str,
 ) -> Result<(), String> {
+    if rustflags.contains("feature=") {
+        return Err(format!(
+            "a `feature=` cfg in the rustflags ({rustflags:?}) bypasses the feature checks"
+        ));
+    }
     match image {
         None | Some("release" | "test" | "emu") => {}
         Some(other) => return Err(format!("NOVA_IMAGE={other:?} is not release, test or emu")),
@@ -62,12 +70,9 @@ fn image_kind_verdict(
             return Err("the emulator image is the classic ESP32 only".into());
         }
     }
-    if test_hooks && image == Some("release") {
-        return Err("test-hooks in a NOVA_IMAGE=release build".into());
-    }
-    if test_hooks && release_profile && !matches!(image, Some("test" | "emu")) {
+    if test_hooks && !matches!(image, Some("test" | "emu")) {
         return Err(format!(
-            "test-hooks in a release-profile build needs NOVA_IMAGE=test or emu (got {image:?})"
+            "test-hooks need NOVA_IMAGE=test or emu in every profile (got {image:?})"
         ));
     }
     Ok(())
@@ -84,12 +89,15 @@ fn check_image_kind() -> Result<(), String> {
         .into_iter()
         .filter(|f| feature(f))
         .collect();
+    // Cargo passes the effective rustflags (RUSTFLAGS and config files) to build scripts.
+    println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
+    let rustflags = std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
     image_kind_verdict(
         image.as_deref(),
-        std::env::var("PROFILE").is_ok_and(|p| p == "release"),
         feature("test-hooks"),
         &emu,
         &chips,
+        &rustflags,
     )
 }
 

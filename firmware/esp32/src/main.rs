@@ -9,7 +9,8 @@
 extern crate alloc;
 
 mod board;
-#[cfg(all(feature = "esp32", feature = "emu-console-uart0"))]
+// `emu-console-uart0` is classic ESP32 only (build.rs).
+#[cfg(feature = "emu-console-uart0")]
 mod console;
 mod heap;
 mod logger;
@@ -24,18 +25,30 @@ use esp_hal::system::Stack;
 use esp_hal::{
     clock::CpuClock,
     timer::timg::TimerGroup,
-    uart::{Config as UartConfig, Uart, UartTx},
+    uart::{Config as UartConfig, Uart},
 };
 use esp_radio::wifi::{ControllerConfig, Interface, WifiController};
-use log::{LevelFilter, info};
+use log::{LevelFilter, info, warn};
 use static_cell::{ConstStaticCell, StaticCell};
-
-// Required by the ESP-IDF bootloader; also what OTA validation and `espflash` look for.
-esp_bootloader_esp_idf::esp_app_desc!();
 
 /// `<crate version>+<git hash>` and the build time (build.rs, task 1.5).
 const NOVA_VERSION: &str = env!("NOVA_VERSION");
 const BUILD_UNIX_S: &str = env!("BUILD_UNIX_S");
+
+// Required by the ESP-IDF bootloader; also what OTA validation and `espflash` look for. The
+// descriptor carries our version (a function of the commit) and the bootloader crate's build time,
+// which follows `SOURCE_DATE_EPOCH` (build.sh sets it to the commit time).
+esp_bootloader_esp_idf::esp_app_desc!(
+    env!("NOVA_VERSION"),
+    env!("CARGO_PKG_NAME"),
+    esp_bootloader_esp_idf::BUILD_TIME,
+    esp_bootloader_esp_idf::BUILD_DATE,
+    esp_bootloader_esp_idf::ESP_IDF_COMPATIBLE_VERSION,
+    esp_bootloader_esp_idf::MMU_PAGE_SIZE,
+    0,
+    u16::MAX,
+    esp_bootloader_esp_idf::SECURE_VERSION
+);
 
 /// Called by esp-backtrace after it printed the panic (nothing on esp32, see `Cargo.toml`): reset
 /// so a hang never needs a power cycle (the comms-loss design relies on fast recovery).
@@ -52,38 +65,29 @@ static CORE1_EXECUTOR: StaticCell<esp_rtos::embassy::Executor> = StaticCell::new
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+    // The logger first: it only buffers until the drain task exists, so the messages of the stack
+    // painting and the heap setup are not lost.
+    logger::init(LevelFilter::Info);
     stack::paint();
     heap::init();
 
     // Console log UART (never the RAPI UART on the classic ESP32 board, never UART0 on esp32
-    // hardware images: design D9). The emulator image logs on UART0/GPIO1 (esp-emu captures only
-    // UART0) and moves RAPI to GPIO17/18 below.
-    #[cfg(all(feature = "esp32", feature = "emu-console-uart0"))]
-    let log_tx = UartTx::new(
-        peripherals.UART0,
-        UartConfig::default().with_baudrate(board::LOG_BAUD),
-    )
-    .expect("log uart config")
-    .with_tx(peripherals.GPIO1)
-    .into_async();
-    #[cfg(all(feature = "esp32", not(feature = "emu-console-uart0")))]
-    let log_tx = UartTx::new(
-        peripherals.UART2,
-        UartConfig::default().with_baudrate(board::LOG_BAUD),
-    )
-    .expect("log uart config")
-    .with_tx(peripherals.GPIO16)
-    .into_async();
-    #[cfg(feature = "esp32s3")]
-    let log_tx = UartTx::new(
-        peripherals.UART0,
-        UartConfig::default().with_baudrate(board::LOG_BAUD),
-    )
-    .expect("log uart config")
-    .with_tx(peripherals.GPIO43)
-    .into_async();
-    logger::init(LevelFilter::Info);
-    spawner.spawn(logger::drain_task(log_tx).expect("log task"));
+    // hardware images: design D9). The emulator image has no UART driver: its console is the
+    // blocking ROM writer of `console.rs` on UART0 (esp-emu captures only UART0), and RAPI moves
+    // to GPIO17/18 below.
+    #[cfg(not(feature = "emu-console-uart0"))]
+    {
+        #[cfg(feature = "esp32")]
+        let (uart, pin) = (peripherals.UART2, peripherals.GPIO16);
+        #[cfg(feature = "esp32s3")]
+        let (uart, pin) = (peripherals.UART0, peripherals.GPIO43);
+        let log_tx =
+            esp_hal::uart::UartTx::new(uart, UartConfig::default().with_baudrate(board::LOG_BAUD))
+                .expect("log uart config")
+                .with_tx(pin)
+                .into_async();
+        spawner.spawn(logger::drain_task(log_tx).expect("log task"));
+    }
 
     info!("nova-esp32 {} built {}", NOVA_VERSION, BUILD_UNIX_S);
     heap::log("start");
@@ -132,13 +136,21 @@ async fn main(spawner: Spawner) -> ! {
     let seed = (u64::from(rng.random()) << 32) | u64::from(rng.random());
 
     // Wi-Fi: controller + the station interface (the AP interface arrives with task 4.1).
-    let controller = WifiController::new(peripherals.WIFI, ControllerConfig::default())
-        .expect("wifi controller");
-    let (sta_stack, sta_runner) = net::sta_stack(Interface::station(), seed);
-    spawner.spawn(net::net_task(sta_runner).expect("net task"));
-    spawner.spawn(net::sta_watch_task(sta_stack).expect("sta watch task"));
-    spawner.spawn(wifi::wifi_task(controller).expect("wifi task"));
+    // A radio or heap failure must not panic: the reset loop would also take the RAPI link on
+    // core 1 down with it. Without the radio the unit has no network and the link keeps running.
     spawner.spawn(heap::heap_task().expect("heap task"));
+    match WifiController::new(peripherals.WIFI, ControllerConfig::default()) {
+        Ok(controller) => {
+            let (sta_stack, sta_runner) = net::sta_stack(Interface::station(), seed);
+            spawner.spawn(net::net_task(sta_runner).expect("net task"));
+            spawner.spawn(net::sta_watch_task(sta_stack).expect("sta watch task"));
+            spawner.spawn(wifi::wifi_task(controller).expect("wifi task"));
+        }
+        Err(e) => warn!(
+            "wifi: controller init failed, running without a network: {:?}",
+            e
+        ),
+    }
     heap::log("all-spawned");
 
     // Everything runs in tasks; park the main task.

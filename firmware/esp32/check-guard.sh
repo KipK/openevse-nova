@@ -18,9 +18,18 @@ expect_refused() { # <reason regex> <description> <env assignment or -> <command
     status=1
   fi
 }
-expect_refused 'image kind guard: test-hooks in a release-profile build' \
+expect_refused 'image kind guard: test-hooks need NOVA_IMAGE=test or emu' \
   "release build with test-hooks (spec: Release build with hooks)" - \
   cargo build --release --features test-hooks
+expect_refused 'image kind guard: test-hooks need NOVA_IMAGE=test or emu' \
+  "dev-profile build with test-hooks (a flashable image too)" - \
+  cargo build --features test-hooks
+expect_refused 'image kind guard: test-hooks need NOVA_IMAGE=test or emu' \
+  "NOVA_IMAGE=release with test-hooks" NOVA_IMAGE=release \
+  cargo build --release --features test-hooks
+expect_refused 'image kind guard: a `feature=` cfg in the rustflags' \
+  "feature switched on through a --cfg in RUSTFLAGS" 'RUSTFLAGS=--cfg feature="test-hooks"' \
+  cargo build --release
 expect_refused 'image kind guard: emulator-only features .*need NOVA_IMAGE=emu' \
   "emulator console without NOVA_IMAGE=emu (spec: Release build with hooks)" - \
   cargo build --release --features emu-console-uart0
