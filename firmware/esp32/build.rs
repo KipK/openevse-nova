@@ -44,9 +44,9 @@ fn image_kind_verdict(
     chips: &[&str],
     rustflags: &str,
 ) -> Result<(), String> {
-    if rustflags.contains("feature=") {
+    if rustflags.contains(r#"feature=""#) {
         return Err(format!(
-            "a `feature=` cfg in the rustflags ({rustflags:?}) bypasses the feature checks"
+            "a `feature=\"...\"` cfg in the rustflags ({rustflags:?}) bypasses the feature checks"
         ));
     }
     match image {

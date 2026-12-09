@@ -19,6 +19,8 @@ mod rapi_link;
 mod stack;
 mod wifi;
 
+use core::sync::atomic::Ordering;
+
 use embassy_executor::Spawner;
 use esp_backtrace as _;
 use esp_hal::system::Stack;
@@ -61,6 +63,25 @@ pub extern "Rust" fn custom_halt() -> ! {
 const CORE1_STACK_BYTES: usize = 8192;
 static CORE1_STACK: ConstStaticCell<Stack<CORE1_STACK_BYTES>> = ConstStaticCell::new(Stack::new());
 static CORE1_EXECUTOR: StaticCell<esp_rtos::embassy::Executor> = StaticCell::new();
+
+/// Hold core 0 back until core 1 has mapped GPIO1 to UART1 (design D9), at most `RAPI_UART_WAIT_MS`:
+/// a core 1 that never gets there must not keep the unit off the network for ever.
+async fn wait_for_rapi_uart() {
+    const RAPI_UART_WAIT_MS: u64 = 1000;
+    const STEP_MS: u64 = 5;
+    for _ in 0..RAPI_UART_WAIT_MS / STEP_MS {
+        if rapi_link::UART_READY.load(Ordering::Acquire) {
+            return;
+        }
+        embassy_time::Timer::after(embassy_time::Duration::from_millis(STEP_MS)).await;
+    }
+    if !rapi_link::UART_READY.load(Ordering::Acquire) {
+        warn!(
+            "rapi: UART not ready after {} ms, starting the radio anyway",
+            RAPI_UART_WAIT_MS
+        );
+    }
+}
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
@@ -120,6 +141,7 @@ async fn main(spawner: Spawner) -> ! {
         .with_tx(rapi_tx_pin)
         .with_rx(rapi_rx_pin)
         .into_async();
+        rapi_link::UART_READY.store(true, Ordering::Release);
         let (rapi_rx, rapi_tx) = rapi_uart.split();
         CORE1_EXECUTOR
             .init(esp_rtos::embassy::Executor::new())
@@ -129,6 +151,7 @@ async fn main(spawner: Spawner) -> ! {
             })
     });
     heap::log("core1-started");
+    wait_for_rapi_uart().await;
 
     // Network seed: plain RNG for now; the TRNG source, kept alive and used only after the radio
     // has started, arrives with task 4.5 (design D13).

@@ -27,7 +27,7 @@ expect_refused 'image kind guard: test-hooks need NOVA_IMAGE=test or emu' \
 expect_refused 'image kind guard: test-hooks need NOVA_IMAGE=test or emu' \
   "NOVA_IMAGE=release with test-hooks" NOVA_IMAGE=release \
   cargo build --release --features test-hooks
-expect_refused 'image kind guard: a `feature=` cfg in the rustflags' \
+expect_refused 'image kind guard: a .feature=.*cfg in the rustflags' \
   "feature switched on through a --cfg in RUSTFLAGS" 'RUSTFLAGS=--cfg feature="test-hooks"' \
   cargo build --release
 expect_refused 'image kind guard: emulator-only features .*need NOVA_IMAGE=emu' \

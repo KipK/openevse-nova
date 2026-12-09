@@ -48,6 +48,8 @@ export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1767225600}
 # the same bytes whatever the checkout and target directory. RUSTFLAGS replaces `.cargo/config.toml`
 # `build.rustflags`, so the linker flag of that file is repeated here. On a match the LAST remap
 # wins, so the more specific prefixes come last.
+# Limit: RUSTFLAGS is split on spaces, so a checkout, target or toolchain path containing a space breaks
+# these flags (CARGO_ENCODED_RUSTFLAGS would lift it; not worth it for this repository's paths).
 root=$(cd ../.. && pwd)
 tdir=$(realpath -m "${CARGO_TARGET_DIR:-target}")
 cargo_home=${CARGO_HOME:-$HOME/.cargo}

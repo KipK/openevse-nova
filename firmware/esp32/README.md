@@ -34,6 +34,9 @@ NOVA_LINT=1 firmware/esp32/build.sh <kind> <chip>   # clippy -D warnings for tha
 wall clock; `build.sh` exports `SOURCE_DATE_EPOCH` (the bootloader crate's build time follows it) and remaps
 the home, checkout, target and toolchain paths, so a clean build of one commit is byte-identical anywhere.
 
+Flashing a real board (L3, owner only): on `openevse_wifi_v1` the USB-serial bridge shares GPIO1/3 with the controller's
+RAPI line, so power the controller off or disconnect it while `espflash flash --monitor` runs.
+
 L2 smoke: `L2_CHIP=<esp32s3|esp32> tests/l2/ci-run.sh nova all` (see `tests/l2/README.md`).
 
 ## Console and panics

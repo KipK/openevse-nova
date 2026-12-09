@@ -7,7 +7,7 @@
 //! `rapi: <ms> TX|RX <escaped bytes>` (tests/golden/log2rapi.py reads it).
 
 use core::fmt::Write as _;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
@@ -22,6 +22,11 @@ static INBOUND: Channel<CriticalSectionRawMutex, Inbound, 4> = Channel::new();
 
 /// Core the RAPI task last ran on (read at runtime by the task itself); `u32::MAX` = not started.
 static CORE: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// Set by core 1 once the RAPI UART owns its pins. On the classic ESP32 GPIO1 (the controller's RX)
+/// keeps its IO_MUX default, U0TXD, until `with_tx`, so core 0 waits for this flag before it starts
+/// the radio: a ROM `ets_printf` from the radio blobs must never reach the controller (design D9).
+pub static UART_READY: AtomicBool = AtomicBool::new(false);
 
 fn note_core() {
     CORE.store(esp_hal::system::Cpu::current() as u32, Ordering::Relaxed);
