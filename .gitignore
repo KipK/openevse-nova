@@ -4,3 +4,4 @@ __pycache__/
 .pytest_cache/
 api/.venv/
 /target-verify
+plans/

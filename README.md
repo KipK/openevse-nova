@@ -60,7 +60,6 @@ The controller and its firmware are used unchanged, and they keep the last word 
 | `spikes/` | Throwaway firmwares used to choose the runtime (`fw-nostd`: esp-hal + Embassy; `fw-std`: ESP-IDF). Removed once the choice is made |
 | `partitions/` | Upstream partition tables, unchanged |
 | `openspec/` | Specifications and change proposals ([OpenSpec](https://github.com/Fission-AI/OpenSpec)): the source of truth for what is built |
-| `plans/` | Milestone plan (in French) |
 
 ## Building and testing
 
@@ -107,7 +106,7 @@ Every behaviour claim in this project states how it was checked:
 ## Roadmap to v1
 
 Ticked items are done and verified at least on host tests (L1); details live in
-`openspec/changes/` and `plans/`.
+`openspec/changes/`.
 
 **M0: foundations**
 - [x] RAPI codec, golden frames from the controller source, test relay
