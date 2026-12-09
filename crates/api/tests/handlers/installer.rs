@@ -2,13 +2,14 @@
 //! applier"), L1. [`Rig`] plays the firmware glue: the router and a real installer session, the
 //! real `config` manager and its flash-writer loop over an in-memory flash, the submit task with
 //! its channel to the charger loop, and the charger loop itself (a real `Charger` behind the
-//! fake controller). "Stalled" means the test does not run the charger loop until it chooses to.
+//! fake controller). "Stalled" means the test does not run the charger loop until it chooses to;
+//! a "lost" doorbell is removed from the channel unread.
 use std::collections::{BTreeMap, VecDeque};
 
 use api::error::ApiError;
 use api::installer::{
-    apply_to_charger, render_limits, render_put_limits, Applier, PutPoll, Submission,
-    APPLY_TIMEOUT_MS,
+    apply_to_charger, render_limits, render_put_limits, Applier, Doorbell, LimitsView, PutPoll,
+    APPLY_TIMEOUT_MS, KEPT_PUTS, RESUBMIT_MS,
 };
 use api::installer_auth::{InstallerAuth, LoginStep};
 use api::pin::PinHasher;
@@ -50,7 +51,9 @@ pub struct Rig {
     /// Flash contents by record key.
     pub flash: BTreeMap<u8, Vec<u8>>,
     /// The channel from the submit task to the charger loop.
-    pub channel: VecDeque<Submission>,
+    pub channel: VecDeque<Doorbell>,
+    /// The flash operation in flight, between `flash_start` and `flash_end`.
+    pub in_flash: Option<Op>,
     /// Every installer maximum the charger loop applied, in order.
     pub applied: Vec<u32>,
     /// Commissioning applies: (max carried, permanent limit right after).
@@ -61,6 +64,14 @@ pub struct Rig {
     pub system_results: Vec<Result<(), ApiError>>,
     /// The staged PUT whose verdict has not come yet, with its value.
     pub writing: Option<(InstallerTicket, u32)>,
+    /// Model of the applier's generations: bumped by every accepted PUT verdict.
+    pub gen: u32,
+    /// The generation each PUT's verdict accepted (`None`: refused or no verdict yet).
+    pub ticket_gens: Vec<(InstallerTicket, Option<u32>)>,
+    /// Every generation the charger loop applied.
+    pub applied_gens: Vec<u32>,
+    /// PUTs staged so far.
+    pub stages: usize,
     session: Option<Vec<u8>>,
 }
 
@@ -84,6 +95,11 @@ impl Rig {
                 record(&Record::System(system.clone())),
             );
         }
+        Rig::boot(flash)
+    }
+
+    /// Nova boots from `flash`.
+    pub fn boot(flash: BTreeMap<u8, Vec<u8>>) -> Rig {
         let entries: Vec<(RecordKey, &[u8])> = flash
             .iter()
             .map(|(k, v)| (RecordKey::from_u8(*k).expect("a key"), v.as_slice()))
@@ -99,11 +115,16 @@ impl Rig {
             config,
             flash,
             channel: VecDeque::new(),
+            in_flash: None,
             applied: Vec::new(),
             commissionings: Vec::new(),
             verdicts: Vec::new(),
             system_results: Vec::new(),
             writing: None,
+            gen: 0,
+            ticket_gens: Vec::new(),
+            applied_gens: Vec::new(),
+            stages: 0,
             session: None,
         }
     }
@@ -184,6 +205,8 @@ impl Rig {
         let now = self.now();
         let ticket = self.applier.stage(&mut self.config, now, installer)?;
         self.writing = Some((ticket, max_ma));
+        self.ticket_gens.push((ticket, None));
+        self.stages += 1;
         Ok(ticket)
     }
 
@@ -199,9 +222,9 @@ impl Rig {
         }
     }
 
-    /// Hands a completion to the applier. For a PUT's verdict, checks that a decrease (below
-    /// the value accepted now) is never lost to a failed write, and that a refusal changes
-    /// nothing.
+    /// Hands a completion to the applier. For a PUT's verdict, checks that it is the only one
+    /// for its ticket, that a decrease (below the value accepted now) is never lost to a failed
+    /// write (a factory reset drops queued jobs by design), and that a refusal changes nothing.
     fn deliver(&mut self, completion: Completion) {
         let now = self.now();
         let before = self.applier.accepted_max_ma();
@@ -221,35 +244,29 @@ impl Rig {
             let (staged, max_ma) = self.writing.take().expect("a staged PUT");
             assert_eq!(ticket, staged, "one verdict per staged PUT");
             let after = self.applier.accepted_max_ma();
-            if max_ma < before {
+            if max_ma < before && !self.config.is_resetting() {
                 assert_eq!(after, max_ma, "a decrease was lost: {completion:?}");
             }
             if matches!(completion, Completion::InstallerRefused { .. }) {
                 assert_eq!(after, before, "a refused write changed the accepted value");
+            } else {
+                self.gen = self.gen.wrapping_add(1);
+                let entry = self.ticket_gens.iter_mut().find(|(t, _)| *t == ticket);
+                entry.expect("a staged ticket").1 = Some(self.gen);
             }
             self.verdicts.push(completion);
         }
     }
 
-    /// One turn of the flash writer; the operation succeeds or fails on flash. False when
-    /// nothing was due.
-    pub fn flash(&mut self, ok: bool) -> bool {
-        let now = self.now();
-        match self.config.poll_write(now) {
+    /// The flash writer starts its next step, if one is due and none is in flight. A report is
+    /// delivered at once. False when nothing happened.
+    pub fn flash_start(&mut self) -> bool {
+        if self.in_flash.is_some() {
+            return false;
+        }
+        match self.config.poll_write(self.now()) {
             Some(Step::Run(op)) => {
-                if ok {
-                    match &op {
-                        Op::Write { key, bytes } => {
-                            self.flash.insert(*key as u8, bytes.to_vec());
-                        }
-                        Op::Erase { key } => {
-                            self.flash.remove(&(*key as u8));
-                        }
-                    }
-                }
-                if let Some(c) = self.config.done(now, op.key(), ok) {
-                    self.deliver(c);
-                }
+                self.in_flash = Some(op);
                 true
             }
             Some(Step::Report(c)) => {
@@ -258,6 +275,33 @@ impl Rig {
             }
             None => false,
         }
+    }
+
+    /// The operation in flight succeeds or fails on flash. False when none is in flight.
+    pub fn flash_end(&mut self, ok: bool) -> bool {
+        let Some(op) = self.in_flash.take() else {
+            return false;
+        };
+        if ok {
+            match &op {
+                Op::Write { key, bytes } => {
+                    self.flash.insert(*key as u8, bytes.to_vec());
+                }
+                Op::Erase { key } => {
+                    self.flash.remove(&(*key as u8));
+                }
+            }
+        }
+        if let Some(c) = self.config.done(self.now(), op.key(), ok) {
+            self.deliver(c);
+        }
+        true
+    }
+
+    /// One whole turn of the flash writer. False when nothing was due.
+    pub fn flash(&mut self, ok: bool) -> bool {
+        let started = self.flash_start();
+        self.flash_end(ok) || started
     }
 
     /// Runs the flash writer until nothing is due now.
@@ -270,25 +314,22 @@ impl Rig {
         panic!("the flash writer never settled");
     }
 
-    /// The submit task: what `poll_submit` hands out goes into the channel, at most one
-    /// submission in flight.
+    /// The submit task: a doorbell `poll_submit` rings goes into the channel.
     pub fn submit(&mut self) {
-        if let Some(s) = self.applier.poll_submit() {
-            self.channel.push_back(s);
+        if let Some(d) = self.applier.poll_submit(self.now()) {
+            self.channel.push_back(d);
         }
-        assert!(
-            self.channel.len() <= 1 && self.applier.poll_submit().is_none(),
-            "more than one submission in flight"
-        );
     }
 
-    /// The charger loop takes one message. `None` when the channel is empty. Checks that only
+    /// The charger loop takes one doorbell. `None` when the channel is empty. Checks that only
     /// the latest accepted value is applied, that no value runs above the stored one (so an
-    /// increase runs only once stored), and records what a commissioning sets.
+    /// increase runs only once stored; not checked while a factory reset erases), and records
+    /// what a commissioning sets.
     pub fn core_run(&mut self) -> Option<bool> {
-        let s = self.channel.pop_front()?;
+        let d = self.channel.pop_front()?;
         let latest = self.applier.accepted_max_ma();
         let stored = self.stored_installer();
+        let resetting = self.config.is_resetting();
         let Rig {
             applier,
             h,
@@ -296,11 +337,11 @@ impl Rig {
             commissionings,
             ..
         } = self;
-        Some(applier.run(&s, |s| {
+        let ran = applier.run(d, |s| {
             assert_eq!(s.max_ma(), latest, "a superseded value reached the charger");
             // An increase never runs before it is stored: nothing runs above the flash.
             assert!(
-                stored.is_some_and(|m| s.max_ma() <= m),
+                resetting || stored.is_some_and(|m| s.max_ma() <= m),
                 "{} mA runs above the stored {stored:?}",
                 s.max_ma()
             );
@@ -311,18 +352,53 @@ impl Rig {
                 commissionings.push((s.max_ma(), h.ch.settings().permanent_ma));
             }
             applied.push(s.max_ma());
-        }))
+        });
+        if ran {
+            self.applied_gens.push(self.gen);
+        }
+        Some(ran)
     }
 
-    /// Submit and run until nothing is pending (the charger loop is not stalled).
+    /// Submit and run until nothing is pending (the charger loop is not stalled). A doorbell
+    /// that was lost is rung again after [`RESUBMIT_MS`].
     pub fn apply_all(&mut self) {
-        for _ in 0..10 {
+        for _ in 0..20 {
             self.submit();
             if self.core_run().is_none() {
-                return;
+                if !self.applier.apply_pending() {
+                    return;
+                }
+                self.h.jump(RESUBMIT_MS);
             }
         }
         panic!("the submit path never settled");
+    }
+
+    /// A handler's answer, checked against the model: 200 only if its generation ran, 504 only
+    /// if it did not (or its outcome was dropped after [`KEPT_PUTS`] later PUTs), 503 only for a
+    /// refused write. `stage_no` is `stages` right after its stage.
+    pub fn check_answer(
+        &self,
+        ticket: InstallerTicket,
+        stage_no: usize,
+        result: Result<LimitsView, ApiError>,
+    ) {
+        let gen = self
+            .ticket_gens
+            .iter()
+            .find(|(t, _)| *t == ticket)
+            .and_then(|(_, g)| *g);
+        let ran = gen.is_some_and(|g| self.applied_gens.contains(&g));
+        let evicted = self.stages - stage_no >= KEPT_PUTS;
+        match result {
+            Ok(_) => assert!(ran, "200 for a generation that never ran"),
+            Err(ApiError::StoredApplyPending) => {
+                assert!(gen.is_some() || evicted, "504 for a refused write");
+                assert!(!ran || evicted, "504 for a generation that ran");
+            }
+            Err(ApiError::StorageError) => assert!(gen.is_none(), "503 for an accepted value"),
+            Err(e) => panic!("unexpected answer {e:?}"),
+        }
     }
 
     pub fn running_ma(&self) -> u32 {
@@ -544,13 +620,12 @@ fn scenario_unsaved_decrease_while_an_older_value_is_in_flight() {
     let second = rig.put_limits(&put(16_000)).expect("staged");
     rig.flash_all(false);
     rig.submit();
-    assert_eq!(
-        rig.channel.len(),
-        1,
-        "nothing overtakes the value in flight"
+    assert!(
+        !rig.channel.is_empty(),
+        "doorbells rung while 32000 was pending"
     );
     assert_eq!(rig.poll(second), None);
-    // The loop resumes: the 32000 in flight is dropped, then 16000 runs.
+    // The loop resumes: the first doorbell applies the value accepted now, 16000.
     rig.apply_all();
     let ex = rig.poll(second).expect("applied");
     assert_eq!((ex.status, ex.body), (200, limits_body(16_000, false)));
@@ -659,17 +734,90 @@ fn a_put_during_a_factory_reset_is_busy() {
     assert_eq!(rig.running_ma(), 32_000);
 }
 
-// ---- proptest: two sessions, write failures, retries, stalls, replies ----
+#[test]
+fn a_lost_doorbell_is_rung_again_and_applies_the_latest_value() {
+    let mut rig = Rig::new(Some(32_000), None);
+    let ticket = rig.put_limits(&put(16_000)).expect("staged");
+    rig.flash_all(true);
+    rig.submit();
+    assert_eq!(rig.channel.len(), 1);
+    rig.channel.clear(); // lost on its way to the charger loop
+    rig.submit();
+    assert!(rig.channel.is_empty(), "not rung again before RESUBMIT_MS");
+    rig.h.jump(RESUBMIT_MS);
+    rig.submit();
+    assert_eq!(rig.channel.len(), 1, "rung again");
+    // The loop stalls: rung once more, so two doorbells wait. The second finds nothing to do.
+    rig.h.jump(RESUBMIT_MS);
+    rig.submit();
+    assert_eq!(rig.channel.len(), 2);
+    assert_eq!(rig.core_run(), Some(true));
+    assert_eq!(rig.core_run(), Some(false));
+    assert_eq!(rig.applied, [16_000]);
+    let ex = rig.poll(ticket).expect("done");
+    assert_eq!(ex.body, limits_body(16_000, true));
+}
+
+#[test]
+fn a_handler_whose_value_ran_gets_200_after_a_later_put() {
+    // Code review C1: A's 16000 runs, B stages 20000 before A polls.
+    let mut rig = Rig::new(Some(32_000), None);
+    let a = rig.put_limits(&put(16_000)).expect("staged");
+    rig.flash_all(true);
+    rig.apply_all();
+    let b = rig.put_limits(&put(20_000)).expect("staged");
+    rig.flash_all(true);
+    assert_eq!(rig.poll(a).expect("done").body, limits_body(16_000, true));
+    rig.apply_all();
+    assert_eq!(rig.poll(b).expect("done").body, limits_body(20_000, true));
+}
+
+#[test]
+fn a_handler_superseded_before_its_value_ran_gets_504_at_once() {
+    let mut rig = Rig::new(Some(32_000), None);
+    let a = rig.put_limits(&put(16_000)).expect("staged");
+    rig.flash_all(true);
+    let b = rig.put_limits(&put(20_000)).expect("staged");
+    rig.flash_all(true);
+    // Within A's 1000 ms, and nothing ran: A's value never will.
+    assert_eq!(rig.poll(a).expect("done").body, APPLY_PENDING);
+    rig.apply_all();
+    assert_eq!(rig.applied, [20_000]);
+    assert_eq!(rig.poll(b).expect("done").body, limits_body(20_000, true));
+}
+
+// ---- proptest: two sessions, write failures, retries, stalls, lost doorbells, reset ----
 
 #[derive(Debug, Clone)]
 enum Action {
-    Put { session: usize, max_ma: u32 },
-    Poll { session: usize },
-    Cancel { session: usize },
-    Flash { ok: bool },
-    Advance { ms: u64 },
+    Put {
+        session: usize,
+        max_ma: u32,
+    },
+    Poll {
+        session: usize,
+    },
+    Cancel {
+        session: usize,
+    },
+    /// A whole flash operation.
+    Flash {
+        ok: bool,
+    },
+    /// The flash writer starts an operation; it stays in flight until `FlashEnd`.
+    FlashStart,
+    FlashEnd {
+        ok: bool,
+    },
+    Advance {
+        ms: u64,
+    },
     Submit,
     CoreRun,
+    /// The doorbell at the head of the channel is lost.
+    LoseDoorbell,
+    /// A factory reset starts: queued jobs are refused, the records are erased.
+    FactoryReset,
 }
 
 fn action() -> impl Strategy<Value = Action> {
@@ -680,12 +828,26 @@ fn action() -> impl Strategy<Value = Action> {
         3 => (0..2usize, max).prop_map(|(session, max_ma)| Action::Put { session, max_ma }),
         2 => (0..2usize).prop_map(|session| Action::Poll { session }),
         1 => (0..2usize).prop_map(|session| Action::Cancel { session }),
-        4 => any::<bool>().prop_map(|ok| Action::Flash { ok }),
+        2 => any::<bool>().prop_map(|ok| Action::Flash { ok }),
+        2 => Just(Action::FlashStart),
+        2 => any::<bool>().prop_map(|ok| Action::FlashEnd { ok }),
         2 => prop::sample::select(vec![10u64, 500, RETRY_MS, APPLY_TIMEOUT_MS + 1])
             .prop_map(|ms| Action::Advance { ms }),
         2 => Just(Action::Submit),
         2 => Just(Action::CoreRun),
+        1 => Just(Action::LoseDoorbell),
     ]
+}
+
+/// Actions, with a factory reset inserted at one point in a quarter of the cases.
+fn actions() -> impl Strategy<Value = Vec<Action>> {
+    let reset_at = prop_oneof![3 => Just(None), 1 => (0..60usize).prop_map(Some)];
+    (prop::collection::vec(action(), 1..60), reset_at).prop_map(|(mut actions, at)| {
+        if let Some(at) = at {
+            actions.insert(at.min(actions.len()), Action::FactoryReset);
+        }
+        actions
+    })
 }
 
 /// Once the charger loop has drained: running = latest accepted ≤ stored (equal when saved).
@@ -721,13 +883,28 @@ fn check_converged(rig: &Rig) -> Result<(), TestCaseError> {
             }
         )
     });
-    prop_assert_eq!(commissioned, !rig.commissionings.is_empty());
+    // Exactly one apply sets the user limit: the flag is cleared by it, so later installer
+    // changes never override the user's limit again.
+    prop_assert_eq!(rig.commissionings.len(), usize::from(commissioned));
     Ok(())
+}
+
+/// A waiting PUT handler: its ticket, its value and `stages` right after its stage.
+type Handler = (InstallerTicket, u32, usize);
+
+fn answer(rig: &Rig, handler: Handler, result: Result<LimitsView, ApiError>) {
+    let (ticket, max_ma, stage_no) = handler;
+    let ex = exchange(|b| render_put_limits(result, b));
+    assert_declared("PUT", LIMITS, &ex);
+    rig.check_answer(ticket, stage_no, result);
+    if let Ok(view) = result {
+        assert_eq!(view.max_current_ma, Some(max_ma));
+    }
 }
 
 fn run_actions(initial: Option<u32>, actions: &[Action]) -> Result<(), TestCaseError> {
     let mut rig = Rig::bare(initial, None);
-    let mut handlers: [Option<(InstallerTicket, u32)>; 2] = [None, None];
+    let mut handlers: [Option<Handler>; 2] = [None, None];
     for a in actions {
         match *a {
             Action::Put { session, max_ma } => {
@@ -735,49 +912,59 @@ fn run_actions(initial: Option<u32>, actions: &[Action]) -> Result<(), TestCaseE
                     continue;
                 }
                 let writing = rig.writing.is_some();
+                let resetting = rig.config.is_resetting();
                 match rig.stage(max_ma) {
                     Ok(ticket) => {
-                        prop_assert!(!writing);
-                        handlers[session] = Some((ticket, max_ma));
+                        prop_assert!(!writing && !resetting);
+                        handlers[session] = Some((ticket, max_ma, rig.stages));
                     }
                     Err(e) => {
-                        prop_assert!(writing && e == ApiError::Busy, "{:?}", e);
+                        prop_assert!(e == ApiError::Busy && (writing || resetting), "{:?}", e);
                         let ex = error_exchange(e);
                         assert_declared("PUT", LIMITS, &ex);
                     }
                 }
             }
             Action::Poll { session } => {
-                let Some((ticket, max_ma)) = handlers[session] else {
+                let Some(handler) = handlers[session] else {
                     continue;
                 };
-                let PutPoll::Done(result) = rig.applier.poll_put(ticket, rig.now()) else {
-                    continue;
-                };
-                handlers[session] = None;
-                let ex = exchange(|b| render_put_limits(result, b));
-                assert_declared("PUT", LIMITS, &ex);
-                if let Ok(view) = result {
-                    prop_assert_eq!(view.max_current_ma, Some(max_ma));
-                    prop_assert_eq!(rig.running_ma(), max_ma, "a 200 means it runs");
+                if let PutPoll::Done(result) = rig.applier.poll_put(handler.0, rig.now()) {
+                    handlers[session] = None;
+                    answer(&rig, handler, result);
                 }
             }
             Action::Cancel { session } => handlers[session] = None,
             Action::Flash { ok } => {
                 rig.flash(ok);
             }
+            Action::FlashStart => {
+                rig.flash_start();
+            }
+            Action::FlashEnd { ok } => {
+                rig.flash_end(ok);
+            }
             Action::Advance { ms } => rig.h.jump(ms),
             Action::Submit => rig.submit(),
             Action::CoreRun => {
                 rig.core_run();
             }
+            Action::LoseDoorbell => {
+                rig.channel.pop_front();
+            }
+            Action::FactoryReset => rig.config.factory_reset(rig.now()),
         }
     }
-    // Replies drain: the charger loop runs whatever is pending, nothing else changes.
-    rig.apply_all();
-    check_converged(&rig)?;
-    // The flash recovers: retries and queued writes end, and everything converges on stored.
-    for _ in 0..10 {
+    // Replies drain: the charger loop runs whatever is pending, nothing else changes. Not
+    // during a reset: its erases break "accepted ≤ stored" until the restart.
+    if !rig.config.is_resetting() {
+        rig.apply_all();
+        check_converged(&rig)?;
+    }
+    // The flash recovers: the write in flight succeeds, retries and queued writes end, a
+    // reset runs to its end.
+    rig.flash_end(true);
+    for _ in 0..20 {
         rig.flash_all(true);
         match rig.config.next_deadline_ms() {
             Some(t) if t > rig.now() => rig.h.jump(t - rig.now()),
@@ -785,6 +972,23 @@ fn run_actions(initial: Option<u32>, actions: &[Action]) -> Result<(), TestCaseE
         }
     }
     rig.apply_all();
+    // Every staged ticket got exactly one verdict (`deliver` refuses a second), and every
+    // waiting handler has its answer now, without waiting for its timeout.
+    prop_assert!(rig.writing.is_none(), "a staged PUT got no verdict");
+    for handler in handlers.into_iter().flatten() {
+        match rig.applier.poll_put(handler.0, rig.now()) {
+            PutPoll::Done(result) => answer(&rig, handler, result),
+            PutPoll::Pending => prop_assert!(false, "a handler waits after the drain"),
+        }
+    }
+    if rig.config.is_resetting() {
+        prop_assert!(rig.config.reset_complete(), "the reset never finished");
+        // Nova restarts from the erased flash: a fresh unit.
+        let rig = Rig::boot(rig.flash.clone());
+        prop_assert_eq!(rig.stored_installer(), None);
+        check_converged(&rig)?;
+        return Ok(());
+    }
     check_converged(&rig)?;
     prop_assert!(!rig.config.warnings().installer_not_saved);
     prop_assert_eq!(rig.stored_installer().unwrap_or(0), rig.running_ma());
@@ -797,7 +1001,7 @@ proptest! {
     #[test]
     fn installer_puts_converge_on_the_latest_accepted_value(
         initial in prop_oneof![Just(None), (6..=40u32).prop_map(|a| Some(a * 1000))],
-        actions in prop::collection::vec(action(), 1..60),
+        actions in actions(),
     ) {
         run_actions(initial, &actions)?;
     }
@@ -808,7 +1012,7 @@ proptest! {
 fn review_cases_through_the_proptest_oracle() {
     use Action::*;
     let put = |session, max_ma| Put { session, max_ma };
-    let cases: [(Option<u32>, Vec<Action>); 4] = [
+    let mut cases: Vec<(Option<u32>, Vec<Action>)> = vec![
         // A: PUT 16000 fails (unsaved decrease), PUT 20000 stored while the retry is due.
         (
             Some(32_000),
@@ -821,7 +1025,7 @@ fn review_cases_through_the_proptest_oracle() {
                 Flash { ok: true },
             ],
         ),
-        // B: 32000 in flight on a stalled loop, 16000 fails (unsaved decrease).
+        // B: 32000 waits for a stalled loop, 16000 fails (unsaved decrease).
         (
             Some(20_000),
             vec![
@@ -872,7 +1076,43 @@ fn review_cases_through_the_proptest_oracle() {
                 CoreRun,
             ],
         ),
+        // A lost doorbell while a decrease waits.
+        (
+            Some(32_000),
+            vec![
+                put(0, 16_000),
+                Flash { ok: true },
+                Submit,
+                LoseDoorbell,
+                Submit,
+            ],
+        ),
+        // A factory reset drops a queued PUT: its handler gets 503, the unit restarts fresh.
+        (
+            Some(32_000),
+            vec![
+                put(0, 16_000),
+                FactoryReset,
+                Flash { ok: true },
+                Poll { session: 0 },
+            ],
+        ),
     ];
+    // A with the retry in flight when the PUT is staged, the retry succeeding or failing.
+    for ok in [true, false] {
+        cases.push((
+            Some(32_000),
+            vec![
+                put(0, 16_000),
+                Flash { ok: false },
+                Advance { ms: RETRY_MS },
+                FlashStart,
+                put(1, 20_000),
+                FlashEnd { ok },
+                Flash { ok: true },
+            ],
+        ));
+    }
     for (initial, actions) in cases {
         run_actions(initial, &actions).unwrap_or_else(|e| panic!("{actions:?}: {e}"));
     }

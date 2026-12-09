@@ -42,6 +42,8 @@ fn put_system(rig: &mut Rig, body: &str, flash_ok: bool, debug: &mut Vec<String>
         };
         let update = gated.open(authorized)?;
         debug.push(format!("{update:?}"));
+        // As the glue must: a result left by an abandoned PUT is not this one's.
+        rig.system_results.clear();
         stage_system(&mut rig.config, update)
     });
     let result = staged.and_then(|()| {
