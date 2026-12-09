@@ -15,6 +15,8 @@ mod mdns;
 mod mqtt;
 mod net;
 mod ota;
+#[cfg(feature = "pin-bench")]
+mod pin_bench;
 mod rapi_link;
 mod stack;
 #[cfg(feature = "tls")]
@@ -56,7 +58,17 @@ async fn main(spawner: Spawner) -> ! {
     heap::init();
 
     // Console log UART (never the RAPI UART on the classic ESP32 board).
-    #[cfg(feature = "esp32")]
+    // `pin-bench` on the classic chip logs on UART0 (GPIO1) because esp-emu only maps UART0 to
+    // its console; the RAPI pins move to GPIO17/18 below. L2 bench image only, not the board map.
+    #[cfg(all(feature = "esp32", feature = "pin-bench"))]
+    let log_tx = UartTx::new(
+        peripherals.UART0,
+        esp_hal::uart::Config::default().with_baudrate(board::LOG_BAUD),
+    )
+    .expect("log uart config")
+    .with_tx(peripherals.GPIO1)
+    .into_async();
+    #[cfg(all(feature = "esp32", not(feature = "pin-bench")))]
     let log_tx = UartTx::new(
         peripherals.UART2,
         esp_hal::uart::Config::default().with_baudrate(board::LOG_BAUD),
@@ -85,6 +97,13 @@ async fn main(spawner: Spawner) -> ! {
     esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
     heap::log("rtos-started");
 
+    // Task 4.2: time the PIN verifier before anything else runs, then let the log drain flush.
+    #[cfg(feature = "pin-bench")]
+    {
+        pin_bench::run_all();
+        embassy_time::Timer::after(embassy_time::Duration::from_millis(500)).await;
+    }
+
     // Dual-core layout (D6): the RAPI link runs on core 1 with its own executor so a TLS
     // handshake or a Wi-Fi reconnect on core 0 cannot delay it. The UART is created on core 1 so
     // its interrupt is enabled there (esp-hal enables interrupts on the core that calls `into_async`).
@@ -95,8 +114,10 @@ async fn main(spawner: Spawner) -> ! {
         peripherals.CPU_CTRL,
         peripherals.FROM_CPU_INTR1,
     );
-    #[cfg(feature = "esp32")]
+    #[cfg(all(feature = "esp32", not(feature = "pin-bench")))]
     let (rapi_tx_pin, rapi_rx_pin) = (peripherals.GPIO1, peripherals.GPIO3);
+    #[cfg(all(feature = "esp32", feature = "pin-bench"))]
+    let (rapi_tx_pin, rapi_rx_pin) = (peripherals.GPIO17, peripherals.GPIO18);
     #[cfg(feature = "esp32s3")]
     let (rapi_tx_pin, rapi_rx_pin) = (peripherals.GPIO17, peripherals.GPIO18);
     esp_rtos::start_second_core(cpu_ctrl, intr1, core1_stack, move || {

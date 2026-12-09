@@ -4,6 +4,8 @@ esp-hal 1.2 + esp-rtos (Embassy) + esp-radio, with the D6 feature list. See `Car
 exact pins and `../TOOLCHAIN.md` for the toolchain. Features: `esp32` (default, hardware),
 `esp32s3` (L2 emulator), `tls` (default on).
 
+Feature `pin-bench` (off by default, not in any normal build): times `api::pin::PinVerifier` at boot (m1-api-v1 task 4.2) and logs `PINBENCH` lines. Build `./build.sh esp32s3 tls --features pin-bench`, run `esp-emu --chip esp32s3 --firmware dist/fw-nostd-esp32s3-tls.merged.bin --exit-on 'PINBENCH done'`. On the classic chip the bench image logs on UART0 and moves RAPI to GPIO17/18 (esp-emu only maps UART0), so it is an L2 image, not the board pin map. `./build.sh esp32s3 notls` does not build at HEAD (`http.rs` uses `tls` unconditionally); use `tls`.
+
 ```sh
 source ~/.cargo/env && . ~/export-esp.sh
 cargo build --release                                                  # classic ESP32
