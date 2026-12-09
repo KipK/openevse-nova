@@ -344,7 +344,7 @@ Stays L3: classic ESP32 boot and every RAM figure, AP join with its password, wa
 - **Factory reset on a disabled controller:** accepted. A faulted controller is still refused.
 
 ## Open Questions
-- **Q1a (owner).** With the default `openevse`, is a warning plus a change offered after the claim enough (no forced change)? Recommended: yes (D10 rule).
-- **Q1b (owner).** While the default AP password is in force on a claimed unit, should user-level commands over the AP require an installer session? Recommended: no for M1 (upstream parity; it adds a per-interface rule to the router); revisit with the LCD claim code (M4).
-- **Q3a (owner).** Accept the budget rule "no-TLS image ≤ 1,074,560 B", with the UI moved to the FS partition on 4 MB as the first fallback? Recommended: yes (D14).
+- **Q1a (owner).** With the default `openevse`, is a warning plus a change offered after the claim enough (no forced change)? Recommended: yes (D10 rule). **Answer (owner, 2026-12-09): yes.**
+- **Q1b (owner).** While the default AP password is in force on a claimed unit, should user-level commands over the AP require an installer session? Recommended: no for M1 (upstream parity; it adds a per-interface rule to the router); revisit with the LCD claim code (M4). **Answer (owner, 2026-12-09): no.**
+- **Q3a (owner).** Accept the budget rule "no-TLS image ≤ 1,074,560 B", with the UI moved to the FS partition on 4 MB as the first fallback? Recommended: yes (D14). **Answer (owner, 2026-12-09): yes.**
 - Whether esp-emu keeps flash contents across a `--control-tcp` reset, and whether its DHCP server sends option 15 (recorded by tasks 8.1 and 4.2 or 8.2; they change only where a check runs, L2 or L3).
