@@ -238,7 +238,9 @@ fn outdated<T>(v: Option<Value<T>>) -> Option<Value<T>> {
 
 /// The state document of a published snapshot, served at `now_ms`. Ages and `resume_in_ms` run
 /// from `now_ms`. When the snapshot is more than [`SNAPSHOT_MAX_AGE_MS`] old, every measurement
-/// is `stale: true` and the status is `unknown`: the same answer as a link that is down.
+/// is `stale: true` and the status is `unknown`, as for a link that is down; the other fields
+/// (`link`, `requested`, `permitted_ma`, gates) stay as of that last snapshot, and `status:
+/// unknown` overrides them (see the contract).
 pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateDoc {
     let Snapshot {
         state: mut s,

@@ -1847,7 +1847,7 @@ components:
             `unknown` before the first resync, while the link is down or when the state reading
             is too old, or when core 1 has not published a snapshot for over 1000 ms (it stalled; every measurement
             is then `stale: true` too; the other fields, such as `link`, `closed_gates` and `requested`,
-            are as of that last snapshot). `disabled` = controller disabled by someone else.
+            are as of that last snapshot, and `status: unknown` overrides them: a client must not read `link: up` as live then). `disabled` = controller disabled by someone else.
         paused_by:
           type: [string, "null"]
           enum: [external, mode_off, user_pause, gate, min_off_time, resuming, null]
