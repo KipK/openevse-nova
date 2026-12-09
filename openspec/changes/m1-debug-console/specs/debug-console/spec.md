@@ -58,7 +58,7 @@ A read without a cursor, or with a boot identifier other than the current one, S
 - **THEN** the answer starts at the oldest line of the current boot and says the history restarted
 
 ### Requirement: Console readers never slow control
-Writing a line into the console history SHALL never wait for a reader. A reader that is slow, stalled or gone SHALL hold no resource between two reads, and concurrent readers SHALL not change the RAPI polling or heartbeat schedule, also when the control and network tasks share one processor core.
+Writing a line into the console history SHALL never wait for a reader. A reader that is slow, stalled or gone SHALL hold no resource between two reads, and concurrent readers SHALL not change the RAPI polling or heartbeat schedule. When the control and network tasks share one processor core, the control task SHALL run at a higher priority than the network tasks.
 
 #### Scenario: Reader stops reading
 - **WHEN** a client stops reading the console in the middle of a log burst
@@ -194,7 +194,7 @@ Console `$FS`, `$FE`, `$FD` and `$FR` SHALL be refused with reason `fault` while
 - **THEN** each is refused with reason `fault` and no frame from the console is written
 
 ### Requirement: Console resume and disable guards
-A console `$FE` SHALL be refused with reason `too_soon` and the remaining seconds while the charger's minimum off time runs, and with reason `capacity_mismatch` unless the controller's observed current setting is known and at most the current Nova last applied. A console `$FD` SHALL be refused with reason `charging` while a vehicle charges.
+A console `$FE` SHALL be refused with reason `too_soon` and the remaining seconds while the charger's minimum off time runs, and with reason `capacity_mismatch` unless the controller's current setting, read within the last 5 s, is at most both the current Nova last applied and every current cap in force. A console `$FD` SHALL be refused with reason `charging` while a vehicle charges.
 
 #### Scenario: Minimum off time kept
 - **WHEN** the user paused 10 s ago and an installer sends `$FE`
@@ -202,6 +202,14 @@ A console `$FE` SHALL be refused with reason `too_soon` and the remaining second
 
 #### Scenario: Raised current then resume under a pause
 - **WHEN** the charge is paused with 16 A last applied, and an installer sends `$SC 32 V`, then `$FE` 60 s later
+- **THEN** the `$FE` is refused with reason `capacity_mismatch` and the relay stays open
+
+#### Scenario: Installer maximum lowered during a pause
+- **WHEN** Nova applied 32 A, the user pauses, the installer lowers the maximum to 16 A, and 60 s later an installer sends `$FE`
+- **THEN** the `$FE` is refused with reason `capacity_mismatch` and the relay stays open
+
+#### Scenario: Other cap lowered during a pause
+- **WHEN** Nova applied 32 A, the user pauses, another cap (the user's permanent limit; load shedding once it exists) drops to 10 A, and 60 s later an installer sends `$FE`
 - **THEN** the `$FE` is refused with reason `capacity_mismatch` and the relay stays open
 
 #### Scenario: Disable refused while charging
