@@ -330,12 +330,14 @@ fn scanner_refuses_every_other_mention() {
     assert!(check.is_err());
 }
 
-/// Directories never walked: VCS data, virtual envs, other worktrees and Cargo target dirs
-/// (marked by `CACHEDIR.TAG`).
+/// Directories never walked: VCS data, virtual envs, ESP-IDF build trees (`.embuild`), the
+/// unversioned private `.local/`, other worktrees and Cargo target dirs (marked by `CACHEDIR.TAG`).
 fn skipped(dir: &Path) -> bool {
     let name = dir.file_name().unwrap_or_default().to_string_lossy();
-    matches!(name.as_ref(), ".git" | ".venv" | "node_modules")
-        || dir.ends_with(".claude/worktrees")
+    matches!(
+        name.as_ref(),
+        ".git" | ".venv" | "node_modules" | ".embuild" | ".local"
+    ) || dir.ends_with(".claude/worktrees")
         || dir.join("CACHEDIR.TAG").is_file()
 }
 
