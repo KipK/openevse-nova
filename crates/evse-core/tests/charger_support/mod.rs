@@ -194,7 +194,14 @@ impl ChargerHarness {
     /// Nova reboot: a fresh charger with the given settings, same controller and clock.
     pub fn restart_nova(&mut self, settings: UserSettings) {
         let cfg = *self.ch.config();
+        self.restart_nova_with(cfg, settings);
+    }
+
+    /// [`Self::restart_nova`] with the configuration the new run boots with (a factory reset
+    /// erased the installer record, so it differs from the old run's).
+    pub fn restart_nova_with(&mut self, cfg: ChargerConfig, settings: UserSettings) {
         self.ch = Charger::new(cfg, settings);
+        self.installer_max_ma = cfg.installer_max_ma;
         self.mode_off = settings.mode == Mode::Off;
         self.user_permanent_ma = settings.permanent_ma;
         self.temporary = restored_temporary(settings);
