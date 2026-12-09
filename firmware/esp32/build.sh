@@ -60,6 +60,11 @@ export RUSTFLAGS="-C link-arg=-nostartfiles \
  --remap-path-prefix=$root=/nova \
  --remap-path-prefix=$tdir=/target"
 
+# esp-hal's default minimum revision on esp32 is v3.0 (asserted in `esp_hal::init` and written to the
+# image header); first-generation WiFi v1 boards carry v1.0 chips (bench 2026-12-09, task 1.6). Those
+# run single-core (`src/cores.rs`, errata CPU-3.10). esp32 only: on esp32s3 "100" would mean v1.0.
+if [ "$chip" = esp32 ]; then export ESP_HAL_CONFIG_MIN_CHIP_REVISION=100; fi
+
 export NOVA_IMAGE=$kind
 if [ "${NOVA_LINT:-}" = 1 ]; then
   exec cargo clippy --release --no-default-features --features "$features" --target "$target" "$@" -- -D warnings

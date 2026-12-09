@@ -17,6 +17,13 @@ credentials. Only the esp32s3 `test` image joins esp-emu's
 public fixture access point (`myssid`/`mypassword`, until the `nvs` fixture of task 2.5 replaces it); every other
 image, bench esp32 `test` images included, starts the radio without credentials.
 
+Core layout (`src/cores.rs`, spike 2026-12-10): ESP32 chips older than v3.0 have errata CPU-3.10 (a DPORT read
+on one CPU can corrupt a peripheral read on the other), which esp-hal does not work around. On those chips the
+APP CPU is never started and the control turn runs on core 0 in its own esp-rtos thread at the highest priority
+(8 KB stack from the heap); v3.0+ and the ESP32-S3 keep core 1. The boot log says which (`cores: Dual|Single`).
+`build.sh` sets `ESP_HAL_CONFIG_MIN_CHIP_REVISION=100` on esp32 so v1.x boards boot at all. Test images can take
+the single-core path on any chip with `-- --features force-single-core` (implies `test-hooks`).
+
 ## Build
 
 ```sh
