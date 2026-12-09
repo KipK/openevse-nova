@@ -41,6 +41,9 @@ pub struct RamFlash<B> {
     /// When set, every write and erase fails with [`RamFlashError::Injected`] and changes
     /// nothing (a flash I/O error).
     pub fail_writes: bool,
+    /// When set, every write and erase reports success and changes nothing (a flash fault
+    /// only a read-back can see).
+    pub drop_writes: bool,
 }
 
 impl<B: AsRef<[u8]> + AsMut<[u8]>> RamFlash<B> {
@@ -50,6 +53,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> RamFlash<B> {
             bytes,
             stats: FlashStats::default(),
             fail_writes: false,
+            drop_writes: false,
         }
     }
 
@@ -107,10 +111,13 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> NorFlash for RamFlash<B> {
 
     async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
         self.stats.writes += 1;
-        let fail = self.fail_writes;
+        let (fail, drop) = (self.fail_writes, self.drop_writes);
         let target = self.span(offset, bytes.len(), FLASH_WORD)?;
         if fail {
             return Err(RamFlashError::Injected);
+        }
+        if drop {
+            return Ok(());
         }
         for (t, b) in target.iter_mut().zip(bytes) {
             *t &= *b;
@@ -120,12 +127,15 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> NorFlash for RamFlash<B> {
 
     async fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
         self.stats.erases += 1;
-        let fail = self.fail_writes;
+        let (fail, drop) = (self.fail_writes, self.drop_writes);
         let len = to.checked_sub(from).ok_or(RamFlashError::OutOfBounds)?;
         let len = usize::try_from(len).map_err(|_| RamFlashError::OutOfBounds)?;
         let target = self.span(from, len, FLASH_SECTOR)?;
         if fail {
             return Err(RamFlashError::Injected);
+        }
+        if drop {
+            return Ok(());
         }
         target.fill(0xFF);
         Ok(())

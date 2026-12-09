@@ -15,8 +15,9 @@ config = { path = "../config" }
 # and auto-repairs corruption (`src/map.rs` doc). no_std, no alloc with default features off;
 # MIT OR Apache-2.0.
 sequential-storage = { version = "=8.0.2", default-features = false }
-# The async flash traits sequential-storage is written against; already in the firmware tree.
-embedded-storage-async = "0.4"
+# The async flash traits sequential-storage is written against; already in the firmware tree,
+# pinned like there.
+embedded-storage-async = "=0.4.2"
 
 [dev-dependencies]
 proptest = "1"

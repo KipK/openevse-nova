@@ -16,6 +16,8 @@ use sequential_storage::map::{MapConfig, MapStorage};
 
 const SECTORS: usize = 5;
 const LEN: usize = SECTORS * NVS_SECTOR_SIZE;
+/// sequential-storage 8.0.2 item header length, before the item data.
+const HEADER: usize = 8;
 
 type Map = RecordMap<RamFlash<Vec<u8>>>;
 
@@ -222,22 +224,133 @@ fn a_map_without_any_open_page_is_corrupted() {
     assert_eq!(block_on(map.load(|_, _| {})), Err(MapError::Corrupted));
 }
 
-/// sequential-storage skips an item whose data fails its CRC without reporting it: the
-/// previous version of the record becomes visible. Recorded here so a crate bump that changes
-/// it is noticed (design D7 residual).
+/// Where the newest item holding `key` → `value` starts (its header), to damage it.
+fn item_header(map: &mut Map, key: RecordKey, value: &[u8]) -> usize {
+    let mut item = vec![key as u8];
+    item.extend_from_slice(value);
+    let data = map
+        .flash()
+        .bytes()
+        .windows(item.len())
+        .rposition(|w| w == item.as_slice())
+        .unwrap();
+    data - HEADER
+}
+
+/// The check: a damaged item followed by an intact one cannot be a torn write (the crate
+/// writes items in address order), so it is corruption, latched before anything is written.
 #[test]
-fn a_damaged_newest_item_falls_back_to_the_previous_version() {
+fn a_damaged_item_before_an_intact_one_latches_before_any_write() {
+    let mut map = commissioned();
+    let at = item_header(&mut map, RecordKey::Installer, &[0x22; 40]);
+    map.flash().bytes_mut()[at + HEADER + 20] = 0x00;
+    let damaged = bytes(&mut map);
+    let before = stats(&mut map);
+
+    assert_eq!(
+        store(&mut map, RecordKey::User, &[0x10; 30]),
+        Err(MapError::Corrupted)
+    );
+    assert!(map.is_read_only());
+    let after = stats(&mut map);
+    assert_eq!((after.writes, after.erases), (before.writes, before.erases));
+    assert_eq!(bytes(&mut map), damaged);
+    assert_eq!(block_on(map.load(|_, _| {})), Err(MapError::Corrupted));
+}
+
+/// The check: on a closed page every item must be intact, the newest one included. The crate
+/// alone would show the previous installer record, or none.
+#[test]
+fn a_damaged_item_on_a_closed_page_latches_at_boot() {
+    let mut map = commissioned();
+    for i in 0..8u8 {
+        store(&mut map, RecordKey::User, &[i; 512]).unwrap();
+    }
+    let page0_end = &map.flash().bytes()[NVS_SECTOR_SIZE - 4..NVS_SECTOR_SIZE];
+    assert_ne!(page0_end, [0xFF; 4], "page 0 is closed");
+    let at = item_header(&mut map, RecordKey::Installer, &[0x22; 40]);
+    assert!(at < NVS_SECTOR_SIZE, "the installer item is on page 0");
+    map.flash().bytes_mut()[at + HEADER + 39] ^= 0x01;
+    let damaged = bytes(&mut map);
+
+    let mut seen = 0;
+    assert_eq!(
+        block_on(map.load(|_, _| seen += 1)),
+        Err(MapError::Corrupted)
+    );
+    assert_eq!(seen, 0);
+    assert_eq!(stats(&mut map).erases, 0);
+    assert_eq!(bytes(&mut map), damaged);
+}
+
+/// The check: an open page holds erased bytes only.
+#[test]
+fn an_open_page_that_is_not_blank_latches_at_boot() {
+    let mut map = commissioned();
+    map.flash().bytes_mut()[3 * NVS_SECTOR_SIZE + 100] = 0x7F;
+    assert_eq!(block_on(map.load(|_, _| {})), Err(MapError::Corrupted));
+    assert!(map.is_read_only());
+}
+
+/// A torn newest item (a power cut in the middle of its store, never acknowledged) reads as
+/// the previous version, as the crate reads it, and the map stays writable. Bit rot of the
+/// newest item looks the same (design D7 residual).
+#[test]
+fn a_torn_newest_item_reads_as_the_previous_version() {
     let mut map = blank();
     store(&mut map, RecordKey::User, &[0x01; 40]).unwrap();
     store(&mut map, RecordKey::User, &[0x02; 40]).unwrap();
-    let flash = map.flash().bytes_mut();
-    let at = flash
-        .windows(41)
-        .position(|w| w[0] == 1 && w[1..].iter().all(|&b| b == 2))
-        .unwrap();
-    flash[at + 20] = 0x00;
+    let at = item_header(&mut map, RecordKey::User, &[0x02; 40]);
+    map.flash().bytes_mut()[at + HEADER + 20..at + HEADER + 44].fill(0xFF);
     assert_eq!(fetch(&mut map, RecordKey::User), Some(vec![0x01; 40]));
+    let mut seen = Vec::new();
+    block_on(map.load(|k, b| seen.push((k, b.to_vec())))).unwrap();
+    assert_eq!(seen, [(RecordKey::User, vec![0x01; 40])]);
+    store(&mut map, RecordKey::User, &[0x03; 40]).unwrap();
+    assert_eq!(fetch(&mut map, RecordKey::User), Some(vec![0x03; 40]));
     assert!(!map.is_read_only());
+}
+
+/// Design D7 residual, recorded so a fix is noticed: once a store lands after a torn item,
+/// the torn item is no longer at the tail and the next check latches.
+#[test]
+fn residual_a_torn_item_latches_once_a_later_store_follows_it() {
+    let mut map = blank();
+    store(&mut map, RecordKey::User, &[0x01; 40]).unwrap();
+    store(&mut map, RecordKey::User, &[0x02; 40]).unwrap();
+    let at = item_header(&mut map, RecordKey::User, &[0x02; 40]);
+    map.flash().bytes_mut()[at + HEADER + 20..at + HEADER + 44].fill(0xFF);
+    store(&mut map, RecordKey::User, &[0x03; 40]).unwrap();
+    assert_eq!(
+        store(&mut map, RecordKey::User, &[0x04; 40]),
+        Err(MapError::Corrupted)
+    );
+    assert!(map.is_read_only());
+}
+
+/// Every acknowledged store is read back: a flash that reports success without keeping the
+/// bytes gives `ReadBack`, not latched, and the old record still reads.
+#[test]
+fn a_store_the_flash_did_not_keep_is_reported_and_not_latched() {
+    let mut map = commissioned();
+    map.flash().drop_writes = true;
+    assert_eq!(
+        store(&mut map, RecordKey::User, &[0x10; 30]),
+        Err(MapError::ReadBack)
+    );
+    assert_eq!(
+        block_on(map.erase(RecordKey::Installer)),
+        Err(MapError::ReadBack)
+    );
+    assert!(!map.is_read_only());
+    assert_eq!(fetch(&mut map, RecordKey::User), Some(vec![0x11; 30]));
+    assert_eq!(fetch(&mut map, RecordKey::Installer), Some(vec![0x22; 40]));
+
+    map.flash().drop_writes = false;
+    store(&mut map, RecordKey::User, &[0x10; 30]).unwrap();
+    block_on(map.erase(RecordKey::Installer)).unwrap();
+    assert_eq!(fetch(&mut map, RecordKey::User), Some(vec![0x10; 30]));
+    assert_eq!(fetch(&mut map, RecordKey::Installer), None);
 }
 
 #[test]
@@ -272,6 +385,53 @@ fn garbage_collection_keeps_the_newest_records() {
     }
     assert!(stats(&mut map).erases > 20, "pages were recycled");
     assert!(!map.is_read_only());
+}
+
+/// A power cut at any byte of a store (the crate writes an item in address order) never
+/// latches the next boot: the record reads as before or as stored, the others unchanged, and
+/// the map stays writable. Every cut position, for lengths around the word size and the
+/// largest record.
+#[test]
+fn a_power_cut_during_a_store_never_latches_the_next_boot() {
+    for len in [1usize, 2, 3, 4, 5, 188, 511, 512] {
+        let mut map = commissioned();
+        let before = bytes(&mut map);
+        let value = vec![0x5A; len];
+        store(&mut map, RecordKey::User, &value).unwrap();
+        let after = bytes(&mut map);
+        let changed: Vec<usize> = (0..LEN).filter(|&i| before[i] != after[i]).collect();
+        let (first, last) = (changed[0], changed[changed.len() - 1]);
+        for cut in first..=last + 1 {
+            let mut torn = before.clone();
+            torn[first..cut].copy_from_slice(&after[first..cut]);
+            let mut map = map_on(torn);
+            let mut seen = Vec::new();
+            assert_eq!(
+                block_on(map.load(|key, b| seen.push((key, b.to_vec())))),
+                Ok(()),
+                "len {len} cut {cut}"
+            );
+            // Old or new, never anything else; new once every byte is written (the padding
+            // after the data is outside the CRC, so new may show a little earlier).
+            let user = seen.remove(0);
+            assert_eq!(user.0, RecordKey::User);
+            assert!(
+                user.1 == [0x11; 30] || user.1 == value,
+                "len {len} cut {cut}"
+            );
+            if cut > last {
+                assert_eq!(user.1, value);
+            }
+            assert_eq!(
+                seen,
+                [
+                    (RecordKey::Installer, vec![0x22; 40]),
+                    (RecordKey::Credentials, vec![0x44; 70]),
+                ]
+            );
+            assert_eq!(store(&mut map, RecordKey::System, &[0x33; 20]), Ok(()));
+        }
+    }
 }
 
 fn sectors(map: &mut Map) -> Vec<Vec<u8>> {
