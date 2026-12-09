@@ -36,7 +36,7 @@ use core::sync::atomic::Ordering;
 
 use embassy_time::{Duration, Instant, Timer};
 use embedded_storage_async::nor_flash::{
-    ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
+    ErrorType, MultiwriteNorFlash, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
 };
 use esp_hal::peripherals::CPU_CTRL;
 use esp_hal::system::{Cpu, CpuControl, is_running};
@@ -212,3 +212,8 @@ impl NorFlash for ParkedFlash {
         res.map_err(FlashError)
     }
 }
+
+/// esp-storage 0.10.0 `write_nor` programs the words in place (no read-erase-write) and
+/// `FlashStorage` is `MultiwriteNorFlash`: the record map writes a torn item's CRC word again
+/// to mark it erased (nvs-map `RecordMap`, design D7).
+impl MultiwriteNorFlash for ParkedFlash {}

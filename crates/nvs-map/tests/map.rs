@@ -311,21 +311,63 @@ fn a_torn_newest_item_reads_as_the_previous_version() {
     assert!(!map.is_read_only());
 }
 
-/// Design D7 residual, recorded so a fix is noticed: once a store lands after a torn item,
-/// the torn item is no longer at the tail and the next check latches.
+/// The next store first marks the torn item erased (its CRC word set to 0, as the crate's own
+/// `erase_data`), so the items after it do not follow damage: later stores and the next boot
+/// see a sound map. (Before this, the second store after a torn item latched.)
 #[test]
-fn residual_a_torn_item_latches_once_a_later_store_follows_it() {
+fn a_torn_item_is_marked_erased_before_the_next_store() {
     let mut map = blank();
     store(&mut map, RecordKey::User, &[0x01; 40]).unwrap();
     store(&mut map, RecordKey::User, &[0x02; 40]).unwrap();
     let at = item_header(&mut map, RecordKey::User, &[0x02; 40]);
     map.flash().bytes_mut()[at + HEADER + 20..at + HEADER + 44].fill(0xFF);
+    let header = map.flash().bytes()[at..at + HEADER].to_vec();
+    let writes = stats(&mut map).writes;
+
     store(&mut map, RecordKey::User, &[0x03; 40]).unwrap();
+    let now = &map.flash().bytes()[at..at + HEADER];
+    assert_eq!(now[..4], [0; 4], "the CRC word is 0: an erased item");
+    assert_eq!(now[4..], header[4..], "the length is kept");
+    // One neutralizing write (one word), then the crate's item: header, the aligned 40 of its
+    // 41 data bytes (key + value), the last partial word.
+    assert_eq!(stats(&mut map).writes, writes + 1 + 3);
+
+    store(&mut map, RecordKey::User, &[0x04; 40]).unwrap();
+    let mut map = map_on(bytes(&mut map));
+    let mut seen = Vec::new();
+    block_on(map.load(|k, b| seen.push((k, b.to_vec())))).unwrap();
+    assert_eq!(seen, [(RecordKey::User, vec![0x04; 40])]);
+    store(&mut map, RecordKey::User, &[0x05; 40]).unwrap();
+    assert!(!map.is_read_only());
+}
+
+/// The check: a power cut tears one item only. Two damaged items at the tail of the partially
+/// open page cannot be a power cut: latched before anything is written.
+#[test]
+fn two_damaged_items_at_the_tail_latch_before_any_write() {
+    let mut map = blank();
+    store(&mut map, RecordKey::User, &[0x01; 40]).unwrap();
+    store(&mut map, RecordKey::User, &[0x02; 40]).unwrap();
+    store(&mut map, RecordKey::System, &[0x03; 40]).unwrap();
+    for (key, value) in [
+        (RecordKey::User, [0x02; 40]),
+        (RecordKey::System, [0x03; 40]),
+    ] {
+        let at = item_header(&mut map, key, &value);
+        map.flash().bytes_mut()[at + HEADER + 30] = 0x00;
+    }
+    let damaged = bytes(&mut map);
+    let writes = stats(&mut map).writes;
     assert_eq!(
-        store(&mut map, RecordKey::User, &[0x04; 40]),
+        store(&mut map, RecordKey::User, &[0x10; 30]),
         Err(MapError::Corrupted)
     );
-    assert!(map.is_read_only());
+    assert_eq!(stats(&mut map).writes, writes);
+    assert_eq!(bytes(&mut map), damaged);
+    assert_eq!(
+        block_on(map_on(damaged).load(|_, _| {})),
+        Err(MapError::Corrupted)
+    );
 }
 
 /// Every acknowledged store is read back: a flash that reports success without keeping the
@@ -387,50 +429,171 @@ fn garbage_collection_keeps_the_newest_records() {
     assert!(!map.is_read_only());
 }
 
-/// A power cut at any byte of a store (the crate writes an item in address order) never
-/// latches the next boot: the record reads as before or as stored, the others unchanged, and
-/// the map stays writable. Every cut position, for lengths around the word size and the
-/// largest record.
+/// How many bytes a store of `value` under `key` writes on a map holding `image`.
+fn bytes_written(image: &[u8], key: RecordKey, value: &[u8]) -> usize {
+    let mut map = map_on(image.to_vec());
+    map.flash().cut_after = Some(usize::MAX);
+    store(&mut map, key, value).unwrap();
+    usize::MAX - map.flash().cut_after.unwrap()
+}
+
+/// The image a power cut leaves after the first `kept` bytes a store writes.
+fn cut_store(image: &[u8], key: RecordKey, value: &[u8], kept: usize) -> Vec<u8> {
+    let mut map = map_on(image.to_vec());
+    map.flash().cut_after = Some(kept);
+    assert!(store(&mut map, key, value).is_err(), "cut at {kept}");
+    bytes(&mut map)
+}
+
+/// Boot on `image`: the map loads (never latches) and is returned with what it read.
+fn boot(image: Vec<u8>, what: &str) -> (Map, Vec<(RecordKey, Vec<u8>)>) {
+    let mut map = map_on(image);
+    let mut seen = Vec::new();
+    assert_eq!(
+        block_on(map.load(|key, b| seen.push((key, b.to_vec())))),
+        Ok(()),
+        "{what}"
+    );
+    (map, seen)
+}
+
+/// After a cut: further stores all succeed, and after a reboot every record reads as its last
+/// acknowledged value and the map stays writable.
+fn stores_then_reboot(mut map: Map, what: &str) {
+    let len = 300;
+    let later: [(RecordKey, Vec<u8>); 4] = [
+        (RecordKey::User, vec![0x61; 17]),
+        (RecordKey::System, vec![0x33; 20]),
+        (RecordKey::Credentials, vec![0x45; len]),
+        (RecordKey::User, vec![0x62; 5]),
+    ];
+    for (key, value) in &later {
+        assert_eq!(store(&mut map, *key, value), Ok(()), "{what}");
+    }
+    let (mut map, seen) = boot(bytes(&mut map), what);
+    assert_eq!(
+        seen,
+        [
+            (RecordKey::User, vec![0x62; 5]),
+            (RecordKey::Installer, vec![0x22; 40]),
+            (RecordKey::System, vec![0x33; 20]),
+            (RecordKey::Credentials, vec![0x45; len]),
+        ],
+        "{what}"
+    );
+    assert_eq!(
+        store(&mut map, RecordKey::Provisioning, &[7; 9]),
+        Ok(()),
+        "{what}"
+    );
+    assert!(!map.is_read_only(), "{what}");
+}
+
+/// The user record a boot after a cut store reads: the old one or the new one, never anything
+/// else; the other records unchanged.
+fn old_or_new(seen: &[(RecordKey, Vec<u8>)], new: &[u8], what: &str) {
+    let (key, user) = &seen[0];
+    assert_eq!(*key, RecordKey::User, "{what}");
+    assert!(user == &[0x11; 30] || user == new, "{what}");
+    assert_eq!(
+        seen[1..],
+        [
+            (RecordKey::Installer, vec![0x22; 40]),
+            (RecordKey::Credentials, vec![0x44; 70]),
+        ],
+        "{what}"
+    );
+}
+
+/// The check: a cut in a header damages that header's words only. Damaged words reaching
+/// past one header at the tail are not a power cut: latched at boot, nothing written.
 #[test]
-fn a_power_cut_during_a_store_never_latches_the_next_boot() {
+fn damage_longer_than_a_header_at_the_tail_latches() {
+    let mut map = blank();
+    store(&mut map, RecordKey::User, &[0x01; 40]).unwrap();
+    let at = item_header(&mut map, RecordKey::User, &[0x01; 40]);
+    // The free spot after the item: header, then 41 data bytes rounded up to a word.
+    let free = at + HEADER + 44;
+    assert_eq!(map.flash().bytes()[free..free + 16], [0xFF; 16]);
+    map.flash().bytes_mut()[free..free + 16].fill(0x12);
+    let damaged = bytes(&mut map);
+    let mut map = map_on(damaged.clone());
+    assert_eq!(block_on(map.load(|_, _| {})), Err(MapError::Corrupted));
+    assert_eq!(stats(&mut map).writes, 0);
+    assert_eq!(bytes(&mut map), damaged);
+
+    // A cut inside the first word of a header leaves this: not latched, neutralized.
+    let mut torn = damaged;
+    torn[free + 4..free + 16].fill(0xFF);
+    let (mut map, _) = boot(torn, "one header");
+    store(&mut map, RecordKey::User, &[0x02; 40]).unwrap();
+    store(&mut map, RecordKey::User, &[0x03; 40]).unwrap();
+    assert_eq!(fetch(&mut map, RecordKey::User), Some(vec![0x03; 40]));
+}
+
+/// Power cuts are a normal event (design D7): a cut at any byte of a store never latches,
+/// neither at the next boot nor after further stores and another reboot, and every record
+/// reads as its last acknowledged value. Every cut position, for lengths around the word size
+/// and the largest record. (Without the neutralizing of the torn item, the second store after
+/// a cut latched.)
+#[test]
+fn scenario_power_cut_during_a_store_then_more_stores_never_latch() {
+    let base = bytes(&mut commissioned());
     for len in [1usize, 2, 3, 4, 5, 188, 511, 512] {
-        let mut map = commissioned();
-        let before = bytes(&mut map);
         let value = vec![0x5A; len];
-        store(&mut map, RecordKey::User, &value).unwrap();
-        let after = bytes(&mut map);
-        let changed: Vec<usize> = (0..LEN).filter(|&i| before[i] != after[i]).collect();
-        let (first, last) = (changed[0], changed[changed.len() - 1]);
-        for cut in first..=last + 1 {
-            let mut torn = before.clone();
-            torn[first..cut].copy_from_slice(&after[first..cut]);
-            let mut map = map_on(torn);
-            let mut seen = Vec::new();
-            assert_eq!(
-                block_on(map.load(|key, b| seen.push((key, b.to_vec())))),
-                Ok(()),
-                "len {len} cut {cut}"
-            );
-            // Old or new, never anything else; new once every byte is written (the padding
-            // after the data is outside the CRC, so new may show a little earlier).
-            let user = seen.remove(0);
-            assert_eq!(user.0, RecordKey::User);
-            assert!(
-                user.1 == [0x11; 30] || user.1 == value,
-                "len {len} cut {cut}"
-            );
-            if cut > last {
-                assert_eq!(user.1, value);
-            }
-            assert_eq!(
-                seen,
-                [
-                    (RecordKey::Installer, vec![0x22; 40]),
-                    (RecordKey::Credentials, vec![0x44; 70]),
-                ]
-            );
-            assert_eq!(store(&mut map, RecordKey::System, &[0x33; 20]), Ok(()));
+        let total = bytes_written(&base, RecordKey::User, &value);
+        for cut in 0..total {
+            let what = format!("len {len} cut {cut}/{total}");
+            let (map, seen) = boot(cut_store(&base, RecordKey::User, &value, cut), &what);
+            old_or_new(&seen, &value, &what);
+            stores_then_reboot(map, &what);
         }
+    }
+}
+
+/// A cut while the next store neutralizes the torn item (its first write, at most a header) is
+/// as safe: the same torn item, or an erased one, at every byte.
+#[test]
+fn a_power_cut_while_neutralizing_a_torn_item_never_latches() {
+    let base = bytes(&mut commissioned());
+    let next = [0x61u8; 17];
+    for len in [1usize, 4, 5, 188, 512] {
+        let value = vec![0x5A; len];
+        let total = bytes_written(&base, RecordKey::User, &value);
+        for cut in 0..total {
+            let torn = cut_store(&base, RecordKey::User, &value, cut);
+            let total2 = bytes_written(&torn, RecordKey::User, &next);
+            for cut2 in 0..total2.min(HEADER + 4) {
+                let what = format!("len {len} cut {cut}/{total} then {cut2}/{total2}");
+                let image = cut_store(&torn, RecordKey::User, &next, cut2);
+                let (map, seen) = boot(image, &what);
+                if seen[0].1 != next {
+                    old_or_new(&seen, &value, &what);
+                }
+                stores_then_reboot(map, &what);
+            }
+        }
+    }
+}
+
+/// An erased (neutralized) item goes through page closing and garbage collection like any
+/// other: thousands of stores later the newest records read and the map never latches.
+#[test]
+fn a_neutralized_item_goes_through_garbage_collection() {
+    let base = bytes(&mut commissioned());
+    let value = [0x5A; 100];
+    let (mut map, _) = boot(cut_store(&base, RecordKey::User, &value, 60), "cut");
+    let mut last: [Option<Vec<u8>>; 5] = Default::default();
+    for i in 0..1500usize {
+        let key = RecordKey::ALL[i % 5];
+        let value = vec![(i % 251) as u8; 1 + (i * 37) % 512];
+        store(&mut map, key, &value).unwrap();
+        last[i % 5] = Some(value);
+    }
+    assert!(stats(&mut map).erases > 10, "pages were recycled");
+    let (mut map, _) = boot(bytes(&mut map), "after");
+    for (key, value) in RecordKey::ALL.into_iter().zip(&last) {
+        assert_eq!(fetch(&mut map, key).as_ref(), value.as_ref());
     }
 }
 
@@ -460,6 +623,29 @@ proptest! {
             prop_assert_ne!(classify_nvs([sector.as_slice()]), NvsContent::Upstream);
         }
         prop_assert_eq!(classify_nvs(all.iter().map(Vec::as_slice)), NvsContent::Other);
+    }
+
+    /// A real NOR cut inside a header write leaves any subset of its zero bits programmed
+    /// (not a byte prefix): the boot and later stores still never latch.
+    #[test]
+    fn a_header_cut_with_any_bits_programmed_never_latches(
+        mask in prop::array::uniform8(any::<u8>()),
+        len in prop::sample::select(vec![1usize, 5, 188, 512]),
+    ) {
+        let base = bytes(&mut commissioned());
+        let value = vec![0x5A; len];
+        let mut map = map_on(base.clone());
+        store(&mut map, RecordKey::User, &value).unwrap();
+        let after = bytes(&mut map);
+        let at = (0..LEN).find(|&i| base[i] != after[i]).unwrap();
+        let mut torn = base.clone();
+        for (i, m) in mask.iter().enumerate() {
+            torn[at + i] = after[at + i] | m;
+        }
+        let what = format!("len {len} mask {mask:02x?}");
+        let (map, seen) = boot(torn, &what);
+        old_or_new(&seen, &value, &what);
+        stores_then_reboot(map, &what);
     }
 
     /// Whatever the partition holds, the boot read never writes or erases it.

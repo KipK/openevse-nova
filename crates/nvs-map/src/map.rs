@@ -30,15 +30,31 @@
 //! or act on `Corrupted` (a half-erased page; a partially open page whose next page is not
 //! open, wrapping around; two partially open pages; no open page at all). Items: every page
 //! in use is walked the way the crate walks it, with the crate's CRCs. Damage anywhere but
-//! the tail of the partially open page (after its last intact item) is corruption: an open
-//! page that is not blank; a damaged or erased item, or a damaged header, on a closed page or
-//! followed by an intact item; anything but erased bytes after the last item. The one damage
-//! a power cut makes, a torn in-flight item, sits at that tail and reads as the old value.
-//! Bit rot of the newest item at that tail looks the same and also reads as the old value.
-//! Residual: the crate appends the next store after a torn item, so the check after that
-//! store latches (a power cut during a store, then two stores: read-only, and read-only at
-//! the next boot until a USB erase). The narrow repair (mark the torn item erased before the
-//! next store) is an open follow-up, design D7.
+//! the tail of the partially open page is corruption: an open page that is not blank; a
+//! damaged item or header on a closed page or followed by anything the crate can read;
+//! anything but erased bytes after the last item. The one damage a power cut makes is the
+//! torn item of the store it interrupted, at that tail, never acknowledged ([`Torn`]); it
+//! reads as the old value. Bit rot of the newest item at that tail looks the same and also
+//! reads as the old value. Erased items (header CRC 0) are skipped by the crate and admitted
+//! anywhere: this adapter makes them, below.
+//!
+//! # Neutralizing a torn item before the next store
+//! The crate appends the next item after a torn one, which would leave damage before an
+//! intact item. So a store first turns a torn item into an erased one, writing the flash
+//! directly (the crate's cache is `Uncached`, it keeps no item positions):
+//! - cut in the data: the CRC word of the header set to 0, the length kept: what the crate's
+//!   own `ItemHeader::erase_data` writes, one word. A cut in that write leaves a CRC that
+//!   still fails, the same torn item; the next store writes it again;
+//! - cut in the header (its length CRC fails; the crate would skip one word at a time and
+//!   append mid-header): a whole erased header, with the smallest length whose bits can still
+//!   be programmed over what the cut left and that fits the page. The length the cut store
+//!   meant always qualifies (its data was never written). A cut in that write leaves either
+//!   a header the same rule maps to the same length (it only cleared bits of it), or an
+//!   intact header of that length, a data cut above.
+//!
+//! Both need a flash where a word can be programmed again (`MultiwriteNorFlash`). A torn
+//! item made by bit rot of the newest item is neutralized the same way: its previous version
+//! stays visible for good (design D7 residual).
 //!
 //! Every acknowledged store is read back, with writes refused, and compared: a store whose
 //! bytes are not what the next boot will read returns [`MapError::ReadBack`].
@@ -53,7 +69,7 @@ use core::ops::Range;
 
 use config::{Op, RecordBytes, RecordKey, MAX_RECORD_LEN};
 use embedded_storage_async::nor_flash::{
-    ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
+    ErrorType, MultiwriteNorFlash, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
 };
 use sequential_storage::cache::{Cache, Uncached};
 use sequential_storage::map::{MapConfig, MapConfigError, MapStorage};
@@ -72,6 +88,8 @@ const MAX_WORD: usize = 32;
 /// sequential-storage's item header: data CRC (`u32` LE, 0 = erased item), data length
 /// (`u16` LE), CRC of the length (`u16` LE); written before the data (8.0.2 `ItemHeader`).
 const HEADER_LEN: usize = 8;
+/// The data CRC field at the start of the header.
+const CRC_LEN: usize = 4;
 
 /// What a map call reports. Only [`MapError::Corrupted`] changes the map's state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,8 +102,9 @@ pub enum MapError<E> {
     Corrupted,
     /// A flash I/O error. Not latched.
     Flash(E),
-    /// The store went through but reading it back gave other bytes: a flash fault. Not
-    /// latched; the record must be treated as not written.
+    /// A write went through but reading it back gave other bytes (the store, or the
+    /// neutralizing of a torn item before it): a flash fault. Not latched; the record must be
+    /// treated as not written.
     ReadBack,
     /// No room left, even after garbage collection. Not latched.
     Full,
@@ -164,6 +183,24 @@ impl<F: NorFlash> NorFlash for Guard<F> {
     }
 }
 
+/// The item a power cut during a store leaves at the tail of the partially open page (the
+/// crate writes the header, then the data, in address order).
+#[derive(Clone, Copy)]
+enum Torn {
+    /// The cut was in the data: the header is intact, its data CRC fails.
+    Data { at: u32, length: u16 },
+    /// The cut was in the header: its length CRC fails. `data_end`: where the page's items end.
+    Header { at: u32, data_end: u32 },
+}
+
+/// What the check found.
+enum Survey {
+    /// Damage a power cut does not leave: latch.
+    Corrupt,
+    /// Sound, but for at most one torn item.
+    Sound(Option<Torn>),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PageState {
     Open,
@@ -181,7 +218,7 @@ pub struct RecordMap<F: NorFlash> {
     read_only: bool,
 }
 
-impl<F: NorFlash> RecordMap<F> {
+impl<F: MultiwriteNorFlash> RecordMap<F> {
     /// A map over `range` (flash addresses, whole sectors, at least two). Reads nothing.
     pub fn new(flash: F, range: Range<u32>) -> Result<Self, MapConfigError> {
         let config = MapConfig::try_new(range)?;
@@ -293,7 +330,12 @@ impl<F: NorFlash> RecordMap<F> {
         if self.read_only {
             return Err(MapError::ReadOnly);
         }
-        self.check().await?;
+        if let Some(torn) = self.check().await? {
+            self.neutralize(torn).await?;
+            if self.check().await?.is_some() {
+                return Err(MapError::ReadBack);
+            }
+        }
 
         self.map.flash().writable = true;
         let res = self
@@ -312,23 +354,24 @@ impl<F: NorFlash> RecordMap<F> {
         }
     }
 
-    /// The check of the module doc. Reads only; latches on a violation. Flash I/O errors are
-    /// returned, not latched.
-    async fn check(&mut self) -> Result<(), MapError<F::Error>> {
-        if self.sound().await? {
-            Ok(())
-        } else {
-            self.read_only = true;
-            Err(MapError::Corrupted)
+    /// The check of the module doc. Reads only; latches on a violation and returns the torn
+    /// item, if any. Flash I/O errors are returned, not latched.
+    async fn check(&mut self) -> Result<Option<Torn>, MapError<F::Error>> {
+        match self.survey().await? {
+            Survey::Sound(torn) => Ok(torn),
+            Survey::Corrupt => {
+                self.read_only = true;
+                Err(MapError::Corrupted)
+            }
         }
     }
 
-    async fn sound(&mut self) -> Result<bool, MapError<F::Error>> {
+    async fn survey(&mut self) -> Result<Survey, MapError<F::Error>> {
         let range = self.map.flash_range();
         let page_len = F::ERASE_SIZE as u32;
         let pages = (range.end - range.start) / page_len;
         let (mut first, mut prev) = (None, None);
-        let (mut partial, mut open) = (0u32, false);
+        let (mut partial, mut open, mut torn) = (0u32, false, None);
         for page in 0..pages {
             let start = range.start + page * page_len;
             let end = start + page_len;
@@ -342,14 +385,22 @@ impl<F: NorFlash> RecordMap<F> {
                 (false, true) => PageState::HalfErased,
             };
             let content = match state {
-                PageState::HalfErased => false,
-                PageState::Open => self.blank(start, end).await?,
-                PageState::PartialOpen => self.items_sound(start, end, true).await?,
-                PageState::Closed => self.items_sound(start, end, false).await?,
+                PageState::HalfErased => Survey::Corrupt,
+                PageState::Open if self.blank(start, end).await? => Survey::Sound(None),
+                PageState::Open => Survey::Corrupt,
+                PageState::PartialOpen => self.items(start, end).await?,
+                PageState::Closed => match self.items(start, end).await? {
+                    Survey::Sound(None) => Survey::Sound(None),
+                    _ => Survey::Corrupt,
+                },
             };
-            if !content || (prev == Some(PageState::PartialOpen) && state != PageState::Open) {
-                return Ok(false);
+            let Survey::Sound(found) = content else {
+                return Ok(Survey::Corrupt);
+            };
+            if prev == Some(PageState::PartialOpen) && state != PageState::Open {
+                return Ok(Survey::Corrupt);
             }
+            torn = torn.or(found);
             partial += u32::from(state == PageState::PartialOpen);
             open |= state == PageState::Open;
             first.get_or_insert(state);
@@ -357,7 +408,11 @@ impl<F: NorFlash> RecordMap<F> {
         }
         // The last page's next page is the first one.
         let wraps = prev == Some(PageState::PartialOpen) && first != Some(PageState::Open);
-        Ok(!wraps && partial <= 1 && open)
+        Ok(if !wraps && partial <= 1 && open {
+            Survey::Sound(torn)
+        } else {
+            Survey::Corrupt
+        })
     }
 
     async fn marked(&mut self, address: u32) -> Result<bool, MapError<F::Error>> {
@@ -386,22 +441,16 @@ impl<F: NorFlash> RecordMap<F> {
     }
 
     /// Walk the items of the page at `start..end` as sequential-storage does (`ItemHeaderIter`
-    /// and `ItemIter`) and judge any damage found (module doc). `partial`: the page the crate
-    /// writes to, whose tail may hold a torn item.
-    async fn items_sound(
-        &mut self,
-        start: u32,
-        end: u32,
-        partial: bool,
-    ) -> Result<bool, MapError<F::Error>> {
+    /// and `ItemIter`) and judge any damage found (module doc): at most one torn item, last.
+    async fn items(&mut self, start: u32, end: u32) -> Result<Survey, MapError<F::Error>> {
         let word = F::READ_SIZE.max(F::WRITE_SIZE);
         let header_len = HEADER_LEN.next_multiple_of(word);
         let data_end = end - word as u32;
         let mut at = start + word as u32;
-        let mut damaged = false;
+        let mut torn = None;
         let mut raw = [0u8; MAX_WORD];
         let Some(raw) = raw.get_mut(..header_len) else {
-            return Ok(false);
+            return Ok(Survey::Corrupt);
         };
         while at.saturating_add(header_len as u32) <= data_end {
             read(&mut self.map.flash().inner, at, raw).await?;
@@ -409,37 +458,92 @@ impl<F: NorFlash> RecordMap<F> {
                 break;
             }
             let Some(head) = raw.first_chunk::<HEADER_LEN>() else {
-                return Ok(false);
+                return Ok(Survey::Corrupt);
             };
             let header = Header::parse(head);
             let data_len = usize::from(header.length).next_multiple_of(word);
             let next = at.saturating_add((header_len + data_len) as u32);
             if !header.length_intact || next > data_end {
-                // The crate skips one word and reads a header there.
-                damaged = true;
+                // The crate skips one word and reads a header there. A cut in a header damages
+                // the words of that header only.
+                match torn {
+                    None => torn = Some(Torn::Header { at, data_end }),
+                    Some(Torn::Header { at: first, .. }) if at < first + header_len as u32 => {}
+                    Some(_) => return Ok(Survey::Corrupt),
+                }
                 at += word as u32;
                 continue;
             }
-            let intact = match header.crc {
-                // An erased item; this map never writes one (no `MultiwriteNorFlash`).
-                0 => false,
-                crc => {
-                    // Longer than any record: the crate's fetch fails on it too.
-                    let Some(data) = self.buf.get_mut(..data_len) else {
-                        return Ok(false);
-                    };
-                    read(&mut self.map.flash().inner, at + header_len as u32, data).await?;
-                    data.get(..usize::from(header.length))
-                        .is_some_and(|data| item_crc(data) == crc)
-                }
-            };
-            if intact && damaged {
-                return Ok(false);
+            if torn.is_some() {
+                // Something the crate reads after a torn item: not a power cut.
+                return Ok(Survey::Corrupt);
             }
-            damaged |= !intact;
+            // CRC 0: an erased item (a neutralized torn item), skipped by the crate.
+            if header.crc != 0 {
+                // Longer than any record: the crate's fetch fails on it too.
+                let Some(data) = self.buf.get_mut(..data_len) else {
+                    return Ok(Survey::Corrupt);
+                };
+                read(&mut self.map.flash().inner, at + header_len as u32, data).await?;
+                let intact = data
+                    .get(..usize::from(header.length))
+                    .is_some_and(|data| item_crc(data) == header.crc);
+                if !intact {
+                    torn = Some(Torn::Data {
+                        at,
+                        length: header.length,
+                    });
+                }
+            }
             at = next;
         }
-        Ok((partial || !damaged) && self.blank(at, data_end).await?)
+        Ok(if self.blank(at, data_end).await? {
+            Survey::Sound(torn)
+        } else {
+            Survey::Corrupt
+        })
+    }
+
+    /// Turn `torn` into an erased item (module doc). Writes the flash directly; the caller
+    /// checked that the map is writable and checks the result.
+    async fn neutralize(&mut self, torn: Torn) -> Result<(), MapError<F::Error>> {
+        let word = F::READ_SIZE.max(F::WRITE_SIZE);
+        let header_len = HEADER_LEN.next_multiple_of(word);
+        let (at, length, len) = match torn {
+            // Only the words that hold the CRC: the rest of the header is already this.
+            Torn::Data { at, length } => (at, length, CRC_LEN.next_multiple_of(word)),
+            Torn::Header { at, data_end } => {
+                let mut buf = [0u8; MAX_WORD];
+                let now = buf.get_mut(..header_len).ok_or(MapError::Corrupted)?;
+                read(&mut self.map.flash().inner, at, now).await?;
+                let now = buf.first_chunk::<HEADER_LEN>().ok_or(MapError::Corrupted)?;
+                let room = data_end.saturating_sub(at.saturating_add(header_len as u32));
+                let length = (0..=u16::MAX)
+                    .take_while(|&l| usize::from(l).next_multiple_of(word) as u32 <= room)
+                    .find(|&l| {
+                        let target = erased_header(l);
+                        target.iter().zip(now).all(|(t, n)| t & n == *t)
+                    });
+                let Some(length) = length else {
+                    // Not what a cut store leaves (its own length would do).
+                    self.read_only = true;
+                    return Err(MapError::Corrupted);
+                };
+                (at, length, header_len)
+            }
+        };
+        // Programming 0xFF changes nothing: only the header fields are written.
+        let mut raw = [0xFFu8; MAX_WORD];
+        for (r, h) in raw.iter_mut().zip(erased_header(length)) {
+            *r = h;
+        }
+        let bytes = raw.get(..len).ok_or(MapError::Corrupted)?;
+        self.map
+            .flash()
+            .inner
+            .write(at, bytes)
+            .await
+            .map_err(MapError::Flash)
     }
 
     /// Map the crate's result, latching read-only on corruption (design D7).
@@ -493,6 +597,14 @@ impl Header {
             length_intact: length_crc(&[l0, l1]) == u16::from_le_bytes([k0, k1]),
         }
     }
+}
+
+/// The header sequential-storage 8.0.2 writes for an erased item of `length` data bytes
+/// (`ItemHeader::write` with no CRC).
+fn erased_header(length: u16) -> [u8; HEADER_LEN] {
+    let [l0, l1] = length.to_le_bytes();
+    let [k0, k1] = length_crc(&[l0, l1]).to_le_bytes();
+    [0, 0, 0, 0, l0, l1, k0, k1]
 }
 
 /// sequential-storage 8.0.2 `crc16` (CRC-16F/4.2, never 0xFFFF), over the length field.

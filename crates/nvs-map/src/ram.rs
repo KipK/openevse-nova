@@ -1,9 +1,9 @@
 //! An in-RAM NOR flash with the target's geometry ([`FLASH_WORD`], [`FLASH_SECTOR`]): the
 //! backing store of `tools/nova-nvs` images and of the L1 tests. NOR semantics: a write only
-//! clears bits, an erase sets a whole sector to `0xFF`.
+//! clears bits, an erase sets a whole sector to `0xFF`, a word can be written again.
 
 use embedded_storage_async::nor_flash::{
-    ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
+    ErrorType, MultiwriteNorFlash, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
 };
 
 use crate::{FLASH_SECTOR, FLASH_WORD};
@@ -20,7 +20,7 @@ pub struct FlashStats {
 pub enum RamFlashError {
     NotAligned,
     OutOfBounds,
-    /// [`RamFlash::fail_writes`] is set.
+    /// [`RamFlash::fail_writes`] is set, or the [`RamFlash::cut_after`] budget is spent.
     Injected,
 }
 
@@ -44,6 +44,10 @@ pub struct RamFlash<B> {
     /// When set, every write and erase reports success and changes nothing (a flash fault
     /// only a read-back can see).
     pub drop_writes: bool,
+    /// A power cut: when set, writes keep only this many more bytes, in address order; the
+    /// write that runs out, and every later write or erase, fail with
+    /// [`RamFlashError::Injected`] past that point.
+    pub cut_after: Option<usize>,
 }
 
 impl<B: AsRef<[u8]> + AsMut<[u8]>> RamFlash<B> {
@@ -54,6 +58,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> RamFlash<B> {
             stats: FlashStats::default(),
             fail_writes: false,
             drop_writes: false,
+            cut_after: None,
         }
     }
 
@@ -112,6 +117,9 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> NorFlash for RamFlash<B> {
     async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
         self.stats.writes += 1;
         let (fail, drop) = (self.fail_writes, self.drop_writes);
+        let kept = self
+            .cut_after
+            .map_or(bytes.len(), |left| left.min(bytes.len()));
         let target = self.span(offset, bytes.len(), FLASH_WORD)?;
         if fail {
             return Err(RamFlashError::Injected);
@@ -119,19 +127,29 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> NorFlash for RamFlash<B> {
         if drop {
             return Ok(());
         }
-        for (t, b) in target.iter_mut().zip(bytes) {
+        for (t, b) in target.iter_mut().zip(bytes).take(kept) {
             *t &= *b;
+        }
+        if let Some(left) = self.cut_after.as_mut() {
+            *left -= kept;
+        }
+        if kept < bytes.len() {
+            return Err(RamFlashError::Injected);
         }
         Ok(())
     }
 
     async fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
         self.stats.erases += 1;
-        let (fail, drop) = (self.fail_writes, self.drop_writes);
+        let (fail, drop, cut) = (
+            self.fail_writes,
+            self.drop_writes,
+            self.cut_after == Some(0),
+        );
         let len = to.checked_sub(from).ok_or(RamFlashError::OutOfBounds)?;
         let len = usize::try_from(len).map_err(|_| RamFlashError::OutOfBounds)?;
         let target = self.span(from, len, FLASH_SECTOR)?;
-        if fail {
+        if fail || cut {
             return Err(RamFlashError::Injected);
         }
         if drop {
@@ -141,3 +159,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> NorFlash for RamFlash<B> {
         Ok(())
     }
 }
+
+/// A write only clears bits, so writing a word again is sound (the neutralizing of a torn
+/// item, `RecordMap`).
+impl<B: AsRef<[u8]> + AsMut<[u8]>> MultiwriteNorFlash for RamFlash<B> {}
