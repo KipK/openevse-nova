@@ -21,7 +21,7 @@ use embassy_futures::select::{Either3, select3};
 use embassy_time::Instant;
 use esp_hal::{Async, uart::UartTx};
 use evse_core::charger::Charger;
-use log::info;
+use log::{info, warn};
 use static_cell::StaticCell;
 
 use crate::rapi_link::{RxPipe, write_frame};
@@ -70,6 +70,8 @@ struct Turn {
     charger: &'static mut Charger,
     tx: UartTx<'static, Async>,
     next_publish_ms: u64,
+    /// The time the last `handle_tick` was given.
+    ticked_ms: u64,
     #[cfg(feature = "test-hooks")]
     last_tx_ms: Option<u64>,
 }
@@ -114,7 +116,8 @@ impl Turn {
             self.transmit().await;
         }
         self.hold_local_resume();
-        self.charger.handle_tick(now_ms());
+        self.ticked_ms = now_ms();
+        self.charger.handle_tick(self.ticked_ms);
         self.transmit().await;
     }
 
@@ -201,9 +204,13 @@ pub async fn control_task(
         charger,
         tx,
         next_publish_ms: 0,
+        ticked_ms: 0,
         #[cfg(feature = "test-hooks")]
         last_tx_ms: None,
     };
+    // A due deadline already seen by one zero-wait turn (see step 10).
+    let mut zero_wait: Option<u64> = None;
+    let mut warned_stuck: Option<u64> = None;
     let mut rx_buf = [0u8; RX_CHUNK];
     // Bytes the wait below already took from the pipe.
     let mut rx_len = 0usize;
@@ -229,15 +236,25 @@ pub async fn control_task(
         CORE1_ALIVE.fetch_add(1, Ordering::Release);
 
         // 10. Wait for bytes, a deadline or a core-0 wake. A deadline already due loops after a
-        // yield, so `uart_rx` (same executor) is never starved.
-        let deadline = turn
-            .charger
-            .next_deadline_ms()
+        // yield, so `uart_rx` (same executor) is never starved. One that a whole turn's tick did
+        // not consume (seen twice, the tick at or after it) is a link fault: it is left to the
+        // publish period instead of spinning the core.
+        let link_deadline = turn.charger.next_deadline_ms();
+        let stuck = link_deadline.filter(|&d| zero_wait == Some(d) && d <= turn.ticked_ms);
+        if let Some(d) = stuck
+            && warned_stuck.replace(d) != Some(d)
+        {
+            warn!("control: link deadline {} ms not consumed by the tick", d);
+        }
+        let deadline = link_deadline
+            .filter(|_| stuck.is_none())
             .map_or(turn.next_publish_ms, |d| d.min(turn.next_publish_ms));
         if deadline <= now_ms() {
+            zero_wait = link_deadline;
             embassy_futures::yield_now().await;
             continue;
         }
+        zero_wait = stuck;
         if let Either3::First(n) =
             select3(rx.read(&mut rx_buf), until(deadline), CORE1_WAKE.wait()).await
         {

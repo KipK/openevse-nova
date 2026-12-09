@@ -123,13 +123,16 @@ async fn main(spawner: Spawner) -> ! {
     // SEAM (task 2.4 replaces it): no flash owner yet, so boot from an empty store, i.e. a fresh
     // unit: installer maximum unset, so the gate "installer configuration invalid" keeps charging
     // paused, which is the intended fresh-unit behaviour. 2.4 loads the `nvs` records here instead.
-    let device_id = match esp_hal::efuse::base_mac_address().as_bytes() {
-        [.., a, b, c] => [*a, *b, *c],
-        _ => [0; 3],
-    };
-    let boot_config = config::ConfigManager::load(&[], device_id);
     // The `Charger` and the installer `Applier` from that one state (design D2), before core 1.
-    let charger = control::build(&boot_config);
+    // Scoped so the `ConfigManager` is not kept in `main`'s future.
+    let charger = {
+        let device_id = match esp_hal::efuse::base_mac_address().as_bytes() {
+            [.., a, b, c] => [*a, *b, *c],
+            _ => [0; 3],
+        };
+        let boot_config = config::ConfigManager::load(&[], device_id);
+        control::build(&boot_config)
+    };
 
     // Dual-core layout (design D2): the control turn runs on core 1 with its own executor so a
     // Wi-Fi reconnect on core 0 cannot delay it. The UART is created on core 1 so its interrupt is

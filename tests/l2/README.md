@@ -73,11 +73,15 @@ the link on core 1 (change `m1-firmware-integration`, task 3.1), so "decoded" me
 `Status(...)` other than the boot-time `Unknown`, and three checks read Nova's commands from the relay's frame
 log (`forwarded` and `answered` ESP→EVSE lines): `test_scenario_cold_boot_resync_order` (`$GV $GY ($SY) $SV $GE
 $GC $GS`, then the target first), `test_scenario_controller_reboot_target_resent_before_gv` (relay `reboot`: the
-target in force, plus the comms-loss `$SC 6 V` after a pause, then `$GV`; no `$SY <i> <a>` again) and
-`test_scenario_boot_lock_released_only_after_a_current_generation_target` (every `$SB` after the resync's `$GS`
-and a `$SC n V` of its own generation; no `rx pipe full` in the whole run). Until the `nvs` records load
-(task 2.4) the image boots as a fresh unit with no installer maximum, so its target is a pause and it never
-sends `$SB`: the `$SB` rule is checked, but only in that negative form.
+target in force, plus the comms-loss `$SC 6 V` after a pause, then `$GV`; a poll already on the wire is allowed
+only if Nova's console logged it before the `$AB`, no host-time bound; no `$SY <i> <a>` again) and
+`test_scenario_boot_lock_released_only_after_a_current_generation_target` (no `$SB` at all without a `$FE` in
+the log; every `$SB` after the resync's `$GS`, with no `$FS` as the last run state since it and the run current
+`$SC n V` as the last target frame before it, so the comms-loss `$SC 6 V` after a pause does not count; no RX
+loss, i.e. no `dropping to the next line end`, and no `not consumed by the tick` in the whole run). The boot-lock
+check needs one synced generation with a target, so it also runs alone. Until the `nvs` records load (task 2.4)
+the image boots as a fresh unit with no installer maximum, so its target is a pause and it never sends `$SB`:
+the `$SB` rule is checked, but only in that negative form.
 `esp-emu --control-tcp <host:port>` answers `read-region <offset> <length> <file>`: it dumps flash bytes, checked
 against a `build.sh --nvs` image (design `m1-firmware-integration`, Open Questions).
 

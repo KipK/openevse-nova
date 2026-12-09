@@ -20,6 +20,8 @@ use embassy_sync::signal::Signal;
 use evse_core::charger::Event;
 
 /// The command reply slots and the factory-reset latch (both cores; its own critical sections).
+/// Named as in design D3; the slot count is the `const api::queue::SLOTS`, imported elsewhere as
+/// `SLOT_COUNT` to keep the two apart.
 pub static SLOTS: Slots = Slots::new();
 
 /// Queued user commands, 0 -> 1. A failed `try_send` drops the `Pending` (503 `busy`).
@@ -67,7 +69,9 @@ pub static EVENTS: Channel<CS, Event, 16> = Channel::new();
 /// Completed control turns (wraps). Read by the supervisor (watchdog feed) and the flash owner.
 pub static CORE1_ALIVE: AtomicU32 = AtomicU32::new(0);
 
-/// Worst-case figures of the control turn for `GET /debug/stats` (route: task 5.2).
+/// Worst-case figures of the control turn for `GET /debug/stats` (route: task 5.2). The worst
+/// RAPI round trip of the D3 table is deferred to 5.2 with its route (it needs the link's view of
+/// which reply answers which frame).
 #[cfg(feature = "test-hooks")]
 pub mod control_stats {
     use core::sync::atomic::AtomicU32;

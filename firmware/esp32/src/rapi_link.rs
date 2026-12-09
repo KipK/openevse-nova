@@ -14,11 +14,13 @@ use esp_hal::{
     uart::{UartRx, UartTx},
 };
 use log::{info, warn};
+use rapi::RxGate;
 
 /// UART RX bytes for the control task. Both ends run on core 1's executor, hence no lock.
 /// 256 B is more than two seconds of controller replies at the link's poll rate; when the control
-/// turn is stalled past that, the newest bytes are dropped and the link retries (checksum or
-/// reply timeout), as for bytes lost on the wire.
+/// turn is stalled past that, the newest bytes are dropped and the link retries (reply timeout),
+/// as for bytes lost on the wire. An `RxGate` closes the line a loss cut, so its head is never
+/// joined to the tail of a later line.
 pub type RxPipe = Pipe<NoopRawMutex, 256>;
 
 /// Set by core 1 once the RAPI UART owns its pins. On the classic ESP32 GPIO1 (the controller's RX)
@@ -63,17 +65,21 @@ async fn read_chunk(
     rx.read_async(buf).await
 }
 
-/// Push `bytes` without waiting; returns how many did not fit. `try_write` stops at the end of the
-/// ring buffer, so one call may take only part of `bytes` with room left (a byte was lost that way at
-/// L2 before this loop).
-fn push_all(pipe: &RxPipe, mut bytes: &[u8]) -> usize {
+/// Push what fits without waiting; returns how many bytes were taken. `try_write` stops at the end
+/// of the ring buffer, so one call may take only part of `bytes` with room left (a byte was lost
+/// that way at L2 before this loop).
+fn push_some(pipe: &RxPipe, mut bytes: &[u8]) -> usize {
+    let mut taken = 0;
     while !bytes.is_empty() {
         match pipe.try_write(bytes) {
-            Ok(n) => bytes = bytes.get(n..).unwrap_or(&[]),
+            Ok(n) => {
+                taken += n;
+                bytes = bytes.get(n..).unwrap_or(&[]);
+            }
             Err(_) => break,
         }
     }
-    bytes.len()
+    taken
 }
 
 /// `uart_rx` (core 1): UART RX -> `pipe`, never blocking on a slow control turn.
@@ -82,7 +88,8 @@ pub async fn uart_rx_task(mut rx: UartRx<'static, Async>, pipe: &'static RxPipe)
     let mut chunk = [0u8; 32];
     // Raw bytes of the current wire line (including junk the link drops), for the log only.
     let mut raw: heapless::Vec<u8, RAW_LINE_CAP> = heapless::Vec::new();
-    let mut dropped: u32 = 0;
+    // A loss (pipe full, UART error) closes the line it cut: see `rapi::RxGate`.
+    let mut gate = RxGate::new();
 
     loop {
         // Idle flush so a partial line (boot junk without CR) is still logged. (On the emulator
@@ -102,16 +109,21 @@ pub async fn uart_rx_task(mut rx: UartRx<'static, Async>, pipe: &'static RxPipe)
         let n = match read {
             Ok(n) => n,
             Err(e) => {
-                warn!("rapi: uart rx error: {:?}", e);
+                if gate.cut() {
+                    warn!("rapi: uart rx error {:?}, dropping to the next line end", e);
+                }
                 continue;
             }
         };
         let bytes = chunk.get(..n).unwrap_or(&[]);
 
-        let lost = push_all(pipe, bytes);
-        if lost > 0 {
-            dropped = dropped.wrapping_add(lost as u32);
-            warn!("rapi: rx pipe full, {} bytes dropped so far", dropped);
+        // Logged once per stall: its first loss, then its end.
+        let report = gate.forward(bytes, |b| push_some(pipe, b));
+        if report.stall_started {
+            warn!("rapi: rx pipe full, dropping to the next line end");
+        }
+        if let Some(dropped) = report.recovered_after {
+            warn!("rapi: rx resynced, {} bytes dropped", dropped);
         }
 
         for &byte in bytes {

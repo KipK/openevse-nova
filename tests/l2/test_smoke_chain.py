@@ -259,7 +259,8 @@ def test_scenario_rapi_gv_gs_roundtrip_through_relay(chain):
 # These run on nova images (`NOVA_L2_CONTROL=1`, set by ci-run.sh) after the smoke above, in file order:
 # the reboot check changes the controller state, so it comes after the cold-boot check, and the boot-lock
 # check reads the whole log last. A fresh unit (no `nvs` records until task 2.4) has no installer maximum,
-# so its target is a pause (`$FS`) and it never sends `$SB`; the rule is checked for every `$SB` anyway.
+# so its target is a pause (`$FS`) and it never sends `$SB`: the boot-lock check asserts that (no `$FE`
+# anywhere means no `$SB`) and checks the release rule for every `$SB` once records load (task 2.4).
 CONTROL = os.environ.get("NOVA_L2_CONTROL") == "1"
 control_only = pytest.mark.skipif(not CONTROL, reason="NOVA_L2_CONTROL not set")
 
@@ -268,6 +269,9 @@ control_only = pytest.mark.skipif(not CONTROL, reason="NOVA_L2_CONTROL not set")
 _ESP_CMD = re.compile(r"^\s*(\d+) ESP→EVSE (?:forwarded|answered) \$([^\\^]*?)(?: :[0-9A-F]{2})?\^[0-9A-F]{2}\\r$")
 _AB = re.compile(r"^\s*(\d+) EVSE→ESP injected \$AB ")
 _LINK_UP = re.compile(r"charger: event \d+ Link\(Up\)")
+# Nova's own console: `rapi: <ms> TX|RX <raw>`, `$` shown as `~` on the images whose console filters it.
+_EMU_TX = re.compile(r"rapi: \d+ TX [$~]([^\\^]*?)(?: :[0-9A-F]{2})?\^")
+_EMU_RX_AB = re.compile(r"rapi: \d+ RX [$~]AB ")
 
 
 def _relay_events(text: str) -> list[tuple[str, int, str]]:
@@ -281,9 +285,29 @@ def _relay_events(text: str) -> list[tuple[str, int, str]]:
     return out
 
 
-def _is_target(body: str) -> bool:
-    """A control frame of the target: `$FS`, `$FE` or `$SC n V`."""
+def _is_target_frame(body: str) -> bool:
+    """A frame the link sends to bring the controller to its target: `$FS`, `$FE` or `$SC n V`. This
+    includes the comms-loss cap `$SC 6 V` that follows a pause after a controller reboot (link D8), which is
+    not a run target: use `_run_state` for pause or run."""
     return body in ("FS", "FE") or bool(re.fullmatch(r"SC \d+ V", body))
+
+
+def _run_state(bodies: list[str]) -> str | None:
+    """The last `FS` (pause) or `FE` (run) among `bodies`, or None."""
+    return next((b for b in reversed(bodies) if b in ("FS", "FE")), None)
+
+
+def _last_tx_before_ab(emu_text: str) -> str | None:
+    """From Nova's console: the body of the last frame it wrote before it logged the last `$AB` it read.
+    `uart_rx` logs a line right after handing it to the control task, with no await in between, so a frame
+    logged before that line was chosen before the control turn could see the `$AB`."""
+    last_tx, at_ab = None, None
+    for line in emu_text.splitlines():
+        if m := _EMU_TX.search(line):
+            last_tx = m.group(1)
+        elif _EMU_RX_AB.search(line):
+            at_ab = last_tx
+    return at_ab
 
 
 def _wait_relay(chain, done, what: str) -> list[tuple[str, int, str]]:
@@ -312,7 +336,7 @@ def test_scenario_cold_boot_resync_order(chain):
     """Scenario 1: `$GV $GY ($SY) $SV $GE $GC $GS`, the link up, then the target first."""
     def done(events):
         bodies = [b for kind, _, b in events if kind == "cmd"]
-        return "GS" in bodies and any(_is_target(b) for b in bodies[bodies.index("GS"):])
+        return "GS" in bodies and any(_is_target_frame(b) for b in bodies[bodies.index("GS"):])
 
     events = _wait_relay(chain, done, "the first resync and a target")
     resync = _first_resync(events)
@@ -320,10 +344,11 @@ def test_scenario_cold_boot_resync_order(chain):
     expected = ["GV", "GY", "SY", "SV", "GE", "GC", "GS"] if "SY" in names else ["GV", "GY", "SV", "GE", "GC", "GS"]
     assert names == expected, f"resync order {resync}"
     if "SY" in names:
-        assert re.fullmatch(r"SY \d+ \d+", resync[names.index("SY")]), resync  # configure, never a pulse or 165
+        # Configure (interval 1-60 s, comms-loss current 6 A), never a bare pulse or the installer-only 165.
+        assert re.fullmatch(r"SY ([1-9]|[1-5]\d|60) 6", resync[names.index("SY")]), resync
     bodies = [b for kind, _, b in events if kind == "cmd"]
     after = bodies[bodies.index("GS") + 1]
-    assert _is_target(after), f"first command after the resync is {after!r}, not the target; {bodies[:20]}"
+    assert _is_target_frame(after), f"first command after the resync is {after!r}, not the target; {bodies[:20]}"
     log = _wait_for(chain, lambda t: _LINK_UP.search(t))
     assert _LINK_UP.search(log), "the charger never reported the link up"
 
@@ -332,7 +357,7 @@ def test_scenario_cold_boot_resync_order(chain):
 def test_scenario_controller_reboot_target_resent_before_gv(chain):
     """Injected `$AB` (relay `reboot` under --augment): the target in force is re-sent, then the resync's `$GV`."""
     _wait_for(chain, lambda t: _LINK_UP.search(t))
-    synced = _wait_relay(chain, lambda ev: any(k == "cmd" and _is_target(b) for k, _, b in ev), "a target")
+    synced = _wait_relay(chain, lambda ev: any(k == "cmd" and _is_target_frame(b) for k, _, b in ev), "a target")
     before = sum(1 for k, _, _ in synced if k == "ab")
     reply = _control(chain["relay_ctl"], "reboot" if AUGMENT else "inject esp $AB 00 8.2.3")
     assert reply == "ok", reply
@@ -345,18 +370,21 @@ def test_scenario_controller_reboot_target_resent_before_gv(chain):
 
     events = _wait_relay(chain, resynced, "the resync after the injected $AB")
     ab_index = [i for i, (k, _, _) in enumerate(events) if k == "ab"][before]
-    ab_ms = events[ab_index][1]
-    in_force = [b for k, _, b in events[:ab_index] if k == "cmd" and _is_target(b)][-1]
+    before_ab = [b for k, _, b in events[:ab_index] if k == "cmd"]
+    in_force = _run_state(before_ab)
     after = [(ms, b) for k, ms, b in events[ab_index + 1:] if k == "cmd"]
     gv = next(i for i, (_, b) in enumerate(after) if b == "GV")
     resent = [b for _, b in after[:gv]]
-    # One command may have been on the wire already when the `$AB` arrived: a poll, sent within 200 ms.
-    if resent and not _is_target(resent[0]):
-        assert after[0][0] - ab_ms <= 200, f"after the $AB: {after[:gv + 1]}"
+    # One command may have been on the wire already when the `$AB` arrived: a poll that Nova wrote before it
+    # read the `$AB` (its console order; no host-time bound, so this holds on the emu image too, D15).
+    if resent and not _is_target_frame(resent[0]):
+        assert _last_tx_before_ab(_read(chain["emu_log"])) == resent[0], f"after the $AB: {after[:gv + 1]}"
         resent = resent[1:]
     # The target in force first; a pause is followed by the comms-loss cap `$SC 6 V` (a pause carries no
     # current and the reboot restored the EEPROM maximum; link design D8, charge-control safety review 6.6).
-    expected = ["FS", "SC 6 V"] if in_force == "FS" else [in_force]
+    # A run target (re-sent as its last target frame) is not exercised until records load (task 2.4).
+    expected = ["FS", "SC 6 V"] if in_force == "FS" else \
+        [[b for b in before_ab if _is_target_frame(b)][-1]]
     assert resent == expected, f"target in force {in_force!r}; between the $AB and $GV: {after[:gv + 1]}"
     names = [b.split(" ")[0] for _, b in after[gv:]]
     assert names[:names.index("GS") + 1] in (["GV", "GY", "SV", "GE", "GC", "GS"],
@@ -367,8 +395,11 @@ def test_scenario_controller_reboot_target_resent_before_gv(chain):
 
 @control_only
 def test_scenario_boot_lock_released_only_after_a_current_generation_target(chain):
-    """Every `$SB` follows, in its own generation (from the `$GV` that started it), the resync's `$GS` and then
-    a run target applied with `$SC n V`; a generation whose only target is a pause (a fresh unit) sends none."""
+    """Every `$SB` follows, in its own generation (from the `$GV` that started it), the resync's `$GS`, a run
+    state (`$FE` the last of `$FS`/`$FE` since the `$GS`, if any) and, as the last target frame before it, the
+    run current applied with `$SC n V` (the link's `boot_lock_release_due`). A unit that never ran (no `$FE`
+    in the whole log: a fresh unit) sends no `$SB` at all; the comms-loss `$SC 6 V` after a pause does not
+    count as a run target."""
     def generations(events) -> list[list[str]]:
         """Nova's commands split at each `$GV` (a resync, or a probe while down)."""
         out: list[list[str]] = []
@@ -380,21 +411,28 @@ def test_scenario_boot_lock_released_only_after_a_current_generation_target(chai
         return out
 
     def synced_with_target(events) -> int:
-        return sum(any(_is_target(b) for b in g[g.index("GS") + 1:]) for g in generations(events) if "GS" in g)
+        return sum(any(_is_target_frame(b) for b in g[g.index("GS") + 1:]) for g in generations(events) if "GS" in g)
 
-    # The boot generation and the one after the reboot check's `$AB` (run just before) both reach a target.
-    events = _wait_relay(chain, lambda ev: synced_with_target(ev) >= 2, "a target in two synced generations")
-    sb_count = 0
+    # At least the boot generation reaches a target (and the reboot check's generation, when it ran before).
+    events = _wait_relay(chain, lambda ev: synced_with_target(ev) >= 1, "a target in a synced generation")
+    bodies = [b for k, _, b in events if k == "cmd"]
+    sb_count = bodies.count("SB")
+    if "FE" not in bodies:
+        assert sb_count == 0, f"$SB from a unit that never ran: {bodies}"
     for generation in generations(events):
         for i, body in enumerate(generation):
             if body != "SB":
                 continue
-            sb_count += 1
             before_sb = generation[:i]
             assert "GS" in before_sb, f"$SB before the resync completed: {generation}"
             since_sync = before_sb[before_sb.index("GS") + 1:]
-            assert any(re.fullmatch(r"SC \d+ V", b) for b in since_sync), \
-                f"$SB without a current-generation run target: {generation}"
+            assert _run_state(since_sync) != "FS", f"$SB under a pause target: {generation}"
+            targets = [b for b in since_sync if _is_target_frame(b)]
+            assert targets and re.fullmatch(r"SC \d+ V", targets[-1]), \
+                f"$SB without the run current applied in this generation: {generation}"
     print(f"boot-lock check: {sb_count} $SB over {synced_with_target(events)} synced generations with a target")
-    # No received byte was lost between the UART reader and the control turn during the whole run.
-    assert "rx pipe full" not in _read(chain["emu_log"])
+    log = _read(chain["emu_log"])
+    # No received byte was lost between the UART reader and the control turn during the whole run (a loss
+    # logs "dropping to the next line end"), and the link consumed every deadline it asked for.
+    assert "dropping to the next line end" not in log
+    assert "not consumed by the tick" not in log
