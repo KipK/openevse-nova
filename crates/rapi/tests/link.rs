@@ -3,7 +3,7 @@
 //! invariants by the harness (`link_support::Harness::check_invariants`).
 mod link_support;
 
-use link_support::{line, FakeController, Harness, Override};
+use link_support::{line, without_boot_notice, FakeController, Harness, Override};
 use rapi::link::{
     BootLockRefusal, CommandKind, FailReason, Fault, Health, LinkConfig, LinkEvent, Start,
     TargetKind,
@@ -871,6 +871,92 @@ fn scenario_stale_target_correction_after_the_heartbeat_fallback() {
     h.core = Some(run(10));
     h.advance(2000);
     assert_eq!(h.ctl.capacity_a, 10);
+}
+
+/// Safety review of `m1-rapi-link-and-constraints` (2026-12-10): the stale cap was applied
+/// to what the link sends, not to what it corrects. A controller that reboots unseen while
+/// the target is stale comes back at its EEPROM value; at or below the target it was never
+/// corrected, only the controller's own heartbeat fallback (30 s later) brought it down.
+#[test]
+fn scenario_undetected_controller_reboot_with_a_stale_target() {
+    let mut ctl = FakeController::charging_v9();
+    // No reboot evidence: voltmeter build (no `$SV`, so no `$GG` check), boot lock
+    // disabled (no vflag 0x4000), EV connected in state B (no elapsed-time check).
+    ctl.voltmeter = true;
+    ctl.boot_lock_enabled = false;
+    ctl.state = 0x02;
+    ctl.awake_state = 0x02;
+    let mut h = Harness::started(ctl, Some(run(32)));
+    h.advance(5000);
+    assert_eq!(h.ctl.capacity_a, 32);
+    h.core = None;
+    h.advance(60_000);
+    assert_eq!(h.ctl.capacity_a, 6, "stale target: comms-loss value");
+    // Brown-out: the controller restarts at its 32 A EEPROM value, heartbeat timer reset.
+    let boot = h.ctl.boot(h.now, false);
+    h.receive(&without_boot_notice(&boot));
+    assert_eq!(h.ctl.capacity_a, 32);
+    assert!(!h.has_event(LinkEvent::ControllerRebooted { lost_notice: true }));
+    let rebooted_ms = h.now;
+    // Corrected within one reconcile period: the `$AT` capacity is observed at once.
+    h.advance(2000);
+    assert_eq!(h.ctl.hb_trigger, 0, "controller fallback not landed yet");
+    assert_eq!(h.ctl.capacity_a, 6, "{:?}", h.bodies());
+    let sc = h.sent.iter().rfind(|s| s.body.starts_with("SC")).unwrap();
+    assert_eq!(sc.body, "SC 6 V");
+    assert!(sc.at_ms <= rebooted_ms + 1000, "{sc:?}");
+}
+
+/// Same review: Nova raised the current to 32 A, then the core stalled. Once the target
+/// is stale the link lowers the controller to the comms-loss value itself instead of
+/// waiting up to one heartbeat interval for the controller's fallback.
+#[test]
+fn scenario_stale_target_lowers_the_current_to_the_comms_loss_value() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(run(10)));
+    h.advance(5000);
+    assert_eq!(h.ctl.capacity_a, 10);
+    h.core = Some(run(32));
+    h.advance(1000);
+    assert_eq!(h.ctl.capacity_a, 32);
+    h.core = None;
+    let last_target = h.last_accepted_ms.unwrap();
+    let from = h.sent.len();
+    h.advance(10_000 + 1000 - (h.now - last_target));
+    let stale = h.event_index(LinkEvent::TargetStale).expect("warning");
+    assert_eq!(h.events[stale].at_ms, last_target + 10_000);
+    assert_eq!(h.ctl.hb_trigger, 0, "controller fallback not landed yet");
+    assert_eq!(h.ctl.capacity_a, 6, "{:?}", h.bodies_from(from));
+    let corrections: Vec<&str> = h
+        .bodies_from(from)
+        .into_iter()
+        .filter(|b| b.starts_with("SC"))
+        .collect();
+    assert_eq!(corrections, ["SC 6 V"]);
+    // The fallback finds the controller at 6 A already, and nothing is re-sent.
+    h.advance(40_000);
+    assert_eq!(h.ctl.hb_trigger, 2);
+    assert_eq!(count(&h, from, "SC 6 V"), 1, "no resend loop");
+    // A fresh target from the core resumes control.
+    h.core = Some(run(32));
+    h.advance(2000);
+    assert_eq!(h.ctl.capacity_a, 32);
+}
+
+/// Fresh target: a capacity at or below the target is left alone, as before the fix.
+#[test]
+fn fresh_target_at_the_controller_capacity_sends_no_correction() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(run(32)));
+    h.advance(3000);
+    assert_eq!(h.ctl.capacity_a, 32);
+    let from = h.sent.len();
+    h.inject(&line("AT 03 03 32 0040"));
+    h.advance(30_000);
+    assert!(
+        h.bodies_from(from).iter().all(|b| !b.starts_with("SC")),
+        "{:?}",
+        h.bodies_from(from)
+    );
+    assert_eq!(h.ctl.capacity_a, 32);
 }
 
 #[test]

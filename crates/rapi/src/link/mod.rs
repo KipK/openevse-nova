@@ -24,7 +24,8 @@
 //!   own;
 //! - capacity above the target always corrected, below it never chased (D3);
 //! - a stale target never raises the current: no below-target `$SC`, no `$FE`, and any
-//!   `$SC` it causes is capped at the 6 A comms-loss value;
+//!   `$SC` it causes is capped at the 6 A comms-loss value; a capacity above that cap is
+//!   lowered to it, not only a capacity above the target;
 //! - no `$FS`/`$FE` while the controller reports a fault state or is disabled (0xFF), nor
 //!   as the re-send after a POST-failure `$AB`; no `$FS` on a state reading older than
 //!   `status_ms + reply_timeout_ms` (a `$GS` is read first).

@@ -21,7 +21,7 @@
 //! asleep), button presses, autonomous sleep and wake, a build without `BTN_MENU`.
 mod link_support;
 
-use link_support::{line, Cause, FakeController, Harness, Override};
+use link_support::{line, without_boot_notice, Cause, FakeController, Harness, Override};
 use proptest::prelude::*;
 use rapi::link::{Health, LinkConfig, LinkEvent, Start, TargetKind};
 use rapi::Feature;
@@ -446,6 +446,80 @@ proptest! {
         let lost = h.has_event(LinkEvent::ControllerRebooted { lost_notice: true });
         prop_assert!(lost || h.has_event(LinkEvent::Down), "reboot not detected");
         prop_assert_eq!(h.link.health(), Health::Up);
+    }
+}
+
+/// A capacity change the controller makes by itself while the target is stale.
+#[derive(Clone, Debug)]
+enum Raise {
+    /// Temperature throttle end, service-level change: reported by `$AT`.
+    Own { after_ms: u64, capacity_a: u8 },
+    /// Brown-out with the `$AB` line lost: back at the EEPROM value, heartbeat timer reset.
+    UnseenReboot { after_ms: u64 },
+}
+
+fn raise() -> impl Strategy<Value = Raise> {
+    prop_oneof![
+        3 => (0u64..45_000, 6u8..=32)
+            .prop_map(|(after_ms, capacity_a)| Raise::Own { after_ms, capacity_a }),
+        1 => (0u64..45_000).prop_map(|after_ms| Raise::UnseenReboot { after_ms }),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Safety review of `m1-rapi-link-and-constraints` (2026-12-10), spec "A stale target
+    /// never raises the current": whatever the controller does by itself while the target
+    /// is stale, the link brings it back to the 6 A comms-loss value within the rate limit
+    /// plus one round trip, and sends at most one `$SC` per raise (no resend loop). The
+    /// reboots leave no evidence (voltmeter build, boot lock off, EV in state B), so the
+    /// generation never changes; the fake's heartbeat falls back once only, so later raises
+    /// are corrected by the link alone.
+    #[test]
+    fn stale_target_brings_any_raise_back_to_the_comms_loss_value(
+        target_a in 6u8..=32,
+        stall_after_ms in 2000u64..20_000,
+        raises in prop::collection::vec(raise(), 0..8),
+    ) {
+        let mut ctl = FakeController::charging_v9();
+        ctl.voltmeter = true;
+        ctl.boot_lock_enabled = false;
+        ctl.state = 0x02;
+        ctl.awake_state = 0x02;
+        let mut h = Harness::started(ctl, Some(TargetKind::Run {
+            current_a: target_a,
+            start: Start::Unlock,
+        }));
+        h.advance(stall_after_ms);
+        prop_assert_eq!(h.ctl.capacity_a, target_a);
+        h.core = None;
+        let generation = h.link.snapshot().sync_generation;
+        h.advance(12_000);
+        prop_assert!(h.has_event(LinkEvent::TargetStale));
+        prop_assert!(h.ctl.capacity_a <= 6, "stale target left {} A", h.ctl.capacity_a);
+        let from = h.sent.len();
+        for r in &raises {
+            match *r {
+                Raise::Own { after_ms, capacity_a } => {
+                    h.advance(after_ms.max(1));
+                    h.ctl.capacity_a = capacity_a;
+                    h.inject(&line(&format!("AT 02 02 {capacity_a} 0000")));
+                }
+                Raise::UnseenReboot { after_ms } => {
+                    h.advance(after_ms.max(1));
+                    let boot = h.ctl.boot(h.now, false);
+                    h.inject(&without_boot_notice(&boot));
+                }
+            }
+        }
+        h.advance(1000 + 2000);
+        prop_assert_eq!(h.link.snapshot().sync_generation, generation);
+        prop_assert_eq!(h.link.health(), Health::Up);
+        prop_assert!(h.ctl.capacity_a <= 6, "left at {} A: {:?}", h.ctl.capacity_a, raises);
+        let corrections = h.bodies_from(from).into_iter().filter(|b| b.starts_with("SC"));
+        prop_assert!(corrections.clone().all(|b| b == "SC 6 V"));
+        prop_assert!(corrections.count() <= raises.len());
     }
 }
 
