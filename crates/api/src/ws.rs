@@ -1,0 +1,424 @@
+//! Per-client WebSocket session logic of `/api/v1/events` (design D7): no I/O, no allocator.
+//! The glue owns the socket and the clock; it feeds charger events and snapshots in and sends
+//! the frames that [`Session::poll`] renders into its buffer.
+//!
+//! States are rendered with [`state_doc`] at the time they are sent, never when queued, so a
+//! stalled core shows as unknown and stale over the stream exactly as over `GET /state`.
+//! Events are queued as the small `Copy` charger events and rendered when sent.
+
+use config::clock::ClockStatus;
+use config::{PinStatus, Warnings};
+use evse_core::charger::{
+    ButtonAction, ChargerState, ControllerFault, Event, EventKind, Value, Warning,
+};
+use evse_core::constraints::Gates;
+use heapless::{Deque, Vec};
+use rapi::link::SafetyCheck;
+use serde::Serialize;
+
+use crate::error::ApiError;
+use crate::render::{gate_name, BufferFull, GATE_COUNT, STATE_BUF};
+use crate::state::{
+    cap_name, link_name, mode_name, state_doc, status, Snapshot, StateContext, StateDoc, StatusDoc,
+    TemporaryDoc, SNAPSHOT_MAX_AGE_MS,
+};
+
+/// At most this many clients at once (design D7).
+pub const MAX_CLIENTS: usize = 3;
+/// Messages queued per client before the queue is cleared and a resync state follows.
+pub const QUEUE_LEN: usize = 8;
+/// A state follows a change no sooner than this after the previous state (the first state and
+/// a resync are exempt: they answer a connection or an overflow).
+pub const STATE_MIN_INTERVAL_MS: u64 = 1000;
+/// A state is sent at least this often, changed or not.
+pub const STATE_MAX_INTERVAL_MS: u64 = 30_000;
+/// A client frame with a longer payload closes the connection.
+pub const MAX_CLIENT_FRAME: usize = 125;
+/// Close status of that closure (RFC 6455 "message too big").
+pub const CLOSE_TOO_BIG: u16 = 1009;
+/// Buffer for any frame: the worst-case state document plus the envelope
+/// `{"type":"state","seq":4294967295,"resync":false,"state":}`.
+pub const FRAME_BUF: usize = STATE_BUF + 80;
+
+/// What to do with a frame received from a client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientAction {
+    /// Text and binary frames are ignored; ping and close are the transport's.
+    Ignore,
+    /// Close the socket with [`CLOSE_TOO_BIG`].
+    Close,
+}
+
+pub fn client_frame(payload_len: usize) -> ClientAction {
+    if payload_len > MAX_CLIENT_FRAME {
+        ClientAction::Close
+    } else {
+        ClientAction::Ignore
+    }
+}
+
+/// What a client sees of the state, minus the countdowns that change every millisecond: a
+/// state is due when this differs from the one last sent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Shown {
+    state: ChargerState,
+    installer_max_ma: u32,
+    /// The snapshot is too old to be shown as current (core 1 stalled): measurements stale,
+    /// status unknown.
+    outdated: bool,
+    pin_status: PinStatus,
+    commissioned: bool,
+    warnings: Warnings,
+    clock_jumped: bool,
+    clock_synced: bool,
+}
+
+fn untimed<T>(v: Option<Value<T>>) -> Option<Value<T>> {
+    v.map(|v| Value {
+        observed_at_ms: 0,
+        ..v
+    })
+}
+
+fn shown(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> Shown {
+    let mut state = snapshot.state;
+    // The observation times move on every reading; only values and staleness are shown.
+    state.controller_capacity_ma = untimed(state.controller_capacity_ma);
+    state.measured_current_ma = untimed(state.measured_current_ma);
+    state.voltage_mv = untimed(state.voltage_mv);
+    state.session_energy_wh = untimed(state.session_energy_wh);
+    state.temperature_dc = untimed(state.temperature_dc);
+    Shown {
+        state,
+        installer_max_ma: snapshot.installer_max_ma,
+        outdated: now_ms.saturating_sub(snapshot.read_at_ms) > SNAPSHOT_MAX_AGE_MS,
+        pin_status: ctx.pin_status,
+        commissioned: ctx.commissioned,
+        warnings: ctx.warnings,
+        clock_jumped: ctx.clock_jumped,
+        clock_synced: matches!(ctx.clock, ClockStatus::Synced { .. }),
+    }
+}
+
+/// One client's session. A new session sends a state first (a reconnect after a restart is the
+/// same thing).
+pub struct Session {
+    queue: Deque<Event, QUEUE_LEN>,
+    /// The next message is a state; `resync` says whether it follows a cleared queue.
+    state_first: bool,
+    resync: bool,
+    /// A seq gap was seen: a state is due even if nothing else changed.
+    gap: bool,
+    last_event_seq: Option<u32>,
+    last_state_ms: u64,
+    last_shown: Option<Shown>,
+}
+
+impl Session {
+    pub fn new() -> Session {
+        Session {
+            queue: Deque::new(),
+            state_first: true,
+            resync: false,
+            gap: false,
+            last_event_seq: None,
+            last_state_ms: 0,
+            last_shown: None,
+        }
+    }
+
+    /// The charger emitted `event`. A full queue is cleared instead of growing, and the next
+    /// message is a `resync` state (design D7).
+    pub fn push_event(&mut self, event: Event) {
+        if self
+            .last_event_seq
+            .is_some_and(|last| event.seq != last.wrapping_add(1))
+        {
+            self.gap = true;
+        }
+        self.last_event_seq = Some(event.seq);
+        if self.queue.push_back(event).is_err() {
+            self.lagged();
+        }
+    }
+
+    /// This client missed fan-out items (a lagging subscriber): drop what is queued and send
+    /// a `resync` state before any further event.
+    pub fn lagged(&mut self) {
+        self.queue.clear();
+        self.state_first = true;
+        self.resync = true;
+    }
+
+    /// Renders the next message into `buf` and returns its length, or `None` when there is
+    /// nothing to send at `now_ms`. Call again until `None`, after each event, snapshot or
+    /// elapsed period. Order: a pending first or resync state, then queued events, then a
+    /// state that changed (at most one per [`STATE_MIN_INTERVAL_MS`]) or is
+    /// [`STATE_MAX_INTERVAL_MS`] old.
+    pub fn poll(
+        &mut self,
+        now_ms: u64,
+        snapshot: &Snapshot,
+        ctx: &StateContext,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, BufferFull> {
+        if self.state_first {
+            let resync = self.resync;
+            return self
+                .send_state(now_ms, snapshot, ctx, resync, buf)
+                .map(Some);
+        }
+        if let Some(event) = self.queue.pop_front() {
+            return render_event(&event, now_ms, buf).map(Some);
+        }
+        let since = now_ms.saturating_sub(self.last_state_ms);
+        let changed = self.gap || self.last_shown != Some(shown(snapshot, now_ms, ctx));
+        if (changed && since >= STATE_MIN_INTERVAL_MS) || since >= STATE_MAX_INTERVAL_MS {
+            return self.send_state(now_ms, snapshot, ctx, false, buf).map(Some);
+        }
+        Ok(None)
+    }
+
+    fn send_state(
+        &mut self,
+        now_ms: u64,
+        snapshot: &Snapshot,
+        ctx: &StateContext,
+        resync: bool,
+        buf: &mut [u8],
+    ) -> Result<usize, BufferFull> {
+        let frame = StateFrame {
+            kind: "state",
+            seq: snapshot.state.seq,
+            resync,
+            state: state_doc(snapshot, now_ms, ctx),
+        };
+        let len = serde_json_core::to_slice(&frame, buf).map_err(|_| BufferFull)?;
+        self.state_first = false;
+        self.resync = false;
+        self.gap = false;
+        self.last_state_ms = now_ms;
+        self.last_shown = Some(shown(snapshot, now_ms, ctx));
+        Ok(len)
+    }
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Session::new()
+    }
+}
+
+/// The sessions of up to [`MAX_CLIENTS`] clients, indexed by slot.
+pub struct Hub {
+    slots: [Option<Session>; MAX_CLIENTS],
+}
+
+impl Hub {
+    pub const fn new() -> Hub {
+        Hub {
+            slots: [None, None, None],
+        }
+    }
+
+    /// A WebSocket upgrade passed the guard: take a slot, or refuse it with 503
+    /// `too_many_clients` before the upgrade.
+    pub fn admit(&mut self) -> Result<usize, ApiError> {
+        let slot = self
+            .slots
+            .iter()
+            .position(Option::is_none)
+            .ok_or(ApiError::TooManyClients)?;
+        self.slots[slot] = Some(Session::new());
+        Ok(slot)
+    }
+
+    /// The connection ended, for whatever reason.
+    pub fn release(&mut self, slot: usize) {
+        if let Some(s) = self.slots.get_mut(slot) {
+            *s = None;
+        }
+    }
+
+    pub fn session(&mut self, slot: usize) -> Option<&mut Session> {
+        self.slots.get_mut(slot).and_then(Option::as_mut)
+    }
+
+    /// Fans a charger event out to every client; one client's overflow affects only its queue.
+    pub fn push_event(&mut self, event: Event) {
+        for s in self.slots.iter_mut().flatten() {
+            s.push_event(event);
+        }
+    }
+
+    pub fn clients(&self) -> usize {
+        self.slots.iter().flatten().count()
+    }
+}
+
+impl Default for Hub {
+    fn default() -> Self {
+        Hub::new()
+    }
+}
+
+/// `WsState` of the contract.
+#[derive(Serialize)]
+struct StateFrame {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    seq: u32,
+    resync: bool,
+    state: StateDoc,
+}
+
+/// `WsEvent` of the contract.
+#[derive(Serialize)]
+struct EventFrame {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    seq: u32,
+    age_ms: u64,
+    event: EventDoc,
+}
+
+/// `Event` of the contract, discriminated by `kind`.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum EventDoc {
+    Status {
+        status: StatusDoc,
+    },
+    Limit {
+        permitted_ma: u32,
+        binding: &'static str,
+    },
+    Gates {
+        closed_gates: Vec<&'static str, GATE_COUNT>,
+    },
+    Settings {
+        mode: &'static str,
+        permanent_ma: u32,
+        temporary: Option<TemporaryDoc>,
+    },
+    Link {
+        link: &'static str,
+    },
+    ControllerRebooted {
+        lost_notice: bool,
+    },
+    HeartbeatMissed {
+        while_away: bool,
+    },
+    ControllerFault {
+        fault: &'static str,
+        code: u8,
+    },
+    Button {
+        long_press: bool,
+        action: &'static str,
+        gates: Vec<&'static str, GATE_COUNT>,
+    },
+    Warning {
+        warning: &'static str,
+        check: Option<&'static str>,
+    },
+}
+
+fn gate_names(gates: Gates) -> Vec<&'static str, GATE_COUNT> {
+    let mut names = Vec::new();
+    for gate in gates.iter() {
+        // Cannot fail: the vector holds every gate.
+        let _ = names.push(gate_name(gate));
+    }
+    names
+}
+
+const fn check_name(c: SafetyCheck) -> &'static str {
+    match c {
+        SafetyCheck::Diode => "diode",
+        SafetyCheck::Vent => "vent",
+        SafetyCheck::Ground => "ground",
+        SafetyCheck::StuckRelay => "stuck_relay",
+        SafetyCheck::GfiSelfTest => "gfi_self_test",
+        SafetyCheck::Temperature => "temperature",
+        SafetyCheck::OverCurrent => "over_current",
+        SafetyCheck::BootLock => "boot_lock",
+    }
+}
+
+fn event_doc(kind: EventKind) -> EventDoc {
+    match kind {
+        EventKind::Status(s) => EventDoc::Status { status: status(s) },
+        EventKind::Limit {
+            permitted_ma,
+            binding,
+        } => EventDoc::Limit {
+            permitted_ma,
+            binding: cap_name(binding),
+        },
+        EventKind::Gates(g) => EventDoc::Gates {
+            closed_gates: gate_names(g),
+        },
+        EventKind::Settings(s) => EventDoc::Settings {
+            mode: mode_name(s.mode),
+            permanent_ma: s.permanent_ma,
+            temporary: s.temporary.map(|t| TemporaryDoc {
+                limit_ma: t.limit_ma,
+                until_unix_s: t.until_unix_s,
+            }),
+        },
+        EventKind::Link(l) => EventDoc::Link { link: link_name(l) },
+        EventKind::ControllerRebooted { lost_notice } => {
+            EventDoc::ControllerRebooted { lost_notice }
+        }
+        EventKind::HeartbeatMissed { while_away } => EventDoc::HeartbeatMissed { while_away },
+        EventKind::ControllerFault(ControllerFault::PostFailed { postcode }) => {
+            EventDoc::ControllerFault {
+                fault: "post_failed",
+                code: postcode,
+            }
+        }
+        EventKind::ControllerFault(ControllerFault::State { state }) => EventDoc::ControllerFault {
+            fault: "state",
+            code: state,
+        },
+        EventKind::Button { long_press, action } => {
+            let (action, gates) = match action {
+                ButtonAction::Paused => ("paused", Vec::new()),
+                ButtonAction::Resumed => ("resumed", Vec::new()),
+                ButtonAction::ResumeRefused(g) => ("resume_refused", gate_names(g)),
+                ButtonAction::ResumeRefusedTooSoon => ("resume_refused_too_soon", Vec::new()),
+                ButtonAction::IgnoredModeOff => ("ignored_mode_off", Vec::new()),
+                ButtonAction::Reported => ("reported", Vec::new()),
+            };
+            EventDoc::Button {
+                long_press,
+                action,
+                gates,
+            }
+        }
+        EventKind::Warning(w) => {
+            let (warning, check) = match w {
+                Warning::SafetyCheckDisabled(c) => ("safety_check_disabled", Some(check_name(c))),
+                Warning::UntestedController => ("untested_controller", None),
+                Warning::TargetStale => ("target_stale", None),
+                Warning::BootLockRefused => ("boot_lock_refused", None),
+                Warning::SettingsClamped => ("settings_clamped", None),
+                Warning::ButtonNotOwned => ("button_not_owned", None),
+            };
+            EventDoc::Warning { warning, check }
+        }
+    }
+}
+
+/// The `WsEvent` frame of `event` at `now_ms` (`age_ms` runs from emission to now).
+pub fn render_event(event: &Event, now_ms: u64, buf: &mut [u8]) -> Result<usize, BufferFull> {
+    let frame = EventFrame {
+        kind: "event",
+        seq: event.seq,
+        age_ms: now_ms.saturating_sub(event.at_ms),
+        event: event_doc(event.kind),
+    };
+    serde_json_core::to_slice(&frame, buf).map_err(|_| BufferFull)
+}

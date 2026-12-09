@@ -151,7 +151,7 @@ fn value<T>(value: T, observed_at_ms: u64) -> Value<T> {
     }
 }
 
-fn full_state() -> ChargerState {
+pub fn full_state() -> ChargerState {
     let mut closed = Gates::NONE;
     for gate in Gate::ALL {
         closed.insert(gate);

@@ -43,7 +43,7 @@
 
 ### D2. JSON with serde + `serde-json-core`, wire DTOs separate from domain types
 - DTOs in `api::dto` derive serde, and `render` converts domain types to them. Domain types stay serde-free (charge-control D9). Contract tests (task 3.3) catch drift.
-- Buffers: state ≤ 1536 B, event ≤ 256 B, request ≤ 1024 B; a test asserts the worst-case state fits.
+- Buffers: state ≤ 1536 B, event ≤ 320 B (worst case 265 B: a button event with six gates and a 20-digit age), request ≤ 1024 B; a test asserts the worst-case state fits.
 - Rejected: hand-written JSON (escaping bugs, schema drift). Rejected: `serde_json` with alloc (heap churn). Rejected: CBOR/postcard (the browser and HA want JSON).
 - Code size is unverified; integration measures it against the 4 MB budget (spec §21.6, 25 % headroom). Hand-written serialisation of the state is the fallback.
 

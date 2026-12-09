@@ -2344,7 +2344,7 @@ components:
       type: object
       additionalProperties: false
       required: [type, seq, age_ms, event]
-      description: One charger event. Serialised size ≤ 256 bytes.
+      description: One charger event. Serialised size ≤ 320 bytes.
       properties:
         type:
           const: event

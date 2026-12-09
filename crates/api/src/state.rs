@@ -49,7 +49,7 @@ pub struct StateDoc {
 }
 
 #[derive(Serialize)]
-struct StatusDoc {
+pub(crate) struct StatusDoc {
     kind: &'static str,
     paused_by: Option<&'static str>,
     fault_state: Option<u8>,
@@ -66,9 +66,9 @@ struct LimitsDoc {
 }
 
 #[derive(Serialize)]
-struct TemporaryDoc {
-    limit_ma: u32,
-    until_unix_s: u64,
+pub(crate) struct TemporaryDoc {
+    pub(crate) limit_ma: u32,
+    pub(crate) until_unix_s: u64,
 }
 
 #[derive(Serialize)]
@@ -113,7 +113,7 @@ fn measurement<T: Into<i64> + Copy>(v: Option<Value<T>>, now_ms: u64) -> Option<
     })
 }
 
-fn status(s: ChargeStatus) -> StatusDoc {
+pub(crate) fn status(s: ChargeStatus) -> StatusDoc {
     let (kind, paused_by, fault_state) = match s {
         ChargeStatus::Unknown => ("unknown", None, None),
         ChargeStatus::Disconnected => ("disconnected", None, None),
@@ -143,7 +143,23 @@ fn paused_by(by: PausedBy) -> &'static str {
     }
 }
 
-const fn cap_name(c: CapSource) -> &'static str {
+pub(crate) const fn link_name(l: LinkStatus) -> &'static str {
+    match l {
+        LinkStatus::Syncing => "syncing",
+        LinkStatus::Up => "up",
+        LinkStatus::Down => "down",
+        LinkStatus::Unsupported => "unsupported",
+    }
+}
+
+pub(crate) const fn mode_name(m: Mode) -> &'static str {
+    match m {
+        Mode::Normal => "normal",
+        Mode::Off => "off",
+    }
+}
+
+pub(crate) const fn cap_name(c: CapSource) -> &'static str {
     match c {
         CapSource::CommsLoss => "comms_loss",
         CapSource::Cable => "cable",
@@ -252,17 +268,9 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
     };
     StateDoc {
         seq: s.seq,
-        link: match s.link {
-            LinkStatus::Syncing => "syncing",
-            LinkStatus::Up => "up",
-            LinkStatus::Down => "down",
-            LinkStatus::Unsupported => "unsupported",
-        },
+        link: link_name(s.link),
         status: status(s.status),
-        mode: match s.settings.mode {
-            Mode::Normal => "normal",
-            Mode::Off => "off",
-        },
+        mode: mode_name(s.settings.mode),
         limits: LimitsDoc {
             permanent_ma: s.settings.permanent_ma,
             temporary: s.settings.temporary.map(|t| TemporaryDoc {

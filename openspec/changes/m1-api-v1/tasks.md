@@ -58,7 +58,7 @@ Agent routing: `architect` for 1.1 (contract artefact, no code); `senior-dev` fo
 
 ## 6. WebSocket session logic (`api::ws`)
 
-- [ ] 6.1 Implement the per-client session: snapshot first, events with `seq`, a state on change at most 1/1000 ms and at least every 30 s, a queue of 8 cleared on overflow or lag followed by a `resync: true` state, client frames > 125 bytes closing, and the 3-client cap; verify scenarios "Client connects", "Reconnect", "Slow client", "Charger queue overflow", "Fourth client" [L1]
+- [x] 6.1 Implement the per-client session: snapshot first, events with `seq`, a state on change at most 1/1000 ms and at least every 30 s, a queue of 8 cleared on overflow or lag followed by a `resync: true` state, client frames > 125 bytes closing, and the 3-client cap; verify scenarios "Client connects", "Reconnect", "Slow client", "Charger queue overflow", "Fourth client" [L1]
 
 ## 7. Cross-cutting verification
 

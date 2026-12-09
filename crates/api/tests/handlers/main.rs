@@ -12,3 +12,4 @@ mod queue;
 mod samples;
 mod state;
 mod status;
+mod ws;
