@@ -2562,7 +2562,7 @@ components:
           type: boolean
         action:
           type: string
-          enum: [paused, resumed, resume_refused, resume_refused_too_soon, ignored_mode_off, reported]
+          enum: [paused, resumed, resume_refused, resume_refused_too_soon, resume_held, resume_cancelled, ignored_mode_off, reported]
         gates:
           type: array
           maxItems: 6

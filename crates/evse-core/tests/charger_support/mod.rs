@@ -108,6 +108,8 @@ pub struct ChargerHarness {
     pub drain: bool,
     /// Deliver the controller's answer to a frame as one rx chunk (merged lines).
     pub merge_rx: bool,
+    /// Ground truth: core 0's reset latch as last handed in (`hold_local_resume`).
+    pub local_resume_held: bool,
     last_seq: u32,
     last_dropped: u32,
     /// Times of accepted pauses (command in Normal, button `Paused` event).
@@ -167,6 +169,7 @@ impl ChargerHarness {
             first_seen_transition: 0,
             drain: true,
             merge_rx: false,
+            local_resume_held: false,
             last_seq: 0,
             last_dropped: 0,
             pauses: Vec::new(),
@@ -201,6 +204,7 @@ impl ChargerHarness {
     /// erased the installer record, so it differs from the old run's).
     pub fn restart_nova_with(&mut self, cfg: ChargerConfig, settings: UserSettings) {
         self.ch = Charger::new(cfg, settings);
+        self.local_resume_held = false;
         self.installer_max_ma = cfg.installer_max_ma;
         self.mode_off = settings.mode == Mode::Off;
         self.user_permanent_ma = settings.permanent_ma;
@@ -265,6 +269,13 @@ impl ChargerHarness {
         }
         self.pump();
         r.map(|a| a.settings_rev)
+    }
+
+    /// Core 0's factory reset latch, as read before each input call.
+    pub fn hold_local_resume(&mut self, held: bool) {
+        self.local_resume_held = held;
+        self.ch.hold_local_resume(held);
+        self.pump();
     }
 
     pub fn set_installer_max(&mut self, max_ma: u32) {
@@ -431,8 +442,21 @@ impl ChargerHarness {
                     action: ButtonAction::Resumed,
                     ..
                 } => {
+                    assert!(
+                        !self.local_resume_held,
+                        "button resume decided at {} while held",
+                        self.now
+                    );
                     self.resumes.push(self.now);
                     self.stop_resumes.push(self.now);
+                }
+                // The decision recorded by its `Resumed` event was taken back unsent.
+                EventKind::Button {
+                    action: ButtonAction::ResumeCancelled,
+                    ..
+                } => {
+                    self.resumes.pop();
+                    self.stop_resumes.pop();
                 }
                 EventKind::Button {
                     action: ButtonAction::Paused,

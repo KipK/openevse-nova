@@ -167,7 +167,8 @@ fn scenario_factory_reset_keeps_the_ap_password() {
     assert!(m.reset_complete());
     let erased: Vec<RecordKey> = ops
         .iter()
-        .filter_map(|op| matches!(op, Op::Erase { .. }).then(|| op.key()))
+        .filter(|op| matches!(op, Op::Erase { .. }))
+        .map(Op::key)
         .collect();
     assert_eq!(
         erased,

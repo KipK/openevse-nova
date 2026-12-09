@@ -83,6 +83,11 @@ pub struct Charger {
     /// `Warning(ButtonNotOwned)` was emitted and the button has not been owned since: it is
     /// not repeated at every resync (warn on change only).
     button_warned: bool,
+    /// Core 0 holds local resumes back (a factory reset is running); see
+    /// [`Charger::hold_local_resume`].
+    local_resume_held: bool,
+    /// What the last button resume replaced, while its wake frame is not sent.
+    button_resume_undo: Option<run_state::BeforeResume>,
     /// Last time every gate except mode Off reopened (D5 dwell).
     gates_open_since_ms: Option<u64>,
     resolution: Resolution,
@@ -124,6 +129,8 @@ impl Charger {
             button_checked_gen: 0,
             button_request: None,
             button_warned: false,
+            local_resume_held: false,
+            button_resume_undo: None,
             gates_open_since_ms: None,
             resolution,
             requested: ControllerTarget::Pause,
@@ -167,6 +174,31 @@ impl Charger {
         self.update();
     }
 
+    /// While `held`, a short button press can no longer resume (`ResumeHeld`; a press that
+    /// pauses still pauses), and a button resume decided but whose `$FE` or `$SB` has not
+    /// been taken yet is taken back (`ResumeCancelled`). Core 0 sets it from the factory
+    /// reset latch before each input call (`m1-firmware-integration` D4): a press during
+    /// the reset must not wake the controller the reset's Off is about to pause. Nothing
+    /// else changes: Nova's own resumes and the reset's mode Off are not affected.
+    pub fn hold_local_resume(&mut self, held: bool) {
+        self.local_resume_held = held;
+        if !held {
+            return;
+        }
+        let Some(before) = self.button_resume_undo.take() else {
+            return;
+        };
+        if self.run.user_resume() {
+            self.run.undo_resume(before);
+            self.emit(EventKind::Button {
+                long_press: false,
+                action: ButtonAction::ResumeCancelled,
+            });
+            // The link still holds the wake target: replace it before any frame is taken.
+            self.update();
+        }
+    }
+
     /// Wall clock from SNTP (owner decision Q2). Fixes the end of a restored temporary
     /// limit once the clock is plausible for its record (D7).
     pub fn set_wall_clock(&mut self, now_ms: u64, unix_s: u64) {
@@ -203,6 +235,9 @@ impl Charger {
         let changed = match cmd {
             Command::SetMode(mode) => {
                 let from_off = self.user.settings.mode == Mode::Off && mode == Mode::Normal;
+                if from_off {
+                    self.button_resume_undo = None;
+                }
                 let changed = self.user.set_mode(mode);
                 match mode {
                     Mode::Off => self.run.cancel_resume(),
@@ -233,6 +268,7 @@ impl Charger {
                 false
             }
             Command::Resume => {
+                self.button_resume_undo = None;
                 if let Ok(true) = self.resume_check(&self.resolution) {
                     self.run.resume();
                 }
@@ -282,6 +318,7 @@ impl Charger {
             self.update();
         } else {
             if is_wake_frame(&frame) {
+                self.button_resume_undo = None;
                 self.run.wake_sent();
             }
             self.observe();
@@ -555,6 +592,9 @@ impl Charger {
     }
 
     fn update(&mut self) {
+        if !self.run.user_resume() {
+            self.button_resume_undo = None;
+        }
         self.evaluate();
         self.check_button();
         let kind = match self.requested {
@@ -646,9 +686,13 @@ impl Charger {
     }
 
     fn button_resume(&mut self) -> ButtonAction {
+        if self.local_resume_held {
+            return ButtonAction::ResumeHeld;
+        }
         match self.resume_check(&self.resolution) {
             Ok(something) => {
                 if something {
+                    self.button_resume_undo = self.run.before_resume();
                     self.run.resume();
                 }
                 ButtonAction::Resumed

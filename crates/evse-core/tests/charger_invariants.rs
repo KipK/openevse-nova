@@ -81,6 +81,9 @@ enum Op {
     /// overflows.
     Overflow(u8),
     Garbage(Vec<u8>),
+    /// Core 0's factory reset latch (`Charger::hold_local_resume`): no button resume is
+    /// decided while it is set (asserted by the harness).
+    Hold(bool),
 }
 
 fn command() -> impl Strategy<Value = Command> {
@@ -134,6 +137,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => any::<bool>().prop_map(Op::Drain),
         1 => (17u8..=30).prop_map(Op::Overflow),
         1 => prop::collection::vec(any::<u8>(), 0..48).prop_map(Op::Garbage),
+        1 => any::<bool>().prop_map(Op::Hold),
     ]
 }
 
@@ -267,6 +271,7 @@ fn apply(h: &mut ChargerHarness, op: Op) {
             });
         }
         Op::Garbage(bytes) => h.inject(&bytes),
+        Op::Hold(held) => h.hold_local_resume(held),
         _ => {}
     }
 }

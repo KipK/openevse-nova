@@ -447,6 +447,8 @@ fn event_doc(kind: EventKind) -> EventDoc {
                 ButtonAction::Resumed => ("resumed", Vec::new()),
                 ButtonAction::ResumeRefused(g) => ("resume_refused", gate_names(g)),
                 ButtonAction::ResumeRefusedTooSoon => ("resume_refused_too_soon", Vec::new()),
+                ButtonAction::ResumeHeld => ("resume_held", Vec::new()),
+                ButtonAction::ResumeCancelled => ("resume_cancelled", Vec::new()),
                 ButtonAction::IgnoredModeOff => ("ignored_mode_off", Vec::new()),
                 ButtonAction::Reported => ("reported", Vec::new()),
             };

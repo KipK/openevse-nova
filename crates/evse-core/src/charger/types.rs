@@ -270,6 +270,12 @@ pub enum ButtonAction {
     ResumeRefused(Gates),
     /// A resume refused inside the minimum off time (design D11).
     ResumeRefusedTooSoon,
+    /// A resume refused because the local button is held back (a factory reset is
+    /// running); a pause press still pauses.
+    ResumeHeld,
+    /// A resume decided by an earlier press and taken back before its `$FE` was sent,
+    /// because the local button was then held back.
+    ResumeCancelled,
     /// Mode Off is authoritative: the press does nothing.
     IgnoredModeOff,
     /// Reported only (unplugged, fault, long press).
