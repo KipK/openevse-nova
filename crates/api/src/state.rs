@@ -5,13 +5,13 @@
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::{
-    ChargeStatus, ChargerState, LinkStatus, Mode, PauseCause, PausedBy, Value,
+    ChargeStatus, Charger, ChargerState, LinkStatus, Mode, PauseCause, PausedBy, Value,
 };
 use evse_core::constraints::{CapSource, ControllerTarget};
 use heapless::{String, Vec};
 use serde::Serialize;
 
-use crate::render::gate_name;
+use crate::render::{gate_name, GATE_COUNT};
 
 /// `info.api_version`: `1.<minor>`, additive within v1 (design D5).
 pub const API_VERSION: &str = "1.0";
@@ -19,8 +19,6 @@ pub const API_VERSION: &str = "1.0";
 /// What the state document takes besides the charger's own state: the config layer's view.
 #[derive(Debug, Clone, Copy)]
 pub struct StateContext {
-    /// The installer maximum in force (the charger's configuration; 0 before commissioning).
-    pub installer_max_ma: u32,
     pub clock: ClockStatus,
     /// `jump_count() > 0` of the clock, not `jump_warning()`, which clears on the next sample
     /// (design D6).
@@ -39,7 +37,7 @@ pub struct StateDoc {
     mode: &'static str,
     limits: LimitsDoc,
     settings_rev: u32,
-    closed_gates: Vec<&'static str, 6>,
+    closed_gates: Vec<&'static str, GATE_COUNT>,
     requested: RequestedDoc,
     measurements: MeasurementsDoc,
     resume_in_ms: Option<u64>,
@@ -47,7 +45,7 @@ pub struct StateDoc {
     events_dropped: u32,
     clock: ClockDoc,
     installer: InstallerDoc,
-    warnings: Vec<&'static str, 8>,
+    warnings: Vec<&'static str, WARNING_COUNT>,
 }
 
 #[derive(Serialize)]
@@ -132,15 +130,16 @@ fn status(s: ChargeStatus) -> StatusDoc {
     }
 }
 
-/// The contract names four causes. Holding for the minimum off time and a resume waiting for
-/// the controller's answer are Nova holding the relay open until a condition passes, like a
-/// closed gate; `resume_in_ms` carries the countdown.
+/// `gate` covers a closed gate and the dwell after it reopened; the minimum off time and a
+/// resume waiting for the controller's answer have their own values (contract `Status`).
 fn paused_by(by: PausedBy) -> &'static str {
     match by {
         PausedBy::External => "external",
         PausedBy::Nova(PauseCause::ModeOff) => "mode_off",
         PausedBy::Nova(PauseCause::UserPause) => "user_pause",
-        PausedBy::Nova(PauseCause::Gate | PauseCause::MinOffTime | PauseCause::Resuming) => "gate",
+        PausedBy::Nova(PauseCause::Gate) => "gate",
+        PausedBy::Nova(PauseCause::MinOffTime) => "min_off_time",
+        PausedBy::Nova(PauseCause::Resuming) => "resuming",
     }
 }
 
@@ -154,17 +153,30 @@ const fn cap_name(c: CapSource) -> &'static str {
     }
 }
 
-fn warning_names(w: &Warnings, clock_jumped: bool) -> Vec<&'static str, 8> {
+const WARNING_COUNT: usize = 8;
+
+fn warning_names(w: &Warnings, clock_jumped: bool) -> Vec<&'static str, WARNING_COUNT> {
     let mut out = Vec::new();
-    let flags = [
-        (w.installer_unreadable, "installer_config_unreadable"),
-        (w.installer_not_saved, "installer_config_not_saved"),
-        (w.user_settings_lost, "user_settings_lost"),
-        (w.settings_not_saved, "settings_not_saved"),
-        (w.system_unreadable, "system_config_unreadable"),
-        (w.extra_host_names_dropped, "extra_host_names_dropped"),
+    // Destructured without `..`: a new `Warnings` field fails to compile here until it has a
+    // wire name.
+    let Warnings {
+        installer_unreadable,
+        user_settings_lost,
+        system_unreadable,
+        extra_host_names_dropped,
+        settings_not_saved,
+        installer_not_saved,
+        reset_stalled,
+    } = *w;
+    let flags: [(bool, &str); WARNING_COUNT] = [
+        (installer_unreadable, "installer_config_unreadable"),
+        (installer_not_saved, "installer_config_not_saved"),
+        (user_settings_lost, "user_settings_lost"),
+        (settings_not_saved, "settings_not_saved"),
+        (system_unreadable, "system_config_unreadable"),
+        (extra_host_names_dropped, "extra_host_names_dropped"),
         (clock_jumped, "clock_jump"),
-        (w.reset_stalled, "reset_stalled"),
+        (reset_stalled, "reset_stalled"),
     ];
     for (on, name) in flags {
         if on {
@@ -175,11 +187,29 @@ fn warning_names(w: &Warnings, clock_jumped: bool) -> Vec<&'static str, 8> {
     out
 }
 
-/// The state document of `s`, which `Charger::state(now_ms)` computed at `now_ms`.
-pub fn state_doc(s: &ChargerState, now_ms: u64, ctx: &StateContext) -> StateDoc {
+/// The state document of `charger` at `now_ms`. The charger's state (`stale`) and the ages and
+/// countdown (`age_ms`, `resume_in_ms`) come from this one `now_ms`, and the installer
+/// maximum is the one in force in the charger's configuration (0 before commissioning).
+pub fn state_doc(charger: &Charger, now_ms: u64, ctx: &StateContext) -> StateDoc {
+    state_doc_from_parts(
+        &charger.state(now_ms),
+        charger.config().installer_max_ma,
+        now_ms,
+        ctx,
+    )
+}
+
+/// [`state_doc`] over a given state: `s` must have been read at `now_ms`. For sizing tests with
+/// a state no real charger reaches; handlers use [`state_doc`].
+pub fn state_doc_from_parts(
+    s: &ChargerState,
+    installer_max_ma: u32,
+    now_ms: u64,
+    ctx: &StateContext,
+) -> StateDoc {
     let mut closed_gates = Vec::new();
     for gate in s.closed.iter() {
-        // Cannot fail: six gates exist and the vector holds six.
+        // Cannot fail: the vector holds every gate.
         let _ = closed_gates.push(gate_name(gate));
     }
     let (requested_kind, requested_ma) = match s.requested {
@@ -210,7 +240,7 @@ pub fn state_doc(s: &ChargerState, now_ms: u64, ctx: &StateContext) -> StateDoc 
                 until_unix_s: t.until_unix_s,
             }),
             user_limit_ma: s.user_limit_ma,
-            installer_max_ma: ctx.installer_max_ma,
+            installer_max_ma,
             permitted_ma: s.permitted_ma,
             binding: cap_name(s.binding),
         },

@@ -10,18 +10,19 @@ use crate::error::ApiError;
 use crate::render::{self, BufferFull, Reply};
 use crate::route::Call;
 
-/// How long the handler waits for the charger's reply once a command is queued (design D4).
-pub const REPLY_TIMEOUT_MS: u32 = 1000;
-
 /// What came back from submitting a command to the charger loop. The firmware glue builds it
 /// from its bounded channel and one-shot reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// The charger answered within [`REPLY_TIMEOUT_MS`].
+    /// The charger answered within [`crate::queue::REPLY_TIMEOUT_MS`].
     Replied(Result<Accepted, Rejected>),
-    /// The command could not be queued: nothing was applied, a retry is safe.
+    /// The command could not be queued: nothing was applied, a retry is safe. The glue must
+    /// queue with a non-blocking `try_send` (a handler that waits for room would hold its
+    /// connection and could outlive the deadline); [`crate::queue::ReplySlots::submit`]
+    /// returning `None` is the same case.
     QueueFull,
-    /// Queued, but no reply in time: the outcome is unknown.
+    /// Queued and withdrawn at the deadline ([`crate::queue::ReplySlots::give_up`]): the charger
+    /// never applies it, but the client cannot know what else changed meanwhile.
     NoReply,
 }
 

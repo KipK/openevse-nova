@@ -1,14 +1,17 @@
 //! Task 3.3: scenario "Response matches the contract". One sample per route and per error code
-//! is written to `target/api-samples/`, and `api/check.sh` validates them against
-//! `api/openapi.yaml`. This test also checks that the routes and the codes it covers are exactly
-//! the ones the contract lists, so a new route or code without a sample fails here.
-use std::collections::BTreeSet;
+//! is written to `<target>/api-samples/`, and `api/check.sh` validates them against
+//! `api/openapi.yaml` (the CI job `api-contract` runs both). This test also reads the contract
+//! itself, per operation and status, and checks that the status and code of what the handlers
+//! render are the ones the contract declares for that endpoint, and that the routes and the
+//! error codes covered are exactly the ones it lists, so a new operation or code without a
+//! sample fails here.
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
 use api::error::ApiError;
 use api::render::{
-    self, EmptyDoc, InstallerLimitsDoc, InstallerSystemDoc, LoginResult, RestartRequired,
+    self, EmptyDoc, InstallerLimitsDoc, InstallerSystemDoc, LoginResult, RestartRequired, ERROR_BUF,
 };
 use api::state::{info_doc, state_doc, StateContext};
 use config::clock::ClockStatus;
@@ -19,39 +22,153 @@ use evse_core::constraints::{Gate, Gates};
 use crate::commands::{charging, post};
 use crate::samples::{error_exchange, exchange, request, route, write, Exchange};
 
-fn openapi() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api/openapi.yaml");
-    fs::read_to_string(path).expect("api/openapi.yaml")
+type Op = (String, String);
+
+/// What the contract says, read from `api/openapi.yaml` by indentation (the file is
+/// machine-formatted and the linter keeps it so).
+struct Contract {
+    /// Every operation (any HTTP method) with its declared statuses and, for each status, the
+    /// error codes of its responses (empty for a success).
+    ops: BTreeMap<Op, BTreeMap<u16, BTreeSet<String>>>,
+    /// Codes of the schemas listed in `Error.anyOf`.
+    error_codes: BTreeSet<String>,
+    /// Every schema named `Error<Something>`.
+    error_schemas: BTreeSet<String>,
+    /// The schemas listed in `Error.anyOf`.
+    error_union: BTreeSet<String>,
 }
 
-/// `(METHOD, path)` of every operation in the contract.
-fn contract_routes(doc: &str) -> BTreeSet<(String, String)> {
-    let paths = doc.split("\ncomponents:").next().expect("paths come first");
-    let mut routes = BTreeSet::new();
-    let mut path = None;
-    for line in paths.lines() {
-        if let Some(p) = line.strip_prefix("  /").and_then(|l| l.strip_suffix(':')) {
-            path = Some(format!("/{p}"));
-        } else if let Some(m) = line.strip_prefix("    ").and_then(|l| l.strip_suffix(':')) {
-            if matches!(m, "get" | "post" | "put") {
-                routes.insert((m.to_uppercase(), path.clone().expect("a path first")));
-            }
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// Entries of a two-level section: name (4 spaces) and its body lines.
+fn entries<'a>(lines: &[&'a str]) -> Vec<(&'a str, Vec<&'a str>)> {
+    let mut out: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in lines {
+        if indent(line) == 4 && line.trim_end().ends_with(':') {
+            out.push((line.trim().trim_end_matches(':'), Vec::new()));
+        } else if let Some((_, body)) = out.last_mut() {
+            body.push(line);
         }
     }
-    routes
+    out
 }
 
-/// Every error `code` constant of the contract (the schemas after `ErrorInvalidBody`).
-fn contract_codes(doc: &str) -> BTreeSet<String> {
-    let errors = doc
-        .split("\n    ErrorInvalidBody:")
-        .nth(1)
-        .expect("error schemas");
-    errors
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("const: "))
-        .map(str::to_owned)
+fn section<'a>(components: &'a str, name: &str) -> Vec<&'a str> {
+    let header = format!("  {name}:");
+    let mut lines = components.lines().skip_while(|l| *l != header);
+    lines.next();
+    lines
+        .take_while(|l| indent(l) >= 4 || l.is_empty())
         .collect()
+}
+
+fn ref_name(line: &str, prefix: &str) -> Option<String> {
+    let rest = line
+        .trim()
+        .trim_start_matches("- ")
+        .strip_prefix("$ref: ")?;
+    rest.trim_matches('"')
+        .strip_prefix(prefix)
+        .map(str::to_owned)
+}
+
+fn contract() -> Contract {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api/openapi.yaml");
+    let doc = fs::read_to_string(path).expect("api/openapi.yaml");
+    let (paths, components) = doc.split_once("\ncomponents:").expect("components");
+
+    let schemas = entries(&section(components, "schemas"));
+    let mut code_of: BTreeMap<String, String> = BTreeMap::new();
+    let mut error_schemas = BTreeSet::new();
+    let mut error_union = BTreeSet::new();
+    for (name, body) in &schemas {
+        if *name == "Error" {
+            error_union = body
+                .iter()
+                .filter_map(|l| ref_name(l, "#/components/schemas/"))
+                .collect();
+        } else if name.starts_with("Error") {
+            error_schemas.insert((*name).to_owned());
+            let code = body
+                .iter()
+                .find_map(|l| l.trim().strip_prefix("const: "))
+                .unwrap_or_else(|| panic!("{name} has no code constant"));
+            code_of.insert((*name).to_owned(), code.to_owned());
+        }
+    }
+    let error_codes = error_union.iter().map(|n| code_of[n].clone()).collect();
+
+    // Error codes of each reusable response, from the Error schemas its body refers to.
+    let codes_in = |lines: &[&str]| -> BTreeSet<String> {
+        lines
+            .iter()
+            .filter_map(|l| ref_name(l, "#/components/schemas/"))
+            .filter_map(|n| code_of.get(&n).cloned())
+            .collect()
+    };
+    let responses: BTreeMap<&str, BTreeSet<String>> = entries(&section(components, "responses"))
+        .iter()
+        .map(|(name, body)| (*name, codes_in(body)))
+        .collect();
+
+    let mut ops: BTreeMap<Op, BTreeMap<u16, BTreeSet<String>>> = BTreeMap::new();
+    let (mut path, mut method, mut status): (Option<String>, Option<String>, Option<u16>) =
+        (None, None, None);
+    let mut in_responses = false;
+    for line in paths.lines() {
+        let trimmed = line.trim();
+        match indent(line) {
+            2 if trimmed.starts_with('/') => {
+                path = Some(trimmed.trim_end_matches(':').to_owned());
+                (method, status, in_responses) = (None, None, false);
+            }
+            4 if matches!(
+                trimmed.trim_end_matches(':'),
+                "get" | "put" | "post" | "delete" | "patch" | "head" | "options" | "trace"
+            ) =>
+            {
+                let m = trimmed.trim_end_matches(':').to_uppercase();
+                ops.entry((m.clone(), path.clone().expect("path")))
+                    .or_default();
+                (method, status, in_responses) = (Some(m), None, false);
+            }
+            6 if trimmed == "responses:" => in_responses = true,
+            8 if in_responses => {
+                let code: u16 = trimmed
+                    .trim_end_matches(':')
+                    .trim_matches(['"', '\''])
+                    .parse()
+                    .expect("a status code");
+                status = Some(code);
+                ops.get_mut(&(method.clone().unwrap(), path.clone().unwrap()))
+                    .unwrap()
+                    .entry(code)
+                    .or_default();
+            }
+            n if n > 8 && in_responses => {
+                let entry = ops
+                    .get_mut(&(method.clone().unwrap(), path.clone().unwrap()))
+                    .unwrap()
+                    .get_mut(&status.unwrap())
+                    .unwrap();
+                if let Some(r) = ref_name(line, "#/components/responses/") {
+                    entry.extend(responses[r.as_str()].iter().cloned());
+                } else if let Some(n) = ref_name(line, "#/components/schemas/") {
+                    entry.extend(code_of.get(&n).cloned());
+                }
+            }
+            _ => {}
+        }
+        // A response given as a bare `$ref` sits at indent 10 under its status.
+    }
+    Contract {
+        ops,
+        error_codes,
+        error_schemas,
+        error_union,
+    }
 }
 
 fn gates(list: &[Gate]) -> Gates {
@@ -62,25 +179,21 @@ fn gates(list: &[Gate]) -> Gates {
     g
 }
 
-/// One value of every [`ApiError`] variant, with the status the design (D4) gives it.
-fn every_error() -> Vec<(&'static str, ApiError, u16)> {
+/// One value of every [`ApiError`] variant, by wire code.
+fn every_error() -> Vec<(&'static str, ApiError)> {
     vec![
-        ("invalid_body", ApiError::InvalidBody, 400),
-        ("not_found", ApiError::NotFound, 404),
-        ("method_not_allowed", ApiError::MethodNotAllowed, 405),
-        ("body_too_large", ApiError::BodyTooLarge, 413),
-        (
-            "unsupported_media_type",
-            ApiError::UnsupportedMediaType,
-            415,
-        ),
-        ("origin_rejected", ApiError::OriginRejected, 403),
-        ("unauthorized", ApiError::Unauthorized, 401),
-        ("wrong_pin", ApiError::WrongPin, 401),
-        ("pin_not_set", ApiError::PinNotSet, 409),
-        ("pin_already_set", ApiError::PinAlreadySet, 409),
-        ("recovery_required", ApiError::RecoveryRequired, 409),
-        ("locked_out", ApiError::LockedOut { retry_after_s: 30 }, 429),
+        ("invalid_body", ApiError::InvalidBody),
+        ("not_found", ApiError::NotFound),
+        ("method_not_allowed", ApiError::MethodNotAllowed),
+        ("body_too_large", ApiError::BodyTooLarge),
+        ("unsupported_media_type", ApiError::UnsupportedMediaType),
+        ("origin_rejected", ApiError::OriginRejected),
+        ("unauthorized", ApiError::Unauthorized),
+        ("wrong_pin", ApiError::WrongPin),
+        ("pin_not_set", ApiError::PinNotSet),
+        ("pin_already_set", ApiError::PinAlreadySet),
+        ("recovery_required", ApiError::RecoveryRequired),
+        ("locked_out", ApiError::LockedOut { retry_after_s: 30 }),
         (
             "limit_out_of_range",
             Rejected::LimitOutOfRange {
@@ -88,7 +201,6 @@ fn every_error() -> Vec<(&'static str, ApiError, u16)> {
                 max_ma: 32_000,
             }
             .into(),
-            422,
         ),
         (
             "duration_out_of_range",
@@ -97,7 +209,6 @@ fn every_error() -> Vec<(&'static str, ApiError, u16)> {
                 max_s: 86_400,
             }
             .into(),
-            422,
         ),
         (
             "invalid_field",
@@ -106,57 +217,81 @@ fn every_error() -> Vec<(&'static str, ApiError, u16)> {
                 min: Some(6000),
                 max: Some(80_000),
             },
-            422,
         ),
-        ("clock_not_set", Rejected::ClockNotSet.into(), 409),
-        ("mode_off", Rejected::ModeOff.into(), 409),
+        ("clock_not_set", Rejected::ClockNotSet.into()),
+        ("mode_off", Rejected::ModeOff.into()),
         (
             "gate_closed",
             Rejected::GateClosed(gates(&[Gate::HeartbeatUnavailable, Gate::BelowMinimum])).into(),
-            409,
         ),
-        (
-            "controller_disabled",
-            Rejected::ControllerDisabled.into(),
-            409,
-        ),
-        (
-            "too_soon",
-            Rejected::TooSoon { retry_after_s: 50 }.into(),
-            409,
-        ),
-        ("busy", ApiError::Busy, 503),
-        ("outcome_unknown", ApiError::OutcomeUnknown, 504),
-        ("stored_apply_pending", ApiError::StoredApplyPending, 504),
-        ("storage_error", ApiError::StorageError, 503),
-        ("pause_not_confirmed", ApiError::PauseNotConfirmed, 503),
-        ("too_many_clients", ApiError::TooManyClients, 503),
-        ("upgrade_required", ApiError::UpgradeRequired, 426),
+        ("controller_disabled", Rejected::ControllerDisabled.into()),
+        ("too_soon", Rejected::TooSoon { retry_after_s: 50 }.into()),
+        ("busy", ApiError::Busy),
+        ("outcome_unknown", ApiError::OutcomeUnknown),
+        ("stored_apply_pending", ApiError::StoredApplyPending),
+        ("storage_error", ApiError::StorageError),
+        ("pause_not_confirmed", ApiError::PauseNotConfirmed),
+        ("too_many_clients", ApiError::TooManyClients),
+        ("upgrade_required", ApiError::UpgradeRequired),
     ]
 }
 
 #[test]
-fn scenario_response_matches_the_contract_for_every_error_code() {
-    let doc = openapi();
+fn scenario_response_matches_the_contract_for_every_error() {
+    let contract = contract();
+    let errors: BTreeMap<_, _> = every_error().into_iter().collect();
+    assert_eq!(
+        errors
+            .keys()
+            .map(|c| (*c).to_owned())
+            .collect::<BTreeSet<_>>(),
+        contract.error_codes,
+        "codes rendered vs `Error.anyOf` of the contract"
+    );
+    let unlisted: Vec<_> = contract
+        .error_schemas
+        .difference(&contract.error_union)
+        .collect();
+    assert!(
+        unlisted.is_empty(),
+        "Error schemas missing from `Error.anyOf`: {unlisted:?}"
+    );
+
+    // Per operation and status: what the handlers render is what the contract declares there.
     let mut covered = BTreeSet::new();
-    for (case, e, status) in every_error() {
-        let ex = error_exchange(e);
-        assert_eq!(ex.status, status, "{case}");
-        assert!(
-            ex.body
-                .starts_with(&format!(r#"{{"error":{{"code":"{case}""#)),
-            "{}",
-            ex.body
-        );
-        assert_eq!(
-            ex.retry_after_s.is_some(),
-            status == 429,
-            "Retry-After only on 429"
-        );
-        write("Error", case, &ex);
-        covered.insert(case.to_owned());
+    for ((method, path), statuses) in &contract.ops {
+        for (status, codes) in statuses {
+            for code in codes {
+                let e = errors
+                    .get(code.as_str())
+                    .unwrap_or_else(|| panic!("{method} {path} {status}: no error for {code}"));
+                let ex = error_exchange(*e);
+                assert_eq!(
+                    ex.status, *status,
+                    "{method} {path} declares {code} under {status}"
+                );
+                assert!(
+                    ex.body
+                        .starts_with(&format!(r#"{{"error":{{"code":"{code}""#)),
+                    "{}",
+                    ex.body
+                );
+                assert_eq!(ex.retry_after_s.is_some(), *status == 429);
+                covered.insert(code.clone());
+            }
+        }
     }
-    // An `invalid_field` for a format rule has no bounds, and the bounds are optional.
+    // Every code is declared by an operation, except the two that belong to no operation: an
+    // unknown path or method is answered before any operation is known.
+    covered.extend(["not_found".to_owned(), "method_not_allowed".to_owned()]);
+    assert_eq!(
+        covered, contract.error_codes,
+        "codes declared by an operation"
+    );
+    for (code, e) in &errors {
+        write("Error", code, &error_exchange(*e));
+    }
+    // A format rule has no bounds: the optional fields are absent.
     let format_rule = error_exchange(ApiError::InvalidField {
         field: "hostname",
         min: None,
@@ -167,16 +302,30 @@ fn scenario_response_matches_the_contract_for_every_error_code() {
         r#"{"error":{"code":"invalid_field","field":"hostname"}}"#
     );
     write("Error", "invalid_field_format", &format_rule);
-    assert_eq!(
-        covered,
-        contract_codes(&doc),
-        "codes tested vs codes in the contract"
-    );
 }
 
 #[test]
-fn errors_produced_by_the_router_use_the_codes_of_the_design() {
+fn every_error_fits_the_error_buffer() {
+    for (code, e) in every_error() {
+        let mut buf = [0u8; ERROR_BUF];
+        let reply = render::error(e, &mut buf).unwrap_or_else(|_| panic!("{code} fits"));
+        assert!(reply.len < ERROR_BUF);
+    }
+    // The widest: every gate named.
+    let all = gates(&Gate::ALL);
+    let mut buf = [0u8; ERROR_BUF];
+    render::error(ApiError::GateClosed(all), &mut buf).expect("all gates fit");
+}
+
+#[test]
+fn errors_produced_by_the_router_are_declared_by_their_endpoint() {
+    let contract = contract();
     let big = "x".repeat(1025);
+    let mut bad_media = request("POST", "/api/v1/commands/pause", "{}");
+    bad_media.content_type = Some(b"text/plain; application/json");
+    let mut bad_host = request("POST", "/api/v1/commands/pause", "{}");
+    bad_host.host = Some(b"evil.example");
+    // (request, status, code, whether the contract ties it to the endpoint)
     let cases = [
         (
             request(
@@ -186,74 +335,79 @@ fn errors_produced_by_the_router_use_the_codes_of_the_design() {
             ),
             400,
             "invalid_body",
+            true,
         ),
-        (request("GET", "/api/v1/nope", ""), 404, "not_found"),
+        (request("GET", "/api/v1/nope", ""), 404, "not_found", false),
         (
             request("DELETE", "/api/v1/state", ""),
             405,
             "method_not_allowed",
+            false,
         ),
         (
             request("POST", "/api/v1/commands/pause", &big),
             413,
             "body_too_large",
+            true,
         ),
+        (bad_media, 415, "unsupported_media_type", true),
+        (bad_host, 403, "origin_rejected", true),
         (
             request("GET", "/api/v1/events", ""),
             426,
             "upgrade_required",
+            true,
         ),
     ];
-    for (req, status, code) in cases {
+    for (req, status, code, declared) in cases {
         let ex = route(&req).expect_err("refused");
-        assert_eq!(
-            (ex.status, ex.body.as_str()),
-            (
-                status,
-                format!(r#"{{"error":{{"code":"{code}"}}}}"#).as_str()
-            )
-        );
+        assert_eq!(ex.status, status);
+        assert_eq!(ex.body, format!(r#"{{"error":{{"code":"{code}"}}}}"#));
+        if declared {
+            let op = (
+                std::str::from_utf8(req.method).unwrap().to_owned(),
+                std::str::from_utf8(req.path).unwrap().to_owned(),
+            );
+            assert!(
+                contract.ops[&op][&status].contains(code),
+                "{op:?} does not declare {code} under {status}"
+            );
+        }
     }
-    let mut req = request("POST", "/api/v1/commands/pause", "{}");
-    req.content_type = Some(b"text/plain; application/json");
-    assert_eq!(route(&req).expect_err("refused").status, 415);
-    let mut req = request("POST", "/api/v1/commands/pause", "{}");
-    req.host = Some(b"evil.example");
-    assert_eq!(route(&req).expect_err("refused").status, 403);
 }
 
 #[test]
 fn scenario_response_matches_the_contract_for_every_route() {
-    let doc = openapi();
-    let mut covered: BTreeSet<(String, String)> = BTreeSet::new();
+    let contract = contract();
+    let mut covered: BTreeSet<Op> = BTreeSet::new();
     let mut done = |method: &str, path: &str, schema: &str, case: &str, ex: &Exchange| {
-        assert!(ex.status < 300, "{method} {path}: {}", ex.body);
+        let op = (method.to_owned(), path.to_owned());
+        let declared = &contract.ops[&op];
+        assert!(
+            declared.get(&ex.status).is_some_and(BTreeSet::is_empty),
+            "{method} {path}: the contract declares no success {} ({declared:?})",
+            ex.status
+        );
         write(schema, case, ex);
-        covered.insert((method.to_owned(), path.to_owned()));
+        covered.insert(op);
     };
 
     let mut h = charging(16_000);
     h.set_wall_clock(1_798_758_000);
     let ctx = StateContext {
-        installer_max_ma: 32_000,
         clock: ClockStatus::Synced { last_sync_age_s: 5 },
         clock_jumped: false,
         pin_status: PinStatus::Claimed,
         commissioned: true,
         warnings: Warnings::default(),
     };
-    let s = h.ch.state(h.now);
-    let ex = exchange(|b| render::json(200, &state_doc(&s, h.now, &ctx), b));
+    let ex = exchange(|b| render::json(200, &state_doc(&h.ch, h.now, &ctx), b));
     done("GET", "/api/v1/state", "State", "route_state", &ex);
     let ex = exchange(|b| {
+        let mac = [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3];
         render::json(
             200,
-            &info_doc(
-                "0.1.0",
-                "2026-12-08.g1a2b3c4",
-                [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
-                "nova-a1b2c3",
-            ),
+            &info_doc("0.1.0", "2026-12-08.g1a2b3c4", mac, "nova-a1b2c3"),
             b,
         )
     });
@@ -271,51 +425,25 @@ fn scenario_response_matches_the_contract_for_every_route() {
         ("/api/v1/commands/resume", "{}"),
     ];
     for (path, body) in commands {
-        let ex = post(
-            &mut h,
-            path,
-            body,
-            &format!("route{}", path.replace('/', "_")),
-        );
-        // `resume` right after `pause` is `too_soon`; that route's 200 comes after the wait.
+        let case = format!("route{}", path.replace('/', "_"));
+        let mut ex = post(&mut h, path, body, &case);
         if ex.status == 409 {
+            // A resume right after the pause is `too_soon`; its 200 comes after the wait.
             h.advance(61_000);
-            let ex = post(
-                &mut h,
-                path,
-                body,
-                &format!("route{}", path.replace('/', "_")),
-            );
-            done(
-                "POST",
-                path,
-                "CommandAccepted",
-                &format!("route{}", path.replace('/', "_")),
-                &ex,
-            );
-        } else {
-            done(
-                "POST",
-                path,
-                "CommandAccepted",
-                &format!("route{}", path.replace('/', "_")),
-                &ex,
-            );
+            ex = post(&mut h, path, body, &case);
         }
+        done("POST", path, "CommandAccepted", &case, &ex);
     }
 
     let empty = exchange(|b| render::json(200, &EmptyDoc {}, b));
     let accepted = exchange(|b| render::json(202, &EmptyDoc {}, b));
     let login = exchange(|b| {
-        render::json(
-            200,
-            &LoginResult {
-                token: "0123456789abcdef0123456789abcdef",
-                idle_timeout_s: 600,
-                expires_in_s: 3600,
-            },
-            b,
-        )
+        let result = LoginResult {
+            token: "0123456789abcdef0123456789abcdef",
+            idle_timeout_s: 600,
+            expires_in_s: 3600,
+        };
+        render::json(200, &result, b)
     });
     done(
         "POST",
@@ -333,58 +461,44 @@ fn scenario_response_matches_the_contract_for_every_route() {
     );
     done("POST", "/api/v1/auth/pin", "Empty", "route_pin", &empty);
 
-    let limits = exchange(|b| {
-        render::json(
-            200,
-            &InstallerLimitsDoc {
-                max_current_ma: Some(16_000),
-                saved: false,
+    let limits = |max_current_ma, saved| {
+        exchange(|b| {
+            let doc = InstallerLimitsDoc {
+                max_current_ma,
+                saved,
                 apply_pending: false,
-            },
-            b,
-        )
-    });
+            };
+            render::json(200, &doc, b)
+        })
+    };
+    let unsaved = limits(Some(16_000), false);
     done(
         "GET",
         "/api/v1/installer/limits",
         "InstallerLimits",
         "route_get_limits",
-        &limits,
+        &unsaved,
     );
     done(
         "PUT",
         "/api/v1/installer/limits",
         "InstallerLimits",
         "route_put_limits",
-        &limits,
+        &unsaved,
     );
-    let uncommissioned = exchange(|b| {
-        render::json(
-            200,
-            &InstallerLimitsDoc {
-                max_current_ma: None,
-                saved: true,
-                apply_pending: false,
-            },
-            b,
-        )
-    });
-    write("InstallerLimits", "uncommissioned", &uncommissioned);
+    write("InstallerLimits", "uncommissioned", &limits(None, true));
 
     let system = exchange(|b| {
-        render::json(
-            200,
-            &InstallerSystemDoc {
-                nominal_voltage_mv: 230_000,
-                hostname: "nova-a1b2c3",
-                extra_host_names: &["nova.lan", "evse.example.org"],
-                dhcp_domain: Some("fritz.box"),
-                wifi_ssid: "home",
-                wifi_psk_set: true,
-                sntp_server: "pool.ntp.org",
-            },
-            b,
-        )
+        let doc = InstallerSystemDoc {
+            nominal_voltage_mv: 230_000,
+            hostname: "nova-a1b2c3",
+            extra_host_names: &["nova.lan", "evse.example.org"],
+            dhcp_domain: Some("fritz.box"),
+            wifi_ssid: "home",
+            wifi_psk_set: true,
+            sntp_server: "pool.ntp.org",
+        };
+        render::json(200, &doc, b)
     });
     done(
         "GET",
@@ -428,17 +542,17 @@ fn scenario_response_matches_the_contract_for_every_route() {
         &accepted,
     );
 
-    // The event stream answers with an upgrade, not a JSON body; its refusals are errors.
-    let no_upgrade = route(&request("GET", "/api/v1/events", "")).expect_err("needs an upgrade");
-    assert_eq!(no_upgrade.status, 426);
+    // The event stream answers with an upgrade (101), not a JSON body.
     let mut upgrade = request("GET", "/api/v1/events", "");
     upgrade.websocket_upgrade = true;
     assert!(route(&upgrade).is_ok());
-    covered.insert(("GET".into(), "/api/v1/events".into()));
+    let events: Op = ("GET".into(), "/api/v1/events".into());
+    assert!(contract.ops[&events].contains_key(&101));
+    covered.insert(events);
 
+    let in_contract: BTreeSet<Op> = contract.ops.keys().cloned().collect();
     assert_eq!(
-        covered,
-        contract_routes(&doc),
-        "routes tested vs routes in the contract"
+        covered, in_contract,
+        "operations tested vs operations in the contract"
     );
 }

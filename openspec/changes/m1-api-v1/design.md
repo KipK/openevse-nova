@@ -122,6 +122,7 @@ Body: `{"error": {"code": "<snake_case>", ...params}}`. There is no human messag
 | too many WebSocket clients | 503 | `too_many_clients` |
 
 - **Precedence** (code review of group 2): 403 (Host, Origin) → 404 → 405 → 413 → 415 → for a user route, body 400/422; for every other route, access control and only then the body 400/422. Access control runs in this order (task 4.4 review): the PIN-state 409 (`recovery_required`; `pin_not_set` on an unclaimed unit, where a pending first claim counts as claimed; `pin_already_set` for a first PIN while a claim is pending), then 401, then 429 (lockout, a verification running, or a PIN write pending). `api::route` enforces it by type: a non-user route returns its body unparsed in a `Pending<T, W>`, readable only with a witness (`Authorized`, `PinGate`, `LoginGate`) that only `api::auth` can mint. `maxLength` counts UTF-8 bytes of the decoded string; raw control characters, lone surrogates and `-0` are 400. `HEAD` and `OPTIONS` are 405.
+- **A 504 command is never applied later** (safety review of group 3). Each queued command carries a deadline (submit time + 1000 ms) and a ticket for a per-request reply slot (a generation counter, so a late reply to one request can never be read as another's). The charger loop starts a command only through `ReplySlots::begin(now)`, which refuses it once the deadline has passed or the handler has given up; the handler gives up at the timeout, and if the loop has already started the command it keeps waiting for that (single, non-blocking) call and answers with the real result. So after a 504 the state no longer changes because of that command. A full channel is 503 `busy` (the glue uses a non-blocking `try_send`). The host-testable part is `api::queue`; the channel, the timeout and the tasks are firmware glue.
 - **After a 504** (review follow-up): retries are not always neutral. A retried `Resume` may hit `too_soon`, a retried `Pause` may undo a resume made meanwhile from elsewhere, and a retried temporary limit restarts its duration. Clients must re-read `/state` before retrying, and the HA integration must not retry automatically. The OpenAPI file states this.
 
 ### D5. JSON conventions and versioning
@@ -132,11 +133,11 @@ Body: `{"error": {"code": "<snake_case>", ...params}}`. There is no human messag
 
 ### D6. State document
 Top-level fields:
-- `seq`, `link`, `status { kind, paused_by, fault_state }`, `mode`;
+- `seq`, `link`, `status { kind, paused_by, fault_state }`, `mode`; `paused_by` is `external`, `mode_off`, `user_pause`, `gate` (closed gate, or the dwell after it reopened), `min_off_time` (the 60000 ms minimum off time, D11) or `resuming` (resume decided, controller not answered yet);
 - `limits { permanent_ma, temporary { limit_ma, until_unix_s } | null, user_limit_ma, installer_max_ma, permitted_ma, binding }` (`user_limit_ma`: the user limit entering the resolver now);
 - `settings_rev`, `closed_gates [..]`, `requested { kind, current_ma }` (`current_ma` null for a pause);
 - `measurements { current_ma, voltage_mv, session_energy_wh, temperature_ddegc, controller_capacity_ma }`, each `{ value, age_ms, stale } | null`;
-- `resume_in_ms` (dwell or minimum off time), `button_owned`, `events_dropped`;
+- `resume_in_ms` (time left of the dwell or of the minimum off time; null for `mode_off`, `user_pause`, `external`, `resuming` and while a gate is closed), `button_owned`, `events_dropped`;
 - `clock { state, last_sync_age_s }`;
 - `installer { pin_status: unclaimed|claimed|recovery_required, commissioned }`;
 - `warnings [codes]`.
@@ -273,7 +274,7 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
 | Failure | Behaviour |
 |---|---|
 | Core 1 busy or channel full | 503 `busy`, not applied |
-| Command reply lost after enqueue | 504 `outcome_unknown`; re-read state before any retry; no automatic retry in HA |
+| Charger loop stalled or reply lost after enqueue | 504 `outcome_unknown`; the queued command is dropped unapplied once its 1000 ms deadline passes or the handler gave up; re-read state before any retry; no automatic retry in HA |
 | Installer maximum stored, apply not confirmed | 504 `stored_apply_pending`; the applier submits only the value stored now, one at a time, so a newer PUT is never overtaken; a restart applies it from storage |
 | Two installer PUTs race (two sessions, stalled core) | PUTs serialised by the lock; the applier converges on the latest accepted value |
 | Installer decrease (below the accepted value), flash write fails | accepted unsaved and applied through the applier, 200 `{saved: false}`; the retry writes the latest accepted value and is superseded by any later PUT |

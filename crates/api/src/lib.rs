@@ -13,6 +13,7 @@ pub mod guard;
 pub mod installer_auth;
 pub mod lockout;
 pub mod pin;
+pub mod queue;
 pub mod render;
 pub mod route;
 pub mod session;

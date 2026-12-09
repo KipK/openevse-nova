@@ -39,8 +39,15 @@ pub fn error_exchange(e: ApiError) -> Exchange {
     exchange(|buf| render::error(e, buf))
 }
 
+/// `<target>/api-samples`, where `api/check.sh` reads them: `CARGO_TARGET_DIR` when set (a
+/// relative one is relative to the workspace root), else `<workspace>/target`.
 pub fn dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/api-samples")
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let target = match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(t) => root.join(t),
+        None => root.join("target"),
+    };
+    target.join("api-samples")
 }
 
 /// Writes the body as `<schema>__<case>.json`.

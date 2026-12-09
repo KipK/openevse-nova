@@ -2,6 +2,7 @@
 //! controller. The request goes through the guard and the router, the command through the
 //! harness (which checks every frame against its oracles), the outcome through the renderer.
 use api::command::{command_of, render_outcome, Outcome};
+use api::queue::{ReplySlots, SLOTS};
 use evse_core::charger::{Accepted, Command, Mode};
 
 use crate::charger_support::{by_nova, ChargerHarness};
@@ -24,7 +25,14 @@ pub fn post(h: &mut ChargerHarness, path: &str, body: &str, case: &str) -> Excha
         Err(refused) => refused,
         Ok(call) => {
             let cmd = command_of(&call).expect("a command route");
+            // Through the reply slots as the glue does: queue, the loop begins and completes,
+            // the handler reads the reply.
+            let mut slots = ReplySlots::default();
+            let queued = slots.submit(cmd, h.now).expect("a free slot");
+            let cmd = slots.begin(&queued, h.now).expect("live");
             let reply = h.command(cmd).map(|settings_rev| Accepted { settings_rev });
+            assert!(slots.complete(queued.ticket, reply));
+            let reply = slots.poll(queued.ticket).expect("replied");
             exchange(|buf| render_outcome(Outcome::Replied(reply), buf))
         }
     };
@@ -188,31 +196,15 @@ fn scenario_resume_too_soon_after_a_pause() {
 }
 
 #[test]
-fn scenario_charger_loop_stalled() {
-    let mut h = charging(16_000);
-    let rev = h.ch.state(h.now).settings_rev;
-    // The command is queued; the loop does not run for 1000 ms (REPLY_TIMEOUT_MS), so the
-    // handler has no reply.
-    let queued = Command::SetPermanentLimit { limit_ma: 10_000 };
-    let ex = exchange(|buf| render_outcome(Outcome::NoReply, buf));
-    sample("CommandAccepted", "outcome_unknown", &ex);
-    assert_eq!(ex.status, 504);
-    assert_eq!(ex.body, r#"{"error":{"code":"outcome_unknown"}}"#);
-    assert_eq!(
-        h.ch.state(h.now).settings_rev,
-        rev,
-        "the stalled loop has applied nothing yet"
-    );
-    // The loop resumes and applies the queued command: the 504 did not mean "not applied",
-    // which is why the contract tells clients to re-read the state before any retry.
-    h.command(queued).expect("applied late");
-    assert_eq!(h.ch.state(h.now).settings.permanent_ma, 10_000);
-}
-
-#[test]
 fn a_full_charger_channel_is_busy_and_applies_nothing() {
     let h = charging(16_000);
     let rev = h.ch.state(h.now).settings_rev;
+    let mut slots = ReplySlots::default();
+    for _ in 0..SLOTS {
+        slots.submit(Command::Pause, h.now).expect("a free slot");
+    }
+    // No slot left, or the channel refuses: the handler answers busy and nothing was queued.
+    assert!(slots.submit(Command::Pause, h.now).is_none());
     let ex = exchange(|buf| render_outcome(Outcome::QueueFull, buf));
     sample("CommandAccepted", "busy", &ex);
     assert_eq!(ex.status, 503);

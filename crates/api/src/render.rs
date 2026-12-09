@@ -22,8 +22,12 @@ pub struct Reply {
     pub retry_after_s: Option<u32>,
 }
 
+/// Number of permission gates; the capacity of every gate list.
+pub const GATE_COUNT: usize = Gate::ALL.len();
+
 /// Buffer sizes of the documents (design D2).
 pub const STATE_BUF: usize = 1536;
+/// Enough for every error envelope (a test renders them all into it).
 pub const ERROR_BUF: usize = 192;
 
 pub fn json<T: Serialize>(status: u16, value: &T, buf: &mut [u8]) -> Result<Reply, BufferFull> {
@@ -73,7 +77,7 @@ struct Detail {
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_after_s: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    gates: Option<Vec<&'static str, 6>>,
+    gates: Option<Vec<&'static str, GATE_COUNT>>,
 }
 
 impl Detail {
@@ -115,7 +119,7 @@ fn detail(e: ApiError) -> Detail {
         ApiError::GateClosed(gates) => {
             let mut names = Vec::new();
             for gate in gates.iter() {
-                // Cannot fail: six gates exist and the vector holds six.
+                // Cannot fail: the vector holds every gate.
                 let _ = names.push(gate_name(gate));
             }
             d.gates = Some(names);

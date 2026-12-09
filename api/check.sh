@@ -2,7 +2,7 @@
 # API contract check (OpenSpec change m1-api-v1, task 1.2).
 #
 # Usage: api/check.sh [SAMPLES_DIR] [--require-samples]
-#   SAMPLES_DIR defaults to target/api-samples. Each file there is named
+#   SAMPLES_DIR defaults to $CARGO_TARGET_DIR/api-samples (target/api-samples without it). Each file there is named
 #   <Schema>__<case>.json and is validated against #/components/schemas/<Schema>.
 #   The API host tests write these files (task 3.3). Until they exist the directory is
 #   absent or empty, which passes with a note; pass --require-samples to make it fail.
@@ -21,7 +21,9 @@ REDOCLY_CLI_VERSION=2.87.0
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(dirname "$here")"
-samples="$root/target/api-samples"
+target="${CARGO_TARGET_DIR:-$root/target}"
+[[ "$target" = /* ]] || target="$root/$target"
+samples="$target/api-samples"
 require=()
 for arg in "$@"; do
   case "$arg" in

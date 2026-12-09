@@ -1,0 +1,143 @@
+//! Task 3.2 (continued): pause causes, faults and staleness in the state document, each from a
+//! real `Charger` in the situation, not from a hand-built state.
+use evse_core::charger::{Command, Mode};
+
+use crate::charger_support::ChargerHarness;
+use crate::link_support::{FakeController, Override};
+use crate::samples::Exchange;
+use crate::state::{context, get_state};
+
+fn charging(button_owned: bool) -> ChargerHarness {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.btn_menu = button_owned;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.advance(60_000);
+    h
+}
+
+/// The body must show a paused status with this cause and this `resume_in_ms` (JSON text).
+fn assert_paused(ex: &Exchange, by: &str, resume_in_ms: &str) {
+    let status = format!(r#""status":{{"kind":"paused","paused_by":{by},"fault_state":null}}"#);
+    assert!(ex.body.contains(&status), "{}", ex.body);
+    let resume = format!(r#""resume_in_ms":{resume_in_ms}"#);
+    assert!(ex.body.contains(&resume), "{}", ex.body);
+}
+
+#[test]
+fn paused_by_external_after_a_local_stop() {
+    let mut h = charging(false);
+    let at = h.ctl.press_button(h.now, false);
+    h.inject(&at);
+    let ex = get_state(&h, h.now, &context(), "paused_external");
+    assert_paused(&ex, r#""external""#, "null");
+}
+
+#[test]
+fn paused_by_user_pause() {
+    let mut h = charging(true);
+    h.command(Command::Pause).unwrap();
+    h.advance(2000);
+    let ex = get_state(&h, h.now, &context(), "paused_user_pause");
+    assert_paused(&ex, r#""user_pause""#, "null");
+}
+
+#[test]
+fn paused_by_a_closed_gate_then_the_dwell_after_it_reopens() {
+    let mut h = charging(true);
+    let from = h.sent.len();
+    h.set_installer_max(0);
+    let t0 = h.sent[h.index_of(from, "FS").expect("`$FS`")].at_ms;
+    let closed = get_state(&h, h.now, &context(), "paused_gate_closed");
+    assert_paused(&closed, r#""gate""#, "null");
+    assert!(
+        closed
+            .body
+            .contains(r#""closed_gates":["installer_config_invalid","below_minimum"]"#),
+        "{}",
+        closed.body
+    );
+    assert!(
+        closed.body.contains(r#""installer_max_ma":0"#),
+        "the state shows the maximum in force: {}",
+        closed.body
+    );
+    h.advance(5000);
+    h.set_installer_max(32_000);
+    let dwell = get_state(&h, h.now, &context(), "paused_gate_dwell");
+    let left = t0 + 65_000 - h.now;
+    assert_paused(&dwell, r#""gate""#, &left.to_string());
+    assert!(dwell.body.contains(r#""installer_max_ma":32000"#));
+    assert!(dwell.body.contains(r#""closed_gates":[]"#));
+}
+
+#[test]
+fn paused_by_the_minimum_off_time() {
+    let mut h = charging(true);
+    let from = h.sent.len();
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    let t0 = h.sent[h.index_of(from, "FS").expect("`$FS`")].at_ms;
+    h.advance(t0 + 10_000 - h.now);
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    let ex = get_state(&h, h.now, &context(), "paused_min_off_time");
+    assert_paused(&ex, r#""min_off_time""#, "50000");
+}
+
+#[test]
+fn paused_resuming_until_the_controller_answers() {
+    let mut h = charging(true);
+    h.ctl.override_next("FE", Override::Ok(""));
+    let from = h.sent.len();
+    h.set_installer_max(0);
+    let t0 = h.sent[h.index_of(from, "FS").expect("`$FS`")].at_ms;
+    h.advance(5000);
+    h.set_installer_max(32_000);
+    h.advance(t0 + 65_000 - 1 - h.now);
+    h.jump(10);
+    h.ch.handle_tick(h.now);
+    // Frame by frame: right after `$FE` is answered the controller still reads asleep.
+    for _ in 0..50 {
+        let Some(chunks) = h.send_one() else { break };
+        let body = h.sent.last().unwrap().body.clone();
+        for c in chunks {
+            h.receive(&c);
+        }
+        if body == "FE" {
+            let ex = get_state(&h, h.now, &context(), "paused_resuming");
+            assert_paused(&ex, r#""resuming""#, "null");
+            return;
+        }
+    }
+    panic!("no `$FE` was sent: {:?}", h.control_frames_from(from));
+}
+
+#[test]
+fn fault_state_shows_the_controller_code() {
+    let mut h = charging(true);
+    let fault = h.ctl.enter_fault(h.now, 0x06);
+    h.inject(&fault);
+    let ex = get_state(&h, h.now, &context(), "fault");
+    assert!(
+        ex.body
+            .contains(r#""status":{"kind":"fault","paused_by":null,"fault_state":6}"#),
+        "{}",
+        ex.body
+    );
+}
+
+#[test]
+fn a_down_link_marks_the_measurements_stale() {
+    let mut h = ChargerHarness::started(FakeController::charging_v9(), 16_000);
+    h.advance(100_000 - h.now);
+    let live = get_state(&h, h.now, &context(), "link_up");
+    assert!(live
+        .body
+        .contains(r#""current_ma":{"value":16000,"age_ms":0,"stale":false}"#));
+    h.ctl.mute = true;
+    h.advance_until(20_000, |h| h.ch.link().health() == rapi::link::Health::Down);
+    let ex = get_state(&h, h.now, &context(), "link_down");
+    assert!(ex.body.contains(r#""link":"down""#), "{}", ex.body);
+    assert!(ex.body.contains(r#""stale":true"#));
+    assert!(!ex.body.contains(r#""stale":false"#), "{}", ex.body);
+    assert!(ex.body.contains(r#""kind":"unknown""#));
+}

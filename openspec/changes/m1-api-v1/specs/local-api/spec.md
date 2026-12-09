@@ -74,11 +74,15 @@ The API SHALL refuse with 400 a body that is not valid JSON, has an unknown fiel
 - **THEN** the API returns a status code without panic
 
 ### Requirement: Core unavailability is reported honestly
-If a command cannot be queued to the charger, the API SHALL return 503 "busy" and apply nothing. If no reply arrives within 1000 ms after queueing, it SHALL return 504 "outcome_unknown", and the contract SHALL tell clients to re-read the state before any retry.
+If a command cannot be queued to the charger, the API SHALL return 503 "busy" and apply nothing. If no reply arrives within 1000 ms after queueing, it SHALL return 504 "outcome_unknown", and the contract SHALL tell clients to re-read the state before any retry. A command that got 504 SHALL NOT be applied later: the charger loop drops a queued command whose deadline has passed.
 
 #### Scenario: Charger loop stalled
 - **WHEN** a command is queued and the charger does not reply within 1000 ms
 - **THEN** the response is 504 with code "outcome_unknown"
+
+#### Scenario: Stalled command is never applied late
+- **WHEN** a command got 504 because the charger loop stalled, and the loop then resumes
+- **THEN** the loop drops that command and the state does not change because of it
 
 ### Requirement: Cross-origin requests are refused
 The API SHALL refuse with 403 any request whose Host, compared case-insensitively without port, is not an allowed host name or ends with a dot, and any request or WebSocket upgrade with an Origin other than http:// or https:// plus an allowed host name. It SHALL never send CORS headers.

@@ -1,7 +1,7 @@
 //! Task 3.2: the state and info documents (D5, D6), from a real `Charger`.
 use api::render::{self, STATE_BUF};
 use api::route::Call;
-use api::state::{info_doc, state_doc, StateContext};
+use api::state::{info_doc, state_doc, state_doc_from_parts, StateContext};
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::{
@@ -15,9 +15,8 @@ use crate::charger_support::{config, normal, ChargerHarness};
 use crate::link_support::{FakeController, Override};
 use crate::samples::{exchange, request, route, sample, write, Exchange};
 
-fn context(installer_max_ma: u32) -> StateContext {
+pub fn context() -> StateContext {
     StateContext {
-        installer_max_ma,
         clock: ClockStatus::Synced {
             last_sync_age_s: 812,
         },
@@ -29,11 +28,10 @@ fn context(installer_max_ma: u32) -> StateContext {
 }
 
 /// `GET /api/v1/state` as the firmware glue serves it: route, read the state, render.
-fn get_state(h: &ChargerHarness, now_ms: u64, ctx: &StateContext, case: &str) -> Exchange {
+pub fn get_state(h: &ChargerHarness, now_ms: u64, ctx: &StateContext, case: &str) -> Exchange {
     let call = route(&request("GET", "/api/v1/state", "")).expect("routed");
     assert!(matches!(call, Call::GetState));
-    let s = h.ch.state(now_ms);
-    let ex = exchange(|buf| render::json(200, &state_doc(&s, now_ms, ctx), buf));
+    let ex = exchange(|buf| render::json(200, &state_doc(&h.ch, now_ms, ctx), buf));
     sample("State", case, &ex);
     ex
 }
@@ -54,7 +52,7 @@ fn scenario_requested_effective_and_measured_current() {
     h.ctl.override_next("GG", Override::Ok("15800 230000"));
     h.advance_until(5000, |h| h.ctl.pending_overrides() == 0);
 
-    let ex = get_state(&h, h.now, &context(32_000), "charging_user_limit");
+    let ex = get_state(&h, h.now, &context(), "charging_user_limit");
     assert_eq!(ex.status, 200);
     let limits = r#""limits":{"permanent_ma":16000,"temporary":null,"user_limit_ma":16000,"installer_max_ma":32000,"permitted_ma":16000,"binding":"user"}"#;
     assert!(ex.body.contains(limits), "{}", ex.body);
@@ -69,12 +67,7 @@ fn scenario_requested_effective_and_measured_current() {
         .contains(r#""requested":{"kind":"run","current_ma":16000}"#));
 
     // The same reading, one second and a bit later, is older by exactly that much.
-    let later = get_state(
-        &h,
-        h.now + 1200,
-        &context(32_000),
-        "charging_user_limit_later",
-    );
+    let later = get_state(&h, h.now + 1200, &context(), "charging_user_limit_later");
     assert!(
         later
             .body
@@ -88,7 +81,7 @@ fn scenario_requested_effective_and_measured_current() {
 fn scenario_never_observed_measurement() {
     // No frame was ever exchanged: no reading of any kind exists yet.
     let h = ChargerHarness::new(config(), normal(16_000), FakeController::idle_v9());
-    let ex = get_state(&h, 0, &context(32_000), "never_observed");
+    let ex = get_state(&h, 0, &context(), "never_observed");
     assert!(ex.body.contains(r#""voltage_mv":null"#), "{}", ex.body);
     assert!(ex.body.contains(r#""session_energy_wh":null"#));
     assert!(ex
@@ -125,7 +118,7 @@ fn mode_off_and_the_minimum_off_time_show_in_the_state() {
     h.command(Command::SetMode(Mode::Off)).unwrap();
     let t0 = h.sent[h.index_of(from, "FS").expect("`$FS`")].at_ms;
     h.advance(t0 + 10_000 - h.now);
-    let off = get_state(&h, h.now, &context(32_000), "mode_off");
+    let off = get_state(&h, h.now, &context(), "mode_off");
     assert!(off.body.contains(r#""mode":"off""#), "{}", off.body);
     assert!(off
         .body
@@ -136,7 +129,7 @@ fn mode_off_and_the_minimum_off_time_show_in_the_state() {
         .contains(r#""requested":{"kind":"pause","current_ma":null}"#));
     h.command(Command::SetMode(Mode::Normal)).unwrap();
     assert_eq!(h.ch.state(h.now).resume_at_ms, Some(t0 + MIN_OFF_MS));
-    let waiting = get_state(&h, h.now, &context(32_000), "resume_countdown");
+    let waiting = get_state(&h, h.now, &context(), "resume_countdown");
     assert!(
         waiting.body.contains(r#""resume_in_ms":50000"#),
         "{}",
@@ -165,15 +158,15 @@ fn full_state() -> ChargerState {
         },
         settings: UserSettings {
             mode: Mode::Normal,
-            permanent_ma: 80_000,
+            permanent_ma: u32::MAX,
             temporary: Some(TemporarySetting {
-                limit_ma: 80_000,
+                limit_ma: u32::MAX,
                 set_at_unix_s: u64::MAX,
                 until_unix_s: u64::MAX,
             }),
         },
         settings_rev: u32::MAX,
-        user_limit_ma: 80_000,
+        user_limit_ma: u32::MAX,
         permitted_ma: u32::MAX,
         binding: CapSource::ControllerMax,
         closed,
@@ -192,7 +185,6 @@ fn full_state() -> ChargerState {
 #[test]
 fn the_worst_case_state_serialises_within_1536_bytes() {
     let ctx = StateContext {
-        installer_max_ma: u32::MAX,
         clock: ClockStatus::Synced {
             last_sync_age_s: u32::MAX,
         },
@@ -214,7 +206,12 @@ fn the_worst_case_state_serialises_within_1536_bytes() {
     // countdown 19 or 20 digits wide.
     let now_ms = 10_000_000_000_000_000_000;
     let mut buf = [0u8; STATE_BUF];
-    let reply = render::json(200, &state_doc(&s, now_ms, &ctx), &mut buf).expect("fits");
+    let reply = render::json(
+        200,
+        &state_doc_from_parts(&s, u32::MAX, now_ms, &ctx),
+        &mut buf,
+    )
+    .expect("fits");
     assert!(reply.len <= 1536, "{} bytes", reply.len);
     let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
     for gate in ["mode_off", "below_minimum", "installer_config_invalid"] {
@@ -223,7 +220,12 @@ fn the_worst_case_state_serialises_within_1536_bytes() {
     assert!(body.contains("reset_stalled") && body.contains("clock_jump"));
     // A buffer one byte short is an error, never a truncated document.
     let mut short = vec![0u8; reply.len - 1];
-    assert!(render::json(200, &state_doc(&s, now_ms, &ctx), &mut short).is_err());
+    assert!(render::json(
+        200,
+        &state_doc_from_parts(&s, u32::MAX, now_ms, &ctx),
+        &mut short
+    )
+    .is_err());
 }
 
 #[test]
@@ -234,7 +236,6 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
         FakeController::idle_v9(),
     );
     let ctx = StateContext {
-        installer_max_ma: 0,
         clock: ClockStatus::Unset,
         clock_jumped: false,
         pin_status: PinStatus::Unclaimed,

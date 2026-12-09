@@ -1420,8 +1420,10 @@ components:
                   code: busy
     OutcomeUnknown:
       description: |
-        The command was queued but the charger did not reply within 1000 ms. It may or may not
-        have been applied. **Re-read `GET /api/v1/state` before retrying; never retry
+        The command was queued but the charger did not reply within 1000 ms. Nova drops a queued
+        command that the charger has not started by then, so a command that got this answer is
+        never applied later; one the charger had already started is answered with its real
+        result instead. **Re-read `GET /api/v1/state` before retrying; never retry
         automatically** (a retried resume may hit `too_soon`, a retried pause may undo a resume
         made meanwhile, a retried temporary limit restarts its duration).
       content:
@@ -1779,11 +1781,18 @@ components:
             is too old. `disabled` = controller disabled by someone else.
         paused_by:
           type: [string, "null"]
-          enum: [external, mode_off, user_pause, gate, null]
+          enum: [external, mode_off, user_pause, gate, min_off_time, resuming, null]
           description: |
             Set when `kind` is `paused`. `external`: the controller stopped on its own (button,
             delay timer, another firmware) or was found asleep at Nova start; it stays paused
-            until a resume. The others are Nova's pauses.
+            until a resume. The others are Nova's pauses:
+            - `mode_off`, `user_pause`: held until the user changes them; `resume_in_ms` is null.
+            - `gate`: a gate is closed, or the resume dwell after it reopened is running;
+              `resume_in_ms` counts down the dwell once the gates are open, null while one is closed.
+            - `min_off_time`: Nova holds the relay open for the 60000 ms minimum off time after
+              its last pause (or its start); `resume_in_ms` is the time left.
+            - `resuming`: Nova decided to resume and the controller has not answered yet;
+              `resume_in_ms` is null. A later reading shows the outcome.
         fault_state:
           type: [integer, "null"]
           minimum: 0
@@ -1882,8 +1891,10 @@ components:
           type: [integer, "null"]
           minimum: 0
           description: |
-            Time until a pending resume is due (end of the resume dwell or of the 60000 ms
-            minimum off time); null when no resume is pending. Shown as a countdown.
+            Time until a pending resume is due: the end of the resume dwell (`paused_by` `gate`,
+            once the gates are open) or of the 60000 ms minimum off time (`min_off_time`). Null
+            when no resume is pending: `mode_off`, `user_pause`, `external`, `resuming`, a closed
+            gate, or not paused. Shown as a countdown.
         button_owned:
           type: boolean
           description: Nova handles the controller's front button.

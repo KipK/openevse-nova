@@ -18,6 +18,24 @@ jobs:
       - run: cargo test --workspace
       - run: cargo test -p rapi --features installer
 
+  # The API contract (m1-api-v1 task 3.3): the handler tests write every response body they
+  # produce to target/api-samples, and api/check.sh lints openapi.yaml and validates the samples.
+  api-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: cargo test -p api --test handlers
+      - run: api/check.sh --require-samples
+
   relay:
     runs-on: ubuntu-latest
     defaults:
