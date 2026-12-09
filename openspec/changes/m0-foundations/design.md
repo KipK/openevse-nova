@@ -87,6 +87,13 @@ Firmware-switching criteria (D8 a–c) are pass bars for both variants; (d) is r
 
 Decision rule: prefer no_std if it meets every pass bar, otherwise ESP-IDF std. Record the measurements and the outcome in spec §21.
 
+Provisional outcome (owner, 2026-12-09): `fw-nostd` for now.
+- It met every pass bar on hardware; the measurements are in `m1-firmware-integration` design, "Owner answers".
+- The deciding factors are long-term support (esp-hal is Espressif's supported Rust path), a Rust network stack, and M1 already being written on it.
+- The costs, accepted: flash writes with two cores running (`ParkedFlash`, D7 of m1) and the watchdog are ours to build and prove.
+- No mature native-EMAC Ethernet driver exists yet; esp-hal's is unstable since 1.2. This matters only if Ethernet boards are added.
+- Task 6.2 stays open until the decision is final. The local ESP-IDF build cache was deleted; a `fw-std` rebuild downloads ESP-IDF again.
+
 ### D7. Emulation targets
 The hardware target is `xtensa-esp32`. The L2 chain runs an `xtensa-esp32s3` build of the same spike, because esp-emu's classic-ESP32 model lacks the UART RX-timeout interrupt (audit §4.2). One attempt on the classic-ESP32 model is made and its result documented.
 
