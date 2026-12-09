@@ -52,7 +52,12 @@ smoke() {
     # nova on esp32s3 also checks that the station joined esp-emu's access point and got a lease (task 1.3).
     # Not on the classic chip: esp-emu 1.5.0 never returns from the Wi-Fi controller setup there
     # (the frozen fw-nostd spike stops at the same point, see tests/l2/README.md).
-    nova)     export NOVA_L2_GV_DECODED='rapi: GV ' NOVA_L2_GS_DECODED='rapi: GS '
+    # nova: the `Charger` decodes the replies; the link going up needs every resync reply ($GV ... $GS)
+    # decoded, and a status other than the boot-time `Unknown` needs a decoded $GS. The relay runs with
+    # --augment (heartbeat, $SV, $SB, $FF emulated), which the control-core checks of test_smoke_chain.py need.
+    nova)     export NOVA_L2_GV_DECODED='charger: event [0-9]+ Link\(Up\)' \
+                     NOVA_L2_GS_DECODED='charger: event [0-9]+ Status\((?!Unknown)' NOVA_L2_AUGMENT=1 \
+                     NOVA_L2_CONTROL=1
               if [ "$chip" = esp32s3 ]; then export NOVA_L2_STA_JOIN='net: station address 10\.0\.2\.[0-9]+'; fi
               if [ "$kind" = emu ]; then export NOVA_L2_NO_DOLLAR=1; fi ;;
     fw-std)   export NOVA_L2_GV_DECODED='rapi: version Ok\(' NOVA_L2_GS_DECODED='rapi: status Ok\(' ;;

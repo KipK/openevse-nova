@@ -1,7 +1,7 @@
 //! Nova firmware skeleton: esp-hal + esp-rtos (Embassy) + esp-radio on the classic ESP32
 //! (`openevse_wifi_v1`, default) and the ESP32-S3 (L2 emulation). Change `m1-firmware-integration`,
-//! task 1.1: boots, logs, starts both cores and runs the RAPI UART on core 1; the domain glue
-//! (config, control turn, HTTP, supervision) comes with the later tasks.
+//! task 1.1: boots, logs and starts both cores; core 1 runs the control turn (task 3.1, design D4).
+//! The rest of the domain glue (config storage, HTTP, supervision) comes with the later tasks.
 #![no_std]
 #![no_main]
 #![deny(clippy::mem_forget)]
@@ -9,6 +9,7 @@
 extern crate alloc;
 
 mod board;
+mod control;
 // `emu-console-uart0` is classic ESP32 only (build.rs).
 #[cfg(feature = "emu-console-uart0")]
 mod console;
@@ -16,6 +17,7 @@ mod heap;
 mod logger;
 mod net;
 mod rapi_link;
+mod shared;
 mod stack;
 mod wifi;
 
@@ -63,6 +65,7 @@ pub extern "Rust" fn custom_halt() -> ! {
 const CORE1_STACK_BYTES: usize = 8192;
 static CORE1_STACK: ConstStaticCell<Stack<CORE1_STACK_BYTES>> = ConstStaticCell::new(Stack::new());
 static CORE1_EXECUTOR: StaticCell<esp_rtos::embassy::Executor> = StaticCell::new();
+static RAPI_RX_PIPE: StaticCell<rapi_link::RxPipe> = StaticCell::new();
 
 /// Hold core 0 back until core 1 has mapped GPIO1 to UART1 (design D9), at most `RAPI_UART_WAIT_MS`:
 /// a core 1 that never gets there must not keep the unit off the network for ever.
@@ -117,7 +120,21 @@ async fn main(spawner: Spawner) -> ! {
     esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
     heap::log("rtos-started");
 
-    // Dual-core layout (design D2): the RAPI link runs on core 1 with its own executor so a
+    // SEAM (task 2.4 replaces it): no flash owner yet, so boot from an empty store, i.e. a fresh
+    // unit: installer maximum unset, so the gate "installer configuration invalid" keeps charging
+    // paused, which is the intended fresh-unit behaviour. 2.4 loads the `nvs` records here instead.
+    // The `Charger` and the installer `Applier` from that one state (design D2), before core 1.
+    // Scoped so the `ConfigManager` is not kept in `main`'s future.
+    let charger = {
+        let device_id = match esp_hal::efuse::base_mac_address().as_bytes() {
+            [.., a, b, c] => [*a, *b, *c],
+            _ => [0; 3],
+        };
+        let boot_config = config::ConfigManager::load(&[], device_id);
+        control::build(&boot_config)
+    };
+
+    // Dual-core layout (design D2): the control turn runs on core 1 with its own executor so a
     // Wi-Fi reconnect on core 0 cannot delay it. The UART is created on core 1 so its interrupt is
     // enabled there (esp-hal enables interrupts on the core that calls `into_async`).
     let core1_stack = CORE1_STACK.take();
@@ -143,11 +160,13 @@ async fn main(spawner: Spawner) -> ! {
         .into_async();
         rapi_link::UART_READY.store(true, Ordering::Release);
         let (rapi_rx, rapi_tx) = rapi_uart.split();
+        let rx_pipe = RAPI_RX_PIPE.init(rapi_link::RxPipe::new());
         CORE1_EXECUTOR
             .init(esp_rtos::embassy::Executor::new())
             .run(|spawner| {
-                spawner.spawn(rapi_link::rx_task(rapi_rx).expect("rapi rx task"));
-                spawner.spawn(rapi_link::poll_task(rapi_tx).expect("rapi poll task"));
+                spawner.spawn(rapi_link::uart_rx_task(rapi_rx, rx_pipe).expect("uart_rx task"));
+                spawner
+                    .spawn(control::control_task(charger, rapi_tx, rx_pipe).expect("control task"));
             })
     });
     heap::log("core1-started");

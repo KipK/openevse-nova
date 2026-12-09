@@ -239,8 +239,9 @@ class Relay:
             return
         self.log_frame(ESP_TO_EVSE, "injected", data)
 
-    async def _augment_esp(self, body: bytes, seq: bytes | None, with_chk: bool) -> bool:
-        """Answer an augmented command. True when handled (not forwarded)."""
+    async def _augment_esp(self, body: bytes, seq: bytes | None, with_chk: bool, raw: bytes) -> bool:
+        """Answer an augmented command. True when handled (not forwarded); the command is logged
+        `answered` before its reply, so the frame log keeps the ESP's commands in wire order."""
         name = body.split(b" ", 1)[0].upper()
         if name == b"$SC":
             tokens = body.split()
@@ -254,6 +255,7 @@ class Relay:
         if result is None:
             return False
         reply, sc = result
+        self.log_frame(ESP_TO_EVSE, "answered", raw)
         if seq:
             reply += b" " + seq
         if with_chk or seq:
@@ -291,7 +293,7 @@ class Relay:
             self.log_frame(ESP_TO_EVSE, "dropped", raw)
             await self._send(self.esp, EVSE_TO_ESP, with_checksum(b"$NK") + b"\r", "injected")
             return
-        if self.augment_active and body.startswith(b"$") and await self._augment_esp(body, seq, chk is not None):
+        if self.augment_active and body.startswith(b"$") and await self._augment_esp(body, seq, chk is not None, raw):
             return
         out = body if chk is None else with_checksum(body)
         if body.startswith(b"$"):

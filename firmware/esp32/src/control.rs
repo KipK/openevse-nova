@@ -1,0 +1,264 @@
+//! The control turn on core 1 (change `m1-firmware-integration`, design D4; safety path).
+//!
+//! The `control` task owns the `Charger` (a static, about 3 KB) and the RAPI UART TX; nothing else
+//! touches either. Its inputs are the RX pipe (`uart_rx`, same core) and the cross-core statics of
+//! `shared` (design D3); it never waits on the network, the flash or a lock held across an `.await`.
+//! Every call into the charger takes a fresh monotonic time.
+//!
+//! Cancellation: the task never ends. A stalled turn publishes nothing (core 0 serves `unknown`
+//! once the snapshot is too old), applies no queued command past its deadline (`Slots::run`
+//! refuses it) and stops the heartbeat pulses once the target is older than its TTL (link D7).
+//! Reboot: everything here is rebuilt from the stored configuration; the link resyncs from the
+//! controller without assuming that charging stopped.
+
+use core::sync::atomic::Ordering;
+
+use api::installer::apply_to_charger;
+use api::queue::SLOTS as SLOT_COUNT;
+use api::state::{PUBLISH_PERIOD_MS, Snapshot};
+use config::ConfigManager;
+use embassy_futures::select::{Either3, select3};
+use embassy_time::Instant;
+use esp_hal::{Async, uart::UartTx};
+use evse_core::charger::Charger;
+use log::{info, warn};
+use static_cell::StaticCell;
+
+use crate::rapi_link::{RxPipe, write_frame};
+use crate::shared::{
+    APPLIER, CMD, CORE1_ALIVE, CORE1_WAKE, DOORBELL, EVENTS, PUBLISH_REQ, REPLY_WAKE, SLOTS,
+    SNAPSHOT, SNAPSHOT_TO_CONFIG, SUBMIT_WAKE, WALL_CLOCK,
+};
+
+static CHARGER: StaticCell<Charger> = StaticCell::new();
+
+/// Bytes handed to the charger per input call.
+const RX_CHUNK: usize = 64;
+
+fn now_ms() -> u64 {
+    Instant::now().as_millis()
+}
+
+/// Boot, on core 0 before core 1 starts (design D2): the `Charger` and the installer `Applier`
+/// from one `ConfigManager` state, so the applier's idea of the running maximum is the charger's.
+/// Call once (a second call panics in `StaticCell::init`, a boot-time invariant).
+pub fn build(config: &ConfigManager) -> &'static mut Charger {
+    let charger = CHARGER.init(Charger::new(
+        config.charger_config(),
+        config.boot_settings(),
+    ));
+    let applier = api::installer::Applier::new(config.accepted_installer_max_ma());
+    APPLIER.lock(|a| *a.borrow_mut() = applier);
+    charger
+}
+
+/// The emulator image only: under esp-emu 1.5.0 on the classic ESP32 a task waiting only on an
+/// Embassy timer is never woken (design Context), so the turn's deadline is polled instead.
+#[cfg(feature = "emu-poll-rx")]
+async fn until(deadline_ms: u64) {
+    while now_ms() < deadline_ms {
+        embassy_futures::yield_now().await;
+    }
+}
+
+#[cfg(not(feature = "emu-poll-rx"))]
+async fn until(deadline_ms: u64) {
+    embassy_time::Timer::at(Instant::from_millis(deadline_ms)).await;
+}
+
+struct Turn {
+    charger: &'static mut Charger,
+    tx: UartTx<'static, Async>,
+    next_publish_ms: u64,
+    /// The time the last `handle_tick` was given.
+    ticked_ms: u64,
+    #[cfg(feature = "test-hooks")]
+    last_tx_ms: Option<u64>,
+}
+
+impl Turn {
+    /// Design D4 step 5: write every frame the charger wants now, each at once, outside any lock.
+    async fn transmit(&mut self) {
+        while let Some(frame) = self.charger.poll_transmit(now_ms()) {
+            #[cfg(feature = "test-hooks")]
+            self.note_tx();
+            write_frame(&mut self.tx, frame.as_bytes()).await;
+        }
+    }
+
+    #[cfg(feature = "test-hooks")]
+    fn note_tx(&mut self) {
+        let now = now_ms();
+        if let Some(last) = self.last_tx_ms.replace(now) {
+            let gap = u32::try_from(now.saturating_sub(last)).unwrap_or(u32::MAX);
+            crate::shared::control_stats::WORST_RAPI_GAP_MS.fetch_max(gap, Ordering::Relaxed);
+        }
+    }
+
+    /// A front-button resume is held while a factory reset holds the latch (design D4, task 3.2).
+    fn hold_local_resume(&mut self) {
+        self.charger.hold_local_resume(SLOTS.is_latched());
+    }
+
+    /// Steps 1-2: the latch read immediately before the bytes are fed, then the wall clock and
+    /// the tick (the latch is read again before it: the UART writes in between can take ms).
+    async fn feed(&mut self, rx: &[u8]) {
+        if !rx.is_empty() {
+            self.hold_local_resume();
+            self.charger.handle_bytes(now_ms(), rx);
+            self.transmit().await;
+        }
+        if let Some((mono_ms, unix_s)) = WALL_CLOCK.try_take() {
+            let now = now_ms();
+            // Core 0 may have stamped the sample after this core read its time: never negative.
+            let unix_now = unix_s.saturating_add(now.saturating_sub(mono_ms) / 1000);
+            self.charger.set_wall_clock(now, unix_now);
+            self.transmit().await;
+        }
+        self.hold_local_resume();
+        self.ticked_ms = now_ms();
+        self.charger.handle_tick(self.ticked_ms);
+        self.transmit().await;
+    }
+
+    /// Step 3: run the queued commands, then publish before waking any handler, so no client sees
+    /// an answer before the configuration task can see the state it produced (design D5 restart).
+    async fn commands(&mut self) {
+        let mut woken = [false; SLOT_COUNT];
+        while let Ok(queued) = CMD.try_receive() {
+            let now = now_ms();
+            let charger = &mut *self.charger;
+            #[cfg(feature = "test-hooks")]
+            let started = Instant::now();
+            SLOTS.run(&queued, now, |c| charger.command(now, c));
+            #[cfg(feature = "test-hooks")]
+            note_us(&crate::shared::control_stats::WORST_SLOTS_RUN_US, started);
+            // Run, expired or refused under the latch: the handler re-checks `is_done` either way.
+            if let Some(w) = woken.get_mut(queued.ticket.slot()) {
+                *w = true;
+            }
+            self.transmit().await;
+        }
+        if !woken.contains(&true) {
+            return;
+        }
+        self.publish(now_ms());
+        for (signal, _) in REPLY_WAKE.iter().zip(woken).filter(|(_, w)| *w) {
+            signal.signal(());
+        }
+    }
+
+    /// Step 4: the installer doorbell, applied (or dropped) under the applier lock.
+    async fn doorbell(&mut self) {
+        let Ok(doorbell) = DOORBELL.try_receive() else {
+            return;
+        };
+        let now = now_ms();
+        let charger = &mut *self.charger;
+        #[cfg(feature = "test-hooks")]
+        let started = Instant::now();
+        APPLIER.lock(|a| {
+            a.borrow_mut()
+                .run(doorbell, &SLOTS, |s| apply_to_charger(charger, now, s))
+        });
+        #[cfg(feature = "test-hooks")]
+        note_us(&crate::shared::control_stats::WORST_APPLIER_RUN_US, started);
+        SUBMIT_WAKE.signal(());
+        self.transmit().await;
+    }
+
+    /// Step 6: events to core 0 (dropped when the channel is full) and to the console.
+    fn events(&mut self) {
+        while let Some(event) = self.charger.poll_event() {
+            info!("charger: event {} {:?}", event.seq, event.kind);
+            let _ = EVENTS.try_send(event);
+        }
+    }
+
+    fn publish(&mut self, now: u64) {
+        let snapshot = Snapshot::read(self.charger, now);
+        SNAPSHOT.lock(|s| s.set(Some(snapshot)));
+        SNAPSHOT_TO_CONFIG.signal(());
+        self.next_publish_ms = now.saturating_add(PUBLISH_PERIOD_MS);
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+fn note_us(worst: &core::sync::atomic::AtomicU32, started: Instant) {
+    let us = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX);
+    worst.fetch_max(us, Ordering::Relaxed);
+}
+
+/// `control` (core 1): one turn per wake, in the order of design D4.
+#[embassy_executor::task]
+pub async fn control_task(
+    charger: &'static mut Charger,
+    tx: UartTx<'static, Async>,
+    rx: &'static RxPipe,
+) -> ! {
+    info!(
+        "control: running on core {}",
+        esp_hal::system::Cpu::current() as u32
+    );
+    let mut turn = Turn {
+        charger,
+        tx,
+        next_publish_ms: 0,
+        ticked_ms: 0,
+        #[cfg(feature = "test-hooks")]
+        last_tx_ms: None,
+    };
+    // A due deadline already seen by one zero-wait turn (see step 10).
+    let mut zero_wait: Option<u64> = None;
+    let mut warned_stuck: Option<u64> = None;
+    let mut rx_buf = [0u8; RX_CHUNK];
+    // Bytes the wait below already took from the pipe.
+    let mut rx_len = 0usize;
+    loop {
+        // 1-2. Inputs.
+        if rx_len == 0 {
+            rx_len = rx.try_read(&mut rx_buf).unwrap_or(0);
+        }
+        turn.feed(rx_buf.get(..rx_len).unwrap_or(&[])).await;
+        rx_len = 0;
+        // 3-5.
+        turn.commands().await;
+        turn.doorbell().await;
+        // 6.
+        turn.events();
+        // 7. Swapped first, so a request is consumed by this publish even when it is also due.
+        let requested = PUBLISH_REQ.swap(false, Ordering::AcqRel);
+        let now = now_ms();
+        if requested || now >= turn.next_publish_ms {
+            turn.publish(now);
+        }
+        // 8. A completed turn (the watchdog feed and the flash owner rely on it, design D7, D9).
+        CORE1_ALIVE.fetch_add(1, Ordering::Release);
+
+        // 10. Wait for bytes, a deadline or a core-0 wake. A deadline already due loops after a
+        // yield, so `uart_rx` (same executor) is never starved. One that a whole turn's tick did
+        // not consume (seen twice, the tick at or after it) is a link fault: it is left to the
+        // publish period instead of spinning the core.
+        let link_deadline = turn.charger.next_deadline_ms();
+        let stuck = link_deadline.filter(|&d| zero_wait == Some(d) && d <= turn.ticked_ms);
+        if let Some(d) = stuck
+            && warned_stuck.replace(d) != Some(d)
+        {
+            warn!("control: link deadline {} ms not consumed by the tick", d);
+        }
+        let deadline = link_deadline
+            .filter(|_| stuck.is_none())
+            .map_or(turn.next_publish_ms, |d| d.min(turn.next_publish_ms));
+        if deadline <= now_ms() {
+            zero_wait = link_deadline;
+            embassy_futures::yield_now().await;
+            continue;
+        }
+        zero_wait = stuck;
+        if let Either3::First(n) =
+            select3(rx.read(&mut rx_buf), until(deadline), CORE1_WAKE.wait()).await
+        {
+            rx_len = n;
+        }
+    }
+}

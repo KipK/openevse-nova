@@ -2,7 +2,8 @@
 //!
 //! The codec has three independent parts, pure and stateless apart from the line buffer:
 //! - [`encode`]: `Command` + `SeqId` -> checksummed [`Frame`];
-//! - [`LineReader`]: bytes -> complete `$...^XK` lines;
+//! - [`LineReader`]: bytes -> complete `$...^XK` lines ([`RxGate`] in front of it when the
+//!   receive path can lose bytes);
 //! - [`decode`]: line -> [`Inbound`] (reply or async event), then [`typed`] parsers
 //!   for the payload of each reply.
 //!
@@ -16,6 +17,7 @@
 mod command;
 mod decode;
 mod frame;
+mod gate;
 mod installer;
 pub mod link;
 mod reader;
@@ -27,5 +29,6 @@ pub use decode::{
     StateEvent,
 };
 pub use frame::{checksum, encode, EncodeError, Frame, SeqId, MAX_FRAME_LEN, MAX_FRAME_TOKENS};
+pub use gate::{GateReport, RxGate};
 pub use installer::{InstallerCommand, InstallerGrant};
 pub use reader::{LineReader, LINE_CAP};

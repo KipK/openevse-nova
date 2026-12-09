@@ -188,6 +188,16 @@ async def test_augmented_commands_answered_with_framing():
 
 
 @arun
+async def test_augmented_command_logged_before_its_answer():
+    async with Rig(strict=True, augment=True) as rig:
+        await ask(rig, "$SB", "0D")
+        lines = rig.relay.log_lines
+        cmd = next(i for i, ln in enumerate(lines) if "ESP→EVSE answered $SB :0D^" in ln)
+        reply = next(i for i, ln in enumerate(lines) if "EVSE→ESP injected $OK 0 :0D^" in ln)
+        assert cmd < reply
+
+
+@arun
 async def test_bad_checksum_still_nk_and_forwarding_unchanged():
     async with Rig(strict=True, augment=True) as rig:
         await rig.esp.send(b"$SY 15 6 :01^00\r")
