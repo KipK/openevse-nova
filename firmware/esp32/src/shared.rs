@@ -1,17 +1,85 @@
-//! Cross-core statics of design D3, the ones the flash owner needs (task 2.3). The control turn
-//! (task 3.1) and the supervisor (task 6.1) use the same items; the other D3 rows arrive with
-//! the tasks that use them.
+//! Cross-core statics (change `m1-firmware-integration`, design D3), named as in the design table.
+//! Only these cross between core 0 (network, storage) and core 1 (control); core-0-only state
+//! lives with its owning task. `CS` is esp-hal's multi-core critical section (interrupts off plus
+//! a cross-core spinlock): hold it for a copy, a slot update or a channel push, never across an
+//! `.await` and never around a UART write.
+//!
+//! Who writes what: core 1 publishes `SNAPSHOT`, `EVENTS`, `CORE1_ALIVE` and the reply, config and
+//! submit wakes; core 0 pushes `CMD`, `DOORBELL`, `WALL_CLOCK` and `PUBLISH_REQ`, then raises
+//! `CORE1_WAKE`. Nothing here survives a reboot: a restart starts from the stored configuration.
 
-use core::sync::atomic::AtomicU32;
+use core::cell::{Cell, RefCell};
+use core::sync::atomic::{AtomicBool, AtomicU32};
 
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use api::installer::{Applier, Doorbell};
+use api::queue::{QueuedCommand, Slots};
+use api::state::Snapshot;
+use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
+use evse_core::charger::Event;
 
-/// Wakes the core-1 control turn (D3: raised after a push to `CMD`, `DOORBELL` or
-/// `WALL_CLOCK`, and by `ParkedFlash` before each flash operation, D7). Latest wins.
-pub static CORE1_WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// The command reply slots and the factory-reset latch (both cores; its own critical sections).
+/// Named as in design D3; the slot count is the `const api::queue::SLOTS`, imported elsewhere as
+/// `SLOT_COUNT` to keep the two apart.
+pub static SLOTS: Slots = Slots::new();
 
-/// Completed core-1 control turns: bumped (wrapping) by the control loop at the end of every
-/// turn (D4 step 8). `ParkedFlash` waits for it to move before each operation (D7), the
-/// supervisor feeds the watchdog only while it moves (D9).
+/// Queued user commands, 0 -> 1. A failed `try_send` drops the `Pending` (503 `busy`).
+pub static CMD: Channel<CS, QueuedCommand, 4> = Channel::new();
+
+/// One per reply slot, 1 -> 0: the command in that slot was run or dropped (latest wins).
+pub static REPLY_WAKE: [Signal<CS, ()>; api::queue::SLOTS] =
+    [const { Signal::new() }; api::queue::SLOTS];
+
+/// The installer applier. Replaced at boot by the value built from the same `ConfigManager`
+/// state as the `Charger` (`control::build`), before core 1 starts.
+pub static APPLIER: Mutex<CS, RefCell<Applier>> = Mutex::new(RefCell::new(Applier::new(0)));
+
+/// Installer doorbell, 0 -> 1, depth 1: full means one already waits (re-rung after
+/// `RESUBMIT_MS` while the value is pending).
+pub static DOORBELL: Channel<CS, Doorbell, 1> = Channel::new();
+
+/// Latest SNTP sample, 0 -> 1: (monotonic ms at receive, Unix seconds). Latest wins.
+pub static WALL_CLOCK: Signal<CS, (u64, u64)> = Signal::new();
+
+/// Raised by core 0 after any push to `CMD`, `DOORBELL`, `WALL_CLOCK` or `PUBLISH_REQ`, and by the
+/// flash owner before each flash operation (design D7).
+pub static CORE1_WAKE: Signal<CS, ()> = Signal::new();
+
+/// Latest published state, 1 -> 0, overwritten at least every `PUBLISH_PERIOD_MS`.
+pub static SNAPSHOT: Mutex<CS, Cell<Option<Snapshot>>> = Mutex::new(Cell::new(None));
+
+/// A new `SNAPSHOT` for the `config` task (latest wins).
+pub static SNAPSHOT_TO_CONFIG: Signal<CS, ()> = Signal::new();
+
+/// The restart path asks core 1 for a publish now (design D5); core 1 clears it with `swap(false)`
+/// so a request raised during a publish is not lost.
+pub static PUBLISH_REQ: AtomicBool = AtomicBool::new(false);
+
+/// `read_at_ms` of the last snapshot the `config` task took (core 0 only; the restart wait).
+#[allow(dead_code)] // written and read by the config and restart tasks (tasks 2.4, 6.2)
+pub static CONFIG_OBSERVED_AT: AtomicU32 = AtomicU32::new(0);
+
+/// `Applier::run` happened on core 1 (applied or dropped), for the `installer_submit` task.
+pub static SUBMIT_WAKE: Signal<CS, ()> = Signal::new();
+
+/// Charger events, 1 -> 0. Full: the event is dropped (clients see a `seq` gap).
+pub static EVENTS: Channel<CS, Event, 16> = Channel::new();
+
+/// Completed control turns (wraps). Read by the supervisor (watchdog feed) and the flash owner.
 pub static CORE1_ALIVE: AtomicU32 = AtomicU32::new(0);
+
+/// Worst-case figures of the control turn for `GET /debug/stats` (route: task 5.2). The worst
+/// RAPI round trip of the D3 table is deferred to 5.2 with its route (it needs the link's view of
+/// which reply answers which frame).
+#[cfg(feature = "test-hooks")]
+pub mod control_stats {
+    use core::sync::atomic::AtomicU32;
+
+    /// Longest `Slots::run` call (critical section held), microseconds.
+    pub static WORST_SLOTS_RUN_US: AtomicU32 = AtomicU32::new(0);
+    /// Longest `Applier::run` call (applier lock held), microseconds.
+    pub static WORST_APPLIER_RUN_US: AtomicU32 = AtomicU32::new(0);
+    /// Longest gap between two consecutive RAPI frames written, milliseconds.
+    pub static WORST_RAPI_GAP_MS: AtomicU32 = AtomicU32::new(0);
+}

@@ -116,6 +116,70 @@ proptest! {
         let _ = decode(body.as_bytes());
     }
 
+    /// Whatever bytes a full buffer refuses or a receive error loses, the lines that come out of
+    /// `RxGate` + `LineReader` and that `decode` checks (a valid `^XK`) are lines the controller
+    /// sent, never a head of one joined to the tail of another (the XOR checksum would accept some
+    /// of those). Without loss every line arrives.
+    #[test]
+    fn rx_gate_never_splices_lines(
+        bodies in prop::collection::vec("[ -#%-\\]_-~]{0,30}", 1..12),
+        chunks in prop::collection::vec(1usize..20, 1..40),
+        rooms in prop::collection::vec(prop_oneof![4 => Just(usize::MAX), 1 => 0usize..8], 1..40),
+        // Per chunk: bytes a receive error loses at its start (then `cut`), usually none.
+        errors in prop::collection::vec(prop_oneof![6 => Just(0usize), 1 => 1usize..20], 1..40),
+    ) {
+        let sent: Vec<Vec<u8>> = bodies
+            .iter()
+            .map(|b| {
+                let mut line = format!("${b}").into_bytes();
+                let sum = checksum(&line);
+                line.extend_from_slice(format!("^{sum:02X}").as_bytes());
+                line
+            })
+            .collect();
+        let stream: Vec<u8> = sent.iter().flat_map(|l| l.iter().copied().chain(*b"\r")).collect();
+        let mut lossless = true;
+
+        let mut gate = RxGate::new();
+        let mut out = Vec::new();
+        let mut calls = 0usize;
+        let mut rest = &stream[..];
+        for (i, &size) in chunks.iter().cycle().enumerate() {
+            if rest.is_empty() {
+                break;
+            }
+            let n = size.min(rest.len());
+            let lost = errors[i % errors.len()].min(n);
+            if lost > 0 {
+                lossless = false;
+                gate.cut();
+            }
+            gate.forward(&rest[lost..n], |b: &[u8]| {
+                let room = rooms[calls % rooms.len()];
+                calls += 1;
+                let taken = b.len().min(room);
+                lossless &= taken == b.len();
+                out.extend_from_slice(&b[..taken]);
+                taken
+            });
+            rest = &rest[n..];
+        }
+
+        let mut reader = LineReader::new();
+        let mut received = Vec::new();
+        for &byte in &out {
+            if let Some(line) = reader.push(byte) {
+                if !matches!(decode(line), Ok(Inbound::Unchecked | Inbound::Corrupt)) {
+                    prop_assert!(sent.contains(&line.to_vec()), "spliced line {:?}", String::from_utf8_lossy(line));
+                    received.push(line.to_vec());
+                }
+            }
+        }
+        if lossless {
+            prop_assert_eq!(received, sent);
+        }
+    }
+
     /// Sequence ids never hit zero.
     #[test]
     fn seq_next_never_zero(s in 1u8..=255) {

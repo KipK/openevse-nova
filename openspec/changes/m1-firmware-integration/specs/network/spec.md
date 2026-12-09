@@ -22,25 +22,33 @@ Nova SHALL start a provisioning access point immediately when no SSID is stored,
 
 #### Scenario: Owner's network gone
 - **WHEN** a configured unit has had no station connection for 60 s
-- **THEN** the provisioning access point comes up with the stored password, and stops once the station connects again
+- **THEN** the provisioning access point comes up with the access-point password in force, and stops once the station connects again
 
 ### Requirement: Provisioning access point is never open
-The access point SHALL use WPA2 with a per-unit password of at least 12 characters from a secure random source, never derived from the MAC address, the device id or the hostname, and never shown in the log ring or in any HTTP response.
+The access point SHALL use WPA2 with the access-point password in force, and SHALL never show that password in the log ring or in any HTTP response.
 
 #### Scenario: Password stays private
 - **WHEN** any HTTP route is read on a unit whose provisioning access point is up
 - **THEN** no response contains the access-point password
 
-### Requirement: The access-point password comes from provisioning or is drawn once
-The password SHALL come from the provisioning image written at USB flash time, generated and printed by the host tool. When none is stored, Nova SHALL draw one from the hardware random number generator after the radio has started, print it on the console UART and store it. If storing fails, or the storage is read-only, the access point SHALL start with it anyway and a new one SHALL be drawn at the next boot.
+### Requirement: The access-point password defaults to openevse and is changeable
+The access-point password SHALL be the one stored by the installer, 8 to 63 printable ASCII characters, applied at the next restart, or `openevse` when none is stored or the stored one is unreadable. A factory reset SHALL restore the default. While the default is in force, the state SHALL carry the warning "ap_password_default".
 
-#### Scenario: Unit flashed with a provisioning image
-- **WHEN** a unit flashed with a provisioning image and no stored SSID starts
-- **THEN** a WPA2 access point named after the hostname comes up within 10 s with the password the tool printed
+#### Scenario: Fresh unit
+- **WHEN** a unit with no stored access-point password and no stored SSID starts
+- **THEN** a WPA2 access point named after the hostname comes up within 10 s with the password `openevse`, and the state carries the warning "ap_password_default"
 
-#### Scenario: Blank storage
-- **WHEN** a unit with no stored password and no stored SSID starts
-- **THEN** a WPA2 access point comes up within 10 s with a newly drawn password, printed on the console and stored for the next boots
+#### Scenario: Unit switched from upstream by OTA
+- **WHEN** Nova boots for the first time on a unit whose `nvs` held upstream data
+- **THEN** after the format, the access point comes up within 10 s with the password `openevse`
+
+#### Scenario: Custom AP password
+- **WHEN** the installer stores a new access-point password and Nova restarts with no station connection
+- **THEN** the access point accepts only the new password and the warning "ap_password_default" is gone
+
+#### Scenario: Factory reset restores the default
+- **WHEN** a factory reset completes on a unit with a custom access-point password
+- **THEN** the access point comes up with `openevse` after the restart
 
 ### Requirement: DHCP carries the hostname and the domain is followed
 The station SHALL send its hostname in DHCP option 12, SHALL request option 15, and SHALL hand the options of every DHCP acknowledgement to the API host check. The DHCP domain in force SHALL be replaced on every acknowledgement and cleared on lease expiry, lease loss or station disconnect. Without option 15 support the domain SHALL stay absent.

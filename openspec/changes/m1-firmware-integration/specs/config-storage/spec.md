@@ -18,7 +18,7 @@ The firmware SHALL locate the data partition of subtype `nvs` by reading the par
 - **THEN** Nova boots with every record unreadable: the installer gate is closed and installer access reports recovery required
 
 ### Requirement: One record write is atomic
-Replacing or erasing one record SHALL leave, after any power loss, either the complete old record or the complete new one (or no record, for an erase). A write SHALL be reported failed only when the old record is known to be intact. A record whose stored data is damaged after it was written SHALL read as unreadable, never as an older value, until it is written again, and the damage SHALL NOT make any other record unreadable unless the bytes naming the record are damaged too.
+Replacing or erasing one record SHALL leave, after any power loss, either the complete old record or the complete new one (or no record, for an erase). A write SHALL be reported failed only when the old record is known to be intact.
 
 #### Scenario: Power cut during a write
 - **WHEN** power is cut while the user record is being replaced
@@ -28,9 +28,12 @@ Replacing or erasing one record SHALL leave, after any power loss, either the co
 - **WHEN** power is cut while the credentials record is being replaced or erased
 - **THEN** after restart the credentials read as the old or the new value (or none, for an erase), and the PIN status is never "recovery_required"
 
+### Requirement: Damaged data never reads as an older value
+A record whose stored data is damaged after it was written SHALL never read as an older value: it reads as unreadable, or as the value written when the CRC vouches for it, until it is written again. The damage SHALL NOT make any other record unreadable unless the bytes naming the record are damaged too.
+
 #### Scenario: Damage after a write
 - **WHEN** the installer maximum was lowered from 32000 to 16000 mA and the stored installer record is later damaged
-- **THEN** after restart the installer record is unreadable (gate closed), never 32000 mA, until the installer maximum is stored again, and the other records read as before
+- **THEN** after restart the installer record reads as unreadable (gate closed) or as 16000 mA, never 32000 mA, until the installer maximum is stored again, and the other records read as before
 
 ### Requirement: Foreign data is formatted, Nova data never is
 On boot, if the `nvs` partition is fully erased, or every non-erased sector carries a valid ESP-IDF NVS page header (state, version, checksum: upstream data), Nova SHALL erase the partition and start with no records. Other content it cannot read, except a format cut short, SHALL NOT be written or erased: every record SHALL be treated as unreadable and the storage SHALL stay read-only until a physical erase. Corruption reported while running SHALL make the storage read-only until the next boot.

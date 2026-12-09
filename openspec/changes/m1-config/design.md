@@ -123,7 +123,7 @@
 - The Wi-Fi PSK and the MQTT password are stored readable (Nova must present them). Only flash encryption protects them, and it is out of v1 (spec §13.2). A physical flash read reveals them, as with upstream.
 
 ### D8. Factory reset and recovery
-- `factory_reset()` first stores the user record with mode Off (the live settings, mode Off), then yields erases in this order: **installer, user, system, credentials**, then the firmware restarts (coordinator decision 2026-12-08). Every prefix of that sequence is safe under D4:
+- `factory_reset()` first stores the user record with mode Off (the live settings, mode Off), then yields erases in this order: **installer, user, system, provisioning, credentials**, then the firmware restarts (coordinator decision 2026-12-08; the `provisioning` record, the installer's AP password, added by `m1-firmware-integration` D8 after owner Q1 of 2026-12-09, task 2.8 there). Every prefix of that sequence is safe under D4:
   - Off stored, installer still present → restarts commissioned, claimed and Off;
   - installer gone → fresh, gate closed;
   - credentials still present → still claimed;

@@ -263,6 +263,7 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
 - Conditions from the safety review for Q2:
   - lost credentials never reopen the claim (`m1-config` D4, recovery required);
   - the provisioning AP is not open (WPA2 with a per-unit password, defined in the firmware integration change). The password is random (stored, or printed on the unit) and never derived from the MAC, `device_id` or hostname, which are public;
+    - **Superseded by owner answer Q1 of `m1-firmware-integration` (2026-12-09):** the AP is WPA2 with the default password `openevse`, changeable by the installer. A bystander in radio range during first setup can therefore claim first; the third condition (UI warning on a refused first claim) and a USB erase remain the answer, and the LCD claim code (M4) closes it. Residual and rule in `m1-firmware-integration` design D10; safety re-review there (task 0.4);
   - the first-run UI treats any refused first claim (409 `pin_already_set`, or 401 with `pin_status` "claimed") on a unit the user believes fresh as a possible compromise and tells the user to erase the unit over USB.
 
 ### D13. Installer RAPI commands (plan M1 item 10; review item 8)

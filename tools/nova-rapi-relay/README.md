@@ -68,7 +68,8 @@ simulator is not told to stop charging; `$SV` is rejected unless it is one integ
 ## Frame log
 
 One line per frame: `<monotonic ms since start> <ESP→EVSE|EVSE→ESP> <forwarded|injected|dropped> <escaped bytes>`
-(`\r`, `\n`, `\\`, `\xHH`; `swallowed` = simulator reply to a relay-originated command), plus `EVENT ...` lines for connects, disconnects and cuts.
+(`\r`, `\n`, `\\`, `\xHH`; `swallowed` = simulator reply to a relay-originated command; `answered` = an ESP command the
+`--augment` emulation answers itself, logged before its `injected` reply), plus `EVENT ...` lines for connects, disconnects and cuts.
 
 ## Tests
 

@@ -36,6 +36,8 @@ The test is skipped when the image, `esp-emu` or `docker` is missing.
 | `NOVA_L2_ARTIFACTS` | `tests/l2/artifacts/` (gitignored) | `emu.log`, `relay.log`, `heap.txt`, `emu-host.log` |
 | `NOVA_L2_GV_DATA`, `NOVA_L2_GS_DATA` | regexes for the `$OK` payloads | the controller reply shapes |
 | `NOVA_L2_GV_DECODED`, `NOVA_L2_GS_DECODED` | `rapi: version Ok(` / `rapi: status Ok(` | firmware log lines proving the reply was decoded (fw-std format; override for other images). The raw `rapi: <ms> TX\|RX <escaped>` line is the same in both spikes |
+| `NOVA_L2_AUGMENT` | unset | `1`: the relay runs with `--augment` (emulated heartbeat, `$SV`, `$SB` boot lock, `$FF`; relay README) |
+| `NOVA_L2_CONTROL` | unset | `1`: also run the control-core checks of firmware/esp32 (task 3.1, below) |
 
 The classic ESP32 image works the same way: `NOVA_L2_IMAGE=.../fw-std-esp32-tls.merged.bin`.
 
@@ -65,6 +67,21 @@ never flashed; its console prints `~` for every `$`). `L2_KIND` overrides the ki
 `test_scenario_emulator_console_carries_a_rapi_frame` (emu image: `NOVA_L2_NO_DOLLAR`, raw frames logged with
 `~`, no `$` in any firmware line). The `$OK` regex of the smoke accepts `~` only when `NOVA_L2_NO_DOLLAR` is set. On the classic chip esp-emu 1.5.0 never returns from the Wi-Fi controller setup
 (the `fw-nostd` spike stops at the same point), so the join check is esp32s3 only.
+
+For `nova` the script also starts the relay with `--augment` and sets `NOVA_L2_CONTROL=1`: the `Charger` drives
+the link on core 1 (change `m1-firmware-integration`, task 3.1), so "decoded" means the charger's `Link(Up)` and a
+`Status(...)` other than the boot-time `Unknown`, and three checks read Nova's commands from the relay's frame
+log (`forwarded` and `answered` ESP→EVSE lines): `test_scenario_cold_boot_resync_order` (`$GV $GY ($SY) $SV $GE
+$GC $GS`, then the target first), `test_scenario_controller_reboot_target_resent_before_gv` (relay `reboot`: the
+target in force, plus the comms-loss `$SC 6 V` after a pause, then `$GV`; a poll already on the wire is allowed
+only if Nova's console logged it before the `$AB`, no host-time bound; no `$SY <i> <a>` again) and
+`test_scenario_boot_lock_released_only_after_a_current_generation_target` (no `$SB` at all without a `$FE` in
+the log; every `$SB` after the resync's `$GS`, with no `$FS` as the last run state since it and the run current
+`$SC n V` as the last target frame before it, so the comms-loss `$SC 6 V` after a pause does not count; no RX
+loss, i.e. no `dropping to the next line end`, and no `not consumed by the tick` in the whole run). The boot-lock
+check needs one synced generation with a target, so it also runs alone. Until the `nvs` records load (task 2.4)
+the image boots as a fresh unit with no installer maximum, so its target is a pause and it never sends `$SB`:
+the `$SB` rule is checked, but only in that negative form.
 `esp-emu --control-tcp <host:port>` answers `read-region <offset> <length> <file>`: it dumps flash bytes, checked
 against a `build.sh --nvs` image (design `m1-firmware-integration`, Open Questions).
 
