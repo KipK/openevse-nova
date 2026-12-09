@@ -640,8 +640,13 @@ pub struct Harness {
     /// the resync may configure the heartbeat.
     gy_mismatch: bool,
     /// The reboot reported a POST failure, or was detected without `$AB` (state unknown):
-    /// no `$FS` re-send. Reset when the re-send window ends.
+    /// no `$FS` re-send. Reset when the re-send window ends. Judged in stream order: the
+    /// latest of a lost-reboot detection and an `$AB` wins.
     no_fs_resend: bool,
+    /// Postcode of the last `$AB` delivered, re-applied when its `ControllerRebooted`
+    /// is drained: a lost reboot detected earlier in the same chunk is drained after
+    /// `deliver` saw the `$AB`, and must not outlive it.
+    last_ab_postcode: Option<u8>,
     /// Last `$GE` answered `$OK` while synced: (generation, flags, index in `sent`).
     last_ge: Option<(u32, u16, usize)>,
     /// Index in `sent` of the last `$FF`.
@@ -682,6 +687,7 @@ impl Harness {
             accepted: None,
             gy_mismatch: false,
             no_fs_resend: false,
+            last_ab_postcode: None,
             last_ge: None,
             last_ff: None,
             rx_mirror: LineReader::new(),
@@ -829,6 +835,7 @@ impl Harness {
                     self.pending_ge = None;
                     self.gy_mismatch = false;
                     self.no_fs_resend = POST_FAILURE_CODES.contains(&boot.postcode);
+                    self.last_ab_postcode = Some(boot.postcode);
                     continue;
                 }
                 _ => continue,
@@ -947,6 +954,9 @@ impl Harness {
     /// Returns true if a `Synced` event was drained.
     fn drain_events(&mut self) -> bool {
         let mut synced = false;
+        // A reboot leaves the link resyncing for the rest of the chunk (no frame is sent
+        // while it is handled), so a second one in the same chunk is never vouched.
+        let mut rebooted = false;
         while let Some(event) = self.link.poll_event() {
             synced |= matches!(event, LinkEvent::Synced { .. });
             match event {
@@ -954,8 +964,17 @@ impl Harness {
                     self.resend_window = true;
                     if lost_notice {
                         self.no_fs_resend = true;
+                    } else if let Some(postcode) = self.last_ab_postcode {
+                        // The link emits events in stream order: an `$AB` after a lost
+                        // reboot reports the latest boot, POST passed or not.
+                        self.no_fs_resend = POST_FAILURE_CODES.contains(&postcode);
                     }
-                    self.resend_cap_a = if self.vouched_at_delivery { u8::MAX } else { 6 };
+                    self.resend_cap_a = if self.vouched_at_delivery && !rebooted {
+                        u8::MAX
+                    } else {
+                        6
+                    };
+                    rebooted = true;
                 }
                 // While down only the `$GV` probe may be sent.
                 LinkEvent::Down => self.resend_window = false,

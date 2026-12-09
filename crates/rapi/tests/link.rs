@@ -474,6 +474,68 @@ fn lost_reboot_in_a_fault_state_resends_no_fs() {
     assert_eq!(h.ctl.state, 0x08, "fault not cleared");
 }
 
+/// Boot lock off, `core` in force for 3 s, then a `$GG` reply showing the reset voltage
+/// (a lost reboot) and, in the same received chunk, the `$AB` of a later boot with
+/// `postcode`. Returns the harness and the index of the first frame sent after the chunk.
+fn ab_right_after_a_lost_reboot(core: TargetKind, postcode: u8) -> (Harness, usize) {
+    let mut ctl = FakeController::charging_v9();
+    ctl.boot_lock_enabled = false;
+    let mut h = Harness::started(ctl, Some(core));
+    h.advance(3000);
+    let from = h.sent.len();
+    h.ctl.override_next("GG", Override::Mute);
+    h.advance_until(2000, |h| {
+        h.sent.len() > from && h.sent.last().is_some_and(|s| s.body == "GG")
+    });
+    let seq = h.sent.last().map(|s| s.seq).expect("GG in flight");
+    let mut rx = line(&format!("OK 0 240000 :{seq:02X}"));
+    rx.extend(h.ctl.reboot_with_postcode(h.now, 0x03, postcode));
+    let at = h.sent.len();
+    h.inject(&rx);
+    let lost = lost_reboot_event(&h).expect("lost reboot detected by the GG voltage");
+    let notified = h
+        .event_index(LinkEvent::ControllerRebooted { lost_notice: false })
+        .expect("AB handled");
+    assert!(lost < notified, "events in stream order");
+    (h, at)
+}
+
+/// Design D8: `$FS` is withheld after a lost reboot only while the post-reboot state is
+/// unknown. An `$AB 00` right after the detection reports the latest boot, POST passed
+/// (v9 sends `$AB` from `Init()`, before serving RAPI, so it cannot be older than the
+/// `$GG` reply ahead of it): the pause target is re-sent as `$FS` like after any `$AB`.
+/// Regression: proptest seed `2c1ae227…` (the harness judged the `$AB` before the lost
+/// reboot drained after it).
+#[test]
+fn scenario_ab_right_after_a_lost_reboot_detection() {
+    let (mut h, at) = ab_right_after_a_lost_reboot(TargetKind::Pause, 0x00);
+    assert_eq!(h.bodies_from(at)[..3], ["FS", "SC 6 V", "GV"]);
+    h.advance(20_000);
+    assert_eq!(h.link.health(), Health::Up);
+    assert_eq!(h.ctl.state, 0xFE);
+}
+
+/// Same, the later boot reporting a POST failure: no `$FS` at all.
+#[test]
+fn post_failure_ab_right_after_a_lost_reboot_detection() {
+    let (mut h, at) = ab_right_after_a_lost_reboot(TargetKind::Pause, 0x08);
+    assert_eq!(h.bodies_from(at)[..2], ["SC 6 V", "GV"]);
+    h.advance(20_000);
+    assert!(!h.bodies_from(at).contains(&"FS"));
+    assert_eq!(h.ctl.state, 0x08, "fault not cleared");
+}
+
+/// Same with a run target: the `$AB` finds the link resyncing after the lost reboot, so
+/// Nova no longer vouches for 16 A and re-sends the comms-loss value (design D8).
+#[test]
+fn run_target_ab_right_after_a_lost_reboot_detection() {
+    let (mut h, at) = ab_right_after_a_lost_reboot(RUN_16, 0x00);
+    assert_eq!(h.bodies_from(at)[..2], ["SC 6 V", "GV"]);
+    h.advance(20_000);
+    assert_eq!(h.link.health(), Health::Up);
+    assert_eq!(h.ctl.capacity_a, 16);
+}
+
 fn lost_reboot_event(h: &Harness) -> Option<usize> {
     h.event_index(LinkEvent::ControllerRebooted { lost_notice: true })
 }
