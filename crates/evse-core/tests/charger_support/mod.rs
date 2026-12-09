@@ -110,6 +110,11 @@ pub struct ChargerHarness {
     pub merge_rx: bool,
     /// Ground truth: core 0's reset latch as last handed in (`hold_local_resume`).
     pub local_resume_held: bool,
+    /// Button `Resumed` decisions at the end of `resumes` and `stop_resumes` that a
+    /// `ResumeCancelled` takes back together: counted since the last wake frame taken,
+    /// active state read by Nova, accepted pause or other resume decision (a second press
+    /// keeps the first one's undo, so one cancel ends them all).
+    button_resumes_undoable: usize,
     last_seq: u32,
     last_dropped: u32,
     /// Times of accepted pauses (command in Normal, button `Paused` event).
@@ -170,6 +175,7 @@ impl ChargerHarness {
             drain: true,
             merge_rx: false,
             local_resume_held: false,
+            button_resumes_undoable: 0,
             last_seq: 0,
             last_dropped: 0,
             pauses: Vec::new(),
@@ -205,6 +211,7 @@ impl ChargerHarness {
     pub fn restart_nova_with(&mut self, cfg: ChargerConfig, settings: UserSettings) {
         self.ch = Charger::new(cfg, settings);
         self.local_resume_held = false;
+        self.button_resumes_undoable = 0;
         self.installer_max_ma = cfg.installer_max_ma;
         self.mode_off = settings.mode == Mode::Off;
         self.user_permanent_ma = settings.permanent_ma;
@@ -233,6 +240,15 @@ impl ChargerHarness {
         let was_off = self.mode_off;
         let r = self.ch.command(self.now, cmd);
         if r.is_ok() {
+            let decides = match cmd {
+                Command::SetMode(Mode::Normal) => was_off,
+                Command::Resume => true,
+                Command::Pause => !was_off,
+                _ => false,
+            };
+            if decides {
+                self.button_resumes_undoable = 0;
+            }
             match cmd {
                 Command::SetMode(Mode::Off) => self.mode_off = true,
                 Command::SetMode(Mode::Normal) => {
@@ -328,6 +344,9 @@ impl ChargerHarness {
             self.run_frames
                 .push((self.now, body == "FS", self.ctl.mute));
         }
+        if matches!(body.as_str(), "FE" | "SB") {
+            self.button_resumes_undoable = 0;
+        }
         let is_gs = body == "GS";
         self.sent.push(Sent {
             at_ms: self.now,
@@ -420,6 +439,7 @@ impl ChargerHarness {
         if self.temporary_active() {
             self.cov.temporary_active = true;
         }
+        self.forget_undoable_after_an_active_read();
         if !self.drain {
             return;
         }
@@ -449,22 +469,38 @@ impl ChargerHarness {
                     );
                     self.resumes.push(self.now);
                     self.stop_resumes.push(self.now);
+                    self.button_resumes_undoable += 1;
                 }
-                // The decision recorded by its `Resumed` event was taken back unsent.
+                // The decisions recorded by their `Resumed` events were taken back unsent.
                 EventKind::Button {
                     action: ButtonAction::ResumeCancelled,
                     ..
                 } => {
-                    self.resumes.pop();
-                    self.stop_resumes.pop();
+                    let n = core::mem::take(&mut self.button_resumes_undoable);
+                    self.resumes.truncate(self.resumes.len().saturating_sub(n));
+                    self.stop_resumes
+                        .truncate(self.stop_resumes.len().saturating_sub(n));
                 }
                 EventKind::Button {
                     action: ButtonAction::Paused,
                     ..
-                } => self.pauses.push(self.now),
+                } => {
+                    self.pauses.push(self.now);
+                    self.button_resumes_undoable = 0;
+                }
                 _ => {}
             }
             self.events.push(e);
+        }
+        self.forget_undoable_after_an_active_read();
+    }
+
+    /// Nova read an active state (its link's latest reading, not a latch): a press resumes
+    /// only from 0xFE or 0x00, so the resume is consumed and no longer taken back.
+    fn forget_undoable_after_an_active_read(&mut self) {
+        let state = self.ch.link().snapshot().state.map(|o| o.value);
+        if matches!(state, Some(0x01..=0x03)) {
+            self.button_resumes_undoable = 0;
         }
     }
 

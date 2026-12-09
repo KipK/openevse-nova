@@ -86,7 +86,8 @@ pub struct Charger {
     /// Core 0 holds local resumes back (a factory reset is running); see
     /// [`Charger::hold_local_resume`].
     local_resume_held: bool,
-    /// What the last button resume replaced, while its wake frame is not sent.
+    /// What the first button resume of a run of presses replaced, kept while its effect
+    /// is in force (see [`Charger::button_resume_spent`]) and its wake frame is not sent.
     button_resume_undo: Option<run_state::BeforeResume>,
     /// Last time every gate except mode Off reopened (D5 dwell).
     gates_open_since_ms: Option<u64>,
@@ -185,20 +186,22 @@ impl Charger {
         if !held {
             return;
         }
-        let Some(before) = self.button_resume_undo.take() else {
+        let undo = self.button_resume_undo.take();
+        let Some(before) = undo.filter(|_| !self.button_resume_spent()) else {
             return;
         };
-        if self.run.user_resume() {
-            self.run.undo_resume(before);
-            self.emit(EventKind::Button {
-                long_press: false,
-                action: ButtonAction::ResumeCancelled,
-            });
-            // The link still holds the wake target: replace it before any frame is taken.
-            // No new time is read here: `update` uses the last call's `now_ms`, and the
-            // latch change alone alters the start policy, not any deadline.
-            self.update();
-        }
+        // Whether the decision still stands (`Resume`) or was cancelled since (a closing
+        // gate, a controller reboot, a new external stop): the press's end of the pause is
+        // still in force.
+        self.run.undo_resume(before);
+        self.emit(EventKind::Button {
+            long_press: false,
+            action: ButtonAction::ResumeCancelled,
+        });
+        // The link may still hold the wake target: replace it before any frame is taken.
+        // No new time is read here: `update` uses the last call's `now_ms`, and the latch
+        // change alone alters the start policy, not any deadline.
+        self.update();
     }
 
     /// Wall clock from SNTP (owner decision Q2). Fixes the end of a restored temporary
@@ -594,7 +597,7 @@ impl Charger {
     }
 
     fn update(&mut self) {
-        if !self.run.user_resume() {
+        if self.button_resume_spent() {
             self.button_resume_undo = None;
         }
         self.evaluate();
@@ -705,6 +708,21 @@ impl Charger {
             Err(Rejected::TooSoon { .. }) => ButtonAction::ResumeRefusedTooSoon,
             Err(_) => ButtonAction::Reported,
         }
+    }
+
+    /// The press's effect is over, so the hold has nothing to take back: a new user pause
+    /// replaced it, or the controller was seen active (the resume is consumed and an
+    /// external stop ended, charge-control D5; a press resumes only from 0xFE or 0x00).
+    /// The other ends are events: the wake frame taken, `Resume`, Off → Normal. Neither a
+    /// cancelled decision (closing gate, controller reboot) nor a new external stop ends
+    /// it: the user pause it replaced stays gone, so a resync would release the boot lock,
+    /// or a later wake of the controller would not be paused again (safety re-pass of 3.2).
+    fn button_resume_spent(&self) -> bool {
+        self.run.user_pause()
+            || self
+                .obs
+                .last_state
+                .is_some_and(|o| run_state::is_active(o.value))
     }
 
     /// `Resume` (D8, D11) against `r`: refused in Off, on a disabled controller, with a

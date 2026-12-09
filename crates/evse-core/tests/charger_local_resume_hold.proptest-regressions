@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 11ec64a59ce0da86848347c0ff06d0d22b8066e8a721309507b9bf5b56f588e3 # shrinks to external = false, presses = 1, between = 2, inputs = [LocalWake]
+cc fdb480ec6efc42e980a8a734793f60cf26359a4aea224083a9a361113a3f9684 # shrinks to external = true, presses = 0, between = 2, inputs = [LocalWake]

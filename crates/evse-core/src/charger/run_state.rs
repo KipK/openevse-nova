@@ -61,8 +61,8 @@ fn nova_stop(rc: Option<RunCommand>) -> bool {
     })
 }
 
-/// What an explicit resume replaces, kept to take the decision back before its `$FE` is
-/// sent (`Charger::hold_local_resume`).
+/// What an explicit resume replaces, kept to take the decision back before its `$FE` or
+/// `$SB` is sent (`Charger::hold_local_resume`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BeforeResume {
     external_stop: bool,
@@ -330,9 +330,12 @@ impl RunLatches {
         })
     }
 
-    /// Take back the resume decision made after `before` was read.
+    /// Take back the resume decision made after `before` was read, whether it still stands
+    /// or was cancelled since (closing gate, reboot, new external stop). It only adds
+    /// holds: an external stop latched since stays, and it is called only while no user
+    /// pause is held (`intent` is `Resume` or `None`).
     pub(crate) fn undo_resume(&mut self, before: BeforeResume) {
-        self.external_stop = before.external_stop;
+        self.external_stop |= before.external_stop;
         self.intent = before.intent;
     }
 

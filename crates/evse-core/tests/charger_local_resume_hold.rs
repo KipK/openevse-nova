@@ -9,7 +9,9 @@ mod charger_support;
 mod link_support;
 
 use charger_support::{by_nova, ChargerHarness, EXTERNAL};
-use evse_core::charger::{ButtonAction, Command, EventKind, Mode, PauseCause, MIN_OFF_MS};
+use evse_core::charger::{
+    ButtonAction, ChargeStatus, Command, EventKind, Mode, PauseCause, MIN_OFF_MS,
+};
 use link_support::{Cause, FakeController};
 use proptest::prelude::*;
 
@@ -192,6 +194,159 @@ fn two_presses_before_the_frame_are_cancelled_by_the_hold() {
     assert_eq!(h.ctl.state, 0xFE);
 }
 
+/// Safety re-pass of 3.2: a controller reboot between the press and the hold cancels the
+/// resume decision (the link resyncs) but not the press's end of the pause. The hold must
+/// still restore the pause or the external stop: no `$SB` may then release the boot lock.
+fn reboot_between_the_press_and_the_hold(external: bool, presses: usize, lost_notice: bool) {
+    let case = format!("external {external}, {presses} presses, lost notice {lost_notice}");
+    let mut h = if external {
+        stopped_externally()
+    } else {
+        paused_by_the_button()
+    };
+    let (from, events) = (h.sent.len(), h.events.len());
+    for _ in 0..presses {
+        let an = h.ctl.press_button(h.now, false);
+        h.receive(&an);
+    }
+    let boot = h.ctl.boot(h.now, false);
+    if !lost_notice {
+        h.receive(&boot);
+    }
+    h.hold_local_resume(true);
+    h.advance(120_000);
+    assert_eq!(
+        wake_frames(&h, from),
+        0,
+        "{case}: {:?}",
+        h.bodies_from(from)
+    );
+    // Boot-locked, or put to sleep by the restored user pause's `$FS`: never active.
+    assert!(
+        matches!(h.ctl.state, 0x00 | 0xFE),
+        "{case}: {:#04x}",
+        h.ctl.state
+    );
+    let actions = button_events(&h, events);
+    assert_eq!(
+        actions.last(),
+        Some(&ButtonAction::ResumeCancelled),
+        "{case}: {actions:?}"
+    );
+    let expected = if external {
+        EXTERNAL
+    } else {
+        by_nova(PauseCause::UserPause)
+    };
+    assert_eq!(h.status(), expected, "{case}");
+}
+
+#[test]
+fn a_controller_reboot_between_the_press_and_the_hold_keeps_the_pause() {
+    for external in [false, true] {
+        for presses in 1..=2 {
+            for lost_notice in [false, true] {
+                reboot_between_the_press_and_the_hold(external, presses, lost_notice);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_external_stop_after_the_press_does_not_drop_the_restored_pause() {
+    // Proptest seed of the re-pass: the press ends the user pause, the controller reboots
+    // into its delay-timer sleep (a new external stop), then the hold. When the controller
+    // later wakes by itself the external stop ends: the restored user pause must still hold
+    // it (`$FS`, never `$SB`).
+    let mut h = paused_by_the_button();
+    let (from, events) = (h.sent.len(), h.events.len());
+    let an = h.ctl.press_button(h.now, false);
+    h.receive(&an);
+    let boot = h.ctl.boot(h.now, true);
+    h.receive(&boot);
+    h.hold_local_resume(true);
+    assert_eq!(
+        button_events(&h, events),
+        vec![ButtonAction::Resumed, ButtonAction::ResumeCancelled]
+    );
+    let wake = h.ctl.wake_by_itself(h.now);
+    h.inject(&wake);
+    h.advance(120_000);
+    assert_eq!(wake_frames(&h, from), 0, "{:?}", h.bodies_from(from));
+    assert!(h.count(from, "FS") >= 1, "{:?}", h.bodies_from(from));
+    assert_eq!(h.ctl.state, 0xFE);
+    assert_eq!(h.status(), by_nova(PauseCause::UserPause));
+}
+
+#[test]
+fn the_restore_keeps_an_external_stop_latched_after_the_press() {
+    // Nova's own gate pause, still in its dwell: the press resumes it early, then the
+    // controller reboots into its delay-timer sleep (an external stop) before the hold.
+    // Taking the press back must not clear that stop: it would show as Nova's gate pause
+    // and leave only Nova's dwell between the controller and a `$FE`.
+    let mut h = charging();
+    let from = h.sent.len();
+    h.set_installer_max(0);
+    let t0 = h.sent[h.index_of(from, "FS").expect("FS")].at_ms;
+    h.advance(5000);
+    h.set_installer_max(32_000);
+    h.advance(t0 + MIN_OFF_MS + 1_000 - h.now);
+    assert_eq!(h.status(), by_nova(PauseCause::Gate), "dwell still running");
+    let (from, events) = (h.sent.len(), h.events.len());
+    let an = h.ctl.press_button(h.now, false);
+    h.receive(&an);
+    let boot = h.ctl.boot(h.now, true);
+    h.receive(&boot);
+    h.hold_local_resume(true);
+    assert_eq!(
+        button_events(&h, events),
+        vec![ButtonAction::Resumed, ButtonAction::ResumeCancelled]
+    );
+    assert_eq!(h.status(), EXTERNAL);
+    h.advance(120_000);
+    assert_eq!(wake_frames(&h, from), 0, "{:?}", h.bodies_from(from));
+    assert_eq!(h.status(), EXTERNAL);
+}
+
+#[test]
+fn a_press_consumed_by_a_local_wake_is_not_taken_back() {
+    // The controller wakes by itself after the press, before the hold: the external stop
+    // ended (charge-control D5) and nothing is left to take back. Restoring it would keep
+    // a stale stop that blocks Nova's later dwell resume.
+    let mut h = stopped_externally();
+    let events = h.events.len();
+    let an = h.ctl.press_button(h.now, false);
+    h.receive(&an);
+    let wake = h.ctl.wake_by_itself(h.now);
+    h.receive(&wake);
+    h.hold_local_resume(true);
+    assert_eq!(button_events(&h, events), vec![ButtonAction::Resumed]);
+    assert_eq!(h.status(), ChargeStatus::Charging);
+    h.hold_local_resume(false);
+    let from = h.sent.len();
+    h.set_installer_max(0);
+    h.advance(5000);
+    h.set_installer_max(32_000);
+    h.advance(120_000);
+    assert_eq!(h.count(from, "FE"), 1, "{:?}", h.bodies_from(from));
+    assert_eq!(h.ctl.state, 0x03);
+}
+
+#[test]
+fn a_reboot_after_a_press_without_the_hold_still_resumes() {
+    // Control: without the hold the press's resume survives the reboot (charge-control
+    // D5: a cancelled resume leaves no pause), so Nova releases the boot lock.
+    let mut h = paused_by_the_button();
+    let from = h.sent.len();
+    let an = h.ctl.press_button(h.now, false);
+    h.receive(&an);
+    let boot = h.ctl.boot(h.now, false);
+    h.receive(&boot);
+    h.advance(120_000);
+    assert_eq!(h.count(from, "SB"), 1, "{:?}", h.bodies_from(from));
+    assert!(matches!(h.ctl.state, 0x01..=0x03));
+}
+
 /// Take frames (delivering the answers of the others) until a wake frame is taken; its
 /// answer is returned undelivered.
 fn take_wake_frame(h: &mut ChargerHarness) -> Vec<Vec<u8>> {
@@ -287,18 +442,20 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(2_000))]
 
     /// No `$FE` or `$SB` is emitted after the hold is set, whatever the controller does:
-    /// presses (short and long), its own sleeps and wakes, and the passing of time. Nova
-    /// starts from a pause it holds for the user or for an external stop, so only a button
-    /// resume could wake the controller. Link cuts are left out: a cut closes a gate and
-    /// Nova's own dwell resume after it is legitimate.
+    /// presses (short and long), its own sleeps and wakes, reboots and the passing of time.
+    /// Nova starts from a pause it holds for the user or for an external stop, so only a
+    /// button resume could wake the controller, and the controller is never active unless
+    /// it woke by itself. Link cuts are left out: a cut closes a gate and Nova's own dwell
+    /// resume after it is legitimate.
     #[test]
     fn no_wake_frame_after_the_hold(
         external in any::<bool>(),
         presses in 0u8..=3,
-        between in 0u8..3,
+        between in 0u8..5,
         inputs in prop::collection::vec(input(), 0..30),
     ) {
         let mut h = if external { stopped_externally() } else { paused_by_the_button() };
+        let from = h.sent.len();
         // Presses decided just before the hold, their frame not taken.
         for _ in 0..presses {
             let an = h.ctl.press_button(h.now, false);
@@ -309,15 +466,24 @@ proptest! {
             1 => {
                 h.command(Command::Pause).unwrap();
             }
-            // A controller reboot, notice heard, in between (not pumped).
-            2 => {
-                let bytes = h.ctl.boot(h.now, true);
+            // A controller reboot in between (not pumped): into its delay-timer sleep or
+            // awake (boot-locked), notice heard; awake with every byte lost.
+            2 | 3 => {
+                let bytes = h.ctl.boot(h.now, between == 2);
                 h.receive(&bytes);
+            }
+            4 => {
+                let _lost = h.ctl.boot(h.now, false);
             }
             _ => {}
         }
-        let from = h.sent.len();
         h.hold_local_resume(true);
+        // Held for the user: only a resume ends it, a wake of the controller does not (the
+        // button is Nova's). An external stop alone ends when the controller wakes by
+        // itself: Nova may then release the boot lock (`$SB`), which the harness oracle
+        // (`check_frame`) still checks.
+        let user_paused = !external || between == 1;
+        let mut woke_by_itself = false;
         for i in inputs {
             match i {
                 Input::Press { long_press } => {
@@ -330,15 +496,20 @@ proptest! {
                     h.inject(&bytes);
                 }
                 Input::LocalWake if h.ctl.state == 0xFE => {
+                    woke_by_itself = true;
                     let bytes = h.ctl.wake_by_itself(h.now);
                     h.inject(&bytes);
                 }
                 _ => {}
             }
-            // After a reboot Nova's own `$SB` releasing the boot lock is legitimate, so
-            // only the `$FE` is counted there.
-            let woken = if between == 2 { h.count(from, "FE") } else { wake_frames(&h, from) };
-            prop_assert_eq!(woken, 0, "{:?}", h.bodies_from(from));
+            if woke_by_itself && !user_paused {
+                break;
+            }
+            prop_assert_eq!(wake_frames(&h, from), 0, "{:?}", h.bodies_from(from));
+            prop_assert!(
+                woke_by_itself || !matches!(h.ctl.state, 0x01..=0x03),
+                "active {:#04x}: {:?}", h.ctl.state, h.bodies_from(from)
+            );
         }
     }
 }

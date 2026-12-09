@@ -222,15 +222,52 @@ fn chosen_strings_never_forge_a_page_header() {
     }
 }
 
+/// A full sector: `head` (32–64 random bytes), then random bytes from `tail_seed` or erased
+/// bytes. `valid_head` forces a known state word and version, so the CRC alone decides.
+fn arbitrary_sector(head: &[u8], valid_head: Option<(u32, u8)>, tail_seed: Option<u64>) -> Vec<u8> {
+    let mut s = vec![0xFF; NVS_SECTOR_SIZE];
+    s[..head.len()].copy_from_slice(head);
+    if let Some(mut x) = tail_seed {
+        // xorshift64: cheap random bytes for the 4 KiB tail.
+        x |= 1;
+        for b in &mut s[head.len()..] {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *b = x as u8;
+        }
+    }
+    if let Some((state, version)) = valid_head {
+        s[0..4].copy_from_slice(&state.to_le_bytes());
+        s[8] = version;
+    }
+    s
+}
+
 #[test]
 fn arbitrary_sector_bytes_never_classify_as_upstream() {
     let mut runner = TestRunner::new(Config {
-        cases: 100_000,
+        cases: 20_000,
         ..Config::default()
     });
-    let sector = prop::collection::vec(any::<u8>(), 0..300);
+    let valid_head = prop::option::of((
+        prop::sample::select(vec![0xFFFF_FFFEu32, 0xFFFF_FFFC, 0xFFFF_FFF8, 0xFFFF_FFF0]),
+        prop::sample::select(vec![0xFEu8, 0xFF]),
+    ));
+    let sector = (
+        prop::collection::vec(any::<u8>(), 32..=64),
+        valid_head,
+        prop::option::of(any::<u64>()),
+    );
     runner
         .run(&prop::collection::vec(sector, 1..4), |sectors| {
+            let sectors: Vec<Vec<u8>> = sectors
+                .iter()
+                .map(|(head, valid, seed)| arbitrary_sector(head, *valid, *seed))
+                .collect();
+            for s in &sectors {
+                prop_assert_eq!(s.len(), NVS_SECTOR_SIZE);
+            }
             let refs = sectors.iter().map(Vec::as_slice);
             prop_assert_ne!(classify_nvs(refs), NvsContent::Upstream);
             Ok(())
