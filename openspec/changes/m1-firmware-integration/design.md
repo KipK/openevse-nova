@@ -328,7 +328,13 @@ Stays L3: classic ESP32 boot and every RAM figure, AP join with its password, wa
     - Boot, Wi-Fi join and one TLS session: worst round-trip 35 ms, worst gap 2,035 ms; no timeout.
     - Plus 60 s of parallel HTTP load from the LAN: unchanged (35 ms, 2,036 ms).
     - Plus an OTA upload aborted at 67 % (883 KB written to `app0`, sector by sector, with core 1 parked during each flash operation): worst round-trip 71 ms, worst gap 2,072 ms. So a flash write adds about 35 ms, far below the 2,000 ms reply timeout. The truncated upload was refused ("400 truncated body") and nothing was activated.
-    - Spike bug: after the refused upload, `/status` still showed `ota_msg=uploading…`. The next full upload (upstream v6.0.0) got no HTTP reply within 5 min, and the board then left the network. Under investigation.
+    - **Hang.** The next full upload (upstream v6.0.0, 2 MB) got no HTTP reply within 5 min. The board then answered nothing, not even ARP, until a power cycle.
+      - It was not a panic: the spike's panic handler resets the chip.
+      - Most likely cause: the deadlock that D7 alternative A0 predicts for `multicore_auto_park()` alone. Core 1 is stalled at an arbitrary point, possibly while it holds the global critical section or the scheduler lock, and a core-0 interrupt between park and unpark then spins on that lock forever. The window is small and the run made about 1,000 flash operations.
+      - The spike has neither D7's `ParkedFlash` nor D9's watchdog (esp-hal leaves the watchdogs off), so the hang lasted until the power cycle.
+      - After the power cycle, the same upload went through in 33 s and upstream v6.0.0 booted.
+      - Consequence for M1: `ParkedFlash` (task 2.3) and the TIMG1 watchdog are required, not optional. An OTA-validated image that later hangs is not covered by the bootloader rollback.
+    - Spike cosmetic bug: after a refused upload, `/status` still shows `ota_msg=uploading…`.
   - Not run, owner decision 2026-12-09:
     - `fw-std` under the 4 MB upstream bootloader (ESP-IDF 4.4.7). The 16 MB run used upstream's ESP-IDF 5.5.5 bootloader; this run is needed only if `fw-std` is chosen;
     - the Wi-Fi loss test on `fw-std`. Skipped. Under the D6 rule, `fw-std` is chosen only if `fw-nostd` misses a pass bar, so its result cannot change the decision. If `fw-std` is chosen, the M1 soak runs this test on the real firmware.
