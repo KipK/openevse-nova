@@ -1,0 +1,94 @@
+# Spec Delta
+
+## Purpose
+
+Defines how the Nova firmware image runs the charging core next to the network services: control isolated from network load, bounded command and state paths between them, supervision and restart, image validity under the existing bootloader, test-only hooks, and the flash and RAM budgets of the 4 MB board.
+
+## ADDED Requirements
+
+### Requirement: Control is isolated from network load
+The RAPI link and the charging core SHALL run on a processor core of their own, and SHALL never wait on network I/O, on configuration storage, or on a lock that another task holds across a suspension point. HTTP, WebSocket, Wi-Fi, DHCP, mDNS, SNTP, PIN hashing and storage SHALL run on the other core.
+
+#### Scenario: HTTP flood during a charge
+- **WHEN** a charge runs and clients send 20 HTTP requests per second plus 3 WebSocket sessions for 5 minutes
+- **THEN** the worst gap between two consecutive RAPI frames stays below the link reply timeout (2000 ms) and no heartbeat pulse is missed
+
+#### Scenario: Station reconnect during a charge
+- **WHEN** the Wi-Fi station loses its access point and reconnects during a charge
+- **THEN** the worst gap between two consecutive RAPI frames stays below the link reply timeout and the charge continues
+
+### Requirement: A command answer never outlives its application
+A user command SHALL be answered from the charging core's reply when it arrives within 1000 ms, as soon as it arrives. If it does not, the command SHALL be answered 504 `outcome_unknown` and SHALL never be applied afterwards. A full command channel or no free reply slot SHALL be answered 503 `busy` without queuing.
+
+#### Scenario: Prompt reply
+- **WHEN** the charging core is running and a user sends a pause command
+- **THEN** the answer arrives as soon as the core has applied it, not after a fixed 1000 ms wait
+
+#### Scenario: Stalled control loop
+- **WHEN** the control loop is stalled for 3 s and a user sends a mode command meanwhile
+- **THEN** the answer is 504 `outcome_unknown`, and once the loop resumes the mode is unchanged
+
+#### Scenario: Cancelled requests
+- **WHEN** 4 command requests are sent and their clients disconnect before the answers
+- **THEN** a later command is accepted and answered normally
+
+### Requirement: State is served from a bounded-age snapshot
+The charging core SHALL publish a state snapshot at least every 500 ms and after every accepted command. HTTP and WebSocket handlers SHALL render only the latest published snapshot, at their own serve time, and SHALL poll every WebSocket session at least every 500 ms independently of the charging core, so that a stalled core shows as status `unknown` with stale measurements within the `local-api` bound.
+
+#### Scenario: Stalled core seen by a WebSocket client
+- **WHEN** a WebSocket client is connected and the control loop stalls
+- **THEN** the client receives a state with status `unknown` and stale measurements within 2500 ms of the last published snapshot
+
+### Requirement: Local resume is held during a factory reset
+While a factory reset holds the command latch or the configuration is being erased, a resume from the controller's front button SHALL be refused like any other command source, and SHALL send no `$FE`.
+
+#### Scenario: Button press during a reset
+- **WHEN** a factory reset has taken the latch and the front button is pressed before the reset's mode Off is applied
+- **THEN** no `$FE` is sent and the reset proceeds
+
+### Requirement: Supervision restarts a hung or crashed firmware
+The firmware SHALL restart itself after a panic, after the charging core has made no progress for 10 s, and after the network core has made no progress for 5 s. Storage operations, PIN hashing steps and test stalls of at most 8 s SHALL NOT trigger it.
+
+#### Scenario: Control core hangs
+- **WHEN** the control loop stops making progress for longer than 10 s
+- **THEN** the firmware restarts within 15 s of the stall and the RAPI link resynchronises without assuming that charging stopped
+
+#### Scenario: Panic
+- **WHEN** any task panics
+- **THEN** the firmware restarts without a power cycle
+
+### Requirement: Restart waits for the storage operation in flight
+A restart requested through the API or by a completed factory reset SHALL wait for the flash operation in flight to finish, at most 2000 ms, and SHALL happen after the HTTP response has been written or its write timed out.
+
+#### Scenario: Installer restart during a settings write
+- **WHEN** an installer requests a restart while a configuration record is being written
+- **THEN** the restart happens after that write completes, and the record reads back whole after the restart
+
+### Requirement: The running image is marked valid after a healthy start
+The firmware SHALL boot under the bootloader already on the unit and SHALL mark its own image valid once both cores have made progress, the configuration has loaded and the HTTP server listens, for 30 s. An image that never reaches that point SHALL NOT mark itself valid.
+
+#### Scenario: First start after an OTA switch
+- **WHEN** the unit boots Nova from an OTA slot marked pending verification
+- **THEN** Nova marks the slot valid after 30 s of healthy running, so the next reboot keeps Nova
+
+### Requirement: Test hooks never ship
+Hooks that exist only for tests (pausing the control loop on demand, reading the log ring over HTTP) SHALL be compiled only into test and bench images. Release images SHALL contain neither the hooks nor their routes, and the build SHALL fail if a release image enables them.
+
+#### Scenario: Release build with hooks
+- **WHEN** a release image is built with the test-hook feature enabled
+- **THEN** the build fails
+
+#### Scenario: Hook route on a release image
+- **WHEN** a client calls a test-hook route on a release image
+- **THEN** the answer is 404 `not_found`
+
+### Requirement: The image fits the 4 MB OTA slot with headroom
+The release application image for the classic ESP32 SHALL be at most 1,474,560 bytes (75 % of the 1,966,080-byte OTA slot of the 4 MB partition table). The build SHALL report the size and fail above that bound. Free heap after every M1 service has started SHALL be at least 80 KB.
+
+#### Scenario: Oversized image
+- **WHEN** a release build produces an application image larger than 1,474,560 bytes
+- **THEN** the build fails and reports the size
+
+#### Scenario: Heap after start
+- **WHEN** the firmware has started every M1 service and joined the network
+- **THEN** the reported free heap is at least 80 KB

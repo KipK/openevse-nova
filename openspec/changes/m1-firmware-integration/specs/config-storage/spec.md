@@ -1,0 +1,47 @@
+# Spec Delta
+
+## Purpose
+
+Defines where Nova keeps its configuration records in flash, how a record write behaves under power loss, how the first boot treats data left by another firmware, and how flash operations are bounded so that they never stall charging control for long.
+
+## ADDED Requirements
+
+### Requirement: Records live in the nvs partition found at boot
+The firmware SHALL locate the data partition of subtype `nvs` by reading the partition table at boot, and SHALL store every configuration record there and nowhere else. If no such partition exists or the table cannot be read, every record SHALL be treated as unreadable, which the `config` capability maps to its fail-safe defaults.
+
+#### Scenario: Repartitioned unit
+- **WHEN** the unit's partition table places `nvs` at an offset other than 0x9000
+- **THEN** Nova reads and writes its records at that offset
+
+#### Scenario: No nvs partition
+- **WHEN** the partition table has no `nvs` partition
+- **THEN** Nova boots with every record unreadable: the installer gate is closed and installer access reports recovery required
+
+### Requirement: One record write is atomic
+Replacing or erasing one record SHALL leave, after any power loss, either the complete old record or the complete new one (or no record, for an erase). A write SHALL be reported failed only when the old record is known to be intact.
+
+#### Scenario: Power cut during a write
+- **WHEN** power is cut while the user record is being replaced
+- **THEN** after restart the user record reads as the old or the new value, never a mix
+
+### Requirement: Foreign data is formatted, Nova data never is
+On boot, if the `nvs` partition is fully erased, or every non-erased sector carries a valid ESP-IDF NVS page header (data of the upstream firmware), Nova SHALL erase the partition and start with no records. Any other content it cannot read SHALL NOT be erased automatically: every record SHALL be treated as unreadable until a physical erase.
+
+#### Scenario: First boot after switching from upstream
+- **WHEN** Nova boots for the first time on a unit whose `nvs` holds upstream ESP-IDF NVS pages
+- **THEN** Nova formats the partition and starts as a fresh unit (unclaimed, gate closed until commissioning)
+
+#### Scenario: Corrupted Nova storage
+- **WHEN** Nova's own storage cannot be read and is not upstream data
+- **THEN** nothing is erased, the installer gate is closed, installer access reports recovery required, and no PIN claim is possible
+
+### Requirement: Flash operations stall control for one operation at a time
+Each flash write or erase SHALL pause the control core for at most that one operation, and the firmware SHALL let the control loop complete at least one turn between two consecutive operations. A configuration operation that cannot start SHALL be reported failed with the old record intact.
+
+#### Scenario: Erase storm during a charge
+- **WHEN** configuration sector erases run once every 2 s for 10 minutes while the controller is polled
+- **THEN** the RAPI link never goes down, no heartbeat pulse is missed, and every frame lost to a pause is recovered by a retry
+
+#### Scenario: Back-to-back writes
+- **WHEN** a factory reset issues its erases in sequence
+- **THEN** the control loop runs at least one turn between any two of them

@@ -1,0 +1,61 @@
+# Spec Delta
+
+## Purpose
+
+Defines how Nova joins the owner's network and how it can be reached for first setup: the Wi-Fi station from stored settings, the protected provisioning access point, the names Nova announces and learns over DHCP and mDNS, and the SNTP transport that feeds the wall clock.
+
+## ADDED Requirements
+
+### Requirement: Station uses the stored Wi-Fi settings
+Nova SHALL join the Wi-Fi network named in the stored `system` record with its stored passphrase, and SHALL retry after any disconnect with a backoff of at most 10 s between attempts. Changed Wi-Fi settings SHALL take effect at the next restart.
+
+#### Scenario: Access point reboots
+- **WHEN** the owner's access point reboots while Nova is connected
+- **THEN** Nova reconnects once the access point is back, without a restart, and charging is unaffected meanwhile
+
+### Requirement: Provisioning access point starts when the station cannot
+Nova SHALL start a provisioning access point immediately when no SSID is stored, and after 60 s without a station connection otherwise, keeping the station retries running. The access point SHALL stop when the station connects.
+
+#### Scenario: Owner's network gone
+- **WHEN** a configured unit has had no station connection for 60 s
+- **THEN** the provisioning access point comes up with the stored password, and stops once the station connects again
+
+### Requirement: Provisioning access point is never open
+The access point SHALL use WPA2 with a per-unit password of at least 12 characters, drawn from the hardware random number generator after the radio has started, stored, and never derived from the MAC address, the device id or the hostname. The password SHALL be shown only on the console UART, never in the log ring or in any HTTP response.
+
+#### Scenario: Fresh unit
+- **WHEN** a unit with no stored SSID starts
+- **THEN** a WPA2 access point named after the hostname comes up within 10 s, and its password appears on the console
+
+#### Scenario: Password stays private
+- **WHEN** any HTTP route is read on a unit whose provisioning access point is up
+- **THEN** no response contains the access-point password
+
+### Requirement: DHCP carries the hostname and the domain is followed
+The station SHALL send its hostname in DHCP option 12, SHALL request option 15, and SHALL hand the options of every DHCP acknowledgement to the API host check. The DHCP domain in force SHALL be replaced on every acknowledgement and cleared on lease expiry, lease loss or station disconnect. Without option 15 support the domain SHALL stay absent.
+
+#### Scenario: Lease renewed with another domain
+- **WHEN** the lease is renewed and the acknowledgement carries a different domain
+- **THEN** `<hostname>.<new domain>` is accepted and `<hostname>.<old domain>` is refused
+
+#### Scenario: Station disconnect
+- **WHEN** the station disconnects
+- **THEN** no DHCP domain is in force until the next acknowledgement
+
+### Requirement: mDNS announces the hostname
+While the station has an address, Nova SHALL answer mDNS queries for `<hostname>.local` with its station address and SHALL announce an HTTP service on port 80.
+
+#### Scenario: Name lookup
+- **WHEN** a host on the LAN resolves `<hostname>.local`
+- **THEN** it gets Nova's current station IPv4 address
+
+### Requirement: SNTP queries the configured server on schedule
+Nova SHALL query the stored SNTP server when the station gets an address, then follow the `wall-clock` retry and refresh schedule, with a fresh random nonce per query drawn after the radio has started. An empty server SHALL disable SNTP. Each accepted sample SHALL reach the charging core with its monotonic timestamp, so the core's wall clock does not carry the transfer delay.
+
+#### Scenario: First sync after network up
+- **WHEN** the station gets an address and the SNTP server answers correctly
+- **THEN** the clock status becomes synced and temporary limits are accepted
+
+#### Scenario: Wrong nonce from a local server
+- **WHEN** a server answers with an originate timestamp that differs from the nonce sent
+- **THEN** the reply is ignored, the clock status stays unchanged, and the next query follows the retry schedule

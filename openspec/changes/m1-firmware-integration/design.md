@@ -1,0 +1,237 @@
+# Design
+
+## Context
+
+- See proposal.md (Why). The crates this change drives, and how they expect to be driven:
+  - `rapi::link` / `evse-core::charger::Charger` (charge-control D13): feed `handle_bytes`, `handle_tick`, `command`, `set_wall_clock`, `set_installer_max`; after every input drain `poll_transmit(now)` and write each frame at once, then drain `poll_event`; sleep until `next_deadline_ms()` (which may already be due). `Charger` is about 3 KB: keep it in a static.
+  - `config::ConfigManager` (m1-config D1, D6, D8): `load` at boot, `observe_settings`, `stage_*`, `poll_write` → `Step::Run(Op)` performed by the firmware and reported with `done`, or `Step::Report(Completion)`; `factory_reset`, `reset_complete`, `is_resetting`. `config::clock::SntpClient` is the sans-IO SNTP schedule and reply check (m1-config D9).
+  - `api` (m1-api-v1 D1, D3, D7, D11): `guard`/`route`/`render`, `queue::Slots` (one static, shared by both cores), `installer::Applier` (doorbell path), `installer_auth::InstallerAuth` (PIN steps of 1000 iterations, ≈ 50 ms each at L2-indicative cost), `reset::ResetFlow`, `ws::Hub`/`Client`, `state::Snapshot`/`state_doc`.
+- Glue obligations to honour, verbatim in `m1-api-v1/tasks.md` "Workflow follow-up" (8 lines: command path, factory reset, installer applier, PIN writes, event stream, HTTP time bounds, picoserve binding and DHCP option 15 and the provisioning AP) and `m1-config/tasks.md` (flash backend, SNTP, RNG nonce, `BUILD_UNIX_S`); `m1-rapi-link-and-constraints` and `m1-charge-control` follow-ups (glue loop, watchdog, L2 scenarios 1, 4–7). D3–D6 below map each one to a mechanism; task 3.x/6.x verify them.
+- Runtime: esp-hal 1.2.3 + esp-rtos 0.4 (Embassy) + esp-radio 1.0.0-beta.1, pinned in `spikes/fw-nostd/Cargo.toml`, Xtensa toolchain in `spikes/TOOLCHAIN.md`. Provisional until the bench (m0-foundations 6.2). The spike proved at L2 (esp32s3): STA, AP fallback, HTTP/WS, mDNS, dual core with RAPI on core 1 (`rapi_core=1`). Not proven anywhere: fw-nostd on the classic ESP32, even under esp-emu (stalls after one `$GV`, single-core build too; commit log of task 4.7), so the hardware target of this runtime is L3-only.
+- Facts read from crate source for this design (evidence: local registry copies of the pinned versions):
+  - esp-storage 0.10.0 defaults to `MultiCoreStrategy::Error` on multi-core chips: a write or erase while the other core runs fails with `OtherCoreRunning` (`src/common.rs` l.115–123, 277–288). `multicore_auto_park()` parks the other core for each write/erase and unparks it after (l.253–258, 292–303, 339–349). Each ROM flash call runs under esp-storage's own interrupt-disabling `esp_sync::RawMutex` (`src/lib.rs` l.66–76; esp-sync 0.3.0 `RawMutex`). `FlashStorage::new` panics if called twice (l.112–114). Consequence: the spike's OTA writer (`FlashStorage::new`, default strategy) most likely fails since the dual-core layout of task 4.7; its OTA L2 pass predates 4.7 (unverified, not needed here).
+  - picoserve 0.21.0 has `Timeouts { start_read_request, persistent_start_read_request, read_request, write }` (`src/lib.rs` l.116–136) applied to request reads and response writes (l.326–329, 400, 492; `src/io.rs` l.262–274, 331, 366). Whether `write` also bounds WebSocket frames after the upgrade is unverified (task 5.8 checks; otherwise the glue wraps each send in a timeout).
+  - esp-radio 1.0.0-beta.1: "The radio blobs require optimization level 2 or 3 to function correctly" (`src/lib.rs` l.94–103). The spike builds release with `opt-level = "s"` for everything, so esp-radio was below the documented level.
+  - embassy-net 0.9.1 has the feature `dhcpv4-hostname` (option 12, `src/lib.rs` l.154–156); option 15 needs the patch described in m1-api-v1 D9.
+  - esp-rtos 0.4.0: the thread-mode executor's pender resumes the owner thread through the shared scheduler (`src/embassy/mod.rs` l.69–120, 148–162), so a waker fired on core 1 can resume a core-0 task. Wake latency across cores is unverified (task 5.4 measures).
+
+## Goals / Non-Goals
+
+**Goals:** run the domain crates unchanged on the target; meet every glue obligation with a named mechanism; keep control timing independent of the network; make the remaining L2 tasks runnable; state the budgets that keep TLS, OCPP 1.6J, OTA and the UI possible later.
+
+**Non-Goals:** the UI, Wi-Fi scan, MQTT/HA, OTA upload, TLS, LCD (see proposal); a host-testable glue crate (D1); diagnostics endpoints in release images; the final runtime decision.
+
+## Decisions
+
+### D1. Promote the spike into `firmware/esp32`; freeze the spike
+- New crate `firmware/esp32`, its own Cargo workspace (like the spikes) so `cargo test --workspace` never needs Xtensa; the host workspace adds `firmware` to `exclude`. `crates/rapi/tests/unsafe_policy.rs` already scans crates outside the workspace that depend on `rapi`/`api` for `InstallerGrant`; task 1.1 checks it finds `firmware/esp32`.
+- Started by copying from `spikes/fw-nostd`:
+
+| Spike module | Fate |
+|---|---|
+| `board.rs`, `logger.rs` (async console drain), `stack.rs` (stack painting), `heap.rs` | kept; the log ring and its HTTP route only with `test-hooks` (D13) |
+| `main.rs` dual-core start, `custom_halt` → `software_reset` | kept, restructured (D2) |
+| `net.rs`, `ap_dhcp.rs`, `mdns.rs` | kept, adapted (D10, D11) |
+| `wifi.rs` | rewritten: stored credentials, WPA2 AP, no build-time secrets (D10) |
+| `rapi_link.rs` | UART rx pattern kept; the read-only poller is replaced by the `Charger` (D4) |
+| `http.rs` | rewritten as the picoserve binding of `api` (D12) |
+| `mqtt.rs`, `tls.rs`, `ota.rs`, `pin_bench.rs`, `/status`, WS echo | dropped; they stay in the spike for reference (MQTT M3, TLS M6, OTA its own change) |
+
+- The spike is frozen (no new features) until m0-foundations 6.2 records the runtime decision; its known defect `./build.sh <chip> notls` (`http.rs` uses `tls::stats` unconditionally, `spikes/fw-nostd/README.md`) gets a one-line `cfg` fix (task 1.4) because the D6 no-TLS figure belongs in that decision record.
+- Rejected: growing the spike in place (bench hacks, build-time credentials and unauthenticated OTA in the same crate as production code). Rejected: rewriting from scratch (loses the proven pin map, dual-core start and radio setup).
+- Rejected: a host-testable `crates/glue` holding the control turn. `crates/api/tests/end_to_end.rs` (m1-api-v1 7.1) already models the glue sequence on the host; what remains risky (cross-core wakes, locks, flash stalls, timing) only shows at L2/L3. The control turn (D4) is written against domain types only, so it can move into a crate later if an ESP-IDF fallback needs it.
+
+### D2. Task and core layout
+| Core | Task | Owns | Wakes on |
+|---|---|---|---|
+| 1 | `control` | `Charger` (static), UART TX | RX bytes, `next_deadline_ms`, publish timer (500 ms), `CORE1_WAKE` |
+| 1 | `uart_rx` | UART RX → same-core `Pipe<NoopRawMutex, 256>` | UART interrupt |
+| 0 | `config` | `FlashStorage` (sole owner), `ConfigManager` (behind a core-0 lock) | `poll_write`/deadline, `SNAPSHOT_TO_CONFIG`, staged jobs, `Slots::erase_ordered()` |
+| 0 | `installer_submit` | nothing; drives `Applier::poll_submit` | verdict change, `RESUBMIT_MS` timer while `apply_pending()` |
+| 0 | `events` | `ws::Hub` (static, core-0 only) | `EVENTS` channel |
+| 0 | `http` × 7 (station) + × 2 (AP) | one TCP socket each; a WS session holds its task | accept |
+| 0 | `wifi` | `WifiController` (sole owner) | connect/disconnect, AP fallback timer |
+| 0 | `net_sta`, `net_ap`, `dhcp_watch`, `ap_dhcp`, `mdns`, `sntp` | stacks, `HostPolicy` data, UDP sockets | network |
+| 0 | `supervisor` | watchdog, image confirm, restart | 1 s tick, `RESTART` |
+| 0 | `log_drain` | console UART | log queue |
+
+- Core 1 runs nothing else, ever. Everything that can block for more than a few ms (PIN steps ≈ 50 ms, flash ops, TCP, radio) is on core 0. esp-rtos preempts the core-0 executor thread for the radio threads, so a 50 ms PIN step delays other core-0 tasks, not Wi-Fi (scheduler behaviour from source, not measured).
+- Boot order: init, heap, logger → read the partition table → read all records and build `ConfigManager::load(records, device_id)` → build `Charger::new(charger_config(), boot_settings())` and `Applier::new(accepted_installer_max_ma())` from that one state (obligation: never one without the other) → start core 1 with the `Charger` (UART created on core 1, as in the spike) → start the radio → TRNG usable (D13) → stacks, services. Records are read before core 1 starts, so boot reads need no parking.
+
+### D3. Cross-core primitives and lock rules
+| Static | Type | Direction | Full / overflow |
+|---|---|---|---|
+| `SLOTS` | `api::queue::Slots` (its own critical sections) | both | no free slot → 503 `busy` |
+| `CMD` | `Channel<CS, QueuedCommand, 4>` | 0 → 1 | `try_send` fails → drop the `Pending` (frees the slot) → `Outcome::QueueFull` → 503 `busy` |
+| `REPLY_WAKE` | `[Signal<CS, ()>; SLOTS]` | 1 → 0 | latest wins |
+| `APPLIER` | `blocking_mutex::Mutex<CS, RefCell<Applier>>` | both | n/a |
+| `DOORBELL` | `Channel<CS, Doorbell, 1>` | 0 → 1 | full → drop (one already waits; `poll_submit` re-rings after `RESUBMIT_MS`) |
+| `WALL_CLOCK` | `Signal<CS, (mono_ms, unix_s)>` | 0 → 1 | latest wins |
+| `CORE1_WAKE` | `Signal<CS, ()>` | 0 → 1 | raised after any push to `CMD`, `DOORBELL`, `WALL_CLOCK` |
+| `SNAPSHOT` | `blocking_mutex::Mutex<CS, Cell<Option<Snapshot>>>` | 1 → 0 | overwritten |
+| `SNAPSHOT_TO_CONFIG` | `Signal<CS, ()>` | 1 → 0 | latest wins |
+| `EVENTS` | `Channel<CS, Event, 16>` | 1 → 0 | `try_send` fails → event dropped; clients see a `seq` gap answered by a state ≤ 1000 ms (api `ws` module doc) |
+| `RESETTING` | `AtomicBool` | 0 → 1 | mirror of `ConfigManager::is_resetting()` |
+| `CORE1_ALIVE`, `CORE0_ALIVE` | `AtomicU32` | → supervisor | counters |
+
+`CS` = `CriticalSectionRawMutex` (esp-hal multi-core critical section: interrupts off plus a cross-core spinlock). Rules:
+- Only the rows above cross cores. Core-0-only state (`ConfigManager`, `InstallerAuth`, `Hub`, `HostPolicy` data, the PUT lock) lives in `Mutex<NoopRawMutex, RefCell<_>>` statics on core 0.
+- No lock and no `RefCell` borrow is held across an `.await`. Nothing awaits inside `Slots::run` or `Applier::run` (obligation).
+- Lock order: config → applier. `Applier::run` is never called from a `Slots::run` closure and `Slots` is never called from an apply closure (nested borrow panics, obligation).
+- Critical sections stay short: a `Snapshot` copy, a slot update, a channel push. UART writes, flash ops and rendering happen outside them.
+
+### D4. The control turn on core 1 (safety path)
+One loop, in this order, each turn:
+1. `CORE1_ALIVE += 1`; set `charger.hold_local_resume(SLOTS.is_latched() || RESETTING)` (D5 reset; new `evse-core` method, task 3.2).
+2. Feed what arrived: `handle_bytes(now, rx)` from the pipe; the latest `WALL_CLOCK` as `set_wall_clock(now, unix_s + (now − mono_ms)/1000)`; `handle_tick(now)`.
+3. For each `QueuedCommand` in `CMD`: `SLOTS.run(&q, now, |c| charger.command(now, c))`, then signal `REPLY_WAKE[q.ticket.slot()]` and mark "publish now".
+4. If a `Doorbell` is in `DOORBELL`: lock `APPLIER`, `run(doorbell, &SLOTS, |s| apply_to_charger(&mut charger, now, s))`, unlock.
+5. After every input of steps 2–4 (not once at the end): drain `poll_transmit(now)`, writing each frame to the UART at once (≤ 40 B, ≈ 3.5 ms at 115200 baud), outside any lock.
+6. Drain `poll_event` into `EVENTS` with `try_send`.
+7. If "publish now" or 500 ms since the last publish: `SNAPSHOT = Snapshot::read(&charger, now)`, signal `SNAPSHOT_TO_CONFIG`.
+8. `test-hooks` only: if `STALL_MS > 0`, busy-stall that long (D13).
+9. Wait for the first of: pipe readable, `next_deadline_ms()`, publish deadline, `CORE1_WAKE`. A deadline already due loops at once.
+
+Failure behaviour: a stalled turn publishes nothing (API shows `unknown` within 2500 ms), applies no queued command after its deadline (504 never applied), sends no heartbeat pulse once the target is older than its 10 s TTL (link D7: controller at 6 A ≤ 40 s), and the supervisor restarts Nova after 10 s without progress (D9). RX bytes lost while core 1 is parked or slow become checksum/timeout failures that the link retries.
+
+### D5. Core-0 request paths
+- **Commands** (obligation "command path"): `route` → `SLOTS.submit(cmd, now)`; `None` → 503 `busy`. `CMD.try_send(queued)`; failure → drop the `Pending` → 503. Else raise `CORE1_WAKE`, then loop: `select(REPLY_WAKE[slot].wait(), Timer::at(deadline))` → if `pending.is_done()` or the deadline passed → `finish()` and render only its `Outcome`. The handler never adds its own 504 on an outer timeout; dropping the `Pending` (client gone) frees the slot. Fallback if the cross-core wake proves unreliable at L2: also poll `is_done()` every 20 ms (task 5.4 decides).
+- **GET state / info**: copy `SNAPSHOT`, build `StateContext` (clock status and `jump_count() > 0` from the `sntp` task's mirror, `pin_status`, `commissioned`, `warnings` from config), render with `state_doc(&snapshot, now, &ctx)` at serve time.
+- **Installer PUT limits** (obligation "installer applier"): take the PUT lock, then config lock → `APPLIER.stage(...)` (→ `ConfigManager::stage_installer`), release both, wait for the verdict (the `config` task delivers every completion, in order, to `Applier::completed`; no timeout, every job ends with one completion), then wait ≤ `APPLY_TIMEOUT_MS` polling `poll_put(ticket)`. `installer_submit` task: under `APPLIER`, `poll_submit(now)` → if a `Doorbell`, release the lock, `DOORBELL.try_send`, raise `CORE1_WAKE`; sleep until the next verdict or `RESUBMIT_MS` while `apply_pending()`. Separate depth-1 channel, never the user-command channel.
+- **PIN** (obligation "PIN writes"): login and PIN-check handlers call `step_*`/`poll_pin(now, 1000)` and `yield_now()` between steps. Every `PinPoll::Stage` goes to `ConfigManager::stage_credentials` under the config lock, its result back through `InstallerAuth::staged` (lock contention → `Err(StageError::Busy)`), and the `config` task delivers credentials completions to `InstallerAuth::completed`. No `Stage` is ever dropped on the floor: a dropped one locks login until restart (429).
+- **System PUT**: `installer::stage_system`, verdict through `system_result`, applied at restart.
+- **Factory reset** (obligation "factory reset"): the handler polls `ResetFlow::step` at least on every new snapshot (it waits on a per-handler 250 ms timer, below the 500 ms publish period); on `Send` → `CMD.try_send`, else `queue_full()`; on `Accepted(order)` it writes the 202 while holding `order`, then drops it (a cancelled or timed-out write drops it too). The `config` task sees `SLOTS.erase_ordered()` and calls `factory_reset(now)` (no other path), mirrors `is_resetting()` into `RESETTING`, and once `reset_complete()` requests `RESTART`. Sources outside `Slots` in M1: only the front button (held by step 1 of D4; the installer PUTs and `Applier::run` refuse by themselves).
+- **Restart** (`reset::restart` token, or a completed reset): `RESTART` signal → `supervisor` waits for the `config` task's flash op in flight to finish (≤ 2000 ms), then `software_reset()`. Pending coalesced user writes (≤ 30 s window, m1-config D6) may be lost, as on a power cut.
+
+### D6. Event stream (obligation "event stream")
+- `events` task: `EVENTS.receive()` → `HUB.push_event(e)` (the only fan-out) → signal every WS connection task.
+- A WS connection task: `HUB.admit()` in the upgrade handler (503 `too_many_clients` before the upgrade), holds the `Client` for its life (every exit drops it), loops on `select(500 ms timer, its wake signal, client frame)` → `client.poll(now, &SNAPSHOT copy, &ctx, buf)` → send. The 500 ms timer is independent of core 1, so a stalled core turns the stream `unknown` within `read_at + 2500 ms`. Client frames > 125 B close with 1009 (`ws::client_frame`).
+- `Hub` and the sessions are core-0 statics; WS tasks and the `events` task are on the same executor, so `RefCell` is enough.
+
+### D7. Flash ownership and the other core (safety-relevant)
+One `FlashStorage` exists (it panics on a second `new`), owned by the `config` task; later OTA and image confirmation go through the same owner (D9 asks it to write `otadata`).
+
+| Option | Cost | Risk | Blocks later |
+|---|---|---|---|
+| **A. `multicore_auto_park()` per write/erase, ≥ 20 ms and one completed core-1 turn between two ops (chosen)** | a few lines; crate-supported | core 1 is halted at an arbitrary instruction for one op (UART FIFO may overflow → link retries; a parked core may hold the global critical section, which core 0 does not take during the op because the ROM call runs under esp-storage's own lock) | nothing; OTA reuses it with the same spacing |
+| B. Cooperative quiesce: core 1 acknowledges at the top of its turn, then is parked | ≈ 60 lines, a handshake with timeout | a stalled core 1 blocks every write until the timeout | nothing |
+| C. Control path in IRAM + `multicore_ignore` | IRAM for rapi + evse-core + executor + rodata | not feasible beside the radio blobs on ESP32 (estimate) | — |
+
+A is chosen because the park point does not matter for correctness: the control turn holds no state that a pause corrupts, and every lost byte is a retried frame. B is the fallback if task 7.2 (m1-config 6.1) shows a fault or a stall longer than one op. The stall budget per op is one 4 KiB sector erase (tens to a few hundred ms, datasheet class, unmeasured); core 0's interrupts are off for that time too (esp-storage lock), so Wi-Fi is deaf for it (L3 measure).
+
+### D8. Storage backend and first boot
+- `sequential-storage` map over the `nvs` partition (located at boot, D2), through `embassy-embedded-hal`'s blocking-to-async adapter wrapping the parked `FlashStorage`. Key = `RecordKey` (1..=5), value = the record envelope of m1-config D2 (≤ 512 B). The m1-config D6 backend contract (atomic replace/erase; `done(ok = false)` only with the old record intact) is met by the map's item semantics (unverified for power cuts: m1-config 6.3, L3). The `config` task is the "≈ 20-line loop" of m1-config D1: `poll_write` → op → `done` → dispatch the completion to `Applier::completed`, `InstallerAuth::completed` or the system PUT waiter, in order.
+- First boot rule (spec `config-storage`): format only a blank partition or one whose every non-erased sector has a valid ESP-IDF NVS page header (32-byte header with a CRC32 over bytes 4..28; ESP-IDF NVS docs, https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/storage/nvs_flash.html, layout to confirm in task 2.2). That check is a pure function in `crates/config` (L1, fuzzed). Any other unreadable state boots with every record unreadable (m1-config D4: gate closed, recovery required, no claim) and needs `espflash erase-region`. Rejected: format on any map error — a transient read error or a torn GC would wipe the credentials and reopen the trust-on-first-use claim on a commissioned unit.
+- `provisioning` record (key 5, `config` crate): `{ ap_psk }`, a `Secret`, 8..=63 printable ASCII. Generated once (D10), not erased by `factory_reset` (Q1), rotated by a USB erase of `nvs`.
+- `tools/nova-nvs` (host, depends on `config` and `sequential-storage`): builds an `nvs` partition image from record values (system record with esp-emu's `myssid`/`mypassword`, optional installer and credentials records) and merges it into the L2 flash image. esp-emu cannot join Nova's AP, so L2 runs start provisioned this way. The same map code runs on host and target, so the tool doubles as an L1 format check.
+
+### D9. Supervision
+- Hardware watchdog: TIMG1 MWDT (TIMG0 drives esp-rtos), timeout 5 s, fed by `supervisor` every 1 s only if `CORE1_ALIVE` advanced within the last 10 s. A hung core 0 stops the feed (reset ≤ 5 s); a hung core 1 stops it after 10 s (reset ≤ 15 s). 10 s > the target TTL, so L2 stall tests see the link's own behaviour first; the `test-hooks` stall is capped at 8 s. esp-hal API name to confirm in task 6.1.
+- Panic → esp-backtrace prints → `custom_halt` → `software_reset()` (spike, kept). The reset cause is logged at boot.
+- A restart is never treated as "charging stopped": the link resyncs from the controller (scenario 5), and the 60 s dwell applies only to resumes (charge-control, owner option A).
+- Image validity: after 30 s with both alive counters moving, config loaded and the HTTP server listening, `supervisor` asks the flash owner to mark the running slot valid through `esp-bootloader-esp-idf` (the spike's 30 s auto-confirm). Without it, a rollback-capable bootloader would revert an upstream → Nova OTA at the next reboot. This is the only OTA code in M1.
+
+### D10. Wi-Fi and provisioning
+- `wifi` task, sole owner of `WifiController`. System record has an SSID → station, reconnect backoff 1 → 10 s; after 60 s without a station → AP + station, retries go on; station up → AP off. No SSID (fresh unit, or `system` unreadable: m1-config D4 fail-safe) → AP only, at once.
+- AP: SSID = hostname, WPA2-Personal, channel 6 unless the station dictates. Password from the `provisioning` record; if absent, the task starts the radio in station mode, draws 12 characters from a 31-symbol alphabet without look-alikes (≈ 59 bits) with the TRNG, stages the record, then starts the AP. The password is written to the console UART directly, bypassing `log` (so never in the ring), at each AP start. The AP serves the same router, host check and Hub (the AP address joins the allowed IPv4 set; no DHCP domain on the AP).
+- First setup without scan: join the AP → `POST /api/v1/auth/pin` (claim) → login → `PUT /api/v1/installer/system` with SSID/PSK → restart. Wi-Fi scan is deferred to the Web UI change, which adds the endpoint to `api/openapi.yaml` first; the `wifi` task, as sole owner, then takes a scan request over a channel.
+
+### D11. DHCP, mDNS, SNTP
+- Station stack: `dhcpv4-hostname` with the stored hostname (option 12). Option 15: vendored embassy-net 0.9.1 patch in `firmware/patches/embassy-net` via `[patch.crates-io]` (parameter request list 1, 3, 6, 15; keep the raw options of each ACK; an accessor), offered upstream. `dhcp_watch` passes the whole options area of each ACK to `guard::accept_dhcp_domain(hostname, options)` and stores the result in the core-0 `HostPolicy` data; cleared on expiry, loss or disconnect. If the patch slips, ship with `dhcp_domain` null (m1-api-v1 D9 degradation) and say so in the task report.
+- mDNS: the spike's edge-mdns responder on the station stack, `<hostname>.local` A record + `_http._tcp` port 80.
+- SNTP: `sntp` task drives `SntpClient` (`network_up`/`down`, `query_due`, `start_query(now, nonce)`, `on_reply`), resolves the stored server with embassy-net DNS, one UDP socket. Each accepted sample → `WALL_CLOCK.signal((mono_ms_at_receive, unix_s))` + `CORE1_WAKE`. Status and counters are mirrored for `StateContext`. `BUILD_UNIX_S` comes from `build.rs`: the git commit time (`SOURCE_DATE_EPOCH` if set), never below 1767225600.
+
+### D12. HTTP server
+- picoserve 0.21, 7 tasks on the station stack, 2 on the AP stack, one connection each. `Hub` admits ≤ 3 WS clients in total, so ≥ 4 station tasks always serve plain HTTP (spec `http-server`). Timeouts: start 5 s, persistent 1 s, read 5 s (m1-api-v1 D8), write 2 s; a response write timeout drops the handler future, which drops any `EraseOrder` (obligation "HTTP time bounds").
+- Every request: build `api::Request` from picoserve parts (bounded copies: path 64, Host 70, Origin 128, Authorization 80, body 1024) → `guard` with the per-request `HostPolicy` view → `route` → handler → `render`. No picoserve type leaks into `api`. The picoserve request buffer is 2048 B (headers + 1024 B body).
+- Embedded assets: `build.rs` gzips files from `firmware/esp32/ui/` (one placeholder `index.html` now; the UI change drops its bundle there) into a table `path → (bytes, content type, ETag = content hash, cacheable)`. Served with the headers of spec `http-server`, after the Host check. The FS-override option of the plan is deferred to the UI change.
+- Station resources: 7 HTTP + DHCP + DNS + SNTP + mDNS = 11 sockets; AP: 2 HTTP + DHCP server = 3. Sized exactly (YAGNI); MQTT (M3) adds one.
+
+### D13. RNG, build profile, features
+- RNG: `TrngSource::new(RNG, ADC1)` kept alive for the firmware's life; tokens (`Sessions`), PIN salts, SNTP nonces, the AP password and the embassy-net seeds are drawn from `Trng` only after the radio has started (m1-api-v1 obligation). Quality check is m1-api-v1 8.2 (L3).
+- Profile: release `opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`; `[profile.*.package.esp-radio] opt-level = 3` (evidence above). Size delta recorded by task 1.3.
+- Features: `esp32` (default, hardware), `esp32s3` (L2), `test-hooks`: `POST /debug/stall {ms ≤ 8000}`, `POST /debug/flash-churn {period_ms}` (erases a scratch sector of the unused FS partition, for m1-config 6.2), `GET /debug/stats` (worst RAPI gap and round trip, stack high-water per core, heap free/min, longest flash op), `GET /debug/log` (8 KB ring). `firmware/esp32/build.sh release <chip>` refuses `test-hooks`; CI checks the release ELF has no `debug_` route symbols. Rejected: hooks always compiled and gated at runtime (one config bit away from a remote stall).
+
+### D14. Budgets (classic ESP32, 4 MB board)
+| Item | Budget | Basis |
+|---|---|---|
+| App image, release, no TLS | ≤ 1,474,560 B gate (spec); target ≤ 1,250,000 B at the end of this change | slot 1,966,080 B; spike esp32 no-TLS 891,216 B (commit 3d32f02, with MQTT/OTA); + domain crates, serde-json-core, sha2/pbkdf2, postcard, sequential-storage, esp-radio at opt 3: estimate +150–300 KB |
+| Later, same slot | UI ≤ 100 KB gzip (plan), MQTT/HA client (M3) | target leaves ≈ 220 KB |
+| TLS (M6) | +≈ 381 KB measured (spike: 1,272,176 vs 891,216 B) | will not fit under the gate on 4 MB with M1 + UI + MQTT → TLS/OCPP 16 MB-only unless trimmed (spec §21.6 anticipates it; Q3) |
+| Free heap after all M1 services | ≥ 80 KB (D6 bar) | keeps room for one future TLS session (≈ 42 KB measured on S3) |
+| Core-1 stack | 8 KB static, high-water ≤ 50 % | spike 6 KB with 2.5 KB peak; `Charger` is static, not on the stack |
+| HTTP/WS connection tasks | ≤ 48 KB static for the 9 tasks (estimate: 1 KB rx + 1.5 KB tx socket buffers + 2 KB request buffer + future state) | measured in task 7.1 |
+| Log ring | 8 KB, `test-hooks` images only | |
+All RAM figures are L2-indicative on esp32s3 and must be re-measured on the classic ESP32 (L3).
+
+### D15. L2 test plan
+Image: `esp32s3` + `test-hooks`, merged with an `nvs` image from `tools/nova-nvs`. Chain: esp-emu ↔ `nova-rapi-relay --strict --augment` ↔ OpenEVSE_Emulator (pinned digest). Harness: pytest in `tests/l2/` reusing `test_smoke_chain.py` fixtures; wait on log lines, never fixed sleeps (addendum §7 gotcha).
+
+| Item | Test | CI |
+|---|---|---|
+| Scenario 1 cold boot, boot lock | frame order `$GV $GY ($SY) $SV $GE $GC $GS`, `$SB` only after a target, `/state` link `syncing` until then | PR |
+| Scenario 2 plug → charge → unplug | simulator REST plug/unplug; WS states and events; session energy monotonic (no MQTT/UI in M1) | PR |
+| Scenario 3 limit down then up | `$SC` for a decrease within one control cycle of the 200 answer (relay timestamps); increase resolved through all caps | PR |
+| Scenario 4 controller reboot | relay `reboot`: re-send before `$GV`, resync, no false stop | nightly |
+| Scenario 5 Nova reboot | esp-emu `--control-tcp` reset: no `$FS` on restart, resync, records survive (record whether esp-emu keeps flash across reset) | nightly |
+| Scenario 6 link cut 10 s / 90 s | relay `cut`: `link: down`, only `$GV` probes, recovery; commands accepted and applied at resync (m1-api-v1 failure modes; the addendum's "rejected" wording is superseded). 6 A fallback observed only if the relay's augment models it, else L3 (link 7.4) | PR |
+| Scenario 7 bad frames | relay drop/corrupt/garbage/over-long: retries, no desync, no panic | nightly |
+| m1-api-v1 8.3 | `tests/l2/api_guard.sh` | nightly |
+| m1-api-v1 8.4 | 5 min pause/resume flood at 10 Hz, count `$FE` | nightly |
+| m1-api-v1 8.5 | stall hook, two installer PUTs | nightly |
+| Obligation checks | 504 never applied; 4 cancelled requests; WS `unknown` ≤ 2500 ms; reset during charge; reset with a client that stops reading | nightly |
+| m1-config 6.4 | local SNTP server on the host (gateway 10.0.2.1): good, wrong nonce, stratum 0, LI 3 | nightly |
+| m1-config 6.1 / 6.2 | flash-churn hook during polling; L2 is indicative (esp-emu does not model cache stalls, to be recorded) | nightly |
+| firmware-runtime isolation | HTTP flood + WS during charge, `GET /debug/stats` worst gap | nightly |
+Stays L3: classic ESP32 boot and every RAM figure, AP join with its password, watchdog on silicon, flash stall times, DHCP option 12/15 against a real router (m1-api-v1 8.6), heartbeat fallback timing, power cuts (m1-config 6.3).
+
+### Keeping later work unblocked
+- OTA: one flash owner with parking (D7) and the image-confirm path (D9) are what an OTA change needs; the partition tables stay upstream's.
+- MQTT/HA (M3): one more core-0 task and socket; commands go through `Slots` and must check the latch (api `reset` doc).
+- TLS/OCPP (M6): network-side tasks on core 0; heap budget keeps one session; size is the binding constraint (D14, Q3).
+- TFT (M6): a core-0 display task reading `SNAPSHOT`; ILI9488 boards are 16 MB.
+
+## Failure modes
+| Failure | Behaviour |
+|---|---|
+| Core 1 stalls | no publish → API/WS `unknown` ≤ 2500 ms; queued commands 504 and never applied; pulses stop after the 10 s TTL → controller 6 A ≤ 40 s; watchdog restart ≤ 15 s |
+| Core 0 stalls (network, flash, bug) | control continues; watchdog restart ≤ 5 s; link resyncs after restart without assuming a stop |
+| Panic anywhere | reset, then as above |
+| Command channel or slots full | 503 `busy`, nothing applied |
+| Events channel full | events dropped, `seq` gap, state within 1000 ms |
+| Doorbell dropped | re-rung after `RESUBMIT_MS` while `apply_pending()` |
+| Flash write/erase | core 1 parked for one op; RX bytes may be lost → retried frames; ≥ 20 ms and a core-1 turn between ops |
+| Flash op cannot start or fails | `done(ok = false)` with the old record intact → m1-config retry rules and warnings |
+| `nvs` missing, or unreadable non-upstream data | all records unreadable: gate closed, recovery required, no claim, no auto-format |
+| Upstream NVS found | formatted once, fresh unit (gate closed until commissioning) |
+| Wi-Fi down | control unaffected; AP after 60 s; SNTP status ages; DHCP domain cleared |
+| Fresh unit | AP only, WPA2 with the per-unit password; no charging until commissioning (m1-config Q1) |
+| Slow or hostile HTTP peer | closed by read/write timeouts; ≥ 4 HTTP connections stay for commands; reset `EraseOrder` released on write timeout |
+| SNTP spoof or silence | m1-config D9: ignored and counted; clock stays unset or ages |
+| Factory reset with a button press | local resume held; no `$FE` until restart |
+| Restart during a flash op | waits ≤ 2000 ms for the op; atomic record otherwise |
+
+## Risks / Trade-offs
+- [fw-nostd has never run on a classic ESP32, even emulated] → the firmware is L2 on esp32s3 only; task 9.1 asks the owner for an early bench smoke; the ESP-IDF fallback rewrites only `firmware/esp32`.
+- [Parking core 1 at an arbitrary point (D7 A)] → measured by task 7.2; option B is ready as a fallback.
+- [Core-0 interrupts off during an erase; Wi-Fi deaf for that time] → erases are rare (≈ 80 writes per sector); L3 measure.
+- [Cross-core wake latency unknown] → task 5.4 measures; 20 ms `is_done()` polling as fallback.
+- [picoserve write timeout may not cover WebSocket frames] → task 5.8 checks; per-send timeout in the glue otherwise.
+- [`sequential-storage` power-fail behaviour unverified] → CRC envelope fails safe (m1-config D2); L3 power cuts (m1-config 6.3).
+- [The ESP-IDF NVS header check could misjudge an exotic upstream layout] → fails safe (no format; USB erase); fuzzed at L1.
+- [The embassy-net patch is a fork to maintain] → minimal diff, offered upstream; degradation path defined.
+- [esp-radio at opt-level 3 grows the image] → measured (task 1.3) against the gate.
+- [TLS will not fit the 4 MB gate with M1 + UI + MQTT] → Q3; no M1 action.
+- [AP password shown on the console only (M1)] → Q1; LCD display in M4.
+- [The L2 image carries `test-hooks`, release images do not] → the hooks are routes and one check in the control turn; the release build script and an ELF symbol check keep them out.
+
+## Migration Plan
+- New crate; the spike stays frozen. First flash by USB (`espflash` with the upstream 4 MB table); an upstream → Nova OTA switch also works (D9 marks the image valid), but there is no Nova OTA until the OTA change (Q2). Nova formats upstream NVS on first boot (§21.7 item 5). Rollback: USB flash of the previous image; records decode or fall back per m1-config D4.
+
+## Owner questions
+- **Q1. Provisioning AP password.** Recommended: random per unit, generated on first boot, stored, kept across factory reset like a printed label, shown on the console UART in M1 and on the LCD from M4; rotated by a USB erase of `nvs`. Alternatives: (b) also show it on the LCD in M1 (an LCD request path in the RAPI link, on the safety path, ≈ 1 week, needs its own safety review); (c) regenerate on factory reset (a reset unit then needs the console to be set up again). Cost of the recommendation: an upstream → Nova switch without USB needs the console once, until the LCD (M4) or the Wi-Fi import (later).
+- **Q2. OTA in M1.** Recommended: no OTA in this change; a separate change right after it adds installer-authenticated upload, Nova → upstream behind confirmation (§21.7 item 4) and L2 scenario 13, reusing D7 and D9. Until then Nova is flashed by USB. Alternative: fold it in here (+1 task group and a safety review of the upload path).
+- **Q3. TLS on the 4 MB board.** Recommended: accept now that TLS/OCPP will probably be 16 MB-only (D14 arithmetic), decide at M6 with measured sizes; no M1 action. Alternative: reserve ≈ 400 KB now by capping M1 + UI + MQTT at ≈ 1.07 MB (likely forces the UI onto the FS partition on 4 MB, the plan's fallback).
+
+## Open Questions
+- Whether esp-emu keeps flash contents across a `--control-tcp` reset, and whether its DHCP server sends option 15 (recorded by tasks 8.1 and 4.2 or 8.2; they change only where a check runs, L2 or L3).

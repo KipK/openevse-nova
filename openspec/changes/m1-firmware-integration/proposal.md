@@ -1,0 +1,50 @@
+# Proposal
+
+## Why
+
+The M1 domain crates (`rapi` link, `evse-core` `Charger`, `config` `ConfigManager`, `api`) are sans-IO and host-tested (L1), but no firmware image runs them. Every remaining M1 verification needs one: `m1-api-v1` group 8 (8.3–8.5 at L2), `m1-config` group 6, the "firmware integration" obligations those changes and their safety reviews left (command path, factory reset, installer applier, PIN writes, event stream, HTTP time bounds, DHCP domain), and plan item M1-9 (L2 scenarios 1–7 of the emulation addendum §4). The runtime is provisionally esp-hal + Embassy, dual core (plan M1 note); the M0 spike `spikes/fw-nostd` proved the pieces but is disposable and bench-oriented.
+
+## What Changes
+
+- New firmware crate `firmware/esp32` (own Cargo workspace, outside the host workspace), started from `spikes/fw-nostd`. Kept: board pin map, console logger, dual-core start, Wi-Fi/embassy-net/AP DHCP/mDNS plumbing, panic-reset. Dropped: MQTT, TLS, OTA upload routes, `/status`, the WS echo, build-time credentials, `pin-bench`. The spike stays frozen as the M0 measurement reference until the runtime decision (m0-foundations 6.2).
+- Task and core layout: the `Charger` and the RAPI UART on core 1 in one control task; network, HTTP/WS, configuration storage, SNTP and supervision on core 0. Cross-core traffic only through the shared `api::queue::Slots`, the installer `Applier` lock, bounded channels, a published snapshot and signals, each honouring the glue obligations of `m1-api-v1` and `m1-config`.
+- Supervision: hardware watchdog fed only while both cores make progress; panic → reset; the running image marked valid after a healthy start (boot under the existing bootloader, spec §21.7).
+- Configuration storage: one flash owner on core 0, the `nvs` partition located from the partition table, `sequential-storage` map backend, the other core parked per flash operation, upstream NVS data formatted on first boot, any other unreadable state kept fail-safe (no auto-format).
+- Network: Wi-Fi station from the stored `system` record; a WPA2 provisioning access point with a random per-unit password (immediately when no SSID is stored, after 60 s without station otherwise); DHCP option 12 (hostname) and option 15 (domain, through a small embassy-net patch); mDNS `<hostname>.local`; SNTP client driving `config::clock::SntpClient`. Wi-Fi scan is deferred to the Web UI change.
+- HTTP/WS server (picoserve) binding `api::guard`/`route`/`render`, auth, reset, installer and `ws`, with read and write time bounds and a connection budget that keeps 4 HTTP connections for commands whatever the WebSocket count; an embedded-asset route serving a placeholder UI page with the D9 headers (the UI itself is a later change).
+- `evse-core`: a hold on the local (front-button) resume while a factory reset runs; `config`: a `provisioning` record for the access-point password. Both small, L1-tested.
+- A host tool that builds an `nvs` image from records, so L2 runs start provisioned.
+- Size and RAM budgets with a build gate at 1,474,560 B (75 % of the 4 MB OTA slot).
+- L2 suite: scenarios 1–7, the `m1-api-v1` 8.3–8.5 scripts, the obligation checks (504 never applied, cancelled requests, WS `unknown` bound, reset during charge, reset with a dropped client), `m1-config` 6.4 and indicative 6.1/6.2; a test-only stall hook behind a cargo feature that release images never enable.
+
+## Capabilities
+
+### New Capabilities
+- `firmware-runtime`: control isolated on its own core, command and state paths across cores, supervision and restart, image validity, test hooks, size and RAM budgets.
+- `config-storage`: where and how configuration records live in flash, first-boot handling of foreign data, and the bound on control stalls caused by flash operations.
+- `network`: Wi-Fi station and provisioning access point, DHCP hostname and domain, mDNS, and the SNTP transport.
+- `http-server`: connection budget, request and response time bounds, and how embedded UI assets are served.
+
+### Modified Capabilities
+None in `openspec/specs/`. The in-flight capabilities `local-api`, `api-auth`, `config`, `wall-clock`, `charge-control` and `rapi-link` are consumed as written; this change only adds what their designs left to "firmware integration".
+
+## Out of scope
+
+- The web UI (M1 item 8), Wi-Fi scan and its endpoint (Web UI change), MQTT and HA (M3), OTA upload and Nova → upstream switching (separate change, see design Q2), TLS, OCPP and TFT (M6), the LCD (M4), import of upstream settings.
+- The final runtime decision (m0-foundations 6.2, after the bench). Domain crates stay runtime-independent; an ESP-IDF fallback would rewrite only `firmware/esp32`.
+
+## Safety impact
+
+This change runs the safety path for the first time outside host tests.
+- The control task must never wait on the network, flash or a lock held across an await; a stalled core 1 stops heartbeat pulses (link D7) and the watchdog restarts Nova.
+- Flash writes stall core 1 for one flash operation at a time; the RAPI link tolerates it by retry (measured, `m1-config` 6.1/6.2).
+- The factory-reset latch also holds the front-button resume.
+- The provisioning AP is never open.
+- `safety-reviewer` reviews the design (task 0.2) and the control, storage and reset diffs. Behaviour is L2 at best here; every hardware claim stays L3 pending.
+
+## Impact
+
+- New `firmware/esp32/` (Xtensa only), `tools/nova-nvs/` (host), `tests/l2/` scenarios and scripts, `.github/workflows/l2.yml` jobs, `firmware/patches/embassy-net` (vendored patch, offered upstream).
+- New firmware dependencies: `sequential-storage` and `embassy-embedded-hal` (async flash adapter); everything else is already pinned by the spike.
+- Small additions to `crates/evse-core` (local-resume hold) and `crates/config` (`provisioning` record).
+- `AGENTS.md` command table: firmware build, size gate, nvs image, L2 suite.
