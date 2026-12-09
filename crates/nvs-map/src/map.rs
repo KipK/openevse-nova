@@ -1,9 +1,11 @@
 //! The record map and its read-only latch (design D7 "Read-only mode" and "Run-time latch").
 //!
-//! One `sequential-storage` map item per record: key = [`RecordKey`] as `u8`, value = the
-//! record envelope (m1-config D2, at most [`MAX_RECORD_LEN`] bytes). An erase stores an empty
-//! value (a tombstone): one item write, as atomic as a store, where the crate's
-//! `remove_item` would mark every old item of the key one by one.
+//! One `sequential-storage` map item per record. Key: the record's [`map_code`]. Value, the
+//! frame: the code again, the record envelope (m1-config D2, at most [`MAX_RECORD_LEN`]
+//! bytes), then the trailer byte 0x00. An erase stores an empty envelope (a tombstone): one
+//! item write, as atomic as a store, where the crate's `remove_item` would mark every old item
+//! of the key one by one. Every record keeps an item: a store first writes a tombstone for any
+//! record without one, so a page that holds no record's newest version can be told.
 //!
 //! # Corruption and the crate's auto-repair (sequential-storage 8.0.2, checked in its source)
 //! - The variant is `Error::Corrupted { .. }` (a struct variant).
@@ -21,47 +23,65 @@
 //!     again during a migration), is repaired by the crate with writes allowed; the
 //!     `Corrupted` it may still return then latches.
 //!
-//! # Power cuts (what the check admits, and what is done about it)
-//! A power cut is a normal event: it must never latch, and never show a value that was not
-//! the last one acknowledged for a record that limits charging. What it can leave:
-//! - **a torn item** at the tail of the partially open page (the crate writes the header,
-//!   then the data, in address order). Before the next store it is turned into an erased
-//!   item (header CRC 0), writing the flash directly (the crate's cache is `Uncached`, it
-//!   keeps no item positions), so the crate's next item does not follow damage:
-//!   - cut in the data: the CRC word set to 0, the length kept: what the crate's own
-//!     `ItemHeader::erase_data` writes, one word. A cut in that write leaves a CRC that still
-//!     fails, the same torn item; the next store writes it again;
-//!   - cut in the header (its length CRC fails; the crate would skip one word at a time and
-//!     append mid-header): a whole erased header, with the smallest length whose bits can
-//!     still be programmed over what the cut left and that fits the page. The length the
-//!     cut store meant always qualifies (its data was never written). A cut in that write
-//!     leaves a header the same rule maps to the same length (it only cleared bits of it),
-//!     or an intact header of that length, a data cut above.
+//! # Power cuts and damage (what the check admits, and what is done about it)
+//! A power cut is a normal event: it must never latch, and a record being written reads as its
+//! old or its new value. Damage after a write (bit rot) must never show an older value of a
+//! record that limits charging: that record is unreadable (its fail-safe) instead.
+//! - **A damaged item** at the tail of the partially open page (any other damaged item
+//!   latches). The crate writes the header, then the data, in address order, so a store cut
+//!   short has its last byte unwritten (0xFF), and the trailer makes the last byte of every
+//!   finished store 0x00. So:
+//!   - last byte 0xFF: **torn**, never acknowledged. The record reads as its previous
+//!     version, as the crate reads it (old or new: the spec's power cut);
+//!   - last byte written, CRC failing: **damaged after it was written**. Its record is
+//!     unreadable (`load` reports it as an empty record, no envelope is empty) until stored
+//!     again. Which record: the one either key byte names, the map key or the frame's copy
+//!     (one damaged byte is no code: two of four bits set); if both were damaged, every
+//!     record whose code bits both hold (damage that only set bits), all of them if none.
+//!     Residuals: a cut inside the program of the last word on real NOR flash (L3) can leave
+//!     it written with earlier bytes not: unreadable, the fail-safe; damage that turns the
+//!     trailer into 0xFF (8 bit flips) reads as torn.
 //!
-//!   Both need a flash where a word can be programmed again (`MultiwriteNorFlash`).
-//! - **the key of a torn store is unreadable**, not its previous version: a torn item cannot
-//!   be told apart from bit rot of an acknowledged one (an installer maximum lowered to
-//!   16 A must never read back as the 32 A before it). Its suspects are the keys its first
-//!   data byte may have been programmed to (a write only clears bits); none when no data
-//!   byte was written (nothing acknowledged can be lost there). `load` reports a suspect as
-//!   an empty record (unreadable: no envelope is empty). Before the next store, every
-//!   suspect gets a poison item ([`POISON`], a record no envelope decodes), so it stays
-//!   unreadable until it is stored again, also once garbage collection has dropped the
-//!   erased item and copied the key's previous version forward. A key is a suspect while
-//!   no poison of it follows a torn or erased item it is suspected of; a later ordinary
-//!   store does not count (a copy cannot be told apart from it), so a store of a suspect
-//!   key writes its poison first.
-//! - **an interrupted garbage collection** (`store_item_inner`: close the full page, mark the
-//!   next one partially open, copy the live items of the page after it, erase that page):
-//!   - the partially open page holds nothing but copies of the items of the intact closed
-//!     page after it (compared by header, in order): the crate redoes the migration at the
-//!     next store (its own repair, writes allowed). Reads are right meanwhile (copies and
-//!     originals are the same bytes); a torn copy is no torn store;
-//!   - the page after the partially open one is half erased (the erase starts after the
-//!     last copy): `load` and stores finish erasing it first;
-//!   - an open page that is not blank, with no partially open page (the crate's repair
-//!     began erasing the copies): erased first. The crate never reads an open page.
-//! - **a partly written page marker** (fewer than 4 zero bits): the crate reads it as not
+//!   Before the next store the item becomes an erased item (header CRC 0), writing the flash
+//!   directly (the crate's cache is `Uncached`, it keeps no item positions), so the crate's
+//!   next item does not follow damage:
+//!   - damage in the data: the CRC word set to 0, the length kept: what the crate's own
+//!     `ItemHeader::erase_data` writes, one word. A cut in that write leaves a CRC that still
+//!     fails, the same item; the next store writes it again;
+//!   - damage in the header (its length CRC fails; the crate would skip one word at a time
+//!     and append mid-header), only from a cut (the data after it unwritten): a whole erased
+//!     header, with the smallest length whose bits can still be programmed over what the cut
+//!     left and that fits the page. The length the cut store meant always qualifies. A cut in
+//!     that write leaves a header the same rule maps to the same length (it only cleared bits
+//!     of it), or an intact header of that length, a data cut above.
+//!
+//!   Both need a flash where a word can be programmed again (`MultiwriteNorFlash`). An erased
+//!   item is judged as above from its data, which it keeps. A record a damaged item makes
+//!   unreadable gets a poison item (the frame of a one-byte envelope 0x00) before the next
+//!   store, its own store included, so it stays unreadable once garbage collection has
+//!   dropped the erased item and copied the previous version forward. It is unreadable while
+//!   no poison of it follows a damaged or erased item that names it; a later ordinary store
+//!   does not count (a copy cannot be told apart from it).
+//! - **An interrupted garbage collection** (`store_item_inner`: close the full page, mark the
+//!   next one partially open, copy the newest items of the page after it, erase that page),
+//!   or the crate's repair of one (erase the partially open page, mark it again, copy again,
+//!   erase the source page). The page after the partially open one, the source, when it is
+//!   not the open buffer page:
+//!   - every record has an intact item on another page: the source holds no newest version
+//!     (it is the oldest page), whatever its state or damage. Erased first, by `load` too;
+//!   - its erase began (a marker reads unwritten, or bytes are left on an open page): the
+//!     crate erases it only after the migration. Erased first;
+//!   - intact and closed, the partially open page holding copies of its items only
+//!     (compared by header, in order, the last one may be torn): the crate redoes the
+//!     migration at the next store (its own repair, writes allowed). Reads are right
+//!     meanwhile (copies and originals are the same bytes);
+//!   - intact, closed, not empty, and the partially open page damaged: the crate's repair
+//!     was erasing the copies. That page is erased first;
+//!   - anything else (the source damaged while it still holds a newest version) latches.
+//!
+//!   With no partially open page, the only open page holding bytes is the copies page whose
+//!   erase the crate's repair began: erased first. The crate never reads an open page.
+//! - **A partly written page marker** (fewer than 4 zero bits): the crate reads it as not
 //!   written; the check does the same.
 //!
 //! Every acknowledged store is read back, with writes refused, and compared: a store whose
@@ -73,7 +93,7 @@
 //! old record is intact; m1-config retries), but what they leave on the flash may fail a later
 //! check. Not cancellation-safe: a store future must run to completion (the crate's own rule).
 //! The map needs at least three pages (the page a garbage collection empties is never the
-//! one being written).
+//! one being written); [`RecordMap::new`] refuses fewer.
 
 mod check;
 
@@ -88,14 +108,45 @@ use sequential_storage::map::{MapConfig, MapConfigError, MapStorage};
 use sequential_storage::Error;
 
 use crate::FLASH_WORD;
-use check::{erased_header, Repair, Survey, Torn};
+use check::{erased_header, Keys, Repair, Survey, Torn};
 
-/// The map's work buffer: a `u8` key plus the largest record, rounded up to a flash word.
-pub const DATA_BUFFER_LEN: usize = (1 + MAX_RECORD_LEN).next_multiple_of(FLASH_WORD);
+/// Bytes the frame adds around a record (module doc): the key code before, the trailer after.
+const FRAME_LEN: usize = 2;
+/// The last byte of every item this adapter writes: never 0xFF, so an item whose last byte
+/// reads 0xFF was cut before its store finished (module doc).
+const TRAILER: u8 = 0x00;
+/// The body of a poison item (module doc): no record envelope is one byte long.
+const POISON: u8 = 0x00;
 
-/// The value of a poison item: shorter than any record envelope, so it never decodes
-/// (m1-config D4: unreadable, the fail-safe of that record).
-pub const POISON: [u8; 1] = [0x00];
+/// The map's work buffer: the key byte plus the largest framed record, rounded up to a flash
+/// word.
+pub const DATA_BUFFER_LEN: usize = (1 + FRAME_LEN + MAX_RECORD_LEN).next_multiple_of(FLASH_WORD);
+
+/// The code that stands for `key` in the map (its `u8` key, repeated as the first value
+/// byte): two of four bits set, so that no code's bits hold another's. A key byte that a cut
+/// or bit rot changed by one bit is no record's code (module doc).
+pub const fn map_code(key: RecordKey) -> u8 {
+    match key {
+        RecordKey::User => 0x03,
+        RecordKey::Installer => 0x05,
+        RecordKey::System => 0x06,
+        RecordKey::Credentials => 0x09,
+        RecordKey::Provisioning => 0x0A,
+    }
+}
+
+/// Read a framed value (module doc) written for `code`: `None` for a tombstone, an empty
+/// record (unreadable) for a poison or a frame this adapter does not write.
+fn unframe(code: u8, value: &[u8]) -> Option<RecordBytes> {
+    match value {
+        [c, body @ .., TRAILER] if *c == code => match body {
+            [] => None,
+            [POISON] => Some(RecordBytes::new()),
+            record => Some(RecordBytes::from_slice(record).unwrap_or_default()),
+        },
+        _ => Some(RecordBytes::new()),
+    }
+}
 
 /// Bits that must be 0 for a page marker word to count as written (sequential-storage 8.0.2
 /// `GenericStorage::get_page_state`, `HALF_MARKER_BITS`).
@@ -206,12 +257,18 @@ type Map<F> = MapStorage<u8, Guard<F>, Cache<Uncached, Uncached, Uncached, u8>>;
 pub struct RecordMap<F: NorFlash> {
     map: Map<F>,
     buf: [u8; DATA_BUFFER_LEN],
+    /// The framed value of the store in progress.
+    frame: [u8; FRAME_LEN + MAX_RECORD_LEN],
     read_only: bool,
 }
 
 impl<F: MultiwriteNorFlash> RecordMap<F> {
     /// A map over `range` (flash addresses, whole sectors, at least three). Reads nothing.
     pub fn new(flash: F, range: Range<u32>) -> Result<Self, MapConfigError> {
+        // The page a garbage collection empties is never the one being written (module doc).
+        if range.end.saturating_sub(range.start) < 3 * F::ERASE_SIZE as u32 {
+            return Err(MapConfigError::RangeTooSmall);
+        }
         let config = MapConfig::try_new(range)?;
         let guard = Guard {
             inner: flash,
@@ -221,6 +278,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         Ok(RecordMap {
             map: MapStorage::new(guard, config, Cache::new_uncached()),
             buf: [0; DATA_BUFFER_LEN],
+            frame: [0; FRAME_LEN + MAX_RECORD_LEN],
             read_only: false,
         })
     }
@@ -243,7 +301,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
     }
 
     /// The boot read (design D2, D7): every record present, in [`RecordKey::ALL`] order, to
-    /// `found`; an empty record is unreadable (a torn store's suspect, module doc). On any
+    /// `found`; an empty record is unreadable (damaged after it was written, module doc). On any
     /// error the map turns read-only and the error is returned; the caller then treats every
     /// record as unreadable ("a map that does not open reads as corrupted"). Writes only to
     /// finish an interrupted erase (module doc), never when read-only.
@@ -275,7 +333,8 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
 
     /// Replace `key`'s record with `bytes` (one map item).
     pub async fn store(&mut self, key: RecordKey, bytes: &[u8]) -> Result<(), MapError<F::Error>> {
-        if bytes.is_empty() || bytes.len() > MAX_RECORD_LEN {
+        // Neither a tombstone nor a poison (module doc).
+        if matches!(bytes, [] | [POISON]) || bytes.len() > MAX_RECORD_LEN {
             return Err(MapError::BadRecord);
         }
         self.write(key, bytes).await
@@ -298,9 +357,16 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         if self.read_only {
             return Err(MapError::ReadOnly);
         }
+        let survey = self.settle(true).await?;
         // `key` included: its own store would not clear it (module doc).
-        for suspect in self.settle(true).await?.suspects.iter() {
-            self.put(suspect, &POISON).await?;
+        for suspect in survey.suspects.iter() {
+            self.put(suspect, &[POISON]).await?;
+        }
+        // Every record keeps an item, so a page none of them needs is known (module doc).
+        for missing in Keys::all().minus(survey.present).iter() {
+            if missing != key {
+                self.put(missing, &[]).await?;
+            }
         }
         self.put(key, value).await
     }
@@ -332,47 +398,41 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         Ok(survey)
     }
 
-    /// One crate store, read back.
-    async fn put(&mut self, key: RecordKey, value: &[u8]) -> Result<(), MapError<F::Error>> {
+    /// One crate store of `body` framed (module doc), read back.
+    async fn put(&mut self, key: RecordKey, body: &[u8]) -> Result<(), MapError<F::Error>> {
+        let code = map_code(key);
+        let len = body.len() + FRAME_LEN;
+        let Some([first, middle @ .., last]) = self.frame.get_mut(..len) else {
+            return Err(MapError::BadRecord);
+        };
+        (*first, *last) = (code, TRAILER);
+        for (slot, byte) in middle.iter_mut().zip(body) {
+            *slot = *byte;
+        }
+        let value = self.frame.get(..len).unwrap_or_default();
         self.map.flash().writable = true;
-        let res = self
-            .map
-            .store_item(&mut self.buf, &(key as u8), &value)
-            .await;
+        let res = self.map.store_item(&mut self.buf, &code, &value).await;
         self.map.flash().writable = false;
         self.outcome(res)?;
 
-        // Acknowledge only what the next boot will read (an erase reads back as absent).
-        let back = self.fetch(key).await?;
-        if back.as_deref().unwrap_or_default() == value {
+        // Acknowledge only what the next boot will read.
+        let value = self.frame.get(..len).unwrap_or_default();
+        let res = self.map.fetch_item::<&[u8]>(&mut self.buf, &code).await;
+        let same = res.map(|back| back == Some(value));
+        if self.outcome(same)? {
             Ok(())
         } else {
             Err(MapError::ReadBack)
         }
     }
 
-    /// The newest intact item of `key`, `None` if absent or erased: what the crate reads,
-    /// without the suspects of [`RecordMap::load`]. Never writes.
+    /// The record of the newest intact item of `key` ([`unframe`]), `None` if absent: what the
+    /// crate reads, without the suspects of [`RecordMap::load`]. Never writes.
     async fn fetch(&mut self, key: RecordKey) -> Result<Option<RecordBytes>, MapError<F::Error>> {
-        self.map.flash().writable = false;
-        let res = match self
-            .map
-            .fetch_item::<&[u8]>(&mut self.buf, &(key as u8))
-            .await
-        {
-            // The empty tombstone is an erased record.
-            Ok(Some([])) | Ok(None) => Ok(Some(None)),
-            // `None`: longer than any record, i.e. damaged.
-            Ok(Some(bytes)) => Ok(RecordBytes::from_slice(bytes).ok().map(Some)),
-            Err(e) => Err(e),
-        };
-        match self.outcome(res)? {
-            Some(record) => Ok(record),
-            None => {
-                self.read_only = true;
-                Err(MapError::Corrupted)
-            }
-        }
+        let code = map_code(key);
+        let res = self.map.fetch_item::<&[u8]>(&mut self.buf, &code).await;
+        let record = res.map(|value| value.and_then(|v| unframe(code, v)));
+        self.outcome(record)
     }
 
     /// Turn `torn` into an erased item (module doc). Writes the flash directly; the caller
@@ -444,12 +504,10 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
     }
 }
 
-/// Whether `sector` (one whole page, as read) holds anything the record map reads: its start
-/// marker is written (at least 4 zero bits in its first flash word, as sequential-storage
-/// 8.0.2 reads it). A sector without it is blank, foreign, or what an erase that did not
-/// finish left of a sector; the map never reads it, so erasing it loses no record. For the
-/// boot format rule (firmware `storage`).
-pub fn holds_map_data(sector: &[u8]) -> bool {
+/// Whether `sector` (one whole page, as read) is a page of the map: its start marker is
+/// written (at least 4 zero bits in its first flash word, as sequential-storage 8.0.2 reads
+/// it). For the boot format rule ([`crate::BootScan`]).
+pub(crate) fn holds_map_data(sector: &[u8]) -> bool {
     sector
         .get(..FLASH_WORD)
         .is_some_and(|w| w.iter().map(|b| b.count_zeros()).sum::<u32>() >= MARKER_ZERO_BITS)

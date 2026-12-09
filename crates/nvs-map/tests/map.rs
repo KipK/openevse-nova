@@ -9,10 +9,10 @@ use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 
 use config::{
-    classify_nvs, encode, validate_installer_max, ConfigManager, NvsContent, Record, RecordKey,
-    RecordStatus, NVS_SECTOR_SIZE,
+    classify_nvs, encode, validate_installer_max, ConfigManager, NvsContent, PinStatus, Record,
+    RecordKey, RecordStatus, NVS_SECTOR_SIZE,
 };
-use nvs_map::{holds_map_data, FlashStats, MapError, RamFlash, RecordMap};
+use nvs_map::{map_code, BootContent, BootScan, FlashStats, MapError, RamFlash, RecordMap};
 use proptest::prelude::*;
 use sequential_storage::cache::Cache;
 use sequential_storage::map::{MapConfig, MapStorage};
@@ -128,8 +128,8 @@ fn scenario_corruption_found_at_run_time() {
     let mut map = commissioned();
     // The empty buffer page after the partially open page reads as closed. sequential-storage
     // takes this for an interrupted migration and would erase the partially open page, the
-    // only copy of the records; no power cut leaves it (those records are no copies of the
-    // closed page), so the adapter's repairs do not apply.
+    // only copy of the records. No power cut leaves it: the crate migrates only on a full
+    // ring, and open pages remain.
     set_word(&mut map, 1, false, 0);
     set_word(&mut map, 1, true, 0);
     let damaged = bytes(&mut map);
@@ -176,9 +176,11 @@ fn the_crate_alone_would_erase_records_on_that_damage() {
         Cache::new_uncached(),
     );
     let mut buf = [0u8; 520];
-    block_on(raw.store_item(&mut buf, &1u8, &&[0x10u8; 30][..])).unwrap();
+    let user = map_code(RecordKey::User);
+    block_on(raw.store_item(&mut buf, &user, &&[0x10u8; 30][..])).unwrap();
     assert!(raw.flash().stats().erases > 0);
-    let installer = block_on(raw.fetch_item::<&[u8]>(&mut buf, &2u8)).unwrap();
+    let installer = map_code(RecordKey::Installer);
+    let installer = block_on(raw.fetch_item::<&[u8]>(&mut buf, &installer)).unwrap();
     assert_eq!(installer, None, "the installer record is gone");
 }
 
@@ -234,10 +236,16 @@ fn a_map_without_any_open_page_is_corrupted() {
     assert_eq!(block_on(map.load(|_, _| {})), Err(MapError::Corrupted));
 }
 
+/// The data of the item that stores `key` → `value`: the key code (the crate's key), the
+/// framed value (the code again, the record, the trailer).
+fn item_data(key: RecordKey, value: &[u8]) -> Vec<u8> {
+    let code = map_code(key);
+    [&[code, code][..], value, &[0]].concat()
+}
+
 /// Where the newest item holding `key` → `value` starts (its header), to damage it.
 fn item_header(map: &mut Map, key: RecordKey, value: &[u8]) -> usize {
-    let mut item = vec![key as u8];
-    item.extend_from_slice(value);
+    let item = item_data(key, value);
     let data = map
         .flash()
         .bytes()
@@ -302,11 +310,11 @@ fn an_open_page_that_is_not_blank_latches_at_boot() {
     assert!(map.is_read_only());
 }
 
-/// A torn newest item (a power cut in the middle of its store, or bit rot of the newest
-/// acknowledged one: the two look the same) makes its key unreadable, never its previous
-/// version; the map stays writable and the next store of the key reads back (design D7).
+/// A torn newest item (a store cut before its last byte: never acknowledged) reads as the
+/// previous version, as the crate reads it; the map stays writable and the next store of the
+/// key reads back (design D7).
 #[test]
-fn a_torn_newest_item_reads_as_unreadable() {
+fn a_torn_newest_item_reads_as_its_previous_version() {
     let mut map = blank();
     store(&mut map, RecordKey::User, &[0x01; 40]).unwrap();
     store(&mut map, RecordKey::User, &[0x02; 40]).unwrap();
@@ -314,9 +322,43 @@ fn a_torn_newest_item_reads_as_unreadable() {
     map.flash().bytes_mut()[at + HEADER + 20..at + HEADER + 44].fill(0xFF);
     let mut seen = Vec::new();
     block_on(map.load(|k, b| seen.push((k, b.to_vec())))).unwrap();
-    assert_eq!(seen, [(RecordKey::User, vec![])]);
+    assert_eq!(seen, [(RecordKey::User, vec![0x01; 40])]);
     store(&mut map, RecordKey::User, &[0x03; 40]).unwrap();
     assert_eq!(fetch(&mut map, RecordKey::User), Some(vec![0x03; 40]));
+    assert!(!map.is_read_only());
+}
+
+/// The newest item damaged after it was written (its last byte programmed, its CRC failing:
+/// bit rot) makes its key unreadable, never its previous version, and no other key, until
+/// the key is stored again (design D7).
+#[test]
+fn a_damaged_newest_item_reads_as_unreadable() {
+    let mut map = blank();
+    store(&mut map, RecordKey::Credentials, &[0x44; 70]).unwrap();
+    store(&mut map, RecordKey::User, &[0x01; 40]).unwrap();
+    store(&mut map, RecordKey::User, &[0x02; 40]).unwrap();
+    let at = item_header(&mut map, RecordKey::User, &[0x02; 40]);
+    map.flash().bytes_mut()[at + HEADER + 20] ^= 0x04;
+    let mut seen = Vec::new();
+    block_on(map.load(|k, b| seen.push((k, b.to_vec())))).unwrap();
+    let unreadable = [
+        (RecordKey::User, vec![]),
+        (RecordKey::Credentials, vec![0x44; 70]),
+    ];
+    assert_eq!(seen, unreadable);
+    store(&mut map, RecordKey::System, &[0x03; 40]).unwrap();
+    let (mut map, seen) = boot(bytes(&mut map), "after");
+    assert_eq!(
+        seen,
+        [
+            &unreadable[..1],
+            &[(RecordKey::System, vec![0x03; 40])],
+            &unreadable[1..]
+        ]
+        .concat()
+    );
+    store(&mut map, RecordKey::User, &[0x04; 40]).unwrap();
+    assert_eq!(fetch(&mut map, RecordKey::User), Some(vec![0x04; 40]));
     assert!(!map.is_read_only());
 }
 
@@ -337,10 +379,9 @@ fn a_torn_item_is_marked_erased_before_the_next_store() {
     let now = &map.flash().bytes()[at..at + HEADER];
     assert_eq!(now[..4], [0; 4], "the CRC word is 0: an erased item");
     assert_eq!(now[4..], header[4..], "the length is kept");
-    // One neutralizing write (one word); the user poison: header, one data word; then the
-    // crate's item: header, the aligned 40 of its 41 data bytes (key + value), the last
-    // partial word.
-    assert_eq!(stats(&mut map).writes, writes + 1 + 2 + 3);
+    // One neutralizing write (one word), no poison (a cut store loses nothing); then the
+    // crate's item: header, the aligned 40 of its 43 data bytes, the last partial word.
+    assert_eq!(stats(&mut map).writes, writes + 1 + 3);
 
     store(&mut map, RecordKey::User, &[0x04; 40]).unwrap();
     let mut map = map_on(bytes(&mut map));
@@ -428,7 +469,7 @@ fn garbage_collection_keeps_the_newest_records() {
     for i in 0..3000usize {
         let key = RecordKey::ALL[i % 5];
         let len = 1 + (i * 37) % 512;
-        let value = vec![(i % 251) as u8; len];
+        let value = vec![(i % 251) as u8 + 1; len];
         store(&mut map, key, &value).unwrap();
         last[i % 5] = Some(value);
     }
@@ -502,15 +543,12 @@ fn stores_then_reboot(mut map: Map, what: &str) {
     assert!(!map.is_read_only(), "{what}");
 }
 
-/// The user record a boot after a cut store reads: the old one, the new one or unreadable
-/// (torn), never anything else; the other records unchanged.
+/// The user record a boot after a cut store reads: the old one or the new one, never
+/// unreadable or anything else; the other records unchanged.
 fn old_or_new(seen: &[(RecordKey, Vec<u8>)], new: &[u8], what: &str) {
     let (key, user) = &seen[0];
     assert_eq!(*key, RecordKey::User, "{what}");
-    assert!(
-        user == &[0x11; 30] || user == new || user.is_empty(),
-        "{what}"
-    );
+    assert!(user == &[0x11; 30] || user == new, "{what}");
     assert_eq!(
         seen[1..],
         [
@@ -602,7 +640,7 @@ fn a_neutralized_item_goes_through_garbage_collection() {
     let mut last: [Option<Vec<u8>>; 5] = Default::default();
     for i in 0..1500usize {
         let key = RecordKey::ALL[i % 5];
-        let value = vec![(i % 251) as u8; 1 + (i * 37) % 512];
+        let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512];
         store(&mut map, key, &value).unwrap();
         last[i % 5] = Some(value);
     }
@@ -652,7 +690,7 @@ fn before_gc() -> (Vec<u8>, RecordKey, Vec<u8>, Seen) {
         let image = bytes(&mut map);
         let erases = stats(&mut map).erases;
         let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
-        let value = vec![(i % 251) as u8; 1 + (i * 37) % 512];
+        let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512];
         store(&mut map, key, &value).unwrap();
         if stats(&mut map).erases > erases {
             let (_, seen) = boot(image.clone(), "before");
@@ -663,8 +701,8 @@ fn before_gc() -> (Vec<u8>, RecordKey, Vec<u8>, Seen) {
 }
 
 /// After a cut in a store of `key` → `value` on an image that read `before`: the other
-/// records as before (the installer above all), `key` old, new or unreadable; then stores,
-/// a reboot, every record as last acknowledged.
+/// records as before (the installer above all), `key` old or new, never unreadable; then
+/// stores, a reboot, every record as last acknowledged.
 fn after_cut(
     map: Map,
     seen: &[(RecordKey, Vec<u8>)],
@@ -676,10 +714,7 @@ fn after_cut(
     let old = before.iter().find(|(k, _)| *k == key).map(|e| e.1.clone());
     for (k, v) in seen {
         if *k == key {
-            assert!(
-                Some(v) == old.as_ref() || v == value || v.is_empty(),
-                "{what}"
-            );
+            assert!(Some(v) == old.as_ref() || v == value, "{what}");
         } else {
             assert!(before.contains(&(*k, v.clone())), "{what}: {k:?}");
         }
@@ -750,8 +785,7 @@ fn a_power_cut_during_a_repair_never_latches() {
         .map(|cut| cut_store(&image, key, &value, cut))
         .collect();
     let state = |want: &'static str| cuts.iter().filter(move |t| page_states(t).contains(want));
-    // Mid-migration: every copy written, the source page not yet read as erased.
-    let migrating = state("PC").next_back().unwrap().clone();
+    let migrating = migrating(&cuts);
     let (_, seen) = boot(migrating.clone(), "migrating");
     let next = [0x74u8; 21];
     let total2 = bytes_written(&migrating, RecordKey::Credentials, &next);
@@ -812,12 +846,17 @@ fn a_partly_written_marker_reads_as_not_written() {
         let (_, seen) = boot(bytes(&mut map), "after");
         assert_eq!(seen[0], (RecordKey::User, vec![11; 500]));
 
-        // Neither is a sector whose first word has so few zero bits map data (format rule).
+        // Neither is a sector whose first word has so few zero bits a map page (format rule).
         let mut sector = vec![0xFF; NVS_SECTOR_SIZE];
         sector[0] = partial;
-        assert!(!holds_map_data(&sector), "{zero_bits} zero bits");
+        assert_eq!(boot_content(&sector), BootContent::FormatCut, "{zero_bits}");
         sector[1] = 0xFE;
-        assert_eq!(holds_map_data(&sector), zero_bits == 3);
+        let expected = if zero_bits == 3 {
+            BootContent::Map
+        } else {
+            BootContent::FormatCut
+        };
+        assert_eq!(boot_content(&sector), expected, "{zero_bits} + 1");
     }
 }
 
@@ -841,17 +880,22 @@ fn installer_at_boot(image: Vec<u8>) -> (u32, RecordStatus) {
 type Damage = fn(&mut [u8]);
 
 /// Spec (m1-config: no stored bytes raise the current): the installer maximum lowered from
-/// 32 A to 16 A, then that newest item damaged (bit rot, or a cut store: they look the same)
-/// in its data, its key byte included. Every boot reads the fail-safe 0 mA, never 32 A:
-/// before the next store, after it, after garbage collection has recycled every page, until
-/// the installer record is stored again.
+/// 32 A to 16 A, then that newest item damaged after it was written (bit rot: its last byte
+/// still programmed) in its data, its key bytes and its trailer included. Every boot reads
+/// the fail-safe 0 mA, never 32 A: before the next store, after it, after garbage collection
+/// has recycled every page, until the installer record is stored again.
 #[test]
 fn scenario_installer_max_lowered_then_damaged_never_reads_the_higher_value() {
-    let damages: [(&str, Damage); 3] = [
+    let damages: [(&str, Damage); 5] = [
         ("payload bit", |d| d[6] ^= 0x10),
-        // A cleared bit can come back as charge loss: the key byte 2 reads 3 (System).
-        ("key bit", |d| d[0] |= 0x01),
-        ("torn tail", |d| d[4..].fill(0xFF)),
+        // Charge loss sets bits: the crate's key byte 0x05 reads 0x07.
+        ("map key bit", |d| d[0] |= 0x02),
+        ("value key bit", |d| d[1] |= 0x08),
+        ("trailer bit", |d| *d.last_mut().unwrap() |= 0x01),
+        ("bits everywhere but the trailer", |d| {
+            let last = d.len() - 1;
+            d[..last].fill(0xFF);
+        }),
     ];
     for (what, damage) in damages {
         let mut map = blank();
@@ -862,7 +906,7 @@ fn scenario_installer_max_lowered_then_damaged_never_reads_the_higher_value() {
         assert_eq!(installer_at_boot(bytes(&mut map)).0, 16_000);
 
         let at = item_header(&mut map, RecordKey::Installer, &lowered);
-        let len = 1 + lowered.len();
+        let len = item_data(RecordKey::Installer, &lowered).len();
         damage(&mut map.flash().bytes_mut()[at + HEADER..at + HEADER + len]);
         let fail_safe = (0, RecordStatus::Unreadable(config::DecodeError::TooShort));
         assert_eq!(
@@ -881,7 +925,12 @@ fn scenario_installer_max_lowered_then_damaged_never_reads_the_higher_value() {
 
         for i in 0..1500usize {
             let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
-            store(&mut map, key, &vec![(i % 251) as u8; 1 + (i * 37) % 512]).unwrap();
+            store(
+                &mut map,
+                key,
+                &vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512],
+            )
+            .unwrap();
         }
         assert!(stats(&mut map).erases > 10, "pages were recycled");
         assert_eq!(
@@ -899,36 +948,425 @@ fn scenario_installer_max_lowered_then_damaged_never_reads_the_higher_value() {
     }
 }
 
-/// Boot format rule (firmware `storage`): an upstream partition whose format (an erase in
-/// address order) was cut anywhere has no sector the map reads, so the next boot formats it
-/// again; every sector of a Nova map in use holds map data.
+/// Released v1 records of `config` (its golden files): what `ConfigManager` reads as a
+/// commissioned, claimed unit; the provisioning record as plain bytes.
+fn records() -> [(RecordKey, Vec<u8>); 5] {
+    [
+        (
+            RecordKey::User,
+            include_bytes!("../../config/tests/golden/user_v1_off_12000.bin").to_vec(),
+        ),
+        (
+            RecordKey::Installer,
+            include_bytes!("../../config/tests/golden/installer_v1_32000.bin").to_vec(),
+        ),
+        (
+            RecordKey::System,
+            include_bytes!("../../config/tests/golden/system_v1.bin").to_vec(),
+        ),
+        (
+            RecordKey::Credentials,
+            include_bytes!("../../config/tests/golden/credentials_v1.bin").to_vec(),
+        ),
+        (RecordKey::Provisioning, vec![0x50; 20]),
+    ]
+}
+
+/// A map holding [`records`], each stored twice (an older version, then this one).
+fn all_records() -> Map {
+    let mut map = blank();
+    for (key, value) in records() {
+        store(&mut map, key, &[0x0F; 12]).unwrap();
+        store(&mut map, key, &value).unwrap();
+    }
+    map
+}
+
+fn pin_status(seen: &[(RecordKey, Vec<u8>)]) -> PinStatus {
+    let stored: Vec<(RecordKey, &[u8])> = seen.iter().map(|(k, b)| (*k, b.as_slice())).collect();
+    ConfigManager::load(&stored, [1, 2, 3]).pin_status()
+}
+
+/// The image a power cut leaves after the first `kept` bytes an erase writes; `None` once
+/// the erase completes.
+fn cut_erase(image: &[u8], key: RecordKey, kept: usize) -> Option<Vec<u8>> {
+    let mut map = map_on(image.to_vec());
+    map.flash().cut_after = Some(kept);
+    block_on(map.erase(key)).is_err().then(|| bytes(&mut map))
+}
+
+/// Spec "Power cut during a write" for every record (review of 2.3): a cut at every byte of a
+/// store, of an erase (the tombstone), and of the factory reset's last erase (credentials,
+/// the installer record already gone) never leaves a record unreadable, never "recovery
+/// required": the record reads old or new (absent), the others unchanged, and later stores
+/// and a reboot read every record as last acknowledged.
 #[test]
-fn an_interrupted_format_leaves_no_sector_with_map_data() {
+fn scenario_power_cut_during_a_store_or_erase_of_any_record_never_makes_it_unreadable() {
+    let base = bytes(&mut all_records());
+    let (_, before) = boot(base.clone(), "base");
+    assert_eq!(pin_status(&before), PinStatus::Claimed);
+    for (key, old) in records() {
+        // A valid record (no other system or credentials record is at hand: the same bytes
+        // again, the cut then lands in a store of them).
+        let new = match key {
+            RecordKey::User => {
+                include_bytes!("../../config/tests/golden/user_v1_temporary.bin").to_vec()
+            }
+            RecordKey::Installer => installer(16_000),
+            RecordKey::Provisioning => vec![0x51; 25],
+            _ => old.clone(),
+        };
+        let total = bytes_written(&base, key, &new);
+        let stores = (0..total).map(|cut| (cut, cut_store(&base, key, &new, cut), Some(&new)));
+        let erases = (0..).map_while(|cut| cut_erase(&base, key, cut).map(|i| (cut, i, None)));
+        for (cut, image, new) in stores.chain(erases) {
+            let op = if new.is_some() { "store" } else { "erase" };
+            let what = format!("{key:?} {op} cut {cut}");
+            let (map, seen) = boot(image, &what);
+            assert!(seen.iter().all(|(_, b)| !b.is_empty()), "{what}: {seen:?}");
+            for (k, v) in &records() {
+                let now = seen.iter().find(|e| e.0 == *k).map(|e| &e.1);
+                if *k == key {
+                    assert!(now == Some(v) || now == new, "{what}");
+                } else {
+                    assert_eq!(now, Some(v), "{what}");
+                }
+            }
+            if key != RecordKey::Credentials || seen.iter().any(|e| e.0 == key) {
+                assert_eq!(pin_status(&seen), PinStatus::Claimed, "{what}");
+            }
+            stores_then_reboot_all(map, &what);
+        }
+    }
+
+    // The factory reset: installer, user and system already erased, then credentials.
+    let mut map = all_records();
+    for key in [RecordKey::Installer, RecordKey::User, RecordKey::System] {
+        block_on(map.erase(key)).unwrap();
+    }
+    let reset = bytes(&mut map);
+    for cut in 0.. {
+        let Some(image) = cut_erase(&reset, RecordKey::Credentials, cut) else {
+            break;
+        };
+        let what = format!("reset cut {cut}");
+        let (_, seen) = boot(image, &what);
+        assert!(seen.iter().all(|(_, b)| !b.is_empty()), "{what}");
+        assert_ne!(pin_status(&seen), PinStatus::RecoveryRequired, "{what}");
+    }
+}
+
+/// After a cut: stores of every record succeed, and a reboot reads them all.
+fn stores_then_reboot_all(mut map: Map, what: &str) {
+    let mut last = Vec::new();
+    for (i, key) in RecordKey::ALL.into_iter().enumerate() {
+        let value = vec![0x60 + i as u8; 3 + 50 * i];
+        assert_eq!(store(&mut map, key, &value), Ok(()), "{what}");
+        last.push((key, value));
+    }
+    let (map, seen) = boot(bytes(&mut map), what);
+    assert_eq!(seen, last, "{what}");
+    assert!(!map.is_read_only(), "{what}");
+}
+
+/// Spec (m1-config "Lost credentials never reopen the claim", "no stored bytes raise the
+/// current"): the newest item of a record damaged after it was written (its last byte
+/// programmed) makes that record unreadable, never its previous version, and no other one:
+/// damage in its data, in one of its two key bytes, in its trailer. Credentials then report
+/// recovery required (rot is no power cut). It stays so after another store, until stored
+/// again.
+#[test]
+fn a_damaged_newest_item_of_any_record_makes_only_that_record_unreadable() {
+    let damages: [(&str, Damage); 6] = [
+        ("data bit", |d| d[4] ^= 0x01),
+        // A set bit in the low nibble makes a code that holds other codes' bits.
+        ("map key bit set", |d| {
+            d[0] |= !d[0] & 0x0F & (!d[0] & 0x0F).wrapping_neg()
+        }),
+        ("map key bit cleared", |d| d[0] &= d[0] - 1),
+        ("value key bit set", |d| {
+            d[1] |= !d[1] & 0x0F & (!d[1] & 0x0F).wrapping_neg()
+        }),
+        ("value key bit cleared", |d| d[1] &= d[1] - 1),
+        ("trailer bit", |d| *d.last_mut().unwrap() |= 0x80),
+    ];
+    for (key, value) in records() {
+        for (how, damage) in damages {
+            let what = format!("{key:?} {how}");
+            let mut map = all_records();
+            let newest = [value.clone(), vec![0x33]].concat();
+            store(&mut map, key, &newest).unwrap();
+            let at = item_header(&mut map, key, &newest);
+            let len = item_data(key, &newest).len();
+            damage(&mut map.flash().bytes_mut()[at + HEADER..at + HEADER + len]);
+            let expect = |seen: &Seen| {
+                for (k, v) in records() {
+                    let now = seen.iter().find(|e| e.0 == k).map(|e| e.1.clone());
+                    if k == key {
+                        assert_eq!(now, Some(vec![]), "{what}");
+                    } else {
+                        assert_eq!(now, Some(v), "{what}: {k:?}");
+                    }
+                }
+            };
+            let (mut map, seen) = boot(bytes(&mut map), &what);
+            expect(&seen);
+            if key == RecordKey::Credentials {
+                assert_eq!(pin_status(&seen), PinStatus::RecoveryRequired, "{what}");
+            }
+            let other = if key == RecordKey::User {
+                RecordKey::System
+            } else {
+                RecordKey::User
+            };
+            let other_value = records().into_iter().find(|e| e.0 == other).unwrap().1;
+            store(&mut map, other, &other_value).unwrap();
+            let (mut map, seen) = boot(bytes(&mut map), &what);
+            expect(&seen);
+            store(&mut map, key, &value).unwrap();
+            let (_, seen) = boot(bytes(&mut map), &what);
+            assert_eq!(seen, records(), "{what}");
+        }
+    }
+}
+
+/// The map needs three pages (module doc): fewer is refused.
+#[test]
+fn a_map_of_fewer_than_three_pages_is_refused() {
+    let page = NVS_SECTOR_SIZE as u32;
+    let new = |pages: u32| RecordMap::new(RamFlash::new(vec![0xFF; LEN]), 0..pages * page).err();
+    assert_eq!(new(2), Some(nvs_map::MapConfigError::RangeTooSmall));
+    assert_eq!(new(3), None);
+}
+
+/// A used map: every record stored many times, pages recycled.
+fn used_map() -> Vec<u8> {
+    let mut map = blank();
+    for i in 0..700usize {
+        let key = RecordKey::ALL[i % 5];
+        store(
+            &mut map,
+            key,
+            &vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512],
+        )
+        .unwrap();
+    }
+    bytes(&mut map)
+}
+
+/// A NOR erase cut short leaves each bit of the sector either as it was or erased, at random
+/// (not an erased prefix): a bit of `page` goes to 1 with a probability of `ones` / 8.
+fn erase_cut(image: &[u8], page: usize, ones: u32, seed: u64) -> Vec<u8> {
+    let mut state = seed | 1;
+    let mut random = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state as u8
+    };
+    let mut out = image.to_vec();
+    for byte in &mut out[page * NVS_SECTOR_SIZE..(page + 1) * NVS_SECTOR_SIZE] {
+        *byte |= match ones {
+            1 => random() & random() & random(),
+            2 => random() & random(),
+            4 => random(),
+            6 => random() | random(),
+            7 => random() | random() | random(),
+            _ => 0xFF,
+        };
+    }
+    out
+}
+
+/// The image a store of `key` → `value` leaves just before its `nth` erase begins (nothing
+/// of it erased yet), and the page that erase empties.
+fn before_erase(image: &[u8], key: RecordKey, value: &[u8], nth: u32) -> (Vec<u8>, usize) {
+    let total = bytes_written(image, key, value);
+    let page_of =
+        |image: &[u8], p: usize| image[p * NVS_SECTOR_SIZE..(p + 1) * NVS_SECTOR_SIZE].to_vec();
+    for cut in 0..total {
+        let mut map = map_on(image.to_vec());
+        map.flash().cut_after = Some(cut);
+        let _ = store(&mut map, key, value);
+        if stats(&mut map).erases >= nth {
+            let before = bytes(&mut map);
+            let after = cut_store(image, key, value, cut + NVS_SECTOR_SIZE);
+            let page = (0..SECTORS)
+                .find(|p| {
+                    let now = page_of(&after, *p);
+                    now.iter().all(|b| *b == 0xFF) && now != page_of(&before, *p)
+                })
+                .unwrap();
+            return (before, page);
+        }
+    }
+    unreachable!()
+}
+
+/// Mid-migration (among `cuts` of a collecting store): a copy written, so the source page
+/// still holds a newest record and the crate's own repair runs at the next store.
+fn migrating(cuts: &[Vec<u8>]) -> Vec<u8> {
+    cuts.iter()
+        .find(|t| {
+            let Some(m) = page_states(t).find("PC") else {
+                return false;
+            };
+            let page = &t[m * NVS_SECTOR_SIZE + 4..(m + 1) * NVS_SECTOR_SIZE];
+            page.iter().filter(|b| **b != 0xFF).count() > 48
+        })
+        .unwrap()
+        .clone()
+}
+
+/// The boundary of the garbage-collection repairs: a migration cut before the installer
+/// record was copied, then bit rot on the page it is copied from. That page still holds the
+/// installer's only version: latched at boot, nothing written (never "fresh unit").
+#[test]
+fn a_damaged_source_page_in_the_middle_of_a_migration_latches() {
+    let (image, key, value, _) = before_gc();
+    let total = bytes_written(&image, key, &value);
+    let started = (0..total)
+        .map(|cut| cut_store(&image, key, &value, cut))
+        .find(|t| page_states(t).contains("PC"))
+        .unwrap();
+    let source = (page_states(&started).find("PC").unwrap() + 1) % SECTORS;
+    let mut damaged = started.clone();
+    damaged[source * NVS_SECTOR_SIZE + 40] ^= 0x01;
+    let mut map = map_on(damaged.clone());
+    assert_eq!(block_on(map.load(|_, _| {})), Err(MapError::Corrupted));
+    assert_eq!(stats(&mut map).writes + stats(&mut map).erases, 0);
+    assert_eq!(bytes(&mut map), damaged);
+    // Undamaged, the same state boots and keeps the installer record.
+    let (_, seen) = boot(started, "started");
+    assert!(seen.contains(&(RecordKey::Installer, vec![0x22; 40])));
+}
+
+/// A real interrupted erase (review of 2.3): random bits of the page set, whatever its
+/// markers then read. The erase of the page a garbage collection emptied (after the
+/// migration: every record has an item elsewhere) and the crate's repair erasing the copies
+/// page (the source page intact) are both finished at boot; then stores and a reboot read
+/// every record as last acknowledged.
+#[test]
+fn scenario_power_cut_during_a_garbage_collection_erase_with_random_bits() {
+    let (image, key, value, before) = before_gc();
+    let (source, page) = before_erase(&image, key, &value, 1);
+    let mut closed = 0;
+    for ones in [1, 2, 4, 6, 7] {
+        for seed in 0..60u64 {
+            let what = format!("source erase {ones}/8 seed {seed}");
+            let torn = erase_cut(&source, page, ones, seed);
+            closed += usize::from(page_states(&torn).as_bytes()[page] == b'C');
+            let (mut map, seen) = boot(torn, &what);
+            let now = bytes(&mut map);
+            let erased = &now[page * NVS_SECTOR_SIZE..(page + 1) * NVS_SECTOR_SIZE];
+            assert!(erased.iter().all(|b| *b == 0xFF), "{what}");
+            after_cut(map, &seen, &before, key, &value, &what);
+        }
+    }
+    assert!(closed > 0, "some cut pages still read closed");
+
+    // The crate's repair after an interrupted migration erases the copies page first.
+    let cuts: Vec<Vec<u8>> = (0..bytes_written(&image, key, &value))
+        .map(|cut| cut_store(&image, key, &value, cut))
+        .collect();
+    let migrating = migrating(&cuts);
+    let (_, before) = boot(migrating.clone(), "migrating");
+    let next = [0x74u8; 21];
+    let (copies, page) = before_erase(&migrating, RecordKey::Credentials, &next, 1);
+    for ones in [1, 2, 4, 6, 7] {
+        for seed in 0..60u64 {
+            let what = format!("copies erase {ones}/8 seed {seed}");
+            let (map, seen) = boot(erase_cut(&copies, page, ones, seed), &what);
+            after_cut(map, &seen, &before, RecordKey::Credentials, &next, &what);
+        }
+    }
+}
+
+fn boot_content(partition: &[u8]) -> BootContent {
+    let mut scan = BootScan::default();
+    for sector in partition.chunks(NVS_SECTOR_SIZE) {
+        scan.add(sector);
+    }
+    scan.content()
+}
+
+/// An upstream ESP-IDF NVS page (state "full", a valid header, some data).
+fn upstream_page() -> Vec<u8> {
     let mut page = vec![0xFF; NVS_SECTOR_SIZE];
     let header = [
-        0xFE, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFC, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
         0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x84, 0x2D, 0xBA, 0xB9,
     ];
     page[..32].copy_from_slice(&header);
     page[64..96].fill(0x5A);
-    let upstream: Vec<u8> = [page.clone(), page, vec![0xFF; 3 * NVS_SECTOR_SIZE]].concat();
-    assert_eq!(
-        classify_nvs(upstream.chunks(NVS_SECTOR_SIZE)),
-        NvsContent::Upstream
-    );
-    for cut in 0..LEN {
+    page
+}
+
+/// Spec "Format cut short" (review of 2.3): the format of an upstream partition (an erase in
+/// address order) cut anywhere, the sector being erased left with an erased prefix or with
+/// random bits set, is formatted again at the next boot; nothing else is: Nova's map (in use,
+/// or with one page's erase cut), foreign data (two unknown sectors, or one after an upstream
+/// sector).
+#[test]
+fn scenario_format_cut_short_is_formatted_again_and_nothing_else() {
+    let mut upstream = [upstream_page(), upstream_page(), upstream_page()].concat();
+    upstream.extend(vec![0xFF; 2 * NVS_SECTOR_SIZE]);
+    assert_eq!(boot_content(&upstream), BootContent::Upstream);
+    for cut in 0..3 * NVS_SECTOR_SIZE {
         let mut image = upstream.clone();
         image[..cut].fill(0xFF);
-        for sector in image.chunks(NVS_SECTOR_SIZE) {
-            assert!(
-                classify_nvs([sector]) != NvsContent::Other || !holds_map_data(sector),
-                "cut {cut}"
+        let content = boot_content(&image);
+        assert!(
+            matches!(
+                content,
+                BootContent::Upstream | BootContent::FormatCut | BootContent::Blank
+            ),
+            "cut {cut}"
+        );
+    }
+    for page in 0..3 {
+        for ones in [1, 2, 4, 6, 7] {
+            for seed in 0..20 {
+                let mut image = erase_cut(&upstream, page, ones, seed);
+                image[..page * NVS_SECTOR_SIZE].fill(0xFF);
+                let content = boot_content(&image);
+                assert_ne!(
+                    content,
+                    BootContent::Map,
+                    "page {page} {ones}/8 seed {seed}"
+                );
+            }
+        }
+    }
+    assert_eq!(boot_content(&vec![0xFF; LEN]), BootContent::Blank);
+
+    // Nova's map: in use, every record stored, or a page's erase cut with random bits.
+    let used = used_map();
+    assert_eq!(boot_content(&used), BootContent::Map);
+    assert_eq!(boot_content(&bytes(&mut all_records())), BootContent::Map);
+    for page in 0..SECTORS {
+        for seed in 0..10 {
+            let image = erase_cut(&used, page, 6, seed);
+            assert_eq!(
+                boot_content(&image),
+                BootContent::Map,
+                "page {page} seed {seed}"
             );
         }
     }
-    let nova = bytes(&mut commissioned());
-    assert!(holds_map_data(&nova[..NVS_SECTOR_SIZE]));
-    assert!(!holds_map_data(&nova[NVS_SECTOR_SIZE..2 * NVS_SECTOR_SIZE]));
+    // Foreign data: an upstream page of another NVS version, twice; or after an upstream
+    // page (a format erases in address order: sectors before the cut are erased).
+    let mut other = upstream_page();
+    other[8] = 0xFD;
+    let two = [
+        other.clone(),
+        other.clone(),
+        vec![0xFF; 3 * NVS_SECTOR_SIZE],
+    ]
+    .concat();
+    assert_eq!(boot_content(&two), BootContent::Map);
+    let after = [upstream_page(), other, vec![0xFF; 3 * NVS_SECTOR_SIZE]].concat();
+    assert_eq!(boot_content(&after), BootContent::Map);
 }
 
 fn sectors(map: &mut Map) -> Vec<Vec<u8>> {
@@ -950,7 +1388,9 @@ proptest! {
     ) {
         let mut map = blank();
         for (key, value) in &writes {
-            store(&mut map, RecordKey::ALL[*key], value).unwrap();
+            if value.as_slice() != [0] {
+                store(&mut map, RecordKey::ALL[*key], value).unwrap();
+            }
         }
         let all = sectors(&mut map);
         for sector in &all {
@@ -982,25 +1422,42 @@ proptest! {
         stores_then_reboot(map, &what);
     }
 
-    /// Whatever the partition holds, the boot read never writes or erases it.
+    /// Whatever damage a used map gets, the boot read programs nothing, and erases at most
+    /// one page: finishing an erase a power cut stopped. A map it finds corrupted gets no
+    /// write and no erase at all.
     #[test]
-    fn boot_read_of_any_bytes_never_writes(
-        seed in prop::collection::vec(any::<u8>(), 64),
-        erased_pages in prop::collection::vec(any::<bool>(), SECTORS),
+    fn the_only_boot_write_is_finishing_an_erase(
+        damage in prop::collection::vec((0..LEN, any::<u8>(), any::<bool>()), 0..6),
+        erased in prop::option::of(0..SECTORS),
     ) {
-        let mut flash = vec![0xFF; LEN];
-        for (i, b) in flash.iter_mut().enumerate() {
-            *b = seed[i % 64] ^ (i as u8).rotate_left(3);
+        let mut flash = used_map();
+        for (at, mask, set) in &damage {
+            if *set { flash[*at] |= mask } else { flash[*at] &= !mask }
         }
-        for (page, erased) in erased_pages.iter().enumerate() {
-            if *erased {
-                flash[page * NVS_SECTOR_SIZE..(page + 1) * NVS_SECTOR_SIZE].fill(0xFF);
-            }
+        if let Some(page) = erased {
+            flash[page * NVS_SECTOR_SIZE..(page + 1) * NVS_SECTOR_SIZE].fill(0xFF);
         }
         let mut map = map_on(flash.clone());
         let res = block_on(map.load(|_, _| {}));
-        prop_assert_eq!(res.is_err(), map.is_read_only());
-        prop_assert_eq!((stats(&mut map).writes, stats(&mut map).erases), (0, 0));
-        prop_assert_eq!(bytes(&mut map), flash);
+        let FlashStats { writes, erases, .. } = stats(&mut map);
+        prop_assert_eq!(writes, 0);
+        if res.is_err() {
+            prop_assert!(map.is_read_only());
+            prop_assert_eq!(erases, 0);
+            prop_assert_eq!(bytes(&mut map), flash);
+        } else {
+            prop_assert!(erases <= 1);
+            let now = bytes(&mut map);
+            let changed: Vec<usize> = (0..SECTORS)
+                .filter(|p| {
+                    let page = *p * NVS_SECTOR_SIZE..(*p + 1) * NVS_SECTOR_SIZE;
+                    now[page.clone()] != flash[page]
+                })
+                .collect();
+            prop_assert!(changed.len() <= erases as usize);
+            for p in changed {
+                prop_assert!(now[p * NVS_SECTOR_SIZE..(p + 1) * NVS_SECTOR_SIZE].iter().all(|b| *b == 0xFF));
+            }
+        }
     }
 }

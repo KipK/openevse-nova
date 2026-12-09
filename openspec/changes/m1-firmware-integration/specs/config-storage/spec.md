@@ -18,14 +18,22 @@ The firmware SHALL locate the data partition of subtype `nvs` by reading the par
 - **THEN** Nova boots with every record unreadable: the installer gate is closed and installer access reports recovery required
 
 ### Requirement: One record write is atomic
-Replacing or erasing one record SHALL leave, after any power loss, either the complete old record or the complete new one (or no record, for an erase). A write SHALL be reported failed only when the old record is known to be intact.
+Replacing or erasing one record SHALL leave, after any power loss, either the complete old record or the complete new one (or no record, for an erase). A write SHALL be reported failed only when the old record is known to be intact. A record whose stored data is damaged after it was written SHALL read as unreadable, never as an older value, until it is written again, and the damage SHALL NOT make any other record unreadable unless the bytes naming the record are damaged too.
 
 #### Scenario: Power cut during a write
 - **WHEN** power is cut while the user record is being replaced
 - **THEN** after restart the user record reads as the old or the new value, never a mix
 
+#### Scenario: Power cut during a PIN change
+- **WHEN** power is cut while the credentials record is being replaced or erased
+- **THEN** after restart the credentials read as the old or the new value (or none, for an erase), and the PIN status is never "recovery_required"
+
+#### Scenario: Damage after a write
+- **WHEN** the installer maximum was lowered from 32000 to 16000 mA and the stored installer record is later damaged
+- **THEN** after restart the installer record is unreadable (gate closed), never 32000 mA, until the installer maximum is stored again, and the other records read as before
+
 ### Requirement: Foreign data is formatted, Nova data never is
-On boot, if the `nvs` partition is fully erased, or every non-erased sector carries a valid ESP-IDF NVS page header (page state, version and checksum: data of the upstream firmware), Nova SHALL erase the partition and start with no records. Any other content it cannot read SHALL NOT be written or erased: every record SHALL be treated as unreadable and the storage SHALL stay read-only until a physical erase. Corruption reported while running SHALL make the storage read-only until the next boot.
+On boot, if the `nvs` partition is fully erased, or every non-erased sector carries a valid ESP-IDF NVS page header (state, version, checksum: upstream data), Nova SHALL erase the partition and start with no records. Other content it cannot read, except a format cut short, SHALL NOT be written or erased: every record SHALL be treated as unreadable and the storage SHALL stay read-only until a physical erase. Corruption reported while running SHALL make the storage read-only until the next boot.
 
 #### Scenario: First boot after switching from upstream
 - **WHEN** Nova boots for the first time on a unit whose `nvs` holds upstream ESP-IDF NVS pages
@@ -42,6 +50,17 @@ On boot, if the `nvs` partition is fully erased, or every non-erased sector carr
 #### Scenario: Corruption found at run time
 - **WHEN** the storage reports corruption during a write on a unit that booted with readable storage
 - **THEN** no further write or erase reaches the partition until the next boot, every later write is reported failed with the settings-not-saved warning, and the running image is not marked valid if it was not yet
+
+### Requirement: A format cut short is formatted again
+On boot, if the `nvs` partition holds what a format (an erase in address order) cut short leaves, in address order erased sectors, then one sector with neither a valid ESP-IDF NVS page header nor a written page marker of Nova's storage, then sectors that are erased or carry a valid header, Nova SHALL erase the partition and start with no records. Nova's own storage always has a sector with a written page marker, so it is never erased by this rule.
+
+#### Scenario: Format cut short
+- **WHEN** power is cut while Nova formats a partition holding upstream ESP-IDF NVS pages
+- **THEN** at the next boot Nova formats the partition again and starts as a fresh unit
+
+#### Scenario: Unknown NVS data
+- **WHEN** two sectors of the partition hold pages without a valid ESP-IDF NVS header and without Nova's page markers
+- **THEN** nothing is written or erased in the partition until a physical erase, and every record is unreadable
 
 ### Requirement: Flash operations stall control for one operation at a time
 An operation is one flash write or erase call. Each operation SHALL pause the control core for at most that operation, never inside the critical section the two cores share, and while it is paused the network core SHALL run nothing but the flash operation itself. The firmware SHALL let the control loop complete at least one turn between two consecutive operations. A configuration operation that cannot start SHALL be reported failed with the old record intact.

@@ -1,14 +1,18 @@
 //! The check of the whole map (module doc of `map`), read-only: page states from their
 //! markers, then every page in use walked the way sequential-storage 8.0.2 walks it
 //! (`ItemHeaderIter`, `ItemIter`) with its CRCs, oldest page first, which also gives the
-//! suspects of torn stores. Corruption is `Err(MapError::Corrupted)`, latched by [`check`].
+//! records damaged items make unreadable. Corruption is `Err(MapError::Corrupted)`, latched
+//! by [`check`].
 //!
 //! [`check`]: RecordMap::check
 
 use config::RecordKey;
 use embedded_storage_async::nor_flash::{MultiwriteNorFlash, NorFlash};
 
-use super::{read, word, MapError, RecordMap, HEADER_LEN, MARKER_ZERO_BITS, MAX_WORD, POISON};
+use super::{
+    map_code, read, word, MapError, RecordMap, HEADER_LEN, MARKER_ZERO_BITS, MAX_WORD, POISON,
+    TRAILER,
+};
 
 /// A set of record keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -17,7 +21,7 @@ pub(super) struct Keys(u8);
 impl Keys {
     const NONE: Keys = Keys(0);
 
-    fn all() -> Keys {
+    pub(super) fn all() -> Keys {
         RecordKey::ALL.into_iter().fold(Keys::NONE, Keys::with)
     }
 
@@ -33,6 +37,10 @@ impl Keys {
         Keys(self.0 | other.0)
     }
 
+    pub(super) fn minus(self, other: Keys) -> Keys {
+        Keys(self.0 & !other.0)
+    }
+
     pub(super) fn contains(self, key: RecordKey) -> bool {
         self.0 & 1 << key as u8 != 0
     }
@@ -44,16 +52,17 @@ impl Keys {
     }
 }
 
-/// The item a power cut during a store leaves at the tail of the partially open page.
+/// The damaged item at the tail of the partially open page: a store cut short, or damaged
+/// after it was written (module doc of `map`).
 #[derive(Clone, Copy)]
 pub(super) enum Torn {
-    /// The cut was in the data: the header is intact, its data CRC fails.
+    /// In the data: the header is intact, its data CRC fails.
     Data { at: u32, length: u16 },
-    /// The cut was in the header: its length CRC fails. `data_end`: where the page's items end.
+    /// In the header (a cut): its length CRC fails. `data_end`: where the page's items end.
     Header { at: u32, data_end: u32 },
 }
 
-/// What must happen before the crate is used (module doc of `map`, "interrupted garbage
+/// What must happen before the crate is used (module doc of `map`, "an interrupted garbage
 /// collection").
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Repair {
@@ -61,17 +70,19 @@ pub(super) enum Repair {
     /// The partially open page holds copies of the closed page after it: the crate redoes
     /// the migration at the next store.
     Migrate,
-    /// Erase the page that starts here (it holds nothing the crate reads, or only what was
-    /// copied already).
+    /// Erase the page that starts here: it holds no record's newest version, or only copies
+    /// the crate makes again.
     Erase(u32),
 }
 
 pub(super) struct Survey {
     pub(super) repair: Repair,
-    /// On the partially open page, outside a garbage collection only.
+    /// On the partially open page.
     pub(super) torn: Option<Torn>,
-    /// Keys a torn store made unreadable and that no poison covers yet.
+    /// Keys an item damaged after it was written makes unreadable, no poison after it yet.
     pub(super) suspects: Keys,
+    /// Keys with an intact item somewhere (a record, a tombstone or a poison).
+    pub(super) present: Keys,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,10 +100,10 @@ enum Role {
     Closed,
     /// The partially open page: also one torn item, last.
     Newest,
-    /// The partially open page of an interrupted garbage collection: copies only. With the
-    /// closed page they come from (its start), each must be the next item there with that
-    /// header, and the last may be torn; without (that page is half erased), all intact.
-    Copies(Option<u32>),
+    /// The partially open page of an interrupted migration: copies only of the items of the
+    /// closed page that starts here, each the next item there with that header; the last
+    /// may be torn.
+    Copies(u32),
 }
 
 /// Bytes an item header takes on flash.
@@ -130,17 +141,20 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         let start_of = |page: u32| range.start + page * page_len;
         let next = |page: u32| (page + 1) % pages;
 
-        let (mut partial, mut partials, mut half, mut open) = (None, 0u32, 0u32, 0u32);
+        let (mut partials, mut open, mut open_page) = ([None; 2], 0u32, None);
         // The newest page when none is partially open: closed, followed by an open one.
         let mut last_closed = None;
         for page in 0..pages {
             match self.state(start_of(page)).await? {
                 PageState::PartialOpen => {
-                    partials += 1;
-                    partial = Some(page);
+                    let slot = partials.iter_mut().find(|p| p.is_none());
+                    *slot.ok_or(MapError::Corrupted)? = Some(page);
                 }
-                PageState::HalfErased => half += 1,
-                PageState::Open => open += 1,
+                PageState::HalfErased => {}
+                PageState::Open => {
+                    open += 1;
+                    open_page = Some(page);
+                }
                 PageState::Closed => {
                     if self.state(start_of(next(page))).await? == PageState::Open {
                         last_closed.get_or_insert(page);
@@ -148,53 +162,133 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                 }
             }
         }
-        ensure(partials <= 1)?;
-        let (repair, role) = match partial {
-            None => (Repair::None, Role::Newest),
-            Some(page) => {
-                let after = start_of(next(page));
-                match self.state(after).await? {
-                    PageState::Open => (Repair::None, Role::Newest),
-                    PageState::Closed => (Repair::Migrate, Role::Copies(Some(after))),
-                    PageState::HalfErased => (Repair::Erase(after), Role::Copies(None)),
-                    PageState::PartialOpen => return Err(MapError::Corrupted),
-                }
-            }
+        // Two partially open pages: the newest one, then the page whose erase was cut with
+        // its start marker still written.
+        let (partial, erasing) = match partials {
+            [Some(a), Some(b)] if next(a) == b => (Some(a), true),
+            [Some(a), Some(b)] if next(b) == a => (Some(b), true),
+            [Some(_), Some(_)] => return Err(MapError::Corrupted),
+            [first, _] => (first, false),
         };
-        // A half-erased page anywhere else is no erase the crate makes after a migration.
-        ensure(half == u32::from(matches!(repair, Repair::Erase(_))))?;
         ensure(partial.is_some() || open > 0)?;
 
-        let word = word::<F>() as u32;
+        // Module doc, "interrupted garbage collection". `source`: the page after the
+        // partially open one when it is not the open buffer page, with its state.
+        let mut source = None;
+        // Without a partially open page, the crate's repair began erasing the copies page.
+        let mut dirty_open = None;
+        match (partial, open_page) {
+            (Some(page), _) => {
+                let after = start_of(next(page));
+                let state = self.state(after).await?;
+                if erasing || state != PageState::Open || !self.blank_page(after).await? {
+                    source = Some((after, state));
+                }
+            }
+            (None, Some(page)) if open == 1 && !self.blank_page(start_of(page)).await? => {
+                dirty_open = Some(start_of(page));
+            }
+            (None, _) => {}
+        }
+
         let mut survey = Survey {
-            repair,
+            repair: Repair::None,
             torn: None,
             suspects: Keys::NONE,
+            present: Keys::NONE,
         };
+        // Keys with an intact item outside the source page; whether that page is intact and
+        // closed; whether the copies on the partially open page were cut while erased.
+        let (mut present, mut source_intact, mut copies_cut) = (Keys::NONE, false, false);
         let first = partial.or(last_closed).map_or(0, next);
         for i in 0..pages {
             let start = start_of((first + i) % pages);
-            match self.state(start).await? {
-                // The page `repair` erases.
-                PageState::HalfErased => {}
-                PageState::Open => {
-                    // Marker words with fewer than 4 zero bits read as not written.
-                    if !self.blank(start + word, start + page_len - word).await? {
-                        // The crate's repair began erasing the copies; with a partially
-                        // open page it is no erase the crate makes.
-                        ensure(partial.is_none() && open == 1)?;
-                        survey.repair = Repair::Erase(start);
+            if Some(start) == dirty_open {
+                continue;
+            }
+            if let Some((source_start, state)) = source.filter(|s| s.0 == start) {
+                if state == PageState::Closed {
+                    // Oldest page: its items fold first. Damage on it is judged below.
+                    let mut suspects = survey.suspects;
+                    let mut keys = Keys::NONE;
+                    match self
+                        .page(source_start, Role::Closed, &mut suspects, &mut keys)
+                        .await
+                    {
+                        Ok(_) => {
+                            (survey.suspects, survey.present, source_intact) =
+                                (suspects, keys, true);
+                        }
+                        Err(MapError::Corrupted) => {}
+                        Err(e) => return Err(e),
                     }
                 }
+                continue;
+            }
+            match self.state(start).await? {
+                PageState::HalfErased => return Err(MapError::Corrupted),
+                PageState::Open => ensure(self.blank_page(start).await?)?,
                 PageState::Closed => {
-                    self.page(start, Role::Closed, &mut survey.suspects).await?;
+                    self.page(start, Role::Closed, &mut survey.suspects, &mut present)
+                        .await?;
                 }
                 PageState::PartialOpen => {
-                    survey.torn = self.page(start, role, &mut survey.suspects).await?;
+                    let role = match source {
+                        Some((page, _)) if source_intact => Role::Copies(page),
+                        _ => Role::Newest,
+                    };
+                    let mut keys = present;
+                    match self
+                        .page(start, role, &mut survey.suspects, &mut keys)
+                        .await
+                    {
+                        // The crate's repair began erasing the copies: the intact source
+                        // page still holds every original (module doc).
+                        Err(MapError::Corrupted) if self.has_items(role).await? => {
+                            copies_cut = true;
+                        }
+                        res => {
+                            survey.torn = res?;
+                            present = keys;
+                        }
+                    }
                 }
             }
         }
+
+        survey.repair = match (source, dirty_open) {
+            (_, Some(page)) => Repair::Erase(page),
+            (None, None) => Repair::None,
+            (Some(_), _) if copies_cut => Repair::Erase(partial.map_or(0, start_of)),
+            // Nothing on it is the newest version of a record, or its erase began (after
+            // the migration, which leaves every record elsewhere).
+            (Some((page, state)), _) if present == Keys::all() || state != PageState::Closed => {
+                Repair::Erase(page)
+            }
+            (Some(_), _) if source_intact => Repair::Migrate,
+            (Some(_), _) => return Err(MapError::Corrupted),
+        };
+        survey.present = survey.present.union(present);
         Ok(survey)
+    }
+
+    /// Whether `role` is that of a copies page whose source page holds items: a migration,
+    /// not an empty page marked closed.
+    async fn has_items(&mut self, role: Role) -> Result<bool, MapError<F::Error>> {
+        let Role::Copies(source) = role else {
+            return Ok(false);
+        };
+        let word = word::<F>() as u32;
+        let data_end = source + F::ERASE_SIZE as u32 - word;
+        Ok(self.header(source + word, data_end).await?.is_some())
+    }
+
+    /// Whether the page at `start` holds erased bytes only between its markers (marker words
+    /// with fewer than 4 zero bits read as not written).
+    async fn blank_page(&mut self, start: u32) -> Result<bool, MapError<F::Error>> {
+        let word = word::<F>() as u32;
+        self.blank(start + word, start + F::ERASE_SIZE as u32 - word)
+            .await
     }
 
     async fn state(&mut self, start: u32) -> Result<PageState, MapError<F::Error>> {
@@ -259,20 +353,22 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
 
     /// Walk the items of the page at `start` (module doc) as `role` says; returns its torn
     /// item. Folds into `suspects` what torn and erased items suspect and poison items
-    /// cover, oldest first, except on a page of copies.
+    /// cover, oldest first, except on a page of copies; adds the keys of its intact items to
+    /// `present`.
     async fn page(
         &mut self,
         start: u32,
         role: Role,
         suspects: &mut Keys,
+        present: &mut Keys,
     ) -> Result<Option<Torn>, MapError<F::Error>> {
         let word = word::<F>() as u32;
         let data_end = start + F::ERASE_SIZE as u32 - word;
         let mut source = match role {
-            Role::Copies(Some(page)) => Some(page + word),
+            Role::Copies(page) => Some(page + word),
             _ => None,
         };
-        let copies = matches!(role, Role::Copies(_));
+        let copies = source.is_some();
         let mut torn = None;
         let mut at = start + word;
         while let Some(header) = self.header(at, data_end).await? {
@@ -295,12 +391,13 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                 ensure(!copies)?;
                 *suspects = suspects.union(self.suspects_of(at, header.length).await?);
             } else if self.intact(at, &header).await? {
+                if let Some(key) = self.buf.first().and_then(|code| key_of(*code)) {
+                    *present = present.with(key);
+                }
                 if let Some(cursor) = source.as_mut() {
                     self.skip_to_copy(cursor, &header).await?;
-                } else if !copies {
-                    if let Some(key) = self.poison_key(header.length) {
-                        *suspects = suspects.without(key);
-                    }
+                } else if let Some(key) = self.poison_key(header.length) {
+                    *suspects = suspects.without(key);
                 }
             } else {
                 torn = Some(Torn::Data {
@@ -317,27 +414,30 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         match (role, torn) {
             (_, None) | (Role::Newest, _) => Ok(torn),
             // A copy the migration was writing: the repair erases this page.
-            (Role::Copies(Some(_)), Some(_)) => Ok(None),
-            _ => Err(MapError::Corrupted),
+            (Role::Copies(_), Some(_)) => Ok(None),
+            (Role::Closed, Some(_)) => Err(MapError::Corrupted),
         }
+    }
+
+    /// Read the data of the item at `at` into `buf`, words whole.
+    async fn data(&mut self, at: u32, length: u16) -> Result<&[u8], MapError<F::Error>> {
+        let len = usize::from(length).next_multiple_of(word::<F>());
+        // Longer than any record: the crate's fetch fails on it too.
+        let data = self.buf.get_mut(..len).ok_or(MapError::Corrupted)?;
+        read(&mut self.map.flash().inner, at + header_span::<F>(), data).await?;
+        data.get(..usize::from(length)).ok_or(MapError::Corrupted)
     }
 
     /// Whether the item at `at` passes the crate's data CRC; its data is then in `buf`.
     async fn intact(&mut self, at: u32, header: &Header) -> Result<bool, MapError<F::Error>> {
-        let data_at = at + header_span::<F>();
-        let len = usize::from(header.length).next_multiple_of(word::<F>());
-        // Longer than any record: the crate's fetch fails on it too.
-        let data = self.buf.get_mut(..len).ok_or(MapError::Corrupted)?;
-        read(&mut self.map.flash().inner, data_at, data).await?;
-        Ok(data
-            .get(..usize::from(header.length))
-            .is_some_and(|data| item_crc(data) == header.crc))
+        let data = self.data(at, header.length).await?;
+        Ok(item_crc(data) == header.crc)
     }
 
     /// The key of the intact item just read into `buf` if it is a poison item.
     fn poison_key(&self, length: u16) -> Option<RecordKey> {
-        match self.buf.get(..usize::from(length))? {
-            [key, rest @ ..] if rest == POISON => RecordKey::from_u8(*key),
+        match *self.buf.get(..usize::from(length))? {
+            [c, d, POISON, TRAILER] if c == d => key_of(c),
             _ => None,
         }
     }
@@ -365,44 +465,40 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         }
     }
 
-    /// The keys the item at `at` may be a store of (module doc of `map`): none if nothing
-    /// of its data was written; the key both key bytes name (the map's and the envelope's);
-    /// otherwise every key whose 1 bits the first byte holds (a cut leaves bits unprogrammed
-    /// and charge loss sets them, so the byte keeps every 1 bit of the intended key), all of
-    /// them if none does.
+    /// The keys the damaged or erased item at `at` makes unreadable (module doc of `map`).
     async fn suspects_of(&mut self, at: u32, length: u16) -> Result<Keys, MapError<F::Error>> {
-        let word = word::<F>();
-        let data_at = at + header_span::<F>();
-        let len = usize::from(length).next_multiple_of(word) as u32;
-        if self.blank(data_at, data_at + len).await? {
-            return Ok(Keys::NONE);
-        }
-        let mut first = [0u8; MAX_WORD];
-        let first = first.get_mut(..word).ok_or(MapError::Corrupted)?;
-        read(&mut self.map.flash().inner, data_at, first).await?;
-        Ok(suspects(first, length))
+        let data = self.data(at, length).await?;
+        Ok(suspects(data))
     }
 }
 
-fn suspects(first: &[u8], length: u16) -> Keys {
-    let Some(&b0) = first.first() else {
-        return Keys::all();
+/// The keys an item with `data` makes unreadable (module doc of `map`). None if its last byte
+/// is unwritten: its store was cut, never acknowledged, so the previous version is right.
+/// Otherwise it was damaged after it was written: the key its two key bytes name, either of
+/// them (one damaged byte is no code), or every key whose code bits both hold (damage that
+/// only set bits, in both), all of them if none fits.
+fn suspects(data: &[u8]) -> Keys {
+    let (b0, b1) = match *data {
+        [] | [.., 0xFF] => return Keys::NONE,
+        [b0] => (b0, b0),
+        [b0, b1, ..] => (b0, b1),
     };
-    let b1 = first.get(1).filter(|_| length >= 2);
-    if let (Some(&b1), Some(key)) = (b1, RecordKey::from_u8(b0)) {
-        if b1 == b0 {
-            return Keys::NONE.with(key);
-        }
-    }
-    let held = RecordKey::ALL
+    let fits = |key: &RecordKey| {
+        let code = map_code(*key);
+        code == b0 || code == b1 || code & b0 & b1 == code
+    };
+    match RecordKey::ALL
         .into_iter()
-        .filter(|k| *k as u8 & b0 == *k as u8)
-        .fold(Keys::NONE, Keys::with);
-    if held == Keys::NONE {
-        Keys::all()
-    } else {
-        held
+        .filter(fits)
+        .fold(Keys::NONE, Keys::with)
+    {
+        Keys::NONE => Keys::all(),
+        keys => keys,
     }
+}
+
+fn key_of(code: u8) -> Option<RecordKey> {
+    RecordKey::ALL.into_iter().find(|k| map_code(*k) == code)
 }
 
 /// An item header as read, before any check.

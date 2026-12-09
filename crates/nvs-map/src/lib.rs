@@ -6,6 +6,7 @@
 //! - [`find_nvs`]: the `nvs` partition from the partition table at 0x8000, by subtype.
 //! - [`RecordMap`]: a `sequential-storage` map of record envelopes (m1-config D2) with the
 //!   read-only latch of design D7.
+//! - [`BootScan`]: the first-boot rule (format upstream data, never Nova's map).
 //! - [`RamFlash`]: an in-RAM NOR flash with the target's geometry.
 //!
 //! `no_std`, no allocator, no `unsafe`: it builds and is tested on the host (L1).
@@ -13,11 +14,13 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 #![no_std]
 
+mod boot;
 mod map;
 mod partition;
 mod ram;
 
-pub use map::{holds_map_data, MapError, RecordMap, DATA_BUFFER_LEN, POISON};
+pub use boot::{BootContent, BootScan};
+pub use map::{map_code, MapError, RecordMap, DATA_BUFFER_LEN};
 pub use partition::{
     find_nvs, NvsLookupError, NvsPartition, PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET,
 };
