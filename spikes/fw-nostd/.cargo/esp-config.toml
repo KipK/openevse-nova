@@ -1,6 +1,3 @@
 # Keep user/runtime configuration values in this file.
 [env]
 ESP_LOG="info"
-# esp-hal defaults to v3.0 on esp32; first-generation OpenEVSE WiFi v1 boards carry v1.0 chips
-# (bench 2026-12-09). Errata support for < v3 is unverified: bench evidence only.
-ESP_HAL_CONFIG_MIN_CHIP_REVISION="100"

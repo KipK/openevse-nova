@@ -125,6 +125,7 @@ async fn main(spawner: Spawner) -> ! {
     // its interrupt is enabled there (esp-hal enables interrupts on the core that calls `into_async`).
     let core1_stack = CORE1_STACK.take();
     stack::paint_core1((&raw mut *core1_stack).cast::<u8>(), CORE1_STACK_BYTES);
+    #[cfg_attr(feature = "esp32s3", allow(unused_mut))]
     let (rapi_uart1, mut cpu_ctrl, intr1) = (
         peripherals.UART1,
         peripherals.CPU_CTRL,
@@ -133,6 +134,8 @@ async fn main(spawner: Spawner) -> ! {
     // Bench 2026-12-09: after an upstream OTA the APP CPU is clock-enabled and not stalled at
     // entry, so esp-hal reports `CoreAlreadyRunning` and esp-rtos panics. Park it first.
     // SAFETY: nothing of ours runs on the APP CPU yet; `start_second_core` restarts it.
+    // Classic chip only: on esp32s3 under esp-emu core 1 then never runs (L2 smoke, e0177b1).
+    #[cfg(feature = "esp32")]
     unsafe {
         esp_hal::system::CpuControl::new(cpu_ctrl.reborrow())
             .park_core(esp_hal::system::Cpu::AppCpu);
@@ -198,7 +201,11 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(tls::tls_task(sta_stack, trng).expect("tls task"));
     // Bench 2026-12-09: the default multi-core strategy refuses every write while core 1 runs
     // (`OtherCoreRunning`, OTA confirm failed on hardware). Spike only: park core 1 per write.
+    #[cfg(feature = "esp32")]
     let flash = esp_storage::FlashStorage::new(peripherals.FLASH).multicore_auto_park();
+    // esp32s3 is only run under esp-emu, where a parked core 1 never runs again (L2 smoke).
+    #[cfg(feature = "esp32s3")]
+    let flash = esp_storage::FlashStorage::new(peripherals.FLASH);
     spawner.spawn(ota::ota_task(flash).expect("ota task"));
     spawner.spawn(heap::heap_task().expect("heap task"));
 

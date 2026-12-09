@@ -10,6 +10,10 @@ cd "$(dirname "$0")"
 features=$chip
 if [ "$tls" = tls ]; then features="$features,tls"; fi
 target=xtensa-$chip-none-elf
+# esp-hal defaults to v3.0 on esp32; first-generation OpenEVSE WiFi v1 boards carry v1.0 chips
+# (bench 2026-12-09). esp32 only: on esp32s3 "100" would mean v1.0 and refuse the v0.x chips.
+# Errata support for esp32 < v3 is unverified: bench evidence only.
+if [ "$chip" = esp32 ]; then export ESP_HAL_CONFIG_MIN_CHIP_REVISION=100; fi
 cargo build --release --no-default-features --features "$features" --target "$target" "$@"
 part=../../partitions/min_spiffs.csv
 elf=${CARGO_TARGET_DIR:-target}/$target/release/fw-nostd
