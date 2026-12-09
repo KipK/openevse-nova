@@ -7,7 +7,10 @@ Nova firmware for the classic ESP32 (`openevse_wifi_v1`, default) and the ESP32-
 
 Status (task group 1): a skeleton that boots, logs, starts both cores, runs the RAPI UART on core 1
 (read-only `$GV`/`$GS`/`$GG` poll, to be replaced by the `Charger` in group 3) and brings up the Wi-Fi
-station. No MQTT, TLS, OTA, status page or build-time credentials. Only the esp32s3 `test` image joins esp-emu's
+station. Before core 1 starts it reads the partition table, classifies `nvs` (formats only blank or upstream
+ESP-IDF data), loads the records through the `nvs-map` crate on `ParkedFlash` (design D7, task 2.3) and logs the
+configuration state; the `config` task that writes comes with task 2.4. No MQTT, TLS, OTA, status page or
+build-time credentials. Only the esp32s3 `test` image joins esp-emu's
 public fixture access point (`myssid`/`mypassword`, until the `nvs` fixture of task 2.5 replaces it); every other
 image, bench esp32 `test` images included, starts the radio without credentials.
 

@@ -1,0 +1,133 @@
+//! An in-RAM NOR flash with the target's geometry ([`FLASH_WORD`], [`FLASH_SECTOR`]): the
+//! backing store of `tools/nova-nvs` images and of the L1 tests. NOR semantics: a write only
+//! clears bits, an erase sets a whole sector to `0xFF`.
+
+use embedded_storage_async::nor_flash::{
+    ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
+};
+
+use crate::{FLASH_SECTOR, FLASH_WORD};
+
+/// Calls that reached the flash (the L1 "refused without any flash call" checks).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FlashStats {
+    pub reads: u32,
+    pub writes: u32,
+    pub erases: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RamFlashError {
+    NotAligned,
+    OutOfBounds,
+    /// [`RamFlash::fail_writes`] is set.
+    Injected,
+}
+
+impl NorFlashError for RamFlashError {
+    fn kind(&self) -> NorFlashErrorKind {
+        match self {
+            RamFlashError::NotAligned => NorFlashErrorKind::NotAligned,
+            RamFlashError::OutOfBounds => NorFlashErrorKind::OutOfBounds,
+            RamFlashError::Injected => NorFlashErrorKind::Other,
+        }
+    }
+}
+
+/// Flash addresses start at 0: give the map the range `0..len`.
+pub struct RamFlash<B> {
+    bytes: B,
+    stats: FlashStats,
+    /// When set, every write and erase fails with [`RamFlashError::Injected`] and changes
+    /// nothing (a flash I/O error).
+    pub fail_writes: bool,
+}
+
+impl<B: AsRef<[u8]> + AsMut<[u8]>> RamFlash<B> {
+    /// `bytes` is the whole flash, e.g. `[0xFF; N]` for an erased partition.
+    pub fn new(bytes: B) -> Self {
+        RamFlash {
+            bytes,
+            stats: FlashStats::default(),
+            fail_writes: false,
+        }
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        self.bytes.as_ref()
+    }
+
+    /// Direct access, bypassing NOR rules and the counters (to damage a map in tests).
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        self.bytes.as_mut()
+    }
+
+    pub fn into_inner(self) -> B {
+        self.bytes
+    }
+
+    pub fn stats(&self) -> FlashStats {
+        self.stats
+    }
+
+    fn span(&mut self, offset: u32, len: usize, align: usize) -> Result<&mut [u8], RamFlashError> {
+        let start = usize::try_from(offset).map_err(|_| RamFlashError::OutOfBounds)?;
+        if !start.is_multiple_of(align) || !len.is_multiple_of(align) {
+            return Err(RamFlashError::NotAligned);
+        }
+        let end = start.checked_add(len).ok_or(RamFlashError::OutOfBounds)?;
+        self.bytes
+            .as_mut()
+            .get_mut(start..end)
+            .ok_or(RamFlashError::OutOfBounds)
+    }
+}
+
+impl<B> ErrorType for RamFlash<B> {
+    type Error = RamFlashError;
+}
+
+impl<B: AsRef<[u8]> + AsMut<[u8]>> ReadNorFlash for RamFlash<B> {
+    const READ_SIZE: usize = FLASH_WORD;
+
+    async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
+        self.stats.reads += 1;
+        bytes.copy_from_slice(self.span(offset, bytes.len(), FLASH_WORD)?);
+        Ok(())
+    }
+
+    fn capacity(&self) -> usize {
+        self.bytes.as_ref().len()
+    }
+}
+
+impl<B: AsRef<[u8]> + AsMut<[u8]>> NorFlash for RamFlash<B> {
+    const WRITE_SIZE: usize = FLASH_WORD;
+    const ERASE_SIZE: usize = FLASH_SECTOR;
+
+    async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
+        self.stats.writes += 1;
+        let fail = self.fail_writes;
+        let target = self.span(offset, bytes.len(), FLASH_WORD)?;
+        if fail {
+            return Err(RamFlashError::Injected);
+        }
+        for (t, b) in target.iter_mut().zip(bytes) {
+            *t &= *b;
+        }
+        Ok(())
+    }
+
+    async fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
+        self.stats.erases += 1;
+        let fail = self.fail_writes;
+        let len = to.checked_sub(from).ok_or(RamFlashError::OutOfBounds)?;
+        let len = usize::try_from(len).map_err(|_| RamFlashError::OutOfBounds)?;
+        let target = self.span(from, len, FLASH_SECTOR)?;
+        if fail {
+            return Err(RamFlashError::Injected);
+        }
+        target.fill(0xFF);
+        Ok(())
+    }
+}

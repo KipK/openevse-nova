@@ -1,0 +1,188 @@
+//! `ParkedFlash`: the one `FlashStorage`, behind the async NOR flash interface the record map
+//! needs, with the parking rules of design D7 (safety review 0.2: sound).
+//!
+//! For each write or erase call:
+//! 1. at least [`SPACING`] after the previous operation ended;
+//! 2. `CORE1_WAKE` is raised and the call waits up to [`TURN_WAIT`] for `CORE1_ALIVE` to move
+//!    (one completed control turn); after that it goes on, a hung core 1 is the watchdog's job;
+//! 3. the data is copied into a static word-aligned [`CHUNK`]-byte buffer, so esp-storage never
+//!    uses its 4 KiB stack copy; a larger write is split into chunks, each with its own turn
+//!    wait and park (the spacing is per call); an erase is split per sector the same way;
+//! 4. the esp-storage call, with `multicore_auto_park()`, runs inside `critical_section::with`
+//!    on core 0 with **nothing else in that closure**: no log, allocation, channel or `Signal`
+//!    (core 1 may be parked holding an esp-sync lock; anything else risks a deadlock).
+//!
+//! Reads are not parked by esp-storage; this wrapper parks core 1 around each read itself, in
+//! the same critical section, without the spacing or the turn wait, in chunks of at most
+//! [`CHUNK`] bytes so each park stays short.
+//!
+//! Used only by the `config` task on core 0, after core 1 started (the boot reads and the
+//! first-boot format use the raw `FlashStorage` before that, design D2). A call must run to
+//! completion (the record map's rule).
+
+use core::sync::atomic::Ordering;
+
+use embassy_time::{Duration, Instant, Timer};
+use embedded_storage_async::nor_flash::{
+    ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
+};
+use esp_hal::peripherals::CPU_CTRL;
+use esp_hal::system::{Cpu, CpuControl, is_running};
+use esp_storage::{FlashStorage, FlashStorageError};
+use static_cell::ConstStaticCell;
+
+use crate::shared::{CORE1_ALIVE, CORE1_WAKE};
+
+/// Minimum time between the end of one write or erase call and the start of the next.
+pub const SPACING: Duration = Duration::from_millis(20);
+/// Longest wait for a control turn before an operation.
+pub const TURN_WAIT: Duration = Duration::from_millis(100);
+const TURN_POLL: Duration = Duration::from_millis(1);
+/// Largest piece of a write or read done under one park.
+pub const CHUNK: usize = 1024;
+const SECTOR: u32 = FlashStorage::SECTOR_SIZE;
+
+// The record map's layout depends on the flash geometry; `tools/nova-nvs` builds images with
+// `nvs_map::RamFlash`, which must match this flash.
+const _: () = assert!(FlashStorage::WORD_SIZE as usize == nvs_map::FLASH_WORD);
+const _: () = assert!(FlashStorage::READ_SIZE == nvs_map::FLASH_WORD);
+const _: () = assert!(SECTOR as usize == nvs_map::FLASH_SECTOR);
+
+#[repr(C, align(4))]
+pub struct Chunk([u8; CHUNK]);
+
+static CHUNK_BUF: ConstStaticCell<Chunk> = ConstStaticCell::new(Chunk([0; CHUNK]));
+
+pub struct ParkedFlash {
+    flash: FlashStorage<'static>,
+    buf: &'static mut Chunk,
+    last_op_end: Option<Instant>,
+}
+
+/// esp-storage's error, as a NOR flash error.
+#[derive(Clone, Copy, Debug)]
+pub struct FlashError(pub FlashStorageError);
+
+impl NorFlashError for FlashError {
+    fn kind(&self) -> NorFlashErrorKind {
+        match self.0 {
+            FlashStorageError::NotAligned => NorFlashErrorKind::NotAligned,
+            FlashStorageError::OutOfBounds => NorFlashErrorKind::OutOfBounds,
+            _ => NorFlashErrorKind::Other,
+        }
+    }
+}
+
+impl ParkedFlash {
+    /// Takes the one `FlashStorage` (switched to auto-park here, so no caller can forget it).
+    /// Panics if called twice (the static buffer): there is one flash owner.
+    pub fn new(flash: FlashStorage<'static>) -> Self {
+        ParkedFlash {
+            flash: flash.multicore_auto_park(),
+            buf: CHUNK_BUF.take(),
+            last_op_end: None,
+        }
+    }
+
+    /// Step 1 of D7: the spacing since the previous write or erase.
+    async fn space(&self) {
+        if let Some(end) = self.last_op_end {
+            Timer::at(end + SPACING).await;
+        }
+    }
+}
+
+/// Step 2 of D7: let core 1 complete a turn, or give up after [`TURN_WAIT`].
+async fn core1_turn() {
+    let seen = CORE1_ALIVE.load(Ordering::Acquire);
+    CORE1_WAKE.signal(());
+    let deadline = Instant::now() + TURN_WAIT;
+    while CORE1_ALIVE.load(Ordering::Acquire) == seen && Instant::now() < deadline {
+        Timer::after(TURN_POLL).await;
+    }
+}
+
+fn piece_offset(offset: u32, index: usize) -> Result<u32, FlashError> {
+    u32::try_from(index * CHUNK)
+        .ok()
+        .and_then(|d| offset.checked_add(d))
+        .ok_or(FlashError(FlashStorageError::OutOfBounds))
+}
+
+impl ErrorType for ParkedFlash {
+    type Error = FlashError;
+}
+
+impl ReadNorFlash for ParkedFlash {
+    const READ_SIZE: usize = FlashStorage::READ_SIZE;
+
+    async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
+        for (i, piece) in bytes.chunks_mut(CHUNK).enumerate() {
+            let at = piece_offset(offset, i)?;
+            let (flash, buf) = (&mut self.flash, &mut self.buf.0[..piece.len()]);
+            // SAFETY: only the stall bits of core 1 are touched, as esp-storage does for writes.
+            let mut cpu = CpuControl::new(unsafe { CPU_CTRL::steal() });
+            critical_section::with(|_| {
+                // SAFETY: core 0 runs this (module doc) and parks core 1 only, inside the global
+                // critical section, so core 1 holds no critical section while parked (D7), and
+                // it is unparked before the closure returns on every path.
+                let parked = is_running(Cpu::AppCpu);
+                if parked {
+                    unsafe { cpu.park_core(Cpu::AppCpu) };
+                }
+                let res = flash.read_nor(at, buf);
+                if parked {
+                    cpu.unpark_core(Cpu::AppCpu);
+                }
+                res
+            })
+            .map_err(FlashError)?;
+            piece.copy_from_slice(buf);
+        }
+        Ok(())
+    }
+
+    fn capacity(&self) -> usize {
+        self.flash.capacity()
+    }
+}
+
+impl NorFlash for ParkedFlash {
+    const WRITE_SIZE: usize = FlashStorage::WRITE_SIZE;
+    const ERASE_SIZE: usize = FlashStorage::ERASE_SIZE;
+
+    async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
+        self.space().await;
+        let mut res = Ok(());
+        for (i, piece) in bytes.chunks(CHUNK).enumerate() {
+            let at = piece_offset(offset, i)?;
+            core1_turn().await;
+            let buf = &mut self.buf.0[..piece.len()];
+            buf.copy_from_slice(piece);
+            let (flash, data) = (&mut self.flash, &*buf);
+            res = critical_section::with(|_| flash.write_nor(at, data));
+            if res.is_err() {
+                break;
+            }
+        }
+        self.last_op_end = Some(Instant::now());
+        res.map_err(FlashError)
+    }
+
+    async fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
+        if to < from {
+            return Err(FlashError(FlashStorageError::OutOfBounds));
+        }
+        self.space().await;
+        let (mut at, mut res) = (from, Ok(()));
+        while at < to && res.is_ok() {
+            let end = at.saturating_add(SECTOR).min(to);
+            core1_turn().await;
+            let flash = &mut self.flash;
+            res = critical_section::with(|_| flash.erase(at, end));
+            at = end;
+        }
+        self.last_op_end = Some(Instant::now());
+        res.map_err(FlashError)
+    }
+}

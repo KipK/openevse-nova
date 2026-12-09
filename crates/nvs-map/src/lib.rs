@@ -1,0 +1,31 @@
+//! Nova's configuration records in the `nvs` partition (change `m1-firmware-integration`,
+//! design D7, D8; spec `config-storage`). Shared by the firmware, which runs it on its parked
+//! flash, and the host tool `tools/nova-nvs`, which runs it on [`RamFlash`] to build partition
+//! images, so both write the same format.
+//!
+//! - [`find_nvs`]: the `nvs` partition from the partition table at 0x8000, by subtype.
+//! - [`RecordMap`]: a `sequential-storage` map of record envelopes (m1-config D2) with the
+//!   read-only latch of design D7.
+//! - [`RamFlash`]: an in-RAM NOR flash with the target's geometry.
+//!
+//! `no_std`, no allocator, no `unsafe`: it builds and is tested on the host (L1).
+// Cargo `[lints]` do not reach doctests (design D13).
+#![doc(test(attr(forbid(unsafe_code))))]
+#![no_std]
+
+mod map;
+mod partition;
+mod ram;
+
+pub use map::{MapError, RecordMap, DATA_BUFFER_LEN};
+pub use partition::{
+    find_nvs, NvsLookupError, NvsPartition, PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET,
+};
+pub use ram::{FlashStats, RamFlash, RamFlashError};
+pub use sequential_storage::map::MapConfigError;
+
+/// Word size of the target flash (esp-storage `FlashStorage`: read and write unit). The map's
+/// layout depends on it, so [`RamFlash`] and the firmware's flash wrapper use this value.
+pub const FLASH_WORD: usize = 4;
+/// Erase unit of the target flash, one map page.
+pub const FLASH_SECTOR: usize = 4096;

@@ -32,12 +32,12 @@ default = ["esp32"]
 esp32 = [
   "esp-hal/esp32", "esp-rtos/esp32", "esp-radio/esp32", "esp-alloc/esp32",
   "esp-bootloader-esp-idf/esp32", "esp-backtrace/esp32", "esp-println/esp32",
-  "esp-println/no-op",
+  "esp-storage/esp32", "esp-println/no-op",
 ]
 esp32s3 = [
   "esp-hal/esp32s3", "esp-rtos/esp32s3", "esp-radio/esp32s3", "esp-alloc/esp32s3",
   "esp-bootloader-esp-idf/esp32s3", "esp-backtrace/esp32s3", "esp-println/esp32s3",
-  "esp-println/auto",
+  "esp-storage/esp32s3", "esp-println/auto",
 ]
 # Test hooks (design D13): never in a release image (build.rs, default-deny).
 test-hooks = []
@@ -72,6 +72,17 @@ critical-section = "=1.2.0"
 static_cell = "=2.1.1"
 heapless = "=0.9.4"
 rapi = { path = "../../crates/rapi" }
+# The one flash owner (design D7). Already in the tree through esp-bootloader-esp-idf (same
+# version); named here for `FlashStorage`. Its default `critical-section` feature runs every ROM
+# flash call with interrupts off.
+esp-storage = "=0.10.0"
+# The async NOR flash traits `ParkedFlash` implements for the record map; already in the tree.
+embedded-storage-async = "=0.4.2"
+# Records, the first-boot classifier and the `ConfigManager` (m1-config); no_std, no alloc.
+config = { path = "../../crates/config" }
+# The record map shared with `tools/nova-nvs` (sequential-storage 8.0.2, MIT OR Apache-2.0,
+# no_std, no alloc): design D8.
+nvs-map = { path = "../../crates/nvs-map" }
 
 [profile.dev]
 opt-level = "s"

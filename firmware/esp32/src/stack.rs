@@ -24,6 +24,12 @@ fn bounds() -> (usize, usize) {
 }
 
 /// Paint the unused part of the stack. Call once, early in `main`.
+///
+/// Never inlined: `marker` must sit in this function's own frame, the deepest one. Inlined into
+/// `main`'s poll function, it sits wherever that frame puts it, and once the frame is larger than
+/// `MARGIN` (task 2.3's boot reads made it so) the painting overwrote live locals of `main`: the
+/// image hung before its first log line.
+#[inline(never)]
 pub fn paint() {
     let (limit, top) = bounds();
     let marker = 0u8;

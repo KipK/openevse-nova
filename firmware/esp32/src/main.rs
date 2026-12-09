@@ -12,11 +12,14 @@ mod board;
 // `emu-console-uart0` is classic ESP32 only (build.rs).
 #[cfg(feature = "emu-console-uart0")]
 mod console;
+mod flash;
 mod heap;
 mod logger;
 mod net;
 mod rapi_link;
+mod shared;
 mod stack;
+mod storage;
 mod wifi;
 
 use core::sync::atomic::Ordering;
@@ -116,6 +119,11 @@ async fn main(spawner: Spawner) -> ! {
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
     heap::log("rtos-started");
+
+    // Configuration storage before core 1 starts (design D2): the first-boot format and the boot
+    // reads need no parking. The `config` task (task 2.4) takes it over.
+    let _storage = storage::boot(peripherals.FLASH, storage::device_id()).await;
+    heap::log("storage-loaded");
 
     // Dual-core layout (design D2): the RAPI link runs on core 1 with its own executor so a
     // Wi-Fi reconnect on core 0 cannot delay it. The UART is created on core 1 so its interrupt is
