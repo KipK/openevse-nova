@@ -7,7 +7,7 @@ Defines how the Nova firmware image runs the charging core next to the network s
 ## ADDED Requirements
 
 ### Requirement: Control is isolated from network load
-The RAPI link and the charging core SHALL run on a processor core of their own, and SHALL never wait on network I/O, on configuration storage, or on a lock that another task holds across a suspension point. HTTP, WebSocket, Wi-Fi, DHCP, mDNS, SNTP, PIN hashing and storage SHALL run on the other core.
+The RAPI link and the charging core SHALL run on a processor core of their own (a thread of their own in the single-core layout below), and SHALL never wait on network I/O, on configuration storage, or on a lock that another task holds across a suspension point. HTTP, WebSocket, Wi-Fi, DHCP, mDNS, SNTP, PIN hashing and storage SHALL run on the other core (the same core, at lower or equal priority, in the single-core layout).
 
 #### Scenario: HTTP flood during a charge
 - **WHEN** a charge runs and clients send 20 HTTP requests per second plus 3 WebSocket sessions for 5 minutes
@@ -16,6 +16,17 @@ The RAPI link and the charging core SHALL run on a processor core of their own, 
 #### Scenario: Station reconnect during a charge
 - **WHEN** the Wi-Fi station loses its access point and reconnects during a charge
 - **THEN** the worst gap between two consecutive RAPI frames stays below the link reply timeout and the charge continues
+
+### Requirement: Core layout follows the chip revision
+The firmware SHALL choose its core layout at boot from the chip revision and log it. On ESP32 chips older than revision v3.0 (errata CPU-3.10: concurrent reads by the two CPUs can return wrong data) it SHALL NOT start the second core, and the RAPI link and the charging core SHALL run on the one core in a thread of their own at the highest scheduler priority, under the waiting rules of the isolation requirement.
+
+#### Scenario: Dual-core layout on a chip without the errata
+- **WHEN** the firmware boots on an ESP32 of revision v3.0 or later, or on an ESP32-S3
+- **THEN** it starts the second core, runs the RAPI link and the charging core there, and logs the dual-core layout
+
+#### Scenario: Single-core layout on a chip with the errata
+- **WHEN** the firmware boots on an ESP32 of revision v0.0, v1.0 or v1.1
+- **THEN** the second core is never started, the RAPI link and the charging core run on the first core in a thread at the highest scheduler priority, the single-core layout is logged, and the HTTP flood and station reconnect scenarios hold as in the dual-core layout
 
 ### Requirement: A command answer never outlives its application
 A user command SHALL be answered from the charging core's reply when it arrives within 1000 ms, as soon as it arrives. If it does not, the command SHALL be answered 504 `outcome_unknown` and SHALL never be applied afterwards. A full command channel or no free reply slot SHALL be answered 503 `busy` without queuing.
@@ -81,7 +92,7 @@ A restart requested through the API or by a completed factory reset SHALL wait, 
 - **THEN** the unit restarts once the configuration layer has seen the state as of the request, without waiting out the 2000 ms bound
 
 ### Requirement: The running image is marked valid after a healthy start
-The firmware SHALL boot under the bootloader already on the unit and SHALL mark its own image valid once both cores have made progress, the configuration has loaded with no unreadable record from a healthy or freshly formatted storage, no storage corruption has been found since, and the HTTP server listens, for 30 s. An image that never reaches that point SHALL NOT mark itself valid.
+The firmware SHALL boot under the bootloader already on the unit and SHALL mark its own image valid once the charging core and the network tasks have made progress, the configuration has loaded with no unreadable record from a healthy or freshly formatted storage, no storage corruption has been found since, and the HTTP server listens, for 30 s. An image that never reaches that point SHALL NOT mark itself valid.
 
 #### Scenario: First start after an OTA switch
 - **WHEN** the unit boots Nova from an OTA slot marked pending verification
