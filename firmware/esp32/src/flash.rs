@@ -12,6 +12,18 @@
 //!    on core 0 with **nothing else in that closure**: no log, allocation, channel or `Signal`
 //!    (core 1 may be parked holding an esp-sync lock; anything else risks a deadlock).
 //!
+//! The order in step 4 is load-bearing. esp-storage 0.10.0 parks core 1 in
+//! `MultiCoreStrategy::pre_write` (`src/common.rs`, called by `with` around every sector write
+//! and erase) at whatever instruction core 1 is on, *before* it takes its own lock. Called
+//! alone (design D7 alternative A0), core 1 can be parked holding the global critical section
+//! and a core-0 interrupt then spins on it forever: on the bench (2026-12-09, design "Owner
+//! answers") the spike `spikes/fw-nostd` with `multicore_auto_park()` alone froze the whole
+//! chip during a 2 MB OTA (no ARP, power cycle needed). Taking the critical section on core 0
+//! first means core 1 is never parked inside one, and core 0 takes no interrupt until core 1
+//! runs again. Every esp-storage call below is therefore made only from inside
+//! `critical_section::with`, after the spacing and the turn wait, and only on core 0
+//! ([`on_core0`]: from core 1, esp-storage would park core 0 instead).
+//!
 //! Reads are not parked by esp-storage; this wrapper parks core 1 around each read itself, in
 //! the same critical section, without the spacing or the turn wait, in chunks of at most
 //! [`CHUNK`] bytes so each park stays short.
@@ -102,6 +114,15 @@ async fn core1_turn() {
     }
 }
 
+/// Refuse to touch the flash from core 1 (step 4 holds only on core 0).
+fn on_core0() -> Result<(), FlashError> {
+    if Cpu::current() == Cpu::ProCpu {
+        Ok(())
+    } else {
+        Err(FlashError(FlashStorageError::NotSupported))
+    }
+}
+
 fn piece_offset(offset: u32, index: usize) -> Result<u32, FlashError> {
     u32::try_from(index * CHUNK)
         .ok()
@@ -117,6 +138,7 @@ impl ReadNorFlash for ParkedFlash {
     const READ_SIZE: usize = FlashStorage::READ_SIZE;
 
     async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
+        on_core0()?;
         for (i, piece) in bytes.chunks_mut(CHUNK).enumerate() {
             let at = piece_offset(offset, i)?;
             let (flash, buf) = (&mut self.flash, &mut self.buf.0[..piece.len()]);
@@ -152,6 +174,7 @@ impl NorFlash for ParkedFlash {
     const ERASE_SIZE: usize = FlashStorage::ERASE_SIZE;
 
     async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
+        on_core0()?;
         self.space().await;
         let mut res = Ok(());
         for (i, piece) in bytes.chunks(CHUNK).enumerate() {
@@ -160,6 +183,7 @@ impl NorFlash for ParkedFlash {
             let buf = &mut self.buf.0[..piece.len()];
             buf.copy_from_slice(piece);
             let (flash, data) = (&mut self.flash, &*buf);
+            // Step 4: esp-storage parks core 1 inside this closure (module doc, bench hang).
             res = critical_section::with(|_| flash.write_nor(at, data));
             if res.is_err() {
                 break;
@@ -173,12 +197,14 @@ impl NorFlash for ParkedFlash {
         if to < from {
             return Err(FlashError(FlashStorageError::OutOfBounds));
         }
+        on_core0()?;
         self.space().await;
         let (mut at, mut res) = (from, Ok(()));
         while at < to && res.is_ok() {
             let end = at.saturating_add(SECTOR).min(to);
             core1_turn().await;
             let flash = &mut self.flash;
+            // Step 4: esp-storage parks core 1 inside this closure (module doc, bench hang).
             res = critical_section::with(|_| flash.erase(at, end));
             at = end;
         }
