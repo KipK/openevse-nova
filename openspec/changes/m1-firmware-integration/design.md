@@ -326,7 +326,7 @@ Stays L3: classic ESP32 boot and every RAM figure, AP join with its password, wa
     - No controller was connected, so RAPI only timed out and RAPI latency under load is not measured here.
   - Still open:
     - `fw-std` under the 4 MB upstream bootloader (ESP-IDF 4.4.7);
-    - the Wi-Fi loss test on `fw-std`.
+    - the Wi-Fi loss test on `fw-std`. Skipped, owner decision 2026-12-09. Under the D6 rule, `fw-std` is chosen only if `fw-nostd` misses a pass bar, so its result cannot change the decision. If `fw-std` is chosen, the M1 soak runs this test on the real firmware.
 - **Q2:** OK, OTA goes in a separate change.
 - **Q3:** TLS must stay possible on 4 MB, as upstream does today. The measured app images with TLS are `fw-nostd` 1,317,584 B and `fw-std` 1,240,480 B, both under the 1.4 MB bar.
 - **Factory reset on a disabled controller:** accepted. A faulted controller is still refused.
