@@ -1,3 +1,7 @@
 # Keep user/runtime configuration values in this file.
 [env]
 ESP_LOG="info"
+# Core-0 stack of at least 32 KB, checked by the linker (task 1.6, bench 2026-12-09): with a 52 KB
+# main heap only 19 KB were left and `OtaUpdater::new` hit the stack guard on hardware (measured
+# high-water 19,296 B). A later static or heap growth that eats the stack now fails the link.
+ESP_HAL_CONFIG_ENSURE_MAIN_STACK_MINIMUM="32768"

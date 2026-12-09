@@ -18,14 +18,14 @@ Agent routing: `esp-firmware-dev` for groups 1, 4, 5.1, 5.2 and 8.7 (1.7 include
 - [x] 1.4 Fix the spike's no-TLS build (`spikes/fw-nostd/src/http.rs` uses `tls::stats` without `cfg`); done by 801180a: esp32 notls 932,192 B, tls 1,317,456 B (5db75f5), for the m0-foundations D6 record [L1]
 - [x] 1.5 (two clean builds of d17fe34 in different target directories: identical `0.0.0+d17fe34`, `BUILD_UNIX_S` 1796790174 and a bit-identical app image, with the version also in the app descriptor and no home path in the image; `SOURCE_DATE_EPOCH=100` clamps `BUILD_UNIX_S` to 1767225600) `build.rs`: `NOVA_VERSION` (crate version + git hash) and `BUILD_UNIX_S` from `SOURCE_DATE_EPOCH` or the commit time, never below 1767225600; verify two builds of one commit embed the same values [L1]
 
-- [ ] 1.6 Port the bench fixes of 2026-12-09 (4 MB board, ESP32 v1.0; `spikes/fw-nostd` commit "bench fixes") to `firmware/esp32`:
+- [ ] 1.6 (L1 part done, L3 pending: parked APP CPU at the top of `main` on esp32, `ESP_HAL_CONFIG_MIN_CHIP_REVISION=100` by `build.sh` on esp32 only (image header 3.00 to 1.00), linker-checked 32 KB core-0 stack (86,784 B now), `OtherCoreRunning` shown unreachable in D7, errata finding and budgets in D14, owner steps in `firmware/esp32/README.md` "L3: first boot"; the run-time write read-back waits for task 2.4; not ticked until the owner has booted the image on the 4 MB board) Port the bench fixes of 2026-12-09 (4 MB board, ESP32 v1.0; `spikes/fw-nostd` commit "bench fixes") to `firmware/esp32`:
   - park the APP CPU before `esp_rtos::start_second_core`, otherwise esp-hal returns `CoreAlreadyRunning` after an OTA;
   - set `ESP_HAL_CONFIG_MIN_CHIP_REVISION="100"` (first-generation WiFi v1 boards carry v1.0 chips), with the errata support for chips older than v3 to be confirmed;
   - reserve a core-0 stack of at least 32 KB. With the 52 KB main heap only 19 KB was left, and `OtaUpdater::new` on hardware hit the guard; the measured high-water is 19,296 B;
   - check that the D7 `ParkedFlash` never reaches esp-storage's default `OtherCoreRunning` refusal.
 
   Verify by booting the test image on the 4 MB board by OTA (core 1 runs RAPI, one write is stored and read back) and by updating the size and stack budgets in D14. [L1, L3]
-- [ ] 1.7 Lower the size gate of `firmware/esp32/build.sh` to 1,074,560 B for every image kind (design D14 budget rule, owner Q3: 400,000 B of the 1,474,560 B bound kept for TLS; images with TLS, from M6, are gated at 1,474,560 B) and update the `AGENTS.md` command table; verify spec "Oversized image" with a lowered bound and that the CI job still passes [L1]
+- [x] 1.7 (gate 1,074,560 B in `build.sh`, AGENTS.md and the firmware workflow name updated; `check-guard.sh` refuses `NOVA_SIZE_GATE=500000`, and a gate one byte below the 669,264 B release esp32 image fails with the size reported; the CI build runs with the default gate, 405,296 B of headroom; no TLS image kind exists yet, the M6 one keeps 1,474,560 B) Lower the size gate of `firmware/esp32/build.sh` to 1,074,560 B for every image kind (design D14 budget rule, owner Q3: 400,000 B of the 1,474,560 B bound kept for TLS; images with TLS, from M6, are gated at 1,474,560 B) and update the `AGENTS.md` command table; verify spec "Oversized image" with a lowered bound and that the CI job still passes [L1]
 
 ## 2. Configuration storage
 

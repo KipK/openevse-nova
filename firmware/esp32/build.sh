@@ -7,8 +7,9 @@
 # Needs:  source ~/.cargo/env && . ~/export-esp.sh
 # Output: dist/nova-<kind>-<chip>.bin (app image) and .merged.bin (bootloader + partition table
 #         [+ nvs image] + app, for esp-emu), plus the size report. Fails when the app image is larger
-#         than 1,474,560 B (75 % of the 1,966,080 B OTA slot, spec firmware-runtime); NOVA_SIZE_GATE
-#         lowers it for the "Oversized image" check.
+#         than 1,074,560 B (no TLS: the 1,474,560 B bound, 75 % of the 1,966,080 B OTA slot, minus the
+#         400,000 B kept for TLS; spec firmware-runtime); NOVA_SIZE_GATE lowers it for the
+#         "Oversized image" check.
 # NOVA_LINT=1 runs `cargo clippy -D warnings` for the same kind and chip instead of building images.
 # Only this script sets NOVA_IMAGE; build.rs refuses every other combination (design D13).
 # Reproducible: SOURCE_DATE_EPOCH defaults to the commit time, and build-machine paths are remapped.
@@ -33,7 +34,10 @@ case "$kind" in
   *) echo "unknown image kind: $kind" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")"
-gate=${NOVA_SIZE_GATE:-1474560}
+# Design D14 budget rule (owner Q3): every image kind is gated at 1,074,560 B, i.e. 1,474,560 B minus the
+# 400,000 B kept free for TLS. There is no TLS image kind yet; the M6 one is gated at 1,474,560 B, for
+# that kind only.
+gate=${NOVA_SIZE_GATE:-1074560}
 target=xtensa-$chip-none-elf
 part=../../partitions/min_spiffs.csv
 
@@ -59,6 +63,12 @@ export RUSTFLAGS="-C link-arg=-nostartfiles \
  --remap-path-prefix=$cargo_home/registry/src=/cargo-registry \
  --remap-path-prefix=$root=/nova \
  --remap-path-prefix=$tdir=/target"
+
+# esp-hal defaults to a minimum chip revision of v3.0 on esp32 and espflash writes it into the image
+# header, so the bootloader of a first-generation OpenEVSE WiFi v1 board (ESP32 v1.0) refuses the image
+# ("Image requires chip rev", bench 2026-12-09, task 1.6). esp32 only: on esp32s3 "100" would mean v1.0
+# and refuse the v0.x chips of esp-emu. Errata support for esp32 < v3: design D14.
+if [ "$chip" = esp32 ]; then export ESP_HAL_CONFIG_MIN_CHIP_REVISION=100; fi
 
 export NOVA_IMAGE=$kind
 if [ "${NOVA_LINT:-}" = 1 ]; then
