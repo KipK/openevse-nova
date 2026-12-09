@@ -187,11 +187,16 @@ fn warning_names(w: &Warnings, clock_jumped: bool) -> Vec<&'static str, WARNING_
     out
 }
 
+/// How often core 1 publishes a [`Snapshot`] (design D1).
+pub const PUBLISH_PERIOD_MS: u64 = 500;
+/// A snapshot older than this when served is not shown as current: core 1 has stalled or
+/// stopped publishing, so everything reads as stale and the status as unknown.
+pub const SNAPSHOT_MAX_AGE_MS: u64 = 2 * PUBLISH_PERIOD_MS;
+
 /// What core 1 publishes for the GET handlers on core 0 (design D1): the charger's state, the
 /// time it was read at and the installer maximum in force, all from one [`Snapshot::read`]. The
-/// document's ages and countdowns are relative to `read_at_ms`, the same instant that decided
-/// every `stale` flag, so they cannot disagree; a snapshot served a moment later shows the
-/// state as of its reading.
+/// `stale` flags are those of `read_at_ms`; `state_doc` ages every reading and countdown to the
+/// time it is served, so a snapshot that core 1 stopped refreshing cannot look fresh.
 #[derive(Debug, Clone, Copy)]
 pub struct Snapshot {
     pub state: ChargerState,
@@ -211,13 +216,27 @@ impl Snapshot {
     }
 }
 
-/// The state document of a published snapshot.
-pub fn state_doc(snapshot: &Snapshot, ctx: &StateContext) -> StateDoc {
+fn outdated<T>(v: Option<Value<T>>) -> Option<Value<T>> {
+    v.map(|v| Value { stale: true, ..v })
+}
+
+/// The state document of a published snapshot, served at `now_ms`. Ages and `resume_in_ms` run
+/// from `now_ms`. When the snapshot is more than [`SNAPSHOT_MAX_AGE_MS`] old, every measurement
+/// is `stale: true` and the status is `unknown`: the same answer as a link that is down.
+pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateDoc {
     let Snapshot {
-        state: s,
-        read_at_ms: now_ms,
+        state: mut s,
+        read_at_ms,
         installer_max_ma,
     } = *snapshot;
+    if now_ms.saturating_sub(read_at_ms) > SNAPSHOT_MAX_AGE_MS {
+        s.status = ChargeStatus::Unknown;
+        s.measured_current_ma = outdated(s.measured_current_ma);
+        s.voltage_mv = outdated(s.voltage_mv);
+        s.session_energy_wh = outdated(s.session_energy_wh);
+        s.temperature_dc = outdated(s.temperature_dc);
+        s.controller_capacity_ma = outdated(s.controller_capacity_ma);
+    }
     let mut closed_gates = Vec::new();
     for gate in s.closed.iter() {
         // Cannot fail: the vector holds every gate.

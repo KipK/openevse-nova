@@ -430,7 +430,13 @@ fn scenario_response_matches_the_contract_for_every_route() {
         commissioned: true,
         warnings: Warnings::default(),
     };
-    let ex = exchange(|b| render::json(200, &state_doc(&Snapshot::read(&h.ch, h.now), &ctx), b));
+    let ex = exchange(|b| {
+        render::json(
+            200,
+            &state_doc(&Snapshot::read(&h.ch, h.now), h.now, &ctx),
+            b,
+        )
+    });
     done("GET", "/api/v1/state", "State", "route_state", &ex);
     let ex = exchange(|b| {
         let mac = [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3];

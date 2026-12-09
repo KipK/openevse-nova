@@ -36,7 +36,7 @@
   - `installer`: the installer-maximum applier (D3), sans-IO.
 - Input is `Request { method, path, host, origin, content_type, authorization, body: &[u8] }`. These are plain values, so the crate depends on no server crate.
 - Firmware glue (later change):
-  - read the published snapshot for GET: core 1 publishes `api::state::Snapshot { state, read_at_ms, installer_max_ma }` from one `now` and `Charger::config()`, and the document's ages, countdowns and staleness all refer to that instant (D5, D6);
+  - read the published snapshot for GET: core 1 publishes `api::state::Snapshot { state, read_at_ms, installer_max_ma }` from one `now` and `Charger::config()` every `PUBLISH_PERIOD_MS` = 500 ms; the handler renders it at its own serve time (`state_doc(snapshot, now, ctx)`), so `age_ms` and `resume_in_ms` run from the serve time, and a snapshot older than `SNAPSHOT_MAX_AGE_MS` = 1000 ms (2 publish periods: core 1 stalled) is shown with every measurement `stale: true` and status `unknown`, like a down link (D5, D6);
   - send commands and `set_installer_max` to core 1 over a bounded channel with a one-shot reply;
   - run `config` writes.
 - `no_std`, no allocator. `unsafe_code = "deny"` for all targets, with one production `allow` (D13). Rejected: depending on picoserve types. Rejected: a separate `security` crate (one consumer).
@@ -127,7 +127,7 @@ Body: `{"error": {"code": "<snake_case>", ...params}}`. There is no human messag
 
 ### D5. JSON conventions and versioning
 - snake_case names. Integers in base units with a suffix in the name (`_ma`, `_mv`, `_w`, `_wh`, `_s`, `_ms`, `_ddegc`); no floats. Enums are lowercase strings. Unknown values are `null`.
-- Monotonic times become `age_ms`; wall times are `_unix_s`.
+- Monotonic times become `age_ms`; wall times are `_unix_s`. `age_ms` and `resume_in_ms` are relative to the moment the document is served; they come from a snapshot that core 1 read at most 1000 ms earlier, or the document says `unknown` and stale (D1).
 - Requests are strict: unknown fields are refused. 400 vs 422: a missing field, a wrong JSON type, an integer outside u32 and a string over its `maxLength` (the fixed DTO buffer) are 400 `invalid_body`; a well-typed value outside its range or format is 422 with the bounds. Responses within v1 only grow: new optional fields, endpoints and enum values. Clients ignore unknown fields and treat unknown enum values as "unknown".
 - `info.api_version` is `1.<minor>`. A breaking change means `/api/v2`.
 

@@ -1764,7 +1764,7 @@ components:
           description: Time since the reading was received.
         stale:
           type: boolean
-          description: Older than its maximum age; not used for control.
+          description: Older than its maximum age, or read from a snapshot that core 1 stopped refreshing; not used for control.
     NullableMeasurement:
       oneOf:
         - $ref: "#/components/schemas/Measurement"
@@ -1779,7 +1779,8 @@ components:
           enum: [unknown, disconnected, connected, charging, paused, disabled, fault]
           description: |
             `unknown` before the first resync, while the link is down or when the state reading
-            is too old. `disabled` = controller disabled by someone else.
+            is too old, or when core 1 has not published a snapshot for over 1000 ms (it stalled; every measurement
+            is then `stale: true` too). `disabled` = controller disabled by someone else.
         paused_by:
           type: [string, "null"]
           enum: [external, mode_off, user_pause, gate, min_off_time, resuming, null]

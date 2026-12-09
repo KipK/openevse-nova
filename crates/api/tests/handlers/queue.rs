@@ -79,10 +79,12 @@ fn a_command_run_in_time_gets_its_real_reply() {
     let mut h = charging(16_000);
     let slots = Slots::new();
     let (pending, queued) = slots.submit(LOWER, h.now).expect("a free slot");
+    assert!(!pending.is_done());
     // One synchronous step on the loop: check, apply, store.
     assert!(slots.run(&queued, h.now + 10, |cmd| {
         h.command(cmd).map(|settings_rev| Accepted { settings_rev })
     }));
+    assert!(pending.is_done());
     let Outcome::Replied(Ok(accepted)) = pending.finish() else {
         panic!("the reply is there")
     };
@@ -158,6 +160,64 @@ fn abandoned_handlers_never_wedge_the_command_path() {
     assert!(matches!(pending.finish(), Outcome::Replied(Ok(_))));
     h.advance(5000);
     assert_eq!(h.ch.state(h.now).settings.mode, Mode::Off);
+}
+
+#[test]
+fn finish_just_before_the_deadline_withdraws_the_command_for_good() {
+    let slots = Slots::new();
+    let (pending, queued) = slots.submit(LOWER, 0).expect("a free slot");
+    // The handler gives up one millisecond before the deadline; the loop reaches the entry in
+    // the same millisecond, still inside the deadline: it must refuse.
+    assert_eq!(pending.finish(), Outcome::NoReply);
+    assert_eq!(slots.free_count(), SLOTS, "freed by `finish` itself");
+    let at = queued.deadline_ms - 1;
+    assert!(!slots.run(&queued, at, |_| unreachable!("withdrawn")));
+}
+
+/// The two cores race for real: the handler finishes while the loop applies. `finish` must read
+/// and free in one step, so "not applied" is never told about a command that was applied.
+#[test]
+fn finish_is_atomic_against_a_running_loop() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+
+    const N: usize = 200_000;
+    let slots = Slots::new();
+    let applied: Vec<AtomicBool> = (0..N).map(|_| AtomicBool::new(false)).collect();
+    let (tx, rx) = mpsc::channel::<api::queue::QueuedCommand>();
+    let mut told_504 = Vec::new();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for queued in rx {
+                let Command::SetPermanentLimit { limit_ma: id } = queued.command else {
+                    unreachable!()
+                };
+                slots.run(&queued, 0, |_| {
+                    applied[id as usize].store(true, Ordering::SeqCst);
+                    Ok(Accepted { settings_rev: id })
+                });
+            }
+        });
+        for id in 0..N {
+            let command = Command::SetPermanentLimit {
+                limit_ma: id as u32,
+            };
+            let (pending, queued) = slots.submit(command, 0).expect("one request at a time");
+            tx.send(queued).unwrap();
+            match pending.finish() {
+                Outcome::NoReply => told_504.push(id),
+                Outcome::Replied(Ok(a)) => assert_eq!(a.settings_rev, id as u32),
+                other => panic!("{other:?}"),
+            }
+        }
+        drop(tx);
+    });
+    for id in told_504 {
+        assert!(
+            !applied[id].load(Ordering::SeqCst),
+            "request {id} was told 504 but its command was applied"
+        );
+    }
 }
 
 // ---- random interleavings --------------------------------------------------------------------

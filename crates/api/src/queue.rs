@@ -17,7 +17,8 @@
 //! network core and the charger core share one `static Slots`. That lock is blocking and held
 //! across `apply` (the charger's `command`, a short pure call): the glue's critical-section
 //! implementation must be a plain blocking one, and nothing may be awaited inside `apply`
-//! (the closure is synchronous, so the compiler enforces it).
+//! (the closure is synchronous, so the compiler enforces it). `apply` must not call back into
+//! `Slots`: the table is already borrowed and a nested call panics.
 
 use core::cell::RefCell;
 
@@ -176,17 +177,38 @@ pub struct Pending<'a> {
 }
 
 impl Pending<'_> {
+    /// The reply is stored: [`finish`](Self::finish) would return it. One short lock, for the
+    /// glue to wake on instead of always waiting out the deadline.
+    pub fn is_done(&self) -> bool {
+        self.slots.with(|slots| {
+            matches!(
+                current(slots, self.ticket),
+                Some(Slot {
+                    state: State::Done(_),
+                    ..
+                })
+            )
+        })
+    }
+
     /// The wait is over: the charger's reply if it came, else [`Outcome::NoReply`] (504). In
-    /// the second case the command is withdrawn and will never be applied. Frees the slot.
+    /// the second case the command is withdrawn and will never be applied. The reply is read
+    /// and the slot freed in one critical section: were they two, the loop on the other core
+    /// could apply the command between them, and the client would be told "not applied" about
+    /// a command that was. Call it when the reply is signalled or at the deadline, and render
+    /// the response only from its result (an outer timeout that drops the `Pending` must not
+    /// answer 504 by itself).
     pub fn finish(self) -> Outcome {
-        let reply = self.slots.with(|slots| match current(slots, self.ticket) {
-            Some(Slot {
-                state: State::Done(reply),
-                ..
-            }) => Some(*reply),
-            _ => None,
+        let reply = self.slots.with(|slots| {
+            let slot = current(slots, self.ticket)?;
+            let reply = match slot.state {
+                State::Done(reply) => Some(reply),
+                State::Open | State::Free => None,
+            };
+            slot.state = State::Free;
+            reply
         });
-        // `self` drops here and frees the slot.
+        // `Drop` runs after this and finds the slot free or reused: it does nothing.
         reply.map_or(Outcome::NoReply, Outcome::Replied)
     }
 }
