@@ -12,6 +12,7 @@ mod crc;
 mod dto;
 mod error;
 mod manager;
+mod nvs;
 mod record;
 mod secret;
 mod validate;
@@ -22,6 +23,7 @@ pub use manager::{
     Warnings, LIMIT_WRITE_DELAY_MS, NORMAL_WRITE_PERIOD_MS, RESET_ORDER, RESET_STALLED_FAILURES,
     RETRY_MS,
 };
+pub use nvs::{classify_nvs, NvsContent, NVS_SECTOR_SIZE};
 pub use record::{
     charger_config, decode, decode_credentials, decode_installer, decode_provisioning,
     decode_system, decode_system_report, decode_user, encode, Credentials, DecodedSystem,
