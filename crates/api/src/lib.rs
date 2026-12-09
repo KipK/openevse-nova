@@ -17,6 +17,7 @@ pub mod lockout;
 pub mod pin;
 pub mod queue;
 pub mod render;
+pub mod reset;
 pub mod route;
 pub mod session;
 pub mod state;

@@ -71,7 +71,7 @@ use crate::dto::{LoginRequest, PinRequest};
 use crate::error::ApiError;
 use crate::lockout::{Lockout, PinMatched, Step, Verification};
 use crate::pin::{HashError, PinError, PinHasher};
-use crate::route::Gated;
+use crate::route::{FactoryReset, Gated};
 use crate::session::{Sessions, Token};
 
 /// Proof that the unit is unclaimed and no claim is pending. Only this module builds one; it
@@ -333,6 +333,31 @@ impl InstallerAuth {
             record,
             pin,
         )))
+    }
+
+    /// `POST /installer/factory-reset` up to the hash, with the refusal order of every installer
+    /// route: 409 (PIN state), 401, 429 (a PIN write pending, lockout, a verification running),
+    /// then the body (400, which frees the lockout slot and counts nothing). The check is the
+    /// one of [`Self::begin_pin_check`], so a reset counts against the lockout like a login.
+    pub fn begin_factory_reset(
+        &mut self,
+        call: Gated<'_, FactoryReset, Authorized>,
+        authorization: Option<&[u8]>,
+        now_ms: u64,
+    ) -> Result<PinCheck, ApiError> {
+        let authorized = self.authorize(authorization, now_ms)?;
+        let (gate, record) = self.admit(now_ms)?;
+        match call.open(&authorized) {
+            Ok(request) => Ok(PinCheck(Verification::new(
+                gate.into_attempt(),
+                record,
+                request.current_pin.as_bytes(),
+            ))),
+            Err(e) => {
+                self.lockout.release(gate.into_attempt());
+                Err(e)
+            }
+        }
     }
 
     /// Runs up to `max_iterations` of a PIN check. A wrong PIN is 401 `wrong_pin` and counted.

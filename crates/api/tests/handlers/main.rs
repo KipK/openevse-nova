@@ -9,6 +9,7 @@ mod link_support;
 mod commands;
 mod contract;
 mod queue;
+mod reset;
 mod samples;
 mod state;
 mod status;
