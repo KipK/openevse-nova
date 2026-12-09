@@ -21,9 +21,11 @@ use heapless::Deque;
 
 use crate::error::{DecodeError, FieldError};
 use crate::record::{
-    charger_config, decode_credentials, decode_installer, decode_system_report, decode_user,
-    encode, Credentials, Record, RecordBytes, RecordKey, SystemConfig,
+    charger_config, decode_credentials, decode_installer, decode_provisioning,
+    decode_system_report, decode_user, encode, Credentials, Provisioning, Record, RecordBytes,
+    RecordKey, SystemConfig,
 };
+use crate::secret::Secret;
 use crate::validate::validate_installer_max;
 
 /// An Off is written at once; a Normal at once, but at most once per this period.
@@ -160,6 +162,8 @@ pub enum Completion {
     SystemRefused,
     CredentialsStored,
     CredentialsRefused,
+    ProvisioningStored,
+    ProvisioningRefused,
     Erased(RecordKey),
 }
 
@@ -205,6 +209,7 @@ enum InFlight {
     },
     System(SystemConfig),
     Credentials(Credentials),
+    Provisioning(Provisioning),
     ResetOff,
     Erase(RecordKey),
 }
@@ -216,6 +221,7 @@ impl InFlight {
             InFlight::Installer { .. } => RecordKey::Installer,
             InFlight::System(_) => RecordKey::System,
             InFlight::Credentials(_) => RecordKey::Credentials,
+            InFlight::Provisioning(_) => RecordKey::Provisioning,
             InFlight::Erase(k) => *k,
         }
     }
@@ -346,19 +352,22 @@ impl Reset {
 /// redact theirs).
 #[derive(Debug)]
 pub struct ConfigManager {
-    statuses: [RecordStatus; 4],
+    statuses: [RecordStatus; 5],
     installer: InstallerState,
     user: UserWriter,
     system: SystemConfig,
     credentials: Option<Credentials>,
+    /// The provisioning AP password; never erased by a factory reset.
+    provisioning: Option<Provisioning>,
     pin: PinStatus,
     warnings: Warnings,
     system_job: Option<SystemConfig>,
     credentials_job: Option<Credentials>,
+    provisioning_job: Option<Provisioning>,
     in_flight: Option<InFlight>,
     reset: Option<Reset>,
     /// Completions of jobs dropped by a factory reset: at most one per record kind.
-    reports: Deque<Completion, 3>,
+    reports: Deque<Completion, 4>,
 }
 
 fn status_index(key: RecordKey) -> usize {
@@ -367,6 +376,7 @@ fn status_index(key: RecordKey) -> usize {
         RecordKey::Installer => 1,
         RecordKey::System => 2,
         RecordKey::Credentials => 3,
+        RecordKey::Provisioning => 4,
     }
 }
 
@@ -401,11 +411,14 @@ impl ConfigManager {
         let installer = find(RecordKey::Installer).map(decode_installer);
         let system = find(RecordKey::System).map(decode_system_report);
         let credentials = find(RecordKey::Credentials).map(decode_credentials);
+        // Unreadable reads as absent; the status tells the firmware to log a warning.
+        let provisioning = find(RecordKey::Provisioning).map(decode_provisioning);
         let statuses = [
             status_of(&user),
             status_of(&installer),
             status_of(&system),
             status_of(&credentials),
+            status_of(&provisioning),
         ];
 
         let present = installer.is_some();
@@ -464,10 +477,12 @@ impl ConfigManager {
                 _ => SystemConfig::fail_safe(device_id),
             },
             credentials: credentials.and_then(Result::ok),
+            provisioning: provisioning.and_then(Result::ok),
             pin,
             warnings,
             system_job: None,
             credentials_job: None,
+            provisioning_job: None,
             in_flight: None,
             reset: None,
             reports: Deque::new(),
@@ -503,6 +518,12 @@ impl ConfigManager {
         self.credentials.as_ref()
     }
 
+    /// The stored AP password, `None` until staged (or when the record is unreadable: see
+    /// `boot_status(RecordKey::Provisioning)`).
+    pub fn provisioning(&self) -> Option<&Secret<63>> {
+        self.provisioning.as_ref().map(|p| &p.ap_psk)
+    }
+
     pub fn pin_status(&self) -> PinStatus {
         self.pin
     }
@@ -516,6 +537,23 @@ impl ConfigManager {
     /// applier seeds itself from this at boot.
     pub fn accepted_installer_max_ma(&self) -> u32 {
         self.installer.accepted_ma
+    }
+
+    /// A user-settings write is in flight, or a change of mode is due (an Off always, a
+    /// Normal once its rate limit allows). The restart wait of firmware-integration D5
+    /// uses it: an Off acknowledged to a client must reach flash before Nova restarts, or
+    /// the stored Normal would resume after the dwell. A change of limits only (inside its
+    /// 30 s window) is not counted: every cap bounds it, as on a power cut. A write that
+    /// keeps failing stays due; the caller bounds its wait.
+    pub fn user_write_due(&self, now_ms: u64) -> bool {
+        if self.user.in_flight.is_some() || self.reset.is_some_and(|r| r.off.is_some()) {
+            return true;
+        }
+        let Some(value) = self.user.pending() else {
+            return false;
+        };
+        self.user.mode_changed(&value)
+            && (value.mode == Mode::Off || self.user.due_ms().is_some_and(|t| t <= now_ms))
     }
 
     /// A factory reset was started: the API refuses user commands until the restart.
@@ -617,6 +655,23 @@ impl ConfigManager {
         Ok(())
     }
 
+    /// Stage the provisioning AP password: persist. Refused when invalid, while a job for it
+    /// is pending, and during a factory reset. A stored password may be replaced.
+    pub fn stage_provisioning(&mut self, ap_psk: Secret<63>) -> Result<(), StageError> {
+        if self.reset.is_some() {
+            return Err(StageError::Resetting);
+        }
+        if self.provisioning_job.is_some()
+            || matches!(self.in_flight, Some(InFlight::Provisioning(_)))
+        {
+            return Err(StageError::Busy);
+        }
+        let record = Provisioning { ap_psk };
+        encode(&Record::Provisioning(record.clone())).map_err(StageError::Invalid)?;
+        self.provisioning_job = Some(record);
+        Ok(())
+    }
+
     /// Start a factory reset (design D8). The caller has applied mode Off (and refuses user
     /// commands while [`ConfigManager::is_resetting`]); the manager stores the user record
     /// with mode Off, then erases the records in [`RESET_ORDER`], each step retried until it
@@ -639,6 +694,9 @@ impl ConfigManager {
             self.credentials_job
                 .take()
                 .map(|_| Completion::CredentialsRefused),
+            self.provisioning_job
+                .take()
+                .map(|_| Completion::ProvisioningRefused),
         ];
         for c in dropped.into_iter().flatten() {
             // Cannot fail: one job per kind, and staging is refused from now on.
@@ -698,7 +756,10 @@ impl ConfigManager {
         if let Some(r) = self.reset {
             return (!r.finished()).then_some(r.not_before_ms);
         }
-        if self.credentials_job.is_some() || self.system_job.is_some() {
+        if self.credentials_job.is_some()
+            || self.system_job.is_some()
+            || self.provisioning_job.is_some()
+        {
             return Some(0);
         }
         let installer = self.installer.job.map(|j| j.not_before_ms);
@@ -734,6 +795,12 @@ impl ConfigManager {
                 Completion::CredentialsStored
             } else {
                 Completion::CredentialsRefused
+            }),
+            InFlight::Provisioning(p) => Some(if ok {
+                self.provisioning = Some(p);
+                Completion::ProvisioningStored
+            } else {
+                Completion::ProvisioningRefused
             }),
             InFlight::ResetOff => {
                 let r = self.reset.as_mut()?;
@@ -795,6 +862,14 @@ impl ConfigManager {
                 Some(op) => Ok((InFlight::System(s), op)),
                 None => Err(Completion::SystemRefused),
             });
+        }
+        if let Some(p) = self.provisioning_job.take() {
+            return Some(
+                match write(RecordKey::Provisioning, &Record::Provisioning(p.clone())) {
+                    Some(op) => Ok((InFlight::Provisioning(p), op)),
+                    None => Err(Completion::ProvisioningRefused),
+                },
+            );
         }
         let value = self.user.pending()?;
         if self.user.due_ms()? > now_ms {

@@ -1596,3 +1596,78 @@ fn refused_extra_host_names_leave_the_stored_record_unchanged() {
     assert_eq!(*n.m.system(), before_sys);
     assert!(n.attempts.is_empty());
 }
+
+// ---- firmware-integration 2.7: the restart wait of design D5 ----
+
+#[test]
+fn scenario_restart_right_after_mode_off() {
+    let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+    n.advance(20_000);
+    assert!(!n.m.user_write_due(n.now()), "nothing changed yet");
+    // The mode Off is observed but the flash writer has not run.
+    n.h.command(Command::SetMode(Mode::Off)).unwrap();
+    n.observe();
+    assert!(
+        n.m.user_write_due(n.now()),
+        "an Off right after the command"
+    );
+    // Started: in flight until its completion.
+    let Some(Step::Run(op)) = n.m.poll_write(n.now()) else {
+        panic!("the Off write is due");
+    };
+    assert!(n.m.user_write_due(n.now()), "in flight");
+    assert_eq!(
+        n.m.done(n.now(), op.key(), true),
+        Some(Completion::UserStored)
+    );
+    assert!(
+        !n.m.user_write_due(n.now()),
+        "cleared once the write completes"
+    );
+}
+
+#[test]
+fn a_failing_off_write_stays_due_until_it_is_stored() {
+    let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+    n.advance(1_000);
+    n.failing.insert(RecordKey::User as u8);
+    n.command(Command::SetMode(Mode::Off));
+    assert!(n.m.user_write_due(n.now()), "failed, waiting for its retry");
+    n.failing.clear();
+    n.advance(1_500);
+    assert!(!n.m.user_write_due(n.now()));
+}
+
+#[test]
+fn a_limit_only_change_in_its_window_is_not_due() {
+    let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+    n.advance(20_000);
+    n.command(Command::SetPermanentLimit { limit_ma: 12_000 });
+    n.advance(10_000);
+    assert!(!n.m.user_write_due(n.now()), "inside the 30 s window");
+    assert!(n.user_writes(20_000).is_empty(), "and nothing was written");
+}
+
+#[test]
+fn a_pending_normal_inside_its_rate_limit_is_not_due() {
+    let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+    n.advance(1_000);
+    n.command(Command::SetMode(Mode::Off));
+    n.advance(100);
+    n.command(Command::SetMode(Mode::Normal));
+    // The stored Off is the safe side of a restart; the Normal waits for its period.
+    assert!(!n.m.user_write_due(n.now()));
+}
+
+#[test]
+fn a_factory_reset_user_record_is_due_until_stored() {
+    let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+    n.advance(1_000);
+    n.m.factory_reset(n.now());
+    assert!(
+        n.m.user_write_due(n.now()),
+        "the reset's Off is not stored yet"
+    );
+    n.flush();
+    assert!(!n.m.user_write_due(n.now()));
+}

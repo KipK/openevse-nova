@@ -103,3 +103,8 @@ pub fn system_payload_with(
     }
     p
 }
+
+/// v1 provisioning record: the AP password as a postcard string.
+pub fn provisioning_bytes(ap_psk: &str) -> Vec<u8> {
+    envelope(5, 1, &string(ap_psk))
+}

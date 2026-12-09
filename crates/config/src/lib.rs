@@ -23,14 +23,15 @@ pub use manager::{
     RETRY_MS,
 };
 pub use record::{
-    charger_config, decode, decode_credentials, decode_installer, decode_system,
-    decode_system_report, decode_user, encode, Credentials, DecodedSystem, Installer, PinRecord,
-    Record, RecordBytes, RecordKey, SystemConfig, SystemView, DEFAULT_NOMINAL_VOLTAGE_MV,
-    MAX_RECORD_LEN, SCHEMA_VERSION,
+    charger_config, decode, decode_credentials, decode_installer, decode_provisioning,
+    decode_system, decode_system_report, decode_user, encode, Credentials, DecodedSystem,
+    Installer, PinRecord, Provisioning, Record, RecordBytes, RecordKey, SystemConfig, SystemView,
+    DEFAULT_NOMINAL_VOLTAGE_MV, MAX_RECORD_LEN, SCHEMA_VERSION,
 };
 pub use secret::Secret;
 pub use validate::{
-    is_valid_host_name, validate_installer_max, validate_nominal_voltage, validate_pin_record,
-    validate_system, validate_user, SystemInput, BUILD_FLOOR_UNIX_S, EXTRA_HOST_NAMES_MAX,
-    HOST_NAME_MAX_LEN, INSTALLER_MAX_MA_RANGE, USER_LIMIT_MA_RANGE, VOLTAGE_MV_RANGE,
+    is_valid_host_name, validate_ap_psk, validate_installer_max, validate_nominal_voltage,
+    validate_pin_record, validate_system, validate_user, SystemInput, BUILD_FLOOR_UNIX_S,
+    EXTRA_HOST_NAMES_MAX, HOST_NAME_MAX_LEN, INSTALLER_MAX_MA_RANGE, USER_LIMIT_MA_RANGE,
+    VOLTAGE_MV_RANGE,
 };

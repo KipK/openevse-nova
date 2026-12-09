@@ -20,7 +20,7 @@ use evse_core::charger::{Mode, TemporarySetting, UserSettings};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 
-const KEYS: [RecordKey; 4] = RecordKey::ALL;
+const KEYS: [RecordKey; 5] = RecordKey::ALL;
 const CASES: u32 = 10_000;
 const FLOOR_S: u64 = 1_767_225_600;
 
@@ -55,6 +55,11 @@ fn assert_valid(rec: &Record) {
         Record::Credentials(c) => {
             assert_eq!(c.installer_pin.alg, 1);
             assert!((1_000..=100_000).contains(&c.installer_pin.iterations));
+        }
+        Record::Provisioning(p) => {
+            let psk = p.ap_psk.expose();
+            assert!((8..=63).contains(&psk.len()));
+            assert!(psk.iter().all(|b| (0x20..=0x7e).contains(b)));
         }
     }
     let bytes = encode(rec).expect("a decoded record re-encodes");

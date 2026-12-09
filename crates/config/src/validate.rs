@@ -227,6 +227,19 @@ fn check_psk(p: &str) -> Result<(), FieldError> {
     }
 }
 
+/// The provisioning AP password: WPA2 needs 8..=63 printable ASCII, and unlike the
+/// station PSK it can never be empty.
+pub fn validate_ap_psk(p: &str) -> Result<(), FieldError> {
+    if !(8..=63).contains(&p.len()) {
+        return Err(FieldError::length("ap_psk", 8, 63));
+    }
+    if p.bytes().all(|c| (0x20..=0x7e).contains(&c)) {
+        Ok(())
+    } else {
+        Err(FieldError::format("ap_psk", "printable ASCII"))
+    }
+}
+
 fn check_sntp_server(s: &str) -> Result<(), FieldError> {
     if s.len() > 64 {
         return Err(FieldError::length("sntp_server", 0, 64));

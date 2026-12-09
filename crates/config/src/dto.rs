@@ -1,5 +1,5 @@
 //! Persisted v1 DTOs (design D2): the flash format, independent of the domain types so an
-//! `evse-core` refactor cannot change it. No `Debug`: `SystemV1` holds the Wi-Fi PSK.
+//! `evse-core` refactor cannot change it. No `Debug`: `SystemV1` and `ProvisioningV1` hold secrets.
 //! Never reorder or retype a field: add a new version instead (design D5).
 use heapless::{String, Vec};
 use serde::{Deserialize, Serialize};
@@ -46,4 +46,9 @@ pub(crate) struct CredentialsV1 {
     pub iterations: u32,
     pub salt: [u8; 16],
     pub hash: [u8; 32],
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ProvisioningV1 {
+    pub ap_psk: String<63>,
 }

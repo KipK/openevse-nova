@@ -328,12 +328,14 @@ fn op_kind(op: &Op) -> &'static str {
             RecordKey::Installer => "write installer",
             RecordKey::System => "write system",
             RecordKey::Credentials => "write credentials",
+            RecordKey::Provisioning => "write provisioning",
         },
         Op::Erase { key } => match key {
             RecordKey::User => "erase user",
             RecordKey::Installer => "erase installer",
             RecordKey::System => "erase system",
             RecordKey::Credentials => "erase credentials",
+            RecordKey::Provisioning => "erase provisioning",
         },
     }
 }
@@ -431,6 +433,8 @@ impl Sim {
             RecordKey::Credentials => {
                 assert!(credentials_valid(bytes).is_some());
             }
+            // This model never stages it (tests/provisioning.rs covers the record).
+            RecordKey::Provisioning => panic!("provisioning is never staged here"),
         }
     }
 

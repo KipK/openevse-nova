@@ -1,0 +1,208 @@
+//! The `provisioning` record (change `m1-firmware-integration`, task 2.1, design D8): the
+//! AP password of Nova's own access point. Stored bytes are compared with the independent
+//! builders of `common`. L1.
+mod common;
+
+use common::*;
+use config::{
+    Completion, ConfigManager, Op, PinStatus, RecordKey, RecordStatus, Secret, StageError, Step,
+};
+
+const DEVICE_ID: [u8; 3] = [1, 2, 3];
+const PSK: &str = "k7Tq-93xZ_mA";
+
+fn secret(s: &str) -> Secret<63> {
+    Secret::from_bytes(s.as_bytes()).expect("fits")
+}
+
+fn load(records: &[(RecordKey, Vec<u8>)]) -> ConfigManager {
+    let stored: Vec<(RecordKey, &[u8])> = records.iter().map(|(k, b)| (*k, b.as_slice())).collect();
+    ConfigManager::load(&stored, DEVICE_ID)
+}
+
+/// A commissioned, claimed unit.
+fn commissioned() -> Vec<(RecordKey, Vec<u8>)> {
+    vec![
+        (RecordKey::User, user_bytes(false, 16_000, None)),
+        (RecordKey::Installer, installer_bytes(32_000)),
+        (RecordKey::Credentials, credentials_bytes(1, 2)),
+    ]
+}
+
+/// Run the flash writer until it is idle; every operation succeeds. Returns the operations.
+fn drain(m: &mut ConfigManager, now: u64) -> Vec<Op> {
+    let mut ops = Vec::new();
+    for _ in 0..20 {
+        match m.poll_write(now) {
+            None => return ops,
+            Some(Step::Report(_)) => {}
+            Some(Step::Run(op)) => {
+                let key = op.key();
+                ops.push(op);
+                m.done(now, key, true);
+            }
+        }
+    }
+    panic!("the flash writer never went idle");
+}
+
+#[test]
+fn scenario_fresh_unit() {
+    let m = load(&[]);
+    assert!(m.provisioning().is_none());
+    assert_eq!(m.boot_status(RecordKey::Provisioning), RecordStatus::Absent);
+    // A provisioning record alone changes neither commissioning nor the claim.
+    let m = load(&[(RecordKey::Provisioning, provisioning_bytes(PSK))]);
+    assert!(!m.is_commissioned());
+    assert_eq!(m.pin_status(), PinStatus::Unclaimed);
+}
+
+#[test]
+fn provisioning_round_trip() {
+    let mut m = load(&[]);
+    m.stage_provisioning(secret(PSK)).expect("valid");
+    assert!(
+        m.provisioning().is_none(),
+        "visible once stored, not when staged"
+    );
+    let ops = drain(&mut m, 0);
+    let [Op::Write { key, bytes }] = ops.as_slice() else {
+        panic!("one write expected, got {ops:?}");
+    };
+    assert_eq!(*key, RecordKey::Provisioning);
+    assert_eq!(bytes.as_slice(), provisioning_bytes(PSK));
+    assert_eq!(m.provisioning().map(Secret::expose), Some(PSK.as_bytes()));
+    // And the stored bytes read back after a restart.
+    let again = load(&[(RecordKey::Provisioning, bytes.to_vec())]);
+    assert_eq!(
+        again.provisioning().map(Secret::expose),
+        Some(PSK.as_bytes())
+    );
+    assert_eq!(
+        again.boot_status(RecordKey::Provisioning),
+        RecordStatus::Loaded
+    );
+}
+
+#[test]
+fn a_failed_write_leaves_it_absent() {
+    let mut m = load(&[]);
+    m.stage_provisioning(secret(PSK)).expect("valid");
+    let Some(Step::Run(op)) = m.poll_write(0) else {
+        panic!("a write is due");
+    };
+    assert_eq!(
+        m.done(0, op.key(), false),
+        Some(Completion::ProvisioningRefused)
+    );
+    assert!(m.provisioning().is_none());
+}
+
+#[test]
+fn invalid_bytes_read_as_absent_with_a_status() {
+    let mut bad_crc = provisioning_bytes(PSK);
+    let mid = bad_crc.len() / 2;
+    bad_crc[mid] ^= 1;
+    let cases = [
+        ("bad crc", bad_crc),
+        ("7 characters", provisioning_bytes("abcdefg")),
+        ("64 characters", provisioning_bytes(&"a".repeat(64))),
+        ("control character", provisioning_bytes("abcdefg\u{7}h")),
+        ("non-ASCII", provisioning_bytes("abcdefgh\u{e9}")),
+        ("empty", provisioning_bytes("")),
+        ("wrong key", envelope(4, 1, &string(PSK))),
+        ("newer version", envelope(5, 2, &string(PSK))),
+        (
+            "trailing byte",
+            envelope(5, 1, &[string(PSK), vec![0]].concat()),
+        ),
+    ];
+    for (name, bytes) in cases {
+        let m = load(&[(RecordKey::Provisioning, bytes)]);
+        assert!(m.provisioning().is_none(), "{name}");
+        assert!(
+            matches!(
+                m.boot_status(RecordKey::Provisioning),
+                RecordStatus::Unreadable(_)
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn boundary_lengths_are_accepted() {
+    for len in [8, 63] {
+        let psk = "p".repeat(len);
+        let m = load(&[(RecordKey::Provisioning, provisioning_bytes(&psk))]);
+        assert_eq!(m.provisioning().map(Secret::expose), Some(psk.as_bytes()));
+    }
+}
+
+#[test]
+fn staging_refuses_an_invalid_password() {
+    let mut m = load(&[]);
+    for bad in ["short", "tab\there-ok", "caf\u{e9}-password"] {
+        assert!(matches!(
+            m.stage_provisioning(secret(bad)),
+            Err(StageError::Invalid(_))
+        ));
+    }
+    assert!(drain(&mut m, 0).is_empty(), "nothing was staged");
+    m.stage_provisioning(secret(PSK)).expect("valid");
+    assert_eq!(
+        m.stage_provisioning(secret(PSK)),
+        Err(StageError::Busy),
+        "one job at a time"
+    );
+}
+
+#[test]
+fn scenario_factory_reset_keeps_the_ap_password() {
+    let mut records = commissioned();
+    records.push((RecordKey::Provisioning, provisioning_bytes(PSK)));
+    let mut m = load(&records);
+    m.factory_reset(0);
+    let ops = drain(&mut m, 0);
+    assert!(m.reset_complete());
+    let erased: Vec<RecordKey> = ops
+        .iter()
+        .filter_map(|op| matches!(op, Op::Erase { .. }).then(|| op.key()))
+        .collect();
+    assert_eq!(
+        erased,
+        [
+            RecordKey::Installer,
+            RecordKey::User,
+            RecordKey::System,
+            RecordKey::Credentials
+        ]
+    );
+    assert!(ops.iter().all(|op| op.key() != RecordKey::Provisioning));
+    assert_eq!(m.provisioning().map(Secret::expose), Some(PSK.as_bytes()));
+}
+
+#[test]
+fn a_reset_refuses_staging_and_drops_a_queued_job() {
+    let mut m = load(&commissioned());
+    m.stage_provisioning(secret(PSK)).expect("valid");
+    m.factory_reset(0);
+    assert_eq!(
+        m.stage_provisioning(secret(PSK)),
+        Err(StageError::Resetting)
+    );
+    // The queued job ends with exactly one refusal, and nothing writes the record.
+    let Some(Step::Report(c)) = m.poll_write(0) else {
+        panic!("a report first");
+    };
+    assert_eq!(c, Completion::ProvisioningRefused);
+    let ops = drain(&mut m, 0);
+    assert!(ops.iter().all(|op| op.key() != RecordKey::Provisioning));
+    assert!(m.provisioning().is_none());
+}
+
+#[test]
+fn debug_output_hides_the_password() {
+    let m = load(&[(RecordKey::Provisioning, provisioning_bytes(PSK))]);
+    assert!(!format!("{m:?}").contains(PSK));
+}

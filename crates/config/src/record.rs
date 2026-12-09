@@ -8,12 +8,14 @@ use evse_core::charger::{ChargerConfig, Mode, TemporarySetting, UserSettings};
 use heapless::{String, Vec};
 
 use crate::crc::crc32;
-use crate::dto::{CredentialsV1, InstallerV1, ModeV1, SystemV1, TemporaryV1, UserV1};
+use crate::dto::{
+    CredentialsV1, InstallerV1, ModeV1, ProvisioningV1, SystemV1, TemporaryV1, UserV1,
+};
 use crate::error::{DecodeError, FieldError};
 use crate::secret::Secret;
 use crate::validate::{
-    is_valid_host_name, validate_installer_max, validate_pin_record, validate_system,
-    validate_user, SystemInput,
+    is_valid_host_name, validate_ap_psk, validate_installer_max, validate_pin_record,
+    validate_system, validate_user, SystemInput,
 };
 
 /// Largest record (envelope included); also the buffer size the backend must provide.
@@ -36,14 +38,17 @@ pub enum RecordKey {
     Installer = 2,
     System = 3,
     Credentials = 4,
+    /// The provisioning AP password; kept across a factory reset (firmware-integration D8).
+    Provisioning = 5,
 }
 
 impl RecordKey {
-    pub const ALL: [RecordKey; 4] = [
+    pub const ALL: [RecordKey; 5] = [
         RecordKey::User,
         RecordKey::Installer,
         RecordKey::System,
         RecordKey::Credentials,
+        RecordKey::Provisioning,
     ];
 
     pub fn from_u8(v: u8) -> Option<RecordKey> {
@@ -163,6 +168,13 @@ pub struct Credentials {
     pub installer_pin: PinRecord,
 }
 
+/// The provisioning record: the WPA2 password of Nova's own access point. Absent until
+/// staged; not erased by a factory reset (firmware-integration D8, owner question Q1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Provisioning {
+    pub ap_psk: Secret<63>,
+}
+
 /// A decoded, valid record.
 // No allocator in this crate: boxing the system record is not available.
 #[allow(clippy::large_enum_variant)]
@@ -172,6 +184,7 @@ pub enum Record {
     Installer(Installer),
     System(SystemConfig),
     Credentials(Credentials),
+    Provisioning(Provisioning),
 }
 
 impl Record {
@@ -181,6 +194,7 @@ impl Record {
             Record::Installer(_) => RecordKey::Installer,
             Record::System(_) => RecordKey::System,
             Record::Credentials(_) => RecordKey::Credentials,
+            Record::Provisioning(_) => RecordKey::Provisioning,
         }
     }
 }
@@ -227,6 +241,10 @@ pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
                 },
                 &mut payload,
             )?
+        }
+        Record::Provisioning(p) => {
+            let dto = provisioning_to_dto(p)?;
+            to_payload(&dto, &mut payload)?
         }
     };
     let mut out = RecordBytes::new();
@@ -285,6 +303,7 @@ pub fn decode(key: RecordKey, bytes: &[u8]) -> Result<Record, DecodeError> {
         RecordKey::Installer => decode_installer(bytes).map(Record::Installer),
         RecordKey::System => decode_system(bytes).map(Record::System),
         RecordKey::Credentials => decode_credentials(bytes).map(Record::Credentials),
+        RecordKey::Provisioning => decode_provisioning(bytes).map(Record::Provisioning),
     }
 }
 
@@ -373,6 +392,18 @@ pub fn decode_credentials(bytes: &[u8]) -> Result<Credentials, DecodeError> {
     }
 }
 
+pub fn decode_provisioning(bytes: &[u8]) -> Result<Provisioning, DecodeError> {
+    match open(RecordKey::Provisioning, bytes)? {
+        (1, payload) => {
+            let d = parse::<ProvisioningV1>(payload)?;
+            validate_ap_psk(&d.ap_psk).map_err(DecodeError::Invalid)?;
+            let ap_psk = Secret::from_bytes(d.ap_psk.as_bytes()).ok_or(DecodeError::Payload)?;
+            Ok(Provisioning { ap_psk })
+        }
+        (v, _) => Err(DecodeError::UnknownVersion(v)),
+    }
+}
+
 fn parse<'a, T: serde::Deserialize<'a>>(payload: &'a [u8]) -> Result<T, DecodeError> {
     let (v, rest) = postcard::take_from_bytes(payload).map_err(|_| DecodeError::Payload)?;
     if rest.is_empty() {
@@ -431,5 +462,14 @@ fn system_to_dto(s: &SystemConfig) -> Result<SystemV1, FieldError> {
         wifi_psk: String::try_from(psk).map_err(|_| FieldError::length("wifi_psk", 0, 63))?,
         sntp_server: s.sntp_server.clone(),
         extra_host_names: s.extra_host_names.clone(),
+    })
+}
+
+fn provisioning_to_dto(p: &Provisioning) -> Result<ProvisioningV1, FieldError> {
+    let psk = core::str::from_utf8(p.ap_psk.expose())
+        .map_err(|_| FieldError::format("ap_psk", "printable ASCII"))?;
+    validate_ap_psk(psk)?;
+    Ok(ProvisioningV1 {
+        ap_psk: String::try_from(psk).map_err(|_| FieldError::length("ap_psk", 8, 63))?,
     })
 }
