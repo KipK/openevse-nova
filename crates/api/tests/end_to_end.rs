@@ -71,8 +71,11 @@ const PIN_ITERATIONS: u32 = 1000;
 const CMD_CHANNEL: usize = 2;
 /// The firmware's loop period on core 1.
 const TICK_MS: u64 = 100;
-/// How long an accepted installer decrease may take to reach the charger: a lost doorbell is
-/// rung again after `RESUBMIT_MS`, then one loop turn.
+/// How long an accepted installer decrease may take to reach the charger (design D3, "Bound":
+/// within `RESUBMIT_MS` plus one loop turn of its verdict). Normally one loop turn; the
+/// `RESUBMIT_MS` is for the case where `Applier::run` returned early under the factory-reset
+/// latch for a held increase without clearing `rung_at_ms`, so a later decrease is rung only
+/// after `RESUBMIT_MS` (or a doorbell was dropped).
 const APPLY_LAG_MS: u64 = RESUBMIT_MS + TICK_MS;
 
 /// What the API has let through, as numbers: oracle (a) reads nothing else.
@@ -405,7 +408,7 @@ impl Unit {
             self.reached.decrease_latched |= self.slots.is_latched();
         }
         // The charger may still run a higher value from an earlier decrease that was not
-        // applied yet: an increase back does not end that allowance.
+        // applied yet (the apply clears it): an increase back does not end that allowance.
         let running = self.model.installer_ma_at(now);
         self.model.installer_prev = if accepted < before {
             Some((running, now + APPLY_LAG_MS))
@@ -506,11 +509,13 @@ impl Unit {
             }
             applied = Some((s.max_ma(), s.commissioning()));
         });
-        if let Some((max_ma, true)) = applied {
-            model.permanent_ma = max_ma;
+        if let Some((max_ma, commissioning)) = applied {
+            // The charger now runs the accepted value: no earlier, higher one is left over.
+            model.installer_prev = None;
+            if commissioning {
+                model.permanent_ma = max_ma;
+            }
             self.note_at(first_frame);
-        }
-        if applied.is_some() {
             self.h.pump();
         }
     }
@@ -1083,6 +1088,8 @@ impl Unit {
             {
                 self.reached.reset_charging |= self.charging();
             }
+            // The running value at the latch, not accepted + lag: an increase must not run at
+            // all, and a decrease only lowers it (the accepted-value check above bounds that).
             assert!(
                 running_ma <= watch.installer_max_ma,
                 "the installer maximum rose to {running_ma} mA under the reset latch (was {})",
@@ -1190,8 +1197,12 @@ impl Unit {
         self.flash_ok = true;
         self.advance(130_000);
         self.check_state();
-        let latched = self.slots.is_latched() || self.config.is_resetting();
-        if !latched {
+        // A latch or a reset still held after 130 s is a leak: the erase ends in a restart.
+        assert!(
+            !self.slots.is_latched() && !self.config.is_resetting(),
+            "the reset latch is still held after the settle"
+        );
+        {
             assert!(
                 !self.applier.apply_pending(),
                 "an accepted installer maximum never reached the charger"
@@ -1474,6 +1485,24 @@ fn scenario_a_dropped_reset_changes_nothing() {
     u.settle();
 }
 
+/// A temporary limit above the permanent one runs for 60 s, then the permanent limit is back.
+#[test]
+fn scenario_a_higher_temporary_limit_ends_while_charging() {
+    let mut u = charging_unit(24_000);
+    u.command(PERMANENT, r#"{"limit_ma":10000}"#);
+    u.advance(3000);
+    assert_eq!(u.h.ctl.capacity_a, 10);
+    u.command(TEMPORARY, r#"{"limit_ma":16000,"duration_s":60}"#);
+    assert_eq!(u.last("command").status, 200, "{:?}", u.last("command"));
+    u.advance(3000);
+    assert_eq!(u.h.ctl.capacity_a, 16);
+    u.advance(60_000);
+    assert!(u.charging());
+    assert_eq!(u.h.ctl.capacity_a, 10, "the temporary limit ended");
+    assert!(u.reached.temporary_expired_charging);
+    u.settle();
+}
+
 #[test]
 fn scenario_stalled_abandoned_and_burst_commands() {
     let mut u = charging_unit(24_000);
@@ -1682,14 +1711,33 @@ impl Coverage {
     }
 }
 
+/// 32 bytes of seed from a text.
+fn seed_bytes(text: &str) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for (i, b) in text.bytes().enumerate() {
+        out[i % 32] = out[i % 32].wrapping_mul(31).wrapping_add(b);
+    }
+    out
+}
+
 #[test]
 fn no_sequence_exceeds_the_permitted_current_or_closes_the_relay_early() {
-    use proptest::test_runner::{Config, TestRunner};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
     let coverage = std::cell::RefCell::new(Coverage::default());
-    let mut runner = TestRunner::new(Config {
-        cases: 400,
-        ..Config::default()
-    });
+    // A fixed seed, so the coverage minimums below are stable. PROPTEST_RNG_SEED (any text)
+    // explores another one locally; they are not asserted then.
+    let seed = std::env::var("PROPTEST_RNG_SEED").ok();
+    let rng = match &seed {
+        Some(text) => TestRng::from_seed(RngAlgorithm::ChaCha, &seed_bytes(text)),
+        None => TestRng::from_seed(RngAlgorithm::ChaCha, &seed_bytes("nova-e2e-1")),
+    };
+    let mut runner = TestRunner::new_with_rng(
+        Config {
+            cases: 400,
+            ..Config::default()
+        },
+        rng,
+    );
     runner
         .run(
             &(0u8..4, prop::collection::vec(act(), 1..40)),
@@ -1723,35 +1771,34 @@ fn no_sequence_exceeds_the_permitted_current_or_closes_the_relay_early() {
         .unwrap();
     let c = coverage.into_inner();
     eprintln!("{c:?}");
-    // About a third of what 400 cases reach (observed: 335 claimed, 252 commissioned, 208 with SC,
-    // 182 pausing a charge, 147 with FE, 54 temporary limits, 81 stalled cores, 118 resets,
-    // 164 restarts, 115 with events, 5 temporary limits ending while charging, 23 decreases while
-    // charging, 27 under the latch, 180 full channels, 19 resets while charging).
+    if seed.is_some() {
+        return;
+    }
+    // About a third of what this fixed seed reaches in 400 cases (claimed 343, commissioned 270,
+    // `$SC` 227, pause of a charge 191, `$FE` 162, temporary limits 52, stalled cores 100, resets
+    // 128, restarts 183, events 118, decrease while charging 14, under the latch 25, full channel
+    // 197, reset while charging 23, abandoned 87, dropped flow 10). A temporary limit ending
+    // while charging and the fourth WebSocket client are covered by scenarios, not counted.
     assert!(c.claimed >= 110, "claims");
-    assert!(c.commissioned >= 80, "commissionings");
-    assert!(c.sc_frames >= 65, "`$SC` frames");
-    assert!(c.fs_from_active >= 55, "`$FS` from an active controller");
-    assert!(c.fe_frames >= 45, "`$FE` frames");
+    assert!(c.commissioned >= 85, "commissionings");
+    assert!(c.sc_frames >= 70, "`$SC` frames");
+    assert!(c.fs_from_active >= 60, "`$FS` from an active controller");
+    assert!(c.fe_frames >= 50, "`$FE` frames");
     assert!(c.temporary >= 15, "temporary limits");
-    assert!(c.gateway_504 >= 25, "stalled core");
-    assert!(c.reset_accepted >= 35, "factory resets");
-    assert!(c.restarts >= 50, "restarts");
+    assert!(c.gateway_504 >= 30, "stalled core");
+    assert!(c.reset_accepted >= 40, "factory resets");
+    assert!(c.restarts >= 60, "restarts");
     assert!(c.ws_events >= 35, "WebSocket events");
-    assert!(c.too_many_clients >= 1, "a fourth client");
     assert!(
-        c.temporary_expired_charging >= 1,
-        "temporary limit ends while charging"
-    );
-    assert!(
-        c.decrease_charging >= 7,
+        c.decrease_charging >= 4,
         "installer decrease while charging"
     );
     assert!(
-        c.decrease_latched >= 9,
+        c.decrease_latched >= 8,
         "installer decrease under the latch"
     );
     assert!(c.queue_full >= 60, "a full command channel");
-    assert!(c.reset_charging >= 6, "a reset while charging");
-    assert!(c.abandoned >= 20, "an abandoned command");
+    assert!(c.reset_charging >= 7, "a reset while charging");
+    assert!(c.abandoned >= 28, "an abandoned command");
     assert!(c.flow_dropped >= 3, "a dropped reset");
 }
