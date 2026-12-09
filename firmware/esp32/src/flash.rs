@@ -24,6 +24,15 @@
 //! `critical_section::with`, after the spacing and the turn wait, and only on core 0
 //! ([`on_core0`]: from core 1, esp-storage would park core 0 instead).
 //!
+//! esp-storage's `OtherCoreRunning` refusal (task 1.6, esp-storage 0.10.0 `src/common.rs`) comes
+//! only from `MultiCoreStrategy::Error`, the default of `FlashStorage::new`, and from nothing
+//! else: [`ParkedFlash::new`] and `storage::boot` both switch to `multicore_auto_park()` before
+//! the first call, `pre_write` of `AutoPark` never returns it (it parks a running core, or does
+//! nothing when the core is already stalled), and `FlashStorage::new` consumes the one `FLASH`
+//! peripheral, so no other instance with the default strategy can exist (`storage::boot` hands
+//! its instance to `ParkedFlash::new`). The APP CPU is parked at the top of
+//! `main` on the classic chip, so even the boot-time format starts with the other core stalled.
+//!
 //! Reads are not parked by esp-storage; this wrapper parks core 1 around each read itself, in
 //! the same critical section, without the spacing or the turn wait, in chunks of at most
 //! [`CHUNK`] bytes so each park stays short.
