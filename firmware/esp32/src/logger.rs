@@ -46,9 +46,17 @@ impl Log for PipeLogger {
         let _ = line.push_str("\r\n"); // may be cut when the record filled the buffer
         #[cfg(feature = "emu-console-uart0")]
         crate::console::write_emu(line.as_bytes());
-        // Full pipe: drop the tail rather than block (a record is never worth a stall).
+        // Full pipe: drop the tail rather than block (a record is never worth a stall). `try_write`
+        // stops at the end of the ring buffer, so it is repeated for the rest (records were cut in two
+        // at the wrap before, L2); one critical section around the loop keeps the record whole
+        // against the other core's records (esp-hal's critical section nests).
         #[cfg(not(feature = "emu-console-uart0"))]
-        let _ = LOG_PIPE.try_write(line.as_bytes());
+        critical_section::with(|_| {
+            let mut rest = line.as_bytes();
+            while let Some(n) = LOG_PIPE.try_write(rest).ok().filter(|n| *n > 0) {
+                rest = rest.get(n..).unwrap_or(&[]);
+            }
+        });
     }
 
     fn flush(&self) {}

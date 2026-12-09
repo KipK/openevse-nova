@@ -2,7 +2,10 @@
 
 Starts a simulator container, the relay and esp-emu with the firmware image given in
 NOVA_L2_IMAGE, waits for the firmware's `rapi: <ms> RX $OK ...` capture lines and checks that the
-$GV and $GS replies were received and decoded. Everything is torn down at the end, also on failure.
+$GV and $GS replies were received and decoded. On firmware/esp32 images (`NOVA_L2_CONTROL=1`, relay with
+`--augment`) it also checks the control core against the relay's frame log: the scenario 1 resync order, the
+target re-sent before `$GV` after an injected `$AB`, and `$SB` only after a current-generation run target.
+Everything is torn down at the end, also on failure.
 See README.md for the environment variables. L2 evidence only: nothing here is hardware-verified.
 """
 import os
@@ -31,6 +34,8 @@ STRICT = os.environ.get("NOVA_L2_STRICT") == "1"
 # in reset (`en low` on --control-tcp) until the relay reports both sides up. NOVA_L2_HOLD_FOR_RELAY=0
 # switches that off; NOVA_L2_RELAY_DELAY_S delays the relay start (test knob to reproduce the race).
 HOLD_FOR_RELAY = os.environ.get("NOVA_L2_HOLD_FOR_RELAY", "1") == "1"
+# `--augment`: the relay emulates the controller's heartbeat, `$SV`, `$SB` boot lock and `$FF` (relay README).
+AUGMENT = os.environ.get("NOVA_L2_AUGMENT") == "1"
 RELAY_DELAY_S = float(os.environ.get("NOVA_L2_RELAY_DELAY_S", "0"))
 
 # Firmware log lines: the raw `rapi: <ms> TX|RX <escaped>` line is identical in both spikes; the decoded-reply
@@ -152,6 +157,7 @@ def chain(artifacts):
 
         def start_relay() -> None:
             procs.append(_spawn([sys.executable, "-m", "nova_rapi_relay", "--strict",
+                                 *(["--augment"] if AUGMENT else []),
                                  "--esp", f"127.0.0.1:{uart_port}", "--evse", f"127.0.0.1:{sim_port}",
                                  "--control", f"127.0.0.1:{relay_ctl}", "--log", str(artifacts / "relay.log")],
                                 artifacts / "relay.out", cwd=RELAY_DIR))
@@ -180,7 +186,8 @@ def chain(artifacts):
             start_relay()
             emu = _spawn(cmd, emu_log, env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
             procs.append(emu)
-        yield {"emu_log": emu_log, "relay_log": artifacts / "relay.log", "emu": emu, "chip": chip}
+        yield {"emu_log": emu_log, "relay_log": artifacts / "relay.log", "emu": emu, "chip": chip,
+               "relay_ctl": relay_ctl}
     finally:
         for p in reversed(procs):
             _stop(p)
@@ -246,3 +253,148 @@ def test_scenario_rapi_gv_gs_roundtrip_through_relay(chain):
     assert re.search(r"ESP→EVSE forwarded \$GS\^", relay), relay
     assert re.search(r"EVSE→ESP forwarded \$OK [0-9A-Fa-f]{2} .* :[0-9A-F]{2}\^", relay), relay
     assert "dropped" not in relay
+
+
+# ---- Control core (m1-firmware-integration task 3.1, design D4/D15), from the relay's frame log ----
+# These run on nova images (`NOVA_L2_CONTROL=1`, set by ci-run.sh) after the smoke above, in file order:
+# the reboot check changes the controller state, so it comes after the cold-boot check, and the boot-lock
+# check reads the whole log last. A fresh unit (no `nvs` records until task 2.4) has no installer maximum,
+# so its target is a pause (`$FS`) and it never sends `$SB`; the rule is checked for every `$SB` anyway.
+CONTROL = os.environ.get("NOVA_L2_CONTROL") == "1"
+control_only = pytest.mark.skipif(not CONTROL, reason="NOVA_L2_CONTROL not set")
+
+# `<ms> ESP→EVSE forwarded|answered $BODY[ :SS]^CK\r`: the commands Nova sent, in wire order (`answered`
+# = handled by the relay's --augment emulation). Relay-originated `injected` commands are not Nova's.
+_ESP_CMD = re.compile(r"^\s*(\d+) ESP→EVSE (?:forwarded|answered) \$([^\\^]*?)(?: :[0-9A-F]{2})?\^[0-9A-F]{2}\\r$")
+_AB = re.compile(r"^\s*(\d+) EVSE→ESP injected \$AB ")
+_LINK_UP = re.compile(r"charger: event \d+ Link\(Up\)")
+
+
+def _relay_events(text: str) -> list[tuple[str, int, str]]:
+    """('cmd', ms, body without `$`) for each command Nova sent, ('ab', ms, '') for each injected `$AB`."""
+    out = []
+    for line in text.splitlines():
+        if m := _ESP_CMD.match(line):
+            out.append(("cmd", int(m.group(1)), m.group(2)))
+        elif m := _AB.match(line):
+            out.append(("ab", int(m.group(1)), ""))
+    return out
+
+
+def _is_target(body: str) -> bool:
+    """A control frame of the target: `$FS`, `$FE` or `$SC n V`."""
+    return body in ("FS", "FE") or bool(re.fullmatch(r"SC \d+ V", body))
+
+
+def _wait_relay(chain, done, what: str) -> list[tuple[str, int, str]]:
+    deadline = time.monotonic() + WAIT_S
+    while time.monotonic() < deadline:
+        events = _relay_events(_read(chain["relay_log"]))
+        if done(events):
+            return events
+        assert chain["emu"].poll() is None, f"esp-emu exited while waiting for {what}"
+        time.sleep(0.5)
+    raise AssertionError(f"timed out waiting for {what}; Nova's commands: "
+                         f"{[b for k, _, b in _relay_events(_read(chain['relay_log'])) if k == 'cmd'][:60]}")
+
+
+def _first_resync(events) -> list[str]:
+    """Nova's commands from its first `$GV` to the first `$GS` (scenario 1 resync), retries collapsed."""
+    bodies = [b for kind, _, b in events if kind == "cmd"]
+    start = bodies.index("GV")
+    end = bodies.index("GS", start)
+    seq = bodies[start:end + 1]
+    return [b for i, b in enumerate(seq) if i == 0 or b != seq[i - 1]]
+
+
+@control_only
+def test_scenario_cold_boot_resync_order(chain):
+    """Scenario 1: `$GV $GY ($SY) $SV $GE $GC $GS`, the link up, then the target first."""
+    def done(events):
+        bodies = [b for kind, _, b in events if kind == "cmd"]
+        return "GS" in bodies and any(_is_target(b) for b in bodies[bodies.index("GS"):])
+
+    events = _wait_relay(chain, done, "the first resync and a target")
+    resync = _first_resync(events)
+    names = [b.split(" ")[0] for b in resync]
+    expected = ["GV", "GY", "SY", "SV", "GE", "GC", "GS"] if "SY" in names else ["GV", "GY", "SV", "GE", "GC", "GS"]
+    assert names == expected, f"resync order {resync}"
+    if "SY" in names:
+        assert re.fullmatch(r"SY \d+ \d+", resync[names.index("SY")]), resync  # configure, never a pulse or 165
+    bodies = [b for kind, _, b in events if kind == "cmd"]
+    after = bodies[bodies.index("GS") + 1]
+    assert _is_target(after), f"first command after the resync is {after!r}, not the target; {bodies[:20]}"
+    log = _wait_for(chain, lambda t: _LINK_UP.search(t))
+    assert _LINK_UP.search(log), "the charger never reported the link up"
+
+
+@control_only
+def test_scenario_controller_reboot_target_resent_before_gv(chain):
+    """Injected `$AB` (relay `reboot` under --augment): the target in force is re-sent, then the resync's `$GV`."""
+    _wait_for(chain, lambda t: _LINK_UP.search(t))
+    synced = _wait_relay(chain, lambda ev: any(k == "cmd" and _is_target(b) for k, _, b in ev), "a target")
+    before = sum(1 for k, _, _ in synced if k == "ab")
+    reply = _control(chain["relay_ctl"], "reboot" if AUGMENT else "inject esp $AB 00 8.2.3")
+    assert reply == "ok", reply
+
+    def resynced(events):
+        abs_ = [i for i, (k, _, _) in enumerate(events) if k == "ab"]
+        return len(abs_) > before and any(
+            k == "cmd" and b == "GS" and any(bb == "GV" for kk, _, bb in events[abs_[before]:i] if kk == "cmd")
+            for i, (k, _, b) in enumerate(events) if i > abs_[before])
+
+    events = _wait_relay(chain, resynced, "the resync after the injected $AB")
+    ab_index = [i for i, (k, _, _) in enumerate(events) if k == "ab"][before]
+    ab_ms = events[ab_index][1]
+    in_force = [b for k, _, b in events[:ab_index] if k == "cmd" and _is_target(b)][-1]
+    after = [(ms, b) for k, ms, b in events[ab_index + 1:] if k == "cmd"]
+    gv = next(i for i, (_, b) in enumerate(after) if b == "GV")
+    resent = [b for _, b in after[:gv]]
+    # One command may have been on the wire already when the `$AB` arrived: a poll, sent within 200 ms.
+    if resent and not _is_target(resent[0]):
+        assert after[0][0] - ab_ms <= 200, f"after the $AB: {after[:gv + 1]}"
+        resent = resent[1:]
+    # The target in force first; a pause is followed by the comms-loss cap `$SC 6 V` (a pause carries no
+    # current and the reboot restored the EEPROM maximum; link design D8, charge-control safety review 6.6).
+    expected = ["FS", "SC 6 V"] if in_force == "FS" else [in_force]
+    assert resent == expected, f"target in force {in_force!r}; between the $AB and $GV: {after[:gv + 1]}"
+    names = [b.split(" ")[0] for _, b in after[gv:]]
+    assert names[:names.index("GS") + 1] in (["GV", "GY", "SV", "GE", "GC", "GS"],
+                                             ["GV", "GY", "SY", "SV", "GE", "GC", "GS"]), after
+    if AUGMENT:  # the emulated controller keeps the heartbeat in EEPROM: no `$SY <i> <a>` again
+        assert "SY" not in names[:names.index("GS")], after
+
+
+@control_only
+def test_scenario_boot_lock_released_only_after_a_current_generation_target(chain):
+    """Every `$SB` follows, in its own generation (from the `$GV` that started it), the resync's `$GS` and then
+    a run target applied with `$SC n V`; a generation whose only target is a pause (a fresh unit) sends none."""
+    def generations(events) -> list[list[str]]:
+        """Nova's commands split at each `$GV` (a resync, or a probe while down)."""
+        out: list[list[str]] = []
+        for kind, _, body in events:
+            if kind == "cmd":
+                if body == "GV" or not out:
+                    out.append([])
+                out[-1].append(body)
+        return out
+
+    def synced_with_target(events) -> int:
+        return sum(any(_is_target(b) for b in g[g.index("GS") + 1:]) for g in generations(events) if "GS" in g)
+
+    # The boot generation and the one after the reboot check's `$AB` (run just before) both reach a target.
+    events = _wait_relay(chain, lambda ev: synced_with_target(ev) >= 2, "a target in two synced generations")
+    sb_count = 0
+    for generation in generations(events):
+        for i, body in enumerate(generation):
+            if body != "SB":
+                continue
+            sb_count += 1
+            before_sb = generation[:i]
+            assert "GS" in before_sb, f"$SB before the resync completed: {generation}"
+            since_sync = before_sb[before_sb.index("GS") + 1:]
+            assert any(re.fullmatch(r"SC \d+ V", b) for b in since_sync), \
+                f"$SB without a current-generation run target: {generation}"
+    print(f"boot-lock check: {sb_count} $SB over {synced_with_target(events)} synced generations with a target")
+    # No received byte was lost between the UART reader and the control turn during the whole run.
+    assert "rx pipe full" not in _read(chain["emu_log"])

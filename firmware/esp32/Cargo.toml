@@ -72,6 +72,12 @@ critical-section = "=1.2.0"
 static_cell = "=2.1.1"
 heapless = "=0.9.4"
 rapi = { path = "../../crates/rapi" }
+# The domain crates this firmware glues together (design D1, D4): the charger core on core 1, the
+# API's command slots, installer applier and state snapshot, the configuration manager. All no_std
+# and part of this repository; size impact recorded in design D14 (task 7.1).
+evse-core = { path = "../../crates/evse-core" }
+api = { path = "../../crates/api" }
+config = { path = "../../crates/config" }
 
 [profile.dev]
 opt-level = "s"
