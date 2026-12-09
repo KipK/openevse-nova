@@ -32,7 +32,7 @@ The access point SHALL use WPA2 with a per-unit password of at least 12 characte
 - **THEN** no response contains the access-point password
 
 ### Requirement: The access-point password comes from provisioning or is drawn once
-The password SHALL come from the provisioning image written at USB flash time, generated and printed by the host tool. When none is stored, Nova SHALL draw one from the hardware random number generator after the radio has started, print it on the console UART and store it. If storing fails, the access point SHALL start with it anyway and a new one SHALL be drawn at the next boot.
+The password SHALL come from the provisioning image written at USB flash time, generated and printed by the host tool. When none is stored, Nova SHALL draw one from the hardware random number generator after the radio has started, print it on the console UART and store it. If storing fails, or the storage is read-only, the access point SHALL start with it anyway and a new one SHALL be drawn at the next boot.
 
 #### Scenario: Unit flashed with a provisioning image
 - **WHEN** a unit flashed with a provisioning image and no stored SSID starts

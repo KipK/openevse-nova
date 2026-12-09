@@ -37,9 +37,11 @@ None in `openspec/specs/`. The in-flight capabilities `local-api`, `api-auth`, `
 
 This change runs the safety path for the first time outside host tests.
 - The control task must never wait on the network, flash or a lock held across an await; a stalled core 1 stops heartbeat pulses (link D7) and the watchdog restarts Nova.
-- Flash writes stall core 1 for one flash operation at a time, never while it holds a lock shared with core 0; the RAPI link tolerates the pause by retry (measured, `m1-config` 6.1/6.2).
-- A restart waits for a pending mode Off to be stored.
+- Flash writes and reads stall core 1 for one flash operation at a time, parked from inside the shared critical section while core 0 runs nothing else; the RAPI link tolerates the pause by retry (measured, `m1-config` 6.1/6.2).
+- Storage that is neither blank, upstream nor readable stays read-only, so a corrupted map can never turn a commissioned unit into a fresh, claimable one.
+- A restart waits until the configuration layer has seen the latest state and stored a pending mode Off.
 - The factory-reset latch also holds the front-button resume (one press racing the latch can still resume once, then the reset's Off pauses).
+- Release images refuse test hooks and emulator-only features by default; on esp32 nothing is ever printed on the controller's RAPI pins.
 - The provisioning AP is never open.
 - `safety-reviewer` reviews the design (task 0.2) and the control, storage and reset diffs. Behaviour is L2 at best here; every hardware claim stays L3 pending.
 

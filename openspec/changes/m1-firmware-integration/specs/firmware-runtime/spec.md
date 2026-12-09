@@ -40,7 +40,7 @@ The charging core SHALL publish a state snapshot at least every 500 ms and after
 - **THEN** the client receives a state with status `unknown` and stale measurements within 2500 ms of the last published snapshot
 
 ### Requirement: Local resume is held during a factory reset
-Once a factory reset has taken the command latch, and until the restart, a resume from the controller's front button SHALL be refused like any other command source and SHALL send no `$FE`. A press handled while the latch is being taken MAY still resume once; the reset's own mode Off SHALL then pause the charge.
+Once a factory reset has taken the command latch, and until the restart, a resume from the controller's front button SHALL be refused like any other command source and SHALL send no `$FE`; a button resume decided but not yet sent SHALL be cancelled. A press handled while the latch is being taken MAY still resume once, and a button the controller keeps for itself MAY resume inside the controller; in both cases the reset's own mode Off SHALL then pause the charge.
 
 #### Scenario: Button press during a reset
 - **WHEN** a factory reset has taken the latch and the front button is pressed afterwards, before the reset's mode Off is applied
@@ -62,7 +62,7 @@ The firmware SHALL restart itself after a panic, after the charging core has mad
 - **THEN** the firmware restarts without a power cycle
 
 ### Requirement: Restart does not lose a stored Off
-A restart requested through the API or by a completed factory reset SHALL wait, at most 2000 ms, until no flash operation is in flight and no user-settings write is due, and SHALL happen after the HTTP response has been written or its write timed out.
+A restart requested through the API or by a completed factory reset SHALL wait, at most 2000 ms, until the configuration layer has seen the charging core's state as of the request, no configuration store (garbage collection included) is in flight, and no user-settings write is due. It SHALL happen after the HTTP response has been written or its write timed out. A command answered before the request SHALL be visible to the configuration layer by then.
 
 #### Scenario: Installer restart during a settings write
 - **WHEN** an installer requests a restart while a configuration record is being written
@@ -72,18 +72,26 @@ A restart requested through the API or by a completed factory reset SHALL wait, 
 - **WHEN** a user sets mode Off and an installer requests a restart 100 ms later, with flash writes succeeding
 - **THEN** the unit restarts in mode Off
 
+#### Scenario: Restart with a slow configuration task
+- **WHEN** a user sets mode Off, the configuration task is delayed by 500 ms, and an installer requests a restart right after the Off was answered
+- **THEN** the unit restarts in mode Off
+
 ### Requirement: The running image is marked valid after a healthy start
-The firmware SHALL boot under the bootloader already on the unit and SHALL mark its own image valid once both cores have made progress, the configuration has loaded and the HTTP server listens, for 30 s. An image that never reaches that point SHALL NOT mark itself valid.
+The firmware SHALL boot under the bootloader already on the unit and SHALL mark its own image valid once both cores have made progress, the configuration has loaded with no unreadable record from a healthy or freshly formatted storage, and the HTTP server listens, for 30 s. An image that never reaches that point SHALL NOT mark itself valid.
 
 #### Scenario: First start after an OTA switch
 - **WHEN** the unit boots Nova from an OTA slot marked pending verification
 - **THEN** Nova marks the slot valid after 30 s of healthy running, so the next reboot keeps Nova
 
+#### Scenario: Image that cannot read its configuration
+- **WHEN** the image boots and finds an unreadable record or a corrupted storage map
+- **THEN** it does not mark itself valid
+
 ### Requirement: Test hooks never ship
-Hooks that exist only for tests (pausing the control loop on demand, reading the log ring over HTTP) SHALL be compiled only into test and bench images. Release images SHALL contain neither the hooks nor their routes, and the build SHALL fail if a release image enables them.
+Hooks that exist only for tests (pausing the control loop on demand, reading the log ring over HTTP) and emulator-only workarounds SHALL be compiled only into images explicitly built as test images. Release images SHALL contain neither the hooks nor their routes, and a release-profile build that enables them without being marked a test image SHALL fail.
 
 #### Scenario: Release build with hooks
-- **WHEN** a release image is built with the test-hook feature enabled
+- **WHEN** a release-profile image is built with the test-hook feature or an emulator-only feature, without being marked a test image
 - **THEN** the build fails
 
 #### Scenario: Hook route on a release image
