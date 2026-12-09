@@ -319,7 +319,14 @@ Stays L3: classic ESP32 boot and every RAM figure, AP join with its password, wa
     - `fw-std` → `fw-std`, writing `app0`: OK.
     - `fw-std` → fail-boot image, writing `app1` above 4 MB: the image panics before confirming, and the bootloader rolls back to `app0`.
     - `fw-std` → upstream 16 MB app: 18 s, and upstream boots.
-  - Still open: `fw-std` under the 4 MB upstream bootloader (ESP-IDF 4.4.7), and the 20 AP reboots and AP-fallback tests.
+  - *Wi-Fi loss, `fw-nostd`, 16 MB board, phone hotspot as the AP (owner, 2026-12-09).* The D6 bar of 20 AP reboots is cut to 5 cycles: 5 are enough to show a per-reconnect leak, and the M1 soak covers rare failures.
+    - The hotspot was off for about 20 s per cycle. The STA came back every time, with the same IP and within about 10–20 s; `sta_reconnects` reached 7, because two cycles needed a second attempt.
+    - `free_heap` went 90,116 → 90,068 → 90,068 → 90,052 → 90,052 → 90,052 B: 64 B once, then flat, so no leak per reconnect. `min_free_heap` stayed at 40,580 B, set by the TLS probe at boot.
+    - With the hotspot off for more than 60 s, the `nova-spike-setup` AP came up.
+    - No controller was connected, so RAPI only timed out and RAPI latency under load is not measured here.
+  - Still open:
+    - `fw-std` under the 4 MB upstream bootloader (ESP-IDF 4.4.7);
+    - the Wi-Fi loss test on `fw-std`.
 - **Q2:** OK, OTA goes in a separate change.
 - **Q3:** TLS must stay possible on 4 MB, as upstream does today. The measured app images with TLS are `fw-nostd` 1,317,584 B and `fw-std` 1,240,480 B, both under the 1.4 MB bar.
 - **Factory reset on a disabled controller:** accepted. A faulted controller is still refused.
