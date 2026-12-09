@@ -92,7 +92,7 @@ The firmware SHALL boot under the bootloader already on the unit and SHALL mark 
 - **THEN** it does not mark itself valid
 
 ### Requirement: Test hooks never ship
-Hooks that exist only for tests (pausing the control loop on demand, reading the log ring over HTTP) SHALL be compiled only into images explicitly built as test or emulator images. Release images SHALL contain neither the hooks nor their routes, and a release-profile build that enables hooks without being marked a test or emulator image SHALL fail.
+Hooks that exist only for tests (pausing the control loop on demand, the `/debug/log` route) SHALL be compiled only into images explicitly built as test or emulator images. Release images SHALL contain neither the hooks nor their routes (the debug console of change `m1-debug-console` is not a test hook), and a release-profile build that enables hooks without being marked a test or emulator image SHALL fail.
 
 #### Scenario: Release build with hooks
 - **WHEN** a release-profile image is built with the test-hook feature without being marked a test or emulator image, or with an emulator-only feature without being marked an emulator image

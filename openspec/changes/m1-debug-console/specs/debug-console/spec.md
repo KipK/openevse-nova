@@ -1,0 +1,210 @@
+# Spec Delta
+
+## Purpose
+
+Defines the debug console: an HTTP view, open on the local network, of Nova's firmware log and of every RAPI frame exchanged with the controller, with bounded history and explicit loss reporting, plus opt-in installer commands to the controller that can never express a forbidden command, never exceed the installer maximum and never take the link away from Nova's own control traffic.
+
+## ADDED Requirements
+
+### Requirement: Console content
+Nova SHALL keep, in every image kind, an in-RAM history of at least 4 KiB of recent console lines. The console SHALL contain every firmware log record at the configured level, every RAPI frame Nova writes to the controller and every line it receives from it (replies, `$AT`, `$AB`, junk), each line with its monotonic time in milliseconds and, for RAPI lines, its direction. The history SHALL NOT survive a restart.
+
+#### Scenario: Polls are visible
+- **WHEN** a client reads the console while the link is synced
+- **THEN** the lines include Nova's periodic `$GG` frames marked TX and the controller's replies marked RX, each with a time
+
+#### Scenario: Asynchronous controller lines are visible
+- **WHEN** the controller sends an `$AT` state line or an `$AB` boot line
+- **THEN** the line appears in the console marked RX
+
+### Requirement: Console reading is open on the local network
+Reading the console SHALL need no credential, like the other user-level routes, and SHALL pass the same Host and Origin checks.
+
+#### Scenario: Read without a token
+- **WHEN** a client on the local network reads the console without an `Authorization` header
+- **THEN** the answer is 200 with console lines
+
+#### Scenario: Foreign origin
+- **WHEN** a browser page under a host name that is not allowed reads the console
+- **THEN** the answer is 403 `origin_rejected`
+
+### Requirement: Reading the console by cursor
+A console read SHALL return the lines written after the client's cursor, at most 2048 bytes of text per answer, starting and ending on line boundaries, with the cursor to use next, whether more lines are waiting, and the identifier of the current boot.
+
+#### Scenario: Reading on from a cursor
+- **WHEN** a client reads with the cursor and boot identifier of its previous answer
+- **THEN** the answer holds only lines written since that answer, at most 2048 bytes, and says whether more are waiting
+
+### Requirement: Console restarts and losses are reported
+A read without a cursor, or with a boot identifier other than the current one, SHALL start at the oldest line held and SHALL say that the history restarted. Lines overwritten before the client read them SHALL be reported as a dropped byte count, never silently skipped.
+
+#### Scenario: Replay on first read
+- **WHEN** a client reads the console without a cursor
+- **THEN** the answer starts at the oldest line held, says the history restarted, and gives a cursor that returns only newer lines on the next read
+
+#### Scenario: Client too slow
+- **WHEN** more than the history size is logged between two reads of a client
+- **THEN** the next answer reports the number of dropped bytes and continues from the oldest line still held
+
+#### Scenario: Nova restarted between two reads
+- **WHEN** a client reads with the boot identifier of a previous boot
+- **THEN** the answer starts at the oldest line of the current boot and says the history restarted
+
+### Requirement: Console readers never slow control
+Writing a line into the console history SHALL never wait for a reader. A reader that is slow, stalled or gone SHALL hold no resource between two reads, and concurrent readers SHALL not change the RAPI polling or heartbeat schedule.
+
+#### Scenario: Reader stops reading
+- **WHEN** a client stops reading the console in the middle of a log burst
+- **THEN** RAPI polling and heartbeat pulses keep their schedule and the burst overwrites the oldest lines
+
+#### Scenario: Many readers during a charge
+- **WHEN** clients read the console on every free HTTP connection as fast as they can during a charge
+- **THEN** RAPI polling and heartbeat pulses keep their schedule
+
+### Requirement: Console never reveals secrets
+The console SHALL never contain an installer PIN (first claim, login, change or confirmation), a session token or any part of one, any request body or `Authorization` header, a Wi-Fi passphrase or the access-point password, nor text typed into a refused console command other than its command code. Network names, MAC addresses, IP addresses, the hostname, versions and RAPI values MAY appear.
+
+#### Scenario: Secrets entered while the console is read
+- **WHEN** an installer claims, logs in, changes the PIN, stores a Wi-Fi passphrase and an AP password, while the console is being read
+- **THEN** none of the PIN values, the token, the passphrase or the AP password appears in any console answer
+
+#### Scenario: Text typed into the command box
+- **WHEN** an installer sends `123456 hello` as a console command
+- **THEN** the command is refused and the console shows the refusal without the typed text
+
+### Requirement: Controller command option
+The installer setting `rapi_console` SHALL be runtime only: off after every restart whatever its cause (power cycle, requested restart, panic, watchdog, update), changed only with an installer session, and never stored. While it is off, every console command SHALL be refused with 409 `console_disabled` before anything reaches the link.
+
+#### Scenario: Command refused when the option is off
+- **WHEN** an installer sends the console command `$GE` while `rapi_console` is off
+- **THEN** the answer is 409 `console_disabled` and no `$GE` frame from the console is written to the controller
+
+#### Scenario: Option off again after a restart
+- **WHEN** an installer turns `rapi_console` on and Nova restarts
+- **THEN** `rapi_console` reads off and console commands are refused until it is turned on again
+
+#### Scenario: Option needs a session
+- **WHEN** a client without an installer session tries to turn `rapi_console` on
+- **THEN** the answer is 401 and the option stays off
+
+### Requirement: Console commands need an installer session
+Sending a console command SHALL require an installer session, whatever the state of `rapi_console`.
+
+#### Scenario: Command without a session
+- **WHEN** a client without an installer session sends `$GE` while `rapi_console` is on
+- **THEN** the answer is 401 and nothing is written to the controller
+
+### Requirement: Console commands are typed
+The console SHALL accept only these commands, written with or without the leading `$`, without sequence id or checksum, at most 32 bytes: the controller reads `$G0 $G3 $G4 $G5 $GA $GC $GD $GE $GF $GG $GH $GI $GM $GO $GP $GR $GS $GT $GU $GV $GY $GZ` without arguments, `$SC <amps> V`, `$FS`, `$FE`, `$FD`, `$FR`, `$FP <x> <y> <text>` and `$FB <colour>`. Everything else SHALL be refused with 422 `command_refused` and SHALL never be written to the controller.
+
+#### Scenario: Allow-listed read accepted
+- **WHEN** an installer sends `ge` with `rapi_console` on
+- **THEN** it is accepted as the read `$GE`
+
+#### Scenario: Any input is safe
+- **WHEN** arbitrary bytes are sent as a console command
+- **THEN** the answer is either an accepted listed command or a refusal, and the only frames ever written for console commands are listed commands
+
+#### Scenario: Smuggled frame refused
+- **WHEN** an installer sends `$GE :01^2B`, or `$GE` followed by a carriage return and another command
+- **THEN** the answer is 422 `command_refused` with reason `invalid`
+
+### Requirement: Console refusal reasons
+A command refused before the link SHALL carry one reason: `forbidden` for a command that weakens a controller safety check or limit or writes its hardware or EEPROM limits; `managed` for a command the link owns; `unmanaged` for a setting Nova does not manage or that makes the controller stop or start on its own; `unsupported` for any other command; `invalid` for malformed input.
+
+#### Scenario: Forbidden commands
+- **WHEN** an installer sends `$SC 32`, `$SC 32 M`, `$FF` with any of `D F G R T V O Z P L` and 0, `$FF E 1`, `$Z0`, `$SK`, `$FC`, `$SY 165`, `$FO 60`, `$SA 220 0`, `$S2 1`, `$SL 2` or `$SR 1 0`
+- **THEN** each is refused with reason `forbidden`, and `$SC 32` carries the hint to use `$SC 32 V`
+
+#### Scenario: Forbidden command refused even when enabled
+- **WHEN** an installer sends `$FF G 0` with `rapi_console` on
+- **THEN** the answer is 422 `command_refused` with reason `forbidden`, and no `$FF` frame is written to the controller
+
+#### Scenario: Link-owned commands
+- **WHEN** an installer sends `$SY`, `$SY 30 6`, `$SV 230000`, `$SB`, `$FF B 0`, `$FF G 1` or `$F1`
+- **THEN** each is refused with reason `managed`, and the heartbeat Nova configured is unchanged
+
+#### Scenario: Unmanaged settings
+- **WHEN** an installer sends `$S0 1`, `$S1 26 1 1 0 0 0`, `$S3 4`, `$S4 1`, `$S5 1`, `$SH 10`, `$SK 0`, `$SM 1 0` or `$ST 22 0 6 0`
+- **THEN** each is refused with reason `unmanaged`
+
+### Requirement: Console current stays under the installer maximum
+A console `$SC <amps> V` SHALL be refused with reason `above_installer_max` when the amps exceed the installer maximum in force when it would be sent, and a console `$FE` SHALL be refused the same way while no installer maximum of at least 6 A is in force.
+
+#### Scenario: Current above the installer maximum
+- **WHEN** the installer maximum in force is 16 A and an installer sends `$SC 32 V`
+- **THEN** the answer is 422 `command_refused` with reason `above_installer_max` and no `$SC` frame from the console is written
+
+#### Scenario: Unit not commissioned
+- **WHEN** no installer maximum is set and an installer sends `$FE` or `$SC 6 V`
+- **THEN** each is refused with reason `above_installer_max`
+
+### Requirement: Console run-state commands are bounded
+Console `$FS`, `$FE`, `$FD` and `$FR` SHALL be refused with reason `fault` while the controller reports a fault state, with reason `too_soon` within 60 s of the previous accepted console command of that group, and every console set SHALL be refused with 503 `busy` while a factory reset holds its latch.
+
+#### Scenario: Relay cycling from the console
+- **WHEN** an installer sends `$FE`, then `$FS` 10 s later
+- **THEN** the `$FS` is refused with reason `too_soon` and only one console run-state frame is written within the 60 s
+
+#### Scenario: Fault not cleared from the console
+- **WHEN** the controller reports a ground fault and an installer sends `$FS`
+- **THEN** the answer is 422 `command_refused` with reason `fault` and no `$FS` frame from the console is written
+
+#### Scenario: Set during a factory reset
+- **WHEN** a factory reset is pausing the charger and an installer sends `$FE`
+- **THEN** the answer is 503 `busy` and no `$FE` frame from the console is written
+
+### Requirement: Controller restart only without a charge
+A console `$FR` SHALL be refused with reason `charging` when the latest controller state reading, refreshed first if it is older than the status poll period plus the reply timeout, shows state C or D or a closed relay. An accepted `$FR` SHALL be followed by Nova's controller-reboot handling: the target in force re-sent, a resync, and the boot lock released last.
+
+#### Scenario: Restart refused while charging
+- **WHEN** a vehicle is charging and an installer sends `$FR`
+- **THEN** the answer is 422 `command_refused` with reason `charging` and no `$FR` frame is written
+
+#### Scenario: Restart while idle
+- **WHEN** no vehicle is charging and an installer sends `$FR`
+- **THEN** the controller reboots, Nova re-sends its target, resyncs and releases the boot lock last, and the sender gets outcome `ok`
+
+### Requirement: Console commands share the link
+An accepted console command SHALL be sent through Nova's single RAPI link with the link's own sequence id and checksum, only while the link is synced, only when no link work is due, one console exchange at a time, at least 1000 ms after the previous console exchange ended, once and without retry. While the link is not synced the command SHALL be refused with 409 `link_not_ready`; while another console command is pending, with 503 `busy`.
+
+#### Scenario: Link down
+- **WHEN** an installer sends `$GV` while the link is down
+- **THEN** the answer is 409 `link_not_ready` and only the link's own probes are written
+
+#### Scenario: Console flood does not starve the link
+- **WHEN** an installer sends console reads back to back for 60 s during a charge
+- **THEN** at most one console exchange per second is written, heartbeat pulses keep their interval, and a user limit decrease is written after at most one console exchange more than without the flood
+
+### Requirement: Console command outcome
+The sender SHALL receive the outcome of its command: `ok` or `refused` with the reply text, `unconfirmed` (no matching reply in time, or a bare `$NK`), `link_lost` (controller reboot or link down before an answer), or `expired` (not sent within 3000 ms). A console reply SHALL never change Nova's view of the controller, its target or its run decisions.
+
+#### Scenario: Read answered
+- **WHEN** an installer sends `$GE` with `rapi_console` on and the link synced
+- **THEN** the answer is 200 with outcome `ok` and the controller's reply text, and the console shows the request with its source and the `$GE` frame marked TX
+
+#### Scenario: Controller reboots during a console read
+- **WHEN** the controller sends `$AB` while a console read is pending
+- **THEN** the sender gets `link_lost` or `unconfirmed`, and the link's re-send and resync run as without the console
+
+### Requirement: Nova's re-apply is visible
+For every accepted console set, the answer and the console SHALL state what Nova does next (restores its state, keeps the change, or does not undo it), and when Nova sends a frame that undoes the change, the console SHALL show that frame tagged with the console request number.
+
+#### Scenario: Current restored
+- **WHEN** Nova's target is 16 A, the installer maximum 32 A, and an installer sends `$SC 24 V`
+- **THEN** the answer says Nova restores its state, and within 2000 ms of the reply the console shows `$SC 16 V` sent by Nova, tagged as the re-apply of that request
+
+#### Scenario: Resume against a pause
+- **WHEN** the user paused the charge and an installer sends `$FE`
+- **THEN** the answer says Nova restores its state, and Nova sends `$FS` within 2000 ms of seeing the controller active, tagged as the re-apply
+
+#### Scenario: Disable is not undone
+- **WHEN** an installer sends `$FD`
+- **THEN** the answer says Nova does not undo it, Nova sends nothing to the disabled controller, and a console `$FE` 60 s later enables it again
+
+### Requirement: Console requests are traceable
+Every console command, accepted or refused, SHALL appear in the console with its source (the installer console), its request number, and either the frame sequence id it was sent with or its refusal reason.
+
+#### Scenario: Request and frame linked
+- **WHEN** an accepted console command is sent
+- **THEN** the console shows a line naming the console as source with the request number and sequence id, followed by the TX frame with that sequence id

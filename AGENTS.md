@@ -16,7 +16,7 @@ write code, specs and commits in English.
 
 ## Hard rules
 - No legacy OpenEVSE API compatibility, no manufacturer vehicle APIs. TLS, OCPP 1.6J and TFT are **post-v1** (roadmap M6): don't implement them in v1 changes, but don't make choices that block them.
-- One RAPI owner. Never send `$SC n M`, `$FF <safety> 0`, `$Z0`, `$FF E`, `$FC` outside explicit installer tools. No raw RAPI passthrough in production.
+- One RAPI owner. Never send `$SC n M`, `$FF <safety> 0`, `$Z0`, `$FF E`, `$FC` outside explicit installer tools. No raw RAPI passthrough in production (the debug console sends only typed `ConsoleCommand`s: reads and bounded volatile sets, change `m1-debug-console` D1).
 - Current caps are min-combined; permission gates are AND-ed. External data expires per source.
 - Domain crates are `no_std` + `alloc` and must not depend on ESP-IDF.
 - Nova's architecture is not constrained by upstream firmware choices. Kept for OTA switching only while it costs nothing: upstream partition tables and booting under the existing bootloader. Nova owns `nvs` and the FS partition (spec §21.7).
