@@ -119,7 +119,7 @@ Ticked items are done and verified at least on host tests (L1); details live in
 - [x] Domain logic: RAPI link manager, constraint resolver, charger state, Normal/Off modes, user limit
 - [x] Configuration model and HTTP API v1 handlers (host side)
 - [x] Firmware control core on its own CPU core
-- [ ] Configuration storage in flash, power-cut safe (in safety review)
+- [x] Configuration storage in flash, power-cut safe
 - [ ] Network: Wi-Fi with access-point fallback, DHCP, mDNS, time sync
 - [ ] HTTP/WebSocket server, auth and installer paths, watchdog, OTA
 - [ ] Mobile-first web UI (French and English)
