@@ -69,6 +69,14 @@ Objectif : lever les risques techniques avant d'écrire du fonctionnel.
 
 > **Runtime provisoire (2026-12-08)** : le banc est reporté, donc M1 avance en émulation (L2) sur **esp-hal + Embassy (no_std)**, en double cœur : réseau sur le cœur 0, liaison RAPI et boucle de contrôle sur le cœur 1. Les deux spikes passent les critères mesurables en L2 (taille 1,24 Mo < 1,4 Mo). Décision définitive (M0 tâche 6.2) après les mesures banc ; les crates de domaine restent indépendantes du runtime, donc un retour à ESP-IDF ne coûterait que la couche firmware.
 
+> **Décisions propriétaire (2026-12-09, change `m1-firmware-integration`, Q1/QA/QB/QC/Q2/Q3)** :
+> - **Q1** : mot de passe de l'AP par défaut `openevse` (comme upstream), modifiable par l'installateur (route `PUT /api/v1/installer/ap-password`, appliqué au redémarrage, effacé par la remise à zéro usine). Plus de mot de passe aléatoire par borne. Avertissement `ap_password_default` tant que le défaut est actif ; l'UI de première installation propose de le changer juste après la revendication. Risque résiduel (revue sécurité, tâche 0.4) : une personne à portée pendant la première installation peut revendiquer la borne avant le propriétaire ; le code affiché sur le LCD (M4) le ferme.
+> - **QA** : l'installation par USB n'est pas obligatoire. La première installation par OTA depuis un firmware upstream (via son `/update`) est un chemin supporté : Nova formate le NVS upstream et revient joignable sur son AP avec `openevse`. Le change OTA séparé (Q2) devient un prérequis des installations hors banc (mises à jour et retour vers upstream). `nova-nvs` reste un outil de banc, L2 et récupération.
+> - **QB** : passage upstream → Nova par Wi-Fi accepté ; l'import des réglages Wi-Fi upstream est souhaité si faisable, non obligatoire, et relève du change OTA.
+> - **QC** : banc fait le 2026-12-09 (spike `fw-nostd` sur cartes 4 Mo et 16 Mo, RAPI réel sur la borne de test 16 Mo ; détails dans le design). Les correctifs (démarrage du cœur APP après OTA, révision de puce min v1.0, pile du cœur 0) passent dans `firmware/esp32` (tâche 1.6).
+> - **Q2** : OTA dans un change séparé, juste après celui-ci.
+> - **Q3** : TLS doit rester possible sur 4 Mo. Règle de budget : image avec TLS ≤ 1 474 560 o, donc image sans TLS ≤ 1 074 560 o (400 000 o réservés au TLS, mesuré +385 Ko sur le spike) ; cible de fin de M1 ≤ 900 000 o. Si un jalon déborde : d'abord l'UI sur la partition FS en 4 Mo, puis OCPP réservé au 16 Mo, enfin une décision propriétaire pour relever la borne (limite dure : le slot de 1 966 080 o).
+
 1. ☐ **`rapi-manager`** : seul propriétaire de l'UART, une commande en vol, timeout d'environ 2 s avec retry.
    - Séquence de boot : `$SB`, `$SV`, heartbeat `$SY`, puis resync `$GV`/`$GS`/`$GE`/`$GC`.
    - Gestion de `$AB` : ré-application des réglages volatils.
@@ -94,7 +102,7 @@ Objectif : lever les risques techniques avant d'écrire du fonctionnel.
        - Réglages découpés en rubriques (pas une seule page) : Wi-Fi/réseau, MQTT, Home Assistant, délestage, solaire, installateur, système, et une **zone développeur** (debug, heap, infos runtime). Les rubriques M2+ sont prévues dans la navigation dès la v1.
        - Penser **application** : la partie fonctionnelle (dashboard Charge) tient sur un écran fixe, sans scroll, en plein écran quand c'est utile. Réglages et historique peuvent défiler.
        - **Retour v2** : affiner la présentation desktop ; la page Charge manque de télémétrie (temps écoulé, temps restant, état de connexion du véhicule, SOC, délestage, solaire, etc.), **sur mobile comme sur desktop**. L'UI doit pouvoir accueillir ces données au fil des milestones sans casser l'écran fixe. Le contrôle de limite accueille aussi les limites de session (durée, SOC), voir M2-4 et M3-4.
-     - **Stockage de l'UI (2026-12-09)** : l'UI est **embarquée dans l'image firmware**, pré-compressée (gzip) à la build et servie telle quelle (`Content-Encoding: gzip`). Une OTA met à jour UI et API ensemble, un rollback restaure la paire cohérente, aucune partition FS n'est nécessaire au boot. La partition FS (128 Ko en 4 Mo, 3,4 Mo en 16 Mo) sert aux données écrites : packs de langue téléchargés, historique (M2), journaux de la zone développeur. Coût : ≈ 60–80 Ko par slot OTA, à remesurer sur le vrai firmware (esp-radio en opt-level 3) contre la barre de 1,4 Mo. Option développeur/installateur : une UI présente sur la FS remplace celle de l'image (test sans reflasher). Repli si l'image 4 Mo déborde : UI sur la FS pour les cartes 4 Mo uniquement.
+     - **Stockage de l'UI (2026-12-09)** : l'UI est **embarquée dans l'image firmware**, pré-compressée (gzip) à la build et servie telle quelle (`Content-Encoding: gzip`). Une OTA met à jour UI et API ensemble, un rollback restaure la paire cohérente, aucune partition FS n'est nécessaire au boot. La partition FS (128 Ko en 4 Mo, 3,4 Mo en 16 Mo) sert aux données écrites : packs de langue téléchargés, historique (M2), journaux de la zone développeur. Coût : ≈ 60–80 Ko par slot OTA, à remesurer sur le vrai firmware (esp-radio en opt-level 3) contre la barre sans TLS de 1 074 560 o (décision Q3 du 2026-12-09). Option développeur/installateur : une UI présente sur la FS remplace celle de l'image (test sans reflasher). Repli si l'image 4 Mo déborde : UI sur la FS pour les cartes 4 Mo uniquement.
 9. ☐ Scénarios L2 1 à 7 automatisés (addendum §4).
 10. ☐ **Suites de la revue sécurité du codec M0** (2026-12-08) :
     - commandes installateur : remplacer la feature cargo `installer` par un type `InstallerCommand` encodable uniquement avec un jeton émis par le module d'authentification (la feature ne doit jamais être activée dans le firmware avant ça) ;
@@ -181,7 +189,7 @@ Ces fonctions sont hors v1, mais nos choix ne doivent pas les bloquer (spec §21
    - les profils de charge deviennent un plafond de plus ;
    - pour les messages, partir de `ocpp_rs` ; la machine d'états charge-point est à écrire.
 3. ☐ **TFT ILI9488** via `embedded-graphics` + `mipidsi` (≥ 0.10) ou Slint, sur les cartes 16 Mo. Il faut du matériel TFT pour tester.
-4. ☐ Si la marge flash 4 Mo ne suffit plus, réserver TLS et OCPP aux cartes 16 Mo.
+4. ☐ TLS reste possible sur 4 Mo (décision propriétaire 2026-12-09) : 400 000 o réservés dans la borne de 1 474 560 o dès M1. Si la marge 4 Mo ne suffit plus, réserver OCPP (pas TLS) aux cartes 16 Mo.
 
 ## UI — revue critique de la maquette `ui.jpg`
 

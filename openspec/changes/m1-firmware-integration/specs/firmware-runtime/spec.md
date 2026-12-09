@@ -114,10 +114,10 @@ Workarounds that exist only for the emulator SHALL be compiled only into images 
 - **THEN** the console output contains no `$` character
 
 ### Requirement: The image fits the 4 MB OTA slot with headroom
-The release application image for the classic ESP32 SHALL be at most 1,474,560 bytes (75 % of the 1,966,080-byte OTA slot of the 4 MB partition table). The build SHALL report the size and fail above that bound. Free heap after every M1 service has started SHALL be at least 80 KB.
+The release application image for the classic ESP32 SHALL be at most 1,474,560 bytes (75 % of the 1,966,080-byte OTA slot of the 4 MB partition table) with TLS, and at most 1,074,560 bytes without TLS, so that 400,000 bytes stay free for TLS. The build SHALL report the size and fail above the bound that applies. Free heap after every M1 service has started SHALL be at least 80 KB.
 
 #### Scenario: Oversized image
-- **WHEN** a release build produces an application image larger than 1,474,560 bytes
+- **WHEN** a release build without TLS produces an application image larger than 1,074,560 bytes
 - **THEN** the build fails and reports the size
 
 #### Scenario: Heap after start
