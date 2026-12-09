@@ -76,8 +76,12 @@ A restart requested through the API or by a completed factory reset SHALL wait, 
 - **WHEN** a user sets mode Off, the configuration task is delayed by 500 ms, and an installer requests a restart right after the Off was answered
 - **THEN** the unit restarts in mode Off
 
+#### Scenario: Restart after a completed factory reset
+- **WHEN** a factory reset completes its erase with flash writes succeeding
+- **THEN** the unit restarts once the configuration layer has seen the state as of the request, without waiting out the 2000 ms bound
+
 ### Requirement: The running image is marked valid after a healthy start
-The firmware SHALL boot under the bootloader already on the unit and SHALL mark its own image valid once both cores have made progress, the configuration has loaded with no unreadable record from a healthy or freshly formatted storage, and the HTTP server listens, for 30 s. An image that never reaches that point SHALL NOT mark itself valid.
+The firmware SHALL boot under the bootloader already on the unit and SHALL mark its own image valid once both cores have made progress, the configuration has loaded with no unreadable record from a healthy or freshly formatted storage, no storage corruption has been found since, and the HTTP server listens, for 30 s. An image that never reaches that point SHALL NOT mark itself valid.
 
 #### Scenario: First start after an OTA switch
 - **WHEN** the unit boots Nova from an OTA slot marked pending verification
@@ -88,15 +92,26 @@ The firmware SHALL boot under the bootloader already on the unit and SHALL mark 
 - **THEN** it does not mark itself valid
 
 ### Requirement: Test hooks never ship
-Hooks that exist only for tests (pausing the control loop on demand, reading the log ring over HTTP) and emulator-only workarounds SHALL be compiled only into images explicitly built as test images. Release images SHALL contain neither the hooks nor their routes, and a release-profile build that enables them without being marked a test image SHALL fail.
+Hooks that exist only for tests (pausing the control loop on demand, reading the log ring over HTTP) SHALL be compiled only into images explicitly built as test or emulator images. Release images SHALL contain neither the hooks nor their routes, and a release-profile build that enables hooks without being marked a test or emulator image SHALL fail.
 
 #### Scenario: Release build with hooks
-- **WHEN** a release-profile image is built with the test-hook feature or an emulator-only feature, without being marked a test image
+- **WHEN** a release-profile image is built with the test-hook feature without being marked a test or emulator image, or with an emulator-only feature without being marked an emulator image
 - **THEN** the build fails
 
 #### Scenario: Hook route on a release image
 - **WHEN** a client calls a test-hook route on a release image
 - **THEN** the answer is 404 `not_found`
+
+### Requirement: Emulator workarounds stay on the emulator
+Workarounds that exist only for the emulator SHALL be compiled only into images explicitly built as emulator images, which are never flashed on hardware; any other build that enables one SHALL fail. An emulator image's console SHALL never emit text that parses as a RAPI command.
+
+#### Scenario: Test image with an emulator workaround
+- **WHEN** an image marked as a test image (the kind flashed on bench hardware) is built with an emulator-only feature
+- **THEN** the build fails
+
+#### Scenario: Emulator console carries a RAPI frame
+- **WHEN** an emulator image logs a line containing a raw RAPI frame
+- **THEN** the console output contains no `$` character
 
 ### Requirement: The image fits the 4 MB OTA slot with headroom
 The release application image for the classic ESP32 SHALL be at most 1,474,560 bytes (75 % of the 1,966,080-byte OTA slot of the 4 MB partition table). The build SHALL report the size and fail above that bound. Free heap after every M1 service has started SHALL be at least 80 KB.

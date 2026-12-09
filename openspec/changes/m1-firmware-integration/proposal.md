@@ -41,7 +41,8 @@ This change runs the safety path for the first time outside host tests.
 - Storage that is neither blank, upstream nor readable stays read-only, so a corrupted map can never turn a commissioned unit into a fresh, claimable one.
 - A restart waits until the configuration layer has seen the latest state and stored a pending mode Off.
 - The factory-reset latch also holds the front-button resume (one press racing the latch can still resume once, then the reset's Off pauses).
-- Release images refuse test hooks and emulator-only features by default; on esp32 nothing is ever printed on the controller's RAPI pins.
+- Release images refuse test hooks and emulator-only features by default; emulator-only features build only a separate `emu` image kind that is never flashed on hardware (its UART0 console never emits `$`), so on esp32 hardware nothing is ever printed on the controller's RAPI pins.
+- Storage corruption, found at boot or at run time, makes the storage read-only until a reboot (run time) or a USB erase (boot), so retries never rewrite a damaged map.
 - The provisioning AP is never open.
 - `safety-reviewer` reviews the design (task 0.2) and the control, storage and reset diffs. Behaviour is L2 at best here; every hardware claim stays L3 pending.
 

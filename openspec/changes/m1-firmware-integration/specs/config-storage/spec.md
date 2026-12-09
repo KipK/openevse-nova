@@ -25,7 +25,7 @@ Replacing or erasing one record SHALL leave, after any power loss, either the co
 - **THEN** after restart the user record reads as the old or the new value, never a mix
 
 ### Requirement: Foreign data is formatted, Nova data never is
-On boot, if the `nvs` partition is fully erased, or every non-erased sector carries a valid ESP-IDF NVS page header (page state, version and checksum: data of the upstream firmware), Nova SHALL erase the partition and start with no records. Any other content it cannot read SHALL NOT be written or erased: every record SHALL be treated as unreadable and the storage SHALL stay read-only until a physical erase.
+On boot, if the `nvs` partition is fully erased, or every non-erased sector carries a valid ESP-IDF NVS page header (page state, version and checksum: data of the upstream firmware), Nova SHALL erase the partition and start with no records. Any other content it cannot read SHALL NOT be written or erased: every record SHALL be treated as unreadable and the storage SHALL stay read-only until a physical erase. Corruption reported while running SHALL make the storage read-only until the next boot.
 
 #### Scenario: First boot after switching from upstream
 - **WHEN** Nova boots for the first time on a unit whose `nvs` holds upstream ESP-IDF NVS pages
@@ -38,6 +38,10 @@ On boot, if the `nvs` partition is fully erased, or every non-erased sector carr
 #### Scenario: Commands on corrupted storage
 - **WHEN** a user sets mode Off on a unit whose storage is corrupted
 - **THEN** the mode applies, the write is reported failed with the settings-not-saved warning, and the partition bytes are unchanged
+
+#### Scenario: Corruption found at run time
+- **WHEN** the storage reports corruption during a write on a unit that booted with readable storage
+- **THEN** no further write or erase reaches the partition until the next boot, every later write is reported failed with the settings-not-saved warning, and the running image is not marked valid if it was not yet
 
 ### Requirement: Flash operations stall control for one operation at a time
 An operation is one flash write or erase call. Each operation SHALL pause the control core for at most that operation, never inside the critical section the two cores share, and while it is paused the network core SHALL run nothing but the flash operation itself. The firmware SHALL let the control loop complete at least one turn between two consecutive operations. A configuration operation that cannot start SHALL be reported failed with the old record intact.
