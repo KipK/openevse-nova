@@ -13,6 +13,7 @@ use api::installer::{
 };
 use api::installer_auth::{InstallerAuth, LoginStep};
 use api::pin::PinHasher;
+use api::queue::Slots;
 use api::route::{dispatch, Call, Request};
 use api::state::{state_doc, Snapshot, StateContext};
 use config::clock::ClockStatus;
@@ -20,6 +21,7 @@ use config::{
     decode_installer, decode_user, encode, validate_installer_max, Completion, ConfigManager,
     Credentials, InstallerTicket, Op, Record, RecordKey, Step, SystemConfig, RETRY_MS,
 };
+use evse_core::charger::{Command, Mode};
 use proptest::prelude::*;
 
 use crate::charger_support::{normal, ChargerHarness};
@@ -48,6 +50,8 @@ pub struct Rig {
     pub config: ConfigManager,
     pub applier: Applier,
     pub auth: InstallerAuth,
+    /// The command path and its factory-reset latch (a static in the firmware).
+    pub slots: &'static Slots,
     /// Flash contents by record key.
     pub flash: BTreeMap<u8, Vec<u8>>,
     /// The channel from the submit task to the charger loop.
@@ -112,6 +116,7 @@ impl Rig {
             h,
             applier: Applier::new(config.accepted_installer_max_ma()),
             auth: InstallerAuth::from_config(&config),
+            slots: Box::leak(Box::new(Slots::new())),
             config,
             flash,
             channel: VecDeque::new(),
@@ -203,7 +208,9 @@ impl Rig {
     pub fn stage(&mut self, max_ma: u32) -> Result<InstallerTicket, ApiError> {
         let installer = validate_installer_max(max_ma).expect("validated by the router");
         let now = self.now();
-        let ticket = self.applier.stage(&mut self.config, now, installer)?;
+        let ticket = self
+            .applier
+            .stage(&mut self.config, self.slots, now, installer)?;
         self.writing = Some((ticket, max_ma));
         self.ticket_gens.push((ticket, None));
         self.stages += 1;
@@ -330,14 +337,17 @@ impl Rig {
         let latest = self.applier.accepted_max_ma();
         let stored = self.stored_installer();
         let resetting = self.config.is_resetting();
+        let latched = self.slots.is_latched();
         let Rig {
             applier,
+            slots,
             h,
             applied,
             commissionings,
             ..
         } = self;
-        let ran = applier.run(d, |s| {
+        let ran = applier.run(d, slots, |s| {
+            assert!(!latched, "applied while a factory reset holds the latch");
             assert_eq!(s.max_ma(), latest, "a superseded value reached the charger");
             // An increase never runs before it is stored: nothing runs above the flash.
             assert!(
@@ -735,6 +745,63 @@ fn a_put_during_a_factory_reset_is_busy() {
 }
 
 #[test]
+fn a_put_during_the_reset_pausing_phase_is_busy() {
+    let mut rig = Rig::new(Some(32_000), None);
+    let before = (*rig.h.ch.config(), rig.h.ch.settings());
+    // The reset's pause holds the latch; the config manager is not resetting yet.
+    let (hold, _pending, _queued) = rig
+        .slots
+        .submit_exclusive(Command::SetMode(Mode::Off), rig.now())
+        .expect("latched");
+    assert!(!rig.config.is_resetting());
+    let ex = rig.put_limits(&put(16_000)).expect_err("busy");
+    assert_eq!(
+        (ex.status, ex.body.as_str()),
+        (503, r#"{"error":{"code":"busy"}}"#)
+    );
+    assert!(!rig.flash(true), "nothing staged");
+    rig.apply_all();
+    assert!(rig.applied.is_empty());
+    assert_eq!(
+        (*rig.h.ch.config(), rig.h.ch.settings()),
+        before,
+        "nothing changed in the charger"
+    );
+    drop(hold);
+    let ex = rig.put_through(&put(16_000), true);
+    assert_eq!(ex.body, limits_body(16_000, true));
+}
+
+#[test]
+fn a_doorbell_during_the_latch_applies_nothing() {
+    let mut rig = Rig::new(Some(32_000), None);
+    let ticket = rig.put_limits(&put(16_000)).expect("staged");
+    rig.flash_all(true);
+    rig.submit();
+    // The reset latches between the ring and the charger loop's run.
+    let (hold, _pending, _queued) = rig
+        .slots
+        .submit_exclusive(Command::SetMode(Mode::Off), rig.now())
+        .expect("latched");
+    assert_eq!(rig.core_run(), Some(false), "nothing applied while latched");
+    assert_eq!(rig.running_ma(), 32_000);
+    assert!(rig.applier.apply_pending(), "the value stays pending");
+    // Rung again after RESUBMIT_MS, still nothing while latched.
+    rig.h.jump(RESUBMIT_MS);
+    rig.submit();
+    assert_eq!(rig.core_run(), Some(false));
+    assert!(rig.applied.is_empty());
+    // Past its deadline the handler answers 504: stored, apply pending.
+    rig.h.jump(1);
+    assert_eq!(rig.poll(ticket).expect("done").body, APPLY_PENDING);
+    // The reset ended without erasing: the value, still accepted, applies.
+    drop(hold);
+    rig.apply_all();
+    assert_eq!(rig.applied, [16_000]);
+    assert_eq!(rig.running_ma(), 16_000);
+}
+
+#[test]
 fn a_lost_doorbell_is_rung_again_and_applies_the_latest_value() {
     let mut rig = Rig::new(Some(32_000), None);
     let ticket = rig.put_limits(&put(16_000)).expect("staged");
@@ -818,6 +885,10 @@ enum Action {
     LoseDoorbell,
     /// A factory reset starts: queued jobs are refused, the records are erased.
     FactoryReset,
+    /// A factory reset's pause takes the command-path latch.
+    Latch,
+    /// The pause ends without erasing: the latch is released.
+    Unlatch,
 }
 
 fn action() -> impl Strategy<Value = Action> {
@@ -836,6 +907,8 @@ fn action() -> impl Strategy<Value = Action> {
         2 => Just(Action::Submit),
         2 => Just(Action::CoreRun),
         1 => Just(Action::LoseDoorbell),
+        1 => Just(Action::Latch),
+        1 => Just(Action::Unlatch),
     ]
 }
 
@@ -905,6 +978,7 @@ fn answer(rig: &Rig, handler: Handler, result: Result<LimitsView, ApiError>) {
 fn run_actions(initial: Option<u32>, actions: &[Action]) -> Result<(), TestCaseError> {
     let mut rig = Rig::bare(initial, None);
     let mut handlers: [Option<Handler>; 2] = [None, None];
+    let mut latch = None;
     for a in actions {
         match *a {
             Action::Put { session, max_ma } => {
@@ -912,7 +986,7 @@ fn run_actions(initial: Option<u32>, actions: &[Action]) -> Result<(), TestCaseE
                     continue;
                 }
                 let writing = rig.writing.is_some();
-                let resetting = rig.config.is_resetting();
+                let resetting = rig.config.is_resetting() || rig.slots.is_latched();
                 match rig.stage(max_ma) {
                     Ok(ticket) => {
                         prop_assert!(!writing && !resetting);
@@ -953,8 +1027,18 @@ fn run_actions(initial: Option<u32>, actions: &[Action]) -> Result<(), TestCaseE
                 rig.channel.pop_front();
             }
             Action::FactoryReset => rig.config.factory_reset(rig.now()),
+            Action::Latch => {
+                if latch.is_none() {
+                    latch = rig
+                        .slots
+                        .submit_exclusive(Command::SetMode(Mode::Off), rig.now());
+                }
+            }
+            Action::Unlatch => latch = None,
         }
     }
+    // The pause ends (a reset that erases is modelled by `FactoryReset`).
+    drop(latch);
     // Replies drain: the charger loop runs whatever is pending, nothing else changes. Not
     // during a reset: its erases break "accepted ≤ stored" until the restart.
     if !rig.config.is_resetting() {

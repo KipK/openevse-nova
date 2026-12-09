@@ -4,6 +4,7 @@ use api::guard::{accept_dhcp_domain, HostPolicy};
 use api::installer::{render_put_system, render_system, stage_system};
 use api::route::Call;
 use config::{decode_system, validate_system, RecordKey, SystemConfig, SystemInput};
+use evse_core::charger::{Command, Mode};
 
 use crate::contract::assert_declared;
 use crate::installer::Rig;
@@ -44,7 +45,7 @@ fn put_system(rig: &mut Rig, body: &str, flash_ok: bool, debug: &mut Vec<String>
         debug.push(format!("{update:?}"));
         // As the glue must: a result left by an abandoned PUT is not this one's.
         rig.system_results.clear();
-        stage_system(&mut rig.config, update)
+        stage_system(&mut rig.config, rig.slots, update)
     });
     let result = staged.and_then(|()| {
         rig.flash_all(flash_ok);
@@ -209,7 +210,18 @@ fn system_storage_failure_changes_nothing() {
         (503, r#"{"error":{"code":"storage_error"}}"#)
     );
     assert_eq!(stored(&rig), stored_system());
-    // During a factory reset nothing is staged: 503 busy.
+    // While the reset's pause holds the latch, and while it erases, nothing is staged.
+    let hold = rig
+        .slots
+        .submit_exclusive(Command::SetMode(Mode::Off), rig.now())
+        .expect("latched");
+    let ex = put_system(&mut rig, &body(Some("[]"), None), true, &mut debug);
+    assert_eq!(
+        (ex.status, ex.body.as_str()),
+        (503, r#"{"error":{"code":"busy"}}"#)
+    );
+    assert!(!rig.flash(true), "nothing staged");
+    drop(hold);
     rig.config.factory_reset(rig.now());
     let ex = put_system(&mut rig, &body(Some("[]"), None), true, &mut debug);
     assert_eq!(

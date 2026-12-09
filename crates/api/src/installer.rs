@@ -24,7 +24,9 @@
 //!   [`Applier::apply_pending`] true, and [`RESUBMIT_MS`] after each doorbell while an apply is
 //!   pending;
 //! - the charger loop (core 1), which on any doorbell calls [`Applier::run`]: it applies the
-//!   applier's current value, if not applied yet, in one critical section. A doorbell carries no
+//!   applier's current value, if not applied yet, in one critical section. That critical
+//!   section also reads the factory-reset latch of [`Slots`] (both are `critical_section`
+//!   mutexes, so no latch is taken between the check and the apply). A doorbell carries no
 //!   value, so a superseded value cannot land late, and a lost or duplicated doorbell is
 //!   harmless: the next one, rung again after [`RESUBMIT_MS`], applies the latest value. `apply`
 //!   is [`apply_to_charger`], a short pure call; nothing may be awaited inside it.
@@ -36,6 +38,12 @@
 //! arrives the manager refuses the next PUT (503 `busy`). The manager ends every staged job with
 //! exactly one completion, so there is no timeout on the write; the apply is awaited at most
 //! [`APPLY_TIMEOUT_MS`] before 504 `stored_apply_pending`, after which the applier keeps going.
+//!
+//! **Factory reset** (design D3). From the latch ([`Slots::is_latched`]) or
+//! `ConfigManager::is_resetting()` until the restart, installer and system PUTs are refused with
+//! 503 `busy` and [`Applier::run`] applies nothing: an accepted value stays pending, and after
+//! the restart only what the erase left stored runs. If the reset ends without erasing (latch
+//! released), the next doorbell applies it.
 //!
 //! **System PUT.** Its completions carry no ticket: the manager refuses a second system job
 //! until the first one ends, so the next system completion after staging is that PUT's. The
@@ -55,7 +63,7 @@ use heapless::{Deque, Vec};
 
 use crate::error::ApiError;
 use crate::guard::HostPolicy;
-use crate::queue::SLOTS;
+use crate::queue::{Slots, SLOTS};
 use crate::render::{self, BufferFull, InstallerLimitsDoc, InstallerSystemDoc, Reply};
 use crate::route::{invalid_field, SystemUpdate};
 
@@ -188,14 +196,19 @@ impl Applier {
     }
 
     /// `PUT installer/limits`, run by the task that owns `config`: stage the validated value.
-    /// Poll the outcome with [`Self::poll_put`] and the returned ticket. The manager refuses
-    /// (503 `busy`) while the previous PUT's write has no verdict yet or a factory reset runs.
+    /// Poll the outcome with [`Self::poll_put`] and the returned ticket. Refused with 503
+    /// `busy` while a factory reset holds the latch or runs, and (by the manager) while the
+    /// previous PUT's write has no verdict yet.
     pub fn stage(
         &mut self,
         config: &mut ConfigManager,
+        slots: &Slots,
         now_ms: u64,
         installer: Installer,
     ) -> Result<InstallerTicket, ApiError> {
+        if resetting(config, slots) {
+            return Err(ApiError::Busy);
+        }
         let ticket = config
             .stage_installer(now_ms, installer.max_current_ma())
             .map_err(stage_error)?;
@@ -294,10 +307,20 @@ impl Applier {
     }
 
     /// The charger loop, on any doorbell: apply the current accepted value with `apply`
-    /// (normally [`apply_to_charger`]) unless it already runs. Returns whether it applied. Call
-    /// with the applier's lock held for the whole call: reading the value and applying it are
-    /// one critical section, so no verdict is adopted between them.
-    pub fn run(&mut self, _doorbell: Doorbell, apply: impl FnOnce(&Submission)) -> bool {
+    /// (normally [`apply_to_charger`]) unless it already runs or a factory reset holds the
+    /// latch (the value stays pending; the doorbell is rung again after [`RESUBMIT_MS`]).
+    /// Returns whether it applied. Call with the applier's lock held for the whole call:
+    /// reading the value and applying it are one critical section, so no verdict is adopted
+    /// between them.
+    pub fn run(
+        &mut self,
+        _doorbell: Doorbell,
+        slots: &Slots,
+        apply: impl FnOnce(&Submission),
+    ) -> bool {
+        if slots.is_latched() {
+            return false;
+        }
         self.rung_at_ms = None;
         if !self.apply_pending() {
             return false;
@@ -344,6 +367,11 @@ pub fn apply_to_charger(charger: &mut Charger, now_ms: u64, submission: &Submiss
     }
 }
 
+/// A factory reset holds the command path or erases: settings sources refuse with `busy`.
+fn resetting(config: &ConfigManager, slots: &Slots) -> bool {
+    slots.is_latched() || config.is_resetting()
+}
+
 fn max_or_null(max_ma: u32) -> Option<u32> {
     INSTALLER_MAX_MA_RANGE.contains(&max_ma).then_some(max_ma)
 }
@@ -360,8 +388,15 @@ fn stage_error(e: StageError) -> ApiError {
 /// `PUT installer/system`, run by the task that owns `config`: one record, the stored
 /// password and extra host names kept when their field was absent. The verdict is the next
 /// system completion ([`system_result`]): the manager refuses a second system job until the
-/// first one ends, so it cannot be another PUT's.
-pub fn stage_system(config: &mut ConfigManager, update: SystemUpdate) -> Result<(), ApiError> {
+/// first one ends, so it cannot be another PUT's. 503 `busy` during a factory reset.
+pub fn stage_system(
+    config: &mut ConfigManager,
+    slots: &Slots,
+    update: SystemUpdate,
+) -> Result<(), ApiError> {
+    if resetting(config, slots) {
+        return Err(ApiError::Busy);
+    }
     let stored = config.system();
     let mut system = update.system;
     if update.keep_psk {
