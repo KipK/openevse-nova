@@ -195,6 +195,8 @@ impl Charger {
                 action: ButtonAction::ResumeCancelled,
             });
             // The link still holds the wake target: replace it before any frame is taken.
+            // No new time is read here: `update` uses the last call's `now_ms`, and the
+            // latch change alone alters the start policy, not any deadline.
             self.update();
         }
     }
@@ -692,7 +694,9 @@ impl Charger {
         match self.resume_check(&self.resolution) {
             Ok(something) => {
                 if something {
-                    self.button_resume_undo = self.run.before_resume();
+                    // A second press before the frame is taken keeps the first one's undo:
+                    // it is what the hold must restore.
+                    self.button_resume_undo = self.button_resume_undo.or(self.run.before_resume());
                     self.run.resume();
                 }
                 ButtonAction::Resumed

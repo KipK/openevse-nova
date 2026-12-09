@@ -1652,11 +1652,28 @@ fn a_limit_only_change_in_its_window_is_not_due() {
 fn a_pending_normal_inside_its_rate_limit_is_not_due() {
     let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
     n.advance(1_000);
+    // Off, Normal (stored: starts the 10 s period), Off (stored at once).
     n.command(Command::SetMode(Mode::Off));
     n.advance(100);
     n.command(Command::SetMode(Mode::Normal));
+    n.advance(100);
+    n.command(Command::SetMode(Mode::Off));
+    assert!(stored_mode_off(n.stored(RecordKey::User).unwrap()));
+    // Normal again, observed but not flushed: inside the period.
+    let writes = n.attempts.len();
+    n.h.command(Command::SetMode(Mode::Normal)).unwrap();
+    n.observe();
     // The stored Off is the safe side of a restart; the Normal waits for its period.
     assert!(!n.m.user_write_due(n.now()));
+    assert!(n.m.poll_write(n.now()).is_none(), "nothing is due to write");
+    assert_eq!(n.attempts.len(), writes);
+    // Past the period it is due, and stored once its write completes.
+    n.h.advance(10_500);
+    n.observe();
+    assert!(n.m.user_write_due(n.now()));
+    n.flush();
+    assert!(!n.m.user_write_due(n.now()));
+    assert!(!stored_mode_off(n.stored(RecordKey::User).unwrap()));
 }
 
 #[test]

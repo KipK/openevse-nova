@@ -539,6 +539,20 @@ fn all_event_kinds() -> Vec<(&'static str, EventKind)> {
             },
         ),
         (
+            "button_held",
+            EventKind::Button {
+                long_press: false,
+                action: ButtonAction::ResumeHeld,
+            },
+        ),
+        (
+            "button_cancelled",
+            EventKind::Button {
+                long_press: false,
+                action: ButtonAction::ResumeCancelled,
+            },
+        ),
+        (
             "warning_check",
             EventKind::Warning(Warning::SafetyCheckDisabled(SafetyCheck::GfiSelfTest)),
         ),

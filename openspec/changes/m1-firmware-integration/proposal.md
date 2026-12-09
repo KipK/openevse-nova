@@ -26,7 +26,7 @@ The M1 domain crates (`rapi` link, `evse-core` `Charger`, `config` `ConfigManage
 - `http-server`: connection budget, request and response time bounds, and how embedded UI assets are served.
 
 ### Modified Capabilities
-None in `openspec/specs/`. The in-flight capabilities `local-api`, `api-auth`, `config`, `wall-clock`, `charge-control` and `rapi-link` are consumed as written; this change only adds what their designs left to "firmware integration".
+None in `openspec/specs/`. Two additive values of the `EventButton` action enum in `api/openapi.yaml` (v1, additive): `resume_held` (a button resume refused during a factory reset) and `resume_cancelled` (a decided resume taken back before its frame, task 3.2); `m1-api-v1` consumers must tolerate unknown actions. The in-flight capabilities `local-api`, `api-auth`, `config`, `wall-clock`, `charge-control` and `rapi-link` are consumed as written; this change only adds what their designs left to "firmware integration".
 
 ## Out of scope
 

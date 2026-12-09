@@ -2,8 +2,9 @@
 //! D8, spec `config-storage` "Foreign data is formatted, Nova data never is").
 //!
 //! Nova may format the partition only when it is blank or holds the upstream firmware's
-//! ESP-IDF NVS pages; anything else is treated as Nova's own (possibly damaged) data and is
-//! never written or erased. A wrong "upstream" verdict would erase Nova's credentials and
+//! ESP-IDF NVS pages; anything else is treated as Nova's own (possibly damaged) data: it
+//! is never formatted, it is opened as Nova's map, and the storage is read-only only if
+//! that fails (design D7). A wrong "upstream" verdict would erase Nova's credentials and
 //! reopen the claim, so the test is strict: every non-erased sector must carry a complete,
 //! valid ESP-IDF NVS page header.
 //!
@@ -44,8 +45,8 @@ pub enum NvsContent {
     /// At least one sector is written and every written sector has a valid ESP-IDF NVS
     /// page header: the upstream firmware's data, safe to format.
     Upstream,
-    /// Anything else, an empty partition included: Nova's own data or damage. Never
-    /// write or erase it.
+    /// Anything else, an empty partition included: Nova's own map, or damage. Not
+    /// formatted: open it as Nova's map, and stay read-only only if that fails (design D7).
     Other,
 }
 
@@ -72,6 +73,9 @@ pub fn classify_nvs<'a>(sectors: impl IntoIterator<Item = &'a [u8]>) -> NvsConte
 }
 
 fn has_upstream_header(sector: &[u8]) -> bool {
+    if sector.len() != NVS_SECTOR_SIZE {
+        return false;
+    }
     let Some(header) = sector.get(..HEADER_LEN) else {
         return false;
     };

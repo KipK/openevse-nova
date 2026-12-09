@@ -177,6 +177,70 @@ fn a_cancelled_resume_restores_an_external_stop() {
 }
 
 #[test]
+fn two_presses_before_the_frame_are_cancelled_by_the_hold() {
+    // The second press must not wipe the first one's undo (safety review of 3.2).
+    let mut h = paused_by_the_button();
+    let from = h.sent.len();
+    for _ in 0..2 {
+        let an = h.ctl.press_button(h.now, false);
+        h.receive(&an);
+    }
+    h.hold_local_resume(true);
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(120_000);
+    assert_eq!(wake_frames(&h, from), 0, "{:?}", h.bodies_from(from));
+    assert_eq!(h.ctl.state, 0xFE);
+}
+
+/// Take frames (delivering the answers of the others) until a wake frame is taken; its
+/// answer is returned undelivered.
+fn take_wake_frame(h: &mut ChargerHarness) -> Vec<Vec<u8>> {
+    for _ in 0..50 {
+        let chunks = h.send_one().expect("a frame is due");
+        if matches!(h.sent.last().map(|s| s.body.as_str()), Some("FE" | "SB")) {
+            return chunks;
+        }
+        for c in chunks {
+            h.receive(&c);
+        }
+    }
+    panic!("no wake frame");
+}
+
+#[test]
+fn a_wake_frame_taken_but_unanswered_is_not_cancelled() {
+    let mut h = paused_by_the_button();
+    let (from, events) = (h.sent.len(), h.events.len());
+    let an = h.ctl.press_button(h.now, false);
+    h.receive(&an);
+    let answer = take_wake_frame(&mut h);
+    h.hold_local_resume(true);
+    for c in answer {
+        h.receive(&c);
+    }
+    h.pump();
+    assert_eq!(button_events(&h, events), vec![ButtonAction::Resumed]);
+    assert_eq!(h.count(from, "FE"), 1);
+    assert_eq!(h.count(from, "FS"), 0, "the hold sent no pause by itself");
+}
+
+#[test]
+fn a_command_resume_after_a_press_is_not_cancelled_by_the_hold() {
+    // Off then Normal by command (an explicit decision) after a press: the hold has no
+    // undo to apply.
+    let mut h = paused_by_the_button();
+    let (from, events) = (h.sent.len(), h.events.len());
+    let an = h.ctl.press_button(h.now, false);
+    h.receive(&an);
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    h.hold_local_resume(true);
+    h.advance(5_000);
+    assert!(!button_events(&h, events).contains(&ButtonAction::ResumeCancelled));
+    assert!(h.count(from, "FE") <= 1, "{:?}", h.bodies_from(from));
+}
+
+#[test]
 fn a_resume_whose_frame_was_sent_is_not_cancelled() {
     let mut h = paused_by_the_button();
     let (from, events) = (h.sent.len(), h.events.len());
@@ -230,16 +294,29 @@ proptest! {
     #[test]
     fn no_wake_frame_after_the_hold(
         external in any::<bool>(),
-        undecided in any::<bool>(),
+        presses in 0u8..=3,
+        between in 0u8..3,
         inputs in prop::collection::vec(input(), 0..30),
     ) {
         let mut h = if external { stopped_externally() } else { paused_by_the_button() };
-        let from = h.sent.len();
-        if undecided {
-            // A press decided just before the hold, its frame not taken.
+        // Presses decided just before the hold, their frame not taken.
+        for _ in 0..presses {
             let an = h.ctl.press_button(h.now, false);
             h.receive(&an);
         }
+        match between {
+            // A pause command decided in between.
+            1 => {
+                h.command(Command::Pause).unwrap();
+            }
+            // A controller reboot, notice heard, in between (not pumped).
+            2 => {
+                let bytes = h.ctl.boot(h.now, true);
+                h.receive(&bytes);
+            }
+            _ => {}
+        }
+        let from = h.sent.len();
         h.hold_local_resume(true);
         for i in inputs {
             match i {
@@ -258,7 +335,10 @@ proptest! {
                 }
                 _ => {}
             }
-            prop_assert_eq!(wake_frames(&h, from), 0, "{:?}", h.bodies_from(from));
+            // After a reboot Nova's own `$SB` releasing the boot lock is legitimate, so
+            // only the `$FE` is counted there.
+            let woken = if between == 2 { h.count(from, "FE") } else { wake_frames(&h, from) };
+            prop_assert_eq!(woken, 0, "{:?}", h.bodies_from(from));
         }
     }
 }
