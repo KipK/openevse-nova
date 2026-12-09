@@ -6,12 +6,12 @@
 //!
 //! [`check`]: RecordMap::check
 
-use config::RecordKey;
+use config::{RecordBytes, RecordKey};
 use embedded_storage_async::nor_flash::{MultiwriteNorFlash, NorFlash};
 
 use super::{
-    map_code, read, word, MapError, RecordMap, HEADER_LEN, MARKER_ZERO_BITS, MAX_WORD, PAD, POISON,
-    TRAILER,
+    map_code, read, unframe, word, MapError, RecordMap, HEADER_LEN, MARKER_ZERO_BITS, MAX_WORD,
+    PAD, POISON, TRAILER,
 };
 
 /// A set of record keys.
@@ -58,6 +58,10 @@ impl Keys {
 pub(super) enum Torn {
     /// In the data: the header is intact, its data CRC fails.
     Data { at: u32, length: u16 },
+    /// A store whose last write, the trailer's word alone, was cut: the trailer partly
+    /// programmed, every other byte whole (the data CRC passes with the trailer 0x00). Its
+    /// record reads as the value written; the next store finishes the trailer.
+    Unfinished { at: u32, length: u16 },
     /// In the header (a cut): its length CRC fails. `data_end`: where the page's items end.
     Header { at: u32, data_end: u32 },
 }
@@ -434,18 +438,21 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                     *present = present.with(key);
                 }
             } else {
+                let (length, unfinished) = (header.length, self.unfinished(&header));
                 if let Some(cursor) = source.as_mut() {
-                    // Only a copy cut short (its last byte unwritten). Other damage fails the
-                    // walk: an erase of this page cut short, or damage after a write.
-                    let last = usize::from(header.length).wrapping_sub(1);
-                    ensure(self.buf.get(last) == Some(&0xFF))?;
+                    // Only a copy cut short (its last byte unwritten, or its trailer word
+                    // partly written). Other damage fails the walk: an erase of this page cut
+                    // short, or damage after a write.
+                    let last = usize::from(length).wrapping_sub(1);
+                    ensure(unfinished || self.buf.get(last) == Some(&0xFF))?;
                     ensure(self.skip_to_copy(cursor, &header).await?)?;
-                } else {
-                    *suspects = suspects.union(self.suspects_of(at, header.length).await?);
+                } else if !unfinished {
+                    *suspects = suspects.union(self.suspects_of(at, length).await?);
                 }
-                torn = Some(Torn::Data {
-                    at,
-                    length: header.length,
+                torn = Some(if unfinished {
+                    Torn::Unfinished { at, length }
+                } else {
+                    Torn::Data { at, length }
                 });
             }
             at = next;
@@ -472,6 +479,53 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
     async fn intact(&mut self, at: u32, header: &Header) -> Result<bool, MapError<F::Error>> {
         let data = self.data(at, header.length).await?;
         Ok(item_crc(data) == header.crc)
+    }
+
+    /// Whether the damaged item just read into `buf` is [`Torn::Unfinished`]: its trailer
+    /// alone in the last word (data one byte past a word), neither 0x00 nor 0xFF, and the
+    /// data CRC passing with it 0x00.
+    fn unfinished(&mut self, header: &Header) -> bool {
+        let len = usize::from(header.length);
+        if len % word::<F>() != 1 {
+            return false;
+        }
+        let Some(data) = self.buf.get_mut(..len) else {
+            return false;
+        };
+        let Some(last) = data.last_mut() else {
+            return false;
+        };
+        let written = *last;
+        if written == TRAILER || written == 0xFF {
+            return false;
+        }
+        *last = TRAILER;
+        let whole = item_crc(data) == header.crc;
+        if let Some(last) = data.last_mut() {
+            *last = written;
+        }
+        whole
+    }
+
+    /// The record a [`Torn::Unfinished`] item holds, as the trailer's finish will make the
+    /// crate read it: its key, and its record (`None` for a tombstone, empty for a poison).
+    pub(super) async fn unfinished_record(
+        &mut self,
+        at: u32,
+        length: u16,
+    ) -> Result<Option<(RecordKey, Option<RecordBytes>)>, MapError<F::Error>> {
+        self.data(at, length).await?;
+        let data = self
+            .buf
+            .get_mut(..usize::from(length))
+            .ok_or(MapError::Corrupted)?;
+        if let Some(last) = data.last_mut() {
+            *last = TRAILER;
+        }
+        let Some((code, value)) = data.split_first() else {
+            return Ok(None);
+        };
+        Ok(key_of(*code).map(|key| (key, unframe(*code, value))))
     }
 
     /// The key of the intact item just read into `buf` if it is a poison item.

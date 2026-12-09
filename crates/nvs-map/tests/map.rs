@@ -9,8 +9,8 @@ use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 
 use config::{
-    classify_nvs, encode, validate_installer_max, ConfigManager, NvsContent, PinStatus, Record,
-    RecordKey, RecordStatus, NVS_SECTOR_SIZE,
+    classify_nvs, encode, validate_installer_max, ConfigManager, Credentials, NvsContent,
+    PinRecord, PinStatus, Record, RecordKey, RecordStatus, NVS_SECTOR_SIZE,
 };
 use nvs_map::{
     map_code, BootContent, BootScan, FlashStats, MapError, RamFlash, RecordMap, DATA_BUFFER_LEN,
@@ -901,7 +901,11 @@ fn scenario_installer_max_lowered_then_damaged_never_reads_the_higher_value() {
         // Charge loss sets bits: the crate's key byte 0x05 reads 0x07.
         ("map key bit", |d| d[0] |= 0x02),
         ("value key bit", |d| d[1] |= 0x08),
-        ("trailer bit", |d| *d.last_mut().unwrap() |= 0x01),
+        // The trailer alone damaged reads as written (unfinished, module doc of `map`).
+        ("trailer and payload bits", |d| {
+            *d.last_mut().unwrap() |= 0x01;
+            d[6] ^= 0x10;
+        }),
         ("bits everywhere but the trailer", |d| {
             let last = d.len() - 1;
             d[..last].fill(0xFF);
@@ -1098,7 +1102,11 @@ fn a_damaged_newest_item_of_any_record_makes_only_that_record_unreadable() {
             d[1] |= !d[1] & 0x0F & (!d[1] & 0x0F).wrapping_neg()
         }),
         ("value key bit cleared", |d| d[1] &= d[1] - 1),
-        ("trailer bit", |d| *d.last_mut().unwrap() |= 0x80),
+        // A trailer partly written with the CRC failing: the key bytes name the record.
+        ("trailer and data bits", |d| {
+            *d.last_mut().unwrap() |= 0x80;
+            d[4] ^= 0x01;
+        }),
     ];
     for (key, value) in records() {
         for (how, damage) in damages {
@@ -1211,6 +1219,53 @@ fn cut_after_item(image: &[u8], op: impl Fn(&mut Map), item: &[u8]) -> (Vec<u8>,
     panic!("the item is never written");
 }
 
+/// A second valid record of each key, where one is at hand (no other system record: the same
+/// bytes again).
+fn new_records() -> [(RecordKey, Vec<u8>); 5] {
+    let pin = PinRecord {
+        alg: 1,
+        iterations: 10_000,
+        salt: [0x5A; 16],
+        hash: [0xA5; 32],
+    };
+    let credentials = Record::Credentials(Credentials { installer_pin: pin });
+    [
+        (
+            RecordKey::User,
+            include_bytes!("../../config/tests/golden/user_v1_temporary.bin").to_vec(),
+        ),
+        (RecordKey::Installer, installer(16_000)),
+        (RecordKey::System, records()[2].1.clone()),
+        (
+            RecordKey::Credentials,
+            encode(&credentials).unwrap().to_vec(),
+        ),
+        (RecordKey::Provisioning, vec![0x51; 25]),
+    ]
+}
+
+/// [`records`] with `key`'s record replaced by `record` (`None`: absent), in load order.
+fn records_with(key: RecordKey, record: &Option<Vec<u8>>) -> Seen {
+    records()
+        .into_iter()
+        .filter_map(|(k, v)| {
+            if k == key {
+                record.clone().map(|r| (k, r))
+            } else {
+                Some((k, v))
+            }
+        })
+        .collect()
+}
+
+/// A record other than `key`, and a value for it.
+fn other_than(key: RecordKey) -> (RecordKey, Vec<u8>) {
+    match key {
+        RecordKey::Provisioning => (RecordKey::User, vec![0x52; 15]),
+        _ => (RecordKey::Provisioning, vec![0x52; 15]),
+    }
+}
+
 /// What, on which image, which operation, the data of the item it writes, the record before
 /// and after.
 type CutCase<'a> = (
@@ -1221,22 +1276,90 @@ type CutCase<'a> = (
     [Option<Vec<u8>>; 2],
 );
 
+/// The images of a store of `key` → `new` on [`all_records`] with its trailer's word partly
+/// programmed (every value of its bytes but 0x00 and 0xFF), and where that word is.
+fn unfinished_stores(key: RecordKey, new: &[u8]) -> (Vec<Vec<u8>>, usize) {
+    let image = bytes(&mut all_records());
+    let op = |map: &mut Map| {
+        let _ = store(map, key, new);
+    };
+    let item = item_data(key, new);
+    let (whole, at) = cut_after_item(&image, op, &item);
+    let trailer = at + item.len() - 1;
+    let images = (0x01..0xFFu8)
+        .map(|t| {
+            let mut cut = whole.clone();
+            cut[trailer..trailer + 4].fill(t);
+            cut
+        })
+        .collect();
+    (images, trailer)
+}
+
+/// Spec "Power cut during a PIN change" and "Power cut during a write" (fourth review of
+/// 2.3): a cut in the program of the trailer's word, the store's last write, with any of its
+/// bits programmed. The CRC vouches for every other byte: the record reads as the new value,
+/// never unreadable, credentials never "recovery required"; the next store finishes the
+/// trailer, and after a reboot every record reads as last acknowledged.
+#[test]
+fn scenario_power_cut_in_the_trailer_write_reads_the_new_value() {
+    for (key, new) in new_records() {
+        let (images, trailer) = unfinished_stores(key, &new);
+        let expected = records_with(key, &Some(new.clone()));
+        let (other, value) = other_than(key);
+        for (i, image) in images.into_iter().enumerate() {
+            let what = format!("{key:?} trailer word {:02x}", i + 1);
+            let (mut map, seen) = boot(image, &what);
+            assert_eq!(seen, expected, "{what}");
+            assert_eq!(pin_status(&seen), PinStatus::Claimed, "{what}");
+            store(&mut map, other, &value).unwrap();
+            assert_eq!(map.flash().bytes()[trailer..trailer + 4], [0; 4], "{what}");
+            let (_, seen) = boot(bytes(&mut map), &what);
+            let mut last = expected.clone();
+            last.retain(|e| e.0 != other);
+            last.push((other, value.clone()));
+            last.sort_by_key(|e| e.0 as u8);
+            assert_eq!(seen, last, "{what}");
+        }
+    }
+}
+
+/// A cut at every byte of the store that finishes an unfinished trailer (its first write):
+/// the record still reads as the new value, and later stores and a reboot read every record.
+#[test]
+fn a_power_cut_while_finishing_a_trailer_never_loses_the_new_value() {
+    for (key, new) in new_records() {
+        let (images, _) = unfinished_stores(key, &new);
+        let image = &images[0x7E];
+        let (other, value) = other_than(key);
+        let old = records().into_iter().find(|e| e.0 == other).map(|e| e.1);
+        for kept in 0..bytes_written(image, other, &value) {
+            let what = format!("{key:?} finish cut {kept}");
+            let (map, seen) = boot(cut_store(image, other, &value, kept), &what);
+            for (k, v) in &seen {
+                if *k == other {
+                    assert!(Some(v) == old.as_ref() || *v == value, "{what}");
+                } else {
+                    let expected = records_with(key, &Some(new.clone()));
+                    assert!(expected.contains(&(*k, v.clone())), "{what}: {k:?}");
+                }
+            }
+            assert_eq!(pin_status(&seen), PinStatus::Claimed, "{what}");
+            stores_then_reboot_all(map, &what);
+        }
+    }
+}
+
 /// Third safety review of 2.3: a cut while the flash programs one word of a small item (a
-/// tombstone, a poison, a short record), with any of its bits programmed. In the words
-/// before the trailer's: a cut store, the previous version. In the trailer's word, written
-/// alone after them (module doc of `map`): at worst that item's own record unreadable (its
-/// fail-safe), never another one, and the claim stays closed unless the item is the
-/// credentials' own. (Key bytes and trailer shared a word: `0b 0b 7f` made User, Credentials
-/// and Provisioning unreadable.)
+/// tombstone, a poison, a short record) or of a whole record, with any of its bits
+/// programmed. In the words before the trailer's: a cut store, the previous version. In the
+/// trailer's word, written alone after them (module doc of `map`): the value written (the
+/// CRC passes with the trailer 0x00), never another record touched. (Key bytes and trailer
+/// shared a word: `0b 0b 7f` made User, Credentials and Provisioning unreadable.)
 #[test]
 fn a_cut_in_any_word_of_a_small_item_names_no_other_record() {
-    let claimed = pin_status(&records());
-    for (key, value) in records() {
-        let other = if key == RecordKey::User {
-            RecordKey::System
-        } else {
-            RecordKey::User
-        };
+    for ((key, value), (_, record)) in records().into_iter().zip(new_records()) {
+        let (other, other_value) = other_than(key);
         let small = vec![0x0F, 0x0E];
         // The newest item, damaged after it was written: its record unreadable.
         let mut rotten = all_records();
@@ -1250,12 +1373,15 @@ fn a_cut_in_any_word_of_a_small_item_names_no_other_record() {
         let store_small = |map: &mut Map| {
             let _ = store(map, key, &small);
         };
+        let store_record = |map: &mut Map| {
+            let _ = store(map, key, &record);
+        };
         // The poison of `key` comes first in the next store of another record.
         let store_other = |map: &mut Map| {
-            let _ = store(map, other, &[0x3C; 9]);
+            let _ = store(map, other, &other_value);
         };
         let unreadable = Some(vec![]);
-        let cases: [CutCase; 3] = [
+        let cases: [CutCase; 4] = [
             (
                 "tombstone",
                 bytes(&mut all_records()),
@@ -1269,6 +1395,13 @@ fn a_cut_in_any_word_of_a_small_item_names_no_other_record() {
                 &store_small,
                 item_data(key, &small),
                 [Some(value.clone()), Some(small.clone())],
+            ),
+            (
+                "record",
+                bytes(&mut all_records()),
+                &store_record,
+                item_data(key, &record),
+                [Some(value.clone()), Some(record.clone())],
             ),
             (
                 "poison",
@@ -1285,7 +1418,8 @@ fn a_cut_in_any_word_of_a_small_item_names_no_other_record() {
             for t in 0..=0xFFu8 {
                 let mut cut = whole.clone();
                 cut[trailer..trailer + 4].fill(t);
-                images.push((format!("{key:?} {kind}: trailer word {t:02x}"), cut, t));
+                let want = if t == 0xFF { &old } else { &new };
+                images.push((format!("{key:?} {kind}: trailer word {t:02x}"), cut, want));
             }
             for word in (at..trailer).step_by(4) {
                 for seed in 0..32u8 {
@@ -1294,27 +1428,12 @@ fn a_cut_in_any_word_of_a_small_item_names_no_other_record() {
                     for (i, b) in cut[word..word + 4].iter_mut().enumerate() {
                         *b |= seed.wrapping_mul(37).rotate_left(i as u32);
                     }
-                    images.push((format!("{key:?} {kind}: word {word} {seed}"), cut, 0xFF));
+                    images.push((format!("{key:?} {kind}: word {word} {seed}"), cut, &old));
                 }
             }
-            for (what, cut, t) in images {
+            for (what, cut, want) in images {
                 let (_, seen) = boot(cut, &what);
-                for (k, v) in records() {
-                    let now = seen.iter().find(|e| e.0 == k).map(|e| e.1.clone());
-                    if k != key {
-                        assert_eq!(now, Some(v), "{what}: {k:?}");
-                    } else if t == 0xFF {
-                        assert_eq!(now, old, "{what}: a cut store");
-                    } else {
-                        assert!(
-                            now == old || now == new || now == unreadable,
-                            "{what}: {now:?}"
-                        );
-                    }
-                }
-                if key != RecordKey::Credentials {
-                    assert_eq!(pin_status(&seen), claimed, "{what}");
-                }
+                assert_eq!(seen, records_with(key, want), "{what}");
             }
         }
     }
@@ -1606,7 +1725,7 @@ proptest! {
     ) {
         let mut map = blank();
         for (key, value) in &writes {
-            if value.first() != Some(&0) {
+            if value.first() != Some(&0) && value.as_slice() != [0xA5] {
                 store(&mut map, RecordKey::ALL[*key], value).unwrap();
             }
         }

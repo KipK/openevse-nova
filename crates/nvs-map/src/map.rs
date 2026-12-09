@@ -37,21 +37,25 @@
 //!   finished store 0x00. So:
 //!   - last byte 0xFF: **torn**, never acknowledged. The record reads as its previous
 //!     version, as the crate reads it (old or new: the spec's power cut);
-//!   - last byte written, CRC failing: **damaged after it was written**. Its record is
-//!     unreadable (`load` reports it as an empty record, no envelope is empty) until stored
-//!     again. Which record: the one either key byte names, the map key or the frame's copy
-//!     (one damaged byte is no code: two of four bits set). With the trailer 0x00 and both
-//!     key bytes damaged, every record whose code bits both hold (damage that only set
-//!     bits), all of them if none. A trailer neither 0x00 nor 0xFF is what a cut in the
-//!     trailer's own write leaves (key bytes complete): only a record a key byte names.
-//!     Residuals: that cut makes its own record unreadable (the fail-safe; a cut in a
-//!     credentials store then needs the recovery); damage that turns the trailer into 0xFF
-//!     (8 bit flips) reads as torn; damage to both key bytes and the trailer names no
-//!     record.
+//!   - last byte neither 0xFF nor 0x00, and the CRC passing with it 0x00: **unfinished**,
+//!     the cut fell in the trailer's own write, after every other byte. The record reads as
+//!     the value written (old or new: the spec's power cut; the CRC vouches for every byte
+//!     of it), not as the crate reads it; before the next store the trailer's word is
+//!     programmed to what the crate meant (the trailer and its zero padding: only bits
+//!     cleared), and the crate reads the item from then on. A cut in that write leaves the
+//!     same state. Damage to the trailer alone reads the same way: the value written;
+//!   - otherwise, last byte written and CRC failing: **damaged after it was written**. Its
+//!     record is unreadable (`load` reports it as an empty record, no envelope is empty)
+//!     until stored again. Which record: the one either key byte names, the map key or the
+//!     frame's copy (one damaged byte is no code: two of four bits set). With the trailer
+//!     0x00 and both key bytes damaged, every record whose code bits both hold (damage that
+//!     only set bits), all of them if none; with a trailer partly written, only a record a
+//!     key byte names. Residuals: damage that turns the trailer into 0xFF (8 bit flips)
+//!     reads as torn; damage to both key bytes and the trailer names no record.
 //!
-//!   Before the next store the item becomes an erased item (header CRC 0), writing the flash
-//!   directly (the crate's cache is `Uncached`, it keeps no item positions), so the crate's
-//!   next item does not follow damage:
+//!   Before the next store a torn or damaged item becomes an erased item (header CRC 0),
+//!   writing the flash directly (the crate's cache is `Uncached`, it keeps no item
+//!   positions), so the crate's next item does not follow damage:
 //!   - damage in the data: the CRC word set to 0, the length kept: what the crate's own
 //!     `ItemHeader::erase_data` writes, one word. A cut in that write leaves a CRC that still
 //!     fails, the same item; the next store writes it again;
@@ -64,7 +68,7 @@
 //!
 //!   Both need a flash where a word can be programmed again (`MultiwriteNorFlash`). An erased
 //!   item is judged as above from its data, which it keeps. A record a damaged item makes
-//!   unreadable gets a poison item (the frame of a one-byte envelope 0x00) before the next
+//!   unreadable gets a poison item (the body `[0xA5]`) before the next
 //!   store, its own store included, so it stays unreadable once garbage collection has
 //!   dropped the erased item and copied the previous version forward. It is unreadable while
 //!   no poison of it follows a damaged or erased item that names it; a later ordinary store
@@ -80,7 +84,7 @@
 //!     crate erases it only after the migration. Erased first;
 //!   - intact and closed, the partially open page holding copies of its items only
 //!     (compared by header, in order, each of a key with no item on the pages between and
-//!     copied once; the last one may be cut short, its last byte unwritten): the crate
+//!     copied once; the last one may be cut short, torn or unfinished): the crate
 //!     redoes the migration at the next store (its own repair, writes allowed). Reads are
 //!     right meanwhile (copies and originals are the same bytes);
 //!   - intact, closed, not empty, and the partially open page damaged with copies only
@@ -341,11 +345,20 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         &mut self,
         found: &mut impl FnMut(RecordKey, RecordBytes),
     ) -> Result<(), MapError<F::Error>> {
-        let suspects = self.settle(false).await?.suspects;
+        let survey = self.settle(false).await?;
+        // A store whose trailer's write was cut reads as written (module doc); the crate,
+        // until the next store finishes it, reads the previous version.
+        let mut unfinished = match survey.torn {
+            Some(Torn::Unfinished { at, length }) => self.unfinished_record(at, length).await?,
+            _ => None,
+        };
         for key in RecordKey::ALL {
-            if suspects.contains(key) {
-                found(key, RecordBytes::new());
-            } else if let Some(bytes) = self.fetch(key).await? {
+            let record = match unfinished.take_if(|(k, _)| *k == key) {
+                _ if survey.suspects.contains(key) => Some(RecordBytes::new()),
+                Some((_, record)) => record,
+                None => self.fetch(key).await?,
+            };
+            if let Some(bytes) = record {
                 found(key, bytes);
             }
         }
@@ -464,12 +477,21 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         self.outcome(record)
     }
 
-    /// Turn `torn` into an erased item (module doc). Writes the flash directly; the caller
-    /// checked that the map is writable and checks the result.
+    /// Turn `torn` into an erased item, or finish an unfinished trailer (module doc). Writes
+    /// the flash directly; the caller checked that the map is writable and checks the result.
     async fn neutralize(&mut self, torn: Torn) -> Result<(), MapError<F::Error>> {
         let word = word::<F>();
         let header_len = HEADER_LEN.next_multiple_of(word);
         let (at, length, len) = match torn {
+            // The trailer's word as the crate writes it, the trailer and its zero padding:
+            // programming only clears bits.
+            Torn::Unfinished { at, length } => {
+                let trailer = at + header_len as u32 + u32::from(length) - 1;
+                let zeros = [0u8; MAX_WORD];
+                let bytes = zeros.get(..word).ok_or(MapError::Corrupted)?;
+                let inner = &mut self.map.flash().inner;
+                return inner.write(trailer, bytes).await.map_err(MapError::Flash);
+            }
             // Only the words that hold the CRC: the rest of the header is already this.
             Torn::Data { at, length } => (at, length, CRC_LEN.next_multiple_of(word)),
             Torn::Header { at, data_end } => {

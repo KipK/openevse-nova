@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc e3c7323a708929bdfa28549b30acdc05912591ba32545c3f8d438dd32167734d # shrinks to mask = [0, 0, 0, 0, 0, 0, 0, 0], len = 1
+cc b9d0090a5b0297ba69d0c852c5cddcf6a5477817254ef09fec99308a1e3b868c # shrinks to writes = [(0, [165])]
