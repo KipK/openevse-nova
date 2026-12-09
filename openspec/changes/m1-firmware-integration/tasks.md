@@ -4,7 +4,7 @@ Agent routing: `esp-firmware-dev` for groups 1, 4, 5.1, 5.2 and 8.7; `senior-dev
 
 ## 0. Gates before implementation
 
-- [ ] 0.1 Design review by a fresh `architect` (not the author) of `design.md` and the four spec deltas: coherence with plan M1 and the in-flight changes, one row per glue obligation line of `m1-api-v1/tasks.md` and `m1-config/tasks.md` mapped to its D section, missing cases, feasibility on the classic ESP32 (RAM, flash, latency); verify findings folded back and `openspec validate m1-firmware-integration --strict` passes [review]
+- [x] 0.1 Design review by a fresh `architect` (not the author) of `design.md` and the four spec deltas: coherence with plan M1 and the in-flight changes, one row per glue obligation line of `m1-api-v1/tasks.md` and `m1-config/tasks.md` mapped to its D section, missing cases, feasibility on the classic ESP32 (RAM, flash, latency); verify findings folded back and `openspec validate m1-firmware-integration --strict` passes [review]
 - [ ] 0.2 (first pass 2026-12-09: FIX, folded; re-pass needed) Send `design.md` (D3–D5, D7–D10, failure modes; flagged by the design review: the D7 park-inside-the-critical-section rule, the D4 button window, the D5 restart wait for a due Off) and the `firmware-runtime`, `config-storage` and `network` deltas to `safety-reviewer`; verify a recorded verdict OK, or FIX items folded back and validation still passing [review]
 - [ ] 0.3 Record the owner answers to Q1 (AP password lifetime), QA (USB provisioning image), QB (upstream OTA switch), QC (spike go/no-go on the bench), Q2 (OTA outside this change) and Q3 (TLS on 4 MB) in `design.md` and plan M1; verify the plan text matches, and update specs and tasks where an answer differs from the recommendation [review]
 
