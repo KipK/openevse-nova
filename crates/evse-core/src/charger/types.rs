@@ -212,6 +212,13 @@ pub struct ChargerState {
     /// `$GE` shows the controller button disabled (`$FF B 0`): presses arrive as `$AN`.
     pub button_owned: bool,
     pub events_dropped: u32,
+    /// When the latest state reading was received, if it shows the controller asleep (0xFE)
+    /// and came, in wire order, after the controller accepted Nova's latest run command of
+    /// this controller boot, a `$FS`. `None` otherwise: no such `$FS`, a `$FS` or `$FE` sent
+    /// and not answered yet, or a reading from before the answer (it may predate the `$FS`,
+    /// or a `$FE` the controller is still processing). The factory reset erases only on this
+    /// proof (`m1-api-v1` D3).
+    pub pause_confirmed_at_ms: Option<u64>,
 }
 
 /// One event; `seq` is one greater than the previous event's (design D10).

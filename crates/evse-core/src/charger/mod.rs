@@ -61,6 +61,8 @@ struct Emitted {
 struct Observer {
     last_state: Option<Observed<u8>>,
     last_rc: Option<RunCommand>,
+    /// See [`ChargerState::pause_confirmed_at_ms`].
+    pause_confirmed_at_ms: Option<u64>,
 }
 
 /// See the module documentation.
@@ -382,6 +384,7 @@ impl Charger {
             resume_at_ms: self.resume_at_ms(now_ms),
             button_owned: self.button_owned(),
             events_dropped: self.events.dropped(),
+            pause_confirmed_at_ms: self.obs.pause_confirmed_at_ms,
         }
     }
 
@@ -425,6 +428,12 @@ impl Charger {
         let snap = self.link.snapshot();
         let rc = snap.run_command;
         let state = snap.state;
+        // A new run command or answer voids a confirmation: only a reading received after it
+        // (in wire order, one line per call) can show its effect.
+        let rc_changed = rc != self.obs.last_rc;
+        if rc_changed {
+            self.obs.pause_confirmed_at_ms = None;
+        }
         let final_answer =
             |c: &RunCommand| matches!(c.outcome, RunOutcome::Accepted | RunOutcome::Refused);
         if let Some(c) = rc.filter(final_answer) {
@@ -447,6 +456,11 @@ impl Charger {
         }
         if let Some(o) = state.filter(|o| Some(*o) != self.obs.last_state) {
             self.obs.last_state = Some(o);
+            let pause_accepted =
+                rc.is_some_and(|c| c.op == RunOp::Sleep && c.outcome == RunOutcome::Accepted);
+            self.obs.pause_confirmed_at_ms =
+                (pause_accepted && !rc_changed && o.value == STATE_SLEEPING)
+                    .then_some(o.observed_at_ms);
             let owned = self.button_owned();
             self.run.on_state(now, o.value, rc, owned);
         }

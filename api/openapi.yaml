@@ -1152,6 +1152,21 @@ paths:
           $ref: "#/components/responses/BodyTooLarge"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
+        "503":
+          description: |
+            A factory reset is pausing the charger (at most about 11 s after its PIN check);
+            retry once it ends. Once its erase has started a restart is accepted: every step of
+            the erase is safe to interrupt.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBusy"
+              examples:
+                busy:
+                  summary: Factory reset pausing the charger
+                  value:
+                    error:
+                      code: busy
   /api/v1/installer/factory-reset:
     post:
       tags: [installer]
@@ -1159,11 +1174,14 @@ paths:
       summary: Erase every setting and restart
       description: |
         Needs a session, `confirm: "factory-reset"` (otherwise 400) and the current PIN (a wrong
-        one is 401 `wrong_pin` and counts toward the lockout). Nova then pauses charging and
-        waits up to 10000 ms until the controller reports it is not charging, or the link is
-        down. If it does not, the answer is 503 `pause_not_confirmed` and nothing is erased.
-        Otherwise Nova answers 202, erases installer, user, system and credentials records in
-        that order, and restarts. Every session is revoked.
+        one is 401 `wrong_pin` and counts toward the lockout). Nova then sets mode Off and waits
+        up to 10000 ms until the controller is proven asleep (a state reading after it accepted
+        Nova's pause), or the link is down. If it does not, the answer is 503
+        `pause_not_confirmed` and nothing is erased; mode Off stays. Otherwise Nova answers 202,
+        erases installer, user, system and credentials records in that order, and restarts.
+        Every session is revoked. From the PIN match to the restart (or to the end of a reset
+        that erased nothing) every charger command, from any client, is refused with 503
+        `busy`.
       security:
         - bearerAuth: []
       requestBody:
@@ -1233,17 +1251,42 @@ paths:
         "429":
           $ref: "#/components/responses/LockedOut"
         "503":
-          description: The controller still reported charging 10000 ms after the pause. Nothing erased.
+          description: |
+            Nothing erased. `pause_not_confirmed`: the pause was not proven 10000 ms after mode
+            Off was applied (mode Off stays). `busy`: another factory reset is running, or the
+            charger command channel is full.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorPauseNotConfirmed"
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorPauseNotConfirmed"
+                  - $ref: "#/components/schemas/ErrorBusy"
               examples:
                 not_confirmed:
                   summary: "Scenario: Pause not confirmed"
                   value:
                     error:
                       code: pause_not_confirmed
+                busy:
+                  summary: Another factory reset running
+                  value:
+                    error:
+                      code: busy
+        "504":
+          description: |
+            The charger loop did not answer the reset's mode Off within 1000 ms. The reset ended
+            and nothing was erased; that mode Off was withdrawn and will never be applied.
+            Re-read `GET /api/v1/state` before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorOutcomeUnknown"
+              examples:
+                stalled:
+                  summary: Charger loop stalled
+                  value:
+                    error:
+                      code: outcome_unknown
 components:
   securitySchemes:
     bearerAuth:
@@ -1409,7 +1452,9 @@ components:
                   code: locked_out
                   retry_after_s: 1
     Busy:
-      description: The charger command channel is full. Nothing applied; retrying is safe.
+      description: |
+        The charger command channel is full, or a factory reset is running (from its PIN match to
+        the restart). Nothing applied; retrying is safe.
       content:
         application/json:
           schema:

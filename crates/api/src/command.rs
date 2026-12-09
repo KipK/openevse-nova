@@ -16,10 +16,11 @@ use crate::route::Call;
 pub enum Outcome {
     /// The charger answered within [`crate::queue::REPLY_TIMEOUT_MS`].
     Replied(Result<Accepted, Rejected>),
-    /// The command could not be queued: nothing was applied, a retry is safe. The glue must
-    /// queue with a non-blocking `try_send` (a handler that waits for room would hold its
-    /// connection and could outlive the deadline); [`crate::queue::Slots::submit`]
-    /// returning `None` is the same case.
+    /// The command could not be queued, or a factory reset refused it: nothing was applied (503
+    /// `busy`). The glue must queue with a non-blocking `try_send` (a handler that waits for
+    /// room would hold its connection and could outlive the deadline);
+    /// [`crate::queue::Slots::submit`] returning `None` is the same case, and so is
+    /// [`crate::queue::Pending::finish`] for a command the factory-reset latch refused.
     QueueFull,
     /// Queued and withdrawn at the deadline ([`crate::queue::Pending::finish`]): the charger
     /// never applies it, but the client cannot know what else changed meanwhile.

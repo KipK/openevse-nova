@@ -8,9 +8,10 @@
 //!
 //! **Root of trust.** Every PIN check runs here, against the stored record: login
 //! ([`InstallerAuth::begin_login`], [`InstallerAuth::step_login`]), PIN change
-//! ([`InstallerAuth::set_pin`]) and the current-PIN check of other installer actions
-//! ([`InstallerAuth::begin_pin_check`]). The lockout, the verification constructor and
-//! `Sessions::login` are crate-private, and nothing here hands out the lockout or the sessions,
+//! ([`InstallerAuth::set_pin`]) and the current-PIN check of the factory reset
+//! ([`InstallerAuth::begin_factory_reset`], [`InstallerAuth::step_pin_check`]), which reads
+//! `current_pin` only from the routed request, behind a session. The lockout, the verification
+//! constructor and `Sessions::login` are crate-private, and nothing here hands out the lockout or the sessions,
 //! so code outside the crate cannot verify a made-up record nor open a session without the PIN.
 //! A login's match and its session are made in one call, so no PIN change can complete between.
 //!
@@ -111,8 +112,8 @@ pub enum LoginStep {
     Session(Token),
 }
 
-/// A check of the current PIN for an installer action other than a PIN change (factory reset,
-/// task 4.6); step it with [`InstallerAuth::step_pin_check`].
+/// The factory reset's check of the current PIN (task 4.6); step it with
+/// [`InstallerAuth::step_pin_check`].
 #[must_use = "a dropped check holds the lockout slot until its lease ends"]
 pub struct PinCheck(Verification);
 
@@ -287,6 +288,25 @@ impl InstallerAuth {
         Ok((LoginGate::new(self.lockout.begin(now_ms)?), record))
     }
 
+    /// [`Self::admit`], then `open` reads the body (and may refuse the request for another
+    /// reason). A refusal there frees the lockout slot and counts nothing; otherwise the PIN
+    /// that `pin` names is checked against the stored record.
+    fn verify_body<T>(
+        &mut self,
+        now_ms: u64,
+        open: impl FnOnce(&LoginGate) -> Result<T, ApiError>,
+        pin: fn(&T) -> &[u8],
+    ) -> Result<Verification, ApiError> {
+        let (gate, record) = self.admit(now_ms)?;
+        match open(&gate) {
+            Ok(body) => Ok(Verification::new(gate.into_attempt(), record, pin(&body))),
+            Err(e) => {
+                self.lockout.release(gate.into_attempt());
+                Err(e)
+            }
+        }
+    }
+
     /// `POST /auth/login` up to the hash: [`Self::admit`], then the body. A body refused here
     /// (400) frees the lockout slot and does not count.
     pub fn begin_login(
@@ -294,17 +314,8 @@ impl InstallerAuth {
         call: Gated<'_, LoginRequest, LoginGate>,
         now_ms: u64,
     ) -> Result<Login, ApiError> {
-        let (gate, record) = self.admit(now_ms)?;
-        match call.open(&gate) {
-            Ok(request) => {
-                let pin = request.pin.as_bytes();
-                Ok(Login(Verification::new(gate.into_attempt(), record, pin)))
-            }
-            Err(e) => {
-                self.lockout.release(gate.into_attempt());
-                Err(e)
-            }
-        }
+        self.verify_body(now_ms, |gate| call.open(gate), |r| r.pin.as_bytes())
+            .map(Login)
     }
 
     /// Runs up to `max_iterations` of a login. A wrong PIN is 401 `wrong_pin` and counted; a
@@ -323,41 +334,29 @@ impl InstallerAuth {
         }
     }
 
-    /// The current-PIN check of an installer action other than a PIN change (the factory
-    /// reset, task 4.6), against the stored PIN, with the same refusals as a login. The caller
-    /// has already authorised the session and read the body.
-    pub fn begin_pin_check(&mut self, now_ms: u64, pin: &[u8]) -> Result<PinCheck, ApiError> {
-        let (gate, record) = self.admit(now_ms)?;
-        Ok(PinCheck(Verification::new(
-            gate.into_attempt(),
-            record,
-            pin,
-        )))
-    }
-
-    /// `POST /installer/factory-reset` up to the hash, with the refusal order of every installer
-    /// route: 409 (PIN state), 401, 429 (a PIN write pending, lockout, a verification running),
-    /// then the body (400, which frees the lockout slot and counts nothing). The check is the
-    /// one of [`Self::begin_pin_check`], so a reset counts against the lockout like a login.
+    /// `POST /installer/factory-reset` up to the hash of `current_pin`, with the refusal order
+    /// of every installer route: 409 (PIN state), 401, 429 (a PIN write pending, lockout, a
+    /// verification running), then the body (400), then 503 `busy` when `reset_running` (a
+    /// factory reset already holds the command path). A 400 or 503 frees the lockout slot and
+    /// counts nothing, so a second reset neither hashes nor touches the lockout count. The check
+    /// counts against the lockout like a login.
     pub fn begin_factory_reset(
         &mut self,
         call: Gated<'_, FactoryReset, Authorized>,
         authorization: Option<&[u8]>,
         now_ms: u64,
+        reset_running: bool,
     ) -> Result<PinCheck, ApiError> {
         let authorized = self.authorize(authorization, now_ms)?;
-        let (gate, record) = self.admit(now_ms)?;
-        match call.open(&authorized) {
-            Ok(request) => Ok(PinCheck(Verification::new(
-                gate.into_attempt(),
-                record,
-                request.current_pin.as_bytes(),
-            ))),
-            Err(e) => {
-                self.lockout.release(gate.into_attempt());
-                Err(e)
+        let open = |_: &LoginGate| {
+            let request = call.open(&authorized)?;
+            if reset_running {
+                return Err(ApiError::Busy);
             }
-        }
+            Ok(request)
+        };
+        self.verify_body(now_ms, open, |r| r.current_pin.as_bytes())
+            .map(PinCheck)
     }
 
     /// Runs up to `max_iterations` of a PIN check. A wrong PIN is 401 `wrong_pin` and counted.

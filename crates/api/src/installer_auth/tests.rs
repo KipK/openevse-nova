@@ -145,9 +145,21 @@ impl Rig {
         }
     }
 
-    /// A whole current-PIN check (factory reset path).
-    fn pin_check(&mut self, pin: &str) -> Result<(), ApiError> {
-        let mut check = self.auth.begin_pin_check(self.now_ms, pin.as_bytes())?;
+    /// A whole factory-reset PIN check, the request through the real router.
+    fn reset_check(
+        &mut self,
+        pin: &str,
+        authorization: Option<&[u8]>,
+        reset_running: bool,
+    ) -> Result<(), ApiError> {
+        let body = format!(r#"{{"confirm":"factory-reset","current_pin":"{pin}"}}"#);
+        let req = request("/api/v1/installer/factory-reset", &body, authorization);
+        let Call::FactoryReset(gated) = dispatch(&POLICY, &req)? else {
+            panic!("not the factory-reset route");
+        };
+        let mut check =
+            self.auth
+                .begin_factory_reset(gated, authorization, self.now_ms, reset_running)?;
         loop {
             match self
                 .auth
@@ -550,29 +562,56 @@ fn foreign_completions_are_ignored() {
 }
 
 #[test]
-fn a_pin_check_counts_and_follows_the_pin_state() {
-    assert_eq!(Rig::fresh().pin_check("482916"), Err(ApiError::PinNotSet));
+fn a_factory_reset_pin_check_counts_and_follows_the_pin_state() {
     assert_eq!(
-        Rig::lost_credentials().pin_check("482916"),
+        Rig::fresh().reset_check("482916", None, false),
+        Err(ApiError::PinNotSet)
+    );
+    assert_eq!(
+        Rig::lost_credentials().reset_check("482916", None, false),
         Err(ApiError::RecoveryRequired)
     );
     let mut rig = Rig::claimed("482916");
-    assert_eq!(rig.pin_check("000000"), Err(ApiError::WrongPin));
+    assert_eq!(
+        rig.reset_check("482916", None, false),
+        Err(ApiError::Unauthorized)
+    );
+    let t = rig.login("482916").unwrap();
+    assert_eq!(
+        rig.reset_check("000000", Some(&t), false),
+        Err(ApiError::WrongPin)
+    );
     assert_eq!(rig.auth.lockout.failures(), 1);
-    assert_eq!(rig.pin_check("482916"), Ok(()));
+    // A reset already running: 503 after the body, no hash, nothing counted, slot freed.
+    assert_eq!(
+        rig.reset_check("000000", Some(&t), true),
+        Err(ApiError::Busy)
+    );
+    assert_eq!(rig.auth.lockout.failures(), 1);
+    assert_eq!(rig.reset_check("482916", Some(&t), false), Ok(()));
     assert_eq!(rig.auth.lockout.failures(), 0);
-    // A pin check opens no session.
+    // A PIN check opens no session: logging out the only one leaves none.
+    rig.auth.logout(Some(&t), rig.now_ms).unwrap();
     assert!(rig.auth.sessions.is_empty());
     let t = rig.login("482916").unwrap();
     rig.set_pin(&pin_body("739105", Some("482916")), Some(&t))
         .unwrap();
     assert_eq!(
-        rig.pin_check("482916"),
+        rig.reset_check("482916", Some(&t), false),
         Err(ApiError::LockedOut { retry_after_s: 1 })
     );
     assert_eq!(rig.finish(true), Ok(()));
-    assert_eq!(rig.pin_check("482916"), Err(ApiError::WrongPin));
-    assert_eq!(rig.pin_check("739105"), Ok(()));
+    // The change revoked the session.
+    assert_eq!(
+        rig.reset_check("739105", Some(&t), false),
+        Err(ApiError::Unauthorized)
+    );
+    let t = rig.login("739105").unwrap();
+    assert_eq!(
+        rig.reset_check("482916", Some(&t), false),
+        Err(ApiError::WrongPin)
+    );
+    assert_eq!(rig.reset_check("739105", Some(&t), false), Ok(()));
 }
 
 #[test]

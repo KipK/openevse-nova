@@ -1,45 +1,45 @@
-//! Task 4.6: factory reset and restart, L1. The real `Charger` behind the harness, the real
-//! `InstallerAuth` and `ConfigManager`; the glue (channel, clock, flash writer) is played by the
-//! test. Every response goes through `assert_declared`.
+//! Task 4.6: factory reset and restart, L1. The real `Charger` behind the harness (its frames
+//! checked by the fake controller's oracles), the real `InstallerAuth`, `Slots` and
+//! `ConfigManager`; the glue (channel, clock, flash writer) is played by the test. Every response
+//! goes through `assert_declared`.
 use api::auth::Authorized;
+use api::command::{render_outcome, Outcome};
 use api::error::ApiError;
-use api::installer_auth::{InstallerAuth, LoginStep};
+use api::installer_auth::{InstallerAuth, LoginStep, PinPoll};
 use api::pin::STEP_ITERATIONS;
-use api::queue::Slots;
-use api::reset::{self, Progress, ResetFlow, ResetLatch, PAUSE_WAIT_MS};
-use api::route::{dispatch, Call, Gated};
+use api::queue::{Latch, Slots, SLOTS};
+use api::reset::{self, Progress, ResetFlow, PAUSE_WAIT_MS};
+use api::route::{dispatch, Call, FactoryReset, Gated};
 use api::state::Snapshot;
-use config::{ConfigManager, Step};
-use evse_core::charger::{Accepted, ChargeStatus, Command, LinkStatus, Mode, PauseCause, PausedBy};
+use config::{encode, validate_installer_max, ConfigManager, Record, RecordKey, Step};
+use evse_core::charger::{
+    Accepted, ChargeStatus, Command, LinkStatus, Mode, PauseCause, PausedBy, Rejected,
+};
 
-use crate::charger_support::ChargerHarness;
+use crate::charger_support::{by_nova, ChargerHarness};
 use crate::commands::charging;
 use crate::contract::assert_declared;
+use crate::link_support::{FakeController, Override};
 use crate::samples::{error_exchange, exchange, request, sample, Exchange, POLICY};
 
 const PIN: &str = "482916";
 const RESET: &str = "/api/v1/installer/factory-reset";
+const RESTART: &str = "/api/v1/installer/restart";
 const CONFIRMED: &str = r#"{"confirm":"factory-reset","current_pin":"482916"}"#;
+const WRONG: &str = r#"{"confirm":"factory-reset","current_pin":"000000"}"#;
 
+/// The installer side of the glue: auth, the config manager and one session. The [`Slots`] are
+/// a separate local of each test, as the firmware's `static` is.
 struct Rig {
     auth: InstallerAuth,
     config: ConfigManager,
     header: Vec<u8>,
-    slots: Slots,
-    latch: ResetLatch,
 }
 
 impl Rig {
     /// A claimed unit with one installer session.
     fn new() -> Self {
-        let config = ConfigManager::load(&[], [1, 2, 3]);
-        let mut rig = Rig {
-            header: Vec::new(),
-            slots: Slots::new(),
-            latch: ResetLatch::new(),
-            auth: InstallerAuth::from_config(&config),
-            config,
-        };
+        let mut rig = Self::unclaimed();
         let body = format!(r#"{{"new_pin":"{PIN}"}}"#);
         let req = request("POST", "/api/v1/auth/pin", &body);
         let Call::SetPin(gated) = dispatch(&POLICY, &req).unwrap() else {
@@ -51,8 +51,28 @@ impl Rig {
         rig
     }
 
+    fn with_config(config: ConfigManager) -> Self {
+        Rig {
+            header: Vec::new(),
+            auth: InstallerAuth::from_config(&config),
+            config,
+        }
+    }
+
+    fn unclaimed() -> Self {
+        Self::with_config(ConfigManager::load(&[], [1, 2, 3]))
+    }
+
+    /// Commissioned, credentials record missing.
+    fn lost_credentials() -> Self {
+        let installer = encode(&Record::Installer(validate_installer_max(32000).unwrap())).unwrap();
+        Self::with_config(ConfigManager::load(
+            &[(RecordKey::Installer, &installer)],
+            [1, 2, 3],
+        ))
+    }
+
     fn finish_pin_write(&mut self) {
-        use api::installer_auth::PinPoll;
         for _ in 0..100 {
             match self.auth.poll_pin(0, STEP_ITERATIONS) {
                 PinPoll::Stage(c) => {
@@ -97,34 +117,71 @@ impl Rig {
         }
     }
 
-    /// POST to the reset route: the gated call, or the rendered refusal of the router.
+    /// The gated reset call; the router refuses nothing here.
     fn reset_call<'a>(
         body: &'a str,
         header: Option<&'a [u8]>,
-    ) -> Result<Gated<'a, api::route::FactoryReset, Authorized>, Exchange> {
+    ) -> Gated<'a, FactoryReset, Authorized> {
         let mut req = request("POST", RESET, body);
         req.authorization = header;
-        match dispatch(&POLICY, &req) {
-            Ok(Call::FactoryReset(g)) => Ok(g),
-            Ok(_) => panic!("not the reset route"),
-            Err(e) => Err(error_exchange(e)),
-        }
+        let Ok(Call::FactoryReset(g)) = dispatch(&POLICY, &req) else {
+            panic!("not the reset route")
+        };
+        g
     }
 
-    fn begin(&mut self, body: &str, now_ms: u64) -> Result<ResetFlow<'_>, ApiError> {
+    /// `ResetFlow::begin` with `header` (`None`: no token).
+    fn begin_as<'s>(
+        &mut self,
+        slots: &'s Slots,
+        body: &str,
+        header: Option<&[u8]>,
+        now_ms: u64,
+    ) -> Result<ResetFlow<'s>, ApiError> {
+        let gated = Self::reset_call(body, header);
+        ResetFlow::begin(&mut self.auth, gated, header, now_ms, slots)
+    }
+
+    fn begin<'s>(
+        &mut self,
+        slots: &'s Slots,
+        body: &str,
+        now_ms: u64,
+    ) -> Result<ResetFlow<'s>, ApiError> {
         let header = self.header.clone();
-        let gated = Self::reset_call(body, Some(&header)).expect("routed");
-        ResetFlow::begin(
-            &mut self.auth,
-            gated,
-            Some(&header),
-            now_ms,
-            &self.slots,
-            &self.latch,
-        )
+        self.begin_as(slots, body, Some(&header), now_ms)
+    }
+
+    fn restart(&mut self, slots: &Slots, header: Option<&[u8]>, now_ms: u64) -> Exchange {
+        let mut req = request("POST", RESTART, "{}");
+        req.authorization = header;
+        let Call::Restart(g) = dispatch(&POLICY, &req).unwrap() else {
+            panic!("not restart")
+        };
+        let ex = match reset::restart(&mut self.auth, g, header, now_ms, slots) {
+            Ok(_restart) => exchange(reset::render_accepted),
+            Err(e) => error_exchange(e),
+        };
+        assert_declared("POST", RESTART, &ex);
+        sample("Empty", &format!("restart_{}", ex.status), &ex);
+        ex
+    }
+
+    /// The flash writer, as the glue runs it: the erase starts once ordered.
+    fn run_flash_writer(&mut self, slots: &Slots, now_ms: u64) {
+        if slots.erase_ordered() {
+            self.config.factory_reset(now_ms);
+        }
+        match self.config.poll_write(now_ms) {
+            Some(Step::Run(op)) => {
+                let _ = self.config.done(now_ms, op.key(), true);
+            }
+            Some(Step::Report(_)) | None => {}
+        }
     }
 }
 
+/// A refusal of the reset route: declared by the contract, sampled, returned.
 fn declared(e: ApiError) -> Exchange {
     let ex = error_exchange(e);
     assert_declared("POST", RESET, &ex);
@@ -136,137 +193,216 @@ fn snapshot(h: &ChargerHarness) -> Snapshot {
     Snapshot::read(&h.ch, h.now)
 }
 
+fn apply(h: &mut ChargerHarness, cmd: Command) -> Result<Accepted, Rejected> {
+    h.command(cmd).map(|settings_rev| Accepted { settings_rev })
+}
+
+/// A user command from the glue: queued through the slots, run by the loop if it was queued,
+/// rendered from the outcome and checked against the contract.
+fn user_command(
+    slots: &Slots,
+    h: &mut ChargerHarness,
+    path: &str,
+    cmd: Command,
+    case: &str,
+) -> Exchange {
+    let outcome = match slots.submit(cmd, h.now) {
+        None => Outcome::QueueFull,
+        Some((pending, queued)) => {
+            slots.run(&queued, h.now, |cmd| apply(h, cmd));
+            pending.finish()
+        }
+    };
+    let ex = exchange(|buf| render_outcome(outcome, buf));
+    assert_declared("POST", path, &ex);
+    sample("CommandAccepted", case, &ex);
+    ex
+}
+
+const BUSY: (u16, &str) = (503, r#"{"error":{"code":"busy"}}"#);
+
+fn status_body(ex: &Exchange) -> (u16, &str) {
+    (ex.status, ex.body.as_str())
+}
+
+/// Drives a flow to its end the way the glue does: Off applied on the real charger through the
+/// slots, a snapshot read at each poll, and the 202 written while the erase order is held.
+fn drive(
+    rig: &mut Rig,
+    slots: &Slots,
+    body: &str,
+    h: &mut ChargerHarness,
+    tick_ms: u64,
+) -> Result<(), ApiError> {
+    let mut flow = rig.begin(slots, body, h.now)?;
+    for _ in 0..1000 {
+        match flow.step(&mut rig.auth, &snapshot(h), h.now, STEP_ITERATIONS)? {
+            Progress::Send(queued) => {
+                assert_eq!(queued.command, Command::SetMode(Mode::Off));
+                assert!(slots.run(&queued, h.now, |cmd| apply(h, cmd)));
+            }
+            Progress::Yield => h.advance(tick_ms),
+            Progress::Accepted(order) => {
+                assert_eq!(slots.latch(), Latch::EraseAccepted);
+                let ex = exchange(reset::render_accepted);
+                assert_declared("POST", RESET, &ex);
+                sample("Empty", "reset_accepted", &ex);
+                assert_eq!(status_body(&ex), (202, "{}"));
+                assert!(!slots.erase_ordered(), "nothing erased before the 202");
+                drop(order);
+                assert!(slots.erase_ordered());
+                return Ok(());
+            }
+        }
+    }
+    panic!("the reset neither accepted nor failed");
+}
+
+/// Runs the PIN check and applies the reset's Off on the charger without exchanging any frame,
+/// then collects the reply: the flow waits for the proof of the pause from `h.now`.
+fn reset_until_off<'s>(rig: &mut Rig, slots: &'s Slots, h: &mut ChargerHarness) -> ResetFlow<'s> {
+    let mut flow = rig.begin(slots, CONFIRMED, h.now).unwrap();
+    let queued = loop {
+        match flow
+            .step(&mut rig.auth, &snapshot(h), h.now, STEP_ITERATIONS)
+            .unwrap()
+        {
+            Progress::Send(q) => break q,
+            Progress::Yield => {}
+            Progress::Accepted(_) => panic!("accepted before Off"),
+        }
+    };
+    assert_eq!(slots.latch(), Latch::Pausing);
+    assert!(slots.run(&queued, h.now, |cmd| {
+        h.mode_off = true;
+        h.ch.command(h.now, cmd)
+    }));
+    let r = flow.step(&mut rig.auth, &snapshot(h), h.now, 1);
+    assert!(matches!(r, Ok(Progress::Yield)), "{r:?}");
+    flow
+}
+
+/// One step of a flow waiting for the proof of the pause; `true` when accepted (the erase order
+/// is dropped at once, as a glue whose 202 was written).
+fn proven(flow: &mut ResetFlow<'_>, rig: &mut Rig, h: &ChargerHarness) -> bool {
+    match flow.step(&mut rig.auth, &snapshot(h), h.now, 1) {
+        Ok(Progress::Yield) => false,
+        Ok(Progress::Accepted(_order)) => true,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Takes frames, delivering their answers, until `body` is taken; its answer is returned
+/// undelivered. Ticks every 100 ms for at most `max_ms`.
+fn take_until(h: &mut ChargerHarness, body: &str, max_ms: u64) -> Vec<Vec<u8>> {
+    let end = h.now + max_ms;
+    while h.now < end {
+        while let Some(chunks) = h.send_one() {
+            if h.sent.last().unwrap().body == body {
+                return chunks;
+            }
+            for c in chunks {
+                h.receive(&c);
+            }
+        }
+        h.jump(100);
+        h.ch.handle_tick(h.now);
+    }
+    panic!("no {body} within {max_ms} ms");
+}
+
+// ---- scenarios -----------------------------------------------------------------------------
+
 #[test]
 fn scenario_unconfirmed_factory_reset() {
     let mut h = charging(16_000);
     let mut rig = Rig::new();
+    let slots = Slots::new();
     let from = h.sent.len();
     let err = rig
-        .begin(r#"{"current_pin":"482916"}"#, h.now)
+        .begin(&slots, r#"{"current_pin":"482916"}"#, h.now)
         .expect_err("no confirmation");
     assert_eq!(err, ApiError::InvalidBody);
     let ex = declared(err);
     assert_eq!(
-        (ex.status, ex.body.as_str()),
+        status_body(&ex),
         (400, r#"{"error":{"code":"invalid_body"}}"#)
     );
     h.advance(5000);
-    assert!(!rig.latch.is_active());
-    assert!(!rig.config.is_resetting(), "nothing erased");
+    assert_eq!(
+        slots.latch(),
+        Latch::Open,
+        "nothing latched, nothing erased"
+    );
     assert!(h.control_frames_from(from).is_empty(), "no `$FS`");
     assert_eq!(h.ch.state(h.now).settings.mode, Mode::Normal);
     // The refused body counted nothing: the same session can still reset.
-    assert!(rig.begin(CONFIRMED, h.now).is_ok());
-}
-
-/// Drives a flow to its end the way the glue does. `charger` runs queued commands on the real
-/// charger; the snapshot is read from it at each poll.
-fn drive(
-    rig: &mut Rig,
-    flow_body: &str,
-    h: &mut ChargerHarness,
-    tick_ms: u64,
-    max_polls: u32,
-) -> Result<(), ApiError> {
-    let header = rig.header.clone();
-    let gated = Rig::reset_call(flow_body, Some(&header)).expect("routed");
-    let mut flow = ResetFlow::begin(
-        &mut rig.auth,
-        gated,
-        Some(&header),
-        h.now,
-        &rig.slots,
-        &rig.latch,
-    )?;
-    for _ in 0..max_polls {
-        let snap = snapshot(h);
-        match flow.step(&mut rig.auth, &snap, h.now, STEP_ITERATIONS)? {
-            Progress::Send(queued) => {
-                assert_eq!(queued.command, Command::SetMode(Mode::Off));
-                assert!(rig.slots.run(&queued, h.now, |cmd| {
-                    h.command(cmd).map(|settings_rev| Accepted { settings_rev })
-                }));
-            }
-            Progress::Yield => h.advance(tick_ms),
-            Progress::Accepted => return Ok(()),
-        }
-    }
-    panic!("the reset neither accepted nor failed");
+    assert!(rig.begin(&slots, CONFIRMED, h.now).is_ok());
 }
 
 #[test]
 fn scenario_factory_reset_during_a_charge() {
     let mut h = charging(16_000);
     let mut rig = Rig::new();
+    let slots = Slots::new();
     assert_eq!(h.ch.state(h.now).status, ChargeStatus::Charging);
     let from = h.sent.len();
-    drive(&mut rig, CONFIRMED, &mut h, 250, 100).expect("accepted");
-    // `$FS` was sent, and the controller really stopped before the erase was allowed.
-    assert!(h.index_of(from, "FS").is_some(), "`$FS` sent");
+    drive(&mut rig, &slots, CONFIRMED, &mut h, 250).expect("accepted");
+    // `$FS` was sent and answered, and the controller was read asleep after it, before the
+    // erase was ordered.
+    let fs = h.index_of(from, "FS").expect("`$FS` sent");
     let s = h.ch.state(h.now);
     assert_eq!(s.settings.mode, Mode::Off);
-    assert!(
-        matches!(s.status, ChargeStatus::Paused { .. }),
-        "stopped: {:?}",
-        s.status
-    );
-    assert!(!rig.config.is_resetting(), "the erase has not started yet");
-    // The glue answers 202, then erases.
-    let ex = exchange(reset::render_accepted);
-    assert_declared("POST", RESET, &ex);
-    sample("Empty", "reset_accepted", &ex);
-    assert_eq!((ex.status, ex.body.as_str()), (202, "{}"));
-    rig.config.factory_reset(h.now);
-    assert!(rig.config.is_resetting());
+    assert_eq!(h.ctl.state, 0xFE, "the controller sleeps");
+    assert!(s.pause_confirmed_at_ms.unwrap() >= h.sent[fs].at_ms);
+    assert_eq!(s.status, by_nova(PauseCause::ModeOff));
 
-    // A user resume during the erases is refused with 503 busy and never reaches the charger.
-    assert!(rig.latch.is_active());
-    let busy = error_exchange(rig.latch.admit_user_command().unwrap_err());
-    assert_declared("POST", "/api/v1/commands/resume", &busy);
-    sample("Empty", "resume_during_reset", &busy);
-    assert_eq!(
-        (busy.status, busy.body.as_str()),
-        (503, r#"{"error":{"code":"busy"}}"#)
-    );
-    // The erases run to the end; nothing resumes the charge, then or later.
-    for _ in 0..50 {
-        match rig.config.poll_write(h.now) {
-            Some(Step::Run(op)) => {
-                let _ = rig.config.done(h.now, op.key(), true);
-            }
-            Some(Step::Report(_)) | None => {}
+    // The erases run to the end. A user resume, and a mode change to Normal, are refused with
+    // 503 busy at every step: no slot taken, nothing reaches the charger.
+    for i in 0..50 {
+        rig.run_flash_writer(&slots, h.now);
+        if i == 0 {
+            assert!(rig.config.is_resetting(), "the erase started");
         }
+        let resume = user_command(
+            &slots,
+            &mut h,
+            "/api/v1/commands/resume",
+            Command::Resume,
+            "resume_during_reset",
+        );
+        assert_eq!(status_body(&resume), BUSY);
+        let normal = user_command(
+            &slots,
+            &mut h,
+            "/api/v1/commands/mode",
+            Command::SetMode(Mode::Normal),
+            "mode_during_reset",
+        );
+        assert_eq!(status_body(&normal), BUSY);
+        assert!(
+            slots.submit(Command::Resume, h.now).is_none(),
+            "refused before queueing"
+        );
+        assert_eq!(slots.free_count(), SLOTS, "no slot taken");
         h.advance(500);
     }
     assert!(rig.config.reset_complete());
     assert_eq!(h.count(from, "FE"), 0, "no resume frame");
-    assert!(matches!(
-        h.ch.state(h.now).status,
-        ChargeStatus::Paused { .. }
-    ));
-}
-
-/// The state document of the stuck controller: still charging, Off already applied.
-fn still_charging(mut s: Snapshot) -> Snapshot {
-    s.state.status = ChargeStatus::Charging;
-    s
+    assert_eq!(h.ch.state(h.now).settings.mode, Mode::Off);
+    assert_eq!(h.ctl.state, 0xFE);
 }
 
 #[test]
 fn scenario_pause_not_confirmed() {
     let mut h = charging(16_000);
     let mut rig = Rig::new();
-    let header = rig.header.clone();
-    let gated = Rig::reset_call(CONFIRMED, Some(&header)).unwrap();
-    let mut flow = ResetFlow::begin(
-        &mut rig.auth,
-        gated,
-        Some(&header),
-        h.now,
-        &rig.slots,
-        &rig.latch,
-    )
-    .unwrap();
+    let slots = Slots::new();
+    // The controller refuses every `$FS`: it keeps charging.
+    for _ in 0..50 {
+        h.ctl.override_next("FS", Override::Nk(""));
+    }
+    let mut flow = rig.begin(&slots, CONFIRMED, h.now).unwrap();
     let queued = loop {
         match flow
             .step(&mut rig.auth, &snapshot(&h), h.now, STEP_ITERATIONS)
@@ -274,87 +410,205 @@ fn scenario_pause_not_confirmed() {
         {
             Progress::Send(q) => break q,
             Progress::Yield => {}
-            Progress::Accepted => panic!("accepted before Off"),
+            Progress::Accepted(_) => panic!("accepted before Off"),
         }
     };
-    assert!(rig.slots.run(&queued, h.now, |cmd| {
-        h.command(cmd).map(|settings_rev| Accepted { settings_rev })
-    }));
+    assert!(slots.run(&queued, h.now, |cmd| apply(&mut h, cmd)));
     // Collects the reply: the wait starts here.
     let t0 = h.now;
-    assert!(matches!(
-        flow.step(&mut rig.auth, &snapshot(&h), t0, 1).unwrap(),
-        Progress::Yield
-    ));
-    // 1 ms before the end: still waiting.
-    let late = still_charging(snapshot(&h));
-    let mut at = |now: u64| {
-        let mut s = late;
-        s.read_at_ms = now;
-        flow.step(&mut rig.auth, &s, now, 1)
-    };
-    assert!(matches!(at(t0 + PAUSE_WAIT_MS - 1), Ok(Progress::Yield)));
-    let err = at(t0 + PAUSE_WAIT_MS).expect_err("10000 ms, still charging");
+    assert!(!proven(&mut flow, &mut rig, &h));
+    while h.now < t0 + PAUSE_WAIT_MS - 1 {
+        h.advance(250u64.min(t0 + PAUSE_WAIT_MS - 1 - h.now));
+        assert!(!proven(&mut flow, &mut rig, &h), "at {}", h.now);
+    }
+    assert!(h.count(0, "FS") >= 2, "`$FS` was tried");
+    assert_eq!(h.ch.state(h.now).status, ChargeStatus::Charging);
+    h.advance(1);
+    let err = flow
+        .step(&mut rig.auth, &snapshot(&h), h.now, 1)
+        .expect_err("10000 ms, still charging");
     assert_eq!(err, ApiError::PauseNotConfirmed);
     let ex = declared(err);
     assert_eq!(
-        (ex.status, ex.body.as_str()),
+        status_body(&ex),
         (503, r#"{"error":{"code":"pause_not_confirmed"}}"#)
     );
+    assert_eq!(slots.latch(), Latch::Open, "released on the error");
     drop(flow);
     assert!(!rig.config.is_resetting(), "nothing erased");
-    assert!(!rig.latch.is_active(), "users can act again");
     assert_eq!(h.ch.state(h.now).settings.mode, Mode::Off, "Off stays");
+    // Users can act again.
+    let ex = user_command(
+        &slots,
+        &mut h,
+        "/api/v1/commands/permanent-limit",
+        Command::SetPermanentLimit { limit_ma: 10_000 },
+        "limit_after_reset",
+    );
+    assert_eq!(ex.status, 200);
 }
 
+// ---- safety review S1: the proof of the pause ----------------------------------------------
+
+/// The controller is asleep under Nova's pause and Nova's `$FE` is in flight when the reset
+/// applies Off. The last reading is the 0xFE from before the `$FE`, so the status says
+/// "paused, mode Off", but the controller is waking and closing its relay: no erase until the
+/// `$FS` that follows is answered and the controller is read asleep after it.
 #[test]
-fn only_a_fresh_snapshot_after_off_confirms_the_stop() {
+fn a_wake_in_flight_is_not_a_proof_of_pause() {
     let mut h = charging(16_000);
     let mut rig = Rig::new();
-    let header = rig.header.clone();
-    let gated = Rig::reset_call(CONFIRMED, Some(&header)).unwrap();
-    let mut flow = ResetFlow::begin(
-        &mut rig.auth,
-        gated,
-        Some(&header),
-        h.now,
-        &rig.slots,
-        &rig.latch,
-    )
-    .unwrap();
-    let queued = loop {
-        if let Progress::Send(q) = flow
-            .step(&mut rig.auth, &snapshot(&h), h.now, STEP_ITERATIONS)
-            .unwrap()
-        {
-            break q;
+    let slots = Slots::new();
+    // Nova's own pause (a closed gate), then the gate reopens: the dwell ends in a `$FE`.
+    h.set_installer_max(0);
+    h.advance(5000);
+    h.set_installer_max(32_000);
+    assert_eq!(h.ctl.state, 0xFE);
+    let from = h.sent.len();
+    let fe_answer = take_until(&mut h, "FE", 70_000);
+    assert_eq!(h.ctl.state, 0x03, "woken: the relay is closing");
+    let mut flow = reset_until_off(&mut rig, &slots, &mut h);
+    // The trap: fresh snapshot, mode Off, status paused, all from a reading before the `$FE`.
+    let s = snapshot(&h);
+    assert_eq!(s.state.status, by_nova(PauseCause::ModeOff));
+    assert_eq!(s.state.link, LinkStatus::Up);
+    assert!(!proven(&mut flow, &mut rig, &h), "erase while waking");
+    for c in fe_answer {
+        h.receive(&c);
+    }
+    assert!(!proven(&mut flow, &mut rig, &h), "`$FE` answered");
+    let fs_answer = take_until(&mut h, "FS", 5000);
+    assert!(!proven(&mut flow, &mut rig, &h), "`$FS` in flight");
+    for c in fs_answer {
+        h.receive(&c);
+    }
+    let answered_at = h.now;
+    let mut accepted = false;
+    for _ in 0..40 {
+        h.advance(250);
+        if proven(&mut flow, &mut rig, &h) {
+            accepted = true;
+            break;
         }
-    };
-    assert!(rig.slots.run(&queued, h.now, |cmd| {
-        h.command(cmd).map(|settings_rev| Accepted { settings_rev })
-    }));
+    }
+    assert!(accepted, "proven after the `$FS`");
+    assert_eq!(h.ctl.state, 0xFE, "asleep when the erase is ordered");
+    assert!(h.ch.state(h.now).pause_confirmed_at_ms.unwrap() >= answered_at);
+    let fe = h.index_of(from, "FE").unwrap();
+    assert!(
+        h.index_of(fe, "FS").is_some(),
+        "the `$FS` came after the `$FE`"
+    );
+    assert!(slots.erase_ordered());
+}
+
+/// State A (no vehicle) read before the reset's `$FS`: a vehicle may be plugged in at any time,
+/// so "disconnected" is no proof until the controller is read asleep after its `$FS`.
+#[test]
+fn a_disconnected_reading_before_the_pause_is_not_a_proof() {
+    let mut ctl = FakeController::idle_v9();
+    ctl.at_events = true;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.advance(60_000);
+    assert_eq!(h.ctl.state, 0x01);
+    let mut rig = Rig::new();
+    let slots = Slots::new();
+    let mut flow = reset_until_off(&mut rig, &slots, &mut h);
+    assert_eq!(snapshot(&h).state.status, ChargeStatus::Disconnected);
+    assert!(
+        !proven(&mut flow, &mut rig, &h),
+        "a reading from before the `$FS`"
+    );
+    let from = h.sent.len();
+    h.pump();
+    assert!(h.index_of(from, "FS").is_some());
+    assert_eq!(h.ctl.state, 0xFE);
+    assert!(
+        proven(&mut flow, &mut rig, &h),
+        "asleep, read after the `$FS` answer"
+    );
+}
+
+/// A unit already Off and asleep: no new `$FS`, but the proof still needs a reading taken
+/// after the reset's Off (the next status poll).
+#[test]
+fn a_unit_already_off_waits_for_a_reading_after_the_reset() {
+    let mut h = charging(16_000);
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(10_000);
+    let confirmed = h.ch.state(h.now).pause_confirmed_at_ms.expect("asleep");
+    let mut rig = Rig::new();
+    let slots = Slots::new();
+    let from = h.sent.len();
+    h.jump(10);
+    let mut flow = reset_until_off(&mut rig, &slots, &mut h);
+    assert!(confirmed < h.now);
+    assert!(
+        !proven(&mut flow, &mut rig, &h),
+        "the reading predates the reset"
+    );
+    let mut accepted = false;
+    for _ in 0..40 {
+        h.advance(250);
+        if proven(&mut flow, &mut rig, &h) {
+            accepted = true;
+            break;
+        }
+    }
+    assert!(accepted, "the next status poll proves it");
+    assert_eq!(h.count(from, "FE"), 0);
+}
+
+/// The link down counts: nothing can be sent, and Nova restarts with a closed gate.
+#[test]
+fn a_link_down_counts_as_stopped() {
+    let mut h = charging(16_000);
+    h.ctl.mute = true;
+    h.advance_until(30_000, |h| h.health() == rapi::link::Health::Down);
+    let mut rig = Rig::new();
+    let slots = Slots::new();
+    let mut flow = reset_until_off(&mut rig, &slots, &mut h);
+    assert_eq!(snapshot(&h).state.link, LinkStatus::Down);
+    assert!(proven(&mut flow, &mut rig, &h));
+}
+
+/// The freshness rules on a real proven state: a snapshot read before Off was applied, one too
+/// old when served, mode not Off, or a proof older than Off is refused.
+#[test]
+fn only_a_fresh_snapshot_after_off_proves_the_pause() {
+    let mut h = charging(16_000);
+    let mut rig = Rig::new();
+    let slots = Slots::new();
+    let mut flow = reset_until_off(&mut rig, &slots, &mut h);
     let t0 = h.now;
-    flow.step(&mut rig.auth, &snapshot(&h), t0, 1).unwrap();
-    let paused = ChargeStatus::Paused {
-        by: PausedBy::Nova(PauseCause::ModeOff),
-    };
+    h.pump();
+    h.advance(100);
     let base = snapshot(&h);
-    let mut try_with = |edit: &dyn Fn(&mut Snapshot), now: u64| {
+    let proof = base.state.pause_confirmed_at_ms.expect("proven");
+    assert!(proof >= t0);
+    let now = h.now;
+    let mut try_with = |edit: &dyn Fn(&mut Snapshot), at: u64| {
         let mut s = base;
-        s.read_at_ms = now;
-        s.state.status = paused;
         edit(&mut s);
-        flow.step(&mut rig.auth, &s, now, 1)
+        flow.step(&mut rig.auth, &s, at, 1)
     };
-    // Read before Off was applied, mode not Off, too old, resuming, connected, unknown: no.
-    for (name, edit) in [
+    type Edit = Box<dyn Fn(&mut Snapshot)>;
+    let cases: [(&str, Edit, u64); 5] = [
         (
             "read before Off",
-            Box::new(|s: &mut Snapshot| s.read_at_ms = t0 - 1) as Box<dyn Fn(&mut Snapshot)>,
+            Box::new(move |s| s.read_at_ms = t0 - 1),
+            now,
         ),
+        ("stale when served", Box::new(|_| {}), now + 1001),
         (
             "mode normal",
             Box::new(|s| s.state.settings.mode = Mode::Normal),
+            now,
+        ),
+        (
+            "proof before Off",
+            Box::new(move |s| s.state.pause_confirmed_at_ms = Some(t0 - 1)),
+            now,
         ),
         (
             "resuming",
@@ -363,80 +617,101 @@ fn only_a_fresh_snapshot_after_off_confirms_the_stop() {
                     by: PausedBy::Nova(PauseCause::Resuming),
                 }
             }),
+            now,
         ),
-        (
-            "connected",
-            Box::new(|s| s.state.status = ChargeStatus::Connected),
-        ),
-        (
-            "unknown",
-            Box::new(|s| s.state.status = ChargeStatus::Unknown),
-        ),
-    ] {
-        let r = try_with(&*edit, t0 + 100);
+    ];
+    for (name, edit, at) in cases {
+        let r = try_with(&*edit, at);
         assert!(matches!(r, Ok(Progress::Yield)), "{name}: {r:?}");
     }
-    // A snapshot older than the freshness bound at serve time: no.
-    let r = try_with(&|s| s.read_at_ms = t0 + 100, t0 + 100 + 1001);
-    assert!(matches!(r, Ok(Progress::Yield)), "stale: {r:?}");
-    // The link down counts, whatever the status.
-    let r = try_with(
-        &|s| {
-            s.state.link = LinkStatus::Down;
-            s.state.status = ChargeStatus::Unknown;
-        },
-        t0 + 200,
+    let r = try_with(&|_| {}, now);
+    assert!(matches!(r, Ok(Progress::Accepted(_))), "{r:?}");
+}
+
+// ---- safety review S2 and code review C2: the latch -----------------------------------------
+
+/// A command that passed the queue before the reset latched is never applied after it.
+#[test]
+fn a_command_queued_before_the_latch_is_dropped_unapplied() {
+    let mut h = charging(16_000);
+    let mut rig = Rig::new();
+    let slots = Slots::new();
+    let before = h.ch.state(h.now);
+    let (pending, queued) = slots
+        .submit(Command::SetPermanentLimit { limit_ma: 10_000 }, h.now)
+        .expect("queued before the reset");
+    let mut flow = reset_until_off(&mut rig, &slots, &mut h);
+    // The loop reaches the earlier entry after the reset's Off: refused, slot freed.
+    assert!(!slots.run(&queued, h.now, |_| unreachable!("applied under the latch")));
+    assert_eq!(slots.free_count(), SLOTS);
+    assert!(pending.is_done());
+    let ex = exchange(|buf| render_outcome(pending.finish(), buf));
+    assert_declared("POST", "/api/v1/commands/permanent-limit", &ex);
+    assert_eq!(status_body(&ex), BUSY);
+    assert_eq!(
+        h.ch.state(h.now).settings.permanent_ma,
+        before.settings.permanent_ma
     );
-    assert!(matches!(r, Ok(Progress::Accepted)), "link down: {r:?}");
+    h.pump();
+    assert!(proven(&mut flow, &mut rig, &h));
 }
 
+/// During the pause too, a resume is refused before anything reaches the charger.
 #[test]
-fn a_user_command_during_the_reset_is_busy_and_never_resumes() {
+fn a_user_resume_during_the_pause_is_busy() {
     let mut h = charging(16_000);
     let mut rig = Rig::new();
+    let slots = Slots::new();
     let from = h.sent.len();
-    drive(&mut rig, CONFIRMED, &mut h, 250, 100).expect("accepted");
-    // The glue asks the latch before queueing a user command; the route is the real one.
-    let req = request("POST", "/api/v1/commands/mode", r#"{"mode":"normal"}"#);
-    assert!(matches!(dispatch(&POLICY, &req).unwrap(), Call::SetMode(_)));
-    let ex = error_exchange(rig.latch.admit_user_command().unwrap_err());
-    assert_declared("POST", "/api/v1/commands/mode", &ex);
-    assert_eq!(ex.status, 503);
-    h.advance(5000);
+    let mut flow = reset_until_off(&mut rig, &slots, &mut h);
+    for (path, cmd) in [
+        ("/api/v1/commands/resume", Command::Resume),
+        ("/api/v1/commands/mode", Command::SetMode(Mode::Normal)),
+    ] {
+        let ex = user_command(&slots, &mut h, path, cmd, "command_during_reset");
+        assert_eq!(status_body(&ex), BUSY);
+    }
+    assert_eq!(slots.free_count(), SLOTS, "no slot taken");
+    h.pump();
+    assert!(proven(&mut flow, &mut rig, &h));
+    h.advance(120_000);
     assert_eq!(h.count(from, "FE"), 0);
-    assert!(h.resumes.is_empty() || h.resumes.iter().all(|t| *t < h.now));
-    assert_eq!(h.ch.state(h.now).settings.mode, Mode::Off);
 }
 
 #[test]
-fn a_second_reset_while_one_runs_is_busy() {
+fn a_second_reset_is_busy_and_counts_nothing() {
     let mut h = charging(16_000);
     let mut rig = Rig::new();
-    drive(&mut rig, CONFIRMED, &mut h, 250, 100).expect("accepted");
-    let err = drive(&mut rig, CONFIRMED, &mut h, 250, 100).expect_err("busy");
+    let slots = Slots::new();
+    let flow = reset_until_off(&mut rig, &slots, &mut h);
+    // While the first pauses, and after it erased: 503 before any hash, nothing counted.
+    let err = rig.begin(&slots, WRONG, h.now).expect_err("busy");
     assert_eq!(err, ApiError::Busy);
+    assert_eq!(status_body(&declared(err)), BUSY);
+    drop(flow);
+    assert_eq!(slots.latch(), Latch::Open);
+    drive(&mut rig, &slots, CONFIRMED, &mut h, 250).expect("accepted");
+    for _ in 0..5 {
+        assert_eq!(rig.begin(&slots, WRONG, h.now).unwrap_err(), ApiError::Busy);
+    }
     assert!(
-        rig.latch.is_active(),
+        slots.erase_ordered(),
         "the first reset still owns the latch"
     );
+    // Five busy wrong PINs counted nothing: without the latch (after the restart, say) the
+    // lockout admits the next check.
+    let open = Slots::new();
+    assert!(rig.begin(&open, CONFIRMED, h.now).is_ok());
 }
 
 #[test]
-fn a_dropped_reset_releases_the_latch() {
-    let h = charging(16_000);
+fn a_dropped_reset_releases_the_latch_in_every_phase() {
+    let mut h = charging(16_000);
     let mut rig = Rig::new();
+    let slots = Slots::new();
+    // While its Off is queued.
     {
-        let header = rig.header.clone();
-        let gated = Rig::reset_call(CONFIRMED, Some(&header)).unwrap();
-        let mut flow = ResetFlow::begin(
-            &mut rig.auth,
-            gated,
-            Some(&header),
-            h.now,
-            &rig.slots,
-            &rig.latch,
-        )
-        .unwrap();
+        let mut flow = rig.begin(&slots, CONFIRMED, h.now).unwrap();
         loop {
             if let Progress::Send(_) = flow
                 .step(&mut rig.auth, &snapshot(&h), h.now, STEP_ITERATIONS)
@@ -445,44 +720,94 @@ fn a_dropped_reset_releases_the_latch() {
                 break;
             }
         }
-        assert!(rig.latch.is_active());
+        assert_eq!(slots.latch(), Latch::Pausing);
     } // the client went away
-    assert!(!rig.latch.is_active());
-    assert_eq!(rig.slots.free_count(), api::queue::SLOTS);
+    assert_eq!(slots.latch(), Latch::Open);
+    assert_eq!(slots.free_count(), SLOTS);
+    // While it waits for the proof.
+    let flow = reset_until_off(&mut rig, &slots, &mut h);
+    assert_eq!(slots.latch(), Latch::Pausing);
+    drop(flow);
+    assert_eq!(slots.latch(), Latch::Open);
+    assert!(!slots.erase_ordered());
 }
+
+// ---- safety review S3: the erase order -------------------------------------------------------
+
+/// The client goes away while the 202 is written: the erase is ordered just the same, so the
+/// latch cannot stay held without an erase that ends in a restart.
+#[test]
+fn a_cancelled_202_still_orders_the_erase() {
+    let mut h = charging(16_000);
+    let mut rig = Rig::new();
+    let slots = Slots::new();
+    let mut flow = reset_until_off(&mut rig, &slots, &mut h);
+    h.pump();
+    let order = match flow.step(&mut rig.auth, &snapshot(&h), h.now, 1) {
+        Ok(Progress::Accepted(order)) => order,
+        other => panic!("{other:?}"),
+    };
+    drop(flow);
+    assert_eq!(slots.latch(), Latch::EraseAccepted);
+    let header = rig.header.clone();
+    // A restart is accepted from here: every prefix of the erase is safe.
+    assert_eq!(rig.restart(&slots, Some(&header), h.now).status, 202);
+    drop(order); // the handler future is cancelled mid-write
+    assert!(slots.erase_ordered());
+    rig.run_flash_writer(&slots, h.now);
+    assert!(rig.config.is_resetting());
+}
+
+// ---- refusals --------------------------------------------------------------------------------
 
 #[test]
 fn a_wrong_current_pin_is_401_and_counts_toward_the_lockout() {
     let mut h = charging(16_000);
     let mut rig = Rig::new();
-    let wrong = r#"{"confirm":"factory-reset","current_pin":"000000"}"#;
+    let slots = Slots::new();
     for _ in 0..5 {
-        let err = drive(&mut rig, wrong, &mut h, 250, 100).expect_err("wrong pin");
+        let err = drive(&mut rig, &slots, WRONG, &mut h, 250).expect_err("wrong pin");
         assert_eq!(err, ApiError::WrongPin);
         let ex = declared(err);
-        assert_eq!(ex.status, 401);
+        assert_eq!(status_body(&ex), (401, r#"{"error":{"code":"wrong_pin"}}"#));
+        assert_eq!(slots.latch(), Latch::Open);
     }
     // The fifth failure locks every PIN check, the right PIN included, with no hash run.
-    let err = rig.begin(CONFIRMED, h.now).expect_err("locked");
+    let err = rig.begin(&slots, CONFIRMED, h.now).expect_err("locked");
     assert!(matches!(err, ApiError::LockedOut { .. }), "{err:?}");
     let ex = declared(err);
     assert_eq!(ex.status, 429);
     assert!(ex.retry_after_s.is_some());
-    assert!(!rig.latch.is_active());
-    assert!(!rig.config.is_resetting());
+    assert_eq!(slots.latch(), Latch::Open);
+    assert_eq!(h.ch.state(h.now).settings.mode, Mode::Normal, "no Off");
 }
 
+/// D4 order: 409 (PIN state), 401, 429, the body (400), then 503 `busy`.
 #[test]
 fn refusals_follow_the_installer_order() {
-    let h = charging(16_000);
+    let now = 0;
+    let slots = Slots::new();
+    let refusal = |rig: &mut Rig, body: &str, header: Option<&[u8]>| {
+        let err = rig
+            .begin_as(&slots, body, header, now)
+            .expect_err("refused");
+        declared(err);
+        err
+    };
+    // 409 before 401 and the body.
+    assert_eq!(
+        refusal(&mut Rig::unclaimed(), "{", None),
+        ApiError::PinNotSet
+    );
+    assert_eq!(
+        refusal(&mut Rig::lost_credentials(), "{", None),
+        ApiError::RecoveryRequired
+    );
     let mut rig = Rig::new();
-    // No session: 401, whatever the body.
-    let gated = Rig::reset_call("{", None).unwrap();
-    let err = ResetFlow::begin(&mut rig.auth, gated, None, h.now, &rig.slots, &rig.latch)
-        .expect_err("no token");
-    assert_eq!(err, ApiError::Unauthorized);
-    // A PIN change in flight: 429 before the body is read (a malformed body is not a 400).
     let header = rig.header.clone();
+    // 401 before the body.
+    assert_eq!(refusal(&mut rig, "{", None), ApiError::Unauthorized);
+    // A PIN change in flight: 429 before the body is read (a malformed body is not a 400).
     let change = format!(r#"{{"new_pin":"135790","current_pin":"{PIN}"}}"#);
     let mut req = request("POST", "/api/v1/auth/pin", &change);
     req.authorization = Some(&header);
@@ -490,80 +815,78 @@ fn refusals_follow_the_installer_order() {
         panic!()
     };
     rig.auth
-        .set_pin(g, Some(&header), h.now, [3; 16], 1000)
+        .set_pin(g, Some(&header), now, [3; 16], 1000)
         .unwrap();
-    let gated = Rig::reset_call("{", Some(&header)).unwrap();
-    let err = ResetFlow::begin(
-        &mut rig.auth,
-        gated,
-        Some(&header),
-        h.now,
-        &rig.slots,
-        &rig.latch,
-    )
-    .expect_err("write pending");
-    assert!(
-        matches!(err, ApiError::LockedOut { retry_after_s: 1 }),
-        "{err:?}"
+    assert_eq!(
+        refusal(&mut rig, "{", Some(&header)),
+        ApiError::LockedOut { retry_after_s: 1 }
     );
-}
+    // 401 before 429.
+    assert_eq!(refusal(&mut rig, CONFIRMED, None), ApiError::Unauthorized);
+    rig.finish_pin_write();
 
-fn restart_call(authorization: Option<&[u8]>) -> Gated<'_, (), Authorized> {
-    let mut req = request("POST", "/api/v1/installer/restart", "{}");
-    req.authorization = authorization;
-    let Call::Restart(g) = dispatch(&POLICY, &req).unwrap() else {
-        panic!("not restart")
+    // Locked out after five wrong PINs: still 401 without a token, 429 with one.
+    let mut rig = Rig::new();
+    let header = rig.header.clone();
+    let snap = snapshot(&charging(16_000));
+    for _ in 0..5 {
+        let mut flow = rig.begin(&slots, WRONG, now).unwrap();
+        while flow
+            .step(&mut rig.auth, &snap, now, STEP_ITERATIONS)
+            .is_ok()
+        {}
+    }
+    assert_eq!(refusal(&mut rig, "{", None), ApiError::Unauthorized);
+    assert!(matches!(
+        refusal(&mut rig, "{", Some(&header)),
+        ApiError::LockedOut { .. }
+    ));
+
+    // The body before 503 busy, 503 last.
+    let mut rig = Rig::new();
+    let mut h = charging(16_000);
+    let flow = reset_until_off(&mut rig, &slots, &mut h);
+    let header = rig.header.clone();
+    let mut at = |body: &str| {
+        rig.begin_as(&slots, body, Some(&header), h.now)
+            .expect_err("refused")
     };
-    g
+    assert_eq!(declared(at("{")).status, 400);
+    assert_eq!(declared(at(CONFIRMED)).status, 503);
+    drop(flow);
 }
 
 #[test]
-fn restart_needs_a_session_and_waits_out_a_reset() {
+fn restart_needs_a_session_and_waits_out_the_pause_only() {
     let mut h = charging(16_000);
     let mut rig = Rig::new();
+    let slots = Slots::new();
     let header = rig.header.clone();
-    let err =
-        reset::restart(&mut rig.auth, restart_call(None), None, h.now, &rig.latch).unwrap_err();
-    assert_eq!(err, ApiError::Unauthorized);
-    let ok = reset::restart(
-        &mut rig.auth,
-        restart_call(Some(&header)),
-        Some(&header),
-        h.now,
-        &rig.latch,
+    assert_eq!(rig.restart(&slots, None, h.now).status, 401);
+    assert_eq!(
+        status_body(&rig.restart(&slots, Some(&header), h.now)),
+        (202, "{}")
     );
-    assert!(ok.is_ok());
-    let ex = exchange(reset::render_accepted);
-    assert_declared("POST", "/api/v1/installer/restart", &ex);
-    assert_eq!((ex.status, ex.body.as_str()), (202, "{}"));
-    // While a factory reset owns the charger, a restart would cut the erase short.
-    drive(&mut rig, CONFIRMED, &mut h, 250, 100).expect("accepted");
-    let err = reset::restart(
-        &mut rig.auth,
-        restart_call(Some(&header)),
-        Some(&header),
-        h.now,
-        &rig.latch,
-    )
-    .unwrap_err();
-    assert_eq!(err, ApiError::Busy);
+    // While a factory reset pauses the charger: 503, a restart would abandon it half-way.
+    let flow = reset_until_off(&mut rig, &slots, &mut h);
+    assert_eq!(
+        status_body(&rig.restart(&slots, Some(&header), h.now)),
+        BUSY
+    );
+    drop(flow);
+    // During the erase, stalled or not: allowed (every prefix is safe, `m1-config` D8).
+    drive(&mut rig, &slots, CONFIRMED, &mut h, 250).expect("accepted");
+    rig.run_flash_writer(&slots, h.now);
+    assert!(rig.config.is_resetting());
+    assert_eq!(rig.restart(&slots, Some(&header), h.now).status, 202);
 }
 
 #[test]
 fn a_stalled_charger_loop_aborts_the_reset_without_applying_off_later() {
     let h = charging(16_000);
     let mut rig = Rig::new();
-    let header = rig.header.clone();
-    let gated = Rig::reset_call(CONFIRMED, Some(&header)).unwrap();
-    let mut flow = ResetFlow::begin(
-        &mut rig.auth,
-        gated,
-        Some(&header),
-        h.now,
-        &rig.slots,
-        &rig.latch,
-    )
-    .unwrap();
+    let slots = Slots::new();
+    let mut flow = rig.begin(&slots, CONFIRMED, h.now).unwrap();
     let queued = loop {
         if let Progress::Send(q) = flow
             .step(&mut rig.auth, &snapshot(&h), h.now, STEP_ITERATIONS)
@@ -578,8 +901,13 @@ fn a_stalled_charger_loop_aborts_the_reset_without_applying_off_later() {
         .step(&mut rig.auth, &snapshot(&h), late, 1)
         .expect_err("no reply");
     assert_eq!(err, ApiError::OutcomeUnknown);
+    let ex = declared(err);
+    assert_eq!(
+        status_body(&ex),
+        (504, r#"{"error":{"code":"outcome_unknown"}}"#)
+    );
+    assert_eq!(slots.latch(), Latch::Open);
     drop(flow);
-    assert!(!rig.latch.is_active());
-    assert!(!rig.config.is_resetting());
-    assert!(!rig.slots.run(&queued, late, |_| unreachable!("withdrawn")));
+    assert!(!slots.run(&queued, late, |_| unreachable!("withdrawn")));
+    assert_eq!(h.ch.state(h.now).settings.mode, Mode::Normal);
 }

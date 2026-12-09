@@ -13,6 +13,20 @@
 //! - a slot is reused with a new generation, so a late reply to one request is never read as
 //!   the reply to another.
 //!
+//! **Factory-reset latch** (design D3 "Factory reset"). The latch lives here, in the critical
+//! section of the slots, so its rules hold whatever the task layout:
+//! - [`Slots::submit_exclusive`] latches and queues the reset's command in one critical section,
+//!   and refuses while latched;
+//! - [`Slots::submit`] refuses while latched (503 `busy`, nothing queued);
+//! - [`Slots::run`] refuses every other command while latched, even one queued before the latch:
+//!   it is dropped unapplied, its slot freed, and its handler answers 503 `busy`. So from the
+//!   latch to the restart (or the release) no command but the reset's own is applied.
+//!
+//! The [`Exclusive`] guard releases the latch when dropped during the pause. Once the erase is
+//! accepted ([`Exclusive::accept_erase`]) the latch is held until the restart. Sources that do
+//! not queue through `Slots` (the front button on core 1, a scheduler, MQTT and HA) must consult
+//! [`Slots::is_latched`] before acting (firmware glue, tasks.md follow-up).
+//!
 //! Sans-IO: callers pass `now_ms`. The table sits behind a `critical_section` mutex, so the
 //! network core and the charger core share one `static Slots`. That lock is blocking and held
 //! across `apply` (the charger's `command`, a short pure call): the glue's critical-section
@@ -65,22 +79,53 @@ enum State {
     Open,
     /// Applied; the handler has not collected the reply.
     Done(Reply),
+    /// Dropped unapplied by [`Slots::run`] under the latch. Free for reuse; its handler, while
+    /// the generation is current, answers 503 `busy`.
+    Refused,
+}
+
+impl State {
+    fn is_free(self) -> bool {
+        matches!(self, State::Free | State::Refused)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Slot {
     generation: u32,
     state: State,
+    /// Queued by [`Slots::submit_exclusive`]: the latch does not refuse it.
+    exclusive: bool,
 }
 
 const FREE: Slot = Slot {
     generation: 0,
     state: State::Free,
+    exclusive: false,
 };
+
+/// Where the factory-reset latch stands. Every state but `Open` refuses other commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Latch {
+    Open,
+    /// A reset pauses the charger. Released if it ends without erasing.
+    Pausing,
+    /// The pause is confirmed; the 202 is being written. Held until the restart.
+    EraseAccepted,
+    /// The erase is ordered: the config owner calls `ConfigManager::factory_reset`, then
+    /// restarts once `reset_complete()`. Held until the restart.
+    Erasing,
+}
+
+#[derive(Debug)]
+struct Table {
+    slots: [Slot; SLOTS],
+    latch: Latch,
+}
 
 #[derive(Debug)]
 pub struct Slots {
-    table: Mutex<RefCell<[Slot; SLOTS]>>,
+    table: Mutex<RefCell<Table>>,
 }
 
 impl Default for Slots {
@@ -92,56 +137,112 @@ impl Default for Slots {
 impl Slots {
     pub const fn new() -> Self {
         Slots {
-            table: Mutex::new(RefCell::new([FREE; SLOTS])),
+            table: Mutex::new(RefCell::new(Table {
+                slots: [FREE; SLOTS],
+                latch: Latch::Open,
+            })),
         }
     }
 
-    fn with<R>(&self, f: impl FnOnce(&mut [Slot; SLOTS]) -> R) -> R {
+    fn with_table<R>(&self, f: impl FnOnce(&mut Table) -> R) -> R {
         critical_section::with(|cs| f(&mut self.table.borrow(cs).borrow_mut()))
     }
 
-    /// Handler: take a slot for `command` queued at `now_ms`. `None` when every slot is taken,
-    /// which the handler answers with 503 `busy`, applying nothing. Send the [`QueuedCommand`]
-    /// with a non-blocking `try_send`; if the channel is full, drop the [`Pending`].
+    fn with<R>(&self, f: impl FnOnce(&mut [Slot; SLOTS]) -> R) -> R {
+        self.with_table(|t| f(&mut t.slots))
+    }
+
+    /// Handler: take a slot for `command` queued at `now_ms`. `None` when every slot is taken or
+    /// a factory reset holds the latch, which the handler answers with 503 `busy`, applying
+    /// nothing. Send the [`QueuedCommand`] with a non-blocking `try_send`; if the channel is
+    /// full, drop the [`Pending`].
     pub fn submit(&self, command: Command, now_ms: u64) -> Option<(Pending<'_>, QueuedCommand)> {
-        let ticket = self.with(|slots| {
-            let (index, slot) = slots
-                .iter_mut()
-                .enumerate()
-                .find(|(_, s)| s.state == State::Free)?;
-            slot.generation = slot.generation.wrapping_add(1);
-            slot.state = State::Open;
-            Some(Ticket {
-                index,
-                generation: slot.generation,
-            })
+        let ticket = self.with_table(|t| {
+            if t.latch != Latch::Open {
+                return None;
+            }
+            take(&mut t.slots, false)
         })?;
+        Some(self.queued(command, ticket, now_ms))
+    }
+
+    /// The factory reset's command: latch and take a slot in one critical section. `None`, with
+    /// nothing latched, when already latched or every slot is taken. The latch is held while
+    /// the returned [`Exclusive`] lives.
+    pub fn submit_exclusive(
+        &self,
+        command: Command,
+        now_ms: u64,
+    ) -> Option<(Exclusive<'_>, Pending<'_>, QueuedCommand)> {
+        let ticket = self.with_table(|t| {
+            if t.latch != Latch::Open {
+                return None;
+            }
+            let ticket = take(&mut t.slots, true)?;
+            t.latch = Latch::Pausing;
+            Some(ticket)
+        })?;
+        let (pending, queued) = self.queued(command, ticket, now_ms);
+        Some((Exclusive { slots: self }, pending, queued))
+    }
+
+    /// A factory reset holds the command path: every command source refuses with 503 `busy`.
+    pub fn is_latched(&self) -> bool {
+        self.latch() != Latch::Open
+    }
+
+    pub fn latch(&self) -> Latch {
+        self.with_table(|t| t.latch)
+    }
+
+    /// Config owner: the erase is ordered; call `ConfigManager::factory_reset` (idempotent).
+    pub fn erase_ordered(&self) -> bool {
+        self.latch() == Latch::Erasing
+    }
+
+    fn queued(
+        &self,
+        command: Command,
+        ticket: Ticket,
+        now_ms: u64,
+    ) -> (Pending<'_>, QueuedCommand) {
         let queued = QueuedCommand {
             command,
             ticket,
             deadline_ms: now_ms.saturating_add(REPLY_TIMEOUT_MS),
         };
-        Some((
+        (
             Pending {
                 slots: self,
                 ticket,
             },
             queued,
-        ))
+        )
+    }
+
+    fn move_latch(&self, from: Latch, to: Latch) {
+        self.with_table(|t| {
+            if t.latch == from {
+                t.latch = to;
+            }
+        });
     }
 
     /// Charger loop: apply `queued` with `apply` (normally `Charger::command`) if its handler
-    /// still waits and its deadline has not passed, and store the reply. Returns false, with
-    /// `apply` not called, when the command is dropped; a slot found past its deadline is freed.
-    /// The whole call is one critical section: keep `apply` short and non-blocking.
+    /// still waits, its deadline has not passed and no factory reset holds the latch (the
+    /// reset's own command excepted), and store the reply. Returns false, with `apply` not
+    /// called, when the command is dropped; a slot found past its deadline or refused by the
+    /// latch is freed. The whole call is one critical section: keep `apply` short and
+    /// non-blocking.
     pub fn run(
         &self,
         queued: &QueuedCommand,
         now_ms: u64,
         apply: impl FnOnce(Command) -> Reply,
     ) -> bool {
-        self.with(|slots| {
-            let Some(slot) = current(slots, queued.ticket) else {
+        self.with_table(|t| {
+            let latched = t.latch != Latch::Open;
+            let Some(slot) = current(&mut t.slots, queued.ticket) else {
                 return false;
             };
             if slot.state != State::Open {
@@ -151,6 +252,10 @@ impl Slots {
                 slot.state = State::Free;
                 return false;
             }
+            if latched && !slot.exclusive {
+                slot.state = State::Refused;
+                return false;
+            }
             slot.state = State::Done(apply(queued.command));
             true
         })
@@ -158,14 +263,68 @@ impl Slots {
 
     /// Slots not in use (diagnostics and tests).
     pub fn free_count(&self) -> usize {
-        self.with(|slots| slots.iter().filter(|s| s.state == State::Free).count())
+        self.with(|slots| slots.iter().filter(|s| s.state.is_free()).count())
     }
+}
+
+fn take(slots: &mut [Slot; SLOTS], exclusive: bool) -> Option<Ticket> {
+    let (index, slot) = slots
+        .iter_mut()
+        .enumerate()
+        .find(|(_, s)| s.state.is_free())?;
+    slot.generation = slot.generation.wrapping_add(1);
+    slot.state = State::Open;
+    slot.exclusive = exclusive;
+    Some(Ticket {
+        index,
+        generation: slot.generation,
+    })
 }
 
 fn current(slots: &mut [Slot; SLOTS], ticket: Ticket) -> Option<&mut Slot> {
     slots
         .get_mut(ticket.index)
         .filter(|s| s.generation == ticket.generation)
+}
+
+/// A factory reset's hold on the command path while it pauses the charger. Dropping it releases
+/// the latch: the reset ended without erasing (an error, the timeout, the client gone).
+#[derive(Debug)]
+#[must_use = "dropping it releases the latch"]
+pub struct Exclusive<'a> {
+    slots: &'a Slots,
+}
+
+impl<'a> Exclusive<'a> {
+    /// The pause is confirmed: from now on the latch is held until the restart. The erase is
+    /// ordered when the returned [`EraseOrder`] is dropped.
+    pub fn accept_erase(self) -> EraseOrder<'a> {
+        self.slots.move_latch(Latch::Pausing, Latch::EraseAccepted);
+        // `Drop` then finds the latch past `Pausing`: it does nothing.
+        EraseOrder { slots: self.slots }
+    }
+}
+
+impl Drop for Exclusive<'_> {
+    fn drop(&mut self) {
+        self.slots.move_latch(Latch::Pausing, Latch::Open);
+    }
+}
+
+/// The accepted erase. The glue writes the 202 while holding it, then drops it, which orders
+/// the erase ([`Slots::erase_ordered`]). A handler cancelled during the write (client gone)
+/// drops it too, so the latch never stays held without an erase that ends in a restart. Never
+/// leak it (`mem::forget`): the erase would never be ordered.
+#[derive(Debug)]
+#[must_use = "drop it once the 202 is written: that orders the erase"]
+pub struct EraseOrder<'a> {
+    slots: &'a Slots,
+}
+
+impl Drop for EraseOrder<'_> {
+    fn drop(&mut self) {
+        self.slots.move_latch(Latch::EraseAccepted, Latch::Erasing);
+    }
 }
 
 /// The handler's claim on a slot. Dropping it, at any point and in any state, frees the slot, so
@@ -177,39 +336,41 @@ pub struct Pending<'a> {
 }
 
 impl Pending<'_> {
-    /// The reply is stored: [`finish`](Self::finish) would return it. One short lock, for the
+    /// The answer is there: [`finish`](Self::finish) would return it. One short lock, for the
     /// glue to wake on instead of always waiting out the deadline.
     pub fn is_done(&self) -> bool {
         self.slots.with(|slots| {
             matches!(
                 current(slots, self.ticket),
                 Some(Slot {
-                    state: State::Done(_),
+                    state: State::Done(_) | State::Refused,
                     ..
                 })
             )
         })
     }
 
-    /// The wait is over: the charger's reply if it came, else [`Outcome::NoReply`] (504). In
-    /// the second case the command is withdrawn and will never be applied. The reply is read
-    /// and the slot freed in one critical section: were they two, the loop on the other core
-    /// could apply the command between them, and the client would be told "not applied" about
-    /// a command that was. Call it when the reply is signalled or at the deadline, and render
-    /// the response only from its result (an outer timeout that drops the `Pending` must not
-    /// answer 504 by itself).
+    /// The wait is over: the charger's reply if it came, [`Outcome::QueueFull`] (503 `busy`) if
+    /// the loop refused the command under the factory-reset latch, else [`Outcome::NoReply`]
+    /// (504). In the last two cases the command was not applied and never will be. The answer
+    /// is read and the slot freed in one critical section: were they two, the loop on the other
+    /// core could apply the command between them, and the client would be told "not applied"
+    /// about a command that was. Call it when the answer is signalled or at the deadline, and
+    /// render the response only from its result (an outer timeout that drops the `Pending` must
+    /// not answer 504 by itself).
     pub fn finish(self) -> Outcome {
-        let reply = self.slots.with(|slots| {
+        let outcome = self.slots.with(|slots| {
             let slot = current(slots, self.ticket)?;
-            let reply = match slot.state {
-                State::Done(reply) => Some(reply),
+            let outcome = match slot.state {
+                State::Done(reply) => Some(Outcome::Replied(reply)),
+                State::Refused => Some(Outcome::QueueFull),
                 State::Open | State::Free => None,
             };
             slot.state = State::Free;
-            reply
+            outcome
         });
         // `Drop` runs after this and finds the slot free or reused: it does nothing.
-        reply.map_or(Outcome::NoReply, Outcome::Replied)
+        outcome.unwrap_or(Outcome::NoReply)
     }
 }
 

@@ -232,6 +232,12 @@ enum Op {
     /// The loop takes the oldest queued command (or a random one when `n` picks it).
     Run(usize),
     Advance(u64),
+    /// A factory reset latches and queues its command (`submit_exclusive`).
+    Latch,
+    /// The reset ends without erasing: its `Exclusive` is dropped.
+    Release,
+    /// The reset's erase is accepted, then ordered (the latch stays until the restart).
+    AcceptErase,
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -241,6 +247,9 @@ fn op() -> impl Strategy<Value = Op> {
         2 => any::<usize>().prop_map(Op::Drop),
         4 => any::<usize>().prop_map(Op::Run),
         2 => (0u64..1500).prop_map(Op::Advance),
+        1 => Just(Op::Latch),
+        1 => Just(Op::Release),
+        1 => Just(Op::AcceptErase),
     ]
 }
 
@@ -248,8 +257,10 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(2000))]
 
     /// Whatever the interleaving: a command is applied at most once, only while its handler
-    /// still waits and before its deadline; a handler told 504 never has its command applied
-    /// later; no handler gets another request's reply; and no slot leaks.
+    /// still waits and before its deadline; a handler told 504 or 503 never has its command
+    /// applied later; no handler gets another request's reply; no slot leaks; and from a
+    /// factory reset's latch to its release, no command but the reset's own is queued or
+    /// applied, even one queued before the latch.
     #[test]
     fn slots_never_apply_late_never_mix_replies_and_never_leak(ops in prop::collection::vec(op(), 0..80)) {
         struct Handler<'a> {
@@ -265,17 +276,45 @@ proptest! {
         let mut waiting = std::collections::BTreeSet::new();
         let mut applied = std::collections::BTreeSet::new();
         let mut told_504 = std::collections::BTreeSet::new();
+        let mut told_busy = std::collections::BTreeSet::new();
+        // The model of the latch: held by `exclusive`, or for good once the erase is accepted.
+        let mut exclusive: Option<api::queue::Exclusive> = None;
+        let mut erasing = false;
+        let mut exclusive_ids = std::collections::BTreeSet::new();
 
         for op in ops {
+            let latched = exclusive.is_some() || erasing;
             match op {
                 Op::Submit => {
                     if let Some((pending, queued)) = slots.submit(Command::SetPermanentLimit { limit_ma: next_id }, now) {
+                        prop_assert!(!latched, "queued under the latch");
                         waiting.insert(next_id);
                         handlers.push(Handler { id: next_id, pending });
                         channel.push(queued);
                         next_id += 1;
                     } else {
-                        prop_assert_eq!(slots.free_count(), 0, "refused only when every slot is in use");
+                        prop_assert!(latched || slots.free_count() == 0, "refused only when latched or every slot is in use");
+                    }
+                }
+                Op::Latch => {
+                    if let Some((hold, pending, queued)) = slots.submit_exclusive(Command::SetPermanentLimit { limit_ma: next_id }, now) {
+                        prop_assert!(!latched, "latched twice");
+                        exclusive = Some(hold);
+                        exclusive_ids.insert(next_id);
+                        waiting.insert(next_id);
+                        handlers.push(Handler { id: next_id, pending });
+                        channel.push(queued);
+                        next_id += 1;
+                    } else {
+                        prop_assert!(latched || slots.free_count() == 0);
+                    }
+                }
+                Op::Release => exclusive = None,
+                Op::AcceptErase => {
+                    if let Some(hold) = exclusive.take() {
+                        drop(hold.accept_erase());
+                        erasing = true;
+                        prop_assert!(slots.erase_ordered());
                     }
                 }
                 Op::Finish(n) if !handlers.is_empty() => {
@@ -289,6 +328,11 @@ proptest! {
                         Outcome::NoReply => {
                             prop_assert!(!applied.contains(&id), "applied but told 504");
                             told_504.insert(id);
+                        }
+                        Outcome::QueueFull => {
+                            prop_assert!(!applied.contains(&id), "applied but told 503");
+                            prop_assert!(!exclusive_ids.contains(&id), "the reset's command refused");
+                            told_busy.insert(id);
                         }
                         other => prop_assert!(false, "{:?}", other),
                     }
@@ -308,13 +352,17 @@ proptest! {
                         prop_assert!(waiting.contains(&id), "applied for a handler that was gone or told 504");
                         prop_assert!(now <= queued.deadline_ms, "applied after its deadline");
                         prop_assert!(!told_504.contains(&id), "a 504 command was applied");
+                        prop_assert!(!told_busy.contains(&id), "a 503 command was applied");
+                        prop_assert!(!latched || exclusive_ids.contains(&id), "applied under the latch");
                         prop_assert!(applied.insert(id), "applied twice");
                     }
                 }
                 Op::Advance(ms) => now += ms,
                 _ => {}
             }
+            prop_assert_eq!(slots.is_latched(), exclusive.is_some() || erasing);
         }
+        drop(exclusive);
         drop(handlers);
         prop_assert_eq!(slots.free_count(), SLOTS, "a slot leaked");
         // The loop reaching every leftover entry now applies nothing.

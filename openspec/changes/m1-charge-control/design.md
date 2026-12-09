@@ -149,7 +149,8 @@ Latches change only on **transitions into 0xFE** and on later observations. A fi
   - `settings: UserSettings`, `settings_rev: u32`;
   - `permitted_ma`, `binding: CapSource`, `closed: Gates`, `requested: ControllerTarget`;
   - `controller_capacity_ma`, `measured_current_ma`, `voltage_mv`, `session_energy_wh`, `temperature_dc`, each `Option<Value<T>> { value, observed_at_ms, stale }`;
-  - `resume_at_ms: Option<u64>`, `button_owned: bool`, `events_dropped`.
+  - `resume_at_ms: Option<u64>`, `button_owned: bool`, `events_dropped`;
+  - `pause_confirmed_at_ms: Option<u64>` (added for the `m1-api-v1` factory reset, its safety review S1): when the latest state reading was received, if it shows the controller asleep (0xFE) and came, in wire order, after the controller accepted Nova's latest run command of this controller boot, a `$FS`. `None` while a `$FS` or `$FE` waits for its answer, before a reading follows the answer, or once a later reading is not asleep. The status alone cannot prove a stop: with mode Off it says "paused" from a 0xFE read before a `$FE` that is waking the controller.
 - `Paused { by }` (code review S1), first match:
   0. `Nova(Resuming)`: sleeping (0xFE) after Nova's `$FE` was answered `$OK`, until the next state reading (safety review 6.6 item 4). The reply comes before the `$AT` of the wake, so `External` would flash on every resume; the next reading decides (active, or still asleep → `External` per rule 3);
   1. `External`: an external stop is latched (even with a Nova pause);

@@ -1068,3 +1068,120 @@ fn scenario_sleep_after_lost_fs_sent_with_a_delivered_fe_in_the_same_ms() {
     // The harness oracles run on every frame sent from here on.
     h.advance(120_000);
 }
+
+// ---- pause confirmation (factory reset proof, `m1-api-v1` D3) -----------------------------
+
+fn pause_confirmed_at(h: &ChargerHarness) -> Option<u64> {
+    h.ch.state(h.now).pause_confirmed_at_ms
+}
+
+/// Takes frames, delivering their answers, until `body` is taken; its answer is returned
+/// undelivered. Ticks every 100 ms for at most `max_ms`.
+fn take_until(h: &mut ChargerHarness, body: &str, max_ms: u64) -> Vec<Vec<u8>> {
+    let end = h.now + max_ms;
+    while h.now < end {
+        while let Some(chunks) = h.send_one() {
+            if h.sent.last().unwrap().body == body {
+                return chunks;
+            }
+            for c in chunks {
+                h.receive(&c);
+            }
+        }
+        h.jump(100);
+        h.ch.handle_tick(h.now);
+    }
+    panic!(
+        "no {body} within {max_ms} ms: {:?}",
+        h.control_frames_from(0)
+    );
+}
+
+/// Only a state reading received after the controller accepted Nova's `$FS` confirms the
+/// pause: not one received before the answer (it may predate the `$FS`).
+#[test]
+fn a_pause_is_confirmed_only_by_a_reading_after_its_answer() {
+    let mut ctl = at_events(FakeController::charging_v9());
+    ctl.at_before_reply = true;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.advance(60_000);
+    assert_eq!(pause_confirmed_at(&h), None, "charging");
+    h.ch.command(h.now, Command::SetMode(Mode::Off)).unwrap();
+    h.mode_off = true;
+    let chunks = h.send_one().expect("FS");
+    assert_eq!(h.sent.last().unwrap().body, "FS");
+    assert_eq!(pause_confirmed_at(&h), None, "`$FS` in flight");
+    h.receive(&chunks[0]);
+    assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0xFE);
+    assert_eq!(pause_confirmed_at(&h), None, "`$AT FE` before the answer");
+    h.jump(5);
+    let answered_at = h.now;
+    h.receive(&chunks[1]);
+    assert_eq!(
+        pause_confirmed_at(&h),
+        None,
+        "no reading after the answer yet"
+    );
+    h.advance(10_000);
+    let t = pause_confirmed_at(&h).expect("a `$GS` poll after the answer");
+    assert!(t > answered_at);
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
+}
+
+/// The safety review's sequence: the controller asleep under Nova's pause, a `$FE` taken and
+/// not answered. The old 0xFE reading stays the latest one, so the status still says paused,
+/// but nothing confirms the pause until the `$FS` that follows is answered and read back.
+#[test]
+fn a_wake_in_flight_voids_the_pause_confirmation() {
+    let mut h = charging();
+    gate_pause_then_reopen(&mut h);
+    h.advance(1000);
+    assert!(
+        pause_confirmed_at(&h).is_some(),
+        "asleep under Nova's `$FS`"
+    );
+    let fe_answer = take_until(&mut h, "FE", 70_000);
+    assert_eq!(pause_confirmed_at(&h), None, "`$FE` in flight");
+    assert_eq!(
+        h.ctl.state, 0x03,
+        "the controller woke: the relay is closing"
+    );
+    // Off now: the last reading is still the 0xFE from before the `$FE`.
+    h.ch.command(h.now, Command::SetMode(Mode::Off)).unwrap();
+    h.mode_off = true;
+    assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0xFE);
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
+    assert_eq!(pause_confirmed_at(&h), None);
+    for c in fe_answer {
+        h.receive(&c);
+    }
+    assert_eq!(
+        pause_confirmed_at(&h),
+        None,
+        "`$FE` answered: still not a pause"
+    );
+    let fs_answer = take_until(&mut h, "FS", 5000);
+    assert_eq!(pause_confirmed_at(&h), None, "`$FS` in flight");
+    for c in fs_answer {
+        h.receive(&c);
+    }
+    let answered_at = h.now;
+    h.advance(10_000);
+    let t = pause_confirmed_at(&h).expect("confirmed after the `$FS`");
+    assert!(t >= answered_at);
+    assert_eq!(h.ctl.state, 0xFE);
+}
+
+/// A local wake after the confirmed pause voids it: the latest reading is active.
+#[test]
+fn a_local_wake_voids_the_pause_confirmation() {
+    let mut h = charging_local_button();
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(10_000);
+    assert!(pause_confirmed_at(&h).is_some());
+    let at = h.ctl.press_button(h.now, false);
+    // Delivered without taking frames: Nova's next `$FS` would confirm a new pause.
+    h.receive(&at);
+    assert_ne!(h.ctl.state, 0xFE);
+    assert_eq!(pause_confirmed_at(&h), None);
+}

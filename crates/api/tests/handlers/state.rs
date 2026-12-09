@@ -185,6 +185,7 @@ pub fn full_state() -> ChargerState {
         resume_at_ms: Some(u64::MAX),
         button_owned: true,
         events_dropped: u32::MAX,
+        pause_confirmed_at_ms: Some(u64::MAX),
     }
 }
 
