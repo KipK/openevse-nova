@@ -29,7 +29,9 @@
 //!   mutexes, so no latch is taken between the check and the apply). A doorbell carries no
 //!   value, so a superseded value cannot land late, and a lost or duplicated doorbell is
 //!   harmless: the next one, rung again after [`RESUBMIT_MS`], applies the latest value. `apply`
-//!   is [`apply_to_charger`], a short pure call; nothing may be awaited inside it.
+//!   is [`apply_to_charger`], a short pure call; nothing may be awaited inside it. Never call
+//!   `run` from inside a `Slots::run` apply closure: `run` reads the latch, and the nested
+//!   borrow of the `Slots` table panics.
 //!
 //! **Cancellation.** The staged write lives here, not in the handler: a handler that goes away
 //! leaves the write to finish, and its verdict is still adopted, so the charger never misses an
@@ -41,9 +43,11 @@
 //!
 //! **Factory reset** (design D3). From the latch ([`Slots::is_latched`]) or
 //! `ConfigManager::is_resetting()` until the restart, installer and system PUTs are refused with
-//! 503 `busy` and [`Applier::run`] applies nothing: an accepted value stays pending, and after
-//! the restart only what the erase left stored runs. If the reset ends without erasing (latch
-//! released), the next doorbell applies it.
+//! 503 `busy`. While latched, [`Applier::run`] still applies a decrease of the running maximum
+//! (the protective direction never waits for a gate) but neither an increase nor a
+//! commissioning (its `SetPermanentLimit` is a command): those stay pending, and after the
+//! restart only what the erase left stored runs. If the reset ends without erasing (latch
+//! released), the next doorbell applies them.
 //!
 //! **System PUT.** Its completions carry no ticket: the manager refuses a second system job
 //! until the first one ends, so the next system completion after staging is that PUT's. The
@@ -156,6 +160,8 @@ pub struct Applier {
     commission_pending: bool,
     /// The generation the charger runs.
     applied_gen: u32,
+    /// The maximum the charger runs: the boot value, then the last one applied.
+    running_max_ma: u32,
     /// When the last doorbell was rung, until the charger loop runs.
     rung_at_ms: Option<u64>,
     /// The last [`KEPT_PUTS`] PUTs, oldest first.
@@ -171,6 +177,7 @@ impl Applier {
             max_ma: accepted_max_ma,
             commission_pending: false,
             applied_gen: 0,
+            running_max_ma: accepted_max_ma,
             rung_at_ms: None,
             puts: Deque::new(),
         }
@@ -307,8 +314,9 @@ impl Applier {
     }
 
     /// The charger loop, on any doorbell: apply the current accepted value with `apply`
-    /// (normally [`apply_to_charger`]) unless it already runs or a factory reset holds the
-    /// latch (the value stays pending; the doorbell is rung again after [`RESUBMIT_MS`]).
+    /// (normally [`apply_to_charger`]) unless it already runs. While a factory reset holds the
+    /// latch only a decrease of the running maximum applies; an increase or a commissioning
+    /// stays pending and its doorbell is rung again after [`RESUBMIT_MS`].
     /// Returns whether it applied. Call with the applier's lock held for the whole call:
     /// reading the value and applying it are one critical section, so no verdict is adopted
     /// between them.
@@ -318,7 +326,10 @@ impl Applier {
         slots: &Slots,
         apply: impl FnOnce(&Submission),
     ) -> bool {
-        if slots.is_latched() {
+        // A commissioning starts from 0 mA, so it is an increase too; named for its
+        // `SetPermanentLimit`, a command the latch must hold back.
+        let raises = self.commission_pending || self.max_ma > self.running_max_ma;
+        if self.apply_pending() && raises && slots.is_latched() {
             return false;
         }
         self.rung_at_ms = None;
@@ -329,6 +340,7 @@ impl Applier {
             max_ma: self.max_ma,
             commissioning: self.commission_pending,
         });
+        self.running_max_ma = self.max_ma;
         self.applied_gen = self.gen;
         self.commission_pending = false;
         let gen = self.gen;

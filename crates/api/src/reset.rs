@@ -30,7 +30,7 @@
 //!   HA) refuses with 503 `busy` (or its transport's equivalent) while
 //!   [`Slots::is_latched`] or `ConfigManager::is_resetting()`. The installer PUTs check this
 //!   themselves ([`crate::installer::Applier::stage`], [`crate::installer::stage_system`]),
-//!   and the installer applier's doorbell path on core 1 applies nothing while latched
+//!   and the installer applier's doorbell path on core 1 applies only decreases while latched
 //!   ([`crate::installer::Applier::run`]): the glue passes it the same [`Slots`].
 
 use core::fmt;

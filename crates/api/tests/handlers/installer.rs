@@ -336,8 +336,12 @@ impl Rig {
         let d = self.channel.pop_front()?;
         let latest = self.applier.accepted_max_ma();
         let stored = self.stored_installer();
-        let resetting = self.config.is_resetting();
         let latched = self.slots.is_latched();
+        assert!(
+            latched || !self.config.is_resetting(),
+            "a reset runs without the latch"
+        );
+        let running = self.running_ma();
         let Rig {
             applier,
             slots,
@@ -347,11 +351,17 @@ impl Rig {
             ..
         } = self;
         let ran = applier.run(d, slots, |s| {
-            assert!(!latched, "applied while a factory reset holds the latch");
+            // Under a factory reset's latch only the protective direction runs.
+            assert!(
+                !latched || (!s.commissioning() && s.max_ma() <= running),
+                "{} mA (commissioning: {}) ran above {running} mA under the latch",
+                s.max_ma(),
+                s.commissioning()
+            );
             assert_eq!(s.max_ma(), latest, "a superseded value reached the charger");
             // An increase never runs before it is stored: nothing runs above the flash.
             assert!(
-                resetting || stored.is_some_and(|m| s.max_ma() <= m),
+                stored.map_or(latched, |m| s.max_ma() <= m),
                 "{} mA runs above the stored {stored:?}",
                 s.max_ma()
             );
@@ -369,13 +379,16 @@ impl Rig {
         Some(ran)
     }
 
-    /// Submit and run until nothing is pending (the charger loop is not stalled). A doorbell
-    /// that was lost is rung again after [`RESUBMIT_MS`].
+    /// Submit and run until nothing is pending (the charger loop is not stalled), or only an
+    /// increase or a commissioning that a factory reset's latch holds back. A doorbell that
+    /// was lost is rung again after [`RESUBMIT_MS`].
     pub fn apply_all(&mut self) {
         for _ in 0..20 {
             self.submit();
             if self.core_run().is_none() {
-                if !self.applier.apply_pending() {
+                let held =
+                    self.slots.is_latched() && self.applier.accepted_max_ma() > self.running_ma();
+                if !self.applier.apply_pending() || held {
                     return;
                 }
                 self.h.jump(RESUBMIT_MS);
@@ -773,32 +786,80 @@ fn a_put_during_the_reset_pausing_phase_is_busy() {
 }
 
 #[test]
-fn a_doorbell_during_the_latch_applies_nothing() {
+fn a_doorbell_during_the_latch_applies_a_decrease_only() {
+    // Safety review: a smaller breaker. The stored decrease runs even if a factory reset
+    // latches between the ring and the charger loop's run.
     let mut rig = Rig::new(Some(32_000), None);
     let ticket = rig.put_limits(&put(16_000)).expect("staged");
     rig.flash_all(true);
     rig.submit();
-    // The reset latches between the ring and the charger loop's run.
-    let (hold, _pending, _queued) = rig
+    let hold = rig
         .slots
         .submit_exclusive(Command::SetMode(Mode::Off), rig.now())
         .expect("latched");
-    assert_eq!(rig.core_run(), Some(false), "nothing applied while latched");
-    assert_eq!(rig.running_ma(), 32_000);
-    assert!(rig.applier.apply_pending(), "the value stays pending");
+    assert_eq!(
+        rig.core_run(),
+        Some(true),
+        "the decrease runs under the latch"
+    );
+    assert_eq!(rig.running_ma(), 16_000);
+    assert!(!rig.applier.apply_pending());
+    assert_eq!(
+        rig.poll(ticket).expect("done").body,
+        limits_body(16_000, true)
+    );
+    drop(hold);
+
+    // An increase stored before the latch waits for its release.
+    let ticket = rig.put_limits(&put(40_000)).expect("staged");
+    rig.flash_all(true);
+    rig.submit();
+    let hold = rig
+        .slots
+        .submit_exclusive(Command::SetMode(Mode::Off), rig.now())
+        .expect("latched");
+    assert_eq!(rig.core_run(), Some(false), "no increase under the latch");
+    assert_eq!(rig.running_ma(), 16_000);
+    assert!(rig.applier.apply_pending(), "the increase stays pending");
     // Rung again after RESUBMIT_MS, still nothing while latched.
     rig.h.jump(RESUBMIT_MS);
     rig.submit();
     assert_eq!(rig.core_run(), Some(false));
-    assert!(rig.applied.is_empty());
     // Past its deadline the handler answers 504: stored, apply pending.
     rig.h.jump(1);
     assert_eq!(rig.poll(ticket).expect("done").body, APPLY_PENDING);
-    // The reset ended without erasing: the value, still accepted, applies.
+    // The reset ended without erasing: the increase, still accepted, applies.
     drop(hold);
     rig.apply_all();
-    assert_eq!(rig.applied, [16_000]);
-    assert_eq!(rig.running_ma(), 16_000);
+    assert_eq!(rig.applied, [16_000, 40_000]);
+    assert_eq!(rig.running_ma(), 40_000);
+}
+
+#[test]
+fn a_commissioning_waits_for_the_latch() {
+    let mut rig = Rig::new(None, None);
+    let ticket = rig.put_limits(&put(24_000)).expect("staged");
+    rig.flash_all(true);
+    rig.submit();
+    let hold = rig
+        .slots
+        .submit_exclusive(Command::SetMode(Mode::Off), rig.now())
+        .expect("latched");
+    let permanent = rig.h.ch.settings().permanent_ma;
+    assert_eq!(
+        rig.core_run(),
+        Some(false),
+        "no SetPermanentLimit under the latch"
+    );
+    assert_eq!(rig.h.ch.settings().permanent_ma, permanent);
+    assert!(rig.commissionings.is_empty());
+    drop(hold);
+    rig.apply_all();
+    assert_eq!(rig.commissionings, [(24_000, 24_000)]);
+    assert_eq!(
+        rig.poll(ticket).expect("done").body,
+        limits_body(24_000, true)
+    );
 }
 
 #[test]
@@ -883,11 +944,12 @@ enum Action {
     CoreRun,
     /// The doorbell at the head of the channel is lost.
     LoseDoorbell,
-    /// A factory reset starts: queued jobs are refused, the records are erased.
+    /// A factory reset starts: it takes the latch (if the pause did not already) and keeps it
+    /// until the restart; queued jobs are refused, the records are erased.
     FactoryReset,
     /// A factory reset's pause takes the command-path latch.
     Latch,
-    /// The pause ends without erasing: the latch is released.
+    /// The pause ends without erasing: the latch is released (not once the erase runs).
     Unlatch,
 }
 
@@ -1026,7 +1088,15 @@ fn run_actions(initial: Option<u32>, actions: &[Action]) -> Result<(), TestCaseE
             Action::LoseDoorbell => {
                 rig.channel.pop_front();
             }
-            Action::FactoryReset => rig.config.factory_reset(rig.now()),
+            Action::FactoryReset => {
+                if latch.is_none() {
+                    latch = rig
+                        .slots
+                        .submit_exclusive(Command::SetMode(Mode::Off), rig.now());
+                }
+                prop_assert!(latch.is_some());
+                rig.config.factory_reset(rig.now());
+            }
             Action::Latch => {
                 if latch.is_none() {
                     latch = rig
@@ -1034,14 +1104,18 @@ fn run_actions(initial: Option<u32>, actions: &[Action]) -> Result<(), TestCaseE
                         .submit_exclusive(Command::SetMode(Mode::Off), rig.now());
                 }
             }
-            Action::Unlatch => latch = None,
+            Action::Unlatch => {
+                if !rig.config.is_resetting() {
+                    latch = None;
+                }
+            }
         }
     }
-    // The pause ends (a reset that erases is modelled by `FactoryReset`).
-    drop(latch);
     // Replies drain: the charger loop runs whatever is pending, nothing else changes. Not
-    // during a reset: its erases break "accepted ≤ stored" until the restart.
+    // during a reset: its erases break "accepted ≤ stored" until the restart. A pause that
+    // erased nothing ends and releases the latch.
     if !rig.config.is_resetting() {
+        latch = None;
         rig.apply_all();
         check_converged(&rig)?;
     }
@@ -1056,6 +1130,17 @@ fn run_actions(initial: Option<u32>, actions: &[Action]) -> Result<(), TestCaseE
         }
     }
     rig.apply_all();
+    if rig.slots.is_latched() {
+        // A decrease ran under the latch; only an increase or a commissioning waits.
+        prop_assert!(
+            rig.running_ma() <= rig.applier.accepted_max_ma(),
+            "{} mA runs above the accepted {} mA under the latch",
+            rig.running_ma(),
+            rig.applier.accepted_max_ma()
+        );
+        // A value held back by the latch is answered at its timeout.
+        rig.h.jump(APPLY_TIMEOUT_MS + 1);
+    }
     // Every staged ticket got exactly one verdict (`deliver` refuses a second), and every
     // waiting handler has its answer now, without waiting for its timeout.
     prop_assert!(rig.writing.is_none(), "a staged PUT got no verdict");
@@ -1067,7 +1152,8 @@ fn run_actions(initial: Option<u32>, actions: &[Action]) -> Result<(), TestCaseE
     }
     if rig.config.is_resetting() {
         prop_assert!(rig.config.reset_complete(), "the reset never finished");
-        // Nova restarts from the erased flash: a fresh unit.
+        // Nova restarts from the erased flash: a fresh unit, without the latch.
+        drop(latch);
         let rig = Rig::boot(rig.flash.clone());
         prop_assert_eq!(rig.stored_installer(), None);
         check_converged(&rig)?;
