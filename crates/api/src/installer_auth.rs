@@ -307,7 +307,7 @@ impl InstallerAuth {
         }
     }
 
-    /// `POST /auth/login` up to the hash: [`Self::admit`], then the body. A body refused here
+    /// `POST /auth/login` up to the hash: `admit`, then the body. A body refused here
     /// (400) frees the lockout slot and does not count.
     pub fn begin_login(
         &mut self,

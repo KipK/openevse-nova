@@ -15,6 +15,9 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - run: cargo doc --workspace --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   # The API contract (m1-api-v1 task 3.3): the handler tests write every response body they
   # produce to target/api-samples, and api/check.sh lints openapi.yaml and validates the samples.

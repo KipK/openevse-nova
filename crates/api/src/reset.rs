@@ -8,7 +8,7 @@
 //! 2. on a match, [`Slots::submit_exclusive`] takes the factory-reset latch and queues
 //!    `SetMode(Off)` in one critical section ([`Progress::Send`]). From then on no other
 //!    command is queued or applied (see [`crate::queue`]);
-//! 3. up to [`PAUSE_WAIT_MS`] after the reply, a snapshot must prove the pause ([`stopped`]),
+//! 3. up to [`PAUSE_WAIT_MS`] after the reply, a snapshot must prove the pause (`stopped`),
 //!    or show the link down; else 503 `pause_not_confirmed` and nothing is erased (mode Off
 //!    stays);
 //! 4. [`Progress::Accepted`] carries the [`EraseOrder`].

@@ -5,13 +5,13 @@
 //! refused before any hash is computed. State lives in RAM only: a restart clears it (documented
 //! limit in D11). Time is injected as monotonic milliseconds.
 //!
-//! Every verdict is counted by construction: [`Lockout::begin`] hands out an [`Attempt`], the only
+//! Every verdict is counted by construction: `Lockout::begin` hands out an [`Attempt`], the only
 //! way to check a PIN is a [`Verification`] that owns it, and the final step of the verification
 //! is the only code that calls `fail` or `succeed`. An attempt that is dropped or stalls without
 //! a verdict holds the slot for [`LEASE_MS`], then the next `begin` takes it over and counts one
 //! failure, so a client that disconnects mid-hash cannot dodge the count nor block PIN operations.
 //! An attempt whose request is refused before any PIN reaches a verification (a malformed body)
-//! is handed back with [`Lockout::release`], uncounted.
+//! is handed back with `Lockout::release`, uncounted.
 //!
 //! Root of trust: `begin`, `release`, `Verification::new` and `Verification::step` are
 //! crate-private. Outside the crate, PIN checks run only through
@@ -37,7 +37,7 @@ pub enum Refused {
     Busy,
 }
 
-/// Permission to run one verification. Not `Clone`; only [`Lockout::begin`] makes one. The
+/// Permission to run one verification. Not `Clone`; only `Lockout::begin` makes one. The
 /// firmware owns exactly one [`Lockout`]: an attempt is not tagged with its origin, so charging
 /// it to another instance is a misuse this type does not catch.
 #[must_use = "an attempt holds the verification slot until a verdict or the lease ends"]
@@ -82,7 +82,7 @@ impl fmt::Debug for Verification {
     }
 }
 
-/// Result of one [`Verification::step`].
+/// Result of one `Verification::step`.
 // `Pending` is the common case and the value lives on the caller's stack: no boxing in no_alloc.
 #[allow(clippy::large_enum_variant)]
 #[must_use]

@@ -1,11 +1,11 @@
 //! Access-control witnesses (design D3, D4). A route that is not user level hands back its body
-//! unparsed, as a [`crate::route::Pending`], and the body can be read only with a witness
+//! unparsed, as a [`crate::route::Gated`], and the body can be read only with a witness
 //! minted here. The router therefore cannot answer 400/422 before access control has run
 //! (precedence: 403, 404, 405, 413, 415, access, then body).
 //!
 //! Each witness comes from real state: [`Authorized`] from a live session
 //! ([`crate::session::Sessions::authorize`]), [`LoginGate`] from a lockout [`Attempt`]
-//! ([`crate::lockout::Lockout::begin`]), [`PinGate`] from a live session or from an
+//! (`Lockout::begin`), [`PinGate`] from a live session or from an
 //! [`Unclaimed`] proof, which only [`crate::installer_auth`] builds. The `mint` constructors
 //! exist only in tests; a test scans the sources for any `::mint(` call outside this file and
 //! the test files.
