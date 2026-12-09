@@ -324,9 +324,9 @@ Stays L3: classic ESP32 boot and every RAM figure, AP join with its password, wa
     - `free_heap` went 90,116 → 90,068 → 90,068 → 90,052 → 90,052 → 90,052 B: 64 B once, then flat, so no leak per reconnect. `min_free_heap` stayed at 40,580 B, set by the TLS probe at boot.
     - With the hotspot off for more than 60 s, the `nova-spike-setup` AP came up.
     - No controller was connected, so RAPI only timed out and RAPI latency under load is not measured here.
-  - Still open:
-    - `fw-std` under the 4 MB upstream bootloader (ESP-IDF 4.4.7);
-    - the Wi-Fi loss test on `fw-std`. Proposed skip, 2026-12-09, pending owner confirmation. Under the D6 rule, `fw-std` is chosen only if `fw-nostd` misses a pass bar, so its result cannot change the decision. If `fw-std` is chosen, the M1 soak runs this test on the real firmware.
+  - Not run, owner decision 2026-12-09:
+    - `fw-std` under the 4 MB upstream bootloader (ESP-IDF 4.4.7). The 16 MB run used upstream's ESP-IDF 5.5.5 bootloader; this run is needed only if `fw-std` is chosen;
+    - the Wi-Fi loss test on `fw-std`. Skipped. Under the D6 rule, `fw-std` is chosen only if `fw-nostd` misses a pass bar, so its result cannot change the decision. If `fw-std` is chosen, the M1 soak runs this test on the real firmware.
 - **Q2:** OK, OTA goes in a separate change.
 - **Q3:** TLS must stay possible on 4 MB, as upstream does today. The measured app images with TLS are `fw-nostd` 1,317,584 B and `fw-std` 1,240,480 B, both under the 1.4 MB bar.
 - **Factory reset on a disabled controller:** accepted. A faulted controller is still refused.
