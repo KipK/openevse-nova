@@ -53,8 +53,23 @@ NOVA_L2_IMAGE=$PWD/../../spikes/fw-nostd/dist/fw-nostd-esp32s3-tls.merged.bin NO
 passes the smoke at L2 (see `spikes/fw-nostd/README.md` for why the two emulator-only features are needed).
 Not run in CI.
 
+## firmware/esp32 images (`nova`)
+
+`tests/l2/ci-run.sh nova <build|pull|smoke|all>` builds `firmware/esp32` with `build.sh` and runs the same
+smoke on it: `L2_CHIP=esp32s3` (default) uses the `test` image, `L2_CHIP=esp32` the `emu` image (esp-emu only,
+never flashed; its console prints `~` for every `$`). `L2_KIND` overrides the kind, `L2_NVS=<image>` merges an
+`nvs` image. Extra checks switched on by the script: `test_scenario_station_joins_the_emulated_access_point`
+(esp32s3 only: `NOVA_L2_STA_JOIN`, the station gets a 10.0.2.x lease) and
+`test_scenario_emulator_console_carries_a_rapi_frame` (emu image: `NOVA_L2_NO_DOLLAR`, raw frames logged with
+`~`, no `$` in any firmware line). On the classic chip esp-emu 1.5.0 never returns from the Wi-Fi controller setup
+(the `fw-nostd` spike stops at the same point), so the join check is esp32s3 only.
+`esp-emu --control-tcp <host:port>` answers `read-region <offset> <length> <file>`: it dumps flash bytes, checked
+against a `build.sh --nvs` image (design `m1-firmware-integration`, Open Questions).
+
 ## CI
 
+`.github/workflows/firmware.yml` builds the three image kinds of `firmware/esp32` (release esp32, test esp32s3,
+emu esp32) with the size gate, runs `firmware/esp32/check-guard.sh` and the nova smoke on the last two.
 `.github/workflows/l2.yml` runs this smoke for both spikes (fw-std and fw-nostd, ESP32-S3, TLS) on pushes
 to `main` that touch firmware or L2 code, and on manual dispatch. It pins esp-emu, the simulator image
 (by digest), espup/Xtensa/espflash, uploads `artifacts/` (`emu.log`, `relay.log`, `heap.txt`) on success

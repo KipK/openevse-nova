@@ -1,0 +1,16 @@
+# Keep compilation settings here and runtime settings in esp-config.toml.
+include = ["esp-config.toml"]
+
+[target.xtensa-esp32-none-elf]
+runner = "espflash flash --monitor --chip esp32 --partition-table ../../partitions/min_spiffs.csv"
+
+[target.xtensa-esp32s3-none-elf]
+runner = "espflash flash --monitor --chip esp32s3 --partition-table ../../partitions/min_spiffs.csv"
+
+[build]
+rustflags = ["-C", "link-arg=-nostartfiles"]
+# Hardware target by default. L2: build.sh test esp32s3 (--no-default-features --features esp32s3 --target xtensa-esp32s3-none-elf)
+target = "xtensa-esp32-none-elf"
+
+[unstable]
+build-std = ["alloc", "core"]

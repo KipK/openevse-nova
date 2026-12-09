@@ -1,0 +1,148 @@
+//! Nova firmware skeleton: esp-hal + esp-rtos (Embassy) + esp-radio on the classic ESP32
+//! (`openevse_wifi_v1`, default) and the ESP32-S3 (L2 emulation). Change `m1-firmware-integration`,
+//! task 1.1: boots, logs, starts both cores and runs the RAPI UART on core 1; the domain glue
+//! (config, control turn, HTTP, supervision) comes with the later tasks.
+#![no_std]
+#![no_main]
+#![deny(clippy::mem_forget)]
+
+extern crate alloc;
+
+mod board;
+#[cfg(all(feature = "esp32", feature = "emu-console-uart0"))]
+mod console;
+mod heap;
+mod logger;
+mod net;
+mod rapi_link;
+mod stack;
+mod wifi;
+
+use embassy_executor::Spawner;
+use esp_backtrace as _;
+use esp_hal::system::Stack;
+use esp_hal::{
+    clock::CpuClock,
+    timer::timg::TimerGroup,
+    uart::{Config as UartConfig, Uart, UartTx},
+};
+use esp_radio::wifi::{ControllerConfig, Interface, WifiController};
+use log::{LevelFilter, info};
+use static_cell::{ConstStaticCell, StaticCell};
+
+// Required by the ESP-IDF bootloader; also what OTA validation and `espflash` look for.
+esp_bootloader_esp_idf::esp_app_desc!();
+
+/// `<crate version>+<git hash>` and the build time (build.rs, task 1.5).
+const NOVA_VERSION: &str = env!("NOVA_VERSION");
+const BUILD_UNIX_S: &str = env!("BUILD_UNIX_S");
+
+/// Called by esp-backtrace after it printed the panic (nothing on esp32, see `Cargo.toml`): reset
+/// so a hang never needs a power cycle (the comms-loss design relies on fast recovery).
+#[unsafe(no_mangle)]
+pub extern "Rust" fn custom_halt() -> ! {
+    esp_hal::system::software_reset()
+}
+
+/// Core 1 stack (design D14: 8 KB static, high-water <= 50 %). High-water is logged every 10 s.
+const CORE1_STACK_BYTES: usize = 8192;
+static CORE1_STACK: ConstStaticCell<Stack<CORE1_STACK_BYTES>> = ConstStaticCell::new(Stack::new());
+static CORE1_EXECUTOR: StaticCell<esp_rtos::embassy::Executor> = StaticCell::new();
+
+#[esp_rtos::main]
+async fn main(spawner: Spawner) -> ! {
+    let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+    stack::paint();
+    heap::init();
+
+    // Console log UART (never the RAPI UART on the classic ESP32 board, never UART0 on esp32
+    // hardware images: design D9). The emulator image logs on UART0/GPIO1 (esp-emu captures only
+    // UART0) and moves RAPI to GPIO17/18 below.
+    #[cfg(all(feature = "esp32", feature = "emu-console-uart0"))]
+    let log_tx = UartTx::new(
+        peripherals.UART0,
+        UartConfig::default().with_baudrate(board::LOG_BAUD),
+    )
+    .expect("log uart config")
+    .with_tx(peripherals.GPIO1)
+    .into_async();
+    #[cfg(all(feature = "esp32", not(feature = "emu-console-uart0")))]
+    let log_tx = UartTx::new(
+        peripherals.UART2,
+        UartConfig::default().with_baudrate(board::LOG_BAUD),
+    )
+    .expect("log uart config")
+    .with_tx(peripherals.GPIO16)
+    .into_async();
+    #[cfg(feature = "esp32s3")]
+    let log_tx = UartTx::new(
+        peripherals.UART0,
+        UartConfig::default().with_baudrate(board::LOG_BAUD),
+    )
+    .expect("log uart config")
+    .with_tx(peripherals.GPIO43)
+    .into_async();
+    logger::init(LevelFilter::Info);
+    spawner.spawn(logger::drain_task(log_tx).expect("log task"));
+
+    info!("nova-esp32 {} built {}", NOVA_VERSION, BUILD_UNIX_S);
+    heap::log("start");
+
+    let timg0 = TimerGroup::new(peripherals.TIMG0);
+    esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
+    heap::log("rtos-started");
+
+    // Dual-core layout (design D2): the RAPI link runs on core 1 with its own executor so a
+    // Wi-Fi reconnect on core 0 cannot delay it. The UART is created on core 1 so its interrupt is
+    // enabled there (esp-hal enables interrupts on the core that calls `into_async`).
+    let core1_stack = CORE1_STACK.take();
+    stack::paint_core1((&raw mut *core1_stack).cast::<u8>(), CORE1_STACK_BYTES);
+    let (rapi_uart1, cpu_ctrl, intr1) = (
+        peripherals.UART1,
+        peripherals.CPU_CTRL,
+        peripherals.FROM_CPU_INTR1,
+    );
+    #[cfg(all(feature = "esp32", not(feature = "emu-console-uart0")))]
+    let (rapi_tx_pin, rapi_rx_pin) = (peripherals.GPIO1, peripherals.GPIO3);
+    #[cfg(any(feature = "esp32s3", feature = "emu-console-uart0"))]
+    let (rapi_tx_pin, rapi_rx_pin) = (peripherals.GPIO17, peripherals.GPIO18);
+    esp_rtos::start_second_core(cpu_ctrl, intr1, core1_stack, move || {
+        // See board.rs for the pins.
+        let rapi_uart = Uart::new(
+            rapi_uart1,
+            UartConfig::default().with_baudrate(board::RAPI_BAUD),
+        )
+        .expect("rapi uart config")
+        .with_tx(rapi_tx_pin)
+        .with_rx(rapi_rx_pin)
+        .into_async();
+        let (rapi_rx, rapi_tx) = rapi_uart.split();
+        CORE1_EXECUTOR
+            .init(esp_rtos::embassy::Executor::new())
+            .run(|spawner| {
+                spawner.spawn(rapi_link::rx_task(rapi_rx).expect("rapi rx task"));
+                spawner.spawn(rapi_link::poll_task(rapi_tx).expect("rapi poll task"));
+            })
+    });
+    heap::log("core1-started");
+
+    // Network seed: plain RNG for now; the TRNG source, kept alive and used only after the radio
+    // has started, arrives with task 4.5 (design D13).
+    let rng = esp_hal::rng::Rng::new();
+    let seed = (u64::from(rng.random()) << 32) | u64::from(rng.random());
+
+    // Wi-Fi: controller + the station interface (the AP interface arrives with task 4.1).
+    let controller = WifiController::new(peripherals.WIFI, ControllerConfig::default())
+        .expect("wifi controller");
+    let (sta_stack, sta_runner) = net::sta_stack(Interface::station(), seed);
+    spawner.spawn(net::net_task(sta_runner).expect("net task"));
+    spawner.spawn(net::sta_watch_task(sta_stack).expect("sta watch task"));
+    spawner.spawn(wifi::wifi_task(controller).expect("wifi task"));
+    spawner.spawn(heap::heap_task().expect("heap task"));
+    heap::log("all-spawned");
+
+    // Everything runs in tasks; park the main task.
+    loop {
+        embassy_time::Timer::after(embassy_time::Duration::from_secs(3600)).await;
+    }
+}

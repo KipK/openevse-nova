@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
-# Spikes need the Xtensa toolchain and must never be built by `cargo test --workspace`.
-exclude = ["spikes"]
+# Spikes and the firmware need the Xtensa toolchain and must never be built by `cargo test --workspace`.
+exclude = ["spikes", "firmware"]
 
 # Every target of every member (lib, tests, examples, benches). `rapi` and `api` cannot inherit
 # this table: they declare `unsafe_code = "deny"` and must copy any other entry added here

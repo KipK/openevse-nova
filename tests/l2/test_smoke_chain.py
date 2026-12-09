@@ -28,7 +28,8 @@ STRICT = os.environ.get("NOVA_L2_STRICT") == "1"
 
 # Firmware log lines: the raw `rapi: <ms> TX|RX <escaped>` line is identical in both spikes; the decoded-reply
 # lines differ (defaults are fw-std's). Override per image through the environment.
-RX_OK = re.compile(r"rapi: \d+ RX \$OK (?P<data>[^\\]*?) :(?P<seq>[0-9A-F]{2})\^[0-9A-F]{2}\\r")
+# The `emu` image of firmware/esp32 prints `~` for every `$` (design D13), hence `[$~]`.
+RX_OK = re.compile(r"rapi: \d+ RX [$~]OK (?P<data>[^\\]*?) :(?P<seq>[0-9A-F]{2})\^[0-9A-F]{2}\\r")
 GV_DATA = re.compile(os.environ.get("NOVA_L2_GV_DATA", r"^\d+\.\d+\.\d+ \d+\.\d+\.\d+$"))
 GS_DATA = re.compile(os.environ.get("NOVA_L2_GS_DATA", r"^[0-9A-Fa-f]{2} \d+ [0-9A-Fa-f]{2} [0-9A-Fa-f]{4}$"))
 GV_DECODED = re.compile(os.environ.get("NOVA_L2_GV_DECODED", r"rapi: version Ok\("))
@@ -150,6 +151,26 @@ def _wait_for(chain, done) -> str:
             break
         time.sleep(0.5)
     return text
+
+
+@pytest.mark.skipif(not os.environ.get("NOVA_L2_STA_JOIN"), reason="NOVA_L2_STA_JOIN not set")
+def test_scenario_station_joins_the_emulated_access_point(chain):
+    """The radio runs and the station gets a DHCP lease from esp-emu's access point (nova images)."""
+    pattern = re.compile(os.environ["NOVA_L2_STA_JOIN"])
+    log = _wait_for(chain, lambda t: pattern.search(t))
+    assert pattern.search(log), "station did not join; wifi/net lines: " + "\n".join(
+        line for line in log.splitlines() if "wifi:" in line or "net:" in line)
+
+
+@pytest.mark.skipif(not os.environ.get("NOVA_L2_NO_DOLLAR"), reason="NOVA_L2_NO_DOLLAR not set")
+def test_scenario_emulator_console_carries_a_rapi_frame(chain):
+    """Emulator image (firmware/esp32): the console logs the raw frames with `~`, never a `$`."""
+    tx = re.compile(r"rapi: \d+ TX ~G[VS] :[0-9A-F]{2}\^[0-9A-F]{2}")
+    log = _wait_for(chain, lambda t: tx.search(t))
+    assert tx.search(log), "no raw RAPI TX frame in the console"
+    firmware_lines = [line for line in log.splitlines() if re.match(r"\s*\d+ (INFO|WARN|ERROR) ", line)]
+    assert firmware_lines, "no firmware line in the console"
+    assert not [line for line in firmware_lines if "$" in line]
 
 
 def test_scenario_rapi_gv_gs_roundtrip_through_relay(chain):

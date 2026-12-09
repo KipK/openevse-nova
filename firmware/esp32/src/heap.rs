@@ -1,0 +1,59 @@
+//! Heap setup and free-heap logging (design D14: free heap after every M1 service >= 80 KB).
+
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+use embassy_time::{Duration, Timer};
+use log::info;
+
+// Classic ESP32: DRAM left after .data/.bss/stacks. Sizes are chosen so the image links and
+// leaves room for Wi-Fi (~50-60 KB) + one future TLS session (~40 KB) + TCP/HTTP buffers.
+#[cfg(feature = "esp32")]
+const RECLAIMED_BYTES: usize = 98_768; // region freed by the ROM bootloader, esp-hal template value
+#[cfg(feature = "esp32s3")]
+const RECLAIMED_BYTES: usize = 73_744;
+
+#[cfg(feature = "esp32")]
+const MAIN_BYTES: usize = 52 * 1024;
+#[cfg(feature = "esp32s3")]
+const MAIN_BYTES: usize = 64 * 1024;
+
+static MIN_FREE: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+pub fn init() {
+    esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: RECLAIMED_BYTES);
+    esp_alloc::heap_allocator!(size: MAIN_BYTES);
+}
+
+pub fn free() -> usize {
+    let free = esp_alloc::HEAP.free();
+    MIN_FREE.fetch_min(free, Ordering::Relaxed);
+    free
+}
+
+/// Log free/used/min-free heap with a tag (`start`, `tls:before`, ...). Returns the free bytes.
+pub fn log(tag: &str) -> usize {
+    let free = free();
+    info!(
+        "HEAP {}: free={} used={} min_free={}",
+        tag,
+        free,
+        esp_alloc::HEAP.used(),
+        MIN_FREE.load(Ordering::Relaxed)
+    );
+    free
+}
+
+#[embassy_executor::task]
+pub async fn heap_task() {
+    let mut ticks = 0u32;
+    loop {
+        // Sample every second to keep a usable low-water mark; log every 10 s.
+        Timer::after(Duration::from_secs(1)).await;
+        free();
+        ticks += 1;
+        if ticks.is_multiple_of(10) {
+            log("periodic");
+            crate::stack::log();
+        }
+    }
+}

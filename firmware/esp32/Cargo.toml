@@ -1,0 +1,89 @@
+# Nova firmware, ESP32 (classic, openevse_wifi_v1) and ESP32-S3 (L2 emulation): no_std esp-hal +
+# esp-rtos/Embassy + esp-radio. Promoted from the M0 spike `spikes/fw-nostd` (change
+# `m1-firmware-integration`, design D1). Own workspace on purpose: the host workspace never
+# needs the Xtensa toolchain (the host `Cargo.toml` excludes `firmware`).
+[workspace]
+
+[package]
+name = "nova-esp32"
+license = "GPL-3.0-only"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[[bin]]
+name = "nova-esp32"
+path = "src/main.rs"
+
+[features]
+# Hardware target (classic ESP32, openevse_wifi_v1) is the default; the L2 emulator runs esp32s3.
+# Exactly one chip feature is active (build.rs checks it).
+#
+# esp-println is a build-time choice of output (`auto`, `uart` or `no-op`; there is no way to hand
+# it a writer of our own) and so is the output of esp-backtrace, which prints only through it. On the
+# classic ESP32 both would write to the ROM console, i.e. UART0, whose pins GPIO1/3 are the
+# controller's RAPI line (design D9): a panic before core 1 maps GPIO1 to UART1 would print into the
+# controller's RX. So on esp32 every image selects `no-op`: a panic prints nothing, `custom_halt`
+# resets, and the console UART2/GPIO16 (the `logger` drain) carries everything else. The emulator
+# console is our own writer (`console.rs`), not esp-println, so its `$` filter covers every byte.
+# esp32s3 has no controller on UART0 and keeps `auto`.
+default = ["esp32"]
+esp32 = [
+  "esp-hal/esp32", "esp-rtos/esp32", "esp-radio/esp32", "esp-alloc/esp32",
+  "esp-bootloader-esp-idf/esp32", "esp-backtrace/esp32", "esp-println/esp32",
+  "esp-println/no-op",
+]
+esp32s3 = [
+  "esp-hal/esp32s3", "esp-rtos/esp32s3", "esp-radio/esp32s3", "esp-alloc/esp32s3",
+  "esp-bootloader-esp-idf/esp32s3", "esp-backtrace/esp32s3", "esp-println/esp32s3",
+  "esp-println/auto",
+]
+# Test hooks (design D13): never in a release image (build.rs, default-deny).
+test-hooks = []
+# Emulator-only, classic ESP32 only, `NOVA_IMAGE=emu` only, never flashed on hardware (design D13):
+# poll the RAPI RX FIFO instead of the UART interrupt (esp-emu delivers no UART interrupt there).
+emu-poll-rx = []
+# Emulator-only: console on UART0/GPIO1 through a blocking writer that replaces every `$` with `~`,
+# RAPI on UART1 GPIO17/18 (esp-emu captures only UART0).
+emu-console-uart0 = []
+
+[dependencies]
+# `unstable` is load-bearing and must stay (design D7): without it esp-storage's
+# `multicore_auto_park()` and its `OtherCoreRunning` check are compiled out (`if_unstable_hal!`
+# in esp-storage 0.10.0 `src/common.rs`), so a flash write would run with core 1 executing from
+# flash, silently. esp-radio and esp-rtos need it too.
+esp-hal = { version = "=1.2.3", features = ["unstable", "log-04"] }
+esp-rtos = { version = "=0.4.0", features = ["embassy", "esp-alloc", "esp-radio", "log-04"] }
+esp-radio = { version = "=1.0.0-beta.1", features = ["esp-alloc", "log-04", "unstable", "wifi"] }
+esp-alloc = { version = "=0.11.0", features = ["compat"] }
+esp-bootloader-esp-idf = { version = "=0.6.0", features = ["log-04"] }
+esp-backtrace = { version = "=0.20.0", features = ["panic-handler", "println", "custom-halt"] }
+esp-println = { version = "=0.18.0", default-features = false }
+embassy-executor = { version = "=0.10.0", features = ["log"] }
+embassy-time = { version = "=0.5.2", features = ["log"] }
+embassy-sync = "=0.8.0"
+embassy-futures = "=0.1.2"
+embassy-net = { version = "=0.9.1", features = ["log", "dhcpv4", "proto-ipv4", "medium-ethernet", "tcp", "udp"] }
+log = "=0.4.35"
+static_cell = "=2.1.1"
+heapless = "=0.9.4"
+rapi = { path = "../../crates/rapi" }
+
+[profile.dev]
+opt-level = "s"
+
+[profile.release]
+codegen-units = 1
+debug = 2
+lto = "fat"
+opt-level = "s"
+overflow-checks = false
+
+# The radio blobs "require optimization level 2 or 3 to function correctly" (esp-radio 1.0.0-beta.1
+# `src/lib.rs` l.94-103); the spike built it at "s". Size delta: design D14 (task 1.3).
+[profile.dev.package.esp-radio]
+opt-level = 3
+
+[profile.release.package.esp-radio]
+opt-level = 3

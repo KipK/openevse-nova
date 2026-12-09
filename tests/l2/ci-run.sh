@@ -1,22 +1,34 @@
 #!/usr/bin/env bash
 # Build one spike image and/or run the L2 smoke on it, exactly as .github/workflows/l2.yml does.
-# Usage: tests/l2/ci-run.sh <fw-nostd|fw-std> <build|pull|smoke|all>
+# Usage: tests/l2/ci-run.sh <fw-nostd|fw-std|nova> <build|pull|smoke|all>
+#   nova = firmware/esp32 (`build.sh <L2_KIND> <L2_CHIP>`); the other two are the frozen M0 spikes.
 # Needs (build): the pinned Xtensa toolchain, ldproxy and espflash (spikes/TOOLCHAIN.md), ~/export-esp.sh.
 # Needs (smoke): esp-emu 1.5.0 and docker on PATH, python3 >= 3.11.
 set -euo pipefail
-spike=${1:?spike fw-nostd|fw-std}; step=${2:?build|smoke|all}
-case "$spike" in fw-nostd|fw-std) ;; *) echo "unknown spike: $spike" >&2; exit 2 ;; esac
+spike=${1:?spike fw-nostd|fw-std|nova}; step=${2:?build|smoke|all}
+case "$spike" in fw-nostd|fw-std|nova) ;; *) echo "unknown spike: $spike" >&2; exit 2 ;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # Override to try another variant, e.g. L2_CHIP=esp32 L2_TLS=notls
 # L2_BUILD_ARGS='--features emu-rx-threshold-1,emu-console-uart0' (fw-nostd classic-chip emulator image).
+# nova: image kind `test` on esp32s3, `emu` on esp32 (override with L2_KIND); L2_NVS=<image> merges an nvs image.
 chip=${L2_CHIP:-esp32s3}; tls=${L2_TLS:-tls}
-image=$root/spikes/$spike/dist/$spike-$chip-$tls.merged.bin
+if [ "$spike" = nova ]; then
+  if [ "$chip" = esp32 ]; then kind=${L2_KIND:-emu}; else kind=${L2_KIND:-test}; fi
+  image=$root/firmware/esp32/dist/nova-$kind-$chip.merged.bin
+else
+  image=$root/spikes/$spike/dist/$spike-$chip-$tls.merged.bin
+fi
 # shellcheck disable=SC1091
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 
 build() {
   # shellcheck disable=SC1091
   . "$HOME/export-esp.sh"
+  if [ "$spike" = nova ]; then
+    # No build-time credentials: test images join esp-emu's public fixture AP by themselves.
+    (cd "$root/firmware/esp32" && ./build.sh "$kind" "$chip" ${L2_NVS:+--nvs "$L2_NVS"} ${L2_BUILD_ARGS:+-- $L2_BUILD_ARGS})
+    return
+  fi
   # esp-emu's soft AP is myssid/mypassword and its gateway 10.0.2.1 (tests/l2/README.md).
   export NOVA_WIFI_SSID=${NOVA_WIFI_SSID:-myssid} NOVA_WIFI_PSK=${NOVA_WIFI_PSK:-mypassword} \
          NOVA_MQTT_HOST=${NOVA_MQTT_HOST:-10.0.2.1}
@@ -37,6 +49,12 @@ smoke() {
   # Never export these empty: an empty regex matches everything.
   case "$spike" in
     fw-nostd) export NOVA_L2_GV_DECODED='rapi: GV ' NOVA_L2_GS_DECODED='rapi: GS ' ;;
+    # nova on esp32s3 also checks that the station joined esp-emu's access point and got a lease (task 1.3).
+    # Not on the classic chip: esp-emu 1.5.0 never returns from the Wi-Fi controller setup there
+    # (the frozen fw-nostd spike stops at the same point, see tests/l2/README.md).
+    nova)     export NOVA_L2_GV_DECODED='rapi: GV ' NOVA_L2_GS_DECODED='rapi: GS '
+              if [ "$chip" = esp32s3 ]; then export NOVA_L2_STA_JOIN='net: station address 10\.0\.2\.[0-9]+'; fi
+              if [ "$kind" = emu ]; then export NOVA_L2_NO_DOLLAR=1; fi ;;
     fw-std)   export NOVA_L2_GV_DECODED='rapi: version Ok\(' NOVA_L2_GS_DECODED='rapi: status Ok\(' ;;
   esac
   cd "$root/tests/l2" && .venv/bin/pytest -q -rA
