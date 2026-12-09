@@ -1420,10 +1420,11 @@ components:
                   code: busy
     OutcomeUnknown:
       description: |
-        The command was queued but the charger did not reply within 1000 ms. Nova drops a queued
-        command that the charger has not started by then, so a command that got this answer is
-        never applied later; one the charger had already started is answered with its real
-        result instead. **Re-read `GET /api/v1/state` before retrying; never retry
+        The command was queued but no reply came within 1000 ms. The command was **not applied
+        and will not be**: Nova withdraws a queued command at that point and the charger loop
+        drops it, so retrying an idempotent or safety command (mode Off, pause) is safe. The code
+        keeps the name `outcome_unknown` because the state may still have changed meanwhile
+        (another client, the controller's own button). **Re-read `GET /api/v1/state` before retrying; never retry
         automatically** (a retried resume may hit `too_soon`, a retried pause may undo a resume
         made meanwhile, a retried temporary limit restarts its duration).
       content:

@@ -187,26 +187,37 @@ fn warning_names(w: &Warnings, clock_jumped: bool) -> Vec<&'static str, WARNING_
     out
 }
 
-/// The state document of `charger` at `now_ms`. The charger's state (`stale`) and the ages and
-/// countdown (`age_ms`, `resume_in_ms`) come from this one `now_ms`, and the installer
-/// maximum is the one in force in the charger's configuration (0 before commissioning).
-pub fn state_doc(charger: &Charger, now_ms: u64, ctx: &StateContext) -> StateDoc {
-    state_doc_from_parts(
-        &charger.state(now_ms),
-        charger.config().installer_max_ma,
-        now_ms,
-        ctx,
-    )
+/// What core 1 publishes for the GET handlers on core 0 (design D1): the charger's state, the
+/// time it was read at and the installer maximum in force, all from one [`Snapshot::read`]. The
+/// document's ages and countdowns are relative to `read_at_ms`, the same instant that decided
+/// every `stale` flag, so they cannot disagree; a snapshot served a moment later shows the
+/// state as of its reading.
+#[derive(Debug, Clone, Copy)]
+pub struct Snapshot {
+    pub state: ChargerState,
+    pub read_at_ms: u64,
+    /// `Charger::config().installer_max_ma`: 0 before commissioning or with an unreadable record.
+    pub installer_max_ma: u32,
 }
 
-/// [`state_doc`] over a given state: `s` must have been read at `now_ms`. For sizing tests with
-/// a state no real charger reaches; handlers use [`state_doc`].
-pub fn state_doc_from_parts(
-    s: &ChargerState,
-    installer_max_ma: u32,
-    now_ms: u64,
-    ctx: &StateContext,
-) -> StateDoc {
+impl Snapshot {
+    /// Core 1: read the charger once, at `now_ms`.
+    pub fn read(charger: &Charger, now_ms: u64) -> Snapshot {
+        Snapshot {
+            state: charger.state(now_ms),
+            read_at_ms: now_ms,
+            installer_max_ma: charger.config().installer_max_ma,
+        }
+    }
+}
+
+/// The state document of a published snapshot.
+pub fn state_doc(snapshot: &Snapshot, ctx: &StateContext) -> StateDoc {
+    let Snapshot {
+        state: s,
+        read_at_ms: now_ms,
+        installer_max_ma,
+    } = *snapshot;
     let mut closed_gates = Vec::new();
     for gate in s.closed.iter() {
         // Cannot fail: the vector holds every gate.

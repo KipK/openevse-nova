@@ -18,10 +18,10 @@ pub enum Outcome {
     Replied(Result<Accepted, Rejected>),
     /// The command could not be queued: nothing was applied, a retry is safe. The glue must
     /// queue with a non-blocking `try_send` (a handler that waits for room would hold its
-    /// connection and could outlive the deadline); [`crate::queue::ReplySlots::submit`]
+    /// connection and could outlive the deadline); [`crate::queue::Slots::submit`]
     /// returning `None` is the same case.
     QueueFull,
-    /// Queued and withdrawn at the deadline ([`crate::queue::ReplySlots::give_up`]): the charger
+    /// Queued and withdrawn at the deadline ([`crate::queue::Pending::finish`]): the charger
     /// never applies it, but the client cannot know what else changed meanwhile.
     NoReply,
 }

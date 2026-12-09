@@ -2,10 +2,11 @@
 //! controller. The request goes through the guard and the router, the command through the
 //! harness (which checks every frame against its oracles), the outcome through the renderer.
 use api::command::{command_of, render_outcome, Outcome};
-use api::queue::{ReplySlots, SLOTS};
+use api::queue::{Slots, SLOTS};
 use evse_core::charger::{Accepted, Command, Mode};
 
 use crate::charger_support::{by_nova, ChargerHarness};
+use crate::contract::assert_declared;
 use crate::link_support::FakeController;
 use crate::samples::{exchange, request, route, sample, Exchange};
 use evse_core::charger::PauseCause;
@@ -25,17 +26,17 @@ pub fn post(h: &mut ChargerHarness, path: &str, body: &str, case: &str) -> Excha
         Err(refused) => refused,
         Ok(call) => {
             let cmd = command_of(&call).expect("a command route");
-            // Through the reply slots as the glue does: queue, the loop begins and completes,
-            // the handler reads the reply.
-            let mut slots = ReplySlots::default();
-            let queued = slots.submit(cmd, h.now).expect("a free slot");
-            let cmd = slots.begin(&queued, h.now).expect("live");
-            let reply = h.command(cmd).map(|settings_rev| Accepted { settings_rev });
-            assert!(slots.complete(queued.ticket, reply));
-            let reply = slots.poll(queued.ticket).expect("replied");
-            exchange(|buf| render_outcome(Outcome::Replied(reply), buf))
+            // Through the reply slots as the glue does: queue, one synchronous step on the
+            // loop, the handler collects the reply.
+            let slots = Slots::new();
+            let (pending, queued) = slots.submit(cmd, h.now).expect("a free slot");
+            assert!(slots.run(&queued, h.now, |cmd| {
+                h.command(cmd).map(|settings_rev| Accepted { settings_rev })
+            }));
+            exchange(|buf| render_outcome(pending.finish(), buf))
         }
     };
+    assert_declared("POST", path, &ex);
     sample("CommandAccepted", case, &ex);
     ex
 }
@@ -199,17 +200,19 @@ fn scenario_resume_too_soon_after_a_pause() {
 fn a_full_charger_channel_is_busy_and_applies_nothing() {
     let h = charging(16_000);
     let rev = h.ch.state(h.now).settings_rev;
-    let mut slots = ReplySlots::default();
-    for _ in 0..SLOTS {
-        slots.submit(Command::Pause, h.now).expect("a free slot");
-    }
+    let slots = Slots::new();
+    let held: Vec<_> = (0..SLOTS)
+        .map(|_| slots.submit(Command::Pause, h.now).expect("a free slot"))
+        .collect();
     // No slot left, or the channel refuses: the handler answers busy and nothing was queued.
     assert!(slots.submit(Command::Pause, h.now).is_none());
     let ex = exchange(|buf| render_outcome(Outcome::QueueFull, buf));
     sample("CommandAccepted", "busy", &ex);
     assert_eq!(ex.status, 503);
     assert_eq!(ex.body, r#"{"error":{"code":"busy"}}"#);
+    assert_declared("POST", "/api/v1/commands/pause", &ex);
     assert_eq!(h.ch.state(h.now).settings_rev, rev);
+    drop(held);
 }
 
 #[test]
@@ -252,4 +255,36 @@ fn every_command_route_maps_to_one_command() {
     }
     let state = route(&request("GET", "/api/v1/state", "")).expect("routed");
     assert_eq!(command_of(&state), None);
+}
+
+#[test]
+fn temporary_limit_above_the_installer_maximum_is_422() {
+    let mut h = charging(16_000);
+    h.set_wall_clock(1_798_758_000);
+    let ex = post(
+        &mut h,
+        "/api/v1/commands/temporary-limit",
+        r#"{"limit_ma": 40000, "duration_s": 3600}"#,
+        "temporary_limit_out_of_range",
+    );
+    assert_eq!(ex.status, 422);
+    assert_eq!(
+        ex.body,
+        r#"{"error":{"code":"limit_out_of_range","min_ma":6000,"max_ma":32000}}"#
+    );
+}
+
+#[test]
+fn resume_while_mode_off_is_409() {
+    let mut h = charging(16_000);
+    post(
+        &mut h,
+        "/api/v1/commands/mode",
+        r#"{"mode":"off"}"#,
+        "mode_off",
+    );
+    h.advance(61_000);
+    let ex = post(&mut h, "/api/v1/commands/resume", "{}", "resume_mode_off");
+    assert_eq!(ex.status, 409);
+    assert_eq!(ex.body, r#"{"error":{"code":"mode_off"}}"#);
 }

@@ -1,11 +1,14 @@
-//! Task 3.1 (continued): a command that got 504 is never applied later (design D4). The charger
-//! loop is a real `Charger` behind the harness; "stalled" means the test does not run the
-//! loop's dequeue step until it chooses to. Timing and the channel itself are firmware glue.
+//! Task 3.1 (continued): a command that got 504 is never applied later, and a cancelled handler
+//! never wedges the command path (design D4). The charger loop is a real `Charger` behind the
+//! harness; "stalled" means the test does not run the loop's `run` step until it chooses to.
+//! Timing and the channel itself are firmware glue.
 use api::command::{render_outcome, Outcome};
-use api::queue::{GiveUp, ReplySlots, REPLY_TIMEOUT_MS, SLOTS};
-use evse_core::charger::{Accepted, Command};
+use api::queue::{Slots, REPLY_TIMEOUT_MS, SLOTS};
+use evse_core::charger::{Accepted, Command, Mode};
+use proptest::prelude::*;
 
 use crate::commands::charging;
+use crate::contract::assert_declared;
 use crate::samples::{exchange, sample};
 
 const LOWER: Command = Command::SetPermanentLimit { limit_ma: 10_000 };
@@ -14,15 +17,16 @@ const LOWER: Command = Command::SetPermanentLimit { limit_ma: 10_000 };
 fn scenario_charger_loop_stalled() {
     let mut h = charging(16_000);
     let rev = h.ch.state(h.now).settings_rev;
-    let mut slots = ReplySlots::default();
-    let queued = slots.submit(LOWER, h.now).expect("a free slot");
+    let slots = Slots::new();
+    let (pending, queued) = slots.submit(LOWER, h.now).expect("a free slot");
     assert_eq!(queued.deadline_ms, h.now + REPLY_TIMEOUT_MS);
     // The loop stalls past the deadline: the handler gives up and answers 504.
     h.jump(REPLY_TIMEOUT_MS + 1);
-    let outcome = slots.give_up(queued.ticket).outcome().expect("withdrawn");
+    let outcome = pending.finish();
     assert_eq!(outcome, Outcome::NoReply);
     let ex = exchange(|buf| render_outcome(outcome, buf));
     sample("CommandAccepted", "outcome_unknown", &ex);
+    assert_declared("POST", "/api/v1/commands/permanent-limit", &ex);
     assert_eq!(
         (ex.status, ex.body.as_str()),
         (504, r#"{"error":{"code":"outcome_unknown"}}"#)
@@ -38,12 +42,17 @@ fn scenario_charger_loop_stalled() {
 fn scenario_stalled_command_is_never_applied_late() {
     let mut h = charging(16_000);
     let before = h.ch.state(h.now);
-    let mut slots = ReplySlots::default();
-    let queued = slots.submit(LOWER, h.now).expect("a free slot");
+    let slots = Slots::new();
+    let (pending, queued) = slots.submit(LOWER, h.now).expect("a free slot");
     h.jump(REPLY_TIMEOUT_MS + 1);
-    assert_eq!(slots.give_up(queued.ticket), GiveUp::NotApplied);
+    assert_eq!(pending.finish(), Outcome::NoReply);
     // The loop resumes and reaches the stale entry: it is dropped, the charger is untouched.
-    assert_eq!(slots.begin(&queued, h.now), None);
+    let mut applied = false;
+    let ran = slots.run(&queued, h.now, |_| {
+        applied = true;
+        unreachable!("a 504 command must not be applied")
+    });
+    assert!(!ran && !applied);
     let after = h.ch.state(h.now);
     assert_eq!(after.settings, before.settings);
     assert_eq!(after.settings_rev, before.settings_rev);
@@ -52,54 +61,205 @@ fn scenario_stalled_command_is_never_applied_late() {
 }
 
 #[test]
-fn a_command_past_its_deadline_is_dropped_even_if_the_handler_still_waits() {
+fn a_command_past_its_deadline_is_dropped_and_its_slot_freed() {
     let h = charging(16_000);
-    let mut slots = ReplySlots::default();
-    let queued = slots.submit(LOWER, h.now).expect("a free slot");
-    assert_eq!(slots.begin(&queued, queued.deadline_ms + 1), None);
-    // The handler's wait ends: nothing was started, so 504.
-    assert_eq!(slots.give_up(queued.ticket), GiveUp::NotApplied);
+    let slots = Slots::new();
+    let (pending, queued) = slots.submit(LOWER, h.now).expect("a free slot");
+    let ran = slots.run(&queued, queued.deadline_ms + 1, |_| {
+        unreachable!("past the deadline")
+    });
+    assert!(!ran);
+    assert_eq!(slots.free_count(), SLOTS, "the loop freed the refused slot");
+    // The handler is still waiting: it finds nothing, so 504 (nothing was applied).
+    assert_eq!(pending.finish(), Outcome::NoReply);
 }
 
 #[test]
-fn a_command_started_in_time_gets_its_real_reply() {
+fn a_command_run_in_time_gets_its_real_reply() {
     let mut h = charging(16_000);
-    let mut slots = ReplySlots::default();
-    let queued = slots.submit(LOWER, h.now).expect("a free slot");
-    let command = slots.begin(&queued, h.now + 10).expect("in time");
-    // The handler's wait ends while the loop is applying: it must wait, not answer 504.
-    assert_eq!(slots.give_up(queued.ticket), GiveUp::Running);
-    assert_eq!(slots.give_up(queued.ticket).outcome(), None);
-    let rev = h.command(command).expect("accepted");
-    assert!(slots.complete(queued.ticket, Ok(Accepted { settings_rev: rev })));
-    assert_eq!(
-        slots.poll(queued.ticket),
-        Some(Ok(Accepted { settings_rev: rev }))
-    );
+    let slots = Slots::new();
+    let (pending, queued) = slots.submit(LOWER, h.now).expect("a free slot");
+    // One synchronous step on the loop: check, apply, store.
+    assert!(slots.run(&queued, h.now + 10, |cmd| {
+        h.command(cmd).map(|settings_rev| Accepted { settings_rev })
+    }));
+    let Outcome::Replied(Ok(accepted)) = pending.finish() else {
+        panic!("the reply is there")
+    };
+    assert_eq!(accepted.settings_rev, h.ch.state(h.now).settings_rev);
     assert_eq!(h.ch.state(h.now).settings.permanent_ma, 10_000);
+    assert_eq!(slots.free_count(), SLOTS);
 }
 
 #[test]
 fn a_late_reply_to_one_request_is_never_the_reply_to_another() {
-    // A is withdrawn and its slot reused by B; A's late reply is refused.
-    let mut slots = ReplySlots::default();
-    let a = slots.submit(LOWER, 0).expect("a free slot");
-    assert_eq!(slots.give_up(a.ticket), GiveUp::NotApplied);
-    let b = slots.submit(Command::Resume, 5).expect("a free slot");
-    assert_eq!(b.ticket.slot(), a.ticket.slot());
-    assert!(!slots.complete(a.ticket, Ok(Accepted { settings_rev: 1 })));
-    assert_eq!(slots.poll(b.ticket), None, "B has no reply");
-    assert_eq!(slots.begin(&a, 6), None, "A is stale");
-    assert!(slots.begin(&b, 6).is_some());
+    let slots = Slots::new();
+    // A is withdrawn and its slot reused by B; the loop then reaches A's stale entry.
+    let (a, queued_a) = slots.submit(LOWER, 0).expect("a free slot");
+    assert_eq!(a.finish(), Outcome::NoReply);
+    let (b, queued_b) = slots.submit(Command::Resume, 5).expect("a free slot");
+    assert_eq!(
+        queued_b.ticket.slot(),
+        queued_a.ticket.slot(),
+        "the slot was reused"
+    );
+    assert!(!slots.run(&queued_a, 6, |_| unreachable!("A is stale")));
+    assert!(slots.run(&queued_b, 6, |_| Ok(Accepted { settings_rev: 2 })));
+    assert_eq!(
+        b.finish(),
+        Outcome::Replied(Ok(Accepted { settings_rev: 2 }))
+    );
 }
 
 #[test]
 fn a_full_channel_releases_the_slot() {
-    let mut slots = ReplySlots::default();
+    let slots = Slots::new();
     for _ in 0..3 {
-        let q = slots.submit(LOWER, 0).expect("a free slot");
-        slots.cancel(q.ticket);
+        let (pending, _queued) = slots.submit(LOWER, 0).expect("a free slot");
+        drop(pending); // the channel refused the command
     }
-    assert!((0..SLOTS).all(|_| slots.submit(LOWER, 0).is_some()));
-    assert!(slots.submit(LOWER, 0).is_none());
+    let taken: Vec<_> = (0..SLOTS)
+        .map(|_| slots.submit(LOWER, 0).expect("a free slot"))
+        .collect();
+    assert!(slots.submit(LOWER, 0).is_none(), "all slots taken: busy");
+    drop(taken);
+    assert_eq!(slots.free_count(), SLOTS);
+}
+
+#[test]
+fn abandoned_handlers_never_wedge_the_command_path() {
+    let mut h = charging(16_000);
+    let slots = Slots::new();
+    // Four handlers that never come back, each dropped in a different state.
+    let (open, _q) = slots.submit(LOWER, h.now).expect("slot");
+    let (stalled, q_stalled) = slots.submit(LOWER, h.now).expect("slot");
+    let (replied, q_replied) = slots.submit(Command::Pause, h.now).expect("slot");
+    let (expired, q_expired) = slots.submit(LOWER, h.now).expect("slot");
+    assert!(
+        slots.submit(Command::Pause, h.now).is_none(),
+        "all four taken"
+    );
+    // `replied` was applied by the loop, but its handler is dropped before collecting.
+    assert!(slots.run(&q_replied, h.now, |_| Ok(Accepted { settings_rev: 1 })));
+    // `expired` passed its deadline in the loop.
+    assert!(!slots.run(&q_expired, q_expired.deadline_ms + 1, |_| unreachable!()));
+    drop((open, stalled, replied, expired));
+    assert_eq!(slots.free_count(), SLOTS, "every state frees on drop");
+    // A command queued for a dropped handler is dropped, not applied.
+    assert!(!slots.run(&q_stalled, h.now, |_| unreachable!("its handler is gone")));
+
+    // Off is still accepted afterwards.
+    let (pending, queued) = slots
+        .submit(Command::SetMode(Mode::Off), h.now)
+        .expect("slot");
+    assert!(slots.run(&queued, h.now, |cmd| {
+        h.command(cmd).map(|settings_rev| Accepted { settings_rev })
+    }));
+    assert!(matches!(pending.finish(), Outcome::Replied(Ok(_))));
+    h.advance(5000);
+    assert_eq!(h.ch.state(h.now).settings.mode, Mode::Off);
+}
+
+// ---- random interleavings --------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+enum Op {
+    Submit,
+    /// Handler `n % live` finishes (its wait is over).
+    Finish(usize),
+    /// Handler `n % live` is dropped without finishing.
+    Drop(usize),
+    /// The loop takes the oldest queued command (or a random one when `n` picks it).
+    Run(usize),
+    Advance(u64),
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        3 => Just(Op::Submit),
+        2 => any::<usize>().prop_map(Op::Finish),
+        2 => any::<usize>().prop_map(Op::Drop),
+        4 => any::<usize>().prop_map(Op::Run),
+        2 => (0u64..1500).prop_map(Op::Advance),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2000))]
+
+    /// Whatever the interleaving: a command is applied at most once, only while its handler
+    /// still waits and before its deadline; a handler told 504 never has its command applied
+    /// later; no handler gets another request's reply; and no slot leaks.
+    #[test]
+    fn slots_never_apply_late_never_mix_replies_and_never_leak(ops in prop::collection::vec(op(), 0..80)) {
+        struct Handler<'a> {
+            id: u32,
+            pending: api::queue::Pending<'a>,
+        }
+        let slots = Slots::new();
+        let mut now = 0u64;
+        let mut next_id = 1u32;
+        let mut handlers: Vec<Handler> = Vec::new();
+        let mut channel: Vec<api::queue::QueuedCommand> = Vec::new();
+        // id -> the handler has not finished or been dropped
+        let mut waiting = std::collections::BTreeSet::new();
+        let mut applied = std::collections::BTreeSet::new();
+        let mut told_504 = std::collections::BTreeSet::new();
+
+        for op in ops {
+            match op {
+                Op::Submit => {
+                    if let Some((pending, queued)) = slots.submit(Command::SetPermanentLimit { limit_ma: next_id }, now) {
+                        waiting.insert(next_id);
+                        handlers.push(Handler { id: next_id, pending });
+                        channel.push(queued);
+                        next_id += 1;
+                    } else {
+                        prop_assert_eq!(slots.free_count(), 0, "refused only when every slot is in use");
+                    }
+                }
+                Op::Finish(n) if !handlers.is_empty() => {
+                    let Handler { id, pending } = handlers.remove(n % handlers.len());
+                    waiting.remove(&id);
+                    match pending.finish() {
+                        Outcome::Replied(Ok(accepted)) => {
+                            prop_assert_eq!(accepted.settings_rev, id, "another request's reply");
+                            prop_assert!(applied.contains(&id));
+                        }
+                        Outcome::NoReply => {
+                            prop_assert!(!applied.contains(&id), "applied but told 504");
+                            told_504.insert(id);
+                        }
+                        other => prop_assert!(false, "{:?}", other),
+                    }
+                }
+                Op::Drop(n) if !handlers.is_empty() => {
+                    let Handler { id, .. } = handlers.remove(n % handlers.len());
+                    waiting.remove(&id);
+                }
+                Op::Run(n) if !channel.is_empty() => {
+                    let queued = channel.remove(n % channel.len());
+                    let Command::SetPermanentLimit { limit_ma: id } = queued.command else { unreachable!() };
+                    let ran = slots.run(&queued, now, |cmd| {
+                        let Command::SetPermanentLimit { limit_ma } = cmd else { unreachable!() };
+                        Ok(Accepted { settings_rev: limit_ma })
+                    });
+                    if ran {
+                        prop_assert!(waiting.contains(&id), "applied for a handler that was gone or told 504");
+                        prop_assert!(now <= queued.deadline_ms, "applied after its deadline");
+                        prop_assert!(!told_504.contains(&id), "a 504 command was applied");
+                        prop_assert!(applied.insert(id), "applied twice");
+                    }
+                }
+                Op::Advance(ms) => now += ms,
+                _ => {}
+            }
+        }
+        drop(handlers);
+        prop_assert_eq!(slots.free_count(), SLOTS, "a slot leaked");
+        // The loop reaching every leftover entry now applies nothing.
+        for queued in channel {
+            prop_assert!(!slots.run(&queued, now, |_| unreachable!("its handler is gone")));
+        }
+    }
 }

@@ -74,7 +74,7 @@ The API SHALL refuse with 400 a body that is not valid JSON, has an unknown fiel
 - **THEN** the API returns a status code without panic
 
 ### Requirement: Core unavailability is reported honestly
-If a command cannot be queued to the charger, the API SHALL return 503 "busy" and apply nothing. If no reply arrives within 1000 ms after queueing, it SHALL return 504 "outcome_unknown", and the contract SHALL tell clients to re-read the state before any retry. A command that got 504 SHALL NOT be applied later: the charger loop drops a queued command whose deadline has passed.
+If a command cannot be queued to the charger, the API SHALL return 503 "busy" and apply nothing. If no reply arrives within 1000 ms after queueing, it SHALL return 504 "outcome_unknown", and the contract SHALL tell clients to re-read the state before any retry. A command that got 504 SHALL NOT be applied later: the charger loop drops a queued command whose deadline has passed or whose request was cancelled, and a cancelled request SHALL NOT keep a command slot.
 
 #### Scenario: Charger loop stalled
 - **WHEN** a command is queued and the charger does not reply within 1000 ms
@@ -83,6 +83,10 @@ If a command cannot be queued to the charger, the API SHALL return 503 "busy" an
 #### Scenario: Stalled command is never applied late
 - **WHEN** a command got 504 because the charger loop stalled, and the loop then resumes
 - **THEN** the loop drops that command and the state does not change because of it
+
+#### Scenario: Cancelled requests do not block commands
+- **WHEN** four command requests are cancelled by their clients while the charger loop is stalled, and the loop resumes
+- **THEN** their commands are dropped unapplied and a following mode Off command is accepted
 
 ### Requirement: Cross-origin requests are refused
 The API SHALL refuse with 403 any request whose Host, compared case-insensitively without port, is not an allowed host name or ends with a dot, and any request or WebSocket upgrade with an Origin other than http:// or https:// plus an allowed host name. It SHALL never send CORS headers.

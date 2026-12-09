@@ -7,6 +7,7 @@ name = "api"
 version = "0.1.0"
 dependencies = [
  "config",
+ "critical-section",
  "evse-core",
  "heapless",
  "hmac",
@@ -161,6 +162,12 @@ checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "critical-section"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
 
 [[package]]
 name = "crypto-common"

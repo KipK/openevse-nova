@@ -1,7 +1,7 @@
 //! Task 3.2: the state and info documents (D5, D6), from a real `Charger`.
 use api::render::{self, STATE_BUF};
 use api::route::Call;
-use api::state::{info_doc, state_doc, state_doc_from_parts, StateContext};
+use api::state::{info_doc, state_doc, Snapshot, StateContext};
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::{
@@ -31,7 +31,8 @@ pub fn context() -> StateContext {
 pub fn get_state(h: &ChargerHarness, now_ms: u64, ctx: &StateContext, case: &str) -> Exchange {
     let call = route(&request("GET", "/api/v1/state", "")).expect("routed");
     assert!(matches!(call, Call::GetState));
-    let ex = exchange(|buf| render::json(200, &state_doc(&h.ch, now_ms, ctx), buf));
+    let ex =
+        exchange(|buf| render::json(200, &state_doc(&Snapshot::read(&h.ch, now_ms), ctx), buf));
     sample("State", case, &ex);
     ex
 }
@@ -208,7 +209,14 @@ fn the_worst_case_state_serialises_within_1536_bytes() {
     let mut buf = [0u8; STATE_BUF];
     let reply = render::json(
         200,
-        &state_doc_from_parts(&s, u32::MAX, now_ms, &ctx),
+        &state_doc(
+            &Snapshot {
+                state: s,
+                read_at_ms: now_ms,
+                installer_max_ma: u32::MAX,
+            },
+            &ctx,
+        ),
         &mut buf,
     )
     .expect("fits");
@@ -222,7 +230,14 @@ fn the_worst_case_state_serialises_within_1536_bytes() {
     let mut short = vec![0u8; reply.len - 1];
     assert!(render::json(
         200,
-        &state_doc_from_parts(&s, u32::MAX, now_ms, &ctx),
+        &state_doc(
+            &Snapshot {
+                state: s,
+                read_at_ms: now_ms,
+                installer_max_ma: u32::MAX,
+            },
+            &ctx,
+        ),
         &mut short
     )
     .is_err());

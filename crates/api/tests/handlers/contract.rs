@@ -13,7 +13,7 @@ use api::error::ApiError;
 use api::render::{
     self, EmptyDoc, InstallerLimitsDoc, InstallerSystemDoc, LoginResult, RestartRequired, ERROR_BUF,
 };
-use api::state::{info_doc, state_doc, StateContext};
+use api::state::{info_doc, state_doc, Snapshot, StateContext};
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::Rejected;
@@ -26,7 +26,7 @@ type Op = (String, String);
 
 /// What the contract says, read from `api/openapi.yaml` by indentation (the file is
 /// machine-formatted and the linter keeps it so).
-struct Contract {
+pub struct Contract {
     /// Every operation (any HTTP method) with its declared statuses and, for each status, the
     /// error codes of its responses (empty for a success).
     ops: BTreeMap<Op, BTreeMap<u16, BTreeSet<String>>>,
@@ -74,7 +74,7 @@ fn ref_name(line: &str, prefix: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn contract() -> Contract {
+pub fn contract() -> Contract {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api/openapi.yaml");
     let doc = fs::read_to_string(path).expect("api/openapi.yaml");
     let (paths, components) = doc.split_once("\ncomponents:").expect("components");
@@ -168,6 +168,35 @@ fn contract() -> Contract {
         error_codes,
         error_schemas,
         error_union,
+    }
+}
+
+/// A rendered response must be one the contract declares for this operation: its status, and
+/// for an error its code under that status.
+pub fn assert_declared(method: &str, path: &str, ex: &Exchange) {
+    let contract = contract();
+    let declared = contract
+        .ops
+        .get(&(method.to_owned(), path.to_owned()))
+        .unwrap_or_else(|| panic!("{method} {path} is not in the contract"));
+    let codes = declared.get(&ex.status).unwrap_or_else(|| {
+        panic!(
+            "{method} {path} does not declare {}: {}",
+            ex.status, ex.body
+        )
+    });
+    if ex.status >= 400 {
+        let code = ex
+            .body
+            .split_once(r#""code":""#)
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(code, _)| code)
+            .expect("an error body has a code");
+        assert!(
+            codes.contains(code),
+            "{method} {path} does not declare {code} under {}",
+            ex.status
+        );
     }
 }
 
@@ -401,7 +430,7 @@ fn scenario_response_matches_the_contract_for_every_route() {
         commissioned: true,
         warnings: Warnings::default(),
     };
-    let ex = exchange(|b| render::json(200, &state_doc(&h.ch, h.now, &ctx), b));
+    let ex = exchange(|b| render::json(200, &state_doc(&Snapshot::read(&h.ch, h.now), &ctx), b));
     done("GET", "/api/v1/state", "State", "route_state", &ex);
     let ex = exchange(|b| {
         let mac = [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3];

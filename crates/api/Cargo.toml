@@ -28,8 +28,14 @@ heapless = { version = "0.8", features = ["serde"] }
 # The 0.10 / 0.12 line keeps one `digest` major; Cargo.lock pins the exact versions.
 sha2 = { version = "0.10", default-features = false }
 hmac = { version = "0.12", default-features = false }
+# Lock of the command reply slots, shared by the network core and the charger core (design D4,
+# `queue`): no_std, no alloc, the standard crate that esp-hal and embassy builds already provide
+# an implementation for, a few hundred bytes of code. Its `std` feature is dev-only.
+critical-section = "1"
 # Constant-time compare of the PIN hash and session tokens; already pulled in by `digest`.
 subtle = { version = "2", default-features = false }
 
 [dev-dependencies]
 proptest = "1"
+# The std lock that the `critical_section` mutex of `queue::Slots` needs on the host.
+critical-section = { version = "1", features = ["std"] }
