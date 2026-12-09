@@ -29,7 +29,7 @@ Every connection SHALL be closed when request headers and body are not received 
 - **THEN** its session is closed within 2 s of the first blocked frame and its client slot is freed
 
 ### Requirement: Embedded UI assets carry security and cache headers
-Static UI assets SHALL be served from the firmware image, pre-compressed, with `Content-Encoding: gzip`. Every UI response SHALL carry `Content-Security-Policy: frame-ancestors 'none'`. The UI shell (`/`) SHALL be served with `Cache-Control: no-cache` and an `ETag` derived from its content, and SHALL answer 304 to a matching `If-None-Match`. Hashed assets SHALL carry a long `max-age`. UI routes SHALL apply the same Host check as the API.
+Static UI assets SHALL be served from the firmware image, pre-compressed, with `Content-Encoding: gzip`. Every UI response SHALL carry `Content-Security-Policy: frame-ancestors 'none'`. Every asset SHALL be served with `Cache-Control: no-cache` and an `ETag` derived from its content, and SHALL answer 304 to a matching `If-None-Match`. UI routes SHALL apply the same Host check as the API.
 
 #### Scenario: UI shell
 - **WHEN** a browser requests `/` under an allowed host name

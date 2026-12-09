@@ -40,11 +40,15 @@ The charging core SHALL publish a state snapshot at least every 500 ms and after
 - **THEN** the client receives a state with status `unknown` and stale measurements within 2500 ms of the last published snapshot
 
 ### Requirement: Local resume is held during a factory reset
-While a factory reset holds the command latch or the configuration is being erased, a resume from the controller's front button SHALL be refused like any other command source, and SHALL send no `$FE`.
+Once a factory reset has taken the command latch, and until the restart, a resume from the controller's front button SHALL be refused like any other command source and SHALL send no `$FE`. A press handled while the latch is being taken MAY still resume once; the reset's own mode Off SHALL then pause the charge.
 
 #### Scenario: Button press during a reset
-- **WHEN** a factory reset has taken the latch and the front button is pressed before the reset's mode Off is applied
+- **WHEN** a factory reset has taken the latch and the front button is pressed afterwards, before the reset's mode Off is applied
 - **THEN** no `$FE` is sent and the reset proceeds
+
+#### Scenario: Button press racing the latch
+- **WHEN** the front button press is handled while the latch is being taken
+- **THEN** at most one `$FE` is sent, and the reset's mode Off sends `$FS` before any erase
 
 ### Requirement: Supervision restarts a hung or crashed firmware
 The firmware SHALL restart itself after a panic, after the charging core has made no progress for 10 s, and after the network core has made no progress for 5 s. Storage operations, PIN hashing steps and test stalls of at most 8 s SHALL NOT trigger it.
@@ -57,12 +61,16 @@ The firmware SHALL restart itself after a panic, after the charging core has mad
 - **WHEN** any task panics
 - **THEN** the firmware restarts without a power cycle
 
-### Requirement: Restart waits for the storage operation in flight
-A restart requested through the API or by a completed factory reset SHALL wait for the flash operation in flight to finish, at most 2000 ms, and SHALL happen after the HTTP response has been written or its write timed out.
+### Requirement: Restart does not lose a stored Off
+A restart requested through the API or by a completed factory reset SHALL wait, at most 2000 ms, until no flash operation is in flight and no user-settings write is due, and SHALL happen after the HTTP response has been written or its write timed out.
 
 #### Scenario: Installer restart during a settings write
 - **WHEN** an installer requests a restart while a configuration record is being written
 - **THEN** the restart happens after that write completes, and the record reads back whole after the restart
+
+#### Scenario: Restart right after mode Off
+- **WHEN** a user sets mode Off and an installer requests a restart 100 ms later, with flash writes succeeding
+- **THEN** the unit restarts in mode Off
 
 ### Requirement: The running image is marked valid after a healthy start
 The firmware SHALL boot under the bootloader already on the unit and SHALL mark its own image valid once both cores have made progress, the configuration has loaded and the HTTP server listens, for 30 s. An image that never reaches that point SHALL NOT mark itself valid.

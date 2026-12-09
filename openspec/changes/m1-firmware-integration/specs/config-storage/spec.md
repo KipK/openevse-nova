@@ -36,11 +36,15 @@ On boot, if the `nvs` partition is fully erased, or every non-erased sector carr
 - **THEN** nothing is erased, the installer gate is closed, installer access reports recovery required, and no PIN claim is possible
 
 ### Requirement: Flash operations stall control for one operation at a time
-Each flash write or erase SHALL pause the control core for at most that one operation, and the firmware SHALL let the control loop complete at least one turn between two consecutive operations. A configuration operation that cannot start SHALL be reported failed with the old record intact.
+An operation is one flash write or erase call. Each operation SHALL pause the control core for at most that operation, SHALL never pause it while it holds a lock shared with the network core, and the firmware SHALL let the control loop complete at least one turn between two consecutive operations. A configuration operation that cannot start SHALL be reported failed with the old record intact.
 
 #### Scenario: Erase storm during a charge
 - **WHEN** configuration sector erases run once every 2 s for 10 minutes while the controller is polled
 - **THEN** the RAPI link never goes down, no heartbeat pulse is missed, and every frame lost to a pause is recovered by a retry
+
+#### Scenario: Flash churn with command traffic
+- **WHEN** flash operations run continuously for 10 minutes while clients send commands and installer changes
+- **THEN** the firmware neither hangs nor restarts, and every command is answered
 
 #### Scenario: Back-to-back writes
 - **WHEN** a factory reset issues its erases in sequence

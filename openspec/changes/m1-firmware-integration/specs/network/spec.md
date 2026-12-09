@@ -7,11 +7,15 @@ Defines how Nova joins the owner's network and how it can be reached for first s
 ## ADDED Requirements
 
 ### Requirement: Station uses the stored Wi-Fi settings
-Nova SHALL join the Wi-Fi network named in the stored `system` record with its stored passphrase, and SHALL retry after any disconnect with a backoff of at most 10 s between attempts. Changed Wi-Fi settings SHALL take effect at the next restart.
+Nova SHALL join the Wi-Fi network named in the stored `system` record with its stored passphrase, and SHALL retry after any disconnect with a backoff of at most 10 s between attempts, except while a client is associated to the provisioning access point, when it SHALL retry at most once per 60 s. Changed Wi-Fi settings SHALL take effect at the next restart.
 
 #### Scenario: Access point reboots
 - **WHEN** the owner's access point reboots while Nova is connected
 - **THEN** Nova reconnects once the access point is back, without a restart, and charging is unaffected meanwhile
+
+#### Scenario: Setup client on the provisioning access point
+- **WHEN** a client is associated to the provisioning access point and the stored network is still unreachable
+- **THEN** the station retries at most once per 60 s and the client stays associated
 
 ### Requirement: Provisioning access point starts when the station cannot
 Nova SHALL start a provisioning access point immediately when no SSID is stored, and after 60 s without a station connection otherwise, keeping the station retries running. The access point SHALL stop when the station connects.
@@ -21,15 +25,22 @@ Nova SHALL start a provisioning access point immediately when no SSID is stored,
 - **THEN** the provisioning access point comes up with the stored password, and stops once the station connects again
 
 ### Requirement: Provisioning access point is never open
-The access point SHALL use WPA2 with a per-unit password of at least 12 characters, drawn from the hardware random number generator after the radio has started, stored, and never derived from the MAC address, the device id or the hostname. The password SHALL be shown only on the console UART, never in the log ring or in any HTTP response.
-
-#### Scenario: Fresh unit
-- **WHEN** a unit with no stored SSID starts
-- **THEN** a WPA2 access point named after the hostname comes up within 10 s, and its password appears on the console
+The access point SHALL use WPA2 with a per-unit password of at least 12 characters from a secure random source, never derived from the MAC address, the device id or the hostname, and never shown in the log ring or in any HTTP response.
 
 #### Scenario: Password stays private
 - **WHEN** any HTTP route is read on a unit whose provisioning access point is up
 - **THEN** no response contains the access-point password
+
+### Requirement: The access-point password comes from provisioning or is drawn once
+The password SHALL come from the provisioning image written at USB flash time, generated and printed by the host tool. When none is stored, Nova SHALL draw one from the hardware random number generator after the radio has started, print it on the console UART and store it. If storing fails, the access point SHALL start with it anyway and a new one SHALL be drawn at the next boot.
+
+#### Scenario: Unit flashed with a provisioning image
+- **WHEN** a unit flashed with a provisioning image and no stored SSID starts
+- **THEN** a WPA2 access point named after the hostname comes up within 10 s with the password the tool printed
+
+#### Scenario: Blank storage
+- **WHEN** a unit with no stored password and no stored SSID starts
+- **THEN** a WPA2 access point comes up within 10 s with a newly drawn password, printed on the console and stored for the next boots
 
 ### Requirement: DHCP carries the hostname and the domain is followed
 The station SHALL send its hostname in DHCP option 12, SHALL request option 15, and SHALL hand the options of every DHCP acknowledgement to the API host check. The DHCP domain in force SHALL be replaced on every acknowledgement and cleared on lease expiry, lease loss or station disconnect. Without option 15 support the domain SHALL stay absent.
