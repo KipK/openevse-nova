@@ -1,27 +1,34 @@
 //! Workspace policy for the unsafe-code lint (change `m1-api-v1`, design D13, task 5.2).
 //!
 //! `InstallerGrant::new` is `unsafe` so that the compiler confines who can create an
-//! installer grant. These tests check that the confinement holds for the whole workspace:
+//! installer grant. These tests check that the confinement holds:
 //! - the `[lints]` tables: every member inherits the workspace `forbid`, except `rapi` and
 //!   `api`, which `deny` and otherwise copy the workspace table;
-//! - every `.rs` file of every member (`src/`, `tests/`, `examples/`, `benches/`, build
-//!   scripts, doc comments): the lint is named only in `deny`/`forbid` attributes, or in an
-//!   `allow` at one of the three D13 sites; any other level (`allow`, `expect`, `warn`, also
-//!   inside `cfg_attr` or a macro) and any other mention fail;
-//! - no Cargo config, CI workflow or build script lowers the lint;
-//! - nothing under `firmware/` names `InstallerGrant`;
+//! - every line of every `.rs` file of every member (code, comments, attributes, macros,
+//!   doc comments, in `src/`, `tests/`, `examples/`, `benches/` and build scripts) that names
+//!   the lint must be one of an exact allowlist of `(file, previous line, line, next line)`:
+//!   the three D13 `allow` sites, and one `doc(test(attr(..)))` line per member, because
+//!   Cargo `[lints]` do not reach doctests. **Any other mention of the lint name fails**,
+//!   including prose in a comment; the lists are compared with their multiplicity;
+//! - no Cargo config, CI workflow, build script or shell script lowers the lint;
+//! - no crate outside the workspace that depends on `rapi` or `api` (spikes, a future
+//!   `firmware/`) names `InstallerGrant`;
 //! - scenario "Grant created elsewhere": `unsafe { InstallerGrant::new(0) }` fails to build
 //!   in a rapi example, a rapi integration test and an `api` module outside `auth`.
 //!
-//! It lives in `rapi`, which defines the grant, and reads the whole workspace. The lint name
+//! It lives in `rapi`, which defines the grant, and reads the whole repository. The lint name
 //! is never spelled out in this file, so the scan covers it like any other.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 use toml_edit::{DocumentMut, Item, Value};
 
 const LINT: &str = concat!("unsafe", "_code");
+
+/// The line above each member's doctest attribute.
+const DOCTEST_COMMENT: &str = "// Cargo `[lints]` do not reach doctests (design D13).";
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -80,6 +87,15 @@ fn rel(root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// `rapi` and `api` deny the lint (they hold the allow sites); every other member forbids it.
+fn level(name: &str) -> &'static str {
+    if matches!(name, "rapi" | "api") {
+        "deny"
+    } else {
+        "forbid"
+    }
+}
+
 /// `(dotted key, value)` pairs of a TOML table, inline tables included, sorted.
 fn flatten(item: &Item) -> Vec<(String, String)> {
     fn walk(prefix: &str, item: &Item, out: &mut Vec<(String, String)>) {
@@ -135,7 +151,7 @@ fn lint_tables_forbid_everywhere_but_rapi_and_api() {
             doc.get("lints")
                 .unwrap_or_else(|| panic!("{name}: no [lints]")),
         );
-        if matches!(name.as_str(), "rapi" | "api") {
+        if level(&name) == "deny" {
             let deny = (lint_key(), "\"deny\"".to_owned());
             assert!(lints.contains(&deny), "{name}: {lints:?}");
             let rest: Vec<_> = lints
@@ -163,268 +179,344 @@ fn rapi_has_no_cargo_features() {
     assert!(doc.get("features").is_none());
 }
 
-/// Every attribute (`#[..]`, `#![..]`) in `text`: byte span and text without whitespace.
-fn attributes(text: &str) -> Vec<(usize, usize, String)> {
-    let b = text.as_bytes();
-    let skip_ws = |mut j: usize| {
-        while b.get(j).is_some_and(u8::is_ascii_whitespace) {
-            j += 1;
-        }
-        j
-    };
+/// `(file, previous line, line, next line)`, trimmed.
+type Mention = (String, String, String, String);
+
+fn mention(file: &str, prev: &str, line: &str, next: &str) -> Mention {
+    (file.into(), prev.into(), line.into(), next.into())
+}
+
+/// Every line of `text` that names the lint, case-insensitively.
+fn mentions(file: &str, text: &str) -> Vec<Mention> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
     let mut out = Vec::new();
-    for start in (0..b.len()).filter(|&i| b[i] == b'#') {
-        let mut j = skip_ws(start + 1);
-        if b.get(j) == Some(&b'!') {
-            j = skip_ws(j + 1);
+    for (i, line) in lines.iter().enumerate() {
+        if line.to_ascii_lowercase().contains(LINT) {
+            let prev = if i == 0 { "" } else { lines[i - 1] };
+            let next = lines.get(i + 1).copied().unwrap_or("");
+            out.push(mention(file, prev, line, next));
         }
-        if b.get(j) != Some(&b'[') {
-            continue;
-        }
-        let mut depth = 0usize;
-        let mut end = b.len();
-        for (k, &c) in b.iter().enumerate().skip(j) {
-            match c {
-                b'[' => depth += 1,
-                b']' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end = k + 1;
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        let attr = text[start..end].split_whitespace().collect::<String>();
-        out.push((start, end, attr));
     }
     out
 }
 
-/// The name of the call whose parentheses directly enclose byte `at` (`allow` in
-/// `cfg_attr(x,allow(<lint>))`).
-fn enclosing_call(attr: &str, at: usize) -> &str {
-    let b = attr.as_bytes();
-    let mut depth = 0usize;
-    for i in (0..at).rev() {
-        match b[i] {
-            b')' => depth += 1,
-            b'(' if depth == 0 => {
-                let name_start = attr[..i]
-                    .rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | ':' | '$')))
-                    .map_or(0, |p| p + 1);
-                return &attr[name_start..i];
-            }
-            b'(' => depth -= 1,
-            _ => {}
-        }
-    }
-    ""
-}
-
-/// The attribute lines around line `line` plus the item they apply to, joined by spaces.
-fn site(text: &str, line: usize) -> String {
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let mut first = line;
-    while first > 0 && lines[first - 1].starts_with("#[") {
-        first -= 1;
-    }
-    let mut last = line;
-    while lines.get(last).is_some_and(|l| l.starts_with("#[")) {
-        last += 1;
-    }
-    lines[first..=last.min(lines.len() - 1)].join(" ")
-}
-
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_string_lossy();
-        if path.is_dir() {
-            if !name.starts_with("target") {
-                rust_files(&path, out);
-            }
-        } else if name.ends_with(".rs") {
-            out.push(path);
-        }
+/// True when the mentions in `files` are exactly `allowed`, counting duplicates.
+fn conforms(files: &[(String, String)], allowed: &[Mention]) -> Result<(), String> {
+    let mut found: Vec<Mention> = files.iter().flat_map(|(f, t)| mentions(f, t)).collect();
+    let mut allowed = allowed.to_vec();
+    found.sort();
+    allowed.sort();
+    if found == allowed {
+        Ok(())
+    } else {
+        let extra: Vec<_> = found.iter().filter(|m| !allowed.contains(m)).collect();
+        let missing: Vec<_> = allowed.iter().filter(|m| !found.contains(m)).collect();
+        Err(format!(
+            "unexpected: {extra:#?}\nmissing: {missing:#?}\n(duplicates count too)"
+        ))
     }
 }
 
-/// Every lint attribute in the workspace that lowers the unsafe-code lint, as
-/// `(file, site)`, and every other mention of the lint as an error.
-fn lowering_sites(root: &Path) -> (Vec<(String, String)>, Vec<String>) {
-    let mut sites = Vec::new();
-    let mut errors = Vec::new();
-    for dir in members(root) {
-        let mut files = Vec::new();
-        rust_files(&dir, &mut files);
-        for file in files {
-            let name = rel(root, &file);
-            let text = fs::read_to_string(&file).unwrap();
-            let attrs = attributes(&text);
-            let lower = text.to_ascii_lowercase();
-            // Every mention must sit in a parsed attribute, so the scan classifies each one;
-            // comments, strings and odd syntax are refused.
-            let in_attrs: usize = attrs
-                .iter()
-                .map(|(start, end, _)| lower[*start..*end].matches(LINT).count())
-                .sum();
-            if lower.matches(LINT).count() != in_attrs {
-                errors.push(format!("{name}: {LINT} named outside a lint attribute"));
-            }
-            for (start, _, attr) in &attrs {
-                let attr = attr.to_ascii_lowercase();
-                for (at, _) in attr.match_indices(LINT) {
-                    if !matches!(enclosing_call(&attr, at), "deny" | "forbid") {
-                        let line = text[..*start].matches('\n').count();
-                        sites.push((name.clone(), site(&text, line)));
-                    }
+fn allow() -> String {
+    format!("{}[allow({LINT})]", '#')
+}
+
+/// The three D13 sites.
+fn d13_sites() -> Vec<Mention> {
+    vec![
+        mention(
+            "crates/api/src/auth.rs",
+            "/// and no grant. The idle timer is not refreshed.",
+            &allow(),
+            "pub fn grant(",
+        ),
+        mention(
+            "crates/rapi/src/installer.rs",
+            "/// that the unsafe-code lint confines the call sites (design D13).",
+            &allow(),
+            "pub unsafe fn new(expires_ms: u64) -> Self {",
+        ),
+        mention(
+            "crates/rapi/src/installer.rs",
+            &format!("{}[cfg(test)]", '#'),
+            &allow(),
+            "pub(crate) fn test_grant(expires_ms: u64) -> InstallerGrant {",
+        ),
+    ]
+}
+
+/// One doctest line per member, at its own level.
+fn doctest_line(root: &Path, dir: &Path) -> Mention {
+    let level = level(&package_name(dir));
+    mention(
+        &rel(root, &dir.join("src/lib.rs")),
+        DOCTEST_COMMENT,
+        &format!("{}![doc(test(attr({level}({LINT}))))]", '#'),
+        &format!("{}![no_std]", '#'),
+    )
+}
+
+/// Every `.rs` file under `dir`, except the crate's own `target/`.
+fn rust_files(dir: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, skip: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                if path != skip {
+                    walk(&path, skip, out);
                 }
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
             }
         }
     }
-    sites.sort();
-    (sites, errors)
-}
-
-fn allowed_sites() -> Vec<(String, String)> {
-    let allow = format!("{}[allow({LINT})]", '#');
-    let cfg_test = format!("{}[cfg(test)]", '#');
-    let mut v = vec![
-        (
-            "crates/api/src/auth.rs".to_owned(),
-            format!("{allow} pub fn grant("),
-        ),
-        (
-            "crates/rapi/src/installer.rs".to_owned(),
-            format!("{allow} pub unsafe fn new(expires_ms: u64) -> Self {{"),
-        ),
-        (
-            "crates/rapi/src/installer.rs".to_owned(),
-            format!(
-                "{cfg_test} {allow} pub(crate) fn test_grant(expires_ms: u64) -> InstallerGrant {{"
-            ),
-        ),
-    ];
-    v.sort();
-    v
+    let mut out = Vec::new();
+    walk(dir, &dir.join("target"), &mut out);
+    out
 }
 
 #[test]
-fn only_the_three_d13_sites_lower_the_lint() {
-    let (sites, errors) = lowering_sites(&root());
-    assert!(errors.is_empty(), "{errors:#?}");
-    assert_eq!(sites, allowed_sites());
-}
-
-/// Cargo `[lints]` do not reach doctests, so every crate root re-applies the level to them.
-#[test]
-fn doctests_get_the_crate_level() {
+fn only_allowlisted_lines_name_the_lint() {
     let root = root();
+    let mut files = Vec::new();
+    let mut allowed = d13_sites();
     for dir in members(&root) {
-        let name = package_name(&dir);
-        let level = if matches!(name.as_str(), "rapi" | "api") {
-            "deny"
-        } else {
-            "forbid"
-        };
-        let lib = fs::read_to_string(dir.join("src/lib.rs")).unwrap();
-        let wanted = format!("{}![doc(test(attr({level}({LINT}))))]", '#');
-        let found = attributes(&lib).iter().any(|(_, _, a)| *a == wanted);
-        assert!(found, "{name}: src/lib.rs lacks {wanted}");
-    }
-}
-
-fn files_with(dir: &Path, keep: &dyn Fn(&str) -> bool, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if path.is_dir() {
-            let skipped = name.starts_with('.')
-                || name.starts_with("target")
-                || matches!(name.as_str(), "spikes" | "node_modules");
-            if !skipped {
-                files_with(&path, keep, out);
-            }
-        } else if keep(&name) {
-            out.push(path);
+        allowed.push(doctest_line(&root, &dir));
+        for file in rust_files(&dir) {
+            files.push((rel(&root, &file), fs::read_to_string(&file).unwrap()));
         }
     }
+    if let Err(e) = conforms(&files, &allowed) {
+        panic!("{e}");
+    }
 }
 
-/// Cargo configs, CI workflows, build scripts and shell scripts never lower the lint (via
-/// `RUSTFLAGS`, `rustflags` or `--cap-lints`). Spikes are outside the host workspace.
+/// The scanner itself, on in-memory sources around the `auth.rs` site.
+#[test]
+fn scanner_refuses_every_other_mention() {
+    let file = "crates/api/src/auth.rs";
+    let site = format!(
+        "impl Sessions {{\n    /// and no grant. The idle timer is not refreshed.\n    {}\n    pub fn grant(\n",
+        allow()
+    );
+    let allowed = [d13_sites().remove(0)];
+    let check = |extra: &str| conforms(&[(file.into(), format!("{site}{extra}"))], &allowed);
+    assert_eq!(check(""), Ok(()));
+    let refused = [
+        format!("{}\nfn fourth() {{}}\n", allow()),
+        format!("{}[expect({LINT})]\nfn f() {{}}\n", '#'),
+        format!("{}[cfg_attr(test, allow({LINT}))]\nfn f() {{}}\n", '#'),
+        format!("{}[allow(/* deny( */ {LINT})]\nfn f() {{}}\n", '#'),
+        format!("{}[allow(\n    {LINT}\n)]\nfn f() {{}}\n", '#'),
+        format!("// {LINT} named in prose\n"),
+        format!(
+            "macro_rules! m {{ ($l:ident) => {{ {}[$l({LINT})] fn f() {{}} }} }}\n",
+            '#'
+        ),
+        // The same site twice: duplicates count.
+        site.clone(),
+        format!("{}![doc(test(attr(allow({LINT}))))]\n", '#'),
+    ];
+    for extra in refused {
+        assert!(check(&extra).is_err(), "accepted:\n{extra}");
+    }
+    // An upper-case spelling is a mention too.
+    let upper = format!("{}[allow({})]\n", '#', LINT.to_ascii_uppercase());
+    assert!(check(&upper).is_err());
+    // The test helper loses its `cfg(test)`.
+    let helper = d13_sites().remove(2);
+    let text = format!("\n{}\n{}\n", helper.2, helper.3);
+    let check = conforms(&[(helper.0.clone(), text)], &[helper]);
+    assert!(check.is_err());
+}
+
+/// Directories never walked: VCS data, virtual envs, other worktrees and Cargo target dirs
+/// (marked by `CACHEDIR.TAG`).
+fn skipped(dir: &Path) -> bool {
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    matches!(name.as_ref(), ".git" | ".venv" | "node_modules")
+        || dir.ends_with(".claude/worktrees")
+        || dir.join("CACHEDIR.TAG").is_file()
+}
+
+/// Every file under `dir` that `keep` selects, outside [`skipped`] directories.
+fn files_under(dir: &Path, keep: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+    fn walk(dir: &Path, keep: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                if !skipped(&path) {
+                    walk(&path, keep, out);
+                }
+            } else if keep(&path) {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, keep, &mut out);
+    out.sort();
+    out
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+/// Cargo configs, CI workflows, build scripts and shell scripts anywhere in the repository
+/// (spikes included) never name the lint or `--cap-lints`, so none lowers it through
+/// `RUSTFLAGS`, `rustflags` or a flag.
 #[test]
 fn no_config_or_script_lowers_the_lint() {
     let root = root();
-    let mut files = Vec::new();
-    let mut cargo_dirs = vec![root.join(".cargo"), root.join("crates/.cargo")];
-    for dir in members(&root) {
-        cargo_dirs.push(dir.join(".cargo"));
-        files.push(dir.join("build.rs"));
-    }
-    for dir in &cargo_dirs {
-        files_with(dir, &|n| n.starts_with("config"), &mut files);
-    }
-    files_with(
-        &root.join(".github/workflows"),
-        &|n| n.ends_with(".yml") || n.ends_with(".yaml"),
-        &mut files,
-    );
-    files_with(&root, &|n| n.ends_with(".sh"), &mut files);
-    let workflows = files
-        .iter()
-        .filter(|f| f.extension().is_some_and(|e| e == "yml"));
-    assert!(workflows.count() >= 1, "no CI workflow found");
+    let in_dir = |path: &Path, dir: &str| {
+        path.parent()
+            .is_some_and(|p| p.file_name().is_some_and(|n| n == dir))
+    };
+    let files = files_under(&root, &|path| {
+        let name = file_name(path);
+        (in_dir(path, ".cargo") && name.starts_with("config"))
+            || (in_dir(path, "workflows") && (name.ends_with(".yml") || name.ends_with(".yaml")))
+            || name == "build.rs"
+            || name.ends_with(".sh")
+    });
+    assert!(files.iter().any(|f| file_name(f) == "ci.yml"), "{files:?}");
     let dashed = LINT.replace('_', "-");
-    for file in files.iter().filter(|f| f.is_file()) {
+    for file in &files {
         let text = fs::read_to_string(file).unwrap().to_ascii_lowercase();
         for needle in [LINT, dashed.as_str(), "cap-lints"] {
-            assert!(!text.contains(needle), "{} sets {needle}", rel(&root, file));
+            assert!(
+                !text.contains(needle),
+                "{} names {needle}",
+                rel(&root, file)
+            );
         }
     }
 }
 
-/// `firmware/` needs `unsafe` for the HAL and is outside the host workspace lint policy.
+/// Whether a manifest depends on `rapi` or `api`, by key, `package` rename or path, in any
+/// dependency table (target-specific ones included).
+fn depends_on_rapi_or_api(doc: &DocumentMut) -> bool {
+    let ours = |name: &str| matches!(name, "rapi" | "api");
+    let mut tables: Vec<&Item> = Vec::new();
+    for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        tables.extend(doc.get(kind));
+        if let Some(targets) = doc.get("target").and_then(Item::as_table_like) {
+            tables.extend(targets.iter().filter_map(|(_, t)| t.get(kind)));
+        }
+    }
+    tables
+        .iter()
+        .filter_map(|t| t.as_table_like())
+        .flat_map(|t| t.iter())
+        .any(|(key, dep)| {
+            let package = dep.get("package").and_then(Item::as_str);
+            let path = dep.get("path").and_then(Item::as_str);
+            let path_name = path.and_then(|p| p.trim_end_matches('/').rsplit('/').next());
+            ours(key) || package.is_some_and(ours) || path_name.is_some_and(ours)
+        })
+}
+
 #[test]
-fn firmware_never_names_the_grant() {
+fn dependency_detection() {
+    let deps = |text: &str| depends_on_rapi_or_api(&text.parse().unwrap());
+    assert!(deps(
+        "[dependencies]\nrapi = { path = \"../../crates/rapi\" }"
+    ));
+    assert!(deps(
+        "[dependencies]\nlink = { package = \"rapi\", path = \"x\" }"
+    ));
+    assert!(deps("[dependencies]\nlink = { path = \"../crates/api/\" }"));
+    assert!(deps("[dependencies.rapi]\nworkspace = true"));
+    assert!(deps("[target.'cfg(unix)'.dev-dependencies]\napi = \"0.1\""));
+    assert!(!deps(
+        "[dependencies]\nheapless = \"0.8\"\napi-types = \"1\""
+    ));
+}
+
+/// Crates outside the host workspace may use `unsafe` (HAL, spikes): they are reviewed by
+/// hand, and must never name `InstallerGrant`. Each one found is scanned (at least one `.rs`
+/// file), and so is every file of `firmware/` when it exists, so the test cannot pass
+/// vacuously.
+#[test]
+fn crates_outside_the_workspace_never_name_the_grant() {
     let root = root();
-    let mut files = Vec::new();
-    files_with(&root.join("firmware"), &|_| true, &mut files);
-    for file in files {
-        let text = fs::read(&file).unwrap();
-        let named = text.windows(14).any(|w| w == b"InstallerGrant");
-        assert!(!named, "{} names InstallerGrant", rel(&root, &file));
+    let members = members(&root);
+    let manifests = files_under(&root, &|p| file_name(p) == "Cargo.toml");
+    let mut scanned = Vec::new();
+    for path in manifests {
+        let dir = path.parent().unwrap().to_path_buf();
+        let doc = manifest(&path);
+        if members.contains(&dir) || doc.get("package").is_none() || !depends_on_rapi_or_api(&doc) {
+            continue;
+        }
+        let files = files_under(&dir, &|p| p.extension().is_some_and(|e| e == "rs"));
+        assert!(
+            !files.is_empty(),
+            "{}: no .rs file scanned",
+            rel(&root, &dir)
+        );
+        scanned.push((rel(&root, &dir), files));
+    }
+    if root.join("firmware").is_dir() {
+        let files = files_under(&root.join("firmware"), &|_| true);
+        assert!(!files.is_empty(), "firmware/: nothing scanned");
+        scanned.push(("firmware".to_owned(), files));
+    }
+    for (dir, files) in &scanned {
+        for file in files {
+            let text = fs::read(file).unwrap();
+            let named = text.windows(14).any(|w| w == b"InstallerGrant");
+            assert!(!named, "{dir}: {} names InstallerGrant", rel(&root, file));
+        }
     }
 }
 
-fn copy_dir(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let path = entry.unwrap().path();
-        let dest = to.join(path.file_name().unwrap());
-        if path.is_dir() {
-            copy_dir(&path, &dest);
-        } else {
-            fs::copy(&path, &dest).unwrap();
+/// Copies `from` into `to`, except `from/target`.
+fn copy_crate(from: &Path, to: &Path) {
+    fn copy(from: &Path, to: &Path, skip: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let path = entry.unwrap().path();
+            let dest = to.join(path.file_name().unwrap());
+            if path.is_dir() {
+                if path != skip {
+                    copy(&path, &dest, skip);
+                }
+            } else {
+                fs::copy(&path, &dest).unwrap();
+            }
         }
+    }
+    copy(from, to, &from.join("target"));
+}
+
+/// Removes the per-run workspace copy, also when the test fails.
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
 /// Scenario "Grant created elsewhere": builds a copy of the workspace (manifests, lock,
-/// toolchain and every `src/`) with one probe per target kind, and expects each build to
-/// fail on the unsafe block alone. Uses its own target directory under
-/// `CARGO_TARGET_TMPDIR`, kept between runs.
+/// toolchain and every member) with one probe per target kind, and expects each build to
+/// fail on the unsafe block alone. The copy is per run; the probe target directory under
+/// `CARGO_TARGET_TMPDIR` is shared between runs (Cargo locks it).
 #[test]
 fn scenario_grant_created_elsewhere() {
     let root = root();
     let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("unsafe-policy");
-    let copy = base.join("workspace");
-    let _ = fs::remove_dir_all(&copy);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let copy = base.join(format!("ws-{}-{nanos}", std::process::id()));
+    let _cleanup = RemoveOnDrop(copy.clone());
     fs::create_dir_all(&copy).unwrap();
     for file in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
         if root.join(file).is_file() {
@@ -432,9 +524,7 @@ fn scenario_grant_created_elsewhere() {
         }
     }
     for dir in members(&root) {
-        let dest = copy.join(rel(&root, &dir));
-        copy_dir(&dir.join("src"), &dest.join("src"));
-        fs::copy(dir.join("Cargo.toml"), dest.join("Cargo.toml")).unwrap();
+        copy_crate(&dir, &copy.join(rel(&root, &dir)));
     }
 
     let probe = "fn probe() -> rapi::InstallerGrant { unsafe { rapi::InstallerGrant::new(0) } }\n";
@@ -461,7 +551,7 @@ fn scenario_grant_created_elsewhere() {
             .current_dir(&copy)
             .env("CARGO_TARGET_DIR", base.join("target"))
             .env("CARGO_TERM_COLOR", "never")
-            .args(["check", "--offline", "--locked", "--quiet"])
+            .args(["check", "--locked", "--quiet"])
             .args(target)
             .output()
             .unwrap();

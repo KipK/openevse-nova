@@ -3,6 +3,10 @@
 //! They persist to the controller EEPROM or restore its EEPROM maximum, so they must never
 //! run unauthenticated. Encoding one consumes an [`InstallerGrant`], which only the API auth
 //! module can create (the compiler enforces it: see the grant's docs).
+//!
+//! Only rapi encodes them. An encoded [`Frame`] is `Clone` and would outlive its grant, so
+//! the future `Link::submit_installer` takes the command and the grant and encodes at send
+//! time (design D13).
 
 use crate::frame::{frame_with, EncodeError, Frame, SeqId};
 use core::fmt::Write;
@@ -62,12 +66,24 @@ impl InstallerGrant {
     pub unsafe fn new(expires_ms: u64) -> Self {
         Self { expires_ms }
     }
+
+    /// The monotonic time (ms) from which the grant is refused.
+    pub fn expires_ms(&self) -> u64 {
+        self.expires_ms
+    }
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "first caller is Link::submit_installer (design D13)"
+    )
+)]
 impl InstallerCommand {
     /// Encodes `$<cmd> <args> :SS^XK\r`, consuming `grant`. An expired grant gives
-    /// [`EncodeError::GrantExpired`] and no frame.
-    pub fn encode(
+    /// [`EncodeError::GrantExpired`] and no frame. Crate-private: encode at send time only.
+    pub(crate) fn encode(
         self,
         seq: SeqId,
         grant: InstallerGrant,

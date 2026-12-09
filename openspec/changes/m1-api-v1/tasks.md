@@ -54,7 +54,7 @@ Agent routing: `architect` for 1.1 (contract artefact, no code); `senior-dev` fo
   - checks that no `.cargo/config*`, CI workflow or build script lowers `unsafe_code` through `RUSTFLAGS`/`rustflags`;
   - forbids naming `InstallerGrant` under `firmware/`.
   Add `compile_fail` checks that `unsafe { InstallerGrant::new(0) }` fails in a rapi example, a rapi integration test and an `api` module outside `auth`. Verify scenario "Grant created elsewhere", and that the test fails when a fourth site, an `expect(unsafe_code)` or a `cfg_attr(…, allow(unsafe_code))` is added [L1]
-- [ ] 5.3 Update the `rapi` Cargo comment, the AGENTS.md "installer-only commands" command row, and any `--features installer` use in scripts/CI; verify `grep -rn "features installer" .` (excluding `spikes/` lockfiles and `openspec/changes/archive`) returns nothing
+- [x] 5.3 Update the `rapi` Cargo comment, the AGENTS.md "installer-only commands" command row, and any `--features installer` use in scripts/CI; verify `grep -rn "features installer" . --exclude-dir=openspec --exclude-dir=worktrees --exclude-dir='target*' --exclude-dir=.git` returns nothing (`openspec/` keeps the history, including this task; `worktrees` are other checkouts)
 
 ## 6. WebSocket session logic (`api::ws`)
 

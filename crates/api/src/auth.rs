@@ -152,7 +152,6 @@ mod tests {
         use super::super::*;
         use crate::lockout::PinMatched;
         use crate::session::Token;
-        use rapi::{EncodeError, InstallerCommand, SeqId};
         use std::format;
         use std::vec::Vec;
 
@@ -160,22 +159,14 @@ mod tests {
             format!("Bearer {}", t.as_str()).into_bytes()
         }
 
-        fn encode_at(grant: InstallerGrant, now_ms: u64) -> Result<rapi::Frame, EncodeError> {
-            InstallerCommand::SetCurrentPersistent(16).encode(SeqId::FIRST, grant, now_ms)
-        }
-
         #[test]
         fn a_live_session_gets_a_grant_valid_for_10_s() {
             let mut s = Sessions::new();
             let h = bearer(&s.login(PinMatched::for_tests(), [1; 16], 0));
             let now = 5_000;
+            // rapi refuses a grant from its expiry on (its "Expired grant" unit test).
             let g = s.grant(Some(&h), now).unwrap();
-            assert!(encode_at(g, now + GRANT_TTL_MS - 1).is_ok());
-            let g = s.grant(Some(&h), now).unwrap();
-            assert_eq!(
-                encode_at(g, now + GRANT_TTL_MS),
-                Err(EncodeError::GrantExpired)
-            );
+            assert_eq!(g.expires_ms(), now + GRANT_TTL_MS);
         }
 
         #[test]

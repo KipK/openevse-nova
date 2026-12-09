@@ -9,9 +9,9 @@
 //! Link management (one command in flight, timeouts, resync, heartbeat, the controller
 //! snapshot and target reconciliation) is the stateful, sans-IO [`link`] module, built on
 //! these parts.
-#![no_std]
 // Cargo `[lints]` do not reach doctests (design D13).
 #![doc(test(attr(deny(unsafe_code))))]
+#![no_std]
 
 mod command;
 mod decode;

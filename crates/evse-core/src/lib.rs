@@ -7,9 +7,9 @@
 //! [`charger`] owns the RAPI link and maps its snapshot to [`constraints::Inputs`] and the
 //! resolution back to a link target (change `m1-charge-control`, design D1, which amends
 //! the earlier D1: only `charger` imports `rapi`).
-#![no_std]
 // Cargo `[lints]` do not reach doctests (design D13).
 #![doc(test(attr(forbid(unsafe_code))))]
+#![no_std]
 
 pub mod charger;
 pub mod constraints;
