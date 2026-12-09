@@ -282,5 +282,18 @@ Stays L3: classic ESP32 boot and every RAM figure, AP join with its password, wa
 - **Q2. OTA in M1.** Recommended: no OTA in this change; a separate change right after it adds installer-authenticated upload, Nova → upstream behind confirmation (§21.7 item 4), L2 scenario 13 and the QB import question, reusing D7 and D9. Alternative: fold it in here (+1 task group and a safety review of the upload path).
 - **Q3. TLS on the 4 MB board.** Recommended: accept now that TLS/OCPP will probably be 16 MB-only (D14 arithmetic), decide at M6 with measured sizes; no M1 action. Alternative: reserve ≈ 400 KB now by capping M1 + UI + MQTT at ≈ 1.07 MB (likely forces the UI onto the FS partition on 4 MB, the plan's fallback).
 
+### Owner answers (2026-12-09) — recorded, not yet applied to specs and tasks (task 0.3)
+- **Q1:** the AP password defaults to `openevse` and can be changed in the configuration. This replaces the random per-unit password. The `provisioning` record, D8, D10, the `nova-nvs` password generation and the related spec scenarios must be revised.
+- **QA:** a USB install is not required. A first install by OTA from an existing upstream firmware is a supported path.
+- **QB:** the upstream → Nova switch over Wi-Fi is accepted. Importing the upstream Wi-Fi settings is wanted if feasible, but not required. With a known default AP password, a unit that loses its Wi-Fi settings stays reachable.
+- **QC:** yes. The first bench run (2026-12-09) gave the following results:
+  - *16 MB board, chip v3.0, upstream OTA to `fw-nostd` with TLS.* The image is accepted and boots, then panics in `esp_rtos::start_second_core`. esp-hal returns `CoreAlreadyRunning` because the APP CPU is left clock-enabled and not stalled at app entry, presumably by the upstream bootloader. The upstream bootloader then rolls back to upstream, which is D8 (d) observed. `fw-std` with TLS boots from `app1`.
+  - *4 MB board, older chip (ROM "Jun 8 2016").* The upstream bootloader refuses the `fw-nostd` image with "Image requires chip rev". The cause is the esp-hal default `ESP_HAL_CONFIG_MIN_CHIP_REVISION` = 300 on esp32: the header reads min v3.0, while `fw-std` reads v0.0.
+  - *USB flash of the merged image at 0x0 (board to confirm).* The ROM reports `flash read err, 1000`; the cause is not diagnosed.
+  - The runtime decision (m0-foundations 6.2) now depends on support for chips older than v3 and on the APP CPU start fix.
+- **Q2:** OK, OTA goes in a separate change.
+- **Q3:** TLS must stay possible on 4 MB, as upstream does today. The measured app images with TLS are `fw-nostd` 1,317,584 B and `fw-std` 1,240,480 B, both under the 1.4 MB bar.
+- **Factory reset on a disabled controller:** accepted. A faulted controller is still refused.
+
 ## Open Questions
 - Whether esp-emu keeps flash contents across a `--control-tcp` reset, and whether its DHCP server sends option 15 (recorded by tasks 8.1 and 4.2 or 8.2; they change only where a check runs, L2 or L3).
