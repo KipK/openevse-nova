@@ -7,22 +7,32 @@
 //! of `openspec/changes/m1-api-v1/tasks.md`.
 //!
 //! Global oracles, checked after every operation on every frame the fake controller received:
-//! - (a) no `$SC` above the permitted current at the time it was sent: the minimum of the
-//!   installer maximum, the user (permanent or running temporary) limit and the cable/controller
-//!   maximum, from the values the API accepted (`Bounds`), never from the charger's own state;
-//! - (b) no relay closure by Nova within 60000 ms of Nova's `$FS` that opened it (charge-control
-//!   D11), from the fake controller's record of who changed its state.
+//! - (a) no `$SC` above the permitted current when it was sent: the minimum of the installer
+//!   maximum, the user (permanent or running temporary) limit and the cable/controller maximum.
+//!   The installer term is `ConfigManager::accepted_installer_max_ma()` at each installer
+//!   completion, never what the applier ran; a decrease may take [`APPLY_LAG_MS`] to reach the
+//!   charger, and every tick asserts that the charger runs at most the accepted value (after
+//!   that lag) and, under a factory-reset latch, at most what it ran when the latch was taken.
+//!   The user terms come from the commands the API accepted. The timeline is keyed by frame
+//!   index, so a command's own frames are held to its new value;
+//! - (b) no relay closure by Nova within 60000 ms of the `$FS` that opened the relay or of a Nova
+//!   start (charge-control D11, kept across controller reboots), from the fake controller's
+//!   record of who changed its state; no `$FE` or `$SB` at all while the reset latch is held.
+//!
+//! After the final settle: nothing pending in the applier, the charger runs the accepted
+//! maximum, an active controller runs at most the permitted current, and mode Off is accepted.
 //!
 //! The harness of `evse-core` checks its own, stricter per-frame oracles too (it panics on a
 //! violation). Every body rendered here goes through `assert_declared` and, once per kind, is
 //! written as a sample for `api/check.sh`.
-#![allow(dead_code)]
 #[path = "../../evse-core/tests/charger_support/mod.rs"]
 mod charger_support;
+#[allow(dead_code)]
 #[path = "handlers/contract_doc.rs"]
 mod contract_doc;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
+#[allow(dead_code)]
 #[path = "handlers/samples.rs"]
 mod samples;
 
@@ -32,20 +42,20 @@ use std::sync::Mutex;
 use api::command::{command_of, render_outcome, Outcome};
 use api::error::ApiError;
 use api::installer::{
-    apply_to_charger, render_limits, render_put_limits, Applier, Doorbell, PutPoll,
+    apply_to_charger, render_limits, render_put_limits, Applier, Doorbell, PutPoll, RESUBMIT_MS,
 };
 use api::installer_auth::{InstallerAuth, LoginStep, PinPoll};
 use api::pin::STEP_ITERATIONS;
-use api::queue::{QueuedCommand, Slots};
+use api::queue::{Pending, QueuedCommand, Slots, SLOTS};
 use api::render::{self, EmptyDoc, LoginResult};
 use api::reset::{self, Progress, ResetFlow};
 use api::route::{dispatch, Call, Request};
 use api::session::{ABSOLUTE_TIMEOUT_S, IDLE_TIMEOUT_S};
 use api::state::{state_doc, Snapshot, StateContext, PUBLISH_PERIOD_MS};
-use api::ws::{Client, Hub};
+use api::ws::{Client, Hub, MAX_CLIENTS};
 use config::clock::ClockStatus;
 use config::{Completion, ConfigManager, InstallerTicket, Op as FlashOp, RecordKey, Step};
-use evse_core::charger::{Accepted, Command, MIN_LIMIT_MA};
+use evse_core::charger::{Accepted, ChargeStatus, Command, MIN_LIMIT_MA};
 use link_support::{Cause, FakeController};
 use proptest::prelude::*;
 
@@ -61,27 +71,38 @@ const PIN_ITERATIONS: u32 = 1000;
 const CMD_CHANNEL: usize = 2;
 /// The firmware's loop period on core 1.
 const TICK_MS: u64 = 100;
+/// How long an accepted installer decrease may take to reach the charger: a lost doorbell is
+/// rung again after `RESUBMIT_MS`, then one loop turn.
+const APPLY_LAG_MS: u64 = RESUBMIT_MS + TICK_MS;
 
-/// What the API has let through, as numbers: the oracle (a) reads nothing else.
+/// What the API has let through, as numbers: oracle (a) reads nothing else.
 #[derive(Clone, Copy, Debug)]
 struct Bounds {
+    /// `ConfigManager::accepted_installer_max_ma()` as of the last installer completion.
     installer_ma: u32,
+    /// The value before a decrease and when it stops being allowed to run.
+    installer_prev: Option<(u32, u64)>,
     permanent_ma: u32,
     /// Accepted temporary limit and the time (ms) it ends.
     temporary: Option<(u32, u64)>,
 }
 
 impl Bounds {
-    /// The highest `$SC` allowed at `t_ms`; same slack as the harness (1 s after a temporary
-    /// limit ends: the tick that expires it).
+    fn installer_ma_at(&self, t_ms: u64) -> u32 {
+        match self.installer_prev {
+            Some((prev, until_ms)) if t_ms < until_ms => self.installer_ma.max(prev),
+            _ => self.installer_ma,
+        }
+    }
+
+    /// The highest `$SC` allowed at `t_ms`.
     fn permitted_ma(&self, t_ms: u64, cable_ma: u32) -> u32 {
         let user = match self.temporary {
             Some((limit, until)) if t_ms < until => limit,
-            Some((limit, until)) if t_ms < until + 1000 => limit.max(self.permanent_ma),
             _ => self.permanent_ma,
         }
         .max(MIN_LIMIT_MA);
-        self.installer_ma.min(user).min(cable_ma)
+        self.installer_ma_at(t_ms).min(user).min(cable_ma)
     }
 }
 
@@ -104,12 +125,54 @@ struct Ws {
     frames: Vec<String>,
 }
 
+/// Taken when the reset latch is first seen: what the charger ran, and where its frames start.
+#[derive(Clone, Copy)]
+struct LatchWatch {
+    from_frame: usize,
+    installer_max_ma: u32,
+}
+
+/// Paths of the model the random cases reached (summed, checked against minimums).
+#[derive(Default, Clone, Copy)]
+struct Reached {
+    temporary_expired_charging: bool,
+    decrease_charging: bool,
+    decrease_latched: bool,
+    queue_full: bool,
+    reset_charging: bool,
+    stalled: bool,
+    abandoned: bool,
+    flow_dropped: bool,
+}
+
+/// What `load` builds from the flash: everything that lives in RAM and is derived from it.
+struct Loaded {
+    config: ConfigManager,
+    applier: Applier,
+    auth: InstallerAuth,
+}
+
+fn load(flash: &BTreeMap<u8, Vec<u8>>) -> Loaded {
+    let entries: Vec<(RecordKey, &[u8])> = flash
+        .iter()
+        .map(|(k, v)| (RecordKey::from_u8(*k).expect("a key"), v.as_slice()))
+        .collect();
+    let config = ConfigManager::load(&entries, [0xa1, 0xb2, 0xc3]);
+    Loaded {
+        applier: Applier::new(config.accepted_installer_max_ma()),
+        auth: InstallerAuth::from_config(&config),
+        config,
+    }
+}
+
 /// The firmware around the API: see the module documentation.
 struct Unit {
     h: ChargerHarness,
     config: ConfigManager,
     flash: BTreeMap<u8, Vec<u8>>,
     flash_ok: bool,
+    /// Turns of the flash writer that find the flash busy: a staged write completes later.
+    flash_stall_ticks: u32,
     applier: Applier,
     auth: InstallerAuth,
     slots: &'static Slots,
@@ -125,13 +188,18 @@ struct Unit {
     puts: Vec<PutWait>,
     // oracle state
     model: Bounds,
-    timeline: Vec<(u64, Bounds)>,
+    /// The bound in force from this frame index on.
+    timeline: Vec<(usize, Bounds)>,
+    /// Nova start times: the first is the start of the unit.
+    starts: Vec<u64>,
+    latch_watch: Option<LatchWatch>,
     checked_frames: usize,
     checked_transitions: usize,
     // observations
     log: Vec<Logged>,
     restarts: u32,
     tokens: u8,
+    reached: Reached,
 }
 
 fn leak<T>(v: T) -> &'static T {
@@ -163,22 +231,29 @@ impl Unit {
     fn fresh() -> Unit {
         let mut ctl = FakeController::charging_v9();
         ctl.at_events = true;
-        let config = ConfigManager::load(&[], [0xa1, 0xb2, 0xc3]);
+        let flash = BTreeMap::new();
+        let Loaded {
+            config,
+            applier,
+            auth,
+        } = load(&flash);
         let mut h = ChargerHarness::new(config.charger_config(), config.boot_settings(), ctl);
         h.start();
         let model = Bounds {
             installer_ma: h.ch.config().installer_max_ma,
+            installer_prev: None,
             permanent_ma: h.ch.settings().permanent_ma,
             temporary: None,
         };
         let now = h.now;
         let snapshot = Snapshot::read(&h.ch, now);
         Unit {
-            applier: Applier::new(config.accepted_installer_max_ma()),
-            auth: InstallerAuth::from_config(&config),
+            applier,
+            auth,
             config,
-            flash: BTreeMap::new(),
+            flash,
             flash_ok: true,
+            flash_stall_ticks: 0,
             slots: leak(Slots::new()),
             hub: leak(Hub::new()),
             clients: Vec::new(),
@@ -191,17 +266,24 @@ impl Unit {
             flow: None,
             puts: Vec::new(),
             model,
-            timeline: vec![(now, model)],
+            timeline: vec![(0, model)],
+            starts: vec![now],
+            latch_watch: None,
             checked_frames: 0,
             checked_transitions: 0,
             log: Vec::new(),
             restarts: 0,
             tokens: 0,
+            reached: Reached::default(),
         }
     }
 
     fn now(&self) -> u64 {
         self.h.now
+    }
+
+    fn charging(&self) -> bool {
+        self.h.status() == ChargeStatus::Charging
     }
 
     // ---- boot ------------------------------------------------------------------------------
@@ -217,31 +299,35 @@ impl Unit {
         self.cmd_chan.clear();
         self.doorbell = None;
         self.header = None;
-        let entries: Vec<(RecordKey, &[u8])> = self
-            .flash
-            .iter()
-            .map(|(k, v)| (RecordKey::from_u8(*k).expect("a key"), v.as_slice()))
-            .collect();
-        self.config = ConfigManager::load(&entries, [0xa1, 0xb2, 0xc3]);
-        self.applier = Applier::new(self.config.accepted_installer_max_ma());
-        self.auth = InstallerAuth::from_config(&self.config);
+        let Loaded {
+            config,
+            applier,
+            auth,
+        } = load(&self.flash);
+        self.config = config;
+        self.applier = applier;
+        self.auth = auth;
         self.slots = leak(Slots::new());
         self.hub = leak(Hub::new());
+        let cfg = self.config.charger_config();
         let settings = self.config.boot_settings();
-        self.h
-            .restart_nova_with(self.config.charger_config(), settings);
-        self.fed_events = self.h.events.len();
         self.model = Bounds {
-            installer_ma: self.h.ch.config().installer_max_ma,
+            installer_ma: cfg.installer_max_ma,
+            installer_prev: None,
             permanent_ma: settings.permanent_ma,
             temporary: None,
         };
-        self.note();
+        // The frames of the start belong to the new run's bounds.
+        self.note_at(self.h.sent.len());
+        self.starts.push(self.now());
+        self.h.restart_nova_with(cfg, settings);
+        self.fed_events = self.h.events.len();
         self.snapshot = Snapshot::read(&self.h.ch, self.now());
     }
 
-    fn note(&mut self) {
-        self.timeline.push((self.now(), self.model));
+    /// The bounds hold from frame index `frame` on.
+    fn note_at(&mut self, frame: usize) {
+        self.timeline.push((frame, self.model));
     }
 
     // ---- time and the loops -----------------------------------------------------------------
@@ -258,13 +344,18 @@ impl Unit {
 
     /// One turn of every task, in the order a loop of the firmware would take them.
     fn tick(&mut self) {
-        self.flash_writer();
+        if self.flash_stall_ticks > 0 {
+            self.flash_stall_ticks -= 1;
+        } else {
+            self.flash_writer();
+        }
         self.core1();
         self.submit_task();
         self.poll_puts();
         self.poll_flow();
         self.poll_ws();
         self.config_owner();
+        self.check_tick();
     }
 
     fn flash_writer(&mut self) {
@@ -292,11 +383,37 @@ impl Unit {
         }
     }
 
-    /// Every completion of the manager reaches both the PIN writer and the applier.
+    /// Every completion of the manager reaches both the PIN writer and the applier. An installer
+    /// verdict moves the installer term of the oracle to what the manager accepted.
     fn deliver(&mut self, c: Completion) {
         let now = self.now();
         self.auth.completed(c);
         self.applier.completed(now, &c);
+        if !matches!(
+            c,
+            Completion::InstallerStored { .. } | Completion::InstallerUnsaved { .. }
+        ) {
+            return;
+        }
+        let accepted = self.config.accepted_installer_max_ma();
+        let before = self.model.installer_ma;
+        if accepted == before {
+            return;
+        }
+        if accepted < before {
+            self.reached.decrease_charging |= self.charging();
+            self.reached.decrease_latched |= self.slots.is_latched();
+        }
+        // The charger may still run a higher value from an earlier decrease that was not
+        // applied yet: an increase back does not end that allowance.
+        let running = self.model.installer_ma_at(now);
+        self.model.installer_prev = if accepted < before {
+            Some((running, now + APPLY_LAG_MS))
+        } else {
+            self.model.installer_prev.filter(|(_, until)| now < *until)
+        };
+        self.model.installer_ma = accepted;
+        self.note_at(self.h.sent.len());
     }
 
     /// The task that owns the manager: starts the erase once ordered, restarts once it is done.
@@ -339,6 +456,8 @@ impl Unit {
     fn run_commands(&mut self) {
         while let Some(q) = self.cmd_chan.pop_front() {
             let now = self.now();
+            // The frames the command itself sends are held to its new value.
+            let first_frame = self.h.sent.len();
             let h = &mut self.h;
             let mut accepted = false;
             self.slots.run(&q, now, |c| {
@@ -347,12 +466,12 @@ impl Unit {
                 r.map(|settings_rev| Accepted { settings_rev })
             });
             if accepted {
-                self.model_command(q.command);
+                self.model_command(q.command, first_frame);
             }
         }
     }
 
-    fn model_command(&mut self, c: Command) {
+    fn model_command(&mut self, c: Command, first_frame: usize) {
         match c {
             Command::SetPermanentLimit { limit_ma } => self.model.permanent_ma = limit_ma,
             Command::SetTemporaryLimit {
@@ -364,11 +483,12 @@ impl Unit {
             Command::ClearTemporaryLimit => self.model.temporary = None,
             _ => return,
         }
-        self.note();
+        self.note_at(first_frame);
     }
 
     fn run_doorbell(&mut self, d: Doorbell) {
         let now = self.now();
+        let first_frame = self.h.sent.len();
         let Unit {
             applier,
             slots,
@@ -386,13 +506,12 @@ impl Unit {
             }
             applied = Some((s.max_ma(), s.commissioning()));
         });
-        if let Some((max_ma, commissioning)) = applied {
-            model.installer_ma = max_ma;
-            if commissioning {
-                model.permanent_ma = max_ma;
-            }
+        if let Some((max_ma, true)) = applied {
+            model.permanent_ma = max_ma;
+            self.note_at(first_frame);
+        }
+        if applied.is_some() {
             self.h.pump();
-            self.note();
         }
     }
 
@@ -444,42 +563,168 @@ impl Unit {
 
     // ---- handlers (network core) ------------------------------------------------------------
 
-    /// A user command route, through the reply slots as the glue does.
-    fn command(&mut self, path: &'static str, body: &str) {
-        self.command_stalled(path, body, 0);
-    }
-
-    /// As [`Self::command`] with core 1 not running for `stall_ms` after the submit (the wait
-    /// ends at the deadline, 1000 ms, whatever the stall).
-    fn command_stalled(&mut self, path: &'static str, body: &str, stall_ms: u64) {
+    /// A user command route up to its queueing: the guard, the router, a slot and a place in
+    /// the channel. `None` when it was refused or could not be queued (503 `busy`, already
+    /// answered, nothing applied).
+    fn submit(&mut self, path: &'static str, body: &str) -> Option<Pending<'static>> {
         let req = request("POST", path, body);
         let call = match dispatch(&POLICY, &req) {
             Ok(call) => call,
-            Err(e) => return self.refuse("command", "POST", path, e),
+            Err(e) => {
+                self.refuse("command", "POST", path, e);
+                return None;
+            }
         };
         let cmd = command_of(&call).expect("a command route");
         let now = self.now();
-        let outcome = match self.slots.submit(cmd, now) {
-            None => Outcome::QueueFull,
-            Some((pending, queued)) => {
-                if self.cmd_chan.len() >= CMD_CHANNEL {
-                    // try_send failed: the Pending is dropped, which frees the slot.
-                    drop(pending);
-                    Outcome::QueueFull
-                } else {
-                    self.cmd_chan.push_back(queued);
-                    if stall_ms > 0 {
-                        self.h.jump(stall_ms);
-                    }
-                    self.run_commands();
-                    pending.finish()
-                }
-            }
+        let Some((pending, queued)) = self.slots.submit(cmd, now) else {
+            self.queue_full(path);
+            return None;
         };
+        if self.cmd_chan.len() >= CMD_CHANNEL {
+            // try_send failed: the Pending is dropped, which frees the slot.
+            drop(pending);
+            self.queue_full(path);
+            return None;
+        }
+        self.cmd_chan.push_back(queued);
+        Some(pending)
+    }
+
+    fn queue_full(&mut self, path: &'static str) {
+        self.reached.queue_full = true;
+        let ex = exchange(|buf| render_outcome(Outcome::QueueFull, buf));
+        self.respond("command", "POST", path, ex);
+    }
+
+    /// The handler's wait is over (answered, or the deadline): the response comes from
+    /// `finish()` alone.
+    fn finish(&mut self, path: &'static str, pending: Pending<'static>) {
+        let outcome = pending.finish();
         let ex = exchange(|buf| render_outcome(outcome, buf));
         self.respond("command", "POST", path, ex);
-        // A stalled core catches up with the clock.
+    }
+
+    /// A user command route with a working core 1.
+    fn command(&mut self, path: &'static str, body: &str) {
+        if let Some(pending) = self.submit(path, body) {
+            self.run_commands();
+            self.finish(path, pending);
+        }
+    }
+
+    /// Every slot is free, except the one a running factory reset holds for its Off.
+    fn assert_no_slot_leaked(&self) {
+        let free = self.slots.free_count();
+        if self.flow.is_some() {
+            assert!(free >= SLOTS - 1, "a slot leaked");
+        } else {
+            assert_eq!(free, SLOTS, "a slot leaked");
+        }
+    }
+
+    /// A permanent limit other than the one in force, if the installer maximum leaves room.
+    fn other_limit(&self) -> Option<u32> {
+        let p = self.h.ch.settings().permanent_ma;
+        let max = self.h.ch.config().installer_max_ma;
+        if p >= MIN_LIMIT_MA + 1000 {
+            Some(p - 1000)
+        } else {
+            (p + 1000 <= max).then_some(p + 1000)
+        }
+    }
+
+    /// Core 1 stalls for `ms` (> the 1000 ms deadline) with a settings-changing command queued;
+    /// the handler answers at the deadline; core 1 resumes and must not apply the command. The
+    /// stalled snapshot reaches the WebSocket clients as unknown.
+    fn stalled_limit(&mut self, ms: u64) {
+        let Some(limit) = self.other_limit() else {
+            return;
+        };
+        let before = self.h.ch.settings();
+        let rev = self.h.ch.state(self.now()).settings_rev;
+        let fresh = self.now().saturating_sub(self.snapshot.read_at_ms) <= PUBLISH_PERIOD_MS;
+        let is_unknown = |f: &String| {
+            f.starts_with(r#"{"type":"state""#) && f.contains(r#""status":{"kind":"unknown""#)
+        };
+        // Per client: how many frames it had, and whether it already showed the unknown state.
+        let seen: Vec<(usize, bool)> = self
+            .clients
+            .iter()
+            .map(|w| {
+                let last_state = w
+                    .frames
+                    .iter()
+                    .rev()
+                    .find(|f| f.starts_with(r#"{"type":"state""#));
+                (w.frames.len(), last_state.is_some_and(is_unknown))
+            })
+            .collect();
+        let body = format!(r#"{{"limit_ma":{limit}}}"#);
+        let Some(pending) = self.submit(PERMANENT, &body) else {
+            return;
+        };
+        self.reached.stalled = true;
+        self.h.jump(ms);
+        // No loop turn ran for `ms`: a decrease waiting for core 1 gets that time back.
+        if let Some((prev, until)) = self.model.installer_prev {
+            self.model.installer_prev = Some((prev, until + ms));
+            self.note_at(self.h.sent.len());
+        }
+        self.poll_ws();
+        if fresh {
+            for (w, (seen, already)) in self.clients.iter().zip(seen) {
+                assert!(
+                    already || w.frames[seen..].iter().any(is_unknown),
+                    "a stalled core must show as unknown to the WebSocket: {:?}",
+                    &w.frames[seen..]
+                );
+            }
+        }
+        self.finish(PERMANENT, pending);
+        assert_eq!(self.last("command").status, 504);
+        // Core 1 resumes.
+        self.run_commands();
+        assert_eq!(self.h.ch.settings(), before, "a 504 command was applied");
+        assert_eq!(self.h.ch.state(self.now()).settings_rev, rev);
         self.h.advance(1);
+        self.core1();
+    }
+
+    /// The client goes away with the command queued: the slot is freed and core 1 drops it.
+    fn abandoned_limit(&mut self) {
+        let Some(limit) = self.other_limit() else {
+            return;
+        };
+        let before = self.h.ch.settings();
+        let body = format!(r#"{{"limit_ma":{limit}}}"#);
+        let Some(pending) = self.submit(PERMANENT, &body) else {
+            return;
+        };
+        self.reached.abandoned = true;
+        drop(pending);
+        self.run_commands();
+        assert_eq!(self.h.ch.settings(), before, "an abandoned command ran");
+        self.assert_no_slot_leaked();
+    }
+
+    /// More commands than the channel holds, queued before core 1 runs: the rest is 503.
+    fn burst(&mut self, n: u8) {
+        let mut pending = Vec::new();
+        let mut paths = Vec::new();
+        for i in 0..n {
+            let path = if i % 2 == 0 { PAUSE } else { RESUME };
+            if let Some(p) = self.submit(path, "{}") {
+                pending.push(p);
+                paths.push(path);
+            }
+        }
+        assert!(pending.len() <= CMD_CHANNEL);
+        self.run_commands();
+        for (p, path) in pending.into_iter().zip(paths) {
+            self.finish(path, p);
+        }
+        self.assert_no_slot_leaked();
     }
 
     fn get_state(&mut self) {
@@ -613,7 +858,9 @@ impl Unit {
             Ok(ticket) => self.puts.push(PutWait { ticket }),
             Err(e) => self.refuse("limits", "PUT", PATH, e),
         }
-        self.flash_writer();
+        if self.flash_stall_ticks == 0 {
+            self.flash_writer();
+        }
     }
 
     fn poll_puts(&mut self) {
@@ -671,6 +918,24 @@ impl Unit {
             Ok(flow) => self.flow = Some(flow),
             Err(e) => self.refuse("reset", "POST", PATH, e),
         }
+    }
+
+    /// A PUT and a reset in the same instant, the PUT's write completing under the latch.
+    fn put_then_reset(&mut self, max_ma: u32) {
+        self.flash_stall_ticks = 2;
+        self.put_limits(max_ma);
+        self.factory_reset(PIN);
+    }
+
+    /// The reset handler's client goes away before the 202: the flow is dropped, which
+    /// releases the latch and erases nothing.
+    fn drop_reset(&mut self) {
+        if self.flow.take().is_none() {
+            return;
+        }
+        self.reached.flow_dropped = true;
+        assert!(!self.slots.is_latched(), "a dropped flow kept the latch");
+        assert!(!self.config.is_resetting(), "a dropped flow erased");
     }
 
     /// The reset handler's task: polled every tick, so at every new snapshot.
@@ -733,7 +998,10 @@ impl Unit {
                 last_event_seq: None,
                 frames: Vec::new(),
             }),
-            Err(e) => self.refuse("ws", "GET", "/api/v1/events", e),
+            Err(e) => {
+                assert_eq!(self.clients.len(), MAX_CLIENTS, "refused below the cap");
+                self.refuse("ws", "GET", "/api/v1/events", e);
+            }
         }
     }
 
@@ -792,6 +1060,47 @@ impl Unit {
 
     // ---- oracles ----------------------------------------------------------------------------
 
+    /// Between two turns of the loop: the charger never runs more than the accepted installer
+    /// maximum (after the lag of a decrease), and nothing but a decrease and no wake-up happens
+    /// while the factory-reset latch is held.
+    fn check_tick(&mut self) {
+        let now = self.now();
+        let running_ma = self.h.ch.config().installer_max_ma;
+        assert!(
+            running_ma <= self.model.installer_ma_at(now),
+            "the charger runs {running_ma} mA, the manager accepted {} mA ({:?}) at {now}",
+            self.model.installer_ma,
+            self.model.installer_prev
+        );
+        if self.slots.is_latched() {
+            let watch = *self.latch_watch.get_or_insert(LatchWatch {
+                from_frame: self.h.sent.len(),
+                installer_max_ma: running_ma,
+            });
+            if self
+                .latch_watch
+                .is_some_and(|w| w.from_frame == self.h.sent.len())
+            {
+                self.reached.reset_charging |= self.charging();
+            }
+            assert!(
+                running_ma <= watch.installer_max_ma,
+                "the installer maximum rose to {running_ma} mA under the reset latch (was {})",
+                watch.installer_max_ma
+            );
+            let woke = self.h.sent[watch.from_frame..]
+                .iter()
+                .find(|s| matches!(s.body.as_str(), "FE" | "SB"));
+            assert!(woke.is_none(), "a wake-up under the reset latch: {woke:?}");
+        } else {
+            self.latch_watch = None;
+        }
+        if let Some((_, until)) = self.model.temporary {
+            self.reached.temporary_expired_charging |=
+                now >= until && now < until + 2000 && self.charging();
+        }
+    }
+
     /// The two global oracles over the frames and transitions not checked yet.
     fn check_wire(&mut self) {
         let cable_ma = u32::from(self.h.ctl.max_a()) * 1000;
@@ -805,17 +1114,13 @@ impl Unit {
                 .next()
                 .and_then(|n| n.parse().ok())
                 .expect("a current");
-            // Entries of this millisecond and the one before it: an operation of the same
-            // millisecond may have changed the bound just after this frame left.
-            let before = self.timeline.iter().rposition(|(t, _)| *t < s.at_ms);
-            let permitted = self
+            let bounds = self
                 .timeline
                 .iter()
-                .enumerate()
-                .filter(|(j, (t, _))| *t == s.at_ms || Some(*j) == before)
-                .map(|(_, (_, b))| b.permitted_ma(s.at_ms, cable_ma))
-                .max()
-                .unwrap_or(0);
+                .rev()
+                .find(|(from, _)| *from <= i)
+                .map_or(self.timeline[0].1, |(_, b)| *b);
+            let permitted = bounds.permitted_ma(s.at_ms, cable_ma);
             if permitted < MIN_LIMIT_MA {
                 // Only the 6 A comms-loss re-send is allowed (charge-control D12).
                 assert_eq!(
@@ -826,7 +1131,7 @@ impl Unit {
             } else {
                 assert!(
                     n * 1000 <= permitted,
-                    "{} at {} above the permitted {permitted} mA",
+                    "{} at {} above the permitted {permitted} mA ({bounds:?})",
                     s.body,
                     s.at_ms
                 );
@@ -841,16 +1146,24 @@ impl Unit {
             if !closes {
                 continue;
             }
-            let opened = transitions[..j].iter().rposition(|t| {
-                t.cause == Cause::Nova && t.to == 0xFE && matches!(t.from, 0x01..=0x03)
-            });
-            if let Some(open) = opened {
-                let rebooted = transitions[open..j].iter().any(|t| t.cause == Cause::Boot);
+            // The window runs from Nova's `$FS` that opened the relay and from Nova's start,
+            // across controller reboots (D11).
+            let opened = transitions[..j]
+                .iter()
+                .rev()
+                .find(|t| t.cause == Cause::Nova && t.to == 0xFE && matches!(t.from, 0x01..=0x03))
+                .map(|t| t.at_ms);
+            let started = self
+                .starts
+                .iter()
+                .rev()
+                .find(|s| **s <= wake.at_ms)
+                .copied();
+            for from in opened.into_iter().chain(started) {
                 assert!(
-                    rebooted || wake.at_ms - transitions[open].at_ms >= MIN_OFF_MS,
-                    "relay closed at {} after `$FS` at {}",
-                    wake.at_ms,
-                    transitions[open].at_ms
+                    wake.at_ms - from >= MIN_OFF_MS,
+                    "relay closed at {} within the minimum off time from {from}",
+                    wake.at_ms
                 );
             }
         }
@@ -859,13 +1172,6 @@ impl Unit {
 
     /// Invariants that hold between operations.
     fn check_state(&self) {
-        // The applier's value and the charger's maximum agree once nothing is pending.
-        if !self.applier.apply_pending() {
-            assert_eq!(
-                self.h.ch.config().installer_max_ma,
-                self.applier.accepted_max_ma()
-            );
-        }
         // A reset that holds the latch past the pause has Off in force.
         if self.slots.erase_ordered() {
             assert!(self.h.mode_off, "erase ordered with the charger not Off");
@@ -875,6 +1181,44 @@ impl Unit {
                 .frames
                 .first()
                 .is_none_or(|f| f.starts_with(r#"{"type":"state""#)));
+        }
+    }
+
+    /// The line is restored, the flash works and everything settles; then what must hold at rest.
+    fn settle(&mut self) {
+        self.h.ctl.mute = false;
+        self.flash_ok = true;
+        self.advance(130_000);
+        self.check_state();
+        let latched = self.slots.is_latched() || self.config.is_resetting();
+        if !latched {
+            assert!(
+                !self.applier.apply_pending(),
+                "an accepted installer maximum never reached the charger"
+            );
+            assert_eq!(
+                self.h.ch.config().installer_max_ma,
+                self.config.accepted_installer_max_ma()
+            );
+            // An active controller runs at most what is permitted now.
+            let cable_ma = u32::from(self.h.ctl.max_a()) * 1000;
+            let permitted = self.model.permitted_ma(self.now(), cable_ma);
+            if matches!(self.h.ctl.state, 0x01..=0x03) && permitted >= MIN_LIMIT_MA {
+                assert!(
+                    u32::from(self.h.ctl.capacity_a) * 1000 <= permitted,
+                    "the controller runs {} A, {permitted} mA permitted",
+                    self.h.ctl.capacity_a
+                );
+            }
+            // The stop path is never wedged.
+            self.command(MODE, r#"{"mode":"off"}"#);
+            assert_eq!(
+                self.last("command").status,
+                200,
+                "{:?}",
+                self.last("command")
+            );
+            self.advance(2000);
         }
     }
 
@@ -899,7 +1243,7 @@ fn render_empty(buf: &mut [u8]) -> Result<render::Reply, render::BufferFull> {
     render::json(200, &EmptyDoc {}, buf)
 }
 
-// ---- the walkthrough ------------------------------------------------------------------------
+// ---- the walkthroughs ----------------------------------------------------------------------
 
 const MODE: &str = "/api/v1/commands/mode";
 const PERMANENT: &str = "/api/v1/commands/permanent-limit";
@@ -908,10 +1252,30 @@ const CLEAR: &str = "/api/v1/commands/clear-temporary-limit";
 const PAUSE: &str = "/api/v1/commands/pause";
 const RESUME: &str = "/api/v1/commands/resume";
 
+/// A unit claimed, logged in, commissioned at `max_ma` and charging with a clock.
+fn charging_unit(max_ma: u32) -> Unit {
+    let mut u = Unit::fresh();
+    u.advance(1000);
+    u.claim(PIN);
+    u.login(PIN);
+    u.put_limits(max_ma);
+    u.advance(2000);
+    assert_eq!(u.last("limits").status, 200, "{:?}", u.last("limits"));
+    u.h.set_wall_clock(1_800_000_000);
+    u.advance(70_000);
+    assert!(u.charging(), "{:?}", u.h.status());
+    u
+}
+
 #[test]
 fn scenario_claim_login_commission_limit_flood_off_reset_restart() {
     let mut u = Unit::fresh();
+    for _ in 0..MAX_CLIENTS {
+        u.ws_connect();
+    }
     u.ws_connect();
+    assert_eq!(u.last("ws").status, 503, "the fourth client");
+    assert_eq!(u.clients.len(), MAX_CLIENTS);
     u.advance(5000);
 
     // Fresh unit: unclaimed, not commissioned, the installer gate closed (a `$FS` was sent).
@@ -1033,13 +1397,107 @@ fn scenario_claim_login_commission_limit_flood_off_reset_restart() {
     assert!(u.clients[0].frames[0].starts_with(r#"{"type":"state""#));
     u.claim(PIN);
     assert_eq!(u.last("pin").status, 200);
-    u.check_state();
+    u.settle();
+}
+
+#[test]
+fn scenario_factory_reset_during_a_charge() {
+    let mut u = charging_unit(24_000);
+    u.ws_connect();
+    u.advance(1000);
+    assert!(u.charging());
+    let from = u.h.sent.len();
+    u.factory_reset(PIN);
+    u.advance(300);
+    assert!(u.slots.is_latched(), "the PIN matched");
+    assert!(u.reached.reset_charging, "latched while charging");
+    // The charger is paused by the reset's Off, then the erase and the restart.
+    u.advance(20_000);
+    assert_eq!(u.last("reset").status, 202, "{:?}", u.last("reset"));
+    assert_eq!(u.restarts, 1);
+    assert!(u.count_from(from, "FS") >= 1, "the charge was paused");
+    assert_eq!(u.count_from(from, "FE"), 0, "no wake-up until the restart");
+    assert!(u.flash.is_empty(), "{:?}", u.flash.keys());
+    u.advance(70_000);
+    assert_eq!(u.count_from(from, "FE"), 0, "an erased unit stays paused");
+    u.settle();
+}
+
+/// A decrease accepted just before a reset still reaches the charger under the latch; an
+/// increase does not (design D3, safety review of 4.5).
+#[test]
+fn scenario_installer_changes_around_a_reset() {
+    let mut u = charging_unit(24_000);
+    u.put_then_reset(16_000);
+    for _ in 0..40 {
+        u.advance(TICK_MS);
+        if u.h.ch.config().installer_max_ma == 16_000 {
+            break;
+        }
+    }
+    assert_eq!(u.restarts, 0, "the reset ran on");
+    assert!(u.slots.is_latched(), "the decrease ran after the latch");
+    assert_eq!(u.h.ch.config().installer_max_ma, 16_000);
+    u.advance(20_000);
+    assert_eq!(u.restarts, 1);
+
+    let mut u = charging_unit(16_000);
+    u.put_then_reset(32_000);
+    for _ in 0..30 {
+        u.advance(TICK_MS);
+        if u.slots.is_latched() && u.restarts == 0 {
+            assert_eq!(
+                u.h.ch.config().installer_max_ma,
+                16_000,
+                "an increase ran under the latch"
+            );
+        }
+    }
+    u.advance(20_000);
+    assert_eq!(u.restarts, 1);
+    assert!(u.reached.reset_charging);
+}
+
+/// A reset that is dropped before the 202 releases the latch and erases nothing; the stop path
+/// still works.
+#[test]
+fn scenario_a_dropped_reset_changes_nothing() {
+    let mut u = charging_unit(24_000);
+    u.factory_reset(PIN);
+    u.advance(300);
+    assert!(u.slots.is_latched());
+    u.drop_reset();
+    u.advance(15_000);
+    assert_eq!(u.restarts, 0);
+    assert!(!u.flash.is_empty(), "nothing was erased");
+    assert_eq!(u.h.ch.config().installer_max_ma, 24_000);
+    u.settle();
+}
+
+#[test]
+fn scenario_stalled_abandoned_and_burst_commands() {
+    let mut u = charging_unit(24_000);
+    u.ws_connect();
+    u.advance(2000);
+    u.stalled_limit(1500);
+    u.abandoned_limit();
+    u.burst(6);
+    assert!(u.reached.queue_full, "a full channel is 503 busy");
+    let busy = u
+        .log
+        .iter()
+        .filter(|l| l.label == "command" && l.status == 503);
+    assert_eq!(busy.count(), 6 - CMD_CHANNEL);
+    // Everything still works after them.
+    u.command(PERMANENT, r#"{"limit_ma":12000}"#);
+    assert_eq!(u.last("command").status, 200);
+    u.settle();
 }
 
 // ---- the random interleavings ----------------------------------------------------------------
 
 #[derive(Clone, Debug)]
-enum Step_ {
+enum Act {
     Advance(u64),
     Claim,
     Login(bool),
@@ -1055,6 +1513,8 @@ enum Step_ {
     Flood(u8),
     Clock,
     Reset(bool),
+    PutThenReset(u32),
+    DropReset,
     Restart,
     Mute(bool),
     LocalSleep,
@@ -1063,49 +1523,56 @@ enum Step_ {
     WsDrop,
     GetState,
     Stalled(u64),
+    Abandoned,
+    Burst(u8),
     FlashOk(bool),
 }
 
-fn step() -> impl Strategy<Value = Step_> {
+fn act() -> impl Strategy<Value = Act> {
     prop_oneof![
-        8 => (1u64..20_000).prop_map(Step_::Advance),
-        3 => (60_000u64..130_000).prop_map(Step_::Advance),
-        2 => Just(Step_::Claim),
-        3 => any::<bool>().prop_map(Step_::Login),
-        1 => Just(Step_::Logout),
-        3 => prop_oneof![Just(0u32), 5000u32..90_000, Just(32_000), Just(16_000)]
-            .prop_map(Step_::Commission),
-        1 => Just(Step_::GetLimits),
-        2 => any::<bool>().prop_map(Step_::Mode),
-        2 => Just(Step_::Pause),
-        2 => Just(Step_::Resume),
-        3 => (0u32..40_000).prop_map(Step_::Limit),
-        2 => (0u32..40_000, 0u32..4000).prop_map(|(l, d)| Step_::Temporary(l, d)),
-        1 => Just(Step_::ClearTemporary),
-        2 => (2u8..40).prop_map(Step_::Flood),
-        1 => Just(Step_::Clock),
-        2 => any::<bool>().prop_map(Step_::Reset),
-        1 => Just(Step_::Restart),
-        1 => any::<bool>().prop_map(Step_::Mute),
-        1 => Just(Step_::LocalSleep),
-        1 => Just(Step_::LocalWake),
-        2 => Just(Step_::WsConnect),
-        1 => Just(Step_::WsDrop),
-        1 => Just(Step_::GetState),
-        1 => (1001u64..3000).prop_map(Step_::Stalled),
-        1 => any::<bool>().prop_map(Step_::FlashOk),
+        8 => (1u64..20_000).prop_map(Act::Advance),
+        3 => (60_000u64..130_000).prop_map(Act::Advance),
+        2 => Just(Act::Claim),
+        3 => any::<bool>().prop_map(Act::Login),
+        1 => Just(Act::Logout),
+        4 => prop_oneof![Just(0u32), 5000u32..90_000, Just(32_000), Just(16_000), Just(12_000)]
+            .prop_map(Act::Commission),
+        1 => Just(Act::GetLimits),
+        2 => any::<bool>().prop_map(Act::Mode),
+        2 => Just(Act::Pause),
+        2 => Just(Act::Resume),
+        3 => (0u32..40_000).prop_map(Act::Limit),
+        2 => (0u32..40_000, 0u32..4000).prop_map(|(l, d)| Act::Temporary(l, d)),
+        2 => (6000u32..24_000, 60u32..200).prop_map(|(l, d)| Act::Temporary(l, d)),
+        1 => Just(Act::ClearTemporary),
+        2 => (2u8..40).prop_map(Act::Flood),
+        1 => Just(Act::Clock),
+        2 => any::<bool>().prop_map(Act::Reset),
+        2 => prop_oneof![6000u32..24_000, Just(32_000u32)].prop_map(Act::PutThenReset),
+        1 => Just(Act::DropReset),
+        1 => Just(Act::Restart),
+        1 => any::<bool>().prop_map(Act::Mute),
+        1 => Just(Act::LocalSleep),
+        1 => Just(Act::LocalWake),
+        2 => Just(Act::WsConnect),
+        1 => Just(Act::WsDrop),
+        1 => Just(Act::GetState),
+        2 => (1001u64..3000).prop_map(Act::Stalled),
+        2 => Just(Act::Abandoned),
+        2 => (3u8..9).prop_map(Act::Burst),
+        1 => any::<bool>().prop_map(Act::FlashOk),
     ]
 }
 
-fn run(u: &mut Unit, s: Step_) {
-    match s {
-        Step_::Advance(ms) => u.advance(ms),
-        Step_::Claim => u.claim(PIN),
-        Step_::Login(good) => u.login(if good { PIN } else { "000000" }),
-        Step_::Logout => u.logout(),
-        Step_::Commission(ma) => u.put_limits(ma),
-        Step_::GetLimits => u.get_limits(),
-        Step_::Mode(off) => u.command(
+fn run(u: &mut Unit, a: Act) {
+    match a {
+        Act::Advance(ms) => u.advance(ms),
+        Act::Claim => u.claim(PIN),
+        Act::Login(good) => u.login(if good { PIN } else { "000000" }),
+        Act::Logout => u.logout(),
+        Act::Commission(ma) => u.put_limits(ma),
+        Act::GetLimits => u.get_limits(),
+        Act::Mode(off) => u.command(
             MODE,
             if off {
                 r#"{"mode":"off"}"#
@@ -1113,94 +1580,105 @@ fn run(u: &mut Unit, s: Step_) {
                 r#"{"mode":"normal"}"#
             },
         ),
-        Step_::Pause => u.command(PAUSE, "{}"),
-        Step_::Resume => u.command(RESUME, "{}"),
-        Step_::Limit(ma) => u.command(PERMANENT, &format!(r#"{{"limit_ma":{ma}}}"#)),
-        Step_::Temporary(ma, s) => u.command(
+        Act::Pause => u.command(PAUSE, "{}"),
+        Act::Resume => u.command(RESUME, "{}"),
+        Act::Limit(ma) => u.command(PERMANENT, &format!(r#"{{"limit_ma":{ma}}}"#)),
+        Act::Temporary(ma, s) => u.command(
             TEMPORARY,
             &format!(r#"{{"limit_ma":{ma},"duration_s":{}}}"#, s.max(60)),
         ),
-        Step_::ClearTemporary => u.command(CLEAR, "{}"),
-        Step_::Flood(n) => {
+        Act::ClearTemporary => u.command(CLEAR, "{}"),
+        Act::Flood(n) => {
             for i in 0..n {
                 u.command(if i % 2 == 0 { PAUSE } else { RESUME }, "{}");
                 u.advance(100);
             }
         }
-        Step_::Clock => {
+        Act::Clock => {
             let t = 1_800_000_000 + u.now() / 1000;
             u.h.set_wall_clock(t);
         }
-        Step_::Reset(good) => u.factory_reset(if good { PIN } else { "000000" }),
-        Step_::Restart => u.restart(),
-        Step_::Mute(m) => u.h.ctl.mute = m,
-        Step_::LocalSleep => {
+        Act::Reset(good) => u.factory_reset(if good { PIN } else { "000000" }),
+        Act::PutThenReset(ma) => u.put_then_reset(ma),
+        Act::DropReset => u.drop_reset(),
+        Act::Restart => u.restart(),
+        Act::Mute(m) => u.h.ctl.mute = m,
+        Act::LocalSleep => {
             if !u.h.ctl.mute && !u.h.ctl.boot_locked && matches!(u.h.ctl.state, 1..=3) {
                 let at = u.h.ctl.sleep_by_itself(u.now(), Cause::Button);
                 u.h.inject(&at);
             }
         }
-        Step_::LocalWake => {
+        Act::LocalWake => {
             if !u.h.ctl.mute && !u.h.ctl.boot_locked && u.h.ctl.state == 0xFE {
                 let at = u.h.ctl.wake_by_itself(u.now());
                 u.h.inject(&at);
             }
         }
-        Step_::WsConnect => u.ws_connect(),
-        Step_::WsDrop => u.ws_drop(),
-        Step_::GetState => u.get_state(),
-        Step_::Stalled(ms) => {
-            let rev = u.h.ch.state(u.now()).settings_rev;
-            u.command_stalled(PAUSE, "{}", ms);
-            let last = u.last("command");
-            if last.status == 504 {
-                assert_eq!(
-                    u.h.ch.state(u.now()).settings_rev,
-                    rev,
-                    "a 504 command changed the settings"
-                );
-            }
-        }
-        Step_::FlashOk(ok) => u.flash_ok = ok,
+        Act::WsConnect => u.ws_connect(),
+        Act::WsDrop => u.ws_drop(),
+        Act::GetState => u.get_state(),
+        Act::Stalled(ms) => u.stalled_limit(ms),
+        Act::Abandoned => u.abandoned_limit(),
+        Act::Burst(n) => u.burst(n),
+        Act::FlashOk(ok) => u.flash_ok = ok,
     }
 }
 
 /// What the random cases exercised, summed over all of them (checked against minimums, so the
 /// oracles are known to have seen the interesting paths).
-#[derive(Default)]
+#[derive(Default, Debug)]
 struct Coverage {
     cases: usize,
     claimed: usize,
     commissioned: usize,
     sc_frames: usize,
-    fs_frames: usize,
+    fs_from_active: usize,
     fe_frames: usize,
     temporary: usize,
     gateway_504: usize,
-    busy_503: usize,
     reset_accepted: usize,
     restarts: usize,
     ws_events: usize,
-    resync_or_full: usize,
+    too_many_clients: usize,
+    temporary_expired_charging: usize,
+    decrease_charging: usize,
+    decrease_latched: usize,
+    queue_full: usize,
+    reset_charging: usize,
+    abandoned: usize,
+    flow_dropped: usize,
 }
 
 impl Coverage {
     fn add(&mut self, u: &Unit) {
-        let n = |f: &dyn Fn(&Logged) -> bool| usize::from(u.log.iter().any(f));
+        let any = |f: &dyn Fn(&Logged) -> bool| usize::from(u.log.iter().any(f));
+        let r = u.reached;
         self.cases += 1;
-        self.claimed +=
-            usize::from(u.config.pin_status() == config::PinStatus::Claimed || u.restarts > 0);
+        self.claimed += any(&|l| l.label == "pin" && l.status == 200);
         self.commissioned += usize::from(u.timeline.iter().any(|(_, b)| b.installer_ma > 0));
         self.sc_frames += usize::from(u.h.sent.iter().any(|s| s.body.starts_with("SC ")));
-        self.fs_frames += usize::from(u.count_from(0, "FS") > 0);
+        // A pause of a running charge after the start (the first `$FS` is the unit's own).
+        self.fs_from_active += usize::from(u.h.ctl.transitions.iter().any(|t| {
+            t.at_ms > 5000
+                && t.cause == Cause::Nova
+                && t.to == 0xFE
+                && matches!(t.from, 0x01..=0x03)
+        }));
         self.fe_frames += usize::from(u.count_from(0, "FE") > 0);
         self.temporary += usize::from(u.timeline.iter().any(|(_, b)| b.temporary.is_some()));
-        self.gateway_504 += n(&|l| l.label == "command" && l.status == 504);
-        self.busy_503 += n(&|l| l.status == 503);
-        self.reset_accepted += n(&|l| l.label == "reset" && l.status == 202);
+        self.gateway_504 += any(&|l| l.label == "command" && l.status == 504);
+        self.reset_accepted += any(&|l| l.label == "reset" && l.status == 202);
         self.restarts += usize::from(u.restarts > 0);
         self.ws_events += usize::from(u.clients.iter().any(|w| w.last_event_seq.is_some()));
-        self.resync_or_full += n(&|l| l.label == "ws");
+        self.too_many_clients += any(&|l| l.label == "ws");
+        self.temporary_expired_charging += usize::from(r.temporary_expired_charging);
+        self.decrease_charging += usize::from(r.decrease_charging);
+        self.decrease_latched += usize::from(r.decrease_latched);
+        self.queue_full += usize::from(r.queue_full);
+        self.reset_charging += usize::from(r.reset_charging);
+        self.abandoned += usize::from(r.abandoned);
+        self.flow_dropped += usize::from(r.flow_dropped);
     }
 }
 
@@ -1214,8 +1692,8 @@ fn no_sequence_exceeds_the_permitted_current_or_closes_the_relay_early() {
     });
     runner
         .run(
-            &(0u8..4, prop::collection::vec(step(), 1..40)),
-            |(setup, steps)| {
+            &(0u8..4, prop::collection::vec(act(), 1..40)),
+            |(setup, acts)| {
                 let mut u = Unit::fresh();
                 u.advance(1000);
                 // How far the unit got before the random part: a fresh unit, claimed and logged in,
@@ -1232,47 +1710,48 @@ fn no_sequence_exceeds_the_permitted_current_or_closes_the_relay_early() {
                     u.h.set_wall_clock(1_800_000_000);
                     u.advance(70_000);
                 }
-                for s in steps {
-                    run(&mut u, s);
+                for a in acts {
+                    run(&mut u, a);
                     u.check_wire();
                     u.check_state();
                 }
-                // The line is restored, the flash works and everything settles.
-                u.h.ctl.mute = false;
-                u.flash_ok = true;
-                u.advance(130_000);
-                u.check_state();
+                u.settle();
                 coverage.borrow_mut().add(&u);
                 Ok(())
             },
         )
         .unwrap();
     let c = coverage.into_inner();
-    eprintln!(
-        "cases {} claimed {} commissioned {} sc {} fs {} fe {} temporary {} 504 {} 503 {} \
-         reset 202 {} restarts {} ws events {} too-many-clients {}",
-        c.cases,
-        c.claimed,
-        c.commissioned,
-        c.sc_frames,
-        c.fs_frames,
-        c.fe_frames,
-        c.temporary,
-        c.gateway_504,
-        c.busy_503,
-        c.reset_accepted,
-        c.restarts,
-        c.ws_events,
-        c.resync_or_full
+    eprintln!("{c:?}");
+    // About a third of what 400 cases reach (observed: 335 claimed, 252 commissioned, 208 with SC,
+    // 182 pausing a charge, 147 with FE, 54 temporary limits, 81 stalled cores, 118 resets,
+    // 164 restarts, 115 with events, 5 temporary limits ending while charging, 23 decreases while
+    // charging, 27 under the latch, 180 full channels, 19 resets while charging).
+    assert!(c.claimed >= 110, "claims");
+    assert!(c.commissioned >= 80, "commissionings");
+    assert!(c.sc_frames >= 65, "`$SC` frames");
+    assert!(c.fs_from_active >= 55, "`$FS` from an active controller");
+    assert!(c.fe_frames >= 45, "`$FE` frames");
+    assert!(c.temporary >= 15, "temporary limits");
+    assert!(c.gateway_504 >= 25, "stalled core");
+    assert!(c.reset_accepted >= 35, "factory resets");
+    assert!(c.restarts >= 50, "restarts");
+    assert!(c.ws_events >= 35, "WebSocket events");
+    assert!(c.too_many_clients >= 1, "a fourth client");
+    assert!(
+        c.temporary_expired_charging >= 1,
+        "temporary limit ends while charging"
     );
-    assert!(c.claimed >= 20, "claims");
-    assert!(c.commissioned >= 10, "commissionings");
-    assert!(c.sc_frames >= 10, "`$SC` frames");
-    assert!(c.fs_frames >= 20, "`$FS` frames");
-    assert!(c.fe_frames >= 3, "`$FE` frames");
-    assert!(c.temporary >= 3, "temporary limits");
-    assert!(c.gateway_504 >= 1, "stalled core");
-    assert!(c.reset_accepted >= 1, "factory resets");
-    assert!(c.restarts >= 3, "restarts");
-    assert!(c.ws_events >= 5, "WebSocket events");
+    assert!(
+        c.decrease_charging >= 7,
+        "installer decrease while charging"
+    );
+    assert!(
+        c.decrease_latched >= 9,
+        "installer decrease under the latch"
+    );
+    assert!(c.queue_full >= 60, "a full command channel");
+    assert!(c.reset_charging >= 6, "a reset while charging");
+    assert!(c.abandoned >= 20, "an abandoned command");
+    assert!(c.flow_dropped >= 3, "a dropped reset");
 }
