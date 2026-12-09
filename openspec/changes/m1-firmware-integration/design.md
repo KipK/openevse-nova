@@ -291,6 +291,18 @@ Stays L3: classic ESP32 boot and every RAM figure, AP join with its password, wa
   - *4 MB board, older chip (ROM "Jun 8 2016").* The upstream bootloader refuses the `fw-nostd` image with "Image requires chip rev". The cause is the esp-hal default `ESP_HAL_CONFIG_MIN_CHIP_REVISION` = 300 on esp32: the header reads min v3.0, while `fw-std` reads v0.0.
   - *USB flash of the merged image at 0x0 (board to confirm).* The ROM reports `flash read err, 1000`; the cause is not diagnosed.
   - The runtime decision (m0-foundations 6.2) now depends on support for chips older than v3 and on the APP CPU start fix.
+  - *Second run, same day, on a 4 MB WiFi v1 board (ESP32 v1.0, serial access from the VM).*
+    - The board's earlier "flash read err" came from an esp32s3 merged image written to it. A backup was made, and the upstream firmware is no longer on that board.
+    - `fw-std` with TLS, flashed by USB (ESP-IDF 5.5 bootloader): Wi-Fi up, TLS OK with 72–80 KB free at the lowest, the image marked valid.
+    - `fw-nostd` with TLS, sent by OTA from `fw-std`, needed three spike fixes:
+      1. park the APP CPU before starting it;
+      2. set the minimum chip revision to v1.0;
+      3. give core 0 a 35 KB stack instead of 19 KB, by cutting the main heap from 52 to 36 KB (the measured high-water is 19,296 B).
+
+      With these fixes: core 1 runs RAPI; Wi-Fi, MQTT and mDNS work; TLS OK with 33.7 KB free at the lowest; the image is confirmed valid once esp-storage parks core 1 for each write (the default refuses writes with `OtherCoreRunning`).
+    - OTA `fw-nostd` → `fw-std` works (24 s).
+    - A crashing image rolls back to the previous slot under the ESP-IDF 5.5 bootloader. This is not yet observed under the upstream bootloader on 4 MB.
+    - Task 1.6 ports these fixes to `firmware/esp32`.
 - **Q2:** OK, OTA goes in a separate change.
 - **Q3:** TLS must stay possible on 4 MB, as upstream does today. The measured app images with TLS are `fw-nostd` 1,317,584 B and `fw-std` 1,240,480 B, both under the 1.4 MB bar.
 - **Factory reset on a disabled controller:** accepted. A faulted controller is still refused.

@@ -13,7 +13,7 @@ const RECLAIMED_BYTES: usize = 98_768; // region freed by the ROM bootloader, es
 const RECLAIMED_BYTES: usize = 73_744;
 
 #[cfg(feature = "esp32")]
-const MAIN_BYTES: usize = 52 * 1024;
+const MAIN_BYTES: usize = 36 * 1024; // bench 2026-12-09: 52 KB left a 19 KB core-0 stack, overflowed in OtaUpdater::new on hardware
 #[cfg(feature = "esp32s3")]
 const MAIN_BYTES: usize = 64 * 1024;
 
