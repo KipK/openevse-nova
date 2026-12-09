@@ -8,6 +8,8 @@ mod link_support;
 
 mod commands;
 mod contract;
+mod installer;
+mod installer_system;
 mod queue;
 mod reset;
 mod samples;

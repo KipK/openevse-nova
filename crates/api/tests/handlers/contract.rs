@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use api::error::ApiError;
 use api::render::{
@@ -174,7 +175,9 @@ pub fn contract() -> Contract {
 /// A rendered response must be one the contract declares for this operation: its status, and
 /// for an error its code under that status.
 pub fn assert_declared(method: &str, path: &str, ex: &Exchange) {
-    let contract = contract();
+    // Parsed once: the installer proptest checks every response it renders.
+    static CONTRACT: OnceLock<Contract> = OnceLock::new();
+    let contract = CONTRACT.get_or_init(contract);
     let declared = contract
         .ops
         .get(&(method.to_owned(), path.to_owned()))

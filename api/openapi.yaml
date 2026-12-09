@@ -922,17 +922,27 @@ paths:
                       min: 6000
                       max: 80000
         "503":
-          description: The record write failed and the value is not a decrease. Running and stored values are unchanged.
+          description: |
+            Nothing changed: running and stored values are unchanged. `storage_error`: the record
+            write failed and the value is not a decrease. `busy`: the write could not be staged
+            (a factory reset is running, or the previous PUT's write has not ended).
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorStorageError"
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorStorageError"
+                  - $ref: "#/components/schemas/ErrorBusy"
               examples:
                 increase:
                   summary: "Scenarios: Storage failure on an increase; Failed write above an unsaved decrease"
                   value:
                     error:
                       code: storage_error
+                busy:
+                  summary: Factory reset running
+                  value:
+                    error:
+                      code: busy
         "504":
           description: |
             Stored, but the charger did not confirm within 1000 ms. Nova keeps submitting the
@@ -1106,17 +1116,26 @@ paths:
                       min: 100000
                       max: 260000
         "503":
-          description: The record write failed. Nothing changed.
+          description: |
+            Nothing changed. `storage_error`: the record write failed. `busy`: the write could not
+            be staged (a factory reset is running, or the previous system write has not ended).
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorStorageError"
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorStorageError"
+                  - $ref: "#/components/schemas/ErrorBusy"
               examples:
                 storage_error:
                   summary: Flash write failed
                   value:
                     error:
                       code: storage_error
+                busy:
+                  summary: Factory reset running
+                  value:
+                    error:
+                      code: busy
   /api/v1/installer/restart:
     post:
       tags: [installer]
@@ -2155,8 +2174,9 @@ components:
     InstallerSystemUpdate:
       type: object
       additionalProperties: false
-      required: [nominal_voltage_mv, hostname, extra_host_names, wifi_ssid, sntp_server]
+      required: [nominal_voltage_mv, hostname, wifi_ssid, sntp_server]
       description: |
+        `wifi_psk` and `extra_host_names` absent keep their stored values.
         The schema states type-level bounds only (u32, `maxLength`); a violation is 400. Range
         and format rules are in each `description`; a well-typed value that breaks one is 422
         `invalid_field`. Lengths are UTF-8 bytes on the server.
@@ -2180,7 +2200,8 @@ components:
             maxLength: 64
           description: |
             Additional exact host names accepted in Host and Origin (D9), for a router-assigned
-            name or a reverse proxy; `[]` for none. Applies at restart. Each name: lowercase DNS
+            name or a reverse proxy; `[]` for none, absent keeps the stored names. Applies at
+            restart. Each name: lowercase DNS
             labels per RFC 1123 (`[a-z0-9]`, `-` inside, 1 to 63 bytes) joined by single dots, 1 to
             64 bytes in all, last label not all digits (no IP literals), not `localhost` or under
             `.localhost`, not `local` or under `.local`. Duplicates are accepted. A violation is 422

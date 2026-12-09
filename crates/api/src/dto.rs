@@ -155,6 +155,10 @@ pub struct InstallerSystemUpdate {
     pub nominal_voltage_mv: u32,
     pub hostname: Text<32>,
     pub wifi_ssid: Text<32>,
+    /// Absent keeps the stored names (as for `wifi_psk`); more than 4, or one over 64 bytes,
+    /// is 400.
+    #[serde(default, deserialize_with = "present")]
+    pub extra_host_names: Option<heapless::Vec<Text<64>, { config::EXTRA_HOST_NAMES_MAX }>>,
     /// Absent keeps the stored password, `""` clears it, otherwise sets it.
     #[serde(default, deserialize_with = "present")]
     pub wifi_psk: Option<Text<63>>,

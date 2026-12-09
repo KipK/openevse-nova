@@ -18,7 +18,7 @@ pub const POLICY: HostPolicy = HostPolicy {
 };
 
 /// A rendered response as a client sees it.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Exchange {
     pub status: u16,
     pub retry_after_s: Option<u32>,

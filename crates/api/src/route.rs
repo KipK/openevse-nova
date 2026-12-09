@@ -109,11 +109,13 @@ impl<T, W> fmt::Debug for Gated<'_, T, W> {
 }
 
 /// The installer system document, validated by `config`. When `keep_psk` is set the request had
-/// no `wifi_psk` and `system.wifi_psk` is empty and must be ignored.
+/// no `wifi_psk` and `system.wifi_psk` is empty and must be ignored; likewise
+/// `keep_extra_host_names` for `extra_host_names` (`installer::stage_system` merges both).
 #[derive(Clone)]
 pub struct SystemUpdate {
     pub system: SystemConfig,
     pub keep_psk: bool,
+    pub keep_extra_host_names: bool,
 }
 
 impl fmt::Debug for SystemUpdate {
@@ -124,7 +126,9 @@ impl fmt::Debug for SystemUpdate {
             .field("wifi_ssid", &self.system.wifi_ssid)
             .field("wifi_psk", &"<redacted>")
             .field("sntp_server", &self.system.sntp_server)
+            .field("extra_host_names", &self.system.extra_host_names)
             .field("keep_psk", &self.keep_psk)
+            .field("keep_extra_host_names", &self.keep_extra_host_names)
             .finish()
     }
 }
@@ -372,7 +376,7 @@ fn parse_empty(body: &[u8]) -> Result<(), ApiError> {
 }
 
 /// `config`'s refusal as a 422: value bounds or length bounds, none for a format rule.
-fn invalid_field(e: FieldError) -> ApiError {
+pub(crate) fn invalid_field(e: FieldError) -> ApiError {
     let (min, max) = match e.bounds {
         Bounds::Range { min, max } => (u32::try_from(min).ok(), u32::try_from(max).ok()),
         Bounds::Length { min, max } => (u32::try_from(min).ok(), u32::try_from(max).ok()),
@@ -399,21 +403,24 @@ fn parse_installer_limits(body: &[u8]) -> Result<Installer, ApiError> {
 
 fn parse_system(body: &[u8]) -> Result<SystemUpdate, ApiError> {
     let r: InstallerSystemUpdate = parse(body)?;
+    let mut names: heapless::Vec<&str, { config::EXTRA_HOST_NAMES_MAX }> = heapless::Vec::new();
+    for name in r.extra_host_names.iter().flatten() {
+        // Cannot fail: the DTO holds at most as many.
+        let _ = names.push(name.as_str());
+    }
     let system = config::validate_system(&SystemInput {
         nominal_voltage_mv: r.nominal_voltage_mv,
         hostname: &r.hostname,
         wifi_ssid: &r.wifi_ssid,
         wifi_psk: r.wifi_psk.as_deref().unwrap_or_default(),
         sntp_server: &r.sntp_server,
-        // TODO(m1-api-v1 4.5): when the DTO gains `extra_host_names`, a PUT without the field
-        // must keep the stored names, not wipe them (as `keep_psk` does for the PSK). Until
-        // then this passes none, so a PUT stores an empty list.
-        extra_host_names: &[],
+        extra_host_names: &names,
     })
     .map_err(invalid_field)?;
     Ok(SystemUpdate {
         system,
         keep_psk: r.wifi_psk.is_none(),
+        keep_extra_host_names: r.extra_host_names.is_none(),
     })
 }
 
