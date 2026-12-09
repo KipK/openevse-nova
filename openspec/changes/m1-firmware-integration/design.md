@@ -314,7 +314,12 @@ Stays L3: classic ESP32 boot and every RAM figure, AP join with its password, wa
     - **(c)** Nova's `/update` takes the upstream 16 MB app (2,026,720 B) in 36 s, and upstream boots.
 
     So one Nova app image serves both layouts, because the table is read at runtime and `nvs` sits at 0x9000 in both.
-  - Still open: `fw-std` under the upstream bootloaders (it needs a 16 MB build for the 16 MB table), and the 20 AP reboots and AP-fallback tests.
+  - *Same board, `fw-std` with TLS, the 4 MB build.* No 16 MB build is needed: ESP-IDF takes the flash size from the bootloader, not from the app header.
+    - Upstream → `fw-std` by OTA: 71 s. It runs from `app1` at 0x650000, above 4 MB, and is confirmed valid; TLS OK with 59,996 B free at the lowest.
+    - `fw-std` → `fw-std`, writing `app0`: OK.
+    - `fw-std` → fail-boot image, writing `app1` above 4 MB: the image panics before confirming, and the bootloader rolls back to `app0`.
+    - `fw-std` → upstream 16 MB app: 18 s, and upstream boots.
+  - Still open: `fw-std` under the 4 MB upstream bootloader (ESP-IDF 4.4.7), and the 20 AP reboots and AP-fallback tests.
 - **Q2:** OK, OTA goes in a separate change.
 - **Q3:** TLS must stay possible on 4 MB, as upstream does today. The measured app images with TLS are `fw-nostd` 1,317,584 B and `fw-std` 1,240,480 B, both under the 1.4 MB bar.
 - **Factory reset on a disabled controller:** accepted. A faulted controller is still refused.
