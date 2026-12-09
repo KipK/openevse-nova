@@ -193,7 +193,7 @@ The Wi-Fi password, the MQTT password and the installer PIN hash SHALL NOT appea
 - **THEN** the password field is rendered as "<redacted>"
 
 ### Requirement: Factory reset erases in a safe order
-A factory reset SHALL store mode Off, then erase the installer, user, system and credentials records in that order, retrying a failed step until it succeeds, then restart Nova. An interrupted reset SHALL never leave a unit commissioned and unclaimed, nor charge once mode Off is stored. User commands SHALL be refused while it runs, and a step that keeps failing SHALL be reported.
+A factory reset SHALL store mode Off, then erase the installer, user, system, access-point password and credentials records in that order, retrying a failed step until it succeeds, then restart Nova. An interrupted reset SHALL never leave a unit commissioned and unclaimed, nor charge once mode Off is stored. User commands SHALL be refused while it runs, and a step that keeps failing SHALL be reported.
 
 #### Scenario: Reset interrupted after mode Off is stored
 - **WHEN** power is lost after the Off user record is stored and before the installer record is erased
