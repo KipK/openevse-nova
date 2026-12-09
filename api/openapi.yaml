@@ -497,6 +497,8 @@ paths:
         - **States are display snapshots and may lag an event already sent**: state and events
           take different paths, so a state with seq N can arrive after event N+1. Replace the
           whole view with each state; a stale view lasts at most until the next state.
+        - **Rate limit:** the first state of a connection and a `resync` state are not
+          rate-limited; every other state follows the previous one by at least 1000 ms.
         - **Slow client:** each client has a queue of 8 messages. On overflow, or when the
           client lags the event fan-out, its queue is cleared and the next message is a state
           with `resync: true`. Other clients are unaffected.
@@ -2328,7 +2330,7 @@ components:
       required: [type, seq, resync, state]
       description: |
         A complete state. Sent first on every connection, then on change (≤ 1 per 1000 ms, ≥ 1
-        per 30 s). `resync: true` follows a cleared client queue. `seq` equals `state.seq`.
+        per 30 s). The first state and a `resync` state are not rate-limited. `resync: true` follows a cleared client queue. `seq` equals `state.seq`.
       properties:
         type:
           const: state

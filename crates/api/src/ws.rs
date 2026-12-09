@@ -5,13 +5,25 @@
 //! States are rendered with [`state_doc`] at the time they are sent, never when queued, so a
 //! stalled core shows as unknown and stale over the stream exactly as over `GET /state`.
 //! Events are queued as the small `Copy` charger events and rendered when sent.
+//!
+//! **Polling contract.** The glue polls every session on its own timer, at least every
+//! [`POLL_PERIOD_MS`], and also after each event; it never waits for core 1 to publish. A
+//! stalled core publishes nothing and emits no events, and the only thing that turns the
+//! stream to unknown and stale is a poll with the old snapshot. With that timer the worst case
+//! is `read_at + SNAPSHOT_MAX_AGE_MS + STATE_MIN_INTERVAL_MS + POLL_PERIOD_MS`.
+//!
+//! **Ownership.** A [`Hub`] belongs to one executor context (it is not `Sync`); tasks of that
+//! executor share it by reference. A [`Client`] frees its slot when dropped, on every exit
+//! path including a cancelled connection task, so a leaked slot cannot end in a permanent 503.
 
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
+use core::cell::RefCell;
 use evse_core::charger::{
     ButtonAction, ChargerState, ControllerFault, Event, EventKind, Value, Warning,
 };
 use evse_core::constraints::Gates;
+
 use heapless::{Deque, Vec};
 use rapi::link::SafetyCheck;
 use serde::Serialize;
@@ -23,6 +35,12 @@ use crate::state::{
     TemporaryDoc, SNAPSHOT_MAX_AGE_MS,
 };
 
+/// The glue polls each session at least this often (see the module documentation).
+pub const POLL_PERIOD_MS: u64 = 500;
+const _: () = assert!(
+    POLL_PERIOD_MS <= 500,
+    "design D7: a stalled core is shown within 2500 ms"
+);
 /// At most this many clients at once (design D7).
 pub const MAX_CLIENTS: usize = 3;
 /// Messages queued per client before the queue is cleared and a resync state follows.
@@ -151,8 +169,9 @@ impl Session {
     }
 
     /// Renders the next message into `buf` and returns its length, or `None` when there is
-    /// nothing to send at `now_ms`. Call again until `None`, after each event, snapshot or
-    /// elapsed period. Order: a pending first or resync state, then queued events, then a
+    /// nothing to send at `now_ms`. Call again until `None`, after each event and on a timer of
+    /// at most [`POLL_PERIOD_MS`] that does not depend on core 1 publishing: a stalled core
+    /// is shown as unknown only by polling its old snapshot. Order: a pending first or resync state, then queued events, then a
     /// state that changed (at most one per [`STATE_MIN_INTERVAL_MS`]) or is
     /// [`STATE_MAX_INTERVAL_MS`] old.
     pub fn poll(
@@ -168,8 +187,18 @@ impl Session {
                 .send_state(now_ms, snapshot, ctx, resync, buf)
                 .map(Some);
         }
-        if let Some(event) = self.queue.pop_front() {
-            return render_event(&event, now_ms, buf).map(Some);
+        if let Some(event) = self.queue.front() {
+            return match render_event(event, now_ms, buf) {
+                Ok(len) => {
+                    self.queue.pop_front();
+                    Ok(Some(len))
+                }
+                Err(e) => {
+                    // Never lose an event silently: the client resyncs instead.
+                    self.lagged();
+                    Err(e)
+                }
+            };
         }
         let since = now_ms.saturating_sub(self.last_state_ms);
         let changed = self.gap || self.last_shown != Some(shown(snapshot, now_ms, ctx));
@@ -209,56 +238,79 @@ impl Default for Session {
     }
 }
 
-/// The sessions of up to [`MAX_CLIENTS`] clients, indexed by slot.
+/// The sessions of up to [`MAX_CLIENTS`] clients.
 pub struct Hub {
-    slots: [Option<Session>; MAX_CLIENTS],
+    slots: RefCell<[Option<Session>; MAX_CLIENTS]>,
+}
+
+/// An admitted client. Dropping it frees its slot.
+pub struct Client<'a> {
+    hub: &'a Hub,
+    slot: usize,
 }
 
 impl Hub {
     pub const fn new() -> Hub {
         Hub {
-            slots: [None, None, None],
+            slots: RefCell::new([None, None, None]),
         }
     }
 
     /// A WebSocket upgrade passed the guard: take a slot, or refuse it with 503
-    /// `too_many_clients` before the upgrade.
-    pub fn admit(&mut self) -> Result<usize, ApiError> {
-        let slot = self
-            .slots
+    /// `too_many_clients` before the upgrade. Hold the [`Client`] for the life of the
+    /// connection.
+    pub fn admit(&self) -> Result<Client<'_>, ApiError> {
+        // No borrow outlives a method, so none can nest: `borrow_mut` cannot fail.
+        let mut slots = self.slots.borrow_mut();
+        let slot = slots
             .iter()
             .position(Option::is_none)
             .ok_or(ApiError::TooManyClients)?;
-        self.slots[slot] = Some(Session::new());
-        Ok(slot)
-    }
-
-    /// The connection ended, for whatever reason.
-    pub fn release(&mut self, slot: usize) {
-        if let Some(s) = self.slots.get_mut(slot) {
-            *s = None;
-        }
-    }
-
-    pub fn session(&mut self, slot: usize) -> Option<&mut Session> {
-        self.slots.get_mut(slot).and_then(Option::as_mut)
+        slots[slot] = Some(Session::new());
+        Ok(Client { hub: self, slot })
     }
 
     /// Fans a charger event out to every client; one client's overflow affects only its queue.
-    pub fn push_event(&mut self, event: Event) {
-        for s in self.slots.iter_mut().flatten() {
+    pub fn push_event(&self, event: Event) {
+        for s in self.slots.borrow_mut().iter_mut().flatten() {
             s.push_event(event);
         }
     }
 
     pub fn clients(&self) -> usize {
-        self.slots.iter().flatten().count()
+        self.slots.borrow().iter().flatten().count()
     }
 }
 
 impl Default for Hub {
     fn default() -> Self {
         Hub::new()
+    }
+}
+
+impl Client<'_> {
+    pub fn slot(&self) -> usize {
+        self.slot
+    }
+
+    /// [`Session::poll`] of this client.
+    pub fn poll(
+        &self,
+        now_ms: u64,
+        snapshot: &Snapshot,
+        ctx: &StateContext,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, BufferFull> {
+        match self.hub.slots.borrow_mut()[self.slot].as_mut() {
+            Some(s) => s.poll(now_ms, snapshot, ctx, buf),
+            None => Ok(None),
+        }
+    }
+}
+
+impl Drop for Client<'_> {
+    fn drop(&mut self) {
+        self.hub.slots.borrow_mut()[self.slot] = None;
     }
 }
 

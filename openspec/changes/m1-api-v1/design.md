@@ -152,6 +152,9 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
 - A state's `seq` is the last event seq it includes; clients drop events with `seq ≤` that value.
 - **Gap:** an event with `seq ≠ last + 1` means events were lost. The client relies on the next state, which comes within 1000 ms.
 - States are **display snapshots**. Because state and events take different paths, a state with seq N may arrive after event N+1 (review follow-up). Clients replace their view with each state; a stale view lasts at most until the next state.
+- **Polling:** the glue polls every session on its own timer (≤ 500 ms, `ws::POLL_PERIOD_MS`) and after each event, independent of core-1 publishes. A stalled core publishes nothing and emits no events, so only that poll turns the stream to `unknown` and stale: at most `read_at + 1000 + 1000 + 500` ms.
+- **Rate limit:** the first state of a connection and a `resync` state are not rate-limited; every other state follows the previous one by at least 1000 ms.
+- **Slots:** a `Client` guard frees its slot when dropped, on every exit path including a cancelled task, so a leaked slot cannot end in a permanent 503 `too_many_clients`.
 - **Server-side overflow:** each client has a queue of 8 messages. On overflow or fan-out lag, the queue is cleared and a `state` with `resync: true` is sent next.
 - Client frames: ping/close handled by the server; text frames ignored; a frame > 125 B closes the socket (1009). Origin is checked on the upgrade (D9). At most 3 clients; a 4th gets 503 before the upgrade.
 - Rejected: state deltas. Rejected: commands over WS.

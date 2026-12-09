@@ -5,11 +5,14 @@ use std::vec::Vec;
 
 use api::error::ApiError;
 use api::render;
+use api::render::BufferFull;
 use api::state::{state_doc, Snapshot, StateContext};
 use api::ws::{
-    client_frame, render_event, ClientAction, Hub, Session, FRAME_BUF, MAX_CLIENT_FRAME, QUEUE_LEN,
-    STATE_MAX_INTERVAL_MS, STATE_MIN_INTERVAL_MS,
+    client_frame, render_event, Client, ClientAction, Hub, Session, FRAME_BUF, MAX_CLIENT_FRAME,
+    POLL_PERIOD_MS, QUEUE_LEN, STATE_MAX_INTERVAL_MS, STATE_MIN_INTERVAL_MS,
 };
+use config::clock::ClockStatus;
+use config::{PinStatus, Warnings};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, ControllerFault, Event, EventKind, LinkStatus, Mode, PauseCause,
     PausedBy, UserSettings, Value, Warning,
@@ -72,16 +75,35 @@ fn event(seq: u32, at_ms: u64) -> Event {
     }
 }
 
-/// Everything the session has to send at `now_ms`, in order.
-fn drain(s: &mut Session, now_ms: u64, snap: &Snapshot) -> Vec<String> {
-    let ctx = context();
+type Polled = Result<Option<usize>, BufferFull>;
+
+fn collect(mut poll: impl FnMut(&mut [u8]) -> Polled) -> Vec<String> {
     let mut out = Vec::new();
     let mut buf = [0u8; FRAME_BUF];
-    while let Some(len) = s.poll(now_ms, snap, &ctx, &mut buf).expect("frame fits") {
+    while let Some(len) = poll(&mut buf).expect("frame fits") {
         out.push(String::from_utf8(buf[..len].to_vec()).expect("UTF-8"));
         assert!(out.len() < 64, "a poll loop must end");
     }
     out
+}
+
+/// Everything the session has to send at `now_ms`, in order.
+fn drain(s: &mut Session, now_ms: u64, snap: &Snapshot) -> Vec<String> {
+    let ctx = context();
+    collect(|buf| s.poll(now_ms, snap, &ctx, buf))
+}
+
+/// The same for a client of a hub.
+fn drain_client(c: &Client<'_>, now_ms: u64, snap: &Snapshot) -> Vec<String> {
+    let ctx = context();
+    collect(|buf| c.poll(now_ms, snap, &ctx, buf))
+}
+
+fn event_seq(f: &str) -> u32 {
+    let rest = f
+        .strip_prefix("{\"type\":\"event\",\"seq\":")
+        .unwrap_or_else(|| panic!("not an event: {f}"));
+    rest[..rest.find(',').expect("comma")].parse().expect("seq")
 }
 
 fn is_state(f: &str) -> bool {
@@ -102,11 +124,11 @@ fn ex(body: &str) -> Exchange {
 
 #[test]
 fn scenario_client_connects() {
-    let mut hub = Hub::new();
-    let slot = hub.admit().expect("admitted");
+    let hub = Hub::new();
+    let client = hub.admit().expect("admitted");
     // 42 events were emitted before this client connected; the state carries the last seq.
     let snap = snapshot(42, 16_000, 5_000);
-    let frames = drain(hub.session(slot).expect("session"), 5_000, &snap);
+    let frames = drain_client(&client, 5_000, &snap);
     assert_eq!(frames.len(), 1, "{frames:?}");
     assert!(
         frames[0]
@@ -118,29 +140,36 @@ fn scenario_client_connects() {
 }
 
 #[test]
-fn scenario_reconnect_after_a_restart_starts_with_a_new_state() {
-    let mut hub = Hub::new();
-    let slot = hub.admit().expect("admitted");
-    let snap = snapshot(7, 16_000, 100);
-    drain(hub.session(slot).expect("session"), 100, &snap);
+fn scenario_reconnect_starts_with_a_new_state_and_no_old_events() {
+    let hub = Hub::new();
+    let client = hub.admit().expect("admitted");
+    let slot = client.slot();
+    drain_client(&client, 100, &snapshot(7, 16_000, 100));
     hub.push_event(event(8, 150));
-    // Nova restarts: every session is gone and the sequence numbers start again.
-    let mut hub = Hub::new();
-    let slot = hub.admit().expect("admitted");
-    let snap = snapshot(0, 16_000, 200);
-    let frames = drain(hub.session(slot).expect("session"), 200, &snap);
+    hub.push_event(event(9, 150));
+    // The connection ends with events still queued; the same slot is taken again.
+    drop(client);
+    let client = hub.admit().expect("admitted");
+    assert_eq!(client.slot(), slot);
+    let frames = drain_client(&client, 200, &snapshot(9, 16_000, 200));
+    assert_eq!(frames.len(), 1, "the old queue must not leak: {frames:?}");
+    assert!(frames[0].starts_with("{\"type\":\"state\",\"seq\":9,\"resync\":false,"));
+    // After a Nova restart the sequence numbers start again, on a new hub.
+    let hub = Hub::new();
+    let client = hub.admit().expect("admitted");
+    let frames = drain_client(&client, 300, &snapshot(0, 16_000, 300));
     assert_eq!(frames.len(), 1);
     assert!(frames[0].starts_with("{\"type\":\"state\",\"seq\":0,\"resync\":false,"));
 }
 
 #[test]
 fn scenario_slow_client_gets_a_resync_state_and_others_every_event() {
-    let mut hub = Hub::new();
+    let hub = Hub::new();
     let slow = hub.admit().expect("admitted");
     let fast = hub.admit().expect("admitted");
     let snap = snapshot(0, 16_000, 0);
-    drain(hub.session(slow).expect("session"), 0, &snap);
-    drain(hub.session(fast).expect("session"), 0, &snap);
+    drain_client(&slow, 0, &snap);
+    drain_client(&fast, 0, &snap);
 
     let mut fast_events = Vec::new();
     for seq in 1..=20u32 {
@@ -148,18 +177,18 @@ fn scenario_slow_client_gets_a_resync_state_and_others_every_event() {
         hub.push_event(event(seq, now));
         let snap = snapshot(seq, 16_000, now);
         // Within the minimum interval only events leave: a state would hide a lost event.
-        for f in drain(hub.session(fast).expect("session"), now, &snap) {
+        for f in drain_client(&fast, now, &snap) {
             assert!(!is_state(&f), "unexpected state {f}");
             fast_events.push(f);
         }
     }
     assert_eq!(fast_events.len(), 20, "the fast client has every event");
     for (i, f) in fast_events.iter().enumerate() {
-        assert!(f.starts_with(&std::format!("{{\"type\":\"event\",\"seq\":{},", i + 1)));
+        assert_eq!(event_seq(f), i as u32 + 1);
     }
 
     let snap = snapshot(20, 16_000, 300);
-    let frames = drain(hub.session(slow).expect("session"), 300, &snap);
+    let frames = drain_client(&slow, 300, &snap);
     assert!(
         is_resync(&frames[0]),
         "first message of the slow client: {}",
@@ -213,32 +242,30 @@ fn scenario_charger_queue_overflow_shows_a_gap_then_a_state_within_1000_ms() {
     // Events 44 and 45 were dropped by the charger before the API drained its queue.
     s.push_event(event(43, 100));
     s.push_event(event(46, 100));
-    // The permitted current did not change in the snapshot: only the gap makes a state due.
-    let snap = snapshot(42, 16_000, 100);
-    let frames = drain(&mut s, 100, &snap);
+    let frames = drain(&mut s, 100, &snapshot(42, 16_000, 100));
     assert_eq!(frames.len(), 2, "{frames:?}");
-    assert!(frames[0].contains("\"type\":\"event\",\"seq\":43,"));
-    assert!(frames[1].contains("\"type\":\"event\",\"seq\":46,"));
+    assert_eq!(event_seq(&frames[0]), 43);
+    assert_eq!(event_seq(&frames[1]), 46);
 
-    let snap = snapshot(46, 16_000, 999);
-    assert!(
-        drain(&mut s, 999, &snap).is_empty(),
-        "the minimum interval holds"
-    );
-    let frames = drain(&mut s, 1000, &snapshot(46, 16_000, 1000));
-    assert_eq!(frames.len(), 1);
-    assert!(frames[0].starts_with("{\"type\":\"state\",\"seq\":46,\"resync\":false,"));
+    // The published snapshot still lags at seq 42 and nothing else changed, so only the gap
+    // can make a state due; the minimum interval holds it back until 1000 ms.
+    assert!(drain(&mut s, 999, &snapshot(42, 16_000, 999)).is_empty());
+    let frames = drain(&mut s, 1000, &snapshot(42, 16_000, 1000));
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert!(frames[0].starts_with("{\"type\":\"state\",\"seq\":42,\"resync\":false,"));
+    // The gap is answered once.
+    assert!(drain(&mut s, 2000, &snapshot(42, 16_000, 2000)).is_empty());
 }
 
 #[test]
 fn scenario_fourth_client_is_refused_and_the_others_are_unaffected() {
-    let mut hub = Hub::new();
-    let slots: Vec<usize> = (0..3).map(|_| hub.admit().expect("admitted")).collect();
+    let hub = Hub::new();
+    let clients: Vec<Client<'_>> = (0..3).map(|_| hub.admit().expect("admitted")).collect();
     let snap = snapshot(0, 16_000, 0);
-    for s in &slots {
-        drain(hub.session(*s).expect("session"), 0, &snap);
+    for c in &clients {
+        drain_client(c, 0, &snap);
     }
-    let refused = hub.admit().expect_err("a fourth client is refused");
+    let refused = hub.admit().err().expect("a fourth client is refused");
     assert_eq!(refused, ApiError::TooManyClients);
     let e = error_exchange(refused);
     assert_eq!(e.status, 503);
@@ -246,20 +273,72 @@ fn scenario_fourth_client_is_refused_and_the_others_are_unaffected() {
     assert_eq!(hub.clients(), 3);
 
     hub.push_event(event(1, 5));
-    for s in &slots {
-        let frames = drain(
-            hub.session(*s).expect("session"),
-            5,
-            &snapshot(1, 16_000, 5),
-        );
+    for c in &clients {
+        let frames = drain_client(c, 5, &snapshot(1, 16_000, 5));
         assert_eq!(frames.len(), 1, "{frames:?}");
-        assert!(frames[0].contains("\"type\":\"event\",\"seq\":1,"));
+        assert_eq!(event_seq(&frames[0]), 1);
     }
-    // A closed connection frees its slot.
-    hub.release(slots[1]);
-    hub.release(slots[1]);
-    hub.release(99);
-    assert_eq!(hub.admit(), Ok(slots[1]));
+}
+
+#[test]
+fn a_dropped_client_frees_its_slot_on_every_exit_path() {
+    let hub = Hub::new();
+    let mut clients: Vec<Client<'_>> = (0..3).map(|_| hub.admit().expect("admitted")).collect();
+    let freed = clients.remove(1).slot();
+    assert_eq!(hub.clients(), 2);
+    assert_eq!(hub.admit().expect("the freed slot").slot(), freed);
+
+    // A connection task that ends early (an error, a cancellation) drops its guard.
+    let early_exit = |fail: bool| -> Result<(), ()> {
+        let _client = hub.admit().map_err(|_| ())?;
+        if fail {
+            return Err(());
+        }
+        Ok(())
+    };
+    for i in 0..100 {
+        let _ = early_exit(i % 2 == 0);
+    }
+    assert_eq!(hub.clients(), 2);
+    drop(clients);
+    assert_eq!(hub.clients(), 0);
+    let all: Vec<Client<'_>> = (0..3).map(|_| hub.admit().expect("admitted")).collect();
+    assert_eq!(all.len(), 3);
+}
+
+#[test]
+fn events_after_a_resync_follow_it_in_increasing_seq() {
+    let mut s = Session::new();
+    drain(&mut s, 0, &snapshot(0, 16_000, 0));
+    for seq in 1..=9u32 {
+        s.push_event(event(seq, 1)); // the ninth overflows and is covered by the resync
+    }
+    for seq in 10..=12u32 {
+        s.push_event(event(seq, 2));
+    }
+    let frames = drain(&mut s, 3, &snapshot(12, 16_000, 3));
+    assert_eq!(frames.len(), 4, "{frames:?}");
+    assert!(is_resync(&frames[0]));
+    let seqs: Vec<u32> = frames[1..].iter().map(|f| event_seq(f)).collect();
+    assert_eq!(seqs, [10, 11, 12]);
+}
+
+#[test]
+fn an_event_that_does_not_fit_the_buffer_is_not_lost_silently() {
+    let mut s = Session::new();
+    drain(&mut s, 0, &snapshot(0, 16_000, 0));
+    s.push_event(event(1, 1));
+    let ctx = context();
+    let mut tiny = [0u8; 8];
+    assert_eq!(
+        s.poll(1, &snapshot(1, 16_000, 1), &ctx, &mut tiny),
+        Err(BufferFull)
+    );
+    let frames = drain(&mut s, 2, &snapshot(1, 16_000, 2));
+    assert!(
+        is_resync(&frames[0]),
+        "the client resyncs instead: {frames:?}"
+    );
 }
 
 #[test]
@@ -304,32 +383,45 @@ fn an_unchanged_state_is_sent_every_30_s() {
 #[test]
 fn a_stalled_core_shows_as_unknown_over_the_stream_like_over_get() {
     let mut s = Session::new();
-    let snap = snapshot(3, 16_000, 10_000);
-    let first = drain(&mut s, 10_000, &snap);
+    let read_at = 10_000;
+    let snap = snapshot(3, 16_000, read_at);
+    let first = drain(&mut s, read_at, &snap);
     assert!(
         first[0].contains("\"status\":{\"kind\":\"charging\""),
         "{}",
         first[0]
     );
-    // Core 1 stops publishing: the same snapshot, 1500 ms later, changes what a client sees.
-    assert!(drain(&mut s, 10_900, &snap).is_empty());
-    let frames = drain(&mut s, 11_500, &snap);
-    assert_eq!(frames.len(), 1, "{frames:?}");
+    // Core 1 stops publishing and emits no events. The glue still polls on its own tick with
+    // the frozen snapshot, and the stream turns to unknown by read_at + 1000 + 1000 + tick.
+    let mut shown_at = None;
+    let mut last = Vec::new();
+    for now in (read_at + POLL_PERIOD_MS..=read_at + 5_000).step_by(POLL_PERIOD_MS as usize) {
+        let frames = drain(&mut s, now, &snap);
+        if !frames.is_empty() {
+            shown_at = Some(now);
+            last = frames;
+            break;
+        }
+    }
+    let shown_at = shown_at.expect("the stalled core is shown");
+    assert!(shown_at <= read_at + 1000 + STATE_MIN_INTERVAL_MS + POLL_PERIOD_MS);
+    assert_eq!(shown_at, 11_500);
+    assert_eq!(last.len(), 1, "{last:?}");
     assert!(
-        frames[0].contains("\"status\":{\"kind\":\"unknown\""),
+        last[0].contains("\"status\":{\"kind\":\"unknown\""),
         "{}",
-        frames[0]
+        last[0]
     );
-    assert!(frames[0].contains("\"stale\":true"));
+    assert!(last[0].contains("\"stale\":true"));
 
     // The frame embeds exactly what GET renders at that serve time.
     let mut buf = [0u8; render::STATE_BUF];
-    let get = render::json(200, &state_doc(&snap, 11_500, &context()), &mut buf).expect("fits");
+    let get = render::json(200, &state_doc(&snap, shown_at, &context()), &mut buf).expect("fits");
     let get = std::str::from_utf8(&buf[..get.len]).expect("UTF-8");
     assert!(
-        frames[0].ends_with(&std::format!("\"state\":{get}}}")),
+        last[0].ends_with(&std::format!("\"state\":{get}}}")),
         "{}",
-        frames[0]
+        last[0]
     );
 }
 
@@ -340,8 +432,24 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         read_at_ms: u64::MAX,
         installer_max_ma: u32::MAX,
     };
+    let ctx = StateContext {
+        clock: ClockStatus::Synced {
+            last_sync_age_s: u32::MAX,
+        },
+        clock_jumped: true,
+        pin_status: PinStatus::RecoveryRequired,
+        commissioned: true,
+        warnings: Warnings {
+            installer_unreadable: true,
+            user_settings_lost: true,
+            system_unreadable: true,
+            extra_host_names_dropped: true,
+            settings_not_saved: true,
+            installer_not_saved: true,
+            reset_stalled: true,
+        },
+    };
     let mut s = Session::new();
-    let ctx = StateContext { ..context() };
     let mut buf = [0u8; FRAME_BUF];
     let len = s
         .poll(u64::MAX, &snap, &ctx, &mut buf)
@@ -472,53 +580,86 @@ enum Op {
     Lag,
     Advance(u64),
     Change,
+    Drain,
 }
 
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        4 => Just(Op::Event),
+        5 => Just(Op::Event),
         1 => Just(Op::Skip),
         1 => Just(Op::Lag),
         4 => (1u64..2_000).prop_map(Op::Advance),
         3 => Just(Op::Change),
+        3 => Just(Op::Drain),
     ]
 }
 
 proptest! {
-    /// Over any interleaving: every frame fits, an overflow or lag is followed by a resync
-    /// state before any further event, and changed states are at least 1000 ms apart.
+    /// Over any interleaving (the queue is drained only on `Drain`, so it does overflow):
+    /// every frame fits; an overflow or lag is followed by a resync state before any event,
+    /// and no event older than the clearing is delivered; events arrive in increasing seq;
+    /// plain states are at least 1000 ms apart; and when polled, a state has gone out within
+    /// 30 s, and within 1000 ms of any change.
     #[test]
-    fn session_invariants(ops in proptest::collection::vec(op(), 0..200)) {
+    fn session_invariants(ops in proptest::collection::vec(op(), 0..300)) {
         let mut s = Session::new();
         let (mut now, mut seq, mut ma) = (0u64, 0u32, 6_000u32);
         let mut expect_resync = false;
-        let mut last_plain_state: Option<u64> = None;
         let mut queued = 0usize;
+        // Events at or below this seq must not be delivered (cleared or already sent).
+        let mut floor = 0u32;
+        // The last state sent: when, and what it showed.
+        let mut sent: Option<(u64, u32, u32)> = None;
         for op in ops {
             match op {
                 Op::Event => {
                     seq += 1;
                     s.push_event(event(seq, now));
                     queued += 1;
-                    if queued > QUEUE_LEN { queued = 0; expect_resync = true; }
+                    if queued > QUEUE_LEN {
+                        queued = 0;
+                        expect_resync = true;
+                        floor = seq;
+                    }
                 }
                 Op::Skip => seq += 1,
-                Op::Lag => { s.lagged(); queued = 0; expect_resync = true; }
+                Op::Lag => {
+                    s.lagged();
+                    queued = 0;
+                    expect_resync = true;
+                    floor = seq;
+                }
                 Op::Advance(ms) => now += ms,
                 Op::Change => ma += 1,
-            }
-            for f in drain(&mut s, now, &snapshot(seq, ma, now)) {
-                if expect_resync {
-                    prop_assert!(is_resync(&f), "{} after an overflow", f);
-                    expect_resync = false;
-                    last_plain_state = None;
-                } else if is_state(&f) && !is_resync(&f) {
-                    if let Some(prev) = last_plain_state {
-                        prop_assert!(now - prev >= STATE_MIN_INTERVAL_MS, "{} then {}", prev, now);
+                Op::Drain => {
+                    let frames = drain(&mut s, now, &snapshot(seq, ma, now));
+                    if expect_resync || sent.is_none() {
+                        prop_assert!(!frames.is_empty() && is_state(&frames[0]), "{:?}", frames);
+                        prop_assert_eq!(is_resync(&frames[0]), expect_resync);
                     }
-                    last_plain_state = Some(now);
+                    for f in &frames {
+                        if is_state(f) {
+                            if !is_resync(f) {
+                                if let Some((at, _, _)) = sent {
+                                    prop_assert!(now - at >= STATE_MIN_INTERVAL_MS, "{} then {}", at, now);
+                                }
+                            }
+                            sent = Some((now, ma, seq));
+                            expect_resync = false;
+                        } else {
+                            let e = event_seq(f);
+                            prop_assert!(e > floor, "event {} after floor {}", e, floor);
+                            floor = e;
+                        }
+                    }
+                    queued = 0;
+                    if let Some((at, shown_ma, shown_seq)) = sent {
+                        prop_assert!(now - at < STATE_MAX_INTERVAL_MS);
+                        if shown_ma != ma || shown_seq != seq {
+                            prop_assert!(now - at < STATE_MIN_INTERVAL_MS, "a change waited since {}", at);
+                        }
+                    }
                 }
-                queued = 0;
             }
         }
     }
