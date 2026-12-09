@@ -52,6 +52,7 @@ Agent routing: `senior-dev` for groups 2–5 (safety-path state machines, AGENTS
 - [x] 6.5 Update the `rapi-protocol` skill and audit §3.6 cross-references if implementation found a divergence from D3/D7/D8/D10; verify `grep -n "SY 165" .claude/skills/rapi-protocol/SKILL.md` shows only the "never in normal paths" wording
 - [x] 6.6 Send the full diff to `safety-reviewer`; verify verdict OK (or FIX items resolved) before archive
 - [ ] 6.7 Safety review 2026-12-10 (design D7 "A stale target lowers the current to 6 A"): compare the observed capacity with `min(target, 6)` while the target is stale, for the correction and for the decrease class; verify scenarios "Stale target lowers the current to the comms-loss value" and "Undetected controller reboot with a stale target", and the proptest `stale_target_brings_any_raise_back_to_the_comms_loss_value` [L1]
+- [ ] 6.8 Safety review 2026-12-10, owner decision (design D7 "Synced without a target: the comms-loss value", D8 resync order): synced with no current-generation target for the TTL after the sync, reconcile against a synthetic held 6 A run target (decreases only, no pulse, no `$FS`/`$FE`/`$SB`); fake controller re-checks the heartbeat fallback every interval; proptest checks each raise within 3000 ms; verify scenarios "First target within the TTL after sync", "Short link cut with a healthy core", "Resync with a stalled core", "Real target after the comms-loss correction" [L1]
 
 ## 7. Hardware verification (L3, human only: bench controller v9 and spare charger v8.2, never the production EmonEVSE)
 

@@ -220,16 +220,18 @@ impl FakeController {
         v
     }
 
-    /// Heartbeat supervision timer: on expiry the current drops to the fallback, if lower.
+    /// Heartbeat supervision timer, as `HsExpirationCheck()` (v9 `J1772EvseController.cpp`
+    /// ~l.2407): on every expiry the current drops to the fallback, if lower, and the timer
+    /// restarts, so a capacity raised after a fallback is lowered again one interval later.
     pub fn tick(&mut self, now_ms: u64) {
         let interval_ms = u64::from(self.hb_interval_s) * 1000;
         if self.heartbeat_supported
             && self.hb_interval_s > 0
-            && self.hb_trigger != 2
             && now_ms > self.hb_last_pulse_ms.saturating_add(interval_ms)
         {
             self.hb_trigger = 2;
             self.capacity_a = self.capacity_a.min(self.hb_fallback_a);
+            self.hb_last_pulse_ms = now_ms;
         }
     }
 
@@ -681,6 +683,9 @@ pub struct Harness {
     /// The latest delivered vflags show the boot lock, and no `$SB` was answered `$OK 0`
     /// since. Set by `$AB` (unknown until the resync `$GS`).
     lock_shown: bool,
+    /// Time of the last `Synced` event: the target TTL counts from it when no target of
+    /// that generation was accepted.
+    pub synced_at_ms: Option<u64>,
 }
 
 impl Harness {
@@ -711,6 +716,7 @@ impl Harness {
             core_fn: None,
             core_ceiling_ma: None,
             accepted_ceiling_ma: None,
+            synced_at_ms: None,
         }
     }
 
@@ -738,6 +744,7 @@ impl Harness {
         self.resend_window = false;
         self.gy_mismatch = false;
         self.seen_state = None;
+        self.synced_at_ms = None;
         self.start();
     }
 
@@ -969,7 +976,10 @@ impl Harness {
         // is sent while it is handled: a reboot after it is never vouched.
         let mut unvouched = false;
         while let Some(event) = self.link.poll_event() {
-            synced |= matches!(event, LinkEvent::Synced { .. });
+            if matches!(event, LinkEvent::Synced { .. }) {
+                synced = true;
+                self.synced_at_ms = Some(self.now);
+            }
             match event {
                 LinkEvent::ControllerRebooted { lost_notice } => {
                     self.resend_window = true;
@@ -1165,7 +1175,18 @@ impl Harness {
                     Some(TargetKind::Run { current_a, .. }) => Some(current_a),
                     _ => None,
                 };
-                if up {
+                if up && current_gen.is_none() {
+                    // Synced without any target of this generation for the target TTL,
+                    // counted from the sync: the comms-loss correction (design D7).
+                    let ttl_ms = u64::from(link.config().target_ttl_ms);
+                    let synced_at = self.synced_at_ms.expect("synced");
+                    assert_eq!(n, 6, "{body} without a current-generation target");
+                    assert!(
+                        self.now >= synced_at + ttl_ms,
+                        "{body} at {} without a target, synced at {synced_at}",
+                        self.now
+                    );
+                } else if up {
                     if let Some(ceiling_ma) = self.core_ceiling_ma {
                         assert!(
                             u32::from(n) * 1000 <= ceiling_ma,
