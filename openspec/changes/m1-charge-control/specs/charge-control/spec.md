@@ -304,12 +304,16 @@ A transition into sleeping (0xFE) SHALL latch an external stop unless the latest
 - **WHEN** the controller was stopped locally and then reports state 0x03 on its own
 - **THEN** the status is "charging" and a later local stop is again respected
 
-### Requirement: A sleep read during a cut counts after a lost reboot
-When the resync detects a lost reboot, Nova SHALL treat a 0xFE read while the link was not synced as the first reading of the new boot: it SHALL latch an external stop, and a pending resume SHALL have no effect (see design D5).
+### Requirement: A sleep reported while the link is down is external
+An `$AT FE` received while the link is down SHALL latch an external stop and a pending resume SHALL have no effect, whether or not a reboot is detected, unless Nova's `$FS` was still unsettled when the link dropped (pending, or unconfirmed with no other state read since): that `$AT` is attributed to Nova (see design D5).
 
-#### Scenario: Sleep read during a cut before a lost reboot
-- **WHEN** the controller was stopped locally, a resume is accepted while the line is cut, the link goes down, the controller reboots unseen into its boot lock, a press sleeps it and its `$AT FE` reaches Nova while the link is down, the controller reboots unseen again into 0x00, and the resync detects a lost reboot
-- **THEN** the 0xFE counts as the first reading of the new boot: an external stop is latched and the resume has no effect, so no `$SB` and no `$FE` are sent until a new resume command; without that 0xFE reading, the resume stands and `$SB` is sent
+#### Scenario: Sleep reported while the link is down
+- **WHEN** the controller was stopped locally, a resume is accepted while the line is cut, the link goes down, the controller reboots unseen into its boot lock, a press sleeps it and its `$AT FE` reaches Nova while the link is down, then the controller reboots unseen again into 0x00
+- **THEN** an external stop is latched and the resume has no effect: after the resync no `$SB` and no `$FE` are sent until a new resume command; without that `$AT FE`, the resume stands and `$SB` is sent
+
+#### Scenario: Own pause reported while the link is down
+- **WHEN** Nova's `$FS` for mode Off is lost on a cut line and the link goes down, then the controller's `$AT FE` arrives while the link is still down
+- **THEN** the sleep is attributed to Nova: after the resync the status is "paused by Nova (mode Off)" and setting mode Normal sends `$FE`
 
 ### Requirement: User limit, permanent or temporary
 The user SHALL set a permanent limit, or a temporary limit for 60 to 86400 s, each between 6000 mA and the installer maximum, and SHALL be able to clear the temporary limit. A decrease SHALL be the next control command sent. An increase SHALL pass through every cap.

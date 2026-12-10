@@ -33,5 +33,6 @@ cc 0ba0e4825e9872cfa978c2a925bbb56f88eef088bffcde586a35f4f9d5a46cc7 # shrinks to
 cc 2d7ae9aede87b01e37c2ef5759d9f724c55bcd5af7d467f52dd06c1ebe0b330a # SB at 63000 within the minimum off time from 61000 (CI on 3f2e5e4)
 cc 420b56e42af03ef96fdc0d77327fa1e1231367a22a1b826f130f6e90b5af1160 # SB at 66000 ends an external stop of 6000 without a resume (task 6.7 verification: two presses of a boot-locked controller, nothing on the wire)
 cc 2e04f3f2f4be8c5ab4a577347ea8eb686be77d5861b02e3ea1358428800fae0d # SB at 60000 ends an external stop of 6000 without a resume (task 6.7 verification: a press undoes an unseen button wake of a boot-locked controller)
-cc a280a81f7bae470f82d13c40858c6d755a45ce0b836fbf57303f86c11a3efc18 # SB at 161000 ends an external stop of 160000 without a resume (task 6.7 (b): 0xFE read during a cut, then a lost reboot detected at the resync)
+cc a280a81f7bae470f82d13c40858c6d755a45ce0b836fbf57303f86c11a3efc18 # SB at 161000 ends an external stop of 160000 without a resume (task 6.7 (b): a button sleep reported by `$AT FE` while the link is down)
 cc 5347ffa03fabcf4d622b07745ed6b86b59fc3c14ce5d10330018e32549fc07cf # SB at 60000 ends an external stop of 6000 without a resume (task 6.7: a button sleep after a 0x00 read since an accepted $FS)
+cc 3a9a339c2f7671496d859b600aaa905d6e7f0870f7c3fd326adcb1cc2c4866df # SB at 78000 ends an external stop of 17000 without a resume (task 6.7 third cause: undetectable reboot during a cut, then a button sleep reported while down)

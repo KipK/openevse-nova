@@ -459,9 +459,8 @@ fn regression_button_wake_while_boot_locked_closes_no_relay() {
 /// resume"): Nova's last reading was 0xFE (a local sleep), a resume was accepted during a
 /// cut, and the controller rebooted unseen into 0x00 (boot lock). A press slept it again
 /// (`$AT fe`, read while the link was down, unchanged for Nova) before a second unseen
-/// reboot; the resync then detects a lost reboot. The 0xFE read during the cut counts as
-/// the first reading of the new boot: an external stop, so the resume has no effect and no
-/// `$SB` follows.
+/// reboot. An `$AT FE` received while the link is down is a sleep of the controller's
+/// own: an external stop, so the resume has no effect and no `$SB` follows.
 #[test]
 fn regression_button_sleep_after_lost_reboot_cancels_stale_resume() {
     let mut ctl = FakeController::charging_v9();
@@ -557,4 +556,37 @@ fn regression_button_sleep_after_a_seen_button_wake_is_external() {
     ];
     let counts = RefCell::new(Counts::default());
     run_case(ctl, true, 0, ops, &counts).unwrap();
+}
+
+/// Regression (task 6.7, third cause, "SB at 78000 ends an external stop of 17000 without a
+/// resume"): Nova's pause keeps a boot-locked controller asleep, so the lock is never seen
+/// released and a reboot during a cut is undetectable (`lock_released_seen` false). A press
+/// then sleeps the rebooted controller; its `$AT FE`, received while the link is down,
+/// latches an external stop although Nova's last reading was 0xFE already, so the dwell
+/// resume does not send `$SB` over it.
+#[test]
+fn regression_sleep_reported_while_down_after_an_undetectable_reboot() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = false;
+    let lost_reboot = Op::Reboot {
+        asleep: false,
+        notice: false,
+        boot_lock: false,
+    };
+    let ops = vec![
+        Op::InstallerMax(0),
+        lost_reboot.clone(),
+        Op::Mute(true),
+        Op::Advance(1662),
+        Op::Advance(3338),
+        Op::Mute(false),
+        Op::InstallerMax(6000),
+        lost_reboot,
+        Op::Press { long_press: false },
+        Op::Advance(60_000),
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_case(ctl, false, 0, ops, &counts).unwrap();
 }

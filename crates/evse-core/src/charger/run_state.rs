@@ -7,8 +7,8 @@
 //! - A transition into sleeping (0xFE) is Nova's when the latest `$FS` of the current
 //!   controller boot is pending, or answered (accepted or unconfirmed) with no state other
 //!   than sleeping (0x00 included) received after its outcome; otherwise it latches an
-//!   external stop. A 0xFE read while the link was not synced, followed by a lost reboot
-//!   detected at the resync, latches one too (task 6.7). The first
+//!   external stop. An `$AT FE` received while the link is down latches one too, unless
+//!   Nova's `$FS` was still unsettled when the link dropped (task 6.7). The first
 //!   observation after Nova starts, or after a controller reboot whose `$AT 00` boot marker
 //!   was not seen (lost `$AB`, or a reboot during a link cut detected by the link), has no
 //!   known previous state: a sleeping controller is then an external stop (owner decision
@@ -101,10 +101,6 @@ pub(crate) struct RunLatches {
     /// from B or C. A reading before the reply (a late `$AT` of an earlier command) may
     /// predate the wake and does not count.
     wake_unconfirmed: bool,
-    /// A 0xFE was read while the link was not synced (down or resyncing). A lost reboot
-    /// the resync then detects may have come before it: that reading may be the first of
-    /// the new boot (task 6.7, a button sleep of the boot-locked controller during a cut).
-    sleep_read_unsynced: bool,
 }
 
 impl RunLatches {
@@ -122,7 +118,6 @@ impl RunLatches {
             wake_answered: false,
             wake_unconfirmed: false,
             after_cut: false,
-            sleep_read_unsynced: false,
         }
     }
 
@@ -131,7 +126,6 @@ impl RunLatches {
     /// decision Q5), so a supply that dips at every relay closure cannot cycle the
     /// contactor faster than once a minute.
     pub(crate) fn controller_rebooted(&mut self, now_ms: u64) {
-        self.sleep_read_unsynced = false;
         if !self.boot_marker {
             if self.prev_state.is_some_and(relay_may_close) || self.wake_unconfirmed {
                 self.start_off_window(now_ms);
@@ -142,27 +136,26 @@ impl RunLatches {
         self.boot_marker = false;
     }
 
-    /// A lost reboot detected by the link (`ControllerRebooted { lost_notice: true }`),
-    /// before [`RunLatches::controller_rebooted`]. When a 0xFE was read since the link went
-    /// out of sync, the reboot may predate it: that 0xFE is taken as the first reading of
-    /// the new boot, an external stop, and a resume decided before it has no effect (task
-    /// 6.7, the conservative side). Without such a reading nothing changes here: a resume
-    /// accepted before or during the cut stands if the controller comes back awake.
-    pub(crate) fn lost_reboot_detected(&mut self) {
-        if self.sleep_read_unsynced {
+    /// A 0xFE reading received while the link is down, after [`RunLatches::on_state`]. Only
+    /// an unsolicited `$AT` arrives then (the probe `$GV` changes nothing), and a
+    /// controller sends one only for a change of its own: it slept by itself during the
+    /// cut, even when Nova's last reading was 0xFE already, e.g. a press after a reboot
+    /// Nova cannot detect (task 6.7). It latches an external stop and cancels a pending
+    /// resume, unless Nova's `$FS` was still unsettled when the link dropped (pending, or
+    /// unconfirmed with no other state read since): that is the `$AT` of its own pause.
+    /// The other source of such an `$AT`, a vehicle plugged or unplugged while asleep
+    /// (v9 `Update()`), also latches one: the conservative side. A resume accepted during
+    /// a cut is unaffected when no such reading arrives.
+    pub(crate) fn sleep_reported_while_down(&mut self, rc: Option<RunCommand>) {
+        let own_pause_unsettled = rc.is_some_and(|rc| {
+            rc.op == RunOp::Sleep
+                && matches!(rc.outcome, RunOutcome::Pending | RunOutcome::Unconfirmed)
+                && !rc.not_asleep_after_outcome
+        });
+        if !own_pause_unsettled {
             self.external_stop = true;
             self.cancel_resume();
         }
-    }
-
-    /// A 0xFE reading taken while the link was not synced (see `sleep_read_unsynced`).
-    pub(crate) fn sleep_read_while_unsynced(&mut self) {
-        self.sleep_read_unsynced = true;
-    }
-
-    /// The link is synced: a lost reboot detected from now on is not one of the cut.
-    pub(crate) fn link_synced(&mut self) {
-        self.sleep_read_unsynced = false;
     }
 
     /// A new state observation, in wire order. `rc`: the run command of the current
@@ -555,6 +548,25 @@ mod tests {
         r.on_state(40, STATE_SLEEPING, fs(RunOutcome::Accepted, false), false);
         r.on_state(50, 0x03, accepted_then_active, false);
         assert!(!r.user_pause());
+    }
+
+    #[test]
+    fn sleep_reported_while_down_is_external_unless_the_own_pause_is_unsettled() {
+        for (rc, external) in [
+            (None, true),
+            (fs(RunOutcome::Accepted, false), true),
+            (fs(RunOutcome::Refused, false), true),
+            (fs(RunOutcome::Pending, false), false),
+            (fs(RunOutcome::Unconfirmed, false), false),
+            (fs(RunOutcome::Unconfirmed, true), true),
+        ] {
+            let mut r = RunLatches::new(0);
+            r.on_state(10, STATE_SLEEPING, rc, true);
+            r.resume();
+            r.sleep_reported_while_down(rc);
+            assert_eq!(r.external_stop, external, "{rc:?}");
+            assert_eq!(r.user_resume(), !external, "{rc:?}");
+        }
     }
 
     #[test]

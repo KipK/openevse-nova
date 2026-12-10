@@ -1204,7 +1204,7 @@ fn resume_during_a_cut_then_lost_reboot() -> ChargerHarness {
 }
 
 #[test]
-fn scenario_sleep_read_during_a_cut_before_a_lost_reboot() {
+fn scenario_sleep_reported_while_the_link_is_down() {
     let mut h = resume_during_a_cut_then_lost_reboot();
     // Still down: a press sleeps the locked controller, its `$AT FE` reaches Nova, and the
     // controller reboots unseen again into 0x00.
@@ -1215,10 +1215,6 @@ fn scenario_sleep_read_during_a_cut_before_a_lost_reboot() {
     let _lost = h.ctl.boot(h.now, false);
     let from = h.sent.len();
     h.advance_until(20_000, |h| h.health() == Health::Up);
-    assert!(h
-        .events
-        .iter()
-        .any(|e| e.kind == EventKind::ControllerRebooted { lost_notice: true }));
     h.advance(180_000);
     assert_eq!(h.count(from, "SB") + h.count(from, "FE"), 0);
     assert_eq!(h.status(), EXTERNAL);
@@ -1266,4 +1262,28 @@ fn scenario_button_sleep_after_a_seen_button_wake_under_the_boot_lock() {
     assert_eq!(h.count(from, "SB") + h.count(from, "FE"), 0);
     h.command(Command::Resume).unwrap();
     assert!(h.index_of(from, "SB").is_some());
+}
+
+/// The exception: Nova's `$FS` for mode Off is lost on a cut line (unconfirmed when the
+/// link drops), then the controller's `$AT FE` arrives while the link is still down. It
+/// reads as that `$FS` with its reply lost (D5 "Attribution"), not as an external stop.
+#[test]
+fn scenario_own_pause_reported_while_the_link_is_down() {
+    let mut h = charging();
+    h.ctl.mute = true;
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance_until(20_000, |h| h.health() == Health::Down);
+    let rc = h.ch.link().snapshot().run_command.unwrap();
+    assert_eq!((rc.op, rc.outcome), (RunOp::Sleep, RunOutcome::Unconfirmed));
+    h.ctl.mute = false;
+    let at = h.ctl.sleep_by_itself(h.now, Cause::Own);
+    h.inject(&at);
+    assert_eq!(h.health(), Health::Down);
+    h.advance_until(20_000, |h| h.health() == Health::Up);
+    h.advance(5000);
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
+    let from = h.sent.len();
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    h.advance(180_000);
+    assert!(h.index_of(from, "FE").is_some());
 }
