@@ -54,8 +54,8 @@ pub fn layout() -> Layout {
 
 /// Stack of the single-core control thread. Larger than the 8 KB core 1 stack: on Xtensa the level
 /// 1-3 interrupt handlers (Wi-Fi MAC and blob ISRs among them) run on the stack of the thread they
-/// interrupt, and with one CPU that is often this top-priority thread (design D14, D16). The unused
-/// static core 1 stack goes to the heap instead (`heap::donate`).
+/// interrupt, and with one CPU that is often this top-priority thread (design D14, D16). The core 1
+/// stack is never allocated in this layout (task 5.12).
 const CONTROL_THREAD_STACK_BYTES: usize = 12 * 1024;
 
 /// What the control thread runs (the same body core 1 runs); taken once by `control_thread`.
