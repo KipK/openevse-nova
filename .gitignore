@@ -5,3 +5,7 @@ __pycache__/
 api/.venv/
 /target-verify
 plans/
+
+# Agent worktrees and per-agent build dirs (target-verify-*, target-review-*)
+/.claude/worktrees/
+/target-*/
