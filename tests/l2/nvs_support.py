@@ -37,14 +37,18 @@ def nvs_offset() -> int:
     return nvs_row()[0]
 
 
-def nova_nvs_image(workdir: Path, name: str, args: list[str], size: int | None = None) -> Path:
-    """`nova-nvs provision` (the firmware's own map code): a Nova `nvs` partition image."""
+def nova_nvs_image(workdir: Path, name: str, args: list[str], size: int | None = None,
+                   secrets: dict[str, str] | None = None, pin: bool = True) -> Path:
+    """`nova-nvs provision` (the firmware's own map code): a Nova `nvs` partition image. `secrets`
+    (`ap_psk`, `wifi_psk`) go in through stdin, never on a command line (tools/nova-nvs README). `pin`
+    adds the test PIN, i.e. a `credentials` record (a claimed unit)."""
     nvs = workdir / f"{name}.nvs"
     where = ["--size", hex(size)] if size else ["--partition-table", str(PARTITIONS)]
     subprocess.run(
         ["cargo", "run", "-q", "-p", "nova-nvs", "--", "provision", "--out", str(nvs), *where, *args,
          "--secrets", "-"],
-        cwd=REPO, input=f"installer_pin={TEST_PIN}\n".encode(), check=True, timeout=600)
+        cwd=REPO, check=True, timeout=600,
+        input="".join(f"{k}={v}\n" for k, v in {**({"installer_pin": TEST_PIN} if pin else {}), **(secrets or {})}.items()).encode())
     return nvs
 
 

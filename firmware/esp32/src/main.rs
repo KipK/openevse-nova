@@ -222,7 +222,9 @@ async fn main(spawner: Spawner) -> ! {
     let rng = esp_hal::rng::Rng::new();
     let seed = (u64::from(rng.random()) << 32) | u64::from(rng.random());
 
-    // Wi-Fi: controller + the station interface (the AP interface arrives with task 4.1).
+    // Wi-Fi: controller + the station interface. The `wifi` task (task 4.1) brings the station or
+    // the provisioning access point up from the stored records; the AP's network interface, stack
+    // and DHCP server arrive with the HTTP server that needs them (task 5.1).
     // A radio or heap failure must not panic: the reset loop would also take the RAPI link on
     // core 1 down with it. Without the radio the unit has no network and the link keeps running.
     spawner.spawn(heap::heap_task().expect("heap task"));

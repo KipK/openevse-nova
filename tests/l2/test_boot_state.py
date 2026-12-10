@@ -191,9 +191,9 @@ def test_scenario_commands_on_corrupted_storage(image, chip, workdir):
     applied, its write is refused without a flash access and reported failed (`UserFailed`, the manager
     retries), and the partition bytes are unchanged.
 
-    Not covered here, left to group 5 (and the AP to task 4.1): the PUT /system and mode commands over
-    HTTP, the `settings_not_saved` warning in the API, and the access point coming up with the default
-    password `openevse` (no AP exists in the image yet)."""
+    Not covered here, left to group 5: the PUT /system and mode commands over HTTP and the
+    `settings_not_saved` warning in the API. The access point with the default password on this image is
+    `test_network.py::test_scenario_access_point_on_corrupted_storage`."""
     _only_run_time_on_s3(chip)
     flash = _corrupted_image(image, workdir, "commands")
     text, before = _boot_saving(chip, flash, workdir / "commands.log", "--exit-on", "config: UserFailed")

@@ -142,6 +142,14 @@ def chain(artifacts):
         if not shutil.which(tool):
             _skip_or_fail(f"{tool} not on PATH")
     chip = _chip_for(image)
+    if os.environ.get("NOVA_L2_STA_JOIN"):
+        # The station network comes from a `system` record (task 4.1), not from the build: merge the L2
+        # fixture (esp-emu's public myssid / mypassword) into a copy of the image.
+        if not shutil.which("cargo"):
+            _skip_or_fail("cargo not on PATH (needed to run tools/nova-nvs for the station fixture)")
+        from nvs_support import copy_with_nvs, nova_nvs_image
+        fixture = nova_nvs_image(artifacts, "l2-station", ["--fixture", "l2"], pin=False)
+        image = copy_with_nvs(image, artifacts, "l2-station", fixture)
     sim_port, uart_port, relay_ctl, emu_ctl = _free_port(), _free_port(), _free_port(), _free_port()
     name = f"nova-l2-sim-{uuid.uuid4().hex[:8]}"
     procs: list[subprocess.Popen] = []

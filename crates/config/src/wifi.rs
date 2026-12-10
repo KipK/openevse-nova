@@ -1,0 +1,214 @@
+//! Wi-Fi link policy (change `m1-firmware-integration`, design D10, task 4.1): when the station
+//! tries to connect, when the provisioning access point comes up and when it goes away. Sans-IO:
+//! the firmware's `wifi` task owns the radio, feeds events in and performs the [`Action`]s.
+//!
+//! Rules (spec `network`):
+//! - a stored SSID: station only; retries back off 1, 2, 4, 8, 10, 10 ... s; while a client is
+//!   associated to the access point they slow to one attempt per 60 s (an attempt can move the
+//!   radio channel and drop the setup client);
+//! - no stored SSID: access point only, from the start, and no station attempt ever;
+//! - a stored SSID and no station connection for 60 s: access point **and** station, retries
+//!   go on; the access point stops when the station connects.
+//!
+//! Time is injected (`now_ms`, monotonic). No password passes through here.
+
+/// First delay after a failed attempt, doubled up to [`STA_BACKOFF_MAX_MS`].
+pub const STA_BACKOFF_FIRST_MS: u64 = 1_000;
+/// "Backoff of at most 10 s between attempts" (spec `network`).
+pub const STA_BACKOFF_MAX_MS: u64 = 10_000;
+/// At most one attempt per this long while an access-point client is associated.
+pub const STA_AP_CLIENT_RETRY_MS: u64 = 60_000;
+/// Station outage after which the access point starts (a stored SSID).
+pub const AP_FALLBACK_MS: u64 = 60_000;
+
+/// What the radio must be configured as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Radio {
+    StationOnly,
+    ApOnly,
+    ApAndStation,
+}
+
+/// What the owner of the radio does next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Nothing due; wait for [`WifiPolicy::next_deadline_ms`] or an event.
+    Wait,
+    /// Configure the radio as asked, then call [`WifiPolicy::radio_applied`] (or, when the
+    /// radio refused, retry later: `poll` asks again).
+    ApplyRadio(Radio),
+    /// Start one station connection attempt, then report it with
+    /// [`WifiPolicy::station_connected`] or [`WifiPolicy::station_failed`].
+    Connect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Link {
+    Down,
+    /// An attempt is in flight (between `poll` returning `Connect` and the outcome).
+    Connecting,
+    Up,
+}
+
+#[derive(Clone, Debug)]
+pub struct WifiPolicy {
+    has_ssid: bool,
+    /// The radio configuration wanted now, and whether the radio has it.
+    want: Radio,
+    applied: Option<Radio>,
+    link: Link,
+    /// Start of the current station outage (boot, or the last loss).
+    down_since_ms: u64,
+    /// End of the last failed attempt, and the backoff that follows it.
+    failed_at_ms: u64,
+    backoff_ms: u64,
+    /// No attempt has failed in this outage yet: the first one is immediate.
+    first_attempt: bool,
+    ap_clients: u16,
+}
+
+impl WifiPolicy {
+    /// A boot: the radio is not configured yet.
+    pub fn new(now_ms: u64, has_ssid: bool) -> Self {
+        WifiPolicy {
+            has_ssid,
+            want: if has_ssid {
+                Radio::StationOnly
+            } else {
+                Radio::ApOnly
+            },
+            applied: None,
+            link: Link::Down,
+            down_since_ms: now_ms,
+            failed_at_ms: now_ms,
+            backoff_ms: STA_BACKOFF_FIRST_MS,
+            first_attempt: true,
+            ap_clients: 0,
+        }
+    }
+
+    pub fn radio(&self) -> Radio {
+        self.want
+    }
+
+    pub fn station_up(&self) -> bool {
+        self.link == Link::Up
+    }
+
+    pub fn ap_clients(&self) -> u16 {
+        self.ap_clients
+    }
+
+    /// True when the access point is wanted and the radio has it.
+    pub fn ap_up(&self) -> bool {
+        self.applied == Some(self.want) && self.want != Radio::StationOnly
+    }
+
+    /// The radio has the wanted configuration.
+    pub fn radio_applied(&mut self) {
+        self.applied = Some(self.want);
+    }
+
+    pub fn ap_client_joined(&mut self) {
+        self.ap_clients = self.ap_clients.saturating_add(1);
+    }
+
+    pub fn ap_client_left(&mut self) {
+        self.ap_clients = self.ap_clients.saturating_sub(1);
+    }
+
+    /// The station associated. If the access point was up it stops: the radio is asked to become
+    /// station only, and that restart drops the association (a new outage, with its own clock).
+    pub fn station_connected(&mut self, now_ms: u64) {
+        self.backoff_ms = STA_BACKOFF_FIRST_MS;
+        self.first_attempt = true;
+        if self.want == Radio::StationOnly {
+            self.link = Link::Up;
+        } else {
+            self.want = Radio::StationOnly;
+            self.ap_clients = 0;
+            self.down_since_ms = now_ms;
+            self.link = Link::Down;
+        }
+    }
+
+    /// An attempt failed, or the connected station lost its network (a new outage: the first
+    /// retry is due at once and the access point 60 s from now).
+    pub fn station_failed(&mut self, now_ms: u64) {
+        if self.link == Link::Up {
+            self.down_since_ms = now_ms;
+            self.first_attempt = true;
+            self.backoff_ms = STA_BACKOFF_FIRST_MS;
+        } else if self.link == Link::Connecting {
+            self.failed_at_ms = now_ms;
+            self.backoff_ms = if self.first_attempt {
+                STA_BACKOFF_FIRST_MS
+            } else {
+                (self.backoff_ms * 2).min(STA_BACKOFF_MAX_MS)
+            };
+            self.first_attempt = false;
+        }
+        self.link = Link::Down;
+    }
+
+    /// The delay after the last failed attempt.
+    fn retry_delay_ms(&self) -> u64 {
+        if self.ap_clients > 0 {
+            STA_AP_CLIENT_RETRY_MS
+        } else {
+            self.backoff_ms
+        }
+    }
+
+    fn next_attempt_ms(&self) -> u64 {
+        if self.first_attempt {
+            self.down_since_ms
+        } else {
+            self.failed_at_ms.saturating_add(self.retry_delay_ms())
+        }
+    }
+
+    fn ap_due_ms(&self) -> u64 {
+        self.down_since_ms.saturating_add(AP_FALLBACK_MS)
+    }
+
+    /// What to do at `now_ms`; call after every event and at every deadline.
+    pub fn poll(&mut self, now_ms: u64) -> Action {
+        if self.applied != Some(self.want) {
+            return Action::ApplyRadio(self.want);
+        }
+        if !self.has_ssid {
+            return Action::Wait;
+        }
+        match self.link {
+            Link::Up | Link::Connecting => Action::Wait,
+            Link::Down => {
+                if self.want == Radio::StationOnly && now_ms >= self.ap_due_ms() {
+                    self.want = Radio::ApAndStation;
+                    return Action::ApplyRadio(self.want);
+                }
+                if now_ms >= self.next_attempt_ms() {
+                    self.link = Link::Connecting;
+                    return Action::Connect;
+                }
+                Action::Wait
+            }
+        }
+    }
+
+    /// The first moment `poll` may have something to do, `None` when only an event can change it.
+    pub fn next_deadline_ms(&self) -> Option<u64> {
+        if self.applied != Some(self.want) {
+            return Some(0);
+        }
+        if !self.has_ssid || self.link != Link::Down {
+            return None;
+        }
+        let attempt = self.next_attempt_ms();
+        if self.want == Radio::StationOnly {
+            Some(attempt.min(self.ap_due_ms()))
+        } else {
+            Some(attempt)
+        }
+    }
+}
