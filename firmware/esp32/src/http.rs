@@ -272,14 +272,16 @@ impl<'a> Wanted<'a> {
     }
 
     /// A request whose body length cannot be trusted: picoserve ignores `Transfer-Encoding` and
-    /// reads the first of several or a malformed `Content-Length` as it can, so the bytes after
-    /// the head could be read as the next request. Answered 400 and the connection closed.
+    /// reads the first of several, a malformed or a too large (does not fit a `usize`: it takes
+    /// 0) `Content-Length` as it can, so the bytes after the head could be read as the next
+    /// request. Answered 400 and the connection closed.
     fn framing_is_bad(&self) -> bool {
-        let length_is_digits = self
-            .content_length
-            .value
-            .is_none_or(|v| !v.is_empty() && v.iter().all(u8::is_ascii_digit));
-        self.transfer_encoding || self.content_length.repeated || !length_is_digits
+        let length_is_usable = self.content_length.value.is_none_or(|v| {
+            // Digits only (no sign, no space), and a value `usize::from_str` takes, as picoserve's.
+            v.iter().all(u8::is_ascii_digit)
+                && core::str::from_utf8(v).is_ok_and(|s| s.parse::<usize>().is_ok())
+        });
+        self.transfer_encoding || self.content_length.repeated || !length_is_usable
     }
 }
 
@@ -341,8 +343,9 @@ impl PathRouterService for Api {
         } else {
             read_body(&mut body_connection).await
         };
-        // A body that cannot be read or trusted ends the connection after its answer.
-        let close = body.is_err();
+        // A body that cannot be read, cannot be trusted or is over the limit (unread, so the bytes
+        // after it are not the next request) ends the connection after its answer.
+        let close = body.as_ref().map_or(true, |b| b.len() > MAX_BODY);
         let reply = match body {
             Ok(body) => {
                 let request = ApiRequest {

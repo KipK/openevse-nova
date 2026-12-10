@@ -344,8 +344,8 @@ SMUGGLED = f"GET /api/v1/info HTTP/1.1\r\nHost: {STATION}\r\n\r\n"
 
 
 def test_scenario_untrusted_body_framing_is_answered_400_and_closed(station_unit):
-    """A request with a Transfer-Encoding header, a repeated Content-Length or one that is not all digits is
-    answered 400 `invalid_body` and the connection is closed: the bytes after its head (a second request,
+    """A request with a Transfer-Encoding header, a repeated Content-Length, one that is not all digits or one
+    that does not fit a 32-bit size (picoserve reads it as 0) is answered 400 `invalid_body` and the connection is closed: the bytes after its head (a second request,
     here) are never read as a request, so exactly one answer comes back. A foreign Host still gets 403 first
     (design D4), and the server goes on serving."""
     port = station_unit.port
@@ -358,6 +358,9 @@ def test_scenario_untrusted_body_framing_is_answered_400_and_closed(station_unit
         "Content-Length: +5\r\n",
         "Content-Length: 0x5\r\n",
         "Content-Length: \r\n",
+        "Content-Length: 99999999999\r\n",  # does not fit a 32-bit usize: picoserve would take it as 0
+        "Content-Length: 4294967296\r\n",
+        "Content-Length: 18446744073709551616\r\n",
     ]
     for framing in framings:
         for host, code, status in ((STATION, "invalid_body", 400), ("evil.example", "origin_rejected", 403)):
