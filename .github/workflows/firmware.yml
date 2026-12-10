@@ -117,6 +117,14 @@ jobs:
           # Test and emu images: the SNTP port of the L2 responder (test_sntp.py; port 123 is
           # privileged). Release images ignore it (src/sntp.rs). Same default as tests/l2/ci-run.sh.
           if [ "${{ matrix.kind }}" != release ]; then export NOVA_SNTP_PORT=12123; fi
+          # test_hooks.py (task 5.2) also needs, on esp32s3 test only, the test image built single-core
+          # (design D16) and the release image (every hook route answers 404), as tests/l2/ci-run.sh
+          # `build` does. Built first and set aside; the image under test is built last.
+          if [ "${{ matrix.kind }}" = test ] && [ "${{ matrix.chip }}" = esp32s3 ]; then
+            (cd firmware/esp32 && ./build.sh test esp32s3 -- --features force-single-core \
+              && cp dist/nova-test-esp32s3.merged.bin dist/nova-test-single-esp32s3.merged.bin \
+              && ./build.sh release esp32s3)
+          fi
           firmware/esp32/build.sh ${{ matrix.kind }} ${{ matrix.chip }}
 
       - name: Guard negative checks (each build must be refused)
