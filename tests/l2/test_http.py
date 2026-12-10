@@ -15,8 +15,10 @@ a phone's DHCP client, router behaviour and the timing of real TCP stacks are no
 exercised here (5 clients cannot be made); the radio's 4-client cap and the 4 leases are the same constant in the
 source (`wifi::AP_MAX_CLIENTS`, `ap_dhcp::LEASES`).
 
-Not covered here, by design: the 2 s write timeout (a zero-window reader needs a response larger than the socket
-buffers and the stall hooks of task 5.2), the three WebSocket clients (the events route and the hub), and any route
+Not covered here, by design: the 2 s write bound, now one deadline per whole response (`http_socket.rs`): every
+answer of task 5.1 fits the 1 KB transmit buffer, so a reader that drips a window open cannot be told apart from
+a slow acknowledgement here; a zero-window reader needs a response larger than the socket buffers (task 5.3 on) or
+the stall hooks of task 5.2, and the real TCP stack of a phone (L3), the three WebSocket clients (the events route and the hub), and any route
 beyond `/api/v1/info` and `/api/v1/state` (those answer 404 until their tasks).
 
 Switched on by NOVA_L2_HTTP=1 (ci-run.sh sets it for `nova` images), esp32s3 only (on the classic chip esp-emu
@@ -296,6 +298,100 @@ def test_scenario_request_headers_over_the_buffer(station_unit):
     assert (status, doc["error"]["code"]) == (403, "origin_rejected")
     status, _, doc = http_request(port, "GET", "/api/v1/" + "x" * 100)
     assert (status, doc["error"]["code"]) == (404, "not_found")
+
+
+# --- the access point's address, body framing ----------------------------------------------------------------
+
+def test_scenario_station_only_unit_refuses_the_access_point_address(station_unit):
+    """With a station-only radio (the fixture joined its network, the provisioning access point is off) the
+    access point's own address is not one of the unit's: `Host: 192.168.4.1`, and an Origin of it, get 403, so a
+    page served from a host that holds 192.168.4.1 on the LAN cannot pass the guard (task 5.1 safety review).
+    The same Host is accepted over the access point (test_scenario_phone_on_the_provisioning_access_point)."""
+    port = station_unit.port
+    for case in (dict(host=AP_ADDRESS), dict(host=f"{AP_ADDRESS}:80"),
+                 dict(host=STATION, headers={"Origin": f"http://{AP_ADDRESS}"})):
+        status, _, doc = http_request(port, "GET", "/api/v1/info", **case)
+        assert (status, doc["error"]["code"]) == (403, "origin_rejected"), (case, status, doc)
+    assert _info_ok(port, STATION)
+
+
+def raw_exchange(port: int, data: bytes, *, read_s: float = 8.0, shutdown_write: bool = False) -> bytes:
+    """Send `data` on a fresh connection, return everything the server sends until it closes (or `read_s`)."""
+    sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        sock.sendall(data)
+        if shutdown_write:
+            sock.shutdown(socket.SHUT_WR)
+        received = b""
+        started = time.monotonic()
+        sock.settimeout(0.5)
+        while time.monotonic() - started < read_s:
+            try:
+                chunk = sock.recv(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not chunk:
+                break
+            received += chunk
+        return received
+    finally:
+        sock.close()
+
+
+SMUGGLED = f"GET /api/v1/info HTTP/1.1\r\nHost: {STATION}\r\n\r\n"
+
+
+def test_scenario_untrusted_body_framing_is_answered_400_and_closed(station_unit):
+    """A request with a Transfer-Encoding header, a repeated Content-Length or one that is not all digits is
+    answered 400 `invalid_body` and the connection is closed: the bytes after its head (a second request,
+    here) are never read as a request, so exactly one answer comes back. A foreign Host still gets 403 first
+    (design D4), and the server goes on serving."""
+    port = station_unit.port
+    framings = [
+        "Transfer-Encoding: chunked\r\n",
+        "Transfer-Encoding: identity\r\nContent-Length: 0\r\n",
+        "Content-Length: 0\r\nContent-Length: 0\r\n",
+        "Content-Length: 5\r\nContent-Length: 7\r\n",
+        "Content-Length: abc\r\n",
+        "Content-Length: +5\r\n",
+        "Content-Length: 0x5\r\n",
+        "Content-Length: \r\n",
+    ]
+    for framing in framings:
+        for host, code, status in ((STATION, "invalid_body", 400), ("evil.example", "origin_rejected", 403)):
+            request = f"GET /api/v1/info HTTP/1.1\r\nHost: {host}\r\n{framing}\r\n0\r\n\r\n{SMUGGLED}"
+            answer = raw_exchange(port, request.encode())
+            assert answer.count(b"HTTP/1.1 ") == 1, (framing, host, answer)
+            assert answer.startswith(f"HTTP/1.1 {status}".encode()) and code.encode() in answer, (framing, host, answer)
+    assert _info_ok(port, STATION)
+
+
+def test_scenario_truncated_body_follows_the_guard(station_unit):
+    """A body shorter than its Content-Length (the peer half-closes) is 400 `invalid_body` for an allowed Host
+    and 403 for a foreign one: the Host and Origin guard comes before the body is judged (design D4)."""
+    port = station_unit.port
+    for host, status in ((STATION, 400), ("evil.example", 403)):
+        request = (f"POST /api/v1/commands/pause HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n"
+                   f"Content-Length: 100\r\n\r\n" + "{}" * 5)
+        answer = raw_exchange(port, request.encode(), shutdown_write=True)
+        assert answer.startswith(f"HTTP/1.1 {status}".encode()), (host, answer)
+    assert _info_ok(port, STATION)
+
+
+def test_scenario_content_length_of_four_gigabytes(station_unit):
+    """`Content-Length: 4294967295` (the largest a 32-bit usize holds) with a few bytes sent: picoserve adds the
+    length to its read position without a check, which overflows only where overflow checks are on; the firmware
+    is always built `release` (build.sh, `overflow-checks = false`), so it wraps. The connection ends within the
+    read timeout (5 s) without a crash and the server answers the next request."""
+    port = station_unit.port
+    request = (f"POST /api/v1/commands/pause HTTP/1.1\r\nHost: {STATION}\r\nContent-Type: application/json\r\n"
+               f"Content-Length: 4294967295\r\n\r\n" + "{}" * 5)
+    started = time.monotonic()
+    raw_exchange(port, request.encode(), read_s=12)
+    assert time.monotonic() - started < 10, "the connection was held past the read timeout"
+    wait_until(lambda: _info_ok(port, STATION), timeout_s=20, what="an answer after Content-Length 4294967295")
 
 
 # --- time bounds ----------------------------------------------------------------------------------------------

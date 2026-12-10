@@ -22,6 +22,7 @@ mod console;
 mod flash;
 mod heap;
 mod http;
+mod http_socket;
 mod logger;
 mod mdns;
 mod net;

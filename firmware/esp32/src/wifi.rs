@@ -38,7 +38,7 @@
 //!
 //! Not here: the station's DHCP hostname (`net.rs`, 4.2), mDNS (`mdns.rs`, 4.3), SNTP (4.4).
 
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use config::wifi::{Action, Radio, WifiPolicy};
 use config::{DEFAULT_AP_PSK, Secret, SystemConfig};
@@ -72,6 +72,17 @@ const AP_MAX_CLIENTS: u16 = 4;
 /// against the 3 spare ones (module doc). Read by the periodic log line now and by the later
 /// consumers (the state document's setup hint, the AP-aware retry of the UI) without a lock.
 static AP_CLIENTS: AtomicU8 = AtomicU8::new(0);
+
+/// True while the radio is configured with the access point (`ApOnly` or `ApAndStation`), written
+/// only by the `wifi` task when it applies a radio mode. The HTTP guard accepts the access point's
+/// own address as a Host only while this is set: with a station-only radio, 192.168.4.1 may be any
+/// host on the LAN's own 192.168.4.0/24 (task 5.1 safety review).
+static AP_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Whether the access point is up as of the last radio mode the `wifi` task applied.
+pub fn ap_running() -> bool {
+    AP_RUNNING.load(Ordering::Relaxed)
+}
 
 /// Associated access-point clients as of the last event the `wifi` task handled.
 pub fn ap_clients() -> u8 {
@@ -269,6 +280,7 @@ pub async fn wifi_task(mut controller: WifiController<'static>) -> ! {
             Action::ApplyRadio(radio) => match apply_radio(&mut controller, radio, &creds) {
                 Ok(()) => {
                     policy.radio_applied();
+                    AP_RUNNING.store(radio != Radio::StationOnly, Ordering::Relaxed);
                     match radio {
                         Radio::StationOnly => info!("wifi: station only"),
                         Radio::ApOnly | Radio::ApAndStation => info!(

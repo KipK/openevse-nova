@@ -40,7 +40,7 @@ use core::net::Ipv4Addr;
 
 use alloc::vec::Vec as HeapVec;
 use api::error::ApiError;
-use api::guard::{HostPolicy, MAX_BODY};
+use api::guard::{HostPolicy, MAX_BODY, check_host_origin};
 use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
 use api::route::{Call, Request as ApiRequest, dispatch};
 use api::state::{StateContext, info_doc, state_doc};
@@ -57,9 +57,10 @@ use picoserve::{Config, ResponseSent, Router, Timeouts};
 use static_cell::StaticCell;
 
 use crate::config_task::with_config;
+use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
 use crate::net::{AP_ADDRESS, AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
 use crate::shared::SNAPSHOT;
-use crate::{sntp, storage};
+use crate::{sntp, storage, wifi};
 
 /// Request line, headers and the first bytes of the body (design D12).
 const HTTP_BUFFER: usize = 2048;
@@ -75,7 +76,7 @@ static CONFIG: Config = Config::new(Timeouts {
     start_read_request: Duration::from_secs(5),
     persistent_start_read_request: Duration::from_secs(1),
     read_request: Duration::from_secs(5),
-    write: Duration::from_secs(2),
+    write: RESPONSE_WRITE,
 })
 .keep_connection_alive();
 
@@ -120,20 +121,32 @@ static NAMES: StaticCell<HostNames> = StaticCell::new();
 static EXTRA_NAMES: StaticCell<Vec<&'static str, { config::EXTRA_HOST_NAMES_MAX }>> =
     StaticCell::new();
 
-/// The router state: everything a request needs that is not in the request.
-#[derive(Clone, Copy)]
-pub struct Api {
+/// What every connection task shares, built once at boot.
+pub struct Shared {
     hostname: &'static str,
     extra_host_names: &'static [&'static str],
     mac: [u8; 6],
     sta: Stack<'static>,
 }
 
-pub type App = Router<ServicePathRouter<Api>>;
-static APP: StaticCell<App> = StaticCell::new();
+static SHARED: StaticCell<Shared> = StaticCell::new();
 
-/// Build the router once, before the tasks start. Call after the configuration is installed.
-pub fn init(sta: Stack<'static>) -> &'static App {
+/// One flag per connection task (`http_socket::Conn`): the station's first, then the access point's.
+static CONNS: [Conn; STA_HTTP_TASKS + AP_HTTP_TASKS] =
+    [const { Conn::new() }; STA_HTTP_TASKS + AP_HTTP_TASKS];
+
+/// The router state of one connection task: the shared part and the task's own `Conn`, which is how
+/// a handler asks for the connection to be closed after its answer.
+#[derive(Clone, Copy)]
+pub struct Api {
+    shared: &'static Shared,
+    conn: &'static Conn,
+}
+
+pub type App = Router<ServicePathRouter<Api>>;
+
+/// Build the shared state once, before the tasks start. Call after the configuration is installed.
+pub fn init(sta: Stack<'static>) -> &'static Shared {
     let names: &'static HostNames = NAMES.init(HostNames::load());
     let extra: &'static Vec<&'static str, { config::EXTRA_HOST_NAMES_MAX }> =
         EXTRA_NAMES.init(names.extra.iter().map(String::as_str).collect());
@@ -141,12 +154,12 @@ pub fn init(sta: Stack<'static>) -> &'static App {
         &[a, b, c, d, e, f] => [a, b, c, d, e, f],
         _ => [0; 6],
     };
-    APP.init(Router::from_service(Api {
+    SHARED.init(Shared {
         hostname: names.hostname.as_str(),
         extra_host_names: extra.as_slice(),
         mac,
         sta,
-    }))
+    })
 }
 
 /// `n` zeroed bytes from the heap, or `None` when it cannot be had (never a panic: the allocation
@@ -163,41 +176,44 @@ fn try_buffer(n: usize) -> Option<HeapVec<u8>> {
 /// ends: only the socket buffers are static (listening needs them), so an idle task costs 2.5 KB of
 /// DRAM instead of 6 KB, which is what lets 9 tasks fit beside the 32 KB main stack of the classic
 /// ESP32 (design D14, task 5.1). A failed allocation drops that connection and nothing else.
-async fn serve(id: usize, stack: Stack<'static>, app: &'static App) -> ! {
+async fn serve(slot: usize, stack: Stack<'static>, shared: &'static Shared) -> ! {
+    let conn = &CONNS[slot];
+    let app: App = Router::from_service(Api { shared, conn });
     let mut rx = [0u8; TCP_RX];
     let mut tx = [0u8; TCP_TX];
     loop {
         let mut socket = TcpSocket::new(stack, &mut rx, &mut tx);
         if let Err(e) = socket.accept(PORT).await {
-            warn!("http {}: accept failed: {:?}", id, e);
+            warn!("http {}: accept failed: {:?}", slot, e);
             continue;
         }
+        conn.reopen();
         // The same socket limits as `listen_and_serve`.
         socket.set_keep_alive(Some(Duration::from_secs(30)));
         socket.set_timeout(Some(Duration::from_secs(45)));
         let Some(mut http) = try_buffer(HTTP_BUFFER) else {
             warn!(
                 "http {}: no memory for a request buffer, connection dropped",
-                id
+                slot
             );
             socket.abort();
             continue;
         };
         // Errors are the peer's (timeouts, resets, malformed requests): nothing to do but go on.
-        let _ = picoserve::Server::new(app, &CONFIG, &mut http)
-            .serve(socket)
+        let _ = picoserve::Server::new(&app, &CONFIG, &mut http)
+            .serve(GuardedSocket::new(socket, conn))
             .await;
     }
 }
 
 #[embassy_executor::task(pool_size = STA_HTTP_TASKS)]
-pub async fn sta_task(id: usize, stack: Stack<'static>, app: &'static App) -> ! {
-    serve(id, stack, app).await
+pub async fn sta_task(id: usize, stack: Stack<'static>, shared: &'static Shared) -> ! {
+    serve(id, stack, shared).await
 }
 
 #[embassy_executor::task(pool_size = AP_HTTP_TASKS)]
-pub async fn ap_task(id: usize, stack: Stack<'static>, app: &'static App) -> ! {
-    serve(id, stack, app).await
+pub async fn ap_task(id: usize, stack: Stack<'static>, shared: &'static Shared) -> ! {
+    serve(STA_HTTP_TASKS + id, stack, shared).await
 }
 
 /// A header that may appear once. `repeated` makes it unusable (module doc).
@@ -229,6 +245,8 @@ struct Wanted<'a> {
     origin: Header<'a>,
     content_type: Header<'a>,
     authorization: Header<'a>,
+    content_length: Header<'a>,
+    transfer_encoding: bool,
 }
 
 impl<'a> Wanted<'a> {
@@ -244,9 +262,24 @@ impl<'a> Wanted<'a> {
                 wanted.content_type.see(value);
             } else if name == "authorization" {
                 wanted.authorization.see(value);
+            } else if name == "content-length" {
+                wanted.content_length.see(value);
+            } else if name == "transfer-encoding" {
+                wanted.transfer_encoding = true;
             }
         }
         wanted
+    }
+
+    /// A request whose body length cannot be trusted: picoserve ignores `Transfer-Encoding` and
+    /// reads the first of several or a malformed `Content-Length` as it can, so the bytes after
+    /// the head could be read as the next request. Answered 400 and the connection closed.
+    fn framing_is_bad(&self) -> bool {
+        let length_is_digits = self
+            .content_length
+            .value
+            .is_none_or(|v| !v.is_empty() && v.iter().all(u8::is_ascii_digit));
+        self.transfer_encoding || self.content_length.repeated || !length_is_digits
     }
 }
 
@@ -300,14 +333,23 @@ impl PathRouterService for Api {
             None => &mut small,
         };
 
-        let reply = match read_body(&mut body_connection).await {
+        let wanted = Wanted::of(parts.headers());
+        let host = wanted.host.get(None);
+        let origin = wanted.origin.get(Some(NULL_ORIGIN));
+        let body = if wanted.framing_is_bad() {
+            Err(ApiError::InvalidBody)
+        } else {
+            read_body(&mut body_connection).await
+        };
+        // A body that cannot be read or trusted ends the connection after its answer.
+        let close = body.is_err();
+        let reply = match body {
             Ok(body) => {
-                let wanted = Wanted::of(parts.headers());
                 let request = ApiRequest {
                     method: parts.method().as_bytes(),
                     path: parts.path().encoded().as_bytes(),
-                    host: wanted.host.get(None),
-                    origin: wanted.origin.get(Some(NULL_ORIGIN)),
+                    host,
+                    origin,
                     content_type: wanted.content_type.get(Some(UNUSABLE)),
                     authorization: wanted.authorization.get(Some(UNUSABLE)),
                     // The events route and its WebSocket upgrade arrive with the hub (group 5/7).
@@ -316,7 +358,8 @@ impl PathRouterService for Api {
                 };
                 self.answer(&request, buf)
             }
-            Err(e) => error_reply(e, buf),
+            // The guard still comes first (design D4): a foreign Host is 403, not 400.
+            Err(e) => self.refuse(host, origin, e, buf),
         };
 
         let payload = &buf[..reply.len];
@@ -327,29 +370,58 @@ impl PathRouterService for Api {
         // Drains what is left of an over-long body (bounded by the read timeout) and cancels the
         // read timer before the write starts.
         let connection = body_connection.finalize().await?;
+        if close {
+            self.conn.close_after_response();
+        }
         response.write_to(connection, response_writer).await
     }
 }
 
 impl Api {
-    /// The device's current addresses, then the guard and the router (`api::route::dispatch`),
-    /// then the handler.
-    fn answer(&self, request: &ApiRequest<'_>, buf: &mut [u8]) -> Reply {
+    /// Run `f` with the guard's view of the device's names: the hostname and extra host names, the
+    /// station's address while it has one, and the access point's own only while the access point
+    /// is up (with a station-only radio 192.168.4.1 is some host on the LAN: task 5.1 review).
+    fn with_policy<T>(&self, f: impl FnOnce(&HostPolicy) -> T) -> T {
+        let shared = self.shared;
         let mut ips: Vec<Ipv4Addr, 2> = Vec::new();
         // Cannot fail: two slots, two pushes.
-        let _ = ips.push(AP_ADDRESS);
-        if let Some(sta) = station_address(self.sta) {
+        if wifi::ap_running() {
+            let _ = ips.push(AP_ADDRESS);
+        }
+        if let Some(sta) = station_address(shared.sta) {
             let _ = ips.push(sta);
         }
-        let policy = HostPolicy {
-            hostname: self.hostname,
+        f(&HostPolicy {
+            hostname: shared.hostname,
             ipv4: &ips,
-            extra_host_names: self.extra_host_names,
-        };
-        match dispatch(&policy, request).and_then(|call| self.serve_call(call, buf)) {
+            extra_host_names: shared.extra_host_names,
+        })
+    }
+
+    /// The guard and the router (`api::route::dispatch`), then the handler.
+    fn answer(&self, request: &ApiRequest<'_>, buf: &mut [u8]) -> Reply {
+        match self
+            .with_policy(|policy| dispatch(policy, request))
+            .and_then(|call| self.serve_call(call, buf))
+        {
             Ok(reply) => reply,
             Err(e) => error_reply(e, buf),
         }
+    }
+
+    /// The error for a request that has no usable body: the Host and Origin guard first, then `e`.
+    fn refuse(
+        &self,
+        host: Option<&[u8]>,
+        origin: Option<&[u8]>,
+        e: ApiError,
+        buf: &mut [u8],
+    ) -> Reply {
+        let e = self
+            .with_policy(|policy| check_host_origin(policy, host, origin))
+            .err()
+            .unwrap_or(e);
+        error_reply(e, buf)
     }
 
     /// The one place a routed `Call` becomes a reply (module doc: hook for the later tasks).
@@ -363,9 +435,14 @@ impl Api {
                     .map_err(|_| ApiError::Busy)
             }
             Call::GetInfo => {
+                let shared = self.shared;
                 let (version, build) = split_version(crate::NOVA_VERSION);
-                render::json(200, &info_doc(version, build, self.mac, self.hostname), buf)
-                    .map_err(|_| ApiError::Busy)
+                render::json(
+                    200,
+                    &info_doc(version, build, shared.mac, shared.hostname),
+                    buf,
+                )
+                .map_err(|_| ApiError::Busy)
             }
             // TODO(5.3, 5.5 to 5.7, events): commands, installer, auth and the WebSocket route.
             _ => Err(ApiError::NotFound),
