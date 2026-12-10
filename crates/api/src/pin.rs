@@ -24,6 +24,9 @@ pub const PIN_MIN_LEN: usize = 6;
 pub const PIN_MAX_LEN: usize = 32;
 /// Iterations per step the firmware runs between two yields (design D11).
 pub const STEP_ITERATIONS: u32 = 1000;
+/// Iteration count of a new PIN record (design D11, proposed default: about 0.25 s at the L2
+/// measured cost; task 8.1 confirms it on hardware). Stored per record, so it can change later.
+pub const NEW_PIN_ITERATIONS: u32 = 5000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PinError {
@@ -94,6 +97,11 @@ impl Pbkdf2 {
         self.remaining -= n;
         (self.remaining == 0).then_some(self.t)
     }
+
+    /// Every iteration ran: a further `step` runs none and returns the block.
+    pub fn is_done(&self) -> bool {
+        self.remaining == 0
+    }
 }
 
 /// Derives a new [`PinRecord`] in steps. The PIN must already have passed [`validate_pin`].
@@ -130,6 +138,11 @@ impl PinHasher {
         })
     }
 
+    /// Every iteration ran: a further `step` runs none and returns the record.
+    pub fn is_done(&self) -> bool {
+        self.kdf.is_done()
+    }
+
     pub fn step(&mut self, max_iterations: u32) -> Option<PinRecord> {
         self.kdf.step(max_iterations).map(|hash| PinRecord {
             alg: PIN_ALG_PBKDF2_SHA256,
@@ -158,7 +171,12 @@ impl PinVerifier {
         }
     }
 
-    /// `None` while iterations remain, then `Some(matches)`.
+    /// The answer is known: a further `step` runs no iteration.
+    pub fn is_done(&self) -> bool {
+        self.never_matches || self.kdf.is_done()
+    }
+
+    /// `None` while iterations remain, then `Some(matches)` (again on every later call).
     pub fn step(&mut self, max_iterations: u32) -> Option<bool> {
         if self.never_matches {
             return Some(false);
@@ -284,6 +302,22 @@ mod tests {
             .step(u32::MAX)
             .unwrap();
         assert_eq!(PinVerifier::new(&r, b"4829").step(1), Some(false));
+    }
+
+    #[test]
+    fn a_finished_step_runs_no_more_iterations() {
+        let r = record(b"482916", [7; 16], 1000);
+        let mut v = PinVerifier::new(&r, b"482916");
+        assert!(!v.is_done());
+        assert_eq!(v.step(u32::MAX), Some(true));
+        assert!(v.is_done());
+        let before = ITERATIONS_RUN.with(|c| c.get());
+        assert_eq!(v.step(1000), Some(true));
+        assert_eq!(ITERATIONS_RUN.with(|c| c.get()), before);
+        let mut h = PinHasher::new(b"482916", [7; 16], 1000).unwrap();
+        assert!(h.step(u32::MAX).is_some() && h.is_done());
+        // A PIN that can never match is known at once, with no iteration.
+        assert!(PinVerifier::new(&r, b"4829").is_done());
     }
 
     #[test]

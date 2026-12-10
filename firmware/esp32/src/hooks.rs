@@ -5,8 +5,8 @@
 //!
 //! Routes, all behind the API guard (Host, Origin; `http.rs` runs it first) and, on esp32 bench
 //! images, a live installer session (`installer_gate`; sessions come from the login route of task
-//! 5.6, so until it lands a bench image answers no hook route; esp32s3 L2 images and the esp32 `emu`
-//! image have no such gate):
+//! 5.6; esp32s3 L2 images and the esp32 `emu` image have no such gate unless built with
+//! `force-hook-gate`):
 //!
 //! | route | effect |
 //! |---|---|
@@ -230,10 +230,14 @@ pub fn is_hook_path(path: &[u8]) -> bool {
 /// Bench images (classic ESP32, not the emulator's) need a live installer session (design D13): the
 /// bearer token goes through `InstallerAuth::authorize`, the check every installer route uses. It
 /// fails closed: unclaimed unit or lost credentials 409, no or expired token 401, manager not yet
-/// installed 503. Sessions come from the login route (task 5.6), so until it lands a bench image
-/// answers no hook route. esp32s3 L2 images and the esp32 `emu` image (never on hardware) have no gate.
+/// installed 503. Sessions come from the login route (task 5.6). esp32s3 L2 images and the esp32
+/// `emu` image (never on hardware) have no gate, except an image built with `force-hook-gate`, which
+/// L2 uses to check the gate (`tests/l2/test_auth.py`).
 fn installer_gate(authorization: Option<&[u8]>) -> Result<(), ApiError> {
-    if !cfg!(all(feature = "esp32", not(feature = "emu-poll-rx"))) {
+    if !cfg!(any(
+        feature = "force-hook-gate",
+        all(feature = "esp32", not(feature = "emu-poll-rx"))
+    )) {
         return Ok(());
     }
     let now_ms = Instant::now().as_millis();

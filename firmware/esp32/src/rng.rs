@@ -15,7 +15,7 @@
 //!
 //! Each purpose logs its first draw, so the L2 log order shows that the radio started before the
 //! first seed, nonce, token or salt (`tests/l2/test_sntp.py`, `test_scenario_random_draws_wait_for_the_radio`).
-//! `Token` and `Salt` are not drawn yet: they join with the HTTP server (group 5).
+//! `Token` and `PinSalt` are drawn by the login and PIN routes (`auth.rs`, task 5.6).
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -34,6 +34,10 @@ pub enum Purpose {
     NetSeed,
     /// The 64-bit nonce of one SNTP request.
     SntpNonce,
+    /// The 16 bytes of an installer session token (task 5.6).
+    Token,
+    /// The 16-byte salt of a new PIN record (task 5.6).
+    PinSalt,
     /// A draw made on purpose before the radio started (test images), which must be refused.
     #[cfg(feature = "test-hooks")]
     BeforeRadio,
@@ -42,7 +46,7 @@ pub enum Purpose {
     DebugRng,
 }
 
-static FIRST: [AtomicBool; 4] = [const { AtomicBool::new(true) }; 4];
+static FIRST: [AtomicBool; 6] = [const { AtomicBool::new(true) }; 6];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {

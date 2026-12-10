@@ -59,6 +59,15 @@
 //! rather than `poll_pin` taking the manager, because the manager is owned by the flash-writer
 //! task (`m1-config` D1), whose flash operations must not block the network task.
 //!
+//! **Hashing outside a lock.** The firmware keeps this type behind a lock that a hash step must
+//! not hold (firmware design D3: a hold spins the other core). So every PBKDF2 step can also run
+//! on state the caller owns, with no `InstallerAuth` at hand: [`Login::hash`] then
+//! [`InstallerAuth::settle_login`], [`PinCheck::hash`] then [`InstallerAuth::settle_pin_check`],
+//! and for the PIN write [`InstallerAuth::take_pin_work`], [`PinWork::hash`],
+//! [`InstallerAuth::put_pin_work`]. The `settle_*` and `take_*` calls hash nothing; the verdicts
+//! and the lockout stay in here. `step_login`, `step_pin_check` and `poll_pin` are the same
+//! machinery run in one call, for a caller without such a lock (the host tests).
+//!
 //! While a write is pending, no other PIN check starts (429), so a login can never open a
 //! session with the PIN that a change is replacing. A pending first claim counts as claimed: a
 //! second claim gets 409 `pin_already_set` (design D12).
@@ -126,6 +135,54 @@ pub enum PinCheckStep {
     Matched(PinMatched),
 }
 
+impl Login {
+    /// Up to `max_iterations` of the PIN hash, with no lock held; true once it is done. Then
+    /// (and between steps) [`InstallerAuth::settle_login`] takes the verdict.
+    pub fn hash(&mut self, max_iterations: u32) -> bool {
+        self.0.hash(max_iterations)
+    }
+}
+
+impl PinCheck {
+    /// As [`Login::hash`], for [`InstallerAuth::settle_pin_check`].
+    pub fn hash(&mut self, max_iterations: u32) -> bool {
+        self.0.hash(max_iterations)
+    }
+}
+
+/// The hashing left in the pending PIN write, moved out by [`InstallerAuth::take_pin_work`] so
+/// it runs with no lock held. Give it back with [`InstallerAuth::put_pin_work`]: until then the
+/// write stays pending (the unit counts as claimed, PIN checks get 429), and a work that is
+/// never given back keeps it so until a restart, like a dropped [`PinPoll::Stage`].
+#[must_use = "the PIN write waits for this work to be given back"]
+pub struct PinWork(Work);
+
+#[allow(clippy::large_enum_variant)] // as `Phase`
+enum Work {
+    Verifying {
+        verification: Verification,
+        hasher: PinHasher,
+    },
+    Hashing(PinHasher),
+}
+
+impl PinWork {
+    /// Up to `max_iterations` PBKDF2 iterations of the current check or hash; true once this part
+    /// is done (a change then still hashes the new PIN: take the work again).
+    pub fn hash(&mut self, max_iterations: u32) -> bool {
+        match &mut self.0 {
+            Work::Verifying { verification, .. } => verification.hash(max_iterations),
+            Work::Hashing(hasher) => hasher.step(max_iterations).is_some(),
+        }
+    }
+}
+
+impl fmt::Debug for PinWork {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PinWork(..)")
+    }
+}
+
 impl fmt::Debug for Login {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Login(..)")
@@ -157,6 +214,8 @@ enum Phase {
     /// Staged with the manager; waiting for its completion.
     Writing(PinRecord),
     Done(Result<(), ApiError>),
+    /// The hashing is out, in a [`PinWork`].
+    Out,
 }
 
 impl Phase {
@@ -166,6 +225,7 @@ impl Phase {
             Self::Hashing(_) => "hashing",
             Self::Writing(_) => "writing",
             Self::Done(_) => "done",
+            Self::Out => "hashing outside",
         }
     }
 }
@@ -334,6 +394,22 @@ impl InstallerAuth {
         }
     }
 
+    /// [`Self::step_login`] for a hash run by [`Login::hash`]: hashes nothing. The verdict once
+    /// the hash is done (a wrong PIN is 401 `wrong_pin` and counted, a match opens a session from
+    /// `random`); before that `Pending`, or 401 if the attempt was taken over (its lease ended).
+    pub fn settle_login(
+        &mut self,
+        login: Login,
+        now_ms: u64,
+        random: impl FnOnce() -> [u8; 16],
+    ) -> Result<LoginStep, ApiError> {
+        match login.0.settle(&mut self.lockout, now_ms) {
+            Step::Pending(v) => Ok(LoginStep::Pending(Login(v))),
+            Step::Matched(m) => Ok(LoginStep::Session(self.sessions.login(m, random(), now_ms))),
+            Step::Wrong => Err(ApiError::WrongPin),
+        }
+    }
+
     /// `POST /installer/factory-reset` up to the hash of `current_pin`, with the refusal order
     /// of every installer route: 409 (PIN state), 401, 429 (a PIN write pending, lockout, a
     /// verification running), then the body (400), then 503 `busy` when `reset_running` (a
@@ -367,6 +443,20 @@ impl InstallerAuth {
         now_ms: u64,
     ) -> Result<PinCheckStep, ApiError> {
         match check.0.step(&mut self.lockout, max_iterations, now_ms) {
+            Step::Pending(v) => Ok(PinCheckStep::Pending(PinCheck(v))),
+            Step::Matched(m) => Ok(PinCheckStep::Matched(m)),
+            Step::Wrong => Err(ApiError::WrongPin),
+        }
+    }
+
+    /// [`Self::step_pin_check`] for a hash run by [`PinCheck::hash`]: hashes nothing (as
+    /// [`Self::settle_login`]).
+    pub fn settle_pin_check(
+        &mut self,
+        check: PinCheck,
+        now_ms: u64,
+    ) -> Result<PinCheckStep, ApiError> {
+        match check.0.settle(&mut self.lockout, now_ms) {
             Step::Pending(v) => Ok(PinCheckStep::Pending(PinCheck(v))),
             Step::Matched(m) => Ok(PinCheckStep::Matched(m)),
             Step::Wrong => Err(ApiError::WrongPin),
@@ -443,41 +533,100 @@ impl InstallerAuth {
         ticket
     }
 
-    /// Advances the pending write by at most `max_iterations` PBKDF2 iterations.
+    /// Advances the pending write by at most `max_iterations` PBKDF2 iterations: the in-lock form
+    /// of [`Self::take_pin_work`], [`PinWork::hash`], [`Self::put_pin_work`].
     pub fn poll_pin(&mut self, now_ms: u64, max_iterations: u32) -> PinPoll {
-        let Some(mut write) = self.write.take() else {
-            return PinPoll::Idle;
+        let mut work = match self.take_pin_work(now_ms) {
+            Ok(work) => work,
+            Err(poll) => return poll,
         };
-        let (phase, poll) = match write.phase {
+        let done = work.hash(max_iterations);
+        self.put_pin_work(work);
+        if !done {
+            return PinPoll::Yield;
+        }
+        // The verdict of a finished check (a wrong PIN ends the write at once) or the `Stage` of a
+        // finished hash; a change whose check matched hashes the new PIN from the next poll.
+        match self.take_pin_work(now_ms) {
+            Ok(work) => {
+                self.put_pin_work(work);
+                PinPoll::Yield
+            }
+            Err(poll) => poll,
+        }
+    }
+
+    /// Moves the hashing still to do out of the pending write, so that the caller runs it with no
+    /// lock held ([`PinWork::hash`]) and gives it back with [`Self::put_pin_work`]. Hashes nothing.
+    /// With no hashing to do, takes the step a finished hash leads to and returns what
+    /// [`Self::poll_pin`] would (never `Yield`): the verdict of a finished `current_pin` check (a
+    /// wrong PIN, or an attempt taken over, ends the write with 401 `wrong_pin`), the `Stage` of a
+    /// finished hash, `Done`, or `Idle` (no write, waiting for the manager, or the work is out).
+    pub fn take_pin_work(&mut self, now_ms: u64) -> Result<PinWork, PinPoll> {
+        let Some(mut write) = self.write.take() else {
+            return Err(PinPoll::Idle);
+        };
+        let phase = match write.phase {
             Phase::Verifying {
                 verification,
                 hasher,
-            } => match verification.step(&mut self.lockout, max_iterations, now_ms) {
-                Step::Pending(verification) => (
-                    Phase::Verifying {
+            } => match verification.settle(&mut self.lockout, now_ms) {
+                Step::Pending(verification) => {
+                    write.phase = Phase::Out;
+                    self.write = Some(write);
+                    return Ok(PinWork(Work::Verifying {
                         verification,
                         hasher,
-                    },
-                    PinPoll::Yield,
-                ),
-                Step::Matched(_) => (Phase::Hashing(hasher), PinPoll::Yield),
-                Step::Wrong => return PinPoll::Done(write.ticket, Err(ApiError::WrongPin)),
+                    }));
+                }
+                Step::Matched(_) => Phase::Hashing(hasher),
+                Step::Wrong => return Err(PinPoll::Done(write.ticket, Err(ApiError::WrongPin))),
             },
-            Phase::Hashing(mut hasher) => match hasher.step(max_iterations) {
-                None => (Phase::Hashing(hasher), PinPoll::Yield),
+            phase => phase,
+        };
+        let (phase, result) = match phase {
+            // A finished hasher runs no iteration: `step` only builds the record.
+            Phase::Hashing(mut hasher) if hasher.is_done() => match hasher.step(0) {
                 Some(record) => {
                     let credentials = Credentials {
                         installer_pin: record.clone(),
                     };
-                    (Phase::Writing(record), PinPoll::Stage(credentials))
+                    (Phase::Writing(record), Err(PinPoll::Stage(credentials)))
                 }
+                None => (Phase::Hashing(hasher), Err(PinPoll::Idle)),
             },
-            Phase::Writing(record) => (Phase::Writing(record), PinPoll::Idle),
-            Phase::Done(result) => return PinPoll::Done(write.ticket, result),
+            Phase::Hashing(hasher) => (Phase::Out, Ok(PinWork(Work::Hashing(hasher)))),
+            Phase::Done(result) => return Err(PinPoll::Done(write.ticket, result)),
+            phase => (phase, Err(PinPoll::Idle)),
         };
         write.phase = phase;
         self.write = Some(write);
-        poll
+        result
+    }
+
+    /// Gives back a work that [`Self::take_pin_work`] moved out; its outcome is taken by the next
+    /// `take_pin_work` (or `poll_pin`).
+    pub fn put_pin_work(&mut self, work: PinWork) {
+        let Some(write) = self.write.as_mut() else {
+            debug_assert!(false, "a PIN work came back with no write pending");
+            return;
+        };
+        debug_assert!(
+            matches!(write.phase, Phase::Out),
+            "a PIN work came back twice"
+        );
+        if matches!(write.phase, Phase::Out) {
+            write.phase = match work.0 {
+                Work::Verifying {
+                    verification,
+                    hasher,
+                } => Phase::Verifying {
+                    verification,
+                    hasher,
+                },
+                Work::Hashing(hasher) => Phase::Hashing(hasher),
+            };
+        }
     }
 
     /// The result of `ConfigManager::stage_credentials` for the last [`PinPoll::Stage`]. A

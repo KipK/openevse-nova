@@ -37,8 +37,8 @@
 //! Hooks for the later tasks: `answer` sends every user command through `command_path` (task 5.3,
 //! design D5: the answer is rendered from `Pending::finish` alone, after up to 1 s) and
 //! `serve_call` is the one place another `Call` becomes a reply. Task 5.1 answers `GetState` and
-//! `GetInfo`; every other route answers 404 `not_found` until its task lands (5.5 to 5.7
-//! installer and auth, the events route with the hub). Test images
+//! `GetInfo`; login, logout and PIN go to `auth.rs` (task 5.6); every other route answers 404
+//! `not_found` until its task lands (5.5, 5.7 installer, the events route with the hub). Test images
 //! (`test-hooks`, task 5.2) also answer `/debug/...` from `hooks.rs`, behind the same guard.
 //!
 //! Nothing here blocks the control turn (core 1) or holds a lock across an `.await`: the snapshot
@@ -69,7 +69,7 @@ use crate::config_task::with_config;
 use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
 use crate::net::{AP_ADDRESS, AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
 use crate::shared::SNAPSHOT;
-use crate::{assets, command_path};
+use crate::{assets, auth, command_path};
 use crate::{sntp, storage, wifi};
 
 /// Request line, headers and the first bytes of the body (design D12).
@@ -174,7 +174,7 @@ pub fn init(sta: Stack<'static>) -> &'static Shared {
 
 /// Free heap that an HTTP buffer must leave (task 5.12, design D14): the radio, the network stacks
 /// and the control turn allocate from the same heap, so HTTP clients cannot take it below this.
-const HEAP_FLOOR_BYTES: usize = 32 * 1024;
+pub(crate) const HEAP_FLOOR_BYTES: usize = 32 * 1024;
 
 /// `n` zeroed bytes from the heap, or `None` when it cannot be had or would leave less than
 /// `HEAP_FLOOR_BYTES` free (never a panic: the allocation error handler would reset the unit, and
@@ -485,6 +485,11 @@ impl Api {
             // `render_outcome` fails only for a buffer under `ERROR_BUF`, never here.
             return render_outcome(outcome, buf).unwrap_or(EMPTY_503);
         }
+        // Login, logout and PIN (task 5.6): the PBKDF2 steps yield, so they are awaited here.
+        let call = match auth::serve(call, request.authorization, buf).await {
+            auth::Served::Reply(reply) => return reply.unwrap_or_else(|e| error_reply(e, buf)),
+            auth::Served::Other(call) => call,
+        };
         self.serve_call(call, buf)
             .unwrap_or_else(|e| error_reply(e, buf))
     }
@@ -543,8 +548,8 @@ impl Api {
                 )
                 .map_err(|_| ApiError::Busy)
             }
-            // TODO(5.5 to 5.7, events): installer, auth and the WebSocket route. Commands never
-            // come here (`answer`).
+            // TODO(5.5, 5.7, events): installer and the WebSocket route. Commands and the auth
+            // routes never come here (`answer`).
             _ => Err(ApiError::NotFound),
         }
     }
@@ -555,6 +560,9 @@ fn state_context() -> Result<StateContext, ApiError> {
     let (pin_status, commissioned, warnings) =
         with_config(|c| (c.pin_status(), c.is_commissioned(), c.warnings()))
             .ok_or(ApiError::Busy)?;
+    // A pending first claim already counts as claimed (m1-api-v1 D12); taken after the config lock
+    // is released, never inside it (design D3).
+    let pin_status = auth::pin_status().unwrap_or(pin_status);
     Ok(StateContext {
         clock: sntp::clock_status().unwrap_or(ClockStatus::Unset),
         clock_jumped: sntp::clock_jumped(),

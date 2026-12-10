@@ -120,6 +120,27 @@ impl Verification {
             }
         }
     }
+
+    /// The hash alone, up to `max_iterations`, with no lockout at hand: for a caller that keeps
+    /// the lockout behind a lock and must not hold it while hashing (firmware design D3). No
+    /// verdict is taken here; [`Verification::settle`] takes it. True once the hash is done.
+    pub(crate) fn hash(&mut self, max_iterations: u32) -> bool {
+        self.verifier.step(max_iterations).is_some()
+    }
+
+    /// [`Verification::step`] without hashing: the verdict of a hash that [`Verification::hash`]
+    /// finished, else `Pending` while the attempt is still the live one (a taken-over attempt is
+    /// `Wrong`, so it stops hashing at its next step, as with `step`).
+    pub(crate) fn settle(self, lockout: &mut Lockout, now_ms: u64) -> Step {
+        if self.verifier.is_done() {
+            // A finished verifier runs no iteration.
+            self.step(lockout, 0, now_ms)
+        } else if lockout.owns(&self.attempt) {
+            Step::Pending(self)
+        } else {
+            Step::Wrong
+        }
+    }
 }
 
 #[derive(Debug, Default)]

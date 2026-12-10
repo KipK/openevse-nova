@@ -31,7 +31,7 @@ pub mod table;
 
 /// PBKDF2 iterations of a credentials record (m1-api-v1 D11 proposal; stored per record, so
 /// the device accepts any count its validator allows).
-pub const PIN_ITERATIONS: u32 = 5000;
+pub const PIN_ITERATIONS: u32 = api::pin::NEW_PIN_ITERATIONS;
 
 /// The system record's inputs. Strings only: validation is `config`'s.
 pub struct SystemSpec {

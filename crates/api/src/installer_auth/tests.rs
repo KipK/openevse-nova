@@ -1058,3 +1058,142 @@ proptest! {
         run(start, ops)?;
     }
 }
+
+// --- Hashing outside the lock (firmware task 5.6, design D3 and D5) ----------------------------
+
+fn iterations_run() -> u32 {
+    crate::pin::ITERATIONS_RUN.with(|c| c.get())
+}
+
+impl Rig {
+    /// A login the firmware's way: the hash on the caller's own `Login`, the verdict through
+    /// `settle_login`, which must hash nothing.
+    fn login_outside(&mut self, pin: &str) -> Result<Vec<u8>, ApiError> {
+        let mut login = self.begin_login(pin)?;
+        loop {
+            login.hash(STEP_ITERATIONS);
+            let random = self.random();
+            let before = iterations_run();
+            let step = self.auth.settle_login(login, self.now_ms, || random);
+            assert_eq!(iterations_run(), before, "settle_login hashed");
+            match step? {
+                LoginStep::Pending(next) => login = next,
+                LoginStep::Session(token) => {
+                    return Ok(format!("Bearer {}", token.as_str()).into_bytes());
+                }
+            }
+        }
+    }
+
+    /// The PIN write the firmware's way: `take_pin_work` and the stage hash nothing, the work is
+    /// hashed while it is out, then given back.
+    fn finish_outside(&mut self, flash_ok: bool) -> Result<(), ApiError> {
+        for _ in 0..100 {
+            let before = iterations_run();
+            let taken = self.auth.take_pin_work(self.now_ms);
+            assert_eq!(iterations_run(), before, "take_pin_work hashed");
+            match taken {
+                Ok(mut work) => {
+                    // While the work is out the write is still pending.
+                    assert_eq!(self.auth.pin_status(), PinStatus::Claimed);
+                    assert!(matches!(
+                        self.auth.take_pin_work(self.now_ms),
+                        Err(PinPoll::Idle)
+                    ));
+                    work.hash(STEP_ITERATIONS);
+                    self.auth.put_pin_work(work);
+                }
+                Err(PinPoll::Stage(credentials)) => {
+                    let result = self.config.stage_credentials(credentials);
+                    self.auth.staged(result);
+                }
+                Err(PinPoll::Done(_, result)) => return result,
+                Err(PinPoll::Idle | PinPoll::Yield) => self.flash(flash_ok),
+            }
+        }
+        panic!("the PIN write never ended");
+    }
+}
+
+#[test]
+fn scenario_login_hashed_outside_the_lock() {
+    let mut rig = Rig::claimed("482916");
+    let header = rig.login_outside("482916").unwrap();
+    assert!(rig.auth.authorize(Some(&header), rig.now_ms).is_ok());
+    // Wrong PINs are counted the same way: the 5th locks, the 6th gets 429 without a hash.
+    for _ in 0..5 {
+        assert_eq!(rig.login_outside("000000"), Err(ApiError::WrongPin));
+    }
+    let before = iterations_run();
+    assert_eq!(
+        rig.login_outside("482916"),
+        Err(ApiError::LockedOut { retry_after_s: 30 })
+    );
+    assert_eq!(iterations_run(), before);
+}
+
+#[test]
+fn a_login_taken_over_outside_the_lock_stops_hashing() {
+    let mut rig = Rig::claimed("482916");
+    let mut login = rig.begin_login("482916").unwrap();
+    assert!(!login.hash(1));
+    rig.now_ms += LEASE_MS + 1;
+    // A second login takes the slot over and counts the first as a failure.
+    let second = rig.begin_login("482916").unwrap();
+    let random = rig.random();
+    assert!(matches!(
+        rig.auth.settle_login(login, rig.now_ms, || random),
+        Err(ApiError::WrongPin)
+    ));
+    let Stepped::Session(header) = rig.step_login(second, u32::MAX) else {
+        panic!("the live login did not finish");
+    };
+    assert!(rig.auth.authorize(Some(&header), rig.now_ms).is_ok());
+}
+
+#[test]
+fn scenario_claim_and_change_hashed_outside_the_lock() {
+    let mut rig = Rig::fresh();
+    rig.set_pin(&pin_body("482916", None), None).unwrap();
+    assert_eq!(rig.finish_outside(true), Ok(()));
+    assert_eq!(rig.config.pin_status(), PinStatus::Claimed);
+    let header = rig.login_outside("482916").unwrap();
+    // A change with a wrong current PIN ends the write with 401 and counts.
+    rig.set_pin(&pin_body("135790", Some("000000")), Some(&header))
+        .unwrap();
+    assert_eq!(rig.finish_outside(true), Err(ApiError::WrongPin));
+    // A right one stores the new PIN and revokes the session.
+    rig.set_pin(&pin_body("135790", Some("482916")), Some(&header))
+        .unwrap();
+    assert_eq!(rig.finish_outside(true), Ok(()));
+    assert_eq!(
+        rig.auth.authorize(Some(&header), rig.now_ms).unwrap_err(),
+        ApiError::Unauthorized
+    );
+    assert!(rig.login_outside("135790").is_ok());
+}
+
+#[test]
+fn a_pin_check_hashed_outside_the_lock_settles_without_hashing() {
+    let mut rig = Rig::claimed("482916");
+    let header = rig.login("482916").unwrap();
+    let body = r#"{"confirm":"factory-reset","current_pin":"482916"}"#;
+    let req = request("/api/v1/installer/factory-reset", body, Some(&header));
+    let Ok(Call::FactoryReset(gated)) = dispatch(&POLICY, &req) else {
+        panic!("not the factory-reset route");
+    };
+    let mut check = rig
+        .auth
+        .begin_factory_reset(gated, Some(&header), rig.now_ms, false)
+        .unwrap();
+    loop {
+        check.hash(STEP_ITERATIONS);
+        let before = iterations_run();
+        let step = rig.auth.settle_pin_check(check, rig.now_ms).unwrap();
+        assert_eq!(iterations_run(), before);
+        match step {
+            PinCheckStep::Pending(next) => check = next,
+            PinCheckStep::Matched(_) => break,
+        }
+    }
+}

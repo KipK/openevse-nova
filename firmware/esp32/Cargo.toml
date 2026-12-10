@@ -49,6 +49,9 @@ emu-poll-rx = []
 # Test images only (implies `test-hooks`, so build.rs refuses it in release): take the single-core
 # layout of chips older than v3.0 (`src/cores.rs`, errata CPU-3.10) on any chip, for L2.
 force-single-core = ["test-hooks"]
+# Test images only (implies `test-hooks`): the installer-session gate of the hook routes on any chip,
+# as on esp32 bench images (`hooks::installer_gate`), so L2 can check it on esp32s3 (task 5.6).
+force-hook-gate = ["test-hooks"]
 # Emulator-only: console on UART0/GPIO1 through a blocking writer that replaces every `$` with `~`,
 # RAPI on UART1 GPIO17/18 (esp-emu captures only UART0).
 emu-console-uart0 = []

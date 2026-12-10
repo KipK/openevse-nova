@@ -49,7 +49,7 @@ use crate::storage::{self, Records};
 pub static CONFIG: Mutex<CS, RefCell<Option<ConfigManager>>> = Mutex::new(RefCell::new(None));
 
 /// The installer PIN and sessions, built at boot from the same state as `CONFIG`. Core 0 only.
-#[allow(dead_code)] // read by the auth and PIN handlers (task 5.6)
+/// No PBKDF2 step runs under this lock (`auth.rs`).
 pub static INSTALLER_AUTH: Mutex<CS, RefCell<Option<InstallerAuth>>> =
     Mutex::new(RefCell::new(None));
 
@@ -59,8 +59,8 @@ pub static INSTALLER_AUTH: Mutex<CS, RefCell<Option<InstallerAuth>>> =
 pub static SYSTEM_RESULT: Signal<CS, Result<(), ApiError>> = Signal::new();
 
 /// Raised by core-0 code that wants a config turn now, e.g. when the factory reset's
-/// `EraseOrder` is dropped (design D5). The task also re-checks on every snapshot (≤ 500 ms).
-#[allow(dead_code)] // raised by the HTTP glue (tasks 5.5-5.7)
+/// `EraseOrder` is dropped (design D5), or when a PIN write staged its credentials (task 5.6). The
+/// task also re-checks on every snapshot (≤ 500 ms).
 pub static CONFIG_WAKE: Signal<CS, ()> = Signal::new();
 
 /// A configuration `Op` (a whole map store or erase, garbage collection included) is in
@@ -92,6 +92,13 @@ fn deliver(completion: Completion) {
             auth.completed(completion);
         }
     });
+    // A PIN write waiting for its credentials completion polls again (task 5.6).
+    if matches!(
+        completion,
+        Completion::CredentialsStored | Completion::CredentialsRefused
+    ) {
+        crate::auth::PIN_WAKE.signal(());
+    }
     let apply_pending = APPLIER.lock(|a| {
         let mut applier = a.borrow_mut();
         applier.completed(now_ms(), &completion);

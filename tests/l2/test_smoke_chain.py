@@ -426,6 +426,35 @@ def test_scenario_rapi_figures_over_a_live_chain(chain):
     print(f"rapi figures over the live chain: {rapi}")
 
 
+@pytest.mark.skipif(not os.environ.get("NOVA_L2_STA_JOIN"), reason="NOVA_L2_STA_JOIN not set")
+def test_scenario_login_keeps_the_rapi_link_on_time(chain):
+    """Task 5.6 (m1-api-v1 "Login during a charge", design D5): the PBKDF2 steps of a first claim and of five
+    logins (5000 iterations each, in steps of 1000 with a yield) run on core 0 outside every lock, so the control
+    turn keeps writing its frames: the worst gap between two RAPI frames written over that window stays under
+    2000 ms (the link writes at least once a second), and no turn was stuck. The unit of this chain is unclaimed
+    (`pin=False`). L2: emulated cores and UART, a simulated controller in state A (no vehicle, so no charge: the
+    charging part of the scenario is L3); one 1000-iteration step is about 50 ms in esp-emu (m1-api-v1 D11)."""
+    from test_http import http_request, wait_until
+
+    port, host = chain["http_port"], "10.0.2.2"
+    json_ct = {"Content-Type": "application/json"}
+    wait_until(lambda: http_request(port, "GET", "/debug/stats", host=host, timeout=10)[2]["rapi"]["round_trip_worst_ms"] > 0,
+               timeout_s=WAIT_S, what="a RAPI round trip in /debug/stats", step_s=1.0)
+    assert http_request(port, "POST", "/debug/stats-reset", host=host, headers=json_ct)[0] == 200
+    status, _, doc = http_request(port, "POST", "/api/v1/auth/pin", host=host, headers=json_ct,
+                                  body=b'{"new_pin":"482916"}', timeout=30)
+    assert (status, doc) == (200, {}), (status, doc)
+    for _ in range(5):
+        status, _, doc = http_request(port, "POST", "/api/v1/auth/login", host=host, headers=json_ct,
+                                      body=b'{"pin":"482916"}', timeout=30)
+        assert status == 200 and len(doc["token"]) == 32, (status, doc)
+    status, _, doc = http_request(port, "GET", "/debug/stats", host=host, timeout=10)
+    assert status == 200, (status, doc)
+    assert 0 < doc["rapi"]["gap_worst_ms"] < 2000, doc
+    assert doc["control"]["stuck_turns"] == 0, doc
+    print(f"rapi figures over a claim and 5 logins: {doc['rapi']}, control {doc['control']}")
+
+
 @control_only
 def test_scenario_boot_lock_released_only_after_a_current_generation_target(chain):
     """Every `$SB` follows, in its own generation (from the `$GV` that started it), the resync's `$GS`, a run
