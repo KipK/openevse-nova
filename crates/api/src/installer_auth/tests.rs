@@ -1066,18 +1066,20 @@ fn iterations_run() -> u32 {
 }
 
 impl Rig {
-    /// A login the firmware's way: the hash on the caller's own `Login`, the verdict through
-    /// `settle_login`, which must hash nothing.
+    /// A login the firmware's way (`auth.rs`): each turn `settle_login` first (the verdict, or the
+    /// liveness check; it must hash nothing), then one step of the hash on the caller's own `Login`.
     fn login_outside(&mut self, pin: &str) -> Result<Vec<u8>, ApiError> {
         let mut login = self.begin_login(pin)?;
         loop {
-            login.hash(STEP_ITERATIONS);
             let random = self.random();
             let before = iterations_run();
             let step = self.auth.settle_login(login, self.now_ms, || random);
             assert_eq!(iterations_run(), before, "settle_login hashed");
             match step? {
-                LoginStep::Pending(next) => login = next,
+                LoginStep::Pending(mut next) => {
+                    next.hash(STEP_ITERATIONS);
+                    login = next;
+                }
                 LoginStep::Session(token) => {
                     return Ok(format!("Bearer {}", token.as_str()).into_bytes());
                 }
@@ -1135,16 +1137,27 @@ fn scenario_login_hashed_outside_the_lock() {
 #[test]
 fn a_login_taken_over_outside_the_lock_stops_hashing() {
     let mut rig = Rig::claimed("482916");
-    let mut login = rig.begin_login("482916").unwrap();
+    // The firmware's order (`auth.rs`): settle, then one step, then yield.
+    let login = rig.begin_login("482916").unwrap();
+    let random = rig.random();
+    let Ok(LoginStep::Pending(mut login)) = rig.auth.settle_login(login, rig.now_ms, || random)
+    else {
+        panic!("a fresh login is pending");
+    };
+    // One short step (the rig's records have 1000 iterations, a whole `STEP_ITERATIONS`).
     assert!(!login.hash(1));
+    // During the yield the lease ends and a second login takes the slot over, counting the first
+    // as a failure.
     rig.now_ms += LEASE_MS + 1;
-    // A second login takes the slot over and counts the first as a failure.
     let second = rig.begin_login("482916").unwrap();
+    // The first login's next turn settles before it hashes: 401 with no further iteration.
+    let before = iterations_run();
     let random = rig.random();
     assert!(matches!(
         rig.auth.settle_login(login, rig.now_ms, || random),
         Err(ApiError::WrongPin)
     ));
+    assert_eq!(iterations_run(), before, "a taken-over login hashed again");
     let Stepped::Session(header) = rig.step_login(second, u32::MAX) else {
         panic!("the live login did not finish");
     };

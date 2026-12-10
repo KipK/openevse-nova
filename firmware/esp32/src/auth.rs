@@ -137,15 +137,18 @@ async fn login(
     cell.put(with_auth(|a| a.begin_login(gated, now_ms()))??);
     loop {
         // Everything that touches the `Login` on the stack is in this block, which ends before the
-        // `.await`, so the `Login` is never part of the connection future.
+        // `.await`, so the `Login` is never part of the connection future. Each turn settles
+        // first, then hashes: an attempt taken over during the yield (its lease ended) gets its
+        // 401 before any further step, so it stops hashing at its next step (m1-api-v1 D11). The
+        // settle and the step run with no `.await` between, so no takeover can come in between.
         let answer = {
-            let Some(mut login) = cell.take() else {
+            let Some(login) = cell.take() else {
                 return Err(ApiError::Busy); // not reachable: the cell holds it between steps
             };
-            login.hash(STEP_ITERATIONS); // no lock held
             let now = now_ms();
             match with_auth(|a| a.settle_login(login, now, || random))? {
-                Ok(LoginStep::Pending(login)) => {
+                Ok(LoginStep::Pending(mut login)) => {
+                    login.hash(STEP_ITERATIONS); // no lock held
                     cell.put(login);
                     None
                 }
