@@ -33,7 +33,7 @@
 //! keep a subscription open; raise the setting again beyond that.
 //!
 //! Not here: the AP's network stack and DHCP server (task 5.1 with the HTTP server that needs
-//! them), the station's DHCP hostname (`net.rs`, 4.2), mDNS (4.3), SNTP (4.4).
+//! them), the station's DHCP hostname (`net.rs`, 4.2), mDNS (`mdns.rs`, 4.3), SNTP (4.4).
 
 use config::wifi::{Action, Radio, WifiPolicy};
 use config::{DEFAULT_AP_PSK, Secret, SystemConfig};
