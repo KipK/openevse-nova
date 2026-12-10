@@ -1,9 +1,11 @@
 # OpenEVSE Nova
 
 A from-scratch Rust firmware for the WiFi/network module (ESP32) of
-[OpenEVSE](https://www.openevse.com/) EV chargers.
+[OpenEVSE](https://www.openevse.com/) EV chargers: **`no_std`, fully async, built on
+[esp-hal](https://github.com/esp-rs/esp-hal) and [Embassy](https://embassy.dev)**. It has no
+ESP-IDF, no FreeRTOS and no Arduino layer underneath, just Rust from the first line of `main`.
 
-> **Status: early development (milestones M0 and M1). Not usable for charging yet.**
+> **Status: early development (milestone M1 in progress). Not usable for charging yet.**
 > Nothing here should be flashed on a charger in daily use.
 >
 > This is an independent community project. It is not affiliated with or endorsed by
@@ -13,51 +15,165 @@ A from-scratch Rust firmware for the WiFi/network module (ESP32) of
 
 An OpenEVSE charger has two processors:
 
-- the **controller** (ATmega328P or SAMD21, [`open_evse`](https://github.com/OpenEVSE/open_evse)
+- the **controller** (ATmega328P or SAMD21, running the [`open_evse`](https://github.com/OpenEVSE/open_evse)
   firmware) owns electrical safety: pilot signal, relays, GFCI, ground and stuck-relay checks,
   temperature, current limits;
 - the **WiFi module** (ESP32) provides the network side: web UI, MQTT, Home Assistant,
   solar divert, scheduling, RFID, LCD messages. It drives the controller over a serial line
   using the RAPI protocol.
 
-Nova replaces only the **WiFi module** firmware (today
+Nova replaces only the **WiFi module** firmware (today that is
 [`openevse_esp32_firmware`](https://github.com/OpenEVSE/openevse_esp32_firmware)).
 The controller and its firmware are used unchanged, and they keep the last word on safety.
 
-### Goals
+## Why bare-metal async Rust
 
-- **Safe by construction.** Every current limit (installer, installation, cable/PP,
-  load shedding, user, solar, schedule) is combined with `min`; permissions are AND-ed.
-  No source can raise the current above another source's cap. External data (meter,
-  vehicle) is untrusted and expires. Commands that could disable a controller safety check
-  cannot be expressed in normal code.
-- **Defined behaviour when things fail.** If the WiFi module crashes or loses the serial
-  link, the controller's heartbeat drops the charge to 6 A. Controller reboots, stale
-  meter data and lost network are explicit, tested cases.
-- **A clean, small API.** A new versioned HTTP/WebSocket API and MQTT topics, with
-  Home Assistant integration. The legacy OpenEVSE WiFi API is deliberately **not** reproduced.
-- **Testable without hardware.** Protocol and domain logic run as host tests; the firmware
-  runs in an ESP32 emulator against a simulated controller in CI.
-- **Room to grow.** TLS, OCPP 1.6J and TFT displays are planned after v1; v1 choices must not block them.
+Most ESP32 firmware, the current OpenEVSE WiFi firmware included, is C/C++ on top of
+Espressif's ESP-IDF: FreeRTOS threads, the lwIP network stack and Arduino libraries. Each thread
+has its own stack, reserved up front, and threads share data through locks.
+
+Nova takes another route. It is one `no_std` Rust program running directly on the chip:
+
+- **esp-hal** drives the hardware (UART, flash, timers, random number generator);
+- **Embassy**, hosted by **esp-rtos** (a small Rust scheduler that the radio driver needs), runs
+  every task as `async` Rust;
+- **embassy-net** (smoltcp) is the TCP/IP stack, **picoserve** the HTTP server, and
+  **edge-mdns** and **edge-dhcp** provide mDNS and the access point's DHCP server. All of these
+  are Rust crates from crates.io.
+
+### What `no_std` gives
+
+- **One language and one compiler for the whole program.** There is no C SDK to wrap and no FFI
+  glue to keep in sync. The borrow checker covers everything, from the RAPI parser to the HTTP
+  server and the flash storage. Safe Rust rules out use-after-free and data races at compile time,
+  and an out-of-bounds index stops with a checked panic instead of silently corrupting memory.
+- **Nothing hidden.** Every task, buffer and stack is declared in the source and sized at build
+  time. The RAM budget is part of the design, and the build checks it:
+  - the linker refuses a main stack under 32 KB;
+  - the build refuses an image over its size gate.
+- **Small and reproducible images.** The release image is about 880 KB today. That covers Wi-Fi
+  with access-point fallback, DHCP, mDNS, SNTP, power-cut-safe storage, the HTTP API and
+  installer authentication. Two builds of the same commit are byte-identical on any machine.
+- **The same code on a PC and on the chip.** The domain crates are plain `no_std` libraries:
+  - the RAPI codec;
+  - the charger state machine;
+  - current limits;
+  - configuration.
+
+  They are tested on a PC with a virtual clock, then linked unchanged into the firmware.
+
+### What full async gives
+
+An EV charger's network module spends most of its time waiting: for the controller's reply, a
+network packet, a timer, a flash write. In async Rust each wait is an `.await`, and each task
+compiles into a state machine that needs no stack of its own.
+
+- **Plenty of concurrency for little RAM.** Wi-Fi, DHCP, mDNS, SNTP, the HTTP connections,
+  storage and logging all run as tasks on a few executors. A handful of stacks serves them all,
+  instead of one reserved stack per thread. On a classic ESP32, where the radio already takes a
+  large share of the 520 KB of SRAM, this is what makes the budget fit.
+- **Timeouts and cancellation come built in.** Any wait can have a deadline, and dropping a
+  future cancels it cleanly. A silent controller or a silent time server is a timeout to handle,
+  not a hung thread.
+- **Charging control is kept apart from the network.** The control loop and the RAPI link to the
+  controller run on their own CPU core, with their own executor, so network load does not hold up
+  the link to the controller. First-generation ESP32 chips (before revision 3.0) have a
+  silicon erratum that rules this layout out. On those chips the control loop runs as the
+  highest-priority thread on core 0.
+- **Fewer locks.** Tasks on one executor never preempt each other, so shared state only changes at
+  `.await` points. A lock is needed only for state shared across cores or with the radio.
+
+### The challenges
+
+Bare-metal Rust on the ESP32 is young, and Nova meets the hard parts head on:
+
+- **A cooperative scheduler needs discipline.** A task that computes for 200 ms without awaiting
+  blocks every other task on its core. Long jobs are therefore cut into steps. For example, PIN
+  hashing (PBKDF2) runs 1,000 iterations at a time with a yield in between, so logging in never
+  delays the controller link.
+- **No ESP-IDF comfort.** Nothing comes for free. Each of these is written and tested here (the
+  last two are still to come):
+  - flash storage that survives power cuts and keeps the upstream partition layout;
+  - OTA updates;
+  - the console;
+  - the watchdog.
+- **The classic ESP32 is tight on memory.** The radio driver needs its share of the 520 KB of SRAM.
+  Nova takes back the RAM the ROM code used as stack during boot, and treats a free-heap target as a
+  release criterion: at least 80 KB free in steady state.
+- **A moving ecosystem.** esp-hal 1.x is stable, but the radio crate is still in beta. Nova pins exact
+  crates.io versions, never patches upstream crates, and upgrades on purpose.
+- **Testing without hardware has limits.** The firmware runs in Espressif's ESP32 emulator in CI
+  against a simulated controller. The emulator has gaps of its own, especially on the classic chip, so
+  some checks can only be made on real boards.
+
+### What is not Rust (yet)
+
+Nova's own code is 100 % Rust, but a few parts of what runs on the chip are not:
+
+- **The Wi-Fi stack is still Espressif's.** `esp-radio` wraps Espressif's precompiled Wi-Fi and PHY
+  libraries, which are closed binary blobs. Everything above them is Rust, including the TCP/IP
+  stack. The 802.11 MAC, the radio calibration and the WPA handshake are Espressif's.
+- **The second-stage bootloader** is Espressif's prebuilt one, as with the upstream firmware. This is
+  what lets you switch firmware over the air in both directions.
+- **Ethernet is not supported.** For now Nova has no wired network driver and connects over Wi-Fi only.
+
+The long-term aim is a firmware that is Rust all the way down. Community projects are
+reverse-engineering the ESP32's Wi-Fi hardware (for example `esp32-open-mac`). Once an open Rust
+driver is mature enough, Nova can drop the blobs. That is a direction, not a dated commitment.
+
+## Goals
+
+- **Safe by construction.** Every current limit is combined with `min`, and every permission is AND-ed.
+  The limits come from:
+  - the installer and the installation;
+  - the cable (PP);
+  - load shedding;
+  - the user;
+  - solar;
+  - the schedule.
+
+  No source can raise the current above another source's cap. External data (meter, vehicle) is
+  untrusted and expires. Commands that could disable a controller safety check cannot be expressed in
+  normal code.
+- **Defined behaviour when things fail.** If the WiFi module crashes or loses the serial link, the
+  controller's heartbeat drops the charge to 6 A. Controller reboots, stale meter data and network loss
+  are explicit cases, each with tests.
+- **A clean, small API.** A new versioned HTTP/WebSocket API and MQTT topics, with Home Assistant
+  integration. The legacy OpenEVSE WiFi API is deliberately **not** reproduced.
+- **Testable without hardware.** Protocol and domain logic run as host tests. The firmware runs in an
+  ESP32 emulator against a simulated controller in CI.
+- **Room to grow.** TLS, OCPP 1.6J and TFT displays are planned after v1, and choices made for v1 must
+  not block them.
 
 ### Supported hardware (target)
 
 | Part | Support |
 |---|---|
-| WiFi module | Official `openevse_wifi_v1` boards, classic ESP32, 4 MB and 16 MB flash |
+| WiFi module | Official `openevse_wifi_v1` boards: classic ESP32, 4 MB and 16 MB flash, every chip revision (v1.x included) |
+| Network | Wi-Fi (station, with access-point fallback). No Ethernet |
 | Display | 16×2 character LCD driven by the controller (TFT: post-v1) |
 | Controller firmware | v8.2 and v9.0 (RAPI 5.2.1 / 6.0.0) |
 | Flash layout | Same partition tables as the upstream WiFi firmware, so you can switch firmware over the air in both directions |
+
+ESP32-S3 builds exist for the emulator used in CI. They are not a hardware target.
 
 ## Repository layout
 
 | Path | Content |
 |---|---|
-| `crates/rapi/` | `no_std`, allocation-free RAPI codec: framing, checksums, sequence ids, typed replies, controller variant detection |
+| `firmware/esp32/` | The firmware: esp-hal + esp-rtos (Embassy) + esp-radio, `no_std`. Has its own Cargo workspace and [README](firmware/esp32/README.md) |
+| `crates/rapi/` | `no_std`, allocation-free RAPI codec: framing, checksums, sequence ids, typed replies, controller variant detection, link manager |
+| `crates/evse-core/` | Charger state, modes, constraint resolver (every current cap combined with `min`) |
+| `crates/config/` | Configuration records, Wi-Fi policy, wall clock and SNTP client, as sans-IO logic |
+| `crates/nvs-map/` | Power-cut-safe record map in the `nvs` partition, shared by the firmware and `tools/nova-nvs` |
+| `crates/api/` | HTTP API v1 handlers, installer authentication, sessions, web UI asset table |
+| `api/` | OpenAPI contract of the v1 API (`openapi.yaml`) and its checks |
+| `ui/` | Web UI mockups |
 | `tools/nova-rapi-relay/` | Python test relay between the emulated ESP32 UART and the controller simulator, with fault injection and real-controller framing |
+| `tools/nova-nvs/` | Host tool that builds and inspects `nvs` images (provisioning, test fixtures) |
 | `tests/golden/` | Reference RAPI frames derived from the controller source (v8.2 and v9.0), replayed by the codec tests |
-| `tests/l2/` | Emulated end-to-end smoke test: firmware in `esp-emu` ↔ relay ↔ [OpenEVSE_Emulator](https://github.com/jeremypoulter/OpenEVSE_Emulator) |
-| `spikes/` | Throwaway firmwares used to choose the runtime (`fw-nostd`: esp-hal + Embassy; `fw-std`: ESP-IDF). Removed once the choice is made |
+| `tests/l2/` | Emulated end-to-end suite: firmware in `esp-emu` ↔ relay ↔ [OpenEVSE_Emulator](https://github.com/jeremypoulter/OpenEVSE_Emulator) |
+| `spikes/` | The M0 runtime spikes (`fw-nostd`: esp-hal + Embassy; `fw-std`: ESP-IDF), frozen for reference, and the Xtensa toolchain pins |
 | `partitions/` | Upstream partition tables, unchanged |
 | `openspec/` | Specifications and change proposals ([OpenSpec](https://github.com/Fission-AI/OpenSpec)): the source of truth for what is built |
 
@@ -71,7 +187,16 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Test relay (Python ≥ 3.11, stdlib only; pytest for tests):
+The firmware needs the Xtensa Rust toolchain from [espup](https://github.com/esp-rs/espup). Versions
+and install commands are in [`spikes/TOOLCHAIN.md`](spikes/TOOLCHAIN.md). Image kinds and size gates
+are described in [`firmware/esp32/README.md`](firmware/esp32/README.md).
+
+```sh
+source ~/.cargo/env && . ~/export-esp.sh
+firmware/esp32/build.sh release esp32     # kinds: release | test | emu; chips: esp32 | esp32s3
+```
+
+Test relay (Python ≥ 3.11, stdlib only; pytest for its tests):
 
 ```sh
 cd tools/nova-rapi-relay
@@ -79,20 +204,11 @@ python3 -m venv .venv && .venv/bin/pip install pytest
 .venv/bin/pytest -q
 ```
 
-Firmware spikes need the Xtensa Rust toolchain from [espup](https://github.com/esp-rs/espup);
-versions and install commands are in [`spikes/TOOLCHAIN.md`](spikes/TOOLCHAIN.md):
+Emulated suite (needs Docker and [esp-emu](https://github.com/espressif/esp-emulator)); see
+[`tests/l2/README.md`](tests/l2/README.md):
 
 ```sh
-. ~/export-esp.sh
-spikes/fw-nostd/build.sh esp32 tls     # or esp32s3, notls
-spikes/fw-std/build.sh esp32 tls
-```
-
-Emulated smoke test (needs Docker and [esp-emu](https://github.com/espressif/esp-emulator));
-see [`tests/l2/README.md`](tests/l2/README.md):
-
-```sh
-tests/l2/ci-run.sh fw-nostd all
+tests/l2/ci-run.sh nova all       # esp32s3 `test` image by default; L2_CHIP=esp32 for the classic chip
 ```
 
 ### Verification levels
@@ -105,7 +221,7 @@ Every behaviour claim in this project states how it was checked:
 
 ## Roadmap to v1
 
-Ticked items are done and verified at least on host tests (L1); details live in
+An item is ticked once it is done and verified at least on host tests (L1). Details live in
 `openspec/changes/`.
 
 **M0: foundations**
@@ -113,15 +229,16 @@ Ticked items are done and verified at least on host tests (L1); details live in
 - [x] Emulated chain (firmware in esp-emu ↔ relay ↔ controller simulator) in CI
 - [x] Runtime spikes measured on real boards: size, heap, TLS, OTA and rollback, Wi-Fi loss, RAPI latency
 - [ ] Bench controller checks and replay of real RAPI frames
-- [ ] Final runtime decision (provisionally no_std: esp-hal + Embassy)
+- [ ] Runtime decision written up with the bench figures (no_std esp-hal + Embassy, adopted for M1)
 
 **M1: minimal useful firmware**
 - [x] Domain logic: RAPI link manager, constraint resolver, charger state, Normal/Off modes, user limit
 - [x] Configuration model and HTTP API v1 handlers (host side)
-- [x] Firmware control core on its own CPU core
+- [x] Firmware control core on its own CPU core (single-core layout on chips before v3.0)
 - [x] Configuration storage in flash, power-cut safe
-- [ ] Network: Wi-Fi with access-point fallback, DHCP, mDNS, time sync
-- [ ] HTTP/WebSocket server, auth and installer paths, watchdog, OTA
+- [x] Network: Wi-Fi with access-point fallback, DHCP, mDNS, time sync
+- [x] HTTP server: API routes, command path, installer authentication and PIN, installer settings
+- [ ] WebSocket, factory reset and restart, watchdog, OTA
 - [ ] Mobile-first web UI (French and English)
 - [ ] Emulated scenario suite and hardware checks; upstream → Nova switch over the air
 
@@ -142,16 +259,17 @@ Ticked items are done and verified at least on host tests (L1); details live in
 - [ ] Signed OTA with rollback, security review, long-run tests
 - [ ] User and installer documentation, migration guide from upstream
 
-After v1: TLS, OCPP 1.6J, TFT displays.
+After v1: TLS, OCPP 1.6J, TFT displays. Further out: Ethernet, and an open Rust Wi-Fi driver if one
+matures.
 
 ## Contributing
 
-Feature work goes through OpenSpec: a change proposal in `openspec/changes/` (proposal,
-design, specs with scenarios, tasks) before code. Changes touching RAPI, charging current,
-authorization or energy management get a dedicated safety review.
+Feature work goes through OpenSpec: a change proposal in `openspec/changes/` (proposal, design, specs
+with scenarios, tasks) comes before any code. Changes touching RAPI, charging current, authorization or
+energy management get a dedicated safety review.
 
-The upstream OpenEVSE repositories are used as references for behaviour and protocol
-facts only; no code is copied from them.
+The upstream OpenEVSE repositories are used as references for behaviour and protocol facts only; no
+code is copied from them.
 
 ## License
 
