@@ -559,6 +559,37 @@ fn boot_state_after_the_reply_is_recorded_as_not_asleep() {
     assert!(rc.not_asleep_after_outcome);
 }
 
+/// Why `enable_spent` may keep `active_after_outcome` (design D4, task 6.7, safety review
+/// item 4): a `$FE` answered while the controller sleeps under its boot lock (a reboot
+/// Nova did not see) never meets a 0x00 reading of the same boot. The `$GS` that reads
+/// the 0x00 also shows the lock after it was seen released, which is a detected reboot:
+/// the run command is cleared before any later sleep, and the re-armed wake target releases
+/// the lock first. A single `$FE` is sent.
+#[test]
+fn enable_answered_under_the_boot_lock_meets_no_0x00_reading_of_the_same_boot() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Pause));
+    h.advance(3000);
+    assert_eq!(h.ctl.state, 0xFE);
+    let voltage_mv = h.ctl.voltage_mv;
+    let _unseen = h.ctl.boot(h.now, true);
+    // As if Nova's voltage were the controller's default: `$GG` does not show the reboot.
+    h.ctl.voltage_mv = voltage_mv;
+    assert_eq!((h.ctl.state, h.ctl.boot_locked), (0xFE, true));
+    let from = h.sent.len();
+    h.core = Some(wake(16));
+    h.set_target(wake(16));
+    assert_eq!(count(&h, from, "FE"), 1);
+    assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x00, true));
+    let rc = run_command(&h).unwrap();
+    assert_eq!((rc.op, rc.outcome), (RunOp::Enable, RunOutcome::Accepted));
+    until_state_read(&mut h);
+    assert!(h.has_event(LinkEvent::ControllerRebooted { lost_notice: true }));
+    assert_eq!(run_command(&h), None, "{:?}", h.bodies_from(from));
+    h.advance(60_000);
+    assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x03, false));
+    assert_eq!(count(&h, from, "FE"), 1, "{:?}", h.bodies_from(from));
+}
+
 // ---------------------------------------------------------------- 2.3 fake controller
 
 #[test]
@@ -759,6 +790,32 @@ fn fake_records_who_caused_each_sleep() {
         .map(|t| t.cause)
         .collect();
     assert_eq!(into_sleep, [Cause::Nova, Cause::DelayTimer]);
+}
+
+/// `$FE` to a sleeping boot-locked controller: `Enable()` leaves it in 0x00 with its relay
+/// open, because `Update()` does not run before `$SB` (v9 `rapi_proc.cpp` l.309); unlocked,
+/// it wakes into its pilot state (task 6.7, safety review item 3).
+#[test]
+fn fake_enable_leaves_a_boot_locked_controller_in_0x00() {
+    let mut ctl = FakeController::charging_v9();
+    let _ = ctl.boot(1000, true);
+    assert_eq!((ctl.state, ctl.boot_locked), (0xFE, true));
+    let reply = ctl.on_frame(2000, &line("FE :01"));
+    assert!(reply.starts_with(b"$OK"), "{reply:?}");
+    assert_eq!((ctl.state, ctl.boot_locked), (0x00, true));
+    let _ = ctl.on_frame(3000, &line("SB :02"));
+    assert_eq!((ctl.state, ctl.boot_locked), (0x03, false));
+    // Unlocked: `$FE` wakes it into its pilot state.
+    let _ = ctl.sleep_by_itself(4000, Cause::Own);
+    let _ = ctl.on_frame(5000, &line("FE :03"));
+    assert_eq!(ctl.state, 0x03);
+    let woken_by_nova: Vec<(u8, u8)> = ctl
+        .transitions
+        .iter()
+        .filter(|t| t.cause == Cause::Nova)
+        .map(|t| (t.from, t.to))
+        .collect();
+    assert_eq!(woken_by_nova, [(0xFE, 0x00), (0x00, 0x03), (0xFE, 0x03)]);
 }
 
 #[test]

@@ -132,6 +132,9 @@ pub struct FakeController {
     deferred_at: Vec<u8>,
     /// Ground truth: every state change made through the methods of this fake.
     pub transitions: Vec<Transition>,
+    /// Ground truth: times of the presses that changed the state and put nothing of that
+    /// change on the wire (boot-locked `Enable()`, or `Sleep()` whose `$AT` was suppressed).
+    pub silent_presses: Vec<u64>,
 }
 
 impl FakeController {
@@ -168,6 +171,7 @@ impl FakeController {
             at_sent: None,
             deferred_at: Vec::new(),
             transitions: Vec::new(),
+            silent_presses: Vec::new(),
         }
     }
 
@@ -384,12 +388,16 @@ impl FakeController {
             return match self.state {
                 0xFE => {
                     self.set_state(now_ms, 0x00, Cause::Button);
+                    self.silent_presses.push(now_ms);
                     Vec::new()
                 }
                 0x00 => {
                     self.set_state(now_ms, 0xFE, Cause::Button);
                     let mut bytes = core::mem::take(&mut self.deferred_at);
-                    bytes.extend(self.at_if_changed().unwrap_or_default());
+                    match self.at_if_changed() {
+                        Some(at) => bytes.extend(at),
+                        None => self.silent_presses.push(now_ms),
+                    }
                     bytes
                 }
                 _ => Vec::new(),
