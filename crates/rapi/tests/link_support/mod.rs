@@ -367,11 +367,21 @@ impl FakeController {
     /// Front button press. Disabled (`$GE` flag 0x8000, `$FF B 0`): the press is only sent
     /// as `$AN 0` (short) or `$AN 1` (long). Enabled: a short press toggles sleep locally
     /// and is reported by `$AT`; a long press opens the menu (not modelled, nothing sent).
+    /// Boot-locked, `setup()` only loops on `ProcessInputs()` (v9 `main.cpp` l.2507) and
+    /// `Update()` does not run: a wake (`Enable()`) leaves the controller in 0x00 with its
+    /// relay open and sends no `$AT` (`J1772EvseController.cpp` l.710). A press in 0x00
+    /// (`Sleep()`, which sends its `$AT`) is not modelled.
     pub fn press_button(&mut self, now_ms: u64, long_press: bool) -> Vec<u8> {
         if self.ge_flags & 0x8000 != 0 {
             return line(if long_press { "AN 1" } else { "AN 0" });
         }
         if long_press {
+            return Vec::new();
+        }
+        if self.boot_locked {
+            if self.state == 0xFE {
+                self.set_state(now_ms, 0x00, Cause::Button);
+            }
             return Vec::new();
         }
         match self.state {
