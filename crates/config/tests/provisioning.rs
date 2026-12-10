@@ -163,7 +163,7 @@ fn reset_erases_provisioning_and_the_default_applies() {
     let mut records = commissioned();
     records.push((RecordKey::Provisioning, provisioning_bytes(PSK)));
     let mut m = load(&records);
-    assert!(!m.ap_password_is_default());
+    assert!(!m.ap_password_default_in_force());
     assert!(!m.warnings().ap_password_default);
     m.factory_reset(0);
     let ops = drain(&mut m, 0);
@@ -185,23 +185,33 @@ fn reset_erases_provisioning_and_the_default_applies() {
     );
     assert_eq!(erased, RESET_ORDER);
     assert!(m.provisioning().is_none());
-    assert!(m.ap_password_is_default());
-    assert_eq!(m.ap_password().expose(), DEFAULT_AP_PSK.as_bytes());
-    assert!(m.warnings().ap_password_default);
+    assert_eq!(
+        m.ap_password_for_next_start().expose(),
+        DEFAULT_AP_PSK.as_bytes()
+    );
+    // The running AP keeps the custom password: the warning waits for the restart.
+    assert!(!m.ap_password_default_in_force());
+    assert!(!m.warnings().ap_password_default);
+    let after = load(&[]);
+    assert!(after.ap_password_default_in_force());
+    assert!(after.warnings().ap_password_default);
 }
 
 #[test]
 fn the_default_applies_to_an_absent_or_unreadable_record() {
     let absent = load(&[]);
-    assert!(absent.ap_password_is_default());
-    assert_eq!(absent.ap_password().expose(), b"openevse");
+    assert!(absent.ap_password_default_in_force());
+    assert_eq!(absent.ap_password_for_next_start().expose(), b"openevse");
     assert!(absent.warnings().ap_password_default);
     let mut bad = provisioning_bytes(PSK);
     let mid = bad.len() / 2;
     bad[mid] ^= 1;
     let unreadable = load(&[(RecordKey::Provisioning, bad)]);
-    assert!(unreadable.ap_password_is_default());
-    assert_eq!(unreadable.ap_password().expose(), DEFAULT_AP_PSK.as_bytes());
+    assert!(unreadable.ap_password_default_in_force());
+    assert_eq!(
+        unreadable.ap_password_for_next_start().expose(),
+        DEFAULT_AP_PSK.as_bytes()
+    );
     assert!(unreadable.warnings().ap_password_default);
 }
 
@@ -210,11 +220,12 @@ fn a_custom_password_round_trips_and_clears_the_warning() {
     let mut m = load(&[]);
     m.stage_provisioning(secret(PSK)).expect("valid");
     drain(&mut m, 0);
-    assert!(!m.ap_password_is_default());
-    assert_eq!(m.ap_password().expose(), PSK.as_bytes());
-    assert!(!m.warnings().ap_password_default);
+    assert_eq!(m.ap_password_for_next_start().expose(), PSK.as_bytes());
+    // The running AP still uses the default until the restart.
+    assert!(m.ap_password_default_in_force());
+    assert!(m.warnings().ap_password_default);
     let again = load(&[(RecordKey::Provisioning, provisioning_bytes(PSK))]);
-    assert_eq!(again.ap_password().expose(), PSK.as_bytes());
+    assert_eq!(again.ap_password_for_next_start().expose(), PSK.as_bytes());
     assert!(!again.warnings().ap_password_default);
 }
 
@@ -235,7 +246,7 @@ fn a_reset_cut_before_the_provisioning_erase_keeps_the_password() {
         }
     }
     assert!(!m.reset_complete());
-    assert_eq!(m.ap_password().expose(), PSK.as_bytes());
+    assert_eq!(m.ap_password_for_next_start().expose(), PSK.as_bytes());
 }
 
 #[test]

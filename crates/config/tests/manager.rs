@@ -1004,8 +1004,12 @@ fn scenario_reset_completed() {
     );
     assert!(n.m.reset_complete());
     assert!(n.flash.is_empty(), "no record left, provisioning included");
+    assert_eq!(n.m.ap_password_for_next_start().expose(), b"openevse");
     let mut n = n.power_cut();
-    assert!(n.m.ap_password_is_default(), "the default is in force");
+    assert!(
+        n.m.ap_password_default_in_force(),
+        "the default is in force"
+    );
     assert_eq!(n.m.pin_status(), PinStatus::Unclaimed);
     n.advance(5_000);
     assert!(n.closed(Gate::InstallerConfigInvalid));

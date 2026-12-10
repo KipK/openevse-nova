@@ -55,6 +55,7 @@ pub const RESET_ORDER: [RecordKey; 5] = [
 /// The provisioning AP password in force when no valid `provisioning` record is stored
 /// (m1-firmware-integration D10, "Known default password"). Public by design.
 pub const DEFAULT_AP_PSK: &str = "openevse";
+const _: () = assert!(DEFAULT_AP_PSK.len() >= 8 && DEFAULT_AP_PSK.len() <= 63);
 
 /// What the flash writer must do. `Debug` hides the bytes: a system record holds the PSK.
 #[derive(Clone)]
@@ -139,8 +140,8 @@ pub struct Warnings {
     /// A factory reset step failed [`RESET_STALLED_FAILURES`] times in a row; it is still
     /// retried every [`RETRY_MS`].
     pub reset_stalled: bool,
-    /// "ap_password_default": the provisioning AP uses [`DEFAULT_AP_PSK`] (no valid
-    /// `provisioning` record). Derived, never stored.
+    /// "ap_password_default": the AP was started with [`DEFAULT_AP_PSK`] (no valid
+    /// `provisioning` record at boot). Derived from the boot state, never stored.
     pub ap_password_default: bool,
 }
 
@@ -371,6 +372,8 @@ pub struct ConfigManager {
     credentials: Option<Credentials>,
     /// The provisioning AP password; erased by a factory reset (before the credentials).
     provisioning: Option<Provisioning>,
+    /// No valid `provisioning` record at `load`: the AP runs the default until a restart.
+    ap_default_at_boot: bool,
     pin: PinStatus,
     warnings: Warnings,
     system_job: Option<SystemConfig>,
@@ -489,6 +492,7 @@ impl ConfigManager {
                 _ => SystemConfig::fail_safe(device_id),
             },
             credentials: credentials.and_then(Result::ok),
+            ap_default_at_boot: !matches!(provisioning, Some(Ok(_))),
             provisioning: provisioning.and_then(Result::ok),
             pin,
             warnings,
@@ -536,18 +540,23 @@ impl ConfigManager {
         self.provisioning.as_ref().map(|p| &p.ap_psk)
     }
 
-    /// The AP password in force: the stored one, else [`DEFAULT_AP_PSK`] (absent or
-    /// unreadable record). Applies at the next restart. A secret: never log it.
-    pub fn ap_password(&self) -> Secret<63> {
+    /// The AP password the next start will use: the stored one, else [`DEFAULT_AP_PSK`]
+    /// (absent or unreadable record). Follows stores and the reset's erase at once; the
+    /// running AP keeps the password it started with (see
+    /// [`ConfigManager::ap_password_default_in_force`]). A secret: never log it.
+    pub fn ap_password_for_next_start(&self) -> Secret<63> {
         match &self.provisioning {
             Some(p) => p.ap_psk.clone(),
-            None => Secret::from_bytes(DEFAULT_AP_PSK.as_bytes())
-                .expect("the default password fits a Secret<63>"),
+            // Infallible: the const assert above checks the default fits.
+            None => Secret::from_bytes(DEFAULT_AP_PSK.as_bytes()).unwrap_or_default(),
         }
     }
 
-    pub fn ap_password_is_default(&self) -> bool {
-        self.provisioning.is_none()
+    /// True when the AP was started with [`DEFAULT_AP_PSK`]: fixed at `load` (boot), not
+    /// changed by later stores or erases until the next load (the password applies at the
+    /// next restart). This drives the `ap_password_default` warning.
+    pub fn ap_password_default_in_force(&self) -> bool {
+        self.ap_default_at_boot
     }
 
     pub fn pin_status(&self) -> PinStatus {
@@ -594,7 +603,7 @@ impl ConfigManager {
             reset_stalled: self
                 .reset
                 .is_some_and(|r| r.failures >= RESET_STALLED_FAILURES),
-            ap_password_default: self.ap_password_is_default(),
+            ap_password_default: self.ap_default_at_boot,
             ..self.warnings
         }
     }
