@@ -20,6 +20,7 @@ mod console;
 mod flash;
 mod heap;
 mod logger;
+mod mdns;
 mod net;
 mod rapi_link;
 mod restart;
@@ -233,6 +234,7 @@ async fn main(spawner: Spawner) -> ! {
             let (sta_stack, sta_runner) = net::sta_stack(Interface::station(), seed);
             spawner.spawn(net::net_task(sta_runner).expect("net task"));
             spawner.spawn(net::sta_watch_task(sta_stack).expect("sta watch task"));
+            spawner.spawn(mdns::mdns_task(sta_stack).expect("mdns task"));
             spawner.spawn(wifi::wifi_task(controller).expect("wifi task"));
         }
         Err(e) => warn!(

@@ -92,6 +92,12 @@ esp-storage = "=0.10.0"
 esp-radio-rtos-driver = "=0.4.2"
 # The async NOR flash traits `ParkedFlash` implements for the record map; already in the tree.
 embedded-storage-async = "=0.4.2"
+# mDNS responder (task 4.3, design D11): `<hostname>.local` and `_http._tcp`. no_std, no alloc,
+# MIT OR Apache-2.0, maintained (0.9.0 and 0.9.1 released 2026-11-28), the same versions the M0
+# spike measured. `domain` (heapless) and `rand_core` come with it. Size: design D14 (task 4.3).
+edge-mdns = "=0.9.0"
+edge-nal = "=0.7.0"
+edge-nal-embassy = { version = "=0.9.1", default-features = false, features = ["proto-ipv4", "medium-ethernet", "udp", "multicast"] }
 # The record map shared with `tools/nova-nvs` (sequential-storage 8.0.2, MIT OR Apache-2.0,
 # no_std, no alloc): design D8.
 nvs-map = { path = "../../crates/nvs-map" }

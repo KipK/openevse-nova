@@ -25,6 +25,10 @@ Switched on by NOVA_L2_NETWORK=1 (ci-run.sh sets it for `nova` images). Logs in 
 import os
 import re
 import shutil
+import socket
+import struct
+import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -292,3 +296,154 @@ def test_scenario_password_stays_private(image, chip, workdir):
 @pytest.mark.skip(reason="no HTTP server and no /debug/log route until group 5 (tasks 5.1, 5.2): carried over")
 def test_scenario_password_stays_private_over_http():
     """Every route of a unit whose access point is up, and `/debug/log`, never contain the password."""
+
+
+# --- mDNS (task 4.3) ----------------------------------------------------------------------------------------
+
+MDNS_HOSTNAME = "nova-l2"
+MDNS_GROUP = ("224.0.0.251", 5353)
+TYPE_A, TYPE_PTR, TYPE_SRV = 1, 12, 33
+
+
+def _mdns_nvs(workdir: Path):
+    return nova_nvs_image(workdir, "mdns", ["--fixture", "l2", "--hostname", MDNS_HOSTNAME])
+
+
+def test_scenario_name_lookup_responder_starts_after_the_address(image, chip, workdir):
+    """Spec "mDNS announces the hostname", start half: the responder starts for the address the station got
+    and the stored hostname, and a unit with no station address (the access point only, or a station that
+    cannot join) starts none. The announce line carries the address read from the stack, so it cannot come
+    before the lease (esp-emu's DHCP answers within the same millisecond as the link, which is why the
+    check is on the address and not on the order of the log lines). Which datagrams it answers is
+    `test_scenario_name_lookup`; resolution on a real LAN is L3 (tasks 9.2, 9.5)."""
+    flash = copy_with_nvs(image, workdir, "mdns-start", _mdns_nvs(workdir))
+    text = _run(chip, flash, workdir / "mdns-start.log", None, timeout_s=40, exit_on="net: station address 10.0.2.")
+    address = re.search(r"net: station address (10\.0\.2\.\d+)", text)
+    assert address, "no station address"
+    announce = re.search(rf"mdns: announcing {MDNS_HOSTNAME}\.local at (\S+)", text)
+    assert announce, "the responder never started"
+    assert announce[1] == address[1], "announced address differs from the station's"
+    assert _first_ms(text, "wifi: station connected") <= _first_ms(text, "mdns: announcing")
+    assert "mdns: stopped" not in text
+
+    # No station address: the provisioning access point only (no SSID), and a network that is not there.
+    fresh = copy_with_nvs(image, workdir, "mdns-ap", b"\xFF" * nv.nvs_row()[1])
+    text = _run(chip, fresh, workdir / "mdns-ap.log", None, timeout_s=15, exit_on=None)
+    assert AP_UP.search(text) and "mdns: announcing" not in text
+    nvs = nova_nvs_image(workdir, "mdns-gone", ["--wifi-ssid", "no-such-net", "--hostname", MDNS_HOSTNAME])
+    gone = copy_with_nvs(image, workdir, "mdns-gone", nvs)
+    text = _run(chip, gone, workdir / "mdns-gone.log", None, timeout_s=20, exit_on=None)
+    assert "wifi: station connecting" in text and "mdns: announcing" not in text
+
+
+def _dns_name(name: str) -> bytes:
+    return b"".join(bytes([len(label)]) + label.encode() for label in name.split(".")) + b"\x00"
+
+
+def _query(name: str, qtype: int) -> bytes:
+    return struct.pack(">HHHHHH", 0, 0, 1, 0, 0, 0) + _dns_name(name) + struct.pack(">HH", qtype, 1)
+
+
+def _read_name(data: bytes, at: int) -> tuple[str, int]:
+    """(name, offset after it in the record) with compression pointers followed."""
+    labels, end = [], None
+    while True:
+        n = data[at]
+        if n == 0:
+            return ".".join(labels), (end if end is not None else at + 1)
+        if n & 0xC0 == 0xC0:
+            end = end if end is not None else at + 2
+            at = ((n & 0x3F) << 8) | data[at + 1]
+        else:
+            labels.append(data[at + 1:at + 1 + n].decode())
+            at += 1 + n
+
+
+def _records(data: bytes) -> list[tuple[str, int, bytes]]:
+    """(owner, type, rdata) of every record of a DNS response; none for a query."""
+    flags, qd, an, ns, ar = struct.unpack_from(">HHHHH", data, 2)
+    if not flags & 0x8000:
+        return []
+    at = 12
+    for _ in range(qd):
+        _, at = _read_name(data, at)
+        at += 4
+    records = []
+    for _ in range(an + ns + ar):
+        owner, at = _read_name(data, at)
+        rtype, _cls, _ttl, rdlen = struct.unpack_from(">HHIH", data, at)
+        at += 10
+        records.append((owner.lower(), rtype, data[at:at + rdlen]))
+        at += rdlen
+    return records
+
+
+def _mdns_exchange(queries: list[bytes], timeout_s: float, done) -> list[tuple[str, int, bytes]]:
+    """Join the mDNS group on the host and send every query (from port 5353, so replies are multicast) every
+    2 s from 3 s on (esp-emu's console is block-buffered into a file, so the log cannot say when the responder
+    started), until `done(records)` or `timeout_s`. Returns every record received.
+    esp-emu's mDNS relay (`user` network, docs/guides/NETWORKING.md) proxies the group between host and guest."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+    sock.bind(("", MDNS_GROUP[1]))
+    sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                    socket.inet_aton(MDNS_GROUP[0]) + socket.inet_aton("0.0.0.0"))
+    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
+    sock.settimeout(0.25)
+    start = time.monotonic()
+    records, last_send, deadline = [], start + 1.0, start + timeout_s
+    try:
+        while time.monotonic() < deadline and not done(records):
+            if time.monotonic() - last_send > 2:
+                for q in queries:
+                    sock.sendto(q, MDNS_GROUP)
+                last_send = time.monotonic()
+            try:
+                data, _ = sock.recvfrom(2048)
+            except socket.timeout:
+                continue
+            try:
+                records += _records(data)
+            except (struct.error, IndexError, UnicodeDecodeError):
+                continue
+    finally:
+        sock.close()
+    return records
+
+
+def test_scenario_name_lookup(image, chip, workdir):
+    """Spec "mDNS announces the hostname", "Name lookup": a multicast query from the host for
+    `<hostname>.local` (A) gets the station's address, and the `_http._tcp` browse query gets the PTR, the
+    SRV on port 80 and the TXT. L2 evidence: the datagrams cross esp-emu's mDNS relay and its emulated
+    Wi-Fi and the responder is the real firmware; a resolver on a real LAN is L3 (tasks 9.2, 9.5).
+    Skipped (failed with NOVA_L2_STRICT=1) when the host cannot join the mDNS group."""
+    flash = copy_with_nvs(image, workdir, "mdns", _mdns_nvs(workdir))
+    log = workdir / "mdns.log"
+    host = f"{MDNS_HOSTNAME}.local"
+
+    def done(records):
+        kinds = {(owner, rtype) for owner, rtype, _ in records}
+        return {(host, TYPE_A), ("_http._tcp.local", TYPE_PTR)} <= kinds and any(t == TYPE_SRV for _, t in kinds)
+
+    cmd = ["esp-emu", "--chip", chip, "--firmware", str(flash), "--net", "user,net=10.0.2.0/24", "--timeout", "60s"]
+    with log.open("wb") as out:
+        proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT,
+                                env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
+        try:
+            records = _mdns_exchange(
+                [_query(host, TYPE_A), _query("_http._tcp.local", TYPE_PTR)], timeout_s=50, done=done)
+        except OSError as e:
+            proc.kill()
+            _missing(f"the host cannot join the mDNS group: {e}")
+        finally:
+            proc.kill()
+            proc.wait()
+    a = [rdata for owner, rtype, rdata in records if owner == host and rtype == TYPE_A]
+    assert a, f"no A record for {host}: {sorted({(o, t) for o, t, _ in records})}"
+    assert all(re.fullmatch(r"10\.0\.2\.\d+", socket.inet_ntoa(rdata)) for rdata in a), \
+        "A record is not an address of esp-emu's network (the station's lease)"
+    assert any(rtype == TYPE_SRV and struct.unpack_from(">HHH", rdata)[2] == 80 for _, rtype, rdata in records), \
+        "no SRV on port 80"
+    assert any(owner == "_http._tcp.local" and rtype == TYPE_PTR for owner, rtype, _ in records), "no PTR"
+    assert any(rtype == 16 for _, rtype, _ in records), "no TXT"
