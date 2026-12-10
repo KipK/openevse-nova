@@ -29,6 +29,10 @@
 //! connection, 5 s for the rest of a request, 2 s per write. The socket additionally has
 //! picoserve's own keep-alive probe and 45 s idle timeout.
 //!
+//! UI assets (task 5.9): a path that names an embedded asset (`assets.rs`) takes the same Host and
+//! Origin check, then is answered from the image (gzip, `no-cache`, ETag, 304) instead of `api`; a
+//! refusal on such a path is the API's envelope plus the UI's CSP header.
+//!
 //! Hooks for the later tasks: `answer` sends every user command through `command_path` (task 5.3,
 //! design D5: the answer is rendered from `Pending::finish` alone, after up to 1 s) and
 //! `serve_call` is the one place another `Call` becomes a reply. Task 5.1 answers `GetState` and
@@ -59,11 +63,11 @@ use picoserve::routing::{PathRouterService, ServicePathRouter};
 use picoserve::{Config, ResponseSent, Router, Timeouts};
 use static_cell::StaticCell;
 
-use crate::command_path;
 use crate::config_task::with_config;
 use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
 use crate::net::{AP_ADDRESS, AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
 use crate::shared::SNAPSHOT;
+use crate::{assets, command_path};
 use crate::{sntp, storage, wifi};
 
 /// Request line, headers and the first bytes of the body (design D12).
@@ -350,8 +354,22 @@ impl PathRouterService for Api {
         // A body that cannot be read, cannot be trusted or is over the limit (unread, so the bytes
         // after it are not the next request) ends the connection after its answer.
         let close = body.as_ref().map_or(true, |b| b.len() > MAX_BODY);
-        let reply = match body {
-            Ok(body) => {
+        // A path that names an embedded UI asset (task 5.9) is answered by `assets` after the same
+        // Host and Origin check; its errors are the API's envelopes, with the UI's CSP header.
+        let ui = assets::find(parts.path().encoded().as_bytes());
+        let outcome: Result<assets::Served, Reply> = match (body, ui) {
+            (Ok(_), Some(asset)) => {
+                let if_none_match = parts.headers().get("If-None-Match").map(|v| v.as_raw());
+                self.answer_ui(
+                    asset,
+                    parts.method().as_bytes(),
+                    host,
+                    origin,
+                    if_none_match,
+                )
+                .map_err(|e| error_reply(e, buf))
+            }
+            (Ok(body), None) => {
                 let request = ApiRequest {
                     method: parts.method().as_bytes(),
                     path: parts.path().encoded().as_bytes(),
@@ -363,24 +381,44 @@ impl PathRouterService for Api {
                     websocket_upgrade: false,
                     body,
                 };
-                self.answer(&request, buf).await
+                Err(self.answer(&request, buf).await)
             }
             // The guard still comes first (design D4): a foreign Host is 403, not 400.
-            Err(e) => self.refuse(host, origin, e, buf),
+            (Err(e), _) => Err(self.refuse(host, origin, e, buf)),
         };
 
-        let payload = &buf[..reply.len];
-        let response = Response::new(StatusCode::new(reply.status), payload)
-            .with_content_type("application/json")
-            .with_header("Cache-Control", "no-store")
-            .with_headers(reply.retry_after_s.map(|s| ("Retry-After", s)));
         // Drains what is left of an over-long body (bounded by the read timeout) and cancels the
         // read timer before the write starts.
         let connection = body_connection.finalize().await?;
         if close {
             self.conn.close_after_response();
         }
-        response.write_to(connection, response_writer).await
+        // One `Response` type for the 200 of an asset and for every JSON answer (`assets` module doc).
+        let (status, payload, content_type, headers) = match outcome {
+            Ok(assets::Served::Full(asset)) => (
+                StatusCode::OK,
+                asset.gzip,
+                asset.content_type,
+                assets::Headers::Asset(asset),
+            ),
+            Ok(assets::Served::NotModified(asset)) => {
+                return assets::write_not_modified(asset, connection, response_writer).await;
+            }
+            Err(reply) => (
+                StatusCode::new(reply.status),
+                &buf[..reply.len],
+                "application/json",
+                assets::Headers::Api {
+                    retry_after_s: reply.retry_after_s,
+                    ui: ui.is_some(),
+                },
+            ),
+        };
+        Response::new(status, payload)
+            .with_content_type(content_type)
+            .with_headers(headers)
+            .write_to(connection, response_writer)
+            .await
     }
 }
 
@@ -426,6 +464,23 @@ impl Api {
         }
         self.serve_call(call, buf)
             .unwrap_or_else(|e| error_reply(e, buf))
+    }
+
+    /// A request for an embedded UI asset: the Host and Origin check of every route (403
+    /// `origin_rejected` for a rebinding host), then GET only, then the cache validator.
+    fn answer_ui(
+        &self,
+        asset: &'static api::ui::Asset,
+        method: &[u8],
+        host: Option<&[u8]>,
+        origin: Option<&[u8]>,
+        if_none_match: Option<&[u8]>,
+    ) -> Result<assets::Served, ApiError> {
+        self.with_policy(|policy| check_host_origin(policy, host, origin))?;
+        if method != b"GET" {
+            return Err(ApiError::MethodNotAllowed);
+        }
+        Ok(assets::serve(asset, if_none_match))
     }
 
     /// The error for a request that has no usable body: the Host and Origin guard first, then `e`.

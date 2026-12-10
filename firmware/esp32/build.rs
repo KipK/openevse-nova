@@ -26,6 +26,97 @@ fn main() {
         );
     }
     export_version();
+    if let Err(message) = generate_assets() {
+        panic!("\n\nembedded UI assets: {message}\n");
+    }
+}
+
+/// Task 5.9 (design D12): gzip every file under `ui/` into `$OUT_DIR` and write the table
+/// `src/assets.rs` includes. Deterministic: sorted paths, a gzip header with no mtime or file
+/// name, and an ETag that is a hash of the served bytes, so one source tree gives one image.
+fn generate_assets() -> Result<(), String> {
+    use std::fmt::Write as _;
+    use std::io::Write as _;
+
+    let root = std::path::Path::new("ui");
+    println!("cargo:rerun-if-changed=ui");
+    let mut files = Vec::new();
+    collect_files(root, &mut files).map_err(|e| format!("reading ui/: {e}"))?;
+    files.sort();
+    if !files.contains(&root.join("index.html")) {
+        return Err("ui/index.html is missing (the shell the `/` route serves)".into());
+    }
+
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").map_err(|e| e.to_string())?);
+    let mut table = String::from("&[\n");
+    for (n, file) in files.iter().enumerate() {
+        println!("cargo:rerun-if-changed={}", file.display());
+        let raw = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let mut encoder = flate2::GzBuilder::new().write(Vec::new(), flate2::Compression::best());
+        encoder.write_all(&raw).map_err(|e| e.to_string())?;
+        let gzip = encoder.finish().map_err(|e| e.to_string())?;
+        let rel = file.strip_prefix(root).map_err(|e| e.to_string())?;
+        let rel = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        let gz_path = out.join(format!("asset{n}.gz"));
+        std::fs::write(&gz_path, &gzip).map_err(|e| e.to_string())?;
+        let content_type = content_type_of(&rel)
+            .ok_or_else(|| format!("ui/{rel}: no content type known for this extension"))?;
+        // FNV-1a 64 of the served bytes: a cache validator, not a security property.
+        let hash = gzip.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        writeln!(
+            table,
+            "    api::ui::Asset {{ path: {:?}, content_type: {:?}, gzip: include_bytes!({:?}), etag: \"\\\"{hash:016x}\\\"\" }},",
+            format!("/{rel}"),
+            content_type,
+            gz_path.to_string_lossy(),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    table.push_str("]\n");
+    std::fs::write(out.join("ui_assets.rs"), table).map_err(|e| e.to_string())
+}
+
+fn collect_files(
+    dir: &std::path::Path,
+    files: &mut Vec<std::path::PathBuf>,
+) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let hidden = path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with('.'));
+        if hidden {
+            continue;
+        }
+        if path.is_dir() {
+            collect_files(&path, files)?;
+        } else {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn content_type_of(path: &str) -> Option<&'static str> {
+    let ext = path.rsplit_once('.')?.1;
+    Some(match ext {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" | "webmanifest" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "ico" => "image/x-icon",
+        "txt" => "text/plain; charset=utf-8",
+        "woff2" => "font/woff2",
+        _ => return None,
+    })
 }
 
 fn feature(name: &str) -> bool {
