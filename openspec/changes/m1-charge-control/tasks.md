@@ -72,5 +72,5 @@ Agent routing: `senior-dev` for groups 1, 3.1, 4.2, 4.5, 5 and 6.1 (safety-path 
 - API change (plan M1 item 7): serialise `Command`, `Event`, `ChargerState`; non-retained commands; optional "set time" through `set_wall_clock`.
 - `rapi-protocol` follow-up: add `$GD` (delay timer) to the codec and warn when the timer is enabled (design risk).
 - Firmware integration (after the runtime decision): Embassy tasks and channels, watchdog, firmware L2 scenarios.
-- M2 energy change: persist pause ownership so automatic modes survive a Nova restart; tune `resume_dwell_ms`.
+- M2 energy change: persist pause ownership so automatic modes survive a Nova restart; tune `resume_dwell_ms`. Any schedule or time-of-use feature needs a safety re-review of wall-clock trust (SNTP is unauthenticated: a forged clock could force a schedule start); anchor on monotonic time or refuse a large backward step (safety review of 4.4, 2026-12-10).
 - Archive after 6.6 and the L3 reports of group 7.
