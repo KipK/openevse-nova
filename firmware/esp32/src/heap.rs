@@ -73,12 +73,22 @@ const ROM_RAM_END_SINGLE: usize = 0x3ffe_7e30;
 ///
 /// Never overlaps: if the reclaimed region (the dram2 segment) starts below the end of this range,
 /// or the main stack reaches above its start (a future esp-hal linker script), or core 1 may still
-/// be in the ROM, the region is skipped with a warning, never added.
+/// be in the ROM (dual), or the APP CPU is not stopped (single), the region is skipped with a
+/// warning, never added.
 #[cfg(feature = "esp32")]
 pub fn reclaim_rom_ram(layout: crate::cores::Layout, control_running: bool) {
     let end = match layout {
         crate::cores::Layout::Dual => ROM_RAM_END_DUAL,
-        crate::cores::Layout::Single => ROM_RAM_END_SINGLE,
+        // The single range includes the APP CPU's ROM stack and data: only while that CPU is
+        // really stopped (`main` parks it; a debugger reset or a later start would not be seen
+        // otherwise). A running APP CPU here is not ours and may be anywhere, ROM included.
+        crate::cores::Layout::Single => {
+            if esp_hal::system::is_running(esp_hal::system::Cpu::AppCpu) {
+                warn!("HEAP rom region skipped: single layout, but the APP CPU is running");
+                return;
+            }
+            ROM_RAM_END_SINGLE
+        }
     };
     let reclaimed = (&raw const RECLAIMED) as usize;
     let main_top = crate::stack::main_top();
