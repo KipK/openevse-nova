@@ -33,9 +33,11 @@
 //! Origin check, then is answered from the image (gzip, `no-cache`, ETag, 304) instead of `api`; a
 //! refusal on such a path is the API's envelope plus the UI's CSP header.
 //!
-//! Hooks for the later tasks: `serve_call` is the one place a `Call` becomes a reply. Task 5.1
-//! answers `GetState` and `GetInfo`; every other route answers 404 `not_found` until its task
-//! lands (5.3 commands, 5.5 to 5.7 installer and auth, the events route with the hub).
+//! Hooks for the later tasks: `answer` sends every user command through `command_path` (task 5.3,
+//! design D5: the answer is rendered from `Pending::finish` alone, after up to 1 s) and
+//! `serve_call` is the one place another `Call` becomes a reply. Task 5.1 answers `GetState` and
+//! `GetInfo`; every other route answers 404 `not_found` until its task lands (5.5 to 5.7
+//! installer and auth, the events route with the hub).
 //!
 //! Nothing here blocks the control turn (core 1) or holds a lock across an `.await`: the snapshot
 //! and the configuration are read in short critical sections (design D3).
@@ -43,6 +45,7 @@
 use core::net::Ipv4Addr;
 
 use alloc::vec::Vec as HeapVec;
+use api::command::{command_of, render_outcome};
 use api::error::ApiError;
 use api::guard::{HostPolicy, MAX_BODY, check_host_origin};
 use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
@@ -60,11 +63,11 @@ use picoserve::routing::{PathRouterService, ServicePathRouter};
 use picoserve::{Config, ResponseSent, Router, Timeouts};
 use static_cell::StaticCell;
 
-use crate::assets;
 use crate::config_task::with_config;
 use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
 use crate::net::{AP_ADDRESS, AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
 use crate::shared::SNAPSHOT;
+use crate::{assets, command_path};
 use crate::{sntp, storage, wifi};
 
 /// Request line, headers and the first bytes of the body (design D12).
@@ -378,7 +381,7 @@ impl PathRouterService for Api {
                     websocket_upgrade: false,
                     body,
                 };
-                Err(self.answer(&request, buf))
+                Err(self.answer(&request, buf).await)
             }
             // The guard still comes first (design D4): a foreign Host is 403, not 400.
             (Err(e), _) => Err(self.refuse(host, origin, e, buf)),
@@ -440,15 +443,27 @@ impl Api {
         })
     }
 
-    /// The guard and the router (`api::route::dispatch`), then the handler.
-    fn answer(&self, request: &ApiRequest<'_>, buf: &mut [u8]) -> Reply {
-        match self
-            .with_policy(|policy| dispatch(policy, request))
-            .and_then(|call| self.serve_call(call, buf))
-        {
-            Ok(reply) => reply,
-            Err(e) => error_reply(e, buf),
+    /// The guard and the router (`api::route::dispatch`), then the handler. A user command waits
+    /// for core 1 (≤ `REPLY_TIMEOUT_MS`) and is rendered from its `Outcome` only (design D5).
+    async fn answer(&self, request: &ApiRequest<'_>, buf: &mut [u8]) -> Reply {
+        #[cfg(all(feature = "test-hooks", feature = "esp32s3"))]
+        if crate::hooks::is_hook(request) {
+            return self
+                .with_policy(|policy| check_host_origin(policy, request.host, request.origin))
+                .and_then(|()| crate::hooks::serve(request, buf))
+                .unwrap_or_else(|e| error_reply(e, buf));
         }
+        let call = match self.with_policy(|policy| dispatch(policy, request)) {
+            Ok(call) => call,
+            Err(e) => return error_reply(e, buf),
+        };
+        if let Some(command) = command_of(&call) {
+            let outcome = command_path::submit(command).await;
+            // `render_outcome` fails only for a buffer under `ERROR_BUF`, never here.
+            return render_outcome(outcome, buf).unwrap_or(EMPTY_503);
+        }
+        self.serve_call(call, buf)
+            .unwrap_or_else(|e| error_reply(e, buf))
     }
 
     /// A request for an embedded UI asset: the Host and Origin check of every route (403
@@ -503,7 +518,8 @@ impl Api {
                 )
                 .map_err(|_| ApiError::Busy)
             }
-            // TODO(5.3, 5.5 to 5.7, events): commands, installer, auth and the WebSocket route.
+            // TODO(5.5 to 5.7, events): installer, auth and the WebSocket route. Commands never
+            // come here (`answer`).
             _ => Err(ApiError::NotFound),
         }
     }
@@ -533,12 +549,14 @@ fn split_version(full: &str) -> (&str, &str) {
     )
 }
 
+/// Unreachable with an `ERROR_BUF` buffer or larger; an empty 503 beats a panic on the network path.
+const EMPTY_503: Reply = Reply {
+    status: 503,
+    len: 0,
+    retry_after_s: None,
+};
+
 /// The error envelope. `render::error` only fails for a buffer under `ERROR_BUF`, never here.
 fn error_reply(e: ApiError, buf: &mut [u8]) -> Reply {
-    // Unreachable with a `STATE_BUF` buffer; an empty 503 beats a panic on the network path.
-    render::error(e, buf).unwrap_or(Reply {
-        status: 503,
-        len: 0,
-        retry_after_s: None,
-    })
+    render::error(e, buf).unwrap_or(EMPTY_503)
 }

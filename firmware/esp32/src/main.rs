@@ -14,6 +14,7 @@ extern crate alloc;
 mod ap_dhcp;
 mod assets;
 mod board;
+mod command_path;
 mod config_task;
 mod control;
 mod cores;
@@ -22,6 +23,9 @@ mod cores;
 mod console;
 mod flash;
 mod heap;
+// Test-hook routes; esp32s3 `test` images only until task 5.2 adds the bench session check.
+#[cfg(all(feature = "test-hooks", feature = "esp32s3"))]
+mod hooks;
 mod http;
 mod http_socket;
 mod logger;
