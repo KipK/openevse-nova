@@ -1,44 +1,124 @@
 //! Heap setup and free-heap logging (design D14: free heap after every M1 service >= 80 KB).
 
+use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use embassy_time::{Duration, Timer};
 use log::info;
+#[cfg(feature = "esp32")]
+use log::warn;
 
 // Classic ESP32: DRAM left after .data/.bss/stacks. Sizes are chosen so the image links and
 // leaves room for Wi-Fi (~50-60 KB) + one future TLS session (~40 KB) + TCP/HTTP buffers.
+// On esp32 this is the whole of esp-hal's `dram2_seg` (0x3ffe7e30, 98,768 B): the region freed by
+// the second-stage bootloader. Filling it means the linker can only place `RECLAIMED` at the
+// segment's origin, which `reclaim_rom_ram` relies on.
 #[cfg(feature = "esp32")]
-const RECLAIMED_BYTES: usize = 98_768; // region freed by the ROM bootloader, esp-hal template value
+const RECLAIMED_BYTES: usize = 98_768;
 #[cfg(feature = "esp32s3")]
 const RECLAIMED_BYTES: usize = 73_744;
 
-// 44 KB on the classic chip since task 5.1: the HTTP connection tasks' socket buffers and the two
-// network stacks took the static data past what leaves the 32 KB main stack (design D14), and the
-// main heap is what gives first. Free heap on the classic chip is L3 (esp-emu cannot run its radio).
+// The core-1 stack is taken from the heap since task 5.12 (8 KB, `main.rs`), so the main heap gets
+// back the 8 KB that the static stack held in `.bss`, on both chips. Classic chip: 44 KB at task
+// 5.1 (the HTTP tasks' socket buffers and the two network stacks took the static data past what
+// leaves the 32 KB main stack, design D14), 52 KB again since 5.12. Free heap on the classic chip
+// is L3 (esp-emu cannot run its radio).
 #[cfg(feature = "esp32")]
-const MAIN_BYTES: usize = 44 * 1024;
+const MAIN_BYTES: usize = 52 * 1024;
 #[cfg(feature = "esp32s3")]
-const MAIN_BYTES: usize = 64 * 1024;
+const MAIN_BYTES: usize = 72 * 1024;
+
+#[esp_hal::ram(reclaimed)]
+static mut RECLAIMED: MaybeUninit<[u8; RECLAIMED_BYTES]> = MaybeUninit::uninit();
 
 static MIN_FREE: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 pub fn init() {
-    esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: RECLAIMED_BYTES);
-    esp_alloc::heap_allocator!(size: MAIN_BYTES);
-}
-
-/// Single layout (design D16, task 1.10): the static core 1 stack is never used, so it becomes
-/// heap. It is the third and last region esp-alloc 0.11 accepts.
-pub fn donate<const N: usize>(stack: &'static mut esp_hal::system::Stack<N>) {
-    // SAFETY: `stack` is borrowed exclusively for the life of the firmware, so nothing else uses
-    // that memory.
+    // SAFETY: nothing else uses `RECLAIMED`'s memory (`reclaim_rom_ram` only reads its address),
+    // and this runs once, from `main`, so the region is the heap's for the life of the firmware.
     unsafe {
         esp_alloc::HEAP.add_region(esp_alloc::HeapRegion::new(
-            stack.mem.as_mut_ptr().cast::<u8>(),
-            N,
+            (&raw mut RECLAIMED).cast::<u8>(),
+            RECLAIMED_BYTES,
             esp_alloc::MemoryCapability::Internal.into(),
         ));
     }
+    esp_alloc::heap_allocator!(size: MAIN_BYTES);
+}
+
+// Classic ESP32 ROM RAM (task 5.12, design D14), from esp-hal 1.2.3 `ld/esp32/memory.x` and the ROM
+// symbols of esp-rom-sys 0.1.5 `ld/esp32/rom/esp32.rom.ld`:
+// - [0x3ffe0000, 0x3ffe0440) PRO CPU ROM .data/.bss (`UartDev`, `g_ticks_per_us_pro`,
+//   `ets_intr_count`, `user_code_start`, ...): live, never given to the heap.
+// - [0x3ffe0440, 0x3ffe1320) the ROM's xtos exception and interrupt tables (`_xtos_*`, up to
+//   0x3ffe0858): dead, the vector table is esp-hal's (VECBASE) and nothing of ours or of the radio
+//   blobs calls `ets_isr_attach` or `_xtos_set_*`.
+// - [0x3ffe1320, 0x3ffe3f20) PRO CPU ROM stack (`_stack_sentry`, `__stack`): dead once the
+//   reset handler has moved to `_stack_start_cpu0`.
+// - [0x3ffe3f20, 0x3ffe4350) APP CPU ROM .data/.bss (`g_ticks_per_us_app`), [0x3ffe5230,
+//   0x3ffe7e30) APP CPU ROM stack (`__stack_app`): used by the ROM while it starts core 1, never
+//   once core 1 runs our code; never at all when the APP CPU is never started (single layout).
+// ESP-IDF (cited by memory.x) reserves only the two ROM .data/.bss ranges and gives the rest to its
+// heap once both cores run (the PRO one alone in its single-core build).
+#[cfg(feature = "esp32")]
+const ROM_RAM_START: usize = 0x3ffe_0440;
+#[cfg(feature = "esp32")]
+const ROM_RAM_END_DUAL: usize = 0x3ffe_3f20;
+#[cfg(feature = "esp32")]
+const ROM_RAM_END_SINGLE: usize = 0x3ffe_7e30;
+
+/// Classic ESP32: give the ROM's dead RAM to the heap (task 5.12), the third and last region esp-alloc
+/// 0.11 accepts. Call once, after the control turn has started: `control_running` says it runs our
+/// code (the RAPI UART was created), so in the dual layout the APP CPU is out of the ROM.
+///
+/// Never overlaps: if the reclaimed region (the dram2 segment) starts below the end of this range,
+/// or the main stack reaches above its start (a future esp-hal linker script), or core 1 may still
+/// be in the ROM (dual), or the APP CPU is not stopped (single), the region is skipped with a
+/// warning, never added.
+#[cfg(feature = "esp32")]
+pub fn reclaim_rom_ram(layout: crate::cores::Layout, control_running: bool) {
+    let end = match layout {
+        crate::cores::Layout::Dual => ROM_RAM_END_DUAL,
+        // The single range includes the APP CPU's ROM stack and data: only while that CPU is
+        // really stopped (`main` parks it; a debugger reset or a later start would not be seen
+        // otherwise). A running APP CPU here is not ours and may be anywhere, ROM included.
+        crate::cores::Layout::Single => {
+            if esp_hal::system::is_running(esp_hal::system::Cpu::AppCpu) {
+                warn!("HEAP rom region skipped: single layout, but the APP CPU is running");
+                return;
+            }
+            ROM_RAM_END_SINGLE
+        }
+    };
+    let reclaimed = (&raw const RECLAIMED) as usize;
+    let main_top = crate::stack::main_top();
+    if reclaimed < end || main_top > ROM_RAM_START {
+        warn!(
+            "HEAP rom region [{:#x}, {:#x}) skipped: reclaimed region at {:#x}, main stack top {:#x}",
+            ROM_RAM_START, end, reclaimed, main_top
+        );
+        return;
+    }
+    if layout == crate::cores::Layout::Dual && !control_running {
+        warn!("HEAP rom region skipped: core 1 may still be in the ROM");
+        return;
+    }
+    // SAFETY: [ROM_RAM_START, end) is RAM the ROM no longer uses (see the constants), outside every
+    // linker section of this image (checked just above against the main stack top, the end of
+    // `dram_seg`, and the dram2 segment's origin), and added once.
+    unsafe {
+        esp_alloc::HEAP.add_region(esp_alloc::HeapRegion::new(
+            ROM_RAM_START as *mut u8,
+            end - ROM_RAM_START,
+            esp_alloc::MemoryCapability::Internal.into(),
+        ));
+    }
+    info!(
+        "HEAP rom region [{:#x}, {:#x}) added: {} B",
+        ROM_RAM_START,
+        end,
+        end - ROM_RAM_START
+    );
 }
 
 pub fn free() -> usize {

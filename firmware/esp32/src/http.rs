@@ -13,8 +13,9 @@
 //! buffer (2048 B: request line, headers and body, design D12) and the reply buffer (the 1536 B
 //! state document) come from the heap while a connection or a request needs them, so nine idle
 //! tasks cost 9 x 4.3 KB of DRAM and nine busy ones add at most 9 x 3.6 KB of heap for as long as
-//! their requests last. Without memory the connection is dropped (request buffer) or answered
-//! 503 `busy` (reply buffer); nothing panics.
+//! their requests last. Without memory, or when a buffer would leave less than 32 KB of free heap
+//! (task 5.12), the connection is dropped (request buffer) or answered 503 `busy` (reply buffer);
+//! nothing panics.
 //!
 //! Bounds: the request buffer holds the body too, so there is no second body buffer. A body announced over `MAX_BODY`
 //! is not read: `api` is handed a `MAX_BODY + 1` byte slice from flash, so the 413 comes in the
@@ -170,9 +171,19 @@ pub fn init(sta: Stack<'static>) -> &'static Shared {
     })
 }
 
-/// `n` zeroed bytes from the heap, or `None` when it cannot be had (never a panic: the allocation
-/// error handler would reset the unit, and with it the RAPI link).
+/// Free heap that an HTTP buffer must leave (task 5.12, design D14): the radio, the network stacks
+/// and the control turn allocate from the same heap, so HTTP clients cannot take it below this.
+const HEAP_FLOOR_BYTES: usize = 32 * 1024;
+
+/// `n` zeroed bytes from the heap, or `None` when it cannot be had or would leave less than
+/// `HEAP_FLOOR_BYTES` free (never a panic: the allocation error handler would reset the unit, and
+/// with it the RAPI link). The floor is checked and the buffer taken with no `.await` between, so
+/// the other core-0 tasks cannot slip in; allocations of the radio or of core 1 can, so the floor is
+/// approximate by their size.
 fn try_buffer(n: usize) -> Option<HeapVec<u8>> {
+    if crate::heap::free().saturating_sub(n) < HEAP_FLOOR_BYTES {
+        return None;
+    }
     let mut buffer = HeapVec::new();
     buffer.try_reserve_exact(n).ok()?;
     buffer.resize(n, 0);
