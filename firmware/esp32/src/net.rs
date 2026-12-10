@@ -1,8 +1,15 @@
-//! embassy-net station stack (DHCP, with the stored hostname in option 12). The AP stack arrives
-//! with task 5.1.
+//! The two embassy-net stacks: the station's (DHCP client, with the stored hostname in option 12) and
+//! the provisioning access point's (static address, the DHCP server of `ap_dhcp`). Task 5.1.
+//!
+//! No task here or in `http` waits on `Stack::wait_config_up`: embassy-net keeps one waker for it,
+//! so two waiters wake each other in a loop (design D11). A TCP listener needs no address (it
+//! accepts on any the interface gets), the access point's address is static, and the station's is
+//! read from `config_v4()` when a request or a log line needs it.
+
+use core::net::Ipv4Addr;
 
 use config::SystemConfig;
-use embassy_net::{Config, DhcpConfig, Runner, Stack, StackResources};
+use embassy_net::{Config, DhcpConfig, Ipv4Cidr, Runner, Stack, StackResources, StaticConfigV4};
 use embassy_time::{Duration, Timer};
 use esp_radio::wifi::Interface;
 use log::{info, warn};
@@ -11,11 +18,21 @@ use static_cell::StaticCell;
 use crate::config_task::with_config;
 use crate::storage;
 
-/// Socket slots of the station stack. In use now (task 4.4): DHCP, DNS, mDNS (one multicast UDP
-/// socket) and the SNTP query socket (open only during a query) = 4, so 2 are spare. The HTTP
-/// server (task 5.1, design D12) adds 7 connection sockets and sets this to 11; embassy-net
-/// panics when a socket is added beyond it, so keep it at or above the count of live sockets.
-static STA_RES: StaticCell<StackResources<6>> = StaticCell::new();
+/// Socket slots of the station stack (embassy-net counts its own DNS and DHCP sockets in them):
+/// DNS + DHCP + mDNS (one multicast UDP socket) + the SNTP query socket + the 7 HTTP connection
+/// sockets (design D12) = 11 (design D11). embassy-net panics when a socket is added beyond it,
+/// so keep it at or above the count of live sockets; MQTT (M3) adds one.
+pub const STA_HTTP_TASKS: usize = 7;
+static STA_RES: StaticCell<StackResources<{ 4 + STA_HTTP_TASKS }>> = StaticCell::new();
+
+/// The access point's stack: its DNS socket + the DHCP server's socket + the 2 HTTP connection
+/// sockets (design D12) = 4.
+pub const AP_HTTP_TASKS: usize = 2;
+static AP_RES: StaticCell<StackResources<{ 2 + AP_HTTP_TASKS }>> = StaticCell::new();
+
+/// The access point's own address and the 4 leases handed out above it (`ap_dhcp`). Upstream's
+/// default network, so a phone that has joined an OpenEVSE access point before finds the same one.
+pub const AP_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 4, 1);
 
 pub fn sta_stack(device: Interface, seed: u64) -> (Stack<'static>, Runner<'static, Interface>) {
     embassy_net::new(
@@ -24,6 +41,26 @@ pub fn sta_stack(device: Interface, seed: u64) -> (Stack<'static>, Runner<'stati
         STA_RES.init(StackResources::new()),
         seed,
     )
+}
+
+/// The access point's stack: a static /24 address from the start (the interface only has a link
+/// while the radio runs the access point), no DHCP client.
+pub fn ap_stack(device: Interface, seed: u64) -> (Stack<'static>, Runner<'static, Interface>) {
+    embassy_net::new(
+        device,
+        Config::ipv4_static(StaticConfigV4 {
+            address: Ipv4Cidr::new(AP_ADDRESS, 24),
+            gateway: None,
+            dns_servers: Default::default(),
+        }),
+        AP_RES.init(StackResources::new()),
+        seed,
+    )
+}
+
+/// The station's IPv4 address, once it has one.
+pub fn station_address(stack: Stack<'static>) -> Option<Ipv4Addr> {
+    stack.config_v4().map(|c| c.address.address())
 }
 
 /// DHCP option 12 = the stored hostname (task 4.2, spec `network`), so the router registers Nova
@@ -52,7 +89,7 @@ fn dhcp_config() -> DhcpConfig {
 pub async fn sta_watch_task(stack: Stack<'static>) -> ! {
     let mut last = None;
     loop {
-        let ip = stack.config_v4().map(|c| c.address.address());
+        let ip = station_address(stack);
         if ip != last {
             match ip {
                 Some(ip) => info!("net: station address {}", ip),
@@ -64,7 +101,8 @@ pub async fn sta_watch_task(stack: Stack<'static>) -> ! {
     }
 }
 
-#[embassy_executor::task]
+/// One runner per stack (station and access point).
+#[embassy_executor::task(pool_size = 2)]
 pub async fn net_task(mut runner: Runner<'static, Interface>) -> ! {
     runner.run().await
 }

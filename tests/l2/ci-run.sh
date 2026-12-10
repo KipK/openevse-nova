@@ -68,6 +68,8 @@ smoke() {
               export NOVA_L2_NETWORK=1
               # test_sntp.py: the sntp task against a Python responder on the host (task 4.4; esp32s3 only).
               export NOVA_L2_SNTP=1 NOVA_L2_SNTP_PORT=${NOVA_SNTP_PORT:-12123}
+              # test_http.py: the HTTP server on the station and on the firmware's own access point (task 5.1; esp32s3 only).
+              export NOVA_L2_HTTP=1
               if [ "$chip" = esp32s3 ]; then export NOVA_L2_STA_JOIN='net: station address 10\.0\.2\.[0-9]+'; fi
               if [ "$kind" = emu ]; then export NOVA_L2_NO_DOLLAR=1; fi ;;
     fw-std)   export NOVA_L2_GV_DECODED='rapi: version Ok\(' NOVA_L2_GS_DECODED='rapi: status Ok\(' ;;

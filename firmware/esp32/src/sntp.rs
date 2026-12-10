@@ -108,6 +108,11 @@ pub fn clock_status() -> Option<ClockStatus> {
     with_client(|c| c.status(now))
 }
 
+/// `jump_count() > 0`: the API warns about a clock jump for the rest of the run (m1-api-v1 D6).
+pub fn clock_jumped() -> bool {
+    with_client(|c| c.jump_count() > 0).unwrap_or(false)
+}
+
 fn build_unix_s() -> u64 {
     crate::BUILD_UNIX_S.parse().unwrap_or(0)
 }

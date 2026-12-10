@@ -14,7 +14,7 @@ hardware-verified; the phone join and the "client stays associated while the sta
 Not testable yet, carried over to group 5 (no HTTP server and no `/debug/log` route in the image): "Password
 stays private" over every HTTP route and the console ring route; the `ap_password_default` warning in the API
 state (L1: crates/config tests; here the firmware log says whether the default is in force). The AP's own
-network stack and DHCP server arrive with task 5.1, so the emulated station associates but gets no lease.
+network stack and DHCP server arrived with task 5.1: `test_http.py` joins the AP and takes a lease.
 
 On the classic ESP32 `emu` image esp-emu 1.5.0 never returns from `WifiController::new` (a PC sample shows CPU 0
 idle in esp-rtos's idle hook and CPU 1 in its UART poll: the radio threads never run, consistent with the timer
@@ -329,7 +329,7 @@ def test_scenario_password_stays_private(image, chip, workdir):
     """No password in the console log, whatever the path: a unit with a stored station network, an unknown
     one, and a custom AP password is booted, and every log of this module is searched for the bench passwords
     and for the default. The HTTP half of the scenario (no route response contains the password, `/debug/log`)
-    needs the HTTP server and the log route of group 5: carried over to 5.1 / 5.2."""
+    needs the log route of group 5: `test_http.py` covers /info and /state (5.1), the rest is carried over to 5.2."""
     nvs = nova_nvs_image(workdir, "private", ["--wifi-ssid", "no-such-net"],
                          secrets={"wifi_psk": OWNER_WIFI_PSK, "ap_psk": CUSTOM_AP_PSK})
     flash = copy_with_nvs(image, workdir, "private", nvs)
@@ -341,7 +341,7 @@ def test_scenario_password_stays_private(image, chip, workdir):
         _assert_no_secret(log, CUSTOM_AP_PSK, OWNER_WIFI_PSK, ESP_EMU_PSK, DEFAULT_AP_PSK)
 
 
-@pytest.mark.skip(reason="no HTTP server and no /debug/log route until group 5 (tasks 5.1, 5.2): carried over")
+@pytest.mark.skip(reason="no /debug/log route until task 5.2: carried over")
 def test_scenario_password_stays_private_over_http():
     """Every route of a unit whose access point is up, and `/debug/log`, never contain the password."""
 

@@ -6,8 +6,8 @@
 //! The responder is `edge-mdns` (no_std, no alloc, on crates.io, the one the M0 spike measured)
 //! over `edge-nal-embassy`'s UDP socket on the station's embassy-net stack. It is restarted
 //! whenever the station address changes or goes away, so it never answers with a stale address,
-//! and it is not running while the station has none (the access point has no stack yet, task 5.1,
-//! and mDNS is a station-side name anyway).
+//! and it is not running while the station has none (mDNS is a station-side name; the access
+//! point's phones use its address).
 //!
 //! The hostname is the `system` record's, read once when the task starts like the `wifi` task
 //! does (a staged hostname applies at the next restart); the fail-safe `nova-<id>` when the
@@ -43,6 +43,7 @@ use log::{info, warn};
 use static_cell::StaticCell;
 
 use crate::config_task::with_config;
+use crate::net::station_address;
 use crate::storage;
 
 /// Size of the socket's buffers and of the responder's.
@@ -68,13 +69,9 @@ fn hostname() -> String<32> {
     })
 }
 
-fn station_ip(stack: Stack<'static>) -> Option<Ipv4Addr> {
-    stack.config_v4().map(|c| c.address.address())
-}
-
 /// Returns when the station address is no longer `ip`.
 async fn address_changed(stack: Stack<'static>, ip: Ipv4Addr) {
-    while station_ip(stack) == Some(ip) {
+    while station_address(stack) == Some(ip) {
         Timer::after(ADDRESS_POLL).await;
     }
 }
@@ -85,7 +82,7 @@ pub async fn mdns_task(stack: Stack<'static>) -> ! {
     let udp = Udp::new(stack, UDP_BUFFERS.init(UdpBuffers::new()));
     loop {
         stack.wait_config_up().await;
-        let Some(ip) = station_ip(stack) else {
+        let Some(ip) = station_address(stack) else {
             continue;
         };
         info!("mdns: announcing {}.local at {}", hostname.as_str(), ip);

@@ -3,13 +3,15 @@
 //! task 1.1: boots, logs and starts both cores; core 1 runs the control turn (task 3.1, design D4);
 //! before it, the configuration records are read from `nvs` (task 2.3, design D7) and the control
 //! turn is built from them; the `config` task then owns the flash (task 2.4, design D5, D8). The
-//! rest of the domain glue (HTTP, supervision) comes with the later tasks.
+//! HTTP server (task 5.1) answers the read-only routes; the rest of the domain glue (command path,
+//! installer, supervision) comes with the later tasks.
 #![no_std]
 #![no_main]
 #![deny(clippy::mem_forget)]
 
 extern crate alloc;
 
+mod ap_dhcp;
 mod board;
 mod config_task;
 mod control;
@@ -19,6 +21,7 @@ mod cores;
 mod console;
 mod flash;
 mod heap;
+mod http;
 mod logger;
 mod mdns;
 mod net;
@@ -226,9 +229,10 @@ async fn main(spawner: Spawner) -> ! {
     #[cfg(feature = "test-hooks")]
     rng::probe_before_radio();
 
-    // Wi-Fi: controller + the station interface. The `wifi` task (task 4.1) brings the station or
-    // the provisioning access point up from the stored records; the AP's network interface, stack
-    // and DHCP server arrive with the HTTP server that needs them (task 5.1).
+    // Wi-Fi: controller + the station and access-point interfaces. The `wifi` task (task 4.1)
+    // brings the station or the provisioning access point up from the stored records; each
+    // interface has its embassy-net stack, the access point a DHCP server (task 5.1, design D10),
+    // and the HTTP server runs on both (design D12).
     // A radio or heap failure must not panic: the reset loop would also take the RAPI link on
     // core 1 down with it. Without the radio the unit has no network and the link keeps running.
     spawner.spawn(heap::heap_task().expect("heap task"));
@@ -236,18 +240,34 @@ async fn main(spawner: Spawner) -> ! {
         Ok(controller) => {
             // esp-radio has registered its entropy source: draws are allowed (task 4.5).
             rng::radio_started();
-            let mut seed = [0u8; 8];
-            match rng::fill(rng::Purpose::NetSeed, &mut seed) {
+            let mut seeds = [0u8; 16];
+            match rng::fill(rng::Purpose::NetSeed, &mut seeds) {
                 Ok(()) => {
-                    let (sta_stack, sta_runner) =
-                        net::sta_stack(Interface::station(), u64::from_le_bytes(seed));
+                    let (sta_seed, ap_seed) = seeds.split_at(8);
+                    let (sta_stack, sta_runner) = net::sta_stack(
+                        Interface::station(),
+                        u64::from_le_bytes(sta_seed.try_into().unwrap_or_default()),
+                    );
+                    let (ap_stack, ap_runner) = net::ap_stack(
+                        Interface::access_point(),
+                        u64::from_le_bytes(ap_seed.try_into().unwrap_or_default()),
+                    );
                     spawner.spawn(net::net_task(sta_runner).expect("net task"));
+                    spawner.spawn(net::net_task(ap_runner).expect("ap net task"));
                     spawner.spawn(net::sta_watch_task(sta_stack).expect("sta watch task"));
                     spawner.spawn(sntp::sntp_task(sta_stack).expect("sntp task"));
                     spawner.spawn(mdns::mdns_task(sta_stack).expect("mdns task"));
+                    spawner.spawn(ap_dhcp::ap_dhcp_task(ap_stack).expect("ap dhcp task"));
+                    let app = http::init(sta_stack);
+                    for id in 0..net::STA_HTTP_TASKS {
+                        spawner.spawn(http::sta_task(id, sta_stack, app).expect("http task"));
+                    }
+                    for id in 0..net::AP_HTTP_TASKS {
+                        spawner.spawn(http::ap_task(id, ap_stack, app).expect("ap http task"));
+                    }
                 }
-                // Not reachable after `radio_started`; without a seed there is no station stack.
-                Err(_) => warn!("net: no random seed, the station stack is not started"),
+                // Not reachable after `radio_started`; without a seed there is no stack.
+                Err(_) => warn!("net: no random seed, the network stacks are not started"),
             }
             spawner.spawn(wifi::wifi_task(controller).expect("wifi task"));
         }

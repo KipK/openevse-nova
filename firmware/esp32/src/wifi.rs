@@ -28,12 +28,17 @@
 //! Event subscriber slots: esp-radio's event channel has `ESP_RADIO_CONFIG_EVENT_CHANNEL_SUBSCRIBERS`
 //! slots (raised from 2 to 4 in `.cargo/esp-config.toml`). `connect_async`, `disconnect_async` and
 //! `wait_for_*` take a slot for their duration with `.expect`, so a slot taken for good by another
-//! task (the HTTP server of 5.1) could make this task panic. This task holds one slot at a time
-//! (the `wait` subscription never overlaps a connect attempt), so 3 are left for other tasks that
-//! keep a subscription open; raise the setting again beyond that.
+//! task could make this task panic. This task holds one slot at a time (the `wait` subscription
+//! never overlaps a connect attempt), so 3 are left for other tasks that keep a subscription open;
+//! raise the setting again beyond that. As of task 5.1 no other task subscribes: the HTTP server,
+//! the DHCP server and the stacks read the address and `ap_clients()` instead.
 //!
-//! Not here: the AP's network stack and DHCP server (task 5.1 with the HTTP server that needs
-//! them), the station's DHCP hostname (`net.rs`, 4.2), mDNS (`mdns.rs`, 4.3), SNTP (4.4).
+//! The AP's network stack and DHCP server are `net::ap_stack` and `ap_dhcp` (task 5.1); this task
+//! only shares the number of associated clients (`ap_clients`).
+//!
+//! Not here: the station's DHCP hostname (`net.rs`, 4.2), mDNS (`mdns.rs`, 4.3), SNTP (4.4).
+
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use config::wifi::{Action, Radio, WifiPolicy};
 use config::{DEFAULT_AP_PSK, Secret, SystemConfig};
@@ -60,6 +65,26 @@ const AP_CHANNEL: u8 = 6;
 /// password cannot take every slot or grow the driver's per-client heap without bound. It matches
 /// the 4 leases of the AP's DHCP server (task 5.1).
 const AP_MAX_CLIENTS: u16 = 4;
+
+/// Stations associated to the access point, written only by the `wifi` task from the events it
+/// already receives (task 5.1). Shared through a static rather than a second event subscription:
+/// the 4 subscriber slots are the radio crate's, and a task that holds one open for good counts
+/// against the 3 spare ones (module doc). Read by the periodic log line now and by the later
+/// consumers (the state document's setup hint, the AP-aware retry of the UI) without a lock.
+static AP_CLIENTS: AtomicU8 = AtomicU8::new(0);
+
+/// Associated access-point clients as of the last event the `wifi` task handled.
+pub fn ap_clients() -> u8 {
+    AP_CLIENTS.load(Ordering::Relaxed)
+}
+
+fn publish_ap_clients(policy: &WifiPolicy) {
+    // The radio caps the associations at `AP_MAX_CLIENTS`, so this never saturates.
+    AP_CLIENTS.store(
+        u8::try_from(policy.ap_clients()).unwrap_or(u8::MAX),
+        Ordering::Relaxed,
+    );
+}
 
 fn now_ms() -> u64 {
     Instant::now().as_millis()
@@ -212,6 +237,7 @@ async fn wait(controller: &WifiController<'static>, policy: &mut WifiPolicy) {
             }
             Either::Second(EventInfo::AccessPointStationConnected { .. }) => {
                 policy.ap_client_joined();
+                publish_ap_clients(policy);
                 info!(
                     "wifi: AP client joined ({} associated)",
                     policy.ap_clients()
@@ -219,6 +245,7 @@ async fn wait(controller: &WifiController<'static>, policy: &mut WifiPolicy) {
             }
             Either::Second(EventInfo::AccessPointStationDisconnected { .. }) => {
                 policy.ap_client_left();
+                publish_ap_clients(policy);
                 info!("wifi: AP client left ({} associated)", policy.ap_clients());
             }
             Either::Second(_) => {}
@@ -236,6 +263,8 @@ pub async fn wifi_task(mut controller: WifiController<'static>) -> ! {
     );
     let mut policy = WifiPolicy::new(now_ms(), creds.station.is_some());
     loop {
+        // The count also drops to 0 when the station connects and the access point stops.
+        publish_ap_clients(&policy);
         match policy.poll(now_ms()) {
             Action::ApplyRadio(radio) => match apply_radio(&mut controller, radio, &creds) {
                 Ok(()) => {

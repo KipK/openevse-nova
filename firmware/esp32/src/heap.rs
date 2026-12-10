@@ -12,8 +12,11 @@ const RECLAIMED_BYTES: usize = 98_768; // region freed by the ROM bootloader, es
 #[cfg(feature = "esp32s3")]
 const RECLAIMED_BYTES: usize = 73_744;
 
+// 44 KB on the classic chip since task 5.1: the HTTP connection tasks' socket buffers and the two
+// network stacks took the static data past what leaves the 32 KB main stack (design D14), and the
+// main heap is what gives first. Free heap on the classic chip is L3 (esp-emu cannot run its radio).
 #[cfg(feature = "esp32")]
-const MAIN_BYTES: usize = 52 * 1024;
+const MAIN_BYTES: usize = 44 * 1024;
 #[cfg(feature = "esp32s3")]
 const MAIN_BYTES: usize = 64 * 1024;
 
@@ -68,6 +71,7 @@ pub async fn heap_task() {
         if ticks.is_multiple_of(10) {
             log("periodic");
             crate::stack::log();
+            info!("NET ap_clients={}", crate::wifi::ap_clients());
         }
     }
 }
