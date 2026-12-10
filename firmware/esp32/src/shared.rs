@@ -85,4 +85,13 @@ pub mod control_stats {
     pub static WORST_APPLIER_RUN_US: AtomicU32 = AtomicU32::new(0);
     /// Longest gap between two consecutive RAPI frames written, milliseconds.
     pub static WORST_RAPI_GAP_MS: AtomicU32 = AtomicU32::new(0);
+
+    /// Per reply slot, the low 32 bits of the microsecond clock (task 5.4, cross-core wake latency):
+    /// when core 1 finished `Slots::run` for the slot's latest command, and when it raised the
+    /// slot's `REPLY_WAKE` after the publish. Written on core 1 before the signal, read by the
+    /// handler on core 0 after its own wake, so a reader only sees the stamps of its own ticket.
+    pub static RUN_AT_US: [AtomicU32; api::queue::SLOTS] =
+        [const { AtomicU32::new(0) }; api::queue::SLOTS];
+    pub static SIGNAL_AT_US: [AtomicU32; api::queue::SLOTS] =
+        [const { AtomicU32::new(0) }; api::queue::SLOTS];
 }

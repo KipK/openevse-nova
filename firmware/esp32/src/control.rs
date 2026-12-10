@@ -154,6 +154,8 @@ impl Turn {
             SLOTS.run(&queued, now, |c| charger.command(now, c));
             #[cfg(feature = "test-hooks")]
             note_us(&crate::shared::control_stats::WORST_SLOTS_RUN_US, started);
+            #[cfg(feature = "test-hooks")]
+            stamp(&crate::shared::control_stats::RUN_AT_US, queued.ticket);
             // Run, expired or refused under the latch: the handler takes `finish()` either way. A
             // slot's later ticket is the newer request (FIFO), so the last one seen is the one woken.
             if let Some(w) = woken.get_mut(queued.ticket.slot()) {
@@ -167,6 +169,8 @@ impl Turn {
         self.publish(now_ms());
         for (signal, ticket) in REPLY_WAKE.iter().zip(woken) {
             if let Some(ticket) = ticket {
+                #[cfg(feature = "test-hooks")]
+                stamp(&crate::shared::control_stats::SIGNAL_AT_US, ticket);
                 signal.signal(ticket);
             }
         }
@@ -204,6 +208,14 @@ impl Turn {
         SNAPSHOT.lock(|s| s.set(Some(snapshot)));
         SNAPSHOT_TO_CONFIG.signal(());
         self.next_publish_ms = now.saturating_add(PUBLISH_PERIOD_MS);
+    }
+}
+
+/// Task 5.4: the clock (microseconds, low 32 bits) at this point, for the slot of `ticket`.
+#[cfg(feature = "test-hooks")]
+fn stamp(stamps: &[core::sync::atomic::AtomicU32], ticket: api::queue::Ticket) {
+    if let Some(at) = stamps.get(ticket.slot()) {
+        at.store(Instant::now().as_micros() as u32, Ordering::Relaxed);
     }
 }
 

@@ -137,8 +137,8 @@ def _set_mode_normal(port: int) -> int:
 def test_scenario_prompt_reply(unit):
     """With the charging core running, a pause command is answered as soon as core 1 has applied it, not after the
     1000 ms reply window: of 20 answers timed on the host, the median is under 250 ms and 18 come under 800 ms (the
-    host-side figures include esp-emu's own pauses on a loaded machine; the device-side wake latency is task 5.4's
-    measurement). And the state served right after a 200 already shows the change: core 1 publishes before it
+    host-side figures include esp-emu's own pauses on a loaded machine; the device-side figures are in
+    test_scenario_wake_latency_over_1000_commands). And the state served right after a 200 already shows the change: core 1 publishes before it
     wakes the handler (design D4 step 3)."""
     port = unit.port
     elapsed = []
@@ -155,6 +155,60 @@ def test_scenario_prompt_reply(unit):
         assert status == 200, (mode, status, doc)
         state = _state(port)
         assert state["mode"] == mode and state["settings_rev"] == doc["settings_rev"], (mode, doc, state)
+
+
+COMMAND_COUNT = 1000
+# Task 5.4 bounds on the device-side figures of `/debug/stats` (microseconds of the guest clock). A bound on a
+# percentile, not on the maximum: one slow command is the emulator's host (a descheduled esp-emu process), not
+# the wake. The answer bound sits far below the 1000 ms reply window and the wake bound at the design's 50 ms
+# (design D5), both with a wide margin over the measured figures (D5 "As built, task 5.4"), so a loaded CI host
+# does not trip them but a lost or late wake (answers at the deadline, p99 near 1 s) does.
+WAKE_P99_BOUND_US = 50_000
+ANSWER_P99_BOUND_US = 250_000
+
+
+def test_scenario_wake_latency_over_1000_commands(unit, workdir):
+    """Task 5.4: 1000 pause commands over one kept-alive connection (a new one only when the guest closes it),
+    each answered 200. The unit times them on its own clock (`test-hooks` counters, `GET /debug/stats`, design
+    D13): submit to answer, core-1 apply to core-0 wake, and core-1 signal to core-0 wake. Every answer comes from
+    its own wake (none at the deadline), the 99th percentile of the wake stays under 50 ms and that of the whole
+    answer under 250 ms. Figures are esp32s3 under esp-emu: indicative (the host schedules both emulated cores);
+    classic-chip figures are L3. The figures are printed and written to artifacts/commands/wake-latency.json."""
+    port = unit.port
+    status, _, doc = http_request(port, "POST", "/debug/stats-reset")
+    assert status == 200, (status, doc)
+
+    conn = _warm(port, STATION, 10.0)
+    reconnects = 0
+    try:
+        for i in range(COMMAND_COUNT):
+            for _attempt in range(3):
+                try:
+                    conn.request("POST", PAUSE, body=b"{}", headers={"Host": STATION, **JSON})
+                    response = conn.getresponse()
+                    raw = response.read()
+                    break
+                except (ConnectionError, http.client.HTTPException):
+                    conn.close()
+                    reconnects += 1
+                    conn = _warm(port, STATION, 10.0)
+            else:
+                pytest.fail(f"command {i}: no answer after 3 connections")
+            assert response.status == 200, (i, response.status, raw)
+    finally:
+        conn.close()
+
+    status, _, stats = http_request(port, "GET", "/debug/stats")
+    assert status == 200, (status, stats)
+    figures = stats["commands"]
+    figures["reconnects"] = reconnects
+    (workdir / "wake-latency.json").write_text(json.dumps(figures, indent=2))
+    print("command path figures:", json.dumps(figures))
+    assert figures["woken"] == COMMAND_COUNT and figures["at_deadline"] == 0, figures
+    wake, apply, answer = figures["signal_to_wake_us"], figures["apply_to_wake_us"], figures["submit_to_answer_us"]
+    assert wake["p50"] <= wake["p99"] <= wake["max"], figures
+    assert wake["p99"] <= apply["p99"] <= WAKE_P99_BOUND_US, figures
+    assert answer["p99"] <= ANSWER_P99_BOUND_US, figures
 
 
 def test_scenario_stalled_control_loop(unit):
