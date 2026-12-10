@@ -68,6 +68,10 @@ On boot, if the `nvs` partition holds what a format (an erase in address order) 
 ### Requirement: Flash operations stall control for one operation at a time
 An operation is one flash write or erase call. Each operation SHALL pause the control core for at most that operation, never inside the critical section the two cores share, and while it is paused the network core SHALL run nothing but the flash operation itself. The firmware SHALL let the control loop complete at least one turn between two consecutive operations. A configuration operation that cannot start SHALL be reported failed with the old record intact.
 
+#### Scenario: Flash operation in the single-core layout
+- **WHEN** a flash operation runs on a chip that uses the single-core layout (spec `firmware-runtime`)
+- **THEN** no core is parked, the control thread does not run during the operation, and it completes a turn between two consecutive operations
+
 #### Scenario: Erase storm during a charge
 - **WHEN** configuration sector erases run once every 2 s for 10 minutes while the controller is polled
 - **THEN** the RAPI link never goes down, no heartbeat pulse is missed, and every frame lost to a pause is recovered by a retry

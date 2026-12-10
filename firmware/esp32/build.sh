@@ -67,7 +67,8 @@ export RUSTFLAGS="-C link-arg=-nostartfiles \
 # esp-hal defaults to a minimum chip revision of v3.0 on esp32 and espflash writes it into the image
 # header, so the bootloader of a first-generation OpenEVSE WiFi v1 board (ESP32 v1.0) refuses the image
 # ("Image requires chip rev", bench 2026-12-09, task 1.6). esp32 only: on esp32s3 "100" would mean v1.0
-# and refuse the v0.x chips of esp-emu. Errata support for esp32 < v3: design D14.
+# and refuse the v0.x chips of esp-emu. Chips older than v3.0 run single-core (errata CPU-3.10,
+# `src/cores.rs`, design D16).
 if [ "$chip" = esp32 ]; then export ESP_HAL_CONFIG_MIN_CHIP_REVISION=100; fi
 
 export NOVA_IMAGE=$kind

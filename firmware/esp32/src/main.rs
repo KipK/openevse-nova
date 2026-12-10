@@ -11,6 +11,7 @@ extern crate alloc;
 
 mod board;
 mod control;
+mod cores;
 // `emu-console-uart0` is classic ESP32 only (build.rs).
 #[cfg(feature = "emu-console-uart0")]
 mod console;
@@ -30,6 +31,7 @@ use embassy_executor::Spawner;
 use esp_backtrace as _;
 use esp_hal::system::Stack;
 use esp_hal::{
+    Async,
     clock::CpuClock,
     timer::timg::TimerGroup,
     uart::{Config as UartConfig, Uart},
@@ -67,7 +69,7 @@ pub extern "Rust" fn custom_halt() -> ! {
 /// Core 1 stack (design D14: 8 KB static, high-water <= 50 %). High-water is logged every 10 s.
 const CORE1_STACK_BYTES: usize = 8192;
 static CORE1_STACK: ConstStaticCell<Stack<CORE1_STACK_BYTES>> = ConstStaticCell::new(Stack::new());
-static CORE1_EXECUTOR: StaticCell<esp_rtos::embassy::Executor> = StaticCell::new();
+static CONTROL_EXECUTOR: StaticCell<esp_rtos::embassy::Executor> = StaticCell::new();
 static RAPI_RX_PIPE: StaticCell<rapi_link::RxPipe> = StaticCell::new();
 
 /// Hold core 0 back until core 1 has mapped GPIO1 to UART1 (design D9), at most `RAPI_UART_WAIT_MS`:
@@ -89,6 +91,23 @@ async fn wait_for_rapi_uart() {
     }
 }
 
+/// The control turn (design D4): the `uart_rx` and `control` tasks on an executor of their own, on
+/// core 1 or in the single-core control thread (`cores`). Never returns.
+fn run_control(
+    rapi_uart: Uart<'static, Async>,
+    charger: &'static mut evse_core::charger::Charger,
+) -> ! {
+    rapi_link::UART_READY.store(true, Ordering::Release);
+    let (rapi_rx, rapi_tx) = rapi_uart.split();
+    let rx_pipe = RAPI_RX_PIPE.init(rapi_link::RxPipe::new());
+    CONTROL_EXECUTOR
+        .init(esp_rtos::embassy::Executor::new())
+        .run(|spawner| {
+            spawner.spawn(rapi_link::uart_rx_task(rapi_rx, rx_pipe).expect("uart_rx task"));
+            spawner.spawn(control::control_task(charger, rapi_tx, rx_pipe).expect("control task"));
+        })
+}
+
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
     #[cfg_attr(feature = "esp32s3", allow(unused_mut))]
@@ -96,7 +115,9 @@ async fn main(spawner: Spawner) -> ! {
     // Bench 2026-12-09 (task 1.6): after an OTA from another firmware the APP CPU is clock-enabled
     // and not stalled when we start, so esp-hal's `start_app_core` returns `CoreAlreadyRunning`
     // (esp-rtos then panics), and a flash operation at boot would see the other core running. Park
-    // it first, before anything uses the flash; `start_second_core` below starts it again.
+    // it first, before anything uses the flash; `start_second_core` below starts it again on v3.0+
+    // chips. Older chips leave it parked for good (errata CPU-3.10, `cores`, design D16): a stalled
+    // CPU makes no bus access.
     // Classic chip only: on esp32s3 under esp-emu a core parked like this never runs again (L2).
     // SAFETY: nothing of ours runs on the APP CPU yet, and the core is not the one running this.
     #[cfg(feature = "esp32")]
@@ -151,11 +172,17 @@ async fn main(spawner: Spawner) -> ! {
         control::build(&boot_config)
     };
 
-    // Dual-core layout (design D2): the control turn runs on core 1 with its own executor so a
-    // Wi-Fi reconnect on core 0 cannot delay it. The UART is created on core 1 so its interrupt is
-    // enabled there (esp-hal enables interrupts on the core that calls `into_async`).
-    let core1_stack = CORE1_STACK.take();
-    stack::paint_core1((&raw mut *core1_stack).cast::<u8>(), CORE1_STACK_BYTES);
+    // Core layout (design D2; errata CPU-3.10, `cores`): the control turn runs on core 1 with its own
+    // executor so a Wi-Fi reconnect on core 0 cannot delay it, or, on ESP32 chips older than v3.0,
+    // in a top-priority thread of its own on core 0. The UART is created on the core that runs the
+    // control turn, so its interrupt is enabled there (esp-hal enables interrupts on the core that
+    // calls `into_async`).
+    let layout = cores::layout();
+    info!(
+        "cores: {:?} (chip revision {:?})",
+        layout,
+        esp_hal::efuse::chip_revision()
+    );
     let (rapi_uart1, cpu_ctrl, intr1) = (
         peripherals.UART1,
         peripherals.CPU_CTRL,
@@ -165,28 +192,31 @@ async fn main(spawner: Spawner) -> ! {
     let (rapi_tx_pin, rapi_rx_pin) = (peripherals.GPIO1, peripherals.GPIO3);
     #[cfg(any(feature = "esp32s3", feature = "emu-console-uart0"))]
     let (rapi_tx_pin, rapi_rx_pin) = (peripherals.GPIO17, peripherals.GPIO18);
-    esp_rtos::start_second_core(cpu_ctrl, intr1, core1_stack, move || {
-        // See board.rs for the pins.
-        let rapi_uart = Uart::new(
+    // See board.rs for the pins.
+    let rapi_uart = move || {
+        Uart::new(
             rapi_uart1,
             UartConfig::default().with_baudrate(board::RAPI_BAUD),
         )
         .expect("rapi uart config")
         .with_tx(rapi_tx_pin)
         .with_rx(rapi_rx_pin)
-        .into_async();
-        rapi_link::UART_READY.store(true, Ordering::Release);
-        let (rapi_rx, rapi_tx) = rapi_uart.split();
-        let rx_pipe = RAPI_RX_PIPE.init(rapi_link::RxPipe::new());
-        CORE1_EXECUTOR
-            .init(esp_rtos::embassy::Executor::new())
-            .run(|spawner| {
-                spawner.spawn(rapi_link::uart_rx_task(rapi_rx, rx_pipe).expect("uart_rx task"));
-                spawner
-                    .spawn(control::control_task(charger, rapi_tx, rx_pipe).expect("control task"));
-            })
-    });
-    heap::log("core1-started");
+        .into_async()
+    };
+    match layout {
+        cores::Layout::Dual => {
+            let core1_stack = CORE1_STACK.take();
+            stack::paint_core1((&raw mut *core1_stack).cast::<u8>(), CORE1_STACK_BYTES);
+            esp_rtos::start_second_core(cpu_ctrl, intr1, core1_stack, move || {
+                run_control(rapi_uart(), charger)
+            });
+        }
+        cores::Layout::Single => {
+            heap::donate(CORE1_STACK.take());
+            cores::start_control_thread(move || run_control(rapi_uart(), charger))
+        }
+    }
+    heap::log("control-started");
     wait_for_rapi_uart().await;
 
     // Network seed: plain RNG for now; the TRNG source, kept alive and used only after the radio

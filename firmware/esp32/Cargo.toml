@@ -44,6 +44,9 @@ test-hooks = []
 # Emulator-only, classic ESP32 only, `NOVA_IMAGE=emu` only, never flashed on hardware (design D13):
 # poll the RAPI RX FIFO instead of the UART interrupt (esp-emu delivers no UART interrupt there).
 emu-poll-rx = []
+# Test images only (implies `test-hooks`, so build.rs refuses it in release): take the single-core
+# layout of chips older than v3.0 (`src/cores.rs`, errata CPU-3.10) on any chip, for L2.
+force-single-core = ["test-hooks"]
 # Emulator-only: console on UART0/GPIO1 through a blocking writer that replaces every `$` with `~`,
 # RAPI on UART1 GPIO17/18 (esp-emu captures only UART0).
 emu-console-uart0 = []
@@ -83,6 +86,10 @@ config = { path = "../../crates/config" }
 # version); named here for `FlashStorage`. Its default `critical-section` feature runs every ROM
 # flash call with interrupts off.
 esp-storage = "=0.10.0"
+# The single-core layout's control thread (`src/cores.rs`): `task_create` is the public way to get an
+# esp-rtos thread with its own stack and a priority above the Wi-Fi task. Already in the tree through
+# esp-rtos and esp-radio (same version), MIT OR Apache-2.0, no_std.
+esp-radio-rtos-driver = "=0.4.2"
 # The async NOR flash traits `ParkedFlash` implements for the record map; already in the tree.
 embedded-storage-async = "=0.4.2"
 # The record map shared with `tools/nova-nvs` (sequential-storage 8.0.2, MIT OR Apache-2.0,

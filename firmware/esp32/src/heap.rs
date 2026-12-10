@@ -24,6 +24,20 @@ pub fn init() {
     esp_alloc::heap_allocator!(size: MAIN_BYTES);
 }
 
+/// Single layout (design D16, task 1.10): the static core 1 stack is never used, so it becomes
+/// heap. It is the third and last region esp-alloc 0.11 accepts.
+pub fn donate<const N: usize>(stack: &'static mut esp_hal::system::Stack<N>) {
+    // SAFETY: `stack` is borrowed exclusively for the life of the firmware, so nothing else uses
+    // that memory.
+    unsafe {
+        esp_alloc::HEAP.add_region(esp_alloc::HeapRegion::new(
+            stack.mem.as_mut_ptr().cast::<u8>(),
+            N,
+            esp_alloc::MemoryCapability::Internal.into(),
+        ));
+    }
+}
+
 pub fn free() -> usize {
     let free = esp_alloc::HEAP.free();
     MIN_FREE.fetch_min(free, Ordering::Relaxed);

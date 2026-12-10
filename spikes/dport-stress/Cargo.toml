@@ -1,0 +1,48 @@
+# L3 stress image for ESP32 errata CPU-3.10 (dual-core DPORT read corruption), spike 2026-12-10.
+# Not Nova: a tiny image that runs Nova's dual-core load pattern on the owner's v1.0 bench board and
+# counts corrupted peripheral reads. Same pins as firmware/esp32. Own workspace (Xtensa only).
+[workspace]
+
+[package]
+name = "dport-stress"
+license = "GPL-3.0-only"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[features]
+# Default: both cores, no guard (shows the errata on v0.x/v1.x). `single`: core 1 never started
+# (Nova's fallback layout on those chips).
+default = []
+single = []
+# Measurement aid only: our own guarded `esp_dport_access_reg_read` overriding esp-phy's PROVIDE
+# (the hook the PHY/RTC blobs call). Checks that the linker takes it; it does not make dual-core safe.
+phy-hook = []
+# esp-emu only, NEVER flashed (build.sh mode `emu`): console on UART0/GPIO1, which on the WiFi v1 board
+# is the controller's RX line, and no Wi-Fi (esp-emu hangs in the classic chip's Wi-Fi setup).
+emu-console = []
+
+[dependencies]
+# Same pins as firmware/esp32 (its Cargo.lock is the starting point of this one).
+esp-hal = { version = "=1.2.3", features = ["esp32", "unstable"] }
+esp-rtos = { version = "=0.4.0", features = ["esp32", "embassy", "esp-alloc", "esp-radio"] }
+esp-radio = { version = "=1.0.0-beta.1", features = ["esp32", "esp-alloc", "unstable", "wifi"] }
+esp-alloc = { version = "=0.11.0", features = ["esp32", "compat"] }
+esp-bootloader-esp-idf = { version = "=0.6.0", features = ["esp32"] }
+embassy-executor = "=0.10.0"
+embassy-time = "=0.5.2"
+embassy-futures = "=0.1.2"
+embassy-net = { version = "=0.9.1", features = ["dhcpv4", "proto-ipv4", "medium-ethernet", "tcp"] }
+static_cell = "=2.1.1"
+heapless = "=0.9.4"
+
+[profile.release]
+codegen-units = 1
+debug = 2
+lto = "fat"
+opt-level = "s"
+overflow-checks = false
+
+[profile.release.package.esp-radio]
+opt-level = 3

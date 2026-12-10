@@ -82,6 +82,11 @@ loss, i.e. no `dropping to the next line end`, and no `not consumed by the tick`
 check needs one synced generation with a target, so it also runs alone. Until the `nvs` records load (task 2.4)
 the image boots as a fresh unit with no installer maximum, so its target is a pause and it never sends `$SB`:
 the `$SB` rule is checked, but only in that negative form.
+The single-core layout of ESP32 chips older than v3.0 (`firmware/esp32/src/cores.rs`; esp-emu reports v3.0
+on esp32 and v0.0 on esp32s3, both dual-core) runs the same smoke with
+`L2_BUILD_ARGS='--features force-single-core'` on either chip: on esp32s3 the control thread has the top
+priority and the station join is checked too; on the esp32 `emu` image (`emu-poll-rx` never blocks) it
+shares the main thread's priority.
 `esp-emu --control-tcp <host:port>` answers `read-region <offset> <length> <file>`: it dumps flash bytes, checked
 against a `build.sh --nvs` image (design `m1-firmware-integration`, Open Questions).
 
