@@ -6,6 +6,7 @@ mod common;
 use common::*;
 use config::{
     Completion, ConfigManager, Op, PinStatus, RecordKey, RecordStatus, Secret, StageError, Step,
+    DEFAULT_AP_PSK, RESET_ORDER,
 };
 
 const DEVICE_ID: [u8; 3] = [1, 2, 3];
@@ -158,10 +159,12 @@ fn staging_refuses_an_invalid_password() {
 }
 
 #[test]
-fn scenario_factory_reset_keeps_the_ap_password() {
+fn reset_erases_provisioning_and_the_default_applies() {
     let mut records = commissioned();
     records.push((RecordKey::Provisioning, provisioning_bytes(PSK)));
     let mut m = load(&records);
+    assert!(!m.ap_password_is_default());
+    assert!(!m.warnings().ap_password_default);
     m.factory_reset(0);
     let ops = drain(&mut m, 0);
     assert!(m.reset_complete());
@@ -176,11 +179,63 @@ fn scenario_factory_reset_keeps_the_ap_password() {
             RecordKey::Installer,
             RecordKey::User,
             RecordKey::System,
+            RecordKey::Provisioning,
             RecordKey::Credentials
         ]
     );
-    assert!(ops.iter().all(|op| op.key() != RecordKey::Provisioning));
-    assert_eq!(m.provisioning().map(Secret::expose), Some(PSK.as_bytes()));
+    assert_eq!(erased, RESET_ORDER);
+    assert!(m.provisioning().is_none());
+    assert!(m.ap_password_is_default());
+    assert_eq!(m.ap_password().expose(), DEFAULT_AP_PSK.as_bytes());
+    assert!(m.warnings().ap_password_default);
+}
+
+#[test]
+fn the_default_applies_to_an_absent_or_unreadable_record() {
+    let absent = load(&[]);
+    assert!(absent.ap_password_is_default());
+    assert_eq!(absent.ap_password().expose(), b"openevse");
+    assert!(absent.warnings().ap_password_default);
+    let mut bad = provisioning_bytes(PSK);
+    let mid = bad.len() / 2;
+    bad[mid] ^= 1;
+    let unreadable = load(&[(RecordKey::Provisioning, bad)]);
+    assert!(unreadable.ap_password_is_default());
+    assert_eq!(unreadable.ap_password().expose(), DEFAULT_AP_PSK.as_bytes());
+    assert!(unreadable.warnings().ap_password_default);
+}
+
+#[test]
+fn a_custom_password_round_trips_and_clears_the_warning() {
+    let mut m = load(&[]);
+    m.stage_provisioning(secret(PSK)).expect("valid");
+    drain(&mut m, 0);
+    assert!(!m.ap_password_is_default());
+    assert_eq!(m.ap_password().expose(), PSK.as_bytes());
+    assert!(!m.warnings().ap_password_default);
+    let again = load(&[(RecordKey::Provisioning, provisioning_bytes(PSK))]);
+    assert_eq!(again.ap_password().expose(), PSK.as_bytes());
+    assert!(!again.warnings().ap_password_default);
+}
+
+#[test]
+fn a_reset_cut_before_the_provisioning_erase_keeps_the_password() {
+    let mut records = commissioned();
+    records.push((RecordKey::Provisioning, provisioning_bytes(PSK)));
+    let mut m = load(&records);
+    m.factory_reset(0);
+    loop {
+        let Some(Step::Run(op)) = m.poll_write(0) else {
+            panic!("a step is due");
+        };
+        let key = op.key();
+        m.done(0, key, true);
+        if matches!(op, Op::Erase { .. }) && key == RecordKey::System {
+            break;
+        }
+    }
+    assert!(!m.reset_complete());
+    assert_eq!(m.ap_password().expose(), PSK.as_bytes());
 }
 
 #[test]

@@ -169,7 +169,7 @@ pub(crate) const fn cap_name(c: CapSource) -> &'static str {
     }
 }
 
-const WARNING_COUNT: usize = 8;
+const WARNING_COUNT: usize = 9;
 
 fn warning_names(w: &Warnings, clock_jumped: bool) -> Vec<&'static str, WARNING_COUNT> {
     let mut out = Vec::new();
@@ -183,6 +183,7 @@ fn warning_names(w: &Warnings, clock_jumped: bool) -> Vec<&'static str, WARNING_
         settings_not_saved,
         installer_not_saved,
         reset_stalled,
+        ap_password_default,
     } = *w;
     let flags: [(bool, &str); WARNING_COUNT] = [
         (installer_unreadable, "installer_config_unreadable"),
@@ -193,10 +194,11 @@ fn warning_names(w: &Warnings, clock_jumped: bool) -> Vec<&'static str, WARNING_
         (extra_host_names_dropped, "extra_host_names_dropped"),
         (clock_jumped, "clock_jump"),
         (reset_stalled, "reset_stalled"),
+        (ap_password_default, "ap_password_default"),
     ];
     for (on, name) in flags {
         if on {
-            // Cannot fail: eight flags, capacity eight.
+            // Cannot fail: nine flags, capacity nine.
             let _ = out.push(name);
         }
     }

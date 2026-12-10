@@ -38,7 +38,7 @@ pub enum RecordKey {
     Installer = 2,
     System = 3,
     Credentials = 4,
-    /// The provisioning AP password; kept across a factory reset (firmware-integration D8).
+    /// The provisioning AP password; erased by a factory reset before the credentials (firmware-integration D8, task 2.8).
     Provisioning = 5,
 }
 
@@ -169,7 +169,7 @@ pub struct Credentials {
 }
 
 /// The provisioning record: the WPA2 password of Nova's own access point. Absent until
-/// staged; not erased by a factory reset (firmware-integration D8, owner question Q1).
+/// staged; erased by a factory reset, which brings back the default (firmware-integration D8, owner question Q1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Provisioning {
     pub ap_psk: Secret<63>,

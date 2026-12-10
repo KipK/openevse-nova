@@ -206,6 +206,7 @@ fn the_worst_case_state_serialises_within_1536_bytes() {
             settings_not_saved: true,
             installer_not_saved: true,
             reset_stalled: true,
+            ap_password_default: true,
         },
     };
     let s = full_state();
