@@ -29,7 +29,10 @@ esp-hal = { version = "=1.2.3", features = ["esp32", "unstable"] }
 esp-rtos = { version = "=0.4.0", features = ["esp32", "embassy", "esp-alloc", "esp-radio"] }
 esp-radio = { version = "=1.0.0-beta.1", features = ["esp32", "esp-alloc", "unstable", "wifi"] }
 esp-alloc = { version = "=0.11.0", features = ["esp32", "compat"] }
-esp-bootloader-esp-idf = { version = "=0.6.0", features = ["esp32"] }
+esp-bootloader-esp-idf = { version = "=0.6.0", features = ["esp32", "embedded-storage"] }
+# `POST /update` (bench convenience: chain the runs by OTA, no USB between them).
+esp-storage = { version = "=0.10.0", features = ["esp32", "critical-section"] }
+embedded-storage = "=0.3.2"
 embassy-executor = "=0.10.0"
 embassy-time = "=0.5.2"
 embassy-futures = "=0.1.2"

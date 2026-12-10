@@ -58,7 +58,9 @@ L2 smoke: `L2_CHIP=<esp32s3|esp32> tests/l2/ci-run.sh nova all` (see `tests/l2/R
 
 ## L3: first boot of the esp32 test image on the 4 MB board (task 1.6, pending, owner only)
 
-Nothing below has been run on hardware. The image carries the 2026-12-09 bench fixes: the APP CPU is parked at
+Run in part on 2026-12-10 (task 1.6 notes): OTA boot under the upstream bootloader on v1.0 and 10 min of RAPI link
+with the controller emulated through a USB-serial dongle on GPIO1/3. Steps 4 and 5 (GPIO16 log, `HEAP`/`STACK` figures)
+are still to do. The image carries the 2026-12-09 bench fixes: the APP CPU is parked at
 the top of `main` (so `start_second_core` and the boot-time format never see a running core), the image header
 accepts chip v1.0, and the linker keeps the core-0 stack at 32 KB or more. Board: `openevse_wifi_v1`, 4 MB,
 ESP32 v1.0, running another firmware (upstream or the `fw-std` spike) under its own bootloader.

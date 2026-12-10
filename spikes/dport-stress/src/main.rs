@@ -199,9 +199,32 @@ async fn pause(d: Duration) {
     }
 }
 
+/// Set by `POST /update` before the first flash write; the APP CPU's probe then calls `idle_in_ram`.
+static QUIESCE: AtomicBool = AtomicBool::new(false);
+static QUIESCED: AtomicBool = AtomicBool::new(false);
+
+/// The APP CPU's last stop before an OTA: interrupts off, spinning in IRAM, holding no lock, so the
+/// esp-storage auto-park can stall it at any instruction. (Parking it at a random point, the first
+/// version, hung the bench board: core 1 can be inside a critical section, whose spinlock core 0
+/// then waits on forever.)
+#[esp_hal::ram]
+fn idle_in_ram() -> ! {
+    // Never re-enabled: the board resets after the update.
+    xtensa_lx::interrupt::disable();
+    QUIESCED.store(true, Ordering::Release);
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
 #[embassy_executor::task(pool_size = 2)]
 async fn probe_task() -> ! {
     loop {
+        if QUIESCE.load(Ordering::Acquire)
+            && esp_hal::system::Cpu::current() == esp_hal::system::Cpu::AppCpu
+        {
+            idle_in_ram();
+        }
         probe_chunk();
         // A timer wait per chunk: alarm interrupt, cross-core wake and context switch, i.e. the
         // DPORT reads of esp-hal's dispatch and `raise` (issue #6922's core-1 load).
@@ -327,9 +350,117 @@ async fn wifi_task(mut controller: WifiController<'static>) -> ! {
     }
 }
 
+const SECTOR: usize = 4096;
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// `Content-Length` of a request head (header names are case-insensitive), 0 if absent.
+fn content_length(head: &[u8]) -> usize {
+    head.split(|&b| b == b'\n')
+        .find_map(|line| {
+            let colon = line.iter().position(|&b| b == b':')?;
+            let (name, value) = line.split_at(colon);
+            if !name.eq_ignore_ascii_case(b"content-length") {
+                return None;
+            }
+            core::str::from_utf8(value.get(1..)?)
+                .ok()?
+                .trim()
+                .parse()
+                .ok()
+        })
+        .unwrap_or(0)
+}
+
+/// Read until `buf[..*have]` is full or `want` bytes are in it.
+async fn fill(sock: &mut TcpSocket<'_>, buf: &mut [u8], have: &mut usize, want: usize) -> bool {
+    let want = want.min(buf.len());
+    while *have < want {
+        match sock.read(&mut buf[*have..want]).await {
+            Ok(0) | Err(_) => return false,
+            Ok(n) => *have += n,
+        }
+    }
+    true
+}
+
+/// Dual: stop the APP CPU in IRAM (it runs the probe task, which polls `QUIESCE`). For good: after a
+/// failed upload its counters stay frozen until the next reset.
+async fn quiesce_app_cpu() -> Result<(), &'static str> {
+    if cfg!(feature = "single") {
+        return Ok(());
+    }
+    QUIESCE.store(true, Ordering::Release);
+    for _ in 0..200 {
+        if QUIESCED.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        Timer::after(Duration::from_millis(10)).await;
+    }
+    Err("APP CPU did not stop")
+}
+
+/// Bench convenience: `POST /update` with the raw app `.bin` writes it to the other OTA slot, selects
+/// it and resets, so the runs chain without USB. The header is checked before the APP CPU is stopped
+/// and anything is erased.
+async fn upload(
+    sock: &mut TcpSocket<'_>,
+    flash: &mut esp_storage::FlashStorage<'static>,
+    first: &[u8],
+    len: usize,
+) -> Result<usize, &'static str> {
+    use embedded_storage::nor_flash::NorFlash;
+    use esp_bootloader_esp_idf::{ota::OtaImageState, ota_updater::OtaUpdater};
+    let mut pt = [0u8; esp_bootloader_esp_idf::partitions::PARTITION_TABLE_MAX_LEN];
+    let mut updater = OtaUpdater::new(flash, &mut pt).map_err(|_| "no ota layout")?;
+    let mut sector = [0xFFu8; SECTOR];
+    let total = {
+        let (mut region, _) = updater.next_partition().map_err(|_| "no ota slot")?;
+        if len < 24 || len > region.capacity() {
+            return Err("bad Content-Length");
+        }
+        let mut have = first.len().min(len).min(SECTOR);
+        sector[..have].copy_from_slice(&first[..have]);
+        if !fill(sock, &mut sector, &mut have, len).await {
+            return Err("truncated body");
+        }
+        // Generic ESP image header: magic, 1..=16 segments, chip id 0 (esp32).
+        if sector[0] != 0xE9 || !(1..=16).contains(&sector[1]) || sector[12..14] != [0, 0] {
+            return Err("not an esp32 app image");
+        }
+        quiesce_app_cpu().await?;
+        let mut nor = region.as_nor_flash().map_err(|_| "flash error")?;
+        let mut total = 0usize;
+        loop {
+            sector[have..].fill(0xFF);
+            let off = total as u32;
+            nor.erase(off, off + SECTOR as u32)
+                .map_err(|_| "erase failed")?;
+            nor.write(off, &sector).map_err(|_| "write failed")?;
+            total += have;
+            if total >= len {
+                break total;
+            }
+            have = 0;
+            if !fill(sock, &mut sector, &mut have, len - total).await {
+                return Err("truncated body");
+            }
+        }
+    };
+    // A bench chain image never confirms itself: mark it Valid so no rollback-enabled bootloader
+    // reverts it.
+    updater
+        .activate_next_partition()
+        .and_then(|()| updater.set_current_ota_state(OtaImageState::Valid))
+        .map_err(|_| "slot switch failed")?;
+    Ok(total)
+}
+
 #[embassy_executor::task]
-async fn http_task(stack: Stack<'static>) -> ! {
-    let mut rx = [0u8; 512];
+async fn http_task(stack: Stack<'static>, mut flash: esp_storage::FlashStorage<'static>) -> ! {
+    let mut rx = [0u8; 2048];
     let mut tx = [0u8; 1024];
     loop {
         stack.wait_config_up().await;
@@ -344,12 +475,41 @@ async fn http_task(stack: Stack<'static>) -> ! {
         if sock.accept(80).await.is_err() {
             continue;
         }
-        let mut req = [0u8; 256];
-        let _ = sock.read(&mut req).await;
+        let mut req = [0u8; 1024];
+        let mut n = 0;
+        while find(&req[..n], b"\r\n\r\n").is_none() && n < req.len() {
+            match sock.read(&mut req[n..]).await {
+                Ok(0) | Err(_) => break,
+                Ok(k) => n += k,
+            }
+        }
         let mut body = heapless::String::<768>::new();
-        let _ = body
-            .push_str("HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n");
-        report(&mut body);
+        let mut reset = false;
+        if req.starts_with(b"POST /update") {
+            let head = find(&req[..n], b"\r\n\r\n").map_or(n, |i| i + 4);
+            let len = content_length(&req[..head]);
+            sock.set_timeout(Some(Duration::from_secs(30)));
+            match upload(&mut sock, &mut flash, &req[head..n], len).await {
+                Ok(total) => {
+                    let _ = write!(
+                        body,
+                        "HTTP/1.0 200 OK\r\nConnection: close\r\n\r\nwrote {total} bytes, resetting\n"
+                    );
+                    reset = true;
+                }
+                Err(e) => {
+                    let _ = write!(
+                        body,
+                        "HTTP/1.0 400 Bad Request\r\nConnection: close\r\n\r\nupdate refused: {e}\n"
+                    );
+                }
+            }
+        } else {
+            let _ = body.push_str(
+                "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n",
+            );
+            report(&mut body);
+        }
         let mut rest = body.as_bytes();
         while !rest.is_empty() {
             match sock.write(rest).await {
@@ -361,6 +521,10 @@ async fn http_task(stack: Stack<'static>) -> ! {
         sock.close();
         Timer::after(Duration::from_millis(20)).await;
         sock.abort();
+        if reset {
+            Timer::after(Duration::from_millis(500)).await;
+            esp_hal::system::software_reset();
+        }
     }
 }
 
@@ -530,7 +694,9 @@ async fn main(spawner: Spawner) -> ! {
                 seed,
             );
             spawner.spawn(net_task(runner).expect("net task"));
-            spawner.spawn(http_task(stack).expect("http task"));
+            // Auto-park: flash writes stall the APP CPU if it runs (dual, or left running after an OTA).
+            let flash = esp_storage::FlashStorage::new(peripherals.FLASH).multicore_auto_park();
+            spawner.spawn(http_task(stack, flash).expect("http task"));
             spawner.spawn(wifi_task(controller).expect("wifi task"));
         }
     }

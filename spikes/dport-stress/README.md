@@ -32,6 +32,14 @@ dport-stress mode=dual rev=v1.0 up=600s wifi=up ip=192.168.1.42 ticks=5712345 ua
 `GET http://<ip>/` returns the same text. A panic prints `PANIC: ...` on the console and resets (the boot line
 `dport-stress ... reset ...` then appears again and `up` restarts from 0).
 
+`POST http://<ip>/update` with the raw app `.bin` as the body (`curl --data-binary @<app>.bin -H 'Content-Type:
+application/octet-stream' http://<ip>/update`) writes it to the other OTA slot, selects it (state `Valid`) and resets,
+so runs chain without USB: upstream `/update` -> (a) -> (b) -> the Nova test image. In `dual` the APP CPU is first
+stopped in IRAM with interrupts off, because the esp-storage auto-park alone stalls it at any instruction, possibly
+inside a critical section: the first version of this endpoint hung the bench board that way on 2026-12-10 (dual,
+v1.0). The `single` endpoint was used on hardware (single -> Nova test image, 2026-12-10); the fixed `dual` one has
+not been run yet.
+
 ## Build (agent or owner)
 
 ```sh
