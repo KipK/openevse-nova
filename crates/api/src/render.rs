@@ -169,7 +169,6 @@ pub struct InstallerSystemDoc<'a> {
     pub nominal_voltage_mv: u32,
     pub hostname: &'a str,
     pub extra_host_names: &'a [&'a str],
-    pub dhcp_domain: Option<&'a str>,
     pub wifi_ssid: &'a str,
     pub wifi_psk_set: bool,
     pub sntp_server: &'a str,

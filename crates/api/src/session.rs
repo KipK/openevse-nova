@@ -353,7 +353,6 @@ mod tests {
         let policy = crate::guard::HostPolicy {
             hostname: "nova-a1b2c3",
             ipv4: &[],
-            dhcp_domain: None,
             extra_host_names: &[],
         };
         let r = request(b"POST", b"/api/v1/commands/mode", br#"{"mode":"off"}"#);
@@ -367,7 +366,6 @@ mod tests {
         let policy = crate::guard::HostPolicy {
             hostname: "nova-a1b2c3",
             ipv4: &[],
-            dhcp_domain: None,
             extra_host_names: &[],
         };
         let r = request(b"GET", b"/api/v1/installer/limits", b"");

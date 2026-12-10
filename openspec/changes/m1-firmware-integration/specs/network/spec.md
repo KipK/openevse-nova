@@ -50,16 +50,12 @@ The access-point password SHALL be the one stored by the installer, 8 to 63 prin
 - **WHEN** a factory reset completes on a unit with a custom access-point password
 - **THEN** the access point comes up with `openevse` after the restart
 
-### Requirement: DHCP carries the hostname and the domain is followed
-The station SHALL send its hostname in DHCP option 12, SHALL request option 15, and SHALL hand the options of every DHCP acknowledgement to the API host check. The DHCP domain in force SHALL be replaced on every acknowledgement and cleared on lease expiry, lease loss or station disconnect. Without option 15 support the domain SHALL stay absent.
+### Requirement: DHCP carries the hostname
+The station SHALL send its stored hostname in DHCP option 12 of its DHCP requests. Nova SHALL take no host name or domain from the lease: names other than its IPv4 addresses, hostname and hostname.local come only from the installer's extra host names.
 
-#### Scenario: Lease renewed with another domain
-- **WHEN** the lease is renewed and the acknowledgement carries a different domain
-- **THEN** `<hostname>.<new domain>` is accepted and `<hostname>.<old domain>` is refused
-
-#### Scenario: Station disconnect
-- **WHEN** the station disconnects
-- **THEN** no DHCP domain is in force until the next acknowledgement
+#### Scenario: Hostname sent in the lease request
+- **WHEN** a unit with a stored station network and hostname joins that network
+- **THEN** it obtains a DHCP lease, and its DHCP discover and request carry the stored hostname in option 12
 
 ### Requirement: mDNS announces the hostname
 While the station has an address, Nova SHALL answer mDNS queries for `<hostname>.local` with its station address and SHALL announce an HTTP service on port 80.

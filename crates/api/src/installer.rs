@@ -66,7 +66,6 @@ use evse_core::charger::{Charger, Command};
 use heapless::{Deque, Vec};
 
 use crate::error::ApiError;
-use crate::guard::HostPolicy;
 use crate::queue::{Slots, SLOTS};
 use crate::render::{self, BufferFull, InstallerLimitsDoc, InstallerSystemDoc, Reply};
 use crate::route::{invalid_field, SystemUpdate};
@@ -448,13 +447,8 @@ pub fn render_put_limits(
     }
 }
 
-/// `GET installer/system`: the stored settings, the password only as set or not, and the
-/// live DHCP domain of `policy`.
-pub fn render_system(
-    system: &SystemConfig,
-    policy: &HostPolicy<'_>,
-    buf: &mut [u8],
-) -> Result<Reply, BufferFull> {
+/// `GET installer/system`: the stored settings, the password only as set or not.
+pub fn render_system(system: &SystemConfig, buf: &mut [u8]) -> Result<Reply, BufferFull> {
     let mut names: Vec<&str, EXTRA_HOST_NAMES_MAX> = Vec::new();
     for name in &system.extra_host_names {
         // Cannot fail: both hold at most `EXTRA_HOST_NAMES_MAX`.
@@ -464,7 +458,6 @@ pub fn render_system(
         nominal_voltage_mv: system.nominal_voltage_mv,
         hostname: &system.hostname,
         extra_host_names: &names,
-        dhcp_domain: policy.dhcp_domain.map(|d| d.as_str()),
         wifi_ssid: &system.wifi_ssid,
         wifi_psk_set: system.wifi_psk.is_set(),
         sntp_server: &system.sntp_server,

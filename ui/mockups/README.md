@@ -134,7 +134,7 @@ The state switcher now has 15 entries. New: **charging, load shedding (M2)** (li
 | Alerts strip | `link`, `measurements.*.stale`, `warnings[]`, 503, 504, WebSocket state |
 | First run (AP or LAN) | `installer.pin_status`, `POST /auth/pin`, `PUT /installer/limits`, then Wi-Fi (new endpoints, see "Missing API data") |
 | Settings, Wi-Fi | `GET/PUT /installer/system` (`wifi_ssid`, `wifi_psk_set`), plus the scan and status endpoints that do not exist yet |
-| Settings, System | `/installer/system` (`hostname`, `extra_host_names`, `dhcp_domain`, `nominal_voltage_mv`, `sntp_server`), `/installer/restart`, `/installer/factory-reset` |
+| Settings, System | `/installer/system` (`hostname`, `extra_host_names`, `nominal_voltage_mv`, `sntp_server`), `/installer/restart`, `/installer/factory-reset` |
 | Settings, Installer | `/installer/limits` (`max_current_ma`, `saved`, `apply_pending`), `/auth/pin` change |
 | Settings, Status | `warnings[]`, `link`, `clock`, `temperature_ddegc`, `controller_capacity_ma`, `events_dropped`, `seq`, `button_owned` |
 | Settings, About | `GET /info`, UI version and loaded language (client side) |
@@ -153,7 +153,7 @@ Phone: Settings shows a list of sections grouped under small headings; a tap ope
 | You | Status and warnings | open | v1 |
 | You | About | open | v1 |
 | Network and system | Wi-Fi (current connection, scan, pick, hidden network, password keep or change) | installer | v1 |
-| Network and system | System (host names, DHCP domain read-only, voltage, SNTP, restart, factory reset) | installer | v1 |
+| Network and system | System (host names, voltage, SNTP, restart, factory reset) | installer | v1 |
 | Charging | Installer (limits and commissioning, PIN change) | installer | v1 |
 | Charging | Load shedding | installer | M2+ preview |
 | Charging | Solar | installer | M2+ preview |

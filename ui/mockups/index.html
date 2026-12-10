@@ -659,9 +659,7 @@ main.fixed{overflow:hidden}
   "inst.sys.extra": "Noms d'hôte supplémentaires",
   "inst.sys.extra.ph": "ex. borne.mondomaine.fr",
   "inst.sys.extra.add": "Ajouter",
-  "inst.sys.extra.hint": "{n} sur 4. Pour un nom DNS personnalisé ou un proxy inverse. Correspondance exacte.",
-  "inst.sys.domain": "Domaine DHCP (lecture seule)",
-  "inst.sys.domain.hint": "Fourni par le routeur : la borne répond à nom-d-hôte + ce domaine. Vide si le routeur n'en envoie pas.",
+  "inst.sys.extra.hint": "{n} sur 4. Pour le nom que le routeur donne à la borne (ex. nom-d-hôte.lan), un nom DNS personnalisé ou un proxy inverse. Correspondance exacte.",
   "inst.sys.volt": "Tension nominale (V)",
   "inst.sys.sntp": "Serveur de temps (SNTP)",
   "inst.sys.apply": "Les réglages système s'appliquent au prochain redémarrage.",
@@ -1144,9 +1142,7 @@ main.fixed{overflow:hidden}
   "inst.sys.extra": "Extra host names",
   "inst.sys.extra.ph": "e.g. charger.mydomain.com",
   "inst.sys.extra.add": "Add",
-  "inst.sys.extra.hint": "{n} of 4. For a custom DNS name or a reverse proxy. Exact match only.",
-  "inst.sys.domain": "DHCP domain (read-only)",
-  "inst.sys.domain.hint": "Supplied by the router: the charger answers to hostname + this domain. Empty if the router sends none.",
+  "inst.sys.extra.hint": "{n} of 4. For the router's name for the charger (e.g. hostname.lan), a custom DNS name or a reverse proxy. Exact match only.",
   "inst.sys.volt": "Nominal voltage (V)",
   "inst.sys.sntp": "Time server (SNTP)",
   "inst.sys.apply": "System settings apply at the next restart.",
@@ -1880,8 +1876,7 @@ function pageSystem() {
   const chips = ui.extras.map((n, i) => `<span class="chip">${esc(n)}<button type="button" data-rm="${i}" aria-label="${esc(t('app.dismiss'))}: ${esc(n)}">${icon('x')}</button></span>`).join('');
   return `<article class="card"><h3>${T('inst.sys.names')}</h3>${fld('hn', 'inst.sys.hostname', 'openevse-a1b2', {max: 32})}
     <div class="field"><span class="label">${T('inst.sys.extra')}</span><div class="chips">${chips}</div>
-      <div class="input-row"><input id="extra-in" maxlength="64" placeholder="${T('inst.sys.extra.ph')}" aria-label="${T('inst.sys.extra')}" style="flex:1;min-height:48px;padding:0 12px;border:1.5px solid var(--border);border-radius:8px;background:var(--surface)" ${ui.extras.length >= 4 ? 'disabled' : ''}><button class="btn" type="button" data-act="extra-add" ${ui.extras.length >= 4 ? 'disabled' : ''}>${icon('plus')}${T('inst.sys.extra.add')}</button></div><span class="hint">${T('inst.sys.extra.hint', {n: ui.extras.length})}</span></div>
-    <div class="field"><label for="dom">${icon('lock')} ${T('inst.sys.domain')}</label><input id="dom" value="fritz.box" readonly aria-describedby="dom-h"><span class="hint" id="dom-h">${T('inst.sys.domain.hint')}</span></div></article>
+      <div class="input-row"><input id="extra-in" maxlength="64" placeholder="${T('inst.sys.extra.ph')}" aria-label="${T('inst.sys.extra')}" style="flex:1;min-height:48px;padding:0 12px;border:1.5px solid var(--border);border-radius:8px;background:var(--surface)" ${ui.extras.length >= 4 ? 'disabled' : ''}><button class="btn" type="button" data-act="extra-add" ${ui.extras.length >= 4 ? 'disabled' : ''}>${icon('plus')}${T('inst.sys.extra.add')}</button></div><span class="hint">${T('inst.sys.extra.hint', {n: ui.extras.length})}</span></div></article>
     <article class="card"><h3>${T('inst.sys.time')}</h3>${fld('volt', 'inst.sys.volt', '230', {inputmode: 'numeric'})}${fld('sntp', 'inst.sys.sntp', 'pool.ntp.org', {max: 64})}
     <button class="btn primary" type="button" data-act="system-save">${T('inst.save')}</button><p class="hint">${T('inst.sys.apply')}</p></article>
     <article class="card" style="border-color:var(--danger)"><h3>${T('inst.danger.title')}</h3><div class="input-row" style="flex-wrap:wrap"><button class="btn" type="button" data-act="restart">${icon('refresh')}${T('inst.restart')}</button><button class="btn danger" type="button" data-act="sheet-reset">${icon('trash')}${T('inst.reset.open')}</button></div><p class="hint">${T('inst.reset.hint')}</p></article>`;
