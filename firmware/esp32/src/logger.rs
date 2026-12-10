@@ -3,7 +3,8 @@
 //! controller is on it), so the log goes out on a separate TX pin (see `board`).
 //! The emulator image (`emu-console-uart0`, classic ESP32 only) has no pipe and no drain task: it
 //! writes each record straight to UART0 through `console::write_emu`.
-//! The in-RAM log ring and its `test-hooks` route arrive with task 5.2.
+//! The in-RAM log ring is `m1-debug-console` task 4.1 (not built yet); its `test-hooks` route
+//! `/debug/log` (task 5.2, `hooks.rs`) answers 501 until it is.
 
 use core::fmt::Write as _;
 

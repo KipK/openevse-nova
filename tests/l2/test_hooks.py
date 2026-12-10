@@ -1,0 +1,407 @@
+"""L2: the `test-hooks` routes of firmware/esp32 (change m1-firmware-integration, task 5.2, design D13, spec
+`firmware-runtime` "Test hooks never ship"), on the `test` image (esp32s3) booted in esp-emu alone, and on a release
+image for the "Hook route on a release image" scenario.
+
+What each test shows, and at which level (all L2: the emulated chip and network, never hardware):
+- the control turn can be stalled and hung on request, and core 0 keeps serving HTTP while it is, in both core
+  layouts (the `test` image runs the dual layout; `NOVA_L2_SINGLE_IMAGE` is the same image built with
+  `force-single-core`, whose control thread runs on core 0 at priority 31, design D16);
+- the two link-deadline injections reach the `stuck` branch (one log line, the turn waits for the publish
+  period) and the zero-wait cap (one log line, 1 ms waits) of `control.rs`, with core 0 still answering;
+- the figures of `/debug/stats`, the TRNG route, the flash churn, the config delay, the guard on every route
+  and the 404 of every hook route on a release image.
+The worst RAPI gap and round trip need a controller: `test_smoke_chain.py::test_scenario_rapi_figures_over_a_live_chain`.
+
+esp-emu runs the guest at its own speed, so every duration below is read from the guest's `uptime_ms` in
+`/debug/stats`, never from the host clock. Logs in `artifacts/hooks/`. Switched on by NOVA_L2_HTTP=1.
+"""
+import http.client
+import json
+import os
+import re
+import shutil
+import time
+from pathlib import Path
+
+import pytest
+
+from nvs_support import copy_with_nvs, nova_nvs_image
+from test_http import Emu, HOSTNAME, STATION, http_request, wait_until
+
+pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set")
+
+JSON_CT = {"Content-Type": "application/json"}
+HOOK_ROUTES = [
+    ("POST", "/debug/stall", b'{"ms":100}'),
+    ("POST", "/debug/hang", b""),
+    ("POST", "/debug/panic", b""),
+    ("POST", "/debug/deadline", b'{"mode":"off"}'),
+    ("POST", "/debug/flash-churn", b'{"period_ms":0}'),
+    ("POST", "/debug/config-delay", b'{"ms":0}'),
+    ("POST", "/debug/stats-reset", b""),
+    ("GET", "/debug/stats", b""),
+    ("GET", "/debug/log", b""),
+    ("GET", "/debug/rng?bytes=16", b""),
+]
+
+
+def _missing(reason: str) -> None:
+    if os.environ.get("NOVA_L2_STRICT") == "1":
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
+@pytest.fixture(scope="module")
+def chip() -> str:
+    chip = os.environ.get("NOVA_L2_CHIP", "esp32s3")
+    if chip != "esp32s3":
+        pytest.skip("esp32 emu image: esp-emu never returns from WifiController::new, no network task runs")
+    if shutil.which("esp-emu") is None:
+        _missing("esp-emu not on PATH")
+    if shutil.which("cargo") is None:
+        _missing("cargo not on PATH (needed to run tools/nova-nvs)")
+    return chip
+
+
+@pytest.fixture(scope="module")
+def workdir() -> Path:
+    base = Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts")) / "hooks"
+    shutil.rmtree(base, ignore_errors=True)
+    base.mkdir(parents=True)
+    return base
+
+
+def _image(env: str, what: str) -> Path:
+    path = Path(os.environ.get(env, ""))
+    if not path.is_file():
+        _missing(f"{what} not found: {path} (set {env})")
+    return path
+
+
+def _boot_station(chip: str, image: Path, workdir: Path, name: str) -> Emu:
+    nvs = nova_nvs_image(workdir, name, ["--fixture", "l2", "--hostname", HOSTNAME, "--sntp-server", ""])
+    emu = Emu(chip, copy_with_nvs(image, workdir, name, nvs), workdir / f"{name}.log", timeout_s=600)
+    try:
+        wait_until(lambda: _info(emu.port) == 200, timeout_s=120, what="HTTP on the station address")
+    except BaseException:
+        emu.stop()
+        raise
+    return emu
+
+
+def _info(port: int) -> int:
+    return http_request(port, "GET", "/api/v1/info", host=STATION, timeout=5)[0]
+
+
+def _log(emu: Emu) -> str:
+    return emu.log.read_text(errors="replace") if emu.log.exists() else ""
+
+
+@pytest.fixture(scope="module", params=["dual", "single"])
+def unit(request, chip, workdir):
+    """A unit that joined esp-emu's network, one per core layout. Tests run in file order and the last one hangs
+    the control turn for good."""
+    env = "NOVA_L2_IMAGE" if request.param == "dual" else "NOVA_L2_SINGLE_IMAGE"
+    image = _image(env, f"the {request.param}-core test image")
+    emu = _boot_station(chip, image, workdir, f"station-{request.param}")
+    emu.layout = request.param
+    try:
+        yield emu
+    finally:
+        emu.stop()
+
+
+def call(emu: Emu, method: str, path: str, body: dict | None = None, **kwargs):
+    data = json.dumps(body).encode() if body is not None else b""
+    return http_request(emu.port, method, path, host=kwargs.pop("host", STATION),
+                        headers={**JSON_CT, **kwargs.pop("headers", {})} if method == "POST" else kwargs.pop("headers", None),
+                        body=data, **kwargs)
+
+
+def stats(emu: Emu) -> dict:
+    status, headers, doc = call(emu, "GET", "/debug/stats", timeout=10)
+    assert status == 200 and headers["Content-Type"] == "application/json", (status, doc)
+    return doc
+
+
+def ok(emu: Emu, path: str, body: dict | None = None) -> dict:
+    status, _, doc = call(emu, "POST", path, body)
+    assert status == 202, (path, status, doc)
+    return doc
+
+
+def settle(emu: Emu, *, guest_ms: int) -> dict:
+    """Stats once the guest has run `guest_ms` more, sampled through core 0 (which is the point)."""
+    start = stats(emu)["uptime_ms"]
+    return wait_until(lambda: (lambda s: s if s["uptime_ms"] >= start + guest_ms else None)(stats(emu)),
+                      timeout_s=120, what=f"{guest_ms} ms of guest time", step_s=0.3)
+
+
+# --- the guard on every route -------------------------------------------------------------------------------
+
+def test_scenario_hook_routes_go_through_the_guard(unit):
+    """A foreign Host (and a foreign Origin) gets 403 `origin_rejected` on every hook route before anything else,
+    a wrong method 405, an unknown `/debug/` path 404, an over-long body 413; nothing was triggered (no stall, no
+    hang, no panic)."""
+    before = stats(unit)
+    for method, path, body in HOOK_ROUTES:
+        for case in (dict(host="evil.example"), dict(host=STATION, headers={"Origin": "http://evil.example"})):
+            status, _, doc = http_request(unit.port, method, path, headers={**JSON_CT, **case.get("headers", {})},
+                                          host=case["host"], body=body)
+            assert (status, doc["error"]["code"]) == (403, "origin_rejected"), (method, path, case, status, doc)
+    for method, path, _ in HOOK_ROUTES:
+        wrong = "GET" if method == "POST" else "POST"
+        status, _, doc = http_request(unit.port, wrong, path, headers=JSON_CT, host=STATION)
+        assert (status, doc["error"]["code"]) == (405, "method_not_allowed"), (wrong, path, status, doc)
+    status, _, doc = call(unit, "GET", "/debug/nope")
+    assert (status, doc["error"]["code"]) == (404, "not_found")
+    status, _, doc = http_request(unit.port, "POST", "/debug/stall", headers=JSON_CT, host=STATION, body=b" " * 2000)
+    assert (status, doc["error"]["code"]) == (413, "body_too_large")
+    after = stats(unit)
+    assert after["hooks"]["stall_pending_ms"] == 0 and not after["hooks"]["hang"] and after["uptime_ms"] > before["uptime_ms"]
+
+
+def test_scenario_hook_bodies_are_checked(unit):
+    """A missing field is 400 `invalid_body`, an out-of-range one 422 `invalid_field` with its bounds, a stall over
+    8000 ms is refused, and none of them takes effect."""
+    for path, body in [("/debug/stall", {}), ("/debug/stall", {"ms": "soon"}), ("/debug/deadline", {"mode": "sideways"}),
+                       ("/debug/flash-churn", {}), ("/debug/config-delay", {})]:
+        status, _, doc = call(unit, "POST", path, body)
+        assert (status, doc["error"]["code"]) == (400, "invalid_body"), (path, body, status, doc)
+    for path, body, field in [("/debug/stall", {"ms": 8001}, "ms"), ("/debug/stall", {"ms": 4294967296}, "ms"),
+                              ("/debug/flash-churn", {"period_ms": 5}, "period_ms"),
+                              ("/debug/config-delay", {"ms": 10001}, "ms")]:
+        status, _, doc = call(unit, "POST", path, body)
+        assert (status, doc["error"]["code"], doc["error"]["field"]) == (422, "invalid_field", field), (path, status, doc)
+    status, _, doc = call(unit, "POST", "/debug/stall", {"ms": 8001})
+    assert doc["error"]["max"] == 8000
+    after = stats(unit)
+    assert after["hooks"]["stall_pending_ms"] == 0 and after["hooks"]["churn_period_ms"] == 0
+
+
+# --- stats, rng, log ------------------------------------------------------------------------------------------
+
+def test_scenario_stats_report_every_figure(unit):
+    """`/debug/stats`: every figure of design D13 is present and plausible: the control stack high-water stays
+    under 50 % of its window (D14), the heap has room and a low-water mark, the control turn counts turns, and the
+    Slots::run / Applier::run worst times are the ones `control.rs` measures (0 here: no command was run).
+    `snapshot_age_worst_ms` fills as `/api/v1/state` is served."""
+    doc = stats(unit)
+    for key in ("uptime_ms", "rapi", "control", "snapshot_age_worst_ms", "stack", "heap", "flash", "hooks"):
+        assert key in doc, (key, doc)
+    assert {"gap_worst_ms", "round_trip_worst_ms"} <= doc["rapi"].keys()
+    assert {"turns", "slots_run_worst_us", "applier_run_worst_us", "stuck_turns", "zero_wait_caps"} <= doc["control"].keys()
+    assert doc["control"]["turns"] > 0 and doc["control"]["stuck_turns"] == 0 and doc["control"]["zero_wait_caps"] == 0
+    stack = doc["stack"]
+    assert 0 < stack["main_used"] < stack["main_total"]
+    assert 0 < stack["control_used"] * 2 < stack["control_total"], stack  # D14: high-water <= 50 %
+    heap = doc["heap"]
+    assert 0 < heap["min_free"] <= heap["free"] and heap["used"] > 0, heap
+    # The state document is served from the snapshot core 1 published: its age at serve time is recorded.
+    wait_until(lambda: http_request(unit.port, "GET", "/api/v1/state", host=STATION)[0] == 200, timeout_s=30,
+               what="the first state snapshot")
+    served = stats(unit)
+    assert 0 <= served["snapshot_age_worst_ms"] < 5000, served
+    # Reset zeroes the worst figures and leaves the counters of the live hooks alone.
+    ok(unit, "/debug/stats-reset")
+    after = stats(unit)
+    assert after["snapshot_age_worst_ms"] <= served["snapshot_age_worst_ms"] and after["flash"]["worst_op_us"] == 0
+
+
+def test_scenario_rng_route_returns_raw_trng_bytes(unit):
+    """`/debug/rng?bytes=N` returns exactly N raw bytes as `application/octet-stream`; two draws differ and are
+    not constant; a count outside 1..=1024 is 422, none is 400."""
+    def draw(n: int) -> bytes:
+        conn = http.client.HTTPConnection("127.0.0.1", unit.port, timeout=10)
+        try:
+            conn.putrequest("GET", f"/debug/rng?bytes={n}", skip_host=True, skip_accept_encoding=True)
+            conn.putheader("Host", STATION)
+            conn.endheaders()
+            response = conn.getresponse()
+            body = response.read()
+            assert response.status == 200 and response.getheader("Content-Type") == "application/octet-stream"
+            return body
+        finally:
+            conn.close()
+    first, second = draw(1024), draw(1024)
+    assert len(first) == len(second) == 1024 and first != second
+    assert len(set(first)) > 200, "1024 random bytes cover most byte values"
+    assert len(draw(1)) == 1
+    for query, status_wanted in [("bytes=0", 422), ("bytes=1025", 422), ("bytes=99999999999", 422), ("", 400), ("bytes=x", 400)]:
+        status, _, doc = call(unit, "GET", f"/debug/rng?{query}")
+        assert (status, doc["error"]["code"]) == (status_wanted, "invalid_field" if status_wanted == 422 else "invalid_body")
+
+
+def test_scenario_log_route_is_pending_the_console_ring(unit):
+    """`/debug/log` is the console ring of m1-debug-console task 4.1, which is not built: the route answers 501
+    `log_ring_pending` (guarded like the others). Replace with the ring test when 4.1 lands."""
+    status, _, doc = call(unit, "GET", "/debug/log")
+    assert (status, doc["error"]["code"]) == (501, "log_ring_pending")
+
+
+# --- flash churn, config delay --------------------------------------------------------------------------------
+
+def test_scenario_flash_churn_erases_the_scratch_sector(unit):
+    """The `config` task erases the last sector of the unused `spiffs` partition every period, through the one
+    flash owner; errors stay 0, the longest flash operation is recorded, the unit keeps answering, and a period of
+    0 stops it."""
+    ok(unit, "/debug/stats-reset")
+    started = stats(unit)
+    ok(unit, "/debug/flash-churn", {"period_ms": 100})
+    try:
+        after = settle(unit, guest_ms=4000)
+    finally:
+        ok(unit, "/debug/flash-churn", {"period_ms": 0})
+    erased = after["flash"]["churn_erases"] - started["flash"]["churn_erases"]
+    assert erased >= 10, after
+    assert after["flash"]["churn_errors"] == 0 and after["flash"]["worst_op_us"] > 0, after
+    # The last sector of `spiffs` (0x3D0000 + 0x20000 in partitions/min_spiffs.csv), not `nvs` or `coredump`.
+    assert "hooks: flash churn erases the sector at 0x3ef000" in _log(unit)
+    stopped = settle(unit, guest_ms=300)["flash"]["churn_erases"]
+    assert settle(unit, guest_ms=2000)["flash"]["churn_erases"] == stopped, "the churn went on after period 0"
+    assert _info(unit.port) == 200
+
+
+def test_scenario_config_delay_slows_the_snapshot_observation(unit):
+    """With `config-delay` the `config` task observes a new snapshot only after the delay: over the same guest time
+    it observes about a quarter as many (500 ms publishes, 2000 ms delay)."""
+    def observations(guest_ms: int) -> int:
+        first = stats(unit)
+        last = settle(unit, guest_ms=guest_ms)
+        return last["hooks"]["config_observations"] - first["hooks"]["config_observations"]
+    normal = observations(6000)
+    ok(unit, "/debug/config-delay", {"ms": 2000})
+    try:
+        delayed = observations(6000)
+    finally:
+        ok(unit, "/debug/config-delay", {"ms": 0})
+    assert normal >= 8, normal
+    assert delayed * 2 <= normal, (normal, delayed)
+
+
+# --- stall, deadlines ----------------------------------------------------------------------------------------
+
+def test_scenario_stall_blocks_the_control_turn_and_core_0_keeps_serving(unit):
+    """A 3000 ms stall: the turn counter stands still for its whole length while core 0 answers `/debug/stats` and
+    `/api/v1/info` (it is the HTTP task that reads the counter), the snapshot served during it is older than 2 s
+    (recorded in `snapshot_age_worst_ms`), and the turns resume after. Same in both core layouts."""
+    ok(unit, "/debug/stats-reset")
+    base = stats(unit)
+    ok(unit, "/debug/stall", {"ms": 3000})
+    # The stall begins when the control turn wakes (a core-1 wake is raised by the route).
+    during = []
+    t0 = base["uptime_ms"]
+    wait_until(lambda: during.append(stats(unit)) or during[-1]["uptime_ms"] >= t0 + 5000, timeout_s=180,
+               what="5 s of guest time", step_s=0.2)
+    assert _info(unit.port) == 200
+    # Every sample strictly inside the stall shows the same turn count.
+    frozen = [s["control"]["turns"] for s in during if t0 + 800 <= s["uptime_ms"] <= t0 + 2800]
+    assert len(frozen) >= 2 and len(set(frozen)) == 1, (frozen, [(s["uptime_ms"], s["control"]["turns"]) for s in during])
+    assert during[-1]["control"]["turns"] > frozen[0], "the control turn did not resume after the stall"
+    # A state document served in the middle of a stall is built from a snapshot published before it began:
+    # its age at serve time is recorded. The longest stall (8000 ms) keeps the request inside it however long
+    # the host takes to send it.
+    ok(unit, "/debug/stall", {"ms": 8000})
+    settle(unit, guest_ms=3000)
+    status, _, doc = http_request(unit.port, "GET", "/api/v1/state", host=STATION)
+    assert status == 200, (status, doc)
+    assert stats(unit)["snapshot_age_worst_ms"] >= 2000, "no stale snapshot was served during the stall"
+    turns = stats(unit)["control"]["turns"]
+    wait_until(lambda: stats(unit)["control"]["turns"] > turns, timeout_s=120, what="the control turn after the stall")
+
+
+def _count(emu: Emu, text: str) -> int:
+    return _log(emu).count(text)
+
+
+def test_scenario_injected_deadline_never_consumed_is_left_to_the_publish_period(unit):
+    """A link deadline injected in the past that no tick consumes (`fixed`): the turn logs it once, counts the
+    turns it held it out of the wait, waits for the publish period instead of spinning (turns keep coming at about
+    the publish rate, not thousands per second) and core 0 keeps answering. `off` restores the normal wait."""
+    base = stats(unit)
+    ok(unit, "/debug/deadline", {"mode": "fixed"})
+    try:
+        after = settle(unit, guest_ms=4000)
+    finally:
+        ok(unit, "/debug/deadline", {"mode": "off"})
+    assert after["control"]["stuck_turns"] >= 1, after
+    assert _count(unit, "control: link deadline") == 1 and "not consumed by the tick" in _log(unit)
+    turns = after["control"]["turns"] - base["control"]["turns"]
+    guest_s = (after["uptime_ms"] - base["uptime_ms"]) / 1000
+    # The publish period is 500 ms (2 turns a second); a spin would be thousands.
+    assert 0.5 * guest_s <= turns <= 4 * guest_s + 2, f"{turns} turns in {guest_s} s of guest time"
+    assert _info(unit.port) == 200
+    settled = settle(unit, guest_ms=1500)
+    assert settle(unit, guest_ms=1500)["control"]["stuck_turns"] == settled["control"]["stuck_turns"]
+
+
+def test_scenario_injected_deadline_that_follows_the_clock_hits_the_zero_wait_cap(unit):
+    """A deadline that moves with the clock (`moving`) is not caught by the `stuck` detector: the zero-wait cap
+    (8 turns in a row, then a 1 ms wait) holds, is logged once, and core 0 keeps serving HTTP while the control
+    turn never runs more than 9 turns between two waits."""
+    base = stats(unit)
+    ok(unit, "/debug/deadline", {"mode": "moving"})
+    try:
+        after = settle(unit, guest_ms=3000)
+        assert _info(unit.port) == 200 and wait_until(lambda: stats(unit), timeout_s=20, what="stats under the spin")
+    finally:
+        ok(unit, "/debug/deadline", {"mode": "off"})
+    caps = after["control"]["zero_wait_caps"] - base["control"]["zero_wait_caps"]
+    assert caps >= 10, after
+    assert _count(unit, "control: 8 zero-wait turns in a row, waiting 1 ms") == 1
+    # Never more than 8 zero-wait turns in a row: 9 turns per cap event (8 and the one that waits), and
+    # nothing in between that is not counted.
+    turns = after["control"]["turns"] - base["control"]["turns"]
+    assert turns <= 10 * caps + 20, f"{turns} turns for {caps} cap events: the cap does not bound the spin"
+    settled = settle(unit, guest_ms=1000)
+    assert settle(unit, guest_ms=1500)["control"]["zero_wait_caps"] == settled["control"]["zero_wait_caps"]
+
+
+def test_scenario_hang_stops_the_control_turn_for_good(unit):
+    """`hang`: the control turn never runs again (the turn counter stops for good) while core 0 goes on answering.
+    Last test of the module: the unit is not usable for the control turn afterwards."""
+    ok(unit, "/debug/hang")
+    wait_until(lambda: stats(unit)["hooks"]["hang"], timeout_s=20, what="the hang to be requested")
+    settle(unit, guest_ms=1500)  # let the turn in progress end
+    first = stats(unit)
+    last = settle(unit, guest_ms=4000)
+    assert last["control"]["turns"] == first["control"]["turns"], (first["control"], last["control"])
+    assert _info(unit.port) == 200
+
+
+# --- panic -----------------------------------------------------------------------------------------------------
+
+def test_scenario_panic_hook_resets_the_unit(chip, workdir):
+    """A panic in the HTTP task and one on the control turn each reset the unit (`custom_halt`): the boot banner
+    appears again and the HTTP server answers again. Dual layout only (the reset path is the same code)."""
+    emu = _boot_station(chip, _image("NOVA_L2_IMAGE", "the test image"), workdir, "panic")
+    try:
+        for where in (None, {"on": "control"}):
+            banners = _count(emu, "nova-esp32 ")
+            try:
+                call(emu, "POST", "/debug/panic", where, timeout=10)
+            except (OSError, http.client.HTTPException):
+                pass  # the panic in the HTTP task takes the answer with it
+            wait_until(lambda: _count(emu, "nova-esp32 ") > banners, timeout_s=120, what="the unit to reboot")
+            wait_until(lambda: _info(emu.port) == 200, timeout_s=120, what="HTTP after the reboot")
+    finally:
+        emu.stop()
+
+
+# --- release image -----------------------------------------------------------------------------------------------
+
+def test_scenario_hook_route_on_a_release_image(chip, workdir):
+    """Spec "Hook route on a release image": on a release image run under esp-emu every hook route answers 404
+    `not_found` (the API guard still runs first: a foreign Host is 403), and the unit works otherwise."""
+    emu = _boot_station(chip, _image("NOVA_L2_RELEASE_IMAGE", "the release image"), workdir, "release")
+    try:
+        for method, path, body in HOOK_ROUTES:
+            status, _, doc = http_request(emu.port, method, path, headers=JSON_CT, host=STATION, body=body)
+            assert (status, doc["error"]["code"]) == (404, "not_found"), (method, path, status, doc)
+            status, _, doc = http_request(emu.port, method, path, headers=JSON_CT, host="evil.example", body=body)
+            assert (status, doc["error"]["code"]) == (403, "origin_rejected"), (method, path, status, doc)
+        assert _info(emu.port) == 200
+        text = _log(emu)
+        assert "hooks:" not in text, "a release image logged a hook line"
+    finally:
+        emu.stop()

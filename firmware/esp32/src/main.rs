@@ -21,6 +21,8 @@ mod cores;
 mod console;
 mod flash;
 mod heap;
+#[cfg(feature = "test-hooks")]
+mod hooks;
 mod http;
 mod http_socket;
 mod logger;

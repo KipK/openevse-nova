@@ -40,7 +40,9 @@ esp32s3 = [
   "esp-storage/esp32s3", "esp-println/auto",
 ]
 # Test hooks (design D13): never in a release image (build.rs, default-deny).
-test-hooks = []
+# `nvs-map/test-util` gives `RecordMap::flash`: the flash-churn hook erases a scratch sector of the
+# FS partition through the one flash owner, behind the map's back.
+test-hooks = ["nvs-map/test-util"]
 # Emulator-only, classic ESP32 only, `NOVA_IMAGE=emu` only, never flashed on hardware (design D13):
 # poll the RAPI RX FIFO instead of the UART interrupt (esp-emu delivers no UART interrupt there).
 emu-poll-rx = []

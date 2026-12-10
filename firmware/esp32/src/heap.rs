@@ -47,6 +47,12 @@ pub fn free() -> usize {
     free
 }
 
+/// Lowest free heap seen by `free()` (the heap task samples it every second).
+#[cfg(feature = "test-hooks")]
+pub fn min_free() -> usize {
+    MIN_FREE.load(Ordering::Relaxed)
+}
+
 /// Log free/used/min-free heap with a tag (`start`, `tls:before`, ...). Returns the free bytes.
 pub fn log(tag: &str) -> usize {
     let free = free();

@@ -31,7 +31,8 @@
 //!
 //! Hooks for the later tasks: `serve_call` is the one place a `Call` becomes a reply. Task 5.1
 //! answers `GetState` and `GetInfo`; every other route answers 404 `not_found` until its task
-//! lands (5.3 commands, 5.5 to 5.7 installer and auth, the events route with the hub).
+//! lands (5.3 commands, 5.5 to 5.7 installer and auth, the events route with the hub). Test images
+//! (`test-hooks`, task 5.2) also answer `/debug/...` from `hooks.rs`, behind the same guard.
 //!
 //! Nothing here blocks the control turn (core 1) or holds a lock across an `.await`: the snapshot
 //! and the configuration are read in short critical sections (design D3).
@@ -335,6 +336,13 @@ impl PathRouterService for Api {
             None => &mut small,
         };
 
+        // Test images answer `/debug/...` with their hook routes (`hooks.rs`), a raw body
+        // included; every other answer is JSON.
+        #[cfg(feature = "test-hooks")]
+        let mut content_type = "application/json";
+        #[cfg(not(feature = "test-hooks"))]
+        let content_type = "application/json";
+
         let wanted = Wanted::of(parts.headers());
         let host = wanted.host.get(None);
         let origin = wanted.origin.get(Some(NULL_ORIGIN));
@@ -359,7 +367,13 @@ impl PathRouterService for Api {
                     websocket_upgrade: false,
                     body,
                 };
-                self.answer(&request, buf)
+                #[cfg(feature = "test-hooks")]
+                let query = parts.query().map_or("", |q| q.0);
+                #[cfg(feature = "test-hooks")]
+                let reply = self.answer_or_hook(&request, query, buf, &mut content_type);
+                #[cfg(not(feature = "test-hooks"))]
+                let reply = self.answer(&request, buf);
+                reply
             }
             // The guard still comes first (design D4): a foreign Host is 403, not 400.
             Err(e) => self.refuse(host, origin, e, buf),
@@ -367,7 +381,7 @@ impl PathRouterService for Api {
 
         let payload = &buf[..reply.len];
         let response = Response::new(StatusCode::new(reply.status), payload)
-            .with_content_type("application/json")
+            .with_content_type(content_type)
             .with_header("Cache-Control", "no-store")
             .with_headers(reply.retry_after_s.map(|s| ("Retry-After", s)));
         // Drains what is left of an over-long body (bounded by the read timeout) and cancels the
@@ -434,6 +448,8 @@ impl Api {
                 let snapshot = SNAPSHOT.lock(|s| s.get()).ok_or(ApiError::Busy)?;
                 let ctx = state_context()?;
                 let now_ms = Instant::now().as_millis();
+                #[cfg(feature = "test-hooks")]
+                crate::hooks::note_snapshot_age(now_ms, snapshot.read_at_ms);
                 render::json(200, &state_doc(&snapshot, now_ms, &ctx), buf)
                     .map_err(|_| ApiError::Busy)
             }
@@ -485,4 +501,39 @@ fn error_reply(e: ApiError, buf: &mut [u8]) -> Reply {
         len: 0,
         retry_after_s: None,
     })
+}
+
+/// Test images (`test-hooks`, task 5.2): `/debug/...` goes to the hook routes after the same Host and
+/// Origin guard as every API route; everything else is the API.
+#[cfg(feature = "test-hooks")]
+impl Api {
+    fn answer_or_hook(
+        &self,
+        request: &ApiRequest<'_>,
+        query: &str,
+        buf: &mut [u8],
+        content_type: &mut &'static str,
+    ) -> Reply {
+        if !crate::hooks::is_hook_path(request.path) {
+            return self.answer(request, buf);
+        }
+        let served = self
+            .with_policy(|policy| check_host_origin(policy, request.host, request.origin))
+            .and_then(|()| {
+                crate::hooks::serve(
+                    request.method,
+                    request.path,
+                    query.as_bytes(),
+                    request.body,
+                    buf,
+                )
+            });
+        match served {
+            Ok(served) => {
+                *content_type = served.content_type;
+                served.reply
+            }
+            Err(e) => error_reply(e, buf),
+        }
+    }
 }

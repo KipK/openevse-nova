@@ -123,6 +123,21 @@ async fn core1_turn() {
     }
 }
 
+/// `f` is one flash call, critical section included; test images record the longest one
+/// (`/debug/stats`, task 5.2). A plain call otherwise.
+#[cfg(feature = "test-hooks")]
+fn timed<T>(f: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let out = f();
+    crate::hooks::note_flash_op(started.elapsed());
+    out
+}
+
+#[cfg(not(feature = "test-hooks"))]
+fn timed<T>(f: impl FnOnce() -> T) -> T {
+    f()
+}
+
 /// Refuse to touch the flash from core 1 (step 4 holds only on core 0).
 fn on_core0() -> Result<(), FlashError> {
     if Cpu::current() == Cpu::ProCpu {
@@ -153,19 +168,21 @@ impl ReadNorFlash for ParkedFlash {
             let (flash, buf) = (&mut self.flash, &mut self.buf.0[..piece.len()]);
             // SAFETY: only the stall bits of core 1 are touched, as esp-storage does for writes.
             let mut cpu = CpuControl::new(unsafe { CPU_CTRL::steal() });
-            critical_section::with(|_| {
-                // SAFETY: core 0 runs this (module doc) and parks core 1 only, inside the global
-                // critical section, so core 1 holds no critical section while parked (D7), and
-                // it is unparked before the closure returns on every path.
-                let parked = is_running(Cpu::AppCpu);
-                if parked {
-                    unsafe { cpu.park_core(Cpu::AppCpu) };
-                }
-                let res = flash.read_nor(at, buf);
-                if parked {
-                    cpu.unpark_core(Cpu::AppCpu);
-                }
-                res
+            timed(|| {
+                critical_section::with(|_| {
+                    // SAFETY: core 0 runs this (module doc) and parks core 1 only, inside the global
+                    // critical section, so core 1 holds no critical section while parked (D7), and
+                    // it is unparked before the closure returns on every path.
+                    let parked = is_running(Cpu::AppCpu);
+                    if parked {
+                        unsafe { cpu.park_core(Cpu::AppCpu) };
+                    }
+                    let res = flash.read_nor(at, buf);
+                    if parked {
+                        cpu.unpark_core(Cpu::AppCpu);
+                    }
+                    res
+                })
             })
             .map_err(FlashError)?;
             piece.copy_from_slice(buf);
@@ -193,7 +210,7 @@ impl NorFlash for ParkedFlash {
             buf.copy_from_slice(piece);
             let (flash, data) = (&mut self.flash, &*buf);
             // Step 4: esp-storage parks core 1 inside this closure (module doc, bench hang).
-            res = critical_section::with(|_| flash.write_nor(at, data));
+            res = timed(|| critical_section::with(|_| flash.write_nor(at, data)));
             if res.is_err() {
                 break;
             }
@@ -214,7 +231,7 @@ impl NorFlash for ParkedFlash {
             core1_turn().await;
             let flash = &mut self.flash;
             // Step 4: esp-storage parks core 1 inside this closure (module doc, bench hang).
-            res = critical_section::with(|_| flash.erase(at, end));
+            res = timed(|| critical_section::with(|_| flash.erase(at, end)));
             at = end;
         }
         self.last_op_end = Some(Instant::now());
