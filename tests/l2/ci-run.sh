@@ -58,6 +58,8 @@ smoke() {
     nova)     export NOVA_L2_GV_DECODED='charger: event [0-9]+ Link\(Up\)' \
                      NOVA_L2_GS_DECODED='charger: event [0-9]+ Status\((?!Unknown)' NOVA_L2_AUGMENT=1 \
                      NOVA_L2_CONTROL=1
+              # test_config_storage.py: nova-nvs images booted in esp-emu alone (task 2.4).
+              export NOVA_L2_CONFIG=1
               if [ "$chip" = esp32s3 ]; then export NOVA_L2_STA_JOIN='net: station address 10\.0\.2\.[0-9]+'; fi
               if [ "$kind" = emu ]; then export NOVA_L2_NO_DOLLAR=1; fi ;;
     fw-std)   export NOVA_L2_GV_DECODED='rapi: version Ok\(' NOVA_L2_GS_DECODED='rapi: status Ok\(' ;;

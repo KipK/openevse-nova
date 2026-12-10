@@ -80,7 +80,7 @@ ESP32 v1.0, running another firmware (upstream or the `fw-std` spike) under its 
    as in the bench of 2026-12-09; add `-u user:pass` if its HTTP auth is on). The board reboots into Nova.
 4. Expected on the GPIO16 log, in order: `nova-esp32 0.0.0+<hash> built <epoch>`; `nvs: upstream ESP-IDF NVS at 0x9000,
    formatting` (the format is a flash erase with the APP CPU parked; `nvs: blank at 0x9000` on a later boot, or
-   `nvs: Nova map (or damage)`); `config: commissioned=false installer_max_ma=0 pin=Unclaimed storage=writable` and five
+   `nvs: Nova map (or damage)`); `config: commissioned=false installer_max_ma=0 pin=Unclaimed mode=Normal storage=writable` and five
    `config: <record> Absent` lines; `HEAP core1-started`; with the controller attached, `rapi: <ms> TX $GV ...` and
    `rapi: <ms> RX $OK ...` every second or two, then `charger: event .. Link(Up)`; `HEAP periodic` and
    `STACK main high-water: <n> of <total> bytes` and `STACK core1 high-water: ...` every 10 s.

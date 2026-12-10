@@ -38,6 +38,7 @@ The test is skipped when the image, `esp-emu` or `docker` is missing.
 | `NOVA_L2_GV_DECODED`, `NOVA_L2_GS_DECODED` | `rapi: version Ok(` / `rapi: status Ok(` | firmware log lines proving the reply was decoded (fw-std format; override for other images). The raw `rapi: <ms> TX\|RX <escaped>` line is the same in both spikes |
 | `NOVA_L2_AUGMENT` | unset | `1`: the relay runs with `--augment` (emulated heartbeat, `$SV`, `$SB` boot lock, `$FF`; relay README) |
 | `NOVA_L2_CONTROL` | unset | `1`: also run the control-core checks of firmware/esp32 (task 3.1, below) |
+| `NOVA_L2_CONFIG` | unset | `1`: also run `test_config_storage.py` (nova-nvs images, task 2.4, below) |
 
 The classic ESP32 image works the same way: `NOVA_L2_IMAGE=.../fw-std-esp32-tls.merged.bin`.
 
@@ -67,6 +68,8 @@ never flashed; its console prints `~` for every `$`). `L2_KIND` overrides the ki
 `test_scenario_emulator_console_carries_a_rapi_frame` (emu image: `NOVA_L2_NO_DOLLAR`, raw frames logged with
 `~`, no `$` in any firmware line). The `$OK` regex of the smoke accepts `~` only when `NOVA_L2_NO_DOLLAR` is set. On the classic chip esp-emu 1.5.0 never returns from the Wi-Fi controller setup
 (the `fw-nostd` spike stops at the same point), so the join check is esp32s3 only.
+
+For `nova` the script also sets `NOVA_L2_CONFIG=1`: `test_config_storage.py` (task 2.4) writes `tools/nova-nvs` images into copies of the merged image (`cargo run -p nova-nvs`, so `cargo` must be on PATH) and boots them in esp-emu alone: `test_scenario_commissioned_unit_boots_off_and_claimed` and, esp32s3 only (on the classic chip the config task never runs under esp-emu), `test_scenario_user_record_stored_at_run_time_and_read_back` (two boots, `--save-state`). Logs in `artifacts/config/`.
 
 For `nova` the script also starts the relay with `--augment` and sets `NOVA_L2_CONTROL=1`: the `Charger` drives
 the link on core 1 (change `m1-firmware-integration`, task 3.1), so "decoded" means the charger's `Link(Up)` and a

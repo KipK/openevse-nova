@@ -1,8 +1,9 @@
 //! Nova firmware skeleton: esp-hal + esp-rtos (Embassy) + esp-radio on the classic ESP32
 //! (`openevse_wifi_v1`, default) and the ESP32-S3 (L2 emulation). Change `m1-firmware-integration`,
 //! task 1.1: boots, logs and starts both cores; core 1 runs the control turn (task 3.1, design D4);
-//! before it, the configuration records are read from `nvs` (task 2.3, design D7). The rest of the
-//! domain glue (the config task, HTTP, supervision) comes with the later tasks.
+//! before it, the configuration records are read from `nvs` (task 2.3, design D7) and the control
+//! turn is built from them; the `config` task then owns the flash (task 2.4, design D5, D8). The
+//! rest of the domain glue (HTTP, supervision) comes with the later tasks.
 #![no_std]
 #![no_main]
 #![deny(clippy::mem_forget)]
@@ -10,6 +11,7 @@
 extern crate alloc;
 
 mod board;
+mod config_task;
 mod control;
 mod cores;
 // `emu-console-uart0` is classic ESP32 only (build.rs).
@@ -20,6 +22,7 @@ mod heap;
 mod logger;
 mod net;
 mod rapi_link;
+mod restart;
 mod shared;
 mod stack;
 mod storage;
@@ -157,20 +160,13 @@ async fn main(spawner: Spawner) -> ! {
     heap::log("rtos-started");
 
     // Configuration storage before core 1 starts (design D2): the first-boot format and the boot
-    // reads need no parking. The `config` task (task 2.4) takes it over.
-    let _storage = storage::boot(peripherals.FLASH, storage::device_id()).await;
+    // reads need no parking. Then the `Charger` and the installer `Applier` from that one state,
+    // and the manager to its core-0 owner; the `config` task takes the map over below.
+    let storage::Storage { map, config } =
+        storage::boot(peripherals.FLASH, storage::device_id()).await;
     heap::log("storage-loaded");
-
-    // SEAM (task 2.4 replaces it): the records are loaded above (task 2.3) but not yet handed to
-    // the control turn, so it boots from an empty store, i.e. a fresh unit: installer maximum
-    // unset, so the gate "installer configuration invalid" keeps charging paused, which is the
-    // intended fresh-unit behaviour. 2.4 builds the `Charger` from `_storage.config` instead.
-    // The `Charger` and the installer `Applier` from that one state (design D2), before core 1.
-    // Scoped so the `ConfigManager` is not kept in `main`'s future.
-    let charger = {
-        let boot_config = config::ConfigManager::load(&[], storage::device_id());
-        control::build(&boot_config)
-    };
+    let charger = control::build(&config);
+    config_task::install(config);
 
     // Core layout (design D2; errata CPU-3.10, `cores`): the control turn runs on core 1 with its own
     // executor so a Wi-Fi reconnect on core 0 cannot delay it, or, on ESP32 chips older than v3.0,
@@ -217,6 +213,8 @@ async fn main(spawner: Spawner) -> ! {
         }
     }
     heap::log("control-started");
+    spawner.spawn(config_task::config_task(map).expect("config task"));
+    spawner.spawn(restart::restart_task().expect("restart task"));
     wait_for_rapi_uart().await;
 
     // Network seed: plain RNG for now; the TRNG source, kept alive and used only after the radio
