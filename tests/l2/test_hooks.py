@@ -126,7 +126,7 @@ def stats(emu: Emu) -> dict:
 
 def ok(emu: Emu, path: str, body: dict | None = None) -> dict:
     status, _, doc = call(emu, "POST", path, body)
-    assert status == 202, (path, status, doc)
+    assert status == 200, (path, status, doc)
     return doc
 
 

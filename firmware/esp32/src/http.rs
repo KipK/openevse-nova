@@ -29,9 +29,15 @@
 //! connection, 5 s for the rest of a request, 2 s per write. The socket additionally has
 //! picoserve's own keep-alive probe and 45 s idle timeout.
 //!
-//! Hooks for the later tasks: `serve_call` is the one place a `Call` becomes a reply. Task 5.1
-//! answers `GetState` and `GetInfo`; every other route answers 404 `not_found` until its task
-//! lands (5.3 commands, 5.5 to 5.7 installer and auth, the events route with the hub). Test images
+//! UI assets (task 5.9): a path that names an embedded asset (`assets.rs`) takes the same Host and
+//! Origin check, then is answered from the image (gzip, `no-cache`, ETag, 304) instead of `api`; a
+//! refusal on such a path is the API's envelope plus the UI's CSP header.
+//!
+//! Hooks for the later tasks: `answer` sends every user command through `command_path` (task 5.3,
+//! design D5: the answer is rendered from `Pending::finish` alone, after up to 1 s) and
+//! `serve_call` is the one place another `Call` becomes a reply. Task 5.1 answers `GetState` and
+//! `GetInfo`; every other route answers 404 `not_found` until its task lands (5.5 to 5.7
+//! installer and auth, the events route with the hub). Test images
 //! (`test-hooks`, task 5.2) also answer `/debug/...` from `hooks.rs`, behind the same guard.
 //!
 //! Nothing here blocks the control turn (core 1) or holds a lock across an `.await`: the snapshot
@@ -40,6 +46,7 @@
 use core::net::Ipv4Addr;
 
 use alloc::vec::Vec as HeapVec;
+use api::command::{command_of, render_outcome};
 use api::error::ApiError;
 use api::guard::{HostPolicy, MAX_BODY, check_host_origin};
 use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
@@ -61,6 +68,7 @@ use crate::config_task::with_config;
 use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
 use crate::net::{AP_ADDRESS, AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
 use crate::shared::SNAPSHOT;
+use crate::{assets, command_path};
 use crate::{sntp, storage, wifi};
 
 /// Request line, headers and the first bytes of the body (design D12).
@@ -354,8 +362,22 @@ impl PathRouterService for Api {
         // A body that cannot be read, cannot be trusted or is over the limit (unread, so the bytes
         // after it are not the next request) ends the connection after its answer.
         let close = body.as_ref().map_or(true, |b| b.len() > MAX_BODY);
-        let reply = match body {
-            Ok(body) => {
+        // A path that names an embedded UI asset (task 5.9) is answered by `assets` after the same
+        // Host and Origin check; its errors are the API's envelopes, with the UI's CSP header.
+        let ui = assets::find(parts.path().encoded().as_bytes());
+        let outcome: Result<assets::Served, Reply> = match (body, ui) {
+            (Ok(_), Some(asset)) => {
+                let if_none_match = parts.headers().get("If-None-Match").map(|v| v.as_raw());
+                self.answer_ui(
+                    asset,
+                    parts.method().as_bytes(),
+                    host,
+                    origin,
+                    if_none_match,
+                )
+                .map_err(|e| error_reply(e, buf))
+            }
+            (Ok(body), None) => {
                 let request = ApiRequest {
                     method: parts.method().as_bytes(),
                     path: parts.path().encoded().as_bytes(),
@@ -368,29 +390,54 @@ impl PathRouterService for Api {
                     body,
                 };
                 #[cfg(feature = "test-hooks")]
-                let query = parts.query().map_or("", |q| q.0);
-                #[cfg(feature = "test-hooks")]
-                let reply = self.answer_or_hook(&request, query, buf, &mut content_type);
+                let reply = self
+                    .answer_or_hook(
+                        &request,
+                        parts.query().map_or("", |q| q.0),
+                        buf,
+                        &mut content_type,
+                    )
+                    .await;
                 #[cfg(not(feature = "test-hooks"))]
-                let reply = self.answer(&request, buf);
-                reply
+                let reply = self.answer(&request, buf).await;
+                Err(reply)
             }
             // The guard still comes first (design D4): a foreign Host is 403, not 400.
-            Err(e) => self.refuse(host, origin, e, buf),
+            (Err(e), _) => Err(self.refuse(host, origin, e, buf)),
         };
 
-        let payload = &buf[..reply.len];
-        let response = Response::new(StatusCode::new(reply.status), payload)
-            .with_content_type(content_type)
-            .with_header("Cache-Control", "no-store")
-            .with_headers(reply.retry_after_s.map(|s| ("Retry-After", s)));
         // Drains what is left of an over-long body (bounded by the read timeout) and cancels the
         // read timer before the write starts.
         let connection = body_connection.finalize().await?;
         if close {
             self.conn.close_after_response();
         }
-        response.write_to(connection, response_writer).await
+        // One `Response` type for the 200 of an asset and for every JSON answer (`assets` module doc).
+        let (status, payload, content_type, headers) = match outcome {
+            Ok(assets::Served::Full(asset)) => (
+                StatusCode::OK,
+                asset.gzip,
+                asset.content_type,
+                assets::Headers::Asset(asset),
+            ),
+            Ok(assets::Served::NotModified(asset)) => {
+                return assets::write_not_modified(asset, connection, response_writer).await;
+            }
+            Err(reply) => (
+                StatusCode::new(reply.status),
+                &buf[..reply.len],
+                content_type,
+                assets::Headers::Api {
+                    retry_after_s: reply.retry_after_s,
+                    ui: ui.is_some(),
+                },
+            ),
+        };
+        Response::new(status, payload)
+            .with_content_type(content_type)
+            .with_headers(headers)
+            .write_to(connection, response_writer)
+            .await
     }
 }
 
@@ -415,15 +462,37 @@ impl Api {
         })
     }
 
-    /// The guard and the router (`api::route::dispatch`), then the handler.
-    fn answer(&self, request: &ApiRequest<'_>, buf: &mut [u8]) -> Reply {
-        match self
-            .with_policy(|policy| dispatch(policy, request))
-            .and_then(|call| self.serve_call(call, buf))
-        {
-            Ok(reply) => reply,
-            Err(e) => error_reply(e, buf),
+    /// The guard and the router (`api::route::dispatch`), then the handler. A user command waits
+    /// for core 1 (≤ `REPLY_TIMEOUT_MS`) and is rendered from its `Outcome` only (design D5).
+    async fn answer(&self, request: &ApiRequest<'_>, buf: &mut [u8]) -> Reply {
+        let call = match self.with_policy(|policy| dispatch(policy, request)) {
+            Ok(call) => call,
+            Err(e) => return error_reply(e, buf),
+        };
+        if let Some(command) = command_of(&call) {
+            let outcome = command_path::submit(command).await;
+            // `render_outcome` fails only for a buffer under `ERROR_BUF`, never here.
+            return render_outcome(outcome, buf).unwrap_or(EMPTY_503);
         }
+        self.serve_call(call, buf)
+            .unwrap_or_else(|e| error_reply(e, buf))
+    }
+
+    /// A request for an embedded UI asset: the Host and Origin check of every route (403
+    /// `origin_rejected` for a rebinding host), then GET only, then the cache validator.
+    fn answer_ui(
+        &self,
+        asset: &'static api::ui::Asset,
+        method: &[u8],
+        host: Option<&[u8]>,
+        origin: Option<&[u8]>,
+        if_none_match: Option<&[u8]>,
+    ) -> Result<assets::Served, ApiError> {
+        self.with_policy(|policy| check_host_origin(policy, host, origin))?;
+        if method != b"GET" {
+            return Err(ApiError::MethodNotAllowed);
+        }
+        Ok(assets::serve(asset, if_none_match))
     }
 
     /// The error for a request that has no usable body: the Host and Origin guard first, then `e`.
@@ -463,7 +532,8 @@ impl Api {
                 )
                 .map_err(|_| ApiError::Busy)
             }
-            // TODO(5.3, 5.5 to 5.7, events): commands, installer, auth and the WebSocket route.
+            // TODO(5.5 to 5.7, events): installer, auth and the WebSocket route. Commands never
+            // come here (`answer`).
             _ => Err(ApiError::NotFound),
         }
     }
@@ -493,21 +563,23 @@ fn split_version(full: &str) -> (&str, &str) {
     )
 }
 
+/// Unreachable with an `ERROR_BUF` buffer or larger; an empty 503 beats a panic on the network path.
+const EMPTY_503: Reply = Reply {
+    status: 503,
+    len: 0,
+    retry_after_s: None,
+};
+
 /// The error envelope. `render::error` only fails for a buffer under `ERROR_BUF`, never here.
 fn error_reply(e: ApiError, buf: &mut [u8]) -> Reply {
-    // Unreachable with a `STATE_BUF` buffer; an empty 503 beats a panic on the network path.
-    render::error(e, buf).unwrap_or(Reply {
-        status: 503,
-        len: 0,
-        retry_after_s: None,
-    })
+    render::error(e, buf).unwrap_or(EMPTY_503)
 }
 
 /// Test images (`test-hooks`, task 5.2): `/debug/...` goes to the hook routes after the same Host and
 /// Origin guard as every API route; everything else is the API.
 #[cfg(feature = "test-hooks")]
 impl Api {
-    fn answer_or_hook(
+    async fn answer_or_hook(
         &self,
         request: &ApiRequest<'_>,
         query: &str,
@@ -515,7 +587,7 @@ impl Api {
         content_type: &mut &'static str,
     ) -> Reply {
         if !crate::hooks::is_hook_path(request.path) {
-            return self.answer(request, buf);
+            return self.answer(request, buf).await;
         }
         let served = self
             .with_policy(|policy| check_host_origin(policy, request.host, request.origin))
@@ -524,6 +596,7 @@ impl Api {
                     request.method,
                     request.path,
                     query.as_bytes(),
+                    request.authorization,
                     request.body,
                     buf,
                 )

@@ -4,8 +4,9 @@
 //! `api::route::dispatch` and is a plain 404, spec "Hook route on a release image").
 //!
 //! Routes, all behind the API guard (Host, Origin; `http.rs` runs it first) and, on esp32 bench
-//! images, an installer session (pending task 5.6: until it exists the check fails closed, so a bench
-//! image answers 401 to every hook route; esp32s3 L2 images and the esp32 `emu` image have no such gate):
+//! images, a live installer session (`installer_gate`; sessions come from the login route of task
+//! 5.6, so until it lands a bench image answers no hook route; esp32s3 L2 images and the esp32 `emu`
+//! image have no such gate):
 //!
 //! | route | effect |
 //! |---|---|
@@ -34,6 +35,7 @@ use embassy_time::{Duration, Instant, Timer};
 use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
 use log::{info, warn};
 
+use crate::config_task::INSTALLER_AUTH;
 use crate::shared::{CORE1_ALIVE, CORE1_WAKE, control_stats};
 use crate::storage::Records;
 
@@ -225,14 +227,23 @@ pub fn is_hook_path(path: &[u8]) -> bool {
     path.starts_with(b"/debug/")
 }
 
-/// Bench images (classic ESP32, not the emulator's) need an installer session (design D13). The
-/// session store arrives with task 5.6, so until then this fails closed.
-fn installer_gate() -> Result<(), ApiError> {
-    if cfg!(all(feature = "esp32", not(feature = "emu-poll-rx"))) {
-        Err(ApiError::Unauthorized)
-    } else {
-        Ok(())
+/// Bench images (classic ESP32, not the emulator's) need a live installer session (design D13): the
+/// bearer token goes through `InstallerAuth::authorize`, the check every installer route uses. It
+/// fails closed: unclaimed unit or lost credentials 409, no or expired token 401, manager not yet
+/// installed 503. Sessions come from the login route (task 5.6), so until it lands a bench image
+/// answers no hook route. esp32s3 L2 images and the esp32 `emu` image (never on hardware) have no gate.
+fn installer_gate(authorization: Option<&[u8]>) -> Result<(), ApiError> {
+    if !cfg!(all(feature = "esp32", not(feature = "emu-poll-rx"))) {
+        return Ok(());
     }
+    let now_ms = Instant::now().as_millis();
+    INSTALLER_AUTH
+        .lock(|a| {
+            a.borrow_mut()
+                .as_mut()
+                .map(|auth| auth.authorize(authorization, now_ms).map(|_| ()))
+        })
+        .unwrap_or(Err(ApiError::Busy))
 }
 
 /// Fixed-size sink for `write!` into the caller's buffer.
@@ -316,6 +327,7 @@ pub fn serve(
     method: &[u8],
     path: &[u8],
     query: &[u8],
+    authorization: Option<&[u8]>,
     body: &[u8],
     buf: &mut [u8],
 ) -> Result<Served, ApiError> {
@@ -342,27 +354,27 @@ pub fn serve(
     if body.len() > MAX_BODY {
         return Err(ApiError::BodyTooLarge);
     }
-    installer_gate()?;
+    installer_gate(authorization)?;
     match path {
         b"/debug/stall" => {
             let ms = required(body, "ms", 0, STALL_MAX_MS)?;
             STALL_MS.store(ms, Relaxed);
             CORE1_WAKE.signal(());
             info!("hooks: control stall of {} ms requested", ms);
-            json(202, buf, |o| write!(o, "{{\"stall_ms\":{ms}}}"))
+            json(200, buf, |o| write!(o, "{{\"stall_ms\":{ms}}}"))
         }
         b"/debug/hang" => {
             HANG.store(true, Relaxed);
             CORE1_WAKE.signal(());
             warn!("hooks: control hang requested");
-            json(202, buf, |o| o.write_str("{\"hang\":true}"))
+            json(200, buf, |o| o.write_str("{\"hang\":true}"))
         }
         b"/debug/panic" => {
             if contains(body, b"\"control\"") {
                 PANIC_CONTROL.store(true, Relaxed);
                 CORE1_WAKE.signal(());
                 warn!("hooks: panic on the control turn requested");
-                json(202, buf, |o| o.write_str("{\"panic\":\"control\"}"))
+                json(200, buf, |o| o.write_str("{\"panic\":\"control\"}"))
             } else {
                 warn!("hooks: panic in the HTTP task requested");
                 panic!("test hook: panic in the HTTP task");
@@ -382,7 +394,7 @@ pub fn serve(
             DEADLINE_MODE.store(mode, Relaxed);
             CORE1_WAKE.signal(());
             info!("hooks: injected link deadline mode {}", mode);
-            json(202, buf, |o| write!(o, "{{\"deadline_mode\":{mode}}}"))
+            json(200, buf, |o| write!(o, "{{\"deadline_mode\":{mode}}}"))
         }
         b"/debug/flash-churn" => {
             let period = required(body, "period_ms", 0, CHURN_MAX_MS)?;
@@ -398,18 +410,18 @@ pub fn serve(
             // The `config` task is waiting on its own deadline; wake it to see this one.
             crate::config_task::CONFIG_WAKE.signal(());
             info!("hooks: flash churn period {} ms", period);
-            json(202, buf, |o| write!(o, "{{\"period_ms\":{period}}}"))
+            json(200, buf, |o| write!(o, "{{\"period_ms\":{period}}}"))
         }
         b"/debug/config-delay" => {
             let ms = required(body, "ms", 0, CONFIG_DELAY_MAX_MS)?;
             CONFIG_DELAY_MS.store(ms, Relaxed);
             info!("hooks: config snapshot delay {} ms", ms);
-            json(202, buf, |o| write!(o, "{{\"config_delay_ms\":{ms}}}"))
+            json(200, buf, |o| write!(o, "{{\"config_delay_ms\":{ms}}}"))
         }
         b"/debug/stats-reset" => {
             reset_figures();
             info!("hooks: worst-case figures reset");
-            json(202, buf, |o| o.write_str("{\"reset\":true}"))
+            json(200, buf, |o| o.write_str("{\"reset\":true}"))
         }
         b"/debug/stats" => json(200, buf, stats),
         b"/debug/log" => json(501, buf, |o| {

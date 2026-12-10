@@ -22,4 +22,5 @@ pub mod reset;
 pub mod route;
 pub mod session;
 pub mod state;
+pub mod ui;
 pub mod ws;

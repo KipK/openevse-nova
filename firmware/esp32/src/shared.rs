@@ -12,7 +12,7 @@ use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, AtomicU32};
 
 use api::installer::{Applier, Doorbell};
-use api::queue::{QueuedCommand, Slots};
+use api::queue::{QueuedCommand, Slots, Ticket};
 use api::state::Snapshot;
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use embassy_sync::channel::Channel;
@@ -27,8 +27,10 @@ pub static SLOTS: Slots = Slots::new();
 /// Queued user commands, 0 -> 1. A failed `try_send` drops the `Pending` (503 `busy`).
 pub static CMD: Channel<CS, QueuedCommand, 4> = Channel::new();
 
-/// One per reply slot, 1 -> 0: the command in that slot was run or dropped (latest wins).
-pub static REPLY_WAKE: [Signal<CS, ()>; api::queue::SLOTS] =
+/// One per reply slot, 1 -> 0: the command of this ticket was run or dropped, and the snapshot it
+/// produced is published (latest wins). The ticket tells the slot's current handler apart from an
+/// earlier one whose command core 1 dropped late (`command_path`, design D5).
+pub static REPLY_WAKE: [Signal<CS, Ticket>; api::queue::SLOTS] =
     [const { Signal::new() }; api::queue::SLOTS];
 
 /// The installer applier. Replaced at boot by the value built from the same `ConfigManager`

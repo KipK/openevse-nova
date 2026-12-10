@@ -17,7 +17,7 @@ source (`wifi::AP_MAX_CLIENTS`, `ap_dhcp::LEASES`).
 
 Not covered here, by design: the 2 s write bound, now one deadline per whole response (`http_socket.rs`): every
 answer of task 5.1 fits the 1 KB transmit buffer, so a reader that drips a window open cannot be told apart from
-a slow acknowledgement here; a zero-window reader needs a response larger than the socket buffers (task 5.3 on) or
+a slow acknowledgement here; a zero-window reader needs a response larger than the socket buffers (the command replies of task 5.3 are under 100 B too) or
 the stall hooks of task 5.2, and the real TCP stack of a phone (L3), the three WebSocket clients (the events route and the hub), and any route
 beyond `/api/v1/info` and `/api/v1/state` (those answer 404 until their tasks).
 
@@ -90,16 +90,33 @@ def _free_port() -> int:
 class Emu:
     """esp-emu running `flash` with `hostfwd` from a free host port to the guest's port 80."""
 
-    def __init__(self, chip: str, flash: Path, log: Path, *, ap_password: str | None = None, timeout_s: int = 240):
+    def __init__(self, chip: str, flash: Path, log: Path, *, ap_password: str | None = None, timeout_s: int = 240,
+                 control: bool = False):
         self.port = _free_port()
+        # `--control-tcp`: flash reads of the running machine (`read_region`).
+        self.control_port = _free_port() if control else None
         self.log = log
         net = f"user,net=10.0.2.0/24,hostfwd=tcp:127.0.0.1:{self.port}-:80"
         cmd = ["esp-emu", "--chip", chip, "--firmware", str(flash), "--net", net, "--timeout", f"{timeout_s}s"]
         if ap_password is not None:
             cmd += ["--wifi-fw-ap-password", ap_password]
+        if self.control_port is not None:
+            cmd += ["--control-tcp", f"127.0.0.1:{self.control_port}"]
         self._out = log.open("wb")
         self.proc = subprocess.Popen(cmd, stdout=self._out, stderr=subprocess.STDOUT,
                                      env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
+
+    def read_region(self, offset: int, length: int, out: Path) -> bytes:
+        """The flash bytes the running firmware sees (esp-emu `read-region` over `--control-tcp`)."""
+        assert self.control_port is not None, "started without control=True"
+        with socket.create_connection(("127.0.0.1", self.control_port), timeout=30) as s:
+            s.sendall(f"read-region {offset:#x} {length:#x} {out}\n".encode())
+            s.shutdown(socket.SHUT_WR)
+            reply = b""
+            while chunk := s.recv(256):
+                reply += chunk
+        assert reply.strip() == b"ok", f"read-region answered {reply!r}"
+        return out.read_bytes()
 
     def stop(self) -> str:
         self.proc.kill()
@@ -207,8 +224,8 @@ def test_scenario_info_and_state_answer_on_the_station_address(station_unit):
 
 
 def test_scenario_routes_not_built_yet_answer_404(station_unit):
-    """Task 5.1 builds the two read routes; every other known route answers 404 `not_found` until its task
-    (5.3, 5.5 to 5.7). An unknown path is 404 and a known path with a wrong method 405, as in `api::route`."""
+    """Task 5.1 builds the two read routes and 5.3 the commands; every other known route answers 404 `not_found`
+    until its task (5.5 to 5.7). An unknown path is 404 and a known path with a wrong method 405, as in `api::route`."""
     port = station_unit.port
     status, _, doc = http_request(port, "GET", "/api/v1/installer/limits")
     assert (status, doc["error"]["code"]) == (404, "not_found")
@@ -263,7 +280,7 @@ def test_scenario_foreign_host_is_refused(station_unit):
 
 def test_scenario_oversized_body_is_refused(station_unit):
     """A 2000-byte body gets 413 `body_too_large`; one byte over the limit too; exactly 1024 bytes passes the
-    size check (the route is not built yet, so it answers 404, not 413); the refusal comes after 403, 404 and 405
+    size check (the pause is applied, 200); the refusal comes after 403, 404 and 405
     (design D4 precedence); the connection stays usable afterwards."""
     port = station_unit.port
     json_ct = {"Content-Type": "application/json"}

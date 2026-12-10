@@ -14,7 +14,7 @@
 use core::sync::atomic::Ordering;
 
 use api::installer::apply_to_charger;
-use api::queue::SLOTS as SLOT_COUNT;
+use api::queue::{SLOTS as SLOT_COUNT, Ticket};
 use api::state::{PUBLISH_PERIOD_MS, Snapshot};
 use config::ConfigManager;
 use embassy_futures::select::{Either3, select3};
@@ -145,7 +145,7 @@ impl Turn {
     /// Step 3: run the queued commands, then publish before waking any handler, so no client sees
     /// an answer before the configuration task can see the state it produced (design D5 restart).
     async fn commands(&mut self) {
-        let mut woken = [false; SLOT_COUNT];
+        let mut woken: [Option<Ticket>; SLOT_COUNT] = [None; SLOT_COUNT];
         while let Ok(queued) = CMD.try_receive() {
             let now = now_ms();
             let charger = &mut *self.charger;
@@ -154,18 +154,21 @@ impl Turn {
             SLOTS.run(&queued, now, |c| charger.command(now, c));
             #[cfg(feature = "test-hooks")]
             note_us(&crate::shared::control_stats::WORST_SLOTS_RUN_US, started);
-            // Run, expired or refused under the latch: the handler re-checks `is_done` either way.
+            // Run, expired or refused under the latch: the handler takes `finish()` either way. A
+            // slot's later ticket is the newer request (FIFO), so the last one seen is the one woken.
             if let Some(w) = woken.get_mut(queued.ticket.slot()) {
-                *w = true;
+                *w = Some(queued.ticket);
             }
             self.transmit().await;
         }
-        if !woken.contains(&true) {
+        if woken.iter().all(Option::is_none) {
             return;
         }
         self.publish(now_ms());
-        for (signal, _) in REPLY_WAKE.iter().zip(woken).filter(|(_, w)| *w) {
-            signal.signal(());
+        for (signal, ticket) in REPLY_WAKE.iter().zip(woken) {
+            if let Some(ticket) = ticket {
+                signal.signal(ticket);
+            }
         }
     }
 
@@ -219,9 +222,9 @@ async fn hook_step() {
     match crate::hooks::control_request() {
         None => {}
         Some(Control::Stall(ms)) => {
-            warn!("control: test hook, stalling {} ms", ms);
+            warn!("control: stalling {} ms (test hook)", ms);
             until(now_ms().saturating_add(ms)).await;
-            info!("control: test hook, stall over");
+            info!("control: stall over");
         }
         Some(Control::Hang) => {
             warn!("control: test hook, hanging");

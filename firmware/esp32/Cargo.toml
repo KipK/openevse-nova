@@ -109,6 +109,12 @@ edge-dhcp = { version = "=0.8.1", default-features = false, features = ["io", "l
 # no_std, no alloc): design D8.
 nvs-map = { path = "../../crates/nvs-map" }
 
+# Task 5.9: `build.rs` gzips the files of `ui/` into the image. Build host only, so it adds nothing
+# to the firmware. flate2 (MIT OR Apache-2.0, maintained) with its pure-Rust miniz_oxide backend:
+# no C compiler, deterministic output.
+[build-dependencies]
+flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
+
 [profile.dev]
 opt-level = "s"
 
