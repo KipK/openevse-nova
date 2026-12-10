@@ -211,8 +211,11 @@ NEXT_S = [25, 55, 115, 235, 295]
 
 
 def _unreachable(image, chip, workdir, queries: int) -> None:
+    # `--exit-on` is a plain substring, so drop the last digit: the firmware prints whole seconds and a query
+    # sent 1 ms late reads 234 for 235, which an exact trigger never matches (the run then timed out).
+    # No earlier line of the schedule shares these prefixes (`2`, `5`, `11`, `23`, `29` in that order).
     text, requests, _ = _run(image, chip, workdir, f"silent{queries}", ["silent"], timeout_s=40 + 120 * queries,
-                             exit_on=f"no reply, next query in {NEXT_S[queries - 1]} s")
+                             exit_on=f"no reply, next query in {str(NEXT_S[queries - 1])[:-1]}")
     sent = _all_ms(text, "sntp: query sent to 10.0.2.1")
     assert len(sent) == queries, _sntp_lines(text)
     gaps = [(b - a) / 1000 for a, b in zip(sent, sent[1:])]
