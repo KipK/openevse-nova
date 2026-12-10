@@ -39,6 +39,7 @@ mod stack;
 mod storage;
 mod wifi;
 
+use alloc::boxed::Box;
 use core::sync::atomic::Ordering;
 
 use embassy_executor::Spawner;
@@ -52,7 +53,7 @@ use esp_hal::{
 };
 use esp_radio::wifi::{ControllerConfig, Interface, WifiController};
 use log::{LevelFilter, info, warn};
-use static_cell::{ConstStaticCell, StaticCell};
+use static_cell::StaticCell;
 
 /// `<crate version>+<git hash>` and the build time (build.rs, task 1.5).
 const NOVA_VERSION: &str = env!("NOVA_VERSION");
@@ -80,29 +81,33 @@ pub extern "Rust" fn custom_halt() -> ! {
     esp_hal::system::software_reset()
 }
 
-/// Core 1 stack (design D14: 8 KB static, high-water <= 50 %). High-water is logged every 10 s.
+/// Core 1 stack (design D14: 8 KB, high-water <= 50 %), taken from the heap when the dual layout
+/// starts core 1 (task 5.12), so the single layout does not hold it in `.bss`. High-water is logged
+/// every 10 s.
 const CORE1_STACK_BYTES: usize = 8192;
-static CORE1_STACK: ConstStaticCell<Stack<CORE1_STACK_BYTES>> = ConstStaticCell::new(Stack::new());
 static CONTROL_EXECUTOR: StaticCell<esp_rtos::embassy::Executor> = StaticCell::new();
 static RAPI_RX_PIPE: StaticCell<rapi_link::RxPipe> = StaticCell::new();
 
 /// Hold core 0 back until core 1 has mapped GPIO1 to UART1 (design D9), at most `RAPI_UART_WAIT_MS`:
-/// a core 1 that never gets there must not keep the unit off the network for ever.
-async fn wait_for_rapi_uart() {
+/// a core 1 that never gets there must not keep the unit off the network for ever. Returns whether
+/// the control turn got there.
+async fn wait_for_rapi_uart() -> bool {
     const RAPI_UART_WAIT_MS: u64 = 1000;
     const STEP_MS: u64 = 5;
     for _ in 0..RAPI_UART_WAIT_MS / STEP_MS {
         if rapi_link::UART_READY.load(Ordering::Acquire) {
-            return;
+            return true;
         }
         embassy_time::Timer::after(embassy_time::Duration::from_millis(STEP_MS)).await;
     }
-    if !rapi_link::UART_READY.load(Ordering::Acquire) {
+    let ready = rapi_link::UART_READY.load(Ordering::Acquire);
+    if !ready {
         warn!(
             "rapi: UART not ready after {} ms, starting the radio anyway",
             RAPI_UART_WAIT_MS
         );
     }
+    ready
 }
 
 /// The control turn (design D4): the `uart_rx` and `control` tasks on an executor of their own, on
@@ -212,21 +217,32 @@ async fn main(spawner: Spawner) -> ! {
     };
     match layout {
         cores::Layout::Dual => {
-            let core1_stack = CORE1_STACK.take();
+            // Leaked: core 1 runs on it for the life of the firmware. Written in place as an
+            // uninitialised `Stack` (a `MaybeUninit` byte array), so no 8 KB value passes through
+            // this stack.
+            let core1_stack: &'static mut Stack<CORE1_STACK_BYTES> =
+                Box::leak(Box::write(Box::new_uninit(), Stack::new()));
             stack::paint_core1((&raw mut *core1_stack).cast::<u8>(), CORE1_STACK_BYTES);
             esp_rtos::start_second_core(cpu_ctrl, intr1, core1_stack, move || {
                 run_control(rapi_uart(), charger)
             });
         }
         cores::Layout::Single => {
-            heap::donate(CORE1_STACK.take());
             cores::start_control_thread(move || run_control(rapi_uart(), charger))
         }
     }
     heap::log("control-started");
     spawner.spawn(config_task::config_task(map).expect("config task"));
     spawner.spawn(restart::restart_task().expect("restart task"));
-    wait_for_rapi_uart().await;
+    let control_running = wait_for_rapi_uart().await;
+    // The ROM's RAM is dead once the control turn runs (task 5.12); classic chip only.
+    #[cfg(feature = "esp32")]
+    {
+        heap::reclaim_rom_ram(layout, control_running);
+        heap::log("rom-reclaimed");
+    }
+    #[cfg(not(feature = "esp32"))]
+    let _ = control_running;
 
     // The TRNG source is kept for the life of the firmware; draws wait for the radio (task 4.5,
     // design D13): the network seed and the SNTP nonce below, the session tokens and PIN salts later.

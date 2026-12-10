@@ -23,6 +23,13 @@ fn bounds() -> (usize, usize) {
     (limit, top)
 }
 
+/// Top of the main stack, i.e. the end of the linker's `dram_seg`: every static of this image in
+/// that segment lies below it.
+#[cfg(feature = "esp32")]
+pub fn main_top() -> usize {
+    bounds().1
+}
+
 /// Paint the unused part of the stack. Call once, early in `main`.
 ///
 /// Never inlined: `marker` must sit in this function's own frame, below every byte of the
