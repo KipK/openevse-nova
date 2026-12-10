@@ -25,7 +25,9 @@
 //! - capacity above the target always corrected, below it never chased (D3);
 //! - a stale target never raises the current: no below-target `$SC`, no `$FE`, and any
 //!   `$SC` it causes is capped at the 6 A comms-loss value; a capacity above that cap is
-//!   lowered to it, not only a capacity above the target;
+//!   lowered to it, not only a capacity above the target. Synced without any
+//!   current-generation target for the target TTL, the same correction applies against
+//!   the comms-loss value (no `$FS`, `$FE`, `$SB` or pulse);
 //! - no `$FS`/`$FE` while the controller reports a fault state or is disabled (0xFF), nor
 //!   as the re-send after a POST-failure `$AB`; no `$FS` on a state reading older than
 //!   `status_ms + reply_timeout_ms` (a `$GS` is read first).
@@ -321,7 +323,7 @@ impl Link {
             Phase::Down => consider(self.next_probe_ms),
             Phase::Synced => {
                 // A rate-limited correction becomes due.
-                let correction = self.current_target().and_then(|k| self.reconcile(k));
+                let correction = self.control_target().and_then(|k| self.reconcile(k));
                 if let Some(a) = correction.filter(|a| a.ready_at_ms > self.now_ms) {
                     consider(a.ready_at_ms);
                 }
@@ -539,6 +541,20 @@ impl Link {
         }
     }
 
+    /// The target the link reconciles the controller with: the current-generation target,
+    /// or, once synced without one for the target TTL (counted from the sync, so a core
+    /// that answers the sync in time triggers nothing), the comms-loss value. That
+    /// synthetic target is a held 6 A run: decreases only (an increase needs a fresh
+    /// target), never `$FS`, `$FE`, `$SB` or a pulse, which all check the core's own
+    /// target; a real target takes over at once.
+    fn control_target(&self) -> Option<TargetKind> {
+        match self.current_target() {
+            Some(kind) => Some(kind),
+            None if self.phase == Phase::Synced && !self.target_fresh() => Some(COMMS_LOSS),
+            None => None,
+        }
+    }
+
     fn target_fresh(&self) -> bool {
         self.now_ms.saturating_sub(self.target_ref_ms) < u64::from(self.cfg.target_ttl_ms)
     }
@@ -612,7 +628,7 @@ impl Link {
     }
 
     fn pick_synced(&self) -> Option<Op> {
-        let target = self.current_target();
+        let target = self.control_target();
         if let Some(op) = target.and_then(|k| self.control_op(k, true)) {
             return Some(op);
         }

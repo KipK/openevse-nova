@@ -959,6 +959,110 @@ fn fresh_target_at_the_controller_capacity_sends_no_correction() {
     assert_eq!(h.ctl.capacity_a, 32);
 }
 
+/// Design D7, comms-loss correction without a target: the TTL counts from the sync, so a
+/// core that sends its first target within 10 s triggers nothing.
+#[test]
+fn scenario_first_target_within_the_ttl_after_sync() {
+    let mut h = Harness::started(FakeController::charging_v9(), None);
+    let synced_at = h.synced_at_ms.expect("synced");
+    h.advance(synced_at + 9000 - h.now);
+    h.core = Some(RUN_16);
+    h.advance(5000);
+    assert_eq!(count(&h, 0, "SC 6 V"), 0, "{:?}", h.bodies());
+    assert_eq!(count(&h, 0, "SC 16 V"), 1);
+    assert!(!h.has_event(LinkEvent::TargetStale));
+    assert_eq!(h.ctl.capacity_a, 16);
+}
+
+/// A short link cut with a healthy core: the target of the new generation arrives with
+/// the sync, so the current never dips to 6 A.
+#[test]
+fn scenario_short_link_cut_with_a_healthy_core() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    let from = h.sent.len();
+    h.ctl.mute = true;
+    h.advance_until(10_000, |h| h.link.health() == Health::Down);
+    h.ctl.mute = false;
+    h.advance_until(10_000, |h| h.link.health() == Health::Up);
+    h.advance(15_000);
+    assert_eq!(count(&h, from, "SC 6 V"), 0, "{:?}", h.bodies_from(from));
+    assert!(!h.has_event(LinkEvent::TargetStale));
+    assert_eq!(h.ctl.capacity_a, 16);
+}
+
+/// The core stalls during a link cut: after the resync no target of the new generation
+/// ever arrives. At sync + 10 s the link lowers the controller to the comms-loss value
+/// itself, never pulses and never releases a boot lock.
+#[test]
+fn scenario_resync_with_a_stalled_core() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    h.core = None;
+    h.ctl.mute = true;
+    h.advance_until(10_000, |h| h.link.health() == Health::Down);
+    h.ctl.mute = false;
+    h.advance_until(10_000, |h| h.link.health() == Health::Up);
+    let synced_at = h.synced_at_ms.expect("synced");
+    let from = h.sent.len();
+    assert_eq!(h.ctl.capacity_a, 16);
+    h.advance(synced_at + 9900 - h.now);
+    assert_eq!(count(&h, from, "SC 6 V"), 0, "{:?}", h.bodies_from(from));
+    h.advance(1000);
+    let stale = h.events.iter().rfind(|e| e.event == LinkEvent::TargetStale);
+    assert_eq!(stale.map(|e| e.at_ms), Some(synced_at + 10_000));
+    let sc = h.sent[from..]
+        .iter()
+        .find(|s| s.body.starts_with("SC"))
+        .unwrap();
+    assert_eq!((sc.body.as_str(), sc.at_ms), ("SC 6 V", synced_at + 10_000));
+    assert_eq!(h.ctl.hb_trigger, 0, "before the controller's own fallback");
+    assert_eq!(h.ctl.capacity_a, 6);
+    h.advance(60_000);
+    let bodies = h.bodies_from(from);
+    assert!(pulse_times(&h, from).is_empty(), "{bodies:?}");
+    assert!(
+        bodies.iter().all(|b| !matches!(*b, "SB" | "FS" | "FE")),
+        "{bodies:?}"
+    );
+    assert_eq!(count(&h, from, "SC 6 V"), 1, "no resend loop: {bodies:?}");
+    assert_eq!(h.ctl.hb_trigger, 2, "the fallback stays the backstop");
+}
+
+/// Nova starts with a stalled core while the controller is boot-locked at its 32 A EEPROM
+/// value: `$SC 6 V` at sync + 10 s and the lock kept; then a real target takes over in the
+/// usual order, `$SC <target> V` first and `$SB` last.
+#[test]
+fn scenario_real_target_after_the_comms_loss_correction() {
+    let mut ctl = FakeController::idle_v9();
+    ctl.boot_locked = true;
+    ctl.state = 0x00;
+    let mut h = Harness::started(ctl, None);
+    let synced_at = h.synced_at_ms.expect("synced");
+    h.advance(synced_at + 10_500 - h.now);
+    assert!(h.has_event(LinkEvent::TargetStale));
+    assert_eq!(count(&h, 0, "SC 6 V"), 1, "{:?}", h.bodies());
+    assert_eq!(h.ctl.capacity_a, 6);
+    assert!(pulse_times(&h, 0).is_empty());
+    assert_eq!(count(&h, 0, "SB"), 0);
+    assert!(h.ctl.boot_locked, "lock kept without a real target");
+    let from = h.sent.len();
+    h.core = Some(RUN_16);
+    h.advance(3000);
+    let sc = index_of(&h, from, "SC 16 V").expect("target applied");
+    let sb = index_of(&h, from, "SB").expect("lock released");
+    assert!(sc < sb, "{:?}", h.bodies_from(from));
+    assert!(
+        h.sent[sb + 1..]
+            .iter()
+            .all(|s| !s.body.starts_with("SC") && !matches!(s.body.as_str(), "FS" | "FE")),
+        "$SB last: {:?}",
+        h.bodies_from(from)
+    );
+    assert!(!h.ctl.boot_locked);
+    assert_eq!(h.ctl.capacity_a, 16);
+}
+
 #[test]
 fn scenario_link_down() {
     let (mut h, _) = down_harness();

@@ -237,6 +237,25 @@ When no target of the current generation was received within the last 10000 ms, 
 - **WHEN** the 32 A target is stale, the controller is at 6 A, and it reboots without evidence (`$AB` lost, voltmeter build, boot lock disabled, state B) back to its 32 A EEPROM value, reported by `$AT`
 - **THEN** `$SC 6 V` is sent within 1000 ms of that `$AT`, before the controller's own fallback
 
+### Requirement: Synced without a target means the comms-loss value
+When the link is synced and no current-generation target was accepted within 10000 ms after the sync, Nova SHALL report "target stale" and correct an observed capacity above 6 A with `$SC 6 V` (same rate limit), and SHALL NOT send `$FS`, `$FE`, `$SB` or a pulse for it. A current-generation target SHALL take over at once.
+
+#### Scenario: First target within the TTL after sync
+- **WHEN** the controller charges at 32 A, the link syncs, and the core sends its first target, 16 A, 9 s after the sync
+- **THEN** no `$SC 6 V` is sent, no "target stale" warning is reported, and `$SC 16 V` follows the target
+
+#### Scenario: Short link cut with a healthy core
+- **WHEN** the target is 16 A, the link goes down and resyncs, and the core keeps refreshing its target
+- **THEN** the target of the new generation arrives with the sync and no `$SC 6 V` is sent
+
+#### Scenario: Resync with a stalled core
+- **WHEN** the core stops at the start of a link cut while the controller charges at 16 A, and no target of the new generation arrives after the resync
+- **THEN** a "target stale" warning and `$SC 6 V` come at sync + 10 s, before the controller's own fallback, once; no `$SY` pulse, `$FS`, `$FE` or `$SB` is sent
+
+#### Scenario: Real target after the comms-loss correction
+- **WHEN** Nova starts with no target while the controller is boot-locked at its 32 A EEPROM value, `$SC 6 V` was sent at sync + 10 s, and the core then sends "run at 16 A" allowed to release the lock
+- **THEN** the lock is kept until then, and the usual order follows: `$SC 16 V` first and `$SB` last
+
 #### Scenario: Stale target after the heartbeat fallback
 - **WHEN** the target is 16 A, the core stops refreshing it at 5 s, the controller falls back to 6 A, and at 65 s `$AT` reports state 0x02 then 0x03 with capacity 6 A
 - **THEN** no `$SC 16 V` and no `$FE` are sent and the controller stays at 6 A
@@ -319,7 +338,7 @@ The link SHALL offer no operation that emits persistent `$SC <n>`, `$SC <n> M`, 
 - **THEN** no emitted frame body starts with `SC` and ends with `M`, and no `SC <n>` frame without `V` is emitted
 
 ### Requirement: Link output invariants
-For any sequence of inputs, every `$SC <n> V` SHALL have n ≤ the target current in force when sent; no `$FE` or `$SB` SHALL be sent while the target is pause, absent or of another generation; no `$FS` SHALL be sent from a target of another generation (except the immediate re-send of the target in force after `$AB`); every `$SY a b` SHALL have a = configured interval and b = 6.
+For any sequence of inputs, every `$SC <n> V` SHALL have n ≤ the target current in force when sent or n = 6; no `$FE` or `$SB` SHALL be sent while the target is pause, absent or of another generation; no `$FS` SHALL be sent from a target of another generation (except the immediate re-send of the target in force after `$AB`); every `$SY a b` SHALL have a = configured interval and b = 6.
 
 #### Scenario: Random operation sequences
 - **WHEN** random byte streams, ticks, targets, generations and feature requests are applied

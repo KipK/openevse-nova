@@ -458,13 +458,30 @@ enum Raise {
     UnseenReboot { after_ms: u64 },
 }
 
+impl Raise {
+    fn after_ms(&self) -> u64 {
+        match *self {
+            Raise::Own { after_ms, .. } | Raise::UnseenReboot { after_ms } => after_ms,
+        }
+    }
+}
+
 fn raise() -> impl Strategy<Value = Raise> {
+    // Bursts closer than the 1000 ms rate limit, and raises far apart (heartbeat expiries
+    // in between).
+    let gap = || prop_oneof![0u64..3000, 3000u64..45_000];
     prop_oneof![
-        3 => (0u64..45_000, 6u8..=32)
+        3 => (gap(), 6u8..=32)
             .prop_map(|(after_ms, capacity_a)| Raise::Own { after_ms, capacity_a }),
-        1 => (0u64..45_000).prop_map(|after_ms| Raise::UnseenReboot { after_ms }),
+        1 => gap().prop_map(|after_ms| Raise::UnseenReboot { after_ms }),
     ]
 }
+
+/// Time a raise may wait for the rate limit of the previous correction (the fake answers
+/// at once).
+const RESEND_MIN_INTERVAL_MS: u64 = 1000;
+/// Bound of the spec "Undetected controller reboot with a stale target" check per raise.
+const CORRECTED_WITHIN_MS: u64 = 3000;
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
@@ -472,10 +489,11 @@ proptest! {
     /// Safety review of `m1-rapi-link-and-constraints` (2026-12-10), spec "A stale target
     /// never raises the current": whatever the controller does by itself while the target
     /// is stale, the link brings it back to the 6 A comms-loss value within the rate limit
-    /// plus one round trip, and sends at most one `$SC` per raise (no resend loop). The
-    /// reboots leave no evidence (voltmeter build, boot lock off, EV in state B), so the
-    /// generation never changes; the fake's heartbeat falls back once only, so later raises
-    /// are corrected by the link alone.
+    /// plus one round trip, checked 3000 ms after each raise, and sends at most one `$SC`
+    /// per raise (no resend loop). The reboots leave no evidence (voltmeter build, boot lock
+    /// off, EV in state B), so the generation never changes; the fake's heartbeat lowers
+    /// the current only at its interval expiries, so a check right after a raise is the
+    /// link's work.
     #[test]
     fn stale_target_brings_any_raise_back_to_the_comms_loss_value(
         target_a in 6u8..=32,
@@ -499,21 +517,45 @@ proptest! {
         prop_assert!(h.has_event(LinkEvent::TargetStale));
         prop_assert!(h.ctl.capacity_a <= 6, "stale target left {} A", h.ctl.capacity_a);
         let from = h.sent.len();
+        // Every raise, and its check `CORRECTED_WITHIN_MS` later (a raise first at equal
+        // times).
+        let mut schedule: Vec<(u64, Option<&Raise>)> = Vec::new();
+        let mut at = h.now;
         for r in &raises {
-            match *r {
-                Raise::Own { after_ms, capacity_a } => {
-                    h.advance(after_ms.max(1));
-                    h.ctl.capacity_a = capacity_a;
+            at += r.after_ms().max(1);
+            schedule.push((at, Some(r)));
+            schedule.push((at + CORRECTED_WITHIN_MS, None));
+        }
+        schedule.sort_by_key(|(t, r)| (*t, r.is_none()));
+        let mut last_raise_ms = h.now;
+        for (t, r) in schedule {
+            if t > h.now {
+                h.advance(t - h.now);
+            }
+            match r {
+                Some(Raise::Own { capacity_a, .. }) => {
+                    h.ctl.capacity_a = *capacity_a;
                     h.inject(&line(&format!("AT 02 02 {capacity_a} 0000")));
+                    last_raise_ms = t;
                 }
-                Raise::UnseenReboot { after_ms } => {
-                    h.advance(after_ms.max(1));
+                Some(Raise::UnseenReboot { .. }) => {
                     let boot = h.ctl.boot(h.now, false);
                     h.inject(&without_boot_notice(&boot));
+                    last_raise_ms = t;
                 }
+                // A newer raise within the rate limit is checked by its own deadline.
+                None if t - last_raise_ms >= RESEND_MIN_INTERVAL_MS => {
+                    prop_assert!(
+                        h.ctl.capacity_a <= 6,
+                        "{} A at {} ms: {:?}",
+                        h.ctl.capacity_a,
+                        t,
+                        raises
+                    );
+                }
+                None => {}
             }
         }
-        h.advance(1000 + 2000);
         prop_assert_eq!(h.link.snapshot().sync_generation, generation);
         prop_assert_eq!(h.link.health(), Health::Up);
         prop_assert!(h.ctl.capacity_a <= 6, "left at {} A: {:?}", h.ctl.capacity_a, raises);
