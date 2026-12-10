@@ -109,10 +109,23 @@ def _ap_ms(text: str) -> int:
     raise AssertionError("the access point never came up:\n" + "\n".join(m for _, m in _lines(text) if "wifi" in m))
 
 
+# esp-emu's own output: its banner and its `[LEVEL  module] ...` host log lines. Everything else on the
+# console is the chip's: ROM and bootloader prints, the firmware's log, panic output, raw prints.
+EMU_HOST_LINE = re.compile(r"^\[(TRACE|DEBUG|INFO|WARN|ERROR)\s+[\w:]+\] ")
+EMU_BANNER = re.compile(r"[\u2500-\u257f]")
+
+
+def _console(text: str) -> str:
+    """Every console line that is not esp-emu's own, whatever its format."""
+    return "\n".join(line for line in text.splitlines()
+                     if not EMU_HOST_LINE.match(line) and not EMU_BANNER.search(line))
+
+
 def _assert_no_secret(text: str, *secrets: str) -> None:
-    """None of `secrets` in any line the firmware logged (esp-emu's own lines are not the firmware's console)."""
-    console = "\n".join(msg for _, msg in _lines(text))
-    assert console, "no firmware line in the log"
+    """None of `secrets` anywhere on the chip's console: firmware log lines, bootloader and ROM prints, panic
+    output and raw prints included (not only the INFO/WARN/ERROR-formatted lines)."""
+    console = _console(text)
+    assert _lines(console), "no firmware line in the log"
     for secret in secrets:
         assert secret not in console, "a password is in the console log"
 

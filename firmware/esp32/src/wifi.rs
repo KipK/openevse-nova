@@ -5,9 +5,11 @@
 //! and performs its `Action`s.
 //!
 //! Credentials: the station's SSID and passphrase come from the stored `system` record, the
-//! access-point password from `ConfigManager::ap_password_for_next_start()` (the `provisioning`
-//! record, else the default `openevse`), both read once when the task starts, so a password
-//! staged later applies at the next restart (spec `network`). No credential is a build-time
+//! access-point password from `ConfigManager::ap_password_in_force()` (the `provisioning` record
+//! as loaded at boot, else the default `openevse`), both read once when the task starts. That
+//! accessor is a snapshot taken at `ConfigManager::load`, the same one behind the warning
+//! `ap_password_default`, so the AP and the warning cannot disagree, and a password staged later
+//! applies at the next restart (spec `network`). No credential is a build-time
 //! secret. Secrets are never logged: this file formats no configuration value, only the
 //! hostname (the broadcast SSID of the access point), counts and error kinds, and
 //! esp-radio's own `Password`/`Secret` `Debug` impls print a fixed redaction anyway. L2 checks
@@ -22,6 +24,13 @@
 //! are not seen. A missed join only lets the next retry come at the backoff instead of 60 s; a missed
 //! leave keeps the slow retry until the next join/leave. Bounded, availability only; the
 //! channel-move effect itself is L3 (task 9.2).
+//!
+//! Event subscriber slots: esp-radio's event channel has `ESP_RADIO_CONFIG_EVENT_CHANNEL_SUBSCRIBERS`
+//! slots (raised from 2 to 4 in `.cargo/esp-config.toml`). `connect_async`, `disconnect_async` and
+//! `wait_for_*` take a slot for their duration with `.expect`, so a slot taken for good by another
+//! task (the DHCP watcher of 4.2, the HTTP server of 5.1) could make this task panic. This task
+//! holds one slot at a time (the `wait` subscription never overlaps a connect attempt), so 3 are
+//! left for other tasks that keep a subscription open; raise the setting again beyond that.
 //!
 //! Not here: the AP's network stack and DHCP server (task 5.1 with the HTTP server that needs
 //! them), the station's DHCP hostname and option 15 (4.2), mDNS (4.3), SNTP (4.4).
@@ -47,6 +56,10 @@ const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(20);
 const RADIO_RETRY: Duration = Duration::from_secs(5);
 /// "channel 6 unless the station dictates" (design D10); the driver follows the station's channel.
 const AP_CHANNEL: u8 = 6;
+/// At most this many AP clients: setup is one phone, and a bystander who knows the default
+/// password cannot take every slot or grow the driver's per-client heap without bound. It matches
+/// the 4 leases of the AP's DHCP server (task 5.1).
+const AP_MAX_CLIENTS: u16 = 4;
 
 fn now_ms() -> u64 {
     Instant::now().as_millis()
@@ -68,7 +81,7 @@ impl Credentials {
         let (system, ap_psk, ap_password_is_default) = with_config(|c| {
             (
                 c.system().clone(),
-                c.ap_password_for_next_start(),
+                c.ap_password_in_force(),
                 c.ap_password_default_in_force(),
             )
         })
@@ -100,6 +113,7 @@ impl Credentials {
             AccessPointConfig::default()
                 .with_ssid(self.ap_ssid)
                 .with_channel(AP_CHANNEL)
+                .with_max_connections(AP_MAX_CLIENTS)
                 .with_authentication(AuthenticationMethodConfig::Wpa2Personal(password)),
         )
     }
