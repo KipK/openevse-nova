@@ -9,15 +9,11 @@ simulator, since only the console log is checked. Switched on by `NOVA_L2_CONFIG
 import os
 import re
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
-REPO = Path(__file__).resolve().parents[2]
-PARTITIONS = REPO / "partitions" / "min_spiffs.csv"
-# A bench value, never a real PIN.
-TEST_PIN = "482913"
+from nvs_support import boot as _boot, copy_with_nvs, nova_nvs_image
 
 pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_CONFIG") != "1", reason="NOVA_L2_CONFIG not set")
 
@@ -53,37 +49,9 @@ def workdir() -> Path:
     return base
 
 
-def _nvs_offset() -> int:
-    for line in PARTITIONS.read_text().splitlines():
-        cols = [c.strip() for c in line.split(",")]
-        if cols and cols[0] == "nvs":
-            return int(cols[3], 0)
-    raise AssertionError(f"no nvs row in {PARTITIONS}")
-
-
 def _flash_with(image: Path, workdir: Path, name: str, args: list[str]) -> Path:
     """A copy of the merged image with a `nova-nvs provision <args>` image at the nvs offset."""
-    nvs = workdir / f"{name}.nvs"
-    subprocess.run(
-        ["cargo", "run", "-q", "-p", "nova-nvs", "--", "provision", "--out", str(nvs),
-         "--partition-table", str(PARTITIONS), *args, "--secrets", "-"],
-        cwd=REPO, input=f"installer_pin={TEST_PIN}\n".encode(), check=True, timeout=600)
-    flash = workdir / f"{name}.merged.bin"
-    shutil.copyfile(image, flash)
-    data = nvs.read_bytes()
-    with flash.open("r+b") as f:
-        f.seek(_nvs_offset())
-        f.write(data)
-    return flash
-
-
-def _boot(chip: str, flash: Path, log: Path, *extra: str) -> str:
-    """One esp-emu run of `flash`; returns the console text."""
-    cmd = ["esp-emu", "--chip", chip, "--firmware", str(flash), "--net", "user,net=10.0.2.0/24", *extra]
-    with log.open("wb") as out:
-        subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT, timeout=180,
-                       env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
-    return log.read_text(errors="replace")
+    return copy_with_nvs(image, workdir, name, nova_nvs_image(workdir, name, args))
 
 
 def test_scenario_commissioned_unit_boots_off_and_claimed(image, chip, workdir):
