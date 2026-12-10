@@ -1787,7 +1787,7 @@ components:
       enum: [unclaimed, claimed, recovery_required]
     StateWarning:
       type: string
-      enum: [installer_config_unreadable, installer_config_not_saved, user_settings_lost, settings_not_saved, system_config_unreadable, extra_host_names_dropped, clock_jump, reset_stalled]
+      enum: [installer_config_unreadable, installer_config_not_saved, user_settings_lost, settings_not_saved, system_config_unreadable, extra_host_names_dropped, clock_jump, reset_stalled, ap_password_default]
       description: |
         Active warning, present while its condition holds.
         - `installer_config_unreadable`: the installer record is unreadable; the
@@ -1802,6 +1802,8 @@ components:
         - `clock_jump`: a wall-clock step of more than 60 s happened since Nova started.
         - `reset_stalled`: a factory reset step failed three times in a row and is still being
           retried every second.
+        - `ap_password_default`: the provisioning access point uses the default password
+          `openevse` (none stored, or the stored one is unreadable; a factory reset restores it).
     TemporaryLimit:
       type: object
       additionalProperties: false
