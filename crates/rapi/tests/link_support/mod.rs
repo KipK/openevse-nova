@@ -368,9 +368,11 @@ impl FakeController {
     /// as `$AN 0` (short) or `$AN 1` (long). Enabled: a short press toggles sleep locally
     /// and is reported by `$AT`; a long press opens the menu (not modelled, nothing sent).
     /// Boot-locked, `setup()` only loops on `ProcessInputs()` (v9 `main.cpp` l.2507) and
-    /// `Update()` does not run: a wake (`Enable()`) leaves the controller in 0x00 with its
-    /// relay open and sends no `$AT` (`J1772EvseController.cpp` l.710). A press in 0x00
-    /// (`Sleep()`, which sends its `$AT`) is not modelled.
+    /// `Update()` does not run, so a press toggles between 0xFE and 0x00 (`DoShortPress()`,
+    /// `main.cpp` l.2148): from 0xFE, `Enable()` leaves the controller in 0x00 with its
+    /// relay open and sends no `$AT` (`J1772EvseController.cpp` l.710); from 0x00,
+    /// `Sleep()` (l.748) sends its `$AT` only if it differs from the last one sent
+    /// (`RapiSendEvseState()` not forced, `rapi_proc.cpp` l.1192).
     pub fn press_button(&mut self, now_ms: u64, long_press: bool) -> Vec<u8> {
         if self.ge_flags & 0x8000 != 0 {
             return line(if long_press { "AN 1" } else { "AN 0" });
@@ -379,10 +381,19 @@ impl FakeController {
             return Vec::new();
         }
         if self.boot_locked {
-            if self.state == 0xFE {
-                self.set_state(now_ms, 0x00, Cause::Button);
-            }
-            return Vec::new();
+            return match self.state {
+                0xFE => {
+                    self.set_state(now_ms, 0x00, Cause::Button);
+                    Vec::new()
+                }
+                0x00 => {
+                    self.set_state(now_ms, 0xFE, Cause::Button);
+                    let mut bytes = core::mem::take(&mut self.deferred_at);
+                    bytes.extend(self.at_if_changed().unwrap_or_default());
+                    bytes
+                }
+                _ => Vec::new(),
+            };
         }
         match self.state {
             0xFE => self.set_state(now_ms, self.awake_state, Cause::Button),
@@ -529,7 +540,15 @@ impl FakeController {
             }
             ["FE"] => {
                 if self.state == 0xFE {
-                    self.set_state(now_ms, self.awake_state, Cause::Nova);
+                    // `Enable()` leaves 0x00 for `Update()` to leave, which a boot-locked
+                    // controller does not run before `$SB` (`rapi_proc.cpp` l.309): its
+                    // relay stays open.
+                    let woken = if self.boot_locked {
+                        0x00
+                    } else {
+                        self.awake_state
+                    };
+                    self.set_state(now_ms, woken, Cause::Nova);
                 }
                 (true, String::new())
             }
