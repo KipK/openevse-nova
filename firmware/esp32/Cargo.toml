@@ -67,7 +67,9 @@ embassy-executor = { version = "=0.10.0", features = ["log"] }
 embassy-time = { version = "=0.5.2", features = ["log"] }
 embassy-sync = "=0.8.0"
 embassy-futures = "=0.1.2"
-embassy-net = { version = "=0.9.1", features = ["log", "dhcpv4", "proto-ipv4", "medium-ethernet", "tcp", "udp"] }
+# `dhcpv4-hostname`: option 12 = the stored hostname (task 4.2); a crates.io feature of the same
+# release, about 40 B of static resources, no patch.
+embassy-net = { version = "=0.9.1", features = ["log", "dhcpv4", "dhcpv4-hostname", "proto-ipv4", "medium-ethernet", "tcp", "udp"] }
 log = "=0.4.35"
 # Already in the tree through esp-hal (its multi-core implementation); named here for the emu
 # console's per-record lock (`console.rs`). no_std, rust-embedded, no size change.

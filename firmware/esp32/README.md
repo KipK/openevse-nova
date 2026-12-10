@@ -21,7 +21,8 @@ connects. The decisions are `config::wifi::WifiPolicy` (host-tested); the task f
 no build-time or hard-coded network any more: L2 images get esp-emu's `myssid`/`mypassword` from
 `nova-nvs provision --fixture l2` merged into the image (`tests/l2/ci-run.sh`). The access point's network stack
 and DHCP server arrive with the HTTP server (task 5.1): until then a station associates to the access point but
-gets no address.
+gets no address. The station's DHCP client sends the stored hostname in option 12 (`src/net.rs`, task 4.2);
+Nova takes no name from the lease.
 
 Core layout (`src/cores.rs`, spike 2026-12-10): ESP32 chips older than v3.0 have errata CPU-3.10 (a DPORT read
 on one CPU can corrupt a peripheral read on the other), which esp-hal does not work around. On those chips the
