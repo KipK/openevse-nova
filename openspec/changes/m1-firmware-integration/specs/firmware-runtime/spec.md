@@ -25,8 +25,12 @@ The firmware SHALL choose its core layout at boot from the chip revision and log
 - **THEN** it starts the second core, runs the RAPI link and the charging core there, and logs the dual-core layout
 
 #### Scenario: Single-core layout on a chip with the errata
-- **WHEN** the firmware boots on an ESP32 of revision v0.0, v1.0 or v1.1
+- **WHEN** the firmware boots on an ESP32 of revision v1.0 or later and below v3.0 (v1.0, v1.1, and v2.x if met)
 - **THEN** the second core is never started, the RAPI link and the charging core run on the first core in a thread at the highest scheduler priority, the single-core layout is logged, and the HTTP flood and station reconnect scenarios hold as in the dual-core layout
+
+#### Scenario: Chip older than the minimum revision
+- **WHEN** the image is started on an ESP32 of revision v0.0
+- **THEN** it does not run: the bootloader refuses it on the minimum revision v1.0 in its header, and if started anyway the firmware stops at its first start-up check, before any driver or the radio is set up, and resets
 
 ### Requirement: A command answer never outlives its application
 A user command SHALL be answered from the charging core's reply when it arrives within 1000 ms, as soon as it arrives. If it does not, the command SHALL be answered 504 `outcome_unknown` and SHALL never be applied afterwards. A full command channel or no free reply slot SHALL be answered 503 `busy` without queuing.
