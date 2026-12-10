@@ -12,6 +12,7 @@
 extern crate alloc;
 
 mod ap_dhcp;
+mod assets;
 mod board;
 mod config_task;
 mod control;
