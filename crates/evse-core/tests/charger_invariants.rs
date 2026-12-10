@@ -190,8 +190,9 @@ fn apply(h: &mut ChargerHarness, op: Op) {
             // A boot-locked controller woken by a press sits in 0x00 and sends no `$AT`
             // (`press_button`). A second press that sleeps it again before Nova read the
             // 0x00 leaves Nova's last reading, 0xFE, unchanged: no transition on the wire,
-            // out of scope (its `$AT`, if any, only repeats the state). A 0x00 entered by a
-            // reboot stays in scope.
+            // out of scope (its `$AT`, if any, only repeats the state). After the poll delay
+            // below this only happens when no `$GS` read the 0x00 (link not up). A 0x00
+            // entered by a reboot stays in scope.
             let round_trip = h.ctl.boot_locked
                 && h.ctl.state == 0x00
                 && h.ctl
@@ -200,8 +201,20 @@ fn apply(h: &mut ChargerHarness, op: Op) {
                     .is_some_and(|t| t.cause == Cause::Button && t.from == 0xFE)
                 && h.ch.link().snapshot().state.map(|o| o.value) == Some(0xFE);
             if !(round_trip && !long_press) {
+                let state_before = h.ctl.state;
                 let bytes = h.ctl.press_button(h.now, long_press);
                 h.inject(&bytes);
+                // A press that changed the state with nothing on the wire (boot-locked:
+                // `Enable()` sends no `$AT`, and `Sleep()`'s is suppressed when it repeats
+                // the last one sent) is seen only by the next `$GS` poll. A command of Nova's
+                // in that interval races with it: no observer on the controller line can
+                // see the press yet, as if the user pressed just after Nova's command. Out
+                // of scope; on real hardware the race resolves at the next `$GS`. The case
+                // is kept: one `$GS` period (5000 ms, plus the reply) passes first, so
+                // the oracle still checks what Nova does once the poll shows the new state.
+                if bytes.is_empty() && h.ctl.state != state_before {
+                    h.advance(6000);
+                }
             }
         }
         Op::LocalSleep(cause) if running && matches!(h.ctl.state, 0x01..=0x03) => {
@@ -494,7 +507,9 @@ fn regression_button_sleep_after_lost_reboot_cancels_stale_resume() {
 /// press wakes it into 0x00 and a second one sleeps it again before Nova reads the 0x00.
 /// Its `$AT FE` repeats the last one sent (nothing on the wire), or only carries the
 /// capacity Nova set meanwhile: Nova's last reading stays 0xFE, so it cannot tell the stop
-/// apart from its own pause. Out of scope of the oracle; Normal resumes it.
+/// apart from its own pause. Out of scope of the oracle. Since the poll delay after a silent
+/// press, the `$GS` reads the 0x00 first, so these sequences now check that the second
+/// sleep is an external stop.
 #[test]
 fn regression_unseen_button_round_trip_while_boot_locked_is_out_of_scope() {
     let lost_reboot = Op::Reboot {
