@@ -112,3 +112,107 @@ proptest! {
         }
     }
 }
+
+// --- the flash-churn scratch sector (task 5.2, safety review F1) ---------------------------------------
+
+use nvs_map::find_scratch_sector;
+
+const FLASH_4MB: u32 = 0x40_0000;
+
+#[test]
+fn the_shipped_tables_put_the_scratch_sector_at_the_end_of_spiffs() {
+    // min_spiffs.csv: spiffs 0x3D0000 + 0x20000, so its last sector is 0x3EF000.
+    assert_eq!(find_scratch_sector(MIN_SPIFFS, FLASH_4MB), Some(0x3E_F000));
+    let found = find_scratch_sector(OPENEVSE_16MB, 0x100_0000).expect("spiffs in the 16 MB table");
+    assert_eq!(found % 4096, 0);
+    assert!(found >= 0x40_0000);
+}
+
+#[test]
+fn scratch_sector_needs_the_partition_inside_the_flash() {
+    let t = table(&[entry(0x01, 0x82, 0x3D0000, 0x20000)]);
+    assert_eq!(find_scratch_sector(&t, FLASH_4MB), Some(0x3E_F000));
+    assert_eq!(find_scratch_sector(&t, 0x3F_0000), Some(0x3E_F000));
+    assert_eq!(
+        find_scratch_sector(&t, 0x3E_F000),
+        None,
+        "ends past the flash"
+    );
+    assert_eq!(find_scratch_sector(&t, 0), None);
+}
+
+#[test]
+fn scratch_sector_refuses_a_malformed_entry() {
+    for (offset, size) in [
+        (0xFFFF_F000, 0x2000), // offset + size wraps
+        (0xFFFF_F000, 0xFFFF_F000),
+        (0x3D0800, 0x20000), // offset not sector-aligned
+        (0x3D0000, 0x20800), // size not sector-aligned
+        (0x3D0000, 0),       // empty
+        (0x3D0000, 0x800),   // under a sector
+        (0x8000, 0x1000),    // the partition table itself
+        (0x0, 0x20000),      // the bootloader
+    ] {
+        let t = table(&[entry(0x01, 0x82, offset, size)]);
+        assert_eq!(
+            find_scratch_sector(&t, FLASH_4MB),
+            None,
+            "{offset:#x} + {size:#x}"
+        );
+    }
+}
+
+#[test]
+fn scratch_sector_refuses_a_sector_that_overlaps_another_entry() {
+    let mut entries = vec![
+        entry(0x01, 0x02, 0x9000, 0x5000),    // nvs
+        entry(0x00, 0x10, 0x10000, 0x1E0000), // app0
+        entry(0x01, 0x82, 0x3D0000, 0x20000),
+    ];
+    assert_eq!(
+        find_scratch_sector(&table(&entries), FLASH_4MB),
+        Some(0x3E_F000)
+    );
+    // Another entry covering the last sector of spiffs.
+    entries.push(entry(0x00, 0x11, 0x3E_F000, 0x1000));
+    assert_eq!(find_scratch_sector(&table(&entries), FLASH_4MB), None);
+    // The spiffs entry itself overlapping nvs.
+    let overlapping = [
+        entry(0x01, 0x02, 0x9000, 0x5000),
+        entry(0x01, 0x82, 0x9000, 0x5000),
+    ];
+    assert_eq!(find_scratch_sector(&table(&overlapping), FLASH_4MB), None);
+    // Another entry whose end wraps is refused too.
+    let wrapping = [
+        entry(0x01, 0x82, 0x3D0000, 0x20000),
+        entry(0x00, 0x10, 0xFFFF_0000, 0x2_0000),
+    ];
+    assert_eq!(find_scratch_sector(&table(&wrapping), FLASH_4MB), None);
+}
+
+#[test]
+fn scratch_sector_has_no_partition_without_a_spiffs_entry() {
+    let t = table(&[entry(0x01, 0x02, 0x9000, 0x5000)]);
+    assert_eq!(find_scratch_sector(&t, FLASH_4MB), None);
+    assert_eq!(find_scratch_sector(&[], FLASH_4MB), None);
+    assert_eq!(
+        find_scratch_sector(&[0xFF; PARTITION_TABLE_LEN], FLASH_4MB),
+        None
+    );
+}
+
+proptest! {
+    // Any table bytes and flash size: a verdict, and an answer is always a sector-aligned sector
+    // inside the flash and clear of the table's own sector.
+    #[test]
+    fn scratch_sector_is_total_and_in_bounds(
+        bytes in proptest::collection::vec(any::<u8>(), 0..PARTITION_TABLE_LEN),
+        flash_size in any::<u32>(),
+    ) {
+        if let Some(at) = find_scratch_sector(&bytes, flash_size) {
+            prop_assert_eq!(at % 4096, 0);
+            prop_assert!(at >= 0x9000);
+            prop_assert!(at.checked_add(4096).is_some_and(|end| end <= flash_size));
+        }
+    }
+}

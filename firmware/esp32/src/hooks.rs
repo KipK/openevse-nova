@@ -14,7 +14,7 @@
 //! | `POST /debug/hang` | the control turn never runs again (an await that never completes) |
 //! | `POST /debug/panic [{"on":"control"}]` | panic in the HTTP task (default) or on the control turn; `custom_halt` resets |
 //! | `POST /debug/deadline {"mode":"fixed"\|"moving"\|"off"}` | inject a link deadline into the control turn: `fixed` is one the tick never consumes (the `stuck` branch), `moving` one that follows the clock (the zero-wait cap) |
-//! | `POST /debug/flash-churn {"period_ms":0\|20..=60000}` | the `config` task erases the last sector of the `spiffs` partition every period (the unused FS partition; through the one flash owner) |
+//! | `POST /debug/flash-churn {"period_ms":0\|20..=60000}` | the `config` task erases the last sector of the `spiffs` partition every period (the unused FS partition; through the one flash owner; the sector comes from `nvs_map::find_scratch_sector`, which refuses a malformed or overlapping entry) |
 //! | `POST /debug/config-delay {"ms":0..=10000}` | the `config` task waits that long before it observes each new snapshot (design D5 restart test) |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
 //! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, counters |
@@ -34,6 +34,9 @@ use api::render::Reply;
 use embassy_time::{Duration, Instant, Timer};
 use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
 use log::{info, warn};
+
+use alloc::vec::Vec;
+use nvs_map::{find_scratch_sector, PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET};
 
 use crate::config_task::INSTALLER_AUTH;
 use crate::shared::{CORE1_ALIVE, CORE1_WAKE, control_stats};
@@ -199,20 +202,17 @@ pub async fn churn_if_due(map: &mut Option<Records>) {
     };
 }
 
-/// The last sector of the `spiffs` data partition (type 0x01, subtype 0x82), from the partition
-/// table at 0x8000 (32-byte entries, magic 0xAA 0x50).
+/// The last sector of the `spiffs` data partition, from the partition table. The verdict is
+/// `nvs_map::find_scratch_sector` (L1-tested): a table that is malformed, outside the flash or
+/// overlapping another partition gives `None` and nothing is erased (safety review of 5.2, F1).
 async fn scratch_sector(flash: &mut crate::flash::ParkedFlash) -> Option<u32> {
-    let mut table = [0u8; 32 * 16];
-    flash.read(0x8000, &mut table).await.ok()?;
-    table.chunks_exact(32).find_map(|e| {
-        let (magic, kind, subtype) = (e.get(..2)?, *e.get(2)?, *e.get(3)?);
-        if magic != [0xAA, 0x50] || kind != 0x01 || subtype != 0x82 {
-            return None;
-        }
-        let offset = u32::from_le_bytes(e.get(4..8)?.try_into().ok()?);
-        let size = u32::from_le_bytes(e.get(8..12)?.try_into().ok()?);
-        (size >= SECTOR).then(|| offset + size - SECTOR)
-    })
+    // Heap, not stack: the table is 3 KB, and a failed allocation only means no churn.
+    let mut table = Vec::new();
+    table.try_reserve_exact(PARTITION_TABLE_LEN).ok()?;
+    table.resize(PARTITION_TABLE_LEN, 0u8);
+    flash.read(PARTITION_TABLE_OFFSET, &mut table).await.ok()?;
+    let flash_size = u32::try_from(flash.capacity()).ok()?;
+    find_scratch_sector(&table, flash_size)
 }
 
 // --- routes ------------------------------------------------------------------------------------------
