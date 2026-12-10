@@ -408,3 +408,35 @@ fn scenario_arbitrary_control_sequences() {
         assert!(share >= min, "coverage of {what}: {share:.1} % < {min} %");
     }
 }
+
+/// Regression (CI on 3f2e5e4, "SB at 63000 within the minimum off time from 61000"): a
+/// short press woke a boot-locked controller into state 0x03 in the fake, and an unseen
+/// reboot from that state then counted as a relay opening. A real boot-locked controller
+/// stays in 0x00 with its relay open until `$SB` (`press_button`), so Nova's `$SB` right
+/// after that reboot closes the relay for the first time.
+#[test]
+fn regression_button_wake_while_boot_locked_closes_no_relay() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = false;
+    let ops = vec![
+        Op::Reboot {
+            asleep: true,
+            notice: true,
+            boot_lock: true,
+        },
+        Op::Press { long_press: false },
+        Op::Press { long_press: false },
+        Op::Advance(60_000),
+        Op::Cut(1000),
+        Op::Press { long_press: false },
+        Op::Reboot {
+            asleep: false,
+            notice: false,
+            boot_lock: false,
+        },
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_case(ctl, false, 0, ops, &counts).unwrap();
+}
