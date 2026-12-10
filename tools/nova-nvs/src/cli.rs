@@ -11,6 +11,8 @@ const USAGE: &str = "usage:
 options:
   --fixture l2                esp-emu's access point: SSID myssid, passphrase mypassword
   --wifi-ssid S --hostname H  system record (the passphrase is wifi_psk in --secrets)
+  --sntp-server S             SNTP server of the system record: host name or IPv4 address,
+                              empty disables SNTP (default pool.ntp.org)
   --installer-max-ma N        installer record (commissions the unit)
   --user-off | --user-limit-ma N   user record (mode Off / permanent limit)
   --secrets FILE|-            lines key=value, keys: ap_psk, wifi_psk, installer_pin
@@ -35,7 +37,7 @@ pub fn run(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
 fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
     let mut spec = Spec::default();
     let (mut out, mut size, mut table_path, mut secrets) = (None, None, None, None);
-    let (mut fixture, mut ssid, mut hostname) = (false, None, None);
+    let (mut fixture, mut ssid, mut hostname, mut sntp) = (false, None, None, None);
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
@@ -50,6 +52,7 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             },
             "--wifi-ssid" => ssid = Some(value()?),
             "--hostname" => hostname = Some(value()?),
+            "--sntp-server" => sntp = Some(value()?),
             "--installer-max-ma" => spec.installer_max_ma = Some(number(&value()?)?),
             "--user-limit-ma" => spec.user_limit_ma = Some(number(&value()?)?),
             "--user-off" => spec.user_off = true,
@@ -78,14 +81,18 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
         ssid.get_or_insert("myssid".into());
         keys.wifi_psk.get_or_insert("mypassword".into());
     }
-    if ssid.is_some() || keys.wifi_psk.is_some() || hostname.is_some() {
+    if ssid.is_some() || keys.wifi_psk.is_some() || hostname.is_some() || sntp.is_some() {
         let mut system = SystemSpec::new(
-            ssid.as_deref()
-                .ok_or("--wifi-ssid is required with a Wi-Fi passphrase")?,
+            ssid.as_deref().ok_or(
+                "--wifi-ssid is required with a Wi-Fi passphrase, a hostname or an SNTP server",
+            )?,
             keys.wifi_psk.as_deref().unwrap_or(""),
         );
         if let Some(h) = hostname {
             system.hostname = h;
+        }
+        if let Some(s) = sntp {
+            system.sntp_server = s;
         }
         spec.system = Some(system);
     }

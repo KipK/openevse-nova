@@ -84,6 +84,46 @@ fn scenario_l2_fixture_carries_esp_emu_credentials() {
 }
 
 #[test]
+fn scenario_sntp_server_is_stored_as_given_and_may_be_empty() {
+    for (given, stored) in [
+        (&["--sntp-server", "10.0.2.1"][..], "10.0.2.1"),
+        (&["--sntp-server", ""][..], ""),
+        (&[][..], "pool.ntp.org"),
+    ] {
+        let out = temp("sntp.bin");
+        let mut args = vec![
+            "provision",
+            "--out",
+            &out,
+            "--size",
+            "0x5000",
+            "--fixture",
+            "l2",
+        ];
+        args.extend_from_slice(given);
+        run(&args, "").unwrap();
+        let m = manager(&std::fs::read(&out).unwrap());
+        assert_eq!(m.system().sntp_server.as_str(), stored);
+    }
+    let out = temp("sntp-bad.bin");
+    let args = [
+        "provision",
+        "--out",
+        &out,
+        "--size",
+        "0x5000",
+        "--fixture",
+        "l2",
+        "--sntp-server",
+        "bad name",
+    ];
+    assert!(
+        run(&args, "").is_err(),
+        "an invalid server is refused by config's validator"
+    );
+}
+
+#[test]
 fn scenario_ap_password_from_stdin_is_applied_and_never_printed() {
     let out = temp("ap.bin");
     let psk = "correct-horse-ap";

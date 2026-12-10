@@ -39,6 +39,8 @@ pub struct SystemSpec {
     pub wifi_ssid: String,
     pub wifi_psk: String,
     pub nominal_voltage_mv: u32,
+    /// Empty disables SNTP.
+    pub sntp_server: String,
 }
 
 impl SystemSpec {
@@ -48,6 +50,7 @@ impl SystemSpec {
             wifi_ssid: wifi_ssid.into(),
             wifi_psk: wifi_psk.into(),
             nominal_voltage_mv: DEFAULT_NOMINAL_VOLTAGE_MV,
+            sntp_server: "pool.ntp.org".into(),
         }
     }
 }
@@ -127,7 +130,7 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
             hostname: &s.hostname,
             wifi_ssid: &s.wifi_ssid,
             wifi_psk: &s.wifi_psk,
-            sntp_server: "pool.ntp.org",
+            sntp_server: &s.sntp_server,
             extra_host_names: &[],
         })
         .map_err(|e| format!("system: {e:?}"))?;
