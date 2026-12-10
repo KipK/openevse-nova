@@ -36,7 +36,7 @@ use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
 use log::{info, warn};
 
 use alloc::vec::Vec;
-use nvs_map::{find_scratch_sector, PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET};
+use nvs_map::{PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET, find_scratch_sector};
 
 use crate::config_task::INSTALLER_AUTH;
 use crate::shared::{CORE1_ALIVE, CORE1_WAKE, control_stats};
