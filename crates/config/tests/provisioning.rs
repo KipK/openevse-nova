@@ -279,3 +279,49 @@ fn debug_output_hides_the_password() {
     let m = load(&[(RecordKey::Provisioning, provisioning_bytes(PSK))]);
     assert!(!format!("{m:?}").contains(PSK));
 }
+
+/// The radio is given the password in force since boot, not the one staged since: the AP and the
+/// `ap_password_default` warning cannot disagree (task 4.1 follow-up).
+#[test]
+fn the_password_in_force_is_the_one_at_boot_whatever_is_staged_later() {
+    let mut m = load(&[]);
+    assert_eq!(m.ap_password_in_force().expose(), DEFAULT_AP_PSK.as_bytes());
+    assert!(m.ap_password_default_in_force());
+    m.stage_provisioning(secret(PSK)).expect("valid");
+    drain(&mut m, 0);
+    assert_eq!(m.ap_password_for_next_start().expose(), PSK.as_bytes());
+    assert_eq!(
+        m.ap_password_in_force().expose(),
+        DEFAULT_AP_PSK.as_bytes(),
+        "the running AP keeps the default"
+    );
+    assert!(m.ap_password_default_in_force());
+    assert!(m.warnings().ap_password_default);
+
+    let mut records = commissioned();
+    records.push((RecordKey::Provisioning, provisioning_bytes(PSK)));
+    let mut custom = load(&records);
+    assert_eq!(custom.ap_password_in_force().expose(), PSK.as_bytes());
+    assert!(!custom.ap_password_default_in_force());
+    custom.factory_reset(0);
+    drain(&mut custom, 0);
+    assert_eq!(
+        custom.ap_password_for_next_start().expose(),
+        DEFAULT_AP_PSK.as_bytes()
+    );
+    assert_eq!(
+        custom.ap_password_in_force().expose(),
+        PSK.as_bytes(),
+        "the reset's erase applies at the next start"
+    );
+    assert!(!custom.warnings().ap_password_default);
+}
+
+#[test]
+fn an_unreadable_provisioning_record_runs_the_default_and_says_so() {
+    let m = load(&[(RecordKey::Provisioning, vec![0xFF, 0x00, 0x01])]);
+    assert_ne!(m.boot_status(RecordKey::Provisioning), RecordStatus::Absent);
+    assert_eq!(m.ap_password_in_force().expose(), DEFAULT_AP_PSK.as_bytes());
+    assert!(m.ap_password_default_in_force());
+    assert!(m.warnings().ap_password_default);
+}

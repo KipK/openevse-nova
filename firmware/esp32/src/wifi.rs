@@ -1,59 +1,274 @@
-//! Wi-Fi station skeleton (task 1.1). The real task (stored credentials, WPA2 provisioning AP,
-//! backoff and fallback, design D10) arrives with tasks 2.4 and 4.1; no credential is ever a
-//! build-time secret.
+//! The `wifi` task (change `m1-firmware-integration`, design D10, task 4.1): sole owner of the
+//! `WifiController`. The decisions (station backoff, the 60 s access-point fallback, the
+//! once-a-minute retry while a setup client is associated, "no SSID: access point only") are
+//! `config::wifi::WifiPolicy`, a host-tested sans-IO machine; this task feeds it radio events
+//! and performs its `Action`s.
 //!
-//! Until then only the esp32s3 `test` image (the L2 image, never flashed on a board) joins a
-//! network, and only esp-emu's public fixture access point (`myssid` / `mypassword`,
-//! tests/l2/README.md), so the radio, the station and the DHCP lease are exercised at L2
-//! (task 1.3). Every other image, bench esp32 `test` images included, starts the radio without
-//! credentials: a WPA2 network with public credentials is one anyone near the bench could host.
+//! Credentials: the station's SSID and passphrase come from the stored `system` record, the
+//! access-point password from `ConfigManager::ap_password_in_force()` (the `provisioning` record
+//! as loaded at boot, else the default `openevse`), both read once when the task starts. That
+//! accessor is a snapshot taken at `ConfigManager::load`, the same one behind the warning
+//! `ap_password_default`, so the AP and the warning cannot disagree, and a password staged later
+//! applies at the next restart (spec `network`). No credential is a build-time
+//! secret. Secrets are never logged: this file formats no configuration value, only the
+//! hostname (the broadcast SSID of the access point), counts and error kinds, and
+//! esp-radio's own `Password`/`Secret` `Debug` impls print a fixed redaction anyway. L2 checks
+//! the console for the test passwords (`tests/l2/test_network.py`, "Password stays private").
+//!
+//! Waiting never blocks the control turn: this task lives on core 0, and a connect attempt is
+//! bounded by `ATTEMPT_TIMEOUT`.
+//!
+//! Known blind spot: `WifiController::connect_async` and `set_config` take `&mut`, while the event
+//! subscription borrows the controller, so access-point client joins and leaves during a connect
+//! attempt (a few seconds, at most once per 60 s while a client is associated) or a radio change
+//! are not seen. A missed join only lets the next retry come at the backoff instead of 60 s; a missed
+//! leave keeps the slow retry until the next join/leave. Bounded, availability only; the
+//! channel-move effect itself is L3 (task 9.2).
+//!
+//! Event subscriber slots: esp-radio's event channel has `ESP_RADIO_CONFIG_EVENT_CHANNEL_SUBSCRIBERS`
+//! slots (raised from 2 to 4 in `.cargo/esp-config.toml`). `connect_async`, `disconnect_async` and
+//! `wait_for_*` take a slot for their duration with `.expect`, so a slot taken for good by another
+//! task (the DHCP watcher of 4.2, the HTTP server of 5.1) could make this task panic. This task
+//! holds one slot at a time (the `wait` subscription never overlaps a connect attempt), so 3 are
+//! left for other tasks that keep a subscription open; raise the setting again beyond that.
+//!
+//! Not here: the AP's network stack and DHCP server (task 5.1 with the HTTP server that needs
+//! them), the station's DHCP hostname and option 15 (4.2), mDNS (4.3), SNTP (4.4).
 
-use embassy_time::{Duration, Timer};
-use esp_radio::wifi::{AuthenticationMethodConfig, Config, WifiController, sta::StationConfig};
+use config::wifi::{Action, Radio, WifiPolicy};
+use config::{DEFAULT_AP_PSK, Secret, SystemConfig};
+use embassy_futures::select::{Either, select};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
+use esp_radio::wifi::event::EventInfo;
+use esp_radio::wifi::{
+    AuthenticationMethodConfig, Config, ConnectionError, Ssid, WifiController, WifiError,
+    ap::AccessPointConfig, sta::StationConfig,
+};
 use log::{info, warn};
 
-/// esp-emu's soft access point; replaced by the `system` record fixture of task 2.5.
-#[cfg(all(feature = "test-hooks", feature = "esp32s3"))]
-const L2_STATION: Option<(&str, &str)> = Some(("myssid", "mypassword"));
-#[cfg(not(all(feature = "test-hooks", feature = "esp32s3")))]
-const L2_STATION: Option<(&str, &str)> = None;
+use crate::config_task::with_config;
+use crate::storage;
 
-fn station_config() -> StationConfig {
-    let Some((ssid, psk)) = L2_STATION else {
-        return StationConfig::default();
+/// A connect attempt that has not ended by itself after this long is abandoned (the driver
+/// reports a failure within a few seconds, so this is only a guard against a hang).
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(20);
+/// After a refused radio configuration.
+const RADIO_RETRY: Duration = Duration::from_secs(5);
+/// "channel 6 unless the station dictates" (design D10); the driver follows the station's channel.
+const AP_CHANNEL: u8 = 6;
+/// At most this many AP clients: setup is one phone, and a bystander who knows the default
+/// password cannot take every slot or grow the driver's per-client heap without bound. It matches
+/// the 4 leases of the AP's DHCP server (task 5.1).
+const AP_MAX_CLIENTS: u16 = 4;
+
+fn now_ms() -> u64 {
+    Instant::now().as_millis()
+}
+
+/// What the task needs from the configuration, taken once at start.
+struct Credentials {
+    /// `None`: no stored SSID, the access point only.
+    station: Option<StationConfig>,
+    /// The hostname, which is the access point's SSID.
+    ap_ssid: Ssid,
+    ap_psk: Secret<63>,
+    /// The state carries the warning `ap_password_default` while this is true.
+    ap_password_is_default: bool,
+}
+
+impl Credentials {
+    fn load() -> Credentials {
+        let (system, ap_psk, ap_password_is_default) = with_config(|c| {
+            (
+                c.system().clone(),
+                c.ap_password_in_force(),
+                c.ap_password_default_in_force(),
+            )
+        })
+        .unwrap_or_else(|| {
+            // Not reachable (`main` installs the manager before spawning this task); if it ever
+            // were, a unit that cannot read its configuration is the D4 fail-safe: AP only,
+            // default password.
+            warn!("wifi: configuration not installed, fail-safe");
+            (
+                SystemConfig::fail_safe(storage::device_id()),
+                Secret::from_bytes(DEFAULT_AP_PSK.as_bytes()).unwrap_or_default(),
+                true,
+            )
+        });
+        Credentials {
+            station: station_config(&system),
+            ap_ssid: system.hostname.as_str().try_into().unwrap_or_default(),
+            ap_psk,
+            ap_password_is_default,
+        }
+    }
+
+    /// WPA2-Personal, never open (spec "Provisioning access point is never open"). `None` when
+    /// the radio library would refuse the password; the access point is then not started rather
+    /// than started open.
+    fn access_point(&self) -> Option<AccessPointConfig> {
+        let password = self.ap_psk.expose().try_into().ok()?;
+        Some(
+            AccessPointConfig::default()
+                .with_ssid(self.ap_ssid)
+                .with_channel(AP_CHANNEL)
+                .with_max_connections(AP_MAX_CLIENTS)
+                .with_authentication(AuthenticationMethodConfig::Wpa2Personal(password)),
+        )
+    }
+}
+
+/// The station for the stored network; an empty SSID is "none stored". An empty passphrase is an
+/// open network (validated and stored that way by the installer, m1-config).
+fn station_config(system: &SystemConfig) -> Option<StationConfig> {
+    if system.wifi_ssid.is_empty() {
+        return None;
+    }
+    let authentication = if system.wifi_psk.is_set() {
+        AuthenticationMethodConfig::Wpa2Personal(system.wifi_psk.expose().try_into().ok()?)
+    } else {
+        AuthenticationMethodConfig::Open
     };
-    StationConfig::default()
-        .with_ssid(ssid.try_into().unwrap_or_default())
-        .with_authentication(AuthenticationMethodConfig::Wpa2Personal(
-            psk.try_into().unwrap_or_default(),
-        ))
+    Some(
+        StationConfig::default()
+            .with_ssid(system.wifi_ssid.as_str().try_into().ok()?)
+            .with_authentication(authentication),
+    )
+}
+
+/// Put the radio in `radio`; the errors carry no credential.
+fn apply_radio(
+    controller: &mut WifiController<'static>,
+    radio: Radio,
+    creds: &Credentials,
+) -> Result<(), WifiError> {
+    let config = match (radio, &creds.station, creds.access_point()) {
+        (Radio::StationOnly, Some(sta), _) => Config::Station(sta.clone()),
+        (Radio::ApOnly, _, Some(ap)) => Config::AccessPoint(ap),
+        (Radio::ApAndStation, Some(sta), Some(ap)) => Config::AccessPointStation(sta.clone(), ap),
+        _ => return Err(WifiError::InvalidArguments),
+    };
+    controller.set_config(&config)
+}
+
+/// One station connection attempt, bounded by `ATTEMPT_TIMEOUT`. True when associated.
+async fn attempt(controller: &mut WifiController<'static>) -> bool {
+    info!("wifi: station connecting");
+    match with_timeout(ATTEMPT_TIMEOUT, controller.connect_async()).await {
+        Ok(Ok(info)) => {
+            info!("wifi: station connected, channel {}", info.channel);
+            true
+        }
+        // The reason only: the error also carries the network's SSID and BSSID.
+        Ok(Err(ConnectionError::Failed(info))) => {
+            warn!("wifi: station connect failed: {:?}", info.reason);
+            false
+        }
+        Ok(Err(e)) => {
+            warn!("wifi: station connect failed: {:?}", e);
+            false
+        }
+        Err(_) => {
+            warn!("wifi: station connect timed out");
+            let _ = with_timeout(Duration::from_secs(2), controller.disconnect_async()).await;
+            false
+        }
+    }
+}
+
+/// Wait for the policy's next deadline, feeding it the events that change its inputs: a lost
+/// station, an access-point client joining or leaving. Returns when a deadline passed or the
+/// policy needs the radio (a connection lost).
+async fn wait(controller: &WifiController<'static>, policy: &mut WifiPolicy) {
+    // The subscription borrows the controller, so it lives only here, between the `&mut` uses
+    // (attempts and radio changes); events during those are not seen (known blind spot, module doc).
+    let Ok(mut events) = controller.subscribe() else {
+        warn!("wifi: no event subscription, polling");
+        Timer::after(Duration::from_secs(1)).await;
+        if policy.station_up() && !controller.is_connected() {
+            policy.station_failed(now_ms());
+        }
+        return;
+    };
+    loop {
+        // A loss between the attempt's success and the subscription.
+        if policy.station_up() && !controller.is_connected() {
+            info!("wifi: station lost");
+            policy.station_failed(now_ms());
+            return;
+        }
+        let deadline = policy
+            .next_deadline_ms()
+            .map_or(Instant::MAX, Instant::from_millis);
+        match select(Timer::at(deadline), events.next_event_pure()).await {
+            Either::First(()) => return,
+            Either::Second(EventInfo::StationDisconnected { reason, .. }) => {
+                if policy.station_up() {
+                    info!("wifi: station lost, reason {}", reason);
+                    policy.station_failed(now_ms());
+                    return;
+                }
+            }
+            Either::Second(EventInfo::AccessPointStationConnected { .. }) => {
+                policy.ap_client_joined();
+                info!(
+                    "wifi: AP client joined ({} associated)",
+                    policy.ap_clients()
+                );
+            }
+            Either::Second(EventInfo::AccessPointStationDisconnected { .. }) => {
+                policy.ap_client_left();
+                info!("wifi: AP client left ({} associated)", policy.ap_clients());
+            }
+            Either::Second(_) => {}
+        }
+    }
 }
 
 #[embassy_executor::task]
 pub async fn wifi_task(mut controller: WifiController<'static>) -> ! {
-    if let Err(e) = controller.set_config(&Config::Station(station_config())) {
-        warn!("wifi: set_config(STA) failed: {:?}", e);
-    }
-    if L2_STATION.is_none() {
-        info!("wifi: no credentials yet (provisioning arrives with task 4.1)");
-    }
-    let mut backoff_s = 1u64;
+    let creds = Credentials::load();
+    info!(
+        "wifi: station network stored: {}, AP password is the default: {}",
+        creds.station.is_some(),
+        creds.ap_password_is_default
+    );
+    let mut policy = WifiPolicy::new(now_ms(), creds.station.is_some());
     loop {
-        if L2_STATION.is_some() {
-            match controller.connect_async().await {
-                Ok(info) => {
-                    info!("wifi: STA connected: {:?}", info);
-                    backoff_s = 1;
-                    let reason = controller.wait_for_disconnect_async().await;
-                    warn!("wifi: STA disconnected: {:?}", reason);
+        match policy.poll(now_ms()) {
+            Action::ApplyRadio(radio) => match apply_radio(&mut controller, radio, &creds) {
+                Ok(()) => {
+                    policy.radio_applied();
+                    match radio {
+                        Radio::StationOnly => info!("wifi: station only"),
+                        Radio::ApOnly | Radio::ApAndStation => info!(
+                            "wifi: access point '{}' up (WPA2){}",
+                            creds.ap_ssid.as_str(),
+                            if radio == Radio::ApAndStation {
+                                ", station retries go on"
+                            } else {
+                                ""
+                            }
+                        ),
+                    }
                 }
-                Err(e) => warn!(
-                    "wifi: STA connect failed: {:?} (retry in {} s)",
-                    e, backoff_s
-                ),
+                Err(e) => {
+                    warn!("wifi: radio configuration {:?} refused: {:?}", radio, e);
+                    Timer::after(RADIO_RETRY).await;
+                }
+            },
+            Action::Connect => {
+                if attempt(&mut controller).await {
+                    policy.station_connected(now_ms());
+                    if policy.radio() == Radio::StationOnly && !policy.station_up() {
+                        info!("wifi: access point stops");
+                    }
+                } else {
+                    policy.station_failed(now_ms());
+                }
             }
+            Action::Wait => wait(&controller, &mut policy).await,
         }
-        Timer::after(Duration::from_secs(backoff_s)).await;
-        backoff_s = (backoff_s * 2).min(10);
     }
 }

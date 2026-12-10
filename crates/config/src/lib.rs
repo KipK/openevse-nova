@@ -16,6 +16,7 @@ mod nvs;
 mod record;
 mod secret;
 mod validate;
+pub mod wifi;
 
 pub use error::{Bounds, DecodeError, FieldError};
 pub use manager::{

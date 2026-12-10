@@ -51,7 +51,7 @@ espflash write-bin --chip esp32 0x9000 nvs.bin
 ## Recipes
 
 ```sh
-# L2: join esp-emu's access point (needs the STA bring-up of task 4.1)
+# L2: join esp-emu's access point (the esp32s3 `test` image, tests/l2/test_network.py)
 nova-nvs provision --out l2.bin --partition-table partitions/min_spiffs.csv --fixture l2
 # Task 2.4: commissioned, Off, claimed (PIN here is a bench value)
 printf 'installer_pin=bench-pin-1\n' | nova-nvs provision --out cfg.bin --size 0x5000 \

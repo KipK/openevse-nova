@@ -5,17 +5,23 @@ Nova firmware for the classic ESP32 (`openevse_wifi_v1`, default) and the ESP32-
 (change `m1-firmware-integration`, design D1); the spike stays frozen for reference. Toolchain pins:
 `spikes/TOOLCHAIN.md`. Own Cargo workspace, excluded from the host workspace.
 
-Status (task groups 1 and 3.1): boots, logs, starts both cores and brings up the Wi-Fi station. Core 1 runs
+Status (task groups 1 and 3.1, 4.1): boots, logs, starts both cores and runs the `wifi` task. Core 1 runs
 the control turn (design D4, `src/control.rs`): the `uart_rx` task feeds a same-core pipe, the `control` task
 owns the `evse_core::Charger` and the RAPI TX, and the cross-core statics of design D3 live in
 `src/shared.rs`. Before core 1 starts it reads the partition table, classifies `nvs` (formats only blank or
 upstream ESP-IDF data, or an upstream format cut short), loads the records through the `nvs-map` crate on
-`ParkedFlash` (design D7, task 2.3) and logs the configuration state. Until the configuration task lands
-(task 2.4) the control turn boots from an empty store, i.e. as a fresh unit with no installer maximum: the link
-resyncs and polls, and charging stays paused (seam in `main.rs`). No MQTT, TLS, OTA, status page or build-time
-credentials. Only the esp32s3 `test` image joins esp-emu's
-public fixture access point (`myssid`/`mypassword`, until the `nvs` fixture of task 2.5 replaces it); every other
-image, bench esp32 `test` images included, starts the radio without credentials.
+`ParkedFlash` (design D7, task 2.3) and logs the configuration state; the `config` task owns the flash after
+that (task 2.4). No MQTT, TLS, OTA, status page or build-time credentials.
+
+Wi-Fi (`src/wifi.rs`, task 4.1, design D10): the station joins the network of the stored `system` record
+(retries back off 1 to 10 s, one per 60 s while a client is associated to the access point); with no stored
+SSID, or after 60 s without a station, a WPA2 access point named after the hostname comes up (password: the
+`provisioning` record, else `openevse`, read once at start and never logged) and stops when the station
+connects. The decisions are `config::wifi::WifiPolicy` (host-tested); the task feeds it radio events. There is
+no build-time or hard-coded network any more: L2 images get esp-emu's `myssid`/`mypassword` from
+`nova-nvs provision --fixture l2` merged into the image (`tests/l2/ci-run.sh`). The access point's network stack
+and DHCP server arrive with the HTTP server (task 5.1): until then a station associates to the access point but
+gets no address.
 
 Core layout (`src/cores.rs`, spike 2026-12-10): ESP32 chips older than v3.0 have errata CPU-3.10 (a DPORT read
 on one CPU can corrupt a peripheral read on the other), which esp-hal does not work around. On those chips the

@@ -1,5 +1,5 @@
-//! embassy-net station stack (DHCP). The AP stack, DHCP options, mDNS and SNTP arrive with
-//! tasks 4.1 to 4.4.
+//! embassy-net station stack (DHCP). The AP stack arrives with task 5.1, DHCP options, mDNS and
+//! SNTP with tasks 4.2 to 4.4.
 
 use embassy_net::{Config, Runner, Stack, StackResources};
 use embassy_time::{Duration, Timer};

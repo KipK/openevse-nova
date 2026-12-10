@@ -25,7 +25,8 @@ build() {
   # shellcheck disable=SC1091
   . "$HOME/export-esp.sh"
   if [ "$spike" = nova ]; then
-    # No build-time credentials: test images join esp-emu's public fixture AP by themselves.
+    # No build-time credentials: the station checks merge `nova-nvs --fixture l2` (esp-emu's public
+    # myssid/mypassword) into a copy of the image themselves (test_smoke_chain.py, test_network.py).
     (cd "$root/firmware/esp32" && ./build.sh "$kind" "$chip" ${L2_NVS:+--nvs "$L2_NVS"} ${L2_BUILD_ARGS:+-- $L2_BUILD_ARGS})
     return
   fi
@@ -60,6 +61,8 @@ smoke() {
                      NOVA_L2_CONTROL=1
               # test_config_storage.py: nova-nvs images booted in esp-emu alone (task 2.4).
               export NOVA_L2_CONFIG=1
+              # test_network.py: the wifi task on nvs images (task 4.1; esp32s3 only, it skips on the emu image).
+              export NOVA_L2_NETWORK=1
               if [ "$chip" = esp32s3 ]; then export NOVA_L2_STA_JOIN='net: station address 10\.0\.2\.[0-9]+'; fi
               if [ "$kind" = emu ]; then export NOVA_L2_NO_DOLLAR=1; fi ;;
     fw-std)   export NOVA_L2_GV_DECODED='rapi: version Ok\(' NOVA_L2_GS_DECODED='rapi: status Ok\(' ;;

@@ -1,0 +1,294 @@
+"""L2: the `wifi` task of firmware/esp32 (change m1-firmware-integration, task 4.1, design D10, spec `network`)
+on `nvs` images, booted in esp-emu alone (no relay, no simulator).
+
+What esp-emu gives: its soft AP (`myssid` / `mypassword`) for the station side, and, when the firmware runs
+its own soft AP, a station that joins it with `--wifi-fw-ap-password` (docs/guides/NETWORKING.md, "Firmware
+running its own soft AP": open and WPA2-PSK APs, the SSID taken from the beacon, a wrong password stops the
+station after three failed handshakes). So "the access point accepts only the password in force" is checked
+by joining with the right password (the firmware logs `AP client joined`) and with a wrong one and with none
+(no join). L2 evidence only: the emulated radio, no real station, no channel behaviour, nothing here is
+hardware-verified; the phone join and the "client stays associated while the station retries" effect are L3
+(task 9.2).
+
+Not testable yet, carried over to group 5 (no HTTP server and no `/debug/log` route in the image): "Password
+stays private" over every HTTP route and the console ring route; the `ap_password_default` warning in the API
+state (L1: crates/config tests; here the firmware log says whether the default is in force). The AP's own
+network stack and DHCP server arrive with task 5.1, so the emulated station associates but gets no lease.
+
+On the classic ESP32 `emu` image esp-emu 1.5.0 never returns from `WifiController::new` (a PC sample shows CPU 0
+idle in esp-rtos's idle hook and CPU 1 in its UART poll: the radio threads never run, consistent with the timer
+wake-ups this emulator does not deliver on the classic chip, see tests/l2/ci-run.sh), so these tests run on
+esp32s3 only.
+
+Switched on by NOVA_L2_NETWORK=1 (ci-run.sh sets it for `nova` images). Logs in `artifacts/network/`.
+"""
+import os
+import re
+import shutil
+from pathlib import Path
+
+import pytest
+
+import nvs_support as nv
+from nvs_support import boot, copy_with_nvs, nova_nvs_image
+from test_boot_state import _assert_unchanged_outside, _corrupted_image, _nvs_bytes
+
+pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_NETWORK") != "1", reason="NOVA_L2_NETWORK not set")
+
+DEFAULT_AP_PSK = "openevse"
+# Bench values, never real credentials.
+CUSTOM_AP_PSK = "bench-ap-pass-7"
+OWNER_WIFI_PSK = "owner-net-psk-1"
+ESP_EMU_PSK = "mypassword"  # esp-emu's own public fixture
+AP_UP = re.compile(r"wifi: access point '([^']+)' up \(WPA2\)")
+JOINED = "wifi: AP client joined"
+FW_LINE = re.compile(r"^\s*(\d+) (INFO|WARN|ERROR)\s+(\S+): (.*)$")
+
+
+def _missing(reason: str) -> None:
+    if os.environ.get("NOVA_L2_STRICT") == "1":
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
+@pytest.fixture(scope="module")
+def image() -> Path:
+    path = Path(os.environ.get("NOVA_L2_IMAGE", ""))
+    if not path.is_file():
+        _missing(f"firmware image not found: {path} (set NOVA_L2_IMAGE)")
+    if shutil.which("esp-emu") is None:
+        _missing("esp-emu not on PATH")
+    if shutil.which("cargo") is None:
+        _missing("cargo not on PATH (needed to run tools/nova-nvs)")
+    return path
+
+
+@pytest.fixture(scope="module")
+def chip(image: Path) -> str:
+    chip = os.environ.get("NOVA_L2_CHIP") or ("esp32s3" if "esp32s3" in image.name else "esp32")
+    if chip != "esp32s3":
+        pytest.skip("esp32 emu image: esp-emu never returns from WifiController::new, the wifi task never runs")
+    return chip
+
+
+@pytest.fixture(scope="module")
+def workdir() -> Path:
+    base = Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts")) / "network"
+    shutil.rmtree(base, ignore_errors=True)
+    base.mkdir(parents=True)
+    return base
+
+
+def _run(chip: str, flash: Path, log: Path, ap_password: str | None, *, timeout_s: int, exit_on: str | None,
+         save_state: bool = False) -> str:
+    """One esp-emu run; `ap_password` is what the emulated station uses to join the firmware's own AP."""
+    extra = ["--timeout", f"{timeout_s}s"]
+    if exit_on:
+        extra += ["--exit-on", exit_on]
+    if ap_password is not None:
+        extra += ["--wifi-fw-ap-password", ap_password]
+    return boot(chip, flash, log, *extra, save_state=save_state)
+
+
+def _lines(text: str) -> list[tuple[int, str]]:
+    """(ms since boot, message) of every firmware log line."""
+    return [(int(m[1]), m[4]) for line in text.splitlines() if (m := FW_LINE.match(line))]
+
+
+def _first_ms(text: str, needle: str) -> int:
+    for ms, msg in _lines(text):
+        if needle in msg:
+            return ms
+    raise AssertionError(f"{needle!r} not in the log:\n" + "\n".join(m for _, m in _lines(text) if "wifi" in m))
+
+
+def _ap_ms(text: str) -> int:
+    for ms, msg in _lines(text):
+        if AP_UP.search(msg):
+            return ms
+    raise AssertionError("the access point never came up:\n" + "\n".join(m for _, m in _lines(text) if "wifi" in m))
+
+
+# esp-emu's own output: its banner and its `[LEVEL  module] ...` host log lines. Everything else on the
+# console is the chip's: ROM and bootloader prints, the firmware's log, panic output, raw prints.
+EMU_HOST_LINE = re.compile(r"^\[(TRACE|DEBUG|INFO|WARN|ERROR)\s+[\w:]+\] ")
+EMU_BANNER = re.compile(r"[\u2500-\u257f]")
+
+
+def _console(text: str) -> str:
+    """Every console line that is not esp-emu's own, whatever its format."""
+    return "\n".join(line for line in text.splitlines()
+                     if not EMU_HOST_LINE.match(line) and not EMU_BANNER.search(line))
+
+
+def _assert_no_secret(text: str, *secrets: str) -> None:
+    """None of `secrets` anywhere on the chip's console: firmware log lines, bootloader and ROM prints, panic
+    output and raw prints included (not only the INFO/WARN/ERROR-formatted lines)."""
+    console = _console(text)
+    assert _lines(console), "no firmware line in the log"
+    for secret in secrets:
+        assert secret not in console, "a password is in the console log"
+
+
+def _assert_access_point_is_wpa2(chip: str, flash: Path, workdir: Path, name: str, wrong: list[str | None]) -> None:
+    """The access point refuses every other password and an open association: the emulated station only
+    joins with the right one (the caller already saw it join)."""
+    for i, other in enumerate(wrong):
+        label = "open" if other == "" else "wrong"
+        copy = workdir / f"{name}-{label}{i}.merged.bin"
+        shutil.copyfile(flash, copy)
+        text = _run(chip, copy, workdir / f"{name}-{label}{i}.log", other, timeout_s=20, exit_on=JOINED)
+        assert AP_UP.search(text), f"the access point did not come up ({label})"
+        assert JOINED not in text, f"a station with {label} credentials joined the access point"
+
+
+# --- fresh unit ---------------------------------------------------------------------------------------------
+
+def test_scenario_fresh_unit(image, chip, workdir):
+    """No stored SSID and no stored AP password: a WPA2 access point named after the hostname is up within
+    10 s with the password `openevse` (the emulated station joins with it, and with nothing else), and the
+    default is reported in force (the API warning `ap_password_default` is L1, crates/config)."""
+    flash = copy_with_nvs(image, workdir, "fresh", b"\xFF" * nv.nvs_row()[1])
+    text = _run(chip, flash, workdir / "fresh.log", DEFAULT_AP_PSK, timeout_s=40, exit_on=JOINED)
+    assert "nvs: blank at " in text
+    assert "wifi: station network stored: false, AP password is the default: true" in text
+    assert _ap_ms(text) <= 10_000, "the access point must be up within 10 s of boot"
+    assert re.search(r"access point 'nova-[0-9a-f]{6}' up", text), "SSID = the fail-safe hostname nova-<id>"
+    assert JOINED in text, "the station could not join with the default password"
+    assert "station connecting" not in text, "a unit with no SSID never tries a station"
+    _assert_no_secret(text, ESP_EMU_PSK)
+    _assert_access_point_is_wpa2(chip, flash, workdir, "fresh", ["wrong-password-1", ""])
+
+
+# --- unit switched from upstream by OTA ---------------------------------------------------------------------
+
+def test_scenario_unit_switched_from_upstream_by_ota(image, chip, workdir):
+    """An upstream ESP-IDF NVS fixture is formatted at the first boot, and after that format the access point
+    comes up within 10 s with `openevse`."""
+    fixture = nv.upstream_nvs(nv.nvs_row()[1])
+    flash = copy_with_nvs(image, workdir, "upstream", fixture)
+    text = _run(chip, flash, workdir / "upstream.log", DEFAULT_AP_PSK, timeout_s=40, exit_on=JOINED)
+    format_ms = _first_ms(text, "nvs: upstream ESP-IDF NVS at 0x9000, formatting")
+    ap_ms = _ap_ms(text)
+    assert format_ms <= ap_ms
+    assert ap_ms <= 10_000
+    assert "wifi: station network stored: false, AP password is the default: true" in text
+    assert JOINED in text, "the station could not join with the default password"
+
+
+# --- custom AP password -------------------------------------------------------------------------------------
+
+def test_scenario_custom_ap_password(image, chip, workdir):
+    """A `provisioning` record (the password through stdin): the access point accepts the new password only,
+    and the default is no longer in force (the warning `ap_password_default` is gone, L1)."""
+    nvs = nova_nvs_image(workdir, "custom", [], secrets={"ap_psk": CUSTOM_AP_PSK})
+    flash = copy_with_nvs(image, workdir, "custom", nvs)
+    text = _run(chip, flash, workdir / "custom.log", CUSTOM_AP_PSK, timeout_s=40, exit_on=JOINED)
+    assert "wifi: station network stored: false, AP password is the default: false" in text
+    assert re.search(r"config: Provisioning \w+", text) and "config: Provisioning Absent" not in text
+    assert _ap_ms(text) <= 10_000
+    assert JOINED in text, "the station could not join with the stored password"
+    _assert_no_secret(text, CUSTOM_AP_PSK)
+    _assert_access_point_is_wpa2(chip, flash, workdir, "custom", [DEFAULT_AP_PSK, ""])
+
+
+# --- owner's network gone -----------------------------------------------------------------------------------
+
+def test_scenario_owners_network_gone(image, chip, workdir):
+    """An `nvs` image with an SSID that does not exist: the station retries with a backoff of at most 10 s, the
+    access point comes up at 60 s (password in force: the default here) with the retries going on, and once an
+    emulated setup client is associated the station tries at most once per 60 s.
+
+    The access point *stopping* when the station connects is L1 (crates/config/tests/wifi.rs
+    `scenario_access_point_stops_when_the_station_connects`): esp-emu's own access point cannot be made to
+    appear late. Whether an attempt drops a real client (the channel move) is L3, task 9.2."""
+    nvs = nova_nvs_image(workdir, "gone", ["--wifi-ssid", "no-such-net"], secrets={"wifi_psk": OWNER_WIFI_PSK})
+    flash = copy_with_nvs(image, workdir, "gone", nvs)
+    text = _run(chip, flash, workdir / "gone.log", DEFAULT_AP_PSK, timeout_s=135, exit_on=None)
+    lines = _lines(text)
+    assert "wifi: station network stored: true, AP password is the default: true" in text
+
+    starts = [ms for ms, m in lines if m == "wifi: station connecting"]
+    ends = [ms for ms, m in lines if m.startswith("wifi: station connect failed")]
+    assert len(starts) >= 8 and len(ends) >= 7, f"attempts: {starts} failures: {ends}"
+    assert "NoAccessPointFound" in text
+    ap_ms = _ap_ms(text)
+    assert 59_000 <= ap_ms <= 66_000, f"the access point must come up after 60 s without a station: {ap_ms} ms"
+    joined_ms = _first_ms(text, JOINED)
+    assert joined_ms >= ap_ms
+    assert "wifi: station connected" not in text
+
+    # Backoff: between the end of an attempt and the start of the next one, at most 10 s, as long as no client
+    # is associated (the failure just before the client joined is followed by the slow retry, checked below).
+    for end in ends:
+        later = [s for s in starts if s > end]
+        if later and end + 10_500 < joined_ms:
+            assert later[0] - end <= 10_500, f"backoff above 10 s after the failure at {end} ms"
+    # Backoff grows 1, 2, 4, 8, 10 s.
+    gaps = [next(s for s in starts if s > e) - e for e in ends[:5]]
+    assert gaps[0] <= 1_500 and gaps[3] >= 7_500 and all(g <= 10_500 for g in gaps), gaps
+    # With a client associated, attempts are at least 60 s apart, counted from the last failure.
+    after = [s for s in starts if s > joined_ms]
+    assert after, "no station attempt after the client joined: the run was too short to see the slow retry"
+    previous_end = max(e for e in ends if e < after[0])
+    assert after[0] - previous_end >= 59_500, f"attempt {after[0]} ms came {after[0] - previous_end} ms after a failure"
+    assert not [s for s in starts if joined_ms < s < after[0]]
+    _assert_no_secret(text, OWNER_WIFI_PSK, ESP_EMU_PSK)
+
+
+# --- a station that joins ------------------------------------------------------------------------------------
+
+def test_scenario_station_joins_the_emulated_access_point_from_the_nvs_fixture(image, chip, workdir):
+    """Task 2.5 carry-over: `nova-nvs provision --fixture l2` (esp-emu's myssid / mypassword) boots, joins
+    esp-emu's access point and gets a lease; with a station up there is no provisioning access point."""
+    nvs = nova_nvs_image(workdir, "l2", ["--fixture", "l2"])
+    flash = copy_with_nvs(image, workdir, "l2", nvs)
+    text = _run(chip, flash, workdir / "l2.log", None, timeout_s=40, exit_on="net: station address 10.0.2.")
+    assert "wifi: station network stored: true, AP password is the default: true" in text
+    assert _first_ms(text, "wifi: station connected") <= _first_ms(text, "net: station address 10.0.2.")
+    assert re.search(r"net: station address 10\.0\.2\.\d+", text)
+    assert not AP_UP.search(text), "a joined station never starts the provisioning access point"
+    _assert_no_secret(text, ESP_EMU_PSK)
+
+
+# --- corrupted storage --------------------------------------------------------------------------------------
+
+def test_scenario_access_point_on_corrupted_storage(image, chip, workdir):
+    """Task 2.6 carry-over: on the corrupted image of test_boot_state.py the stored records are unreadable, so
+    the unit is the D4 fail-safe: access point only, password `openevse`, and nothing is staged or written
+    (the partition bytes are identical after the run)."""
+    flash = _corrupted_image(image, workdir, "corrupted")
+    before = flash.read_bytes()
+    text = _run(chip, flash, workdir / "corrupted.log", DEFAULT_AP_PSK, timeout_s=40, exit_on=JOINED,
+                save_state=True)
+    assert "nvs: storage corrupted" in text
+    assert "wifi: station network stored: false, AP password is the default: true" in text
+    assert _ap_ms(text) <= 10_000
+    assert JOINED in text, "the station could not join with the default password"
+    assert not re.search(r"config: \w+(Stored|Erased)", text), "something was staged and stored"
+    after = flash.read_bytes()
+    assert _nvs_bytes(after) == _nvs_bytes(before), "the nvs partition changed"
+    _assert_unchanged_outside(before, after, allowed=[])
+
+
+# --- password stays private ---------------------------------------------------------------------------------
+
+def test_scenario_password_stays_private(image, chip, workdir):
+    """No password in the console log, whatever the path: a unit with a stored station network, an unknown
+    one, and a custom AP password is booted, and every log of this module is searched for the bench passwords
+    and for the default. The HTTP half of the scenario (no route response contains the password, `/debug/log`)
+    needs the HTTP server and the log route of group 5: carried over to 5.1 / 5.2."""
+    nvs = nova_nvs_image(workdir, "private", ["--wifi-ssid", "no-such-net"],
+                         secrets={"wifi_psk": OWNER_WIFI_PSK, "ap_psk": CUSTOM_AP_PSK})
+    flash = copy_with_nvs(image, workdir, "private", nvs)
+    text = _run(chip, flash, workdir / "private.log", None, timeout_s=25, exit_on=None)
+    assert "wifi: station connecting" in text, "the run must have exercised the station path"
+    logs = [p.read_text(errors="replace") for p in workdir.glob("*.log")]
+    assert len(logs) >= 1
+    for log in logs:
+        _assert_no_secret(log, CUSTOM_AP_PSK, OWNER_WIFI_PSK, ESP_EMU_PSK, DEFAULT_AP_PSK)
+
+
+@pytest.mark.skip(reason="no HTTP server and no /debug/log route until group 5 (tasks 5.1, 5.2): carried over")
+def test_scenario_password_stays_private_over_http():
+    """Every route of a unit whose access point is up, and `/debug/log`, never contain the password."""
