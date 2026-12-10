@@ -3,22 +3,27 @@
 //! `GET`/`PUT /api/v1/installer/system`, and the `installer_submit` task.
 //!
 //! Limits PUT: access control (`InstallerAuth::authorize`: 409, 401) before the body, then the PUT
-//! lock; under it the config lock, then the `APPLIER` lock, for `Applier::stage` (that is the one
-//! nesting, in the order config → applier), released at once; `CONFIG_WAKE` so the `config` task
-//! writes now; the PUT lock is held until the verdict (the `config` task hands every completion to
-//! `Applier::completed`, and the manager ends every staged job with exactly one, so there is no
-//! timeout), then released, and the handler polls `Applier::poll_put` until it is done, which
-//! `APPLY_TIMEOUT_MS` after the verdict at the latest (504 `stored_apply_pending`). The value never
-//! travels to core 1 with the request: the `installer_submit` task rings the depth-1 `DOORBELL` and
-//! core 1 applies whatever `APPLIER` accepted last, so a superseded value cannot land late.
+//! lock, taken with `try_lock`: a PUT that finds it held is 503 `busy` at once, never queued (a
+//! handler waiting for the lock does not read its socket, so a stuck write plus client retries
+//! would park every connection task; safety review of 5.5). Under it the config lock, then the
+//! `APPLIER` lock, for `Applier::stage` (that is the one nesting, in the order config → applier),
+//! released at once; `CONFIG_WAKE` so the `config` task writes now; the PUT lock is held until the
+//! verdict (the `config` task hands every completion to `Applier::completed`, and the manager ends
+//! every staged job with exactly one, so there is no timeout), then released, and the handler
+//! polls `Applier::poll_put` until it is done, which `APPLY_TIMEOUT_MS` after the verdict at the
+//! latest (504 `stored_apply_pending`). The value never travels to core 1 with the request: the
+//! `installer_submit` task rings the depth-1 `DOORBELL` and core 1 applies whatever `APPLIER`
+//! accepted last, so a superseded value cannot land late.
 //!
-//! System PUT: under the same PUT lock, `SYSTEM_RESULT` is reset, `installer::stage_system`, then
-//! the next system completion is the answer (the manager refuses a second system job until the
-//! first ends, so it cannot be another PUT's). Applied at the next restart.
+//! System PUT: under the same PUT lock (also `try_lock`, 503 `busy` when held), `SYSTEM_RESULT` is
+//! reset, `installer::stage_system`, then the next system completion is the answer (the manager
+//! refuses a second system job until the first ends, so it cannot be another PUT's). Applied at
+//! the next restart.
 //!
-//! Locks: the PUT lock is the one lock held across `.await`s (design D3); every blocking lock is a
-//! short sans-IO hold, never across an `.await`, never around flash. The `INSTALLER_AUTH` lock is
-//! taken alone, before the others.
+//! Locks: the PUT lock is the one lock held across `.await`s (design D3), by one handler at most,
+//! so a write that never gets its verdict holds one connection task, not all of them. Every
+//! blocking lock is a short sans-IO hold, never across an `.await`, never around flash. The
+//! `INSTALLER_AUTH` lock is taken alone, before the others.
 //!
 //! Cancellation: a handler dropped at any point (client gone) releases the PUT lock with its guard;
 //! the staged write lives in the manager and the applier, so it still ends, its verdict is still
@@ -42,7 +47,8 @@ use embassy_time::{Duration, Instant, Timer};
 use crate::config_task::{CONFIG_WAKE, INSTALLER_AUTH, SYSTEM_RESULT, with_config};
 use crate::shared::{APPLIER, CORE1_WAKE, DOORBELL, SLOTS, SUBMIT_WAKE};
 
-/// Serialises installer and system writes from staging to verdict (design D3, D5). A
+/// Serialises installer and system writes from staging to verdict (design D3, D5). Only ever
+/// `try_lock`ed: contention is 503 `busy`, so no handler queues on it. A
 /// critical-section raw mutex, not `NoopRawMutex`, only because a static needs a `Sync` lock (the
 /// task 2.4 deviation of D3); it is taken on core 0 only and its critical section covers the
 /// lock's own state, never the wait.
@@ -106,8 +112,8 @@ pub async fn answer(
         }
         Call::PutInstallerSystem(gated) => {
             // The lock first: the parsed document (about 500 B) is then never held across an
-            // `.await`, so it does not grow the nine connection futures (design D14).
-            let _serialised = PUT_LOCK.lock().await;
+            // `.await`, so it does not grow the nine connection futures (design D14). Held: 503.
+            let _serialised = PUT_LOCK.try_lock().map_err(|_| ApiError::Busy)?;
             let update = gated.open(&authorized)?;
             SYSTEM_RESULT.reset();
             with_config(|c| installer::stage_system(c, &SLOTS, update))
@@ -130,7 +136,7 @@ fn view() -> Result<LimitsView, ApiError> {
 /// `PUT installer/limits` with a validated value (module doc).
 pub async fn put_limits(installer: Installer) -> Result<LimitsView, ApiError> {
     let ticket = {
-        let _serialised = PUT_LOCK.lock().await;
+        let _serialised = PUT_LOCK.try_lock().map_err(|_| ApiError::Busy)?;
         let ticket =
             with_config(|c| APPLIER.lock(|a| a.borrow_mut().stage(c, &SLOTS, now_ms(), installer)))
                 .unwrap_or(Err(ApiError::Busy))?;

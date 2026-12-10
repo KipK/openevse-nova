@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -233,3 +234,30 @@ def test_scenario_invalid_installer_value(unit):
     assert _hook_get(port) == before
     time.sleep(1)
     assert "max_ma: 100000" not in _log(unit), "the invalid value reached the config manager"
+
+
+def test_concurrent_puts_one_is_refused_busy(unit):
+    """Safety review of 5.5: the PUT lock is never queued on. While one PUT holds it (its write held up by the
+    `config-delay` hook, so no verdict for about 2 s), a second PUT is answered 503 `busy` at once and nothing of it
+    is staged; the first then gets its 200 and its value is the one applied."""
+    port = unit["port"]
+    status, _, doc = http_request(port, "POST", "/debug/config-delay", headers=JSON, body=b'{"ms": 2000}')
+    assert status == 200, (status, doc)
+    first = {}
+    holder = threading.Thread(target=lambda: first.update(answer=_hook_put(port, 20_000)))
+    try:
+        time.sleep(0.6)  # the delay applies from the config task's next observation
+        holder.start()
+        time.sleep(0.3)  # the first PUT has staged and holds the lock until its verdict
+        started = time.monotonic()
+        status, doc = _hook_put(port, 18_000)
+        took = time.monotonic() - started
+        assert (status, doc["error"]["code"]) == (503, "busy"), (status, doc)
+        assert took < 1.0, f"the refusal took {took:.3f} s: it waited for the lock"
+        assert holder.is_alive(), "the first PUT ended before the second was refused: no contention tested"
+    finally:
+        http_request(port, "POST", "/debug/config-delay", headers=JSON, body=b'{"ms": 0}')
+    holder.join(timeout=15)
+    assert first.get("answer") == (200, {"max_current_ma": 20_000, "saved": True, "apply_pending": False}), first
+    assert _hook_get(port)["max_current_ma"] == 20_000
+    assert "max_ma: 18000" not in _log(unit), "the refused PUT reached the config manager"
