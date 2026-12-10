@@ -212,6 +212,7 @@ async fn main(spawner: Spawner) -> ! {
             });
         }
         cores::Layout::Single => {
+            heap::donate(CORE1_STACK.take());
             cores::start_control_thread(move || run_control(rapi_uart(), charger))
         }
     }

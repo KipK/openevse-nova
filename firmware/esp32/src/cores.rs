@@ -52,8 +52,11 @@ pub fn layout() -> Layout {
     Layout::Dual
 }
 
-/// Stack of the single-core control thread: the size of the core 1 stack it replaces.
-const CONTROL_THREAD_STACK_BYTES: usize = crate::CORE1_STACK_BYTES;
+/// Stack of the single-core control thread. Larger than the 8 KB core 1 stack: on Xtensa the level
+/// 1-3 interrupt handlers (Wi-Fi MAC and blob ISRs among them) run on the stack of the thread they
+/// interrupt, and with one CPU that is often this top-priority thread (design D14, D16). The unused
+/// static core 1 stack goes to the heap instead (`heap::donate`).
+const CONTROL_THREAD_STACK_BYTES: usize = 12 * 1024;
 
 /// What the control thread runs (the same body core 1 runs); taken once by `control_thread`.
 type ControlBody = Box<dyn FnOnce() + Send>;

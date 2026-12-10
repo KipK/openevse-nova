@@ -35,6 +35,12 @@ static CHARGER: StaticCell<Charger> = StaticCell::new();
 /// Bytes handed to the charger per input call.
 const RX_CHUNK: usize = 64;
 
+/// Zero-wait turns in a row after which a turn waits `ZERO_WAIT_PAUSE_MS` (bytes and core-0 wakes
+/// still end that wait at once). A due deadline is consumed by the next turn's tick, so a healthy
+/// link makes runs of one or two; 8 is far above that and cuts a spin to 8 turns between waits.
+const ZERO_WAIT_CAP: u32 = 8;
+const ZERO_WAIT_PAUSE_MS: u64 = 1;
+
 fn now_ms() -> u64 {
     Instant::now().as_millis()
 }
@@ -211,6 +217,9 @@ pub async fn control_task(
     // A due deadline already seen by one zero-wait turn (see step 10).
     let mut zero_wait: Option<u64> = None;
     let mut warned_stuck: Option<u64> = None;
+    // Zero-wait turns in a row, and whether the cap below was ever logged.
+    let mut zero_wait_run = 0u32;
+    let mut warned_spin = false;
     let mut rx_buf = [0u8; RX_CHUNK];
     // Bytes the wait below already took from the pipe.
     let mut rx_len = 0usize;
@@ -246,15 +255,32 @@ pub async fn control_task(
         {
             warn!("control: link deadline {} ms not consumed by the tick", d);
         }
-        let deadline = link_deadline
+        let mut deadline = link_deadline
             .filter(|_| stuck.is_none())
             .map_or(turn.next_publish_ms, |d| d.min(turn.next_publish_ms));
-        if deadline <= now_ms() {
+        let now = now_ms();
+        if deadline <= now {
             zero_wait = link_deadline;
-            embassy_futures::yield_now().await;
-            continue;
+            if zero_wait_run < ZERO_WAIT_CAP {
+                zero_wait_run += 1;
+                embassy_futures::yield_now().await;
+                continue;
+            }
+            // A due deadline that the detector above does not catch (one that moves with the
+            // clock) would otherwise spin this turn for ever, which in the single-core layout
+            // starves core 0 (design D16). Bytes and core-0 wakes still end this wait at once.
+            if !warned_spin {
+                warned_spin = true;
+                warn!(
+                    "control: {} zero-wait turns in a row, waiting {} ms",
+                    ZERO_WAIT_CAP, ZERO_WAIT_PAUSE_MS
+                );
+            }
+            deadline = now.saturating_add(ZERO_WAIT_PAUSE_MS);
+        } else {
+            zero_wait = stuck;
         }
-        zero_wait = stuck;
+        zero_wait_run = 0;
         if let Either3::First(n) =
             select3(rx.read(&mut rx_buf), until(deadline), CORE1_WAKE.wait()).await
         {
