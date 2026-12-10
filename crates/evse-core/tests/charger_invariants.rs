@@ -455,13 +455,14 @@ fn regression_button_wake_while_boot_locked_closes_no_relay() {
     run_case(ctl, false, 0, ops, &counts).unwrap();
 }
 
-/// Regression (task 6.7, "SB at 161000 ends an external stop of 160000 without a resume"):
-/// Nova's own reading was 0xFE (a local sleep), a resume was accepted during a cut, and the
-/// controller rebooted unseen into 0x00 (boot lock). A press then slept it again (`$AT fe`,
-/// unchanged for Nova) before a second unseen reboot. That 0xFE is the first reading after a
-/// lost reboot: an external stop that cancels the stale resume, so no `$SB` follows.
+/// Regression (task 6.7 (b), "SB at 161000 ends an external stop of 160000 without a
+/// resume"): Nova's last reading was 0xFE (a local sleep), a resume was accepted during a
+/// cut, and the controller rebooted unseen into 0x00 (boot lock). A press slept it again
+/// (`$AT fe`, read while the link was down, unchanged for Nova) before a second unseen
+/// reboot; the resync then detects a lost reboot. The 0xFE read during the cut counts as
+/// the first reading of the new boot: an external stop, so the resume has no effect and no
+/// `$SB` follows.
 #[test]
-#[ignore = "task 6.7 (b) open: the 0xFE is read during the cut, before the lost reboot is detected"]
 fn regression_button_sleep_after_lost_reboot_cancels_stale_resume() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
@@ -529,13 +530,12 @@ fn regression_unseen_button_round_trip_while_boot_locked_is_out_of_scope() {
     }
 }
 
-/// Open (found by the task 6.7 verification, "SB at 60000 ends an external stop of 26000
-/// without a resume"): Nova's accepted `$FS` holds a boot-locked controller asleep; a press
-/// wakes it into 0x00, Nova reads the 0x00, and a second press sleeps it again. D5 explains
-/// that sleep by the `$FS` (no active state read after its outcome, and 0x00 is not
-/// active), so Normal resumes it over the user's button sleep.
+/// Regression (task 6.7 verification, "SB at 60000 ends an external stop of 26000 without
+/// a resume"): Nova's accepted `$FS` holds a boot-locked controller asleep; a press wakes it
+/// into 0x00, Nova reads the 0x00, and a second press sleeps it again. The 0x00 read after
+/// the `$FS` outcome shows the controller left that sleep, so the new one is external and
+/// Normal does not resume it.
 #[test]
-#[ignore = "open: a sleep after a 0x00 read since an accepted $FS is attributed to Nova (D5)"]
 fn regression_button_sleep_after_a_seen_button_wake_is_external() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;

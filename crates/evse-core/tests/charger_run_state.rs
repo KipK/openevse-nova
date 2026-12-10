@@ -1185,3 +1185,85 @@ fn a_local_wake_voids_the_pause_confirmation() {
     assert_ne!(h.ctl.state, 0xFE);
     assert_eq!(pause_confirmed_at(&h), None);
 }
+
+// ---- 6.7 boot-locked button presses and lost reboots -------------------------------------
+
+/// A locally stopped controller, then a resume accepted while the line is cut (its `$FE`
+/// is lost) and the link goes down; the controller reboots unseen into its boot lock.
+fn resume_during_a_cut_then_lost_reboot() -> ChargerHarness {
+    let mut h = charging_local_button();
+    local_stop(&mut h);
+    h.advance(MIN_OFF_MS);
+    h.ctl.mute = true;
+    h.command(Command::Resume).unwrap();
+    h.advance_until(20_000, |h| h.health() == Health::Down);
+    h.ctl.boot_lock_enabled = true;
+    let _lost = h.ctl.boot(h.now, false);
+    h.ctl.mute = false;
+    h
+}
+
+#[test]
+fn scenario_sleep_read_during_a_cut_before_a_lost_reboot() {
+    let mut h = resume_during_a_cut_then_lost_reboot();
+    // Still down: a press sleeps the locked controller, its `$AT FE` reaches Nova, and the
+    // controller reboots unseen again into 0x00.
+    let at = h.ctl.press_button(h.now, false);
+    assert!(!at.is_empty());
+    h.inject(&at);
+    assert_eq!(h.health(), Health::Down);
+    let _lost = h.ctl.boot(h.now, false);
+    let from = h.sent.len();
+    h.advance_until(20_000, |h| h.health() == Health::Up);
+    assert!(h
+        .events
+        .iter()
+        .any(|e| e.kind == EventKind::ControllerRebooted { lost_notice: true }));
+    h.advance(180_000);
+    assert_eq!(h.count(from, "SB") + h.count(from, "FE"), 0);
+    assert_eq!(h.status(), EXTERNAL);
+    let from = h.sent.len();
+    h.command(Command::Resume).unwrap();
+    assert!(h.index_of(from, "SB").is_some());
+}
+
+/// Counterpart: no 0xFE read during the cut, and the controller comes back awake (0x00
+/// under its boot lock): the resume accepted before the cut stands.
+#[test]
+fn resume_during_a_cut_survives_a_lost_reboot_without_a_sleep_read() {
+    let mut h = resume_during_a_cut_then_lost_reboot();
+    let from = h.sent.len();
+    h.advance_until(20_000, |h| h.health() == Health::Up);
+    h.advance(180_000);
+    assert!(h.index_of(from, "SB").is_some());
+    assert_eq!(h.ctl.state, 0x03);
+}
+
+#[test]
+fn scenario_button_sleep_after_a_seen_button_wake_under_the_boot_lock() {
+    let mut h = charging_local_button();
+    h.ctl.boot_lock_enabled = true;
+    let boot = h.ctl.boot(h.now, false);
+    h.inject(&boot);
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(10_000);
+    assert_eq!(h.ctl.sleep_cause(), Some(Cause::Nova));
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
+    // A press wakes the locked controller into 0x00 (relay open), Nova reads it, and a
+    // second press sleeps it again.
+    let _nothing_sent = h.ctl.press_button(h.now, false);
+    assert_eq!(h.ctl.state, 0x00);
+    h.advance(10_000);
+    assert_eq!(h.ch.link().snapshot().state.map(|o| o.value), Some(0x00));
+    let at = h.ctl.press_button(h.now, false);
+    h.inject(&at);
+    h.advance(10_000);
+    assert_eq!(h.ctl.sleep_cause(), Some(Cause::Button));
+    assert_eq!(h.status(), EXTERNAL);
+    let from = h.sent.len();
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    h.advance(180_000);
+    assert_eq!(h.count(from, "SB") + h.count(from, "FE"), 0);
+    h.command(Command::Resume).unwrap();
+    assert!(h.index_of(from, "SB").is_some());
+}

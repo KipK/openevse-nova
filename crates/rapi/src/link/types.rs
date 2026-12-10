@@ -66,6 +66,12 @@ pub struct RunCommand {
     /// failed attempt). An `$AT` received while the command was pending does not count: it
     /// may have left the controller before the command was processed.
     pub active_after_outcome: bool,
+    /// A state other than sleeping (0xFE) was received after the outcome, 0x00 included
+    /// (as for `active_after_outcome`, a reading while pending does not count). After a
+    /// `$FS` it shows the controller left the sleep that `$FS` may have caused (a press
+    /// under the boot lock, `Enable()`, wakes it into 0x00): a later sleep is not the
+    /// `$FS`'s (change `m1-charge-control` D5, task 6.7).
+    pub not_asleep_after_outcome: bool,
 }
 
 /// Link health (design D6).

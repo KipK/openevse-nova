@@ -539,6 +539,26 @@ fn active_state_after_the_reply_is_recorded() {
     assert!(!run_command(&h).unwrap().active_after_outcome);
 }
 
+/// Task 6.7: a 0x00 read after the outcome (a press wakes a boot-locked controller into
+/// 0x00) is not active, but it shows the controller left the sleep of the `$FS`.
+#[test]
+fn boot_state_after_the_reply_is_recorded_as_not_asleep() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Pause));
+    h.advance(3000);
+    let rc = run_command(&h).unwrap();
+    assert!(!rc.active_after_outcome && !rc.not_asleep_after_outcome);
+    h.advance(6000);
+    assert_eq!(h.link.snapshot().state.map(|o| o.value), Some(0xFE));
+    assert!(!run_command(&h).unwrap().not_asleep_after_outcome);
+    // Read by `$GS` (an `$AT 00` is a boot marker and clears the run command).
+    h.ctl.state = 0x00;
+    h.advance(6000);
+    assert_eq!(h.link.snapshot().state.map(|o| o.value), Some(0x00));
+    let rc = run_command(&h).unwrap();
+    assert!(!rc.active_after_outcome);
+    assert!(rc.not_asleep_after_outcome);
+}
+
 // ---------------------------------------------------------------- 2.3 fake controller
 
 #[test]

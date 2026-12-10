@@ -254,7 +254,7 @@ Nova SHALL accept a new installer maximum at run time without losing its pause a
 - **THEN** nothing panics, the user limit is 6000 mA, and the closed gate "installer configuration invalid" is reported
 
 ### Requirement: External stops are respected
-A transition into sleeping (0xFE) SHALL latch an external stop unless the latest `$FS` of the current controller boot is pending, or is unconfirmed or accepted with no active state read since (see design D5). A first 0xFE reading with no known previous state (Nova start, lost reboot) SHALL latch one regardless. It SHALL be reported as "paused externally"; Nova SHALL NOT resume it nor release the boot lock until a resume. A reboot SHALL NOT clear it; a later active state SHALL.
+A transition into sleeping (0xFE) SHALL latch an external stop unless the latest `$FS` of the current controller boot is pending, or is unconfirmed or accepted with no state other than 0xFE read since (see design D5). A first 0xFE reading with no known previous state (Nova start, lost reboot) SHALL latch one regardless. It SHALL be reported as "paused externally"; Nova SHALL NOT resume it nor release the boot lock until a resume. A reboot SHALL NOT clear it; a later active state SHALL.
 
 #### Scenario: Local stop during charge
 - **WHEN** the controller charges at 16 A in mode Normal and reports state 0xFE on its own (its button is still enabled)
@@ -275,6 +275,10 @@ A transition into sleeping (0xFE) SHALL latch an external stop unless the latest
 #### Scenario: Lost reboot into sleep
 - **WHEN** Nova paused the controller with an accepted `$FS` for mode Off, and the controller reboots into its delay timer's sleep while every byte it sends is lost, then the link detects the reboot
 - **THEN** the first state reading (0xFE, no known previous state) latches an external stop: setting mode Normal sends no `$FE` and no `$SB`, and only a resume command does
+
+#### Scenario: Button sleep after a seen button wake under the boot lock
+- **WHEN** Nova paused a boot-locked controller with an accepted `$FS` for mode Off, a press wakes it into 0x00 and Nova reads 0x00, then a second press sleeps it again
+- **THEN** the stop is latched as external: setting mode Normal sends no `$SB` and no `$FE`, and only a resume command does
 
 #### Scenario: Held after a controller reboot
 - **WHEN** an external stop is latched and the controller reboots into state 0x00 with the boot lock enabled
@@ -299,6 +303,13 @@ A transition into sleeping (0xFE) SHALL latch an external stop unless the latest
 #### Scenario: Local resume ends the stop
 - **WHEN** the controller was stopped locally and then reports state 0x03 on its own
 - **THEN** the status is "charging" and a later local stop is again respected
+
+### Requirement: A sleep read during a cut counts after a lost reboot
+When the resync detects a lost reboot, Nova SHALL treat a 0xFE read while the link was not synced as the first reading of the new boot: it SHALL latch an external stop, and a pending resume SHALL have no effect (see design D5).
+
+#### Scenario: Sleep read during a cut before a lost reboot
+- **WHEN** the controller was stopped locally, a resume is accepted while the line is cut, the link goes down, the controller reboots unseen into its boot lock, a press sleeps it and its `$AT FE` reaches Nova while the link is down, the controller reboots unseen again into 0x00, and the resync detects a lost reboot
+- **THEN** the 0xFE counts as the first reading of the new boot: an external stop is latched and the resume has no effect, so no `$SB` and no `$FE` are sent until a new resume command; without that 0xFE reading, the resume stands and `$SB` is sent
 
 ### Requirement: User limit, permanent or temporary
 The user SHALL set a permanent limit, or a temporary limit for 60 to 86400 s, each between 6000 mA and the installer maximum, and SHALL be able to clear the temporary limit. A decrease SHALL be the next control command sent. An increase SHALL pass through every cap.

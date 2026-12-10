@@ -727,6 +727,7 @@ impl Link {
             sent_at_ms: self.now_ms,
             outcome: RunOutcome::Pending,
             active_after_outcome: false,
+            not_asleep_after_outcome: false,
         });
     }
 
@@ -734,6 +735,7 @@ impl Link {
         if let Some(rc) = self.snapshot.run_command.as_mut() {
             rc.outcome = outcome;
             rc.active_after_outcome = false;
+            rc.not_asleep_after_outcome = false;
         }
     }
 }

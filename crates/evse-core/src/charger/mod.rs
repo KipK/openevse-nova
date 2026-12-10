@@ -463,6 +463,12 @@ impl Charger {
         }
         if link_events
             .iter()
+            .any(|e| matches!(e, LinkEvent::ControllerRebooted { lost_notice: true }))
+        {
+            self.run.lost_reboot_detected();
+        }
+        if link_events
+            .iter()
             .any(|e| matches!(e, LinkEvent::ControllerRebooted { .. }))
         {
             self.run.controller_rebooted(now);
@@ -470,6 +476,7 @@ impl Charger {
         let snap = self.link.snapshot();
         let rc = snap.run_command;
         let state = snap.state;
+        let synced = self.link.health() == Health::Up;
         // A new run command or answer voids a confirmation: only a reading received after it
         // (in wire order, one line per call) can show its effect.
         let rc_changed = rc != self.obs.last_rc;
@@ -505,6 +512,12 @@ impl Charger {
                     .then_some(o.observed_at_ms);
             let owned = self.button_owned();
             self.run.on_state(now, o.value, rc, owned);
+            if o.value == STATE_SLEEPING && !synced {
+                self.run.sleep_read_while_unsynced();
+            }
+        }
+        if synced {
+            self.run.link_synced();
         }
         self.obs.last_rc = rc;
         for e in link_events {
