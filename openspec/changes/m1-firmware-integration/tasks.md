@@ -123,7 +123,7 @@ Agent routing: `esp-firmware-dev` for groups 1, 4, 5.1, 5.2 and 8.7 (1.7 include
 ## Workflow follow-up
 
 - OTA change (owner Q2), a prerequisite for installs outside the bench (owner QA): installer-authenticated upload, Nova → upstream behind confirmation, L2 scenario 13, reusing the flash owner (D7) and the image-confirm path (D9); evaluate importing the upstream Wi-Fi settings before the first-boot format (owner QB: wanted if feasible, not required).
-- Web UI change: drops its bundle into `firmware/esp32/ui/`, adds long `max-age` for hashed asset names (m1-api-v1 D9), the Wi-Fi scan endpoint to `api/openapi.yaml` and a scan request to the `wifi` task; FS override of the UI.
+- Web UI change: drops its bundle into `firmware/esp32/ui/`, adds long `max-age` for hashed asset names (m1-api-v1 D9), the Wi-Fi scan endpoint to `api/openapi.yaml` and a scan request to the `wifi` task; FS override of the UI; the provisioning AP obligations of design D10: the `ap_password_default` warning, an AP password change offered right after the claim (skippable), a notice that anything sent over the AP is readable by anyone in range with the advice to change the PIN and the AP password once Nova is on the home network and the `nova-nvs` USB image (2.5) named as the way to keep the home passphrase off the air, and a factory-reset confirmation telling the user to be on site and claim the unit at once.
 - M3: MQTT/HA task on core 0, commands through `Slots` with the reset-latch check, one more socket.
 - M4: the LCD claim code (m1-api-v1 Q2 option), which closes the first-setup claim race of the default AP password (design D10).
 - Runtime decision (m0-foundations 6.2) after the bench: if ESP-IDF wins, rewrite `firmware/esp32` only; remove `spikes/` once recorded.

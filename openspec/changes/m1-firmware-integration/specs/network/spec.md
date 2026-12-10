@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines how Nova joins the owner's network and how it can be reached for first setup: the Wi-Fi station from stored settings, the protected provisioning access point, the names Nova announces and learns over DHCP and mDNS, and the SNTP transport that feeds the wall clock.
+Defines how Nova joins the owner's network and how it can be reached for first setup: the Wi-Fi station from stored settings, the WPA2 provisioning access point (default password until the installer sets one), the names Nova announces and learns over DHCP and mDNS, and the SNTP transport that feeds the wall clock.
 
 ## ADDED Requirements
 
