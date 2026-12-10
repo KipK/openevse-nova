@@ -10,7 +10,8 @@ Nova: it runs Nova's load pattern and counts corrupted reads. Never in CI, never
 
 - core 0: Wi-Fi station (credentials from `.local/bench.env` at build time), DHCP, an HTTP server on port 80, a
   100 us timer loop, the console on GPIO16 (UART2 TX, 115200 Bd).
-- core 1 (`dual`) or core 0 (`single`): UART1 RX on GPIO3, listen only (no TX pin: nothing reaches the controller).
+- core 1 (`dual`) or core 0 (`single`): UART1 RX on GPIO3, listen only (no TX pin). GPIO1 is held high (UART idle)
+  from right after `esp_hal::init`.
 - both running cores: the probe, then a 50 us timer wait, in a loop (as esp-hal issue #6922's reproducer):
   - `const_bad`: reads of three registers that never change (TIMG0, RTC_CNTL, APB_CTRL `DATE`) that differ from
     the boot value (read while one CPU ran). Each one is a corrupted read: the errata itself.
@@ -45,8 +46,11 @@ The Wi-Fi SSID and password are compiled in: the output files are mode 600; neve
 
 Board: the 4 MB WiFi v1 bench board (ESP32 v1.0). Optional control run on the 16 MB test board (ESP32 v3.0).
 
-1. Power the controller off or disconnect it while flashing (the USB bridge shares GPIO1/3 with RAPI). The image
-   never transmits on GPIO1 after boot, so the controller may stay connected during the run (idle, no vehicle).
+1. Disconnect the controller for runs (a) to (c), or at least its RX line (the ESP32's GPIO1), and keep it
+   disconnected while flashing (the USB bridge shares GPIO1/3 with RAPI). The ROM and the bootloader print on
+   GPIO1 at every boot, and until the image holds GPIO1 high (the first thing it does after `esp_hal::init`) the
+   pin is still U0TXD, where the radio blobs' `ets_printf` writes. A controller that sees those bytes could take
+   them for commands; this image is not tested to keep them off the line.
 2. Back up the flash once: `espflash read-flash --chip esp32 0 0x400000 backup-4mb.bin`.
 3. Connect a USB-serial adapter RX to GPIO16 (and GND) at 115200 Bd and log it to a file.
 4. Run (a): `espflash write-bin --chip esp32 0x0 dport-stress-dual.merged.bin`, reset, wait for `wifi=up` and an

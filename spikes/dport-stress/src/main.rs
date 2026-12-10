@@ -428,6 +428,16 @@ static NET_RES: StaticCell<StackResources<4>> = StaticCell::new();
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+    // GPIO1 is the controller's RX on the WiFi v1 board, and keeps its IO_MUX default U0TXD (where
+    // the ROM `ets_printf` of the radio blobs writes) unless routed away: hold it high, the UART
+    // idle level, as a plain GPIO output for the whole run. Before this line only the ROM and the
+    // bootloader have printed, as any firmware's do.
+    #[cfg(not(feature = "emu-console"))]
+    let _gpio1_idle = esp_hal::gpio::Output::new(
+        peripherals.GPIO1,
+        esp_hal::gpio::Level::High,
+        esp_hal::gpio::OutputConfig::default(),
+    );
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 98_768);
     esp_alloc::heap_allocator!(size: 52 * 1024);
 
