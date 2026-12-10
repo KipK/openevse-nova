@@ -120,7 +120,10 @@ def _assert_clock_unset_until(text: str, ms: int) -> None:
 
 @pytest.fixture(scope="module")
 def first_sync(image, chip, workdir):
-    return _run(image, chip, workdir, "first", ["good"], timeout_s=40)
+    # Wait for the clock status line itself: the run ends as soon as the exit string is seen, and the status
+    # line is logged just after "control: wall clock set", so exiting on that one can cut it in half.
+    return _run(image, chip, workdir, "first", ["good"], timeout_s=40,
+                exit_on="Synced { last_sync_age_s: 0 }), refused replies")
 
 
 def test_scenario_first_sync_after_network_up(first_sync):
@@ -262,7 +265,7 @@ def test_scenario_random_draws_wait_for_the_radio(first_sync):
         "rng: TRNG source enabled and kept, draws refused until the radio has started",
         "rng: probe: the draw before the radio was refused",
         "rng: radio started, draws allowed",
-        "rng: first NetSeed draw, 8 bytes",
+        "rng: first NetSeed draw, 16 bytes",
         "rng: first SntpNonce draw, 8 bytes",
     ]
     positions = [lines.index(m) for m in expected]

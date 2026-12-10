@@ -7,5 +7,6 @@ ESP_LOG="info"
 ESP_HAL_CONFIG_ENSURE_MAIN_STACK_MINIMUM="32768"
 # esp-radio's event channel serves `connect_async`, `disconnect_async` and `wait_for_*`, each with an
 # `.expect` on a free subscriber slot (default 2). The `wifi` task uses one at a time; the HTTP server
-# (5.1) may hold one, so 4 keeps spares (task 4.1 review; 4.2 needs none: no DHCP watcher).
+# (5.1) holds none (it reads the address and the AP client count instead), so 4 keeps spares for
+# a later subscriber (task 4.1 review; 4.2 needs none: no DHCP watcher).
 ESP_RADIO_CONFIG_EVENT_CHANNEL_SUBSCRIBERS="4"

@@ -1,0 +1,488 @@
+//! The HTTP server (change `m1-firmware-integration`, task 5.1, design D12): `picoserve` with 7
+//! connection tasks on the station stack and 2 on the access point's, one TCP socket each, all
+//! served by one router, which is `api`'s pipeline and nothing else.
+//!
+//! Every request: the picoserve parts are borrowed into an `api::route::Request` (no picoserve
+//! type reaches `api`), `api::route::dispatch` runs the Host and Origin guard with a per-request
+//! `HostPolicy` view (the device's current IPv4 addresses, the hostname and the extra host names
+//! read once at boot) and routes, the handler renders into one fixed buffer, and the reply is
+//! written with the status, `Content-Type: application/json`, `Cache-Control: no-store` and, for
+//! 429, `Retry-After`.
+//!
+//! Memory (design D14): a task's static part is its two socket buffers (1 KB each way). The request
+//! buffer (2048 B: request line, headers and body, design D12) and the reply buffer (the 1536 B
+//! state document) come from the heap while a connection or a request needs them, so nine idle
+//! tasks cost 9 x 4.3 KB of DRAM and nine busy ones add at most 9 x 3.6 KB of heap for as long as
+//! their requests last. Without memory the connection is dropped (request buffer) or answered
+//! 503 `busy` (reply buffer); nothing panics.
+//!
+//! Bounds: the request buffer holds the body too, so there is no second body buffer. A body announced over `MAX_BODY`
+//! is not read: `api` is handed a `MAX_BODY + 1` byte slice from flash, so the 413 comes in the
+//! guard's own precedence (after 403, 404, 405), and picoserve drains the rest under its 5 s read
+//! timeout before it answers. Headers are not copied: `api` bounds Host, Origin, Authorization and
+//! the path itself (a longer one is 403, 401 or 404), so a borrowed slice cannot be cut short and
+//! pass. A header sent twice is ambiguous and is treated as unusable, never as the first or the
+//! last: a second Host is no Host (403), a second Origin is `null` (403), a second Content-Type is
+//! unusable (415), a second Authorization is no token (401 on routes that read it).
+//!
+//! Timeouts (spec `http-server`): 5 s to the first request line, 1 s on an idle kept-alive
+//! connection, 5 s for the rest of a request, 2 s per write. The socket additionally has
+//! picoserve's own keep-alive probe and 45 s idle timeout.
+//!
+//! Hooks for the later tasks: `serve_call` is the one place a `Call` becomes a reply. Task 5.1
+//! answers `GetState` and `GetInfo`; every other route answers 404 `not_found` until its task
+//! lands (5.3 commands, 5.5 to 5.7 installer and auth, the events route with the hub).
+//!
+//! Nothing here blocks the control turn (core 1) or holds a lock across an `.await`: the snapshot
+//! and the configuration are read in short critical sections (design D3).
+
+use core::net::Ipv4Addr;
+
+use alloc::vec::Vec as HeapVec;
+use api::error::ApiError;
+use api::guard::{HostPolicy, MAX_BODY, check_host_origin};
+use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
+use api::route::{Call, Request as ApiRequest, dispatch};
+use api::state::{StateContext, info_doc, state_doc};
+use config::clock::ClockStatus;
+use embassy_net::{Stack, tcp::TcpSocket};
+use embassy_time::{Duration, Instant};
+use heapless::{String, Vec};
+use log::warn;
+use picoserve::io::Read;
+use picoserve::request::{Path, ReadAllBodyError, Request, RequestBodyConnection};
+use picoserve::response::{IntoResponse, Response, ResponseWriter, StatusCode};
+use picoserve::routing::{PathRouterService, ServicePathRouter};
+use picoserve::{Config, ResponseSent, Router, Timeouts};
+use static_cell::StaticCell;
+
+use crate::config_task::with_config;
+use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
+use crate::net::{AP_ADDRESS, AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
+use crate::shared::SNAPSHOT;
+use crate::{sntp, storage, wifi};
+
+/// Request line, headers and the first bytes of the body (design D12).
+const HTTP_BUFFER: usize = 2048;
+/// TCP socket buffers of one connection, static (a listening socket needs them): D12's estimate was
+/// 1 KB in and 1.5 KB out; the answer is at most the 1.5 KB state document, which goes out in two
+/// segments through 1 KB, so the transmit buffer is 1 KB (design D14, task 5.1).
+const TCP_RX: usize = 1024;
+const TCP_TX: usize = 1024;
+const PORT: u16 = 80;
+
+/// Spec `http-server` "Slow peers are cut off": 5 s, 1 s, 5 s, 2 s.
+static CONFIG: Config = Config::new(Timeouts {
+    start_read_request: Duration::from_secs(5),
+    persistent_start_read_request: Duration::from_secs(1),
+    read_request: Duration::from_secs(5),
+    write: RESPONSE_WRITE,
+})
+.keep_connection_alive();
+
+/// The names the device answers to besides its addresses, read once at boot like the `wifi`,
+/// `mdns` and `sntp` tasks read theirs (a staged hostname applies at the next restart, and so do
+/// the extra host names, m1-api-v1 D9).
+struct HostNames {
+    hostname: String<32>,
+    extra: Vec<String<64>, { config::EXTRA_HOST_NAMES_MAX }>,
+}
+
+impl HostNames {
+    fn load() -> HostNames {
+        let from_config = with_config(|c| {
+            let system = c.system();
+            let mut extra = Vec::new();
+            for name in &system.extra_host_names {
+                if let Ok(name) = String::try_from(name.as_str()) {
+                    // Cannot fail: the stored list holds at most as many.
+                    let _ = extra.push(name);
+                }
+            }
+            HostNames {
+                hostname: String::try_from(system.hostname.as_str()).unwrap_or_default(),
+                extra,
+            }
+        });
+        from_config.unwrap_or_else(|| HostNames {
+            // Not reachable (`main` installs the manager first): the D4 fail-safe name.
+            hostname: String::try_from(
+                config::SystemConfig::fail_safe(storage::device_id())
+                    .hostname
+                    .as_str(),
+            )
+            .unwrap_or_default(),
+            extra: Vec::new(),
+        })
+    }
+}
+
+static NAMES: StaticCell<HostNames> = StaticCell::new();
+static EXTRA_NAMES: StaticCell<Vec<&'static str, { config::EXTRA_HOST_NAMES_MAX }>> =
+    StaticCell::new();
+
+/// What every connection task shares, built once at boot.
+pub struct Shared {
+    hostname: &'static str,
+    extra_host_names: &'static [&'static str],
+    mac: [u8; 6],
+    sta: Stack<'static>,
+}
+
+static SHARED: StaticCell<Shared> = StaticCell::new();
+
+/// One flag per connection task (`http_socket::Conn`): the station's first, then the access point's.
+static CONNS: [Conn; STA_HTTP_TASKS + AP_HTTP_TASKS] =
+    [const { Conn::new() }; STA_HTTP_TASKS + AP_HTTP_TASKS];
+
+/// The router state of one connection task: the shared part and the task's own `Conn`, which is how
+/// a handler asks for the connection to be closed after its answer.
+#[derive(Clone, Copy)]
+pub struct Api {
+    shared: &'static Shared,
+    conn: &'static Conn,
+}
+
+pub type App = Router<ServicePathRouter<Api>>;
+
+/// Build the shared state once, before the tasks start. Call after the configuration is installed.
+pub fn init(sta: Stack<'static>) -> &'static Shared {
+    let names: &'static HostNames = NAMES.init(HostNames::load());
+    let extra: &'static Vec<&'static str, { config::EXTRA_HOST_NAMES_MAX }> =
+        EXTRA_NAMES.init(names.extra.iter().map(String::as_str).collect());
+    let mac = match esp_hal::efuse::base_mac_address().as_bytes() {
+        &[a, b, c, d, e, f] => [a, b, c, d, e, f],
+        _ => [0; 6],
+    };
+    SHARED.init(Shared {
+        hostname: names.hostname.as_str(),
+        extra_host_names: extra.as_slice(),
+        mac,
+        sta,
+    })
+}
+
+/// `n` zeroed bytes from the heap, or `None` when it cannot be had (never a panic: the allocation
+/// error handler would reset the unit, and with it the RAPI link).
+fn try_buffer(n: usize) -> Option<HeapVec<u8>> {
+    let mut buffer = HeapVec::new();
+    buffer.try_reserve_exact(n).ok()?;
+    buffer.resize(n, 0);
+    Some(buffer)
+}
+
+/// One connection at a time, for ever. What `picoserve::Server::listen_and_serve` does, except that
+/// the request buffer is taken from the heap once a connection is accepted and given back when it
+/// ends: only the socket buffers are static (listening needs them), so an idle task costs 2.5 KB of
+/// DRAM instead of 6 KB, which is what lets 9 tasks fit beside the 32 KB main stack of the classic
+/// ESP32 (design D14, task 5.1). A failed allocation drops that connection and nothing else.
+async fn serve(slot: usize, stack: Stack<'static>, shared: &'static Shared) -> ! {
+    let conn = &CONNS[slot];
+    let app: App = Router::from_service(Api { shared, conn });
+    let mut rx = [0u8; TCP_RX];
+    let mut tx = [0u8; TCP_TX];
+    loop {
+        let mut socket = TcpSocket::new(stack, &mut rx, &mut tx);
+        if let Err(e) = socket.accept(PORT).await {
+            warn!("http {}: accept failed: {:?}", slot, e);
+            continue;
+        }
+        conn.reopen();
+        // The same socket limits as `listen_and_serve`.
+        socket.set_keep_alive(Some(Duration::from_secs(30)));
+        socket.set_timeout(Some(Duration::from_secs(45)));
+        let Some(mut http) = try_buffer(HTTP_BUFFER) else {
+            warn!(
+                "http {}: no memory for a request buffer, connection dropped",
+                slot
+            );
+            socket.abort();
+            continue;
+        };
+        // Errors are the peer's (timeouts, resets, malformed requests): nothing to do but go on.
+        let _ = picoserve::Server::new(&app, &CONFIG, &mut http)
+            .serve(GuardedSocket::new(socket, conn))
+            .await;
+    }
+}
+
+#[embassy_executor::task(pool_size = STA_HTTP_TASKS)]
+pub async fn sta_task(id: usize, stack: Stack<'static>, shared: &'static Shared) -> ! {
+    serve(id, stack, shared).await
+}
+
+#[embassy_executor::task(pool_size = AP_HTTP_TASKS)]
+pub async fn ap_task(id: usize, stack: Stack<'static>, shared: &'static Shared) -> ! {
+    serve(STA_HTTP_TASKS + id, stack, shared).await
+}
+
+/// A header that may appear once. `repeated` makes it unusable (module doc).
+#[derive(Clone, Copy, Default)]
+struct Header<'a> {
+    value: Option<&'a [u8]>,
+    repeated: bool,
+}
+
+impl<'a> Header<'a> {
+    fn see(&mut self, value: &'a [u8]) {
+        self.repeated |= self.value.is_some();
+        self.value.get_or_insert(value);
+    }
+
+    /// The value, or `when_repeated` if the header came more than once.
+    fn get(&self, when_repeated: Option<&'a [u8]>) -> Option<&'a [u8]> {
+        if self.repeated {
+            when_repeated
+        } else {
+            self.value
+        }
+    }
+}
+
+#[derive(Default)]
+struct Wanted<'a> {
+    host: Header<'a>,
+    origin: Header<'a>,
+    content_type: Header<'a>,
+    authorization: Header<'a>,
+    content_length: Header<'a>,
+    transfer_encoding: bool,
+}
+
+impl<'a> Wanted<'a> {
+    fn of(headers: picoserve::request::Headers<'a>) -> Wanted<'a> {
+        let mut wanted = Wanted::default();
+        for (name, value) in headers {
+            let value = value.as_raw();
+            if name == "host" {
+                wanted.host.see(value);
+            } else if name == "origin" {
+                wanted.origin.see(value);
+            } else if name == "content-type" {
+                wanted.content_type.see(value);
+            } else if name == "authorization" {
+                wanted.authorization.see(value);
+            } else if name == "content-length" {
+                wanted.content_length.see(value);
+            } else if name == "transfer-encoding" {
+                wanted.transfer_encoding = true;
+            }
+        }
+        wanted
+    }
+
+    /// A request whose body length cannot be trusted: picoserve ignores `Transfer-Encoding` and
+    /// reads the first of several, a malformed or a too large (does not fit a `usize`: it takes
+    /// 0) `Content-Length` as it can, so the bytes after the head could be read as the next
+    /// request. Answered 400 and the connection closed.
+    fn framing_is_bad(&self) -> bool {
+        let length_is_usable = self.content_length.value.is_none_or(|v| {
+            // Digits only (no sign, no space), and a value `usize::from_str` takes, as picoserve's.
+            v.iter().all(u8::is_ascii_digit)
+                && core::str::from_utf8(v).is_ok_and(|s| s.parse::<usize>().is_ok())
+        });
+        self.transfer_encoding || self.content_length.repeated || !length_is_usable
+    }
+}
+
+/// Stands for "no usable value": the guards refuse an empty Content-Type (415) and an empty bearer
+/// token (401), and the literal `null` Origin (403).
+const UNUSABLE: &[u8] = b"";
+const NULL_ORIGIN: &[u8] = b"null";
+
+/// What `api` sees as a body above the limit: any `MAX_BODY + 1` bytes (the guard only looks at the
+/// length, and the content is never parsed because the 413 comes first), kept in flash so no task
+/// pays RAM for it.
+static OVERSIZE: [u8; MAX_BODY + 1] = [0; MAX_BODY + 1];
+
+/// The body, from the picoserve buffer: after the headers, which leave it at least `MAX_BODY` bytes
+/// unless they are over 1 KB. A body over the limit is not read (picoserve drains it under its read
+/// timeout before it answers) and shows as `OVERSIZE`; so does one that does not fit the buffer
+/// with its headers (413 either way: this server will not take that request).
+async fn read_body<'b, R: Read>(
+    connection: &'b mut RequestBodyConnection<'_, R>,
+) -> Result<&'b [u8], ApiError> {
+    if connection.content_length() > MAX_BODY {
+        return Ok(&OVERSIZE);
+    }
+    match connection.body().read_all().await {
+        Ok(body) => Ok(body),
+        Err(ReadAllBodyError::BufferIsTooSmall { .. }) => Ok(&OVERSIZE),
+        // The peer went away or sent less than it announced.
+        Err(_) => Err(ApiError::InvalidBody),
+    }
+}
+
+impl PathRouterService for Api {
+    async fn call_path_router_service<R: Read, W: ResponseWriter<Error = R::Error>>(
+        &self,
+        _state: &(),
+        _path_parameters: (),
+        _path: Path<'_>,
+        request: Request<'_, R>,
+        response_writer: W,
+    ) -> Result<ResponseSent, W::Error> {
+        let Request {
+            parts,
+            mut body_connection,
+        } = request;
+        // The reply buffer is taken from the heap per request; without memory the small one still
+        // holds every error envelope (`Busy` for a state document that does not fit).
+        let mut small = [0u8; ERROR_BUF];
+        let mut big = try_buffer(STATE_BUF);
+        let buf: &mut [u8] = match big.as_mut() {
+            Some(big) => big.as_mut_slice(),
+            None => &mut small,
+        };
+
+        let wanted = Wanted::of(parts.headers());
+        let host = wanted.host.get(None);
+        let origin = wanted.origin.get(Some(NULL_ORIGIN));
+        let body = if wanted.framing_is_bad() {
+            Err(ApiError::InvalidBody)
+        } else {
+            read_body(&mut body_connection).await
+        };
+        // A body that cannot be read, cannot be trusted or is over the limit (unread, so the bytes
+        // after it are not the next request) ends the connection after its answer.
+        let close = body.as_ref().map_or(true, |b| b.len() > MAX_BODY);
+        let reply = match body {
+            Ok(body) => {
+                let request = ApiRequest {
+                    method: parts.method().as_bytes(),
+                    path: parts.path().encoded().as_bytes(),
+                    host,
+                    origin,
+                    content_type: wanted.content_type.get(Some(UNUSABLE)),
+                    authorization: wanted.authorization.get(Some(UNUSABLE)),
+                    // The events route and its WebSocket upgrade arrive with the hub (group 5/7).
+                    websocket_upgrade: false,
+                    body,
+                };
+                self.answer(&request, buf)
+            }
+            // The guard still comes first (design D4): a foreign Host is 403, not 400.
+            Err(e) => self.refuse(host, origin, e, buf),
+        };
+
+        let payload = &buf[..reply.len];
+        let response = Response::new(StatusCode::new(reply.status), payload)
+            .with_content_type("application/json")
+            .with_header("Cache-Control", "no-store")
+            .with_headers(reply.retry_after_s.map(|s| ("Retry-After", s)));
+        // Drains what is left of an over-long body (bounded by the read timeout) and cancels the
+        // read timer before the write starts.
+        let connection = body_connection.finalize().await?;
+        if close {
+            self.conn.close_after_response();
+        }
+        response.write_to(connection, response_writer).await
+    }
+}
+
+impl Api {
+    /// Run `f` with the guard's view of the device's names: the hostname and extra host names, the
+    /// station's address while it has one, and the access point's own only while the access point
+    /// is up (with a station-only radio 192.168.4.1 is some host on the LAN: task 5.1 review).
+    fn with_policy<T>(&self, f: impl FnOnce(&HostPolicy) -> T) -> T {
+        let shared = self.shared;
+        let mut ips: Vec<Ipv4Addr, 2> = Vec::new();
+        // Cannot fail: two slots, two pushes.
+        if wifi::ap_running() {
+            let _ = ips.push(AP_ADDRESS);
+        }
+        if let Some(sta) = station_address(shared.sta) {
+            let _ = ips.push(sta);
+        }
+        f(&HostPolicy {
+            hostname: shared.hostname,
+            ipv4: &ips,
+            extra_host_names: shared.extra_host_names,
+        })
+    }
+
+    /// The guard and the router (`api::route::dispatch`), then the handler.
+    fn answer(&self, request: &ApiRequest<'_>, buf: &mut [u8]) -> Reply {
+        match self
+            .with_policy(|policy| dispatch(policy, request))
+            .and_then(|call| self.serve_call(call, buf))
+        {
+            Ok(reply) => reply,
+            Err(e) => error_reply(e, buf),
+        }
+    }
+
+    /// The error for a request that has no usable body: the Host and Origin guard first, then `e`.
+    fn refuse(
+        &self,
+        host: Option<&[u8]>,
+        origin: Option<&[u8]>,
+        e: ApiError,
+        buf: &mut [u8],
+    ) -> Reply {
+        let e = self
+            .with_policy(|policy| check_host_origin(policy, host, origin))
+            .err()
+            .unwrap_or(e);
+        error_reply(e, buf)
+    }
+
+    /// The one place a routed `Call` becomes a reply (module doc: hook for the later tasks).
+    fn serve_call(&self, call: Call<'_>, buf: &mut [u8]) -> Result<Reply, ApiError> {
+        match call {
+            Call::GetState => {
+                let snapshot = SNAPSHOT.lock(|s| s.get()).ok_or(ApiError::Busy)?;
+                let ctx = state_context()?;
+                let now_ms = Instant::now().as_millis();
+                render::json(200, &state_doc(&snapshot, now_ms, &ctx), buf)
+                    .map_err(|_| ApiError::Busy)
+            }
+            Call::GetInfo => {
+                let shared = self.shared;
+                let (version, build) = split_version(crate::NOVA_VERSION);
+                render::json(
+                    200,
+                    &info_doc(version, build, shared.mac, shared.hostname),
+                    buf,
+                )
+                .map_err(|_| ApiError::Busy)
+            }
+            // TODO(5.3, 5.5 to 5.7, events): commands, installer, auth and the WebSocket route.
+            _ => Err(ApiError::NotFound),
+        }
+    }
+}
+
+/// What `state_doc` takes from the configuration layer and the clock.
+fn state_context() -> Result<StateContext, ApiError> {
+    let (pin_status, commissioned, warnings) =
+        with_config(|c| (c.pin_status(), c.is_commissioned(), c.warnings()))
+            .ok_or(ApiError::Busy)?;
+    Ok(StateContext {
+        clock: sntp::clock_status().unwrap_or(ClockStatus::Unset),
+        clock_jumped: sntp::clock_jumped(),
+        pin_status,
+        commissioned,
+        warnings,
+    })
+}
+
+/// `NOVA_VERSION` is `<crate version>+<source revision>`; the contract's `firmware_version` and
+/// `build` are the two halves (at most 32 and 48 characters).
+fn split_version(full: &str) -> (&str, &str) {
+    let (version, build) = full.split_once('+').unwrap_or((full, ""));
+    (
+        version.get(..32).unwrap_or(version),
+        build.get(..48).unwrap_or(build),
+    )
+}
+
+/// The error envelope. `render::error` only fails for a buffer under `ERROR_BUF`, never here.
+fn error_reply(e: ApiError, buf: &mut [u8]) -> Reply {
+    // Unreachable with a `STATE_BUF` buffer; an empty 503 beats a panic on the network path.
+    render::error(e, buf).unwrap_or(Reply {
+        status: 503,
+        len: 0,
+        retry_after_s: None,
+    })
+}

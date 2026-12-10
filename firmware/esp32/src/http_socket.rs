@@ -1,0 +1,163 @@
+//! The TCP socket the HTTP server hands to picoserve (task 5.1, design D12): a `TcpSocket` plus two
+//! rules picoserve does not have, both on the write half.
+//!
+//! * One deadline per response. picoserve's write timeout is per write call, so a reader that opens
+//!   its window a few bytes every under-2 s keeps a connection, and the buffers it holds, for as long
+//!   as it likes. Here the first write of a response starts a clock of `RESPONSE_WRITE` and every
+//!   later write and flush of that response runs against the same deadline; only a successful flush
+//!   (picoserve flushes at the end of every response, and a WebSocket path flushes per message)
+//!   clears it. A read never does: a peer that sends a frame every under 2 s must not be able to
+//!   reset the clock of a slow-drip reader (task 5.8). An expired deadline is a reset of the
+//!   connection, as for any peer that stops reading.
+//! * Close after this response. The handler cannot end a keep-alive connection by itself, and
+//!   a request whose framing cannot be trusted (design D12) must not have its leftover bytes read as
+//!   the next request (picoserve has already buffered them, so refusing further reads is not
+//!   enough). After `Conn::close_after_response`, the flush that ends the response reports a reset:
+//!   by then every byte of the answer has been sent and acknowledged, and picoserve aborts the
+//!   connection instead of reading on.
+//!
+//! Both are per connection, so each connection task owns one `Conn` (a static of `http`).
+
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use embassy_net::tcp::{self, TcpReader, TcpSocket, TcpWriter};
+use embassy_time::{Duration, Instant, with_deadline};
+use picoserve::io::{BaseWrite, ErrorType, Socket, Write};
+use picoserve::mem::BorrowedCursor;
+use picoserve::{EmbassyRuntime, Timeouts, Timer};
+
+/// Spec `http-server` "Slow peers are cut off": a response must be written within 2 s.
+pub const RESPONSE_WRITE: Duration = Duration::from_secs(2);
+
+/// Per-connection flag shared between the request handler and the socket.
+pub struct Conn {
+    close: AtomicBool,
+}
+
+impl Conn {
+    pub const fn new() -> Conn {
+        Conn {
+            close: AtomicBool::new(false),
+        }
+    }
+
+    /// Call after the request body has been read and before the answer is written.
+    pub fn close_after_response(&self) {
+        self.close.store(true, Ordering::Relaxed);
+    }
+
+    /// A new connection starts open.
+    pub fn reopen(&self) {
+        self.close.store(false, Ordering::Relaxed);
+    }
+
+    fn must_close(&self) -> bool {
+        self.close.load(Ordering::Relaxed)
+    }
+}
+
+pub struct GuardedSocket<'s> {
+    socket: TcpSocket<'s>,
+    conn: &'static Conn,
+}
+
+impl<'s> GuardedSocket<'s> {
+    pub fn new(socket: TcpSocket<'s>, conn: &'static Conn) -> Self {
+        GuardedSocket { socket, conn }
+    }
+}
+
+pub struct GuardedWriter<'a> {
+    inner: TcpWriter<'a>,
+    conn: &'static Conn,
+    /// The deadline of the response being written, started by its first write.
+    deadline: Option<Instant>,
+}
+
+impl GuardedWriter<'_> {
+    fn deadline(&mut self) -> Instant {
+        *self
+            .deadline
+            .get_or_insert_with(|| Instant::now() + RESPONSE_WRITE)
+    }
+}
+
+impl ErrorType for GuardedWriter<'_> {
+    type Error = tcp::Error;
+}
+
+/// What a write that missed its deadline looks like to picoserve.
+fn run_out<T>(
+    late: Result<Result<T, tcp::Error>, embassy_time::TimeoutError>,
+) -> Result<T, tcp::Error> {
+    late.unwrap_or(Err(tcp::Error::ConnectionReset))
+}
+
+impl BaseWrite for GuardedWriter<'_> {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
+        let at = self.deadline();
+        run_out(with_deadline(at, self.inner.write(buf)).await)
+    }
+
+    async fn flush(&mut self) -> Result<(), Self::Error> {
+        let at = self.deadline();
+        let flushed = run_out(with_deadline(at, self.inner.flush()).await);
+        if flushed.is_ok() {
+            self.deadline = None;
+            if self.conn.must_close() {
+                return Err(tcp::Error::ConnectionReset);
+            }
+        }
+        flushed
+    }
+}
+
+impl Write for GuardedWriter<'_> {
+    async fn write_with<F: FnOnce(BorrowedCursor<'_>) -> R, R>(
+        &mut self,
+        f: F,
+    ) -> Result<R, Self::Error> {
+        let at = self.deadline();
+        run_out(with_deadline(at, Write::write_with(&mut self.inner, f)).await)
+    }
+}
+
+impl<'s> Socket<EmbassyRuntime> for GuardedSocket<'s> {
+    type Error = tcp::Error;
+    type ReadHalf<'a>
+        = TcpReader<'a>
+    where
+        's: 'a;
+    type WriteHalf<'a>
+        = GuardedWriter<'a>
+    where
+        's: 'a;
+
+    fn split(&mut self) -> (Self::ReadHalf<'_>, Self::WriteHalf<'_>) {
+        let (reader, writer) = self.socket.split();
+        (
+            reader,
+            GuardedWriter {
+                inner: writer,
+                conn: self.conn,
+                deadline: None,
+            },
+        )
+    }
+
+    async fn abort<T: Timer<EmbassyRuntime>>(
+        self,
+        timeouts: &Timeouts,
+        timer: &T,
+    ) -> Result<(), picoserve::Error<Self::Error>> {
+        <TcpSocket<'s> as Socket<EmbassyRuntime>>::abort(self.socket, timeouts, timer).await
+    }
+
+    async fn shutdown<T: Timer<EmbassyRuntime>>(
+        self,
+        timeouts: &Timeouts,
+        timer: &T,
+    ) -> Result<(), picoserve::Error<Self::Error>> {
+        <TcpSocket<'s> as Socket<EmbassyRuntime>>::shutdown(self.socket, timeouts, timer).await
+    }
+}
