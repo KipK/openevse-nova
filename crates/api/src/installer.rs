@@ -296,6 +296,14 @@ impl Applier {
         }
     }
 
+    /// The PUT's write has no verdict yet: the glue holds its PUT lock until this is false
+    /// (design D5). False for a ticket no longer kept, whose [`Self::poll_put`] is done.
+    pub fn awaiting_verdict(&self, ticket: InstallerTicket) -> bool {
+        self.puts
+            .iter()
+            .any(|p| p.ticket == ticket && p.state == PutState::Writing)
+    }
+
     /// The submit task: a doorbell when the accepted value is not applied, unless one was rung
     /// less than [`RESUBMIT_MS`] ago and the charger loop has not run since.
     pub fn poll_submit(&mut self, now_ms: u64) -> Option<Doorbell> {

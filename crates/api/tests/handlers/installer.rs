@@ -541,6 +541,27 @@ fn scenario_commissioning_sets_the_running_limit() {
     assert_eq!(rig.stored_installer(), Some(32_000));
 }
 
+/// The firmware's PUT lock ends at the verdict (design D5): `awaiting_verdict` is true from the
+/// stage to the completion carrying the ticket, whatever the verdict.
+#[test]
+fn awaiting_verdict_ends_with_the_completion() {
+    let mut rig = Rig::new(Some(16_000), None);
+    let ticket = rig.put_limits(&put(20_000)).expect("staged");
+    assert!(rig.applier.awaiting_verdict(ticket));
+    rig.flash_all(true);
+    assert!(!rig.applier.awaiting_verdict(ticket), "stored: verdict in");
+    assert_eq!(rig.applier.poll_put(ticket, rig.now()), PutPoll::Pending);
+    rig.apply_all();
+
+    let refused = rig.put_limits(&put(32_000)).expect("staged");
+    assert!(rig.applier.awaiting_verdict(refused));
+    rig.flash_all(false);
+    assert!(
+        !rig.applier.awaiting_verdict(refused),
+        "refused: verdict in"
+    );
+}
+
 fn limits_body_null() -> String {
     r#"{"max_current_ma":null,"saved":true,"apply_pending":false}"#.to_owned()
 }

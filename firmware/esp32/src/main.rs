@@ -28,6 +28,7 @@ mod heap;
 mod hooks;
 mod http;
 mod http_socket;
+mod installer_path;
 mod logger;
 mod mdns;
 mod net;
@@ -235,6 +236,7 @@ async fn main(spawner: Spawner) -> ! {
     heap::log("control-started");
     spawner.spawn(config_task::config_task(map).expect("config task"));
     spawner.spawn(restart::restart_task().expect("restart task"));
+    spawner.spawn(installer_path::installer_submit_task().expect("installer submit task"));
     let control_running = wait_for_rapi_uart().await;
     // The ROM's RAM is dead once the control turn runs (task 5.12); classic chip only.
     #[cfg(feature = "esp32")]

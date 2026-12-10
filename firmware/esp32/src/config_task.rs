@@ -55,12 +55,12 @@ pub static INSTALLER_AUTH: Mutex<CS, RefCell<Option<InstallerAuth>>> =
 
 /// The verdict of the staged system PUT (`api::installer::system_result`), latest wins. The
 /// handler resets it before it stages, so an abandoned PUT's result is never read as its own.
-#[allow(dead_code)] // waited on by the system PUT handler (task 5.5)
 pub static SYSTEM_RESULT: Signal<CS, Result<(), ApiError>> = Signal::new();
 
 /// Raised by core-0 code that wants a config turn now, e.g. when the factory reset's
-/// `EraseOrder` is dropped (design D5), or when a PIN write staged its credentials (task 5.6). The
-/// task also re-checks on every snapshot (≤ 500 ms).
+/// `EraseOrder` is dropped (design D5), when an installer or system PUT staged its write (task 5.5)
+/// or when a PIN write staged its credentials (task 5.6). The task also re-checks on every
+/// snapshot (≤ 500 ms).
 pub static CONFIG_WAKE: Signal<CS, ()> = Signal::new();
 
 /// A configuration `Op` (a whole map store or erase, garbage collection included) is in
