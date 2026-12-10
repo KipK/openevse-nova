@@ -20,8 +20,8 @@ mod validate;
 pub use error::{Bounds, DecodeError, FieldError};
 pub use manager::{
     Completion, ConfigManager, InstallerTicket, Op, PinStatus, RecordStatus, StageError, Step,
-    Warnings, LIMIT_WRITE_DELAY_MS, NORMAL_WRITE_PERIOD_MS, RESET_ORDER, RESET_STALLED_FAILURES,
-    RETRY_MS,
+    Warnings, DEFAULT_AP_PSK, LIMIT_WRITE_DELAY_MS, NORMAL_WRITE_PERIOD_MS, RESET_ORDER,
+    RESET_STALLED_FAILURES, RETRY_MS,
 };
 pub use nvs::{classify_nvs, NvsContent, NVS_SECTOR_SIZE};
 pub use record::{

@@ -447,6 +447,7 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
             settings_not_saved: true,
             installer_not_saved: true,
             reset_stalled: true,
+            ap_password_default: true,
         },
     };
     let mut s = Session::new();

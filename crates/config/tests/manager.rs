@@ -271,7 +271,13 @@ fn scenario_fresh_unit_does_not_charge() {
     }
     assert!(!n.m.is_commissioned());
     assert_eq!(n.m.pin_status(), PinStatus::Unclaimed);
-    assert_eq!(n.m.warnings(), Default::default());
+    assert_eq!(
+        n.m.warnings(),
+        config::Warnings {
+            ap_password_default: true,
+            ..Default::default()
+        }
+    );
     let settings = n.settings();
     assert_eq!(
         (settings.mode, settings.permanent_ma),
@@ -975,6 +981,7 @@ fn scenario_reset_completed() {
         3,
         envelope(3, 1, &system_payload(230_000, "nova", "", "", "")),
     );
+    sys.insert(5, provisioning_bytes("k7Tq-93xZ_mA"));
     n.flash = sys;
     let now = n.now();
     n.m.factory_reset(now);
@@ -991,12 +998,18 @@ fn scenario_reset_completed() {
             (RecordKey::Installer, true),
             (RecordKey::User, true),
             (RecordKey::System, true),
+            (RecordKey::Provisioning, true),
             (RecordKey::Credentials, true)
         ]
     );
     assert!(n.m.reset_complete());
-    assert!(n.flash.is_empty());
+    assert!(n.flash.is_empty(), "no record left, provisioning included");
+    assert_eq!(n.m.ap_password_for_next_start().expose(), b"openevse");
     let mut n = n.power_cut();
+    assert!(
+        n.m.ap_password_default_in_force(),
+        "the default is in force"
+    );
     assert_eq!(n.m.pin_status(), PinStatus::Unclaimed);
     n.advance(5_000);
     assert!(n.closed(Gate::InstallerConfigInvalid));
@@ -1258,6 +1271,7 @@ fn reset_stores_off_before_the_erases() {
             (RecordKey::Installer, None),
             (RecordKey::User, None),
             (RecordKey::System, None),
+            (RecordKey::Provisioning, None),
             (RecordKey::Credentials, None),
         ]
     );
