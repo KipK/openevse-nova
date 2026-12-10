@@ -253,7 +253,13 @@ fn a_reset_refuses_staging_and_drops_a_queued_job() {
     };
     assert_eq!(c, Completion::ProvisioningRefused);
     let ops = drain(&mut m, 0);
-    assert!(ops.iter().all(|op| op.key() != RecordKey::Provisioning));
+    assert!(ops.iter().all(|op| !matches!(
+        op,
+        Op::Write {
+            key: RecordKey::Provisioning,
+            ..
+        }
+    )));
     assert!(m.provisioning().is_none());
 }
 
