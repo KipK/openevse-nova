@@ -45,6 +45,10 @@ fn observed_since(t_req_ms: u64) -> bool {
     (observed.wrapping_sub(t_req_ms as u32) as i32) >= 0
 }
 
+/// The three conditions of the module doc. It does not look at a factory reset: a restart
+/// requested while `is_resetting() && !reset_complete()` would cut the erase sequence. Today only
+/// the completed reset requests one; task 6.2 must refuse or hold any other request while a
+/// reset runs (safety review of 2.4).
 fn settled(t_req_ms: u64) -> bool {
     observed_since(t_req_ms)
         && !OP_IN_FLIGHT.load(Ordering::Acquire)

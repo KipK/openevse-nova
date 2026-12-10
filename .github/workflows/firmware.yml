@@ -11,6 +11,7 @@ on:
       - "crates/**"
       - "tests/l2/**"
       - "tools/nova-rapi-relay/**"
+      - "tools/nova-nvs/**"
       - "partitions/**"
       - ".github/workflows/firmware.yml"
   workflow_dispatch:
