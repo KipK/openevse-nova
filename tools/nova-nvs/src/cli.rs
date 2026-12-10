@@ -1,0 +1,142 @@
+//! Command line: `provision` and `inspect`. Secrets only through `--secrets <FILE|->`.
+use std::format;
+use std::io::Read;
+use std::prelude::v1::*;
+
+use crate::{build_image, inspect_image, table, Spec, SystemSpec};
+
+const USAGE: &str = "usage:
+  nova-nvs provision --out FILE (--size BYTES | --partition-table FILE) [options]
+  nova-nvs inspect FILE
+options:
+  --fixture l2                esp-emu's access point: SSID myssid, passphrase mypassword
+  --wifi-ssid S --hostname H  system record (the passphrase is wifi_psk in --secrets)
+  --installer-max-ma N        installer record (commissions the unit)
+  --user-off | --user-limit-ma N   user record (mode Off / permanent limit)
+  --secrets FILE|-            lines key=value, keys: ap_psk, wifi_psk, installer_pin
+                              (`-` reads stdin; nothing secret is accepted on the command line)
+";
+
+/// Largest secrets input read; three short lines are expected.
+const SECRETS_MAX: u64 = 4096;
+
+pub fn run(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
+    match args.first().map(String::as_str) {
+        Some("provision") => provision(&args[1..], stdin),
+        Some("inspect") => {
+            let path = args.get(1).ok_or(USAGE)?;
+            let image = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+            Ok(inspect_image(&image)?.join("\n") + "\n")
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
+    let mut spec = Spec::default();
+    let (mut out, mut size, mut table_path, mut secrets) = (None, None, None, None);
+    let (mut fixture, mut ssid, mut hostname) = (false, None, None);
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
+        match flag.as_str() {
+            "--out" => out = Some(value()?),
+            "--size" => size = Some(number(&value()?)?),
+            "--partition-table" => table_path = Some(value()?),
+            "--secrets" => secrets = Some(value()?),
+            "--fixture" => match value()?.as_str() {
+                "l2" => fixture = true,
+                other => return Err(format!("unknown fixture {other:?} (l2)")),
+            },
+            "--wifi-ssid" => ssid = Some(value()?),
+            "--hostname" => hostname = Some(value()?),
+            "--installer-max-ma" => spec.installer_max_ma = Some(number(&value()?)?),
+            "--user-limit-ma" => spec.user_limit_ma = Some(number(&value()?)?),
+            "--user-off" => spec.user_off = true,
+            other => return Err(format!("unknown argument {other:?}\n{USAGE}")),
+        }
+    }
+    let out = out.ok_or("--out is required")?;
+    let mut offset = None;
+    let size = match (size, table_path) {
+        (Some(s), None) => s,
+        (None, Some(p)) => {
+            let (o, s) = table::nvs_location(&std::fs::read(&p).map_err(|e| format!("{p}: {e}"))?)?;
+            offset = Some(o);
+            s
+        }
+        _ => return Err("give exactly one of --size and --partition-table".into()),
+    };
+
+    let mut keys = Secrets::default();
+    if let Some(src) = secrets {
+        keys = Secrets::read(&src, stdin)?;
+    }
+    spec.ap_psk = keys.ap_psk;
+    spec.installer_pin = keys.installer_pin;
+    if fixture {
+        ssid.get_or_insert("myssid".into());
+        keys.wifi_psk.get_or_insert("mypassword".into());
+    }
+    if ssid.is_some() || keys.wifi_psk.is_some() || hostname.is_some() {
+        let mut system = SystemSpec::new(
+            ssid.as_deref()
+                .ok_or("--wifi-ssid is required with a Wi-Fi passphrase")?,
+            keys.wifi_psk.as_deref().unwrap_or(""),
+        );
+        if let Some(h) = hostname {
+            system.hostname = h;
+        }
+        spec.system = Some(system);
+    }
+
+    let image = build_image(&spec, size)?;
+    std::fs::write(&out, &image).map_err(|e| format!("{out}: {e}"))?;
+    let at = offset.map_or_else(|| "<nvs offset of the table>".into(), |o| format!("{o:#x}"));
+    Ok(format!(
+        "wrote {out} ({size} B)\nflash: espflash write-bin --chip <esp32|esp32s3> {at} {out}\n"
+    ))
+}
+
+fn number(s: &str) -> Result<u32, String> {
+    s.strip_prefix("0x")
+        .map_or_else(|| s.parse(), |h| u32::from_str_radix(h, 16))
+        .map_err(|_| format!("{s:?} is not a number"))
+}
+
+#[derive(Default)]
+struct Secrets {
+    ap_psk: Option<String>,
+    wifi_psk: Option<String>,
+    installer_pin: Option<String>,
+}
+
+impl Secrets {
+    /// Errors never quote a line: it may be a secret.
+    fn read(source: &str, stdin: &mut dyn Read) -> Result<Secrets, String> {
+        let mut text = String::new();
+        let reader: &mut dyn Read = if source == "-" {
+            stdin
+        } else {
+            &mut std::fs::File::open(source).map_err(|e| format!("{source}: {e}"))?
+        };
+        reader
+            .take(SECRETS_MAX)
+            .read_to_string(&mut text)
+            .map_err(|e| format!("reading the secrets: {e}"))?;
+        let mut out = Secrets::default();
+        for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.is_empty()) {
+            let (key, value) = line
+                .split_once('=')
+                .ok_or(format!("secrets line {}: expected key=value", n + 1))?;
+            let slot = match key {
+                "ap_psk" => &mut out.ap_psk,
+                "wifi_psk" => &mut out.wifi_psk,
+                "installer_pin" => &mut out.installer_pin,
+                _ => return Err(format!("secrets line {}: unknown key", n + 1)),
+            };
+            *slot = Some(value.to_string());
+        }
+        Ok(out)
+    }
+}

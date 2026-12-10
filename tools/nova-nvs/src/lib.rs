@@ -1,0 +1,194 @@
+//! Builds and reads Nova `nvs` partition images on the host (change `m1-firmware-integration`,
+//! task 2.5, design D8). The records are encoded by `config` and stored through `nvs-map`'s
+//! `RecordMap` on `RamFlash`, so an image is what the firmware's map accepts.
+//!
+//! Bench, L2 and recovery use only. Secrets (AP password, Wi-Fi passphrase, installer PIN) come
+//! from stdin or a file, never from argv, and are never printed: every error names a field,
+//! never a value.
+// `crates/rapi/tests/unsafe_policy.rs` expects the three header lines below in the `lib.rs` of
+// every workspace member, so this host tool declares `no_std` and links `std` back in.
+// Cargo `[lints]` do not reach doctests (design D13).
+#![doc(test(attr(forbid(unsafe_code))))]
+#![no_std]
+
+extern crate std;
+
+use std::future::Future;
+use std::pin::pin;
+use std::prelude::v1::*;
+use std::task::{Context, Poll, Waker};
+use std::{format, vec};
+
+use config::{
+    encode, validate_ap_psk, validate_installer_max, validate_system, validate_user, Credentials,
+    Provisioning, Record, Secret, SystemInput, DEFAULT_NOMINAL_VOLTAGE_MV,
+};
+use evse_core::charger::{Mode, UserSettings};
+use nvs_map::{RamFlash, RecordMap, FLASH_SECTOR};
+
+pub mod cli;
+pub mod table;
+
+/// PBKDF2 iterations of a credentials record (m1-api-v1 D11 proposal; stored per record, so
+/// the device accepts any count its validator allows).
+pub const PIN_ITERATIONS: u32 = 5000;
+
+/// The system record's inputs. Strings only: validation is `config`'s.
+pub struct SystemSpec {
+    pub hostname: String,
+    pub wifi_ssid: String,
+    pub wifi_psk: String,
+    pub nominal_voltage_mv: u32,
+}
+
+impl SystemSpec {
+    pub fn new(wifi_ssid: &str, wifi_psk: &str) -> SystemSpec {
+        SystemSpec {
+            hostname: "nova".into(),
+            wifi_ssid: wifi_ssid.into(),
+            wifi_psk: wifi_psk.into(),
+            nominal_voltage_mv: DEFAULT_NOMINAL_VOLTAGE_MV,
+        }
+    }
+}
+
+/// What to put in the image. Every record is optional. No `Debug`: it holds secrets.
+#[derive(Default)]
+pub struct Spec {
+    pub system: Option<SystemSpec>,
+    pub ap_psk: Option<String>,
+    pub installer_max_ma: Option<u32>,
+    pub user_off: bool,
+    pub user_limit_ma: Option<u32>,
+    pub installer_pin: Option<String>,
+    /// Salt of the credentials record. `None`: 16 bytes of the host's `/dev/urandom`.
+    pub pin_salt: Option<[u8; 16]>,
+}
+
+/// `RamFlash` never pends, so one poll finishes any map call.
+fn block_on<F: Future>(f: F) -> F::Output {
+    match pin!(f)
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
+        Poll::Ready(v) => v,
+        Poll::Pending => unreachable!("RamFlash never pends"),
+    }
+}
+
+/// An erased partition of `size` bytes holding the records of `spec`. Errors name fields only.
+pub fn build_image(spec: &Spec, size: u32) -> Result<Vec<u8>, String> {
+    let sector = FLASH_SECTOR as u32;
+    if !size.is_multiple_of(sector) || size < 3 * sector {
+        return Err(format!(
+            "partition size {size} must be a multiple of {sector} and at least 3 sectors"
+        ));
+    }
+    let mut flash = RamFlash::new(vec![0xFF; size as usize]);
+    {
+        let mut map = RecordMap::new(&mut flash, 0..size).map_err(|e| format!("map: {e:?}"))?;
+        for record in records(spec)? {
+            let key = record.key();
+            let bytes = encode(&record).map_err(|e| format!("{key:?} record: {e:?}"))?;
+            block_on(map.store(key, &bytes)).map_err(|e| format!("storing {key:?}: {e:?}"))?;
+        }
+    }
+    Ok(flash.into_inner())
+}
+
+fn records(spec: &Spec) -> Result<Vec<Record>, String> {
+    let mut out = Vec::new();
+    if let Some(ma) = spec.installer_max_ma {
+        let installer = validate_installer_max(ma).map_err(|e| format!("installer: {e:?}"))?;
+        out.push(Record::Installer(installer));
+    }
+    if spec.user_off || spec.user_limit_ma.is_some() {
+        // Without a limit the user record follows the installer maximum, as
+        // `UserSettings::defaults` does.
+        let permanent_ma = spec
+            .user_limit_ma
+            .or(spec.installer_max_ma)
+            .ok_or("a user record needs --user-limit-ma or --installer-max-ma")?;
+        let user = UserSettings {
+            mode: if spec.user_off {
+                Mode::Off
+            } else {
+                Mode::Normal
+            },
+            permanent_ma,
+            temporary: None,
+        };
+        validate_user(&user).map_err(|e| format!("user: {e:?}"))?;
+        out.push(Record::User(user));
+    }
+    if let Some(s) = &spec.system {
+        let system = validate_system(&SystemInput {
+            nominal_voltage_mv: s.nominal_voltage_mv,
+            hostname: &s.hostname,
+            wifi_ssid: &s.wifi_ssid,
+            wifi_psk: &s.wifi_psk,
+            sntp_server: "pool.ntp.org",
+            extra_host_names: &[],
+        })
+        .map_err(|e| format!("system: {e:?}"))?;
+        out.push(Record::System(system));
+    }
+    if let Some(psk) = &spec.ap_psk {
+        validate_ap_psk(psk).map_err(|e| format!("ap_psk: {e:?}"))?;
+        let ap_psk = Secret::from_bytes(psk.as_bytes()).ok_or("ap_psk: too long")?;
+        out.push(Record::Provisioning(Provisioning { ap_psk }));
+    }
+    if let Some(pin) = &spec.installer_pin {
+        let salt = match spec.pin_salt {
+            Some(s) => s,
+            None => random_salt()?,
+        };
+        let mut hasher = api::pin::PinHasher::new(pin.as_bytes(), salt, PIN_ITERATIONS)
+            .map_err(|e| format!("installer_pin: {e:?}"))?;
+        let installer_pin = hasher
+            .step(u32::MAX)
+            .ok_or("installer_pin: hash did not finish")?;
+        out.push(Record::Credentials(Credentials { installer_pin }));
+    }
+    Ok(out)
+}
+
+fn random_salt() -> Result<[u8; 16], String> {
+    use std::io::Read;
+    let mut salt = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut salt))
+        .map_err(|e| format!("reading /dev/urandom for the PIN salt: {e:?}"))?;
+    Ok(salt)
+}
+
+/// The records of an image as the boot read sees them (`None` = unreadable).
+pub fn load_records(image: &[u8]) -> Result<Vec<(config::RecordKey, Vec<u8>)>, String> {
+    let size = u32::try_from(image.len()).map_err(|_| "image too large")?;
+    let mut copy = image.to_vec();
+    let mut flash = RamFlash::new(&mut copy[..]);
+    let mut map = RecordMap::new(&mut flash, 0..size).map_err(|e| format!("map: {e:?}"))?;
+    let mut found = Vec::new();
+    block_on(map.load(|key, bytes| found.push((key, bytes.to_vec()))))
+        .map_err(|e| format!("map does not load: {e:?}"))?;
+    Ok(found)
+}
+
+/// One line per record of an image, without any secret: the key and whether it decodes.
+pub fn inspect_image(image: &[u8]) -> Result<Vec<String>, String> {
+    let mut lines: Vec<String> = load_records(image)?
+        .iter()
+        .map(|(key, bytes)| {
+            let state = if config::decode(*key, bytes).is_ok() {
+                "ok"
+            } else {
+                "unreadable"
+            };
+            format!("{key:?}: {state} ({} B)", bytes.len())
+        })
+        .collect();
+    if lines.is_empty() {
+        lines.push("no records".into());
+    }
+    Ok(lines)
+}

@@ -1,0 +1,20 @@
+[package]
+name = "nova-nvs"
+version = "0.1.0"
+edition = "2021"
+description = "Host tool: writes Nova `nvs` partition images (provisioning, bench and L2 fixtures, recovery)"
+license = "GPL-3.0-only"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# Records, validation and the envelope codec: the same code the firmware runs.
+config = { path = "../../crates/config" }
+# The map and `RamFlash`: the same on-flash format as the target (change m1-firmware-integration D8).
+nvs-map = { path = "../../crates/nvs-map" }
+# `Mode`/`UserSettings` for the user record.
+evse-core = { path = "../../crates/evse-core" }
+# `PinHasher`: the installer PIN hash of a credentials record, as the device derives it.
+api = { path = "../../crates/api" }

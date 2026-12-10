@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/*"]
+members = ["crates/*", "tools/nova-nvs"]
 # Spikes and the firmware need the Xtensa toolchain and must never be built by `cargo test --workspace`.
 exclude = ["spikes", "firmware"]
 
