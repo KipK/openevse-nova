@@ -1,0 +1,59 @@
+# nova-nvs
+
+Host tool (Rust, `cargo run -p nova-nvs --`) that writes an `nvs` partition image holding Nova's
+records, through the same `config` codec and `nvs-map` map as the firmware (change
+`m1-firmware-integration`, task 2.5, design D8). For the bench, L2 tests and recovery; installing
+Nova on a unit does not require it (the unit boots with the default AP password `openevse`).
+
+The image overwrites the whole partition: it is for USB installs, recovery and test images, not
+for a unit whose records you want to keep.
+
+## Commands
+
+```sh
+nova-nvs provision --out nvs.bin (--size 0x5000 | --partition-table partitions/min_spiffs.csv) [options]
+nova-nvs inspect nvs.bin          # which records are present and decode; never prints a value
+```
+
+Options (all optional, each adds one record):
+
+| Option | Record |
+|---|---|
+| `--wifi-ssid S`, `--hostname H`, `wifi_psk` in secrets | `system` (voltage 230 V, SNTP `pool.ntp.org`) |
+| `--fixture l2` | `system` with esp-emu's `myssid` / `mypassword` (L2 only) |
+| `ap_psk` in secrets | `provisioning`: AP password, 8..=63 printable ASCII. Without it the unit uses `openevse` |
+| `--installer-max-ma N` | `installer`: commissions the unit |
+| `--user-off`, `--user-limit-ma N` | `user`: mode Off and/or permanent limit (default: the installer maximum) |
+| `installer_pin` in secrets | `credentials`: PBKDF2 hash (5000 iterations, random salt) of the PIN: the unit boots claimed |
+
+`--partition-table` takes the build's CSV or a binary table read from flash; the `nvs` row gives
+the size and the flash offset printed in the `espflash` command.
+
+## Secrets
+
+Never on the command line, never printed, never generated (the AP password is always yours).
+`--secrets FILE|-` reads `key=value` lines (`ap_psk`, `wifi_psk`, `installer_pin`); `-` is stdin:
+
+```sh
+read -rsp 'AP password: ' ap; printf 'ap_psk=%s\n' "$ap" | nova-nvs provision --out nvs.bin --size 0x5000 --secrets -
+```
+
+Errors name the field, never the value. A secrets file is yours to protect: do not commit one.
+
+## Flashing
+
+```sh
+# at the nvs offset of the table (0x9000 for partitions/min_spiffs.csv)
+espflash write-bin --chip esp32 0x9000 nvs.bin
+# or merged into the test image (esp-emu, bench): firmware/esp32/build.sh emu esp32 --nvs nvs.bin
+```
+
+## Recipes
+
+```sh
+# L2: join esp-emu's access point (needs the STA bring-up of task 4.1)
+nova-nvs provision --out l2.bin --partition-table partitions/min_spiffs.csv --fixture l2
+# Task 2.4: commissioned, Off, claimed (PIN here is a bench value)
+printf 'installer_pin=bench-pin-1\n' | nova-nvs provision --out cfg.bin --size 0x5000 \
+    --installer-max-ma 16000 --user-off --secrets -
+```
