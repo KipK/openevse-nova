@@ -72,9 +72,9 @@ pub static EVENTS: Channel<CS, Event, 16> = Channel::new();
 /// Completed control turns (wraps). Read by the supervisor (watchdog feed) and the flash owner.
 pub static CORE1_ALIVE: AtomicU32 = AtomicU32::new(0);
 
-/// Worst-case figures of the control turn for `GET /debug/stats` (route: task 5.2). The worst
-/// RAPI round trip of the D3 table is deferred to 5.2 with its route (it needs the link's view of
-/// which reply answers which frame).
+/// Worst-case figures of the control turn for `GET /debug/stats` (`hooks.rs`, task 5.2). The worst
+/// RAPI round trip is measured by `control.rs` through `Link::in_flight_sent_at_ms` and lives in
+/// `hooks.rs` with the other figures that are not control-turn timings.
 #[cfg(feature = "test-hooks")]
 pub mod control_stats {
     use core::sync::atomic::AtomicU32;

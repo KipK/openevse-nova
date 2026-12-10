@@ -30,6 +30,14 @@ build() {
     # Test and emu images only: the SNTP port the L2 responder listens on (port 123 is privileged);
     # a release image ignores it and always uses 123 (src/sntp.rs).
     export NOVA_SNTP_PORT=${NOVA_SNTP_PORT:-12123}
+    # test_hooks.py (task 5.2) also needs, on esp32s3 only: the `test` image built single-core (the layout of
+    # chips older than v3.0, design D16) and the release image (every hook route must answer 404). They are
+    # built first and set aside; the image under test is built last so `dist/` ends with it.
+    if [ "$chip" = esp32s3 ] && [ "$kind" = test ]; then
+      (cd "$root/firmware/esp32" && ./build.sh test esp32s3 ${L2_NVS:+--nvs "$L2_NVS"} -- --features force-single-core \
+        && cp dist/nova-test-esp32s3.merged.bin dist/nova-test-single-esp32s3.merged.bin \
+        && ./build.sh release esp32s3)
+    fi
     (cd "$root/firmware/esp32" && ./build.sh "$kind" "$chip" ${L2_NVS:+--nvs "$L2_NVS"} ${L2_BUILD_ARGS:+-- $L2_BUILD_ARGS})
     return
   fi
@@ -70,6 +78,11 @@ smoke() {
               export NOVA_L2_SNTP=1 NOVA_L2_SNTP_PORT=${NOVA_SNTP_PORT:-12123}
               # test_http.py: the HTTP server on the station and on the firmware's own access point (task 5.1; esp32s3 only).
               export NOVA_L2_HTTP=1
+              # test_hooks.py: the single-core and release images `build` sets aside (task 5.2; esp32s3 only).
+              if [ "$chip" = esp32s3 ] && [ "$kind" = test ]; then
+                export NOVA_L2_SINGLE_IMAGE=$root/firmware/esp32/dist/nova-test-single-esp32s3.merged.bin \
+                       NOVA_L2_RELEASE_IMAGE=$root/firmware/esp32/dist/nova-release-esp32s3.merged.bin
+              fi
               if [ "$chip" = esp32s3 ]; then export NOVA_L2_STA_JOIN='net: station address 10\.0\.2\.[0-9]+'; fi
               if [ "$kind" = emu ]; then export NOVA_L2_NO_DOLLAR=1; fi ;;
     fw-std)   export NOVA_L2_GV_DECODED='rapi: version Ok\(' NOVA_L2_GS_DECODED='rapi: status Ok\(' ;;

@@ -83,3 +83,52 @@ pub fn find_nvs(table: &[u8]) -> Result<NvsPartition, NvsLookupError> {
     }
     Err(NvsLookupError::Missing)
 }
+
+#[cfg(feature = "test-util")]
+const SUBTYPE_SPIFFS: u8 = 0x82;
+
+/// Test images only (flash-churn hook, change `m1-firmware-integration` task 5.2): the flash offset
+/// of the last sector of the first data partition of subtype `spiffs` (the FS partition Nova does
+/// not use), or `None` when erasing it could touch anything else. Every check is a refusal:
+/// offset and size sector-aligned, not below the end of the table's sector, `offset + size` not
+/// overflowing and within `flash_size`, and no other table entry overlapping the sector (a foreign
+/// or malformed table must never aim an erase at `nvs`, an app slot or the bootloader). Total: any
+/// bytes give a verdict.
+#[cfg(feature = "test-util")]
+pub fn find_scratch_sector(table: &[u8], flash_size: u32) -> Option<u32> {
+    let sector = FLASH_SECTOR as u32;
+    let entries = table.as_chunks::<ENTRY_LEN>().0;
+    let word = |entry: &[u8; ENTRY_LEN], at: usize| {
+        u32::from_le_bytes([entry[at], entry[at + 1], entry[at + 2], entry[at + 3]])
+    };
+    let valid = |entry: &&[u8; ENTRY_LEN]| u16::from_le_bytes([entry[0], entry[1]]) == ENTRY_MAGIC;
+    let (index, entry) = entries
+        .iter()
+        .take_while(valid)
+        .enumerate()
+        .find(|(_, e)| e[2] == TYPE_DATA && e[3] == SUBTYPE_SPIFFS)?;
+    let (offset, size) = (word(entry, 4), word(entry, 8));
+    let end = offset.checked_add(size)?;
+    if offset % sector != 0
+        || size % sector != 0
+        || size < sector
+        || offset < FIRST_DATA_OFFSET
+        || end > flash_size
+    {
+        return None;
+    }
+    let at = end.checked_sub(sector)?;
+    let overlaps_another = entries
+        .iter()
+        .take_while(valid)
+        .enumerate()
+        .filter(|(i, _)| *i != index)
+        .any(|(_, other)| {
+            let start = word(other, 4);
+            // An entry whose end overflows is as bad as one that overlaps.
+            word(other, 8)
+                .checked_add(start)
+                .is_none_or(|other_end| start < end && at < other_end)
+        });
+    (!overlaps_another).then_some(at)
+}

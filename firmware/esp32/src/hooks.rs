@@ -1,63 +1,516 @@
-//! `test-hooks` routes (design D13). Only `POST /debug/stall {"ms": n}` (n ≤ 8000) so far: task 5.3
-//! needs it for the "Stalled control loop" and "Cancelled requests" scenarios at L2; task 5.2 owns
-//! the hook routes and folds this one into its set. Built for the esp32s3 `test` image only, until
-//! 5.2 adds the installer-session check that the esp32 bench `test` images need (design D13).
+//! The `test-hooks` routes (change `m1-firmware-integration`, task 5.2, design D13). The whole module
+//! exists only with the `test-hooks` feature, which `build.rs` allows only for `NOVA_IMAGE=test` or
+//! `emu`: a release image has neither the code nor the routes (`/debug/...` then falls through to
+//! `api::route::dispatch` and is a plain 404, spec "Hook route on a release image").
 //!
-//! The route goes through the Host and Origin guard first. The stall itself runs on core 1, at step
-//! 9 of the control turn (`control.rs`), as an await: the turn publishes nothing, applies nothing
-//! and sends nothing for `n` ms.
+//! Routes, all behind the API guard (Host, Origin; `http.rs` runs it first) and, on esp32 bench
+//! images, a live installer session (`installer_gate`; sessions come from the login route of task
+//! 5.6, so until it lands a bench image answers no hook route; esp32s3 L2 images and the esp32 `emu`
+//! image have no such gate):
+//!
+//! | route | effect |
+//! |---|---|
+//! | `POST /debug/stall {"ms":0..=8000}` | the control turn waits that long after its next turn (an await, never a spin: in the single-core layout a spin at priority 31 would stop core 0 and the radio) |
+//! | `POST /debug/hang` | the control turn never runs again (an await that never completes) |
+//! | `POST /debug/panic [{"on":"control"}]` | panic in the HTTP task (default) or on the control turn; `custom_halt` resets |
+//! | `POST /debug/deadline {"mode":"fixed"\|"moving"\|"off"}` | inject a link deadline into the control turn: `fixed` is one the tick never consumes (the `stuck` branch), `moving` one that follows the clock (the zero-wait cap) |
+//! | `POST /debug/flash-churn {"period_ms":0\|20..=60000}` | the `config` task erases the last sector of the `spiffs` partition every period (the unused FS partition; through the one flash owner; the sector comes from `nvs_map::find_scratch_sector`, which refuses a malformed or overlapping entry) |
+//! | `POST /debug/config-delay {"ms":0..=10000}` | the `config` task waits that long before it observes each new snapshot (design D5 restart test) |
+//! | `POST /debug/stats-reset` | zero every worst-case figure |
+//! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, counters |
+//! | `GET /debug/log` | the console ring of `m1-debug-console` task 4.1 (not built yet: 501) |
+//! | `GET /debug/rng?bytes=1..=1024` | raw TRNG output (`application/octet-stream`), for m1-api-v1 8.2 |
+//!
+//! Nothing here blocks the control turn: the control side only reads atomics. Counters are
+//! `Relaxed` (figures, not synchronisation); 32-bit because the chips have no 64-bit atomics, so a
+//! deadline injected as a time wraps after 49.7 days of uptime, which a test image never sees.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::fmt::{self, Write as _};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
 
 use api::error::ApiError;
+use api::guard::MAX_BODY;
 use api::render::Reply;
-use api::route::Request;
-use heapless::Vec;
+use embassy_time::{Duration, Instant, Timer};
+use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
+use log::{info, warn};
 
-use crate::shared::CORE1_WAKE;
+use alloc::vec::Vec;
+use nvs_map::{find_scratch_sector, PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET};
 
-/// The stall the next control turn takes, in ms (0: none). Core 0 writes, core 1 swaps it to 0.
-pub static STALL_MS: AtomicU32 = AtomicU32::new(0);
+use crate::config_task::INSTALLER_AUTH;
+use crate::shared::{CORE1_ALIVE, CORE1_WAKE, control_stats};
+use crate::storage::Records;
 
-const STALL_PATH: &[u8] = b"/debug/stall";
-/// Design D13: a stall is at most 8 s (below the 10 s watchdog bound of design D9).
+/// Longest stall the route accepts (spec: at most 8000 ms).
 const STALL_MAX_MS: u32 = 8000;
+const CONFIG_DELAY_MAX_MS: u32 = 10_000;
+/// Shortest erase period: `ParkedFlash` spaces its operations by 20 ms anyway.
+const CHURN_MIN_MS: u32 = 20;
+const CHURN_MAX_MS: u32 = 60_000;
+const RNG_MAX_BYTES: u32 = 1024;
+const SECTOR: u32 = 4096;
 
-/// Whether `request` is for a hook route (then `serve` answers it).
-pub fn is_hook(request: &Request<'_>) -> bool {
-    request.path == STALL_PATH
+// Control-side requests (read by `control.rs`).
+static STALL_MS: AtomicU32 = AtomicU32::new(0);
+static HANG: AtomicBool = AtomicBool::new(false);
+static PANIC_CONTROL: AtomicBool = AtomicBool::new(false);
+const DEADLINE_OFF: u8 = 0;
+const DEADLINE_FIXED: u8 = 1;
+const DEADLINE_MOVING: u8 = 2;
+static DEADLINE_MODE: AtomicU8 = AtomicU8::new(DEADLINE_OFF);
+static DEADLINE_AT_MS: AtomicU32 = AtomicU32::new(0);
+static MOVING_LOOKS: AtomicU32 = AtomicU32::new(0);
+
+// Config-side requests (read by `config_task.rs`).
+static CONFIG_DELAY_MS: AtomicU32 = AtomicU32::new(0);
+static CONFIG_OBSERVATIONS: AtomicU32 = AtomicU32::new(0);
+static CHURN_PERIOD_MS: AtomicU32 = AtomicU32::new(0);
+static CHURN_NEXT_MS: AtomicU32 = AtomicU32::new(0);
+static CHURN_ERASES: AtomicU32 = AtomicU32::new(0);
+static CHURN_ERRORS: AtomicU32 = AtomicU32::new(0);
+/// 0: not looked up yet; `NO_SECTOR`: there is no `spiffs` partition; else the flash offset.
+static CHURN_SECTOR: AtomicU32 = AtomicU32::new(0);
+const NO_SECTOR: u32 = u32::MAX;
+
+// Figures (worst case since boot or the last reset).
+static RAPI_RTT_WORST_MS: AtomicU32 = AtomicU32::new(0);
+static SNAPSHOT_AGE_WORST_MS: AtomicU32 = AtomicU32::new(0);
+static FLASH_WORST_US: AtomicU32 = AtomicU32::new(0);
+/// Turns on which the `stuck` detector held a link deadline out of the wait.
+pub static STUCK_TURNS: AtomicU32 = AtomicU32::new(0);
+/// Times a run of zero-wait turns reached `ZERO_WAIT_CAP` and the turn waited 1 ms instead.
+pub static ZERO_WAIT_CAPS: AtomicU32 = AtomicU32::new(0);
+
+fn now_ms() -> u32 {
+    u32::try_from(Instant::now().as_millis()).unwrap_or(u32::MAX)
 }
 
-/// Answer a hook route whose Host and Origin passed the guard.
-pub fn serve(request: &Request<'_>, buf: &mut [u8]) -> Result<Reply, ApiError> {
-    if request.method != b"POST" {
-        return Err(ApiError::MethodNotAllowed);
+fn clamp_u32(v: u64) -> u32 {
+    u32::try_from(v).unwrap_or(u32::MAX)
+}
+
+// --- control side ------------------------------------------------------------------------------------
+
+/// What the control turn does at its step 9 (design D4).
+pub enum Control {
+    Stall(u64),
+    Hang,
+    Panic,
+}
+
+/// Taken once per request; the control turn acts on it.
+pub fn control_request() -> Option<Control> {
+    if PANIC_CONTROL.swap(false, Relaxed) {
+        return Some(Control::Panic);
     }
-    let ms = stall_ms(request.body).ok_or(ApiError::InvalidBody)?;
-    STALL_MS.store(ms, Ordering::Release);
-    CORE1_WAKE.signal(());
-    log::warn!("hooks: stall of {} ms requested", ms);
-    let body = b"{}";
-    buf.get_mut(..body.len())
-        .ok_or(ApiError::Busy)?
-        .copy_from_slice(body);
-    Ok(Reply {
-        status: 200,
-        len: body.len(),
-        retry_after_s: None,
+    if HANG.load(Relaxed) {
+        return Some(Control::Hang);
+    }
+    match STALL_MS.swap(0, Relaxed) {
+        0 => None,
+        ms => Some(Control::Stall(u64::from(ms))),
+    }
+}
+
+/// The link deadline the control turn plans its wait with: the real one, or the earlier of it and the
+/// injected one. `fixed` stays where it was injected (never consumed by a tick, which only looks at
+/// the clock). `moving` is due on every look and never the same twice in a row (`now - 1`, then
+/// `now - 5000`, ...), which is what a deadline that follows the clock looks like to the `stuck`
+/// detector (it compares one turn's deadline with the next one's); the clock itself would not do in
+/// an emulator, where a turn takes less than a millisecond and so repeats the same value, and a
+/// step of 1 ms can repeat the one before it.
+pub fn inject_deadline(real: Option<u64>, now: u64) -> Option<u64> {
+    let injected = match DEADLINE_MODE.load(Relaxed) {
+        DEADLINE_FIXED => u64::from(DEADLINE_AT_MS.load(Relaxed)),
+        DEADLINE_MOVING => now.saturating_sub(match MOVING_LOOKS.fetch_add(1, Relaxed) & 1 {
+            0 => 1,
+            _ => 5000,
+        }),
+        _ => return real,
+    };
+    Some(real.map_or(injected, |r| r.min(injected)))
+}
+
+/// A reply matched the frame in flight: its round trip as the control turn saw it.
+pub fn note_rapi_round_trip(ms: u64) {
+    RAPI_RTT_WORST_MS.fetch_max(clamp_u32(ms), Relaxed);
+}
+
+/// A state document was served from a snapshot read at `read_at_ms`.
+pub fn note_snapshot_age(now_ms: u64, read_at_ms: u64) {
+    SNAPSHOT_AGE_WORST_MS.fetch_max(clamp_u32(now_ms.saturating_sub(read_at_ms)), Relaxed);
+}
+
+/// One flash call (read, program or erase, critical section included).
+pub fn note_flash_op(took: Duration) {
+    FLASH_WORST_US.fetch_max(clamp_u32(took.as_micros()), Relaxed);
+}
+
+// --- config side -------------------------------------------------------------------------------------
+
+/// The `config` task calls this before each snapshot observation: it waits the configured delay,
+/// then counts the observation.
+pub async fn before_observation() {
+    match CONFIG_DELAY_MS.load(Relaxed) {
+        0 => {}
+        ms => Timer::after(Duration::from_millis(u64::from(ms))).await,
+    }
+    CONFIG_OBSERVATIONS.fetch_add(1, Relaxed);
+}
+
+/// When the `config` task must wake to churn the flash, if a period is set.
+pub fn churn_deadline() -> Option<Instant> {
+    (CHURN_PERIOD_MS.load(Relaxed) != 0)
+        .then(|| Instant::from_millis(u64::from(CHURN_NEXT_MS.load(Relaxed))))
+}
+
+/// Erase the scratch sector once if the period has elapsed. Runs in the `config` task, the one
+/// flash owner, through `ParkedFlash` (spacing, core-1 turn and parking as for a record write).
+pub async fn churn_if_due(map: &mut Option<Records>) {
+    let period = CHURN_PERIOD_MS.load(Relaxed);
+    if period == 0 || now_ms() < CHURN_NEXT_MS.load(Relaxed) {
+        return;
+    }
+    CHURN_NEXT_MS.store(now_ms().saturating_add(period), Relaxed);
+    let Some(map) = map.as_mut() else {
+        CHURN_ERRORS.fetch_add(1, Relaxed);
+        return;
+    };
+    // The bypass of the record map is the point: the map must not see this partition.
+    let flash = map.flash();
+    let at = match CHURN_SECTOR.load(Relaxed) {
+        0 => {
+            let found = scratch_sector(flash).await.unwrap_or(NO_SECTOR);
+            CHURN_SECTOR.store(found, Relaxed);
+            if found == NO_SECTOR {
+                warn!("hooks: no spiffs partition, flash churn has nothing to erase");
+            } else {
+                info!("hooks: flash churn erases the sector at {:#x}", found);
+            }
+            found
+        }
+        known => known,
+    };
+    if at == NO_SECTOR {
+        CHURN_ERRORS.fetch_add(1, Relaxed);
+        return;
+    }
+    match flash.erase(at, at + SECTOR).await {
+        Ok(()) => CHURN_ERASES.fetch_add(1, Relaxed),
+        Err(_) => CHURN_ERRORS.fetch_add(1, Relaxed),
+    };
+}
+
+/// The last sector of the `spiffs` data partition, from the partition table. The verdict is
+/// `nvs_map::find_scratch_sector` (L1-tested): a table that is malformed, outside the flash or
+/// overlapping another partition gives `None` and nothing is erased (safety review of 5.2, F1).
+async fn scratch_sector(flash: &mut crate::flash::ParkedFlash) -> Option<u32> {
+    // Heap, not stack: the table is 3 KB, and a failed allocation only means no churn.
+    let mut table = Vec::new();
+    table.try_reserve_exact(PARTITION_TABLE_LEN).ok()?;
+    table.resize(PARTITION_TABLE_LEN, 0u8);
+    flash.read(PARTITION_TABLE_OFFSET, &mut table).await.ok()?;
+    let flash_size = u32::try_from(flash.capacity()).ok()?;
+    find_scratch_sector(&table, flash_size)
+}
+
+// --- routes ------------------------------------------------------------------------------------------
+
+/// A hook route's answer: the reply (body in the caller's buffer) and its content type.
+pub struct Served {
+    pub reply: Reply,
+    pub content_type: &'static str,
+}
+
+pub fn is_hook_path(path: &[u8]) -> bool {
+    path.starts_with(b"/debug/")
+}
+
+/// Bench images (classic ESP32, not the emulator's) need a live installer session (design D13): the
+/// bearer token goes through `InstallerAuth::authorize`, the check every installer route uses. It
+/// fails closed: unclaimed unit or lost credentials 409, no or expired token 401, manager not yet
+/// installed 503. Sessions come from the login route (task 5.6), so until it lands a bench image
+/// answers no hook route. esp32s3 L2 images and the esp32 `emu` image (never on hardware) have no gate.
+fn installer_gate(authorization: Option<&[u8]>) -> Result<(), ApiError> {
+    if !cfg!(all(feature = "esp32", not(feature = "emu-poll-rx"))) {
+        return Ok(());
+    }
+    let now_ms = Instant::now().as_millis();
+    INSTALLER_AUTH
+        .lock(|a| {
+            a.borrow_mut()
+                .as_mut()
+                .map(|auth| auth.authorize(authorization, now_ms).map(|_| ()))
+        })
+        .unwrap_or(Err(ApiError::Busy))
+}
+
+/// Fixed-size sink for `write!` into the caller's buffer.
+struct Out<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl fmt::Write for Out<'_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let end = self.len.checked_add(s.len()).ok_or(fmt::Error)?;
+        self.buf
+            .get_mut(self.len..end)
+            .ok_or(fmt::Error)?
+            .copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+fn json(
+    status: u16,
+    buf: &mut [u8],
+    f: impl FnOnce(&mut Out) -> fmt::Result,
+) -> Result<Served, ApiError> {
+    let mut out = Out { buf, len: 0 };
+    f(&mut out).map_err(|_| ApiError::Busy)?;
+    Ok(Served {
+        reply: Reply {
+            status,
+            len: out.len,
+            retry_after_s: None,
+        },
+        content_type: "application/json",
     })
 }
 
-/// `{"ms": n}` with `1 ≤ n ≤ STALL_MAX_MS`, whitespace ignored; anything else is `None`.
-fn stall_ms(body: &[u8]) -> Option<u32> {
-    let mut compact: Vec<u8, 24> = Vec::new();
-    for &b in body.iter().filter(|b| !b.is_ascii_whitespace()) {
-        compact.push(b).ok()?;
-    }
-    let digits = compact.strip_prefix(b"{\"ms\":")?.strip_suffix(b"}")?;
-    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+/// Decimal digits and nothing else; `u32::MAX` on overflow (so a range check refuses it).
+fn digits(text: &[u8]) -> Option<u32> {
+    if text.is_empty() || !text.iter().all(u8::is_ascii_digit) {
         return None;
     }
-    let ms: u32 = core::str::from_utf8(digits).ok()?.parse().ok()?;
-    (1..=STALL_MAX_MS).contains(&ms).then_some(ms)
+    Some(core::str::from_utf8(text).ok()?.parse().unwrap_or(u32::MAX))
+}
+
+/// `"name": <digits>` in a small JSON body; `None` when absent or not a plain number.
+fn number(body: &[u8], name: &str) -> Option<u32> {
+    let mut key = heapless::String::<24>::new();
+    write!(key, "\"{name}\"").ok()?;
+    let at = body.windows(key.len()).position(|w| w == key.as_bytes())? + key.len();
+    let rest = body
+        .get(at..)?
+        .trim_ascii_start()
+        .strip_prefix(b":")?
+        .trim_ascii_start();
+    let len = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    digits(rest.get(..len)?)
+}
+
+/// A required number in `min..=max`: 400 when absent, 422 when out of range.
+fn required(body: &[u8], name: &'static str, min: u32, max: u32) -> Result<u32, ApiError> {
+    let v = number(body, name).ok_or(ApiError::InvalidBody)?;
+    if (min..=max).contains(&v) {
+        Ok(v)
+    } else {
+        Err(ApiError::InvalidField {
+            field: name,
+            min: Some(min),
+            max: Some(max),
+        })
+    }
+}
+
+fn contains(body: &[u8], needle: &[u8]) -> bool {
+    body.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Answer `method path` (the guard has passed). `buf` is the reply buffer (`STATE_BUF` bytes when
+/// the heap allowed, else the small error one: a document that does not fit is 503 `busy`).
+pub fn serve(
+    method: &[u8],
+    path: &[u8],
+    query: &[u8],
+    authorization: Option<&[u8]>,
+    body: &[u8],
+    buf: &mut [u8],
+) -> Result<Served, ApiError> {
+    let post = match path {
+        b"/debug/stall"
+        | b"/debug/hang"
+        | b"/debug/panic"
+        | b"/debug/deadline"
+        | b"/debug/flash-churn"
+        | b"/debug/config-delay"
+        | b"/debug/stats-reset" => true,
+        b"/debug/stats" | b"/debug/log" | b"/debug/rng" => false,
+        _ => return Err(ApiError::NotFound),
+    };
+    if method
+        != if post {
+            b"POST".as_slice()
+        } else {
+            b"GET".as_slice()
+        }
+    {
+        return Err(ApiError::MethodNotAllowed);
+    }
+    if body.len() > MAX_BODY {
+        return Err(ApiError::BodyTooLarge);
+    }
+    installer_gate(authorization)?;
+    match path {
+        b"/debug/stall" => {
+            let ms = required(body, "ms", 0, STALL_MAX_MS)?;
+            STALL_MS.store(ms, Relaxed);
+            CORE1_WAKE.signal(());
+            info!("hooks: control stall of {} ms requested", ms);
+            json(200, buf, |o| write!(o, "{{\"stall_ms\":{ms}}}"))
+        }
+        b"/debug/hang" => {
+            HANG.store(true, Relaxed);
+            CORE1_WAKE.signal(());
+            warn!("hooks: control hang requested");
+            json(200, buf, |o| o.write_str("{\"hang\":true}"))
+        }
+        b"/debug/panic" => {
+            if contains(body, b"\"control\"") {
+                PANIC_CONTROL.store(true, Relaxed);
+                CORE1_WAKE.signal(());
+                warn!("hooks: panic on the control turn requested");
+                json(200, buf, |o| o.write_str("{\"panic\":\"control\"}"))
+            } else {
+                warn!("hooks: panic in the HTTP task requested");
+                panic!("test hook: panic in the HTTP task");
+            }
+        }
+        b"/debug/deadline" => {
+            let mode = if contains(body, b"\"fixed\"") {
+                DEADLINE_AT_MS.store(now_ms(), Relaxed);
+                DEADLINE_FIXED
+            } else if contains(body, b"\"moving\"") {
+                DEADLINE_MOVING
+            } else if contains(body, b"\"off\"") {
+                DEADLINE_OFF
+            } else {
+                return Err(ApiError::InvalidBody);
+            };
+            DEADLINE_MODE.store(mode, Relaxed);
+            CORE1_WAKE.signal(());
+            info!("hooks: injected link deadline mode {}", mode);
+            json(200, buf, |o| write!(o, "{{\"deadline_mode\":{mode}}}"))
+        }
+        b"/debug/flash-churn" => {
+            let period = required(body, "period_ms", 0, CHURN_MAX_MS)?;
+            if period != 0 && period < CHURN_MIN_MS {
+                return Err(ApiError::InvalidField {
+                    field: "period_ms",
+                    min: Some(CHURN_MIN_MS),
+                    max: Some(CHURN_MAX_MS),
+                });
+            }
+            CHURN_NEXT_MS.store(now_ms(), Relaxed);
+            CHURN_PERIOD_MS.store(period, Relaxed);
+            // The `config` task is waiting on its own deadline; wake it to see this one.
+            crate::config_task::CONFIG_WAKE.signal(());
+            info!("hooks: flash churn period {} ms", period);
+            json(200, buf, |o| write!(o, "{{\"period_ms\":{period}}}"))
+        }
+        b"/debug/config-delay" => {
+            let ms = required(body, "ms", 0, CONFIG_DELAY_MAX_MS)?;
+            CONFIG_DELAY_MS.store(ms, Relaxed);
+            info!("hooks: config snapshot delay {} ms", ms);
+            json(200, buf, |o| write!(o, "{{\"config_delay_ms\":{ms}}}"))
+        }
+        b"/debug/stats-reset" => {
+            reset_figures();
+            info!("hooks: worst-case figures reset");
+            json(200, buf, |o| o.write_str("{\"reset\":true}"))
+        }
+        b"/debug/stats" => json(200, buf, stats),
+        b"/debug/log" => json(501, buf, |o| {
+            // The ring is `api::console::LogRing` in `logger.rs` (m1-debug-console tasks 3.1, 4.1).
+            o.write_str("{\"error\":{\"code\":\"log_ring_pending\"}}")
+        }),
+        _ => rng(query, buf),
+    }
+}
+
+fn reset_figures() {
+    for figure in [
+        &control_stats::WORST_SLOTS_RUN_US,
+        &control_stats::WORST_APPLIER_RUN_US,
+        &control_stats::WORST_RAPI_GAP_MS,
+        &RAPI_RTT_WORST_MS,
+        &SNAPSHOT_AGE_WORST_MS,
+        &FLASH_WORST_US,
+        &STUCK_TURNS,
+        &ZERO_WAIT_CAPS,
+    ] {
+        figure.store(0, Relaxed);
+    }
+}
+
+fn stats(o: &mut Out) -> fmt::Result {
+    let (main_used, main_total) = crate::stack::high_water();
+    let free = crate::heap::free();
+    write!(
+        o,
+        "{{\"uptime_ms\":{},\"rapi\":{{\"gap_worst_ms\":{},\"round_trip_worst_ms\":{}}},\
+         \"control\":{{\"turns\":{},\"slots_run_worst_us\":{},\"applier_run_worst_us\":{},\
+         \"stuck_turns\":{},\"zero_wait_caps\":{},\"deadline_mode\":{}}},\
+         \"snapshot_age_worst_ms\":{},\"stack\":{{\"main_used\":{main_used},\"main_total\":{main_total}",
+        Instant::now().as_millis(),
+        control_stats::WORST_RAPI_GAP_MS.load(Relaxed),
+        RAPI_RTT_WORST_MS.load(Relaxed),
+        CORE1_ALIVE.load(Relaxed),
+        control_stats::WORST_SLOTS_RUN_US.load(Relaxed),
+        control_stats::WORST_APPLIER_RUN_US.load(Relaxed),
+        STUCK_TURNS.load(Relaxed),
+        ZERO_WAIT_CAPS.load(Relaxed),
+        DEADLINE_MODE.load(Relaxed),
+        SNAPSHOT_AGE_WORST_MS.load(Relaxed),
+    )?;
+    if let Some((used, total)) = crate::stack::control_high_water() {
+        write!(o, ",\"control_used\":{used},\"control_total\":{total}")?;
+    }
+    write!(
+        o,
+        "}},\"heap\":{{\"free\":{free},\"min_free\":{},\"used\":{}}},\
+         \"flash\":{{\"worst_op_us\":{},\"churn_erases\":{},\"churn_errors\":{}}},\
+         \"hooks\":{{\"stall_pending_ms\":{},\"hang\":{},\"config_delay_ms\":{},\"config_observations\":{},\"churn_period_ms\":{}}}}}",
+        crate::heap::min_free(),
+        esp_alloc::HEAP.used(),
+        FLASH_WORST_US.load(Relaxed),
+        CHURN_ERASES.load(Relaxed),
+        CHURN_ERRORS.load(Relaxed),
+        STALL_MS.load(Relaxed),
+        HANG.load(Relaxed),
+        CONFIG_DELAY_MS.load(Relaxed),
+        CONFIG_OBSERVATIONS.load(Relaxed),
+        CHURN_PERIOD_MS.load(Relaxed),
+    )
+}
+
+/// `bytes=N` from the query, drawn through the same `rng::fill` as every secret (refused before the
+/// radio has started: 503).
+fn rng(query: &[u8], buf: &mut [u8]) -> Result<Served, ApiError> {
+    let wanted = query
+        .strip_prefix(b"bytes=")
+        .and_then(digits)
+        .ok_or(ApiError::InvalidBody)?;
+    if !(1..=RNG_MAX_BYTES).contains(&wanted) {
+        return Err(ApiError::InvalidField {
+            field: "bytes",
+            min: Some(1),
+            max: Some(RNG_MAX_BYTES),
+        });
+    }
+    let len = usize::try_from(wanted).map_err(|_| ApiError::Busy)?;
+    let out = buf.get_mut(..len).ok_or(ApiError::Busy)?;
+    crate::rng::fill(crate::rng::Purpose::DebugRng, out).map_err(|_| ApiError::Busy)?;
+    Ok(Served {
+        reply: Reply {
+            status: 200,
+            len,
+            retry_after_s: None,
+        },
+        content_type: "application/octet-stream",
+    })
 }

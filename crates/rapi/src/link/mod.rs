@@ -345,6 +345,13 @@ impl Link {
         deadline
     }
 
+    /// When the frame awaiting its reply was handed out by `poll_transmit`, if one is. A runtime
+    /// that sees this change across `handle_bytes` knows the reply arrived (the firmware's
+    /// test-hook round-trip figure; read-only diagnostics).
+    pub fn in_flight_sent_at_ms(&self) -> Option<u64> {
+        self.in_flight.map(|f| f.sent_at_ms)
+    }
+
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
     }

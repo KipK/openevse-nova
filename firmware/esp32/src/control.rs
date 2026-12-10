@@ -101,6 +101,16 @@ impl Turn {
         }
     }
 
+    /// Test hooks: the frame that was in flight before `handle_bytes` is no longer (its reply came).
+    #[cfg(feature = "test-hooks")]
+    fn note_reply(&self, sent_at_ms: Option<u64>) {
+        if let Some(sent) = sent_at_ms
+            && self.charger.link().in_flight_sent_at_ms() != sent_at_ms
+        {
+            crate::hooks::note_rapi_round_trip(now_ms().saturating_sub(sent));
+        }
+    }
+
     /// A front-button resume is held while a factory reset holds the latch (design D4, task 3.2).
     fn hold_local_resume(&mut self) {
         self.charger.hold_local_resume(SLOTS.is_latched());
@@ -111,7 +121,11 @@ impl Turn {
     async fn feed(&mut self, rx: &[u8]) {
         if !rx.is_empty() {
             self.hold_local_resume();
+            #[cfg(feature = "test-hooks")]
+            let in_flight = self.charger.link().in_flight_sent_at_ms();
             self.charger.handle_bytes(now_ms(), rx);
+            #[cfg(feature = "test-hooks")]
+            self.note_reply(in_flight);
             self.transmit().await;
         }
         if let Some((mono_ms, unix_s)) = WALL_CLOCK.try_take() {
@@ -199,6 +213,27 @@ fn note_us(worst: &core::sync::atomic::AtomicU32, started: Instant) {
     worst.fetch_max(us, Ordering::Relaxed);
 }
 
+/// Step 9, test images only. A stall and a hang are awaits, never spins: in the single-core layout
+/// the control thread runs above the Wi-Fi task and a spin would stop core 0 and the radio with it
+/// (design D16); `uart_rx` on the same executor keeps draining the UART.
+#[cfg(feature = "test-hooks")]
+async fn hook_step() {
+    use crate::hooks::Control;
+    match crate::hooks::control_request() {
+        None => {}
+        Some(Control::Stall(ms)) => {
+            warn!("control: stalling {} ms (test hook)", ms);
+            until(now_ms().saturating_add(ms)).await;
+            info!("control: stall over");
+        }
+        Some(Control::Hang) => {
+            warn!("control: test hook, hanging");
+            core::future::pending::<()>().await;
+        }
+        Some(Control::Panic) => panic!("test hook: panic on the control turn"),
+    }
+}
+
 /// `control` (core 1): one turn per wake, in the order of design D4.
 #[embassy_executor::task]
 pub async fn control_task(
@@ -247,28 +282,26 @@ pub async fn control_task(
         }
         // 8. A completed turn (the watchdog feed and the flash owner rely on it, design D7, D9).
         CORE1_ALIVE.fetch_add(1, Ordering::Release);
-        // 9. `test-hooks` only: stall on request (design D13). An await, never a spin, so the
-        // single-core layout keeps core 0 running (design D16).
-        #[cfg(all(feature = "test-hooks", feature = "esp32s3"))]
-        {
-            let ms = crate::hooks::STALL_MS.swap(0, Ordering::AcqRel);
-            if ms > 0 {
-                warn!("control: stalling {} ms (test hook)", ms);
-                until(now_ms().saturating_add(u64::from(ms))).await;
-                info!("control: stall over");
-            }
-        }
+        // 9. Test hooks: stall, hang or panic on request (design D13), after the turn is counted.
+        #[cfg(feature = "test-hooks")]
+        hook_step().await;
 
         // 10. Wait for bytes, a deadline or a core-0 wake. A deadline already due loops after a
         // yield, so `uart_rx` (same executor) is never starved. One that a whole turn's tick did
         // not consume (seen twice, the tick at or after it) is a link fault: it is left to the
         // publish period instead of spinning the core.
         let link_deadline = turn.charger.next_deadline_ms();
+        #[cfg(feature = "test-hooks")]
+        let link_deadline = crate::hooks::inject_deadline(link_deadline, now_ms());
         let stuck = link_deadline.filter(|&d| zero_wait == Some(d) && d <= turn.ticked_ms);
         if let Some(d) = stuck
             && warned_stuck.replace(d) != Some(d)
         {
             warn!("control: link deadline {} ms not consumed by the tick", d);
+        }
+        #[cfg(feature = "test-hooks")]
+        if stuck.is_some() {
+            crate::hooks::STUCK_TURNS.fetch_add(1, Ordering::Relaxed);
         }
         let mut deadline = link_deadline
             .filter(|_| stuck.is_none())
@@ -284,6 +317,8 @@ pub async fn control_task(
             // A due deadline that the detector above does not catch (one that moves with the
             // clock) would otherwise spin this turn for ever, which in the single-core layout
             // starves core 0 (design D16). Bytes and core-0 wakes still end this wait at once.
+            #[cfg(feature = "test-hooks")]
+            crate::hooks::ZERO_WAIT_CAPS.fetch_add(1, Ordering::Relaxed);
             if !warned_spin {
                 warned_spin = true;
                 warn!(

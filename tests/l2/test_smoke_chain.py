@@ -150,7 +150,7 @@ def chain(artifacts):
         from nvs_support import copy_with_nvs, nova_nvs_image
         fixture = nova_nvs_image(artifacts, "l2-station", ["--fixture", "l2"], pin=False)
         image = copy_with_nvs(image, artifacts, "l2-station", fixture)
-    sim_port, uart_port, relay_ctl, emu_ctl = _free_port(), _free_port(), _free_port(), _free_port()
+    sim_port, uart_port, relay_ctl, emu_ctl, http_port = (_free_port() for _ in range(5))
     name = f"nova-l2-sim-{uuid.uuid4().hex[:8]}"
     procs: list[subprocess.Popen] = []
     try:
@@ -172,7 +172,10 @@ def chain(artifacts):
 
         cmd = ["esp-emu", "--chip", chip, "--firmware", str(image),
                "--uart1-tcp", f"127.0.0.1:{uart_port}", "--timeout", f"{int(WAIT_S) + 30 + int(RELAY_DELAY_S)}s",
-               "--net", "user,net=10.0.2.0/24", "--log-file", str(artifacts / "emu-host.log")]
+               # hostfwd: the host reaches the firmware's HTTP port through its station (10.0.2.2), for
+               # `/debug/stats` of test images (task 5.2).
+               "--net", f"user,net=10.0.2.0/24,hostfwd=tcp:127.0.0.1:{http_port}-:80",
+               "--log-file", str(artifacts / "emu-host.log")]
         if HOLD_FOR_RELAY:
             cmd += ["--control-tcp", f"127.0.0.1:{emu_ctl}"]
         elf = os.environ.get("NOVA_L2_ELF")
@@ -195,7 +198,7 @@ def chain(artifacts):
             emu = _spawn(cmd, emu_log, env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
             procs.append(emu)
         yield {"emu_log": emu_log, "relay_log": artifacts / "relay.log", "emu": emu, "chip": chip,
-               "relay_ctl": relay_ctl}
+               "relay_ctl": relay_ctl, "http_port": http_port}
     finally:
         for p in reversed(procs):
             _stop(p)
@@ -399,6 +402,28 @@ def test_scenario_controller_reboot_target_resent_before_gv(chain):
                                              ["GV", "GY", "SY", "SV", "GE", "GC", "GS"]), after
     if AUGMENT:  # the emulated controller keeps the heartbeat in EEPROM: no `$SY <i> <a>` again
         assert "SY" not in names[:names.index("GS")], after
+
+
+@control_only
+@pytest.mark.skipif(not os.environ.get("NOVA_L2_STA_JOIN"), reason="NOVA_L2_STA_JOIN not set (no HTTP without the station)")
+def test_scenario_rapi_figures_over_a_live_chain(chain):
+    """Task 5.2 (the worst RAPI gap and round trip, deferred from 3.1): on a `test-hooks` image with a controller
+    (the simulator through the relay) `/debug/stats` reports the figures the control turn measures: a round trip
+    (frame written to reply read, as the control turn sees it) above 0 and under the 2000 ms reply timeout, and a
+    gap between two frames written at least as long. L2: the emulated UART and a simulated controller; the real
+    figures with Wi-Fi activity on a 4 MB board are L3 (task 1.8)."""
+    from test_http import http_request, wait_until
+
+    def figures():
+        status, _, doc = http_request(chain["http_port"], "GET", "/debug/stats", host="10.0.2.2", timeout=10)
+        return doc if status == 200 and doc["rapi"]["round_trip_worst_ms"] > 0 else None
+
+    doc = wait_until(figures, timeout_s=WAIT_S, what="a RAPI round trip in /debug/stats", step_s=1.0)
+    rapi = doc["rapi"]
+    assert 0 < rapi["round_trip_worst_ms"] < 2000, doc
+    assert rapi["gap_worst_ms"] >= 1, doc
+    assert doc["control"]["turns"] > 0 and doc["control"]["stuck_turns"] == 0, doc
+    print(f"rapi figures over the live chain: {rapi}")
 
 
 @control_only

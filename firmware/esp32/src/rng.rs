@@ -37,9 +37,12 @@ pub enum Purpose {
     /// A draw made on purpose before the radio started (test images), which must be refused.
     #[cfg(feature = "test-hooks")]
     BeforeRadio,
+    /// `GET /debug/rng` (test images only).
+    #[cfg(feature = "test-hooks")]
+    DebugRng,
 }
 
-static FIRST: [AtomicBool; 3] = [const { AtomicBool::new(true) }; 3];
+static FIRST: [AtomicBool; 4] = [const { AtomicBool::new(true) }; 4];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {

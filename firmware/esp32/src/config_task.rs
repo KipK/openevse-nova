@@ -152,6 +152,8 @@ pub async fn config_task(mut map: Option<Records>) -> ! {
     let mut fresh = true;
     loop {
         if SNAPSHOT_TO_CONFIG.try_take().is_some() || fresh {
+            #[cfg(feature = "test-hooks")]
+            crate::hooks::before_observation().await;
             observe();
         }
         if SLOTS.erase_ordered() {
@@ -167,6 +169,9 @@ pub async fn config_task(mut map: Option<Records>) -> ! {
         }
         // The snapshot wake (every publish, ≤ 500 ms) bounds this wait even without a deadline.
         let deadline = deadline.map_or(Instant::MAX, Instant::from_millis);
+        // Test images: also wake for the flash-churn hook (task 5.2).
+        #[cfg(feature = "test-hooks")]
+        let deadline = crate::hooks::churn_deadline().map_or(deadline, |c| c.min(deadline));
         fresh = matches!(
             select3(
                 SNAPSHOT_TO_CONFIG.wait(),
@@ -176,5 +181,7 @@ pub async fn config_task(mut map: Option<Records>) -> ! {
             .await,
             Either3::First(())
         );
+        #[cfg(feature = "test-hooks")]
+        crate::hooks::churn_if_due(&mut map).await;
     }
 }

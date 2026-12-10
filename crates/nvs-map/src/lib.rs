@@ -21,6 +21,8 @@ mod ram;
 
 pub use boot::{BootContent, BootScan};
 pub use map::{map_code, MapError, RecordMap, DATA_BUFFER_LEN};
+#[cfg(feature = "test-util")]
+pub use partition::find_scratch_sector;
 pub use partition::{
     find_nvs, NvsLookupError, NvsPartition, PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET,
 };

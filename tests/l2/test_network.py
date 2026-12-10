@@ -11,9 +11,11 @@ by joining with the right password (the firmware logs `AP client joined`) and wi
 hardware-verified; the phone join and the "client stays associated while the station retries" effect are L3
 (task 9.2).
 
-Not testable yet, carried over to group 5 (no HTTP server and no `/debug/log` route in the image): "Password
-stays private" over every HTTP route and the console ring route; the `ap_password_default` warning in the API
-state (L1: crates/config tests; here the firmware log says whether the default is in force). The AP's own
+"Password stays private" over HTTP (task 5.2, `test_scenario_password_stays_private_over_http`): every route a
+test image has, over the access point, answers without the AP password or the home Wi-Fi passphrase. The console
+ring half is pending: `/debug/log` answers 501 until `m1-debug-console` task 4.1 builds the ring, so that test
+checks the route's answer and the unit's console log, not ring lines. The `ap_password_default` warning in the
+API state is L1 (crates/config tests; here the firmware log says whether the default is in force). The AP's own
 network stack and DHCP server arrived with task 5.1: `test_http.py` joins the AP and takes a lease.
 
 On the classic ESP32 `emu` image esp-emu 1.5.0 never returns from `WifiController::new` (a PC sample shows CPU 0
@@ -23,6 +25,7 @@ esp32s3 only.
 
 Switched on by NOVA_L2_NETWORK=1 (ci-run.sh sets it for `nova` images). Logs in `artifacts/network/`.
 """
+import http.client
 import os
 import re
 import shutil
@@ -328,8 +331,7 @@ def test_scenario_access_point_on_corrupted_storage(image, chip, workdir):
 def test_scenario_password_stays_private(image, chip, workdir):
     """No password in the console log, whatever the path: a unit with a stored station network, an unknown
     one, and a custom AP password is booted, and every log of this module is searched for the bench passwords
-    and for the default. The HTTP half of the scenario (no route response contains the password, `/debug/log`)
-    needs the log route of group 5: `test_http.py` covers /info and /state (5.1), the rest is carried over to 5.2."""
+    and for the default. The HTTP half of the scenario is `test_scenario_password_stays_private_over_http`."""
     nvs = nova_nvs_image(workdir, "private", ["--wifi-ssid", "no-such-net"],
                          secrets={"wifi_psk": OWNER_WIFI_PSK, "ap_psk": CUSTOM_AP_PSK})
     flash = copy_with_nvs(image, workdir, "private", nvs)
@@ -341,9 +343,67 @@ def test_scenario_password_stays_private(image, chip, workdir):
         _assert_no_secret(log, CUSTOM_AP_PSK, OWNER_WIFI_PSK, ESP_EMU_PSK, DEFAULT_AP_PSK)
 
 
-@pytest.mark.skip(reason="no /debug/log route until task 5.2: carried over")
-def test_scenario_password_stays_private_over_http():
-    """Every route of a unit whose access point is up, and `/debug/log`, never contain the password."""
+def _raw_exchange(port: int, method: str, path: str, host: str) -> tuple[int, bytes]:
+    """(status, the whole answer: status line values, headers and body) of one request, retried for up to 20 s
+    while the access point's two connection tasks are busy or closing (a SYN with no listener is reset)."""
+    deadline = time.monotonic() + 20
+    while True:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+            conn.putheader("Host", host)
+            conn.endheaders()
+            response = conn.getresponse()
+            body = response.read()
+            headers = "".join(f"{k}: {v}\r\n" for k, v in response.getheaders())
+            return response.status, f"{response.status} {response.reason}\r\n{headers}\r\n".encode() + body
+        except (ConnectionError, http.client.HTTPException, socket.timeout):
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.5)
+        finally:
+            conn.close()
+
+
+def test_scenario_password_stays_private_over_http(image, chip, workdir):
+    """Spec `network` "Password stays private", HTTP half (carry-over of 4.1): on a unit whose access point is up
+    with a custom password, and a stored home network with its passphrase, no route response (status line, headers
+    and body, JSON and raw alike) and no `/debug/log` answer contains the access-point password, the home Wi-Fi
+    passphrase or the default `openevse`; the console log of the same run neither. The routes: both documents, an
+    unknown path, a refused Host, the stats, the log and 1024 raw TRNG bytes, all over the access point (the
+    emulated station joins it with the password in force).
+    NOT covered: ring lines. `/debug/log` is the console ring of m1-debug-console task 4.1, not built yet (the
+    route answers 501), so what is checked is its answer; the same grep over the ring's lines comes with 4.1."""
+    from test_http import AP_ADDRESS, Emu, wait_until
+
+    nvs = nova_nvs_image(workdir, "private-http", ["--wifi-ssid", "no-such-net"],
+                         secrets={"wifi_psk": OWNER_WIFI_PSK, "ap_psk": CUSTOM_AP_PSK})
+    flash = copy_with_nvs(image, workdir, "private-http", nvs)
+    emu = Emu(chip, flash, workdir / "private-http.log", ap_password=CUSTOM_AP_PSK, timeout_s=300)
+    answers: dict[str, bytes] = {}
+    try:
+        # The unit tries the stored network for 60 s before the access point comes up (design D10).
+        wait_until(lambda: _raw_exchange(emu.port, "GET", "/api/v1/info", AP_ADDRESS)[0] == 200,
+                   timeout_s=240, what="HTTP over the access point")
+        routes = [("GET", "/api/v1/info", AP_ADDRESS), ("GET", "/api/v1/state", AP_ADDRESS),
+                  ("GET", "/api/v1/installer/system", AP_ADDRESS), ("GET", "/nope", AP_ADDRESS),
+                  ("GET", "/api/v1/info", "evil.example"), ("GET", "/debug/stats", AP_ADDRESS),
+                  ("GET", "/debug/log", AP_ADDRESS), ("GET", "/debug/rng?bytes=1024", AP_ADDRESS)]
+        for method, path, host in routes:
+            status, answer = _raw_exchange(emu.port, method, path, host)
+            answers[f"{method} {path} Host: {host}"] = answer
+            if path == "/debug/log":
+                assert status in (200, 501), f"/debug/log is not a test-hooks route here: {status}"
+        assert answers["GET /api/v1/info Host: 192.168.4.1"].startswith(b"200 ")
+        assert answers["GET /debug/rng?bytes=1024 Host: 192.168.4.1"].startswith(b"200 ")
+    finally:
+        text = emu.stop()
+    secrets = (CUSTOM_AP_PSK, OWNER_WIFI_PSK, DEFAULT_AP_PSK)
+    for what, answer in answers.items():
+        for secret in secrets:
+            assert secret.encode() not in answer, f"a password is in the answer to {what}"
+    assert re.search(r"access point '[^']+' up", text), "the access point was never up"
+    _assert_no_secret(text, *secrets, ESP_EMU_PSK)
 
 
 # --- mDNS (task 4.3) ----------------------------------------------------------------------------------------
