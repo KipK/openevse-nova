@@ -19,7 +19,6 @@ use crate::route::{dispatch, Call, Request};
 const POLICY: HostPolicy = HostPolicy {
     hostname: "nova-a1b2c3",
     ipv4: &[],
-    dhcp_domain: None,
     extra_host_names: &[],
 };
 /// The smallest count the record validator accepts, to keep the proptest fast.

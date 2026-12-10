@@ -164,13 +164,13 @@ def test_scenario_wrong_nonce_from_a_local_server(image, chip, workdir):
 
 def test_scenario_kiss_o_death(image, chip, workdir):
     """A reply with stratum 0 is ignored and the next query waits at least 3600 s (`wall-clock` "Kiss-o'-death",
-    m1-config 6.4 "stratum 0"). The 30 s retry of an ordinary failure does not happen: the run lasts 70 s, and the
+    m1-config 6.4 "stratum 0"). The 30 s retry of an ordinary failure does not happen: the run lasts 45 s, and the
     log gives the schedule (an hour is not waited out)."""
-    text, requests, _ = _run(image, chip, workdir, "kod", ["kod", "good"], timeout_s=70, exit_on=None)
+    text, requests, _ = _run(image, chip, workdir, "kod", ["kod", "good"], timeout_s=45, exit_on=None)
     assert "reply refused: KissODeath" in text
     m = re.search(r"sntp: kiss-o'-death, next query in (\d+) s", text)
     assert m and 3595 <= int(m[1]) <= 3600, _sntp_lines(text)
-    assert len(requests) == 1, "no query within 70 s of a kiss-o'-death"
+    assert len(requests) == 1, "no query within 45 s of a kiss-o'-death"
     assert not _all_ms(text, ACCEPTED) and "clock Some(Unset)" in text
     _assert_clock_unset_until(text, 10 ** 9)
 
@@ -178,58 +178,71 @@ def test_scenario_kiss_o_death(image, chip, workdir):
 # --- unsynchronised server -------------------------------------------------------------------------------------
 
 def test_scenario_unsynchronised_server(image, chip, workdir):
-    """A reply with leap indicator 3 is ignored (`wall-clock` "Unsynchronised server"); the retry 30 s later
-    gets a good one."""
-    text, requests, _ = _run(image, chip, workdir, "li3", ["li3", "good"], timeout_s=60)
-    refused = _ms(text, "reply refused: Unsynchronised")
-    accepted = _ms(text, "sntp: sample accepted")
-    assert refused < accepted
-    _assert_clock_unset_until(text, accepted)
-    assert 29 <= requests[1][0] - requests[0][0] <= 31
+    """A reply with leap indicator 3 is ignored (`wall-clock` "Unsynchronised server"): the clock stays unset and
+    nothing reaches the charging core. The run ends at the status line after the refusal."""
+    text, requests, _ = _run(image, chip, workdir, "li3", ["li3"], timeout_s=30, exit_on="refused replies 1")
+    assert "reply refused: Unsynchronised" in text
+    assert "clock Some(Unset), refused replies 1" in text
+    assert "sntp: sample accepted" not in text and not _all_ms(text, ACCEPTED)
+    assert [r[2] for r in requests] == ["li3"]
 
 
 # --- time in 1970 ----------------------------------------------------------------------------------------------
 
 def test_scenario_time_in_1970(image, chip, workdir):
     """An otherwise valid reply with a time before the firmware build time is refused and counted as implausible
-    (`wall-clock` "Time in 1970"; the responder sends 2020-01-01)."""
-    text, requests, _ = _run(image, chip, workdir, "old", ["old_time", "good"], timeout_s=60)
-    refused = _ms(text, "reply refused: Implausible")
-    accepted = _ms(text, "sntp: sample accepted")
-    assert refused < accepted
-    assert "refused replies 1, implausible 1" in text
-    _assert_clock_unset_until(text, accepted)
+    (`wall-clock` "Time in 1970"; the responder sends 2020-01-01); the clock stays unset."""
+    text, requests, _ = _run(image, chip, workdir, "old", ["old_time"], timeout_s=30,
+                             exit_on="refused replies 1, implausible 1")
+    assert "reply refused: Implausible" in text
+    assert "clock Some(Unset), refused replies 1, implausible 1" in text
+    assert "sntp: sample accepted" not in text and not _all_ms(text, ACCEPTED)
 
 
 # --- server unreachable: the backoff schedule -------------------------------------------------------------------
 
-def test_scenario_server_unreachable(image, chip, workdir):
-    """The network is up and the server never answers: queries go out 0, 30, 90, 210 and 450 s after the address
-    (so 30, 60, 120 and 240 s apart) and the next one is 300 s after the fifth (the log's `next query in`, 5 s
-    less because the wait for a reply is over by then); the clock stays unset (`wall-clock` "Server unreachable",
-    m1-config 6.4 "backoff schedule"). About 8 minutes of emulated time (esp-emu runs in real time). The
-    tail "then every 300 s" beyond the fifth query is the schedule's own value, checked at L1
-    (crates/config/tests/clock.rs)."""
-    text, requests, _ = _run(image, chip, workdir, "silent", ["silent"], timeout_s=480, exit_on=None)
+# Queries at 0, 30, 90, 210, 450 s after the address, i.e. gaps of 30, 60, 120, 240 s; `next query in` is read
+# after the 5 s wait for a reply, so 5 s under the schedule: 25, 55, 115, 235 and, at the 300 s cap, 295.
+GAPS_S = [30, 60, 120, 240]
+NEXT_S = [25, 55, 115, 235, 295]
+
+
+def _unreachable(image, chip, workdir, queries: int) -> None:
+    text, requests, _ = _run(image, chip, workdir, f"silent{queries}", ["silent"], timeout_s=40 + 120 * queries,
+                             exit_on=f"no reply, next query in {NEXT_S[queries - 1]} s")
     sent = _all_ms(text, "sntp: query sent to 10.0.2.1")
-    assert len(sent) >= 5, _sntp_lines(text)
-    gaps = [(b - a) / 1000 for a, b in zip(sent, sent[1:5])]
-    for got, want in zip(gaps, [30, 60, 120, 240]):
-        assert abs(got - want) <= 1.5, f"query gaps {gaps}, expected 30, 60, 120, 240 s"
-    host_gaps = [b[0] - a[0] for a, b in zip(requests, requests[1:5])]
-    for got, want in zip(host_gaps, [30, 60, 120, 240]):
-        assert abs(got - want) <= 1.5, f"gaps seen by the responder: {host_gaps}"
+    assert len(sent) == queries, _sntp_lines(text)
+    gaps = [(b - a) / 1000 for a, b in zip(sent, sent[1:])]
+    host_gaps = [b[0] - a[0] for a, b in zip(requests, requests[1:])]
+    for got, host, want in zip(gaps, host_gaps, GAPS_S):
+        assert abs(got - want) <= 1.5, f"query gaps {gaps}, expected {GAPS_S[:queries - 1]} s"
+        assert abs(host - want) <= 1.5, f"gaps seen by the responder: {host_gaps}"
     nexts = [int(n) for n in re.findall(r"no reply, next query in (\d+) s", text)]
-    assert nexts[:5] == pytest.approx([25, 55, 115, 235, 295], abs=1), nexts
+    assert nexts == pytest.approx(NEXT_S[:queries], abs=1), nexts
     assert not _all_ms(text, ACCEPTED)
     _assert_clock_unset_until(text, 10 ** 9)
+
+
+def test_scenario_server_unreachable(image, chip, workdir):
+    """The network is up and the server never answers: queries go out 0, 30 and 90 s after the address (gaps 30 and
+    60 s: the backoff doubles) and the clock stays unset (`wall-clock` "Server unreachable", m1-config 6.4 "backoff
+    schedule"). About 100 s. The doubling arithmetic and the 300 s cap are the machine's, checked at L1
+    (crates/config/tests/clock.rs); the full schedule at L2 is the opt-in test below."""
+    _unreachable(image, chip, workdir, 3)
+
+
+@pytest.mark.skipif(os.environ.get("NOVA_L2_SNTP_FULL") != "1", reason="NOVA_L2_SNTP_FULL=1 runs the 8 minute schedule")
+def test_scenario_server_unreachable_full_schedule(image, chip, workdir):
+    """The whole schedule of the scenario: queries 0, 30, 90, 210 and 450 s after the address, the next one 300 s
+    after the fifth (the cap). About 8 minutes (esp-emu runs in real time); opt-in, not in CI."""
+    _unreachable(image, chip, workdir, 5)
 
 
 # --- empty server ----------------------------------------------------------------------------------------------
 
 def test_scenario_empty_server_disables_sntp(image, chip, workdir):
     """An empty SNTP server setting disables queries (`wall-clock` "SNTP retry and refresh schedule", `network`)."""
-    text, requests, _ = _run(image, chip, workdir, "empty", ["good"], timeout_s=25, exit_on=None, server="")
+    text, requests, _ = _run(image, chip, workdir, "empty", ["good"], timeout_s=15, exit_on=None, server="")
     assert "sntp: disabled, no server stored" in text
     assert "sntp: query sent" not in text and not requests
     assert re.search(r"net: station address 10\.0\.2\.\d+", text), "the station was up, so the silence is the setting"

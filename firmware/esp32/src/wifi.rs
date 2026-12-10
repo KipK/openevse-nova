@@ -28,12 +28,12 @@
 //! Event subscriber slots: esp-radio's event channel has `ESP_RADIO_CONFIG_EVENT_CHANNEL_SUBSCRIBERS`
 //! slots (raised from 2 to 4 in `.cargo/esp-config.toml`). `connect_async`, `disconnect_async` and
 //! `wait_for_*` take a slot for their duration with `.expect`, so a slot taken for good by another
-//! task (the DHCP watcher of 4.2, the HTTP server of 5.1) could make this task panic. This task
-//! holds one slot at a time (the `wait` subscription never overlaps a connect attempt), so 3 are
-//! left for other tasks that keep a subscription open; raise the setting again beyond that.
+//! task (the HTTP server of 5.1) could make this task panic. This task holds one slot at a time
+//! (the `wait` subscription never overlaps a connect attempt), so 3 are left for other tasks that
+//! keep a subscription open; raise the setting again beyond that.
 //!
 //! Not here: the AP's network stack and DHCP server (task 5.1 with the HTTP server that needs
-//! them), the station's DHCP hostname and option 15 (4.2), mDNS (4.3), SNTP (4.4).
+//! them), the station's DHCP hostname (`net.rs`, 4.2), mDNS (`mdns.rs`, 4.3), SNTP (4.4).
 
 use config::wifi::{Action, Radio, WifiPolicy};
 use config::{DEFAULT_AP_PSK, Secret, SystemConfig};

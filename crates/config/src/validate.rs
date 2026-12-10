@@ -145,11 +145,10 @@ fn check_extra_host_names(names: &[&str]) -> Result<(), FieldError> {
     }
 }
 
-/// The host name rule of design D3, shared by stored extra host names and the API's DHCP
-/// domain (`m1-api-v1` D9): 1..=64 bytes of lowercase RFC 1123 labels joined by single
-/// dots, last label not all digits (no IPv4 literal), and not one of `RESERVED_NAMES` nor
-/// under one. Single-label names pass; callers that must refuse them (the DHCP domain) do
-/// so themselves. Total.
+/// The host name rule of design D3 for stored extra host names (`m1-api-v1` D9): 1..=64
+/// bytes of lowercase RFC 1123 labels joined by single dots, last label not all digits (no
+/// IPv4 literal), and not one of `RESERVED_NAMES` nor under one. Single-label names pass.
+/// Total.
 pub fn is_valid_host_name(name: &str) -> bool {
     let reserved =
         |r: &str| name == r || name.strip_suffix(r).is_some_and(|stem| stem.ends_with('.'));

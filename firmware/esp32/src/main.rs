@@ -20,6 +20,7 @@ mod console;
 mod flash;
 mod heap;
 mod logger;
+mod mdns;
 mod net;
 mod rapi_link;
 mod restart;
@@ -243,6 +244,7 @@ async fn main(spawner: Spawner) -> ! {
                     spawner.spawn(net::net_task(sta_runner).expect("net task"));
                     spawner.spawn(net::sta_watch_task(sta_stack).expect("sta watch task"));
                     spawner.spawn(sntp::sntp_task(sta_stack).expect("sntp task"));
+                    spawner.spawn(mdns::mdns_task(sta_stack).expect("mdns task"));
                 }
                 // Not reachable after `radio_started`; without a seed there is no station stack.
                 Err(_) => warn!("net: no random seed, the station stack is not started"),

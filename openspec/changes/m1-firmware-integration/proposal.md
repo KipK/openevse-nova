@@ -2,7 +2,7 @@
 
 ## Why
 
-The M1 domain crates (`rapi` link, `evse-core` `Charger`, `config` `ConfigManager`, `api`) are sans-IO and host-tested (L1), but no firmware image runs them. Every remaining M1 verification needs one: `m1-api-v1` group 8 (8.3–8.5 at L2), `m1-config` group 6, the "firmware integration" obligations those changes and their safety reviews left (command path, factory reset, installer applier, PIN writes, event stream, HTTP time bounds, DHCP domain), and plan item M1-9 (L2 scenarios 1–7 of the emulation addendum §4). The runtime is provisionally esp-hal + Embassy, dual core (plan M1 note); the M0 spike `spikes/fw-nostd` proved the pieces but is disposable and bench-oriented.
+The M1 domain crates (`rapi` link, `evse-core` `Charger`, `config` `ConfigManager`, `api`) are sans-IO and host-tested (L1), but no firmware image runs them. Every remaining M1 verification needs one: `m1-api-v1` group 8 (8.3–8.5 at L2), `m1-config` group 6, the "firmware integration" obligations those changes and their safety reviews left (command path, factory reset, installer applier, PIN writes, event stream, HTTP time bounds), and plan item M1-9 (L2 scenarios 1–7 of the emulation addendum §4). The runtime is provisionally esp-hal + Embassy, dual core (plan M1 note); the M0 spike `spikes/fw-nostd` proved the pieces but is disposable and bench-oriented.
 
 ## What Changes
 
@@ -10,7 +10,7 @@ The M1 domain crates (`rapi` link, `evse-core` `Charger`, `config` `ConfigManage
 - Task and core layout: the `Charger` and the RAPI UART on core 1 in one control task; network, HTTP/WS, configuration storage, SNTP and supervision on core 0. Cross-core traffic only through the shared `api::queue::Slots`, the installer `Applier` lock, bounded channels, a published snapshot and signals, each honouring the glue obligations of `m1-api-v1` and `m1-config`.
 - Supervision: hardware watchdog fed only while both cores make progress; panic → reset; the running image marked valid after a healthy start (boot under the existing bootloader, spec §21.7).
 - Configuration storage: one flash owner on core 0, the `nvs` partition located from the partition table, `sequential-storage` map backend, the other core parked per flash write or erase from inside the global critical section (so it is never parked holding a shared lock), upstream NVS data formatted on first boot, any other unreadable state kept fail-safe (no auto-format).
-- Network: Wi-Fi station from the stored `system` record; a WPA2 provisioning access point with the default password `openevse`, changeable by the installer (owner Q1; immediately when no SSID is stored, after 60 s without station otherwise; station retries slowed while a setup client is connected); DHCP option 12 (hostname) and option 15 (domain, through a small embassy-net patch); mDNS `<hostname>.local`; SNTP client driving `config::clock::SntpClient`. Wi-Fi scan is deferred to the Web UI change.
+- Network: Wi-Fi station from the stored `system` record; a WPA2 provisioning access point with the default password `openevse`, changeable by the installer (owner Q1; immediately when no SSID is stored, after 60 s without station otherwise; station retries slowed while a setup client is connected); DHCP option 12 (hostname; no option 15, owner decision 2026-12-10); mDNS `<hostname>.local`; SNTP client driving `config::clock::SntpClient`. Wi-Fi scan is deferred to the Web UI change.
 - HTTP/WS server (picoserve) binding `api::guard`/`route`/`render`, auth, reset, installer and `ws`, with read and write time bounds and a connection budget that keeps 4 HTTP connections for commands whatever the WebSocket count; an embedded-asset route serving a placeholder UI page with the D9 headers (the UI itself is a later change).
 - `evse-core`: a hold on the local (front-button) resume while a factory reset runs; `config`: a `provisioning` record for the installer's access-point password (erased by a factory reset) and an accessor telling whether a user-settings write is due (a restart waits for a pending Off). All small, L1-tested.
 - Two install paths (owner QA): OTA from an upstream firmware through upstream's `/update`, after which Nova formats the upstream `nvs` and comes up reachable on its access point with the default password; or USB. `tools/nova-nvs` writes an `nvs` image (home Wi-Fi, optional AP password) for USB installs on the bench, L2 runs and recovery.
@@ -22,7 +22,7 @@ The M1 domain crates (`rapi` link, `evse-core` `Charger`, `config` `ConfigManage
 ### New Capabilities
 - `firmware-runtime`: control isolated on its own core, command and state paths across cores, supervision and restart, image validity, test hooks, size and RAM budgets.
 - `config-storage`: where and how configuration records live in flash, first-boot handling of foreign data, and the bound on control stalls caused by flash operations.
-- `network`: Wi-Fi station and provisioning access point, DHCP hostname and domain, mDNS, and the SNTP transport.
+- `network`: Wi-Fi station and provisioning access point, DHCP hostname, mDNS, and the SNTP transport.
 - `http-server`: connection budget, request and response time bounds, and how embedded UI assets are served.
 
 ### Modified Capabilities

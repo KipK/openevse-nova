@@ -351,7 +351,6 @@ fn scenario_response_matches_the_contract_for_every_route() {
             nominal_voltage_mv: 230_000,
             hostname: "nova-a1b2c3",
             extra_host_names: &["nova.lan", "evse.example.org"],
-            dhcp_domain: Some("fritz.box"),
             wifi_ssid: "home",
             wifi_psk_set: true,
             sntp_server: "pool.ntp.org",

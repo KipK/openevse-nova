@@ -69,17 +69,12 @@ info:
       trailing dot or any other value: 403. The allowed names are exactly:
       - a current IPv4 address of the device;
       - `<hostname>` and `<hostname>.local`;
-      - `<hostname>.<dhcp-domain>`, while the current DHCPv4 lease carries an acceptable domain
-        name (option 15). It follows the lease (renewal, change, expiry, disconnect) and is
-        shown as `dhcp_domain` in `GET /api/v1/installer/system`. Acceptable: a valid DNS name
-        after lowercasing, `<hostname>.<dhcp-domain>` within 64 bytes, not `local` or `localhost`
-        nor under them, and, if it has a single label, one of `lan`, `home`, `internal`, `localdomain`,
-        `corp` (so a server handing out `com` cannot make `<hostname>.com` an allowed name);
       - the installer's `extra_host_names` (exact match, at most 4, applied at restart).
 
-      The set is the same on the provisioning access point and the station interface; the
-      DHCP domain comes from the station lease only. IPv6 literals answer 403 until Nova
-      supports IPv6.
+      No name is taken from the DHCP lease: to reach Nova by the name the router gives it
+      (for example `<hostname>.lan`), store that name as an extra host name. The set is the
+      same on the provisioning access point and the station interface. IPv6 literals answer
+      403 until Nova supports IPv6.
     - `Origin`, when present, must be `http://` or `https://` + an allowed host name, any port
       (`https://` serves a TLS reverse proxy). `null` and any other origin: 403. An absent Origin
       (curl, Home Assistant) is allowed.
@@ -89,8 +84,6 @@ info:
       an unsafe name at user level only while it never receives the PIN: a poisoned UI can
       capture a PIN typed into it (design D9 residual; HTTPS is post-v1).
     - UI responses (not API responses) carry `Content-Security-Policy: frame-ancestors 'none'`.
-    - A DHCP domain is ignored when option 15 appears more than once or option 52 (overload)
-      is present.
     - POST and PUT need `Content-Type: application/json`, case-insensitive, with at most the
       parameter `charset=utf-8`. Anything else: 415. This forces a CORS preflight, and Nova sends
       no CORS headers, so cross-site writes fail.
@@ -120,7 +113,7 @@ servers:
     variables:
       host:
         default: nova-a1b2c3.local
-        description: "`<hostname>.local`, `<hostname>`, `<hostname>.<dhcp-domain>`, an installer extra host name, or a current IPv4 address of the device."
+        description: "`<hostname>.local`, `<hostname>`, an installer extra host name, or a current IPv4 address of the device."
 tags:
   - name: state
     description: Canonical charger state and device information.
@@ -965,8 +958,7 @@ paths:
       operationId: getInstallerSystem
       summary: Read the system settings
       description: |
-        Secrets are reported only as set or not (`wifi_psk_set`). `dhcp_domain` is live, not
-        stored: the DHCP domain currently accepted for host names (D9), or null.
+        Secrets are reported only as set or not (`wifi_psk_set`).
       security:
         - bearerAuth: []
       responses:
@@ -983,17 +975,15 @@ paths:
                     nominal_voltage_mv: 230000
                     hostname: nova-a1b2c3
                     extra_host_names: []
-                    dhcp_domain: lan
                     wifi_ssid: home
                     wifi_psk_set: true
                     sntp_server: pool.ntp.org
                 extra_names:
-                  summary: "Scenario: Extra host names stored (GET after the PUT); no DHCP domain"
+                  summary: "Scenario: Extra host names stored (GET after the PUT)"
                   value:
                     nominal_voltage_mv: 230000
                     hostname: nova-garage
                     extra_host_names: [nova.lan, evse.example.org]
-                    dhcp_domain: null
                     wifi_ssid: home
                     wifi_psk_set: true
                     sntp_server: pool.ntp.org
@@ -1369,8 +1359,8 @@ components:
                   code: invalid_body
     OriginRejected:
       description: |
-        Host not allowed (not a device address, `<hostname>`, `<hostname>.local`,
-        `<hostname>.<dhcp-domain>` or an extra host name, or with a trailing dot), or an Origin
+        Host not allowed (not a device address, `<hostname>`, `<hostname>.local` or an extra
+        host name, or with a trailing dot), or an Origin
         other than `http://` or `https://` + an allowed host. Nothing applied.
       content:
         application/json:
@@ -2138,7 +2128,7 @@ components:
     InstallerSystem:
       type: object
       additionalProperties: false
-      required: [nominal_voltage_mv, hostname, extra_host_names, dhcp_domain, wifi_ssid, wifi_psk_set, sntp_server]
+      required: [nominal_voltage_mv, hostname, extra_host_names, wifi_ssid, wifi_psk_set, sntp_server]
       properties:
         nominal_voltage_mv:
           type: integer
@@ -2155,13 +2145,6 @@ components:
             minLength: 1
             maxLength: 64
           description: Stored extra host names accepted in Host and Origin after the next restart.
-        dhcp_domain:
-          type: [string, "null"]
-          maxLength: 62
-          description: |
-            Live, not stored: the domain from the current DHCPv4 lease that makes
-            `<hostname>.<dhcp_domain>` an allowed host name, or null when the lease has none or it
-            was refused (D9).
         wifi_ssid:
           type: string
           maxLength: 32
