@@ -155,6 +155,8 @@ jobs:
             tests/l2/artifacts/heap.txt
             tests/l2/artifacts/emu-host.log
             tests/l2/artifacts/relay.out
+            tests/l2/artifacts/config/*.log
+            tests/l2/artifacts/boot-state/*.log
           if-no-files-found: warn
           retention-days: 30
 
