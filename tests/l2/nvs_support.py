@@ -67,14 +67,15 @@ def copy_with_nvs(image: Path, workdir: Path, name: str, nvs: bytes | Path | Non
     return flash
 
 
-def boot(chip: str, flash: Path, log: Path, *extra: str, save_state: bool = False) -> str:
+def boot(chip: str, flash: Path, log: Path, *extra: str, save_state: bool = False, wall_s: int = 180) -> str:
     """One esp-emu run of `flash`, alone (no relay, no simulator); returns the console text.
-    `save_state` makes esp-emu write the final flash content back over `flash`."""
+    `save_state` makes esp-emu write the final flash content back over `flash`. `wall_s` bounds the
+    process (raise it above the `--timeout` of a long run)."""
     cmd = ["esp-emu", "--chip", chip, "--firmware", str(flash), "--net", "user,net=10.0.2.0/24", *extra]
     if save_state:
         cmd.append("--save-state")
     with log.open("wb") as out:
-        subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT, timeout=180,
+        subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT, timeout=wall_s,
                        env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
     return log.read_text(errors="replace")
 

@@ -1,5 +1,5 @@
 //! embassy-net station stack (DHCP, with the stored hostname in option 12). The AP stack arrives
-//! with task 5.1, mDNS and SNTP with tasks 4.3 and 4.4.
+//! with task 5.1.
 
 use config::SystemConfig;
 use embassy_net::{Config, DhcpConfig, Runner, Stack, StackResources};
@@ -11,6 +11,10 @@ use static_cell::StaticCell;
 use crate::config_task::with_config;
 use crate::storage;
 
+/// Socket slots of the station stack. In use now (task 4.4): DHCP, DNS, mDNS (one multicast UDP
+/// socket) and the SNTP query socket (open only during a query) = 4, so 2 are spare. The HTTP
+/// server (task 5.1, design D12) adds 7 connection sockets and sets this to 11; embassy-net
+/// panics when a socket is added beyond it, so keep it at or above the count of live sockets.
 static STA_RES: StaticCell<StackResources<6>> = StaticCell::new();
 
 pub fn sta_stack(device: Interface, seed: u64) -> (Stack<'static>, Runner<'static, Interface>) {

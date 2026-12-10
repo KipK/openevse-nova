@@ -119,6 +119,7 @@ impl Turn {
             // Core 0 may have stamped the sample after this core read its time: never negative.
             let unix_now = unix_s.saturating_add(now.saturating_sub(mono_ms) / 1000);
             self.charger.set_wall_clock(now, unix_now);
+            info!("control: wall clock set, unix {} s", unix_now);
             self.transmit().await;
         }
         self.hold_local_resume();

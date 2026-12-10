@@ -27,6 +27,9 @@ build() {
   if [ "$spike" = nova ]; then
     # No build-time credentials: the station checks merge `nova-nvs --fixture l2` (esp-emu's public
     # myssid/mypassword) into a copy of the image themselves (test_smoke_chain.py, test_network.py).
+    # Test and emu images only: the SNTP port the L2 responder listens on (port 123 is privileged);
+    # a release image ignores it and always uses 123 (src/sntp.rs).
+    export NOVA_SNTP_PORT=${NOVA_SNTP_PORT:-12123}
     (cd "$root/firmware/esp32" && ./build.sh "$kind" "$chip" ${L2_NVS:+--nvs "$L2_NVS"} ${L2_BUILD_ARGS:+-- $L2_BUILD_ARGS})
     return
   fi
@@ -63,6 +66,8 @@ smoke() {
               export NOVA_L2_CONFIG=1
               # test_network.py: the wifi task on nvs images (task 4.1; esp32s3 only, it skips on the emu image).
               export NOVA_L2_NETWORK=1
+              # test_sntp.py: the sntp task against a Python responder on the host (task 4.4; esp32s3 only).
+              export NOVA_L2_SNTP=1 NOVA_L2_SNTP_PORT=${NOVA_SNTP_PORT:-12123}
               if [ "$chip" = esp32s3 ]; then export NOVA_L2_STA_JOIN='net: station address 10\.0\.2\.[0-9]+'; fi
               if [ "$kind" = emu ]; then export NOVA_L2_NO_DOLLAR=1; fi ;;
     fw-std)   export NOVA_L2_GV_DECODED='rapi: version Ok\(' NOVA_L2_GS_DECODED='rapi: status Ok\(' ;;

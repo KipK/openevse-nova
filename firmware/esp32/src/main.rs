@@ -24,7 +24,9 @@ mod mdns;
 mod net;
 mod rapi_link;
 mod restart;
+mod rng;
 mod shared;
+mod sntp;
 mod stack;
 mod storage;
 mod wifi;
@@ -218,10 +220,11 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(restart::restart_task().expect("restart task"));
     wait_for_rapi_uart().await;
 
-    // Network seed: plain RNG for now; the TRNG source, kept alive and used only after the radio
-    // has started, arrives with task 4.5 (design D13).
-    let rng = esp_hal::rng::Rng::new();
-    let seed = (u64::from(rng.random()) << 32) | u64::from(rng.random());
+    // The TRNG source is kept for the life of the firmware; draws wait for the radio (task 4.5,
+    // design D13): the network seed and the SNTP nonce below, the session tokens and PIN salts later.
+    rng::init(peripherals.RNG, peripherals.ADC1);
+    #[cfg(feature = "test-hooks")]
+    rng::probe_before_radio();
 
     // Wi-Fi: controller + the station interface. The `wifi` task (task 4.1) brings the station or
     // the provisioning access point up from the stored records; the AP's network interface, stack
@@ -231,10 +234,21 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(heap::heap_task().expect("heap task"));
     match WifiController::new(peripherals.WIFI, ControllerConfig::default()) {
         Ok(controller) => {
-            let (sta_stack, sta_runner) = net::sta_stack(Interface::station(), seed);
-            spawner.spawn(net::net_task(sta_runner).expect("net task"));
-            spawner.spawn(net::sta_watch_task(sta_stack).expect("sta watch task"));
-            spawner.spawn(mdns::mdns_task(sta_stack).expect("mdns task"));
+            // esp-radio has registered its entropy source: draws are allowed (task 4.5).
+            rng::radio_started();
+            let mut seed = [0u8; 8];
+            match rng::fill(rng::Purpose::NetSeed, &mut seed) {
+                Ok(()) => {
+                    let (sta_stack, sta_runner) =
+                        net::sta_stack(Interface::station(), u64::from_le_bytes(seed));
+                    spawner.spawn(net::net_task(sta_runner).expect("net task"));
+                    spawner.spawn(net::sta_watch_task(sta_stack).expect("sta watch task"));
+                    spawner.spawn(sntp::sntp_task(sta_stack).expect("sntp task"));
+                    spawner.spawn(mdns::mdns_task(sta_stack).expect("mdns task"));
+                }
+                // Not reachable after `radio_started`; without a seed there is no station stack.
+                Err(_) => warn!("net: no random seed, the station stack is not started"),
+            }
             spawner.spawn(wifi::wifi_task(controller).expect("wifi task"));
         }
         Err(e) => warn!(

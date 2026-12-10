@@ -19,7 +19,7 @@ Options (all optional, each adds one record):
 
 | Option | Record |
 |---|---|
-| `--wifi-ssid S`, `--hostname H`, `wifi_psk` in secrets | `system` (voltage 230 V, SNTP `pool.ntp.org`) |
+| `--wifi-ssid S`, `--hostname H`, `--sntp-server S` (host name or IPv4, empty = SNTP off), `wifi_psk` in secrets | `system` (voltage 230 V, SNTP `pool.ntp.org` unless given) |
 | `--fixture l2` | `system` with esp-emu's `myssid` / `mypassword` (L2 only) |
 | `ap_psk` in secrets | `provisioning`: AP password, 8..=63 printable ASCII. Without it the unit uses `openevse` |
 | `--installer-max-ma N` | `installer`: commissions the unit |
