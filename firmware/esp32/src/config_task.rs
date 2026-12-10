@@ -1,0 +1,180 @@
+//! The `config` task on core 0 (change `m1-firmware-integration`, design D2, D5, D8; task 2.4):
+//! the flash writer loop of m1-config D1 over the record map on `ParkedFlash`.
+//!
+//! Ownership: the task owns the record map (the one flash owner, design D7). The
+//! `ConfigManager` and the `InstallerAuth` sit in core-0 statics behind short blocking locks,
+//! because the HTTP handlers stage into them (design D5); nothing holds either lock across an
+//! `.await`, and the lock order is config → applier (design D3). Every flash operation runs
+//! with no lock held.
+//!
+//! One turn, on every wake (a new snapshot, `CONFIG_WAKE`, the manager's deadline):
+//! 1. the latest snapshot: `CONFIG_OBSERVED_AT` is set first, whatever the manager does with
+//!    it (the restart wait reads it, design D5), then `observe_settings`;
+//! 2. `SLOTS.erase_ordered()` → `factory_reset(now)` (idempotent; the only path to it);
+//! 3. `poll_write` until nothing is due: a `Step::Run` is performed on flash and reported with
+//!    `done`, a `Step::Report` is delivered as is. Each completion is delivered, in the order
+//!    the manager produced it and before the next `poll_write`, to `InstallerAuth::completed`,
+//!    `Applier::completed` (then `SUBMIT_WAKE` while an apply is pending) and the system PUT
+//!    waiter ([`SYSTEM_RESULT`]); no `.await` sits between a `done` and its delivery;
+//! 4. once `reset_complete()`: a restart request, once ([`crate::restart`]).
+//!
+//! Cancellation: the task never ends; an operation in flight runs to completion (the map's
+//! rule). Reboot: everything here is rebuilt from the stored records (`storage::boot`).
+//!
+//! In read-only mode (a map corrupted at boot, latched at run time, or no usable `nvs`) every
+//! operation is answered `done(ok = false)` without a flash access (`storage::perform`), and the
+//! manager retries as it would after any failure.
+
+use core::cell::RefCell;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use api::error::ApiError;
+use api::installer::system_result;
+use api::installer_auth::InstallerAuth;
+use config::{Completion, ConfigManager, Step};
+use embassy_futures::select::{Either3, select3};
+use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+use embassy_sync::signal::Signal;
+use embassy_time::{Instant, Timer};
+use log::info;
+
+use crate::shared::{
+    APPLIER, CONFIG_OBSERVED_AT, SLOTS, SNAPSHOT, SNAPSHOT_TO_CONFIG, SUBMIT_WAKE,
+};
+use crate::storage::{self, Records};
+
+/// The configuration manager, set once at boot (`install`) from the records `storage::boot`
+/// read, before core 1 starts. Core 0 only. A critical-section mutex because a static needs a
+/// `Sync` lock; every hold is a short sans-IO call (no flash, no `.await`).
+pub static CONFIG: Mutex<CS, RefCell<Option<ConfigManager>>> = Mutex::new(RefCell::new(None));
+
+/// The installer PIN and sessions, built at boot from the same state as `CONFIG`. Core 0 only.
+#[allow(dead_code)] // read by the auth and PIN handlers (task 5.6)
+pub static INSTALLER_AUTH: Mutex<CS, RefCell<Option<InstallerAuth>>> =
+    Mutex::new(RefCell::new(None));
+
+/// The verdict of the staged system PUT (`api::installer::system_result`), latest wins. The
+/// handler resets it before it stages, so an abandoned PUT's result is never read as its own.
+#[allow(dead_code)] // waited on by the system PUT handler (task 5.5)
+pub static SYSTEM_RESULT: Signal<CS, Result<(), ApiError>> = Signal::new();
+
+/// Raised by core-0 code that wants a config turn now, e.g. when the factory reset's
+/// `EraseOrder` is dropped (design D5). The task also re-checks on every snapshot (≤ 500 ms).
+#[allow(dead_code)] // raised by the HTTP glue (tasks 5.5-5.7)
+pub static CONFIG_WAKE: Signal<CS, ()> = Signal::new();
+
+/// A configuration `Op` (a whole map store or erase, garbage collection included) is in
+/// flight: the restart wait does not cut it (design D5).
+pub static OP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+fn now_ms() -> u64 {
+    Instant::now().as_millis()
+}
+
+/// Boot, before core 1 starts: the manager and the PIN state from the loaded configuration.
+pub fn install(config: ConfigManager) {
+    let auth = InstallerAuth::from_config(&config);
+    INSTALLER_AUTH.lock(|a| *a.borrow_mut() = Some(auth));
+    CONFIG.lock(|c| *c.borrow_mut() = Some(config));
+}
+
+/// `f` on the manager; `None` only before `install`.
+pub fn with_config<R>(f: impl FnOnce(&mut ConfigManager) -> R) -> Option<R> {
+    CONFIG.lock(|c| c.borrow_mut().as_mut().map(f))
+}
+
+/// Step 3's delivery of one completion. Kinds that a receiver does not handle are ignored by
+/// it, so every completion goes to all three.
+fn deliver(completion: Completion) {
+    info!("config: {:?}", completion);
+    INSTALLER_AUTH.lock(|a| {
+        if let Some(auth) = a.borrow_mut().as_mut() {
+            auth.completed(completion);
+        }
+    });
+    let apply_pending = APPLIER.lock(|a| {
+        let mut applier = a.borrow_mut();
+        applier.completed(now_ms(), &completion);
+        applier.apply_pending()
+    });
+    // The `installer_submit` task rings the doorbell to core 1 (design D5, task 5.5).
+    if apply_pending {
+        SUBMIT_WAKE.signal(());
+    }
+    if let Some(result) = system_result(&completion) {
+        SYSTEM_RESULT.signal(result);
+    }
+}
+
+/// Step 1: the latest published snapshot (observing one twice is harmless).
+fn observe() {
+    let Some(snapshot) = SNAPSHOT.lock(|s| s.get()) else {
+        return;
+    };
+    // Truncated to the atomic's width; the restart wait compares with wrapping arithmetic.
+    CONFIG_OBSERVED_AT.store(snapshot.read_at_ms as u32, Ordering::Release);
+    with_config(|c| c.observe_settings(now_ms(), &snapshot.state.settings));
+}
+
+/// Step 3: every step due now.
+async fn write_due(map: &mut Option<Records>) {
+    while let Some(step) = with_config(|c| c.poll_write(now_ms())).flatten() {
+        let completion = match step {
+            Step::Report(c) => Some(c),
+            Step::Run(op) => {
+                OP_IN_FLIGHT.store(true, Ordering::Release);
+                let ok = storage::perform(map.as_mut(), &op).await;
+                let c = with_config(|c| c.done(now_ms(), op.key(), ok)).flatten();
+                OP_IN_FLIGHT.store(false, Ordering::Release);
+                c
+            }
+        };
+        if let Some(c) = completion {
+            deliver(c);
+        }
+    }
+}
+
+/// `config` (core 0): see the module doc. `map` is `None` without a usable `nvs` partition.
+#[embassy_executor::task]
+pub async fn config_task(mut map: Option<Records>) -> ! {
+    info!(
+        "config: task running, storage {}",
+        match &map {
+            Some(m) if !m.is_read_only() => "writable",
+            Some(_) => "read-only",
+            None => "absent",
+        }
+    );
+    let mut restart_requested = false;
+    // A snapshot published since the last observation: the wait below took its wake, or it
+    // came during the turn (`try_take`). The first turn takes whatever is published.
+    let mut fresh = true;
+    loop {
+        if SNAPSHOT_TO_CONFIG.try_take().is_some() || fresh {
+            observe();
+        }
+        if SLOTS.erase_ordered() {
+            with_config(|c| c.factory_reset(now_ms()));
+        }
+        write_due(&mut map).await;
+        let (complete, deadline) =
+            with_config(|c| (c.reset_complete(), c.next_deadline_ms())).unwrap_or((false, None));
+        if complete && !restart_requested {
+            restart_requested = true;
+            info!("config: factory reset complete, restart requested");
+            crate::restart::request();
+        }
+        // The snapshot wake (every publish, ≤ 500 ms) bounds this wait even without a deadline.
+        let deadline = deadline.map_or(Instant::MAX, Instant::from_millis);
+        fresh = matches!(
+            select3(
+                SNAPSHOT_TO_CONFIG.wait(),
+                CONFIG_WAKE.wait(),
+                Timer::at(deadline),
+            )
+            .await,
+            Either3::First(())
+        );
+    }
+}

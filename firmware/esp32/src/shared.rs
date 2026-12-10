@@ -56,11 +56,12 @@ pub static SNAPSHOT_TO_CONFIG: Signal<CS, ()> = Signal::new();
 /// so a request raised during a publish is not lost.
 pub static PUBLISH_REQ: AtomicBool = AtomicBool::new(false);
 
-/// `read_at_ms` of the last snapshot the `config` task took (core 0 only; the restart wait).
-#[allow(dead_code)] // written and read by the config and restart tasks (tasks 2.4, 6.2)
+/// `read_at_ms` (low 32 bits) of the last snapshot the `config` task took, set even when the
+/// manager ignores it (core 0 only; the restart wait, design D5).
 pub static CONFIG_OBSERVED_AT: AtomicU32 = AtomicU32::new(0);
 
-/// `Applier::run` happened on core 1 (applied or dropped), for the `installer_submit` task.
+/// `Applier::run` happened on core 1 (applied or dropped), or the `config` task delivered a
+/// verdict that leaves an apply pending (core 0): the `installer_submit` task polls again.
 pub static SUBMIT_WAKE: Signal<CS, ()> = Signal::new();
 
 /// Charger events, 1 -> 0. Full: the event is dropped (clients see a `seq` gap).
