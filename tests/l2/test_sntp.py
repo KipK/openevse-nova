@@ -217,7 +217,7 @@ def _unreachable(image, chip, workdir, queries: int) -> None:
     for got, host, want in zip(gaps, host_gaps, GAPS_S):
         assert abs(got - want) <= 1.5, f"query gaps {gaps}, expected {GAPS_S[:queries - 1]} s"
         assert abs(host - want) <= 1.5, f"gaps seen by the responder: {host_gaps}"
-    nexts = [int(n) for n in re.findall(r"no reply, next query in (\d+) s", text)]
+    nexts = [int(m[1]) for _, msg in _lines(text) if (m := re.search(r"no reply, next query in (\d+) s", msg))]
     assert nexts == pytest.approx(NEXT_S[:queries], abs=1), nexts
     assert not _all_ms(text, ACCEPTED)
     _assert_clock_unset_until(text, 10 ** 9)

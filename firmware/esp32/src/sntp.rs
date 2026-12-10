@@ -28,7 +28,6 @@
 use core::cell::RefCell;
 
 use config::clock::{ClockStatus, MAX_ROUND_TRIP_MS, REQUEST_LEN, ReplyOutcome, SntpClient};
-use embassy_futures::select::select;
 use embassy_net::dns::DnsQueryType;
 use embassy_net::udp::{PacketMetadata, UdpSocket};
 use embassy_net::{IpAddress, IpEndpoint, Stack};
@@ -68,6 +67,8 @@ const fn port_from(s: &str) -> u16 {
 
 /// The name lookup is abandoned after this (embassy-net retries the query itself meanwhile).
 const DNS_TIMEOUT: Duration = Duration::from_secs(8);
+/// How often the station address is compared with the last one seen (as `net::sta_watch_task`).
+const ADDRESS_POLL: Duration = Duration::from_secs(1);
 /// After a refused nonce draw, which cannot happen once the station has an address.
 const NO_NONCE_RETRY: Duration = Duration::from_secs(5);
 /// Room for one reply datagram (48 bytes) and a few extension bytes; a larger one is dropped.
@@ -147,15 +148,16 @@ pub async fn sntp_task(stack: Stack<'static>) -> ! {
             query(stack, &mut buffers, server.as_str()).await;
             continue;
         }
-        // Sleep until the next query or until the address changes.
-        let deadline = with_client(|c| c.next_deadline_ms()).flatten();
-        match (up, deadline) {
-            (true, Some(t)) => {
-                select(Timer::at(Instant::from_millis(t)), stack.wait_config_down()).await;
-            }
-            (true, None) => stack.wait_config_down().await,
-            (false, _) => stack.wait_config_up().await,
-        }
+        // Sleep until the next query, at most `ADDRESS_POLL`, so an address change is seen soon.
+        // Polling, not `Stack::wait_config_up/down`: embassy-net keeps ONE waker for them, so two
+        // tasks waiting on it (this one and `mdns`) wake each other in a loop and starve the
+        // executor (seen at L2 as a 50 % slower emulator while the station had no address).
+        let until_next = with_client(|c| c.next_deadline_ms())
+            .flatten()
+            .map_or(ADDRESS_POLL, |t| {
+                Duration::from_millis(t.saturating_sub(now_ms())).min(ADDRESS_POLL)
+            });
+        Timer::after(until_next).await;
     }
 }
 
