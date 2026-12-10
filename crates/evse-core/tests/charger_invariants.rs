@@ -187,8 +187,35 @@ fn apply(h: &mut ChargerHarness, op: Op) {
         // A dropped `Button { Resumed }` event would hide a resume decision from the
         // oracle: presses only while events are drained.
         Op::Press { long_press } if live && h.drain => {
-            let bytes = h.ctl.press_button(h.now, long_press);
-            h.inject(&bytes);
+            // A boot-locked controller woken by a press sits in 0x00 and sends no `$AT`
+            // (`press_button`). A second press that sleeps it again before Nova read the
+            // 0x00 leaves Nova's last reading, 0xFE, unchanged: no transition on the wire,
+            // out of scope (its `$AT`, if any, only repeats the state). After the poll delay
+            // below this only happens when no `$GS` read the 0x00 (link not up). A 0x00
+            // entered by a reboot stays in scope.
+            let round_trip = h.ctl.boot_locked
+                && h.ctl.state == 0x00
+                && h.ctl
+                    .transitions
+                    .last()
+                    .is_some_and(|t| t.cause == Cause::Button && t.from == 0xFE)
+                && h.ch.link().snapshot().state.map(|o| o.value) == Some(0xFE);
+            if !(round_trip && !long_press) {
+                let state_before = h.ctl.state;
+                let bytes = h.ctl.press_button(h.now, long_press);
+                h.inject(&bytes);
+                // A press that changed the state with nothing on the wire (boot-locked:
+                // `Enable()` sends no `$AT`, and `Sleep()`'s is suppressed when it repeats
+                // the last one sent) is seen only by the next `$GS` poll. A command of Nova's
+                // in that interval races with it: no observer on the controller line can
+                // see the press yet, as if the user pressed just after Nova's command. Out
+                // of scope; on real hardware the race resolves at the next `$GS`. The case
+                // is kept: one `$GS` period (5000 ms, plus the reply) passes first, so
+                // the oracle still checks what Nova does once the poll shows the new state.
+                if bytes.is_empty() && h.ctl.state != state_before {
+                    h.advance(6000);
+                }
+            }
         }
         Op::LocalSleep(cause) if running && matches!(h.ctl.state, 0x01..=0x03) => {
             let bytes = h.ctl.sleep_by_itself(h.now, cause);
@@ -436,6 +463,144 @@ fn regression_button_wake_while_boot_locked_closes_no_relay() {
             notice: false,
             boot_lock: false,
         },
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_case(ctl, false, 0, ops, &counts).unwrap();
+}
+
+/// Regression (task 6.7 (b), "SB at 161000 ends an external stop of 160000 without a
+/// resume"): Nova's last reading was 0xFE (a local sleep), a resume was accepted during a
+/// cut, and the controller rebooted unseen into 0x00 (boot lock). A press slept it again
+/// (`$AT fe`, read while the link was down, unchanged for Nova) before a second unseen
+/// reboot. An `$AT FE` received while the link is down is a sleep of the controller's
+/// own: an external stop, so the resume has no effect and no `$SB` follows.
+#[test]
+fn regression_button_sleep_after_lost_reboot_cancels_stale_resume() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = false;
+    let reboot_lost = Op::Reboot {
+        asleep: false,
+        notice: false,
+        boot_lock: false,
+    };
+    let ops = vec![
+        Op::Advance(8546),
+        Op::LocalSleep(Cause::Own),
+        Op::Advance(132_273),
+        Op::Advance(5890),
+        Op::Advance(2291),
+        Op::Cut(5000),
+        Op::Cmd(Command::Resume),
+        reboot_lost.clone(),
+        Op::Press { long_press: false },
+        reboot_lost,
+        Op::Advance(0),
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_case(ctl, false, 0, ops, &counts).unwrap();
+}
+
+/// Regressions (task 6.7 verification, "SB at 66000 ends an external stop of 6000 without
+/// a resume" and "SB at 60000 …"): Nova's pause holds a boot-locked controller asleep; a
+/// press wakes it into 0x00 and a second one sleeps it again before Nova reads the 0x00.
+/// Its `$AT FE` repeats the last one sent (nothing on the wire), or only carries the
+/// capacity Nova set meanwhile: Nova's last reading stays 0xFE, so it cannot tell the stop
+/// apart from its own pause. Out of scope of the oracle. Since the poll delay after a silent
+/// press, the `$GS` reads the 0x00 first, so these sequences now check that the second
+/// sleep is an external stop.
+#[test]
+fn regression_unseen_button_round_trip_while_boot_locked_is_out_of_scope() {
+    let lost_reboot = Op::Reboot {
+        asleep: false,
+        notice: false,
+        boot_lock: false,
+    };
+    let press = Op::Press { long_press: false };
+    let normal = Op::Cmd(Command::SetMode(Mode::Normal));
+    for ops in [
+        vec![
+            lost_reboot.clone(),
+            press.clone(),
+            press.clone(),
+            Op::Advance(60_000),
+            normal.clone(),
+        ],
+        vec![
+            lost_reboot,
+            press.clone(),
+            normal,
+            press,
+            Op::Advance(60_000),
+        ],
+    ] {
+        let mut ctl = FakeController::charging_v9();
+        ctl.at_events = true;
+        ctl.boot_lock_enabled = false;
+        ctl.btn_menu = false;
+        let counts = RefCell::new(Counts::default());
+        run_case(ctl, true, 0, ops, &counts).unwrap();
+    }
+}
+
+/// Regression (task 6.7 verification, "SB at 60000 ends an external stop of 26000 without
+/// a resume"): Nova's accepted `$FS` holds a boot-locked controller asleep; a press wakes it
+/// into 0x00, Nova reads the 0x00, and a second press sleeps it again. The 0x00 read after
+/// the `$FS` outcome shows the controller left that sleep, so the new one is external and
+/// Normal does not resume it.
+#[test]
+fn regression_button_sleep_after_a_seen_button_wake_is_external() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = false;
+    let ops = vec![
+        Op::Advance(5960),
+        Op::Reboot {
+            asleep: false,
+            notice: false,
+            boot_lock: false,
+        },
+        Op::Advance(11_034),
+        Op::Press { long_press: false },
+        Op::Advance(3006),
+        Op::Press { long_press: false },
+        Op::Advance(4000),
+        Op::Cmd(Command::SetMode(Mode::Normal)),
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_case(ctl, true, 0, ops, &counts).unwrap();
+}
+
+/// Regression (task 6.7, third cause, "SB at 78000 ends an external stop of 17000 without a
+/// resume"): Nova's pause keeps a boot-locked controller asleep, so the lock is never seen
+/// released and a reboot during a cut is undetectable (`lock_released_seen` false). A press
+/// then sleeps the rebooted controller; its `$AT FE`, received while the link is down,
+/// latches an external stop although Nova's last reading was 0xFE already, so the dwell
+/// resume does not send `$SB` over it.
+#[test]
+fn regression_sleep_reported_while_down_after_an_undetectable_reboot() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = false;
+    let lost_reboot = Op::Reboot {
+        asleep: false,
+        notice: false,
+        boot_lock: false,
+    };
+    let ops = vec![
+        Op::InstallerMax(0),
+        lost_reboot.clone(),
+        Op::Mute(true),
+        Op::Advance(1662),
+        Op::Advance(3338),
+        Op::Mute(false),
+        Op::InstallerMax(6000),
+        lost_reboot,
+        Op::Press { long_press: false },
+        Op::Advance(60_000),
     ];
     let counts = RefCell::new(Counts::default());
     run_case(ctl, false, 0, ops, &counts).unwrap();

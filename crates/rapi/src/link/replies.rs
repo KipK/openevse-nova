@@ -7,7 +7,7 @@ use super::variant::{self, Family};
 use super::{
     after, BootLockRefusal, FailReason, Fault, FeatureOutcome, InFlight, Link, LinkEvent, Phase,
     RunState, TargetKind, VoltageCheck, COMMS_LOSS, HEARTBEAT_FALLBACK_A, STATE_BOOT,
-    STATE_CHARGING, VFLAG_BOOT_LOCK,
+    STATE_CHARGING, STATE_SLEEPING, VFLAG_BOOT_LOCK,
 };
 use crate::decode::{correlate, Correlation, DecodeError, Event, Inbound, Reply, ReplyKind};
 use crate::typed::{self, BootLock, CurrentResult};
@@ -358,8 +358,9 @@ impl Link {
         self.snapshot.state = observed(state, now);
         self.boot.state_since_run_cmd = Some(state);
         if let Some(rc) = self.snapshot.run_command.as_mut() {
-            if rc.outcome != RunOutcome::Pending && is_active(state) {
-                rc.active_after_outcome = true;
+            if rc.outcome != RunOutcome::Pending {
+                rc.active_after_outcome |= is_active(state);
+                rc.not_asleep_after_outcome |= state != STATE_SLEEPING;
             }
         }
         if prev == Some(state) {

@@ -683,6 +683,23 @@ impl ChargerHarness {
             .is_some_and(|stop_ms| !self.stop_resumes.iter().any(|r| *r >= stop_ms))
     }
 
+    /// An `$SB` that crosses a silent button sleep: the sleep at `stop_ms` put nothing on
+    /// the wire, Nova has read no state since, and less than one `$GS` period has passed.
+    /// Accepted race (design "Failure modes", task 6.7): the `$SB` only releases the lock
+    /// of a sleeping controller, the next `$GS` shows the sleep, and no `$FE` follows (a
+    /// `$FE` is still checked without this exemption).
+    fn sb_crosses_a_silent_press(&self, stop_ms: u64) -> bool {
+        let link = self.ch.link();
+        let unread = link
+            .snapshot()
+            .state
+            .is_none_or(|o| o.observed_at_ms <= stop_ms);
+        let gs_period_ms = u64::from(link.config().polls.status_ms);
+        self.ctl.silent_presses.contains(&stop_ms)
+            && unread
+            && self.now < stop_ms.saturating_add(gs_period_ms)
+    }
+
     fn check_frame(&mut self, body: &str) {
         let tokens: Vec<&str> = body.split(' ').collect();
         let name = tokens[0];
@@ -741,7 +758,8 @@ impl ChargerHarness {
             }
             if let Some(stop_ms) = self.external_stop_truth() {
                 assert!(
-                    self.stop_resumes.iter().any(|r| *r >= stop_ms),
+                    self.stop_resumes.iter().any(|r| *r >= stop_ms)
+                        || (name == "SB" && self.sb_crosses_a_silent_press(stop_ms)),
                     "{body} at {} ends an external stop of {stop_ms} without a resume",
                     self.now
                 );

@@ -470,6 +470,7 @@ impl Charger {
         let snap = self.link.snapshot();
         let rc = snap.run_command;
         let state = snap.state;
+        let down = self.link.health() == Health::Down;
         // A new run command or answer voids a confirmation: only a reading received after it
         // (in wire order, one line per call) can show its effect.
         let rc_changed = rc != self.obs.last_rc;
@@ -505,6 +506,9 @@ impl Charger {
                     .then_some(o.observed_at_ms);
             let owned = self.button_owned();
             self.run.on_state(now, o.value, rc, owned);
+            if o.value == STATE_SLEEPING && down {
+                self.run.sleep_reported_while_down(rc);
+            }
         }
         self.obs.last_rc = rc;
         for e in link_events {

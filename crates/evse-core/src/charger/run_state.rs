@@ -5,8 +5,10 @@
 //! commands and on button presses. Nothing here reads a clock: times are passed in.
 //!
 //! - A transition into sleeping (0xFE) is Nova's when the latest `$FS` of the current
-//!   controller boot is pending, or answered (accepted or unconfirmed) with no active
-//!   state received after its outcome; otherwise it latches an external stop. The first
+//!   controller boot is pending, or answered (accepted or unconfirmed) with no state other
+//!   than sleeping (0x00 included) received after its outcome; otherwise it latches an
+//!   external stop. An `$AT FE` received while the link is down latches one too, unless
+//!   Nova's `$FS` was still unsettled when the link dropped (task 6.7). The first
 //!   observation after Nova starts, or after a controller reboot whose `$AT 00` boot marker
 //!   was not seen (lost `$AB`, or a reboot during a link cut detected by the link), has no
 //!   known previous state: a sleeping controller is then an external stop (owner decision
@@ -53,9 +55,11 @@ fn nova_stop(rc: Option<RunCommand>) -> bool {
         rc.op == RunOp::Sleep
             && match rc.outcome {
                 RunOutcome::Pending => true,
-                // Safe reading of "unconfirmed": an active state seen after the failed
-                // attempt shows the controller did not sleep from it.
-                RunOutcome::Accepted | RunOutcome::Unconfirmed => !rc.active_after_outcome,
+                // Safe reading of "unconfirmed": a state other than sleeping seen after
+                // the failed attempt shows the controller did not sleep from it. After an
+                // accepted one (0x00 included: a press under the boot lock wakes into
+                // 0x00), it left that sleep, so a later one is not Nova's (task 6.7).
+                RunOutcome::Accepted | RunOutcome::Unconfirmed => !rc.not_asleep_after_outcome,
                 RunOutcome::Refused => false,
             }
     })
@@ -130,6 +134,28 @@ impl RunLatches {
         }
         self.wake_unconfirmed = false;
         self.boot_marker = false;
+    }
+
+    /// A 0xFE reading received while the link is down, after [`RunLatches::on_state`]. Only
+    /// an unsolicited `$AT` arrives then (the probe `$GV` changes nothing), and a
+    /// controller sends one only for a change of its own: it slept by itself during the
+    /// cut, even when Nova's last reading was 0xFE already, e.g. a press after a reboot
+    /// Nova cannot detect (task 6.7). It latches an external stop and cancels a pending
+    /// resume, unless Nova's `$FS` was still unsettled when the link dropped (pending, or
+    /// unconfirmed with no other state read since): that is the `$AT` of its own pause.
+    /// The other source of such an `$AT`, a vehicle plugged or unplugged while asleep
+    /// (v9 `Update()`), also latches one: the conservative side. A resume accepted during
+    /// a cut is unaffected when no such reading arrives.
+    pub(crate) fn sleep_reported_while_down(&mut self, rc: Option<RunCommand>) {
+        let own_pause_unsettled = rc.is_some_and(|rc| {
+            rc.op == RunOp::Sleep
+                && matches!(rc.outcome, RunOutcome::Pending | RunOutcome::Unconfirmed)
+                && !rc.not_asleep_after_outcome
+        });
+        if !own_pause_unsettled {
+            self.external_stop = true;
+            self.cancel_resume();
+        }
     }
 
     /// A new state observation, in wire order. `rc`: the run command of the current
@@ -363,6 +389,7 @@ mod tests {
             sent_at_ms: 0,
             outcome,
             active_after_outcome,
+            not_asleep_after_outcome: active_after_outcome,
         })
     }
 
@@ -521,6 +548,25 @@ mod tests {
         r.on_state(40, STATE_SLEEPING, fs(RunOutcome::Accepted, false), false);
         r.on_state(50, 0x03, accepted_then_active, false);
         assert!(!r.user_pause());
+    }
+
+    #[test]
+    fn sleep_reported_while_down_is_external_unless_the_own_pause_is_unsettled() {
+        for (rc, external) in [
+            (None, true),
+            (fs(RunOutcome::Accepted, false), true),
+            (fs(RunOutcome::Refused, false), true),
+            (fs(RunOutcome::Pending, false), false),
+            (fs(RunOutcome::Unconfirmed, false), false),
+            (fs(RunOutcome::Unconfirmed, true), true),
+        ] {
+            let mut r = RunLatches::new(0);
+            r.on_state(10, STATE_SLEEPING, rc, true);
+            r.resume();
+            r.sleep_reported_while_down(rc);
+            assert_eq!(r.external_stop, external, "{rc:?}");
+            assert_eq!(r.user_resume(), !external, "{rc:?}");
+        }
     }
 
     #[test]

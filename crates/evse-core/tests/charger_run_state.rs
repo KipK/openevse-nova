@@ -1185,3 +1185,143 @@ fn a_local_wake_voids_the_pause_confirmation() {
     assert_ne!(h.ctl.state, 0xFE);
     assert_eq!(pause_confirmed_at(&h), None);
 }
+
+// ---- 6.7 boot-locked button presses and lost reboots -------------------------------------
+
+/// A locally stopped controller, then a resume accepted while the line is cut (its `$FE`
+/// is lost) and the link goes down; the controller reboots unseen into its boot lock.
+fn resume_during_a_cut_then_lost_reboot() -> ChargerHarness {
+    let mut h = charging_local_button();
+    local_stop(&mut h);
+    h.advance(MIN_OFF_MS);
+    h.ctl.mute = true;
+    h.command(Command::Resume).unwrap();
+    h.advance_until(20_000, |h| h.health() == Health::Down);
+    h.ctl.boot_lock_enabled = true;
+    let _lost = h.ctl.boot(h.now, false);
+    h.ctl.mute = false;
+    h
+}
+
+#[test]
+fn scenario_sleep_reported_while_the_link_is_down() {
+    let mut h = resume_during_a_cut_then_lost_reboot();
+    // Still down: a press sleeps the locked controller, its `$AT FE` reaches Nova, and the
+    // controller reboots unseen again into 0x00.
+    let at = h.ctl.press_button(h.now, false);
+    assert!(!at.is_empty());
+    h.inject(&at);
+    assert_eq!(h.health(), Health::Down);
+    let _lost = h.ctl.boot(h.now, false);
+    let from = h.sent.len();
+    h.advance_until(20_000, |h| h.health() == Health::Up);
+    h.advance(180_000);
+    assert_eq!(h.count(from, "SB") + h.count(from, "FE"), 0);
+    assert_eq!(h.status(), EXTERNAL);
+    let from = h.sent.len();
+    h.command(Command::Resume).unwrap();
+    assert!(h.index_of(from, "SB").is_some());
+}
+
+/// Counterpart: no 0xFE read during the cut, and the controller comes back awake (0x00
+/// under its boot lock): the resume accepted before the cut stands.
+#[test]
+fn resume_during_a_cut_survives_a_lost_reboot_without_a_sleep_read() {
+    let mut h = resume_during_a_cut_then_lost_reboot();
+    let from = h.sent.len();
+    h.advance_until(20_000, |h| h.health() == Health::Up);
+    h.advance(180_000);
+    assert!(h.index_of(from, "SB").is_some());
+    assert_eq!(h.ctl.state, 0x03);
+}
+
+#[test]
+fn scenario_button_sleep_after_a_seen_button_wake_under_the_boot_lock() {
+    let mut h = charging_local_button();
+    h.ctl.boot_lock_enabled = true;
+    let boot = h.ctl.boot(h.now, false);
+    h.inject(&boot);
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(10_000);
+    assert_eq!(h.ctl.sleep_cause(), Some(Cause::Nova));
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
+    // A press wakes the locked controller into 0x00 (relay open), Nova reads it, and a
+    // second press sleeps it again.
+    let _nothing_sent = h.ctl.press_button(h.now, false);
+    assert_eq!(h.ctl.state, 0x00);
+    h.advance(10_000);
+    assert_eq!(h.ch.link().snapshot().state.map(|o| o.value), Some(0x00));
+    let at = h.ctl.press_button(h.now, false);
+    h.inject(&at);
+    h.advance(10_000);
+    assert_eq!(h.ctl.sleep_cause(), Some(Cause::Button));
+    assert_eq!(h.status(), EXTERNAL);
+    let from = h.sent.len();
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    h.advance(180_000);
+    assert_eq!(h.count(from, "SB") + h.count(from, "FE"), 0);
+    h.command(Command::Resume).unwrap();
+    assert!(h.index_of(from, "SB").is_some());
+}
+
+/// The accepted race of the design's failure modes (task 6.7, safety review item 2): as
+/// above, but the second press is silent (its `$AT FE` repeats the last one sent) and
+/// Nova's `$SB` for Normal crosses it. The `$SB` only releases the lock of a sleeping
+/// controller; the next `$GS` shows the sleep after Nova's `$FS` outcome, which is an
+/// external stop, so no `$FE` follows.
+#[test]
+fn sb_crossing_a_silent_button_sleep_is_followed_by_no_fe() {
+    let mut h = charging_local_button();
+    h.ctl.boot_lock_enabled = true;
+    let boot = h.ctl.boot(h.now, false);
+    h.inject(&boot);
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(70_000);
+    let _nothing_sent = h.ctl.press_button(h.now, false);
+    assert_eq!(h.ctl.state, 0x00);
+    h.advance(10_000);
+    assert_eq!(h.ch.link().snapshot().state.map(|o| o.value), Some(0x00));
+    let press_ms = h.now;
+    let at = h.ctl.press_button(h.now, false);
+    assert!(
+        at.is_empty(),
+        "silent press: {:?}",
+        String::from_utf8_lossy(&at)
+    );
+    assert_eq!(h.ctl.silent_presses.last(), Some(&press_ms));
+    let from = h.sent.len();
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    let sb = h.index_of(from, "SB").expect("Normal releases the lock");
+    assert_eq!(h.sent[sb].at_ms, press_ms, "the $SB crosses the press");
+    h.advance(180_000);
+    assert_eq!(h.count(from, "FE"), 0);
+    assert_eq!(
+        (h.ctl.state, h.ctl.sleep_cause()),
+        (0xFE, Some(Cause::Button))
+    );
+    assert_eq!(h.status(), EXTERNAL);
+}
+
+/// The exception: Nova's `$FS` for mode Off is lost on a cut line (unconfirmed when the
+/// link drops), then the controller's `$AT FE` arrives while the link is still down. It
+/// reads as that `$FS` with its reply lost (D5 "Attribution"), not as an external stop.
+#[test]
+fn scenario_own_pause_reported_while_the_link_is_down() {
+    let mut h = charging();
+    h.ctl.mute = true;
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance_until(20_000, |h| h.health() == Health::Down);
+    let rc = h.ch.link().snapshot().run_command.unwrap();
+    assert_eq!((rc.op, rc.outcome), (RunOp::Sleep, RunOutcome::Unconfirmed));
+    h.ctl.mute = false;
+    let at = h.ctl.sleep_by_itself(h.now, Cause::Own);
+    h.inject(&at);
+    assert_eq!(h.health(), Health::Down);
+    h.advance_until(20_000, |h| h.health() == Health::Up);
+    h.advance(5000);
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
+    let from = h.sent.len();
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    h.advance(180_000);
+    assert!(h.index_of(from, "FE").is_some());
+}
