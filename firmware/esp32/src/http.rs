@@ -37,8 +37,9 @@
 //! Hooks for the later tasks: `answer` sends every user command through `command_path` (task 5.3,
 //! design D5: the answer is rendered from `Pending::finish` alone, after up to 1 s) and
 //! `serve_call` is the one place another `Call` becomes a reply. Task 5.1 answers `GetState` and
-//! `GetInfo`; every other route answers 404 `not_found` until its task lands (5.5 to 5.7
-//! installer and auth, the events route with the hub). Test images
+//! `GetInfo`; `answer` sends the installer limits and system resources to `installer_path` (task
+//! 5.5); every other route answers 404 `not_found` until its task lands (5.6 and 5.7 auth, restart
+//! and reset, the events route with the hub). Test images
 //! (`test-hooks`, task 5.2) also answer `/debug/...` from `hooks.rs`, behind the same guard.
 //!
 //! Nothing here blocks the control turn (core 1) or holds a lock across an `.await`: the snapshot
@@ -69,7 +70,7 @@ use crate::config_task::with_config;
 use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
 use crate::net::{AP_ADDRESS, AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
 use crate::shared::SNAPSHOT;
-use crate::{assets, command_path};
+use crate::{assets, command_path, installer_path};
 use crate::{sntp, storage, wifi};
 
 /// Request line, headers and the first bytes of the body (design D12).
@@ -474,7 +475,8 @@ impl Api {
     }
 
     /// The guard and the router (`api::route::dispatch`), then the handler. A user command waits
-    /// for core 1 (≤ `REPLY_TIMEOUT_MS`) and is rendered from its `Outcome` only (design D5).
+    /// for core 1 (≤ `REPLY_TIMEOUT_MS`) and is rendered from its `Outcome` only (design D5); an
+    /// installer resource goes to `installer_path` (task 5.5, design D5).
     async fn answer(&self, request: &ApiRequest<'_>, buf: &mut [u8]) -> Reply {
         let call = match self.with_policy(|policy| dispatch(policy, request)) {
             Ok(call) => call,
@@ -484,6 +486,11 @@ impl Api {
             let outcome = command_path::submit(command).await;
             // `render_outcome` fails only for a buffer under `ERROR_BUF`, never here.
             return render_outcome(outcome, buf).unwrap_or(EMPTY_503);
+        }
+        if installer_path::is_installer_resource(&call) {
+            return installer_path::answer(call, request.authorization, buf)
+                .await
+                .unwrap_or_else(|e| error_reply(e, buf));
         }
         self.serve_call(call, buf)
             .unwrap_or_else(|e| error_reply(e, buf))
@@ -543,8 +550,8 @@ impl Api {
                 )
                 .map_err(|_| ApiError::Busy)
             }
-            // TODO(5.5 to 5.7, events): installer, auth and the WebSocket route. Commands never
-            // come here (`answer`).
+            // TODO(5.6, 5.7, events): auth, restart, reset and the WebSocket route. Commands and
+            // the installer resources never come here (`answer`).
             _ => Err(ApiError::NotFound),
         }
     }
@@ -600,18 +607,29 @@ impl Api {
         if !crate::hooks::is_hook_path(request.path) {
             return self.answer(request, buf).await;
         }
-        let served = self
-            .with_policy(|policy| check_host_origin(policy, request.host, request.origin))
-            .and_then(|()| {
-                crate::hooks::serve(
-                    request.method,
-                    request.path,
-                    query.as_bytes(),
-                    request.authorization,
-                    request.body,
-                    buf,
-                )
-            });
+        let guarded =
+            self.with_policy(|policy| check_host_origin(policy, request.host, request.origin));
+        // The one async hook (it waits for the apply, task 5.5).
+        if request.path == installer_path::HOOK_PATH {
+            let served = match guarded {
+                Ok(()) => {
+                    installer_path::hook(request.method, request.authorization, request.body, buf)
+                        .await
+                }
+                Err(e) => Err(e),
+            };
+            return served.unwrap_or_else(|e| error_reply(e, buf));
+        }
+        let served = guarded.and_then(|()| {
+            crate::hooks::serve(
+                request.method,
+                request.path,
+                query.as_bytes(),
+                request.authorization,
+                request.body,
+                buf,
+            )
+        });
         match served {
             Ok(served) => {
                 *content_type = served.content_type;
