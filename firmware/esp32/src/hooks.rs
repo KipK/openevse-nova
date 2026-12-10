@@ -20,6 +20,7 @@
 //! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, counters |
 //! | `GET /debug/log` | the console ring of `m1-debug-console` task 4.1 (not built yet: 501) |
 //! | `GET /debug/rng?bytes=1..=1024` | raw TRNG output (`application/octet-stream`), for m1-api-v1 8.2 |
+//! | `GET`/`PUT /debug/installer-limits {"max_current_ma":n}` | the installer limits path of `installer_path.rs` without an installer session (task 5.5 L2 until the login route of task 5.6); the value validated by `config`, an unclaimed unit refused 409 |
 //!
 //! Nothing here blocks the control turn: the control side only reads atomics. Counters are
 //! `Relaxed` (figures, not synchronisation); 32-bit because the chips have no 64-bit atomics, so a
@@ -232,7 +233,7 @@ pub fn is_hook_path(path: &[u8]) -> bool {
 /// fails closed: unclaimed unit or lost credentials 409, no or expired token 401, manager not yet
 /// installed 503. Sessions come from the login route (task 5.6), so until it lands a bench image
 /// answers no hook route. esp32s3 L2 images and the esp32 `emu` image (never on hardware) have no gate.
-fn installer_gate(authorization: Option<&[u8]>) -> Result<(), ApiError> {
+pub(crate) fn installer_gate(authorization: Option<&[u8]>) -> Result<(), ApiError> {
     if !cfg!(all(feature = "esp32", not(feature = "emu-poll-rx"))) {
         return Ok(());
     }
@@ -304,7 +305,12 @@ fn number(body: &[u8], name: &str) -> Option<u32> {
 }
 
 /// A required number in `min..=max`: 400 when absent, 422 when out of range.
-fn required(body: &[u8], name: &'static str, min: u32, max: u32) -> Result<u32, ApiError> {
+pub(crate) fn required(
+    body: &[u8],
+    name: &'static str,
+    min: u32,
+    max: u32,
+) -> Result<u32, ApiError> {
     let v = number(body, name).ok_or(ApiError::InvalidBody)?;
     if (min..=max).contains(&v) {
         Ok(v)

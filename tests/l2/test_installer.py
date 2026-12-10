@@ -1,0 +1,235 @@
+"""L2: the installer path of firmware/esp32 (change m1-firmware-integration, task 5.5, design D5 "Installer PUT
+limits", D3; m1-api-v1 spec `local-api` "Installer limits resource applies in place": "Commissioning sets the
+running limit", "Installer lowers the maximum through the API").
+
+Chain: the simulator (OpenEVSE_Emulator) behind nova-rapi-relay `--augment`, esp-emu with the firmware's station on
+esp-emu's network and `hostfwd` to its port 80, and an `nvs` image of a claimed, not commissioned unit (the test PIN
+of nvs_support, no installer record). Nova's console and the relay's frame log are the oracles.
+
+Sessions come from the login route of task 5.6, which this image does not have yet, so the installer PUTs go
+through the test-hooks route `PUT /debug/installer-limits` (design D13), which runs the same limits path
+(`installer_path::put_limits`: PUT lock, `Applier::stage` under the config and applier locks, the `config` task's
+verdict, the `installer_submit` task and the `DOORBELL` to core 1) without the session check. What is checked of the
+real routes here is their access control: 401 without a live session on a claimed unit. The same scenarios through
+`/api/v1/installer/limits` with a login are pending task 5.6.
+
+What this proves is the emulated chain only (esp-emu, a simulated controller, the relay's heartbeat); the real
+controller's answer to `$SC` and the classic ESP32 are L3. Switched on by NOVA_L2_HTTP=1 and NOVA_L2_CONTROL=1
+(ci-run.sh sets both for `nova` images), esp32s3 only (on the classic chip esp-emu 1.5.0 never returns from
+`WifiController::new`). Logs in `artifacts/installer/`.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+
+from nvs_support import copy_with_nvs, nova_nvs_image
+from test_http import STATION, _info_ok, http_request, wait_until
+from test_smoke_chain import (AUGMENT, RELAY_DIR, SIM_IMAGE, _control, _free_port, _relay_events, _sim_answers, _spawn,
+                              _stop, _wait_relay_connected)
+
+pytestmark = [
+    pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set"),
+    pytest.mark.skipif(os.environ.get("NOVA_L2_CONTROL") != "1", reason="NOVA_L2_CONTROL not set"),
+]
+
+JSON = {"Content-Type": "application/json"}
+LIMITS = "/api/v1/installer/limits"
+HOOK = "/debug/installer-limits"
+# One control cycle: the longest a control turn waits with nothing to do (`control::PUBLISH_PERIOD_MS`, design D4).
+CONTROL_CYCLE_MS = 500
+# Device log lines: `<ms> INFO  <target>: <message>`.
+_LINE_MS = re.compile(r"^\s*(\d+) ")
+_TX_SC = re.compile(r"rapi: \d+ TX [$~]SC (\d+) V")
+
+
+def _missing(reason: str) -> None:
+    if os.environ.get("NOVA_L2_STRICT") == "1":
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
+@pytest.fixture(scope="module")
+def unit():
+    """A claimed, not commissioned unit on the full chain, answering HTTP, with the RAPI link up."""
+    image = Path(os.environ.get("NOVA_L2_IMAGE", ""))
+    if not image.is_file():
+        _missing(f"firmware image not found: {image} (set NOVA_L2_IMAGE)")
+    for tool in ("esp-emu", "docker", "cargo"):
+        if shutil.which(tool) is None:
+            _missing(f"{tool} not on PATH")
+    chip = os.environ.get("NOVA_L2_CHIP") or ("esp32s3" if "esp32s3" in image.name else "esp32")
+    if chip != "esp32s3":
+        pytest.skip("esp32 emu image: esp-emu never returns from WifiController::new, no network task runs")
+    workdir = Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts")) / "installer"
+    shutil.rmtree(workdir, ignore_errors=True)
+    workdir.mkdir(parents=True)
+    nvs = nova_nvs_image(workdir, "claimed", ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", ""])
+    flash = copy_with_nvs(image, workdir, "claimed", nvs)
+
+    sim_port, uart_port, relay_ctl, emu_ctl, http_port = (_free_port() for _ in range(5))
+    name = f"nova-l2-sim-{uuid.uuid4().hex[:8]}"
+    procs: list[subprocess.Popen] = []
+    emu_log, relay_log = workdir / "emu.log", workdir / "relay.log"
+    try:
+        subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "-p", f"127.0.0.1:{sim_port}:8023",
+                        "-e", "SERIAL_MODE=tcp", SIM_IMAGE], check=True, capture_output=True, timeout=120)
+        deadline = time.monotonic() + 30
+        while not _sim_answers(sim_port):
+            assert time.monotonic() < deadline, "simulator did not answer $GV within 30 s"
+            time.sleep(0.5)
+        # The chip is held in reset until the relay has both sides (test_smoke_chain.py `chain`).
+        emu = _spawn(["esp-emu", "--chip", chip, "--firmware", str(flash), "--uart1-tcp", f"127.0.0.1:{uart_port}",
+                      "--timeout", "400s", "--net", f"user,net=10.0.2.0/24,hostfwd=tcp:127.0.0.1:{http_port}-:80",
+                      "--control-tcp", f"127.0.0.1:{emu_ctl}", "--log-file", str(workdir / "emu-host.log")],
+                     emu_log, env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
+        procs.append(emu)
+        assert _control(emu_ctl, "en low") == "ok", "esp-emu refused `en low`"
+        procs.append(_spawn([sys.executable, "-m", "nova_rapi_relay", "--strict", *(["--augment"] if AUGMENT else []),
+                             "--esp", f"127.0.0.1:{uart_port}", "--evse", f"127.0.0.1:{sim_port}",
+                             "--control", f"127.0.0.1:{relay_ctl}", "--log", str(relay_log)],
+                            workdir / "relay.out", cwd=RELAY_DIR))
+        _wait_relay_connected(relay_ctl, 60)
+        assert _control(emu_ctl, "en high") == "ok", "esp-emu refused `en high`"
+        wait_until(lambda: _info_ok(http_port, STATION), timeout_s=120, what="HTTP on the station address")
+        wait_until(lambda: "Link(Up)" in emu_log.read_text(errors="replace"), timeout_s=60, what="the RAPI link up")
+        yield {"port": http_port, "emu_log": emu_log, "relay_log": relay_log}
+    finally:
+        for p in reversed(procs):
+            _stop(p)
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+
+
+def _state(port: int) -> dict:
+    status, _, doc = http_request(port, "GET", "/api/v1/state")
+    assert status == 200, (status, doc)
+    return doc
+
+
+def _hook_put(port: int, max_ma: int) -> tuple[int, dict]:
+    status, _, doc = http_request(port, "PUT", HOOK, headers=JSON, body=f'{{"max_current_ma": {max_ma}}}'.encode())
+    return status, doc
+
+
+def _hook_get(port: int) -> dict:
+    status, _, doc = http_request(port, "GET", HOOK)
+    assert status == 200, (status, doc)
+    return doc
+
+
+def _log(unit) -> str:
+    return unit["emu_log"].read_text(errors="replace")
+
+
+def _verdict_ms(text: str, max_ma: int, commissioning: bool) -> tuple[int, int]:
+    """Device ms and log offset of the `config` task's verdict for `max_ma` (design D5: every completion logged)."""
+    pattern = re.compile(rf"config: InstallerStored \{{ ticket: Some\(\w+\(\d+\)\), max_ma: {max_ma}, "
+                         rf"commissioning: {str(commissioning).lower()} \}}")
+    for m in pattern.finditer(text):
+        line_start = text.rfind("\n", 0, m.start()) + 1
+        return int(_LINE_MS.match(text[line_start:]).group(1)), m.end()
+    raise AssertionError(f"no stored verdict for {max_ma} mA (commissioning {commissioning})")
+
+
+def _sc_frames_after(text: str, offset: int) -> list[tuple[int, int]]:
+    """(device ms, amps) of every `$SC n V` Nova wrote after `offset` in its console."""
+    out = []
+    for line in text[offset:].splitlines():
+        if (m := _TX_SC.search(line)) and (ms := _LINE_MS.match(line)):
+            out.append((int(ms.group(1)), int(m.group(1))))
+    return out
+
+
+def test_installer_routes_need_a_session(unit):
+    """The real routes are wired to `InstallerAuth::authorize`: on a claimed unit, no session is 401 before the body
+    is read (an invalid body is not 422), on GET and PUT, for limits and system."""
+    port = unit["port"]
+    for method, path, body in (("GET", LIMITS, b""), ("PUT", LIMITS, b'{"max_current_ma": 100000}'),
+                               ("GET", "/api/v1/installer/system", b""),
+                               ("PUT", "/api/v1/installer/system", b'{"hostname": 5}')):
+        for auth in ({}, {"Authorization": "Bearer " + "0" * 32}):
+            status, _, doc = http_request(port, method, path, headers={**JSON, **auth}, body=body)
+            assert (status, doc["error"]["code"]) == (401, "unauthorized"), (method, path, auth, status, doc)
+    assert _hook_get(port)["max_current_ma"] is None, "the 401s changed nothing"
+
+
+def test_scenario_commissioning_then_a_decrease(unit):
+    """A commissioning PUT of 32000 mA, then a decrease to 16000 mA: each is answered 200 with the value saved and
+    applied, `$SC` at the new maximum is the next current frame Nova writes after the verdict, within one control
+    cycle of it, and `GET installer/limits` and the state agree with the current applied."""
+    port = unit["port"]
+    before = _state(port)
+    assert before["installer"]["commissioned"] is False and before["limits"]["installer_max_ma"] == 0, before
+    assert before["limits"]["permanent_ma"] == 6000, before  # a fresh unit's user limit
+
+    # Commissioning: the running permanent limit becomes the maximum, not 6000 mA.
+    _apply(unit, 32_000, commissioning=True)
+    state = _published(port, 32_000)
+    limits = state["limits"]
+    assert state["installer"]["commissioned"] is True, state
+    assert (limits["permanent_ma"], limits["user_limit_ma"]) == (32_000, 32_000), limits
+
+    # The decrease: the user limit follows it down (clamped, charge-control D12).
+    offset = _apply(unit, 16_000, commissioning=False)
+    limits = _published(port, 16_000)["limits"]
+    assert limits["permanent_ma"] == 16_000 and limits["permitted_ma"] <= 16_000, limits
+    time.sleep(2)  # a few control cycles: nothing raises it again
+    later = _sc_frames_after(_log(unit), offset)
+    assert all(a <= 16 for _, a in later), f"a current above the new maximum was sent: {later}"
+    assert _hook_get(port)["max_current_ma"] == 16_000
+
+
+def _published(port: int, max_ma: int) -> dict:
+    """The state once it shows `max_ma` as the installer maximum. The control turn publishes at least every
+    `CONTROL_CYCLE_MS` and not on an installer apply (design D4 steps 4 and 7), so the state may lag the 200 by up to
+    one cycle (host-side bound: four cycles, for esp-emu and HTTP round trips on a loaded machine)."""
+    return wait_until(lambda: (lambda s: s if s["limits"]["installer_max_ma"] == max_ma else None)(_state(port)),
+                      timeout_s=4 * CONTROL_CYCLE_MS / 1000, what=f"the state showing {max_ma} mA", step_s=0.05)
+
+
+def _apply(unit, max_ma: int, commissioning: bool) -> int:
+    """PUT `max_ma`; check the 200, that the next `$SC` Nova writes after the `config` task's verdict is at `max_ma`
+    and comes within one control cycle of it, that the relay forwarded it, and that `GET installer/limits` agrees
+    with the current applied. Returns the console offset just after the verdict."""
+    port = unit["port"]
+    amps = max_ma // 1000
+    status, doc = _hook_put(port, max_ma)
+    assert (status, doc) == (200, {"max_current_ma": max_ma, "saved": True, "apply_pending": False}), (status, doc)
+
+    def sent():
+        text = _log(unit)  # the console drains asynchronously: the verdict line may still be on its way
+        try:
+            return text if _sc_frames_after(text, _verdict_ms(text, max_ma, commissioning)[1]) else None
+        except AssertionError:
+            return None
+
+    text = wait_until(sent, timeout_s=10, what=f"a `$SC` after the verdict for {max_ma} mA", step_s=0.2)
+    verdict_ms, offset = _verdict_ms(text, max_ma, commissioning)
+    first_ms, first_a = _sc_frames_after(text, offset)[0]
+    print(f"{max_ma} mA: verdict at {verdict_ms} ms, `$SC {first_a} V` at {first_ms} ms")
+    assert first_a == amps, f"the next current frame after the verdict is `$SC {first_a} V`, not {amps} A"
+    assert first_ms - verdict_ms <= CONTROL_CYCLE_MS, f"`$SC {amps} V` {first_ms - verdict_ms} ms after the verdict"
+    # The relay forwarded it to the controller (its log is written a little later).
+    wait_until(lambda: any(k == "cmd" and b == f"SC {amps} V" for k, _, b in _relay_events(
+        unit["relay_log"].read_text())), timeout_s=5, what=f"`$SC {amps} V` forwarded by the relay", step_s=0.2)
+    got = _hook_get(port)
+    assert got == doc and got["max_current_ma"] == first_a * 1000, (got, first_a)
+    return offset
+
+
+def test_scenario_invalid_installer_value(unit):
+    """A PUT of 100000 mA is 422 `invalid_field` on `max_current_ma`, and the maximum and the frames stay as they
+    were (runs after the decrease above: 16000 mA)."""
+    port = unit["port"]
+    before = _hook_get(port)
+    status, doc = _hook_put(port, 100_000)
+    assert (status, doc["error"]["code"], doc["error"]["field"]) == (422, "invalid_field", "max_current_ma"), doc
+    assert _hook_get(port) == before
+    time.sleep(1)
+    assert "max_ma: 100000" not in _log(unit), "the invalid value reached the config manager"

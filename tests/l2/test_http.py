@@ -224,10 +224,12 @@ def test_scenario_info_and_state_answer_on_the_station_address(station_unit):
 
 
 def test_scenario_routes_not_built_yet_answer_404(station_unit):
-    """Task 5.1 builds the two read routes and 5.3 the commands; every other known route answers 404 `not_found`
-    until its task (5.5 to 5.7). An unknown path is 404 and a known path with a wrong method 405, as in `api::route`."""
+    """Task 5.1 builds the two read routes, 5.3 the commands and 5.5 the installer limits and system; every other
+    known route answers 404 `not_found` until its task (5.6, 5.7). An unknown path is 404 and a known path with a
+    wrong method 405, as in `api::route`."""
     port = station_unit.port
-    status, _, doc = http_request(port, "GET", "/api/v1/installer/limits")
+    status, _, doc = http_request(port, "POST", "/api/v1/installer/restart",
+                                  headers={"Content-Type": "application/json"}, body=b"{}")
     assert (status, doc["error"]["code"]) == (404, "not_found")
     status, _, doc = http_request(port, "GET", "/nope")
     assert (status, doc["error"]["code"]) == (404, "not_found")
