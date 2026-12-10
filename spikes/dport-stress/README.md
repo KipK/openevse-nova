@@ -37,8 +37,8 @@ application/octet-stream' http://<ip>/update`) writes it to the other OTA slot, 
 so runs chain without USB: upstream `/update` -> (a) -> (b) -> the Nova test image. In `dual` the APP CPU is first
 stopped in IRAM with interrupts off, because the esp-storage auto-park alone stalls it at any instruction, possibly
 inside a critical section: the first version of this endpoint hung the bench board that way on 2026-12-10 (dual,
-v1.0). The `single` endpoint was used on hardware (single -> Nova test image, 2026-12-10); the fixed `dual` one has
-not been run yet.
+v1.0). Both endpoints were used on hardware on 2026-12-10: `single` -> Nova test image (v1.0), fixed `dual` -> `single`
+(v3.0), one run each.
 
 ## Build (agent or owner)
 
@@ -70,6 +70,14 @@ Board: the 4 MB WiFi v1 bench board (ESP32 v1.0). Optional control run on the 16
 7. Restore: `espflash write-bin --chip esp32 0x0 backup-4mb.bin`.
 
 If Wi-Fi does not join, use the `-nowifi` images (the radio still starts) and skip the traffic; say so.
+
+## Results (2026-12-10, `m1-firmware-integration` task 1.8)
+
+- (a) v1.0 `dual`, 999 s: core 1 `const_bad` 14,399, `inst` back 1,381. The errata is reproduced.
+- (b) v1.0 `single`, 924 s: `const_bad` 0 and `inst` 0/0/0.
+- (c) v3.0 `dual`, 932 s: `const_bad` 0 and `inst` 0/0/0 on both cores.
+- `t1` counts appear in every run, including `single` on v3.0. They are a probe artefact, so they are not evidence; read
+  `const_bad` and `inst` only.
 
 ## What counts as a result
 
