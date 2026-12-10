@@ -13,7 +13,6 @@ use core::net::Ipv4Addr;
 pub const POLICY: HostPolicy = HostPolicy {
     hostname: "nova-a1b2c3",
     ipv4: &[Ipv4Addr::new(192, 168, 1, 50)],
-    dhcp_domain: None,
     extra_host_names: &[],
 };
 

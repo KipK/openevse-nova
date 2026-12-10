@@ -1,5 +1,6 @@
 """L2: the `wifi` task of firmware/esp32 (change m1-firmware-integration, task 4.1, design D10, spec `network`)
-on `nvs` images, booted in esp-emu alone (no relay, no simulator).
+and the station's DHCP hostname (task 4.2, design D11) on `nvs` images, booted in esp-emu alone (no relay, no
+simulator).
 
 What esp-emu gives: its soft AP (`myssid` / `mypassword`) for the station side, and, when the firmware runs
 its own soft AP, a station that joins it with `--wifi-fw-ap-password` (docs/guides/NETWORKING.md, "Firmware
@@ -249,6 +250,53 @@ def test_scenario_station_joins_the_emulated_access_point_from_the_nvs_fixture(i
     assert re.search(r"net: station address 10\.0\.2\.\d+", text)
     assert not AP_UP.search(text), "a joined station never starts the provisioning access point"
     _assert_no_secret(text, ESP_EMU_PSK)
+
+
+# --- DHCP hostname (task 4.2) ------------------------------------------------------------------------------
+
+# esp-emu's own trace of each frame the radio sends, and its DHCP server's reply (host log lines, not firmware).
+TX_FRAME = re.compile(r"WiFi TX DMA: .* len=(\d+) ")
+DHCP_REPLY = "user-net: DHCP reply"
+STATION_LEASE = "net: station address 10.0.2."
+
+
+def _dhcp_frame_lengths(text: str) -> list[int]:
+    """Length of the last frame the firmware sent before each reply of esp-emu's DHCP server: its DISCOVER, then
+    its REQUEST."""
+    lengths, last = [], None
+    for line in text.splitlines():
+        if m := TX_FRAME.search(line):
+            last = int(m[1])
+        elif DHCP_REPLY in line and last is not None:
+            lengths.append(last)
+            last = None
+    return lengths
+
+
+def test_scenario_hostname_sent_in_the_lease_request(image, chip, workdir, monkeypatch):
+    """The station gets a lease, and its DHCP DISCOVER and REQUEST carry the stored hostname (option 12, embassy-net
+    `dhcpv4-hostname`). esp-emu's DHCP server logs no option and esp-emu dumps no frame, so the check is
+    differential: two units that differ only by their stored hostname are booted, and each of their two DHCP frames
+    on the emulated radio (esp-emu's `WiFi TX DMA` trace) differs in length by exactly the difference of the two
+    hostname lengths. The firmware log names the hostname handed to embassy-net. Not checked at L2: the option's
+    code byte (embassy-net 0.9.1 `src/lib.rs` l.719-735 writes kind 12) and what a real router does with it (L3,
+    task 9.5)."""
+    monkeypatch.setenv("RUST_LOG", "info,esp_emu::mem::bus=trace,esp_emu::host::net_user=debug")
+    short, long = "nova", "nova-garage-0123456789"
+    lengths = {}
+    for name in (short, long):
+        case = f"hostname-{len(name)}"
+        nvs = nova_nvs_image(workdir, case, ["--fixture", "l2", "--hostname", name])
+        flash = copy_with_nvs(image, workdir, case, nvs)
+        text = _run(chip, flash, workdir / f"{case}.log", None, timeout_s=40, exit_on=STATION_LEASE)
+        assert f"net: DHCP hostname (option 12) {name}" in text
+        assert re.search(r"net: station address 10\.0\.2\.\d+", text), "no lease"
+        frames = _dhcp_frame_lengths(text)
+        assert len(frames) >= 2, f"no DISCOVER and REQUEST before the DHCP replies: {frames}"
+        lengths[name] = frames[:2]
+        _assert_no_secret(text, ESP_EMU_PSK)
+    delta = len(long) - len(short)
+    assert [b - a for a, b in zip(lengths[short], lengths[long])] == [delta, delta], lengths
 
 
 # --- corrupted storage --------------------------------------------------------------------------------------

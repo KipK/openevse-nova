@@ -1,6 +1,5 @@
 //! Task 4.5: `installer/system` (one record, keep/clear/set secret, extra host names validated
-//! by `config`, GET with the live DHCP domain), L1, through the [`Rig`] of `installer`.
-use api::guard::{accept_dhcp_domain, HostPolicy};
+//! by `config`), L1, through the [`Rig`] of `installer`.
 use api::installer::{render_put_system, render_system, stage_system};
 use api::route::Call;
 use config::{decode_system, validate_system, RecordKey, SystemConfig, SystemInput};
@@ -8,7 +7,7 @@ use evse_core::charger::{Command, Mode};
 
 use crate::contract::assert_declared;
 use crate::installer::Rig;
-use crate::samples::{error_exchange, exchange, sample, Exchange, POLICY};
+use crate::samples::{error_exchange, exchange, sample, Exchange};
 
 const SYSTEM: &str = "/api/v1/installer/system";
 const PSK: &str = "hunter2hunter2";
@@ -56,14 +55,14 @@ fn put_system(rig: &mut Rig, body: &str, flash_ok: bool, debug: &mut Vec<String>
     ex
 }
 
-fn get_system(rig: &mut Rig, policy: &HostPolicy<'_>) -> Exchange {
+fn get_system(rig: &mut Rig) -> Exchange {
     let ex = rig
         .installer_call("GET", SYSTEM, "", |rig, call, authorized| {
             let Call::GetInstallerSystem(gated) = call else {
                 panic!("not the system GET")
             };
             gated.open(authorized)?;
-            Ok(exchange(|b| render_system(rig.config.system(), policy, b)))
+            Ok(exchange(|b| render_system(rig.config.system(), b)))
         })
         .unwrap_or_else(error_exchange);
     assert_declared("GET", SYSTEM, &ex);
@@ -118,11 +117,11 @@ fn scenario_extra_host_names_stored() {
     let ex = put_system(&mut rig, &body(Some(names), None), true, &mut debug);
     sample("RestartRequired", "extra_names", &ex);
     assert_eq!(ex.body, RESTART);
-    let ex = get_system(&mut rig, &POLICY);
+    let ex = get_system(&mut rig);
     sample("InstallerSystem", "extra_names", &ex);
     assert_eq!(
         ex.body,
-        r#"{"nominal_voltage_mv":230000,"hostname":"nova-garage","extra_host_names":["nova.lan","evse.example.org"],"dhcp_domain":null,"wifi_ssid":"home2","wifi_psk_set":true,"sntp_server":"pool.ntp.org"}"#
+        r#"{"nominal_voltage_mv":230000,"hostname":"nova-garage","extra_host_names":["nova.lan","evse.example.org"],"wifi_ssid":"home2","wifi_psk_set":true,"sntp_server":"pool.ntp.org"}"#
     );
 }
 
@@ -139,21 +138,6 @@ fn extra_host_names_absent_are_kept() {
         "evse.lan",
         "a PUT without the field keeps them"
     );
-}
-
-#[test]
-fn get_shows_the_live_dhcp_domain() {
-    let mut rig = rig();
-    // DHCP option 15 "lan".
-    let domain = accept_dhcp_domain("nova-garage", &[15, 3, b'l', b'a', b'n', 255]).expect("lan");
-    let policy = HostPolicy {
-        dhcp_domain: Some(&domain),
-        ..POLICY
-    };
-    let ex = get_system(&mut rig, &policy);
-    sample("InstallerSystem", "dhcp_domain", &ex);
-    assert!(ex.body.contains(r#""dhcp_domain":"lan""#), "{}", ex.body);
-    assert!(ex.body.contains(r#""extra_host_names":["evse.lan"]"#));
 }
 
 #[test]
@@ -236,10 +220,10 @@ fn no_response_or_debug_output_contains_a_stored_secret() {
     let mut out = Vec::new();
     let new_psk = "s3cr3t-passphrase";
     let responses = [
-        get_system(&mut rig, &POLICY),
+        get_system(&mut rig),
         put_system(&mut rig, &body(None, None), true, &mut out),
         put_system(&mut rig, &body(None, Some(new_psk)), true, &mut out),
-        get_system(&mut rig, &POLICY),
+        get_system(&mut rig),
         rig.get_limits(),
     ];
     assert_eq!(stored(&rig).wifi_psk.expose(), new_psk.as_bytes());

@@ -8,7 +8,7 @@ The web UI (plan M1 item 8) and the Nova HA integration (M3) need one small, doc
 
 - `api/openapi.yaml` (OpenAPI 3.1): the v1 contract, written and linted before any handler code.
 - New crate `crates/api` (`no_std`, no allocator, host-tested, no network stack):
-  - request guard: Host allow-list (device IPv4, hostname, `.local`, the DHCP-lease domain and installer extra host names), Origin check, exact JSON media type, body ≤ 1024 bytes;
+  - request guard: Host allow-list (device IPv4, hostname, `.local` and installer extra host names; no name from the DHCP lease, owner decision 2026-12-10), Origin check, exact JSON media type, body ≤ 1024 bytes;
   - routing, JSON wire DTOs and error codes;
   - WebSocket session logic: snapshot on connect, `seq`, resync;
   - the factory-reset flow (pause first).
