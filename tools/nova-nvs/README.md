@@ -13,7 +13,12 @@ for a unit whose records you want to keep.
 ```sh
 nova-nvs provision --out nvs.bin (--size 0x5000 | --partition-table partitions/min_spiffs.csv) [options]
 nova-nvs inspect nvs.bin          # which records are present and decode; never prints a value
+nova-nvs inspect nvs.bin --secrets -   # stdin `ap_psk=...`: is it the stored AP password?
 ```
+
+`inspect --secrets` reads only an `ap_psk` line and prints `ap_psk: matches`, `differs` or `absent`
+(no readable `provisioning` record): the L2 check of a flash dump after the AP password route
+(task 5.11).
 
 Options (all optional, each adds one record):
 

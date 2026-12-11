@@ -90,6 +90,13 @@ fn login(body: &str) -> Result<LoginRequest, ApiError> {
     }
 }
 
+fn ap_password(body: &str) -> Result<Secret<63>, ApiError> {
+    match put("/api/v1/installer/ap-password", body)? {
+        Call::PutApPassword(p) => p.open(&Authorized::mint()),
+        other => panic!("{other:?}"),
+    }
+}
+
 fn factory_reset(body: &str) -> Result<FactoryReset, ApiError> {
     match post("/api/v1/installer/factory-reset", body)? {
         Call::FactoryReset(p) => p.open(&Authorized::mint()),
@@ -463,6 +470,11 @@ fn debug_output_never_shows_a_secret() {
             "{:?}",
             factory_reset(r#"{"confirm":"factory-reset","current_pin":"482916"}"#).unwrap()
         ),
+        format!("{:?}", ap_password(r#"{"ap_psk":"hunter2hunter2"}"#).unwrap()),
+        format!(
+            "{:?}",
+            put("/api/v1/installer/ap-password", r#"{"ap_psk":"hunter2hunter2"}"#)
+        ),
         format!(
             "{:?}",
             system(
@@ -628,6 +640,7 @@ fn long_authorization_is_401_on_installer_and_auth_routes_only() {
         (&b"POST"[..], &b"/api/v1/installer/restart"[..], &b"{}"[..]),
         (b"GET", b"/api/v1/installer/limits", b""),
         (b"GET", b"/api/v1/installer/system", b""),
+        (b"PUT", b"/api/v1/installer/ap-password", b"{}"),
         (b"POST", b"/api/v1/auth/logout", b"{}"),
         (b"POST", b"/api/v1/auth/pin", b"{}"),
         (b"POST", b"/api/v1/auth/login", br#"{"pin":"482916"}"#),
@@ -786,6 +799,11 @@ const VALID: &[(&str, &str, &str)] = &[
         "/api/v1/installer/system",
         r#"{"nominal_voltage_mv":230000,"hostname":"nova","wifi_ssid":"x","sntp_server":""}"#,
     ),
+    (
+        "PUT",
+        "/api/v1/installer/ap-password",
+        r#"{"ap_psk":"test-ap-psk"}"#,
+    ),
     ("POST", "/api/v1/installer/restart", "{}"),
     (
         "POST",
@@ -906,4 +924,38 @@ proptest! {
         let expected = host_oracle(&host) && origin.as_deref().is_none_or(origin_oracle);
         prop_assert_eq!(accepted, expected);
     }
+}
+
+#[test]
+fn ap_password_bounds() {
+    let length = invalid_field("ap_psk", 8, 63);
+    assert_eq!(
+        ap_password(&format!(r#"{{"ap_psk":"{}"}}"#, "a".repeat(7))).unwrap_err(),
+        length
+    );
+    for n in [8, 63] {
+        let psk = "a".repeat(n);
+        let got = ap_password(&format!(r#"{{"ap_psk":"{psk}"}}"#)).unwrap();
+        assert_eq!(got.expose(), psk.as_bytes());
+    }
+    assert_eq!(
+        ap_password(&format!(r#"{{"ap_psk":"{}"}}"#, "a".repeat(64))).unwrap_err(),
+        ApiError::InvalidBody
+    );
+    for body in [
+        r#"{"ap_psk":"tab\there"}"#,
+        r#"{"ap_psk":"caf\u00e9-test"}"#,
+        r#"{"ap_psk":"café-test"}"#,
+    ] {
+        assert_eq!(
+            ap_password(body).unwrap_err(),
+            format_error("ap_psk"),
+            "{body}"
+        );
+    }
+    assert_eq!(ap_password("{}").unwrap_err(), ApiError::InvalidBody);
+    assert_eq!(
+        ap_password(r#"{"ap_psk":null}"#).unwrap_err(),
+        ApiError::InvalidBody
+    );
 }

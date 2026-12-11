@@ -1,6 +1,6 @@
 //! Task 4.5: `installer/system` (one record, keep/clear/set secret, extra host names validated
 //! by `config`), L1, through the [`Rig`] of `installer`.
-use api::installer::{render_put_system, render_system, stage_system};
+use api::installer::{render_restart_required, render_system, stage_system};
 use api::route::Call;
 use config::{decode_system, validate_system, RecordKey, SystemConfig, SystemInput};
 use evse_core::charger::{Command, Mode};
@@ -50,7 +50,7 @@ fn put_system(rig: &mut Rig, body: &str, flash_ok: bool, debug: &mut Vec<String>
         rig.flash_all(flash_ok);
         rig.system_results.pop().expect("one verdict")
     });
-    let ex = exchange(|b| render_put_system(result, b));
+    let ex = exchange(|b| render_restart_required(result, b));
     assert_declared("PUT", SYSTEM, &ex);
     ex
 }

@@ -11,13 +11,14 @@
 use core::fmt;
 use core::marker::PhantomData;
 
-use config::{Bounds, FieldError, Installer, SystemConfig, SystemInput};
+use config::{Bounds, FieldError, Installer, Secret, SystemConfig, SystemInput};
 use serde::de::DeserializeOwned;
 
 use crate::auth::{Authorized, LoginGate, PinGate};
 use crate::dto::{
-    Empty, FactoryResetRequest, InstallerLimitsUpdate, InstallerSystemUpdate, LoginRequest, Mode,
-    ModeCommand, PermanentLimitCommand, PinRequest, TemporaryLimitCommand, Text,
+    Empty, FactoryResetRequest, InstallerApPasswordUpdate, InstallerLimitsUpdate,
+    InstallerSystemUpdate, LoginRequest, Mode, ModeCommand, PermanentLimitCommand, PinRequest,
+    TemporaryLimitCommand, Text,
 };
 use crate::error::ApiError;
 use crate::guard::{self, HostPolicy};
@@ -166,6 +167,8 @@ pub enum Call<'a> {
     PutInstallerLimits(Gated<'a, Installer, Authorized>),
     GetInstallerSystem(Gated<'a, (), Authorized>),
     PutInstallerSystem(Gated<'a, SystemUpdate, Authorized>),
+    /// The validated access-point password (`config::validate_ap_psk`).
+    PutApPassword(Gated<'a, Secret<63>, Authorized>),
     Restart(Gated<'a, (), Authorized>),
     FactoryReset(Gated<'a, FactoryReset, Authorized>),
 }
@@ -189,6 +192,7 @@ impl Call<'_> {
             | Self::PutInstallerLimits(_)
             | Self::GetInstallerSystem(_)
             | Self::PutInstallerSystem(_)
+            | Self::PutApPassword(_)
             | Self::Restart(_)
             | Self::FactoryReset(_) => Access::Installer,
         }
@@ -211,6 +215,7 @@ enum Route {
     Pin,
     InstallerLimits,
     InstallerSystem,
+    ApPassword,
     Restart,
     FactoryReset,
 }
@@ -232,6 +237,7 @@ impl Route {
             Self::Logout
             | Self::InstallerLimits
             | Self::InstallerSystem
+            | Self::ApPassword
             | Self::Restart
             | Self::FactoryReset => Access::Installer,
         }
@@ -240,6 +246,7 @@ impl Route {
 
 const GET: &[Method] = &[Method::Get];
 const POST: &[Method] = &[Method::Post];
+const PUT: &[Method] = &[Method::Put];
 const GET_PUT: &[Method] = &[Method::Get, Method::Put];
 
 /// Every path with its route and allowed methods: the only place paths are named.
@@ -270,6 +277,7 @@ const ROUTES: &[(&[u8], Route, &[Method])] = &[
     (b"/api/v1/auth/pin", Route::Pin, POST),
     (b"/api/v1/installer/limits", Route::InstallerLimits, GET_PUT),
     (b"/api/v1/installer/system", Route::InstallerSystem, GET_PUT),
+    (b"/api/v1/installer/ap-password", Route::ApPassword, PUT),
     (b"/api/v1/installer/restart", Route::Restart, POST),
     (
         b"/api/v1/installer/factory-reset",
@@ -353,6 +361,7 @@ fn build<'a>(route: Route, method: Method, req: &Request<'a>) -> Result<Call<'a>
             Method::Put => Ok(Call::PutInstallerSystem(gated(req, parse_system))),
             Method::Post => Err(ApiError::MethodNotAllowed),
         },
+        Route::ApPassword => Ok(Call::PutApPassword(gated(req, parse_ap_password))),
         Route::Restart => Ok(Call::Restart(gated(req, parse_empty))),
         Route::FactoryReset => Ok(Call::FactoryReset(gated(req, parse_factory_reset))),
     }
@@ -422,6 +431,13 @@ fn parse_system(body: &[u8]) -> Result<SystemUpdate, ApiError> {
         keep_psk: r.wifi_psk.is_none(),
         keep_extra_host_names: r.extra_host_names.is_none(),
     })
+}
+
+fn parse_ap_password(body: &[u8]) -> Result<Secret<63>, ApiError> {
+    let r: InstallerApPasswordUpdate = parse(body)?;
+    config::validate_ap_psk(&r.ap_psk).map_err(invalid_field)?;
+    // Cannot fail: validated to at most 63 bytes.
+    Secret::from_bytes(r.ap_psk.as_bytes()).ok_or(ApiError::InvalidBody)
 }
 
 fn parse_factory_reset(body: &[u8]) -> Result<FactoryReset, ApiError> {

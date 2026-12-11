@@ -1,5 +1,6 @@
 //! The installer resources: `installer/limits` through the [`Applier`] (design D3, "Installer
-//! applier"), and `installer/system`. Sans-IO: callers pass `now_ms` and the config manager.
+//! applier"), `installer/system` and `installer/ap-password`. Sans-IO: callers pass `now_ms` and
+//! the config manager.
 //!
 //! **Goal.** The charger, the stored record and the retry writer converge on one value, the
 //! latest accepted maximum, and a superseded value never reaches the charger. The `config`
@@ -59,7 +60,7 @@
 //! lost with the restart and the stored, larger value runs again (`m1-config` D6 exception).
 
 use config::{
-    Completion, ConfigManager, Installer, InstallerTicket, StageError, SystemConfig,
+    Completion, ConfigManager, Installer, InstallerTicket, Secret, StageError, SystemConfig,
     EXTRA_HOST_NAMES_MAX, INSTALLER_MAX_MA_RANGE,
 };
 use evse_core::charger::{Charger, Command};
@@ -436,6 +437,30 @@ pub fn system_result(completion: &Completion) -> Option<Result<(), ApiError>> {
     }
 }
 
+/// `PUT installer/ap-password`, run by the task that owns `config`: stage the `provisioning`
+/// record (`m1-firmware-integration` D8); it applies at the next restart. The verdict is the
+/// next provisioning completion ([`ap_password_result`]): the manager refuses a second
+/// provisioning job until the first one ends. 503 `busy` during a factory reset.
+pub fn stage_ap_password(
+    config: &mut ConfigManager,
+    slots: &Slots,
+    ap_psk: Secret<63>,
+) -> Result<(), ApiError> {
+    if resetting(config, slots) {
+        return Err(ApiError::Busy);
+    }
+    config.stage_provisioning(ap_psk).map_err(stage_error)
+}
+
+/// The outcome of a staged AP password PUT, from the manager's completions; `None` for others.
+pub fn ap_password_result(completion: &Completion) -> Option<Result<(), ApiError>> {
+    match completion {
+        Completion::ProvisioningStored => Some(Ok(())),
+        Completion::ProvisioningRefused => Some(Err(ApiError::StorageError)),
+        _ => None,
+    }
+}
+
 pub fn render_limits(view: LimitsView, buf: &mut [u8]) -> Result<Reply, BufferFull> {
     let doc = InstallerLimitsDoc {
         max_current_ma: view.max_current_ma,
@@ -473,7 +498,9 @@ pub fn render_system(system: &SystemConfig, buf: &mut [u8]) -> Result<Reply, Buf
     render::json(200, &doc, buf)
 }
 
-pub fn render_put_system(
+/// The answer of a write that applies at the next restart (`installer/system`,
+/// `installer/ap-password`): `{"restart_required":true}` or the error.
+pub fn render_restart_required(
     result: Result<(), ApiError>,
     buf: &mut [u8],
 ) -> Result<Reply, BufferFull> {

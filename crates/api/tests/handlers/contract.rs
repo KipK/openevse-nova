@@ -385,6 +385,13 @@ fn scenario_response_matches_the_contract_for_every_route() {
         &restart_required,
     );
     done(
+        "PUT",
+        "/api/v1/installer/ap-password",
+        "RestartRequired",
+        "route_put_ap_password",
+        &restart_required,
+    );
+    done(
         "POST",
         "/api/v1/installer/restart",
         "Empty",

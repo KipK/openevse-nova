@@ -1126,6 +1126,101 @@ paths:
                   value:
                     error:
                       code: busy
+  /api/v1/installer/ap-password:
+    put:
+      tags: [installer]
+      operationId: putInstallerApPassword
+      summary: Store the access-point password
+      description: |
+        Validates and stores the password of the provisioning access point (the `provisioning`
+        record). The 200 comes once it is stored; it applies at the next Nova restart, and the
+        state warning `ap_password_default` stays until then. There is no read: the password is
+        never returned, by this route or any other.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InstallerApPasswordUpdate"
+            examples:
+              custom:
+                summary: "Scenario: Custom AP password"
+                value:
+                  ap_psk: garage-door-42
+              too_short:
+                summary: Seven characters (422)
+                value:
+                  ap_psk: garage7
+      responses:
+        "200":
+          description: Stored. A restart is required to apply it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestartRequired"
+              examples:
+                stored:
+                  summary: "Scenario: Custom AP password"
+                  value:
+                    restart_required: true
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: |
+            Not 8 to 63 bytes (`min` 8, `max` 63), or a byte outside printable ASCII (no bounds).
+            Nothing stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidField"
+              examples:
+                too_short:
+                  summary: Seven characters
+                  value:
+                    error:
+                      code: invalid_field
+                      field: ap_psk
+                      min: 8
+                      max: 63
+                not_printable:
+                  summary: A tab or a non-ASCII character
+                  value:
+                    error:
+                      code: invalid_field
+                      field: ap_psk
+        "503":
+          description: |
+            Nothing changed. `storage_error`: the record write failed. `busy`: the write could not
+            be staged (a factory reset is running, or another installer write has not ended).
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorStorageError"
+                  - $ref: "#/components/schemas/ErrorBusy"
+              examples:
+                storage_error:
+                  summary: Flash write failed
+                  value:
+                    error:
+                      code: storage_error
+                busy:
+                  summary: Another installer write in progress
+                  value:
+                    error:
+                      code: busy
   /api/v1/installer/restart:
     post:
       tags: [installer]
@@ -1794,6 +1889,8 @@ components:
           retried every second.
         - `ap_password_default`: the provisioning access point uses the default password
           `openevse` (none stored, or the stored one is unreadable; a factory reset restores it).
+          Read from the stored record at boot: a password stored by
+          `PUT /api/v1/installer/ap-password` clears it at the next restart.
     TemporaryLimit:
       type: object
       additionalProperties: false
@@ -2207,6 +2304,20 @@ components:
           type: string
           maxLength: 64
           description: Host name or IPv4 address; empty = SNTP off.
+    InstallerApPasswordUpdate:
+      type: object
+      additionalProperties: false
+      required: [ap_psk]
+      description: |
+        The schema states the type-level bound only (`maxLength`); a violation is 400. A string
+        that breaks the rule in the `description` is 422 `invalid_field`.
+      properties:
+        ap_psk:
+          type: string
+          maxLength: 63
+          description: |
+            WPA2 password of the provisioning access point: 8 to 63 bytes of printable ASCII
+            (0x20 to 0x7E). Applies at the next restart.
     RestartRequired:
       type: object
       additionalProperties: false

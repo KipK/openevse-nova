@@ -10,6 +10,7 @@ mod commands;
 mod contract;
 mod contract_doc;
 mod installer;
+mod installer_ap_password;
 mod installer_system;
 mod queue;
 mod reset;

@@ -3,11 +3,11 @@ use std::format;
 use std::io::Read;
 use std::prelude::v1::*;
 
-use crate::{build_image, inspect_image, table, Spec, SystemSpec};
+use crate::{ap_psk_matches, build_image, inspect_image, table, Spec, SystemSpec};
 
 const USAGE: &str = "usage:
   nova-nvs provision --out FILE (--size BYTES | --partition-table FILE) [options]
-  nova-nvs inspect FILE
+  nova-nvs inspect FILE [--secrets FILE|-]
 options:
   --fixture l2                esp-emu's access point: SSID myssid, passphrase mypassword
   --wifi-ssid S --hostname H  system record (the passphrase is wifi_psk in --secrets)
@@ -16,7 +16,8 @@ options:
   --installer-max-ma N        installer record (commissions the unit)
   --user-off | --user-limit-ma N   user record (mode Off / permanent limit)
   --secrets FILE|-            lines key=value, keys: ap_psk, wifi_psk, installer_pin
-                              (`-` reads stdin; nothing secret is accepted on the command line)
+                              (`-` reads stdin; nothing secret is accepted on the command line);
+                              with inspect: ap_psk only, compared with the stored one
 ";
 
 /// Largest secrets input read; three short lines are expected.
@@ -25,13 +26,37 @@ const SECRETS_MAX: u64 = 4096;
 pub fn run(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
     match args.first().map(String::as_str) {
         Some("provision") => provision(&args[1..], stdin),
-        Some("inspect") => {
-            let path = args.get(1).ok_or(USAGE)?;
-            let image = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-            Ok(inspect_image(&image)?.join("\n") + "\n")
-        }
+        Some("inspect") => inspect(&args[1..], stdin),
         _ => Err(USAGE.into()),
     }
+}
+
+/// `inspect FILE [--secrets FILE|-]`: the records, then whether the stored AP password equals
+/// the `ap_psk` given (`matches`, `differs`, or `absent` without a readable record).
+fn inspect(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
+    let (path, secrets) = match args {
+        [path] => (path, None),
+        [path, flag, source] if flag == "--secrets" => (path, Some(source)),
+        _ => return Err(USAGE.into()),
+    };
+    let image = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut lines = inspect_image(&image)?;
+    if let Some(source) = secrets {
+        let keys = Secrets::read(source, stdin)?;
+        if keys.wifi_psk.is_some() || keys.installer_pin.is_some() {
+            return Err("inspect compares ap_psk only".into());
+        }
+        let ap_psk = keys
+            .ap_psk
+            .ok_or("inspect --secrets needs an ap_psk line")?;
+        let verdict = match ap_psk_matches(&image, &ap_psk)? {
+            Some(true) => "matches",
+            Some(false) => "differs",
+            None => "absent",
+        };
+        lines.push(format!("ap_psk: {verdict}"));
+    }
+    Ok(lines.join("\n") + "\n")
 }
 
 fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {

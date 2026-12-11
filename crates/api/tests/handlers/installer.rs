@@ -66,6 +66,8 @@ pub struct Rig {
     pub verdicts: Vec<Completion>,
     /// Outcomes of system writes, in order.
     pub system_results: Vec<Result<(), ApiError>>,
+    /// Outcomes of AP password writes, in order.
+    pub ap_password_results: Vec<Result<(), ApiError>>,
     /// The staged PUT whose verdict has not come yet, with its value.
     pub writing: Option<(InstallerTicket, u32)>,
     /// Model of the applier's generations: bumped by every accepted PUT verdict.
@@ -125,6 +127,7 @@ impl Rig {
             commissionings: Vec::new(),
             verdicts: Vec::new(),
             system_results: Vec::new(),
+            ap_password_results: Vec::new(),
             writing: None,
             gen: 0,
             ticket_gens: Vec::new(),
@@ -243,6 +246,9 @@ impl Rig {
             other => {
                 if let Some(r) = api::installer::system_result(&other) {
                     self.system_results.push(r);
+                }
+                if let Some(r) = api::installer::ap_password_result(&other) {
+                    self.ap_password_results.push(r);
                 }
                 None
             }

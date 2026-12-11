@@ -165,6 +165,13 @@ pub struct InstallerSystemUpdate {
     pub sntp_server: Text<64>,
 }
 
+/// `PUT installer/ap-password`. Over 63 bytes is 400; the WPA2 rule is `config`'s (422).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallerApPasswordUpdate {
+    pub ap_psk: Text<63>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactoryResetRequest {

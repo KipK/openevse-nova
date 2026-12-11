@@ -1,6 +1,7 @@
 //! The installer path on core 0 (change `m1-firmware-integration`, task 5.5, design D5 "Installer
-//! PUT limits" and "System PUT", D3): `GET`/`PUT /api/v1/installer/limits` and
-//! `GET`/`PUT /api/v1/installer/system`, and the `installer_submit` task.
+//! PUT limits" and "System PUT", D3): `GET`/`PUT /api/v1/installer/limits`,
+//! `GET`/`PUT /api/v1/installer/system`, `PUT /api/v1/installer/ap-password` (task 5.11), and the
+//! `installer_submit` task.
 //!
 //! Limits PUT: access control (`InstallerAuth::authorize`: 409, 401) before the body, then the PUT
 //! lock, taken with `try_lock`: a PUT that finds it held is 503 `busy` at once, never queued (a
@@ -20,6 +21,11 @@
 //! refuses a second system job until the first ends, so it cannot be another PUT's). Applied at
 //! the next restart.
 //!
+//! AP password PUT (task 5.11, design D8): the same flow as the system PUT, with
+//! `installer::stage_ap_password` and `AP_PASSWORD_RESULT`; the 200 comes once the `provisioning`
+//! record is stored, and it applies at the next restart. The password is moved into the manager
+//! before the wait and never logged.
+//!
 //! Locks: the PUT lock is the one lock held across `.await`s (design D3), by one handler at most,
 //! so a write that never gets its verdict holds one connection task, not all of them. Every
 //! blocking lock is a short sans-IO hold, never across an `.await`, never around flash. The
@@ -33,8 +39,8 @@
 use api::auth::Authorized;
 use api::error::ApiError;
 use api::installer::{
-    self, LimitsView, PutPoll, RESUBMIT_MS, render_limits, render_put_limits, render_put_system,
-    render_system,
+    self, LimitsView, PutPoll, RESUBMIT_MS, render_limits, render_put_limits,
+    render_restart_required, render_system,
 };
 use api::render::Reply;
 use api::route::Call;
@@ -44,7 +50,9 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_time::{Duration, Instant, Timer};
 
-use crate::config_task::{CONFIG_WAKE, INSTALLER_AUTH, SYSTEM_RESULT, with_config};
+use crate::config_task::{
+    AP_PASSWORD_RESULT, CONFIG_WAKE, INSTALLER_AUTH, SYSTEM_RESULT, with_config,
+};
 use crate::shared::{APPLIER, CORE1_WAKE, DOORBELL, SLOTS, SUBMIT_WAKE};
 
 /// Serialises installer and system writes from staging to verdict (design D3, D5). Only ever
@@ -71,6 +79,7 @@ pub fn is_installer_resource(call: &Call<'_>) -> bool {
             | Call::PutInstallerLimits(_)
             | Call::GetInstallerSystem(_)
             | Call::PutInstallerSystem(_)
+            | Call::PutApPassword(_)
     )
 }
 
@@ -119,7 +128,16 @@ pub async fn answer(
             with_config(|c| installer::stage_system(c, &SLOTS, update))
                 .unwrap_or(Err(ApiError::Busy))?;
             CONFIG_WAKE.signal(());
-            render_put_system(SYSTEM_RESULT.wait().await, buf)
+            render_restart_required(SYSTEM_RESULT.wait().await, buf)
+        }
+        Call::PutApPassword(gated) => {
+            let _serialised = PUT_LOCK.try_lock().map_err(|_| ApiError::Busy)?;
+            let ap_psk = gated.open(&authorized)?;
+            AP_PASSWORD_RESULT.reset();
+            with_config(|c| installer::stage_ap_password(c, &SLOTS, ap_psk))
+                .unwrap_or(Err(ApiError::Busy))?;
+            CONFIG_WAKE.signal(());
+            render_restart_required(AP_PASSWORD_RESULT.wait().await, buf)
         }
         _ => return Err(ApiError::NotFound),
     };

@@ -14,8 +14,9 @@
 //! 3. `poll_write` until nothing is due: a `Step::Run` is performed on flash and reported with
 //!    `done`, a `Step::Report` is delivered as is. Each completion is delivered, in the order
 //!    the manager produced it and before the next `poll_write`, to `InstallerAuth::completed`,
-//!    `Applier::completed` (then `SUBMIT_WAKE` while an apply is pending) and the system PUT
-//!    waiter ([`SYSTEM_RESULT`]); no `.await` sits between a `done` and its delivery;
+//!    `Applier::completed` (then `SUBMIT_WAKE` while an apply is pending) and the system and AP
+//!    password PUT waiters ([`SYSTEM_RESULT`], [`AP_PASSWORD_RESULT`]); no `.await` sits between
+//!    a `done` and its delivery;
 //! 4. once `reset_complete()`: a restart request, once ([`crate::restart`]).
 //!
 //! Cancellation: the task never ends; an operation in flight runs to completion (the map's
@@ -29,7 +30,7 @@ use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use api::error::ApiError;
-use api::installer::system_result;
+use api::installer::{ap_password_result, system_result};
 use api::installer_auth::InstallerAuth;
 use config::{Completion, ConfigManager, Step};
 use embassy_futures::select::{Either3, select3};
@@ -56,6 +57,10 @@ pub static INSTALLER_AUTH: Mutex<CS, RefCell<Option<InstallerAuth>>> =
 /// The verdict of the staged system PUT (`api::installer::system_result`), latest wins. The
 /// handler resets it before it stages, so an abandoned PUT's result is never read as its own.
 pub static SYSTEM_RESULT: Signal<CS, Result<(), ApiError>> = Signal::new();
+
+/// The verdict of the staged AP password PUT (`api::installer::ap_password_result`, task 5.11),
+/// as `SYSTEM_RESULT`. Its own signal: an abandoned system PUT's verdict must not answer it.
+pub static AP_PASSWORD_RESULT: Signal<CS, Result<(), ApiError>> = Signal::new();
 
 /// Raised by core-0 code that wants a config turn now, e.g. when the factory reset's
 /// `EraseOrder` is dropped (design D5), when an installer or system PUT staged its write (task 5.5)
@@ -110,6 +115,9 @@ fn deliver(completion: Completion) {
     }
     if let Some(result) = system_result(&completion) {
         SYSTEM_RESULT.signal(result);
+    }
+    if let Some(result) = ap_password_result(&completion) {
+        AP_PASSWORD_RESULT.signal(result);
     }
 }
 

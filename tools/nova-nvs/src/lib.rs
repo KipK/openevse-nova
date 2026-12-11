@@ -177,6 +177,16 @@ pub fn load_records(image: &[u8]) -> Result<Vec<(config::RecordKey, Vec<u8>)>, S
     Ok(found)
 }
 
+/// Whether the image's `provisioning` record holds `ap_psk`; `None` without a readable one. The
+/// L2 check of a flash dump (task 5.11): the value is compared, never printed.
+pub fn ap_psk_matches(image: &[u8], ap_psk: &str) -> Result<Option<bool>, String> {
+    Ok(load_records(image)?
+        .iter()
+        .find(|(key, _)| *key == config::RecordKey::Provisioning)
+        .and_then(|(_, bytes)| config::decode_provisioning(bytes).ok())
+        .map(|p| p.ap_psk.expose() == ap_psk.as_bytes()))
+}
+
 /// One line per record of an image, without any secret: the key and whether it decodes.
 pub fn inspect_image(image: &[u8]) -> Result<Vec<String>, String> {
     let mut lines: Vec<String> = load_records(image)?

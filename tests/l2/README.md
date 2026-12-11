@@ -87,6 +87,8 @@ For `nova` the script also sets `NOVA_L2_CONFIG=1`: `test_config_storage.py` (ta
 
 `test_auth.py` (task 5.6, `NOVA_L2_HTTP=1`, esp32s3 only) claims an unclaimed `test` image, logs in, changes the PIN, logs out and locks the login with 5 wrong PINs (429 with `Retry-After`), and checks the console log holds no PIN or token; on `NOVA_L2_GATED_IMAGE` (`build.sh test esp32s3 -- --features force-hook-gate`, set aside by `ci-run.sh nova build`) every `/debug/*` route answers 409 before the claim, 401 without a session and is served with one. `test_smoke_chain.py::test_scenario_login_keeps_the_rapi_link_on_time` reads the worst RAPI gap over a claim and five logins.
 
+`test_ap_password.py` (task 5.11, `NOVA_L2_HTTP=1`, esp32s3 only, logs in `artifacts/ap-password/`) runs spec "Custom AP password" through the route: on a claimed unit with no stored network, over its access point (esp-emu's station joined with `openevse`), 401 without a session, 422 for 7 characters, then `PUT /api/v1/installer/ap-password` 200 with the `provisioning` record already in flash (`read-region`, compared by `nova-nvs inspect --secrets -` without printing it), the warning `ap_password_default` until the restart; after `POST /api/v1/installer/restart` the station that knows only the default no longer joins, and the dumped `nvs` booted with a station that knows the new password joins and reports no warning.
+
 For `nova` the script also starts the relay with `--augment` and sets `NOVA_L2_CONTROL=1`: the `Charger` drives
 the link on core 1 (change `m1-firmware-integration`, task 3.1), so "decoded" means the charger's `Link(Up)` and a
 `Status(...)` other than the boot-time `Unknown`, and three checks read Nova's commands from the relay's frame

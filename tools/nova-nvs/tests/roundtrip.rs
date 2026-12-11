@@ -245,3 +245,31 @@ fn scenario_bad_sizes_and_values_are_refused() {
     };
     assert!(build_image(&spec, SIZE).is_err());
 }
+
+#[test]
+fn inspect_compares_the_ap_password_without_printing_it() {
+    let path = temp("check.bin");
+    let psk = "test-ap-psk-1";
+    let spec = Spec {
+        ap_psk: Some(psk.into()),
+        ..Spec::default()
+    };
+    std::fs::write(&path, build_image(&spec, SIZE).unwrap()).unwrap();
+    let check = |stdin: &str| run(&["inspect", &path, "--secrets", "-"], stdin);
+    let same = check(&format!("ap_psk={psk}\n")).unwrap();
+    assert!(
+        same.contains("ap_psk: matches") && !same.contains(psk),
+        "{same}"
+    );
+    let other = check("ap_psk=other-test-psk\n").unwrap();
+    assert!(other.contains("ap_psk: differs"), "{other}");
+    assert!(check("wifi_psk=mypassword\n").is_err());
+    let blank = temp("blank.bin");
+    std::fs::write(&blank, build_image(&Spec::default(), SIZE).unwrap()).unwrap();
+    let absent = run(
+        &["inspect", &blank, "--secrets", "-"],
+        "ap_psk=test-ap-psk-1\n",
+    )
+    .unwrap();
+    assert!(absent.contains("ap_psk: absent"), "{absent}");
+}
