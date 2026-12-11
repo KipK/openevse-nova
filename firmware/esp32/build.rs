@@ -47,31 +47,23 @@ fn generate_assets() -> Result<(), String> {
         return Err("ui/index.html is missing (the shell the `/` route serves)".into());
     }
 
-    let mut sources = Vec::new();
-    for file in &files {
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").map_err(|e| e.to_string())?);
+    let mut table = String::from("&[\n");
+    for (n, file) in files.iter().enumerate() {
         println!("cargo:rerun-if-changed={}", file.display());
         let raw = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let mut encoder = flate2::GzBuilder::new().write(Vec::new(), flate2::Compression::best());
+        encoder.write_all(&raw).map_err(|e| e.to_string())?;
+        let gzip = encoder.finish().map_err(|e| e.to_string())?;
         let rel = file.strip_prefix(root).map_err(|e| e.to_string())?;
         let rel = rel
             .components()
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect::<Vec<_>>()
             .join("/");
-        sources.push((rel, raw));
-    }
-    if feature("test-hooks") {
-        sources.push((L2_BUNDLE_PATH.into(), l2_bundle()));
-    }
-
-    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").map_err(|e| e.to_string())?);
-    let mut table = String::from("&[\n");
-    for (n, (rel, raw)) in sources.iter().enumerate() {
-        let mut encoder = flate2::GzBuilder::new().write(Vec::new(), flate2::Compression::best());
-        encoder.write_all(raw).map_err(|e| e.to_string())?;
-        let gzip = encoder.finish().map_err(|e| e.to_string())?;
         let gz_path = out.join(format!("asset{n}.gz"));
         std::fs::write(&gz_path, &gzip).map_err(|e| e.to_string())?;
-        let content_type = content_type_of(rel)
+        let content_type = content_type_of(&rel)
             .ok_or_else(|| format!("ui/{rel}: no content type known for this extension"))?;
         // FNV-1a 64 of the served bytes: a cache validator, not a security property.
         let hash = gzip.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
@@ -88,24 +80,6 @@ fn generate_assets() -> Result<(), String> {
     }
     table.push_str("]\n");
     std::fs::write(out.join("ui_assets.rs"), table).map_err(|e| e.to_string())
-}
-
-/// Test images only (task 5.10): an asset as large as a real UI bundle once gzipped (60 to 80 KB),
-/// so L2 can drive the write deadline with the largest body a UI serves. Never in a release image.
-const L2_BUNDLE_PATH: &str = "l2/bundle.js";
-const L2_BUNDLE_BYTES: usize = 80 * 1024;
-
-/// Deterministic and incompressible (xorshift32), so its gzip is as large as the asset.
-fn l2_bundle() -> Vec<u8> {
-    let mut x = 0x2545_f491_u32;
-    (0..L2_BUNDLE_BYTES)
-        .map(|_| {
-            x ^= x << 13;
-            x ^= x >> 17;
-            x ^= x << 5;
-            x.to_le_bytes()[0]
-        })
-        .collect()
 }
 
 fn collect_files(

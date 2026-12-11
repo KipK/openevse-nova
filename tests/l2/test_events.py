@@ -44,8 +44,8 @@ WRITE_DEADLINE_MS = 2000  # http_socket::RESPONSE_WRITE
 # What the guest's executor may add to the deadline before the timer fires and the line is logged.
 DEADLINE_SLACK_MS = 150
 # `armed at`: the message's first write, or its last full kilobyte (`http_socket.rs`); every message of these tests
-# is under 1 KB, so it is the message's first write.
-MISSED = re.compile(r"^\s*(\d+) WARN .*write deadline missed \(armed at (\d+) ms\)", re.M)
+# is flushed on its own and under 2 KB, so it is the message's first write or a re-arm within ms of it.
+MISSED = re.compile(r"^\s*(\d+) WARN .*write deadline missed \(armed at (\d+) ms,", re.M)
 # A 125 B ping, masked with a zero key (any key is valid; Nova answers with the same 125 B).
 PING_FRAME = struct.pack("!BB", 0x89, 0x80 | 125) + b"\0\0\0\0" + b"p" * 125
 
@@ -253,13 +253,32 @@ def test_scenario_fourth_client(unit, no_clients, workdir):
             c.close()
 
 
+def _closed_by_guest(sock: socket.socket, limit_s: float) -> float:
+    """The host's monotonic time at which the guest closed `sock` (EOF or reset), polled every 0.1 s."""
+    sock.setblocking(False)
+    deadline = time.monotonic() + limit_s
+    while time.monotonic() < deadline:
+        try:
+            if sock.recv(1) == b"":
+                return time.monotonic()
+        except BlockingIOError:
+            pass
+        except OSError:
+            return time.monotonic()
+        time.sleep(0.1)
+    raise AssertionError(f"still open after {limit_s} s")
+
+
 def test_scenario_three_websocket_clients_and_a_pause(unit, no_clients):
     """Spec `http-server` "Three WebSocket clients and a pause" (task 5.10): with 3 WebSocket clients connected and 3
     more connections held idle (opened, nothing sent: each takes a connection task until the 5 s first-request
     timeout), a pause from a fourth HTTP client is answered 200 while all six are still open, on the 7th and last
     station connection. The WebSocket sessions are unaffected (each still answers a ping). The idle connections
     are opened 0.25 s apart and given 0.5 s to be accepted (esp-emu loses some of a burst of SYNs into the guest,
-    test_http.py "Slowloris on every connection"), so the pause is sent while they hold their tasks."""
+    test_http.py "Slowloris on every connection"), so the pause is sent while they hold their tasks. That a guest
+    task held each one (esp-emu's forwarder accepts a host connection before the guest does) is shown afterwards:
+    the guest closes each 4.5 to 6.5 s after it opened, its 5 s first-request timeout (the margin of the slowloris
+    test)."""
     port = unit.port
     time.sleep(6)  # earlier connections are closed and their tasks listen again
     clients = []
@@ -269,8 +288,10 @@ def test_scenario_three_websocket_clients_and_a_pause(unit, no_clients):
             clients.append(connect(port))
             assert clients[-1].recv_json()["type"] == "state"
         opened = time.monotonic()
+        opened_at = []
         for _ in range(3):
             idle.append(socket.create_connection(("127.0.0.1", port), timeout=5))
+            opened_at.append(time.monotonic())
             time.sleep(0.25)
         time.sleep(0.5)
         status, _, doc = http_request_retry(port, "POST", "/api/v1/commands/pause",
@@ -284,6 +305,9 @@ def test_scenario_three_websocket_clients_and_a_pause(unit, no_clients):
                 s.recv(1)
         for c in clients:
             c.ping()
+        lifetimes = [round(_closed_by_guest(s, 10) - t, 1) for s, t in zip(idle, opened_at)]
+        print(f"idle connections closed after {lifetimes} s")
+        assert all(4.5 <= t <= 6.5 for t in lifetimes), lifetimes
         assert stats(port)["ws"]["clients"] == MAX_CLIENTS
     finally:
         for s in idle:

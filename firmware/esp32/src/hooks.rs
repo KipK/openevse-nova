@@ -20,6 +20,7 @@
 //! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, counters, WebSocket clients |
 //! | `GET /debug/log` | the console ring of `m1-debug-console` task 4.1 (not built yet: 501) |
 //! | `GET /debug/rng?bytes=1..=1024` | raw TRNG output (`application/octet-stream`), for m1-api-v1 8.2 |
+//! | `GET /debug/noise?bytes=1..=98304` | that many pseudo-random bytes, written like an asset body (`write_all` of slices, so the per-kilobyte write bound of `http_socket.rs` applies): the size of a real UI bundle without one in the image (task 5.10) |
 //!
 //! Nothing here blocks the control turn: the control side only reads atomics. Counters are
 //! `Relaxed` (figures, not synchronisation); 32-bit because the chips have no 64-bit atomics, so a
@@ -49,6 +50,10 @@ const CONFIG_DELAY_MAX_MS: u32 = 10_000;
 const CHURN_MIN_MS: u32 = 20;
 const CHURN_MAX_MS: u32 = 60_000;
 const RNG_MAX_BYTES: u32 = 1024;
+/// `/debug/noise`: up to 96 KB, more than a real UI bundle (60 to 80 KB gzip).
+const NOISE_MAX_BYTES: u32 = 96 * 1024;
+/// How `http.rs` tells the `/debug/noise` answer from a rendered one (`assets::Payload::Noise`).
+pub const NOISE_CONTENT_TYPE: &str = "application/x-nova-noise";
 const SECTOR: u32 = 4096;
 
 // Control-side requests (read by `control.rs`).
@@ -453,7 +458,7 @@ pub fn serve(
         | b"/debug/flash-churn"
         | b"/debug/config-delay"
         | b"/debug/stats-reset" => true,
-        b"/debug/stats" | b"/debug/log" | b"/debug/rng" => false,
+        b"/debug/stats" | b"/debug/log" | b"/debug/rng" | b"/debug/noise" => false,
         _ => return Err(ApiError::NotFound),
     };
     if method
@@ -542,6 +547,7 @@ pub fn serve(
             // The ring is `api::console::LogRing` in `logger.rs` (m1-debug-console tasks 3.1, 4.1).
             o.write_str("{\"error\":{\"code\":\"log_ring_pending\"}}")
         }),
+        b"/debug/noise" => noise(query),
         _ => rng(query, buf),
     }
 }
@@ -618,6 +624,53 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
         CHURN_PERIOD_MS.load(Relaxed),
     )
 }
+
+/// `bytes=N` from the query: the answer's length, its body generated as it is written.
+fn noise(query: &[u8]) -> Result<Served, ApiError> {
+    let wanted = query
+        .strip_prefix(b"bytes=")
+        .and_then(digits)
+        .ok_or(ApiError::InvalidBody)?;
+    if !(1..=NOISE_MAX_BYTES).contains(&wanted) {
+        return Err(ApiError::InvalidField {
+            field: "bytes",
+            min: Some(1),
+            max: Some(NOISE_MAX_BYTES),
+        });
+    }
+    Ok(Served {
+        reply: Reply {
+            status: 200,
+            len: usize::try_from(wanted).map_err(|_| ApiError::Busy)?,
+            retry_after_s: None,
+        },
+        content_type: NOISE_CONTENT_TYPE,
+    })
+}
+
+/// The next piece of the `/debug/noise` body with `left` bytes to go, and what is left after it:
+/// byte `i` of the body is `NOISE[i % 1024]`, written a table at a time through `write_all`, the
+/// path of an asset body (`assets::Payload`). A table in flash, not a buffer: the writing future
+/// sits in the connection tasks' statics, which must not grow (design D14).
+pub fn noise_chunk(left: usize) -> (&'static [u8], usize) {
+    let n = left.min(NOISE.len());
+    (NOISE.get(..n).unwrap_or_default(), left - n)
+}
+
+/// xorshift32 from 0x2545f491, the low byte of each step (the L2 test regenerates it).
+static NOISE: [u8; 1024] = {
+    let mut table = [0u8; 1024];
+    let mut x: u32 = 0x2545_f491;
+    let mut i = 0;
+    while i < table.len() {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        table[i] = x as u8;
+        i += 1;
+    }
+    table
+};
 
 /// `bytes=N` from the query, drawn through the same `rng::fill` as every secret (refused before the
 /// radio has started: 503).

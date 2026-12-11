@@ -76,6 +76,7 @@ use picoserve::routing::{PathRouterService, ServicePathRouter};
 use picoserve::{Config, ResponseSent, Router, Timeouts};
 use static_cell::StaticCell;
 
+use crate::assets::Payload;
 use crate::config_task::with_config;
 use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
 use crate::net::{AP_ADDRESS, AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
@@ -536,7 +537,7 @@ impl PathRouterService for Api {
         let (status, payload, content_type, headers) = match outcome {
             Ok(assets::Served::Full(asset)) => (
                 StatusCode::OK,
-                asset.gzip,
+                Payload::Bytes(asset.gzip),
                 asset.content_type,
                 assets::Headers::Asset(asset),
             ),
@@ -545,7 +546,7 @@ impl PathRouterService for Api {
             }
             Err(reply) => (
                 StatusCode::new(reply.status),
-                &buf[..reply.len],
+                reply_payload(&reply, buf, content_type),
                 content_type,
                 assets::Headers::Api {
                     retry_after_s: reply.retry_after_s,
@@ -754,6 +755,18 @@ const EMPTY_503: Reply = Reply {
     len: 0,
     retry_after_s: None,
 };
+
+/// The body of a rendered reply; on test images, the generated body of `/debug/noise` (`hooks`
+/// marks it by its content type, so no other state crosses the handler's awaits).
+fn reply_payload<'b>(reply: &Reply, buf: &'b [u8], content_type: &str) -> Payload<'b> {
+    #[cfg(feature = "test-hooks")]
+    if content_type == crate::hooks::NOISE_CONTENT_TYPE {
+        return Payload::Noise(reply.len);
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = content_type;
+    Payload::Bytes(&buf[..reply.len])
+}
 
 /// The error envelope. `render::error` only fails for a buffer under `ERROR_BUF`, never here.
 fn error_reply(e: ApiError, buf: &mut [u8]) -> Reply {

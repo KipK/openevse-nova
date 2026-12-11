@@ -5,11 +5,12 @@
 //!   reader that opens its window a few bytes every under-2 s keeps a connection, and the buffers it
 //!   holds, for as long as it likes. Here every write and flush runs against the clock of
 //!   `api::write_bound`: armed by the response's first write, re-armed by each kilobyte the socket
-//!   takes (task 5.10: a whole-response bound cut a UI bundle on a slow link), cleared only by a
-//!   successful flush (picoserve flushes at the end of every response, and a WebSocket path flushes
-//!   per message). A read never touches it: a peer that sends a frame every under 2 s must not be
-//!   able to reset the clock of a slow-drip reader (task 5.8). An expired deadline is a reset of the
-//!   connection, as for any peer that stops reading.
+//!   takes (task 5.10: a whole-response bound cut a UI bundle on a slow link) but never past 30 s
+//!   after the first write (safety review of 5.10), cleared only by a successful flush (picoserve
+//!   flushes at the end of every response, and a WebSocket path flushes per message). A read never
+//!   touches it: a peer that sends a frame every under 2 s must not be able to reset the clock of a
+//!   slow-drip reader (task 5.8). An expired deadline is a reset of the connection, as for any peer
+//!   that stops reading.
 //! * Close after this response. The handler cannot end a keep-alive connection by itself, and
 //!   a request whose framing cannot be trusted (design D12) must not have its leftover bytes read as
 //!   the next request (picoserve has already buffered them, so refusing further reads is not
@@ -88,16 +89,17 @@ impl ErrorType for GuardedWriter<'_> {
 }
 
 /// What a write that missed its deadline looks like to picoserve: a reset, logged with the time the
-/// deadline was armed, the message's first write or its last full kilobyte (the L2 tests of task
-/// 5.8 read it).
+/// deadline was armed (the message's first write or its last full kilobyte) and the time of the
+/// first write, which the 30 s cap counts from (the L2 tests of task 5.8 read them).
 fn run_out<T>(
     bound: &WriteBound,
     late: Result<Result<T, tcp::Error>, embassy_time::TimeoutError>,
 ) -> Result<T, tcp::Error> {
     late.unwrap_or_else(|_| {
         warn!(
-            "http: write deadline missed (armed at {} ms), connection reset",
-            bound.armed_at_ms().unwrap_or_default()
+            "http: write deadline missed (armed at {} ms, response started at {} ms), connection reset",
+            bound.armed_at_ms().unwrap_or_default(),
+            bound.started_at_ms().unwrap_or_default()
         );
         Err(tcp::Error::ConnectionReset)
     })

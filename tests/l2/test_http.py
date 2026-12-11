@@ -476,8 +476,11 @@ def test_scenario_slowloris_on_every_connection(station_unit):
     """Spec `http-server` "Slowloris on every connection" (task 5.10): every station connection (7) is opened and
     sent one header byte per second. Each one is held by a connection task and closed by the 5 s request read
     timeout (picoserve then aborts it): measured on the host from the first bytes sent to the close seen, at 0.1 s
-    resolution, between 4.5 s (so none was refused for want of a listening task) and 6.5 s (the guest's clock and
-    the host's view of a close). The connections are opened 0.25 s apart, all within 1.5 s, so all 7 are held at
+    resolution, between 4.5 s (so none was refused for want of a listening task) and 6.5 s: the spec's 5 s is the
+    guest's timer, and what the host measures adds hostfwd's connect into the guest, the emulated clock's drift
+    under load and the time the close takes to reach the host socket (measured 5.1 to 5.5 s), so 1.5 s of margin
+    over the spec's figure keeps the test from failing on host timing while a cut that waited for anything else (a
+    second timeout, a retried SYN 1 s or 3 s later) still fails it. The connections are opened 0.25 s apart, all within 1.5 s, so all 7 are held at
     once: esp-emu's user network loses some of a burst of SYNs into the guest and retries them 1 s and 3 s later,
     which would add that delay to the measure (a real network's bursts: L3). A pause sent afterwards is answered
     200."""

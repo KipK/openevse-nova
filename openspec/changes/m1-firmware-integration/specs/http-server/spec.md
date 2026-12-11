@@ -18,7 +18,7 @@ The server SHALL accept at least 4 concurrent HTTP connections on the station in
 - **THEN** the second upgrade is refused with 503 `too_many_clients` before any upgrade, and a pause command sent through the access point is answered
 
 ### Requirement: Slow peers are cut off
-Every connection SHALL be closed when request headers and body are not received within 5 s, when an idle kept-alive connection sends no new request within 1 s, or when a response or WebSocket frame cannot be written within 2 s; a response over 1 KB SHALL instead be cut when the peer takes no further kilobyte of it within 2 s, so that a slow link still receives the UI. Cutting a response off SHALL release everything the handler held, including a factory reset's erase order.
+Every connection SHALL be closed when request headers and body are not received within 5 s, when an idle kept-alive connection sends no new request within 1 s, when a response or WebSocket frame of up to 1 KB is not written within 2 s, when a longer one has no further kilobyte taken within 2 s, or when any response has taken 30 s. Cutting a response off SHALL release everything the handler held, including a factory reset's erase order.
 
 #### Scenario: Slowloris on every connection
 - **WHEN** clients open every HTTP connection and send one header byte per second
@@ -26,7 +26,7 @@ Every connection SHALL be closed when request headers and body are not received 
 
 #### Scenario: Largest UI asset on a slow link
 - **WHEN** a client on a link that takes about 1 KB per round trip downloads the largest UI asset, which takes longer than 2 s to write
-- **THEN** the asset is written whole, while a reader that stops taking data is cut within 2 s of the last kilobyte it took
+- **THEN** the asset is written whole within 30 s, while a reader that stops taking data is cut within 2 s of the last kilobyte it took
 
 #### Scenario: Zero-window reader of a reset answer
 - **WHEN** a client starts a factory reset and stops reading before the 202 answer is written
