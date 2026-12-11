@@ -49,6 +49,18 @@ const _: () = assert!(
 );
 /// At most this many clients at once (design D7).
 pub const MAX_CLIENTS: usize = 3;
+/// At most this many of them through the access point, which has few connections (2 on the
+/// device): one always stays free for commands (spec `http-server` "Commands always find a
+/// connection"). The glue checks this against its own connection count.
+pub const MAX_AP_CLIENTS: usize = 1;
+
+/// The network a client came through; the access point's clients are capped apart
+/// ([`MAX_AP_CLIENTS`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interface {
+    Station,
+    AccessPoint,
+}
 /// Messages queued per client before the queue is cleared and a resync state follows.
 pub const QUEUE_LEN: usize = 8;
 /// A state follows a change no sooner than this after the previous state (the first state and
@@ -246,7 +258,7 @@ impl Default for Session {
 
 /// The sessions of up to [`MAX_CLIENTS`] clients.
 pub struct Hub {
-    slots: RefCell<[Option<Session>; MAX_CLIENTS]>,
+    slots: RefCell<[Option<(Interface, Session)>; MAX_CLIENTS]>,
 }
 
 /// An admitted client. Dropping it frees its slot.
@@ -262,23 +274,31 @@ impl Hub {
         }
     }
 
-    /// A WebSocket upgrade passed the guard: take a slot, or refuse it with 503
-    /// `too_many_clients` before the upgrade. Hold the [`Client`] for the life of the
-    /// connection.
-    pub fn admit(&self) -> Result<Client<'_>, ApiError> {
+    /// A WebSocket upgrade through `interface` passed the guard: take a slot, or refuse it with
+    /// 503 `too_many_clients` before the upgrade (every slot taken, or [`MAX_AP_CLIENTS`] through
+    /// the access point). Hold the [`Client`] for the life of the connection.
+    pub fn admit(&self, interface: Interface) -> Result<Client<'_>, ApiError> {
         // No borrow outlives a method, so none can nest: `borrow_mut` cannot fail.
         let mut slots = self.slots.borrow_mut();
+        let through_ap = slots
+            .iter()
+            .flatten()
+            .filter(|(i, _)| *i == Interface::AccessPoint)
+            .count();
+        if interface == Interface::AccessPoint && through_ap >= MAX_AP_CLIENTS {
+            return Err(ApiError::TooManyClients);
+        }
         let slot = slots
             .iter()
             .position(Option::is_none)
             .ok_or(ApiError::TooManyClients)?;
-        slots[slot] = Some(Session::new());
+        slots[slot] = Some((interface, Session::new()));
         Ok(Client { hub: self, slot })
     }
 
     /// Fans a charger event out to every client; one client's overflow affects only its queue.
     pub fn push_event(&self, event: Event) {
-        for s in self.slots.borrow_mut().iter_mut().flatten() {
+        for (_, s) in self.slots.borrow_mut().iter_mut().flatten() {
             s.push_event(event);
         }
     }
@@ -308,7 +328,7 @@ impl Client<'_> {
         buf: &mut [u8],
     ) -> Result<Option<usize>, BufferFull> {
         match self.hub.slots.borrow_mut()[self.slot].as_mut() {
-            Some(s) => s.poll(now_ms, snapshot, ctx, buf),
+            Some((_, s)) => s.poll(now_ms, snapshot, ctx, buf),
             None => Ok(None),
         }
     }

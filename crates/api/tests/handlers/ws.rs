@@ -8,8 +8,9 @@ use api::render;
 use api::render::BufferFull;
 use api::state::{state_doc, Snapshot, StateContext};
 use api::ws::{
-    client_frame, render_event, Client, ClientAction, Hub, Session, FRAME_BUF, MAX_CLIENT_FRAME,
-    POLL_PERIOD_MS, QUEUE_LEN, STATE_MAX_INTERVAL_MS, STATE_MIN_INTERVAL_MS,
+    client_frame, render_event, Client, ClientAction, Hub, Interface, Session, FRAME_BUF,
+    MAX_AP_CLIENTS, MAX_CLIENTS, MAX_CLIENT_FRAME, POLL_PERIOD_MS, QUEUE_LEN,
+    STATE_MAX_INTERVAL_MS, STATE_MIN_INTERVAL_MS,
 };
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
@@ -125,7 +126,7 @@ fn ex(body: &str) -> Exchange {
 #[test]
 fn scenario_client_connects() {
     let hub = Hub::new();
-    let client = hub.admit().expect("admitted");
+    let client = hub.admit(Interface::Station).expect("admitted");
     // 42 events were emitted before this client connected; the state carries the last seq.
     let snap = snapshot(42, 16_000, 5_000);
     let frames = drain_client(&client, 5_000, &snap);
@@ -142,21 +143,21 @@ fn scenario_client_connects() {
 #[test]
 fn scenario_reconnect_starts_with_a_new_state_and_no_old_events() {
     let hub = Hub::new();
-    let client = hub.admit().expect("admitted");
+    let client = hub.admit(Interface::Station).expect("admitted");
     let slot = client.slot();
     drain_client(&client, 100, &snapshot(7, 16_000, 100));
     hub.push_event(event(8, 150));
     hub.push_event(event(9, 150));
     // The connection ends with events still queued; the same slot is taken again.
     drop(client);
-    let client = hub.admit().expect("admitted");
+    let client = hub.admit(Interface::Station).expect("admitted");
     assert_eq!(client.slot(), slot);
     let frames = drain_client(&client, 200, &snapshot(9, 16_000, 200));
     assert_eq!(frames.len(), 1, "the old queue must not leak: {frames:?}");
     assert!(frames[0].starts_with("{\"type\":\"state\",\"seq\":9,\"resync\":false,"));
     // After a Nova restart the sequence numbers start again, on a new hub.
     let hub = Hub::new();
-    let client = hub.admit().expect("admitted");
+    let client = hub.admit(Interface::Station).expect("admitted");
     let frames = drain_client(&client, 300, &snapshot(0, 16_000, 300));
     assert_eq!(frames.len(), 1);
     assert!(frames[0].starts_with("{\"type\":\"state\",\"seq\":0,\"resync\":false,"));
@@ -165,8 +166,8 @@ fn scenario_reconnect_starts_with_a_new_state_and_no_old_events() {
 #[test]
 fn scenario_slow_client_gets_a_resync_state_and_others_every_event() {
     let hub = Hub::new();
-    let slow = hub.admit().expect("admitted");
-    let fast = hub.admit().expect("admitted");
+    let slow = hub.admit(Interface::Station).expect("admitted");
+    let fast = hub.admit(Interface::Station).expect("admitted");
     let snap = snapshot(0, 16_000, 0);
     drain_client(&slow, 0, &snap);
     drain_client(&fast, 0, &snap);
@@ -260,12 +261,17 @@ fn scenario_charger_queue_overflow_shows_a_gap_then_a_state_within_1000_ms() {
 #[test]
 fn scenario_fourth_client_is_refused_and_the_others_are_unaffected() {
     let hub = Hub::new();
-    let clients: Vec<Client<'_>> = (0..3).map(|_| hub.admit().expect("admitted")).collect();
+    let clients: Vec<Client<'_>> = (0..3)
+        .map(|_| hub.admit(Interface::Station).expect("admitted"))
+        .collect();
     let snap = snapshot(0, 16_000, 0);
     for c in &clients {
         drain_client(c, 0, &snap);
     }
-    let refused = hub.admit().err().expect("a fourth client is refused");
+    let refused = hub
+        .admit(Interface::Station)
+        .err()
+        .expect("a fourth client is refused");
     assert_eq!(refused, ApiError::TooManyClients);
     let e = error_exchange(refused);
     assert_eq!(e.status, 503);
@@ -281,16 +287,65 @@ fn scenario_fourth_client_is_refused_and_the_others_are_unaffected() {
 }
 
 #[test]
+fn scenario_websocket_clients_over_the_access_point_and_a_pause() {
+    // The access point keeps a connection for commands: one client through it, the next refused
+    // before its upgrade; the station's clients still take the rest of the slots.
+    let hub = Hub::new();
+    let ap = hub.admit(Interface::AccessPoint).expect("first AP client");
+    let refused = hub
+        .admit(Interface::AccessPoint)
+        .err()
+        .expect("a second AP client is refused");
+    assert_eq!(refused, ApiError::TooManyClients);
+    assert_eq!(error_exchange(refused).status, 503);
+    let station: Vec<Client<'_>> = (1..MAX_CLIENTS)
+        .map(|_| hub.admit(Interface::Station).expect("station client"))
+        .collect();
+    assert_eq!(hub.clients(), MAX_CLIENTS);
+    assert_eq!(
+        hub.admit(Interface::Station).err(),
+        Some(ApiError::TooManyClients)
+    );
+
+    // A refused AP upgrade took nothing; the AP client leaving frees the AP's place (and a slot).
+    drop(ap);
+    assert_eq!(hub.clients(), MAX_CLIENTS - 1);
+    let again = hub
+        .admit(Interface::AccessPoint)
+        .expect("the AP's place is free");
+    assert_eq!(
+        hub.admit(Interface::AccessPoint).err(),
+        Some(ApiError::TooManyClients)
+    );
+    drop(again);
+    drop(station);
+
+    // With every slot free, the AP still never takes more than its cap.
+    let mut through_ap = Vec::new();
+    while let Ok(c) = hub.admit(Interface::AccessPoint) {
+        through_ap.push(c);
+    }
+    assert_eq!(through_ap.len(), MAX_AP_CLIENTS);
+}
+
+#[test]
 fn a_dropped_client_frees_its_slot_on_every_exit_path() {
     let hub = Hub::new();
-    let mut clients: Vec<Client<'_>> = (0..3).map(|_| hub.admit().expect("admitted")).collect();
+    let mut clients: Vec<Client<'_>> = (0..3)
+        .map(|_| hub.admit(Interface::Station).expect("admitted"))
+        .collect();
     let freed = clients.remove(1).slot();
     assert_eq!(hub.clients(), 2);
-    assert_eq!(hub.admit().expect("the freed slot").slot(), freed);
+    assert_eq!(
+        hub.admit(Interface::Station)
+            .expect("the freed slot")
+            .slot(),
+        freed
+    );
 
     // A connection task that ends early (an error, a cancellation) drops its guard.
     let early_exit = |fail: bool| -> Result<(), ()> {
-        let _client = hub.admit().map_err(|_| ())?;
+        let _client = hub.admit(Interface::Station).map_err(|_| ())?;
         if fail {
             return Err(());
         }
@@ -302,7 +357,9 @@ fn a_dropped_client_frees_its_slot_on_every_exit_path() {
     assert_eq!(hub.clients(), 2);
     drop(clients);
     assert_eq!(hub.clients(), 0);
-    let all: Vec<Client<'_>> = (0..3).map(|_| hub.admit().expect("admitted")).collect();
+    let all: Vec<Client<'_>> = (0..3)
+        .map(|_| hub.admit(Interface::Station).expect("admitted"))
+        .collect();
     assert_eq!(all.len(), 3);
 }
 

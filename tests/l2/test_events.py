@@ -1,6 +1,7 @@
 """L2: the event stream `/api/v1/events` of firmware/esp32 (change m1-firmware-integration, task 5.8, design D6, D12;
 m1-api-v1 spec `local-api` "Event stream starts with a snapshot", "Bounded clients"; spec `http-server` "Slow peers
-are cut off": "WebSocket client that never reads"; the task 5.1 review constraint on the write deadline).
+are cut off": "WebSocket client that never reads", "Commands always find a connection": "WebSocket clients over the
+access point and a pause"; the task 5.1 review constraint on the write deadline).
 
 Same setting as test_http.py: the `test` image booted in esp-emu alone (no relay, no simulator), the host reaching
 the guest's port 80 through `hostfwd`, a small standard-library WebSocket client (`ws_client.py`). The stalled-core
@@ -28,13 +29,16 @@ from pathlib import Path
 
 import pytest
 
+import nvs_support as nv
 from nvs_support import copy_with_nvs, nova_nvs_image
-from test_http import STATION, Emu, _info_ok, http_request, wait_until
+from test_http import (AP_ADDRESS, DEFAULT_AP_PSK, STATION, Emu, _info_ok, http_request, http_request_retry,
+                       wait_until)
 from ws_client import OP_CLOSE, OP_TEXT, Closed, HandshakeRefused, WsClient
 
 pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set")
 
 MAX_CLIENTS = 3  # api::ws::MAX_CLIENTS
+MAX_AP_CLIENTS = 1  # api::ws::MAX_AP_CLIENTS
 WRITE_DEADLINE_MS = 2000  # http_socket::RESPONSE_WRITE
 # What the guest's executor may add to the deadline before the timer fires and the line is logged.
 DEADLINE_SLACK_MS = 150
@@ -77,8 +81,8 @@ def workdir() -> Path:
     return base
 
 
-def stats(port: int) -> dict:
-    status, _, doc = http_request(port, "GET", "/debug/stats")
+def stats(port: int, host: str = STATION) -> dict:
+    status, _, doc = http_request_retry(port, "GET", "/debug/stats", host=host)
     assert status == 200, (status, doc)
     return doc
 
@@ -207,16 +211,21 @@ def test_scenario_events_route_refusals(unit, no_clients):
 def test_scenario_fourth_client(unit, no_clients, workdir):
     """m1-api-v1 "Fourth client": with 3 clients connected a fourth upgrade gets 503 `too_many_clients` and the
     three others are unaffected (each still answers a ping, none was closed). Once one leaves, a new client is
-    admitted. Also records the free heap with 0 and 3 clients (design D14; `artifacts/events/heap.json`)."""
+    admitted. Also records the free heap with 0, 1 and 3 clients (design D14; `artifacts/events/heap.json`)."""
     port = unit.port
     # A connection that just closed keeps its 2 KB request buffer while picoserve shuts it down (up to the 5 s
     # read timeout): wait for those to go before the idle figure.
     time.sleep(6)
     idle = stats(port)["heap"]
-    clients = [connect(port) for _ in range(MAX_CLIENTS)]
+    clients = [connect(port)]
     try:
-        for c in clients:
+        assert clients[0].recv_json()["type"] == "state"
+        time.sleep(6)
+        with_one = stats(port)["heap"]
+        clients += [connect(port) for _ in range(MAX_CLIENTS - 1)]
+        for c in clients[1:]:
             assert c.recv_json()["type"] == "state"
+        time.sleep(6)
         with_three = stats(port)
         assert with_three["ws"]["clients"] == MAX_CLIENTS, with_three
         with pytest.raises(HandshakeRefused) as refused:
@@ -225,7 +234,8 @@ def test_scenario_fourth_client(unit, no_clients, workdir):
         for c in clients:
             c.ping()
         assert stats(port)["ws"]["clients"] == MAX_CLIENTS
-        figures = {"free_idle": idle["free"], "free_three_clients": with_three["heap"]["free"],
+        figures = {"free_idle": idle["free"], "free_one_client": with_one["free"],
+                   "free_three_clients": with_three["heap"]["free"],
                    "per_client": (idle["free"] - with_three["heap"]["free"]) // MAX_CLIENTS,
                    "min_free": with_three["heap"]["min_free"]}
         (workdir / "heap.json").write_text(json.dumps(figures, indent=2))
@@ -297,3 +307,45 @@ def test_scenario_slow_reader_that_sends_frames_is_still_cut(unit, no_clients):
     assert read > 0, "the client read nothing: this is the never-reads case"
     assert longest_gap < 2.0, f"the client went {longest_gap:.1f} s without sending"
     wait_until(lambda: stats(unit.port)["ws"]["clients"] == 0, timeout_s=10, what="the slot freed")
+
+
+# --- the access point -----------------------------------------------------------------------------------------
+
+def test_scenario_websocket_clients_over_the_access_point_and_a_pause(image, chip, workdir):
+    """spec `http-server` "Commands always find a connection", over the access point (task 5.8 safety review): it
+    has 2 connections, so a unit with no stored network (access point only, esp-emu's station joined it with the
+    default password) admits 1 WebSocket client through it; a second upgrade gets 503 `too_many_clients` before any
+    101, and a pause over the access point is answered while the first session is open. Also records the free heap
+    with 1 access point client and 1 WebSocket client (design D14, `artifacts/events/heap-ap.json`)."""
+    flash = copy_with_nvs(image, workdir, "ap", b"\xFF" * nv.nvs_row()[1])
+    emu = Emu(chip, flash, workdir / "ap.log", ap_password=DEFAULT_AP_PSK, timeout_s=300)
+    try:
+        wait_until(lambda: _info_ok(emu.port, AP_ADDRESS), timeout_s=120, what="HTTP over the access point")
+        wait_until(lambda: http_request_retry(emu.port, "GET", "/api/v1/state", host=AP_ADDRESS)[0] == 200,
+                   timeout_s=30, what="the first state snapshot")
+        time.sleep(6)  # the connections above give their request buffers back (test_scenario_fourth_client)
+        idle = stats(emu.port, AP_ADDRESS)["heap"]
+        first = connect(emu.port, host=AP_ADDRESS)
+        try:
+            assert first.recv_json()["type"] == "state"
+            time.sleep(6)
+            with_one = stats(emu.port, AP_ADDRESS)
+            assert with_one["ws"]["clients"] == MAX_AP_CLIENTS, with_one
+            with pytest.raises(HandshakeRefused) as refused:
+                connect(emu.port, host=AP_ADDRESS)
+            assert (refused.value.status, refused.value.body["error"]["code"]) == (503, "too_many_clients")
+
+            status, _, doc = http_request_retry(emu.port, "POST", "/api/v1/commands/pause", host=AP_ADDRESS,
+                                                headers={"Content-Type": "application/json"}, body=b"{}")
+            assert status == 200, (status, doc)
+            first.ping()
+            assert stats(emu.port, AP_ADDRESS)["ws"]["clients"] == MAX_AP_CLIENTS
+            figures = {"free_idle": idle["free"], "free_one_client": with_one["heap"]["free"],
+                       "min_free": with_one["heap"]["min_free"]}
+            (workdir / "heap-ap.json").write_text(json.dumps(figures, indent=2))
+            print("heap over the access point, 1 AP client + 1 WebSocket client:", figures)
+        finally:
+            first.close()
+    finally:
+        time.sleep(2)
+        emu.stop()

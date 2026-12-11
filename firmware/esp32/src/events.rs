@@ -10,13 +10,14 @@
 //! (a closed or reset socket, a missed write deadline, a dropped connection future) frees its slot.
 //! Nothing survives a reboot: a reconnecting client starts with a complete state.
 //!
-//! A session: `Hub::admit` before the upgrade (503 `too_many_clients`, or 503 `busy` without
-//! memory), then a loop that sends everything `Client::poll` renders, flushing each message, and
-//! waits for the first of its 500 ms timer (independent of core 1: a stalled core is shown as
-//! unknown by polling its old snapshot), its wake signal and a client frame. Client frames: close
-//! is answered and ends the session, ping is answered with a pong, every other frame is ignored,
-//! one over 125 B closes with 1009 (`api::ws::client_frame`), and a frame that has started must be
-//! complete within `FRAME_READ`.
+//! A session: `Hub::admit` before the upgrade (503 `too_many_clients` with three clients, or with
+//! one through the access point, whose second connection stays free for commands; 503 `busy`
+//! without memory), then a loop that sends everything `Client::poll` renders, flushing each
+//! message, and polls again at the first of its 500 ms timer (independent of core 1: a stalled
+//! core is shown as unknown by polling its old snapshot) and its wake signal; client frames in
+//! between are handled without a poll. Client frames: close is answered and ends the session, ping
+//! is answered with a pong, every other frame is ignored, one over 125 B closes with 1009
+//! (`api::ws::client_frame`), and a frame that has started must be complete within `FRAME_READ`.
 //!
 //! Write bounds (spec `http-server` "Slow peers are cut off"): picoserve hands the session the same
 //! writer as any response, its 2 s timeout per write call over `http_socket::GuardedSocket`, whose
@@ -29,12 +30,16 @@
 //! Memory (design D14): an idle connection task pays nothing for this. The session buffer (one
 //! message out, one client frame in) is taken through the HTTP free-heap floor at admission, and
 //! the whole upgrade branch (the handshake, the 101 answer and the session loop) runs as one future
-//! on the heap, so the nine connection task futures, which are static, do not grow by it.
+//! on the heap, so the nine connection task futures, which are static, do not grow by it. Every
+//! one of these allocations is fallible and floor-checked (`http::try_box_with`): without memory
+//! the client gets 503 `busy`, never the allocation error handler's reset.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec as HeapVec;
 use api::error::ApiError;
-use api::ws::{self, CLOSE_TOO_BIG, Client, ClientAction, FRAME_BUF, Hub, MAX_CLIENT_FRAME};
+use api::ws::{
+    self, CLOSE_TOO_BIG, Client, ClientAction, FRAME_BUF, Hub, Interface, MAX_CLIENT_FRAME,
+};
 use core::pin::Pin;
 use embassy_futures::select::select;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as CS;
@@ -51,7 +56,7 @@ use picoserve::response::ws::{
 };
 use picoserve::response::{IntoResponse, ResponseWriter};
 
-use crate::http::{state_context, try_buffer};
+use crate::http::{state_context, try_box_with, try_buffer};
 use crate::shared::{EVENTS, SNAPSHOT};
 
 /// One per hub slot, raised by the `events` task after each fan-out. Latest wins; a stale one only
@@ -90,44 +95,61 @@ pub struct Session {
 }
 
 /// Take a hub slot and the session buffer, before the upgrade: 503 `too_many_clients` with three
-/// clients, 503 `busy` when the buffer would take the heap under the HTTP floor. Boxed: the
-/// connection task's static future holds it across the request handling, nine times over.
-pub fn admit(hub: &'static Hub) -> Result<Box<Session>, ApiError> {
-    let client = hub.admit()?;
+/// clients (or the access point's one, `api::ws::MAX_AP_CLIENTS`), 503 `busy` when the memory
+/// would take the heap under the HTTP floor. Boxed: the connection task's static future holds it
+/// across the request handling, nine times over.
+pub fn admit(hub: &'static Hub, interface: Interface) -> Result<Box<Session>, ApiError> {
+    let client = hub.admit(interface)?;
     let buffer = try_buffer(SESSION_BUFFER).ok_or(ApiError::Busy)?;
-    Ok(Box::new(Session { client, buffer }))
+    try_box_with(Session { client, buffer }, |session| session).map_err(|_| ApiError::Busy)
 }
 
-/// Answer an admitted upgrade with 101 and run the session until the connection ends. A plain
-/// function returning the boxed future, so the arguments move straight to the heap and the caller's
-/// (static) future keeps only the pointer (module doc). After `admit` left at least the 32 KB floor
-/// free, this allocation is about the size of the session loop's state.
+/// What `upgrade` takes, and gives back when there is no memory for the session's state.
+pub struct Upgrade<'a, R: Read, W> {
+    pub session: Box<Session>,
+    pub parts: RequestParts<'a>,
+    pub body: RequestBodyConnection<'a, R>,
+    pub response_writer: W,
+}
+
+/// The upgrade of an admitted client (101, then the session until the connection ends) as one
+/// future on the heap, so the caller's static future keeps only the pointer (module doc); or the
+/// arguments back, for a 503 `busy`, when the heap cannot take it above the HTTP floor.
+#[allow(clippy::type_complexity)]
 pub fn upgrade<'a, R: Read + 'a, W: ResponseWriter<Error = R::Error> + 'a>(
-    session: Box<Session>,
-    parts: RequestParts<'a>,
-    mut body: RequestBodyConnection<'a, R>,
-    response_writer: W,
-) -> Pin<Box<impl Future<Output = Result<ResponseSent, W::Error>> + 'a>> {
-    let session_state = async move {
-        let handshake =
-            <WebSocketUpgrade as FromRequest<'_, ()>>::from_request(&(), parts, body.body()).await;
-        let connection = body.finalize().await?;
-        match handshake {
-            Ok(handshake) => {
-                handshake
-                    .on_upgrade(*session)
-                    .write_to(connection, response_writer)
-                    .await
-            }
-            // Not reached: `http` checked the same headers before admitting the client.
-            Err(rejection) => rejection.write_to(connection, response_writer).await,
-        }
-    };
+    upgrade: Upgrade<'a, R, W>,
+) -> Result<Pin<Box<impl Future<Output = Result<ResponseSent, W::Error>> + 'a>>, Upgrade<'a, R, W>>
+{
+    let session_state = try_box_with(upgrade, run_upgrade)?;
     info!(
         "ws: upgrade, {} B of session state on the heap",
-        core::mem::size_of_val(&session_state)
+        core::mem::size_of_val(&*session_state)
     );
-    Box::pin(session_state)
+    Ok(Box::into_pin(session_state))
+}
+
+async fn run_upgrade<'a, R: Read + 'a, W: ResponseWriter<Error = R::Error> + 'a>(
+    upgrade: Upgrade<'a, R, W>,
+) -> Result<ResponseSent, W::Error> {
+    let Upgrade {
+        session,
+        parts,
+        mut body,
+        response_writer,
+    } = upgrade;
+    let handshake =
+        <WebSocketUpgrade as FromRequest<'_, ()>>::from_request(&(), parts, body.body()).await;
+    let connection = body.finalize().await?;
+    match handshake {
+        Ok(handshake) => {
+            handshake
+                .on_upgrade(*session)
+                .write_to(connection, response_writer)
+                .await
+        }
+        // Not reached: `http` checked the same headers before admitting the client.
+        Err(rejection) => rejection.write_to(connection, response_writer).await,
+    }
 }
 
 impl WebSocketCallback for Session {
@@ -166,36 +188,41 @@ async fn serve<R: Read, W: Write<Error = R::Error>>(
     wake.reset();
     loop {
         send_due(client, out, &mut tx).await?;
-        let tick = select(Timer::after(POLL_PERIOD), wake.wait());
-        let Ok(received) = with_timeout(FRAME_READ, rx.next_frame(frame, tick)).await else {
-            return Ok("a client frame took over 2 s");
-        };
-        let action = match received? {
-            Either::Second(_) => continue,
-            Either::First(Ok(f)) => match f.opcode {
-                Opcode::Control(Control::Close) => {
-                    tx.close(None).await?;
-                    return Ok("by the client");
+        // Client frames are handled until the next poll is due (the timer or a wake-up): they never
+        // make the session poll, so a chatty client costs no snapshot copy or config read.
+        let next_poll = Instant::now() + POLL_PERIOD;
+        loop {
+            let tick = select(Timer::at(next_poll), wake.wait());
+            let Ok(received) = with_timeout(FRAME_READ, rx.next_frame(frame, tick)).await else {
+                return Ok("a client frame took over 2 s");
+            };
+            let action = match received? {
+                Either::Second(_) => break,
+                Either::First(Ok(f)) => match f.opcode {
+                    Opcode::Control(Control::Close) => {
+                        tx.close(None).await?;
+                        return Ok("by the client");
+                    }
+                    Opcode::Control(Control::Ping) => {
+                        tx.send_pong(frame.get(..f.length).unwrap_or_default())
+                            .await?;
+                        continue;
+                    }
+                    // Text, binary, continuation, pong: ignored (spec "Bounded clients").
+                    _ => ws::client_frame(f.length),
+                },
+                // Longer than the 125 B buffer: picoserve read the header only.
+                Either::First(Err(
+                    ReadFrameError::OutOfSpace | ReadFrameError::MessageIsTooLong(_),
+                )) => ClientAction::Close,
+                Either::First(Err(ReadFrameError::UnexpectedEof)) => {
+                    return Ok("connection closed by the client");
                 }
-                Opcode::Control(Control::Ping) => {
-                    tx.send_pong(frame.get(..f.length).unwrap_or_default())
-                        .await?;
-                    continue;
-                }
-                // Text, binary, continuation, pong: ignored (spec "Bounded clients").
-                _ => ws::client_frame(f.length),
-            },
-            // Longer than the 125 B buffer: picoserve read the header only.
-            Either::First(Err(
-                ReadFrameError::OutOfSpace | ReadFrameError::MessageIsTooLong(_),
-            )) => ClientAction::Close,
-            Either::First(Err(ReadFrameError::UnexpectedEof)) => {
-                return Ok("connection closed by the client");
+            };
+            if action == ClientAction::Close {
+                tx.close((CLOSE_TOO_BIG, "")).await?;
+                return Ok("client frame over 125 B (1009)");
             }
-        };
-        if action == ClientAction::Close {
-            tx.close((CLOSE_TOO_BIG, "")).await?;
-            return Ok("client frame over 125 B (1009)");
         }
     }
 }

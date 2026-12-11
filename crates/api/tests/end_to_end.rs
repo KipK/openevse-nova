@@ -52,7 +52,7 @@ use api::reset::{self, Progress, ResetFlow};
 use api::route::{dispatch, Call, Request};
 use api::session::{ABSOLUTE_TIMEOUT_S, IDLE_TIMEOUT_S};
 use api::state::{state_doc, Snapshot, StateContext, PUBLISH_PERIOD_MS};
-use api::ws::{Client, Hub, MAX_CLIENTS};
+use api::ws::{Client, Hub, Interface, MAX_CLIENTS};
 use config::clock::ClockStatus;
 use config::{Completion, ConfigManager, InstallerTicket, Op as FlashOp, RecordKey, Step};
 use evse_core::charger::{Accepted, ChargeStatus, Command, MIN_LIMIT_MA};
@@ -997,7 +997,7 @@ impl Unit {
         let Ok(Call::Events) = dispatch(&POLICY, &req) else {
             panic!("not the events route")
         };
-        match self.hub.admit() {
+        match self.hub.admit(Interface::Station) {
             Ok(client) => self.clients.push(Ws {
                 client,
                 last_event_seq: None,

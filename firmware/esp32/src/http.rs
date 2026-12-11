@@ -54,6 +54,8 @@
 
 use core::net::Ipv4Addr;
 
+use alloc::alloc::{Layout, alloc};
+use alloc::boxed::Box;
 use alloc::vec::Vec as HeapVec;
 use api::command::{command_of, render_outcome};
 use api::error::ApiError;
@@ -61,7 +63,7 @@ use api::guard::{HostPolicy, MAX_BODY, check_host_origin};
 use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
 use api::route::{Call, Request as ApiRequest, dispatch};
 use api::state::{StateContext, info_doc, state_doc};
-use api::ws::Hub;
+use api::ws::{self, Hub, Interface};
 use config::clock::ClockStatus;
 use embassy_net::{Stack, tcp::TcpSocket};
 use embassy_time::{Duration, Instant};
@@ -164,6 +166,12 @@ static SHARED: StaticCell<Shared> = StaticCell::new();
 static CONNS: [Conn; STA_HTTP_TASKS + AP_HTTP_TASKS] =
     [const { Conn::new() }; STA_HTTP_TASKS + AP_HTTP_TASKS];
 
+// Event-stream clients never hold every connection of the access point (task 5.8 safety review).
+const _: () = assert!(
+    ws::MAX_AP_CLIENTS < AP_HTTP_TASKS,
+    "one access point connection stays free for commands"
+);
+
 /// The router state of one connection task: the shared part and the task's own `Conn`, which is how
 /// a handler asks for the connection to be closed after its answer.
 #[derive(Clone, Copy)]
@@ -209,6 +217,32 @@ pub(crate) fn try_buffer(n: usize) -> Option<HeapVec<u8>> {
     buffer.try_reserve_exact(n).ok()?;
     buffer.resize(n, 0);
     Some(buffer)
+}
+
+/// `make(args)` in a heap block of its own, or `args` back when the block cannot be had or would
+/// leave less than `HEAP_FLOOR_BYTES` free. `Box::new` would end in the allocation error handler,
+/// which resets the unit (task 5.8 safety review); `make` runs only once the block is there, so a
+/// refusal gives the arguments back for an answer.
+pub(crate) fn try_box_with<T, F>(args: T, make: impl FnOnce(T) -> F) -> Result<Box<F>, T> {
+    let layout = Layout::new::<F>();
+    if layout.size() == 0 {
+        return Ok(Box::new(make(args)));
+    }
+    if crate::heap::free().saturating_sub(layout.size()) < HEAP_FLOOR_BYTES {
+        return Err(args);
+    }
+    // SAFETY: `layout` is not zero-sized, as `alloc` requires.
+    let block = unsafe { alloc(layout) }.cast::<F>();
+    if block.is_null() {
+        return Err(args);
+    }
+    let value = make(args);
+    // SAFETY: `block` is a live block of the global allocator with `F`'s layout: valid for one
+    // write of `F`, and the memory `Box::from_raw` owns and frees with that same layout.
+    unsafe {
+        block.write(value);
+        Ok(Box::from_raw(block))
+    }
 }
 
 /// One connection at a time, for ever. What `picoserve::Server::listen_and_serve` does, except that
@@ -360,7 +394,7 @@ impl PathRouterService for Api {
         _path_parameters: (),
         _path: Path<'_>,
         request: Request<'_, R>,
-        response_writer: W,
+        mut response_writer: W,
     ) -> Result<ResponseSent, W::Error> {
         let Request {
             parts,
@@ -432,7 +466,7 @@ impl PathRouterService for Api {
                         Ok(Call::Events)
                     );
                 if events {
-                    match events::admit(self.shared.hub) {
+                    match events::admit(self.shared.hub, self.interface()) {
                         // Upgraded below, once `request` is out of scope (a value in scope at two
                         // awaits is kept apart in the connection task's static future); the 503
                         // placeholder is never written.
@@ -462,11 +496,34 @@ impl PathRouterService for Api {
             (Err(e), _) => Err(self.refuse(host, origin, e, buf)),
         };
 
-        if let Some(session) = events_session {
-            // The session has its own buffer; the reply buffer is not held for its life.
-            drop(big);
-            return events::upgrade(session, parts, body_connection, response_writer).await;
-        }
+        let outcome = match events_session {
+            None => outcome,
+            Some(session) => {
+                let upgrade = events::Upgrade {
+                    session,
+                    parts,
+                    body: body_connection,
+                    response_writer,
+                };
+                match events::upgrade(upgrade) {
+                    Ok(stream) => {
+                        // The session has its own buffer; the reply buffer is not held for its life.
+                        drop(big);
+                        return stream.await;
+                    }
+                    // No memory for the session's state: 503 `busy`, and dropping the session
+                    // frees its slot.
+                    Err(back) => {
+                        events::Upgrade {
+                            body: body_connection,
+                            response_writer,
+                            ..
+                        } = back;
+                        Err(error_reply(ApiError::Busy, buf))
+                    }
+                }
+            }
+        };
         // Drains what is left of an over-long body (bounded by the read timeout) and cancels the
         // read timer before the write starts.
         let connection = body_connection.finalize().await?;
@@ -509,6 +566,19 @@ impl PathRouterService for Api {
 }
 
 impl Api {
+    /// The network this connection task serves: the access point's tasks follow the station's in
+    /// `CONNS`.
+    fn interface(&self) -> Interface {
+        let on_ap = CONNS
+            .get(STA_HTTP_TASKS..)
+            .is_some_and(|ap| ap.iter().any(|c| core::ptr::eq(c, self.conn)));
+        if on_ap {
+            Interface::AccessPoint
+        } else {
+            Interface::Station
+        }
+    }
+
     /// Run `f` with the guard's view of the device's names: the hostname and extra host names, the
     /// station's address while it has one, and the access point's own only while the access point
     /// is up (with a station-only radio 192.168.4.1 is some host on the LAN: task 5.1 review).

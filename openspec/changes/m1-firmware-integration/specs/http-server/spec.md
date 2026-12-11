@@ -7,11 +7,15 @@ Defines the HTTP and WebSocket server that carries the v1 API on the device: how
 ## ADDED Requirements
 
 ### Requirement: Commands always find a connection
-The server SHALL accept at least 4 concurrent HTTP connections on the station interface in addition to the at most 3 WebSocket clients, so that WebSocket sessions can never take the connections needed for commands.
+The server SHALL accept at least 4 concurrent HTTP connections on the station interface in addition to the at most 3 WebSocket clients, and SHALL keep at least 1 HTTP connection of the access point free of WebSocket clients, so that WebSocket sessions can never take the connections needed for commands.
 
 #### Scenario: Three WebSocket clients and a pause
 - **WHEN** 3 WebSocket clients are connected and 3 more HTTP clients hold idle connections
 - **THEN** a pause command from a fourth HTTP client is answered
+
+#### Scenario: WebSocket clients over the access point and a pause
+- **WHEN** a WebSocket client is connected through the access point and a second client asks for a WebSocket upgrade through it
+- **THEN** the second upgrade is refused with 503 `too_many_clients` before any upgrade, and a pause command sent through the access point is answered
 
 ### Requirement: Slow peers are cut off
 Every connection SHALL be closed when request headers and body are not received within 5 s, when an idle kept-alive connection sends no new request within 1 s, or when a response or WebSocket frame cannot be written within 2 s. Cutting a response off SHALL release everything the handler held, including a factory reset's erase order.
