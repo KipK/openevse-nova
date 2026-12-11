@@ -77,18 +77,45 @@ fn unit(largest: bool) -> Vec<u8> {
     map.flash().bytes().to_vec()
 }
 
-/// The `i`-th user write of a toggling client: Off and Normal in turn, a new permanent limit each
-/// time, and a temporary limit on every third (the largest user record).
-fn user_record(i: u32) -> Vec<u8> {
+/// The user writes of a run. `L2Wear` replays `tests/l2/test_flash_churn.py`
+/// `test_wear_of_user_writes_through_the_api`: Off at the previous limit, then Normal with a new
+/// limit of 6 to 31 A, no temporary limit. The others toggle Off and Normal with a new limit of 6
+/// to 79 A each write, and a temporary limit (the largest user record) never, on every third write
+/// or on every write. Smaller items fit more per page, so a garbage collection rescans more.
+#[derive(Clone, Copy, Debug)]
+enum Pattern {
+    L2Wear,
+    Never,
+    EveryThird,
+    Always,
+}
+
+const PATTERNS: [Pattern; 4] = [
+    Pattern::L2Wear,
+    Pattern::Never,
+    Pattern::EveryThird,
+    Pattern::Always,
+];
+
+/// The `i`-th user write of `pattern`.
+fn user_record(i: u32, pattern: Pattern) -> Vec<u8> {
     let set_at = BUILD_FLOOR_UNIX_S + u64::from(i);
+    let off = i.is_multiple_of(2);
+    let permanent_ma = match pattern {
+        // The unit starts at 16 A; write 2k is the Off (limit of write 2k - 1), 2k + 1 the Normal.
+        Pattern::L2Wear if i == 0 => 16_000,
+        Pattern::L2Wear => 6_000 + ((i - 1) / 2 * 1_000) % 26_000,
+        _ => 6_000 + (i * 1_000) % 74_000,
+    };
+    let temporary = match pattern {
+        Pattern::L2Wear | Pattern::Never => false,
+        Pattern::EveryThird => i.is_multiple_of(3),
+        Pattern::Always => true,
+    };
     let user = UserSettings {
-        mode: if i.is_multiple_of(2) {
-            Mode::Off
-        } else {
-            Mode::Normal
-        },
-        permanent_ma: 6_000 + (i * 1_000) % 74_000,
-        temporary: i.is_multiple_of(3).then_some(TemporarySetting {
+        mode: if off { Mode::Off } else { Mode::Normal },
+        permanent_ma,
+        temporary: temporary.then_some(TemporarySetting {
             limit_ma: 80_000,
             set_at_unix_s: set_at,
             until_unix_s: set_at + u64::from(TEMPORARY_MAX_S),
@@ -115,13 +142,13 @@ struct Run {
     worst_plain_reads: u32,
 }
 
-fn user_stores(largest: bool, writes: u32) -> Run {
+fn user_stores(largest: bool, pattern: Pattern, writes: u32) -> Run {
     let mut map = RecordMap::new(RamFlash::new(unit(largest)), 0..SIZE).expect("five sectors");
     block_on(map.load(|_, _| {})).expect("the unit loads");
     let mut run = Run::default();
     for i in 0..writes {
         let before = map.flash().stats();
-        block_on(map.store(RecordKey::User, &user_record(i))).expect("the store succeeds");
+        block_on(map.store(RecordKey::User, &user_record(i, pattern))).expect("the store succeeds");
         let after: FlashStats = map.flash().stats();
         let (w, e, r) = (
             after.writes - before.writes,
@@ -148,51 +175,103 @@ fn user_stores(largest: bool, writes: u32) -> Run {
     .expect("the unit loads");
     assert_eq!(
         user,
-        Some(user_record(writes - 1)),
+        Some(user_record(writes - 1, pattern)),
         "the last write reads back"
     );
     run
 }
 
-/// m1-config D6 wear, measured instead of estimated: 10,000 user writes (Off/Normal toggles with a
-/// new limit each time) cost at most 0.008 sector erases each, the garbage collection included,
-/// on the L2 fixture's unit and on a unit with every record at its largest. Each store erases at
-/// most one sector. The figures are printed for design D6 (`--nocapture`).
+/// m1-config D6 wear, measured instead of estimated: 10,000 user writes of every [`Pattern`] cost
+/// at most 0.010 sector erases each (0.0062 to 0.0099 measured; the most with a temporary limit on
+/// every write, the largest item), the garbage collection included, on the L2 fixture's unit and
+/// on a unit with every record at its largest. Each store erases at most one sector. The figures
+/// are printed for design D6 (`--nocapture`).
 #[test]
 fn scenario_wear_of_user_writes_is_measured() {
     const WRITES: u32 = 10_000;
     for largest in [false, true] {
-        let run = user_stores(largest, WRITES);
-        println!(
-            "largest={largest}: {WRITES} user writes, {} sector erases ({} collections), {:.4} per write",
-            run.erases,
-            run.collections,
-            f64::from(run.erases) / f64::from(WRITES)
-        );
-        assert!(run.erases * 1000 <= WRITES * 8, "{} erases", run.erases);
-        assert!(run.erases >= WRITES / 200, "no garbage collection measured");
-        assert_eq!(run.worst_erases_per_store, 1);
+        for pattern in PATTERNS {
+            let run = user_stores(largest, pattern, WRITES);
+            println!(
+                "largest={largest} pattern={pattern:?}: {WRITES} user writes, {} sector erases ({} collections), {:.4} per write",
+                run.erases,
+                run.collections,
+                f64::from(run.erases) / f64::from(WRITES)
+            );
+            assert!(run.erases * 1000 <= WRITES * 10, "{} erases", run.erases);
+            assert!(run.erases >= WRITES / 200, "no garbage collection measured");
+            assert_eq!(run.worst_erases_per_store, 1);
+        }
     }
 }
 
 /// Design D7 operations of one store: a plain user store is 3 write calls (5 when it opens the
-/// next page); one with a garbage
-/// collection is at most 18 write and erase calls (the erase plus the migrated items), each one
-/// `ParkedFlash` operation with its spacing and core-1 turn. The crate's uncached garbage
-/// collection reads the map item by item for every migrated item: tens of thousands of read
-/// calls, each a park of its own on the target. Bounds pinned so a change shows (`--nocapture`
-/// prints the figures).
+/// next page); one with a garbage collection is at most 18 write and erase calls (the erase plus
+/// the migrated items), each one `ParkedFlash` operation with its spacing and core-1 turn. The
+/// crate's uncached garbage collection reads the map item by item for every migrated item: up to
+/// 59,165 read calls (the `L2Wear` pattern, the same count as its L2 run), each a park of its own
+/// on the target (no read call is over the 1 KiB park piece). Bounds pinned just above the
+/// measured figures so a change shows (`--nocapture` prints them).
 #[test]
 fn worst_store_operation_counts() {
     for largest in [false, true] {
-        let run = user_stores(largest, 3_000);
-        println!(
-            "largest={largest}: plain store {} write calls, {} reads; worst store {} write/erase calls, {} reads",
-            run.worst_plain_ops, run.worst_plain_reads, run.worst_ops, run.worst_reads
-        );
-        assert!(run.worst_plain_ops <= 5, "{} calls", run.worst_plain_ops);
-        assert!(run.worst_ops <= 18, "{} calls", run.worst_ops);
-        assert!(run.worst_plain_reads <= 2_000, "{}", run.worst_plain_reads);
-        assert!(run.worst_reads <= 50_000, "{}", run.worst_reads);
+        for pattern in PATTERNS {
+            let run = user_stores(largest, pattern, 3_000);
+            println!(
+                "largest={largest} pattern={pattern:?}: plain store {} write calls, {} reads; worst store {} write/erase calls, {} reads",
+                run.worst_plain_ops, run.worst_plain_reads, run.worst_ops, run.worst_reads
+            );
+            assert!(run.worst_plain_ops <= 5, "{} calls", run.worst_plain_ops);
+            assert!(run.worst_ops <= 18, "{} calls", run.worst_ops);
+            assert!(run.worst_plain_reads <= 2_000, "{}", run.worst_plain_reads);
+            assert!(run.worst_reads <= 60_000, "{}", run.worst_reads);
+        }
     }
+}
+
+/// Sector erases and read calls of one installer store of `ma` on a loaded copy of `image`.
+fn installer_store(image: &[u8], ma: u32) -> (u32, u32) {
+    let installer = config::validate_installer_max(ma).expect("a valid maximum");
+    let bytes = encode(&Record::Installer(installer)).expect("encodes");
+    let mut map = RecordMap::new(RamFlash::new(image.to_vec()), 0..SIZE).expect("five sectors");
+    block_on(map.load(|_, _| {})).expect("the unit loads");
+    let before = map.flash().stats();
+    block_on(map.store(RecordKey::Installer, &bytes)).expect("the store succeeds");
+    let after = map.flash().stats();
+    (after.erases - before.erases, after.reads - before.reads)
+}
+
+/// `--aged-for-installer-ma` on the L2 chain's unit (`tests/l2/test_reset.py` `chain_unit`: the
+/// image of an Off behind a collecting installer store): the unit's records are unchanged, and
+/// the next installer store of that maximum collects garbage, where it does not on the fresh
+/// image. That store, an installer record migrating a map full of user items, is the most read
+/// calls measured in one store: 69,228, the same count as its L2 run
+/// (`test_off_behind_a_collecting_installer_store`); pinned just above.
+#[test]
+fn an_aged_image_makes_the_next_installer_store_collect() {
+    let spec = |aged| Spec {
+        system: Some({
+            let mut s = SystemSpec::new("myssid", "mypassword");
+            s.hostname = "nova-l2".into();
+            s.sntp_server = String::new();
+            s
+        }),
+        installer_max_ma: Some(16_000),
+        user_limit_ma: Some(16_000),
+        installer_pin: Some("123456".into()),
+        pin_salt: Some([7; 16]),
+        aged_for_installer_ma: aged,
+        ..Spec::default()
+    };
+    let fresh = build_image(&spec(None), SIZE).expect("a valid spec");
+    let aged = build_image(&spec(Some(20_000)), SIZE).expect("a valid spec");
+    assert_eq!(
+        nova_nvs::load_records(&aged),
+        nova_nvs::load_records(&fresh)
+    );
+    assert_eq!(installer_store(&fresh, 20_000).0, 0);
+    let (erases, reads) = installer_store(&aged, 20_000);
+    println!("collecting installer store: {erases} erase, {reads} reads");
+    assert_eq!(erases, 1);
+    assert!(reads <= 70_000, "{reads}");
 }

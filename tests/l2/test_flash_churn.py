@@ -24,6 +24,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
 from pathlib import Path
 
@@ -220,7 +221,8 @@ def test_scenario_flash_churn_with_command_traffic(layout):
     assert not traffic["unanswered"], traffic["unanswered"][:5]
     assert not [s for s in traffic["answers"] if s.startswith("5")], traffic["answers"]
     assert after["flash"]["churn_errors"] == 0, after["flash"]
-    assert figures["churn_erases"] >= CHURN_S, figures
+    # At least half the nominal rate: one erase per 20 ms is 50 a second of guest time.
+    assert figures["churn_erases"] >= figures["guest_s"] * 25, figures
     assert figures["info_other_erases"] == figures["churn_erases"], "the scratch sector counts as other"
     assert after["flash"]["ops"] >= figures["churn_erases"] and after["flash"]["ops_without_turn"] == 0, after["flash"]
     assert NO_TURN not in text
@@ -251,6 +253,42 @@ def test_scenario_back_to_back_writes(layout):
     assert "config: factory reset complete" in console
     assert len(done) >= 2 and figures["calls"] >= 2, figures
     assert NO_TURN not in console, "an operation went on without a control turn"
+
+
+# --- an Off behind another record's collecting store (m1-config D6, safety review of task 7.2) ------------------
+
+def test_off_behind_a_collecting_installer_store():
+    """m1-config D6 "Off stored within 1000 ms" with the Off queued behind another record's store that collects
+    garbage: the unit's map is aged (`nova-nvs --aged-for-installer-ma`) so that the next installer store of 20 A
+    erases a sector; an installer PUT starts that store and an Off is sent as soon as it begins. The Off cannot
+    preempt the store in flight (the `config` task only orders it ahead of queued jobs), so it waits for the whole
+    collection, and is still stored within 1000 ms of the control turn that read it."""
+    _needs("NOVA_L2_HTTP", "NOVA_L2_CONTROL")
+    with chain_unit(_image("dual"), _workdir("off-behind-gc"), nvs_args=("--aged-for-installer-ma", "20000")) as unit:
+        port, log = unit["port"], unit["emu_log"]
+        start = len(log.read_text(errors="replace"))
+        put: list[int] = []
+        request = threading.Thread(target=lambda: put.append(_call(
+            port, "PUT", "/api/v1/installer/limits", {"max_current_ma": 20000}, auth=unit["auth"])[0]))
+        request.start()
+        wait_until(lambda: "config: store Installer begins" in log.read_text(errors="replace")[start:],
+                   timeout_s=30, what="the installer store", step_s=0.02)
+        off = _call(port, "POST", "/api/v1/commands/mode", {"mode": "off"})[0]
+        request.join(timeout=60)
+        wait_until(lambda: USER_STORED.search(log.read_text(errors="replace")[start:]), timeout_s=30,
+                   what="the Off stored", step_s=0.2)
+        text = log.read_text(errors="replace")[start:]
+    installer = [s for s in stores(text) if s["key"] == "Installer"]
+    latencies = off_latencies(text)
+    figures = {"installer_store": installer[0] if installer else None, "off_latencies_ms": latencies}
+    _summary("off-behind-gc", figures)
+    assert put and 200 <= put[0] < 300 and off == 200, (put, off)
+    assert installer and installer[0]["ok"] and installer[0]["erases"] == 1, \
+        "the installer store did not collect garbage: the aged image missed"
+    assert len(latencies) == 1, latencies
+    applied_at, latency_ms = latencies[0]
+    assert applied_at < installer[0]["t1"], "the Off came after the installer store: nothing was measured"
+    assert latency_ms < 1000, figures
 
 
 # --- an Off during the image mark (task 6.3) --------------------------------------------------------------------
@@ -329,9 +367,8 @@ def test_wear_of_user_writes_through_the_api():
     floor of 10 s sets the pace; no temporary limit: this unit has no wall clock, so the API refuses one): the
     `nvs` sector erases per write, garbage collection included, from `/api/v1/info` and the per-store lines; the
     worst store with garbage collection (calls, reads, guest duration) and the worst Off latency (D6 "Off stored
-    within 1000 ms"). L1
-    `tools/nova-nvs/tests/wear.rs` predicts 0.0075 erases per write in the steady state (one collection every 128
-    to 130 writes on this unit) and at most 18 calls per store."""
+    within 1000 ms", asserted). L1 `tools/nova-nvs/tests/wear.rs` replays this sequence (pattern `L2Wear`): 0.0062
+    erases per write in the steady state, at most 18 calls and 59,165 reads per store."""
     _needs("NOVA_L2_HTTP", "NOVA_L2_WEAR")
     image = _image("dual")
     workdir = _workdir("wear")
@@ -384,6 +421,8 @@ def test_wear_of_user_writes_through_the_api():
     _summary("wear", figures)
     assert all(s["ok"] for s in user)
     assert erases == sum(s["erases"] for s in user), "an erase outside the user stores"
+    # m1-config D6: an Off is stored within 1000 ms, its own garbage collection included.
+    assert figures["off_latency_ms_worst"] is not None and figures["off_latency_ms_worst"] < 1000, figures
     assert collected, "no garbage collection in the run"
     assert erases * 1000 <= writes * 8, figures
     assert figures["worst_calls"] <= 18, figures

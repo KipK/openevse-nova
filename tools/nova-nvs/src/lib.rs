@@ -21,7 +21,7 @@ use std::{format, vec};
 
 use config::{
     encode, validate_ap_psk, validate_installer_max, validate_system, validate_user, Credentials,
-    Provisioning, Record, Secret, SystemInput, DEFAULT_NOMINAL_VOLTAGE_MV,
+    Provisioning, Record, RecordKey, Secret, SystemInput, DEFAULT_NOMINAL_VOLTAGE_MV,
 };
 use evse_core::charger::{Mode, UserSettings};
 use nvs_map::{RamFlash, RecordMap, FLASH_SECTOR};
@@ -66,7 +66,15 @@ pub struct Spec {
     pub installer_pin: Option<String>,
     /// Salt of the credentials record. `None`: 16 bytes of the host's `/dev/urandom`.
     pub pin_salt: Option<[u8; 16]>,
+    /// Store the user record again until the next store of an installer record of this maximum
+    /// collects garbage (erases a sector): the L2 image of an Off queued behind a collecting
+    /// store (`m1-firmware-integration` task 7.2).
+    pub aged_for_installer_ma: Option<u32>,
 }
+
+/// Most user stores [`Spec::aged_for_installer_ma`] tries (a 5-sector map collects every 150
+/// or so).
+const AGE_STORES_MAX: u32 = 5_000;
 
 /// `RamFlash` never pends, so one poll finishes any map call.
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -88,15 +96,55 @@ pub fn build_image(spec: &Spec, size: u32) -> Result<Vec<u8>, String> {
         ));
     }
     let mut flash = RamFlash::new(vec![0xFF; size as usize]);
+    let mut user = None;
     {
         let mut map = RecordMap::new(&mut flash, 0..size).map_err(|e| format!("map: {e:?}"))?;
         for record in records(spec)? {
             let key = record.key();
             let bytes = encode(&record).map_err(|e| format!("{key:?} record: {e:?}"))?;
             block_on(map.store(key, &bytes)).map_err(|e| format!("storing {key:?}: {e:?}"))?;
+            if key == RecordKey::User {
+                user = Some(bytes);
+            }
+        }
+    }
+    if let Some(ma) = spec.aged_for_installer_ma {
+        let installer = validate_installer_max(ma).map_err(|e| format!("installer: {e:?}"))?;
+        let installer =
+            encode(&Record::Installer(installer)).map_err(|e| format!("installer: {e:?}"))?;
+        let user = user.ok_or("aging needs a user record")?;
+        let mut stores = 0;
+        while !store_collects(flash.bytes(), RecordKey::Installer, &installer)? {
+            stores += 1;
+            if stores > AGE_STORES_MAX {
+                return Err(format!(
+                    "no collecting installer store after {AGE_STORES_MAX} user stores"
+                ));
+            }
+            store_loaded(&mut flash, RecordKey::User, &user)?;
         }
     }
     Ok(flash.into_inner())
+}
+
+/// Stores `bytes` under `key` on a loaded map over `flash` (the firmware's order: load, then
+/// store); returns the sector erases of the store.
+fn store_loaded(
+    flash: &mut RamFlash<Vec<u8>>,
+    key: RecordKey,
+    bytes: &[u8],
+) -> Result<u32, String> {
+    let size = u32::try_from(flash.bytes().len()).map_err(|_| "image too large")?;
+    let before = flash.stats().erases;
+    let mut map = RecordMap::new(&mut *flash, 0..size).map_err(|e| format!("map: {e:?}"))?;
+    block_on(map.load(|_, _| {})).map_err(|e| format!("map does not load: {e:?}"))?;
+    block_on(map.store(key, bytes)).map_err(|e| format!("storing {key:?}: {e:?}"))?;
+    Ok(flash.stats().erases - before)
+}
+
+/// Whether storing `bytes` under `key` on a copy of `image` erases a sector.
+fn store_collects(image: &[u8], key: RecordKey, bytes: &[u8]) -> Result<bool, String> {
+    Ok(store_loaded(&mut RamFlash::new(image.to_vec()), key, bytes)? > 0)
 }
 
 fn records(spec: &Spec) -> Result<Vec<Record>, String> {

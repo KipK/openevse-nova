@@ -15,6 +15,8 @@ options:
                               empty disables SNTP (default pool.ntp.org)
   --installer-max-ma N        installer record (commissions the unit)
   --user-off | --user-limit-ma N   user record (mode Off / permanent limit)
+  --aged-for-installer-ma N   store the user record again until the next store of an
+                              installer maximum of N mA collects garbage (L2 tests)
   --secrets FILE|-            lines key=value, keys: ap_psk, wifi_psk, installer_pin
                               (`-` reads stdin; nothing secret is accepted on the command line);
                               with inspect: ap_psk only, compared with the stored one
@@ -81,6 +83,7 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             "--installer-max-ma" => spec.installer_max_ma = Some(number(&value()?)?),
             "--user-limit-ma" => spec.user_limit_ma = Some(number(&value()?)?),
             "--user-off" => spec.user_off = true,
+            "--aged-for-installer-ma" => spec.aged_for_installer_ma = Some(number(&value()?)?),
             other => return Err(format!("unknown argument {other:?}\n{USAGE}")),
         }
     }

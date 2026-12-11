@@ -71,10 +71,11 @@ def _sim(port: int, method: str, path: str) -> str:
 
 
 @contextlib.contextmanager
-def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s"):
+def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s", nvs_args: tuple[str, ...] = ()):
     """A commissioned, claimed, mode Normal unit on the full chain with a vehicle plugged in and asking for charge,
     and one installer session (`auth`). Also used by test_supervision.py (task 6.1), test_isolation.py (task 7.3) and
-    test_flash_churn.py (task 7.2); the last two lengthen `emu_timeout`: esp-emu exits when it runs out."""
+    test_flash_churn.py (task 7.2); the last two lengthen `emu_timeout`: esp-emu exits when it runs out.
+    `nvs_args` are extra `nova-nvs provision` arguments (task 7.2)."""
     # The chip first: on esp32 the chain cannot run at all, and the forced-single image is built for esp32s3 only,
     # so a strict esp32 run must skip here rather than fail on that missing image.
     chip = os.environ.get("NOVA_L2_CHIP") or ("esp32s3" if "esp32s3" in image.name else "esp32")
@@ -90,7 +91,8 @@ def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s"):
     shutil.rmtree(workdir, ignore_errors=True)
     workdir.mkdir(parents=True)
     nvs = nova_nvs_image(workdir, "commissioned", ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", "",
-                                                   "--installer-max-ma", "16000", "--user-limit-ma", "16000"])
+                                                   "--installer-max-ma", "16000", "--user-limit-ma", "16000",
+                                                   *nvs_args])
     flash = copy_with_nvs(image, workdir, "commissioned", nvs)
 
     sim_port, sim_http, uart_port, relay_ctl, emu_ctl, http_port = (_free_port() for _ in range(6))

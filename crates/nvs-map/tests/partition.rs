@@ -301,3 +301,46 @@ proptest! {
         }
     }
 }
+
+/// One well-formed entry: data or app, a subtype `FlashRegions` reads (or another), a
+/// sector-aligned offset and size inside 4 MiB.
+fn any_entry() -> impl Strategy<Value = [u8; 32]> {
+    (
+        prop_oneof![Just(0x00u8), Just(0x01), any::<u8>()],
+        prop_oneof![Just(0x00u8), Just(0x02), Just(0x10), any::<u8>()],
+        0u32..0x400,
+        1u32..0x40,
+    )
+        .prop_map(|(kind, subtype, sector, sectors)| {
+            entry(kind, subtype, sector * 0x1000, sectors * 0x1000)
+        })
+}
+
+proptest! {
+    // Structured tables (random bytes almost never form an entry): random entries around one
+    // usable `nvs` entry. Whenever `find_nvs` finds the partition, its first and last bytes count
+    // as `nvs`; the start of every app entry is inside the app span (or a data partition), never
+    // `other`.
+    #[test]
+    fn structured_tables_agree_with_find_nvs(
+        before in proptest::collection::vec(any_entry(), 0..4),
+        after in proptest::collection::vec(any_entry(), 0..4),
+        nvs_sector in 0u32..0x400,
+        nvs_sectors in 3u32..0x10,
+    ) {
+        let nvs = entry(0x01, 0x02, nvs_sector * 0x1000, nvs_sectors * 0x1000);
+        let entries: Vec<[u8; 32]> = before.iter().chain([&nvs]).chain(&after).copied().collect();
+        let t = table(&entries);
+        let r = FlashRegions::from_table(&t);
+        if let Ok(found) = find_nvs(&t) {
+            prop_assert_eq!(r.kind(found.offset), PartitionKind::Nvs);
+            prop_assert_eq!(r.kind(found.offset + found.size - 1), PartitionKind::Nvs);
+        }
+        for e in &entries {
+            let offset = u32::from_le_bytes([e[4], e[5], e[6], e[7]]);
+            if e[2] == 0x00 {
+                prop_assert_ne!(r.kind(offset), PartitionKind::Other);
+            }
+        }
+    }
+}
