@@ -20,6 +20,7 @@ reading or resets its connection instead), the real controller and the classic E
 NOVA_L2_HTTP=1 and NOVA_L2_CONTROL=1 (ci-run.sh sets both for `nova` images), esp32s3 only. Logs in
 `artifacts/reset/`.
 """
+import contextlib
 import json
 import os
 import re
@@ -68,13 +69,12 @@ def _sim(port: int, method: str, path: str) -> str:
         return r.read().decode()
 
 
-@pytest.fixture
-def unit(request):
+@contextlib.contextmanager
+def chain_unit(image: Path, workdir: Path):
     """A commissioned, claimed, mode Normal unit on the full chain with a vehicle plugged in and asking for charge,
-    and one installer session (`auth`)."""
-    image = Path(os.environ.get("NOVA_L2_IMAGE", ""))
+    and one installer session (`auth`). Also used by test_supervision.py (task 6.1)."""
     if not image.is_file():
-        _missing(f"firmware image not found: {image} (set NOVA_L2_IMAGE)")
+        _missing(f"firmware image not found: {image}")
     for tool in ("esp-emu", "docker", "cargo"):
         if shutil.which(tool) is None:
             _missing(f"{tool} not on PATH")
@@ -83,8 +83,6 @@ def unit(request):
         pytest.skip("esp32 emu image: esp-emu never returns from WifiController::new, no network task runs")
     if not AUGMENT:
         _missing("the button presses and the heartbeat need the relay's --augment (NOVA_L2_AUGMENT=1)")
-    workdir = Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts")) / "reset" / \
-        request.node.name.removeprefix("test_scenario_")
     shutil.rmtree(workdir, ignore_errors=True)
     workdir.mkdir(parents=True)
     nvs = nova_nvs_image(workdir, "commissioned", ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", "",
@@ -126,6 +124,15 @@ def unit(request):
         for p in reversed(procs):
             _stop(p)
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+
+
+@pytest.fixture
+def unit(request):
+    """`chain_unit` on the `test` image, one per test (a reset is destructive)."""
+    workdir = Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts")) / "reset" / \
+        request.node.name.removeprefix("test_scenario_")
+    with chain_unit(Path(os.environ.get("NOVA_L2_IMAGE", "")), workdir) as unit:
+        yield unit
 
 
 def wait_sim_api(port: int) -> bool:
@@ -323,4 +330,114 @@ def test_scenario_reset_client_resets_before_the_202(unit):
     proven = _offset_of(console, "reset: pause proven")
     ordered = _offset_of(console, "reset: answer written or abandoned, erase ordered", proven)
     _offset_of(console, "config: factory reset complete", ordered)
+    _assert_fresh(unit, relay_from)
+
+
+# --- restart scenarios (task 6.2, design D5 "Restart", spec `firmware-runtime` "Restart does not lose a stored Off") --
+
+MODE = "/api/v1/commands/mode"
+_SETTLED = re.compile(r"(\d+) +INFO +\S+: restart: configuration settled after (\d+) ms "
+                      r"\(waited for observation (\w+), store (\w+), user write (\w+)\), restarting")
+
+
+def _post(unit, path: str, body: bytes, *, auth: bool = False, expect: int = 200):
+    headers = {**JSON, **unit["auth"]} if auth else JSON
+    status, _, doc = http_request(unit["port"], "POST", path, headers=headers, body=body, timeout=40)
+    assert status == expect, (path, status, doc)
+    return doc
+
+
+def _settled(console: str) -> dict:
+    """The restart's `settled` line: when, after how long, and what it waited for. A restart that gave up at the
+    2000 ms bound logs `not settled` instead, which fails here."""
+    assert "restart: configuration not settled" not in console, "the restart gave up at the 2000 ms bound"
+    m = _SETTLED.search(console)
+    assert m, "no `restart: configuration settled` line before the restart"
+    waited = {"at_ms": int(m.group(1)), "after_ms": int(m.group(2)), "observation": m.group(3) == "true",
+              "store": m.group(4) == "true", "user_write": m.group(5) == "true"}
+    print(f"restart: {waited}")
+    return waited
+
+
+def _restart_and_wait(unit) -> str:
+    """Restart through the installer route; the console from the request to the restarted unit's link up."""
+    banners = _log(unit).count(BANNER)
+    console_from = len(_log(unit))
+    assert _post(unit, RESTART, b"{}", auth=True, expect=202) == {}
+    _wait_reboot(unit, banners)
+    wait_until(lambda: "Link(Up)" in _log(unit)[console_from:].rsplit(BANNER, 1)[-1], timeout_s=60,
+               what="the link up after the restart", step_s=0.5)
+    return _log(unit)[console_from:]
+
+
+def _assert_restarted_off(unit, console: str) -> None:
+    """The restarted unit booted mode Off from a whole user record (loaded, nothing unreadable), commissioned as
+    before, and serves mode Off."""
+    boot = console[console.rfind(BANNER):]
+    assert re.search(r"config: commissioned=true installer_max_ma=16000 pin=\w+ mode=Off storage=writable", boot), \
+        boot[:2000]
+    assert "config: User Loaded" in boot, boot[:2000]
+    assert "Unreadable" not in boot, boot[:2000]
+    state = wait_until(lambda: _state(unit["port"]), timeout_s=60, what="the state after the restart")
+    assert state["mode"] == "off", state
+
+
+def _off(unit) -> None:
+    _post(unit, MODE, b'{"mode": "off"}')
+
+
+def test_scenario_restart_right_after_mode_off(unit):
+    """Mode Off, then an installer restart 100 ms later, flash writes succeeding: the restart waits until the
+    `config` task saw the Off and stored it, and the unit restarts in mode Off."""
+    _off(unit)
+    time.sleep(0.1)
+    console = _restart_and_wait(unit)
+    _settled(console)
+    _assert_restarted_off(unit, console)
+
+
+def test_scenario_restart_with_a_slow_configuration_task(unit):
+    """The `config-delay` hook holds each of the `config` task's observations 500 ms; mode Off, then an installer
+    restart as soon as the Off is answered: the restart waits for the late observation (its `settled` line says so)
+    and the store, and the unit restarts in mode Off."""
+    _post(unit, "/debug/config-delay", b'{"ms": 500}')
+    _off(unit)
+    console = _restart_and_wait(unit)
+    waited = _settled(console)
+    assert waited["observation"], "the delayed observation was not in the restart's way: nothing tested"
+    _assert_restarted_off(unit, console)
+
+
+def test_scenario_installer_restart_during_a_settings_write(unit):
+    """The `flash-churn` hook erases a scratch sector every 20 ms through the one flash owner; mode Off, then an
+    installer restart as soon as the Off is answered, while the user record is due or being written: the restart
+    lands only once the write completed (the `settled` line says what was in its way) and the record reads back
+    whole after the restart, mode Off."""
+    _post(unit, "/debug/flash-churn", b'{"period_ms": 20}')
+    time.sleep(0.5)
+    _off(unit)
+    console = _restart_and_wait(unit)
+    waited = _settled(console)
+    assert waited["store"] or waited["user_write"], "no settings write in the restart's way: nothing tested"
+    assert _offset_of(console, "config: UserStored") < console.find(BANNER), "the restart came before the store"
+    assert "hooks: flash churn" in _log(unit), "the flash churn did not run"
+    _assert_restarted_off(unit, console)
+
+
+def test_scenario_restart_after_a_completed_factory_reset(unit):
+    """A factory reset completes its erase with flash writes succeeding: the restart it requests lands as soon as
+    the `config` task saw the state as of the request, well under the 2000 ms bound (guest time from the reset's
+    completion to the restart's `settled` line)."""
+    relay_from = len(unit["relay_log"].read_text(errors="replace"))
+    banners = _log(unit).count(BANNER)
+    console_from = len(_log(unit))
+    _post(unit, RESET, CONFIRMED, auth=True, expect=202)
+    _wait_reboot(unit, banners)
+    console = _log(unit)[console_from:]
+    complete = re.search(r"(\d+) +INFO +\S+: config: factory reset complete, restart requested", console)
+    assert complete, console[-3000:]
+    waited = _settled(console)
+    elapsed = waited["at_ms"] - int(complete.group(1))
+    print(f"factory reset complete to restart settled: {elapsed} ms of guest time, wait {waited['after_ms']} ms")
+    assert 0 <= elapsed < 1000 and waited["after_ms"] < 1000, (elapsed, waited)
     _assert_fresh(unit, relay_from)

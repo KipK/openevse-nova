@@ -1,7 +1,7 @@
 //! The restart service (change `m1-firmware-integration`, design D5 "Restart"; task 2.4 for the
 //! request after a completed factory reset; task 5.7 for the `reset::restart` token, requested
-//! once its 202 is written (`reset_path.rs`), and for the hold below; the panic path and the other
-//! L2 scenarios are task 6.2).
+//! once its 202 is written (`reset_path.rs`), and for the hold below; task 6.2 for the L2
+//! scenarios, whose oracle is the `settled` line saying what the restart waited for).
 //!
 //! On a request it notes `t_req`, asks core 1 for a publish now (`PUBLISH_REQ`, `CORE1_WAKE`),
 //! then waits, at most [`RESTART_WAIT_MS`] in total, until (1) the `config` task has taken a
@@ -74,11 +74,27 @@ fn reset_holds() -> bool {
     restart_waits_for_reset(latch, complete, stalled)
 }
 
-/// The three conditions of the module doc (the factory reset hold is checked before them).
-fn settled(t_req_ms: u64) -> bool {
-    observed_since(t_req_ms)
-        && !OP_IN_FLIGHT.load(Ordering::Acquire)
-        && !with_config(|c| c.user_write_due(now_ms())).unwrap_or(false)
+/// What the restart waited for, among the three conditions of the module doc; logged when it
+/// restarts (the L2 oracle of the scenarios that need a store or a write in its way, task 6.2).
+#[derive(Clone, Copy, Default)]
+struct Waited {
+    observation: bool,
+    store: bool,
+    user_write: bool,
+}
+
+impl Waited {
+    /// Checks the three conditions (the factory reset hold is checked before them), notes those
+    /// that held the restart, and says whether they are all met.
+    fn settled(&mut self, t_req_ms: u64) -> bool {
+        let observation = !observed_since(t_req_ms);
+        let store = OP_IN_FLIGHT.load(Ordering::Acquire);
+        let user_write = with_config(|c| c.user_write_due(now_ms())).unwrap_or(false);
+        self.observation |= observation;
+        self.store |= store;
+        self.user_write |= user_write;
+        !(observation || store || user_write)
+    }
 }
 
 /// Waits until no factory reset holds the restart and the configuration settled, or the bound
@@ -86,6 +102,7 @@ fn settled(t_req_ms: u64) -> bool {
 async fn wait_for_settings(t_req: u64) {
     let mut give_up = t_req.saturating_add(RESTART_WAIT_MS);
     let mut held = false;
+    let mut waited = Waited::default();
     loop {
         let now = now_ms();
         if reset_holds() {
@@ -97,10 +114,13 @@ async fn wait_for_settings(t_req: u64) {
             Timer::after(POLL).await;
             continue;
         }
-        if settled(t_req) {
+        if waited.settled(t_req) {
             info!(
-                "restart: configuration settled after {} ms, restarting",
-                now.saturating_sub(t_req)
+                "restart: configuration settled after {} ms (waited for observation {}, store {}, user write {}), restarting",
+                now.saturating_sub(t_req),
+                waited.observation,
+                waited.store,
+                waited.user_write
             );
             return;
         }

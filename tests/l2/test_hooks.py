@@ -284,7 +284,10 @@ def test_scenario_config_delay_slows_the_snapshot_observation(unit):
 def test_scenario_stall_blocks_the_control_turn_and_core_0_keeps_serving(unit):
     """A 3000 ms stall: the turn counter stands still for its whole length while core 0 answers `/debug/stats` and
     `/api/v1/info` (it is the HTTP task that reads the counter), the snapshot served during it is older than 2 s
-    (recorded in `snapshot_age_worst_ms`), and the turns resume after. Same in both core layouts."""
+    (recorded in `snapshot_age_worst_ms`), and the turns resume after. Same in both core layouts. The 8000 ms stall
+    (the longest the route takes) does not restart the unit (task 6.1, design D9): the watchdog is fed throughout,
+    no supervisor line, no new boot, and the guest's uptime goes on."""
+    console_from = len(_log(unit))
     ok(unit, "/debug/stats-reset")
     base = stats(unit)
     ok(unit, "/debug/stall", {"ms": 3000})
@@ -308,6 +311,11 @@ def test_scenario_stall_blocks_the_control_turn_and_core_0_keeps_serving(unit):
     assert stats(unit)["snapshot_age_worst_ms"] >= 2000, "no stale snapshot was served during the stall"
     turns = stats(unit)["control"]["turns"]
     wait_until(lambda: stats(unit)["control"]["turns"] > turns, timeout_s=120, what="the control turn after the stall")
+    settle(unit, guest_ms=8000)  # past the time a watchdog reset would have come (10 s + 5 s from the stall)
+    console = _log(unit)[console_from:]
+    assert console.count("control: stall over") == 2, "a stall did not end"
+    assert "watchdog: no control turn" not in console and BANNER not in console, "a stall restarted the unit"
+    assert stats(unit)["uptime_ms"] >= base["uptime_ms"] + 15_000
 
 
 def _count(emu: Emu, text: str) -> int:
@@ -357,9 +365,48 @@ def test_scenario_injected_deadline_that_follows_the_clock_hits_the_zero_wait_ca
     assert settle(unit, guest_ms=1500)["control"]["zero_wait_caps"] == settled["control"]["zero_wait_caps"]
 
 
-def test_scenario_hang_stops_the_control_turn_for_good(unit):
-    """`hang`: the control turn never runs again (the turn counter stops for good) while core 0 goes on answering.
-    Last test of the module: the unit is not usable for the control turn afterwards."""
+BANNER = "nova-esp32 "
+_HANG = re.compile(r"(\d+) +WARN +\S+: control: test hook, hanging")
+_UNFED = re.compile(r"(\d+) +WARN +\S+: watchdog: no control turn for (\d+) ms, not fed for (\d+) ms")
+_RESET_CAUSE = re.compile(r"reset cause: (\d+) ")  # 3 software (restart, panic), 7 TIMG0 watchdog
+WATCHDOG_TIMEOUT_MS = 5000
+
+
+def assert_watchdog_restart(text: str) -> dict:
+    """Task 6.1 (design D9, spec "Control core hangs"): in `text` (the console from before a `/debug/hang`), the
+    supervisor stopped feeding the TIMG0 watchdog once the control turn had made no progress for 10 s, the watchdog
+    reset the unit 5 s after the last feed (no software reset: the next boot logs the watchdog as its reset cause),
+    and the reset came within 15 s of the hang. All guest time: the supervisor's lines say how long the watchdog has
+    gone unfed, so the reset's time is the last line's time minus that, plus the timeout. Returns the figures."""
+    hang = _HANG.search(text)
+    assert hang, "no hang line"
+    hang_ms = int(hang.group(1))
+    reboot = text.find(BANNER, hang.end())
+    assert reboot > 0, "no restart after the hang"
+    lines = [(int(m.group(1)), int(m.group(2)), int(m.group(3))) for m in _UNFED.finditer(text, hang.end(), reboot)]
+    assert lines, "the supervisor never stopped feeding the watchdog"
+    first_ms, first_stalled, _ = lines[0]
+    last_ms, _, last_unfed = lines[-1]
+    reset_ms = last_ms - last_unfed + WATCHDOG_TIMEOUT_MS
+    figures = {"hang_ms": hang_ms, "unfed_lines": len(lines), "feed_stopped_after_ms": first_ms - hang_ms,
+               "last_unfed_ms": last_unfed, "reset_after_ms": reset_ms - hang_ms}
+    print(f"watchdog restart: {figures}")
+    assert 10_000 <= first_stalled <= 11_000 and first_ms - hang_ms <= 11_000, lines
+    # The reset came between the last line and the next tick (about 1 s later): the timeout is 5 s, not more.
+    assert WATCHDOG_TIMEOUT_MS - 1200 <= last_unfed < WATCHDOG_TIMEOUT_MS, lines
+    assert reset_ms - hang_ms <= 15_000, figures
+    cause = _RESET_CAUSE.search(text, reboot)
+    assert cause and cause.group(1) == "7", f"reset cause after the hang: {cause and cause.group(1)}"
+    return figures
+
+
+def test_scenario_control_core_hangs(unit):
+    """`hang`: the control turn never runs again (the turn counter stops) while core 0 goes on answering, then the
+    TIMG0 watchdog restarts the unit within 15 s of the hang (`assert_watchdog_restart`, task 6.1) and it serves
+    again. Same in both core layouts: the hang is an await, so in the single layout it does not starve core 0
+    either, and the 10 s rule applies there too (a spinning control thread would starve the feed: 5 s, L3).
+    Last test of the module that uses the station unit."""
+    console_from = len(_log(unit))
     ok(unit, "/debug/hang")
     wait_until(lambda: stats(unit)["hooks"]["hang"], timeout_s=20, what="the hang to be requested")
     settle(unit, guest_ms=1500)  # let the turn in progress end
@@ -367,23 +414,33 @@ def test_scenario_hang_stops_the_control_turn_for_good(unit):
     last = settle(unit, guest_ms=4000)
     assert last["control"]["turns"] == first["control"]["turns"], (first["control"], last["control"])
     assert _info(unit.port) == 200
+    wait_until(lambda: BANNER in _log(unit)[console_from:], timeout_s=120, what="the watchdog restart")
+    wait_until(lambda: _info(unit.port) == 200, timeout_s=120, what="HTTP after the restart")
+    assert_watchdog_restart(_log(unit)[console_from:])
 
 
 # --- panic -----------------------------------------------------------------------------------------------------
 
-def test_scenario_panic_hook_resets_the_unit(chip, workdir):
-    """A panic in the HTTP task and one on the control turn each reset the unit (`custom_halt`): the boot banner
-    appears again and the HTTP server answers again. Dual layout only (the reset path is the same code)."""
+def test_scenario_panic(chip, workdir):
+    """Spec "Panic" (task 6.2): a panic in the HTTP task and one on the control turn each reset the unit
+    (`custom_halt` → `software_reset`), without a power cycle: the boot banner appears again, the next boot logs a
+    software reset as its cause (not the watchdog), and the HTTP server answers again. Dual layout only (the reset
+    path is the same code)."""
     emu = _boot_station(chip, _image("NOVA_L2_IMAGE", "the test image"), workdir, "panic")
     try:
         for where in (None, {"on": "control"}):
-            banners = _count(emu, "nova-esp32 ")
+            banners = _count(emu, BANNER)
+            console_from = len(_log(emu))
             try:
                 call(emu, "POST", "/debug/panic", where, timeout=10)
             except (OSError, http.client.HTTPException):
                 pass  # the panic in the HTTP task takes the answer with it
-            wait_until(lambda: _count(emu, "nova-esp32 ") > banners, timeout_s=120, what="the unit to reboot")
+            wait_until(lambda: _count(emu, BANNER) > banners, timeout_s=120, what="the unit to reboot")
             wait_until(lambda: _info(emu.port) == 200, timeout_s=120, what="HTTP after the reboot")
+            console = _log(emu)[console_from:]
+            cause = _RESET_CAUSE.search(console, console.find(BANNER))
+            assert cause and cause.group(1) == "3", (where, cause and cause.group(1))
+            assert "watchdog: no control turn" not in console, where
     finally:
         emu.stop()
 

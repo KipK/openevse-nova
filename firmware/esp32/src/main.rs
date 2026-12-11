@@ -41,6 +41,7 @@ mod shared;
 mod sntp;
 mod stack;
 mod storage;
+mod watchdog;
 mod wifi;
 
 use alloc::boxed::Box;
@@ -173,6 +174,7 @@ async fn main(spawner: Spawner) -> ! {
     }
 
     info!("nova-esp32 {} built {}", NOVA_VERSION, BUILD_UNIX_S);
+    watchdog::log_reset_cause();
     heap::log("start");
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
@@ -307,8 +309,7 @@ async fn main(spawner: Spawner) -> ! {
     }
     heap::log("all-spawned");
 
-    // Everything runs in tasks; park the main task.
-    loop {
-        embassy_time::Timer::after(embassy_time::Duration::from_secs(3600)).await;
-    }
+    // Everything else runs in tasks; the main task feeds the watchdog (design D9), from the timer
+    // group esp-rtos already took timer 0 of.
+    watchdog::supervise(timg0.wdt).await
 }

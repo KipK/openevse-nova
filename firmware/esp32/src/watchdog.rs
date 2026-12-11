@@ -1,0 +1,75 @@
+//! Hardware watchdog (change `m1-firmware-integration`, design D9, task 6.1).
+//!
+//! TIMG0's main watchdog (not TIMG1's: esp-hal 1.3.0 takes that one for its WDT-3.15 cache
+//! live-lock workaround, D9), taken from the `TimerGroup` that `main` builds for esp-rtos: a second
+//! `TimerGroup::new` would reset the group, timer 0 of esp-rtos included. Stage 0 = system reset,
+//! 5 s. It is fed by the main task on core 0, once a second, only while the control turn made
+//! progress (`CORE1_ALIVE`) within the last 10 s (`api::supervision`):
+//! - core 0 hung (its executor blocked): no feed, a reset within 5 s;
+//! - control turn hung (core 1, or the control thread of the single layout, D16): the feed stops
+//!   10 s after its last turn at the latest, a reset within 15 s;
+//! - a stall of at most 8 s (flash operation, PIN step, test hook) is fed throughout.
+//!
+//! Armed by `main` once every task is spawned, so the steps before (the storage boot, the radio
+//! start) are not covered: they are bounded, or L3. Cancellation: none, the loop never ends.
+//! Reboot: the watchdog is disabled by `esp_hal::init` and armed again here; the reset cause of the
+//! last reset is logged at boot.
+
+use core::sync::atomic::Ordering;
+
+use api::supervision::ControlProgress;
+use embassy_time::{Duration, Instant, Timer};
+use esp_hal::peripherals::TIMG0;
+use esp_hal::timer::timg::{MwdtStage, MwdtStageAction, Wdt};
+use log::{info, warn};
+
+use crate::shared::CORE1_ALIVE;
+
+const TIMEOUT_MS: u64 = 5000;
+const FEED_PERIOD: Duration = Duration::from_secs(1);
+
+fn now_ms() -> u64 {
+    Instant::now().as_millis()
+}
+
+/// The cause of the last reset, at boot, as the chip's code (the same on esp32 and esp32s3 for the
+/// three named here). A panic and a requested restart both end in `software_reset()`, so they log
+/// the same software cause (D9). A number, not the enum's `Debug`: its table of names is
+/// relocated data, 152 B of `.data` on the classic chip, taken from the core-0 stack (D14).
+pub fn log_reset_cause() {
+    let code = esp_hal::system::reset_reason().map_or(0, |r| r as u8);
+    info!(
+        "reset cause: {} (1 power-on, 3 software: restart or panic, 7 TIMG0 watchdog)",
+        code
+    );
+}
+
+/// Arms the watchdog and feeds it for the life of the firmware (module doc).
+pub async fn supervise(mut wdt: Wdt<TIMG0<'static>>) -> ! {
+    wdt.set_timeout(
+        MwdtStage::Stage0,
+        esp_hal::time::Duration::from_millis(TIMEOUT_MS),
+    );
+    wdt.enable();
+    // `enable` already sets it (esp-hal 1.2.3); said here so it does not depend on that.
+    wdt.set_stage_action(MwdtStage::Stage0, MwdtStageAction::ResetSystem);
+    wdt.feed();
+    let mut last_fed_ms = now_ms();
+    let mut progress = ControlProgress::new(last_fed_ms, CORE1_ALIVE.load(Ordering::Acquire));
+    info!("watchdog: armed, {} ms", TIMEOUT_MS);
+    loop {
+        Timer::after(FEED_PERIOD).await;
+        let now = now_ms();
+        if progress.tick(now, CORE1_ALIVE.load(Ordering::Acquire)) {
+            wdt.feed();
+            last_fed_ms = now;
+        } else {
+            // At most five lines before the reset: the L2 oracle for the reset's time.
+            warn!(
+                "watchdog: no control turn for {} ms, not fed for {} ms",
+                progress.stalled_ms(now),
+                now.saturating_sub(last_fed_ms)
+            );
+        }
+    }
+}
