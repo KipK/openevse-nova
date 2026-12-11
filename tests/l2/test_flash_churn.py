@@ -131,8 +131,11 @@ def stores(text: str) -> list[dict]:
 
 
 def off_latencies(text: str) -> list[tuple[int, int]]:
-    """(applied at, ms until stored) for each Off the `config` task observed: from the control turn that read it to
-    the next `config: UserStored` line."""
+    """(seen at, ms until stored) for each Off the `config` task observed, from the snapshot read: `seen at` is the
+    `read_at_ms` of the first snapshot `config` saw with mode Off, to the next `config: UserStored` line. Not the
+    time the Off was applied: `config` observes nothing while a store is in flight, and core 1 republishes the
+    snapshot every 500 ms, so the Off may have been applied up to that much earlier. A lower figure, never a bound;
+    the tests bound the latency with `stored_after` from a guest time known to precede the apply."""
     stored = [int(m.group(1)) for m in USER_STORED.finditer(text)]
     out = []
     for m in OBSERVED_OFF.finditer(text):
@@ -148,6 +151,20 @@ def _summary(name: str, figures: dict) -> None:
     print(line)
     with (_root() / "figures.txt").open("a") as f:
         f.write(line + "\n")
+
+
+def stored_after(text: str, t_ms: int) -> int | None:
+    """Guest time (ms) of the first `config: UserStored` at or after `t_ms`."""
+    return next((int(m.group(1)) for m in USER_STORED.finditer(text) if int(m.group(1)) >= t_ms), None)
+
+
+def _uptime_then_off(port: int) -> int:
+    """Reads the guest uptime, then sends a user Off: the Off is applied after that uptime, so the time from it to the
+    stored record bounds the Off's latency from above."""
+    before = _stats(port)["uptime_ms"]
+    status, _, _ = _call(port, "POST", "/api/v1/commands/mode", {"mode": "off"})
+    assert status == 200, status
+    return before
 
 
 # --- churn with link polls and client commands ------------------------------------------------------------------
@@ -262,7 +279,8 @@ def test_off_behind_a_collecting_installer_store():
     garbage: the unit's map is aged (`nova-nvs --aged-for-installer-ma`) so that the next installer store of 20 A
     erases a sector; an installer PUT starts that store and an Off is sent as soon as it begins. The Off cannot
     preempt the store in flight (the `config` task only orders it ahead of queued jobs), so it waits for the whole
-    collection, and is still stored within 1000 ms of the control turn that read it."""
+    collection. The Off is sent only after the store began, so the time from the store's start to the Off's stored
+    record bounds its latency from above: asserted < 1000 ms."""
     _needs("NOVA_L2_HTTP", "NOVA_L2_CONTROL")
     with chain_unit(_image("dual"), _workdir("off-behind-gc"), nvs_args=("--aged-for-installer-ma", "20000")) as unit:
         port, log = unit["port"], unit["emu_log"]
@@ -279,16 +297,44 @@ def test_off_behind_a_collecting_installer_store():
                    what="the Off stored", step_s=0.2)
         text = log.read_text(errors="replace")[start:]
     installer = [s for s in stores(text) if s["key"] == "Installer"]
-    latencies = off_latencies(text)
-    figures = {"installer_store": installer[0] if installer else None, "off_latencies_ms": latencies}
-    _summary("off-behind-gc", figures)
     assert put and 200 <= put[0] < 300 and off == 200, (put, off)
     assert installer and installer[0]["ok"] and installer[0]["erases"] == 1, \
         "the installer store did not collect garbage: the aged image missed"
-    assert len(latencies) == 1, latencies
-    applied_at, latency_ms = latencies[0]
-    assert applied_at < installer[0]["t1"], "the Off came after the installer store: nothing was measured"
-    assert latency_ms < 1000, figures
+    stored_at = stored_after(text, installer[0]["t0"])
+    assert stored_at is not None, "the Off was not stored"
+    figures = {"installer_store": installer[0], "off_stored_ms_after_the_store_began": stored_at - installer[0]["t0"],
+               "off_seen_in_snapshot": off_latencies(text)}
+    _summary("off-behind-gc", figures)
+    assert figures["off_stored_ms_after_the_store_began"] < 1000, figures
+
+
+def test_off_whose_own_store_collects():
+    """m1-config D6 "Off stored within 1000 ms" with the Off's own store collecting garbage, made deterministic: the
+    unit's map is aged (`nova-nvs --aged-for-installer-ma`) until a store of an installer record would collect, and
+    a user record is no smaller, so the Off's store collects. From the guest uptime read before the POST to the
+    stored record bounds the latency from above: asserted < 1000 ms."""
+    _needs("NOVA_L2_CONFIG")
+    workdir = _workdir("own-gc")
+    nvs = nova_nvs_image(workdir, "aged", ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", "",
+                                           "--installer-max-ma", "16000", "--user-limit-ma", "16000",
+                                           "--aged-for-installer-ma", "20000"])
+    emu = Emu("esp32s3", copy_with_nvs(_image("dual"), workdir, "aged", nvs), workdir / "aged.log", timeout_s=180)
+    try:
+        wait_until(lambda: _call(emu.port, "GET", "/debug/stats")[0] == 200, timeout_s=90, what="HTTP")
+        before = _uptime_then_off(emu.port)
+        wait_until(lambda: USER_STORED.search(emu.log.read_text(errors="replace")), timeout_s=60,
+                   what="the Off stored", step_s=0.2)
+        text = emu.log.read_text(errors="replace")
+    finally:
+        emu.stop()
+    user = [s for s in stores(text) if s["key"] == "User"]
+    assert user and user[0]["ok"] and user[0]["erases"] == 1, "the Off's store did not collect: the aged image missed"
+    stored_at = stored_after(text, before)
+    assert stored_at is not None, "the Off was not stored"
+    figures = {"store": user[0], "off_stored_ms_after_the_uptime_read": stored_at - before,
+               "off_seen_in_snapshot": off_latencies(text)}
+    _summary("own-gc", figures)
+    assert figures["off_stored_ms_after_the_uptime_read"] < 1000, figures
 
 
 # --- an Off during the image mark (task 6.3) --------------------------------------------------------------------
@@ -311,9 +357,10 @@ def _wait_log(emu: Emu, *patterns: re.Pattern, timeout_s: float = 120) -> str:
 def test_off_during_the_image_mark():
     """The mark of task 6.3 (one `otadata` erase and one write, on the `config` task) with a user Off applied while
     it runs: the Off waits for it. A first boot measures when the mark runs (guest time; the gate samples on a
-    fixed 1 s grid, so the next boots mark at the same time); later boots send the Off so that the control turn
-    applies it inside that window, read from the Off's own line and the mark's. m1-config D6 "Off stored within
-    1000 ms" is checked on the measured latency, and the mark's hold of the `config` task is recorded."""
+    fixed 1 s grid, so the next boots mark at the same time); later boots read the guest uptime until it is inside
+    that window and send the Off right after the reading that is. The Off is then applied after the mark began, and
+    the time from that reading to the stored record bounds its latency from above: m1-config D6 "Off stored within
+    1000 ms" is asserted on that bound, and the mark's hold of the `config` task is recorded."""
     _needs("NOVA_L2_CONFIG")
     image = _image("dual")
     workdir = _workdir("mark")
@@ -326,38 +373,31 @@ def test_off_during_the_image_mark():
     mark_end, held_us = int(m.group(1)), int(m.group(2))
     mark_start = mark_end - held_us // 1000
     results = []
-    for attempt, aim in enumerate([0, 10, 20, -10, 30, 40, -20, 50]):
+    for attempt, aim in enumerate([0, 5, 10, -5, 15, 20, -10, 25]):
         emu = _marked_unit(image, workdir, f"attempt-{attempt}")
         try:
             wait_until(lambda: _call(emu.port, "GET", "/debug/stats")[0] == 200, timeout_s=90, what="HTTP")
-            # Poll the guest's uptime and send the Off when the last reading plus half a round trip reaches the aim.
-            while True:
-                t0 = time.monotonic()
-                up = _stats(emu.port)["uptime_ms"]
-                half_rtt = (time.monotonic() - t0) * 500
-                left = mark_start + aim - (up + 2 * half_rtt)
-                if left <= 0:
-                    break
+            # Poll the guest's uptime until a reading reaches the aim, then send the Off right after it.
+            while (left := mark_start + aim - _stats(emu.port)["uptime_ms"]) > 0:
                 time.sleep(max(0.0, left - 300) / 1000)
-            status, _, _ = _call(emu.port, "POST", "/api/v1/commands/mode", {"mode": "off"})
-            assert status == 200, status
+            before = _uptime_then_off(emu.port)
             text = _wait_log(emu, MARK, USER_STORED, timeout_s=60)
         finally:
             emu.stop()
         m = MARK.search(text)
         end, held = int(m.group(1)), int(m.group(2)) // 1000
-        latencies = off_latencies(text)
-        assert latencies, "the Off was not observed"
-        applied, latency = latencies[0]
-        inside = end - held <= applied <= end
-        results.append({"aim": aim, "mark": (end - held, end), "applied": applied, "latency_ms": latency,
-                        "inside": inside})
+        stored_at = stored_after(text, before)
+        assert stored_at is not None, "the Off was not stored"
+        inside = end - held <= before <= end
+        results.append({"aim": aim, "mark": (end - held, end), "uptime_read": before,
+                        "stored_ms_after_the_uptime_read": stored_at - before, "inside": inside,
+                        "seen_in_snapshot": off_latencies(text)})
         if inside:
             break
     _summary("mark", {"calibration_mark_ms": (mark_start, mark_end), "attempts": results})
     hits = [r for r in results if r["inside"]]
-    assert hits, f"no Off landed inside the mark: {results}"
-    assert hits[0]["latency_ms"] < 1000, hits[0]
+    assert hits, f"no Off was sent while the mark ran: {results}"
+    assert hits[0]["stored_ms_after_the_uptime_read"] < 1000, hits[0]
 
 
 # --- wear through the API (m1-config D6) ------------------------------------------------------------------------
@@ -366,8 +406,9 @@ def test_wear_of_user_writes_through_the_api():
     """NOVA_L2_WEAR_WRITES user writes through the API (mode Off, then Normal with a new permanent limit; the Normal
     floor of 10 s sets the pace; no temporary limit: this unit has no wall clock, so the API refuses one): the
     `nvs` sector erases per write, garbage collection included, from `/api/v1/info` and the per-store lines; the
-    worst store with garbage collection (calls, reads, guest duration) and the worst Off latency (D6 "Off stored
-    within 1000 ms", asserted). L1 `tools/nova-nvs/tests/wear.rs` replays this sequence (pattern `L2Wear`): 0.0062
+    worst store with garbage collection (calls, reads, guest duration) and the worst Off latency from the snapshot
+    read (`off_latencies`: a lower figure, checked < 1000 ms; the upper bounds of D6 "Off stored within 1000 ms" are
+    asserted by `test_off_whose_own_store_collects` and `test_off_behind_a_collecting_installer_store`). L1 `tools/nova-nvs/tests/wear.rs` replays this sequence (pattern `L2Wear`): 0.0062
     erases per write in the steady state, at most 18 calls and 59,165 reads per store."""
     _needs("NOVA_L2_HTTP", "NOVA_L2_WEAR")
     image = _image("dual")
@@ -421,7 +462,7 @@ def test_wear_of_user_writes_through_the_api():
     _summary("wear", figures)
     assert all(s["ok"] for s in user)
     assert erases == sum(s["erases"] for s in user), "an erase outside the user stores"
-    # m1-config D6: an Off is stored within 1000 ms, its own garbage collection included.
+    # m1-config D6, from the snapshot read (a lower figure; the bounds are in the two tests named above).
     assert figures["off_latency_ms_worst"] is not None and figures["off_latency_ms_worst"] < 1000, figures
     assert collected, "no garbage collection in the run"
     assert erases * 1000 <= writes * 8, figures
