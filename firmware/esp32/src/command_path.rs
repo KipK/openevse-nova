@@ -45,6 +45,8 @@ async fn wake_for(wake: &Signal<CriticalSectionRawMutex, Ticket>, ticket: Ticket
 /// Submit `command` to the control turn and wait for its outcome (design D5).
 pub async fn submit(command: Command) -> Outcome {
     let now_ms = Instant::now().as_millis();
+    #[cfg(feature = "test-hooks")]
+    let started = Instant::now();
     let Some((pending, queued)) = SLOTS.submit(command, now_ms) else {
         return Outcome::QueueFull;
     };
@@ -63,10 +65,16 @@ pub async fn submit(command: Command) -> Outcome {
         select(wake_for(wake, ticket), Timer::at(deadline)).await,
         Either::First(())
     );
+    #[cfg(feature = "test-hooks")]
+    let woke_at = Instant::now();
     if !woken && pending.is_done() {
         // Run at the last instant: let its snapshot be published before the client hears. The
         // slot is still held here, so no later request can share this wake (safety review F1).
         let _ = with_timeout(PUBLISH_GRACE, wake_for(wake, ticket)).await;
     }
-    pending.finish()
+    let outcome = pending.finish();
+    // Latency figures for `GET /debug/stats` (task 5.4); nothing of this is in a release image.
+    #[cfg(feature = "test-hooks")]
+    crate::hooks::note_command(ticket.slot(), woken, started, woke_at);
+    outcome
 }

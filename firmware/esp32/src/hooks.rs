@@ -137,6 +137,115 @@ pub fn note_rapi_round_trip(ms: u64) {
     RAPI_RTT_WORST_MS.fetch_max(clamp_u32(ms), Relaxed);
 }
 
+/// A log-scale histogram of microsecond figures: two buckets per octave (1, 2, 3, 4-5, 6-7, 8-11, ...)
+/// up to about 1 s, the last one open. 40 words each, no samples kept, so the classic test image pays
+/// a few hundred bytes of `.bss` (task 5.4). A percentile is the upper edge of its bucket, never above
+/// the exact maximum, so it overstates by at most 41 %.
+struct Hist {
+    counts: [AtomicU32; HIST_BUCKETS],
+    max: AtomicU32,
+}
+
+const HIST_BUCKETS: usize = 40;
+
+impl Hist {
+    const fn new() -> Self {
+        Self {
+            counts: [const { AtomicU32::new(0) }; HIST_BUCKETS],
+            max: AtomicU32::new(0),
+        }
+    }
+
+    /// First value of bucket `i`: 0, 1, 2, 3, 4, 6, 8, 12, 16, ...
+    fn lower_us(i: usize) -> u64 {
+        match i {
+            0 | 1 => i as u64,
+            _ => (2 + (i as u64 & 1)) << (i / 2 - 1),
+        }
+    }
+
+    fn bucket(us: u32) -> usize {
+        let i = match us {
+            0 | 1 => us as usize,
+            _ => {
+                let octave = 31 - us.leading_zeros();
+                2 * octave as usize + ((us >> (octave - 1)) & 1) as usize
+            }
+        };
+        i.min(HIST_BUCKETS - 1)
+    }
+
+    fn add(&self, us: u32) {
+        if let Some(count) = self.counts.get(Self::bucket(us)) {
+            count.fetch_add(1, Relaxed);
+        }
+        self.max.fetch_max(us, Relaxed);
+    }
+
+    fn reset(&self) {
+        for count in &self.counts {
+            count.store(0, Relaxed);
+        }
+        self.max.store(0, Relaxed);
+    }
+
+    /// The figure that `per_mille` thousandths of the samples are at or below (0 when empty).
+    fn percentile_us(&self, per_mille: u32) -> u32 {
+        let total: u32 = self.counts.iter().map(|c| c.load(Relaxed)).sum();
+        let rank = (u64::from(total) * u64::from(per_mille))
+            .div_ceil(1000)
+            .max(1);
+        let mut seen = 0u64;
+        for (i, count) in self.counts.iter().enumerate() {
+            seen += u64::from(count.load(Relaxed));
+            if seen >= rank {
+                let upper = Self::lower_us(i + 1).saturating_sub(1);
+                return clamp_u32(upper).min(self.max.load(Relaxed));
+            }
+        }
+        0
+    }
+
+    fn write(&self, o: &mut Out) -> fmt::Result {
+        write!(
+            o,
+            "{{\"p50\":{},\"p99\":{},\"max\":{}}}",
+            self.percentile_us(500),
+            self.percentile_us(990),
+            self.max.load(Relaxed)
+        )
+    }
+}
+
+// Task 5.4, command path latency in microseconds (the handler notes them after its wake).
+static SUBMIT_TO_ANSWER: Hist = Hist::new();
+static APPLY_TO_WAKE: Hist = Hist::new();
+static SIGNAL_TO_WAKE: Hist = Hist::new();
+/// Commands answered on their own wake, and those answered at the deadline (no wake seen).
+static COMMANDS_WOKEN: AtomicU32 = AtomicU32::new(0);
+static COMMANDS_AT_DEADLINE: AtomicU32 = AtomicU32::new(0);
+
+/// A routed command was answered (`command_path::submit`): `started` is its submit, `woke_at` the
+/// moment its `select` returned, `woken` whether that was its own `REPLY_WAKE` (else the deadline).
+/// Core 1 stamped the slot's run and signal times before it signalled, so on a wake they are this
+/// ticket's.
+pub fn note_command(slot: usize, woken: bool, started: Instant, woke_at: Instant) {
+    if !woken {
+        COMMANDS_AT_DEADLINE.fetch_add(1, Relaxed);
+        return;
+    }
+    COMMANDS_WOKEN.fetch_add(1, Relaxed);
+    let since = |stamps: &[AtomicU32]| {
+        let stamp = stamps.get(slot).map_or(0, |s| s.load(Relaxed));
+        (woke_at.as_micros() as u32).wrapping_sub(stamp)
+    };
+    APPLY_TO_WAKE.add(since(&control_stats::RUN_AT_US));
+    SIGNAL_TO_WAKE.add(since(&control_stats::SIGNAL_AT_US));
+    SUBMIT_TO_ANSWER.add(clamp_u32(
+        Instant::now().duration_since(started).as_micros(),
+    ));
+}
+
 /// A state document was served from a snapshot read at `read_at_ms`.
 pub fn note_snapshot_age(now_ms: u64, read_at_ms: u64) {
     SNAPSHOT_AGE_WORST_MS.fetch_max(clamp_u32(now_ms.saturating_sub(read_at_ms)), Relaxed);
@@ -446,8 +555,13 @@ fn reset_figures() {
         &FLASH_WORST_US,
         &STUCK_TURNS,
         &ZERO_WAIT_CAPS,
+        &COMMANDS_WOKEN,
+        &COMMANDS_AT_DEADLINE,
     ] {
         figure.store(0, Relaxed);
+    }
+    for hist in [&SUBMIT_TO_ANSWER, &APPLY_TO_WAKE, &SIGNAL_TO_WAKE] {
+        hist.reset();
     }
 }
 
@@ -474,6 +588,17 @@ fn stats(o: &mut Out) -> fmt::Result {
     if let Some((used, total)) = crate::stack::control_high_water() {
         write!(o, ",\"control_used\":{used},\"control_total\":{total}")?;
     }
+    write!(
+        o,
+        "}},\"commands\":{{\"woken\":{},\"at_deadline\":{},\"submit_to_answer_us\":",
+        COMMANDS_WOKEN.load(Relaxed),
+        COMMANDS_AT_DEADLINE.load(Relaxed)
+    )?;
+    SUBMIT_TO_ANSWER.write(o)?;
+    o.write_str(",\"apply_to_wake_us\":")?;
+    APPLY_TO_WAKE.write(o)?;
+    o.write_str(",\"signal_to_wake_us\":")?;
+    SIGNAL_TO_WAKE.write(o)?;
     write!(
         o,
         "}},\"heap\":{{\"free\":{free},\"min_free\":{},\"used\":{}}},\
