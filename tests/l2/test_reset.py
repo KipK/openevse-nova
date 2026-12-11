@@ -159,8 +159,6 @@ def _offset_of(text: str, needle: str, start: int = 0) -> int:
     return i
 
 
-# `http.rs`: the write of an answer that holds a reset or restart token failed (the token acts anyway).
-WRITE_FAILED = "http: a reset or restart answer could not be written"
 FRESH = "config: commissioned=false installer_max_ma=0 pin=Unclaimed mode=Normal"
 
 
@@ -297,15 +295,16 @@ def test_scenario_reset_client_never_reads_the_202(unit):
     console = _log(unit)[console_from:]
     ordered = _offset_of(console, "reset: answer written or abandoned, erase ordered")
     _offset_of(console, "config: factory reset complete", ordered)
-    assert WRITE_FAILED not in console, "the 202 fitted the buffers: its write cannot have failed"
     _assert_fresh(unit, relay_from)
 
 
 def test_scenario_reset_client_resets_before_the_202(unit):
     """The client sends the reset and resets its connection (RST) once the latch is taken, before the 202: the
-    handler still runs to its verdict (picoserve 0.21 does not drop a running handler, `auth.rs` module doc),
-    writing the answer fails (the console says so), the token is dropped after that failure, and the erase still
-    runs and Nova restarts fresh. (Were a
+    handler still runs to its verdict (picoserve 0.21 does not drop a running handler, `auth.rs` module doc), the
+    token is dropped once `write_to` returns, and the erase still runs and Nova restarts fresh. The write does not
+    report an error here: embassy-net 0.9 ends a flush without error once the socket is closed (`tcp.rs` `flush`),
+    so this proves the client-gone path, not the failed-write log line of `http.rs` (that one needs a write that
+    hits the 2 s deadline: L3). (Were a
     later picoserve to drop the handler, the flow would end with nothing erased and the latch released, also safe,
     and this test would say so.)"""
     auth = unit["auth"]
@@ -322,7 +321,6 @@ def test_scenario_reset_client_resets_before_the_202(unit):
     _wait_reboot(unit, banners)
     console = _log(unit)[console_from:]
     proven = _offset_of(console, "reset: pause proven")
-    failed = _offset_of(console, WRITE_FAILED, proven)
-    ordered = _offset_of(console, "reset: answer written or abandoned, erase ordered", failed)
+    ordered = _offset_of(console, "reset: answer written or abandoned, erase ordered", proven)
     _offset_of(console, "config: factory reset complete", ordered)
     _assert_fresh(unit, relay_from)
