@@ -15,7 +15,7 @@
 //! | `POST /debug/panic [{"on":"control"}]` | panic in the HTTP task (default) or on the control turn; `custom_halt` resets |
 //! | `POST /debug/deadline {"mode":"fixed"\|"moving"\|"off"}` | inject a link deadline into the control turn: `fixed` is one the tick never consumes (the `stuck` branch), `moving` one that follows the clock (the zero-wait cap) |
 //! | `POST /debug/flash-churn {"period_ms":0\|20..=60000}` | the `config` task erases the last sector of the `spiffs` partition every period (the unused FS partition; through the one flash owner; the sector comes from `nvs_map::find_scratch_sector`, which refuses a malformed or overlapping entry) |
-//! | `POST /debug/config-delay {"ms":0..=10000}` | the `config` task waits that long before it observes each new snapshot (design D5 restart test) |
+//! | `POST /debug/config-delay {"ms":0..=120000}` | the `config` task waits that long before it observes each new snapshot (design D5 restart tests; above 60 s it wedges the task past the cap on a restart held by a factory reset) |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
 //! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, counters, WebSocket clients |
 //! | `GET /debug/log` | the console ring of `m1-debug-console` task 4.1 (not built yet: 501) |
@@ -45,7 +45,7 @@ use crate::storage::Records;
 
 /// Longest stall the route accepts (spec: at most 8000 ms).
 const STALL_MAX_MS: u32 = 8000;
-const CONFIG_DELAY_MAX_MS: u32 = 10_000;
+const CONFIG_DELAY_MAX_MS: u32 = 120_000;
 /// Shortest erase period: `ParkedFlash` spaces its operations by 20 ms anyway.
 const CHURN_MIN_MS: u32 = 20;
 const CHURN_MAX_MS: u32 = 60_000;

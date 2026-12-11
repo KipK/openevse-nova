@@ -21,6 +21,7 @@ NOVA_L2_HTTP=1 and NOVA_L2_CONTROL=1 (ci-run.sh sets both for `nova` images), es
 `artifacts/reset/`.
 """
 import contextlib
+import http.client
 import json
 import os
 import re
@@ -386,13 +387,45 @@ def _off(unit) -> None:
     _post(unit, MODE, b'{"mode": "off"}')
 
 
+def _warm(port: int) -> http.client.HTTPConnection:
+    """A kept-alive connection that already served one request, so the next one goes out at once."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=40)
+    conn.request("GET", "/api/v1/info", headers={"Host": STATION})
+    reply = conn.getresponse()
+    reply.read()
+    assert reply.status == 200, reply.status
+    return conn
+
+
 def test_scenario_restart_right_after_mode_off(unit):
-    """Mode Off, then an installer restart 100 ms later, flash writes succeeding: the restart waits until the
-    `config` task saw the Off and stored it, and the unit restarts in mode Off."""
-    _off(unit)
-    time.sleep(0.1)
-    console = _restart_and_wait(unit)
-    _settled(console)
+    """Mode Off, then an installer restart sent the moment the Off is answered (well within the scenario's 100 ms),
+    each on a connection already open, flash writes succeeding: the Off is still being stored or due when the
+    restart is requested (its `settled` line says so), `config: UserStored` comes after the request and before the
+    restart, and the unit restarts in mode Off."""
+    port = unit["port"]
+    off_conn, restart_conn = _warm(port), _warm(port)
+    banners = _log(unit).count(BANNER)
+    console_from = len(_log(unit))
+    try:
+        off_conn.request("POST", MODE, body=b'{"mode": "off"}', headers={"Host": STATION, **JSON})
+        off = off_conn.getresponse()
+        off.read()
+        restart_conn.request("POST", RESTART, body=b"{}", headers={"Host": STATION, **JSON, **unit["auth"]})
+        restart = restart_conn.getresponse()
+        restart.read()
+    finally:
+        off_conn.close()
+        restart_conn.close()
+    assert (off.status, restart.status) == (200, 202), (off.status, restart.status)
+    _wait_reboot(unit, banners)
+    wait_until(lambda: "Link(Up)" in _log(unit)[console_from:].rsplit(BANNER, 1)[-1], timeout_s=60,
+               what="the link up after the restart", step_s=0.5)
+    console = _log(unit)[console_from:]
+    waited = _settled(console)
+    assert waited["store"] or waited["user_write"], "the Off was stored before the restart was requested: no race"
+    requested = _offset_of(console, "restart: answer written or abandoned, restart requested")
+    stored = _offset_of(console, "config: UserStored", requested)
+    assert stored < console.find(BANNER, requested), "the restart came before the Off was stored"
     _assert_restarted_off(unit, console)
 
 
@@ -441,3 +474,32 @@ def test_scenario_restart_after_a_completed_factory_reset(unit):
     print(f"factory reset complete to restart settled: {elapsed} ms of guest time, wait {waited['after_ms']} ms")
     assert 0 <= elapsed < 1000 and waited["after_ms"] < 1000, (elapsed, waited)
     _assert_fresh(unit, relay_from)
+
+
+def test_restart_hold_by_a_wedged_reset_is_capped_at_60_s(unit):
+    """Safety review of 6.1/6.2: a `config` task wedged in an `.await` (the `config-delay` hook at 120 s, so it never
+    takes the erase order in time) holds a restart accepted after the reset's 202. The watchdog does not end that
+    (both cores run), so the restart stops waiting 60 s (guest time) after the hold began, says so, and restarts
+    within the 2000 ms bound after that, the erase not done: nothing was erased, the unit comes back commissioned
+    (every prefix of the erase is safe, m1-config D8)."""
+    banners = _log(unit).count(BANNER)
+    console_from = len(_log(unit))
+    _post(unit, "/debug/config-delay", b'{"ms": 120000}')
+    time.sleep(1)  # the config task takes its next snapshot (every 500 ms) and starts the 120 s wait
+    _post(unit, RESET, CONFIRMED, auth=True, expect=202)
+    _post(unit, RESTART, b"{}", auth=True, expect=202)
+    wait_until(lambda: _log(unit).count(BANNER) > banners, timeout_s=300, what="the capped restart", step_s=1)
+    wait_until(lambda: "config: commissioned=" in _log(unit)[console_from:].rsplit(BANNER, 1)[-1], timeout_s=60,
+               what="the configuration line of the restarted unit", step_s=0.5)
+    console = _log(unit)[console_from:]
+    held = re.search(r"(\d+) +INFO +\S+: restart: held while the factory reset runs", console)
+    cut = re.search(r"(\d+) +WARN +\S+: restart: held 60000 ms by the factory reset, restarting without waiting", console)
+    assert held and cut, console[-3000:]
+    reboot = console.find(BANNER, cut.end())
+    assert reboot > 0 and "config: factory reset complete" not in console[:reboot], "the erase ran after all"
+    print(f"hold from {held.group(1)} ms to {cut.group(1)} ms of guest time")
+    assert 60_000 <= int(cut.group(1)) - int(held.group(1)) <= 60_100, (held.group(1), cut.group(1))
+    last = re.findall(r"(\d+) +\w+ +\S+: ", console[cut.start():reboot])
+    assert int(last[-1]) - int(cut.group(1)) <= 2100, f"restart {int(last[-1]) - int(cut.group(1))} ms after the cap"
+    after = console[reboot:]
+    assert re.search(r"config: commissioned=true installer_max_ma=16000", after), after[:2000]

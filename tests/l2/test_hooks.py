@@ -170,7 +170,7 @@ def test_scenario_hook_bodies_are_checked(unit):
         assert (status, doc["error"]["code"]) == (400, "invalid_body"), (path, body, status, doc)
     for path, body, field in [("/debug/stall", {"ms": 8001}, "ms"), ("/debug/stall", {"ms": 4294967296}, "ms"),
                               ("/debug/flash-churn", {"period_ms": 5}, "period_ms"),
-                              ("/debug/config-delay", {"ms": 10001}, "ms")]:
+                              ("/debug/config-delay", {"ms": 120001}, "ms")]:
         status, _, doc = call(unit, "POST", path, body)
         assert (status, doc["error"]["code"], doc["error"]["field"]) == (422, "invalid_field", field), (path, status, doc)
     status, _, doc = call(unit, "POST", "/debug/stall", {"ms": 8001})
@@ -421,12 +421,14 @@ def test_scenario_control_core_hangs(unit):
 
 # --- panic -----------------------------------------------------------------------------------------------------
 
-def test_scenario_panic(chip, workdir):
+@pytest.mark.parametrize("layout", ["dual", "single"])
+def test_scenario_panic(chip, workdir, layout):
     """Spec "Panic" (task 6.2): a panic in the HTTP task and one on the control turn each reset the unit
     (`custom_halt` → `software_reset`), without a power cycle: the boot banner appears again, the next boot logs a
-    software reset as its cause (not the watchdog), and the HTTP server answers again. Dual layout only (the reset
-    path is the same code)."""
-    emu = _boot_station(chip, _image("NOVA_L2_IMAGE", "the test image"), workdir, "panic")
+    software reset as its cause (not the watchdog), and the HTTP server answers again. In both core layouts: in the
+    single one the control turn panics in its own thread on core 0 (design D16)."""
+    env = "NOVA_L2_IMAGE" if layout == "dual" else "NOVA_L2_SINGLE_IMAGE"
+    emu = _boot_station(chip, _image(env, f"the {layout}-core test image"), workdir, f"panic-{layout}")
     try:
         for where in (None, {"on": "control"}):
             banners = _count(emu, BANNER)

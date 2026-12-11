@@ -177,7 +177,10 @@ async fn main(spawner: Spawner) -> ! {
     watchdog::log_reset_cause();
     heap::log("start");
 
-    let timg0 = TimerGroup::new(peripherals.TIMG0);
+    #[cfg_attr(feature = "emu-console-uart0", allow(unused_mut))]
+    let mut timg0 = TimerGroup::new(peripherals.TIMG0);
+    #[cfg(not(feature = "emu-console-uart0"))]
+    watchdog::arm_for_boot(&mut timg0.wdt);
     esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
     heap::log("rtos-started");
 

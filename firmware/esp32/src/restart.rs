@@ -20,14 +20,18 @@
 //! sequence (it lands once `reset_complete()`, like the reset's own request), and a reset that
 //! stalls (a step failed 3 times, `reset_stalled`) can still be left by a restart, which
 //! `m1-api-v1` D3 keeps as the way out (every prefix of the erase is safe, `m1-config` D8). The hold
-//! is bounded by the erase itself: each step succeeds or, after 3 failures 1000 ms apart, stalls.
+//! is bounded by the erase itself: each step succeeds or, after 3 failures 1000 ms apart, stalls;
+//! and, for a `config` task wedged in an `.await` (which the watchdog does not see: both cores keep
+//! running), by [`api::reset::RESTART_HOLD_MAX_MS`] from the first moment it held the restart
+//! (safety review of 6.1/6.2): past it the reset is cut with a warning, which every prefix of the
+//! erase allows, and the 2000 ms bound is no longer pushed forward.
 //!
 //! Core 0 only. Cancellation: none, the reset ends everything. Reboot: the request is not kept.
 
 use core::sync::atomic::Ordering;
 
 use api::queue::Latch;
-use api::reset::restart_waits_for_reset;
+use api::reset::{RESTART_HOLD_MAX_MS, restart_hold_expired, restart_waits_for_reset};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as CS;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
@@ -74,6 +78,36 @@ fn reset_holds() -> bool {
     restart_waits_for_reset(latch, complete, stalled)
 }
 
+/// The factory reset's hold on the restart, capped at [`RESTART_HOLD_MAX_MS`] from its first
+/// moment (module doc). Kept across the log flush, so a hold that comes back there counts on.
+#[derive(Default)]
+struct Hold {
+    since_ms: Option<u64>,
+    expired: bool,
+}
+
+impl Hold {
+    /// Whether the restart still waits for a factory reset now.
+    fn holds(&mut self, now: u64) -> bool {
+        if self.expired || !reset_holds() {
+            return false;
+        }
+        let since = *self.since_ms.get_or_insert_with(|| {
+            info!("restart: held while the factory reset runs");
+            now
+        });
+        if restart_hold_expired(since, now) {
+            self.expired = true;
+            warn!(
+                "restart: held {} ms by the factory reset, restarting without waiting for it",
+                RESTART_HOLD_MAX_MS
+            );
+            return false;
+        }
+        true
+    }
+}
+
 /// What the restart waited for, among the three conditions of the module doc; logged when it
 /// restarts (the L2 oracle of the scenarios that need a store or a write in its way, task 6.2).
 #[derive(Clone, Copy, Default)]
@@ -99,17 +133,12 @@ impl Waited {
 
 /// Waits until no factory reset holds the restart and the configuration settled, or the bound
 /// (from the end of the last hold) passed.
-async fn wait_for_settings(t_req: u64) {
+async fn wait_for_settings(t_req: u64, hold: &mut Hold) {
     let mut give_up = t_req.saturating_add(RESTART_WAIT_MS);
-    let mut held = false;
     let mut waited = Waited::default();
     loop {
         let now = now_ms();
-        if reset_holds() {
-            if !held {
-                held = true;
-                info!("restart: held while the factory reset runs");
-            }
+        if hold.holds(now) {
             give_up = now.saturating_add(RESTART_WAIT_MS);
             Timer::after(POLL).await;
             continue;
@@ -141,12 +170,13 @@ pub async fn restart_task() -> ! {
     let t_req = now_ms();
     PUBLISH_REQ.store(true, Ordering::Release);
     CORE1_WAKE.signal(());
+    let mut hold = Hold::default();
     loop {
-        wait_for_settings(t_req).await;
+        wait_for_settings(t_req, &mut hold).await;
         Timer::after(LOG_FLUSH).await;
         // A reset may have taken its latch or moved on to its erase during the flush. Nothing
         // awaits between this check and the reset, and every latch move happens on this core.
-        if !reset_holds() {
+        if !hold.holds(now_ms()) {
             break;
         }
         info!("restart: a factory reset moved on during the log flush, waiting again");

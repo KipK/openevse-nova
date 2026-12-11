@@ -10,10 +10,10 @@
 //!   10 s after its last turn at the latest, a reset within 15 s;
 //! - a stall of at most 8 s (flash operation, PIN step, test hook) is fed throughout.
 //!
-//! Armed by `main` once every task is spawned, so the steps before (the storage boot, the radio
-//! start) are not covered: they are bounded, or L3. Cancellation: none, the loop never ends.
-//! Reboot: the watchdog is disabled by `esp_hal::init` and armed again here; the reset cause of the
-//! last reset is logged at boot.
+//! Armed twice: at 60 s right after `main` builds the timer group ([`arm_for_boot`], so a boot
+//! that hangs before the network tasks run is reset too), then at 5 s by [`supervise`] once every
+//! task is spawned. Cancellation: none, the loop never ends. Reboot: the watchdog is disabled by
+//! `esp_hal::init` and armed again here; the reset cause of the last reset is logged at boot.
 
 use core::sync::atomic::Ordering;
 
@@ -26,6 +26,8 @@ use log::{info, warn};
 use crate::shared::CORE1_ALIVE;
 
 const TIMEOUT_MS: u64 = 5000;
+#[cfg(not(feature = "emu-console-uart0"))]
+const BOOT_TIMEOUT_MS: u64 = 60_000;
 const FEED_PERIOD: Duration = Duration::from_secs(1);
 
 fn now_ms() -> u64 {
@@ -44,16 +46,31 @@ pub fn log_reset_cause() {
     );
 }
 
-/// Arms the watchdog and feeds it for the life of the firmware (module doc).
-pub async fn supervise(mut wdt: Wdt<TIMG0<'static>>) -> ! {
+/// Arms the watchdog with `timeout_ms` (stage 0 = system reset) and feeds it once.
+fn arm(wdt: &mut Wdt<TIMG0<'static>>, timeout_ms: u64) {
     wdt.set_timeout(
         MwdtStage::Stage0,
-        esp_hal::time::Duration::from_millis(TIMEOUT_MS),
+        esp_hal::time::Duration::from_millis(timeout_ms),
     );
     wdt.enable();
     // `enable` already sets it (esp-hal 1.2.3); said here so it does not depend on that.
     wdt.set_stage_action(MwdtStage::Stage0, MwdtStageAction::ResetSystem);
     wdt.feed();
+}
+
+/// Boot budget (safety review of 6.1): from right after the timer group is built until
+/// `supervise` takes over, the boot (storage, first-boot format, radio start) must end within
+/// [`BOOT_TIMEOUT_MS`] or the watchdog resets the unit. Register writes only. Not on the esp32 `emu`
+/// image (`emu-console-uart0`), whose boot never ends: esp-emu never returns from
+/// `WifiController::new` there. The worst real boot time against this budget is L3 (task 9.4).
+#[cfg(not(feature = "emu-console-uart0"))]
+pub fn arm_for_boot(wdt: &mut Wdt<TIMG0<'static>>) {
+    arm(wdt, BOOT_TIMEOUT_MS);
+}
+
+/// Arms the watchdog for running and feeds it for the life of the firmware (module doc).
+pub async fn supervise(mut wdt: Wdt<TIMG0<'static>>) -> ! {
+    arm(&mut wdt, TIMEOUT_MS);
     let mut last_fed_ms = now_ms();
     let mut progress = ControlProgress::new(last_fed_ms, CORE1_ALIVE.load(Ordering::Acquire));
     info!("watchdog: armed, {} ms", TIMEOUT_MS);

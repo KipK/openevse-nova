@@ -969,3 +969,16 @@ fn a_restart_waits_for_a_running_reset_unless_it_stalled() {
     assert!(!waits(Latch::Erasing, false, true));
     assert!(waits(Latch::Erasing, false, false));
 }
+
+/// Safety review of 6.1/6.2: a hold ends 60 s after it began, whatever the reset does; a clock
+/// that went back never ends it early.
+#[test]
+fn a_restart_hold_expires_after_60_s() {
+    use api::reset::{restart_hold_expired as expired, RESTART_HOLD_MAX_MS};
+    assert_eq!(RESTART_HOLD_MAX_MS, 60_000);
+    assert!(!expired(1000, 1000));
+    assert!(!expired(1000, 60_999));
+    assert!(expired(1000, 61_000));
+    assert!(expired(0, u64::MAX));
+    assert!(!expired(5000, 4000));
+}

@@ -93,6 +93,18 @@ pub fn restart_waits_for_reset(latch: Latch, complete: bool, stalled: bool) -> b
     }
 }
 
+/// Longest a factory reset may hold an accepted restart, from the first moment it held it
+/// (safety review of tasks 6.1 and 6.2: a `config` task wedged in an `.await` keeps both cores
+/// running, so the watchdog never ends such a hold). Cutting the reset then is safe: every prefix
+/// of the erase is (`m1-config` D8), and the reset's Off keeps the charger paused until then.
+pub const RESTART_HOLD_MAX_MS: u64 = 60_000;
+
+/// Whether a hold that began at `held_since_ms` has lasted [`RESTART_HOLD_MAX_MS`]: the restart
+/// then stops waiting for the reset (firmware `restart.rs`).
+pub fn restart_hold_expired(held_since_ms: u64, now_ms: u64) -> bool {
+    now_ms.saturating_sub(held_since_ms) >= RESTART_HOLD_MAX_MS
+}
+
 /// 202 `{}`: restart and factory reset, sent before the restart or the erase.
 pub fn render_accepted(buf: &mut [u8]) -> Result<Reply, BufferFull> {
     render::json(202, &EmptyDoc {}, buf)
