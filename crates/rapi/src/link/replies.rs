@@ -58,6 +58,12 @@ impl Link {
                     // and before a delay-timer sleep (v9 `J1772EvseController.cpp` l.1341,
                     // l.1384, l.1393): the previous boot's `$FS`/`$FE` no longer applies.
                     self.snapshot.run_command = None;
+                    // Only `Init()` sends state 0x00 (`RapiSendEvseState` skips it unless
+                    // forced, `rapi_proc.cpp` l.1204): with the lock flag, no `$SB` until
+                    // the reboot is handled.
+                    if at.vflags & VFLAG_BOOT_LOCK != 0 {
+                        self.boot.boot_reported = true;
+                    }
                 }
                 self.observe_state(at.state);
                 self.observe_vflags(at.vflags);
@@ -312,9 +318,11 @@ impl Link {
                 let status = typed::status(data).map_err(|_| BadPayload)?;
                 // The boot lock was seen released before a link cut and is shown again:
                 // the controller rebooted during the cut (spec "Reboot during a link cut").
+                // Or the `$AB` after a boot report was lost (see `status_shows_reboot`).
                 let relocked = self.boot.lock_released_seen && status.vflags & VFLAG_BOOT_LOCK != 0;
+                let rebooted = relocked || self.boot.boot_reported;
                 self.observe_status(status);
-                if relocked {
+                if rebooted {
                     self.controller_rebooted(true, false);
                 } else {
                     self.synced();
@@ -463,8 +471,14 @@ impl Link {
     }
 
     /// Design D8 (a) and (c), checked on polled `$GS` replies only: a `$GS` is sent after
-    /// the previous command was processed, whereas an `$AT` may predate it.
+    /// the previous command was processed, whereas an `$AT` may predate it. Also any `$GS`
+    /// answered after a boot report (`$AT 00`) with no `$AB` handled since: the controller
+    /// reads RAPI only once its POST is over, after sending `$AB`, so that `$AB` was lost.
+    /// (A non-`UL_COMPLIANT` POST failure reads RAPI before `$AB`: one extra resync.)
     fn status_shows_reboot(&self, status: &typed::Status) -> bool {
+        if self.boot.boot_reported {
+            return true;
+        }
         let relocked = self.boot.lock_released_seen && status.vflags & VFLAG_BOOT_LOCK != 0;
         let elapsed_reset = status.state == STATE_CHARGING
             && self

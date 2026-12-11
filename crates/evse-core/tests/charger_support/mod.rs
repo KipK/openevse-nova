@@ -708,7 +708,16 @@ impl ChargerHarness {
                 self.cov.fe = true;
                 self.cov.fe_after_external |= self.external_stop_truth().is_some();
             }
-            "SB" => self.cov.sb = true,
+            "SB" => {
+                self.cov.sb = true;
+                // Run in the boot-lock loop right after `$AB`, before Nova's post-boot
+                // re-send and resync (rapi-link D8; safety review of the boot report).
+                assert!(
+                    !self.ctl.in_post(),
+                    "SB at {} during the controller's POST",
+                    self.now
+                );
+            }
             _ => {}
         }
         assert!(

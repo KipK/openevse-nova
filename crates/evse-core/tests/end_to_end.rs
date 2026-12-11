@@ -115,6 +115,45 @@ fn scenario_controller_reboot_mid_session_boot_lock_off() {
     reboot_mid_session(false);
 }
 
+/// Safety review of the boot report: Nova started while the controller was already
+/// unlocked and idle; the controller then reboots from state A (no minimum off time, start
+/// policy Unlock). No `$SB` during its POST (harness oracle), where it would run right
+/// after `$AB`; after the resync `$SC` then `$SB`, with no off window: the `$AT 00` boot
+/// marker pairs with the `$AB` (lost or not) and keeps the last known state A.
+#[test]
+fn reboot_from_state_a_releases_the_lock_after_the_resync() {
+    for notice_lost in [false, true] {
+        let mut ctl = FakeController::idle_v9();
+        ctl.at_events = true;
+        let mut h = ChargerHarness::started(ctl, 32_000);
+        h.advance(MIN_OFF_MS);
+        assert_eq!(h.status(), ChargeStatus::Disconnected);
+        assert!(!h.ctl.boot_locked);
+        let report = h.ctl.begin_boot(h.now);
+        h.inject(&report);
+        h.advance(1500);
+        let from = h.sent.len();
+        let notice_at = h.now;
+        let rest = h.ctl.finish_boot(h.now, false);
+        if notice_lost {
+            h.inject(&link_support::without_boot_notice(&rest));
+        } else {
+            h.inject(&rest);
+        }
+        h.advance(10_000);
+        assert!(h.has_event(EventKind::ControllerRebooted {
+            lost_notice: notice_lost
+        }));
+        let sb = h.index_of(from, "SB").expect("SB after the resync");
+        let gs = h.index_of(from, "GS").expect("resync GS");
+        let sc = h.index_of(gs, "SC 32 V").expect("post-sync SC");
+        assert!(sc < sb, "{:?}", h.bodies_from(from));
+        assert!(h.sent[sb].at_ms < notice_at + 10_000, "no off window");
+        assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x01, false));
+        assert_eq!(h.status(), ChargeStatus::Disconnected);
+    }
+}
+
 #[test]
 fn scenario_restart_while_charging_emits_no_fs() {
     let mut h = charging(FakeController::charging_v9(), 16_000);

@@ -5,7 +5,7 @@
 //! by `link_support::Harness::check_invariants`.
 mod link_support;
 
-use link_support::{line, Cause, FakeController, Harness, Override};
+use link_support::{line, without_boot_notice, Cause, FakeController, Harness, Override};
 use rapi::link::{
     FeatureOutcome, Health, LinkConfig, LinkEvent, RunCommand, RunOp, RunOutcome, Start, TargetKind,
 };
@@ -1008,4 +1008,101 @@ fn scenario_reboot_during_a_link_cut() {
         .iter()
         .any(|e| matches!(e.event, LinkEvent::ControllerRebooted { .. })));
     assert_eq!(run_command(&h).map(|r| r.op), rc.map(|r| r.op));
+}
+
+// ------------------------------------- safety review: `$SB` during the controller's POST
+
+/// The controller reboots: `Init()` forces `$AT 00` with the boot-lock flag, runs its POST
+/// for `post_ms` without reading its serial port, then sends `$AB` (dropped if
+/// `notice_lost`) and runs the frames it buffered meanwhile. Returns the index in `sent`
+/// and in `events` at the end of the POST.
+fn reboot_with_post(h: &mut Harness, post_ms: u64, notice_lost: bool) -> (usize, usize) {
+    let report = h.ctl.begin_boot(h.now);
+    h.inject(&report);
+    h.advance(post_ms);
+    let ends = (h.sent.len(), h.events.len());
+    let rest = h.ctl.finish_boot(h.now, false);
+    if notice_lost {
+        h.inject(&without_boot_notice(&rest));
+    } else {
+        h.inject(&rest);
+    }
+    ends
+}
+
+/// Safety review finding: Nova synced while the controller was already unlocked, so no
+/// `$SB` was accepted in this generation. The controller then reboots from state A (no
+/// minimum off time, start policy Unlock). A `$SB` sent after its `$AT 00` waits in its
+/// serial buffer during the POST and runs in the boot-lock loop right after `$AB`, before
+/// Nova's re-send and resync (`m1-rapi-link-and-constraints` D8): the controller would be
+/// released at its EEPROM current. `$SB` waits for the reboot to be handled (`$AB`, or a
+/// lost one detected) and for the resync, then comes after `$SC`, also when the POST
+/// outlasts the failures that take the link down.
+#[test]
+fn no_boot_lock_release_during_the_controller_post() {
+    for (post_ms, notice_lost) in [(1500, false), (1500, true), (8000, false), (8000, true)] {
+        let case = format!("POST {post_ms} ms, notice lost {notice_lost}");
+        let mut ctl = FakeController::idle_v9();
+        ctl.at_events = true;
+        // The `$AT 00` capacity (EEPROM maximum) does not exceed the target: no `$SC`
+        // correction is due ahead of `$SB`.
+        let mut h = Harness::started(ctl, Some(unlock(32)));
+        h.advance(3000);
+        assert!(!h.ctl.boot_locked);
+        let from = h.sent.len();
+        let (post_end, post_events) = reboot_with_post(&mut h, post_ms, notice_lost);
+        let during_post = &h.bodies()[from..post_end];
+        assert!(
+            !during_post.contains(&"SB"),
+            "{case}: SB during the POST: {during_post:?}"
+        );
+        h.advance(20_000);
+        let rebooted = h.events[post_events..]
+            .iter()
+            .position(|e| matches!(e.event, LinkEvent::ControllerRebooted { .. }))
+            .unwrap_or_else(|| panic!("{case}: reboot not handled"))
+            + post_events;
+        let synced = h.events[rebooted..]
+            .iter()
+            .find(|e| matches!(e.event, LinkEvent::Synced { .. }))
+            .unwrap_or_else(|| panic!("{case}: no resync"))
+            .sent_before;
+        let sb = index_of(&h, post_end, "SB").unwrap_or_else(|| panic!("{case}: no SB"));
+        let sc = index_of(&h, synced, "SC 32 V");
+        assert!(
+            sb >= synced && sc.is_some_and(|sc| sc < sb),
+            "{case}: {:?}",
+            h.bodies_from(post_end)
+        );
+        assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x01, false), "{case}");
+    }
+}
+
+/// The way out when the `$AB` of that reboot is lost and nothing else shows it: the lock
+/// was never seen released (held run target) and the voltmeter build skips the `$SV`
+/// check. A `$GS` answered after the `$AT 00` was answered after the POST, so after an
+/// `$AB` the link did not receive: a lost reboot, after which `$SB` follows the resync.
+#[test]
+fn lost_boot_notice_after_a_boot_report_does_not_block_the_boot_lock_release() {
+    let mut ctl = FakeController::idle_v9();
+    ctl.voltmeter = true;
+    ctl.boot_locked = true;
+    ctl.state = 0x00;
+    let mut h = Harness::started(ctl, Some(hold(32)));
+    h.advance(3000);
+    let (post_end, post_events) = reboot_with_post(&mut h, 1500, true);
+    h.core = Some(unlock(32));
+    h.advance(20_000);
+    let rebooted = h
+        .event_index(LinkEvent::ControllerRebooted { lost_notice: true })
+        .filter(|&i| i >= post_events)
+        .expect("lost reboot detected");
+    let synced = h.events[rebooted..]
+        .iter()
+        .find(|e| matches!(e.event, LinkEvent::Synced { .. }))
+        .expect("resync")
+        .sent_before;
+    let sb = index_of(&h, post_end, "SB").expect("SB");
+    assert!(sb >= synced, "{:?}", h.bodies_from(post_end));
+    assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x01, false));
 }

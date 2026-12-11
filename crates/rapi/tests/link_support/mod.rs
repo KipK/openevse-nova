@@ -135,6 +135,12 @@ pub struct FakeController {
     /// Ground truth: times of the presses that changed the state and put nothing of that
     /// change on the wire (boot-locked `Enable()`, or `Sleep()` whose `$AT` was suppressed).
     pub silent_presses: Vec<u64>,
+    /// Between [`FakeController::begin_boot`] and [`FakeController::finish_boot`]: the
+    /// controller runs its POST and does not read its serial port.
+    in_post: bool,
+    /// Frames received during the POST, in order: the boot-lock loop (or `loop()`) runs
+    /// them after `$AB` (v9 `main.cpp` l.2507).
+    post_rx: Vec<Vec<u8>>,
 }
 
 impl FakeController {
@@ -172,6 +178,8 @@ impl FakeController {
             deferred_at: Vec::new(),
             transitions: Vec::new(),
             silent_presses: Vec::new(),
+            in_post: false,
+            post_rx: Vec::new(),
         }
     }
 
@@ -280,9 +288,31 @@ impl FakeController {
     /// in state 0x00 until `$SB` when the boot lock is enabled, else it reports its pilot
     /// state after `$AB`. Returns every byte in order (callers may drop some).
     pub fn boot(&mut self, now_ms: u64, asleep: bool) -> Vec<u8> {
+        let mut bytes = self.begin_boot(now_ms);
+        bytes.extend(self.finish_boot(now_ms, asleep));
+        bytes
+    }
+
+    /// First half of [`FakeController::boot`]: the power cycle and the `$AT 00` that
+    /// `Init()` forces before its POST. Until [`FakeController::finish_boot`], frames are
+    /// buffered unanswered, as the controller reads its serial port only after `$AB`.
+    pub fn begin_boot(&mut self, now_ms: u64) -> Vec<u8> {
         self.power_cycle(now_ms);
         self.set_state(now_ms, 0x00, Cause::Boot);
-        let mut bytes = self.at_line();
+        self.in_post = true;
+        self.at_line()
+    }
+
+    /// Between [`FakeController::begin_boot`] and [`FakeController::finish_boot`].
+    pub fn in_post(&self) -> bool {
+        self.in_post
+    }
+
+    /// Second half of [`FakeController::boot`]: the end of the POST (`$AT FE` under the
+    /// delay timer, `$AB`, the pilot state when not boot-locked), then the frames buffered
+    /// during the POST, run and answered in order. Returns every byte in order.
+    pub fn finish_boot(&mut self, now_ms: u64, asleep: bool) -> Vec<u8> {
+        let mut bytes = Vec::new();
         if asleep {
             self.set_state(now_ms, 0xFE, Cause::DelayTimer);
             bytes.extend(self.at_line());
@@ -291,6 +321,10 @@ impl FakeController {
         if !asleep && !self.boot_locked {
             self.set_state(now_ms, self.awake_state, Cause::Boot);
             bytes.extend(self.at_line());
+        }
+        self.in_post = false;
+        for frame in core::mem::take(&mut self.post_rx) {
+            bytes.extend(self.on_frame(now_ms, &frame));
         }
         bytes
     }
@@ -434,6 +468,11 @@ impl FakeController {
     pub fn on_frame_chunks(&mut self, now_ms: u64, frame: &[u8]) -> Vec<Vec<u8>> {
         self.tick(now_ms);
         let (body, seq) = parse_frame(frame);
+        if self.in_post {
+            // Logged when the controller runs it, after `$AB`.
+            self.post_rx.push(frame.to_vec());
+            return Vec::new();
+        }
         self.log.push((now_ms, body.clone()));
         if self.mute {
             // Cut line: what the controller sends is lost too.
@@ -723,6 +762,10 @@ pub struct Harness {
     /// Time of the last `Synced` event: the target TTL counts from it when no target of
     /// that generation was accepted.
     pub synced_at_ms: Option<u64>,
+    /// An `$AT 00` with the boot-lock flag (the controller's `Init()`, before its POST) was
+    /// delivered and neither its `$AB` nor a `ControllerRebooted` since: a `$SB` would run
+    /// right after `$AB`, before the post-boot re-send and resync.
+    boot_reported: bool,
 }
 
 impl Harness {
@@ -754,6 +797,7 @@ impl Harness {
             core_ceiling_ma: None,
             accepted_ceiling_ma: None,
             synced_at_ms: None,
+            boot_reported: false,
         }
     }
 
@@ -782,6 +826,7 @@ impl Harness {
         self.gy_mismatch = false;
         self.seen_state = None;
         self.synced_at_ms = None;
+        self.boot_reported = false;
         self.start();
     }
 
@@ -881,10 +926,12 @@ impl Harness {
                 Some(Ok(Inbound::Event(Event::State(at)))) => {
                     self.seen_state = Some((at.state, self.now));
                     self.lock_shown = at.vflags & 0x4000 != 0;
+                    self.boot_reported |= at.state == 0x00 && self.lock_shown;
                     continue;
                 }
                 Some(Ok(Inbound::Event(Event::Boot(boot)))) => {
                     self.lock_shown = true;
+                    self.boot_reported = false;
                     self.outstanding_since_ms = None;
                     self.pending_ge = None;
                     self.gy_mismatch = false;
@@ -1020,6 +1067,7 @@ impl Harness {
             match event {
                 LinkEvent::ControllerRebooted { lost_notice } => {
                     self.resend_window = true;
+                    self.boot_reported = false;
                     if lost_notice {
                         self.no_fs_resend = true;
                     } else if let Some(postcode) = self.last_ab_postcode {
@@ -1307,6 +1355,10 @@ impl Harness {
                     assert!(!self.lock_shown, "FE before the boot lock was released");
                 } else {
                     assert_ne!(start, Start::Hold, "SB with target {target:?}");
+                    assert!(
+                        !self.boot_reported,
+                        "SB between a boot report ($AT 00) and its reboot handling"
+                    );
                 }
             }
             _ => {}

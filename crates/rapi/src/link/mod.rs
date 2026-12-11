@@ -153,6 +153,12 @@ struct BootState {
     lock_release_refused: bool,
     /// `$SB` rejected with `$NK`: not compiled in.
     lock_release_unsupported: bool,
+    /// `$AT 00` received and no reboot handled since: the controller is in its POST and
+    /// reads RAPI only after `$AB`, in its boot-lock loop. A `$SB` sent now would run
+    /// there, before the post-boot re-send and resync (design D8), so none is sent. Ends
+    /// with this `BootState`: `$AB`, or a lost reboot detected, which a `$GS` answered
+    /// after this report shows.
+    boot_reported: bool,
     /// Elapsed time of the last `$GS` in state 0x03, while no other state was seen.
     charge_elapsed_s: Option<u32>,
 }
@@ -434,9 +440,16 @@ impl Link {
         // The controller may reboot unseen during the cut. One fact survives: a boot lock
         // seen released before the cut and shown again by the resync `$GS` is a reboot
         // (change `m1-charge-control`, spec "Reboot during a link cut").
-        let lock_released_seen = self.boot.lock_released_seen;
+        // So does a boot report not followed by its `$AB`: the resync `$GS` then shows
+        // the reboot (`boot_reported`).
+        let BootState {
+            lock_released_seen,
+            boot_reported,
+            ..
+        } = self.boot;
         self.reset_boot();
         self.boot.lock_released_seen = lock_released_seen;
+        self.boot.boot_reported = boot_reported;
         self.finish_feature(FeatureOutcome::Failed);
         self.emit(LinkEvent::Down);
     }
@@ -694,6 +707,7 @@ impl Link {
             && !b.lock_release_done
             && !b.lock_release_refused
             && !b.lock_release_unsupported
+            && !b.boot_reported
             && self.target_fresh()
     }
 
