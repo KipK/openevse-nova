@@ -16,8 +16,10 @@ Oracles, none of them timed by the host clock except where said:
 - the relay's frame log over the flood: no `$SY` pulse missed (the gap between two pulses under the interval the
   relay's `state` reports, its `hb_expired` unchanged and no `EVENT heartbeat expired`), no gap between two of Nova's
   frames of 2000 ms or more, and no `$FS`, `$FE` or `$AB` (the charge was never paused, resumed or reset);
-- the API: every state document the flood received said `charging`, most requests were answered, and each of the
-  three WebSocket sessions received states (a session Nova ends under overload is reopened and counted).
+- the API: every state document the flood received said `charging`, most requests were answered, each of the
+  three WebSocket sessions received states (a session Nova ends under overload is reopened and counted, the figures
+  say how many ended; one that cannot be reopened fails), and the guest's uptime rose strictly across every
+  `/debug/stats` read (a restart would zero the worst-case figures unnoticed).
 The command path is exercised too (a quarter of the requests are `POST /api/v1/commands/clear-temporary-limit`, which
 reaches `Slots::run` on core 1 without changing the charge or touching the flash): the worst time inside `Slots::run`
 is only recorded when a command runs.
@@ -30,9 +32,11 @@ classic ESP32's cache and flash, interrupts of a real radio) is L3 (tasks 9.4 an
 reconnect during a charge" has no L2 test: esp-emu has no control to drop or power-cycle its access point (its
 `--control-tcp` has reset, EN, flash, SD and part commands only, HOST-INTERFACES.md), so it is L3 with task 9.4.
 
-A soak: about 6 minutes of host time per layout at the guest's pace (esp-emu ran 1.0 guest s per host s). Run only
-with `NOVA_L2_SOAK=1` (the nightly job of task 8.6; the PR job leaves it unset); `NOVA_L2_FLOOD_S` shortens the flood
-for a trial (the figures then say little). Switched on by NOVA_L2_HTTP=1 and NOVA_L2_CONTROL=1, esp32s3 only. Logs in `artifacts/isolation/`.
+A soak: about 6 minutes of host time per layout at the guest's pace (esp-emu ran 1.0 guest s per host s). A
+manual local soak, excluded from every CI job (owner decision 2026-12-11): it runs only with `NOVA_L2_SOAK=1`, which
+no workflow and no `ci-run.sh` sets. `NOVA_L2_FLOOD_S` shortens the flood for a code-path trial, and the test fails
+unless `NOVA_L2_TRIAL=1` says so (a shortened run is never the scenario).
+Switched on by NOVA_L2_HTTP=1 and NOVA_L2_CONTROL=1, esp32s3 only. Logs in `artifacts/isolation/`.
 """
 import http.client
 import json
@@ -51,15 +55,18 @@ from test_smoke_chain import _control, _relay_events
 from ws_client import Closed, WsClient
 
 pytestmark = [
-    pytest.mark.skipif(os.environ.get("NOVA_L2_SOAK") != "1", reason="NOVA_L2_SOAK not set (5 min soak, nightly)"),
+    pytest.mark.skipif(os.environ.get("NOVA_L2_SOAK") != "1", reason="NOVA_L2_SOAK not set (manual 5 min soak)"),
     pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set"),
     pytest.mark.skipif(os.environ.get("NOVA_L2_CONTROL") != "1", reason="NOVA_L2_CONTROL not set"),
 ]
 
-FLOOD_S = int(os.environ.get("NOVA_L2_FLOOD_S", "300"))  # guest seconds (the spec's 5 minutes)
+SPEC_FLOOD_S = 300  # the spec's 5 minutes
+FLOOD_S = int(os.environ.get("NOVA_L2_FLOOD_S", str(SPEC_FLOOD_S)))  # guest seconds
+TRIAL = os.environ.get("NOVA_L2_TRIAL") == "1"  # a shortened flood is a code-path trial, never the scenario
 RATE_HZ = 20
 MAX_IN_FLIGHT = 40
-STATS_TRIES = 60  # one a second: under the flood the server sheds this request like any other
+STATS_UNANSWERED_MAX_S = 30  # `/debug/stats` retried once a second: the server sheds it like any other request
+WS_RECONNECT_TRIES = 10
 WS_CLIENTS = 3
 SAMPLE_EVERY_S = 15
 REPLY_TIMEOUT_MS = 2000  # rapi::link reply timeout
@@ -86,19 +93,29 @@ def charging(request):
         yield unit
 
 
-def _stats(port: int) -> dict:
-    """`/debug/stats`, retried: under the flood the server may shed this request too."""
-    last = None
-    for _ in range(STATS_TRIES):
-        try:
-            status, _, doc = http_request(port, "GET", "/debug/stats", headers=None, timeout=20)
-            if status == 200:
-                return doc
-            last = (status, doc)
-        except (OSError, http.client.HTTPException) as e:
-            last = e
-        time.sleep(1)
-    raise AssertionError(f"/debug/stats not answered: {last!r}")
+class StatsReads:
+    """`/debug/stats` reads, retried once a second while the flood makes the server shed them. A read that stays
+    unanswered for STATS_UNANSWERED_MAX_S fails the test; `failed_tries` and the longest `unanswered_s` go in the
+    figures (an unanswered window says the HTTP side was starved, not the control side)."""
+
+    def __init__(self):
+        self.failed_tries = 0
+        self.longest_unanswered_s = 0.0
+
+    def read(self, port: int) -> dict:
+        began, last = time.monotonic(), None
+        while time.monotonic() - began < STATS_UNANSWERED_MAX_S:
+            try:
+                status, _, doc = http_request(port, "GET", "/debug/stats", headers=None, timeout=20)
+                if status == 200:
+                    self.longest_unanswered_s = max(self.longest_unanswered_s, time.monotonic() - began)
+                    return doc
+                last = (status, doc)
+            except (OSError, http.client.HTTPException) as e:
+                last = e
+            self.failed_tries += 1
+            time.sleep(1)
+        raise AssertionError(f"/debug/stats unanswered for {STATS_UNANSWERED_MAX_S} s: {last!r}")
 
 
 def _relay_state(unit) -> dict[str, str]:
@@ -127,7 +144,9 @@ class Flood:
         self.latency_ms: list[float] = []
         self.ws_frames = [0] * WS_CLIENTS
         self.ws_states = [0] * WS_CLIENTS
+        self.ws_states_since_connect = [0] * WS_CLIENTS
         self.ws_ends: list[list[str]] = [[] for _ in range(WS_CLIENTS)]
+        self.ws_lost: list[str | None] = [None] * WS_CLIENTS  # a session that could not be reopened
         self.threads: list[threading.Thread] = []
         self.clients: list[WsClient | None] = [None] * WS_CLIENTS
 
@@ -200,17 +219,25 @@ class Flood:
             except TimeoutError:
                 continue
             except (Closed, OSError) as e:
-                # Nova ended the session (under load its writes can miss the 2 s deadline): count it, reconnect.
+                # Nova ended the session (under load its writes can miss the 2 s deadline): count it and reopen,
+                # so that the load stays at 3 sessions; a session that cannot be reopened ends this reader.
                 self.ws_ends[index].append(str(e))
                 client.close()
-                try:
-                    self.clients[index] = WsClient.connect(self.port, host=STATION, timeout=15)
-                except (Closed, OSError, AssertionError):
-                    time.sleep(1)
+                self.ws_states_since_connect[index] = 0
+                for _ in range(WS_RECONNECT_TRIES):
+                    try:
+                        self.clients[index] = WsClient.connect(self.port, host=STATION, timeout=15)
+                        break
+                    except (Closed, OSError, AssertionError):
+                        time.sleep(1)
+                else:
+                    self.ws_lost[index] = str(e)
+                    return
                 continue
             self.ws_frames[index] += 1
             if opcode == 0x1 and b'"state"' in payload[:40]:
                 self.ws_states[index] += 1
+                self.ws_states_since_connect[index] += 1
 
 
 def _gaps_ms(stamps: list[int]) -> list[int]:
@@ -220,6 +247,9 @@ def _gaps_ms(stamps: list[int]) -> list[int]:
 def test_scenario_http_flood_during_a_charge(charging):
     """Spec "HTTP flood during a charge" (dual) and "Single-core layout on a chip with the errata" (single, the same
     bounds): 20 requests per second and 3 WebSocket sessions for 5 minutes of guest time during a charge."""
+    if FLOOD_S < SPEC_FLOOD_S and not TRIAL:
+        pytest.fail(f"NOVA_L2_FLOOD_S={FLOOD_S} is shorter than the scenario's {SPEC_FLOOD_S} s: "
+                    "set NOVA_L2_TRIAL=1 for a trial of the code path")
     unit = charging
     port = unit["port"]
     layout = unit["layout"]
@@ -231,7 +261,8 @@ def test_scenario_http_flood_during_a_charge(charging):
     assert interval_s > 0, relay_before
     assert http_request(port, "POST", "/debug/stats-reset", headers=JSON_CT)[0] == 200
     relay_from = len(unit["relay_log"].read_text(errors="replace"))
-    first = _stats(port)
+    reads = StatsReads()
+    first = reads.read(port)
     flood = Flood(port)
     host_from = time.monotonic()
     flood.start()
@@ -243,11 +274,11 @@ def test_scenario_http_flood_during_a_charge(charging):
             time.sleep(SAMPLE_EVERY_S)
             assert unit["emu"].poll() is None, "esp-emu exited during the flood"
             assert time.monotonic() < host_limit, f"the flood did not reach {FLOOD_S} guest seconds in time"
-            samples.append(_stats(port))
+            samples.append(reads.read(port))
             if samples[-1]["uptime_ms"] - first["uptime_ms"] >= FLOOD_S * 1000:
                 break
         host_s = flood.stop()
-        last = _stats(port)  # the sessions still open: the server counts them
+        last = reads.read(port)
     finally:
         flood.halt.set()
         flood.close()
@@ -272,7 +303,11 @@ def test_scenario_http_flood_during_a_charge(charging):
                      "rate_per_guest_s": round(flood.sent / guest_s, 1),
                      "latency_ms_p50_max": [round(sorted(flood.latency_ms)[len(flood.latency_ms) // 2]),
                                             round(max(flood.latency_ms))] if flood.latency_ms else None},
-        "ws": {"frames": flood.ws_frames, "states": flood.ws_states, "session_ends": flood.ws_ends},
+        "ws": {"frames": flood.ws_frames, "states": flood.ws_states, "session_ends": flood.ws_ends,
+               "states_since_last_connect": flood.ws_states_since_connect, "lost": flood.ws_lost},
+        "stats_reads": {"samples": len(samples) + 1, "failed_tries": reads.failed_tries,
+                        "longest_unanswered_s": round(reads.longest_unanswered_s, 1)},
+        "trial": FLOOD_S < SPEC_FLOOD_S,
         "stats": {"slots_run_worst_us": last["control"]["slots_run_worst_us"],
                   "applier_run_worst_us": last["control"]["applier_run_worst_us"],
                   "snapshot_age_worst_ms": last["snapshot_age_worst_ms"],
@@ -298,7 +333,11 @@ def test_scenario_http_flood_during_a_charge(charging):
     assert PACE_RANGE[0] <= pace <= PACE_RANGE[1], f"esp-emu ran {pace:.2f} guest s per host s; {figures}"
     assert flood.sent >= RATE_HZ * host_s * 0.9, f"the flood sent {flood.sent} requests in {host_s:.0f} s: {figures}"
     assert flood.answered >= ANSWERED_MIN * flood.sent, f"{flood.statuses}: {figures}"
-    assert all(n > 0 for n in flood.ws_states), f"a WebSocket session received no state: {figures}"
+    assert flood.ws_lost == [None] * WS_CLIENTS, f"a WebSocket session could not be reopened: {figures}"
+    assert all(n > 0 for n in flood.ws_states_since_connect), f"a WebSocket session got no state: {figures}"
+    # One restart would zero every worst-case figure unnoticed: the guest's clock only goes forward.
+    uptimes = [x["uptime_ms"] for x in samples + [last]]
+    assert all(a < b for a, b in zip(uptimes, uptimes[1:])), f"Nova restarted during the flood: {uptimes}"
     assert flood.dropped <= 0.1 * flood.sent, figures
     assert last["commands"]["woken"] + last["commands"]["at_deadline"] > 0, f"no command reached core 1: {figures}"
 
