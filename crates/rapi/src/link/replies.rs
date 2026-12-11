@@ -212,6 +212,7 @@ impl Link {
     }
 
     fn boot_lock_reply(&mut self, reply: &Reply) {
+        self.boot.lock_release_failures = 0;
         if reply.kind == ReplyKind::Nk {
             self.boot.lock_release_unsupported = true;
             self.emit(LinkEvent::BootLockRefused(BootLockRefusal::NotSupported));

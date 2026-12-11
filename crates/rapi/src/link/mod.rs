@@ -165,6 +165,8 @@ struct BootState {
     /// `OnboardDisplay::Init`), and runs them right after `$AB`; that `$GS` is answered
     /// only after its `$AT 00`, which `boot_reported` then shows.
     lock_release_unanswered: bool,
+    /// `$SB` attempts without an answer since the last answered one.
+    lock_release_failures: u8,
     /// Elapsed time of the last `$GS` in state 0x03, while no other state was seen.
     charge_elapsed_s: Option<u32>,
 }
@@ -422,6 +424,7 @@ impl Link {
             Op::Poll(Poll::Status) => self.state_read_failed(),
             Op::ClearBootLock => {
                 self.boot.lock_release_unanswered = true;
+                self.boot.lock_release_failures = self.boot.lock_release_failures.saturating_add(1);
                 // The `$GS` that re-allows `$SB` is due at once.
                 self.poll_due_ms[Poll::Status.index()] = self.now_ms;
             }
@@ -432,7 +435,13 @@ impl Link {
             return;
         }
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
-        if self.consecutive_failures >= self.cfg.failures_for_down {
+        // The `$GS` answered between two `$SB` attempts resets `consecutive_failures`:
+        // without their own count, a `$SB` that is never answered would be retried with no
+        // end instead of taking the link down.
+        let failures = self
+            .consecutive_failures
+            .max(self.boot.lock_release_failures);
+        if failures >= self.cfg.failures_for_down {
             self.emit(LinkEvent::CommandFailed {
                 command: f.op.kind(),
                 reason,

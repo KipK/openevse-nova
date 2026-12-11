@@ -7,7 +7,8 @@ mod link_support;
 
 use link_support::{line, without_boot_notice, Cause, FakeController, Harness, Override};
 use rapi::link::{
-    FeatureOutcome, Health, LinkConfig, LinkEvent, RunCommand, RunOp, RunOutcome, Start, TargetKind,
+    CommandKind, FeatureOutcome, Health, LinkConfig, LinkEvent, RunCommand, RunOp, RunOutcome,
+    Start, TargetKind,
 };
 use rapi::Feature;
 
@@ -1151,5 +1152,52 @@ fn scenario_unanswered_boot_lock_release() {
         let sc = index_of(&h, synced, "SC 32 V").expect("post-sync SC");
         assert!(sb >= synced && sc < sb, "{:?}", h.bodies_from(first));
         assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x01, false));
+    }
+}
+
+/// Follow-up review of the `$GS` before a `$SB` retry: that `$GS` is answered and resets
+/// the consecutive-failure count, so a `$SB` that is never answered (bare `$NK` at once,
+/// or no reply) was retried with no end. Unanswered `$SB` attempts are counted on their
+/// own: after `failures_for_down` of them the link goes down, as before the `$GS` rule,
+/// and probes every 5000 ms.
+#[test]
+fn scenario_boot_lock_release_never_answered() {
+    for answer in [Override::BareNak, Override::Mute] {
+        let case = format!("{answer:?}");
+        let mut ctl = FakeController::idle_v9();
+        ctl.boot_locked = true;
+        ctl.state = 0x00;
+        for _ in 0..100 {
+            ctl.override_next("SB", answer.clone());
+        }
+        let mut h = Harness::new(LinkConfig::default(), ctl);
+        h.core = Some(unlock(32));
+        h.start();
+        h.advance(30_000);
+        let failures = usize::from(LinkConfig::default().failures_for_down);
+        let down = h
+            .events
+            .iter()
+            .find(|e| e.event == LinkEvent::Down)
+            .unwrap_or_else(|| panic!("{case}: link not down: {:?}", h.bodies()));
+        assert_eq!(
+            count(&h, 0, "SB") - count(&h, down.sent_before, "SB"),
+            failures,
+            "{case}: {:?}",
+            h.bodies()
+        );
+        assert!(
+            h.events.iter().any(|e| matches!(
+                e.event,
+                LinkEvent::CommandFailed {
+                    command: CommandKind::ClearBootLock,
+                    ..
+                }
+            )),
+            "{case}"
+        );
+        // Bounded: each down period is followed by a 5000 ms probe and one resync.
+        assert!(h.sent.len() < 200, "{case}: {} frames", h.sent.len());
+        assert!(h.ctl.boot_locked, "{case}");
     }
 }

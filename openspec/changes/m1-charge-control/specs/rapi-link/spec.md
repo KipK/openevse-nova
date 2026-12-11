@@ -80,11 +80,15 @@ When `$GS` shows the boot-lock flag 0x4000, Nova SHALL send `$SB` only after the
 - **WHEN** a `$SB` gets no answer because the controller restarted, and its retry would reach it before its `$AT 00`
 - **THEN** a `$GS` is read first; the controller answers it only after its `$AT 00` and `$AB`, and `$SB` follows the resync
 
+#### Scenario: Boot lock release never answered
+- **WHEN** every `$SB` gets a bare `$NK` or no reply while `$GS` is answered
+- **THEN** after 3 unanswered `$SB` the link goes down and probes as for any failing command; the controller stays locked
+
 ### Requirement: Link output invariants
-For any sequence of inputs, every `$SC <n> V` SHALL have n ≤ the target current in force when sent; no `$FE` SHALL be sent unless the target in force is a fresh current-generation run target marked wake; no `$SB` SHALL be sent while the target is pause, hold, absent or of another generation; no `$FS` SHALL be sent from another generation's target (except the immediate re-send after `$AB`); every `$SY a b` SHALL have a = configured interval and b = 6.
+For any sequence of inputs, every `$SC <n> V` SHALL have n ≤ the target current in force when sent; no `$FE` SHALL be sent unless the target in force is a fresh current-generation run target marked wake; no `$SB` SHALL be sent while the target is pause, hold, absent or of another generation, after a received `$AT 00` with the boot-lock flag until that reboot is handled, or as a retry into a booting controller without a `$GS` answered since the unanswered `$SB`; no `$FS` SHALL be sent from another generation's target (except the immediate re-send after `$AB`); every `$SY a b` SHALL have a = configured interval and b = 6.
 
 #### Scenario: Random operation sequences
-- **WHEN** random byte streams, ticks, targets (hold, plain, wake), generations and feature requests are applied
+- **WHEN** random byte streams, ticks, targets (hold, plain, wake), generations, feature requests and controller boots (also split: serial port open, `$AT 00`, `$AB`, with frames buffered until `$AB`) are applied
 - **THEN** every invariant holds, no pulse is sent while down or with a stale target, and no `$SY 165`, `$SY 0 x` or `$FD` is ever emitted
 
 ### Requirement: Controller reboot is handled immediately
