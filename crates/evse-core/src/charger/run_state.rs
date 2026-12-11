@@ -266,8 +266,13 @@ impl RunLatches {
     }
 
     /// Nova's `$FE`, or the `$SB` that releases the boot lock, was taken by the runtime.
+    /// A reboot notice after it is not that of the last 0x00 reading (which may also be a
+    /// press waking a boot-locked controller): the wake may have closed the relay since, so
+    /// the boot marker must not let the notice skip the minimum off time (D5 "Unconfirmed
+    /// wake"; proptest seed "SB at 67000 within the minimum off time from 66000").
     pub(crate) fn wake_sent(&mut self) {
         self.wake_unconfirmed = true;
+        self.boot_marker = false;
     }
 
     fn start_off_window(&mut self, now_ms: u64) {
@@ -511,6 +516,21 @@ mod tests {
         r.on_state(2000, 0x01, None, true);
         r.on_state(66_000, STATE_SLEEPING, None, true);
         assert_eq!(r.min_off_end_ms(), 60_000);
+    }
+
+    /// Proptest seed (L1 run, "SB at 67000 within the minimum off time from 66000"): a
+    /// press wakes a boot-locked sleeping controller into 0x00, read by `$GS`, which sets
+    /// the boot marker. Nova's `$SB` then closes the relay and the controller reboots
+    /// unseen; the link detects it. The notice must not be paired with the stale 0x00.
+    #[test]
+    fn reboot_after_a_boot_lock_release_from_a_pressed_0x00_starts_the_window() {
+        let mut r = RunLatches::new(0);
+        r.on_state(0, STATE_SLEEPING, None, true);
+        r.on_state(65_000, STATE_BOOT, None, true);
+        r.wake_sent();
+        r.controller_rebooted(67_000);
+        assert_eq!(r.min_off_end_ms(), 127_000);
+        assert_eq!(r.start(67_000, true, true), Start::Hold);
     }
 
     #[test]

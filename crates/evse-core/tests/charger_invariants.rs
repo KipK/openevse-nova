@@ -605,3 +605,34 @@ fn regression_sleep_reported_while_down_after_an_undetectable_reboot() {
     let counts = RefCell::new(Counts::default());
     run_case(ctl, false, 0, ops, &counts).unwrap();
 }
+
+/// Regression (L1 run, "SB at 109000 within the minimum off time from 108907", shrunk to
+/// "SB at 67000 … from 66000"): a boot-locked controller boots asleep; a press wakes it into
+/// 0x00 (no `$AT`), which the next `$GS` reads; a `Resume` releases the lock with `$SB` and
+/// the controller charges, then reboots unseen. The 0x00 reading's boot marker made the
+/// detected reboot skip the minimum off time, so a second `$SB` closed the relay 1 s later.
+#[test]
+fn regression_reboot_after_boot_lock_release_from_pressed_0x00_starts_the_window() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = false;
+    ctl.late_at = true;
+    let ops = vec![
+        Op::Reboot {
+            asleep: true,
+            notice: true,
+            boot_lock: true,
+        },
+        Op::Advance(60_000),
+        Op::Press { long_press: false },
+        Op::Cmd(Command::Resume),
+        Op::Reboot {
+            asleep: false,
+            notice: false,
+            boot_lock: false,
+        },
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_case(ctl, false, 0, ops, &counts).unwrap();
+}
