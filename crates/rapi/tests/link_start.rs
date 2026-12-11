@@ -1039,7 +1039,7 @@ fn reboot_with_post(h: &mut Harness, post_ms: u64, notice_lost: bool) -> (usize,
 /// lost one detected) and for the resync, then comes after `$SC`, also when the POST
 /// outlasts the failures that take the link down.
 #[test]
-fn no_boot_lock_release_during_the_controller_post() {
+fn scenario_no_boot_lock_release_during_the_controller_post() {
     for (post_ms, notice_lost) in [(1500, false), (1500, true), (8000, false), (8000, true)] {
         let case = format!("POST {post_ms} ms, notice lost {notice_lost}");
         let mut ctl = FakeController::idle_v9();
@@ -1083,7 +1083,7 @@ fn no_boot_lock_release_during_the_controller_post() {
 /// check. A `$GS` answered after the `$AT 00` was answered after the POST, so after an
 /// `$AB` the link did not receive: a lost reboot, after which `$SB` follows the resync.
 #[test]
-fn lost_boot_notice_after_a_boot_report_does_not_block_the_boot_lock_release() {
+fn scenario_boot_notice_lost_after_a_boot_report() {
     let mut ctl = FakeController::idle_v9();
     ctl.voltmeter = true;
     ctl.boot_locked = true;
@@ -1105,4 +1105,51 @@ fn lost_boot_notice_after_a_boot_report_does_not_block_the_boot_lock_release() {
     let sb = index_of(&h, post_end, "SB").expect("SB");
     assert!(sb >= synced, "{:?}", h.bodies_from(post_end));
     assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x01, false));
+}
+
+/// Safety review hardening: the controller opens its serial port about 1.5 s before its
+/// `$AT 00` and buffers what it receives until `$AB`. Locked controller, `$SC` answered,
+/// then it browns out: the first `$SB` is lost and the controller restarts. A retry after
+/// the 2000 ms reply timeout would land unseen before the `$AT 00` and run right after
+/// `$AB`. After a failed `$SB` the link reads `$GS` first, which the rebooting controller
+/// answers only after its `$AT 00`: `$SB` then waits for the reboot handling and resync.
+#[test]
+fn scenario_unanswered_boot_lock_release() {
+    for notice_lost in [false, true] {
+        let mut ctl = FakeController::idle_v9();
+        ctl.boot_locked = true;
+        ctl.state = 0x00;
+        ctl.override_next("SB", Override::Mute);
+        let mut h = Harness::new(LinkConfig::default(), ctl);
+        h.core = Some(unlock(32));
+        h.start();
+        let first = index_of(&h, 0, "SB").expect("first SB");
+        assert_eq!(h.sent.len(), first + 1, "{:?}", h.bodies());
+        // Brown-out: the controller restarts and its serial port opens.
+        h.ctl.power_on(h.now);
+        h.advance(2500);
+        let report = h.ctl.boot_report();
+        h.inject(&report);
+        h.advance(1500);
+        let post_end = h.sent.len();
+        assert_eq!(count(&h, first + 1, "SB"), 0, "{:?}", h.bodies_from(first));
+        let rest = h.ctl.finish_boot(h.now, false);
+        if notice_lost {
+            h.inject(&without_boot_notice(&rest));
+        } else {
+            h.inject(&rest);
+        }
+        h.advance(20_000);
+        let synced = h
+            .events
+            .iter()
+            .filter(|e| matches!(e.event, LinkEvent::Synced { .. }))
+            .map(|e| e.sent_before)
+            .find(|&i| i > post_end)
+            .expect("resync after the reboot");
+        let sb = index_of(&h, first + 1, "SB").expect("SB after the resync");
+        let sc = index_of(&h, synced, "SC 32 V").expect("post-sync SC");
+        assert!(sb >= synced && sc < sb, "{:?}", h.bodies_from(first));
+        assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x01, false));
+    }
 }

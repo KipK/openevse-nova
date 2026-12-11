@@ -156,9 +156,15 @@ struct BootState {
     /// `$AT 00` received and no reboot handled since: the controller is in its POST and
     /// reads RAPI only after `$AB`, in its boot-lock loop. A `$SB` sent now would run
     /// there, before the post-boot re-send and resync (design D8), so none is sent. Ends
-    /// with this `BootState`: `$AB`, or a lost reboot detected, which a `$GS` answered
+    /// with this `BootState`: `$AB`, or a lost reboot detected, which a `$GS` or `$GG` answered
     /// after this report shows.
     boot_reported: bool,
+    /// A `$SB` got no answer (timeout or bare `$NK`): no retry before a `$GS` is answered
+    /// after it. A controller that reset meanwhile buffers frames from the opening of its
+    /// serial port, about 1.5 s before its `$AT 00` (v9 `main.cpp` l.2487, then
+    /// `OnboardDisplay::Init`), and runs them right after `$AB`; that `$GS` is answered
+    /// only after its `$AT 00`, which `boot_reported` then shows.
+    lock_release_unanswered: bool,
     /// Elapsed time of the last `$GS` in state 0x03, while no other state was seen.
     charge_elapsed_s: Option<u32>,
 }
@@ -414,6 +420,11 @@ impl Link {
                 self.run_command_outcome(RunOutcome::Unconfirmed);
             }
             Op::Poll(Poll::Status) => self.state_read_failed(),
+            Op::ClearBootLock => {
+                self.boot.lock_release_unanswered = true;
+                // The `$GS` that re-allows `$SB` is due at once.
+                self.poll_due_ms[Poll::Status.index()] = self.now_ms;
+            }
             _ => {}
         }
         if self.phase == Phase::Down {
@@ -708,6 +719,7 @@ impl Link {
             && !b.lock_release_refused
             && !b.lock_release_unsupported
             && !b.boot_reported
+            && !b.lock_release_unanswered
             && self.target_fresh()
     }
 

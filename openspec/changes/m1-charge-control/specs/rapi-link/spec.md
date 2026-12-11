@@ -46,7 +46,7 @@ Nova SHALL pause with `$FS` to match a pause target, re-sent at most once per 10
 - **THEN** neither `$FS` nor `$FE` is sent
 
 ### Requirement: Boot lock is released last
-When `$GS` shows the boot-lock flag 0x4000, Nova SHALL send `$SB` only after the heartbeat is available, the voltage is set, and a run target of the current generation that does not hold the controller has been applied. Without such a target, `$SB` SHALL NOT be sent.
+When `$GS` shows the boot-lock flag 0x4000, Nova SHALL send `$SB` only after the heartbeat is available, the voltage is set, and a run target of the current generation that does not hold the controller has been applied. Without such a target, `$SB` SHALL NOT be sent. After an `$AT 00` with the boot-lock flag, Nova SHALL NOT send `$SB` until that reboot is handled (`$AB`, or a lost reboot detected, a `$GS` or `$GG` answered after the `$AT 00` included) and the resync has run. After a `$SB` without an answer (timeout or bare `$NK`), Nova SHALL send `$SB` again only after a `$GS` answered since.
 
 #### Scenario: Controller rebooted mid-session
 - **WHEN** the controller reboots during a charge, the resync after `$AB` shows boot lock, and the core target is "run at 16 A" of the current generation with hold (its minimum off time), then without hold 60000 ms after the reboot
@@ -67,6 +67,18 @@ When `$GS` shows the boot-lock flag 0x4000, Nova SHALL send `$SB` only after the
 #### Scenario: Hold lifted
 - **WHEN** the target then changes from "run at 16 A" with hold to "run at 16 A" with wake
 - **THEN** `$SB` is sent
+
+#### Scenario: No boot lock release during the controller POST
+- **WHEN** the link is synced with an unlock run target over an unlocked controller, the controller reboots from state A and reports `$AT 00` with flag 0x4000, then sends `$AB` after its POST
+- **THEN** no `$SB` is sent before `$AB`; after it `$SC` is re-sent, the link resyncs, and `$SB` follows the post-sync `$SC`
+
+#### Scenario: Boot notice lost after a boot report
+- **WHEN** the same reboot's `$AB` is lost, also with the lock never seen released and no voltage check
+- **THEN** the next `$GS` or `$GG` answered is treated as a lost reboot, the link resyncs, and `$SB` follows the resync
+
+#### Scenario: Unanswered boot lock release
+- **WHEN** a `$SB` gets no answer because the controller restarted, and its retry would reach it before its `$AT 00`
+- **THEN** a `$GS` is read first; the controller answers it only after its `$AT 00` and `$AB`, and `$SB` follows the resync
 
 ### Requirement: Link output invariants
 For any sequence of inputs, every `$SC <n> V` SHALL have n ≤ the target current in force when sent; no `$FE` SHALL be sent unless the target in force is a fresh current-generation run target marked wake; no `$SB` SHALL be sent while the target is pause, hold, absent or of another generation; no `$FS` SHALL be sent from another generation's target (except the immediate re-send after `$AB`); every `$SY a b` SHALL have a = configured interval and b = 6.

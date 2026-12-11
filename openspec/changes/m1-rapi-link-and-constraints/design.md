@@ -118,8 +118,12 @@ Rejection handling during resync (review item 4):
 - **Lost `$AB` detection.** With the boot lock disabled, `Init()` never sets vflag 0x4000 (v9 `J1772EvseController.cpp` l.1308–1310), so that flag alone is not enough. Any of these is treated like `$AB`:
   - (a) vflag 0x4000 after the lock was released;
   - (b) the `$GG` voltage differs from the accepted `$SV` value. `m_Voltage` is volatile and reset to `MV_FOR_L2` (240000) at boot and by `SetSvcLevel`, l.779;
-  - (c) the `$GS` elapsed charge time decreased between two polls both in state C.
-  - False positives cost one resync and are harmless. In any case, the asymmetric rule of D3 corrects the current within ≤ 1 `$AT`/`$GC` cycle.
+  - (c) the `$GS` elapsed charge time decreased between two polls both in state C;
+  - (d) a `$GS` or `$GG` answered after an `$AT 00` with the boot-lock flag and no `$AB` handled since (safety review of the boot report). `Init()` alone sends state 0x00 (`RapiSendEvseState` skips it unless forced, v9 `rapi_proc.cpp` l.1204; same on v8.2.3), before its POST, and the controller reads RAPI only after `$AB` (boot-lock loop, `main.cpp` l.2507; also under `UL_COMPLIANT`). A non-`UL_COMPLIANT` POST failure reads RAPI before `$AB`: one extra resync. The flag survives a link cut.
+  - False positives cost one resync and are harmless.
+- **No `$SB` while the controller boots.** Frames sent between the opening of its serial port and `$AB` are buffered and run in the boot-lock loop right after `$AB`, before the re-send and the resync: a `$SB` there would release the controller at its EEPROM current. So:
+  - after an `$AT 00` with the boot-lock flag, no `$SB` until the reboot is handled (`$AB`, or a lost one detected by (a)–(d)) and the resync has run;
+  - the serial port opens about 1.5 s before `$AT 00` (`main.cpp` l.2487, then `OnboardDisplay::Init`), where Nova cannot see the reset. After a `$SB` attempt without an answer (timeout, bare `$NK`), `$SB` is sent again only after a `$GS` answered since, which a rebooting controller answers only after its `$AT 00`. The `$GS` is polled at once. A first `$SB` sent into that window is not detectable (residual risk). In any case, the asymmetric rule of D3 corrects the current within ≤ 1 `$AT`/`$GC` cycle.
 
 ### D9. Installer commands: follow-up, not in this change
 - The M0 review asked for an `InstallerCommand` encodable only with an auth token. The token is meaningful only if it is minted by the module that verifies the installer PIN (config/auth, plan M1 item 6), which does not exist yet. A public constructor in `rapi` would be a token in name only.
@@ -182,7 +186,8 @@ The end time is a monotonic ms value. Turning it into wall-clock time and persis
 | Controller reboot (`$AB`) | `$AB` | target in force re-sent at once (run target capped at 6 A if the link was not synced or the target was stale; `$SC 6 V` if there is no target); in-flight fails; failure count reset; resync; `$SB` only after a current-generation target is applied and the heartbeat is verified |
 | Controller reboot with POST failure, or any lost reboot | `$AB` postcode 07/08/09/11; vflag, `$GG` voltage or elapsed time | no `$FS`/`$FE` re-send (it could clear a fault): a pause target is re-sent as `$SC 6 V`, `$FS` follows the resync `$GS` if no fault; POST failure reported |
 | Controller reboot, boot lock disabled (`$GE` 0x2000) | `$AB`; if lost: voltage ≠ `$SV`, elapsed reset, capacity > target | controller charges at EEPROM max for ≤ 1 round trip after `$AB` (immediate re-send), or ≤ one `$AT`/`$GC` cycle (≤ 6 s) if `$AB` was lost; prominent warning (Q2) |
-| Lost `$AB`, boot lock enabled | vflag 0x4000 while synced | handled as `$AB` |
+| Lost `$AB`, boot lock enabled | vflag 0x4000 while synced; a `$GS`/`$GG` answered after an `$AT 00` with the lock flag (D8 (d)) | handled as `$AB` |
+| Controller booting (from the opening of its serial port to `$AB`) | `$AT 00` with the lock flag; a `$SB` without an answer | no `$SB` until the reboot is handled and the resync has run; after an unanswered `$SB`, a `$GS` answered first (D8) |
 | Controller raises current itself (temperature restore, service-level change) | `$AT`/`$GC`/`$GE` capacity > target | `$SC <target> V` within 1000 ms of observation, regardless of clamps |
 | Over-temperature refusal / PP or L1 clamp | `$NK n` with n < target | `CurrentApplied` reports it; no re-send until target, max or state changes |
 | Command not compiled in the controller | `$NK` with seq | final, never retried, link not marked down; per-step handling (D5) |

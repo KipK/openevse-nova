@@ -135,9 +135,12 @@ pub struct FakeController {
     /// Ground truth: times of the presses that changed the state and put nothing of that
     /// change on the wire (boot-locked `Enable()`, or `Sleep()` whose `$AT` was suppressed).
     pub silent_presses: Vec<u64>,
-    /// Between [`FakeController::begin_boot`] and [`FakeController::finish_boot`]: the
-    /// controller runs its POST and does not read its serial port.
+    /// Between [`FakeController::power_on`] and [`FakeController::finish_boot`]: the
+    /// controller's serial port is open (v9 `main.cpp` l.2487) but it reads nothing, first
+    /// for about 1.5 s before `Init()` (`OnboardDisplay::Init`), then during its POST.
     in_post: bool,
+    /// The `$AT 00` of this boot was sent ([`FakeController::boot_report`]).
+    reported: bool,
     /// Frames received during the POST, in order: the boot-lock loop (or `loop()`) runs
     /// them after `$AB` (v9 `main.cpp` l.2507).
     post_rx: Vec<Vec<u8>>,
@@ -179,6 +182,7 @@ impl FakeController {
             transitions: Vec::new(),
             silent_presses: Vec::new(),
             in_post: false,
+            reported: false,
             post_rx: Vec::new(),
         }
     }
@@ -273,6 +277,10 @@ impl FakeController {
         self.hb_last_pulse_ms = now_ms;
         self.elapsed_s = 0;
         self.deferred_at.clear();
+        // A reset loses what an unfinished boot buffered.
+        self.in_post = false;
+        self.reported = false;
+        self.post_rx.clear();
     }
 
     fn ab_line(&self, postcode: u8) -> Vec<u8> {
@@ -293,26 +301,42 @@ impl FakeController {
         bytes
     }
 
-    /// First half of [`FakeController::boot`]: the power cycle and the `$AT 00` that
-    /// `Init()` forces before its POST. Until [`FakeController::finish_boot`], frames are
-    /// buffered unanswered, as the controller reads its serial port only after `$AB`.
+    /// First half of [`FakeController::boot`]: [`FakeController::power_on`] then
+    /// [`FakeController::boot_report`].
     pub fn begin_boot(&mut self, now_ms: u64) -> Vec<u8> {
+        self.power_on(now_ms);
+        self.boot_report()
+    }
+
+    /// Power cycle up to the opening of the serial port, before `Init()`: nothing is sent
+    /// yet. Until [`FakeController::finish_boot`], frames are buffered unanswered, as the
+    /// controller reads its serial port only after `$AB`.
+    pub fn power_on(&mut self, now_ms: u64) {
         self.power_cycle(now_ms);
         self.set_state(now_ms, 0x00, Cause::Boot);
         self.in_post = true;
+    }
+
+    /// The `$AT 00` that `Init()` forces before its POST (once per boot; empty otherwise).
+    pub fn boot_report(&mut self) -> Vec<u8> {
+        if !self.in_post || self.reported {
+            return Vec::new();
+        }
+        self.reported = true;
         self.at_line()
     }
 
-    /// Between [`FakeController::begin_boot`] and [`FakeController::finish_boot`].
+    /// Between [`FakeController::power_on`] and [`FakeController::finish_boot`].
     pub fn in_post(&self) -> bool {
         self.in_post
     }
 
     /// Second half of [`FakeController::boot`]: the end of the POST (`$AT FE` under the
     /// delay timer, `$AB`, the pilot state when not boot-locked), then the frames buffered
-    /// during the POST, run and answered in order. Returns every byte in order.
+    /// since [`FakeController::power_on`], run and answered in order. Sends the `$AT 00`
+    /// first if [`FakeController::boot_report`] did not. Returns every byte in order.
     pub fn finish_boot(&mut self, now_ms: u64, asleep: bool) -> Vec<u8> {
-        let mut bytes = Vec::new();
+        let mut bytes = self.boot_report();
         if asleep {
             self.set_state(now_ms, 0xFE, Cause::DelayTimer);
             bytes.extend(self.at_line());
@@ -323,6 +347,7 @@ impl FakeController {
             bytes.extend(self.at_line());
         }
         self.in_post = false;
+        self.reported = false;
         for frame in core::mem::take(&mut self.post_rx) {
             bytes.extend(self.on_frame(now_ms, &frame));
         }
@@ -468,8 +493,9 @@ impl FakeController {
     pub fn on_frame_chunks(&mut self, now_ms: u64, frame: &[u8]) -> Vec<Vec<u8>> {
         self.tick(now_ms);
         let (body, seq) = parse_frame(frame);
-        if self.in_post {
-            // Logged when the controller runs it, after `$AB`.
+        if self.in_post && !self.mute {
+            // Logged when the controller runs it, after `$AB`. Every frame is kept (the
+            // real receive buffer may drop some): the conservative side for the oracles.
             self.post_rx.push(frame.to_vec());
             return Vec::new();
         }
@@ -766,6 +792,9 @@ pub struct Harness {
     /// delivered and neither its `$AB` nor a `ControllerRebooted` since: a `$SB` would run
     /// right after `$AB`, before the post-boot re-send and resync.
     boot_reported: bool,
+    /// A `$SB` was sent and got no final answer (a reply with its sequence id), and no
+    /// `$GS` was answered since, nor a reboot handled.
+    sb_unanswered: bool,
 }
 
 impl Harness {
@@ -798,6 +827,7 @@ impl Harness {
             accepted_ceiling_ma: None,
             synced_at_ms: None,
             boot_reported: false,
+            sb_unanswered: false,
         }
     }
 
@@ -827,6 +857,7 @@ impl Harness {
         self.seen_state = None;
         self.synced_at_ms = None;
         self.boot_reported = false;
+        self.sb_unanswered = false;
         self.start();
     }
 
@@ -932,6 +963,7 @@ impl Harness {
                 Some(Ok(Inbound::Event(Event::Boot(boot)))) => {
                     self.lock_shown = true;
                     self.boot_reported = false;
+                    self.sb_unanswered = false;
                     self.outstanding_since_ms = None;
                     self.pending_ge = None;
                     self.gy_mismatch = false;
@@ -952,12 +984,16 @@ impl Harness {
                 && self
                     .outstanding_since_ms
                     .is_some_and(|since| self.now < since + timeout_ms);
+            if live && last.is_some_and(|s| s.body == "SB") {
+                self.sb_unanswered = false;
+            }
             if live && reply.kind == ReplyKind::Ok {
                 match last.map(|s| s.body.as_str()) {
                     Some("GS") => {
                         if let Ok(status) = rapi::typed::status(&reply.data) {
                             self.seen_state = Some((status.state, self.now));
                             self.lock_shown = status.vflags & 0x4000 != 0;
+                            self.sb_unanswered = false;
                         }
                     }
                     Some("SB") if reply.data == "0" => self.lock_shown = false,
@@ -1041,6 +1077,7 @@ impl Harness {
             if body.starts_with("FF") {
                 self.last_ff = Some(index);
             }
+            self.sb_unanswered |= body == "SB";
             self.pending_ge =
                 (synced && body == "GE").then(|| (self.link.snapshot().sync_generation, index));
             self.sent.push(Sent {
@@ -1068,6 +1105,7 @@ impl Harness {
                 LinkEvent::ControllerRebooted { lost_notice } => {
                     self.resend_window = true;
                     self.boot_reported = false;
+                    self.sb_unanswered = false;
                     if lost_notice {
                         self.no_fs_resend = true;
                     } else if let Some(postcode) = self.last_ab_postcode {
@@ -1359,6 +1397,19 @@ impl Harness {
                         !self.boot_reported,
                         "SB between a boot report ($AT 00) and its reboot handling"
                     );
+                    // Ground truth: a `$SB` the controller buffers while it boots runs
+                    // right after `$AB`, before the post-boot re-send and resync. After a
+                    // delivered `$AT 00` the check above rules it out. Before it (serial
+                    // port open about 1.5 s earlier) Nova cannot see the reset, so only a
+                    // retry is ruled out: after a failed `$SB`, a `$GS` must be answered
+                    // first, which a rebooting controller does only after its `$AT 00`.
+                    if self.ctl.in_post() {
+                        assert!(
+                            !self.sb_unanswered,
+                            "SB retried at {} without a GS answered since",
+                            self.now
+                        );
+                    }
                 }
             }
             _ => {}

@@ -19,6 +19,11 @@
 //! state reading younger than `status_ms + reply_timeout_ms`. The fake controller's new
 //! behaviours are mixed in: real `$AT` order, late or early `$AT`, real boot order (also
 //! asleep), button presses, autonomous sleep and wake, a build without `BTN_MENU`.
+//!
+//! Safety review of the boot report: a boot can also be split (power-on with the serial
+//! port open, `$AT 00`, `$AB`), so random traffic lands inside it, buffered until `$AB`.
+//! The checker then rules out, from the fake's ground truth, a `$SB` buffered after a
+//! delivered `$AT 00` or retried after a failed one without a `$GS` answered since.
 mod link_support;
 
 use link_support::{line, without_boot_notice, Cause, FakeController, Harness, Override};
@@ -71,6 +76,19 @@ enum Step {
         btn_menu: bool,
     },
     Boot {
+        asleep: bool,
+        notified: bool,
+    },
+    /// The controller restarts and opens its serial port; frames are buffered unanswered
+    /// until [`Step::FinishBoot`] (nothing while already booting).
+    PowerOn,
+    /// Its `$AT 00` (delivered if `notified`).
+    BootReport {
+        notified: bool,
+    },
+    /// The end of its POST: `$AB` (delivered if `notified`, the rest always), then the
+    /// buffered frames answered.
+    FinishBoot {
         asleep: bool,
         notified: bool,
     },
@@ -239,6 +257,10 @@ fn step() -> impl Strategy<Value = Step> {
         ),
         1 => (any::<bool>(), any::<bool>())
             .prop_map(|(asleep, notified)| Step::Boot { asleep, notified }),
+        1 => Just(Step::PowerOn),
+        1 => any::<bool>().prop_map(|notified| Step::BootReport { notified }),
+        1 => (any::<bool>(), any::<bool>())
+            .prop_map(|(asleep, notified)| Step::FinishBoot { asleep, notified }),
         1 => any::<bool>().prop_map(|long_press| Step::Button { long_press }),
         1 => Just(Step::SleepByItself),
         1 => Just(Step::WakeByItself),
@@ -306,6 +328,18 @@ fn apply(h: &mut Harness, step: Step) {
                 h.inject(&bytes);
             }
         }
+        Step::PowerOn => {
+            if !h.ctl.in_post() {
+                h.ctl.power_on(h.now);
+            }
+        }
+        Step::BootReport { notified } => {
+            let bytes = h.ctl.boot_report();
+            if notified {
+                h.inject(&bytes);
+            }
+        }
+        Step::FinishBoot { asleep, notified } => finish_boot(h, asleep, notified),
         Step::Button { long_press } => {
             let bytes = h.ctl.press_button(h.now, long_press);
             h.inject(&bytes);
@@ -318,6 +352,18 @@ fn apply(h: &mut Harness, step: Step) {
             let bytes = h.ctl.wake_by_itself(h.now);
             h.inject(&bytes);
         }
+    }
+}
+
+fn finish_boot(h: &mut Harness, asleep: bool, notified: bool) {
+    if !h.ctl.in_post() {
+        return;
+    }
+    let bytes = h.ctl.finish_boot(h.now, asleep);
+    if notified {
+        h.inject(&bytes);
+    } else {
+        h.inject(&without_boot_notice(&bytes));
     }
 }
 
@@ -345,6 +391,7 @@ fn run_sequence(
         apply(&mut h, s);
     }
     h.ctl.mute = false;
+    finish_boot(&mut h, false, true);
     h.advance(30_000);
     h
 }

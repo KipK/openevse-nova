@@ -434,7 +434,8 @@ impl Link {
             Poll::Meter => {
                 let meter = typed::meter(data)?;
                 self.snapshot.meter = observed(meter, now);
-                if self.voltage_reset_detected(meter.voltage_mv) {
+                // A `$GG` answered after a boot report is a lost `$AB`, as for `$GS`.
+                if self.voltage_reset_detected(meter.voltage_mv) || self.boot.boot_reported {
                     self.controller_rebooted(true, false);
                 }
             }
@@ -492,6 +493,7 @@ impl Link {
         let now = self.now_ms;
         self.observe_state(status.state);
         self.observe_vflags(status.vflags);
+        self.boot.lock_release_unanswered = false;
         self.snapshot.elapsed_s = observed(status.elapsed_s, now);
         self.boot.charge_elapsed_s = (status.state == STATE_CHARGING).then_some(status.elapsed_s);
         if status.vflags & VFLAG_BOOT_LOCK == 0 {
