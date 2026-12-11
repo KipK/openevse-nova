@@ -17,7 +17,9 @@
 //!    `Applier::completed` (then `SUBMIT_WAKE` while an apply is pending) and the system and AP
 //!    password PUT waiters ([`SYSTEM_RESULT`], [`AP_PASSWORD_RESULT`]); no `.await` sits between
 //!    a `done` and its delivery;
-//! 4. once `reset_complete()`: a restart request, once ([`crate::restart`]).
+//! 4. once `reset_complete()`: a restart request, once ([`crate::restart`]);
+//! 5. the image-validity sample, about once a second: after 30 s of healthy running the one
+//!    `otadata` mark ([`crate::validity`], design D9), made here because this task owns the flash.
 //!
 //! Cancellation: the task never ends; an operation in flight runs to completion (the map's
 //! rule). Reboot: everything here is rebuilt from the stored records (`storage::boot`).
@@ -162,6 +164,8 @@ pub async fn config_task(mut map: Option<Records>) -> ! {
         }
     );
     let mut restart_requested = false;
+    // On the heap, not in this future (static memory, design D14); without memory: never marked.
+    let mut image = crate::http::try_box_with((), |()| crate::validity::Marker::new()).ok();
     // A snapshot published since the last observation: the wait below took its wake, or it
     // came during the turn (`try_take`). The first turn takes whatever is published.
     let mut fresh = true;
@@ -182,8 +186,16 @@ pub async fn config_task(mut map: Option<Records>) -> ! {
             info!("config: factory reset complete, restart requested");
             crate::restart::request();
         }
+        if let Some(image) = image.as_mut() {
+            image.poll(&mut map).await;
+        }
         // The snapshot wake (every publish, ≤ 500 ms) bounds this wait even without a deadline.
         let deadline = deadline.map_or(Instant::MAX, Instant::from_millis);
+        // A hung core 1 publishes nothing, so the validity sample brings its own wake.
+        let deadline = image
+            .as_ref()
+            .and_then(|image| image.deadline())
+            .map_or(deadline, |d| d.min(deadline));
         // Test images: also wake for the flash-churn hook (task 5.2).
         #[cfg(feature = "test-hooks")]
         let deadline = crate::hooks::churn_deadline().map_or(deadline, |c| c.min(deadline));

@@ -276,6 +276,84 @@ impl<F: NorFlash> NorFlash for Guard<F> {
     }
 }
 
+/// The flash outside the map's range ([`RecordMap::outside`]).
+pub struct OutsideFlash<'a, F> {
+    map: Range<u32>,
+    flash: &'a mut F,
+}
+
+/// An error of [`OutsideFlash`].
+#[derive(Debug)]
+pub enum OutsideFlashError<E> {
+    /// A write or erase that touches the map's range: refused, nothing reached the flash.
+    InsideTheMap,
+    Flash(E),
+}
+
+impl<E: NorFlashError> NorFlashError for OutsideFlashError<E> {
+    fn kind(&self) -> NorFlashErrorKind {
+        match self {
+            OutsideFlashError::InsideTheMap => NorFlashErrorKind::Other,
+            OutsideFlashError::Flash(e) => e.kind(),
+        }
+    }
+}
+
+impl<F: ErrorType> ErrorType for OutsideFlash<'_, F> {
+    type Error = OutsideFlashError<F::Error>;
+}
+
+impl<F: NorFlash> OutsideFlash<'_, F> {
+    /// `from..to` clear of the map's range (a reversed or overflowing span counts as inside).
+    fn admit(&self, from: u32, to: u32) -> Result<(), OutsideFlashError<F::Error>> {
+        if to >= from && (to <= self.map.start || from >= self.map.end) {
+            Ok(())
+        } else {
+            Err(OutsideFlashError::InsideTheMap)
+        }
+    }
+}
+
+impl<F: NorFlash> ReadNorFlash for OutsideFlash<'_, F> {
+    const READ_SIZE: usize = F::READ_SIZE;
+
+    async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
+        self.flash
+            .read(offset, bytes)
+            .await
+            .map_err(OutsideFlashError::Flash)
+    }
+
+    fn capacity(&self) -> usize {
+        self.flash.capacity()
+    }
+}
+
+impl<F: NorFlash> NorFlash for OutsideFlash<'_, F> {
+    const WRITE_SIZE: usize = F::WRITE_SIZE;
+    const ERASE_SIZE: usize = F::ERASE_SIZE;
+
+    async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
+        let end = u32::try_from(bytes.len())
+            .ok()
+            .and_then(|len| offset.checked_add(len))
+            .ok_or(OutsideFlashError::InsideTheMap)?;
+        self.admit(offset, end)?;
+        self.flash
+            .write(offset, bytes)
+            .await
+            .map_err(OutsideFlashError::Flash)
+    }
+
+    async fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
+        self.admit(from, to)?;
+        self.flash
+            .erase(from, to)
+            .await
+            .map_err(OutsideFlashError::Flash)
+    }
+}
+
 type Map<F> = MapStorage<u8, Guard<F>, Cache<Uncached, Uncached, Uncached, u8>>;
 
 /// The records of one `nvs` partition. One instance per partition, owned by one task.
@@ -306,6 +384,16 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
             frame: [0; MAX_FRAME_LEN],
             read_only: false,
         })
+    }
+
+    /// The flash for the partitions the map does not own (`otadata`, design D9): reads anywhere,
+    /// writes and erases only outside the map's own range. Unlike the test-only
+    /// [`RecordMap::flash`], a wrong offset cannot reach the map's sectors through it.
+    pub fn outside(&mut self) -> OutsideFlash<'_, F> {
+        OutsideFlash {
+            map: self.map.flash_range(),
+            flash: &mut self.map.flash().inner,
+        }
     }
 
     /// True once corruption was seen or [`RecordMap::set_read_only`] was called.

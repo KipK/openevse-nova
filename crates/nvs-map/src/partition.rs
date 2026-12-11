@@ -17,12 +17,12 @@ pub const PARTITION_TABLE_OFFSET: u32 = 0x8000;
 /// Bytes of the table to read (ESP-IDF's maximum).
 pub const PARTITION_TABLE_LEN: usize = 0xC00;
 
-const ENTRY_LEN: usize = 32;
-const ENTRY_MAGIC: u16 = 0x50AA;
+pub(crate) const ENTRY_LEN: usize = 32;
+pub(crate) const ENTRY_MAGIC: u16 = 0x50AA;
 const TYPE_DATA: u8 = 0x01;
 const SUBTYPE_NVS: u8 = 0x02;
 /// Nothing may be erased below the end of the table's sector.
-const FIRST_DATA_OFFSET: u32 = PARTITION_TABLE_OFFSET + FLASH_SECTOR as u32;
+pub(crate) const FIRST_DATA_OFFSET: u32 = PARTITION_TABLE_OFFSET + FLASH_SECTOR as u32;
 /// `sequential-storage` needs two pages at least.
 const MIN_SECTORS: u32 = 2;
 

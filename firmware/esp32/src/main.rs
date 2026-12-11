@@ -41,6 +41,7 @@ mod shared;
 mod sntp;
 mod stack;
 mod storage;
+mod validity;
 mod watchdog;
 mod wifi;
 

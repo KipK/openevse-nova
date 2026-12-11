@@ -262,6 +262,8 @@ async fn serve(slot: usize, stack: Stack<'static>, shared: &'static Shared) -> !
     let mut tx = [0u8; TCP_TX];
     loop {
         let mut socket = TcpSocket::new(stack, &mut rx, &mut tx);
+        // A TCP socket listens from the `accept` call below: the image-validity gate (task 6.3).
+        crate::validity::HTTP_LISTENING.store(true, core::sync::atomic::Ordering::Release);
         if let Err(e) = socket.accept(PORT).await {
             warn!("http {}: accept failed: {:?}", slot, e);
             continue;

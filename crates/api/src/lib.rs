@@ -24,5 +24,6 @@ pub mod session;
 pub mod state;
 pub mod supervision;
 pub mod ui;
+pub mod validity;
 pub mod write_bound;
 pub mod ws;

@@ -6,6 +6,8 @@
 //! - [`find_nvs`]: the `nvs` partition from the partition table at 0x8000, by subtype.
 //! - [`RecordMap`]: a `sequential-storage` map of record envelopes (m1-config D2) with the
 //!   read-only latch of design D7.
+//! - [`OtaScan`], [`active_entry`], [`confirmed`]: the `otadata` entries and app slots, to confirm
+//!   the running image (design D9); [`OutsideFlash`]: the flash outside the map's range, for it.
 //! - [`BootScan`]: the first-boot rule (format upstream data, never Nova's map).
 //! - [`RamFlash`]: an in-RAM NOR flash with the target's geometry.
 //!
@@ -16,11 +18,16 @@
 
 mod boot;
 mod map;
+mod otadata;
 mod partition;
 mod ram;
 
 pub use boot::{BootContent, BootScan};
-pub use map::{map_code, MapError, RecordMap, DATA_BUFFER_LEN};
+pub use map::{map_code, MapError, OutsideFlash, OutsideFlashError, RecordMap, DATA_BUFFER_LEN};
+pub use otadata::{
+    active_entry, confirmed, parse_entry, seq_crc, ImageState, OtaEntry, OtaLayout, OtaLayoutError,
+    OtaScan, MAX_OTA_SLOTS, OTADATA_SIZE, OTA_ENTRY_LEN,
+};
 #[cfg(feature = "test-util")]
 pub use partition::find_scratch_sector;
 pub use partition::{

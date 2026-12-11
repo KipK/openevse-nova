@@ -84,6 +84,15 @@ pub fn ap_running() -> bool {
     AP_RUNNING.load(Ordering::Relaxed)
 }
 
+/// Set the first time a station connection succeeds, never cleared (the image-validity gate,
+/// task 6.3, latches "the network came up").
+static STATION_JOINED: AtomicBool = AtomicBool::new(false);
+
+/// The access point is running now, or a station connection has succeeded in this run.
+pub fn network_came_up() -> bool {
+    AP_RUNNING.load(Ordering::Relaxed) || STATION_JOINED.load(Ordering::Relaxed)
+}
+
 /// Associated access-point clients as of the last event the `wifi` task handled.
 pub fn ap_clients() -> u8 {
     AP_CLIENTS.load(Ordering::Relaxed)
@@ -301,6 +310,7 @@ pub async fn wifi_task(mut controller: WifiController<'static>) -> ! {
             },
             Action::Connect => {
                 if attempt(&mut controller).await {
+                    STATION_JOINED.store(true, Ordering::Relaxed);
                     policy.station_connected(now_ms());
                     if policy.radio() == Radio::StationOnly && !policy.station_up() {
                         info!("wifi: access point stops");
