@@ -80,9 +80,11 @@ fn word(raw: &[u8; OTA_ENTRY_LEN], at: usize) -> u32 {
     u32::from_le_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]])
 }
 
-/// A bootloader-valid entry: a sequence other than "erased" and a CRC that matches it. The
-/// state is not part of validity (ESP-IDF's selection ignores it), so an unknown state value
-/// does not make an entry invalid.
+/// A bootloader-valid entry. ESP-IDF v4.4 (`bootloader_common_ota_select_invalid`, then the CRC
+/// check of `select_valid`) rejects a sequence of `0xFFFFFFFF`, a state `Invalid` (3) or
+/// `Aborted` (4), and a CRC that does not match the sequence; `get_active_otadata` picks among
+/// the valid ones only. `Undefined` (`0xFFFFFFFF`) and unknown state values stay valid. The
+/// v5.x bootloader of the 16 MB units is to be confirmed in task 9.6.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OtaEntry {
     pub seq: u32,
@@ -91,14 +93,14 @@ pub struct OtaEntry {
 
 pub fn parse_entry(raw: &[u8; OTA_ENTRY_LEN]) -> Option<OtaEntry> {
     let seq = word(raw, 0);
-    (seq != SEQ_BLANK && word(raw, 28) == seq_crc(seq)).then(|| OtaEntry {
-        seq,
-        state: ImageState::from_raw(word(raw, STATE_AT)),
-    })
+    let state = ImageState::from_raw(word(raw, STATE_AT));
+    let rejected = matches!(state, ImageState::Invalid | ImageState::Aborted);
+    (seq != SEQ_BLANK && !rejected && word(raw, 28) == seq_crc(seq))
+        .then_some(OtaEntry { seq, state })
 }
 
 /// The entry the bootloader boots by: the higher valid sequence. An entry that is not valid
-/// (blank, torn, bad CRC) is ignored, never fatal. On equal sequences sector 0 wins, as in
+/// (blank, torn, bad CRC, state `Invalid` or `Aborted`) is ignored, never fatal. On equal sequences sector 0 wins, as in
 /// ESP-IDF. Returns the sector (0 or 1) and the entry.
 pub fn active_entry(sectors: [Option<OtaEntry>; 2]) -> Option<(usize, OtaEntry)> {
     match sectors {
@@ -136,7 +138,8 @@ pub enum OtaLayoutError {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OtaScan {
     otadata: Option<(u32, u32)>,
-    slots: [Option<u32>; MAX_OTA_SLOTS],
+    /// Offset and size of each `ota_N` partition.
+    slots: [Option<(u32, u32)>; MAX_OTA_SLOTS],
     count: usize,
 }
 
@@ -164,7 +167,7 @@ impl OtaScan {
         {
             let slot = &mut self.slots[usize::from(subtype - SUBTYPE_OTA_FIRST)];
             if slot.is_none() {
-                *slot = Some(at(4));
+                *slot = Some((at(4), at(8)));
                 self.count += 1;
             }
         }
@@ -175,19 +178,34 @@ impl OtaScan {
         let Some((offset, size)) = self.otadata.filter(|_| self.count >= 2) else {
             return Err(OtaLayoutError::NotOta);
         };
+        let clear_of_slots = |end: u32| {
+            self.slots
+                .iter()
+                .flatten()
+                .all(|&slot| !overlaps(slot, (offset, end)))
+        };
         let usable = offset % FLASH_SECTOR as u32 == 0
             && size == OTADATA_SIZE
             && offset >= FIRST_DATA_OFFSET
-            && offset.checked_add(size).is_some();
+            && offset.checked_add(size).is_some_and(clear_of_slots);
         if !usable {
             return Err(OtaLayoutError::Unusable { offset, size });
         }
         Ok(OtaLayout {
             otadata: offset,
-            slots: self.slots,
+            slots: self.slots.map(|slot| slot.map(|(at, _)| at)),
             count: self.count,
         })
     }
+}
+
+/// Whether the partition `(offset, size)` shares a byte with `[start, end)`. A partition whose
+/// range does not fit in 32 bits counts as overlapping (an unusable table). The running image's
+/// offset needs no check of its own: the firmware only marks when it equals a slot's offset.
+fn overlaps((offset, size): (u32, u32), (start, end): (u32, u32)) -> bool {
+    offset
+        .checked_add(size)
+        .is_none_or(|slot_end| offset < end && start < slot_end)
 }
 
 /// Where `otadata` and the app slots are, in flash addresses.

@@ -176,6 +176,40 @@ fn an_otadata_that_is_not_two_aligned_sectors_is_unusable() {
 }
 
 #[test]
+fn an_otadata_overlapping_an_app_slot_is_unusable() {
+    // An app slot whose range holds the otadata sectors (or reaches the end of the address space).
+    for (slot_at, slot_size) in [
+        (0xC000, 0x3000),
+        (0xE000, 0x2000),
+        (0xF000, 0x1000),
+        (0xD000, 0x2000),
+        (0x1000, u32::MAX),
+        (0xFFFF_0000, 0x2_0000),
+    ] {
+        let entries = [
+            table_entry(1, 0, 0x10000 - 0x2000, 0x2000),
+            table_entry(0, 0x10, slot_at, slot_size),
+            table_entry(0, 0x11, 0x1F0000, 0x1E0000),
+        ];
+        assert_eq!(
+            scan_entries(&entries).layout(),
+            Err(OtaLayoutError::Unusable {
+                offset: 0xE000,
+                size: 0x2000
+            }),
+            "slot {slot_at:#x}+{slot_size:#x}"
+        );
+    }
+    // Next to a slot, either side, is fine.
+    let entries = [
+        table_entry(1, 0, 0xE000, 0x2000),
+        table_entry(0, 0x10, 0x10000, 0x1E0000),
+        table_entry(0, 0x11, 0xC000, 0x2000),
+    ];
+    assert!(scan_entries(&entries).layout().is_ok());
+}
+
+#[test]
 fn a_gap_in_the_slot_numbers_selects_nothing() {
     // ota_0 and ota_2: seq 2 selects ota_1, which has no partition.
     let entries = [
@@ -234,6 +268,32 @@ fn some(seq: u32) -> Option<OtaEntry> {
 }
 
 #[test]
+fn an_invalid_or_aborted_entry_is_not_valid_for_the_bootloader() {
+    // ESP-IDF v4.4 `bootloader_common_ota_select_invalid`: state 3 and 4 reject the entry.
+    for state in [3, 4] {
+        assert_eq!(parse_entry(&entry(5, state)), None, "state {state}");
+    }
+    for state in [0, 1, 2, 0xFFFF_FFFF, 5, 77] {
+        assert!(parse_entry(&entry(5, state)).is_some(), "state {state}");
+    }
+}
+
+#[test]
+fn an_aborted_or_invalid_higher_entry_leaves_the_other_sector_active() {
+    for state in [3, 4] {
+        let higher = parse_entry(&entry(2, state));
+        assert_eq!(higher, None);
+        let lower = parse_entry(&entry(1, 1));
+        let (sector, active) = active_entry([higher, lower]).unwrap();
+        assert_eq!((sector, active.seq), (1, 1), "state {state}");
+        // And the other way round.
+        let (sector, active) = active_entry([lower, higher]).unwrap();
+        assert_eq!((sector, active.seq), (0, 1), "state {state}");
+    }
+    assert_eq!(active_entry([parse_entry(&entry(2, 4)), None]), None);
+}
+
+#[test]
 fn the_active_entry_is_the_higher_valid_sequence() {
     assert_eq!(active_entry([None, None]), None);
     assert_eq!(active_entry([some(1), None]).map(|a| a.0), Some(0));
@@ -243,15 +303,33 @@ fn the_active_entry_is_the_higher_valid_sequence() {
     assert_eq!(active_entry([some(2), some(2)]).map(|a| a.0), Some(0));
 }
 
+/// Every named image state, an unknown value, and the erased one.
+fn state_domain() -> impl Strategy<Value = u32> {
+    prop_oneof![
+        Just(0),
+        Just(1),
+        Just(2),
+        Just(3),
+        Just(4),
+        Just(u32::MAX),
+        any::<u32>()
+    ]
+}
+
 proptest! {
     #[test]
     fn the_active_entry_follows_the_selection_rule(
-        a in proptest::option::of(0u32..u32::MAX),
-        b in proptest::option::of(0u32..u32::MAX),
+        a in proptest::option::of((0u32..u32::MAX, state_domain())),
+        b in proptest::option::of((0u32..u32::MAX, state_domain())),
     ) {
-        let (ea, eb) = (a.and_then(some), b.and_then(some));
+        let (ea, eb) = (
+            a.and_then(|(seq, state)| parse_entry(&entry(seq, state))),
+            b.and_then(|(seq, state)| parse_entry(&entry(seq, state))),
+        );
         let picked = active_entry([ea, eb]);
-        match (a, b) {
+        // An entry with state Invalid or Aborted is as good as absent.
+        let usable = |x: Option<(u32, u32)>| x.filter(|&(_, state)| state != 3 && state != 4).map(|(seq, _)| seq);
+        match (usable(a), usable(b)) {
             (None, None) => prop_assert_eq!(picked, None),
             (Some(x), None) => prop_assert_eq!(picked.map(|p| (p.0, p.1.seq)), Some((0, x))),
             (None, Some(y)) => prop_assert_eq!(picked.map(|p| (p.0, p.1.seq)), Some((1, y))),
@@ -263,7 +341,8 @@ proptest! {
     }
 
     #[test]
-    fn an_entry_with_a_good_crc_always_parses(seq in 0u32..u32::MAX, state in any::<u32>()) {
+    fn an_entry_with_a_good_crc_parses_unless_invalid_or_aborted(seq in 0u32..u32::MAX, state in any::<u32>()) {
+        prop_assume!(state != 3 && state != 4);
         let e = parse_entry(&entry(seq, state)).unwrap();
         prop_assert_eq!(e.seq, seq);
         prop_assert_eq!(e.state, ImageState::from_raw(state));

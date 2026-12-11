@@ -23,9 +23,11 @@
 //! core 1 parked inside the critical section), so a user write that arrives meanwhile waits for
 //! at most the three operations (about 0.6 s worst case).
 //!
-//! Power cut between the erase and the write: the selected entry is blank, the bootloader falls
-//! back to the other `otadata` sector (the previous slot). The window is the erase plus the
-//! write (about 60 to 120 ms), against the 11 ms of a single 4 KiB program. Availability only.
+//! Power cut between the erase and the write: the selected entry is blank or has a bad CRC, so
+//! the bootloader ignores it and boots by the other `otadata` sector if that holds a valid
+//! entry, else the factory app, else `ota_0` (not necessarily the previous slot). The window is
+//! the erase plus the write (about 60 to 120 ms), against the 11 ms of a single 4 KiB program.
+//! Availability only.
 //! A write that fails after the erase is tried once more at once.
 //!
 //! One attempt per boot, success or not: a failing flash must not turn into an erase loop.
