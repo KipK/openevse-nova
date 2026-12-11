@@ -71,9 +71,10 @@ def _sim(port: int, method: str, path: str) -> str:
 
 
 @contextlib.contextmanager
-def chain_unit(image: Path, workdir: Path):
+def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s"):
     """A commissioned, claimed, mode Normal unit on the full chain with a vehicle plugged in and asking for charge,
-    and one installer session (`auth`). Also used by test_supervision.py (task 6.1)."""
+    and one installer session (`auth`). Also used by test_supervision.py (task 6.1) and test_isolation.py (task 7.3,
+    which lengthens `emu_timeout`: esp-emu exits when it runs out)."""
     # The chip first: on esp32 the chain cannot run at all, and the forced-single image is built for esp32s3 only,
     # so a strict esp32 run must skip here rather than fail on that missing image.
     chip = os.environ.get("NOVA_L2_CHIP") or ("esp32s3" if "esp32s3" in image.name else "esp32")
@@ -105,7 +106,7 @@ def chain_unit(image: Path, workdir: Path):
             assert time.monotonic() < deadline, "simulator did not answer $GV within 30 s"
             time.sleep(0.5)
         emu = _spawn(["esp-emu", "--chip", chip, "--firmware", str(flash), "--uart1-tcp", f"127.0.0.1:{uart_port}",
-                      "--timeout", "600s", "--net", f"user,net=10.0.2.0/24,hostfwd=tcp:127.0.0.1:{http_port}-:80",
+                      "--timeout", emu_timeout, "--net", f"user,net=10.0.2.0/24,hostfwd=tcp:127.0.0.1:{http_port}-:80",
                       "--control-tcp", f"127.0.0.1:{emu_ctl}", "--log-file", str(workdir / "emu-host.log")],
                      emu_log, env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
         procs.append(emu)
