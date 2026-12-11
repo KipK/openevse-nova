@@ -46,8 +46,15 @@ pub fn log_reset_cause() {
     );
 }
 
-/// Arms the watchdog with `timeout_ms` (stage 0 = system reset) and feeds it once.
+/// Arms the watchdog with `timeout_ms` (stage 0 = system reset), the counter starting from zero.
+///
+/// Fed and disabled before the new prescaler and limit are written (safety review of 1eb2763):
+/// re-arming from the 60 s boot setting to 5 s with the counter still running from boot would
+/// otherwise compare a boot of more than 10 s against the new limit, and whether that resets at
+/// once depends on the hardware's compare.
 fn arm(wdt: &mut Wdt<TIMG0<'static>>, timeout_ms: u64) {
+    wdt.feed();
+    wdt.disable();
     wdt.set_timeout(
         MwdtStage::Stage0,
         esp_hal::time::Duration::from_millis(timeout_ms),
