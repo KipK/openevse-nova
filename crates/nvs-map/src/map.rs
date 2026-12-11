@@ -388,7 +388,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
 
     /// The flash for the partitions the map does not own (`otadata`, design D9): reads anywhere,
     /// writes and erases only outside the map's own range. Unlike the test-only
-    /// [`RecordMap::flash`], a wrong offset cannot reach the map's sectors through it.
+    /// `RecordMap::flash`, a wrong offset cannot reach the map's sectors through it.
     pub fn outside(&mut self) -> OutsideFlash<'_, F> {
         OutsideFlash {
             map: self.map.flash_range(),
