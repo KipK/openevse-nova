@@ -32,8 +32,8 @@ import pytest
 
 import nvs_support as nv
 from nvs_support import copy_with_nvs, nova_nvs_image
-from test_http import (AP_ADDRESS, DEFAULT_AP_PSK, STATION, Emu, _info_ok, http_request, http_request_retry,
-                       wait_until)
+from test_http import (AP_ADDRESS, DEFAULT_AP_PSK, STATION, Emu, _held_connection, _info_ok, http_request,
+                       http_request_retry, wait_until)
 from ws_client import OP_CLOSE, OP_TEXT, Closed, HandshakeRefused, WsClient
 
 pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set")
@@ -47,7 +47,10 @@ DEADLINE_SLACK_MS = 150
 # `armed at A ms for B ms`: the message's first write and 2 s, or its last full kilobyte and 4 s (`http_socket.rs`);
 # every message of these tests is flushed on its own and under 2 KB, so A is the message's first write (a pong, 2 s)
 # or a re-arm within ms of it (a state message over 1 KB, 4 s).
-MISSED = re.compile(r"^\s*(\d+) WARN .*write deadline missed \(armed at (\d+) ms for (\d+) ms,", re.M)
+MISSED = re.compile(r"^\s*(\d+) WARN .*write deadline missed \(armed at (\d+) ms for (\d+) ms, "
+                    r"response started at (\d+) ms\)", re.M)
+# A message's one re-arm comes within this of its first write (the 1 KB goes into the empty transmit buffer).
+REARM_WITHIN_MS = 100
 # A 125 B ping, masked with a zero key (any key is valid; Nova answers with the same 125 B).
 PING_FRAME = struct.pack("!BB", 0x89, 0x80 | 125) + b"\0\0\0\0" + b"p" * 125
 
@@ -129,10 +132,10 @@ def connect(port: int, **kwargs) -> WsClient:
             time.sleep(0.5)
 
 
-def missed_deadlines(emu: Emu) -> list[tuple[int, int, int]]:
-    """(logged at, armed at, bound), guest ms, of every write that missed its deadline so far."""
-    return [(int(at), int(armed), int(bound))
-            for at, armed, bound in MISSED.findall(emu.log.read_text(errors="replace"))]
+def missed_deadlines(emu: Emu) -> list[tuple[int, int, int, int]]:
+    """(logged at, armed at, bound, message started at), guest ms, of every write that missed its deadline so far."""
+    return [(int(at), int(armed), int(bound), int(started))
+            for at, armed, bound, started in MISSED.findall(emu.log.read_text(errors="replace"))]
 
 
 def flood_pings(client: WsClient, *, until_s: float, drip: int = 0, drip_every_s: float = 0.25):
@@ -179,9 +182,15 @@ def _assert_cut_by_the_write_deadline(emu: Emu, before: int) -> int:
     Returns the bound (ms)."""
     lines = wait_until(lambda: missed_deadlines(emu)[before:], timeout_s=10, what="the write-deadline log line",
                        step_s=0.5)
-    at, armed, bound = lines[0]
+    at, armed, bound, started = lines[0]
     assert bound in WRITE_BOUNDS_MS, lines
     assert bound <= at - armed <= bound + DEADLINE_SLACK_MS, lines
+    if bound == WRITE_BOUNDS_MS[0]:
+        # Never re-armed: one 2 s bound from the message's first write.
+        assert armed == started and at - started <= bound + DEADLINE_SLACK_MS, lines
+    else:
+        # Re-armed once, by the first kilobyte, within ms of the message's first write.
+        assert 0 <= armed - started < REARM_WITHIN_MS, lines
     return bound
 
 
@@ -276,14 +285,13 @@ def _closed_by_guest(sock: socket.socket, limit_s: float) -> float:
 
 def test_scenario_three_websocket_clients_and_a_pause(unit, no_clients):
     """Spec `http-server` "Three WebSocket clients and a pause" (task 5.10): with 3 WebSocket clients connected and 3
-    more connections held idle (opened, nothing sent: each takes a connection task until the 5 s first-request
-    timeout), a pause from a fourth HTTP client is answered 200 while all six are still open, on the 7th and last
-    station connection. The WebSocket sessions are unaffected (each still answers a ping). The idle connections
-    are opened 0.25 s apart and given 0.5 s to be accepted (esp-emu loses some of a burst of SYNs into the guest,
-    test_http.py "Slowloris on every connection"), so the pause is sent while they hold their tasks. That a guest
-    task held each one (esp-emu's forwarder accepts a host connection before the guest does) is shown afterwards:
-    the guest closes each 4.5 to 6.5 s after it opened, its 5 s first-request timeout (the margin of the slowloris
-    test)."""
+    more connections held by slow clients, a pause from a fourth HTTP client is answered 200 while all six are still
+    open, on the 7th and last station connection. The WebSocket sessions are unaffected (each still answers a ping).
+    Each held connection is answered one keep-alive request before the pause is sent, so a guest task holds it
+    (esp-emu's forwarder accepts a host connection before the guest does, and may forward its SYN 1 s or 3 s late:
+    a connection merely opened might not reach the guest until after the pause, safety review 2 of 5.10), then sent
+    the start of a second request, which keeps that task until the 5 s request read timeout: the guest closes each
+    4.5 to 6.5 s after those bytes (the margin of the slowloris test, test_http.py), after the pause was answered."""
     port = unit.port
     time.sleep(6)  # earlier connections are closed and their tasks listen again
     clients = []
@@ -292,27 +300,26 @@ def test_scenario_three_websocket_clients_and_a_pause(unit, no_clients):
         for _ in range(MAX_CLIENTS):
             clients.append(connect(port))
             assert clients[-1].recv_json()["type"] == "state"
-        opened = time.monotonic()
-        opened_at = []
+        held_at = []
         for _ in range(3):
-            idle.append(socket.create_connection(("127.0.0.1", port), timeout=5))
-            opened_at.append(time.monotonic())
-            time.sleep(0.25)
-        time.sleep(0.5)
+            idle.append(_held_connection(port))
+            held_at.append(time.monotonic())
         status, _, doc = http_request_retry(port, "POST", "/api/v1/commands/pause",
                                             headers={"Content-Type": "application/json"}, body=b"{}")
-        answered = time.monotonic() - opened
+        answered_at = time.monotonic()
         assert status == 200, (status, doc)
-        assert answered < 4.5, f"answered {answered:.1f} s after the idle connections opened: they may be cut"
+        answered = answered_at - held_at[0]
+        assert answered < 4.5, f"answered {answered:.1f} s after the first connection was held: it may be cut"
         for s in idle:
-            s.setblocking(False)
             with pytest.raises(BlockingIOError):  # open: no EOF, no reset
                 s.recv(1)
         for c in clients:
             c.ping()
-        lifetimes = [round(_closed_by_guest(s, 10) - t, 1) for s, t in zip(idle, opened_at)]
-        print(f"idle connections closed after {lifetimes} s")
+        closed_at = [_closed_by_guest(s, 10) for s in idle]
+        lifetimes = [round(c - t, 1) for c, t in zip(closed_at, held_at)]
+        print(f"held connections closed after {lifetimes} s")
         assert all(4.5 <= t <= 6.5 for t in lifetimes), lifetimes
+        assert answered_at < min(closed_at), "a held connection was closed before the pause was answered"
         assert stats(port)["ws"]["clients"] == MAX_CLIENTS
     finally:
         for s in idle:

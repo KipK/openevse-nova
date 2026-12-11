@@ -212,6 +212,7 @@ def test_scenario_rebinding_host_on_the_ui(unit):
 BUNDLE_BYTES = 80 * 1024  # the upper end of a real UI bundle (60 to 80 KB gzip)
 NOISE = f"/debug/noise?bytes={BUNDLE_BYTES}"  # test images only: `hooks.rs` `/debug/noise`
 FIRST_CHUNK_BOUND_S = 2.0  # api::write_bound::FIRST_CHUNK_BOUND_MS
+CHUNK_BOUND_S = 4.0  # api::write_bound::CHUNK_BOUND_MS
 RESPONSE_CAP_S = 30.0  # api::write_bound::RESPONSE_CAP_MS
 
 
@@ -244,8 +245,12 @@ def test_scenario_largest_ui_asset_on_a_slow_link(unit):
     faster than the link, so the time measured is the guest's): esp-emu's user network acknowledges about 1 KB per
     round trip of its delayed ACK, a slow link of about 5 KB/s, so the body takes several seconds to write, over
     twice the 2 s that a whole-response bound allowed (that bound cut it after about 10 KB: `write deadline
-    missed`), and well under the 30 s cap. Checked: the whole body byte for byte, no deadline missed, and the same
-    connection still serves the next request.
+    missed`), and under the 30 s cap (17 to 25 s measured, 3.3 to 4.7 KB/s depending on the host's load). Checked:
+    the whole body byte for byte within the spec's 30 s, and no deadline missed up to 4.5 s after it, so neither
+    during the body nor at its final flush (a cut there would come at most 4 s after the last kilobyte). Not a
+    second request on the same connection: esp-emu sometimes delays it past the 1 s idle timeout of a kept-alive
+    connection after a long body (1 of 10 runs, the guest closed the connection), which says nothing of the write
+    bound.
 
     What this does not show: a reader that stalls in the middle of a large body being cut 4 s after its last full
     kilobyte, or a slow one at the 30 s cap (esp-emu buffers hundreds of KB of unread data on the host side, so a
@@ -267,9 +272,8 @@ def test_scenario_largest_ui_asset_on_a_slow_link(unit):
         assert response.getheader("Content-Length") == str(BUNDLE_BYTES)
         assert body == _noise(BUNDLE_BYTES)
         assert took > 2 * FIRST_CHUNK_BOUND_S, f"the body took {took:.1f} s: too fast to tell the bounds apart"
-        assert took < RESPONSE_CAP_S * 0.75, f"the body took {took:.1f} s: too close to the 30 s cap"
-        status, _, again = fetch(port, "GET", "/", conn=conn)
-        assert status == 200 and gzip.decompress(again)
+        assert took < RESPONSE_CAP_S, f"the body took {took:.1f} s: over the 30 s cap"
+        time.sleep(CHUNK_BOUND_S + 0.5)  # a cut of the final flush is logged within 4 s of the last kilobyte
     finally:
         conn.close()
     log = unit.log.read_text(errors="replace")[log_from:]

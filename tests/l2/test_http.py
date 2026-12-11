@@ -509,7 +509,7 @@ def test_scenario_slowloris_on_every_connection(station_unit):
     1 s and 3 s later, which added that delay to a measure from the connect (lifetimes of 6.1 to 8.3 s, 2 of 10
     runs failed; a real network's bursts: L3). A pause sent afterwards is answered 200."""
     port = station_unit.port
-    # Earlier connections are gone: picoserve's graceful close waits up to 5 s for the client, then 2 s to flush.
+    # Earlier connections are gone: picoserve's graceful close waits up to 5 s for the client, then 4 s to flush.
     time.sleep(10)
     opened: dict[socket.socket, float] = {}
     closed: dict[socket.socket, float] = {}

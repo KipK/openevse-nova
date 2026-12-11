@@ -32,7 +32,11 @@ use picoserve::mem::BorrowedCursor;
 use picoserve::{EmbassyRuntime, Timeouts, Timer};
 
 /// Spec `http-server` "Slow peers are cut off": picoserve's own per-write timeout, the longest
-/// bound of `WriteBound` (4 s), so that the guard's deadline, which is never later, always decides.
+/// bound of `WriteBound` (4 s), so that on the guarded writer the guard's deadline, which is never
+/// later, always decides. `abort` and `shutdown` below hand picoserve the raw `TcpSocket`, so the
+/// last flush of a closing connection (the RST, or the FIN after up to 5 s for the peer to close
+/// its side) is bounded by this 4 s alone: a peer that never acknowledges the FIN holds the
+/// connection task for 5 s + 4 s after its last answer.
 pub const RESPONSE_WRITE: Duration = Duration::from_millis(CHUNK_BOUND_MS);
 
 /// Per-connection flag shared between the request handler and the socket.

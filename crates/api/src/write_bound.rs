@@ -107,7 +107,10 @@ impl WriteBound {
         let bytes = u32::try_from(bytes).unwrap_or(u32::MAX);
         let taken = (self.since_armed & !REARMED).saturating_add(bytes);
         if taken >= CHUNK {
-            self.since_armed = REARMED;
+            // The bytes past the kilobyte boundary count toward the next one (safety review 2 of
+            // 5.10: dropping them was stricter than "each further kilobyte within 4 s"). A write
+            // over one kilobyte re-arms once; the socket's 1 KB transmit buffer never takes more.
+            self.since_armed = REARMED | (taken - CHUNK).min(CHUNK - 1);
             self.arm(now_ms);
         } else {
             self.since_armed = (self.since_armed & REARMED) | taken;
@@ -232,6 +235,20 @@ mod tests {
     }
 
     #[test]
+    fn the_bytes_past_a_kilobyte_boundary_count_toward_the_next() {
+        let mut bound = WriteBound::new();
+        bound.deadline_ms(0);
+        bound.written(1024, 0);
+        bound.written(1000, 3_000);
+        // 2,000 B past the first kilobyte: the second is in, 976 B of the third.
+        bound.written(1000, 3_900);
+        assert_eq!(bound.deadline_ms(3_900), 7_900);
+        // 48 B more complete the third kilobyte.
+        bound.written(100, 7_800);
+        assert_eq!(bound.deadline_ms(7_800), 11_800);
+    }
+
+    #[test]
     fn a_flush_clears_the_bound() {
         let mut bound = WriteBound::new();
         bound.deadline_ms(0);
@@ -264,6 +281,40 @@ mod tests {
                 "held {} ms for {} chunks", held, chunks
             );
             prop_assert!(held <= RESPONSE_CAP_MS, "held {} ms", held);
+        }
+
+        /// A reader that takes each further kilobyte within 4 s of the one before, however its
+        /// reads straddle the kilobyte boundaries, is only ever cut by the 30 s cap. The first
+        /// kilobyte goes into the empty transmit buffer at once; each read takes 1 B to 1 KB (the
+        /// transmit buffer). The reader is followed while it keeps that rate by the spec's own
+        /// count (bytes since the start, boundaries every 1,024 B), and the bound must not cut it.
+        #[test]
+        fn a_reader_taking_a_kilobyte_per_four_seconds_is_cut_only_at_the_cap(
+            reads in proptest::collection::vec((1usize..=WRITE_CHUNK_BYTES, 0u64..=2_000), 1..100),
+        ) {
+            let mut bound = WriteBound::new();
+            let mut now = 0;
+            bound.deadline_ms(now);
+            bound.written(WRITE_CHUNK_BYTES, now);
+            let (mut taken, mut next_boundary, mut boundary_ms) = (WRITE_CHUNK_BYTES, 2 * WRITE_CHUNK_BYTES, 0);
+            for (bytes, gap_ms) in reads {
+                let at = now + gap_ms;
+                if at > boundary_ms + CHUNK_BOUND_MS {
+                    break; // the reader fell under a kilobyte per 4 s: it may be cut
+                }
+                let deadline = bound.deadline_ms(now);
+                if at > deadline {
+                    prop_assert_eq!(deadline, RESPONSE_CAP_MS, "cut at {} ms", deadline);
+                    break;
+                }
+                now = at;
+                bound.written(bytes, now);
+                taken += bytes;
+                while taken >= next_boundary {
+                    next_boundary += WRITE_CHUNK_BYTES;
+                    boundary_ms = now;
+                }
+            }
         }
     }
 }
