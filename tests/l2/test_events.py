@@ -1,0 +1,299 @@
+"""L2: the event stream `/api/v1/events` of firmware/esp32 (change m1-firmware-integration, task 5.8, design D6, D12;
+m1-api-v1 spec `local-api` "Event stream starts with a snapshot", "Bounded clients"; spec `http-server` "Slow peers
+are cut off": "WebSocket client that never reads"; the task 5.1 review constraint on the write deadline).
+
+Same setting as test_http.py: the `test` image booted in esp-emu alone (no relay, no simulator), the host reaching
+the guest's port 80 through `hostfwd`, a small standard-library WebSocket client (`ws_client.py`). The stalled-core
+scenario needs a charger whose status is known, so it runs on the relay and simulator chain of
+test_smoke_chain.py in `test_events_chain.py`.
+
+Making Nova's frames block at L2: esp-emu's user-mode network terminates the guest's TCP connection itself and
+buffers what the host side has not read, megabytes of it (measured: 1.2 MB read back after 20 s with a 4 KB host
+receive buffer), so a client that only stops reading never blocks the guest's writes in a test's time. The two
+write-deadline tests therefore make Nova write fast: they send pings back to back (125 B each, every one answered
+with a pong), which fills those buffers within seconds, then Nova's next message cannot be written and its 2 s
+deadline (`http_socket.rs`) cuts the connection. Durations are read from the guest's own log (its clock runs
+slower than the host's while the emulator is this busy). What this does not show: a real phone or browser
+socket, a real radio's timing (L3).
+
+Switched on by NOVA_L2_HTTP=1 (ci-run.sh sets it for `nova` images), esp32s3 only. Logs in `artifacts/events/`.
+"""
+import json
+import os
+import re
+import shutil
+import struct
+import time
+from pathlib import Path
+
+import pytest
+
+from nvs_support import copy_with_nvs, nova_nvs_image
+from test_http import STATION, Emu, _info_ok, http_request, wait_until
+from ws_client import OP_CLOSE, OP_TEXT, Closed, HandshakeRefused, WsClient
+
+pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set")
+
+MAX_CLIENTS = 3  # api::ws::MAX_CLIENTS
+WRITE_DEADLINE_MS = 2000  # http_socket::RESPONSE_WRITE
+# What the guest's executor may add to the deadline before the timer fires and the line is logged.
+DEADLINE_SLACK_MS = 150
+MISSED = re.compile(r"^\s*(\d+) WARN .*write deadline missed \(message started at (\d+) ms\)", re.M)
+# A 125 B ping, masked with a zero key (any key is valid; Nova answers with the same 125 B).
+PING_FRAME = struct.pack("!BB", 0x89, 0x80 | 125) + b"\0\0\0\0" + b"p" * 125
+
+
+def _missing(reason: str) -> None:
+    if os.environ.get("NOVA_L2_STRICT") == "1":
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
+@pytest.fixture(scope="module")
+def image() -> Path:
+    path = Path(os.environ.get("NOVA_L2_IMAGE", ""))
+    if not path.is_file():
+        _missing(f"firmware image not found: {path} (set NOVA_L2_IMAGE)")
+    if shutil.which("esp-emu") is None:
+        _missing("esp-emu not on PATH")
+    if shutil.which("cargo") is None:
+        _missing("cargo not on PATH (needed to run tools/nova-nvs)")
+    return path
+
+
+@pytest.fixture(scope="module")
+def chip(image: Path) -> str:
+    chip = os.environ.get("NOVA_L2_CHIP") or ("esp32s3" if "esp32s3" in image.name else "esp32")
+    if chip != "esp32s3":
+        pytest.skip("esp32 emu image: esp-emu never returns from WifiController::new, no network task runs")
+    return chip
+
+
+@pytest.fixture(scope="module")
+def workdir() -> Path:
+    base = Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts")) / "events"
+    shutil.rmtree(base, ignore_errors=True)
+    base.mkdir(parents=True)
+    return base
+
+
+def stats(port: int) -> dict:
+    status, _, doc = http_request(port, "GET", "/debug/stats")
+    assert status == 200, (status, doc)
+    return doc
+
+
+@pytest.fixture(scope="module")
+def unit(image, chip, workdir):
+    """A unit on esp-emu's network (the `l2` fixture), answering HTTP, with its first snapshot published."""
+    nvs = nova_nvs_image(workdir, "station", ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", ""])
+    flash = copy_with_nvs(image, workdir, "station", nvs)
+    emu = Emu(chip, flash, workdir / "station.log", timeout_s=600)
+    try:
+        wait_until(lambda: _info_ok(emu.port, STATION), timeout_s=90, what="HTTP on the station address")
+        wait_until(lambda: http_request(emu.port, "GET", "/api/v1/state")[0] == 200, timeout_s=30,
+                   what="the first state snapshot")
+        yield emu
+    finally:
+        time.sleep(2)  # let esp-emu write the last log lines before it is killed
+        emu.stop()
+
+
+@pytest.fixture
+def no_clients(unit):
+    """Every test starts and ends with no WebSocket client (a failed test must not leave a slot taken)."""
+    wait_until(lambda: stats(unit.port)["ws"]["clients"] == 0, timeout_s=15, what="no WebSocket client")
+    yield
+    wait_until(lambda: stats(unit.port)["ws"]["clients"] == 0, timeout_s=15, what="every slot freed")
+
+
+def connect(port: int, **kwargs) -> WsClient:
+    """`WsClient.connect`, retried while hostfwd's connection finds no listening task (design D12)."""
+    host = kwargs.pop("host", STATION)
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            return WsClient.connect(port, host=host, **kwargs)
+        except (ConnectionError, Closed):
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.5)
+
+
+def missed_deadlines(emu: Emu) -> list[tuple[int, int]]:
+    """(logged at, message started at), guest ms, of every write that missed its deadline so far."""
+    return [(int(at), int(started)) for at, started in MISSED.findall(emu.log.read_text(errors="replace"))]
+
+
+def flood_pings(client: WsClient, *, until_s: float, drip: int = 0, drip_every_s: float = 0.25):
+    """Send pings back to back without ever cutting a frame (non-blocking sends of whole frames, the unsent tail
+    first) and, with `drip`, read that many bytes every `drip_every_s`. Returns (how it ended, bytes read, longest
+    gap in seconds between two sends that went out)."""
+    sock = client.sock
+    sock.setblocking(False)
+    batch = PING_FRAME * 40
+    pending = b""
+    read = 0
+    next_drip = time.monotonic()
+    last_send = time.monotonic()
+    longest_gap = 0.0
+    deadline = time.monotonic() + until_s
+    try:
+        while time.monotonic() < deadline:
+            if not pending:
+                pending = batch
+            try:
+                sent = sock.send(pending)
+                pending = pending[sent:]
+                now = time.monotonic()
+                longest_gap = max(longest_gap, now - last_send)
+                last_send = now
+            except BlockingIOError:
+                time.sleep(0.005)
+            if drip and time.monotonic() >= next_drip:
+                next_drip += drip_every_s
+                try:
+                    chunk = sock.recv(drip)
+                    if not chunk:
+                        return "eof", read, longest_gap
+                    read += len(chunk)
+                except BlockingIOError:
+                    pass
+    except (ConnectionResetError, BrokenPipeError) as e:
+        return type(e).__name__, read, longest_gap
+    return "still open", read, longest_gap
+
+
+def _assert_cut_by_the_write_deadline(emu: Emu, before: int) -> tuple[int, int]:
+    """A new `write deadline missed` line, logged within the deadline plus slack of its message's first write."""
+    lines = wait_until(lambda: missed_deadlines(emu)[before:], timeout_s=10, what="the write-deadline log line",
+                       step_s=0.5)
+    at, started = lines[0]
+    assert WRITE_DEADLINE_MS <= at - started <= WRITE_DEADLINE_MS + DEADLINE_SLACK_MS, lines
+    return at, started
+
+
+# --- the stream -----------------------------------------------------------------------------------------------
+
+def test_scenario_client_connects(unit, no_clients):
+    """m1-api-v1 "Client connects": the first message is {"type": "state"} with a seq equal to the last event
+    sequence number it includes (the state's own `seq`), not a resync; the session answers a ping; a second
+    connection starts again with a complete state (as after a restart: there is no per-client memory)."""
+    for _ in range(2):
+        c = connect(unit.port)
+        try:
+            first = c.recv_json(timeout=10)
+            assert first["type"] == "state" and first["resync"] is False, first
+            assert first["seq"] == first["state"]["seq"] >= 1, first
+            assert first["state"]["status"]["kind"] == "unknown", first  # no controller on this unit
+            c.ping(b"hello")
+        finally:
+            c.send(OP_CLOSE, struct.pack("!H", 1000))
+            c.close()
+
+
+def test_scenario_events_route_refusals(unit, no_clients):
+    """`/api/v1/events` without an upgrade is 426 `upgrade_required`; an upgrade under a foreign Host or Origin is
+    403 `origin_rejected` before any 101 and takes no slot (m1-api-v1 "Allowed host names", guard on the upgrade)."""
+    status, _, doc = http_request(unit.port, "GET", "/api/v1/events")
+    assert (status, doc["error"]["code"]) == (426, "upgrade_required"), (status, doc)
+    for kwargs in (dict(host="evil.example"), dict(origin="http://evil.example")):
+        with pytest.raises(HandshakeRefused) as refused:
+            connect(unit.port, **kwargs)
+        assert (refused.value.status, refused.value.body["error"]["code"]) == (403, "origin_rejected"), kwargs
+    assert stats(unit.port)["ws"]["clients"] == 0
+
+
+def test_scenario_fourth_client(unit, no_clients, workdir):
+    """m1-api-v1 "Fourth client": with 3 clients connected a fourth upgrade gets 503 `too_many_clients` and the
+    three others are unaffected (each still answers a ping, none was closed). Once one leaves, a new client is
+    admitted. Also records the free heap with 0 and 3 clients (design D14; `artifacts/events/heap.json`)."""
+    port = unit.port
+    # A connection that just closed keeps its 2 KB request buffer while picoserve shuts it down (up to the 5 s
+    # read timeout): wait for those to go before the idle figure.
+    time.sleep(6)
+    idle = stats(port)["heap"]
+    clients = [connect(port) for _ in range(MAX_CLIENTS)]
+    try:
+        for c in clients:
+            assert c.recv_json()["type"] == "state"
+        with_three = stats(port)
+        assert with_three["ws"]["clients"] == MAX_CLIENTS, with_three
+        with pytest.raises(HandshakeRefused) as refused:
+            WsClient.connect(port, host=STATION)
+        assert (refused.value.status, refused.value.body["error"]["code"]) == (503, "too_many_clients")
+        for c in clients:
+            c.ping()
+        assert stats(port)["ws"]["clients"] == MAX_CLIENTS
+        figures = {"free_idle": idle["free"], "free_three_clients": with_three["heap"]["free"],
+                   "per_client": (idle["free"] - with_three["heap"]["free"]) // MAX_CLIENTS,
+                   "min_free": with_three["heap"]["min_free"]}
+        (workdir / "heap.json").write_text(json.dumps(figures, indent=2))
+        print("heap with the event stream:", figures)
+
+        clients.pop().close()
+        wait_until(lambda: stats(port)["ws"]["clients"] == MAX_CLIENTS - 1, timeout_s=10, what="a slot freed")
+        clients.append(connect(port))
+        assert clients[-1].recv_json()["type"] == "state"
+    finally:
+        for c in clients:
+            c.close()
+
+
+def test_scenario_client_frame_over_125_bytes_closes_1009(unit, no_clients):
+    """m1-api-v1 "Bounded clients": a text frame of 125 B is ignored (the session still answers a ping), one of
+    126 B closes the connection with 1009."""
+    c = connect(unit.port)
+    try:
+        assert c.recv_json()["type"] == "state"
+        c.send(OP_TEXT, b"x" * 125)
+        c.ping()
+        c.send(OP_TEXT, b"x" * 126)
+        with pytest.raises(Closed) as closed:
+            while True:
+                c.recv_json(timeout=10)
+        assert (closed.value.how, closed.value.code) == ("close", 1009), closed.value
+    finally:
+        c.close()
+
+
+# --- write deadline -------------------------------------------------------------------------------------------
+
+def test_scenario_websocket_client_that_never_reads(unit, no_clients):
+    """spec `http-server` "WebSocket client that never reads": a client that never reads its socket (4 KB receive
+    buffer, not one byte read, not even the first state) and makes Nova write (pings back to back, module doc).
+    Its session is closed within 2 s of the first blocked frame: the guest logs the miss 2000 ms (plus executor
+    slack) after that message's first write, which is no later than the first blocked write; the connection is
+    reset and its client slot is freed (a new client is admitted and served)."""
+    before = len(missed_deadlines(unit))
+    c = connect(unit.port, rcvbuf=2048)
+    try:
+        ended, _, _ = flood_pings(c, until_s=120)
+    finally:
+        c.close()
+    _assert_cut_by_the_write_deadline(unit, before)
+    assert ended in ("ConnectionResetError", "BrokenPipeError"), ended
+    wait_until(lambda: stats(unit.port)["ws"]["clients"] == 0, timeout_s=10, what="the slot freed")
+    after = connect(unit.port)
+    try:
+        assert after.recv_json()["type"] == "state"
+    finally:
+        after.close()
+
+
+def test_scenario_slow_reader_that_sends_frames_is_still_cut(unit, no_clients):
+    """Task 5.1 review (design D12): the write deadline is cleared only by a flush that ends a message, never by a
+    read, so a peer that keeps sending frames (a ping at least every 2 s, here back to back) while it drips its
+    window open (32 B every 250 ms) cannot keep a message unfinished for longer than 2 s: the session is cut by the
+    write deadline like a reader that never reads, after it read part of what Nova sent."""
+    before = len(missed_deadlines(unit))
+    c = connect(unit.port, rcvbuf=2048)
+    try:
+        ended, read, longest_gap = flood_pings(c, until_s=150, drip=32)
+    finally:
+        c.close()
+    _assert_cut_by_the_write_deadline(unit, before)
+    assert ended in ("ConnectionResetError", "BrokenPipeError", "eof"), ended
+    assert read > 0, "the client read nothing: this is the never-reads case"
+    assert longest_gap < 2.0, f"the client went {longest_gap:.1f} s without sending"
+    wait_until(lambda: stats(unit.port)["ws"]["clients"] == 0, timeout_s=10, what="the slot freed")

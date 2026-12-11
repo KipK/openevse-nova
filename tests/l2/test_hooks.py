@@ -187,7 +187,7 @@ def test_scenario_stats_report_every_figure(unit):
     Slots::run / Applier::run worst times are the ones `control.rs` measures (0 here: no command was run).
     `snapshot_age_worst_ms` fills as `/api/v1/state` is served."""
     doc = stats(unit)
-    for key in ("uptime_ms", "rapi", "control", "snapshot_age_worst_ms", "stack", "heap", "flash", "hooks"):
+    for key in ("uptime_ms", "rapi", "control", "snapshot_age_worst_ms", "stack", "heap", "flash", "ws", "hooks"):
         assert key in doc, (key, doc)
     assert {"gap_worst_ms", "round_trip_worst_ms"} <= doc["rapi"].keys()
     assert {"turns", "slots_run_worst_us", "applier_run_worst_us", "stuck_turns", "zero_wait_caps"} <= doc["control"].keys()

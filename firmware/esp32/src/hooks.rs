@@ -17,7 +17,7 @@
 //! | `POST /debug/flash-churn {"period_ms":0\|20..=60000}` | the `config` task erases the last sector of the `spiffs` partition every period (the unused FS partition; through the one flash owner; the sector comes from `nvs_map::find_scratch_sector`, which refuses a malformed or overlapping entry) |
 //! | `POST /debug/config-delay {"ms":0..=10000}` | the `config` task waits that long before it observes each new snapshot (design D5 restart test) |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
-//! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, counters |
+//! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, counters, WebSocket clients |
 //! | `GET /debug/log` | the console ring of `m1-debug-console` task 4.1 (not built yet: 501) |
 //! | `GET /debug/rng?bytes=1..=1024` | raw TRNG output (`application/octet-stream`), for m1-api-v1 8.2 |
 //!
@@ -437,6 +437,7 @@ fn contains(body: &[u8], needle: &[u8]) -> bool {
 /// Answer `method path` (the guard has passed). `buf` is the reply buffer (`STATE_BUF` bytes when
 /// the heap allowed, else the small error one: a document that does not fit is 503 `busy`).
 pub fn serve(
+    ws_clients: usize,
     method: &[u8],
     path: &[u8],
     query: &[u8],
@@ -536,7 +537,7 @@ pub fn serve(
             info!("hooks: worst-case figures reset");
             json(200, buf, |o| o.write_str("{\"reset\":true}"))
         }
-        b"/debug/stats" => json(200, buf, stats),
+        b"/debug/stats" => json(200, buf, |o| stats(o, ws_clients)),
         b"/debug/log" => json(501, buf, |o| {
             // The ring is `api::console::LogRing` in `logger.rs` (m1-debug-console tasks 3.1, 4.1).
             o.write_str("{\"error\":{\"code\":\"log_ring_pending\"}}")
@@ -565,7 +566,7 @@ fn reset_figures() {
     }
 }
 
-fn stats(o: &mut Out) -> fmt::Result {
+fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
     let (main_used, main_total) = crate::stack::high_water();
     let free = crate::heap::free();
     write!(
@@ -603,6 +604,7 @@ fn stats(o: &mut Out) -> fmt::Result {
         o,
         "}},\"heap\":{{\"free\":{free},\"min_free\":{},\"used\":{}}},\
          \"flash\":{{\"worst_op_us\":{},\"churn_erases\":{},\"churn_errors\":{}}},\
+         \"ws\":{{\"clients\":{ws_clients}}},\
          \"hooks\":{{\"stall_pending_ms\":{},\"hang\":{},\"config_delay_ms\":{},\"config_observations\":{},\"churn_period_ms\":{}}}}}",
         crate::heap::min_free(),
         esp_alloc::HEAP.used(),

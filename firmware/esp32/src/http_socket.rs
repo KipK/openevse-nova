@@ -22,6 +22,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_net::tcp::{self, TcpReader, TcpSocket, TcpWriter};
 use embassy_time::{Duration, Instant, with_deadline};
+use log::warn;
 use picoserve::io::{BaseWrite, ErrorType, Socket, Write};
 use picoserve::mem::BorrowedCursor;
 use picoserve::{EmbassyRuntime, Timeouts, Timer};
@@ -86,22 +87,30 @@ impl ErrorType for GuardedWriter<'_> {
     type Error = tcp::Error;
 }
 
-/// What a write that missed its deadline looks like to picoserve.
+/// What a write that missed its deadline looks like to picoserve: a reset, logged with the time the
+/// message's first write started (the L2 tests of task 5.8 read it).
 fn run_out<T>(
+    at: Instant,
     late: Result<Result<T, tcp::Error>, embassy_time::TimeoutError>,
 ) -> Result<T, tcp::Error> {
-    late.unwrap_or(Err(tcp::Error::ConnectionReset))
+    late.unwrap_or_else(|_| {
+        warn!(
+            "http: write deadline missed (message started at {} ms), connection reset",
+            (at - RESPONSE_WRITE).as_millis()
+        );
+        Err(tcp::Error::ConnectionReset)
+    })
 }
 
 impl BaseWrite for GuardedWriter<'_> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
         let at = self.deadline();
-        run_out(with_deadline(at, self.inner.write(buf)).await)
+        run_out(at, with_deadline(at, self.inner.write(buf)).await)
     }
 
     async fn flush(&mut self) -> Result<(), Self::Error> {
         let at = self.deadline();
-        let flushed = run_out(with_deadline(at, self.inner.flush()).await);
+        let flushed = run_out(at, with_deadline(at, self.inner.flush()).await);
         if flushed.is_ok() {
             self.deadline = None;
             if self.conn.must_close() {
@@ -118,7 +127,10 @@ impl Write for GuardedWriter<'_> {
         f: F,
     ) -> Result<R, Self::Error> {
         let at = self.deadline();
-        run_out(with_deadline(at, Write::write_with(&mut self.inner, f)).await)
+        run_out(
+            at,
+            with_deadline(at, Write::write_with(&mut self.inner, f)).await,
+        )
     }
 }
 

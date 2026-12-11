@@ -39,9 +39,10 @@
 //! `serve_call` is the one place another `Call` becomes a reply. Task 5.1 answers `GetState` and
 //! `GetInfo`; `answer` sends the installer limits and system resources to `installer_path` (task
 //! 5.5), login, logout and PIN to `auth` (task 5.6), and restart and factory reset to `reset_path`
-//! (task 5.7); every other route answers 404 `not_found` until its task lands (the events route with
-//! the hub). Test images (`test-hooks`, task 5.2) also answer `/debug/...` from `hooks.rs`, behind
-//! the same guard.
+//! (task 5.7); a WebSocket upgrade of `/api/v1/events` that passes the guard takes a hub slot and is
+//! handed to `events.rs` (task 5.8, design D6), which runs the session in this connection task.
+//! Test images (`test-hooks`, task 5.2) also answer `/debug/...` from `hooks.rs`, behind the same
+//! guard.
 //!
 //! Held tokens (design D12, task 5.7): a 202 of restart or factory reset comes with a
 //! `reset_path::Held` that owns the `Restart` token or the `EraseOrder`. It is kept until the
@@ -60,13 +61,14 @@ use api::guard::{HostPolicy, MAX_BODY, check_host_origin};
 use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
 use api::route::{Call, Request as ApiRequest, dispatch};
 use api::state::{StateContext, info_doc, state_doc};
+use api::ws::Hub;
 use config::clock::ClockStatus;
 use embassy_net::{Stack, tcp::TcpSocket};
 use embassy_time::{Duration, Instant};
 use heapless::{String, Vec};
 use log::warn;
 use picoserve::io::Read;
-use picoserve::request::{Path, ReadAllBodyError, Request, RequestBodyConnection};
+use picoserve::request::{Path, ReadAllBodyError, Request, RequestBodyConnection, RequestParts};
 use picoserve::response::{IntoResponse, Response, ResponseWriter, StatusCode};
 use picoserve::routing::{PathRouterService, ServicePathRouter};
 use picoserve::{Config, ResponseSent, Router, Timeouts};
@@ -77,7 +79,7 @@ use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
 use crate::net::{AP_ADDRESS, AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
 use crate::reset_path::{self, Held};
 use crate::shared::SNAPSHOT;
-use crate::{assets, auth, command_path, installer_path};
+use crate::{assets, auth, command_path, events, installer_path};
 use crate::{sntp, storage, wifi};
 
 /// Request line, headers and the first bytes of the body (design D12).
@@ -145,6 +147,15 @@ pub struct Shared {
     extra_host_names: &'static [&'static str],
     mac: [u8; 6],
     sta: Stack<'static>,
+    /// The event stream's sessions (task 5.8, `events.rs`): core 0 only, which is why `Shared` is
+    /// not `Sync` and is only ever reached from tasks of the core-0 executor.
+    hub: &'static Hub,
+}
+
+impl Shared {
+    pub fn hub(&self) -> &'static Hub {
+        self.hub
+    }
 }
 
 static SHARED: StaticCell<Shared> = StaticCell::new();
@@ -177,6 +188,7 @@ pub fn init(sta: Stack<'static>) -> &'static Shared {
         extra_host_names: extra.as_slice(),
         mac,
         sta,
+        hub: events::init(),
     })
 }
 
@@ -189,7 +201,7 @@ pub(crate) const HEAP_FLOOR_BYTES: usize = 32 * 1024;
 /// with it the RAPI link). The floor is checked and the buffer taken with no `.await` between, so
 /// the other core-0 tasks cannot slip in; allocations of the radio or of core 1 can, so the floor is
 /// approximate by their size.
-fn try_buffer(n: usize) -> Option<HeapVec<u8>> {
+pub(crate) fn try_buffer(n: usize) -> Option<HeapVec<u8>> {
     if crate::heap::free().saturating_sub(n) < HEAP_FLOOR_BYTES {
         return None;
     }
@@ -387,6 +399,8 @@ impl PathRouterService for Api {
         // A path that names an embedded UI asset (task 5.9) is answered by `assets` after the same
         // Host and Origin check; its errors are the API's envelopes, with the UI's CSP header.
         let ui = assets::find(parts.path().encoded().as_bytes());
+        // An admitted event-stream client (task 5.8), upgraded instead of answered.
+        let mut events_session = None;
         let outcome: Result<assets::Served, Reply> = match (body, ui) {
             (Ok(_), Some(asset)) => {
                 let if_none_match = parts.headers().get("If-None-Match").map(|v| v.as_raw());
@@ -407,28 +421,52 @@ impl PathRouterService for Api {
                     origin,
                     content_type: wanted.content_type.get(Some(UNUSABLE)),
                     authorization: wanted.authorization.get(Some(UNUSABLE)),
-                    // The events route and its WebSocket upgrade arrive with the hub (group 5/7).
-                    websocket_upgrade: false,
+                    websocket_upgrade: is_websocket_handshake(&parts),
                     body,
                 };
-                #[cfg(feature = "test-hooks")]
-                let (reply, token) = self
-                    .answer_or_hook(
-                        &request,
-                        parts.query().map_or("", |q| q.0),
-                        buf,
-                        &mut content_type,
-                    )
-                    .await;
-                #[cfg(not(feature = "test-hooks"))]
-                let (reply, token) = self.answer(&request, buf).await;
-                held = token;
-                Err(reply)
+                // The event stream (task 5.8, design D6): an upgrade that passes the guard and the
+                // router takes a hub slot before its 101, or is refused 503 like any answer.
+                let events = request.websocket_upgrade
+                    && matches!(
+                        self.with_policy(|policy| dispatch(policy, &request)),
+                        Ok(Call::Events)
+                    );
+                if events {
+                    match events::admit(self.shared.hub) {
+                        // Upgraded below, once `request` is out of scope (a value in scope at two
+                        // awaits is kept apart in the connection task's static future); the 503
+                        // placeholder is never written.
+                        Ok(session) => {
+                            events_session = Some(session);
+                            Err(EMPTY_503)
+                        }
+                        Err(e) => Err(error_reply(e, buf)),
+                    }
+                } else {
+                    #[cfg(feature = "test-hooks")]
+                    let (reply, token) = self
+                        .answer_or_hook(
+                            &request,
+                            parts.query().map_or("", |q| q.0),
+                            buf,
+                            &mut content_type,
+                        )
+                        .await;
+                    #[cfg(not(feature = "test-hooks"))]
+                    let (reply, token) = self.answer(&request, buf).await;
+                    held = token;
+                    Err(reply)
+                }
             }
             // The guard still comes first (design D4): a foreign Host is 403, not 400.
             (Err(e), _) => Err(self.refuse(host, origin, e, buf)),
         };
 
+        if let Some(session) = events_session {
+            // The session has its own buffer; the reply buffer is not held for its life.
+            drop(big);
+            return events::upgrade(session, parts, body_connection, response_writer).await;
+        }
         // Drains what is left of an over-long body (bounded by the read timeout) and cancels the
         // read timer before the write starts.
         let connection = body_connection.finalize().await?;
@@ -592,15 +630,27 @@ impl Api {
                 )
                 .map_err(|_| ApiError::Busy)
             }
-            // TODO(events): the WebSocket route. Commands, the installer resources, the auth
-            // routes, restart and factory reset never come here (`answer`).
+            // Commands, the installer resources, the auth routes, restart and factory reset never
+            // come here (`answer`), nor does the events route (its upgrade is taken before).
             _ => Err(ApiError::NotFound),
         }
     }
 }
 
+/// The headers picoserve's `WebSocketUpgrade` checks, checked the same way before a hub slot is
+/// taken, so the handshake it builds after the admission cannot be refused.
+fn is_websocket_handshake(parts: &RequestParts<'_>) -> bool {
+    let headers = parts.headers();
+    parts.method().eq_ignore_ascii_case("get")
+        && headers.get("upgrade").is_some_and(|v| v == "websocket")
+        && headers
+            .get("sec-websocket-version")
+            .is_some_and(|v| v == "13")
+        && headers.get("sec-websocket-key").is_some()
+}
+
 /// What `state_doc` takes from the configuration layer and the clock.
-fn state_context() -> Result<StateContext, ApiError> {
+pub(crate) fn state_context() -> Result<StateContext, ApiError> {
     let (pin_status, commissioned, warnings) =
         with_config(|c| (c.pin_status(), c.is_commissioned(), c.warnings()))
             .ok_or(ApiError::Busy)?;
@@ -656,6 +706,7 @@ impl Api {
             .with_policy(|policy| check_host_origin(policy, request.host, request.origin))
             .and_then(|()| {
                 crate::hooks::serve(
+                    self.shared.hub.clients(),
                     request.method,
                     request.path,
                     query.as_bytes(),

@@ -19,6 +19,7 @@ mod command_path;
 mod config_task;
 mod control;
 mod cores;
+mod events;
 // `emu-console-uart0` is classic ESP32 only (build.rs).
 #[cfg(feature = "emu-console-uart0")]
 mod console;
@@ -284,6 +285,9 @@ async fn main(spawner: Spawner) -> ! {
                     spawner.spawn(mdns::mdns_task(sta_stack).expect("mdns task"));
                     spawner.spawn(ap_dhcp::ap_dhcp_task(ap_stack).expect("ap dhcp task"));
                     let app = http::init(sta_stack);
+                    // The event stream's fan-out (task 5.8, design D6). Without a network nobody
+                    // drains `EVENTS`, and core 1 drops what does not fit, as it always may.
+                    spawner.spawn(events::events_task(app.hub()).expect("events task"));
                     for id in 0..net::STA_HTTP_TASKS {
                         spawner.spawn(http::sta_task(id, sta_stack, app).expect("http task"));
                     }

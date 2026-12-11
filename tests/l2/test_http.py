@@ -18,7 +18,7 @@ source (`wifi::AP_MAX_CLIENTS`, `ap_dhcp::LEASES`).
 Not covered here, by design: the 2 s write bound, now one deadline per whole response (`http_socket.rs`): every
 answer of task 5.1 fits the 1 KB transmit buffer, so a reader that drips a window open cannot be told apart from
 a slow acknowledgement here; a zero-window reader needs a response larger than the socket buffers (the command replies of task 5.3 are under 100 B too) or
-the stall hooks of task 5.2, and the real TCP stack of a phone (L3), the three WebSocket clients (the events route and the hub), and any route
+the stall hooks of task 5.2, and the real TCP stack of a phone (L3), the three WebSocket clients (test_events.py, task 5.8), and any route
 beyond `/api/v1/info` and `/api/v1/state` (those answer 404 until their tasks).
 
 Switched on by NOVA_L2_HTTP=1 (ci-run.sh sets it for `nova` images), esp32s3 only (on the classic chip esp-emu
