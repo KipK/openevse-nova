@@ -462,6 +462,9 @@ impl PathRouterService for Api {
             .write_to(connection, response_writer)
             .await;
         // Written and flushed, or abandoned: either way the token acts now (design D12).
+        if sent.is_err() && held.is_token() {
+            warn!("http: a reset or restart answer could not be written, acting on it anyway");
+        }
         drop(held);
         sent
     }

@@ -10,10 +10,13 @@
 //! mode Off answered 200 must reach flash first, or the stored Normal would resume after the
 //! dwell. Past the bound it resets anyway, as a power cut would (`settings_not_saved` was shown).
 //!
-//! Hold during a factory reset (safety review of 2.4, task 6.2 carry-over, done by 5.7): while an
-//! accepted reset is being answered or erased (latch `EraseAccepted` or `Erasing`) and the manager
-//! has neither completed it nor reported it stalled, the restart waits, and the 2000 ms bound
-//! starts again from the end of that hold. So a restart accepted mid-reset never cuts the erase
+//! Hold during a factory reset (safety review of 2.4, task 6.2 carry-over, done by 5.7): while a
+//! reset pauses the charger (latch `Pausing`, bounded by the PIN check plus 11 s: a restart
+//! accepted before the latch was not refused), or while an accepted reset is being answered or
+//! erased (latch `EraseAccepted` or `Erasing`) and the manager has neither completed it nor
+//! reported it stalled, the restart waits, and the 2000 ms bound starts again from the end of that
+//! hold. The hold is checked again after the log flush, with no `.await` between that check and
+//! the reset, so a reset that moved on during the flush is not cut either. So a restart accepted mid-reset never cuts the erase
 //! sequence (it lands once `reset_complete()`, like the reset's own request), and a reset that
 //! stalls (a step failed 3 times, `reset_stalled`) can still be left by a restart, which
 //! `m1-api-v1` D3 keeps as the way out (every prefix of the erase is safe, `m1-config` D8). The hold
@@ -24,6 +27,7 @@
 use core::sync::atomic::Ordering;
 
 use api::queue::Latch;
+use api::reset::restart_waits_for_reset;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as CS;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
@@ -56,15 +60,18 @@ fn observed_since(t_req_ms: u64) -> bool {
     (observed.wrapping_sub(t_req_ms as u32) as i32) >= 0
 }
 
-/// An accepted factory reset that a restart must not cut (module doc): its 202 is being written
-/// or its erase is ordered or running (the latch stays there until the restart, and covers the
-/// moment between the order and the `config` task's `factory_reset`), and the manager has neither
-/// completed it nor reported it stalled.
+/// A factory reset that a restart must not cut (module doc, `api::reset::restart_waits_for_reset`):
+/// one pausing the charger, or one whose 202 is being written or whose erase is ordered or running
+/// (the latch stays there until the restart, and covers the moment between the order and the
+/// `config` task's `factory_reset`) that the manager has neither completed nor reported stalled.
 fn reset_holds() -> bool {
-    if !matches!(SLOTS.latch(), Latch::EraseAccepted | Latch::Erasing) {
+    let latch = SLOTS.latch();
+    if latch == Latch::Open {
         return false;
     }
-    with_config(|c| !c.reset_complete() && !c.warnings().reset_stalled).unwrap_or(false)
+    let (complete, stalled) =
+        with_config(|c| (c.reset_complete(), c.warnings().reset_stalled)).unwrap_or((false, false));
+    restart_waits_for_reset(latch, complete, stalled)
 }
 
 /// The three conditions of the module doc (the factory reset hold is checked before them).
@@ -74,12 +81,9 @@ fn settled(t_req_ms: u64) -> bool {
         && !with_config(|c| c.user_write_due(now_ms())).unwrap_or(false)
 }
 
-#[embassy_executor::task]
-pub async fn restart_task() -> ! {
-    RESTART.wait().await;
-    let t_req = now_ms();
-    PUBLISH_REQ.store(true, Ordering::Release);
-    CORE1_WAKE.signal(());
+/// Waits until no factory reset holds the restart and the configuration settled, or the bound
+/// (from the end of the last hold) passed.
+async fn wait_for_settings(t_req: u64) {
     let mut give_up = t_req.saturating_add(RESTART_WAIT_MS);
     let mut held = false;
     loop {
@@ -98,17 +102,34 @@ pub async fn restart_task() -> ! {
                 "restart: configuration settled after {} ms, restarting",
                 now.saturating_sub(t_req)
             );
-            break;
+            return;
         }
         if now >= give_up {
             warn!(
                 "restart: configuration not settled after {} ms, restarting anyway",
                 RESTART_WAIT_MS
             );
-            break;
+            return;
         }
         Timer::after(POLL).await;
     }
-    Timer::after(LOG_FLUSH).await;
+}
+
+#[embassy_executor::task]
+pub async fn restart_task() -> ! {
+    RESTART.wait().await;
+    let t_req = now_ms();
+    PUBLISH_REQ.store(true, Ordering::Release);
+    CORE1_WAKE.signal(());
+    loop {
+        wait_for_settings(t_req).await;
+        Timer::after(LOG_FLUSH).await;
+        // A reset may have taken its latch or moved on to its erase during the flush. Nothing
+        // awaits between this check and the reset, and every latch move happens on this core.
+        if !reset_holds() {
+            break;
+        }
+        info!("restart: a factory reset moved on during the log flush, waiting again");
+    }
     esp_hal::system::software_reset()
 }

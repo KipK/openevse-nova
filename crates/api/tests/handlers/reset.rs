@@ -941,3 +941,31 @@ fn a_stalled_charger_loop_aborts_the_reset_without_applying_off_later() {
     assert!(!slots.run(&queued, late, |_| unreachable!("withdrawn")));
     assert_eq!(h.ch.state(h.now).settings.mode, Mode::Normal);
 }
+
+/// Task 5.7 (6.2 carry-over, safety review): the restart's wait on a factory reset, every case.
+#[test]
+fn a_restart_waits_for_a_running_reset_unless_it_stalled() {
+    use api::reset::restart_waits_for_reset as waits;
+    for complete in [false, true] {
+        for stalled in [false, true] {
+            assert!(
+                !waits(Latch::Open, complete, stalled),
+                "no reset: never waits"
+            );
+            assert!(
+                waits(Latch::Pausing, complete, stalled),
+                "a reset pausing the charger is never cut"
+            );
+            for latch in [Latch::EraseAccepted, Latch::Erasing] {
+                assert_eq!(
+                    waits(latch, complete, stalled),
+                    !complete && !stalled,
+                    "{latch:?} complete={complete} stalled={stalled}"
+                );
+            }
+        }
+    }
+    // The way out of a stalled erase (m1-api-v1 D3).
+    assert!(!waits(Latch::Erasing, false, true));
+    assert!(waits(Latch::Erasing, false, false));
+}

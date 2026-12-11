@@ -159,6 +159,8 @@ def _offset_of(text: str, needle: str, start: int = 0) -> int:
     return i
 
 
+# `http.rs`: the write of an answer that holds a reset or restart token failed (the token acts anyway).
+WRITE_FAILED = "http: a reset or restart answer could not be written"
 FRESH = "config: commissioned=false installer_max_ma=0 pin=Unclaimed mode=Normal"
 
 
@@ -229,7 +231,8 @@ def test_scenario_factory_reset_during_a_charge_with_a_button_press(unit):
     presses = re.findall(r"Button \{ long_press: false, action: (\w+)", console[latch:reboot])
     print(f"button actions between the latch and the restart: {presses}")
     assert presses, "the injected press never reached the charger"
-    assert "Resumed" not in presses, presses
+    # Both presses land after the reset's Off was applied: mode Off is authoritative.
+    assert all(p == "IgnoredModeOff" for p in presses), presses
 
     cmds = _relay_cmds_from(unit, relay_from)
     # Nova's commands up to its restart: the restarted unit starts its resync with `$GV`.
@@ -294,13 +297,15 @@ def test_scenario_reset_client_never_reads_the_202(unit):
     console = _log(unit)[console_from:]
     ordered = _offset_of(console, "reset: answer written or abandoned, erase ordered")
     _offset_of(console, "config: factory reset complete", ordered)
+    assert WRITE_FAILED not in console, "the 202 fitted the buffers: its write cannot have failed"
     _assert_fresh(unit, relay_from)
 
 
 def test_scenario_reset_client_resets_before_the_202(unit):
     """The client sends the reset and resets its connection (RST) once the latch is taken, before the 202: the
     handler still runs to its verdict (picoserve 0.21 does not drop a running handler, `auth.rs` module doc),
-    writing the answer fails, the token is dropped with it, and the erase still runs and Nova restarts fresh. (Were a
+    writing the answer fails (the console says so), the token is dropped after that failure, and the erase still
+    runs and Nova restarts fresh. (Were a
     later picoserve to drop the handler, the flow would end with nothing erased and the latch released, also safe,
     and this test would say so.)"""
     auth = unit["auth"]
@@ -317,6 +322,7 @@ def test_scenario_reset_client_resets_before_the_202(unit):
     _wait_reboot(unit, banners)
     console = _log(unit)[console_from:]
     proven = _offset_of(console, "reset: pause proven")
-    ordered = _offset_of(console, "reset: answer written or abandoned, erase ordered", proven)
+    failed = _offset_of(console, WRITE_FAILED, proven)
+    ordered = _offset_of(console, "reset: answer written or abandoned, erase ordered", failed)
     _offset_of(console, "config: factory reset complete", ordered)
     _assert_fresh(unit, relay_from)

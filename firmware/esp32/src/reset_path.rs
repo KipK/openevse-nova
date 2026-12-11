@@ -68,6 +68,11 @@ impl Held {
     pub const fn none() -> Held {
         Held(None)
     }
+
+    /// A restart or erase waits on this answer.
+    pub fn is_token(&self) -> bool {
+        self.0.is_some()
+    }
 }
 
 impl Drop for Held {

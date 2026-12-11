@@ -76,6 +76,23 @@ pub fn restart(
     Ok(Restart(()))
 }
 
+/// Whether an accepted restart must wait for a factory reset before it may reset the unit
+/// (firmware `restart.rs`, task 5.7; the task 6.2 carry-over of the 2.4 safety review), from
+/// the latch, `ConfigManager::reset_complete()` and the `reset_stalled` warning:
+/// - `Open`: no reset holds the command path, nothing to wait for;
+/// - `Pausing`: a reset pauses the charger (bounded by the PIN check plus 11 s); a restart
+///   accepted before its latch (no 503 then) waits for its verdict instead of cutting it;
+/// - `EraseAccepted`, `Erasing`: the 202 is being written or the erase runs; wait until it is
+///   complete, unless it stalled: then the restart is the way out (`m1-api-v1` D3; every
+///   prefix of the erase is safe, `m1-config` D8).
+pub fn restart_waits_for_reset(latch: Latch, complete: bool, stalled: bool) -> bool {
+    match latch {
+        Latch::Open => false,
+        Latch::Pausing => true,
+        Latch::EraseAccepted | Latch::Erasing => !complete && !stalled,
+    }
+}
+
 /// 202 `{}`: restart and factory reset, sent before the restart or the erase.
 pub fn render_accepted(buf: &mut [u8]) -> Result<Reply, BufferFull> {
     render::json(202, &EmptyDoc {}, buf)
