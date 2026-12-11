@@ -16,7 +16,9 @@ does not model the flash cache being disabled), real erase and read times, and t
 core 0 never leaves the Wi-Fi setup). Those are L3.
 
 Switched on by NOVA_L2_HTTP=1 and NOVA_L2_CONTROL=1 (the chain tests) or NOVA_L2_CONFIG=1 (the mark), esp32s3
-only. The churn lasts NOVA_L2_CHURN_S (600 s, the scenario's 10 minutes). The wear run (NOVA_L2_WEAR_WRITES user
+only. The churn lasts NOVA_L2_CHURN_S (600 s, the scenario's 10 minutes) and is a manual local soak, excluded from
+every CI job like test_isolation.py (owner decision 2026-12-11): it also needs NOVA_L2_SOAK=1, which no workflow and
+not tests/l2/ci-run.sh sets. The wear run (NOVA_L2_WEAR_WRITES user
 writes through the API, 1000 by default: about 85 minutes) needs NOVA_L2_WEAR=1. Logs and a `figures.txt` in
 `artifacts/flash-churn/`.
 """
@@ -209,8 +211,8 @@ def test_scenario_flash_churn_with_command_traffic(layout):
     and installer changes. The firmware neither hangs nor restarts, every request is answered (no 5xx), every write
     and erase call had a control turn before it (single layout: nothing to park, the control thread runs between
     two operations), and the figures are recorded: the longest flash call and turn wait, parked reads (the record
-    map's run-time reads under churn), the worst RAPI gap."""
-    _needs("NOVA_L2_HTTP", "NOVA_L2_CONTROL")
+    map's run-time reads under churn), the worst RAPI gap. A manual soak (NOVA_L2_SOAK=1), never run in CI."""
+    _needs("NOVA_L2_HTTP", "NOVA_L2_CONTROL", "NOVA_L2_SOAK")
     image = _image(layout)
     with chain_unit(image, _workdir(f"churn-{layout}"), emu_timeout=f"{CHURN_S + 900}s") as unit:
         port, log = unit["port"], unit["emu_log"]
