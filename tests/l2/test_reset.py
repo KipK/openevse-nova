@@ -74,14 +74,16 @@ def _sim(port: int, method: str, path: str) -> str:
 def chain_unit(image: Path, workdir: Path):
     """A commissioned, claimed, mode Normal unit on the full chain with a vehicle plugged in and asking for charge,
     and one installer session (`auth`). Also used by test_supervision.py (task 6.1)."""
+    # The chip first: on esp32 the chain cannot run at all, and the forced-single image is built for esp32s3 only,
+    # so a strict esp32 run must skip here rather than fail on that missing image.
+    chip = os.environ.get("NOVA_L2_CHIP") or ("esp32s3" if "esp32s3" in image.name else "esp32")
+    if chip != "esp32s3":
+        pytest.skip("esp32 emu image: esp-emu never returns from WifiController::new, no network task runs")
     if not image.is_file():
         _missing(f"firmware image not found: {image}")
     for tool in ("esp-emu", "docker", "cargo"):
         if shutil.which(tool) is None:
             _missing(f"{tool} not on PATH")
-    chip = os.environ.get("NOVA_L2_CHIP") or ("esp32s3" if "esp32s3" in image.name else "esp32")
-    if chip != "esp32s3":
-        pytest.skip("esp32 emu image: esp-emu never returns from WifiController::new, no network task runs")
     if not AUGMENT:
         _missing("the button presses and the heartbeat need the relay's --augment (NOVA_L2_AUGMENT=1)")
     shutil.rmtree(workdir, ignore_errors=True)
