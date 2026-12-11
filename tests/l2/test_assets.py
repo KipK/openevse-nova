@@ -16,6 +16,7 @@ import http.client
 import os
 import shutil
 import socket
+import time
 from pathlib import Path
 
 import pytest
@@ -204,3 +205,56 @@ def test_scenario_rebinding_host_on_the_ui(unit):
                 break
             data += chunk
     assert data.startswith(b"HTTP/1.1 403"), data[:80]
+
+
+# --- the write bound on the largest asset (task 5.10) -----------------------------------------------------------
+
+BUNDLE = "/l2/bundle.js"  # test images only: build.rs `L2_BUNDLE_PATH`
+BUNDLE_BYTES = 80 * 1024  # build.rs `L2_BUNDLE_BYTES`, incompressible: the gzip is as large
+WRITE_BOUND_S = 2.0  # api::write_bound::WRITE_BOUND_MS
+
+
+def _slow_read(response: http.client.HTTPResponse, piece: int, every_s: float) -> bytes:
+    body = b""
+    while chunk := response.read(piece):
+        body += chunk
+        time.sleep(every_s)
+    return body
+
+
+def test_scenario_largest_ui_asset_on_a_slow_link(unit):
+    """Spec `http-server` "Largest UI asset on a slow link" (task 5.10, constraint from 5.9; the slow-reader test of
+    the largest asset): the write bound is 2 s per kilobyte of a response, not per response, so the largest asset
+    (an 80 KB incompressible bundle, test images only) reaches a slow reader whole. The reader takes
+    1 KB every 50 ms (20 KB/s, faster than the link, so the time measured is the guest's): esp-emu's user network
+    acknowledges about 1 KB per round trip of its delayed ACK, a slow link of 5 to 10 KB/s, so the body takes
+    several seconds to write, over twice the 2 s that a whole-response bound allowed (that bound cut it after
+    about 10 KB: `write deadline missed`). Checked: the whole body (length, ETag = hash of the bytes, gzip of 80 KB),
+    no deadline missed, and the same connection still serves the next request.
+
+    What this does not show: a reader that stalls in the middle of a large body being cut 2 s after its last full
+    kilobyte (esp-emu buffers hundreds of KB of unread data on the host side, so a stalled reader does not stall
+    the guest's writes in a test's time; L1 `api::write_bound`, L3 with a real zero-window peer)."""
+    port = unit.port
+    log_from = len(unit.log.read_text(errors="replace"))
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    try:
+        conn.putrequest("GET", BUNDLE, skip_host=True, skip_accept_encoding=True)
+        conn.putheader("Host", STATION)
+        conn.endheaders()
+        started = time.monotonic()
+        response = conn.getresponse()
+        assert response.status == 200, response.status
+        body = _slow_read(response, 1024, 0.05)
+        took = time.monotonic() - started
+        print(f"{len(body)} B of {BUNDLE} in {took:.1f} s ({len(body) / took / 1024:.1f} KB/s)")
+        assert response.getheader("Content-Length") == str(len(body))
+        assert response.getheader("ETag") == _etag_of(body)
+        assert len(gzip.decompress(body)) == BUNDLE_BYTES
+        assert took > 2 * WRITE_BOUND_S, f"the body took {took:.1f} s: too fast to tell the two bounds apart"
+        status, _, again = fetch(port, "GET", "/", conn=conn)
+        assert status == 200 and gzip.decompress(again)
+    finally:
+        conn.close()
+    log = unit.log.read_text(errors="replace")[log_from:]
+    assert "write deadline missed" not in log, log

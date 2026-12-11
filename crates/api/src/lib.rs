@@ -23,4 +23,5 @@ pub mod route;
 pub mod session;
 pub mod state;
 pub mod ui;
+pub mod write_bound;
 pub mod ws;

@@ -15,11 +15,11 @@ a phone's DHCP client, router behaviour and the timing of real TCP stacks are no
 exercised here (5 clients cannot be made); the radio's 4-client cap and the 4 leases are the same constant in the
 source (`wifi::AP_MAX_CLIENTS`, `ap_dhcp::LEASES`).
 
-Not covered here, by design: the 2 s write bound, now one deadline per whole response (`http_socket.rs`): every
-answer of task 5.1 fits the 1 KB transmit buffer, so a reader that drips a window open cannot be told apart from
-a slow acknowledgement here; a zero-window reader needs a response larger than the socket buffers (the command replies of task 5.3 are under 100 B too) or
-the stall hooks of task 5.2, and the real TCP stack of a phone (L3), the three WebSocket clients (test_events.py, task 5.8), and any route
-beyond `/api/v1/info` and `/api/v1/state` (those answer 404 until their tasks).
+Not covered here, by design: the 2 s write bound (`http_socket.rs`, `api::write_bound`: 2 s per kilobyte of a
+response): esp-emu's user network buffers hundreds of KB a client has not read, so a reader that stops never
+blocks the guest's writes here; the WebSocket tests make Nova write fast enough to fill those buffers
+(test_events.py), the largest asset shows the per-kilobyte re-arm on esp-emu's slow link (test_assets.py), the
+rest is L1 and L3 (a real zero-window peer). The three WebSocket clients are in test_events.py.
 
 Switched on by NOVA_L2_HTTP=1 (ci-run.sh sets it for `nova` images), esp32s3 only (on the classic chip esp-emu
 1.5.0 never returns from `WifiController::new`). Logs in `artifacts/http/`.
@@ -435,9 +435,8 @@ def _closed_after(sock: socket.socket, limit_s: float) -> float | None:
 def test_scenario_idle_and_slow_connections_are_cut_off(station_unit):
     """Spec "Slow peers are cut off" (5 s, 1 s, 5 s): a connection that sends nothing is closed after about 5 s
     (start of request); a request that arrives one header byte per second is closed about 5 s after it began (read
-    timeout); a kept-alive connection that sends no second request is closed after about 1 s. Then, with every
-    station connection (7) held by a slow sender, all are cut within the bound and a request is answered.
-    esp-emu runs near real time, so the bounds have a margin of 2.5 s."""
+    timeout); a kept-alive connection that sends no second request is closed after about 1 s. esp-emu runs near
+    real time, so the bounds have a margin of 2.5 s. Every connection at once: the next test."""
     port = station_unit.port
 
     idle = socket.create_connection(("127.0.0.1", port), timeout=5)
@@ -470,27 +469,58 @@ def test_scenario_idle_and_slow_connections_are_cut_off(station_unit):
     keep.close()
     assert waited is not None and 0.5 <= waited <= 3.5, f"kept-alive idle connection closed after {waited}"
 
-    # Slowloris on every station connection (7): one header byte per second on each.
-    held = []
+STA_HTTP_TASKS = 7  # net::STA_HTTP_TASKS
+
+
+def test_scenario_slowloris_on_every_connection(station_unit):
+    """Spec `http-server` "Slowloris on every connection" (task 5.10): every station connection (7) is opened and
+    sent one header byte per second. Each one is held by a connection task and closed by the 5 s request read
+    timeout (picoserve then aborts it): measured on the host from the first bytes sent to the close seen, at 0.1 s
+    resolution, between 4.5 s (so none was refused for want of a listening task) and 6.5 s (the guest's clock and
+    the host's view of a close). The connections are opened 0.25 s apart, all within 1.5 s, so all 7 are held at
+    once: esp-emu's user network loses some of a burst of SYNs into the guest and retries them 1 s and 3 s later,
+    which would add that delay to the measure (a real network's bursts: L3). A pause sent afterwards is answered
+    200."""
+    port = station_unit.port
+    # Earlier connections are gone: picoserve's graceful close waits up to 5 s for the client, then 2 s to flush.
+    time.sleep(10)
+    opened: dict[socket.socket, float] = {}
+    closed: dict[socket.socket, float] = {}
     try:
-        for _ in range(7):
+        for _ in range(STA_HTTP_TASKS):
             s = socket.create_connection(("127.0.0.1", port), timeout=5)
             s.sendall(b"GET /api/v1/info HTTP/1.1\r\nHost: ")
-            held.append(s)
-        began = time.monotonic()
-        while time.monotonic() - began < 6.0:
-            for s in held:
+            s.setblocking(False)
+            opened[s] = time.monotonic()
+            time.sleep(0.25)
+        next_byte = min(opened.values()) + 1.0
+        while len(closed) < len(opened) and time.monotonic() - min(opened.values()) < 15:
+            for s in opened.keys() - closed.keys():
                 try:
-                    s.sendall(b"1")
-                except OSError:
+                    if s.recv(4096) == b"":
+                        closed[s] = time.monotonic()
+                except BlockingIOError:
                     pass
-            time.sleep(1.0)
+                except OSError:
+                    closed[s] = time.monotonic()
+            if time.monotonic() >= next_byte:
+                next_byte += 1.0
+                for s in opened.keys() - closed.keys():
+                    try:
+                        s.send(b"1")
+                    except OSError:
+                        pass  # seen by the next recv
+            time.sleep(0.1)
     finally:
-        for s in held:
+        for s in opened:
             s.close()
-    # Every connection is cut (the drips above were abandoned by their senders, the server freed them), and a
-    # fresh request is answered.
-    wait_until(lambda: _info_ok(port, STATION), timeout_s=20, what="an answer after the slowloris")
+    lifetimes = [round(closed[s] - t, 1) for s, t in opened.items() if s in closed]
+    print(f"slowloris connections closed after {lifetimes} s")
+    assert len(lifetimes) == STA_HTTP_TASKS, f"only {len(lifetimes)} of {STA_HTTP_TASKS} closed: {lifetimes}"
+    assert all(4.5 <= t <= 6.5 for t in lifetimes), lifetimes
+    status, _, doc = http_request_retry(port, "POST", "/api/v1/commands/pause", headers={"Content-Type":
+                                        "application/json"}, body=b"{}")
+    assert status == 200, (status, doc)
 
 
 # --- the access point -----------------------------------------------------------------------------------------

@@ -1,13 +1,14 @@
 //! The TCP socket the HTTP server hands to picoserve (task 5.1, design D12): a `TcpSocket` plus two
 //! rules picoserve does not have, both on the write half.
 //!
-//! * One deadline per response. picoserve's write timeout is per write call, so a reader that opens
-//!   its window a few bytes every under-2 s keeps a connection, and the buffers it holds, for as long
-//!   as it likes. Here the first write of a response starts a clock of `RESPONSE_WRITE` and every
-//!   later write and flush of that response runs against the same deadline; only a successful flush
-//!   (picoserve flushes at the end of every response, and a WebSocket path flushes per message)
-//!   clears it. A read never does: a peer that sends a frame every under 2 s must not be able to
-//!   reset the clock of a slow-drip reader (task 5.8). An expired deadline is a reset of the
+//! * One deadline per kilobyte of a response. picoserve's write timeout is per write call, so a
+//!   reader that opens its window a few bytes every under-2 s keeps a connection, and the buffers it
+//!   holds, for as long as it likes. Here every write and flush runs against the clock of
+//!   `api::write_bound`: armed by the response's first write, re-armed by each kilobyte the socket
+//!   takes (task 5.10: a whole-response bound cut a UI bundle on a slow link), cleared only by a
+//!   successful flush (picoserve flushes at the end of every response, and a WebSocket path flushes
+//!   per message). A read never touches it: a peer that sends a frame every under 2 s must not be
+//!   able to reset the clock of a slow-drip reader (task 5.8). An expired deadline is a reset of the
 //!   connection, as for any peer that stops reading.
 //! * Close after this response. The handler cannot end a keep-alive connection by itself, and
 //!   a request whose framing cannot be trusted (design D12) must not have its leftover bytes read as
@@ -20,6 +21,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use api::write_bound::{WRITE_BOUND_MS, WriteBound};
 use embassy_net::tcp::{self, TcpReader, TcpSocket, TcpWriter};
 use embassy_time::{Duration, Instant, with_deadline};
 use log::warn;
@@ -27,8 +29,8 @@ use picoserve::io::{BaseWrite, ErrorType, Socket, Write};
 use picoserve::mem::BorrowedCursor;
 use picoserve::{EmbassyRuntime, Timeouts, Timer};
 
-/// Spec `http-server` "Slow peers are cut off": a response must be written within 2 s.
-pub const RESPONSE_WRITE: Duration = Duration::from_secs(2);
+/// Spec `http-server` "Slow peers are cut off": picoserve's own per-write timeout, the same 2 s.
+pub const RESPONSE_WRITE: Duration = Duration::from_millis(WRITE_BOUND_MS);
 
 /// Per-connection flag shared between the request handler and the socket.
 pub struct Conn {
@@ -71,15 +73,13 @@ impl<'s> GuardedSocket<'s> {
 pub struct GuardedWriter<'a> {
     inner: TcpWriter<'a>,
     conn: &'static Conn,
-    /// The deadline of the response being written, started by its first write.
-    deadline: Option<Instant>,
+    /// The write bound of the response being written.
+    bound: WriteBound,
 }
 
 impl GuardedWriter<'_> {
     fn deadline(&mut self) -> Instant {
-        *self
-            .deadline
-            .get_or_insert_with(|| Instant::now() + RESPONSE_WRITE)
+        Instant::from_millis(self.bound.deadline_ms(Instant::now().as_millis()))
     }
 }
 
@@ -88,15 +88,16 @@ impl ErrorType for GuardedWriter<'_> {
 }
 
 /// What a write that missed its deadline looks like to picoserve: a reset, logged with the time the
-/// message's first write started (the L2 tests of task 5.8 read it).
+/// deadline was armed, the message's first write or its last full kilobyte (the L2 tests of task
+/// 5.8 read it).
 fn run_out<T>(
-    at: Instant,
+    bound: &WriteBound,
     late: Result<Result<T, tcp::Error>, embassy_time::TimeoutError>,
 ) -> Result<T, tcp::Error> {
     late.unwrap_or_else(|_| {
         warn!(
-            "http: write deadline missed (message started at {} ms), connection reset",
-            (at - RESPONSE_WRITE).as_millis()
+            "http: write deadline missed (armed at {} ms), connection reset",
+            bound.armed_at_ms().unwrap_or_default()
         );
         Err(tcp::Error::ConnectionReset)
     })
@@ -105,14 +106,16 @@ fn run_out<T>(
 impl BaseWrite for GuardedWriter<'_> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
         let at = self.deadline();
-        run_out(at, with_deadline(at, self.inner.write(buf)).await)
+        let written = run_out(&self.bound, with_deadline(at, self.inner.write(buf)).await)?;
+        self.bound.written(written, Instant::now().as_millis());
+        Ok(written)
     }
 
     async fn flush(&mut self) -> Result<(), Self::Error> {
         let at = self.deadline();
-        let flushed = run_out(at, with_deadline(at, self.inner.flush()).await);
+        let flushed = run_out(&self.bound, with_deadline(at, self.inner.flush()).await);
         if flushed.is_ok() {
-            self.deadline = None;
+            self.bound.flushed();
             if self.conn.must_close() {
                 return Err(tcp::Error::ConnectionReset);
             }
@@ -126,9 +129,11 @@ impl Write for GuardedWriter<'_> {
         &mut self,
         f: F,
     ) -> Result<R, Self::Error> {
+        // No progress is counted here (the cursor's fill is not seen): headers and formatted text,
+        // short; a body goes through `write`.
         let at = self.deadline();
         run_out(
-            at,
+            &self.bound,
             with_deadline(at, Write::write_with(&mut self.inner, f)).await,
         )
     }
@@ -152,7 +157,7 @@ impl<'s> Socket<EmbassyRuntime> for GuardedSocket<'s> {
             GuardedWriter {
                 inner: writer,
                 conn: self.conn,
-                deadline: None,
+                bound: WriteBound::new(),
             },
         )
     }
