@@ -18,3 +18,7 @@ nvs-map = { path = "../../crates/nvs-map" }
 evse-core = { path = "../../crates/evse-core" }
 # `PinHasher`: the installer PIN hash of a credentials record, as the device derives it.
 api = { path = "../../crates/api" }
+
+[dev-dependencies]
+# `RecordMap::flash`: the flash call counters under one long-lived map (tests/wear.rs).
+nvs-map = { path = "../../crates/nvs-map", features = ["test-util"] }

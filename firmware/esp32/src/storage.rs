@@ -21,8 +21,8 @@ use esp_hal::peripherals::FLASH;
 use esp_storage::{FlashStorage, FlashStorageError};
 use log::{info, warn};
 use nvs_map::{
-    BootContent, BootScan, MapError, NvsPartition, PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET,
-    RecordMap, find_nvs,
+    BootContent, BootScan, FlashRegions, MapError, NvsPartition, PARTITION_TABLE_LEN,
+    PARTITION_TABLE_OFFSET, RecordMap, find_nvs,
 };
 
 use crate::flash::ParkedFlash;
@@ -111,16 +111,15 @@ pub async fn perform(map: Option<&mut Records>, op: &Op) -> bool {
     }
 }
 
+/// The `nvs` partition; also gives the erase counters the partition kind of every sector.
 fn locate(flash: &mut FlashStorage, buf: &mut [u8]) -> Option<NvsPartition> {
     let table = &mut buf[..PARTITION_TABLE_LEN];
-    let found = match flash.read_nor(PARTITION_TABLE_OFFSET, table) {
-        Ok(()) => find_nvs(table),
-        Err(e) => {
-            warn!("nvs: partition table read failed ({e:?}): every record unreadable");
-            return None;
-        }
-    };
-    match found {
+    if let Err(e) = flash.read_nor(PARTITION_TABLE_OFFSET, table) {
+        warn!("nvs: partition table read failed ({e:?}): every record unreadable");
+        return None;
+    }
+    crate::flash::set_regions(FlashRegions::from_table(table));
+    match find_nvs(table) {
         Ok(part) => Some(part),
         Err(e) => {
             warn!("nvs: no usable nvs partition ({e:?}): every record unreadable");
@@ -158,6 +157,9 @@ async fn open(
                 info!("nvs: an upstream format cut short at {at:#x}, formatting again");
             }
             let erased = flash.erase(at, at + part.size);
+            for sector in part.range().step_by(NVS_SECTOR_SIZE) {
+                crate::flash::count_erase(sector);
+            }
             if let Err(e) = erased {
                 warn!("nvs: format failed ({e:?})");
             }

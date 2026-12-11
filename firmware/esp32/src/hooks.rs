@@ -17,7 +17,7 @@
 //! | `POST /debug/flash-churn {"period_ms":0\|20..=60000}` | the `config` task erases the last sector of the `spiffs` partition every period (the unused FS partition; through the one flash owner; the sector comes from `nvs_map::find_scratch_sector`, which refuses a malformed or overlapping entry) |
 //! | `POST /debug/config-delay {"ms":0..=120000}` | the `config` task waits that long before it observes each new snapshot (design D5 restart tests; above 60 s it wedges the task past the cap on a restart held by a factory reset) |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
-//! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, counters, WebSocket clients |
+//! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), counters, WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
 //! | `GET /debug/log` | the console ring of `m1-debug-console` task 4.1 (not built yet: 501) |
 //! | `GET /debug/rng?bytes=1..=1024` | raw TRNG output (`application/octet-stream`), for m1-api-v1 8.2 |
 //! | `GET /debug/noise?bytes=1..=98304` | that many pseudo-random bytes, written like an asset body (`write_all` of slices, so the per-kilobyte write bound of `http_socket.rs` applies): the size of a real UI bundle without one in the image (task 5.10) |
@@ -82,6 +82,12 @@ const NO_SECTOR: u32 = u32::MAX;
 static RAPI_RTT_WORST_MS: AtomicU32 = AtomicU32::new(0);
 static SNAPSHOT_AGE_WORST_MS: AtomicU32 = AtomicU32::new(0);
 static FLASH_WORST_US: AtomicU32 = AtomicU32::new(0);
+// Task 7.2: parked write and erase calls (per park) and their core-1 turn waits, parked reads.
+static FLASH_OPS: AtomicU32 = AtomicU32::new(0);
+static FLASH_OPS_WITHOUT_TURN: AtomicU32 = AtomicU32::new(0);
+static FLASH_TURN_WAIT_WORST_US: AtomicU32 = AtomicU32::new(0);
+static FLASH_READS: AtomicU32 = AtomicU32::new(0);
+static FLASH_READ_WORST_US: AtomicU32 = AtomicU32::new(0);
 /// Turns on which the `stuck` detector held a link deadline out of the wait.
 pub static STUCK_TURNS: AtomicU32 = AtomicU32::new(0);
 /// Times a run of zero-wait turns reached `ZERO_WAIT_CAP` and the turn waited 1 ms instead.
@@ -257,11 +263,61 @@ pub fn note_snapshot_age(now_ms: u64, read_at_ms: u64) {
 }
 
 /// One flash call (read, program or erase, critical section included).
-pub fn note_flash_op(took: Duration) {
-    FLASH_WORST_US.fetch_max(clamp_u32(took.as_micros()), Relaxed);
+pub fn note_flash_op(took: Duration, read: bool) {
+    let us = clamp_u32(took.as_micros());
+    FLASH_WORST_US.fetch_max(us, Relaxed);
+    if read {
+        FLASH_READS.fetch_add(1, Relaxed);
+        FLASH_READ_WORST_US.fetch_max(us, Relaxed);
+    }
+}
+
+/// The core-1 turn wait before one write or erase call (`turned`: the counter moved).
+pub fn note_turn_wait(took: Duration, turned: bool) {
+    FLASH_OPS.fetch_add(1, Relaxed);
+    if !turned {
+        FLASH_OPS_WITHOUT_TURN.fetch_add(1, Relaxed);
+    }
+    FLASH_TURN_WAIT_WORST_US.fetch_max(clamp_u32(took.as_micros()), Relaxed);
 }
 
 // --- config side -------------------------------------------------------------------------------------
+
+/// The last snapshot the `config` task observed had mode Off.
+static OBSERVED_OFF: AtomicBool = AtomicBool::new(false);
+
+/// Logs the snapshot that first shows mode Off, with the time its turn read the state (the Off was
+/// applied in that turn or before): the start of m1-config D6 "Off stored within 1000 ms", whose
+/// end is the `config: UserStored` line (task 7.2).
+pub fn note_observed_mode(snapshot: &api::state::Snapshot) {
+    let off = snapshot.state.settings.mode == evse_core::charger::Mode::Off;
+    let was_off = OBSERVED_OFF.swap(off, Relaxed);
+    if off && !was_off {
+        info!(
+            "config: observed mode Off, read by the control turn at {} ms",
+            snapshot.read_at_ms
+        );
+    }
+}
+
+/// One configuration `Op` on the flash, logged before (`done: None`) and after it with the running
+/// counts of parked write and erase calls, parked reads and `nvs` sector erases: the differences
+/// and the two log times are the store's operations and duration (task 7.2: the worst store with
+/// garbage collection against m1-config D6, and the wear per write). Two lines rather than a
+/// probe kept across the store's `.await`, which would grow the `config` task's static future.
+pub fn note_store(key: config::RecordKey, done: Option<bool>) {
+    let (calls, reads, erases) = (
+        FLASH_OPS.load(Relaxed),
+        FLASH_READS.load(Relaxed),
+        crate::flash::erases().nvs,
+    );
+    match done {
+        None => info!("config: store {key:?} begins: calls {calls} reads {reads} nvs erases {erases}"),
+        Some(ok) => info!(
+            "config: store {key:?} ok={ok}: calls {calls} reads {reads} nvs erases {erases}"
+        ),
+    }
+}
 
 /// The `config` task calls this before each snapshot observation: it waits the configured delay,
 /// then counts the observation.
@@ -560,6 +616,9 @@ fn reset_figures() {
         &RAPI_RTT_WORST_MS,
         &SNAPSHOT_AGE_WORST_MS,
         &FLASH_WORST_US,
+        &FLASH_OPS_WITHOUT_TURN,
+        &FLASH_TURN_WAIT_WORST_US,
+        &FLASH_READ_WORST_US,
         &STUCK_TURNS,
         &ZERO_WAIT_CAPS,
         &COMMANDS_WOKEN,
@@ -609,7 +668,8 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
     write!(
         o,
         "}},\"heap\":{{\"free\":{free},\"min_free\":{},\"used\":{}}},\
-         \"flash\":{{\"worst_op_us\":{},\"churn_erases\":{},\"churn_errors\":{}}},\
+         \"flash\":{{\"worst_op_us\":{},\"churn_erases\":{},\"churn_errors\":{},\"ops\":{},\
+         \"ops_without_turn\":{},\"turn_wait_worst_us\":{},\"reads\":{},\"read_worst_us\":{}}},\
          \"ws\":{{\"clients\":{ws_clients}}},\
          \"hooks\":{{\"stall_pending_ms\":{},\"hang\":{},\"config_delay_ms\":{},\"config_observations\":{},\"churn_period_ms\":{}}}}}",
         crate::heap::min_free(),
@@ -617,6 +677,11 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
         FLASH_WORST_US.load(Relaxed),
         CHURN_ERASES.load(Relaxed),
         CHURN_ERRORS.load(Relaxed),
+        FLASH_OPS.load(Relaxed),
+        FLASH_OPS_WITHOUT_TURN.load(Relaxed),
+        FLASH_TURN_WAIT_WORST_US.load(Relaxed),
+        FLASH_READS.load(Relaxed),
+        FLASH_READ_WORST_US.load(Relaxed),
         STALL_MS.load(Relaxed),
         HANG.load(Relaxed),
         CONFIG_DELAY_MS.load(Relaxed),

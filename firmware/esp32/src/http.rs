@@ -702,7 +702,13 @@ impl Api {
                 let (version, build) = split_version(crate::NOVA_VERSION);
                 render::json(
                     200,
-                    &info_doc(version, build, shared.mac, shared.hostname),
+                    &info_doc(
+                        version,
+                        build,
+                        shared.mac,
+                        shared.hostname,
+                        crate::flash::erases(),
+                    ),
                     buf,
                 )
                 .map_err(|_| ApiError::Busy)

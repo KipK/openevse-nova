@@ -185,6 +185,11 @@ paths:
                     build: 2026-12-08.g1a2b3c4
                     device_id: 24a1b2a1b2c3
                     hostname: nova-a1b2c3
+                    flash_erases:
+                      nvs: 12
+                      otadata: 1
+                      app: 0
+                      other: 0
         "403":
           $ref: "#/components/responses/OriginRejected"
   /api/v1/commands/mode:
@@ -2110,6 +2115,33 @@ components:
         hostname:
           type: string
           maxLength: 32
+        flash_erases:
+          $ref: "#/components/schemas/FlashErases"
+    FlashErases:
+      type: object
+      additionalProperties: false
+      required: [nvs, otadata, app, other]
+      description: >-
+        Flash sector erases (4 KiB each) since boot, by partition: the stored settings, the OTA
+        state, the app slots, and every other sector. Counted in RAM, never stored, reset by a
+        restart: divide by the uptime to read the unit's wear rate.
+      properties:
+        nvs:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+        otadata:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+        app:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+        other:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
     # ---------- command requests and replies ----------
     Empty:
       type: object

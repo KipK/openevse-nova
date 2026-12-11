@@ -73,8 +73,8 @@ def _sim(port: int, method: str, path: str) -> str:
 @contextlib.contextmanager
 def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s"):
     """A commissioned, claimed, mode Normal unit on the full chain with a vehicle plugged in and asking for charge,
-    and one installer session (`auth`). Also used by test_supervision.py (task 6.1) and test_isolation.py (task 7.3,
-    which lengthens `emu_timeout`: esp-emu exits when it runs out)."""
+    and one installer session (`auth`). Also used by test_supervision.py (task 6.1), test_isolation.py (task 7.3) and
+    test_flash_churn.py (task 7.2); the last two lengthen `emu_timeout`: esp-emu exits when it runs out."""
     # The chip first: on esp32 the chain cannot run at all, and the forced-single image is built for esp32s3 only,
     # so a strict esp32 run must skip here rather than fail on that missing image.
     chip = os.environ.get("NOVA_L2_CHIP") or ("esp32s3" if "esp32s3" in image.name else "esp32")

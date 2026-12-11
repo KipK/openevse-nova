@@ -1,0 +1,389 @@
+"""L2: flash operations against the control core (change m1-firmware-integration, task 7.2, design D7 "Flash
+ownership and the other core"; m1-config task 6.1 and design D6 "Write semantics and wear"; spec `config-storage`
+"Flash churn with command traffic", "Back-to-back writes", "Flash operation in the single-core layout").
+
+Each figure comes from the guest: `/debug/stats` (parked write and erase calls, the core-1 turn waited before each,
+the calls that went on without one, parked reads, the longest flash call), `/api/v1/info` (sector erases by
+partition, every image) and the console of the `test` image: one line before and one after each configuration
+store (`config: store <key> begins|ok=..: calls .. reads .. nvs erases ..`, the running counts, so a store's
+operations and duration are the differences), the snapshot that first shows mode Off (`config: observed mode Off,
+read by the control turn at <ms> ms`, the start of m1-config D6 "Off stored within 1000 ms", whose end is
+`config: UserStored`), and the image mark's hold of the `config` task. esp-emu runs the guest at its own speed:
+durations are guest time, indicative of the order of the operation counts, not of silicon (L3: task 9.4).
+
+What esp-emu does not show: whether core 1 would fault on a cache access while core 0 writes the flash (esp-emu
+does not model the flash cache being disabled), real erase and read times, and the classic chip (its emulated
+core 0 never leaves the Wi-Fi setup). Those are L3.
+
+Switched on by NOVA_L2_HTTP=1 and NOVA_L2_CONTROL=1 (the chain tests) or NOVA_L2_CONFIG=1 (the mark), esp32s3
+only. The churn lasts NOVA_L2_CHURN_S (600 s, the scenario's 10 minutes). The wear run (NOVA_L2_WEAR_WRITES user
+writes through the API, 1000 by default: about 85 minutes) needs NOVA_L2_WEAR=1. Logs and a `figures.txt` in
+`artifacts/flash-churn/`.
+"""
+import json
+import os
+import re
+import shutil
+import time
+from pathlib import Path
+
+import pytest
+
+from nvs_support import copy_with_nvs, nova_nvs_image
+from test_http import Emu, STATION, http_request, wait_until
+from test_image_validity import STATE_PENDING, seed_otadata
+from test_reset import BANNER, CONFIRMED, RESET, chain_unit
+
+CHURN_S = int(os.environ.get("NOVA_L2_CHURN_S", "600"))
+WEAR_WRITES = int(os.environ.get("NOVA_L2_WEAR_WRITES", "1000"))
+JSON_CT = {"Content-Type": "application/json"}
+NO_TURN = "flash: no control turn within 100 ms"
+STORE = re.compile(r"^\s*(\d+) +INFO +\S+: config: store (\w+) (begins|ok=(true|false)): calls (\d+) reads (\d+) "
+                   r"nvs erases (\d+)$", re.M)
+OBSERVED_OFF = re.compile(r"^\s*(\d+) +INFO +\S+: config: observed mode Off, read by the control turn at (\d+) ms$",
+                          re.M)
+USER_STORED = re.compile(r"^\s*(\d+) +INFO +\S+: config: UserStored$", re.M)
+MARK = re.compile(r"^\s*(\d+) +INFO +\S+: image: the mark held the config task (\d+) us$", re.M)
+
+
+def _missing(reason: str) -> None:
+    if os.environ.get("NOVA_L2_STRICT") == "1":
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
+def _needs(*envs: str) -> None:
+    for env in envs:
+        if os.environ.get(env) != "1":
+            pytest.skip(f"{env} not set")
+
+
+def _image(layout: str) -> Path:
+    if os.environ.get("NOVA_L2_CHIP", "esp32s3") != "esp32s3":
+        pytest.skip("esp32 emu image: esp-emu never returns from WifiController::new, no network task runs")
+    env = "NOVA_L2_IMAGE" if layout == "dual" else "NOVA_L2_SINGLE_IMAGE"
+    path = Path(os.environ.get(env, ""))
+    if not path.is_file():
+        _missing(f"the {layout}-core test image not found: {path} (set {env})")
+    if shutil.which("esp-emu") is None:
+        _missing("esp-emu not on PATH")
+    return path
+
+
+def _root() -> Path:
+    root = Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts")) / "flash-churn"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _workdir(name: str) -> Path:
+    base = _root() / name
+    shutil.rmtree(base, ignore_errors=True)
+    base.mkdir(parents=True)
+    return base
+
+
+def _call(port: int, method: str, path: str, body: dict | None = None, auth: dict | None = None,
+          timeout: float = 10.0):
+    data = json.dumps(body).encode() if body is not None else b""
+    headers = {**(JSON_CT if method in ("POST", "PUT") else {}), **(auth or {})}
+    return http_request(port, method, path, host=STATION, headers=headers, body=data, timeout=timeout)
+
+
+def _stats(port: int) -> dict:
+    status, _, doc = _call(port, "GET", "/debug/stats")
+    assert status == 200, (status, doc)
+    return doc
+
+
+def _erases(port: int) -> dict:
+    status, _, doc = _call(port, "GET", "/api/v1/info")
+    assert status == 200 and "flash_erases" in doc, (status, doc)
+    return doc["flash_erases"]
+
+
+def _settled_counts(port: int) -> tuple[dict, dict]:
+    """`/debug/stats` and `/api/v1/info` erases from the same moment: a churn erase still in flight when the stop
+    request returns may land between the two reads, so read stats, info, stats again and retry until the churn
+    count did not move in between."""
+    def sample():
+        stats, erases = _stats(port), _erases(port)
+        same = _stats(port)["flash"]["churn_erases"] == stats["flash"]["churn_erases"]
+        return (stats, erases) if same else None
+    return wait_until(sample, timeout_s=10, what="settled erase counters", step_s=0.1)
+
+
+def stores(text: str) -> list[dict]:
+    """Every finished store of the console: key, verdict, guest start and end (ms), and its write and erase calls,
+    sector erases and reads (the differences of the running counts)."""
+    out, begun = [], {}
+    for m in STORE.finditer(text):
+        at, key, what = int(m.group(1)), m.group(2), m.group(3)
+        counts = tuple(int(m.group(i)) for i in (5, 6, 7))
+        if what == "begins":
+            begun[key] = (at, counts)
+        elif key in begun:
+            t0, c0 = begun.pop(key)
+            out.append({"key": key, "ok": m.group(4) == "true", "t0": t0, "t1": at, "ms": at - t0,
+                        "calls": counts[0] - c0[0], "reads": counts[1] - c0[1], "erases": counts[2] - c0[2]})
+    return out
+
+
+def off_latencies(text: str) -> list[tuple[int, int]]:
+    """(applied at, ms until stored) for each Off the `config` task observed: from the control turn that read it to
+    the next `config: UserStored` line."""
+    stored = [int(m.group(1)) for m in USER_STORED.finditer(text)]
+    out = []
+    for m in OBSERVED_OFF.finditer(text):
+        seen, read_at = int(m.group(1)), int(m.group(2))
+        after = [t for t in stored if t >= seen]
+        if after:
+            out.append((read_at, after[0] - read_at))
+    return out
+
+
+def _summary(name: str, figures: dict) -> None:
+    line = f"7.2 {name}: {json.dumps(figures, sort_keys=True)}"
+    print(line)
+    with (_root() / "figures.txt").open("a") as f:
+        f.write(line + "\n")
+
+
+# --- churn with link polls and client commands ------------------------------------------------------------------
+
+CYCLE = [
+    ("POST", "/api/v1/commands/mode", {"mode": "off"}),
+    ("GET", "/api/v1/state", None),
+    ("POST", "/api/v1/commands/mode", {"mode": "normal"}),
+    ("POST", "/api/v1/commands/permanent-limit", {"limit_ma": 12000}),
+    ("POST", "/api/v1/commands/temporary-limit", {"limit_ma": 9000, "duration_s": 600}),
+    ("POST", "/api/v1/commands/clear-temporary-limit", {}),
+    ("POST", "/api/v1/commands/pause", {}),
+    ("POST", "/api/v1/commands/resume", {}),
+    ("POST", "/api/v1/commands/permanent-limit", {"limit_ma": 16000}),
+    ("PUT", "/api/v1/installer/limits", {"max_current_ma": 15000}),
+    ("PUT", "/api/v1/installer/limits", {"max_current_ma": 16000}),
+]
+
+
+def _traffic(port: int, auth: dict, until: float) -> dict:
+    """Every command and installer changes, one request every 0.25 s until `until` (host clock): the answers by
+    status and the requests that got none."""
+    answers: dict[str, int] = {}
+    unanswered: list[str] = []
+    i = 0
+    while time.monotonic() < until:
+        method, path, body = CYCLE[i % len(CYCLE)]
+        i += 1
+        try:
+            status, _, _ = _call(port, method, path, body, auth=auth if "installer" in path else None, timeout=15)
+            answers[str(status)] = answers.get(str(status), 0) + 1
+        except OSError as e:
+            unanswered.append(f"{method} {path}: {e!r}")
+        time.sleep(0.25)
+    return {"answers": answers, "unanswered": unanswered, "requests": i}
+
+
+@pytest.mark.parametrize("layout", ["dual", "single"])
+def test_scenario_flash_churn_with_command_traffic(layout):
+    """The flash-churn hook erases a scratch sector every 20 ms (continuous: each erase is spaced 20 ms from the
+    previous operation) for NOVA_L2_CHURN_S, while the link polls the simulator and a client sends every command
+    and installer changes. The firmware neither hangs nor restarts, every request is answered (no 5xx), every write
+    and erase call had a control turn before it (single layout: nothing to park, the control thread runs between
+    two operations), and the figures are recorded: the longest flash call and turn wait, parked reads (the record
+    map's run-time reads under churn), the worst RAPI gap."""
+    _needs("NOVA_L2_HTTP", "NOVA_L2_CONTROL")
+    image = _image(layout)
+    with chain_unit(image, _workdir(f"churn-{layout}"), emu_timeout=f"{CHURN_S + 900}s") as unit:
+        port, log = unit["port"], unit["emu_log"]
+        start = len(log.read_text(errors="replace"))
+        assert _call(port, "POST", "/debug/stats-reset")[0] == 200
+        before, erased_before = _stats(port), _erases(port)
+        assert _call(port, "POST", "/debug/flash-churn", {"period_ms": 20})[0] == 200
+        traffic = _traffic(port, unit["auth"], time.monotonic() + CHURN_S)
+        assert _call(port, "POST", "/debug/flash-churn", {"period_ms": 0})[0] == 200
+        after, erased_after = _settled_counts(port)
+        text = log.read_text(errors="replace")[start:]
+    during = [s for s in stores(text) if s["t0"] >= before["uptime_ms"]]
+    figures = {
+        "guest_s": (after["uptime_ms"] - before["uptime_ms"]) // 1000,
+        "churn_erases": after["flash"]["churn_erases"] - before["flash"]["churn_erases"],
+        "info_other_erases": erased_after["other"] - erased_before["other"],
+        "info_nvs_erases": erased_after["nvs"] - erased_before["nvs"],
+        "flash": after["flash"], "rapi": after["rapi"], "control_turns": after["control"]["turns"],
+        "stores": len(during), "worst_store": max(during, key=lambda s: s["ms"], default=None),
+        "traffic": {k: v for k, v in traffic.items() if k != "unanswered"},
+        "link_down_lines": text.count("Link(Down)"),
+    }
+    _summary(f"churn-{layout}", figures)
+    assert BANNER not in text, "the firmware restarted"
+    assert not traffic["unanswered"], traffic["unanswered"][:5]
+    assert not [s for s in traffic["answers"] if s.startswith("5")], traffic["answers"]
+    assert after["flash"]["churn_errors"] == 0, after["flash"]
+    assert figures["churn_erases"] >= CHURN_S, figures
+    assert figures["info_other_erases"] == figures["churn_erases"], "the scratch sector counts as other"
+    assert after["flash"]["ops"] >= figures["churn_erases"] and after["flash"]["ops_without_turn"] == 0, after["flash"]
+    assert NO_TURN not in text
+    assert after["flash"]["reads"] > 0 and during, "no record map store (and its reads) during the churn"
+    assert all(s["ok"] for s in during), during
+    assert "Guru Meditation" not in text and "panicked" not in text
+
+
+@pytest.mark.parametrize("layout", ["dual", "single"])
+def test_scenario_back_to_back_writes(layout):
+    """A confirmed factory reset stores its Off, then erases every record, back to back: every write and erase call
+    of the sequence had a completed control turn before it (no `no control turn` line from the reset to the
+    restart), and the operations are recorded."""
+    _needs("NOVA_L2_HTTP", "NOVA_L2_CONTROL")
+    image = _image(layout)
+    with chain_unit(image, _workdir(f"reset-{layout}")) as unit:
+        port, log = unit["port"], unit["emu_log"]
+        start = len(log.read_text(errors="replace"))
+        status, _, doc = _call(port, "POST", RESET, json.loads(CONFIRMED), auth=unit["auth"])
+        assert status == 202, (status, doc)
+        # The banner of the boot cut short by chain_unit's EN reset may already be in the log: wait for a new one.
+        wait_until(lambda: BANNER in log.read_text(errors="replace")[start:], timeout_s=120, what="the restart")
+        console = log.read_text(errors="replace")[start:]
+    console = console[:console.find(BANNER)]
+    done = stores(console)
+    figures = {"stores": [(s["key"], s["calls"], s["ms"]) for s in done], "calls": sum(s["calls"] for s in done)}
+    _summary(f"reset-{layout}", figures)
+    assert "config: factory reset complete" in console
+    assert len(done) >= 2 and figures["calls"] >= 2, figures
+    assert NO_TURN not in console, "an operation went on without a control turn"
+
+
+# --- an Off during the image mark (task 6.3) --------------------------------------------------------------------
+
+def _marked_unit(image: Path, workdir: Path, name: str) -> Emu:
+    """A commissioned unit on esp-emu's network, no controller, `otadata` pending: the mark runs about 31 s after
+    the start."""
+    nvs = nova_nvs_image(workdir, name, ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", "",
+                                         "--installer-max-ma", "16000", "--user-limit-ma", "16000"])
+    flash = copy_with_nvs(image, workdir, name, nvs)
+    seed_otadata(flash, STATE_PENDING)
+    return Emu("esp32s3", flash, workdir / f"{name}.log", timeout_s=180)
+
+
+def _wait_log(emu: Emu, *patterns: re.Pattern, timeout_s: float = 120) -> str:
+    return wait_until(lambda: (lambda t: t if all(p.search(t) for p in patterns) else None)(
+        emu.log.read_text(errors="replace")), timeout_s=timeout_s, what="the console lines", step_s=0.5)
+
+
+def test_off_during_the_image_mark():
+    """The mark of task 6.3 (one `otadata` erase and one write, on the `config` task) with a user Off applied while
+    it runs: the Off waits for it. A first boot measures when the mark runs (guest time; the gate samples on a
+    fixed 1 s grid, so the next boots mark at the same time); later boots send the Off so that the control turn
+    applies it inside that window, read from the Off's own line and the mark's. m1-config D6 "Off stored within
+    1000 ms" is checked on the measured latency, and the mark's hold of the `config` task is recorded."""
+    _needs("NOVA_L2_CONFIG")
+    image = _image("dual")
+    workdir = _workdir("mark")
+    emu = _marked_unit(image, workdir, "calibration")
+    try:
+        text = _wait_log(emu, MARK)
+    finally:
+        emu.stop()
+    m = MARK.search(text)
+    mark_end, held_us = int(m.group(1)), int(m.group(2))
+    mark_start = mark_end - held_us // 1000
+    results = []
+    for attempt, aim in enumerate([0, 10, 20, -10, 30, 40, -20, 50]):
+        emu = _marked_unit(image, workdir, f"attempt-{attempt}")
+        try:
+            wait_until(lambda: _call(emu.port, "GET", "/debug/stats")[0] == 200, timeout_s=90, what="HTTP")
+            # Poll the guest's uptime and send the Off when the last reading plus half a round trip reaches the aim.
+            while True:
+                t0 = time.monotonic()
+                up = _stats(emu.port)["uptime_ms"]
+                half_rtt = (time.monotonic() - t0) * 500
+                left = mark_start + aim - (up + 2 * half_rtt)
+                if left <= 0:
+                    break
+                time.sleep(max(0.0, left - 300) / 1000)
+            status, _, _ = _call(emu.port, "POST", "/api/v1/commands/mode", {"mode": "off"})
+            assert status == 200, status
+            text = _wait_log(emu, MARK, USER_STORED, timeout_s=60)
+        finally:
+            emu.stop()
+        m = MARK.search(text)
+        end, held = int(m.group(1)), int(m.group(2)) // 1000
+        latencies = off_latencies(text)
+        assert latencies, "the Off was not observed"
+        applied, latency = latencies[0]
+        inside = end - held <= applied <= end
+        results.append({"aim": aim, "mark": (end - held, end), "applied": applied, "latency_ms": latency,
+                        "inside": inside})
+        if inside:
+            break
+    _summary("mark", {"calibration_mark_ms": (mark_start, mark_end), "attempts": results})
+    hits = [r for r in results if r["inside"]]
+    assert hits, f"no Off landed inside the mark: {results}"
+    assert hits[0]["latency_ms"] < 1000, hits[0]
+
+
+# --- wear through the API (m1-config D6) ------------------------------------------------------------------------
+
+def test_wear_of_user_writes_through_the_api():
+    """NOVA_L2_WEAR_WRITES user writes through the API (mode Off, then Normal with a new permanent limit; the Normal
+    floor of 10 s sets the pace; no temporary limit: this unit has no wall clock, so the API refuses one): the
+    `nvs` sector erases per write, garbage collection included, from `/api/v1/info` and the per-store lines; the
+    worst store with garbage collection (calls, reads, guest duration) and the worst Off latency (D6 "Off stored
+    within 1000 ms"). L1
+    `tools/nova-nvs/tests/wear.rs` predicts 0.0075 erases per write in the steady state (one collection every 128
+    to 130 writes on this unit) and at most 18 calls per store."""
+    _needs("NOVA_L2_HTTP", "NOVA_L2_WEAR")
+    image = _image("dual")
+    workdir = _workdir("wear")
+    nvs = nova_nvs_image(workdir, "wear", ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", "",
+                                           "--installer-max-ma", "32000", "--user-limit-ma", "16000"])
+    emu = Emu("esp32s3", copy_with_nvs(image, workdir, "wear", nvs), workdir / "wear.log",
+              timeout_s=WEAR_WRITES * 6 + 900)
+
+    def stored() -> int:
+        return len(USER_STORED.findall(emu.log.read_text(errors="replace")))
+
+    try:
+        wait_until(lambda: _call(emu.port, "GET", "/debug/stats")[0] == 200, timeout_s=90, what="HTTP")
+        start = _erases(emu.port)
+        i = 0
+        while stored() < WEAR_WRITES:
+            n = stored()
+            assert _call(emu.port, "POST", "/api/v1/commands/mode", {"mode": "off"})[0] == 200
+            wait_until(lambda: stored() > n, timeout_s=10, what="the Off stored", step_s=0.2)
+            n = stored()
+            limit = 6000 + (i * 1000) % 26000
+            assert _call(emu.port, "POST", "/api/v1/commands/permanent-limit", {"limit_ma": limit})[0] == 200
+            assert _call(emu.port, "POST", "/api/v1/commands/mode", {"mode": "normal"})[0] == 200
+            wait_until(lambda: stored() > n, timeout_s=20, what="the Normal stored", step_s=0.5)
+            i += 1
+        end = _erases(emu.port)
+        text = emu.log.read_text(errors="replace")
+    finally:
+        emu.stop()
+    user = [s for s in stores(text) if s["key"] == "User"]
+    collected = [s for s in user if s["erases"]]
+    erases = end["nvs"] - start["nvs"]
+    writes = len(user)
+    steady = None
+    if len(collected) >= 2:
+        first, last = user.index(collected[0]), user.index(collected[-1])
+        steady = (len(collected) - 1) / (last - first)
+    latencies = off_latencies(text)
+    own_gc = [lat for at, lat in latencies if any(c["t0"] <= at + lat <= c["t1"] + 50 for c in collected)]
+    figures = {
+        "writes": writes, "nvs_erases": erases, "erases_per_write": round(erases / max(writes, 1), 5),
+        "collections": len(collected), "steady_erases_per_write": steady and round(steady, 5),
+        "worst_calls": max((s["calls"] for s in user), default=0),
+        "worst_gc_store": max(collected, key=lambda s: s["ms"], default=None),
+        "plain_store_ms_worst": max((s["ms"] for s in user if not s["erases"]), default=0),
+        "off_latency_ms_worst": max((lat for _, lat in latencies), default=None),
+        "off_latency_ms_own_gc": max(own_gc, default=None),
+        "other_erases": end["other"] - start["other"], "otadata_erases": end["otadata"] - start["otadata"],
+    }
+    _summary("wear", figures)
+    assert all(s["ok"] for s in user)
+    assert erases == sum(s["erases"] for s in user), "an erase outside the user stores"
+    assert collected, "no garbage collection in the run"
+    assert erases * 1000 <= writes * 8, figures
+    assert figures["worst_calls"] <= 18, figures

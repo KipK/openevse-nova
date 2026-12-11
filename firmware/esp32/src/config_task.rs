@@ -130,6 +130,8 @@ fn observe() {
     };
     // Truncated to the atomic's width; the restart wait compares with wrapping arithmetic.
     CONFIG_OBSERVED_AT.store(snapshot.read_at_ms as u32, Ordering::Release);
+    #[cfg(feature = "test-hooks")]
+    crate::hooks::note_observed_mode(&snapshot);
     with_config(|c| c.observe_settings(now_ms(), &snapshot.state.settings));
 }
 
@@ -140,7 +142,11 @@ async fn write_due(map: &mut Option<Records>) {
             Step::Report(c) => Some(c),
             Step::Run(op) => {
                 OP_IN_FLIGHT.store(true, Ordering::Release);
+                #[cfg(feature = "test-hooks")]
+                crate::hooks::note_store(op.key(), None);
                 let ok = storage::perform(map.as_mut(), &op).await;
+                #[cfg(feature = "test-hooks")]
+                crate::hooks::note_store(op.key(), Some(ok));
                 let c = with_config(|c| c.done(now_ms(), op.key(), ok)).flatten();
                 OP_IN_FLIGHT.store(false, Ordering::Release);
                 c

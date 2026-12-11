@@ -1,7 +1,7 @@
 //! Task 3.2: the state and info documents (D5, D6), from a real `Charger`.
 use api::render::{self, STATE_BUF};
 use api::route::Call;
-use api::state::{info_doc, state_doc, Snapshot, StateContext};
+use api::state::{info_doc, state_doc, FlashErases, Snapshot, StateContext};
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::{
@@ -102,6 +102,12 @@ fn scenario_version_reported() {
         "2026-12-08.g1a2b3c4",
         [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
         "nova-a1b2c3",
+        FlashErases {
+            nvs: 12,
+            otadata: 1,
+            app: 0,
+            other: 0,
+        },
     );
     let call = route(&request("GET", "/api/v1/info", "")).expect("routed");
     assert!(matches!(call, Call::GetInfo));
@@ -109,7 +115,7 @@ fn scenario_version_reported() {
     write("Info", "version_reported", &ex);
     assert_eq!(
         ex.body,
-        r#"{"api_version":"1.0","firmware_version":"0.1.0","build":"2026-12-08.g1a2b3c4","device_id":"24a1b2a1b2c3","hostname":"nova-a1b2c3"}"#
+        r#"{"api_version":"1.0","firmware_version":"0.1.0","build":"2026-12-08.g1a2b3c4","device_id":"24a1b2a1b2c3","hostname":"nova-a1b2c3","flash_erases":{"nvs":12,"otadata":1,"app":0,"other":0}}"#
     );
     assert!(api::state::API_VERSION.starts_with("1."));
 }

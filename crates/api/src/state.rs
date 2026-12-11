@@ -318,6 +318,17 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
     }
 }
 
+/// Flash sector erases since boot, by partition (change `m1-firmware-integration` task 7.2): RAM
+/// counters, never stored, so a unit shows its wear rate. `other` is every sector outside the
+/// three (the test images' flash churn).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct FlashErases {
+    pub nvs: u32,
+    pub otadata: u32,
+    pub app: u32,
+    pub other: u32,
+}
+
 /// `GET /api/v1/info`.
 #[derive(Serialize)]
 pub struct InfoDoc<'a> {
@@ -326,6 +337,7 @@ pub struct InfoDoc<'a> {
     build: &'a str,
     device_id: String<12>,
     hostname: &'a str,
+    flash_erases: FlashErases,
 }
 
 /// `mac` is the factory MAC, shown as 12 lowercase hex digits (design D3).
@@ -334,6 +346,7 @@ pub fn info_doc<'a>(
     build: &'a str,
     mac: [u8; 6],
     hostname: &'a str,
+    flash_erases: FlashErases,
 ) -> InfoDoc<'a> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut device_id = String::new();
@@ -349,5 +362,6 @@ pub fn info_doc<'a>(
         build,
         device_id,
         hostname,
+        flash_erases,
     }
 }

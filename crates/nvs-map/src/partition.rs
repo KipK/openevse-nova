@@ -84,6 +84,93 @@ pub fn find_nvs(table: &[u8]) -> Result<NvsPartition, NvsLookupError> {
     Err(NvsLookupError::Missing)
 }
 
+const TYPE_APP: u8 = 0x00;
+const SUBTYPE_OTA_DATA: u8 = 0x00;
+
+/// Where a flash sector belongs, for the erase counters (change `m1-firmware-integration` task
+/// 7.2): the record map, the OTA state, an app slot, or anything else (the FS partition the
+/// test images' flash churn erases, or no partition).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartitionKind {
+    Nvs = 0,
+    Otadata = 1,
+    App = 2,
+    Other = 3,
+}
+
+/// The flash ranges of [`PartitionKind`], read once from the partition table: `start..end` pairs,
+/// `(0, 0)` for none, and `Copy`, so the firmware keeps it in a small static cell. `app` is the
+/// span from the first byte of the lowest app partition to the end of the highest one (in both of
+/// Nova's tables the app slots are contiguous; a data partition placed between two app slots
+/// would count as app). Default: every sector is [`PartitionKind::Other`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FlashRegions {
+    nvs: (u32, u32),
+    otadata: (u32, u32),
+    app: (u32, u32),
+}
+
+const fn is_empty(span: (u32, u32)) -> bool {
+    span.0 >= span.1
+}
+
+impl FlashRegions {
+    /// Every sector [`PartitionKind::Other`] (no table read yet).
+    pub const fn new() -> Self {
+        FlashRegions {
+            nvs: (0, 0),
+            otadata: (0, 0),
+            app: (0, 0),
+        }
+    }
+
+    /// The first `nvs` and the first `otadata` entry, and the span of the app entries, in `table`
+    /// (the bytes read at [`PARTITION_TABLE_OFFSET`]). Total: any bytes give regions; an entry
+    /// whose end overflows, or of size 0, is left out.
+    pub fn from_table(table: &[u8]) -> Self {
+        let mut regions = FlashRegions::new();
+        for entry in table.as_chunks::<ENTRY_LEN>().0 {
+            if u16::from_le_bytes([entry[0], entry[1]]) != ENTRY_MAGIC {
+                break;
+            }
+            let word = |at: usize| {
+                u32::from_le_bytes([entry[at], entry[at + 1], entry[at + 2], entry[at + 3]])
+            };
+            let start = word(4);
+            let span = match start.checked_add(word(8)) {
+                Some(end) if start < end => (start, end),
+                _ => continue,
+            };
+            match (entry[2], entry[3]) {
+                (TYPE_DATA, SUBTYPE_NVS) if is_empty(regions.nvs) => regions.nvs = span,
+                (TYPE_DATA, SUBTYPE_OTA_DATA) if is_empty(regions.otadata) => {
+                    regions.otadata = span
+                }
+                (TYPE_APP, _) if is_empty(regions.app) => regions.app = span,
+                (TYPE_APP, _) => {
+                    regions.app = (regions.app.0.min(span.0), regions.app.1.max(span.1))
+                }
+                _ => {}
+            }
+        }
+        regions
+    }
+
+    /// The kind of the sector at flash offset `at` (`nvs` and `otadata` first).
+    pub fn kind(&self, at: u32) -> PartitionKind {
+        let within = |(lo, hi): (u32, u32)| lo <= at && at < hi;
+        if within(self.nvs) {
+            PartitionKind::Nvs
+        } else if within(self.otadata) {
+            PartitionKind::Otadata
+        } else if within(self.app) {
+            PartitionKind::App
+        } else {
+            PartitionKind::Other
+        }
+    }
+}
+
 #[cfg(feature = "test-util")]
 const SUBTYPE_SPIFFS: u8 = 0x82;
 

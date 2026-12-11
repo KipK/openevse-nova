@@ -194,9 +194,18 @@ async fn read(
 
 /// The whole mark, see the module doc.
 async fn mark(mut flash: Flash<'_>) -> Outcome {
-    match try_mark(&mut flash).await {
+    #[cfg(feature = "test-hooks")]
+    let started = Instant::now();
+    let outcome = match try_mark(&mut flash).await {
         Ok(outcome) | Err(outcome) => outcome,
-    }
+    };
+    // Test images: how long a user Off arriving now waits for the mark (task 7.2).
+    #[cfg(feature = "test-hooks")]
+    info!(
+        "image: the mark held the config task {} us",
+        started.elapsed().as_micros()
+    );
+    outcome
 }
 
 async fn try_mark(flash: &mut Flash<'_>) -> Result<Outcome, Outcome> {

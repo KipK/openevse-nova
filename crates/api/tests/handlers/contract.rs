@@ -11,7 +11,7 @@ use api::error::ApiError;
 use api::render::{
     self, EmptyDoc, InstallerLimitsDoc, InstallerSystemDoc, LoginResult, RestartRequired, ERROR_BUF,
 };
-use api::state::{info_doc, state_doc, Snapshot, StateContext};
+use api::state::{info_doc, state_doc, FlashErases, Snapshot, StateContext};
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::Rejected;
@@ -265,7 +265,13 @@ fn scenario_response_matches_the_contract_for_every_route() {
         let mac = [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3];
         render::json(
             200,
-            &info_doc("0.1.0", "2026-12-08.g1a2b3c4", mac, "nova-a1b2c3"),
+            &info_doc(
+                "0.1.0",
+                "2026-12-08.g1a2b3c4",
+                mac,
+                "nova-a1b2c3",
+                FlashErases::default(),
+            ),
             b,
         )
     });

@@ -3,7 +3,9 @@
 //!
 //! Oracle: tables converted from the repository's CSV files by `espflash partition-table
 //! --to-binary` (espflash 4.7.0), stored in `tests/golden/`.
-use nvs_map::{find_nvs, NvsLookupError, NvsPartition, PARTITION_TABLE_LEN};
+use nvs_map::{
+    find_nvs, FlashRegions, NvsLookupError, NvsPartition, PartitionKind, PARTITION_TABLE_LEN,
+};
 use proptest::prelude::*;
 
 const MIN_SPIFFS: &[u8] = include_bytes!("golden/min_spiffs.bin");
@@ -213,6 +215,89 @@ proptest! {
             prop_assert_eq!(at % 4096, 0);
             prop_assert!(at >= 0x9000);
             prop_assert!(at.checked_add(4096).is_some_and(|end| end <= flash_size));
+        }
+    }
+}
+
+// --- erase counters by partition (task 7.2) ---------------------------------------------------
+
+#[test]
+fn the_shipped_tables_classify_every_partition() {
+    use PartitionKind::*;
+    for (table, app_end, spiffs) in [
+        (MIN_SPIFFS, 0x3D_0000, 0x3E_F000),
+        (OPENEVSE_16MB, 0xC9_0000, 0xFE_F000),
+    ] {
+        let r = FlashRegions::from_table(table);
+        for (at, kind) in [
+            (0x0000, Other), // bootloader
+            (0x8000, Other), // the table itself
+            (0x9000, Nvs),
+            (0xD000, Nvs),
+            (0xE000, Otadata),
+            (0xF000, Otadata),
+            (0x1_0000, App),         // ota_0
+            (app_end - 0x1000, App), // last sector of ota_1
+            (app_end, Other),
+            (spiffs, Other), // the flash churn's scratch sector
+        ] {
+            assert_eq!(r.kind(at), kind, "{at:#x}");
+        }
+    }
+}
+
+#[test]
+fn app_regions_span_every_app_entry_in_any_order() {
+    let t = table(&[
+        entry(0x00, 0x11, 0x20_0000, 0x10_0000), // ota_1 first
+        entry(0x01, 0x02, 0x9000, 0x5000),
+        entry(0x00, 0x00, 0x1_0000, 0x10_0000), // factory
+        entry(0x00, 0x10, 0x11_0000, 0xF_0000), // ota_0
+    ]);
+    let r = FlashRegions::from_table(&t);
+    assert_eq!(r.kind(0x1_0000), PartitionKind::App);
+    assert_eq!(r.kind(0x2F_F000), PartitionKind::App);
+    assert_eq!(r.kind(0x30_0000), PartitionKind::Other);
+    assert_eq!(r.kind(0xE000), PartitionKind::Other, "no otadata entry");
+}
+
+#[test]
+fn no_table_counts_everything_as_other() {
+    for t in [&[][..], &[0xFF; PARTITION_TABLE_LEN][..]] {
+        let r = FlashRegions::from_table(t);
+        assert_eq!(r, FlashRegions::default());
+        assert_eq!(r.kind(0x9000), PartitionKind::Other);
+    }
+}
+
+#[test]
+fn the_first_nvs_and_otadata_entries_win_and_overflowing_entries_are_left_out() {
+    let t = table(&[
+        entry(0x01, 0x02, 0xFFFF_F000, 0x2000), // wraps: left out
+        entry(0x01, 0x02, 0x9000, 0x5000),
+        entry(0x01, 0x02, 0x40_0000, 0x5000), // a second nvs
+        entry(0x01, 0x00, 0xE000, 0x2000),
+        entry(0x01, 0x00, 0x50_0000, 0x2000), // a second otadata
+    ]);
+    let r = FlashRegions::from_table(&t);
+    assert_eq!(r.kind(0x9000), PartitionKind::Nvs);
+    assert_eq!(r.kind(0x40_0000), PartitionKind::Other);
+    assert_eq!(r.kind(0xE000), PartitionKind::Otadata);
+    assert_eq!(r.kind(0x50_0000), PartitionKind::Other);
+}
+
+proptest! {
+    // Any table bytes: regions, and the first byte of a usable `nvs` (as `find_nvs` finds it)
+    // counts as `nvs`.
+    #[test]
+    fn regions_are_total_and_agree_with_find_nvs(
+        bytes in proptest::collection::vec(any::<u8>(), 0..PARTITION_TABLE_LEN),
+        at in any::<u32>(),
+    ) {
+        let r = FlashRegions::from_table(&bytes);
+        let _ = r.kind(at);
+        if let Ok(nvs) = find_nvs(&bytes) {
+            prop_assert_eq!(r.kind(nvs.offset), PartitionKind::Nvs);
         }
     }
 }

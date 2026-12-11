@@ -37,12 +37,19 @@
 //! the same critical section, without the spacing or the turn wait, in chunks of at most
 //! [`CHUNK`] bytes so each park stays short.
 //!
+//! Every image counts the sector erases since boot by partition (`nvs`, `otadata`, app, other;
+//! [`erases`], served in `/api/v1/info`, task 7.2), in RAM only, and logs a warning when an
+//! operation goes on without a control turn (step 2's timeout).
+//!
 //! Used only by the `config` task on core 0, after core 1 started (the boot reads and the
 //! first-boot format use the raw `FlashStorage` before that, design D2). A call must run to
 //! completion (the record map's rule).
 
-use core::sync::atomic::Ordering;
+use core::cell::Cell;
+use core::sync::atomic::{AtomicU32, Ordering};
 
+use api::state::FlashErases;
+use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use embassy_time::{Duration, Instant, Timer};
 use embedded_storage_async::nor_flash::{
     ErrorType, MultiwriteNorFlash, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
@@ -50,6 +57,8 @@ use embedded_storage_async::nor_flash::{
 use esp_hal::peripherals::CPU_CTRL;
 use esp_hal::system::{Cpu, CpuControl, is_running};
 use esp_storage::{FlashStorage, FlashStorageError};
+use log::warn;
+use nvs_map::{FlashRegions, PartitionKind};
 use static_cell::ConstStaticCell;
 
 use crate::shared::{CORE1_ALIVE, CORE1_WAKE};
@@ -73,6 +82,41 @@ const _: () = assert!(SECTOR as usize == nvs_map::FLASH_SECTOR);
 pub struct Chunk([u8; CHUNK]);
 
 static CHUNK_BUF: ConstStaticCell<Chunk> = ConstStaticCell::new(Chunk([0; CHUNK]));
+
+/// Sector erases since boot, indexed by `PartitionKind` (task 7.2, `/api/v1/info`): RAM only,
+/// never stored. Every sector erase call is counted, failed ones too (it may have erased).
+static ERASES: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+/// What each sector is counted as, from the partition table read at boot (`set_regions`).
+static REGIONS: Mutex<CS, Cell<FlashRegions>> = Mutex::new(Cell::new(FlashRegions::new()));
+
+/// Boot: the partition kinds the erase counters use.
+pub fn set_regions(regions: FlashRegions) {
+    REGIONS.lock(|r| r.set(regions));
+}
+
+/// Count one sector erase at flash offset `at`. Never inside the parked closure (it takes the
+/// critical section, D7 step 4).
+pub fn count_erase(at: u32) {
+    let kind = REGIONS.lock(|r| r.get().kind(at));
+    if let Some(count) = ERASES.get(kind as usize) {
+        count.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The erase counters, for `/api/v1/info`.
+pub fn erases() -> FlashErases {
+    let n = |kind: PartitionKind| {
+        ERASES
+            .get(kind as usize)
+            .map_or(0, |c| c.load(Ordering::Relaxed))
+    };
+    FlashErases {
+        nvs: n(PartitionKind::Nvs),
+        otadata: n(PartitionKind::Otadata),
+        app: n(PartitionKind::App),
+        other: n(PartitionKind::Other),
+    }
+}
 
 pub struct ParkedFlash {
     flash: FlashStorage<'static>,
@@ -113,7 +157,8 @@ impl ParkedFlash {
     }
 }
 
-/// Step 2 of D7: let core 1 complete a turn, or give up after [`TURN_WAIT`].
+/// Step 2 of D7: let core 1 complete a turn, or give up after [`TURN_WAIT`] with a warning (the
+/// spec's "a turn between two operations" did not hold for this one; task 7.2 counts them).
 async fn core1_turn() {
     let seen = CORE1_ALIVE.load(Ordering::Acquire);
     CORE1_WAKE.signal(());
@@ -121,20 +166,31 @@ async fn core1_turn() {
     while CORE1_ALIVE.load(Ordering::Acquire) == seen && Instant::now() < deadline {
         Timer::after(TURN_POLL).await;
     }
+    let turned = CORE1_ALIVE.load(Ordering::Acquire) != seen;
+    if !turned {
+        warn!("flash: no control turn within 100 ms, the operation goes on");
+    }
+    #[cfg(feature = "test-hooks")]
+    crate::hooks::note_turn_wait(
+        TURN_WAIT
+            .checked_sub(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_default(),
+        turned,
+    );
 }
 
 /// `f` is one flash call, critical section included; test images record the longest one
-/// (`/debug/stats`, task 5.2). A plain call otherwise.
+/// (`/debug/stats`, task 5.2) and, for reads, the longest read (task 7.2). A plain call otherwise.
 #[cfg(feature = "test-hooks")]
-fn timed<T>(f: impl FnOnce() -> T) -> T {
+fn timed<T>(read: bool, f: impl FnOnce() -> T) -> T {
     let started = Instant::now();
     let out = f();
-    crate::hooks::note_flash_op(started.elapsed());
+    crate::hooks::note_flash_op(started.elapsed(), read);
     out
 }
 
 #[cfg(not(feature = "test-hooks"))]
-fn timed<T>(f: impl FnOnce() -> T) -> T {
+fn timed<T>(_read: bool, f: impl FnOnce() -> T) -> T {
     f()
 }
 
@@ -168,7 +224,7 @@ impl ReadNorFlash for ParkedFlash {
             let (flash, buf) = (&mut self.flash, &mut self.buf.0[..piece.len()]);
             // SAFETY: only the stall bits of core 1 are touched, as esp-storage does for writes.
             let mut cpu = CpuControl::new(unsafe { CPU_CTRL::steal() });
-            timed(|| {
+            timed(true, || {
                 critical_section::with(|_| {
                     // SAFETY: core 0 runs this (module doc) and parks core 1 only, inside the global
                     // critical section, so core 1 holds no critical section while parked (D7), and
@@ -210,7 +266,7 @@ impl NorFlash for ParkedFlash {
             buf.copy_from_slice(piece);
             let (flash, data) = (&mut self.flash, &*buf);
             // Step 4: esp-storage parks core 1 inside this closure (module doc, bench hang).
-            res = timed(|| critical_section::with(|_| flash.write_nor(at, data)));
+            res = timed(false, || critical_section::with(|_| flash.write_nor(at, data)));
             if res.is_err() {
                 break;
             }
@@ -231,7 +287,8 @@ impl NorFlash for ParkedFlash {
             core1_turn().await;
             let flash = &mut self.flash;
             // Step 4: esp-storage parks core 1 inside this closure (module doc, bench hang).
-            res = timed(|| critical_section::with(|_| flash.erase(at, end)));
+            res = timed(false, || critical_section::with(|_| flash.erase(at, end)));
+            count_erase(at);
             at = end;
         }
         self.last_op_end = Some(Instant::now());

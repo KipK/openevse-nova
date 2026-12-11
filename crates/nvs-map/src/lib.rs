@@ -3,7 +3,8 @@
 //! flash, and the host tool `tools/nova-nvs`, which runs it on [`RamFlash`] to build partition
 //! images, so both write the same format.
 //!
-//! - [`find_nvs`]: the `nvs` partition from the partition table at 0x8000, by subtype.
+//! - [`find_nvs`]: the `nvs` partition from the partition table at 0x8000, by subtype;
+//!   [`FlashRegions`]: the partition kind of a sector, for the erase counters.
 //! - [`RecordMap`]: a `sequential-storage` map of record envelopes (m1-config D2) with the
 //!   read-only latch of design D7.
 //! - [`OtaScan`], [`active_entry`], [`confirmed`]: the `otadata` entries and app slots, to confirm
@@ -31,7 +32,8 @@ pub use otadata::{
 #[cfg(feature = "test-util")]
 pub use partition::find_scratch_sector;
 pub use partition::{
-    find_nvs, NvsLookupError, NvsPartition, PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET,
+    find_nvs, FlashRegions, NvsLookupError, NvsPartition, PartitionKind, PARTITION_TABLE_LEN,
+    PARTITION_TABLE_OFFSET,
 };
 pub use ram::{FlashStats, RamFlash, RamFlashError};
 pub use sequential_storage::map::MapConfigError;
