@@ -40,12 +40,14 @@ pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="N
 
 MAX_CLIENTS = 3  # api::ws::MAX_CLIENTS
 MAX_AP_CLIENTS = 1  # api::ws::MAX_AP_CLIENTS
-WRITE_DEADLINE_MS = 2000  # http_socket::RESPONSE_WRITE
+# api::write_bound: FIRST_CHUNK_BOUND_MS for a message's first kilobyte, CHUNK_BOUND_MS for each further one.
+WRITE_BOUNDS_MS = (2000, 4000)
 # What the guest's executor may add to the deadline before the timer fires and the line is logged.
 DEADLINE_SLACK_MS = 150
-# `armed at`: the message's first write, or its last full kilobyte (`http_socket.rs`); every message of these tests
-# is flushed on its own and under 2 KB, so it is the message's first write or a re-arm within ms of it.
-MISSED = re.compile(r"^\s*(\d+) WARN .*write deadline missed \(armed at (\d+) ms,", re.M)
+# `armed at A ms for B ms`: the message's first write and 2 s, or its last full kilobyte and 4 s (`http_socket.rs`);
+# every message of these tests is flushed on its own and under 2 KB, so A is the message's first write (a pong, 2 s)
+# or a re-arm within ms of it (a state message over 1 KB, 4 s).
+MISSED = re.compile(r"^\s*(\d+) WARN .*write deadline missed \(armed at (\d+) ms for (\d+) ms,", re.M)
 # A 125 B ping, masked with a zero key (any key is valid; Nova answers with the same 125 B).
 PING_FRAME = struct.pack("!BB", 0x89, 0x80 | 125) + b"\0\0\0\0" + b"p" * 125
 
@@ -127,9 +129,10 @@ def connect(port: int, **kwargs) -> WsClient:
             time.sleep(0.5)
 
 
-def missed_deadlines(emu: Emu) -> list[tuple[int, int]]:
-    """(logged at, message started at), guest ms, of every write that missed its deadline so far."""
-    return [(int(at), int(started)) for at, started in MISSED.findall(emu.log.read_text(errors="replace"))]
+def missed_deadlines(emu: Emu) -> list[tuple[int, int, int]]:
+    """(logged at, armed at, bound), guest ms, of every write that missed its deadline so far."""
+    return [(int(at), int(armed), int(bound))
+            for at, armed, bound in MISSED.findall(emu.log.read_text(errors="replace"))]
 
 
 def flood_pings(client: WsClient, *, until_s: float, drip: int = 0, drip_every_s: float = 0.25):
@@ -171,13 +174,15 @@ def flood_pings(client: WsClient, *, until_s: float, drip: int = 0, drip_every_s
     return "still open", read, longest_gap
 
 
-def _assert_cut_by_the_write_deadline(emu: Emu, before: int) -> tuple[int, int]:
-    """A new `write deadline missed` line, logged within the deadline plus slack of its message's first write."""
+def _assert_cut_by_the_write_deadline(emu: Emu, before: int) -> int:
+    """A new `write deadline missed` line, logged within its bound plus slack of the time the deadline was armed.
+    Returns the bound (ms)."""
     lines = wait_until(lambda: missed_deadlines(emu)[before:], timeout_s=10, what="the write-deadline log line",
                        step_s=0.5)
-    at, started = lines[0]
-    assert WRITE_DEADLINE_MS <= at - started <= WRITE_DEADLINE_MS + DEADLINE_SLACK_MS, lines
-    return at, started
+    at, armed, bound = lines[0]
+    assert bound in WRITE_BOUNDS_MS, lines
+    assert bound <= at - armed <= bound + DEADLINE_SLACK_MS, lines
+    return bound
 
 
 # --- the stream -----------------------------------------------------------------------------------------------
@@ -338,9 +343,10 @@ def test_scenario_client_frame_over_125_bytes_closes_1009(unit, no_clients):
 def test_scenario_websocket_client_that_never_reads(unit, no_clients):
     """spec `http-server` "WebSocket client that never reads": a client that never reads its socket (4 KB receive
     buffer, not one byte read, not even the first state) and makes Nova write (pings back to back, module doc).
-    Its session is closed within 2 s of the first blocked frame: the guest logs the miss 2000 ms (plus executor
-    slack) after that message's first write, which is no later than the first blocked write; the connection is
-    reset and its client slot is freed (a new client is admitted and served)."""
+    Its session is closed within 2 s of the first blocked frame, 4 s if the blocked message is over 1 KB and its
+    first kilobyte went out: the guest logs the miss 2000 ms after that message's first write, or 4000 ms after
+    its first kilobyte (plus executor slack); the connection is reset and its client slot is freed (a new client
+    is admitted and served)."""
     before = len(missed_deadlines(unit))
     c = connect(unit.port, rcvbuf=2048)
     try:
@@ -359,19 +365,20 @@ def test_scenario_websocket_client_that_never_reads(unit, no_clients):
 
 def test_scenario_slow_reader_that_sends_frames_is_still_cut(unit, no_clients):
     """Task 5.1 review (design D12): the write deadline is cleared only by a flush that ends a message, never by a
-    read, so a peer that keeps sending frames (a ping at least every 2 s, here back to back) while it drips its
-    window open (32 B every 250 ms) cannot keep a message unfinished for longer than 2 s: the session is cut by the
-    write deadline like a reader that never reads, after it read part of what Nova sent."""
+    read, so a peer that keeps sending frames (here back to back, so more often than the bound) while it drips its
+    window open (32 B every 250 ms) cannot keep a message unfinished for longer than its bound (2 s, or 4 s after
+    the first kilobyte of a message over 1 KB): the session is cut by the write deadline like a reader that never
+    reads, after it read part of what Nova sent."""
     before = len(missed_deadlines(unit))
     c = connect(unit.port, rcvbuf=2048)
     try:
         ended, read, longest_gap = flood_pings(c, until_s=150, drip=32)
     finally:
         c.close()
-    _assert_cut_by_the_write_deadline(unit, before)
+    bound = _assert_cut_by_the_write_deadline(unit, before)
     assert ended in ("ConnectionResetError", "BrokenPipeError", "eof"), ended
     assert read > 0, "the client read nothing: this is the never-reads case"
-    assert longest_gap < 2.0, f"the client went {longest_gap:.1f} s without sending"
+    assert longest_gap < bound / 1000, f"the client went {longest_gap:.1f} s without sending"
     wait_until(lambda: stats(unit.port)["ws"]["clients"] == 0, timeout_s=10, what="the slot freed")
 
 

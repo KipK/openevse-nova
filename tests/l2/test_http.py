@@ -15,8 +15,8 @@ a phone's DHCP client, router behaviour and the timing of real TCP stacks are no
 exercised here (5 clients cannot be made); the radio's 4-client cap and the 4 leases are the same constant in the
 source (`wifi::AP_MAX_CLIENTS`, `ap_dhcp::LEASES`).
 
-Not covered here, by design: the 2 s write bound (`http_socket.rs`, `api::write_bound`: 2 s per kilobyte of a
-response): esp-emu's user network buffers hundreds of KB a client has not read, so a reader that stops never
+Not covered here, by design: the write bound (`http_socket.rs`, `api::write_bound`: 2 s for a response's first
+kilobyte, 4 s for each further one, 30 s in all): esp-emu's user network buffers hundreds of KB a client has not read, so a reader that stops never
 blocks the guest's writes here; the WebSocket tests make Nova write fast enough to fill those buffers
 (test_events.py), the largest asset shows the per-kilobyte re-arm on esp-emu's slow link (test_assets.py), the
 rest is L1 and L3 (a real zero-window peer). The three WebSocket clients are in test_events.py.
@@ -472,18 +472,42 @@ def test_scenario_idle_and_slow_connections_are_cut_off(station_unit):
 STA_HTTP_TASKS = 7  # net::STA_HTTP_TASKS
 
 
+def _held_connection(port: int) -> socket.socket:
+    """A connection a guest task holds: one whole keep-alive request answered on it (so its SYN reached the guest,
+    however late esp-emu forwarded it), then the first bytes of a second request, sent at once (within the 1 s
+    persistent start timeout), which start the 5 s request read timeout."""
+    s = socket.create_connection(("127.0.0.1", port), timeout=5)
+    s.sendall(f"GET /api/v1/info HTTP/1.1\r\nHost: {STATION}\r\n\r\n".encode())
+    answer = b""
+    while b"\r\n\r\n" not in answer:
+        chunk = s.recv(4096)
+        assert chunk, f"closed before the first answer: {answer!r}"
+        answer += chunk
+    head, body = answer.split(b"\r\n\r\n", 1)
+    assert head.startswith(b"HTTP/1.1 200"), head
+    length = int(re.search(rb"(?im)^content-length:\s*(\d+)", head).group(1))
+    while len(body) < length:
+        chunk = s.recv(4096)
+        assert chunk, "closed inside the first answer"
+        body += chunk
+    s.sendall(b"GET /api/v1/info HTTP/1.1\r\nHost: ")
+    s.setblocking(False)
+    return s
+
+
 def test_scenario_slowloris_on_every_connection(station_unit):
-    """Spec `http-server` "Slowloris on every connection" (task 5.10): every station connection (7) is opened and
-    sent one header byte per second. Each one is held by a connection task and closed by the 5 s request read
-    timeout (picoserve then aborts it): measured on the host from the first bytes sent to the close seen, at 0.1 s
-    resolution, between 4.5 s (so none was refused for want of a listening task) and 6.5 s: the spec's 5 s is the
-    guest's timer, and what the host measures adds hostfwd's connect into the guest, the emulated clock's drift
-    under load and the time the close takes to reach the host socket (measured 5.1 to 5.5 s), so 1.5 s of margin
-    over the spec's figure keeps the test from failing on host timing while a cut that waited for anything else (a
-    second timeout, a retried SYN 1 s or 3 s later) still fails it. The connections are opened 0.25 s apart, all within 1.5 s, so all 7 are held at
-    once: esp-emu's user network loses some of a burst of SYNs into the guest and retries them 1 s and 3 s later,
-    which would add that delay to the measure (a real network's bursts: L3). A pause sent afterwards is answered
-    200."""
+    """Spec `http-server` "Slowloris on every connection" (task 5.10): every station connection (7) is opened,
+    answered one request (so a guest task holds it) and sent the start of a second one, then one header byte per
+    second. Each one is closed by the 5 s request read timeout (picoserve then aborts it): measured on the host from
+    the second request's first bytes to the close seen, at 0.1 s resolution, between 4.5 s and 6.5 s: the spec's
+    5 s is the guest's timer, and what the host measures adds the emulated clock's drift under load and the time
+    the close takes to reach the host socket (measured 5.0 s in 10 runs), so 1.5 s of margin over the spec's figure
+    keeps the test from failing on host timing while a cut that waited for anything else (a second timeout, a
+    connection task freed by another's close) still fails it. All 7 are held at once (the last one's slowloris
+    starts before the first one is closed). Measuring from the answered request, not from the host's connect:
+    esp-emu's user network accepts the host's connect at once but loses some SYNs into the guest and retries them
+    1 s and 3 s later, which added that delay to a measure from the connect (lifetimes of 6.1 to 8.3 s, 2 of 10
+    runs failed; a real network's bursts: L3). A pause sent afterwards is answered 200."""
     port = station_unit.port
     # Earlier connections are gone: picoserve's graceful close waits up to 5 s for the client, then 2 s to flush.
     time.sleep(10)
@@ -491,11 +515,8 @@ def test_scenario_slowloris_on_every_connection(station_unit):
     closed: dict[socket.socket, float] = {}
     try:
         for _ in range(STA_HTTP_TASKS):
-            s = socket.create_connection(("127.0.0.1", port), timeout=5)
-            s.sendall(b"GET /api/v1/info HTTP/1.1\r\nHost: ")
-            s.setblocking(False)
+            s = _held_connection(port)
             opened[s] = time.monotonic()
-            time.sleep(0.25)
         next_byte = min(opened.values()) + 1.0
         while len(closed) < len(opened) and time.monotonic() - min(opened.values()) < 15:
             for s in opened.keys() - closed.keys():
@@ -521,6 +542,7 @@ def test_scenario_slowloris_on_every_connection(station_unit):
     print(f"slowloris connections closed after {lifetimes} s")
     assert len(lifetimes) == STA_HTTP_TASKS, f"only {len(lifetimes)} of {STA_HTTP_TASKS} closed: {lifetimes}"
     assert all(4.5 <= t <= 6.5 for t in lifetimes), lifetimes
+    assert max(opened.values()) < min(closed.values()), "the 7 connections were not all held at once"
     status, _, doc = http_request_retry(port, "POST", "/api/v1/commands/pause", headers={"Content-Type":
                                         "application/json"}, body=b"{}")
     assert status == 200, (status, doc)

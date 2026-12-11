@@ -4,9 +4,10 @@
 //! * One deadline per kilobyte of a response. picoserve's write timeout is per write call, so a
 //!   reader that opens its window a few bytes every under-2 s keeps a connection, and the buffers it
 //!   holds, for as long as it likes. Here every write and flush runs against the clock of
-//!   `api::write_bound`: armed by the response's first write, re-armed by each kilobyte the socket
-//!   takes (task 5.10: a whole-response bound cut a UI bundle on a slow link) but never past 30 s
-//!   after the first write (safety review of 5.10), cleared only by a successful flush (picoserve
+//!   `api::write_bound`: 2 s from the response's first write, 4 s from each further kilobyte the
+//!   socket takes (task 5.10: a whole-response bound cut a UI bundle on a slow link; 4 s outlasts
+//!   a segment whose retransmission is lost too, smoltcp's 1 s + 2 s) but never past 30 s after the
+//!   first write (safety review of 5.10), cleared only by a successful flush (picoserve
 //!   flushes at the end of every response, and a WebSocket path flushes per message). A read never
 //!   touches it: a peer that sends a frame every under 2 s must not be able to reset the clock of a
 //!   slow-drip reader (task 5.8). An expired deadline is a reset of the connection, as for any peer
@@ -22,7 +23,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use api::write_bound::{WRITE_BOUND_MS, WriteBound};
+use api::write_bound::{CHUNK_BOUND_MS, WriteBound};
 use embassy_net::tcp::{self, TcpReader, TcpSocket, TcpWriter};
 use embassy_time::{Duration, Instant, with_deadline};
 use log::warn;
@@ -30,8 +31,9 @@ use picoserve::io::{BaseWrite, ErrorType, Socket, Write};
 use picoserve::mem::BorrowedCursor;
 use picoserve::{EmbassyRuntime, Timeouts, Timer};
 
-/// Spec `http-server` "Slow peers are cut off": picoserve's own per-write timeout, the same 2 s.
-pub const RESPONSE_WRITE: Duration = Duration::from_millis(WRITE_BOUND_MS);
+/// Spec `http-server` "Slow peers are cut off": picoserve's own per-write timeout, the longest
+/// bound of `WriteBound` (4 s), so that the guard's deadline, which is never later, always decides.
+pub const RESPONSE_WRITE: Duration = Duration::from_millis(CHUNK_BOUND_MS);
 
 /// Per-connection flag shared between the request handler and the socket.
 pub struct Conn {
@@ -89,16 +91,17 @@ impl ErrorType for GuardedWriter<'_> {
 }
 
 /// What a write that missed its deadline looks like to picoserve: a reset, logged with the time the
-/// deadline was armed (the message's first write or its last full kilobyte) and the time of the
-/// first write, which the 30 s cap counts from (the L2 tests of task 5.8 read them).
+/// deadline was armed (the message's first write or its last full kilobyte), its bound (2 or 4 s)
+/// and the time of the first write, which the 30 s cap counts from (the L2 tests read them).
 fn run_out<T>(
     bound: &WriteBound,
     late: Result<Result<T, tcp::Error>, embassy_time::TimeoutError>,
 ) -> Result<T, tcp::Error> {
     late.unwrap_or_else(|_| {
         warn!(
-            "http: write deadline missed (armed at {} ms, response started at {} ms), connection reset",
+            "http: write deadline missed (armed at {} ms for {} ms, response started at {} ms), connection reset",
             bound.armed_at_ms().unwrap_or_default(),
+            bound.bound_ms(),
             bound.started_at_ms().unwrap_or_default()
         );
         Err(tcp::Error::ConnectionReset)

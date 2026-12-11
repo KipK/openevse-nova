@@ -27,7 +27,8 @@
 //! unusable (415), a second Authorization is no token (401 on routes that read it).
 //!
 //! Timeouts (spec `http-server`): 5 s to the first request line, 1 s on an idle kept-alive
-//! connection, 5 s for the rest of a request, 2 s per kilobyte written (`http_socket.rs`). The
+//! connection, 5 s for the rest of a request, 2 s for a response's first kilobyte and 4 s for each
+//! further one, 30 s in all (`http_socket.rs`). The
 //! socket additionally has picoserve's own keep-alive probe and 45 s idle timeout.
 //!
 //! UI assets (task 5.9): a path that names an embedded asset (`assets.rs`) takes the same Host and
@@ -96,7 +97,8 @@ const PORT: u16 = 80;
 // The write deadline is re-armed per transmit buffer's worth of a response (`http_socket.rs`).
 const _: () = assert!(TCP_TX == api::write_bound::WRITE_CHUNK_BYTES);
 
-/// Spec `http-server` "Slow peers are cut off": 5 s, 1 s, 5 s, 2 s.
+/// Spec `http-server` "Slow peers are cut off": 5 s, 1 s, 5 s; picoserve's per-write timeout is
+/// the 4 s of a further kilobyte, the guarded writer cuts at 2 s, 4 s per kilobyte or 30 s.
 static CONFIG: Config = Config::new(Timeouts {
     start_read_request: Duration::from_secs(5),
     persistent_start_read_request: Duration::from_secs(1),

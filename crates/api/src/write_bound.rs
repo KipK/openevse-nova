@@ -2,35 +2,41 @@
 //! spec `http-server` "Slow peers are cut off", design D12, task 5.10): the clock the firmware's
 //! socket writer (`http_socket.rs`) runs every write and flush against. Time is injected (ms).
 //!
-//! The first write of a response arms a deadline `WRITE_BOUND_MS` away. Every `WRITE_CHUNK_BYTES`
-//! the socket takes re-arms it, never past `RESPONSE_CAP_MS` after the first write, and the flush
-//! that ends the response clears it. A response under one chunk (every API answer but the state
-//! document, a reset's 202) has one 2 s bound from its first write. So does, within milliseconds, a
-//! WebSocket message under 2 KB: each is flushed, so the 1 KB transmit buffer is empty when it
-//! starts and its one re-arm comes as soon as its first kilobyte is in. A longer response (a UI
-//! bundle) must make a chunk of progress every 2 s and end within 30 s: a slow link keeps its
-//! connection, a reader that stalls or drips under 512 B/s is cut within 2 s of its last full
-//! chunk, and no peer holds a connection task for longer than 30 s per response (safety review of
-//! 5.10). A whole-response 2 s bound would cut a 60 to 80 KB bundle on a link that acknowledges
-//! 1 KB per round trip (80 KB in 2 s needs one under 25 ms). Nothing on the read side touches the
-//! clock (task 5.8: a peer sending frames cannot reset it).
+//! The first write of a response arms a deadline `FIRST_CHUNK_BOUND_MS` (2 s) away. Every
+//! `WRITE_CHUNK_BYTES` the socket takes re-arms it `CHUNK_BOUND_MS` (4 s) away, never past
+//! `RESPONSE_CAP_MS` (30 s) after the first write, and the flush that ends the response clears it.
+//! So a response under one chunk (every API answer but the state document, a reset's 202, a
+//! WebSocket message under 1 KB) has one 2 s bound from its first write; a longer one (a UI bundle,
+//! a state message over 1 KB, whose first kilobyte goes into the empty transmit buffer at once) must
+//! make a chunk of progress every 4 s and end within 30 s. Why 4 s after the first kilobyte:
+//! smoltcp's minimum retransmission timeout is 1 s and doubles on each retransmission
+//! (`RTTE_MIN_RTO`, smoltcp 0.13/0.14 `socket/tcp.rs`), so one lost segment whose retransmission is
+//! lost too stalls a body 1 s + 2 s = 3 s, on real Wi-Fi as on esp-emu, and a 2 s bound would cut
+//! it. A reader that stalls or drips under 256 B/s is cut within 4 s of its last full chunk, and no
+//! peer holds a connection task for longer than 30 s per response (safety review of 5.10). A
+//! whole-response 2 s bound would cut a 60 to 80 KB bundle on a link that acknowledges 1 KB per
+//! round trip (80 KB in 2 s needs one under 25 ms). Nothing on the read side touches the clock
+//! (task 5.8: a peer sending frames cannot reset it).
 
-/// Spec `http-server`: 2 s per chunk, and for a shorter response as a whole.
-pub const WRITE_BOUND_MS: u64 = 2_000;
+/// Spec `http-server`: a response's first kilobyte, so a shorter response as a whole.
+pub const FIRST_CHUNK_BOUND_MS: u64 = 2_000;
+/// Spec `http-server`: each further kilobyte (two lost transmissions of a segment: 1 s + 2 s).
+pub const CHUNK_BOUND_MS: u64 = 4_000;
 /// Spec `http-server`: no response takes longer than this from its first write, re-arms or not.
 pub const RESPONSE_CAP_MS: u64 = 30_000;
 /// The progress that re-arms the bound: the firmware's TCP transmit buffer, so a re-arm means the
 /// peer acknowledged about one buffer's worth.
 pub const WRITE_CHUNK_BYTES: usize = 1024;
 
-/// Unarmed is `u64::MAX` rather than an `Option`, and the first write's time is the low 32 bits
-/// (wrapping: a response is never 49 days long): this sits in each of the nine HTTP connection
-/// futures, which are statics, and the classic chip's main stack is what is left of DRAM after
-/// them (design D14), so it stays 16 bytes.
+/// Unarmed is `u64::MAX` rather than an `Option`, the first write's time is the low 32 bits
+/// (wrapping: a response is never 49 days long), and "re-armed" is the top bit of the byte count:
+/// this sits in each of the nine HTTP connection futures, which are statics, and the classic chip's
+/// main stack is what is left of DRAM after them (design D14), so it stays 16 bytes.
 #[derive(Debug)]
 pub struct WriteBound {
     /// When the running deadline was armed (the first write, or the last full chunk).
     armed_ms: u64,
+    /// Bytes taken since then (under `WRITE_CHUNK_BYTES`), and `REARMED` once a chunk was taken.
     since_armed: u32,
     /// Low 32 bits of the first write's time.
     first_ms: u32,
@@ -40,6 +46,7 @@ const _: () = assert!(core::mem::size_of::<WriteBound>() == 16);
 
 const UNARMED: u64 = u64::MAX;
 const CHUNK: u32 = WRITE_CHUNK_BYTES as u32;
+const REARMED: u32 = 1 << 31;
 
 impl Default for WriteBound {
     fn default() -> Self {
@@ -70,8 +77,17 @@ impl WriteBound {
         }
         let started = self.started_at_ms().unwrap_or(self.armed_ms);
         self.armed_ms
-            .saturating_add(WRITE_BOUND_MS)
+            .saturating_add(self.bound_ms())
             .min(started.saturating_add(RESPONSE_CAP_MS))
+    }
+
+    /// The bound of the running deadline: 2 s for the first kilobyte, 4 s for each further one.
+    pub fn bound_ms(&self) -> u64 {
+        if self.since_armed & REARMED == 0 {
+            FIRST_CHUNK_BOUND_MS
+        } else {
+            CHUNK_BOUND_MS
+        }
     }
 
     /// When the running deadline was armed (for the log line of a missed one).
@@ -86,13 +102,15 @@ impl WriteBound {
         Some(armed.saturating_sub(u64::from(since_first)))
     }
 
-    /// The socket took `bytes` more of the response at `now_ms`.
+    /// The socket took `bytes` more of the response at `now_ms` (after `deadline_ms`).
     pub fn written(&mut self, bytes: usize, now_ms: u64) {
         let bytes = u32::try_from(bytes).unwrap_or(u32::MAX);
-        self.since_armed = self.since_armed.saturating_add(bytes);
-        if self.since_armed >= CHUNK {
-            self.since_armed = 0;
+        let taken = (self.since_armed & !REARMED).saturating_add(bytes);
+        if taken >= CHUNK {
+            self.since_armed = REARMED;
             self.arm(now_ms);
+        } else {
+            self.since_armed = (self.since_armed & REARMED) | taken;
         }
     }
 
@@ -152,15 +170,39 @@ mod tests {
     fn a_slow_link_keeps_the_largest_asset_and_a_drip_is_cut() {
         // 80 KB, 1 KB acknowledged every 300 ms (esp-emu's link is about this): 24.3 s, kept.
         assert_eq!(drip(80 * 1024, 1024, 300), Ok(81 * 300));
-        // The same at 100 B every 200 ms (500 B/s: a chunk takes 2.2 s): cut.
-        assert!(drip(80 * 1024, 100, 200).is_err());
+        // The same at 100 B every 400 ms (250 B/s: a chunk takes 4.4 s): cut.
+        assert!(drip(80 * 1024, 100, 400).is_err());
+    }
+
+    #[test]
+    fn scenario_a_segment_lost_twice_does_not_cut_a_body() {
+        // The transmit buffer is empty at the start: the first kilobyte goes in at once.
+        let mut bound = WriteBound::new();
+        assert_eq!(bound.deadline_ms(0), 2_000);
+        bound.written(1024, 0);
+        assert_eq!(bound.bound_ms(), CHUNK_BOUND_MS);
+        // A segment lost, and its retransmission (1 s) lost too: acknowledged after 1 + 2 s.
+        bound.written(1024, 3_100);
+        assert_eq!(bound.deadline_ms(3_100), 7_100);
+        // The same stall before the first kilobyte is in is cut at 2 s (a short answer).
+        assert_eq!(drip(150, 150, 3_100), Err(2_000));
     }
 
     #[test]
     fn scenario_no_response_outlasts_the_cap() {
         // 1 KB every 1.9 s keeps every chunk on time, but 80 KB would take 152 s: cut at 30 s.
         assert_eq!(drip(80 * 1024, 1024, 1_900), Err(RESPONSE_CAP_MS));
-        // Near the cap the per-chunk deadline is the cap, not 2 s after the last chunk.
+        // The first kilobyte at once, then 1 KB every 3.9 s: on time each, cut at 30 s.
+        let mut bound = WriteBound::new();
+        bound.deadline_ms(0);
+        bound.written(1024, 0);
+        let mut now = 0;
+        while now + 3_900 <= bound.deadline_ms(now) {
+            now += 3_900;
+            bound.written(1024, now);
+        }
+        assert_eq!(bound.deadline_ms(now), RESPONSE_CAP_MS);
+        // Near the cap the per-chunk deadline is the cap, not 4 s after the last chunk.
         let mut bound = WriteBound::new();
         bound.deadline_ms(5_000);
         bound.written(1024, 34_000);
@@ -176,17 +218,17 @@ mod tests {
         assert_eq!(bound.deadline_ms(start), start + 2_000);
         bound.written(1024, start + 1_000);
         assert_eq!(bound.started_at_ms(), Some(start));
-        assert_eq!(bound.deadline_ms(start + 1_000), start + 3_000);
+        assert_eq!(bound.deadline_ms(start + 1_000), start + 5_000);
     }
 
     #[test]
-    fn a_stall_inside_a_chunk_is_cut_two_seconds_after_the_last_full_chunk() {
+    fn a_stall_inside_a_chunk_is_cut_four_seconds_after_the_last_full_chunk() {
         let mut bound = WriteBound::new();
         bound.deadline_ms(0);
         bound.written(1024, 700);
         bound.written(500, 900);
         assert_eq!(bound.armed_at_ms(), Some(700));
-        assert_eq!(bound.deadline_ms(5_000), 2_700);
+        assert_eq!(bound.deadline_ms(5_000), 4_700);
     }
 
     #[test]
@@ -207,16 +249,20 @@ mod tests {
 
     proptest! {
         /// Bounded hold: whatever the peer does, a response of `bytes` is written and flushed or
-        /// cut within 2 s per started chunk plus the final flush, and never after 30 s.
+        /// cut within 2 s for its first chunk and 4 s for each further one and the final flush,
+        /// and never after 30 s.
         #[test]
-        fn a_response_is_held_at_most_two_seconds_per_chunk_and_thirty_in_all(
+        fn a_response_is_held_at_most_its_chunk_bounds_and_thirty_seconds(
             bytes in 1usize..100_000,
             piece in 1usize..3_000,
             gap_ms in 0u64..3_000,
         ) {
             let chunks = bytes.div_ceil(WRITE_CHUNK_BYTES) as u64;
             let (Ok(held) | Err(held)) = drip(bytes, piece, gap_ms);
-            prop_assert!(held <= (chunks + 1) * WRITE_BOUND_MS, "held {} ms for {} chunks", held, chunks);
+            prop_assert!(
+                held <= FIRST_CHUNK_BOUND_MS + chunks * CHUNK_BOUND_MS,
+                "held {} ms for {} chunks", held, chunks
+            );
             prop_assert!(held <= RESPONSE_CAP_MS, "held {} ms", held);
         }
     }

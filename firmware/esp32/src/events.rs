@@ -20,9 +20,10 @@
 //! (`api::ws::client_frame`), and a frame that has started must be complete within `FRAME_READ`.
 //!
 //! Write bounds (spec `http-server` "Slow peers are cut off"): picoserve hands the session the same
-//! writer as any response, its 2 s timeout per write call over `http_socket::GuardedSocket`, whose
-//! clock starts at the first write of a message and is cleared only by the flush that ends it. So a
-//! message that is not written and acknowledged within 2 s resets the connection; a client frame
+//! writer as any response, picoserve's timeout per write call over `http_socket::GuardedSocket`,
+//! whose clock starts at the first write of a message and is cleared only by the flush that ends it.
+//! So a message whose first kilobyte is not written and acknowledged within 2 s, or a further one
+//! within 4 s, resets the connection; a client frame
 //! never clears that clock (reads do not touch the writer), so a peer that sends a frame every
 //! under 2 s while it drips its window open is still cut (task 5.1 review). No extra timeout is
 //! needed around a send.

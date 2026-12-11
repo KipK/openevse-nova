@@ -211,7 +211,7 @@ def test_scenario_rebinding_host_on_the_ui(unit):
 
 BUNDLE_BYTES = 80 * 1024  # the upper end of a real UI bundle (60 to 80 KB gzip)
 NOISE = f"/debug/noise?bytes={BUNDLE_BYTES}"  # test images only: `hooks.rs` `/debug/noise`
-WRITE_BOUND_S = 2.0  # api::write_bound::WRITE_BOUND_MS
+FIRST_CHUNK_BOUND_S = 2.0  # api::write_bound::FIRST_CHUNK_BOUND_MS
 RESPONSE_CAP_S = 30.0  # api::write_bound::RESPONSE_CAP_MS
 
 
@@ -237,8 +237,8 @@ def _slow_read(response: http.client.HTTPResponse, piece: int, every_s: float) -
 
 def test_scenario_largest_ui_asset_on_a_slow_link(unit):
     """Spec `http-server` "Largest UI asset on a slow link" (task 5.10, constraint from 5.9; the slow-reader test of
-    the largest asset): the write bound is 2 s per kilobyte of a response, capped at 30 s, not 2 s per response, so
-    a body the size of the largest UI asset reaches a slow reader whole. The body is `/debug/noise` (test images
+    the largest asset): the write bound is 2 s for a response's first kilobyte and 4 s for each further one,
+    capped at 30 s, not 2 s per response, so a body the size of the largest UI asset reaches a slow reader whole. The body is `/debug/noise` (test images
     only): 80 KB generated as it is written, through the same `write_all` of slices as an asset body (an embedded
     80 KB asset would not fit the image gate beside the real UI). The reader takes 1 KB every 50 ms (20 KB/s,
     faster than the link, so the time measured is the guest's): esp-emu's user network acknowledges about 1 KB per
@@ -247,7 +247,7 @@ def test_scenario_largest_ui_asset_on_a_slow_link(unit):
     missed`), and well under the 30 s cap. Checked: the whole body byte for byte, no deadline missed, and the same
     connection still serves the next request.
 
-    What this does not show: a reader that stalls in the middle of a large body being cut 2 s after its last full
+    What this does not show: a reader that stalls in the middle of a large body being cut 4 s after its last full
     kilobyte, or a slow one at the 30 s cap (esp-emu buffers hundreds of KB of unread data on the host side, so a
     stalled reader does not stall the guest's writes in a test's time; L1 `api::write_bound`, L3 with a real
     zero-window peer)."""
@@ -266,7 +266,7 @@ def test_scenario_largest_ui_asset_on_a_slow_link(unit):
         print(f"{len(body)} B of {NOISE} in {took:.1f} s ({len(body) / took / 1024:.1f} KB/s)")
         assert response.getheader("Content-Length") == str(BUNDLE_BYTES)
         assert body == _noise(BUNDLE_BYTES)
-        assert took > 2 * WRITE_BOUND_S, f"the body took {took:.1f} s: too fast to tell the two bounds apart"
+        assert took > 2 * FIRST_CHUNK_BOUND_S, f"the body took {took:.1f} s: too fast to tell the bounds apart"
         assert took < RESPONSE_CAP_S * 0.75, f"the body took {took:.1f} s: too close to the 30 s cap"
         status, _, again = fetch(port, "GET", "/", conn=conn)
         assert status == 200 and gzip.decompress(again)
