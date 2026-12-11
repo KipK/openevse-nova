@@ -46,6 +46,7 @@ Main session (Opus) talks with the user, drives OpenSpec, coordinates agents and
 - Escalate to the Opus agents only when it pays: `senior-dev` for subtle or safety-path code and for a second attempt after a sonnet agent failed; `architect` for decisions that span crates or milestones. Routine tasks stay on `rust-dev` / `esp-firmware-dev`.
 - Don't delegate a lookup you can do in 1–2 tool calls.
 - Shell output is compressed by RTK (global hook). Use `rtk gain` to check savings.
+- **Waiting for a long job** (L2 suite, firmware build, CI): start it with the Bash tool's `run_in_background` and wait for the completion notification. Never poll with `until ! pgrep -f "<pattern>"`: the loop's own command line contains the pattern, so it matches itself and never ends (dozens of such loops were left running for hours). If you must poll, poll a file the job writes when it ends, e.g. `cmd > log 2>&1; echo "exit=$?" >> log` then `until grep -q "^exit=" log; do sleep 15; done`, with a `timeout` around the loop. Before your final report, stop any loop or process you started.
 
 ## Commands
 Run from `openevse-nova/`. Host commands need `source ~/.cargo/env`; firmware commands also need `. ~/export-esp.sh` (toolchain pins: `spikes/TOOLCHAIN.md`).

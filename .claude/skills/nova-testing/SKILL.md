@@ -20,3 +20,6 @@ Full design: `.local/docs/openevse-nova-emulation-testing-addendum.md`.
 
 ## Mandatory L2 scenarios
 Boot/resync, plug→charge→unplug, user limit down/up, controller reboot, Nova reboot, RAPI link cut, corrupted frames, injected faults, solar ramps, shedding step, stale meter while solar alive, MQTT/Wi-Fi down, OTA plus rollback, HA contract. Details are in addendum §4.
+
+## Waiting for a run
+Run `tests/l2/ci-run.sh` or `build.sh` with the Bash tool's `run_in_background` and wait for its notification. Never wait with `until ! pgrep -f "ci-run.sh ..."`: the loop matches itself and never ends. To poll, append `echo "exit=$?" >> log` to the command and wait for that line under a `timeout`. Stop every loop you started before reporting.
