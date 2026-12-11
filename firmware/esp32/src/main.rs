@@ -33,6 +33,7 @@ mod logger;
 mod mdns;
 mod net;
 mod rapi_link;
+mod reset_path;
 mod restart;
 mod rng;
 mod shared;

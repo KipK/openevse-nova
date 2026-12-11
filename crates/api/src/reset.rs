@@ -19,7 +19,8 @@
 //! **Glue obligations** (firmware integration):
 //! - poll `step` until it returns `Accepted` or an error: after `Yield`, poll again after
 //!   yielding, at least at every new snapshot. A flow kept but no longer polled holds the
-//!   latch: drop it instead;
+//!   latch: drop it instead. A glue that keeps the [`InstallerAuth`] behind a lock that must
+//!   not be held while hashing polls `settle` under it and `hash` outside it instead;
 //! - on `Send`, `try_send` the command; if the channel is full call [`ResetFlow::queue_full`];
 //! - on `Accepted(order)`, write the 202 ([`render_accepted`]) while holding `order`, then
 //!   drop it. Dropping it, also by cancellation during the write, orders the erase;
@@ -57,7 +58,9 @@ pub struct Restart(());
 /// `POST /installer/restart`: 409, 401, then the body (400), and 503 `busy` while a factory
 /// reset pauses the charger (at most the PIN check plus 11 s; a restart would abandon it
 /// half-way). Once the erase is accepted a restart is allowed: every prefix of the erase is
-/// safe (`m1-config` D8), and it is the way out of a stalled erase (`reset_stalled`).
+/// safe (`m1-config` D8), and it is the way out of a stalled erase (`reset_stalled`). The glue
+/// holds an accepted restart while the erase runs and has not stalled, so it never cuts a
+/// progressing erase (firmware `restart.rs`, task 5.7).
 pub fn restart(
     auth: &mut InstallerAuth,
     call: Gated<'_, (), Authorized>,
@@ -161,6 +164,43 @@ impl<'a> ResetFlow<'a> {
         now_ms: u64,
         max_iterations: u32,
     ) -> Result<Progress<'a>, ApiError> {
+        self.advance(auth, snapshot, now_ms, Some(max_iterations))
+    }
+
+    /// [`ResetFlow::step`] without hashing, for a caller that keeps `auth` behind a lock and
+    /// must not hash under it (firmware design D3, as [`InstallerAuth::settle_pin_check`]):
+    /// each turn settles under the lock, then hashes with [`ResetFlow::hash`] outside it, with
+    /// nothing in between, so a check taken over during a yield stops before its next step.
+    pub fn settle(
+        &mut self,
+        auth: &mut InstallerAuth,
+        snapshot: &Snapshot,
+        now_ms: u64,
+    ) -> Result<Progress<'a>, ApiError> {
+        self.advance(auth, snapshot, now_ms, None)
+    }
+
+    /// Up to `max_iterations` of the PIN check's hash, with no lock held; then
+    /// [`ResetFlow::settle`] takes the verdict. True while the flow checks the PIN (the caller
+    /// then yields and settles again); false in every later phase, which waits for the
+    /// charger and is settled at least on every new snapshot.
+    pub fn hash(&mut self, max_iterations: u32) -> bool {
+        match &mut self.phase {
+            Phase::Checking(check) => {
+                check.hash(max_iterations);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn advance(
+        &mut self,
+        auth: &mut InstallerAuth,
+        snapshot: &Snapshot,
+        now_ms: u64,
+        max_iterations: Option<u32>,
+    ) -> Result<Progress<'a>, ApiError> {
         // Every arm either puts a phase back or ends the flow; on an error the latch is
         // released by the `Exclusive` dropped with the phase taken here.
         match core::mem::replace(&mut self.phase, Phase::Finished) {
@@ -204,9 +244,13 @@ impl<'a> ResetFlow<'a> {
         auth: &mut InstallerAuth,
         check: PinCheck,
         now_ms: u64,
-        max_iterations: u32,
+        max_iterations: Option<u32>,
     ) -> Result<Progress<'a>, ApiError> {
-        match auth.step_pin_check(check, max_iterations, now_ms)? {
+        let step = match max_iterations {
+            Some(n) => auth.step_pin_check(check, n, now_ms),
+            None => auth.settle_pin_check(check, now_ms),
+        };
+        match step? {
             PinCheckStep::Pending(next) => {
                 self.phase = Phase::Checking(next);
                 Ok(Progress::Yield)

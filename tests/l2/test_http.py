@@ -223,14 +223,13 @@ def test_scenario_info_and_state_answer_on_the_station_address(station_unit):
     assert "ap_password_default" in doc["warnings"], doc
 
 
-def test_scenario_routes_not_built_yet_answer_404(station_unit):
-    """Task 5.1 builds the two read routes, 5.3 the commands and 5.5 the installer limits and system; every other
-    known route answers 404 `not_found` until its task (5.6, 5.7). An unknown path is 404 and a known path with a
-    wrong method 405, as in `api::route`."""
+def test_scenario_unknown_route_404_and_wrong_method_405(station_unit):
+    """Every API route is wired (restart and factory reset since task 5.7: on this claimed unit, without a session,
+    they are 401 `unauthorized`, not 404). An unknown path is 404 and a known path with a wrong method 405, as in `api::route`."""
     port = station_unit.port
-    status, _, doc = http_request(port, "POST", "/api/v1/installer/restart",
-                                  headers={"Content-Type": "application/json"}, body=b"{}")
-    assert (status, doc["error"]["code"]) == (404, "not_found")
+    for path in ("/api/v1/installer/restart", "/api/v1/installer/factory-reset"):
+        status, _, doc = http_request(port, "POST", path, headers={"Content-Type": "application/json"}, body=b"{}")
+        assert (status, doc["error"]["code"]) == (401, "unauthorized"), (path, status, doc)
     status, _, doc = http_request(port, "GET", "/nope")
     assert (status, doc["error"]["code"]) == (404, "not_found")
     status, _, doc = http_request(port, "POST", "/api/v1/state", headers={"Content-Type": "application/json"},

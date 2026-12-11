@@ -1,0 +1,322 @@
+"""L2: factory reset and restart in firmware/esp32 (change m1-firmware-integration, task 5.7, design D5 "Factory
+reset" and "Restart", D12 "Held tokens"; m1-api-v1 spec `local-api` "Factory reset during a charge"; spec
+`firmware-runtime` "Button press during a reset", `http-server` "Zero-window reader of a reset answer"; the task
+6.2 carry-over "a restart accepted mid-reset never cuts the erase").
+
+Chain, one per test (a reset is destructive): the simulator (OpenEVSE_Emulator, its HTTP API mapped to drive the
+vehicle) behind nova-rapi-relay `--augment` (the relay also injects the `$AN 0` presses), esp-emu with `hostfwd` to
+the firmware's port 80, and an `nvs` image of a commissioned (16000 mA), claimed (the test PIN), mode Normal unit on
+esp-emu's network. The API (before the reset), Nova's console and the relay's frame log are the oracles. After the
+reset the unit has no network settings any more, so its station does not join esp-emu's network and the API is
+out of reach: the restarted unit is checked on its console (the boot's configuration line: unclaimed, not
+commissioned, installer maximum 0; the charger's `Limit` event: 0 mA, bound by the installer) and on the relay
+(`$FS` again after the resync, no `$FE`).
+
+What this proves is the emulated chain only. Not covered here: a press handled before the reset's Off is applied
+(the latch and the Off are microseconds apart on core 1; the host cannot time a press between them: L1 in
+`evse-core` task 3.2, L3 on the bench), a real zero-window reader (esp-emu's user network buffers a 150-byte answer
+on the host side, so the 2 s write deadline of `http_socket.rs` cannot be provoked: L3; here the client stops
+reading or resets its connection instead), the real controller and the classic ESP32 (L3). Switched on by
+NOVA_L2_HTTP=1 and NOVA_L2_CONTROL=1 (ci-run.sh sets both for `nova` images), esp32s3 only. Logs in
+`artifacts/reset/`.
+"""
+import json
+import os
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+import uuid
+from pathlib import Path
+
+import pytest
+
+from nvs_support import TEST_PIN, copy_with_nvs, nova_nvs_image
+from test_http import STATION, _info_ok, http_request, wait_until
+from test_smoke_chain import (AUGMENT, RELAY_DIR, SIM_IMAGE, _control, _free_port, _relay_events, _sim_answers, _spawn,
+                              _stop, _wait_relay_connected)
+
+pytestmark = [
+    pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set"),
+    pytest.mark.skipif(os.environ.get("NOVA_L2_CONTROL") != "1", reason="NOVA_L2_CONTROL not set"),
+]
+
+JSON = {"Content-Type": "application/json"}
+RESET = "/api/v1/installer/factory-reset"
+RESTART = "/api/v1/installer/restart"
+CONFIRMED = json.dumps({"confirm": "factory-reset", "current_pin": TEST_PIN}).encode()
+BANNER = "nova-esp32 "
+# The charge starts after the resync and the 60 s minimum off time (charge-control D11, not shortened for tests).
+CHARGE_WAIT_S = 180
+REBOOT_WAIT_S = 120
+
+
+def _missing(reason: str) -> None:
+    if os.environ.get("NOVA_L2_STRICT") == "1":
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
+def _sim(port: int, method: str, path: str) -> str:
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method, data=b"" if method == "POST" else None)
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return r.read().decode()
+
+
+@pytest.fixture
+def unit(request):
+    """A commissioned, claimed, mode Normal unit on the full chain with a vehicle plugged in and asking for charge,
+    and one installer session (`auth`)."""
+    image = Path(os.environ.get("NOVA_L2_IMAGE", ""))
+    if not image.is_file():
+        _missing(f"firmware image not found: {image} (set NOVA_L2_IMAGE)")
+    for tool in ("esp-emu", "docker", "cargo"):
+        if shutil.which(tool) is None:
+            _missing(f"{tool} not on PATH")
+    chip = os.environ.get("NOVA_L2_CHIP") or ("esp32s3" if "esp32s3" in image.name else "esp32")
+    if chip != "esp32s3":
+        pytest.skip("esp32 emu image: esp-emu never returns from WifiController::new, no network task runs")
+    if not AUGMENT:
+        _missing("the button presses and the heartbeat need the relay's --augment (NOVA_L2_AUGMENT=1)")
+    workdir = Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts")) / "reset" / \
+        request.node.name.removeprefix("test_scenario_")
+    shutil.rmtree(workdir, ignore_errors=True)
+    workdir.mkdir(parents=True)
+    nvs = nova_nvs_image(workdir, "commissioned", ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", "",
+                                                   "--installer-max-ma", "16000", "--user-limit-ma", "16000"])
+    flash = copy_with_nvs(image, workdir, "commissioned", nvs)
+
+    sim_port, sim_http, uart_port, relay_ctl, emu_ctl, http_port = (_free_port() for _ in range(6))
+    name = f"nova-l2-sim-{uuid.uuid4().hex[:8]}"
+    procs: list[subprocess.Popen] = []
+    emu_log, relay_log = workdir / "emu.log", workdir / "relay.log"
+    try:
+        subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "-p", f"127.0.0.1:{sim_port}:8023",
+                        "-p", f"127.0.0.1:{sim_http}:8080", "-e", "SERIAL_MODE=tcp", SIM_IMAGE],
+                       check=True, capture_output=True, timeout=120)
+        deadline = time.monotonic() + 30
+        while not _sim_answers(sim_port):
+            assert time.monotonic() < deadline, "simulator did not answer $GV within 30 s"
+            time.sleep(0.5)
+        emu = _spawn(["esp-emu", "--chip", chip, "--firmware", str(flash), "--uart1-tcp", f"127.0.0.1:{uart_port}",
+                      "--timeout", "600s", "--net", f"user,net=10.0.2.0/24,hostfwd=tcp:127.0.0.1:{http_port}-:80",
+                      "--control-tcp", f"127.0.0.1:{emu_ctl}", "--log-file", str(workdir / "emu-host.log")],
+                     emu_log, env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
+        procs.append(emu)
+        assert _control(emu_ctl, "en low") == "ok", "esp-emu refused `en low`"
+        procs.append(_spawn([sys.executable, "-m", "nova_rapi_relay", "--strict", "--augment",
+                             "--esp", f"127.0.0.1:{uart_port}", "--evse", f"127.0.0.1:{sim_port}",
+                             "--control", f"127.0.0.1:{relay_ctl}", "--log", str(relay_log)],
+                            workdir / "relay.out", cwd=RELAY_DIR))
+        _wait_relay_connected(relay_ctl, 60)
+        assert _control(emu_ctl, "en high") == "ok", "esp-emu refused `en high`"
+        wait_until(lambda: _info_ok(http_port, STATION), timeout_s=120, what="HTTP on the station address")
+        wait_until(lambda: "Link(Up)" in emu_log.read_text(errors="replace"), timeout_s=60, what="the RAPI link up")
+        wait_until(lambda: wait_sim_api(sim_http), timeout_s=30, what="the simulator's HTTP API")
+        for path in ("/api/evse/enable", "/api/ev/connect", "/api/ev/request_charge"):
+            _sim(sim_http, "POST", path)
+        yield {"port": http_port, "emu_log": emu_log, "relay_log": relay_log, "relay_ctl": relay_ctl,
+               "emu": emu, "workdir": workdir, "auth": _login(http_port)}
+    finally:
+        for p in reversed(procs):
+            _stop(p)
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+
+
+def wait_sim_api(port: int) -> bool:
+    return bool(_sim(port, "GET", "/api/evse/status"))
+
+
+def _log(unit) -> str:
+    return unit["emu_log"].read_text(errors="replace")
+
+
+def _state(port: int) -> dict:
+    status, _, doc = http_request(port, "GET", "/api/v1/state")
+    assert status == 200, (status, doc)
+    return doc
+
+
+def _login(port: int) -> dict:
+    status, _, doc = http_request(port, "POST", "/api/v1/auth/login", headers=JSON,
+                                  body=json.dumps({"pin": TEST_PIN}).encode(), timeout=30)
+    assert status == 200, (status, doc)
+    return {"Authorization": f"Bearer {doc['token']}"}
+
+
+def _wait_reboot(unit, banners: int) -> None:
+    wait_until(lambda: _log(unit).count(BANNER) > banners, timeout_s=REBOOT_WAIT_S, what="the unit to restart")
+
+
+def _offset_of(text: str, needle: str, start: int = 0) -> int:
+    i = text.find(needle, start)
+    assert i >= 0, f"`{needle}` not in the console after offset {start}"
+    return i
+
+
+FRESH = "config: commissioned=false installer_max_ma=0 pin=Unclaimed mode=Normal"
+
+
+def _assert_fresh(unit, relay_from: int) -> None:
+    """The restarted unit (console after the last banner) loaded no record: unclaimed, not commissioned, the gate
+    closed (installer maximum 0, nothing permitted), its link up again; the relay then sees `$FS` and no `$FE`."""
+    def restarted() -> str | None:
+        text = _log(unit)
+        after = text[text.rfind(BANNER):]
+        return after if "Link(Up)" in after else None
+
+    after = wait_until(restarted, timeout_s=60, what="the link up after the restart", step_s=0.5)
+    assert FRESH in after, after[:2000]
+    assert re.search(r"Limit \{ permitted_ma: 0, binding: Installer \}", after), "the gate is not closed"
+    time.sleep(3)  # a few link periods after the resync
+    cmds = _relay_cmds_from(unit, relay_from)
+    after_gv = cmds[len(cmds) - cmds[::-1].index("GV"):] if "GV" in cmds else []
+    print(f"Nova's commands after the restart's resync: {after_gv}")
+    assert "FS" in after_gv, after_gv
+    assert "FE" not in cmds, f"a `$FE` from the reset to the end: {cmds}"
+
+
+def _relay_cmds_from(unit, start_bytes: int) -> list[str]:
+    text = unit["relay_log"].read_text(errors="replace")[start_bytes:]
+    return [b for k, _, b in _relay_events(text) if k == "cmd"]
+
+
+def test_scenario_factory_reset_during_a_charge_with_a_button_press(unit):
+    """A confirmed reset with the right PIN while charging, with `$AN 0` injected by the relay as soon as the
+    console shows the latch and again after the 202 (during the erase): `$FS` is sent, the 202 comes once the
+    controller sleeps, the erase runs and completes, no `$FE` is sent from the reset to the restart, no press
+    resumes, and Nova comes back unclaimed with the gate closed. The press lands after the reset's Off was applied
+    (L2 cannot time it between the latch and the Off; that window is L1 and L3)."""
+    port = unit["port"]
+    wait_until(lambda: _state(port)["status"]["kind"] == "charging", timeout_s=CHARGE_WAIT_S,
+               what="the charge to start", step_s=2)
+    auth = unit["auth"]
+    banners = _log(unit).count(BANNER)
+    console_from = len(_log(unit))
+    relay_from = len(unit["relay_log"].read_text(errors="replace"))
+    answer = {}
+
+    def post():
+        answer["reply"] = http_request(port, "POST", RESET, headers={**JSON, **auth}, body=CONFIRMED, timeout=40)
+
+    poster = threading.Thread(target=post)
+    poster.start()
+    wait_until(lambda: "reset: latch taken" in _log(unit)[console_from:], timeout_s=30, what="the latch",
+               step_s=0.02)
+    assert _control(unit["relay_ctl"], "inject esp $AN 0") == "ok"
+    latch_seen = time.monotonic()
+    poster.join(timeout=40)
+    status, _, doc = answer["reply"]
+    assert (status, doc) == (202, {}), (status, doc)
+    print(f"press injected {time.monotonic() - latch_seen:.3f} s before the 202 arrived")
+    try:
+        assert _control(unit["relay_ctl"], "inject esp $AN 0") == "ok"
+    except OSError:
+        pass  # the unit may already be restarting; the first press is the one the scenario needs
+    _wait_reboot(unit, banners)
+
+    console = _log(unit)[console_from:]
+    latch = _offset_of(console, "reset: latch taken")
+    proven = _offset_of(console, "reset: pause proven", latch)
+    ordered = _offset_of(console, "reset: answer written or abandoned, erase ordered", proven)
+    complete = _offset_of(console, "config: factory reset complete", ordered)
+    reboot = _offset_of(console, BANNER, complete)
+    presses = re.findall(r"Button \{ long_press: false, action: (\w+)", console[latch:reboot])
+    print(f"button actions between the latch and the restart: {presses}")
+    assert presses, "the injected press never reached the charger"
+    assert "Resumed" not in presses, presses
+
+    cmds = _relay_cmds_from(unit, relay_from)
+    # Nova's commands up to its restart: the restarted unit starts its resync with `$GV`.
+    before_restart = cmds[:cmds.index("GV")] if "GV" in cmds else cmds
+    print(f"Nova's commands from the reset to the restart: {before_restart}")
+    assert "FS" in before_restart, before_restart
+    assert "FE" not in before_restart, before_restart
+    _assert_fresh(unit, relay_from)
+
+
+def test_scenario_restart_accepted_mid_reset_is_held(unit):
+    """Task 6.2 carry-over (safety review of 2.4): a restart accepted right after the reset's 202, while the erase is
+    ordered but not done (the `config-delay` hook holds each of the config task's observations 1000 ms), is held
+    until the reset completes: the restart lands only after `factory reset complete` and the unit is fresh."""
+    port = unit["port"]
+    auth = unit["auth"]
+    relay_from = len(unit["relay_log"].read_text(errors="replace"))
+    banners = _log(unit).count(BANNER)
+    console_from = len(_log(unit))
+    status, _, doc = http_request(port, "POST", "/debug/config-delay", headers=JSON, body=b'{"ms": 1000}')
+    assert status == 200, (status, doc)
+    status, _, doc = http_request(port, "POST", RESET, headers={**JSON, **auth}, body=CONFIRMED, timeout=40)
+    assert (status, doc) == (202, {}), (status, doc)
+    status, _, doc = http_request(port, "POST", RESTART, headers={**JSON, **auth}, body=b"{}", timeout=10)
+    assert (status, doc) == (202, {}), (status, doc)
+    _wait_reboot(unit, banners)
+    console = _log(unit)[console_from:]
+    ordered = _offset_of(console, "reset: answer written or abandoned, erase ordered")
+    requested = _offset_of(console, "restart: answer written or abandoned, restart requested", ordered)
+    held = console.find("restart: held while the factory reset runs", requested)
+    complete = _offset_of(console, "config: factory reset complete", ordered)
+    reboot = _offset_of(console, BANNER, ordered)
+    assert complete < reboot, "the restart cut the erase"
+    if held < 0:
+        pytest.fail("the restart was not held: the erase completed before it was looked at, nothing tested")
+    assert held < complete, "held only after the reset completed"
+    _assert_fresh(unit, relay_from)
+
+
+def _raw_reset(port: int, auth: dict) -> socket.socket:
+    """The reset request on a raw socket that is never read."""
+    s = socket.create_connection(("127.0.0.1", port), timeout=10)
+    head = (f"POST {RESET} HTTP/1.1\r\nHost: {STATION}\r\nContent-Type: application/json\r\n"
+            f"Authorization: {auth['Authorization']}\r\nContent-Length: {len(CONFIRMED)}\r\n\r\n").encode()
+    s.sendall(head + CONFIRMED)
+    return s
+
+
+def test_scenario_reset_client_never_reads_the_202(unit):
+    """Spec `http-server` "Zero-window reader of a reset answer", as far as L2 goes: the client sends the reset and
+    never reads (its socket stays open). The 202 is written into the network buffers, the token is dropped, the
+    erase runs and Nova restarts fresh."""
+    auth = unit["auth"]
+    relay_from = len(unit["relay_log"].read_text(errors="replace"))
+    banners = _log(unit).count(BANNER)
+    console_from = len(_log(unit))
+    s = _raw_reset(unit["port"], auth)
+    try:
+        _wait_reboot(unit, banners)
+    finally:
+        s.close()
+    console = _log(unit)[console_from:]
+    ordered = _offset_of(console, "reset: answer written or abandoned, erase ordered")
+    _offset_of(console, "config: factory reset complete", ordered)
+    _assert_fresh(unit, relay_from)
+
+
+def test_scenario_reset_client_resets_before_the_202(unit):
+    """The client sends the reset and resets its connection (RST) once the latch is taken, before the 202: the
+    handler still runs to its verdict (picoserve 0.21 does not drop a running handler, `auth.rs` module doc),
+    writing the answer fails, the token is dropped with it, and the erase still runs and Nova restarts fresh. (Were a
+    later picoserve to drop the handler, the flow would end with nothing erased and the latch released, also safe,
+    and this test would say so.)"""
+    auth = unit["auth"]
+    relay_from = len(unit["relay_log"].read_text(errors="replace"))
+    banners = _log(unit).count(BANNER)
+    console_from = len(_log(unit))
+    s = _raw_reset(unit["port"], auth)
+    try:
+        wait_until(lambda: "reset: latch taken" in _log(unit)[console_from:], timeout_s=30, what="the latch",
+                   step_s=0.02)
+    finally:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        s.close()
+    _wait_reboot(unit, banners)
+    console = _log(unit)[console_from:]
+    proven = _offset_of(console, "reset: pause proven")
+    ordered = _offset_of(console, "reset: answer written or abandoned, erase ordered", proven)
+    _offset_of(console, "config: factory reset complete", ordered)
+    _assert_fresh(unit, relay_from)

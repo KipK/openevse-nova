@@ -1210,3 +1210,93 @@ fn a_pin_check_hashed_outside_the_lock_settles_without_hashing() {
         }
     }
 }
+
+// --- The factory reset's flow, settled under the lock and hashed outside it (firmware task 5.7) ---
+
+/// A snapshot for the flow's PIN phase, which does not read it.
+fn idle_snapshot(now_ms: u64) -> crate::state::Snapshot {
+    use evse_core::charger::{Charger, ChargerConfig, UserSettings};
+    let cfg = ChargerConfig::new(32_000);
+    crate::state::Snapshot::read(&Charger::new(cfg, UserSettings::defaults(&cfg)), now_ms)
+}
+
+/// `ResetFlow::begin` with the real router, the way `firmware/esp32/src/reset_path.rs` calls it.
+fn begin_reset<'s>(
+    rig: &mut Rig,
+    slots: &'s crate::queue::Slots,
+    header: &[u8],
+) -> Result<crate::reset::ResetFlow<'s>, ApiError> {
+    let body = r#"{"confirm":"factory-reset","current_pin":"482916"}"#;
+    let req = request("/api/v1/installer/factory-reset", body, Some(header));
+    let Call::FactoryReset(gated) = dispatch(&POLICY, &req)? else {
+        panic!("not the factory-reset route");
+    };
+    crate::reset::ResetFlow::begin(&mut rig.auth, gated, Some(header), rig.now_ms, slots)
+}
+
+#[test]
+fn a_reset_flow_settled_under_the_lock_hashes_nothing() {
+    use crate::queue::{Latch, Slots};
+    use crate::reset::Progress;
+    use evse_core::charger::{Command, Mode};
+
+    let mut rig = Rig::claimed("482916");
+    let header = rig.login("482916").unwrap();
+    let slots = Slots::new();
+    let mut flow = begin_reset(&mut rig, &slots, &header).unwrap();
+    let snapshot = idle_snapshot(rig.now_ms);
+    let mut steps = 0;
+    let queued = loop {
+        let before = iterations_run();
+        let progress = flow.settle(&mut rig.auth, &snapshot, rig.now_ms).unwrap();
+        assert_eq!(iterations_run(), before, "settle hashed");
+        match progress {
+            Progress::Yield => {
+                assert!(flow.hash(STEP_ITERATIONS), "still checking the PIN");
+                steps += 1;
+            }
+            Progress::Send(queued) => break queued,
+            Progress::Accepted(_) => panic!("accepted before the Off"),
+        }
+    };
+    assert!(steps >= 1, "the hash ran outside `settle`");
+    assert_eq!(queued.command, Command::SetMode(Mode::Off));
+    assert_eq!(slots.latch(), Latch::Pausing);
+    // Past the PIN phase there is nothing to hash: the glue waits for the charger instead.
+    assert!(!flow.hash(STEP_ITERATIONS));
+    drop(flow);
+    assert_eq!(
+        slots.latch(),
+        Latch::Open,
+        "a dropped flow releases the latch"
+    );
+}
+
+#[test]
+fn a_reset_flow_taken_over_stops_hashing() {
+    use crate::queue::{Latch, Slots};
+    use crate::reset::Progress;
+
+    let mut rig = Rig::claimed("482916");
+    let header = rig.login("482916").unwrap();
+    let slots = Slots::new();
+    let mut flow = begin_reset(&mut rig, &slots, &header).unwrap();
+    let snapshot = idle_snapshot(rig.now_ms);
+    assert!(matches!(
+        flow.settle(&mut rig.auth, &snapshot, rig.now_ms),
+        Ok(Progress::Yield)
+    ));
+    assert!(flow.hash(1));
+    // During the yield the lease ends and a login takes the lockout slot over.
+    rig.now_ms += LEASE_MS + 1;
+    let login = rig.begin_login("482916").unwrap();
+    let before = iterations_run();
+    assert_eq!(
+        flow.settle(&mut rig.auth, &snapshot, rig.now_ms)
+            .unwrap_err(),
+        ApiError::WrongPin
+    );
+    assert_eq!(iterations_run(), before, "a taken-over check hashed again");
+    assert_eq!(slots.latch(), Latch::Open, "nothing latched");
+    drop(login);
+}

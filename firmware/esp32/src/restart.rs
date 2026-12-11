@@ -1,5 +1,6 @@
 //! The restart service (change `m1-firmware-integration`, design D5 "Restart"; task 2.4 for the
-//! request after a completed factory reset; the panic path, the `reset::restart` token and the
+//! request after a completed factory reset; task 5.7 for the `reset::restart` token, requested
+//! once its 202 is written (`reset_path.rs`), and for the hold below; the panic path and the other
 //! L2 scenarios are task 6.2).
 //!
 //! On a request it notes `t_req`, asks core 1 for a publish now (`PUBLISH_REQ`, `CORE1_WAKE`),
@@ -9,17 +10,27 @@
 //! mode Off answered 200 must reach flash first, or the stored Normal would resume after the
 //! dwell. Past the bound it resets anyway, as a power cut would (`settings_not_saved` was shown).
 //!
+//! Hold during a factory reset (safety review of 2.4, task 6.2 carry-over, done by 5.7): while an
+//! accepted reset is being answered or erased (latch `EraseAccepted` or `Erasing`) and the manager
+//! has neither completed it nor reported it stalled, the restart waits, and the 2000 ms bound
+//! starts again from the end of that hold. So a restart accepted mid-reset never cuts the erase
+//! sequence (it lands once `reset_complete()`, like the reset's own request), and a reset that
+//! stalls (a step failed 3 times, `reset_stalled`) can still be left by a restart, which
+//! `m1-api-v1` D3 keeps as the way out (every prefix of the erase is safe, `m1-config` D8). The hold
+//! is bounded by the erase itself: each step succeeds or, after 3 failures 1000 ms apart, stalls.
+//!
 //! Core 0 only. Cancellation: none, the reset ends everything. Reboot: the request is not kept.
 
 use core::sync::atomic::Ordering;
 
+use api::queue::Latch;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as CS;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use log::{info, warn};
 
 use crate::config_task::{OP_IN_FLIGHT, with_config};
-use crate::shared::{CONFIG_OBSERVED_AT, CORE1_WAKE, PUBLISH_REQ};
+use crate::shared::{CONFIG_OBSERVED_AT, CORE1_WAKE, PUBLISH_REQ, SLOTS};
 
 /// Longest wait for the configuration to settle before the reset.
 pub const RESTART_WAIT_MS: u64 = 2000;
@@ -45,10 +56,18 @@ fn observed_since(t_req_ms: u64) -> bool {
     (observed.wrapping_sub(t_req_ms as u32) as i32) >= 0
 }
 
-/// The three conditions of the module doc. It does not look at a factory reset: a restart
-/// requested while `is_resetting() && !reset_complete()` would cut the erase sequence. Today only
-/// the completed reset requests one; task 6.2 must refuse or hold any other request while a
-/// reset runs (safety review of 2.4).
+/// An accepted factory reset that a restart must not cut (module doc): its 202 is being written
+/// or its erase is ordered or running (the latch stays there until the restart, and covers the
+/// moment between the order and the `config` task's `factory_reset`), and the manager has neither
+/// completed it nor reported it stalled.
+fn reset_holds() -> bool {
+    if !matches!(SLOTS.latch(), Latch::EraseAccepted | Latch::Erasing) {
+        return false;
+    }
+    with_config(|c| !c.reset_complete() && !c.warnings().reset_stalled).unwrap_or(false)
+}
+
+/// The three conditions of the module doc (the factory reset hold is checked before them).
 fn settled(t_req_ms: u64) -> bool {
     observed_since(t_req_ms)
         && !OP_IN_FLIGHT.load(Ordering::Acquire)
@@ -61,9 +80,19 @@ pub async fn restart_task() -> ! {
     let t_req = now_ms();
     PUBLISH_REQ.store(true, Ordering::Release);
     CORE1_WAKE.signal(());
-    let give_up = t_req.saturating_add(RESTART_WAIT_MS);
+    let mut give_up = t_req.saturating_add(RESTART_WAIT_MS);
+    let mut held = false;
     loop {
         let now = now_ms();
+        if reset_holds() {
+            if !held {
+                held = true;
+                info!("restart: held while the factory reset runs");
+            }
+            give_up = now.saturating_add(RESTART_WAIT_MS);
+            Timer::after(POLL).await;
+            continue;
+        }
         if settled(t_req) {
             info!(
                 "restart: configuration settled after {} ms, restarting",

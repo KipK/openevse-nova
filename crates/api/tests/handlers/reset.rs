@@ -234,9 +234,28 @@ fn drive(
     h: &mut ChargerHarness,
     tick_ms: u64,
 ) -> Result<(), ApiError> {
+    drive_with(rig, slots, body, h, tick_ms, false)
+}
+
+/// [`drive`]; with `split`, the firmware's way (`reset_path.rs`, design D3): each poll
+/// `settle`s (under its lock there), then `hash`es one step outside it.
+fn drive_with(
+    rig: &mut Rig,
+    slots: &Slots,
+    body: &str,
+    h: &mut ChargerHarness,
+    tick_ms: u64,
+    split: bool,
+) -> Result<(), ApiError> {
     let mut flow = rig.begin(slots, body, h.now)?;
     for _ in 0..1000 {
-        match flow.step(&mut rig.auth, &snapshot(h), h.now, STEP_ITERATIONS)? {
+        let progress = if split {
+            flow.settle(&mut rig.auth, &snapshot(h), h.now)
+        } else {
+            flow.step(&mut rig.auth, &snapshot(h), h.now, STEP_ITERATIONS)
+        };
+        match progress? {
+            Progress::Yield if split && flow.hash(STEP_ITERATIONS) => {}
             Progress::Send(queued) => {
                 assert_eq!(queued.command, Command::SetMode(Mode::Off));
                 assert!(slots.run(&queued, h.now, |cmd| apply(h, cmd)));
@@ -342,12 +361,23 @@ fn scenario_unconfirmed_factory_reset() {
 
 #[test]
 fn scenario_factory_reset_during_a_charge() {
+    factory_reset_during_a_charge(false);
+}
+
+/// The same scenario with the PIN hashed outside `settle`, as the firmware glue runs it (task
+/// 5.7, `reset_path.rs`).
+#[test]
+fn scenario_factory_reset_during_a_charge_settled_and_hashed_apart() {
+    factory_reset_during_a_charge(true);
+}
+
+fn factory_reset_during_a_charge(split: bool) {
     let mut h = charging(16_000);
     let mut rig = Rig::new();
     let slots = Slots::new();
     assert_eq!(h.ch.state(h.now).status, ChargeStatus::Charging);
     let from = h.sent.len();
-    drive(&mut rig, &slots, CONFIRMED, &mut h, 250).expect("accepted");
+    drive_with(&mut rig, &slots, CONFIRMED, &mut h, 250, split).expect("accepted");
     // `$FS` was sent and answered, and the controller was read asleep after it, before the
     // erase was ordered.
     let fs = h.index_of(from, "FS").expect("`$FS` sent");

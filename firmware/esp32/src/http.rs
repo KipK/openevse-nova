@@ -38,9 +38,15 @@
 //! design D5: the answer is rendered from `Pending::finish` alone, after up to 1 s) and
 //! `serve_call` is the one place another `Call` becomes a reply. Task 5.1 answers `GetState` and
 //! `GetInfo`; `answer` sends the installer limits and system resources to `installer_path` (task
-//! 5.5) and login, logout and PIN to `auth` (task 5.6); every other route answers 404 `not_found`
-//! until its task lands (5.7 restart and reset, the events route with the hub). Test images
-//! (`test-hooks`, task 5.2) also answer `/debug/...` from `hooks.rs`, behind the same guard.
+//! 5.5), login, logout and PIN to `auth` (task 5.6), and restart and factory reset to `reset_path`
+//! (task 5.7); every other route answers 404 `not_found` until its task lands (the events route with
+//! the hub). Test images (`test-hooks`, task 5.2) also answer `/debug/...` from `hooks.rs`, behind
+//! the same guard.
+//!
+//! Held tokens (design D12, task 5.7): a 202 of restart or factory reset comes with a
+//! `reset_path::Held` that owns the `Restart` token or the `EraseOrder`. It is kept until the
+//! response has been written (or its write failed or timed out, or the handler returned early) and
+//! dropped then, which requests the restart or orders the erase.
 //!
 //! Nothing here blocks the control turn (core 1) or holds a lock across an `.await`: the snapshot
 //! and the configuration are read in short critical sections (design D3).
@@ -69,6 +75,7 @@ use static_cell::StaticCell;
 use crate::config_task::with_config;
 use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
 use crate::net::{AP_ADDRESS, AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
+use crate::reset_path::{self, Held};
 use crate::shared::SNAPSHOT;
 use crate::{assets, auth, command_path, installer_path};
 use crate::{sntp, storage, wifi};
@@ -374,6 +381,9 @@ impl PathRouterService for Api {
         // A body that cannot be read, cannot be trusted or is over the limit (unread, so the bytes
         // after it are not the next request) ends the connection after its answer.
         let close = body.as_ref().map_or(true, |b| b.len() > MAX_BODY);
+        // A restart or reset token, dropped once the answer is written (module doc); every early
+        // return below drops it too, which is what the design asks for a failed write.
+        let mut held = Held::none();
         // A path that names an embedded UI asset (task 5.9) is answered by `assets` after the same
         // Host and Origin check; its errors are the API's envelopes, with the UI's CSP header.
         let ui = assets::find(parts.path().encoded().as_bytes());
@@ -402,7 +412,7 @@ impl PathRouterService for Api {
                     body,
                 };
                 #[cfg(feature = "test-hooks")]
-                let reply = self
+                let (reply, token) = self
                     .answer_or_hook(
                         &request,
                         parts.query().map_or("", |q| q.0),
@@ -411,7 +421,8 @@ impl PathRouterService for Api {
                     )
                     .await;
                 #[cfg(not(feature = "test-hooks"))]
-                let reply = self.answer(&request, buf).await;
+                let (reply, token) = self.answer(&request, buf).await;
+                held = token;
                 Err(reply)
             }
             // The guard still comes first (design D4): a foreign Host is 403, not 400.
@@ -445,11 +456,14 @@ impl PathRouterService for Api {
                 },
             ),
         };
-        Response::new(status, payload)
+        let sent = Response::new(status, payload)
             .with_content_type(content_type)
             .with_headers(headers)
             .write_to(connection, response_writer)
-            .await
+            .await;
+        // Written and flushed, or abandoned: either way the token acts now (design D12).
+        drop(held);
+        sent
     }
 }
 
@@ -476,12 +490,32 @@ impl Api {
 
     /// The guard and the router (`api::route::dispatch`), then the handler. A user command waits
     /// for core 1 (≤ `REPLY_TIMEOUT_MS`) and is rendered from its `Outcome` only (design D5); an
-    /// installer resource goes to `installer_path` (task 5.5, design D5).
-    async fn answer(&self, request: &ApiRequest<'_>, buf: &mut [u8]) -> Reply {
+    /// installer resource goes to `installer_path` (task 5.5, design D5); restart and factory reset
+    /// return their token with the reply (task 5.7, design D12).
+    async fn answer(&self, request: &ApiRequest<'_>, buf: &mut [u8]) -> (Reply, Held) {
         let call = match self.with_policy(|policy| dispatch(policy, request)) {
             Ok(call) => call,
-            Err(e) => return error_reply(e, buf),
+            Err(e) => return (error_reply(e, buf), Held::none()),
         };
+        // Restart and factory reset (task 5.7): the 202 carries the token.
+        let call = match reset_path::serve(call, request.authorization, buf).await {
+            reset_path::Served::Reply(Ok(answer)) => return answer,
+            reset_path::Served::Reply(Err(e)) => return (error_reply(e, buf), Held::none()),
+            reset_path::Served::Other(call) => call,
+        };
+        (
+            self.answer_untokened(call, request, buf).await,
+            Held::none(),
+        )
+    }
+
+    /// Every route whose answer holds nothing.
+    async fn answer_untokened(
+        &self,
+        call: Call<'_>,
+        request: &ApiRequest<'_>,
+        buf: &mut [u8],
+    ) -> Reply {
         if let Some(command) = command_of(&call) {
             let outcome = command_path::submit(command).await;
             // `render_outcome` fails only for a buffer under `ERROR_BUF`, never here.
@@ -555,8 +589,8 @@ impl Api {
                 )
                 .map_err(|_| ApiError::Busy)
             }
-            // TODO(5.7, events): restart, reset and the WebSocket route. Commands, the installer
-            // resources and the auth routes never come here (`answer`).
+            // TODO(events): the WebSocket route. Commands, the installer resources, the auth
+            // routes, restart and factory reset never come here (`answer`).
             _ => Err(ApiError::NotFound),
         }
     }
@@ -611,7 +645,7 @@ impl Api {
         query: &str,
         buf: &mut [u8],
         content_type: &mut &'static str,
-    ) -> Reply {
+    ) -> (Reply, Held) {
         if !crate::hooks::is_hook_path(request.path) {
             return self.answer(request, buf).await;
         }
@@ -627,12 +661,13 @@ impl Api {
                     buf,
                 )
             });
-        match served {
+        let reply = match served {
             Ok(served) => {
                 *content_type = served.content_type;
                 served.reply
             }
             Err(e) => error_reply(e, buf),
-        }
+        };
+        (reply, Held::none())
     }
 }

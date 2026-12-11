@@ -63,7 +63,7 @@ fn now_ms() -> u64 {
 }
 
 /// `f` on the auth state under its lock (a short sans-IO call); 503 `busy` before `install`.
-fn with_auth<R>(f: impl FnOnce(&mut InstallerAuth) -> R) -> Result<R, ApiError> {
+pub(crate) fn with_auth<R>(f: impl FnOnce(&mut InstallerAuth) -> R) -> Result<R, ApiError> {
     INSTALLER_AUTH
         .lock(|a| a.borrow_mut().as_mut().map(f))
         .ok_or(ApiError::Busy)
@@ -98,11 +98,12 @@ fn empty_200(buf: &mut [u8]) -> Result<Reply, ApiError> {
 }
 
 /// One value on the heap, taken fallibly (a `Vec` of capacity 1: `Box::new` would reset the unit
-/// on an allocation failure), and only while the free heap stays above the HTTP floor.
-struct HeapCell<T>(HeapVec<T>);
+/// on an allocation failure), and only while the free heap stays above the HTTP floor. Also holds
+/// the factory reset's flow across its yields (`reset_path.rs`).
+pub(crate) struct HeapCell<T>(HeapVec<T>);
 
 impl<T> HeapCell<T> {
-    fn reserve() -> Result<Self, ApiError> {
+    pub(crate) fn reserve() -> Result<Self, ApiError> {
         let size = core::mem::size_of::<T>();
         if crate::heap::free().saturating_sub(size) < crate::http::HEAP_FLOOR_BYTES {
             return Err(ApiError::Busy);
@@ -113,12 +114,12 @@ impl<T> HeapCell<T> {
     }
 
     /// Within the reserved capacity: never reallocates.
-    fn put(&mut self, value: T) {
+    pub(crate) fn put(&mut self, value: T) {
         self.0.clear();
         self.0.push(value);
     }
 
-    fn take(&mut self) -> Option<T> {
+    pub(crate) fn take(&mut self) -> Option<T> {
         self.0.pop()
     }
 }
