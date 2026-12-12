@@ -22,6 +22,7 @@ not tests/l2/ci-run.sh sets. The wear run (NOVA_L2_WEAR_WRITES user
 writes through the API, 1000 by default: about 85 minutes) needs NOVA_L2_WEAR=1. Logs and a `figures.txt` in
 `artifacts/flash-churn/`.
 """
+import http.client
 import json
 import os
 import re
@@ -55,6 +56,15 @@ USER_STORED = re.compile(r"^\s*(\d+) +INFO +\S+: config: UserStored$", re.M)
 CORE0_LAG_BOUND_MS = 100
 # The read cache lines the firmware admits down to its HTTP heap floor (nvs-map `CACHE_HOT_LINES`, design D14).
 HOT_LINES = 24
+# m1-config "Settings survive a restart": an Off is stored within 1000 ms, or within the provisional 5000 ms when a
+# store in flight collects with fewer than the hot lines of read cache (owner decision 2026-12-12; L3 task 9.4).
+OFF_STORED_BOUND_MS = 1000
+OFF_STORED_DEGRADED_BOUND_MS = 5000
+# Free heap left by `/debug/heap-leave` for the low-heap case: under the HTTP floor (32 KiB) plus what the hot lines
+# take (about 13 KB), so a cache that kept no headroom above the floor would leave a fresh connection no buffer.
+LOW_HEAP_LEAVE = 40 * 1024
+# `http.rs`: a connection the heap could not give a request buffer.
+DROPPED = "no memory for a request buffer, connection dropped"
 # The mark's stretch (test images: `/debug/config-delay` between its erase and its write), and the console line of it.
 MARK_PAUSE_MS = 600
 MARK_WAITS = re.compile(rf"hooks: otadata erased, the mark waits {MARK_PAUSE_MS} ms before its write")
@@ -379,22 +389,33 @@ def test_scenario_back_to_back_writes(layout):
 
 # --- an Off behind another record's collecting store (m1-config D6, safety review of task 7.2) ------------------
 
-@pytest.mark.parametrize("cache_lines", [None, HOT_LINES], ids=["whole-cache", "hot-lines-only"])
-def test_off_behind_a_collecting_installer_store(cache_lines):
+@pytest.mark.parametrize("cache_lines,heap_leave", [
+    (None, None), (HOT_LINES, None), (16, None), (0, None), (HOT_LINES, LOW_HEAP_LEAVE),
+], ids=["whole-cache", "hot-lines-only", "16-lines", "no-cache", "low-heap"])
+def test_off_behind_a_collecting_installer_store(cache_lines, heap_leave):
     """m1-config D6 "Off stored within 1000 ms" with the Off queued behind another record's store that collects
     garbage: the unit's map is aged (`nova-nvs --aged-for-installer-ma`) so that the next installer store of 20 A
     erases a sector; an installer PUT starts that store and an Off is sent as soon as it begins. The Off cannot
     preempt the store in flight (the `config` task only orders it ahead of queued jobs), so it waits for the whole
     collection. The Off is sent only after the store began, so the time from the store's start to the Off's stored
-    record bounds its latency from above: asserted < 1000 ms. Run with the whole read cache and with only the lines
-    the firmware admits down to its HTTP heap floor (`/debug/cache-lines`, design D7/D14: a store while the UI
-    holds heap)."""
+    record bounds its latency from above: asserted < 1000 ms with the hot lines of read cache, ≤ 5000 ms below them
+    (the degraded case of m1-config "Settings survive a restart"; the Off is applied on core 1 at once either way,
+    which `off == 200` shows). Run with the whole read cache, with the lines the
+    firmware admits down to its HTTP headroom, 16 and none (`/debug/cache-lines`, design D7/D14: a store while the
+    UI holds heap; the figures are in D7), and with the heap held down to `LOW_HEAP_LEAVE` (`/debug/heap-leave`):
+    the Off's fresh connection must still get its buffers (no connection dropped) while the cache holds lines."""
     _needs("NOVA_L2_HTTP", "NOVA_L2_CONTROL")
     name = "off-behind-gc" if cache_lines is None else f"off-behind-gc-{cache_lines}-lines"
+    if heap_leave is not None:
+        name += "-low-heap"
     with chain_unit(_image("dual"), _workdir(name), nvs_args=("--aged-for-installer-ma", "20000")) as unit:
         port, log = unit["port"], unit["emu_log"]
         if cache_lines is not None:
             assert _call(port, "POST", "/debug/cache-lines", {"lines": cache_lines})[0] == 200
+        held = None
+        if heap_leave is not None:
+            status, _, held = _call(port, "POST", "/debug/heap-leave", {"bytes": heap_leave})
+            assert status == 200, (status, held)
         assert _call(port, "POST", "/debug/stats-reset", {})[0] == 200
         start = len(log.read_text(errors="replace"))
         put: list[int] = []
@@ -403,14 +424,19 @@ def test_off_behind_a_collecting_installer_store(cache_lines):
         request.start()
         wait_until(lambda: "config: store Installer begins" in log.read_text(errors="replace")[start:],
                    timeout_s=30, what="the installer store", step_s=0.02)
-        off = _call(port, "POST", "/api/v1/commands/mode", {"mode": "off"})[0]
+        try:
+            off = _call(port, "POST", "/api/v1/commands/mode", {"mode": "off"})[0]
+        except (OSError, http.client.HTTPException) as e:
+            off = repr(e)
         request.join(timeout=60)
-        wait_until(lambda: USER_STORED.search(log.read_text(errors="replace")[start:]), timeout_s=30,
-                   what="the Off stored", step_s=0.2)
+        if off == 200:
+            wait_until(lambda: USER_STORED.search(log.read_text(errors="replace")[start:]), timeout_s=30,
+                       what="the Off stored", step_s=0.2)
         text = log.read_text(errors="replace")[start:]
         flash = _stats(port)["flash"]
         lag_ms = flash["core0_lag_worst_us"] // 1000
     installer = [s for s in stores(text) if s["key"] == "Installer"]
+    assert DROPPED not in text, f"a connection was dropped for want of heap (Off: {off})"
     assert put and 200 <= put[0] < 300 and off == 200, (put, off)
     assert installer and installer[0]["ok"] and installer[0]["erases"] == 1, \
         "the installer store did not collect garbage: the aged image missed"
@@ -418,9 +444,14 @@ def test_off_behind_a_collecting_installer_store(cache_lines):
     assert stored_at is not None, "the Off was not stored"
     figures = {"installer_store": installer[0], "off_stored_ms_after_the_store_began": stored_at - installer[0]["t0"],
                "off_seen_in_snapshot": off_latencies(text), "core0_lag_worst_ms": lag_ms,
-               "cache_lines_cap": flash["cache_lines_cap"], "cache_heap_free_worst": flash["cache_heap_free_worst"]}
+               "cache_lines_cap": flash["cache_lines_cap"], "cache_heap_free_worst": flash["cache_heap_free_worst"],
+               "heap_held": held}
     _summary(name, figures)
-    assert figures["off_stored_ms_after_the_store_began"] < 1000, figures
+    degraded = heap_leave is not None or (cache_lines is not None and cache_lines < HOT_LINES)
+    if degraded:
+        assert figures["off_stored_ms_after_the_store_began"] <= OFF_STORED_DEGRADED_BOUND_MS, figures
+    else:
+        assert figures["off_stored_ms_after_the_store_began"] < OFF_STORED_BOUND_MS, figures
     # Design D7 (task 9.4): the map's read cache keeps a collecting store from holding the core-0 executor for
     # seconds (3,287 ms store, 2.3 s HTTP stall at L3 before it).
     assert lag_ms < CORE0_LAG_BOUND_MS, figures
@@ -483,8 +514,9 @@ def test_off_during_the_image_mark():
     the console shows that wait, after setting the delay back to 0 (so the `config` task observes the Off's snapshot
     without one). The Off is then applied inside the mark (asserted from the guest uptime read before it). Two
     bounds, both asserted < 1000 ms (m1-config D6): from that reading to the stored record (it includes what was
-    left of the pause), and an Off arriving at the very start of an unstretched mark: the mark's own time (its hold
-    less the pause) plus the time from its end to the stored record."""
+    left of the pause), and an Off arriving at the very start of an unstretched mark: the Off's own request (from
+    the uptime read before it to the one after its answer: it ran inside the pause), the mark's own time (its hold
+    less the pause) and the time from the mark's end to the stored record."""
     _needs("NOVA_L2_CONFIG")
     image = _image("dual")
     workdir = _workdir("mark")
@@ -496,6 +528,7 @@ def test_off_during_the_image_mark():
                    what="the mark's wait", step_s=0.02)
         assert _call(emu.port, "POST", "/debug/config-delay", {"ms": 0})[0] == 200
         before = _uptime_then_off(emu.port)
+        answered = _stats(emu.port)["uptime_ms"]
         text = _wait_log(emu, MARK, USER_STORED, timeout_s=60)
     finally:
         emu.stop()
@@ -505,9 +538,10 @@ def test_off_during_the_image_mark():
     assert stored_at is not None, "the Off was not stored"
     figures = {"mark": (end - held, end), "pause_ms": MARK_PAUSE_MS, "uptime_read": before,
                "inside": end - held <= before <= end, "stored_ms_after_the_uptime_read": stored_at - before,
-               "unstretched_mark_ms": held - MARK_PAUSE_MS, "stored_ms_after_the_mark": stored_at - end,
-               "seen_in_snapshot": off_latencies(text)}
-    figures["off_at_the_start_of_an_unstretched_mark_ms"] = figures["unstretched_mark_ms"] + stored_at - end
+               "off_request_ms": answered - before, "unstretched_mark_ms": held - MARK_PAUSE_MS,
+               "stored_ms_after_the_mark": stored_at - end, "seen_in_snapshot": off_latencies(text)}
+    figures["off_at_the_start_of_an_unstretched_mark_ms"] = (figures["off_request_ms"] + figures["unstretched_mark_ms"]
+                                                             + figures["stored_ms_after_the_mark"])
     _summary("mark", figures)
     assert figures["inside"], f"the Off was not sent while the mark ran: {figures}"
     assert figures["stored_ms_after_the_uptime_read"] < 1000, figures
