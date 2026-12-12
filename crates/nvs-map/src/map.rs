@@ -429,11 +429,12 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         self.map.flash().inner.set_admit(admit);
     }
 
-    /// Make every that many read calls of the map yield once to the executor (0, the default:
-    /// never; an executor that polls once, like `RamFlash` callers, needs 0). The firmware
-    /// yields so a collecting store does not hold its core's other tasks (design D7).
-    pub fn set_cache_yield_every(&mut self, reads: u16) {
-        self.map.flash().inner.set_yield_every(reads);
+    /// Make the map yield once to the executor when it has run `budget_us` since its last await,
+    /// by `now_us` (0, the default: never; an executor that polls once, like `RamFlash` callers,
+    /// needs 0). The firmware yields so a collecting store does not hold its core's other tasks
+    /// (design D7; `cache` module doc).
+    pub fn set_cache_yield(&mut self, budget_us: u32, now_us: crate::CacheClock) {
+        self.map.flash().inner.set_yield(budget_us, now_us);
     }
 
     /// Report each read call and yield of the map to `probe` (feature `probe`, test images).

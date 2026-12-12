@@ -254,24 +254,55 @@ fn run_yielding<F: Future>(f: F) -> (F::Output, u32) {
     }
 }
 
-/// With yields on, a collecting store returns `Pending` (woken) once every that many read calls
-/// and writes the same bytes as without; with them off (the default) it never pends.
+thread_local! {
+    static TICKS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// A clock that advances 1 µs each time it is read: the map's run time is its clock reads.
+fn ticking() -> u32 {
+    TICKS.with(|t| {
+        t.set(t.get().wrapping_add(1));
+        t.get()
+    })
+}
+
+/// A clock that never moves: only the hard bound of reads makes the map yield.
+fn stopped() -> u32 {
+    7
+}
+
+/// With yields on, a collecting store returns `Pending` (woken) once it has run the budget since
+/// its last await, and writes the same bytes as without; with them off (the default) it never
+/// pends. A clock that never moves still gets a yield every `CACHE_YIELD_MAX_READS` reads.
 #[test]
-fn a_collecting_store_yields_every_n_reads_and_changes_nothing() {
+fn a_collecting_store_yields_by_run_time_and_changes_nothing() {
     let (image, key, value) = before_collection();
-    let store = |every: u16| {
+    let store = |budget_us: u32, clock: nvs_map::CacheClock| {
         let mut map = map_on(image.clone(), nvs_map::always);
-        map.set_cache_yield_every(every);
+        map.set_cache_yield(budget_us, clock);
         let (res, pending) = run_yielding(map.store(key, &value));
         res.unwrap();
         (pending, map.flash().bytes().to_vec())
     };
-    let (none, plain) = store(0);
-    let (pending, yielded) = store(256);
-    println!("collecting store: {pending} yields");
+    let (none, plain) = store(0, ticking);
+    let (short, short_bytes) = store(4, ticking);
+    let (long, long_bytes) = store(64, ticking);
+    let (stopped_yields, stopped_bytes) = store(1_000, stopped);
+    println!("collecting store: {short} yields at 4 ticks, {long} at 64, {stopped_yields} with a stopped clock");
     assert_eq!(none, 0);
-    assert_eq!(yielded, plain);
-    assert!(pending > 100, "{pending}");
+    assert_eq!(
+        (&short_bytes, &long_bytes, &stopped_bytes),
+        (&plain, &plain, &plain)
+    );
+    // One clock read per 16 read calls: 4 ticks is about every 64 calls, 64 ticks about 1,024.
+    assert!(short > 8 * long && long > 10, "{short} {long}");
+    // 51,424 read calls, a yield at the latest 4,096 reads after the last await (a write or
+    // erase call also counts as one): measured 10.
+    let most = 51_424 / u32::from(nvs_map::CACHE_YIELD_MAX_READS);
+    assert!(
+        (most - 3..=most).contains(&stopped_yields),
+        "{stopped_yields}"
+    );
 }
 
 #[cfg(feature = "probe")]
@@ -301,7 +332,7 @@ fn count_probe(point: nvs_map::Probe) {
 fn the_probe_sees_every_read_call_and_yield_of_a_store() {
     let (image, key, value) = before_collection();
     let mut map = map_on(image, nvs_map::always);
-    map.set_cache_yield_every(256);
+    map.set_cache_yield(64, ticking);
     map.set_cache_probe(count_probe);
     PROBED.with(|p| p.set([0; 4]));
     let before = map.flash().stats();

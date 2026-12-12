@@ -187,7 +187,7 @@ async fn open(
         }
     };
     map.set_cache_admit(cache_admit);
-    map.set_cache_yield_every(CACHE_YIELD_READS);
+    map.set_cache_yield(CACHE_YIELD_BUDGET_US, cache_clock_us);
     #[cfg(feature = "test-hooks")]
     map.set_cache_probe(crate::hooks::cache_probe);
     if !sound {
@@ -221,11 +221,20 @@ const _: () =
     assert!(CACHE_HTTP_HEADROOM >= 2 * (crate::http::HTTP_BUFFER + api::render::STATE_BUF));
 const CACHE_HOT_BYTES: usize = nvs_map::CACHE_HOT_LINES * nvs_map::CACHE_LINE;
 
-/// Map read calls between two yields of the `config` task (design D7): a collecting store makes
-/// about 60,000, nearly all answered from the cache in a few microseconds each, so the core-0
-/// executor runs its other tasks (HTTP, Wi-Fi, the watchdog feed) every millisecond or so instead
-/// of waiting for the whole collection.
-const CACHE_YIELD_READS: u16 = 256;
+/// How long the map runs between two yields of the `config` task (design D7): a collecting store
+/// makes about 69,000 read calls, so the core-0 executor runs its other tasks (HTTP, Wi-Fi, the
+/// watchdog feed) at least every 10 ms or so instead of waiting for the whole collection. By time,
+/// not by read count: on silicon a yield lets the waiting HTTP requests run, a few ms each, so a
+/// yield every 256 reads (269 per collecting store) cost 975 ms of a 2.1 s store at L3 under
+/// HTTP polling. 10 ms keeps the lag far under the 100 ms core-0 lag bound of the L2 tests and
+/// under the 47 ms the sector erase holds core 0 anyway.
+const CACHE_YIELD_BUDGET_US: u32 = 10_000;
+
+/// The map's yield clock (nvs-map `CacheClock`), in µs, wrapping.
+fn cache_clock_us() -> u32 {
+    // Truncated on purpose: the map only takes differences of less than a second.
+    embassy_time::Instant::now().as_micros() as u32
+}
 
 /// The read cache's heap admission (nvs-map `CacheAdmit`): the cache holds heap only during a map
 /// call, and frees it before the call returns. Reads the allocator directly, so `heap::min_free`
