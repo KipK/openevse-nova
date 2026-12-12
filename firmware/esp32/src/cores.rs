@@ -14,7 +14,7 @@
 //!   is the same (`run_control`).
 //!
 //! The cross-core statics (`shared`) work unchanged with one core: they are critical-section or
-//! atomic based. `ParkedFlash` parks nothing (`is_running(AppCpu)` is false) and still waits for
+//! atomic based. `ParkedFlash` holds nothing (`is_running(AppCpu)` is false) and still waits for
 //! a completed control turn before each write or erase.
 
 use core::cell::RefCell;

@@ -51,10 +51,12 @@ pub fn log_raw(dir: &str, bytes: &[u8]) {
 /// interrupt-driven `read_async`.
 ///
 /// Every RX FIFO read runs inside the global critical section: `read_buffered` directly, and each
-/// poll of `read_async` (only a poll reads the FIFO; nothing is held between polls). Core 1 is
-/// parked only while core 0 holds that critical section, so it is never parked inside a FIFO
-/// read, which would hang every APB access of both CPUs (ESP32 errata CPU-3.21; esp-hal's
-/// interrupt mask does not stop an RTC_CNTL stall). See `flash.rs`, design D7.
+/// poll of `read_async` (only a poll reads the FIFO; nothing is held between polls). A FIFO read
+/// stopped midway hangs every APB access of both CPUs (ESP32 errata CPU-3.21), and esp-hal's
+/// interrupt mask does not stop an RTC_CNTL stall. Core 1 is no longer stalled while it runs
+/// (`flash.rs`, `hold.rs`, design D7) except by the `rtc` bench diagnostic of test images, which
+/// stalls it only inside core 0's critical section; this keeps that diagnostic free of the
+/// FIFO case.
 async fn read_chunk(
     rx: &mut UartRx<'static, Async>,
     buf: &mut [u8],

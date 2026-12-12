@@ -25,6 +25,7 @@ mod events;
 mod console;
 mod flash;
 mod heap;
+mod hold;
 #[cfg(feature = "test-hooks")]
 mod hooks;
 mod http;
@@ -205,10 +206,11 @@ async fn main(spawner: Spawner) -> ! {
         layout,
         esp_hal::efuse::chip_revision()
     );
-    let (rapi_uart1, cpu_ctrl, intr1) = (
+    let (rapi_uart1, cpu_ctrl, intr1, hold_intr) = (
         peripherals.UART1,
         peripherals.CPU_CTRL,
         peripherals.FROM_CPU_INTR1,
+        peripherals.FROM_CPU_INTR2,
     );
     #[cfg(all(feature = "esp32", not(feature = "emu-console-uart0")))]
     let (rapi_tx_pin, rapi_rx_pin) = (peripherals.GPIO1, peripherals.GPIO3);
@@ -234,6 +236,8 @@ async fn main(spawner: Spawner) -> ! {
                 Box::leak(Box::write(Box::new_uninit(), Stack::new()));
             stack::paint_core1((&raw mut *core1_stack).cast::<u8>(), CORE1_STACK_BYTES);
             esp_rtos::start_second_core(cpu_ctrl, intr1, core1_stack, move || {
+                // Bound on core 1, before anything can ask for a flash hold (design D7).
+                hold::arm(hold_intr);
                 run_control(rapi_uart(), charger)
             });
         }

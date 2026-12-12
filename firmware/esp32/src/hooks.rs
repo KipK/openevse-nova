@@ -16,6 +16,7 @@
 //! | `POST /debug/deadline {"mode":"fixed"\|"moving"\|"off"}` | inject a link deadline into the control turn: `fixed` is one the tick never consumes (the `stuck` branch), `moving` one that follows the clock (the zero-wait cap) |
 //! | `POST /debug/flash-churn {"period_ms":0\|20..=60000}` | the `config` task erases the last sector of the `spiffs` partition every period (the unused FS partition; through the one flash owner; the sector comes from `nvs_map::find_scratch_sector`, which refuses a malformed or overlapping entry) |
 //! | `POST /debug/config-delay {"ms":0..=120000}` | the `config` task waits that long before it observes each new snapshot (design D5 restart tests; above 60 s it wedges the task past the cap on a restart held by a factory reset), and the `otadata` mark waits that long between its erase and its write (task 10.1) |
+//! | `POST /debug/flash-hold {"mode":"ipc"\|"rtc"\|"unheld"}` | how core 1 is kept off the flash (`flash.rs` module doc, bench diagnostics): `ipc` the built-in hold (default), `rtc` the first design's RTC stall (reproduces the 2026-12-12 hang), `unheld` reads with core 1 running |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
 //! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), counters, WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
 //! | `GET /debug/log` | the console ring of `m1-debug-console` task 4.1 (not built yet: 501) |
@@ -88,6 +89,12 @@ static FLASH_OPS_WITHOUT_TURN: AtomicU32 = AtomicU32::new(0);
 static FLASH_TURN_WAIT_WORST_US: AtomicU32 = AtomicU32::new(0);
 static FLASH_READS: AtomicU32 = AtomicU32::new(0);
 static FLASH_READ_WORST_US: AtomicU32 = AtomicU32::new(0);
+/// Flash calls made with core 1 held, those that needed more than one request, the refused ones,
+/// and the longest time core 1 took to answer a request (`flash::exclusive`, design D7).
+static FLASH_HOLDS: AtomicU32 = AtomicU32::new(0);
+static FLASH_HOLDS_RETRIED: AtomicU32 = AtomicU32::new(0);
+static FLASH_HOLD_TIMEOUTS: AtomicU32 = AtomicU32::new(0);
+static FLASH_HOLD_ANSWER_WORST_US: AtomicU32 = AtomicU32::new(0);
 /// Turns on which the `stuck` detector held a link deadline out of the wait.
 pub static STUCK_TURNS: AtomicU32 = AtomicU32::new(0);
 /// Times a run of zero-wait turns reached `ZERO_WAIT_CAP` and the turn waited 1 ms instead.
@@ -270,6 +277,21 @@ pub fn note_flash_op(took: Duration, read: bool) {
         FLASH_READS.fetch_add(1, Relaxed);
         FLASH_READ_WORST_US.fetch_max(us, Relaxed);
     }
+}
+
+/// One flash call made with core 1 held: how long core 1 took to answer, and how many requests
+/// before it went unanswered.
+pub fn note_hold(answered: Duration, retries: u32) {
+    FLASH_HOLDS.fetch_add(1, Relaxed);
+    if retries > 0 {
+        FLASH_HOLDS_RETRIED.fetch_add(1, Relaxed);
+    }
+    FLASH_HOLD_ANSWER_WORST_US.fetch_max(clamp_u32(answered.as_micros()), Relaxed);
+}
+
+/// A flash call refused because core 1 was not held in time.
+pub fn note_hold_timeout() {
+    FLASH_HOLD_TIMEOUTS.fetch_add(1, Relaxed);
 }
 
 /// The core-1 turn wait before one write or erase call (`turned`: the counter moved).
@@ -525,6 +547,7 @@ pub fn serve(
         | b"/debug/deadline"
         | b"/debug/flash-churn"
         | b"/debug/config-delay"
+        | b"/debug/flash-hold"
         | b"/debug/stats-reset" => true,
         b"/debug/stats" | b"/debug/log" | b"/debug/rng" | b"/debug/noise" => false,
         _ => return Err(ApiError::NotFound),
@@ -605,6 +628,20 @@ pub fn serve(
             info!("hooks: config snapshot delay {} ms", ms);
             json(200, buf, |o| write!(o, "{{\"config_delay_ms\":{ms}}}"))
         }
+        b"/debug/flash-hold" => {
+            let mode = if contains(body, b"\"ipc\"") {
+                crate::flash::HOLD_IPC
+            } else if contains(body, b"\"rtc\"") {
+                crate::flash::HOLD_RTC
+            } else if contains(body, b"\"unheld\"") {
+                crate::flash::HOLD_READS_UNHELD
+            } else {
+                return Err(ApiError::InvalidBody);
+            };
+            crate::flash::set_hold_mode(mode);
+            warn!("hooks: flash hold mode {}", mode);
+            json(200, buf, |o| write!(o, "{{\"hold_mode\":{mode}}}"))
+        }
         b"/debug/stats-reset" => {
             reset_figures();
             info!("hooks: worst-case figures reset");
@@ -631,6 +668,9 @@ fn reset_figures() {
         &FLASH_OPS_WITHOUT_TURN,
         &FLASH_TURN_WAIT_WORST_US,
         &FLASH_READ_WORST_US,
+        &FLASH_HOLDS_RETRIED,
+        &FLASH_HOLD_TIMEOUTS,
+        &FLASH_HOLD_ANSWER_WORST_US,
         &STUCK_TURNS,
         &ZERO_WAIT_CAPS,
         &COMMANDS_WOKEN,
@@ -681,7 +721,9 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
         o,
         "}},\"heap\":{{\"free\":{free},\"min_free\":{},\"used\":{}}},\
          \"flash\":{{\"worst_op_us\":{},\"churn_erases\":{},\"churn_errors\":{},\"ops\":{},\
-         \"ops_without_turn\":{},\"turn_wait_worst_us\":{},\"reads\":{},\"read_worst_us\":{}}},\
+         \"ops_without_turn\":{},\"turn_wait_worst_us\":{},\"reads\":{},\"read_worst_us\":{},\
+         \"hold_mode\":{},\"holds\":{},\"holds_retried\":{},\"hold_timeouts\":{},\
+         \"hold_answer_worst_us\":{}}},\
          \"ws\":{{\"clients\":{ws_clients}}},\
          \"hooks\":{{\"stall_pending_ms\":{},\"hang\":{},\"config_delay_ms\":{},\"config_observations\":{},\"churn_period_ms\":{}}}}}",
         crate::heap::min_free(),
@@ -694,6 +736,11 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
         FLASH_TURN_WAIT_WORST_US.load(Relaxed),
         FLASH_READS.load(Relaxed),
         FLASH_READ_WORST_US.load(Relaxed),
+        crate::flash::hold_mode(),
+        FLASH_HOLDS.load(Relaxed),
+        FLASH_HOLDS_RETRIED.load(Relaxed),
+        FLASH_HOLD_TIMEOUTS.load(Relaxed),
+        FLASH_HOLD_ANSWER_WORST_US.load(Relaxed),
         STALL_MS.load(Relaxed),
         HANG.load(Relaxed),
         CONFIG_DELAY_MS.load(Relaxed),
