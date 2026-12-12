@@ -11,7 +11,7 @@ use std::task::{Context, Poll, Waker};
 use config::{encode, validate_system, Record, RecordKey, SystemInput, BUILD_FLOOR_UNIX_S};
 use evse_core::charger::{Mode, TemporarySetting, UserSettings, TEMPORARY_MAX_S};
 use nova_nvs::{build_image, Spec, SystemSpec};
-use nvs_map::{FlashStats, RamFlash, RecordMap};
+use nvs_map::{CacheAdmit, FlashStats, RamFlash, RecordMap, CACHE_HOT_LINES, CACHE_LINE};
 
 /// The `nvs` partition of `partitions/min_spiffs.csv` and `openevse_16mb.csv`.
 const SIZE: u32 = 0x5000;
@@ -143,7 +143,12 @@ struct Run {
 }
 
 fn user_stores(largest: bool, pattern: Pattern, writes: u32) -> Run {
+    user_stores_with(largest, pattern, writes, nvs_map::always)
+}
+
+fn user_stores_with(largest: bool, pattern: Pattern, writes: u32, admit: CacheAdmit) -> Run {
     let mut map = RecordMap::new(RamFlash::new(unit(largest)), 0..SIZE).expect("five sectors");
+    map.set_cache_admit(admit);
     block_on(map.load(|_, _| {})).expect("the unit loads");
     let mut run = Run::default();
     for i in 0..writes {
@@ -230,11 +235,35 @@ fn worst_store_operation_counts() {
     }
 }
 
+/// The worst user store of every pattern with only [`CACHE_HOT_LINES`] cache lines (the
+/// firmware's floor under heap pressure, design D14): a few hundred read calls, garbage
+/// collections included (`--nocapture` prints them).
+#[test]
+fn worst_store_reads_with_the_hot_lines_only() {
+    for largest in [false, true] {
+        for pattern in PATTERNS {
+            let run = user_stores_with(largest, pattern, 1_000, lines::<CACHE_HOT_LINES>);
+            println!(
+                "largest={largest} pattern={pattern:?}: with {CACHE_HOT_LINES} lines worst store {} reads, plain {}",
+                run.worst_reads, run.worst_plain_reads
+            );
+            assert!(run.collections > 0);
+            assert!(run.worst_reads <= 300, "{}", run.worst_reads);
+        }
+    }
+}
+
 /// Sector erases and read calls of one installer store of `ma` on a loaded copy of `image`.
 fn installer_store(image: &[u8], ma: u32) -> (u32, u32) {
+    installer_store_with(image, ma, nvs_map::always)
+}
+
+/// [`installer_store`] with the map's read cache admitted by `admit`.
+fn installer_store_with(image: &[u8], ma: u32, admit: CacheAdmit) -> (u32, u32) {
     let installer = config::validate_installer_max(ma).expect("a valid maximum");
     let bytes = encode(&Record::Installer(installer)).expect("encodes");
     let mut map = RecordMap::new(RamFlash::new(image.to_vec()), 0..SIZE).expect("five sectors");
+    map.set_cache_admit(admit);
     block_on(map.load(|_, _| {})).expect("the unit loads");
     let before = map.flash().stats();
     block_on(map.store(RecordKey::Installer, &bytes)).expect("the store succeeds");
@@ -251,7 +280,57 @@ fn installer_store(image: &[u8], ma: u32) -> (u32, u32) {
 /// reads of one 512-byte line; pinned just above.
 #[test]
 fn an_aged_image_makes_the_next_installer_store_collect() {
-    let spec = |aged| Spec {
+    let fresh = build_image(&aged_spec(None), SIZE).expect("a valid spec");
+    let aged = build_image(&aged_spec(Some(20_000)), SIZE).expect("a valid spec");
+    assert_eq!(
+        nova_nvs::load_records(&aged),
+        nova_nvs::load_records(&fresh)
+    );
+    assert_eq!(installer_store(&fresh, 20_000).0, 0);
+    let (erases, reads) = installer_store(&aged, 20_000);
+    println!("collecting installer store: {erases} erase, {reads} reads");
+    assert_eq!(erases, 1);
+    assert!(reads <= 56, "{reads}");
+}
+
+/// At most `N` cache lines (the table of slots always admitted).
+fn lines<const N: usize>(held: usize, more: usize) -> bool {
+    more != CACHE_LINE || held + more <= N * CACHE_LINE
+}
+
+/// Design D7/D14 (safety review of task 9.4): the read calls of the collecting installer store
+/// of the aged image when the heap admits only so many cache lines, the case of a store made
+/// while the UI holds heap. Each new line is a 512 B read and the least recently used line is
+/// reused: below the working set of a collection (17 or 18 lines) the lines thrash, with fewer
+/// calls than no cache but more bytes; from [`CACHE_HOT_LINES`] (24, admitted by the firmware
+/// down to its HTTP heap floor) a few hundred. Bounds pinned just above the measured figures
+/// (`--nocapture` prints them).
+#[test]
+fn reads_of_a_collecting_store_by_cache_line_budget() {
+    let aged = build_image(&aged_spec(Some(20_000)), SIZE).expect("a valid spec");
+    let budgets: [(usize, CacheAdmit, u32); 11] = [
+        (0, lines::<0>, 70_000),
+        (1, lines::<1>, 4_000),
+        (4, lines::<4>, 3_300),
+        (8, lines::<8>, 3_100),
+        (16, lines::<16>, 2_100),
+        (18, lines::<18>, 270),
+        (20, lines::<20>, 250),
+        (CACHE_HOT_LINES, lines::<CACHE_HOT_LINES>, 240),
+        (32, lines::<32>, 200),
+        (39, lines::<39>, 110),
+        (40, lines::<40>, 56),
+    ];
+    for (n, admit, bound) in budgets {
+        let (erases, reads) = installer_store_with(&aged, 20_000, admit);
+        println!("{n} lines: {reads} reads");
+        assert_eq!(erases, 1);
+        assert!(reads <= bound, "{n} lines: {reads} reads");
+    }
+}
+
+fn aged_spec(aged: Option<u32>) -> Spec {
+    Spec {
         system: Some({
             let mut s = SystemSpec::new("myssid", "mypassword");
             s.hostname = "nova-l2".into();
@@ -264,16 +343,5 @@ fn an_aged_image_makes_the_next_installer_store_collect() {
         pin_salt: Some([7; 16]),
         aged_for_installer_ma: aged,
         ..Spec::default()
-    };
-    let fresh = build_image(&spec(None), SIZE).expect("a valid spec");
-    let aged = build_image(&spec(Some(20_000)), SIZE).expect("a valid spec");
-    assert_eq!(
-        nova_nvs::load_records(&aged),
-        nova_nvs::load_records(&fresh)
-    );
-    assert_eq!(installer_store(&fresh, 20_000).0, 0);
-    let (erases, reads) = installer_store(&aged, 20_000);
-    println!("collecting installer store: {erases} erase, {reads} reads");
-    assert_eq!(erases, 1);
-    assert!(reads <= 56, "{reads}");
+    }
 }

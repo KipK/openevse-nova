@@ -27,7 +27,10 @@ mod partition;
 mod ram;
 
 pub use boot::{BootContent, BootScan};
-pub use cache::{always, CacheAdmit, LINE as CACHE_LINE, MAX_LINES as CACHE_MAX_LINES};
+pub use cache::{
+    always, CacheAdmit, HOT_LINES as CACHE_HOT_LINES, LINE as CACHE_LINE,
+    MAX_LINES as CACHE_MAX_LINES,
+};
 pub use map::{map_code, MapError, OutsideFlash, OutsideFlashError, RecordMap, DATA_BUFFER_LEN};
 pub use otadata::{
     active_entry, confirmed, parse_entry, seq_crc, ImageState, OtaEntry, OtaLayout, OtaLayoutError,

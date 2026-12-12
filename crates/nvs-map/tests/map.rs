@@ -4,6 +4,7 @@
 //!
 //! Damage is made the way sequential-storage 8.0.2 lays out a page: a marker word at each end
 //! (written = at least 4 zero bits), so "half erased" = start marker erased, end marker set.
+use core::cell::Cell;
 use core::future::Future;
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};
@@ -13,8 +14,8 @@ use config::{
     PinRecord, PinStatus, Record, RecordKey, RecordStatus, NVS_SECTOR_SIZE,
 };
 use nvs_map::{
-    map_code, BootContent, BootScan, FlashStats, MapError, RamFlash, RecordMap, DATA_BUFFER_LEN,
-    FLASH_WORD,
+    map_code, BootContent, BootScan, CacheAdmit, FlashStats, MapError, RamFlash, RecordMap,
+    CACHE_LINE, DATA_BUFFER_LEN, FLASH_WORD,
 };
 use proptest::prelude::*;
 use sequential_storage::cache::Cache;
@@ -38,7 +39,38 @@ fn block_on<F: Future>(f: F) -> F::Output {
 
 fn map_on(bytes: Vec<u8>) -> Map {
     let len = u32::try_from(bytes.len()).unwrap();
-    RecordMap::new(RamFlash::new(bytes), 0..len).unwrap()
+    let mut map = RecordMap::new(RamFlash::new(bytes), 0..len).unwrap();
+    map.set_cache_admit(ADMIT.get());
+    map
+}
+
+thread_local! {
+    /// The read cache's admission for the maps of this test thread (default: the whole map).
+    static ADMIT: Cell<CacheAdmit> = Cell::new(nvs_map::always);
+}
+
+fn no_cache(_held: usize, _more: usize) -> bool {
+    false
+}
+
+fn cache_lines<const N: usize>(held: usize, more: usize) -> bool {
+    more != CACHE_LINE || held + more <= N * CACHE_LINE
+}
+
+/// Runs `test` with no read cache, one line (every new line evicts), a partial cache and the
+/// whole map (design D7, safety review of task 9.4: the outcome must not depend on the heap).
+fn with_every_cache(test: impl Fn(&str)) {
+    let admits: [(&str, CacheAdmit); 4] = [
+        ("no cache", no_cache),
+        ("1 line", cache_lines::<1>),
+        ("12 lines", cache_lines::<12>),
+        ("whole map", nvs_map::always),
+    ];
+    for (name, admit) in admits {
+        ADMIT.set(admit);
+        test(name);
+    }
+    ADMIT.set(nvs_map::always);
 }
 
 fn blank() -> Map {
@@ -432,9 +464,13 @@ fn two_damaged_items_at_the_tail_latch_before_any_write() {
 }
 
 /// Every acknowledged store is read back: a flash that reports success without keeping the
-/// bytes gives `ReadBack`, not latched, and the old record still reads.
+/// bytes gives `ReadBack`, not latched, and the old record still reads; with every read cache.
 #[test]
 fn a_store_the_flash_did_not_keep_is_reported_and_not_latched() {
+    with_every_cache(|_| a_store_the_flash_did_not_keep());
+}
+
+fn a_store_the_flash_did_not_keep() {
     let mut map = commissioned();
     map.flash().drop_writes = true;
     assert_eq!(
@@ -458,6 +494,10 @@ fn a_store_the_flash_did_not_keep_is_reported_and_not_latched() {
 
 #[test]
 fn a_flash_error_is_reported_and_not_latched() {
+    with_every_cache(|_| a_flash_error());
+}
+
+fn a_flash_error() {
     let mut map = commissioned();
     map.flash().fail_writes = true;
     assert!(matches!(
@@ -793,9 +833,13 @@ fn calls(map: &mut Map) -> u32 {
 /// changed) when core 1 is not held in time. Each read, write and erase of a collecting store
 /// refused in turn: the map never latches, the other records (the migrated installer one above
 /// all) read as before and the stored key old or new, the next store on the same instance
-/// succeeds, and a reboot reads it.
+/// succeeds, and a reboot reads it. With every read cache: a refused line fill is a refused read.
 #[test]
 fn a_refused_call_in_a_collecting_store_never_latches_or_loses_a_record() {
+    with_every_cache(a_refused_call_in_a_collecting_store);
+}
+
+fn a_refused_call_in_a_collecting_store(cache: &str) {
     let (image, key, value, before) = before_gc();
     let old = before.iter().find(|e| e.0 == key).map(|e| e.1.clone());
     let (total, kinds) = {
@@ -813,9 +857,10 @@ fn a_refused_call_in_a_collecting_store_never_latches_or_loses_a_record() {
         )
     };
     assert!(kinds.0 > 0 && kinds.1 > 0 && kinds.2 > 0, "{kinds:?}");
+    println!("{cache}: {total} calls (reads, writes, erases {kinds:?}), each refused in turn");
     let mut failed = 0;
     for n in 0..total {
-        let what = format!("refused call {n}/{total}");
+        let what = format!("{cache}: refused call {n}/{total}");
         let mut map = map_on(image.clone());
         let base = calls(&mut map);
         map.flash().fail_call = Some(base + n);

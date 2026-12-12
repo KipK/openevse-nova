@@ -198,11 +198,15 @@ async fn open(
     Some(map)
 }
 
-/// Free heap the map's read cache leaves (design D7): the HTTP floor plus 16 KiB, so a store never
-/// pushes the HTTP buffers or the radio's allocations under their floor. At rest (≈ 105 KB free on
-/// the classic chip) the cache gets the whole 20 KiB map; under load it gets fewer lines, down to
-/// none (each read then goes to the flash, as before).
-const CACHE_HEAP_RESERVE: usize = crate::http::HEAP_FLOOR_BYTES + 16 * 1024;
+/// Free heap the map's read cache leaves (design D7, D14). Its first `CACHE_HOT_LINES` lines
+/// (12 KiB) and its slot table, what a collecting store needs to read each page about once, are
+/// admitted down to the HTTP floor, which also protects the radio's allocations: under the UI's
+/// heaviest load seen (task 7.3) they still fit, and HTTP sheds load for the few hundred ms of the
+/// store. The other 16 lines, which take a collecting store from about 230 reads to 49, leave
+/// 16 KiB more. Below that each read goes to the flash, as before.
+const CACHE_HOT_RESERVE: usize = crate::http::HEAP_FLOOR_BYTES;
+const CACHE_MORE_RESERVE: usize = crate::http::HEAP_FLOOR_BYTES + 16 * 1024;
+const CACHE_HOT_BYTES: usize = nvs_map::CACHE_HOT_LINES * nvs_map::CACHE_LINE;
 
 /// Map read calls between two yields of the `config` task (design D7): a collecting store makes
 /// about 60,000, nearly all answered from the cache in a few microseconds each, so the core-0
@@ -211,9 +215,21 @@ const CACHE_HEAP_RESERVE: usize = crate::http::HEAP_FLOOR_BYTES + 16 * 1024;
 const CACHE_YIELD_READS: u16 = 256;
 
 /// The read cache's heap admission (nvs-map `CacheAdmit`): the cache holds heap only during a map
-/// call, and frees it before the call returns.
-fn cache_admit(_held: usize, more: usize) -> bool {
-    crate::heap::free().saturating_sub(more) >= CACHE_HEAP_RESERVE
+/// call, and frees it before the call returns. Reads the allocator directly, so `heap::min_free`
+/// stays the low-water mark of everything else (test images record the free heap the cache saw,
+/// `/debug/stats` `flash.cache_heap_free_worst`).
+fn cache_admit(held: usize, more: usize) -> bool {
+    let free = esp_alloc::HEAP.free();
+    #[cfg(feature = "test-hooks")]
+    if !crate::hooks::cache_admit(free, held, more) {
+        return false;
+    }
+    let reserve = if held + more <= CACHE_HOT_BYTES {
+        CACHE_HOT_RESERVE
+    } else {
+        CACHE_MORE_RESERVE
+    };
+    free.saturating_sub(more) >= reserve
 }
 
 /// A word-aligned 4 KiB buffer on the heap for the boot reads, freed once they are done (no

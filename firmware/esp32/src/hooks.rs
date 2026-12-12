@@ -16,6 +16,7 @@
 //! | `POST /debug/deadline {"mode":"fixed"\|"moving"\|"off"}` | inject a link deadline into the control turn: `fixed` is one the tick never consumes (the `stuck` branch), `moving` one that follows the clock (the zero-wait cap) |
 //! | `POST /debug/flash-churn {"period_ms":0\|20..=60000}` | the `config` task erases the last sector of the `spiffs` partition every period (the unused FS partition; through the one flash owner; the sector comes from `nvs_map::find_scratch_sector`, which refuses a malformed or overlapping entry) |
 //! | `POST /debug/config-delay {"ms":0..=120000}` | the `config` task waits that long before it observes each new snapshot (design D5 restart tests; above 60 s it wedges the task past the cap on a restart held by a factory reset), and the `otadata` mark waits that long between its erase and its write (task 10.1) |
+//! | `POST /debug/cache-lines {"lines":0..=255}` | the record map's read cache gets at most that many 512 B lines per map call (design D7; 255, the default, is no cap): a store under heap pressure, for the Off latency tests |
 //! | `POST /debug/flash-hold {"mode":"ipc"\|"rtc"\|"unheld"}` | how core 1 is kept off the flash (`flash.rs` module doc, bench diagnostics): `ipc` the built-in hold (default), `rtc` the first design's RTC stall (reproduces the 2026-12-12 hang), `unheld` reads with core 1 running |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
 //! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), the longest core-0 executor lag (`core0_lag_worst_us`, a 10 ms probe tick), counters, WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
@@ -89,6 +90,10 @@ static FLASH_OPS_WITHOUT_TURN: AtomicU32 = AtomicU32::new(0);
 static FLASH_TURN_WAIT_WORST_US: AtomicU32 = AtomicU32::new(0);
 static FLASH_READS: AtomicU32 = AtomicU32::new(0);
 static FLASH_READ_WORST_US: AtomicU32 = AtomicU32::new(0);
+/// Most read cache lines per map call (`/debug/cache-lines`; `u8::MAX`: no cap).
+static CACHE_LINES_CAP: AtomicU8 = AtomicU8::new(u8::MAX);
+/// Lowest free heap the read cache saw when it asked for heap (`u32::MAX`: never asked).
+static CACHE_HEAP_FREE_WORST: AtomicU32 = AtomicU32::new(u32::MAX);
 /// Longest delay of a due core-0 timer (`heap::heap_task`'s 10 ms tick): how long the core-0
 /// executor ran one task without yielding.
 static CORE0_LAG_WORST_US: AtomicU32 = AtomicU32::new(0);
@@ -282,6 +287,16 @@ pub fn note_flash_op(took: Duration, read: bool) {
         FLASH_READS.fetch_add(1, Relaxed);
         FLASH_READ_WORST_US.fetch_max(us, Relaxed);
     }
+}
+
+/// The read cache asks for `more` bytes holding `held` of lines, `free` bytes free: records the
+/// free heap and refuses a line past the `/debug/cache-lines` cap (`storage::cache_admit`).
+pub fn cache_admit(free: usize, held: usize, more: usize) -> bool {
+    CACHE_HEAP_FREE_WORST.fetch_min(u32::try_from(free).unwrap_or(u32::MAX), Relaxed);
+    let cap = usize::from(CACHE_LINES_CAP.load(Relaxed));
+    more != nvs_map::CACHE_LINE
+        || cap == usize::from(u8::MAX)
+        || held + more <= cap * nvs_map::CACHE_LINE
 }
 
 /// How late the core-0 probe tick ran (`heap::heap_task`).
@@ -560,6 +575,7 @@ pub fn serve(
         | b"/debug/flash-churn"
         | b"/debug/config-delay"
         | b"/debug/flash-hold"
+        | b"/debug/cache-lines"
         | b"/debug/stats-reset" => true,
         b"/debug/stats" | b"/debug/log" | b"/debug/rng" | b"/debug/noise" => false,
         _ => return Err(ApiError::NotFound),
@@ -654,6 +670,13 @@ pub fn serve(
             warn!("hooks: flash hold mode {}", mode);
             json(200, buf, |o| write!(o, "{{\"hold_mode\":{mode}}}"))
         }
+        b"/debug/cache-lines" => {
+            let lines = required(body, "lines", 0, u32::from(u8::MAX))?;
+            let lines = u8::try_from(lines).unwrap_or(u8::MAX);
+            CACHE_LINES_CAP.store(lines, Relaxed);
+            warn!("hooks: read cache capped at {} lines", lines);
+            json(200, buf, |o| write!(o, "{{\"lines\":{lines}}}"))
+        }
         b"/debug/stats-reset" => {
             reset_figures();
             info!("hooks: worst-case figures reset");
@@ -691,6 +714,7 @@ fn reset_figures() {
     ] {
         figure.store(0, Relaxed);
     }
+    CACHE_HEAP_FREE_WORST.store(u32::MAX, Relaxed);
     for hist in [&SUBMIT_TO_ANSWER, &APPLY_TO_WAKE, &SIGNAL_TO_WAKE] {
         hist.reset();
     }
@@ -736,7 +760,7 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
          \"flash\":{{\"worst_op_us\":{},\"churn_erases\":{},\"churn_errors\":{},\"ops\":{},\
          \"ops_without_turn\":{},\"turn_wait_worst_us\":{},\"reads\":{},\"read_worst_us\":{},\
          \"hold_mode\":{},\"holds\":{},\"holds_retried\":{},\"hold_timeouts\":{},\
-         \"hold_answer_worst_us\":{},\"hold_answer_sum_us\":{},\"core0_lag_worst_us\":{}}},\
+         \"hold_answer_worst_us\":{},\"hold_answer_sum_us\":{},\"core0_lag_worst_us\":{},\"cache_heap_free_worst\":{},\"cache_lines_cap\":{}}},\
          \"ws\":{{\"clients\":{ws_clients}}},\
          \"hooks\":{{\"stall_pending_ms\":{},\"hang\":{},\"config_delay_ms\":{},\"config_observations\":{},\"churn_period_ms\":{}}}}}",
         crate::heap::min_free(),
@@ -756,6 +780,8 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
         FLASH_HOLD_ANSWER_WORST_US.load(Relaxed),
         FLASH_HOLD_ANSWER_SUM_US.load(Relaxed),
         CORE0_LAG_WORST_US.load(Relaxed),
+        CACHE_HEAP_FREE_WORST.load(Relaxed),
+        CACHE_LINES_CAP.load(Relaxed),
         STALL_MS.load(Relaxed),
         HANG.load(Relaxed),
         CONFIG_DELAY_MS.load(Relaxed),

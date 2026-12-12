@@ -23,9 +23,10 @@
 //!   each taken only when the owner's [`CacheAdmit`] allows it and the allocator gives it
 //!   (`try_reserve_exact`: a refusal never reaches the allocation error handler). Direct-mapped
 //!   (one slot per line address modulo [`MAX_LINES`], so a lookup is one comparison): a slot
-//!   without a buffer of its own takes another slot's when no new one is admitted; with none at
-//!   all the read goes to the flash as before. A slot whose fill failed is left empty and the
-//!   error is the read's.
+//!   without a buffer of its own takes the least recently used slot's when no new one is
+//!   admitted; with none at all the read goes to the flash as before. The first refusal (owner
+//!   or allocator) latches until the end of the call: no more heap is asked for meanwhile. A
+//!   slot whose fill failed is left empty and the error is the read's.
 //! - **Yields** (optional, [`Cached::set_yield_every`]): every that many reads the read future
 //!   returns `Pending` once (waking itself), so the executor that runs the map runs its other
 //!   tasks during a collection; the reads answered from lines never wait otherwise. Off by
@@ -48,6 +49,14 @@ pub const LINE: usize = 512;
 /// tables, whose 40 lines then each have a slot of their own.
 pub const MAX_LINES: usize = 40;
 
+/// Lines a collecting store needs so that each page it scans is read about once (the firmware
+/// admits them down to its HTTP heap floor, design D14). Measured on the aged map of the L2 and
+/// bench images (`tools/nova-nvs/tests/wear.rs`): the lookups of a collection touch the first
+/// and last line of all five pages (the page markers, 10 lines), the newest closed page (8), the
+/// source and the target lines; at 16 lines the least recently used line is always about to be
+/// needed again (2,072 reads), at 18 the reads fall to 262. 24 keeps 6 lines of margin.
+pub const HOT_LINES: usize = 24;
+
 /// Whether the cache, holding `held` bytes of lines, may take `more` bytes of heap now: one
 /// [`LINE`], or before the first line its table of slots (`held` 0). The firmware keeps its
 /// free-heap floor; the host default always says yes.
@@ -58,9 +67,11 @@ pub fn always(_held: usize, _more: usize) -> bool {
     true
 }
 
-/// One direct-mapped slot: the line it holds, if any, and its buffer (empty: none yet).
+/// One direct-mapped slot: the line it holds, if any, its last use (the cache's clock then)
+/// and its buffer (empty: none).
 struct Slot {
     at: Option<u32>,
+    used: u32,
     data: Vec<u8>,
 }
 
@@ -80,6 +91,28 @@ pub(crate) struct Cached<F> {
     /// Yield every this many reads (0: never), and the reads since the last yield.
     yield_every: u16,
     since_yield: u16,
+    /// Counts lookups, for the least recently used buffer.
+    clock: u32,
+    /// The owner or the allocator refused heap in this call: no more is asked until `clear`.
+    refused: bool,
+}
+
+impl<F> Cached<F> {
+    /// A new line buffer, if the call has not been refused yet, the owner admits it and the
+    /// allocator gives it; a refusal latches until `clear`.
+    fn new_buffer(&mut self) -> Option<Vec<u8>> {
+        if self.refused {
+            return None;
+        }
+        let held = self.slots.iter().filter(|s| !s.data.is_empty()).count() * LINE;
+        let mut data = Vec::new();
+        if (self.admit)(held, LINE) && data.try_reserve_exact(LINE).is_ok() {
+            data.resize(LINE, 0xFF);
+            return Some(data);
+        }
+        self.refused = true;
+        None
+    }
 }
 
 impl<F: NorFlash> Cached<F> {
@@ -94,6 +127,8 @@ impl<F: NorFlash> Cached<F> {
             admit: always,
             yield_every: 0,
             since_yield: 0,
+            clock: 0,
+            refused: false,
         }
     }
 
@@ -108,6 +143,7 @@ impl<F: NorFlash> Cached<F> {
     /// Free every line (the start and end of each map call, module doc).
     pub(crate) fn clear(&mut self) {
         self.slots = Vec::new();
+        (self.clock, self.refused) = (0, false);
     }
 
     /// Empty every slot whose line overlaps `from..to`.
@@ -129,9 +165,12 @@ impl<F: NorFlash> Cached<F> {
         if self.slots.is_empty() && !self.make_slots() {
             return Source::Flash;
         }
-        let Some(slot) = self.slots.get(i) else {
+        self.clock = self.clock.wrapping_add(1);
+        let now = self.clock;
+        let Some(slot) = self.slots.get_mut(i) else {
             return Source::Flash;
         };
+        slot.used = now;
         if slot.at == Some(start) {
             return Source::Line(i);
         }
@@ -147,30 +186,39 @@ impl<F: NorFlash> Cached<F> {
     /// The table of empty slots, if admitted and allocated.
     fn make_slots(&mut self) -> bool {
         let table = MAX_LINES * core::mem::size_of::<Slot>();
-        if !(self.admit)(0, table) || self.slots.try_reserve_exact(MAX_LINES).is_err() {
+        if self.refused
+            || !(self.admit)(0, table)
+            || self.slots.try_reserve_exact(MAX_LINES).is_err()
+        {
+            self.refused = true;
             return false;
         }
         self.slots.resize_with(MAX_LINES, || Slot {
             at: None,
+            used: 0,
             data: Vec::new(),
         });
         true
     }
 
-    /// A buffer for slot `i`: a new one if admitted and allocated, else another slot's (that
-    /// slot is emptied).
+    /// A buffer for slot `i`: a new one if admitted and allocated (asked until the first
+    /// refusal of the call), else the least recently used slot's (that slot is emptied).
     fn give_buffer(&mut self, i: usize) -> bool {
-        let held = self.slots.iter().filter(|s| !s.data.is_empty()).count() * LINE;
-        let mut data = Vec::new();
-        if (self.admit)(held, LINE) && data.try_reserve_exact(LINE).is_ok() {
-            data.resize(LINE, 0xFF);
-        } else {
-            let Some(donor) = self.slots.iter_mut().find(|s| !s.data.is_empty()) else {
-                return false;
-            };
-            donor.at = None;
-            data = core::mem::take(&mut donor.data);
-        }
+        let data = match self.new_buffer() {
+            Some(data) => data,
+            None => {
+                let donor = self
+                    .slots
+                    .iter_mut()
+                    .filter(|s| !s.data.is_empty())
+                    .min_by_key(|s| s.used);
+                let Some(donor) = donor else {
+                    return false;
+                };
+                donor.at = None;
+                core::mem::take(&mut donor.data)
+            }
+        };
         match self.slots.get_mut(i) {
             Some(slot) => {
                 slot.data = data;
@@ -222,26 +270,25 @@ impl<F: NorFlash> ReadNorFlash for Cached<F> {
             let at = offset.saturating_add(done as u32);
             let (start, skip) = (at - at % LINE as u32, at as usize % LINE);
             let len = rest.len().min(LINE - skip);
-            let piece = rest.get_mut(..len).unwrap_or_default();
             // One await below, whatever the source: a fill reads the whole line, then the
-            // next turn of the loop copies from it; without a line the piece is read directly
-            // (lines start on read-size boundaries, so it is whole read units). Only `done` and
-            // the filled slot's index live across it.
+            // next turn of the loop copies from it; without any line the rest is read directly
+            // in one call, as without the cache (it starts on a read-size boundary). Only
+            // `done` and the filled slot's index live across it.
             let (from, into, filled) = match self.find(start) {
                 Source::Line(i) => {
-                    if let Some(src) = self.slots.get(i).and_then(|l| l.data.get(skip..skip + len))
-                    {
+                    let src = self.slots.get(i).and_then(|l| l.data.get(skip..skip + len));
+                    if let (Some(src), Some(piece)) = (src, rest.get_mut(..len)) {
                         piece.copy_from_slice(src);
                         done += len;
                         continue;
                     }
-                    (at, piece, None)
+                    (at, rest, None)
                 }
                 Source::Fill(i) => match self.slots.get_mut(i) {
                     Some(slot) => (start, slot.data.as_mut_slice(), Some(i)),
-                    None => (at, piece, None),
+                    None => (at, rest, None),
                 },
-                Source::Flash => (at, piece, None),
+                Source::Flash => (at, rest, None),
             };
             done += into.len() * usize::from(filled.is_none());
             self.inner.read(from, into).await?;

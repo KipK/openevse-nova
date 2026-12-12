@@ -53,6 +53,8 @@ USER_STORED = re.compile(r"^\s*(\d+) +INFO +\S+: config: UserStored$", re.M)
 # Longest the core-0 executor may go without polling a due timer around a collecting store (`/debug/stats` `flash`
 # `core0_lag_worst_us`, a 10 ms probe tick in test images; design D7, task 9.4).
 CORE0_LAG_BOUND_MS = 100
+# The read cache lines the firmware admits down to its HTTP heap floor (nvs-map `CACHE_HOT_LINES`, design D14).
+HOT_LINES = 24
 # The mark's stretch (test images: `/debug/config-delay` between its erase and its write), and the console line of it.
 MARK_PAUSE_MS = 600
 MARK_WAITS = re.compile(rf"hooks: otadata erased, the mark waits {MARK_PAUSE_MS} ms before its write")
@@ -377,16 +379,22 @@ def test_scenario_back_to_back_writes(layout):
 
 # --- an Off behind another record's collecting store (m1-config D6, safety review of task 7.2) ------------------
 
-def test_off_behind_a_collecting_installer_store():
+@pytest.mark.parametrize("cache_lines", [None, HOT_LINES], ids=["whole-cache", "hot-lines-only"])
+def test_off_behind_a_collecting_installer_store(cache_lines):
     """m1-config D6 "Off stored within 1000 ms" with the Off queued behind another record's store that collects
     garbage: the unit's map is aged (`nova-nvs --aged-for-installer-ma`) so that the next installer store of 20 A
     erases a sector; an installer PUT starts that store and an Off is sent as soon as it begins. The Off cannot
     preempt the store in flight (the `config` task only orders it ahead of queued jobs), so it waits for the whole
     collection. The Off is sent only after the store began, so the time from the store's start to the Off's stored
-    record bounds its latency from above: asserted < 1000 ms."""
+    record bounds its latency from above: asserted < 1000 ms. Run with the whole read cache and with only the lines
+    the firmware admits down to its HTTP heap floor (`/debug/cache-lines`, design D7/D14: a store while the UI
+    holds heap)."""
     _needs("NOVA_L2_HTTP", "NOVA_L2_CONTROL")
-    with chain_unit(_image("dual"), _workdir("off-behind-gc"), nvs_args=("--aged-for-installer-ma", "20000")) as unit:
+    name = "off-behind-gc" if cache_lines is None else f"off-behind-gc-{cache_lines}-lines"
+    with chain_unit(_image("dual"), _workdir(name), nvs_args=("--aged-for-installer-ma", "20000")) as unit:
         port, log = unit["port"], unit["emu_log"]
+        if cache_lines is not None:
+            assert _call(port, "POST", "/debug/cache-lines", {"lines": cache_lines})[0] == 200
         assert _call(port, "POST", "/debug/stats-reset", {})[0] == 200
         start = len(log.read_text(errors="replace"))
         put: list[int] = []
@@ -400,7 +408,8 @@ def test_off_behind_a_collecting_installer_store():
         wait_until(lambda: USER_STORED.search(log.read_text(errors="replace")[start:]), timeout_s=30,
                    what="the Off stored", step_s=0.2)
         text = log.read_text(errors="replace")[start:]
-        lag_ms = _stats(port)["flash"]["core0_lag_worst_us"] // 1000
+        flash = _stats(port)["flash"]
+        lag_ms = flash["core0_lag_worst_us"] // 1000
     installer = [s for s in stores(text) if s["key"] == "Installer"]
     assert put and 200 <= put[0] < 300 and off == 200, (put, off)
     assert installer and installer[0]["ok"] and installer[0]["erases"] == 1, \
@@ -408,8 +417,9 @@ def test_off_behind_a_collecting_installer_store():
     stored_at = stored_after(text, installer[0]["t0"])
     assert stored_at is not None, "the Off was not stored"
     figures = {"installer_store": installer[0], "off_stored_ms_after_the_store_began": stored_at - installer[0]["t0"],
-               "off_seen_in_snapshot": off_latencies(text), "core0_lag_worst_ms": lag_ms}
-    _summary("off-behind-gc", figures)
+               "off_seen_in_snapshot": off_latencies(text), "core0_lag_worst_ms": lag_ms,
+               "cache_lines_cap": flash["cache_lines_cap"], "cache_heap_free_worst": flash["cache_heap_free_worst"]}
+    _summary(name, figures)
     assert figures["off_stored_ms_after_the_store_began"] < 1000, figures
     # Design D7 (task 9.4): the map's read cache keeps a collecting store from holding the core-0 executor for
     # seconds (3,287 ms store, 2.3 s HTTP stall at L3 before it).
