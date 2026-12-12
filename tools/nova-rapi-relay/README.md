@@ -59,6 +59,8 @@ everything else is forwarded as before. Bad checksums still get `$NK^21`. Contro
 | expiry | no pulse for more than `i` s: trigger = 2, and if the commanded current (last `$SC n` seen) is above `a`, `$SC <a> V` is sent to the simulator (its reply is swallowed); logged as `EVENT heartbeat expired`. Works during a `cut` |
 | `$SY 165` | acknowledge: trigger 2 -> 1 and `$SC <max> V` (max 32) to the simulator; logged as a WARNING, the Nova link must never send it. Wrong cookie: `$NK` |
 | `$SV <mV>` | `$OK`, remembered; the simulator's `$GG` voltage field is rewritten to it |
+| `$GC` reply | the simulator's fourth field (its last `$SC`, the relay's heartbeat fallback included) is replaced by the controller's configured maximum (32), which only `$SC n M` changes: Nova would otherwise read each decrease as a lower controller maximum |
+| `$GU` reply | the simulator's `$OK <Wh> <Ws>` (second field exactly 3600 times the first) is swapped to the controller's `$OK <Ws> <Wh>` order, so Nova's session energy is not 0 |
 | `$SB` | `$OK 0`, clears the boot lock; `$OK 1` (refused) if the last state seen from the simulator (`$GS`/`$AT`) is a fault state 0x04-0x11. While locked (after start and after `reboot`) the vflags of the simulator's `$GS` reply and of async `$AT` carry 0x4000, which is what makes a link send `$SB` |
 | `$FF <letter> <0\|1>` | `$OK`, updates the flags word (letters B D F G L O P R T V Z, E accepted without a flag); anything else `$NK`. `$GE` flags field (`%04x`) is replaced by this word (initial 0001) |
 

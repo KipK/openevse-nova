@@ -96,7 +96,7 @@ Agent routing: `esp-firmware-dev` for groups 1, 4, 5.1, 5.2 and 8.7 (1.7 include
 
 ## 8. L2 suite and CI
 
-- [ ] 8.1 Scenarios 1–7 of addendum §4 as pytest tests (design D15 table), including Nova reboot through `--control-tcp` with records surviving (record whether esp-emu keeps flash across a reset) and the 10 s / 90 s cuts; verify all pass on the test image [L2]
+- [x] 8.1 Scenarios 1–7 of addendum §4 as pytest tests (design D15 table), including Nova reboot through `--control-tcp` with records surviving (record whether esp-emu keeps flash across a reset) and the 10 s / 90 s cuts; verify all pass on the test image [L2] **Done [L2]**: `tests/l2/test_scenarios.py` (scenarios 2, 3, 4 no-false-stop, 5, 6 at 10 s and 90 s, 7) next to the existing `test_smoke_chain` (1, 4 resync); mapping in design D15 "As built"; records survive a Nova reset (esp-emu keeps flash across control-tcp `reset`)
 - [ ] 8.2 `tests/l2/api_guard.sh` per `m1-api-v1` 8.3 (foreign Origin, rebinding and trailing-dot Host, an extra host name stored then accepted after restart, look-alike media type, oversized body, 6 wrong PINs, foreign-Origin WS upgrade, 4th WS client); verify it exits 0, then tick `m1-api-v1` 8.3 [L2]
 - [ ] 8.3 `m1-api-v1` 8.4: pause/resume flood at 10 Hz for 5 min, `$FE` counted at the relay; verify ≤ 5 `$FE` and no resume within 60 s of a sleep, then tick 8.4 [L2]
 - [ ] 8.4 `m1-api-v1` 8.5: PUT 32000, stall, PUT 16000 from a second session, release; verify no `$SC 32 V` after the 16000 PUT was stored and that `GET /api/v1/installer/limits` and the applied current agree, then tick 8.5 [L2]

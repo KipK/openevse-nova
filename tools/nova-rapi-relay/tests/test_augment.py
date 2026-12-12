@@ -154,6 +154,20 @@ def test_sv():
     assert c.rewrite_gg(b"$OK 0 240000 1 0") == b"$OK 0 230000 1 0"
 
 
+def test_gu_simulator_order_is_swapped_to_the_controllers():
+    c = ControllerState(FakeClock())
+    assert c.rewrite_gu(b"$OK 19 68400") == b"$OK 68400 19"  # simulator: Wh then Ws
+    assert c.rewrite_gu(b"$OK 0 0") == b"$OK 0 0"
+    assert c.rewrite_gu(b"$OK 68400 5000") == b"$OK 68400 5000"  # a controller's own order is left alone
+    assert c.rewrite_gu(b"$NK") == b"$NK"
+
+
+def test_gc_reports_the_configured_maximum_not_the_last_sc():
+    c = ControllerState(FakeClock())
+    assert c.rewrite_gc(b"$OK 6 80 32 10") == b"$OK 6 80 32 32"
+    assert c.rewrite_gc(b"$NK") == b"$NK"
+
+
 def test_ff_flags_and_ge():
     c = ControllerState(FakeClock(), flags=0x0001)
     assert c.handle(b"$FF D 0") == (b"$OK", None)

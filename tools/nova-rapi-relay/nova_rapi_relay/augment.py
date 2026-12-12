@@ -35,7 +35,7 @@ FF_NO_FLAG = "E"  # command echo: accepted, no persistent flag bit
 AB_FW = b"8.2.3"  # firmware version announced by a simulated reboot (`$AB 00 <fw>`)
 INTERCEPTED = (b"$GY", b"$SY", b"$SV", b"$SB", b"$FF")
 VFLAG_BOOT_LOCK = 0x4000  # `$GS` / `$AT` vflags: locked at boot until `$SB`
-REWRITTEN = (b"$GG", b"$GE", b"$GS")
+REWRITTEN = (b"$GG", b"$GE", b"$GS", b"$GU", b"$GC")
 
 
 def _int(token: bytes) -> int | None:
@@ -206,6 +206,29 @@ class ControllerState:
         if self.voltage_mv is not None and parts[0] == b"$OK" and len(parts) >= 3:
             parts[2] = b"%d" % self.voltage_mv
             return b" ".join(parts)
+        return body
+
+    def rewrite_gc(self, body: bytes) -> bytes:
+        """`$OK <min> <hw max> <pilot> <max>`: the fourth field is the controller's configured maximum (EEPROM,
+        changed only by `$SC n M`, `rapi_proc.cpp` `$GC`). The simulator reports its last `$SC` instead (volatile
+        or not, and the relay's own heartbeat fallback), so Nova would read each decrease as a lower controller
+        maximum and never raise the current again. Report `max_amps` (32), the controller default."""
+        parts = body.split(b" ")
+        if len(parts) == 5 and parts[0] == b"$OK":
+            parts[4] = b"%d" % self.max_amps
+            return b" ".join(parts)
+        return body
+
+    def rewrite_gu(self, body: bytes) -> bytes:
+        """`$OK <Ws> <total Wh>` on a real controller (`rapi_proc.cpp` `$GU`); the simulator answers `$OK <Wh> <Ws>`
+        (its session energy, then the same in watt-seconds), so Nova's session energy would read 0 Wh. A reply whose
+        second field is exactly 3600 times its first is the simulator's: swap it to the controller's order (the
+        session's Wh stands in for the lifetime total, which the simulator does not have)."""
+        parts = body.split(b" ")
+        if len(parts) == 3 and parts[0] == b"$OK" and parts[1].isdigit() and parts[2].isdigit():
+            wh, ws = int(parts[1]), int(parts[2])
+            if wh > 0 and ws == wh * 3600:
+                return b"$OK %d %d" % (ws, wh)
         return body
 
     def _with_lock_vflag(self, field: bytes) -> bytes:

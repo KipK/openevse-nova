@@ -354,7 +354,7 @@ class Relay:
     def _rewrite(self, kind: bytes, line: bytes) -> bytes:
         body, _, chk = split_checksum(line)
         rewrite = {b"$GG": self.ctl.rewrite_gg, b"$GE": self.ctl.rewrite_ge, b"$GS": self.ctl.rewrite_gs,
-                   b"$AT": self.ctl.rewrite_at}[kind]
+                   b"$GU": self.ctl.rewrite_gu, b"$GC": self.ctl.rewrite_gc, b"$AT": self.ctl.rewrite_at}[kind]
         body = rewrite(body)
         return body if chk is None else with_checksum(body)
 
