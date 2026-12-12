@@ -76,6 +76,27 @@ pub struct Coverage {
     pub temporary_active: bool,
 }
 
+/// One of Nova's run frames (`$FS`, `$FE`) as sent. `sent_idx` (its index in `sent`) and
+/// `transitions_before` (the fake's transition count when it was sent) order it against
+/// the controller's transitions and Nova's readings, within one ms too.
+#[derive(Clone, Copy, Debug)]
+pub struct RunFrame {
+    pub sent_idx: usize,
+    pub transitions_before: usize,
+    pub fs: bool,
+    /// Lost on a cut line.
+    pub lost: bool,
+}
+
+/// An active state (0x01-0x03) carried back to Nova on a live line (`$GS` reply or `$AT`),
+/// ordered like [`RunFrame`]: the index in `sent` of the frame whose answer carried it and
+/// the fake's transition count after that exchange.
+#[derive(Clone, Copy, Debug)]
+pub struct ActiveRead {
+    pub sent_idx: usize,
+    pub transitions_after: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct Sent {
     pub at_ms: u64,
@@ -126,11 +147,10 @@ pub struct ChargerHarness {
     pub temporary: Option<TemporaryTruth>,
     /// Wall clock handed in to the current Nova run: (at_ms, unix_s).
     pub wall_clock: Option<(u64, u64)>,
-    /// Nova's run frames as sent: (at_ms, is `$FS`, lost on a cut line).
-    pub run_frames: Vec<(u64, bool, bool)>,
-    /// Ground truth: times at which the controller's answer carried an active state
-    /// (0x01-0x03) back to Nova on a live line (`$GS` reply or `$AT`).
-    pub active_reads: Vec<u64>,
+    /// Nova's run frames as sent.
+    pub run_frames: Vec<RunFrame>,
+    /// Ground truth: the controller's answers that carried an active state back to Nova.
+    pub active_reads: Vec<ActiveRead>,
     pub cov: Coverage,
 }
 
@@ -340,9 +360,14 @@ impl ChargerHarness {
         let frame = self.ch.poll_transmit(self.now)?;
         let (body, _) = parse_frame(frame.as_bytes());
         self.check_frame(&body);
+        let sent_idx = self.sent.len();
         if matches!(body.as_str(), "FS" | "FE") {
-            self.run_frames
-                .push((self.now, body == "FS", self.ctl.mute));
+            self.run_frames.push(RunFrame {
+                sent_idx,
+                transitions_before: self.ctl.transitions.len(),
+                fs: body == "FS",
+                lost: self.ctl.mute,
+            });
         }
         if matches!(body.as_str(), "FE" | "SB") {
             self.button_resumes_undoable = 0;
@@ -359,7 +384,10 @@ impl ChargerHarness {
         });
         let gs_active = is_gs && !chunks.is_empty() && matches!(self.ctl.state, 0x01..=0x03);
         if at_active || gs_active {
-            self.active_reads.push(self.now);
+            self.active_reads.push(ActiveRead {
+                sent_idx,
+                transitions_after: self.ctl.transitions.len(),
+            });
         }
         self.drain_events();
         Some(chunks)
@@ -575,27 +603,30 @@ impl ChargerHarness {
     /// stop. The relaxation ends once Nova has read an active state from the controller
     /// after that `$FS` (it provably did not sleep from it), or the controller rebooted.
     fn lost_pause_before(&self, idx: usize) -> bool {
-        let at_ms = self.ctl.transitions[idx].at_ms;
-        // Frames sent strictly before the transition (same-ms order against it is unknown).
-        // The latest `$FS` (spec: "the latest `$FS` of the current controller boot") must be
-        // lost, and no run frame sent after it may have reached the controller.
+        // Frames sent before the transition, in the order of events rather than of their ms:
+        // a `$FS` sent in the same ms as a later press is still the latest one before it
+        // (CI 48844887270). The latest `$FS` (spec: "the latest `$FS` of the current
+        // controller boot") must be lost, and no run frame sent after it may have reached
+        // the controller.
         let frames: Vec<_> = self
             .run_frames
             .iter()
-            .filter(|(t, _, _)| *t < at_ms)
+            .filter(|f| f.transitions_before <= idx)
             .collect();
-        // Order within the list is the order sent (several frames can share a ms).
-        let Some(last_fs) = frames.iter().rposition(|(_, fs, _)| *fs) else {
+        let Some(last_fs) = frames.iter().rposition(|f| f.fs) else {
             return false;
         };
-        if frames[last_fs..].iter().any(|(_, _, lost)| !*lost) {
+        if frames[last_fs..].iter().any(|f| !f.lost) {
             return false;
         }
-        let sent_ms = frames[last_fs].0;
-        let read_since = self.active_reads.iter().any(|&r| r > sent_ms && r <= at_ms);
-        let rebooted = self.ctl.transitions[..idx]
+        let fs = frames[last_fs];
+        let read_since = self
+            .active_reads
             .iter()
-            .any(|t| t.cause == Cause::Boot && t.at_ms > sent_ms);
+            .any(|r| r.sent_idx > fs.sent_idx && r.transitions_after <= idx);
+        let rebooted = self.ctl.transitions[fs.transitions_before..idx]
+            .iter()
+            .any(|t| t.cause == Cause::Boot);
         !read_since && !rebooted
     }
 

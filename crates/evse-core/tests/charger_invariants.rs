@@ -636,3 +636,36 @@ fn regression_reboot_after_boot_lock_release_from_pressed_0x00_starts_the_window
     let counts = RefCell::new(Counts::default());
     run_case(ctl, false, 0, ops, &counts).unwrap();
 }
+
+/// Regression (CI 48844887270, "FE at 65000 ends an external stop of 5000 without a
+/// resume"): on a cut line Nova's user-pause `$FS` is lost; the line comes back and, in the
+/// same ms, a press sleeps the charging controller. Its `$AT FE` reaches Nova with that
+/// `$FS` still pending, which reads the same as the `$FS` with its reply lost: the sleep is
+/// Nova's (spec "External stops are respected", design D5 "Attribution"), and Off → Normal
+/// may resume it once the minimum off time has run. The oracle ordered run frames against
+/// transitions by ms only, so a `$FS` sent in the press's ms did not count as before it.
+#[test]
+fn regression_press_right_after_a_lost_user_pause_is_attributed_to_nova() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = false;
+    let ops = vec![
+        Op::LostPauseThenLocalSleep {
+            cut_ms: 500,
+            read_ms: 4500,
+        },
+        Op::Press { long_press: false },
+        Op::Mute(true),
+        Op::Cmd(Command::Pause),
+        Op::Mute(false),
+        Op::Press { long_press: false },
+        Op::Advance(6853),
+        Op::Cmd(Command::SetMode(Mode::Off)),
+        Op::Advance(18_305),
+        Op::Cmd(Command::SetMode(Mode::Normal)),
+        Op::Advance(4842),
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_case(ctl, false, 0, ops, &counts).unwrap();
+}
