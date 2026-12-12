@@ -312,10 +312,12 @@ pub fn note_store(key: config::RecordKey, done: Option<bool>) {
         crate::flash::erases().nvs,
     );
     match done {
-        None => info!("config: store {key:?} begins: calls {calls} reads {reads} nvs erases {erases}"),
-        Some(ok) => info!(
-            "config: store {key:?} ok={ok}: calls {calls} reads {reads} nvs erases {erases}"
-        ),
+        None => {
+            info!("config: store {key:?} begins: calls {calls} reads {reads} nvs erases {erases}")
+        }
+        Some(ok) => {
+            info!("config: store {key:?} ok={ok}: calls {calls} reads {reads} nvs erases {erases}")
+        }
     }
 }
 

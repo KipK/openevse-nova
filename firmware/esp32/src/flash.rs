@@ -266,7 +266,9 @@ impl NorFlash for ParkedFlash {
             buf.copy_from_slice(piece);
             let (flash, data) = (&mut self.flash, &*buf);
             // Step 4: esp-storage parks core 1 inside this closure (module doc, bench hang).
-            res = timed(false, || critical_section::with(|_| flash.write_nor(at, data)));
+            res = timed(false, || {
+                critical_section::with(|_| flash.write_nor(at, data))
+            });
             if res.is_err() {
                 break;
             }
