@@ -32,7 +32,7 @@ from pathlib import Path
 import pytest
 
 from test_http import STATION, http_request, wait_until
-from test_reset import BANNER, CHARGE_WAIT_S, _log, _sim, _state, chain_unit
+from test_reset import BANNER, CHARGE_WAIT_S, _log, _login, _sim, _state, chain_unit
 from test_smoke_chain import _control
 from ws_client import WsClient
 
@@ -535,3 +535,65 @@ def test_scenario_nova_reboot_mid_charge(request):
         assert after >= before, f"the session energy went back: {before} -> {after}"
         print(f"reset: records survived (permanent {state['limits']['permanent_ma']} mA), energy {before} -> {after} Wh, "
               f"first frames {frames[:8]}")
+
+
+# ---- m1-api-v1 8.5 (change task 8.4): two installer PUTs while the charging core is stalled -----------------------
+
+INSTALLER_LIMITS = "/api/v1/installer/limits"
+_INSTALLER_STORED = re.compile(r"^\s*(\d+) INFO +\S+: config: InstallerStored \{[^}]*max_ma: (\d+),", re.M)
+
+
+def _put_limit(unit, auth: dict, max_ma: int) -> tuple[int, dict | None]:
+    status, _, doc = http_request(unit["port"], "PUT", INSTALLER_LIMITS, headers={**JSON, **auth},
+                                  body=json.dumps({"max_current_ma": max_ma}).encode(), timeout=20)
+    return status, doc
+
+
+def test_scenario_two_installer_puts_with_a_stalled_core():
+    """Spec `local-api` "Two PUTs with a stalled core" (m1-api-v1 8.5, change task 8.4). The unit starts at an
+    installer maximum and user limit of 32000 mA and charges at 32 A (`$SC 32 V` is on the wire every few seconds).
+    The control turn is stalled (`POST /debug/stall`, 7 s); an installer PUT of 28000 mA from one session and a PUT of
+    16000 mA from a second session are both stored and answered 504 `stored_apply_pending`; when the loop resumes the
+    charger applies 16000 mA: no `$SC 32 V` or `$SC 28 V` is written after the 16000 mA record was stored (the console
+    order of the `config` task's verdict and the frames), 28000 mA never reaches the controller, the state, `GET
+    installer/limits` and the simulator all say 16000 mA / 16 A and stay there. The older value could land after the
+    newer one only if the applier kept a stale value or the first turn after the stall sent the cached target before
+    applying the installer change: this test sees both."""
+    with chain_unit(_image(), _artifacts("installer-stall"), emu_timeout="600s", limit_ma=32_000) as unit:
+        port = unit["port"]
+        _wait_state(unit, lambda s: s["status"]["kind"] == "charging" and s["limits"]["permitted_ma"] == 32_000,
+                    "charging at 32000 mA", CHARGE_WAIT_S)
+        _wait_sim_capacity(unit, 32)
+        second = _login(port)
+        status, _, doc = http_request(port, "POST", "/debug/stall", headers=JSON, body=b'{"ms": 7000}')
+        assert status == 200, (status, doc)
+        time.sleep(0.5)  # the turn wakes on its pending signal and enters the stall at its step 9
+        first = _put_limit(unit, unit["auth"], 28_000)
+        assert (first[0], first[1]["error"]["code"]) == (504, "stored_apply_pending"), first
+        newer = _put_limit(unit, second, 16_000)
+        assert (newer[0], newer[1]["error"]["code"]) == (504, "stored_apply_pending"), newer
+        assert "control: stall over" not in _log(unit)[_log(unit).rfind("control: stalling"):], \
+            "the stall ended before both PUTs were answered: nothing tested"
+        wait_until(lambda: "control: stall over" in _log(unit), timeout_s=20, what="the stall to end", step_s=0.5)
+        stored = {int(m.group(2)): int(m.group(1)) for m in _INSTALLER_STORED.finditer(_log(unit))}
+        assert 16_000 in stored and 28_000 in stored, f"both PUTs should have been stored: {stored}"
+
+        state = _wait_state(unit, lambda s: s["limits"]["installer_max_ma"] == 16_000, "the state at 16000 mA", 15)
+        assert state["limits"]["permitted_ma"] == 16_000, state["limits"]
+        seen = set()
+        for _ in range(10):
+            seen.add(_state(port)["limits"]["installer_max_ma"])
+            time.sleep(0.5)
+        assert seen == {16_000}, f"the installer maximum moved after the newer value was applied: {seen}"
+        status, _, doc = http_request(port, "GET", INSTALLER_LIMITS, headers=second)
+        assert (status, doc["max_current_ma"]) == (200, 16_000), (status, doc)
+        _wait_sim_capacity(unit, 16)
+
+        frames = _tx_frames(_log(unit))
+        sc = [(ms, b) for ms, b in frames if b.startswith("SC ")]
+        assert any(b == "SC 32 V" and ms < stored[16_000] for ms, b in sc), "the unit never ran at 32 A before the PUTs"
+        stale = [(ms, b) for ms, b in sc if ms >= stored[16_000] and b in ("SC 32 V", "SC 28 V")]
+        assert not stale, f"an older maximum was written after the 16000 mA record was stored: {stale}"
+        assert not [b for _, b in sc if b == "SC 28 V"], "the superseded 28000 mA reached the controller"
+        assert sc[-1][1] == "SC 16 V", f"the last current frame is {sc[-1]}"
+        print(f"stored at {stored}, `$SC` frames after the 16000 mA record: {[b for ms, b in sc if ms >= stored[16_000]][:4]}")
