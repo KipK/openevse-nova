@@ -30,6 +30,11 @@
 //! Availability only.
 //! A write that fails after the erase is tried once more at once.
 //!
+//! Restart in that window (task 10.1, global safety review): [`OTADATA_REWRITE`] is set from just
+//! before the erase through the read-back, and `restart_task` does not reset while it is set (it
+//! checks it again after its log flush, with no `.await` before the reset; both tasks run on the
+//! core-0 executor). So a restart lands before the erase or after the read-back, never between.
+//!
 //! One attempt per boot, success or not: a failing flash must not turn into an erase loop.
 //! Reboot: everything here starts again from the stored state.
 
@@ -53,6 +58,26 @@ use crate::storage::Records;
 
 /// Set by every HTTP task just before its first `accept` (a TCP socket listens from that call).
 pub static HTTP_LISTENING: AtomicBool = AtomicBool::new(false);
+
+/// The selected `otadata` entry is being rewritten (from its erase through its read-back): the
+/// restart waits (module doc). Written only by [`Rewrite`].
+pub static OTADATA_REWRITE: AtomicBool = AtomicBool::new(false);
+
+/// Holds [`OTADATA_REWRITE`] for its lifetime, so every exit of the mark releases the restart.
+struct Rewrite;
+
+impl Rewrite {
+    fn begin() -> Self {
+        OTADATA_REWRITE.store(true, Ordering::Release);
+        Rewrite
+    }
+}
+
+impl Drop for Rewrite {
+    fn drop(&mut self) {
+        OTADATA_REWRITE.store(false, Ordering::Release);
+    }
+}
 
 const SAMPLE_PERIOD: Duration = Duration::from_secs(1);
 const SECTOR: u32 = nvs_map::FLASH_SECTOR as u32;
@@ -252,10 +277,13 @@ async fn try_mark(flash: &mut Flash<'_>) -> Result<Outcome, Outcome> {
     };
     // The one erase and the write: the sector holds the entry alone (as ESP-IDF writes it).
     let at = layout.entry_offset(sector);
+    let _rewrite = Rewrite::begin();
     flash
         .erase(at, at + SECTOR)
         .await
         .map_err(|e| Outcome::Failed("otadata erase", e))?;
+    #[cfg(feature = "test-hooks")]
+    crate::hooks::after_otadata_erase().await;
     let mut written = flash.write(at, &new).await;
     if written.is_err() {
         // The sector is blank until this succeeds: do not leave it.

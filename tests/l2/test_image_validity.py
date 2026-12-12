@@ -6,7 +6,9 @@ Each test copies the merged image of NOVA_L2_IMAGE, seeds `otadata` with the ent
 rollback-capable bootloader leaves (sequence 1 = `ota_0`, the slot the merged image runs from, state
 `PendingVerify`), puts an `nvs` image in, and boots it in esp-emu alone with `--save-state`: esp-emu writes
 the final flash back over the copy, so `otadata` is read back from the flash bytes (design D15). A second
-boot of the saved flash is the restart.
+boot of the saved flash is the restart. The restart during the mark (task 10.1) runs on the full chain of
+test_reset.py instead, which needs the API (NOVA_L2_HTTP and NOVA_L2_CONTROL too); its restart is esp-emu's own reset,
+so it is checked on the console of the restarted unit.
 
 What is NOT shown here: the behaviour under the upstream bootloaders (Arduino core 2 / IDF 4.4 on 4 MB
 units, IDF 5.x on 16 MB units), which only hardware shows (task 9.6, L3), and a power cut inside the
@@ -26,6 +28,8 @@ import pytest
 
 import nvs_support as nv
 from nvs_support import SECTOR, boot, copy_with_nvs, nova_nvs_image
+from test_http import wait_until
+from test_reset import BANNER, RESTART, _log, _post, _wait_reboot, chain_unit
 
 pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_CONFIG") != "1", reason="NOVA_L2_CONFIG not set")
 
@@ -255,3 +259,48 @@ def test_scenario_image_with_an_unreadable_record(image, chip, workdir):
     assert MARKED_ANY not in text
     off, size = _otadata(before)
     assert flash.read_bytes()[off:off + size] == before[off:off + size], "otadata written"
+
+
+MARK_PAUSE_MS = 3000  # the `config-delay` hook, between the erase and the write: above the 2000 ms restart bound
+ERASED = f"hooks: otadata erased, the mark waits {MARK_PAUSE_MS} ms before its write"
+
+
+@pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1" or os.environ.get("NOVA_L2_CONTROL") != "1",
+                    reason="NOVA_L2_HTTP and NOVA_L2_CONTROL not set")
+def test_scenario_restart_during_the_image_mark(image, chip, workdir):
+    """Task 10.1 (global safety review F1): a restart requested while the selected `otadata` entry is erased and
+    not yet written. The `config-delay` hook (3000 ms) holds the mark between its erase and its write, and the
+    restart is requested as soon as the console says so: it lands only after the entry was written and read back
+    (`marked valid` before the restart), and the restarted unit's bootloader finds that entry (it does not set up a
+    blank `otadata` again) and the image reads it as valid. Before the fix the restart, waiting only for the
+    observation, gave up at its 2000 ms bound inside the 3000 ms window and cut the mark."""
+    def pending(flash: Path) -> None:
+        seed_otadata(flash, STATE_PENDING)
+
+    with chain_unit(image, workdir / "restart-mid-mark", prepare=pending) as unit:
+        console_from = len(_log(unit))
+        assert "nova_esp32::validity" not in _log(unit), "the mark ran before the hook was set: nothing tested"
+        _post(unit, "/debug/config-delay", f'{{"ms": {MARK_PAUSE_MS}}}'.encode())
+        wait_until(lambda: ERASED in _log(unit)[console_from:], timeout_s=120, what="the mark's erase", step_s=0.02)
+        banners = _log(unit).count(BANNER)
+        assert _post(unit, RESTART, b"{}", auth=True, expect=202) == {}
+        _post(unit, "/debug/config-delay", b'{"ms": 0}')  # the observation after the mark is not delayed
+        _wait_reboot(unit, banners)
+        console = _log(unit)[console_from:]
+        erased = console.index(ERASED)
+        requested = console.index("restart: answer written or abandoned, restart requested", erased)
+        reboot = console.index(BANNER, erased)
+        assert requested < reboot, "the restart was requested after the reboot: nothing tested"
+        marked = MARKED.search(console, erased)
+        assert marked and requested < marked.start() < reboot, "the restart cut the mark"
+        assert "image: marking the running slot valid failed" not in console
+        settled = re.search(r"restart: configuration (not )?settled[^\n]*", console[marked.start():reboot])
+        print(f"restart after the mark: {settled and settled.group(0)}")
+
+        def restarted_reads_valid() -> str | None:
+            after = _log(unit)[console_from:][reboot:]
+            return after if "image: otadata state Valid, nothing to mark" in after else None
+
+        after = wait_until(restarted_reads_valid, timeout_s=120, what="the restarted unit's otadata read", step_s=1)
+        assert "Set actual ota_seq" not in after, "the bootloader found no valid otadata entry after the restart"
+        assert MARKED_ANY not in after, "marked again after the restart"

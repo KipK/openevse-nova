@@ -77,7 +77,7 @@ The firmware SHALL restart itself after a panic, after the charging core has mad
 - **THEN** the firmware restarts without a power cycle
 
 ### Requirement: Restart does not lose a stored Off
-A restart requested through the API or by a completed factory reset SHALL wait, at most 2000 ms, until the configuration layer has seen the charging core's state as of the request, no configuration store (garbage collection included) is in flight, and no user-settings write is due. It SHALL happen after the HTTP response has been written or its write timed out. A command answered before the request SHALL be visible to the configuration layer by then.
+A restart requested through the API or by a completed factory reset SHALL wait, at most 2000 ms after the request or after the holds below, until the configuration layer has seen the charging core's state as of the request, no configuration store (garbage collection included) is in flight, and no user-settings write is due. It SHALL happen after the HTTP response has been written or its write timed out. A command answered before the request SHALL be visible to the configuration layer by then.
 
 #### Scenario: Installer restart during a settings write
 - **WHEN** an installer requests a restart while a configuration record is being written
@@ -94,6 +94,17 @@ A restart requested through the API or by a completed factory reset SHALL wait, 
 #### Scenario: Restart after a completed factory reset
 - **WHEN** a factory reset completes its erase with flash writes succeeding
 - **THEN** the unit restarts once the configuration layer has seen the state as of the request, without waiting out the 2000 ms bound
+
+### Requirement: Restart does not cut a factory reset or the image mark
+Before the wait above, a restart SHALL wait while a factory reset that it must not cut is running (pausing the charger, or answered or erasing and neither complete nor stalled), for at most 60 s from the start of that hold, after which it restarts without waiting for the reset. It SHALL also wait while the running image's `otadata` entry is being rewritten, from its erase through its read-back.
+
+#### Scenario: Restart accepted mid-reset
+- **WHEN** an installer requests a restart after a factory reset was answered and before its erase completed
+- **THEN** the restart happens after the erase completed, and the unit comes back fresh
+
+#### Scenario: Restart during the image mark
+- **WHEN** an installer requests a restart while the running slot's `otadata` entry is between its erase and its write
+- **THEN** the restart happens after the entry was written and read back, and the next boot finds the slot marked valid
 
 ### Requirement: The running image is marked valid after a healthy start
 The firmware SHALL boot under the bootloader already on the unit and SHALL mark its own image valid once the charging core and the network tasks have made progress, the configuration has loaded with no unreadable record from a healthy or freshly formatted storage, no storage corruption has been found since, and the HTTP server listens, for 30 s. An image that never reaches that point SHALL NOT mark itself valid.

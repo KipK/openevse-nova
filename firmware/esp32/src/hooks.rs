@@ -15,7 +15,7 @@
 //! | `POST /debug/panic [{"on":"control"}]` | panic in the HTTP task (default) or on the control turn; `custom_halt` resets |
 //! | `POST /debug/deadline {"mode":"fixed"\|"moving"\|"off"}` | inject a link deadline into the control turn: `fixed` is one the tick never consumes (the `stuck` branch), `moving` one that follows the clock (the zero-wait cap) |
 //! | `POST /debug/flash-churn {"period_ms":0\|20..=60000}` | the `config` task erases the last sector of the `spiffs` partition every period (the unused FS partition; through the one flash owner; the sector comes from `nvs_map::find_scratch_sector`, which refuses a malformed or overlapping entry) |
-//! | `POST /debug/config-delay {"ms":0..=120000}` | the `config` task waits that long before it observes each new snapshot (design D5 restart tests; above 60 s it wedges the task past the cap on a restart held by a factory reset) |
+//! | `POST /debug/config-delay {"ms":0..=120000}` | the `config` task waits that long before it observes each new snapshot (design D5 restart tests; above 60 s it wedges the task past the cap on a restart held by a factory reset), and the `otadata` mark waits that long between its erase and its write (task 10.1) |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
 //! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), counters, WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
 //! | `GET /debug/log` | the console ring of `m1-debug-console` task 4.1 (not built yet: 501) |
@@ -329,6 +329,16 @@ pub async fn before_observation() {
         ms => Timer::after(Duration::from_millis(u64::from(ms))).await,
     }
     CONFIG_OBSERVATIONS.fetch_add(1, Relaxed);
+}
+
+/// The `otadata` mark, between its erase and its write: the `config-delay` time, so a restart can be
+/// requested while the entry is blank (task 10.1; the line is the L2 test's trigger).
+pub async fn after_otadata_erase() {
+    let ms = CONFIG_DELAY_MS.load(Relaxed);
+    if ms != 0 {
+        info!("hooks: otadata erased, the mark waits {ms} ms before its write");
+        Timer::after(Duration::from_millis(u64::from(ms))).await;
+    }
 }
 
 /// When the `config` task must wake to churn the flash, if a period is set.

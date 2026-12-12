@@ -26,6 +26,14 @@
 //! (safety review of 6.1/6.2): past it the reset is cut with a warning, which every prefix of the
 //! erase allows, and the 2000 ms bound is no longer pushed forward.
 //!
+//! Hold during the image mark (task 10.1, global safety review): while `validity` rewrites the
+//! selected `otadata` entry (`OTADATA_REWRITE`, from just before its erase through its read-back),
+//! the restart waits the same way, checked before the 2000 ms bound and again after the log flush.
+//! A reset between the erase and the write would leave the entry blank and the bootloader would
+//! boot by the other one. Without this hold the observation condition does not cover it: the mark
+//! can start in the very `config` turn that made the observation the restart waited for. Bounded
+//! by the mark's three flash operations (spacing, turn wait, operation: about 0.6 s), so no cap.
+//!
 //! Core 0 only. Cancellation: none, the reset ends everything. Reboot: the request is not kept.
 
 use core::sync::atomic::Ordering;
@@ -39,6 +47,7 @@ use log::{info, warn};
 
 use crate::config_task::{OP_IN_FLIGHT, with_config};
 use crate::shared::{CONFIG_OBSERVED_AT, CORE1_WAKE, PUBLISH_REQ, SLOTS};
+use crate::validity::OTADATA_REWRITE;
 
 /// Longest wait for the configuration to settle before the reset.
 pub const RESTART_WAIT_MS: u64 = 2000;
@@ -131,14 +140,19 @@ impl Waited {
     }
 }
 
-/// Waits until no factory reset holds the restart and the configuration settled, or the bound
-/// (from the end of the last hold) passed.
+/// Whether a factory reset or the image mark holds the restart now (module doc).
+fn held(hold: &mut Hold, now: u64) -> bool {
+    OTADATA_REWRITE.load(Ordering::Acquire) || hold.holds(now)
+}
+
+/// Waits until neither a factory reset nor the image mark holds the restart and the configuration
+/// settled, or the bound (from the end of the last hold) passed.
 async fn wait_for_settings(t_req: u64, hold: &mut Hold) {
     let mut give_up = t_req.saturating_add(RESTART_WAIT_MS);
     let mut waited = Waited::default();
     loop {
         let now = now_ms();
-        if hold.holds(now) {
+        if held(hold, now) {
             give_up = now.saturating_add(RESTART_WAIT_MS);
             Timer::after(POLL).await;
             continue;
@@ -174,12 +188,15 @@ pub async fn restart_task() -> ! {
     loop {
         wait_for_settings(t_req, &mut hold).await;
         Timer::after(LOG_FLUSH).await;
-        // A reset may have taken its latch or moved on to its erase during the flush. Nothing
-        // awaits between this check and the reset, and every latch move happens on this core.
-        if !hold.holds(now_ms()) {
+        // A reset may have taken its latch or moved on to its erase, or the mark begun its erase,
+        // during the flush. Nothing awaits between this check and the reset, and every latch move
+        // and the mark happen on this core's executor.
+        if !held(&mut hold, now_ms()) {
             break;
         }
-        info!("restart: a factory reset moved on during the log flush, waiting again");
+        info!(
+            "restart: a factory reset or the image mark moved on during the log flush, waiting again"
+        );
     }
     esp_hal::system::software_reset()
 }

@@ -72,12 +72,13 @@ def _sim(port: int, method: str, path: str) -> str:
 
 @contextlib.contextmanager
 def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s", nvs_args: tuple[str, ...] = (),
-               limit_ma: int = 16_000):
+               limit_ma: int = 16_000, prepare=None):
     """A commissioned, claimed, mode Normal unit on the full chain with a vehicle plugged in and asking for charge,
     and one installer session (`auth`). Also used by test_supervision.py (task 6.1), test_isolation.py (task 7.3) and
     test_flash_churn.py (task 7.2); the last two lengthen `emu_timeout`: esp-emu exits when it runs out.
     `nvs_args` are extra `nova-nvs provision` arguments (task 7.2); `limit_ma` is both the installer maximum and the
-    user limit of the unit (task 8.4 starts at 32000 mA)."""
+    user limit of the unit (task 8.4 starts at 32000 mA). `prepare` is called with the flash copy before the boot
+    (test_image_validity.py seeds `otadata` with it, task 10.1)."""
     # The chip first: on esp32 the chain cannot run at all, and the forced-single image is built for esp32s3 only,
     # so a strict esp32 run must skip here rather than fail on that missing image.
     chip = os.environ.get("NOVA_L2_CHIP") or ("esp32s3" if "esp32s3" in image.name else "esp32")
@@ -96,6 +97,8 @@ def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s", nvs_args: 
                                                    "--installer-max-ma", str(limit_ma), "--user-limit-ma", str(limit_ma),
                                                    *nvs_args])
     flash = copy_with_nvs(image, workdir, "commissioned", nvs)
+    if prepare is not None:
+        prepare(flash)
 
     sim_port, sim_http, uart_port, relay_ctl, emu_ctl, http_port = (_free_port() for _ in range(6))
     name = f"nova-l2-sim-{uuid.uuid4().hex[:8]}"
