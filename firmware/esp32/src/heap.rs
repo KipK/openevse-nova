@@ -175,6 +175,8 @@ pub async fn heap_task() {
         if ticks.is_multiple_of(10) {
             log("periodic");
             crate::stack::log();
+            #[cfg(feature = "test-hooks")]
+            crate::hooks::log_threads();
             info!("NET ap_clients={}", crate::wifi::ap_clients());
         }
     }

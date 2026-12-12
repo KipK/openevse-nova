@@ -517,8 +517,78 @@ static RUNNING: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 /// (µs of `esp_hal::time::Instant`, at least 1; 0: it runs, or it is blocked).
 static MAIN0_READY: AtomicBool = AtomicBool::new(true);
 static MAIN0_WAITS_SINCE: AtomicU32 = AtomicU32::new(0);
-/// The longest such wait since the reset (`/debug/stats` `flash.core0_wait_worst_us`).
+/// The longest such wait since the reset (`/debug/stats` `flash.core0_wait_worst_us`), when it
+/// ended (ms of uptime), and who ran during it: the thread with the longest single run (its
+/// index in `THREADS`, `u32::MAX` if none or unknown), that run, and the time all threads ran.
 static CORE0_WAIT_WORST_US: AtomicU32 = AtomicU32::new(0);
+static CORE0_WAIT_WORST_AT_MS: AtomicU32 = AtomicU32::new(0);
+static CORE0_WAIT_WORST_THREAD: AtomicU32 = AtomicU32::new(u32::MAX);
+static CORE0_WAIT_WORST_RUN_US: AtomicU32 = AtomicU32::new(0);
+static CORE0_WAIT_WORST_RAN_US: AtomicU32 = AtomicU32::new(0);
+/// The wait in progress: the thread core 0 runs since when, the longest run so far and its
+/// thread, and the time threads ran (the rest of the wait: interrupts, the scheduler, idle).
+static WAIT_RUN_SINCE: AtomicU32 = AtomicU32::new(0);
+static WAIT_LONGEST_US: AtomicU32 = AtomicU32::new(0);
+static WAIT_LONGEST_ID: AtomicU32 = AtomicU32::new(0);
+static WAIT_RAN_US: AtomicU32 = AtomicU32::new(0);
+/// Threads in the order esp-rtos created them (trace id, and ms of uptime at creation), so a
+/// thread of `/debug/stats` can be told by when it started (the boot log: esp-radio, Wi-Fi).
+const THREAD_SLOTS: usize = 12;
+static THREADS: [AtomicU32; THREAD_SLOTS] = [const { AtomicU32::new(0) }; THREAD_SLOTS];
+static THREADS_CREATED_MS: [AtomicU32; THREAD_SLOTS] = [const { AtomicU32::new(0) }; THREAD_SLOTS];
+static THREADS_SEEN: AtomicU32 = AtomicU32::new(0);
+
+/// The `/debug/stats` `core0_wait` object: the worst wait and the thread that ran longest in it
+/// (`thread`: its creation index, -1 if none; the table is logged, `log_threads`).
+fn write_core0_wait(o: &mut impl fmt::Write) -> fmt::Result {
+    let index = CORE0_WAIT_WORST_THREAD.load(Relaxed) as usize;
+    let (id, created_ms) = match (THREADS.get(index), THREADS_CREATED_MS.get(index)) {
+        (Some(id), Some(at)) => (i64::from(id.load(Relaxed)), i64::from(at.load(Relaxed))),
+        _ => (-1, -1),
+    };
+    write!(
+        o,
+        "{{\"us\":{},\"at_ms\":{},\"thread\":{},\"thread_id\":{id},\"thread_created_ms\":{created_ms},\"longest_run_us\":{},\"threads_ran_us\":{}}}",
+        CORE0_WAIT_WORST_US.load(Relaxed),
+        CORE0_WAIT_WORST_AT_MS.load(Relaxed),
+        if id < 0 { -1 } else { index as i64 },
+        CORE0_WAIT_WORST_RUN_US.load(Relaxed),
+        CORE0_WAIT_WORST_RAN_US.load(Relaxed),
+    )
+}
+
+/// Log the esp-rtos threads in creation order once more were created (`heap::heap_task`, every
+/// 10 s): index, trace id, ms of uptime at creation; the boot log around that time names them.
+pub fn log_threads() {
+    static LOGGED: AtomicU32 = AtomicU32::new(0);
+    let seen = THREADS_SEEN.load(Relaxed);
+    if LOGGED.swap(seen, Relaxed) == seen {
+        return;
+    }
+    for (i, (id, at)) in THREADS
+        .iter()
+        .zip(&THREADS_CREATED_MS)
+        .take(seen as usize)
+        .enumerate()
+    {
+        info!(
+            "rtos thread {i}: id {:#x} created at {} ms",
+            id.load(Relaxed),
+            at.load(Relaxed)
+        );
+    }
+    if seen as usize > THREAD_SLOTS {
+        info!("rtos threads: {seen} created, the first {THREAD_SLOTS} listed");
+    }
+}
+
+/// A wait of the core-0 executor's thread begins at `now`.
+fn wait_begins(now: u32) {
+    MAIN0_WAITS_SINCE.store(now, Relaxed);
+    for figure in [&WAIT_LONGEST_US, &WAIT_LONGEST_ID, &WAIT_RAN_US] {
+        figure.store(0, Relaxed);
+    }
+}
 
 fn trace_now_us() -> u32 {
     // Truncated like `now_us`: only differences of less than 71 minutes.
@@ -540,15 +610,31 @@ impl rtos_trace::RtosTrace for Trace {
         if let Some(running) = RUNNING.get(core) {
             running.store(id, Relaxed);
         }
-        if core != 0 || id != MAIN0.load(Relaxed) {
+        if core != 0 {
+            return;
+        }
+        let now = trace_now_us();
+        if id != MAIN0.load(Relaxed) {
+            WAIT_RUN_SINCE.store(now, Relaxed);
             return;
         }
         let since = MAIN0_WAITS_SINCE.swap(0, Relaxed);
         if since == 0 {
             return;
         }
-        let waited = trace_now_us().wrapping_sub(since);
-        CORE0_WAIT_WORST_US.fetch_max(waited, Relaxed);
+        let waited = now.wrapping_sub(since);
+        if waited > CORE0_WAIT_WORST_US.load(Relaxed) {
+            CORE0_WAIT_WORST_US.store(waited, Relaxed);
+            CORE0_WAIT_WORST_AT_MS.store(now / 1000, Relaxed);
+            let longest = WAIT_LONGEST_ID.load(Relaxed);
+            let index = THREADS.iter().position(|t| t.load(Relaxed) == longest);
+            let index = index
+                .filter(|_| longest != 0)
+                .map_or(u32::MAX, |i| i as u32);
+            CORE0_WAIT_WORST_THREAD.store(index, Relaxed);
+            CORE0_WAIT_WORST_RUN_US.store(WAIT_LONGEST_US.load(Relaxed), Relaxed);
+            CORE0_WAIT_WORST_RAN_US.store(WAIT_RAN_US.load(Relaxed), Relaxed);
+        }
         // The store cannot await while its thread is off the CPU: it resumes in the same stretch.
         if ST_IN_STRETCH.load(Relaxed) {
             let sum = if ST_IN_READ.load(Relaxed) {
@@ -563,8 +649,22 @@ impl rtos_trace::RtosTrace for Trace {
     fn task_exec_end() {
         let core = esp_hal::system::Cpu::current() as usize;
         let ended = RUNNING.get(core).map_or(0, |r| r.swap(0, Relaxed));
-        if core == 0 && ended != 0 && ended == MAIN0.load(Relaxed) && MAIN0_READY.load(Relaxed) {
-            MAIN0_WAITS_SINCE.store(trace_now_us(), Relaxed);
+        if core != 0 || ended == 0 {
+            return;
+        }
+        let now = trace_now_us();
+        if ended == MAIN0.load(Relaxed) {
+            if MAIN0_READY.load(Relaxed) {
+                wait_begins(now);
+            }
+        } else if MAIN0_WAITS_SINCE.load(Relaxed) != 0 {
+            // Another thread ran while the executor's thread waited.
+            let run = now.wrapping_sub(WAIT_RUN_SINCE.load(Relaxed));
+            WAIT_RAN_US.fetch_add(run, Relaxed);
+            if run > WAIT_LONGEST_US.load(Relaxed) {
+                WAIT_LONGEST_US.store(run, Relaxed);
+                WAIT_LONGEST_ID.store(ended, Relaxed);
+            }
         }
     }
 
@@ -573,7 +673,7 @@ impl rtos_trace::RtosTrace for Trace {
         if main != 0 && id == main {
             MAIN0_READY.store(true, Relaxed);
             if RUNNING[0].load(Relaxed) != id {
-                MAIN0_WAITS_SINCE.store(trace_now_us(), Relaxed);
+                wait_begins(trace_now_us());
             }
         }
     }
@@ -588,7 +688,13 @@ impl rtos_trace::RtosTrace for Trace {
 
     fn start() {}
     fn stop() {}
-    fn task_new(_: u32) {}
+    fn task_new(id: u32) {
+        let slot = THREADS_SEEN.fetch_add(1, Relaxed) as usize;
+        if let (Some(thread), Some(at)) = (THREADS.get(slot), THREADS_CREATED_MS.get(slot)) {
+            thread.store(id, Relaxed);
+            at.store(trace_now_us() / 1000, Relaxed);
+        }
+    }
     fn task_send_info(_: u32, _: rtos_trace::TaskInfo) {}
     fn task_new_stackless(_: u32, _: &'static str, _: u32) {}
     fn task_terminate(_: u32) {}
@@ -1059,6 +1165,10 @@ fn reset_figures() {
         &FLASH_HOLD_TIMEOUTS,
         &FLASH_HOLD_ANSWER_WORST_US,
         &CORE0_LAG_WORST_US,
+        &CORE0_WAIT_WORST_US,
+        &CORE0_WAIT_WORST_AT_MS,
+        &CORE0_WAIT_WORST_RUN_US,
+        &CORE0_WAIT_WORST_RAN_US,
         &STUCK_TURNS,
         &ZERO_WAIT_CAPS,
         &COMMANDS_WOKEN,
@@ -1067,6 +1177,7 @@ fn reset_figures() {
         figure.store(0, Relaxed);
     }
     CACHE_HEAP_FREE_WORST.store(u32::MAX, Relaxed);
+    CORE0_WAIT_WORST_THREAD.store(u32::MAX, Relaxed);
     STORE_WORST.lock(|worst| worst.set(StoreTiming::default()));
     for hist in [&SUBMIT_TO_ANSWER, &APPLY_TO_WAKE, &SIGNAL_TO_WAKE] {
         hist.reset();
@@ -1118,7 +1229,7 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
          \"store_worst\":{{\"total_us\":{},\"flash_op_us\":{},\"paced_wait_us\":{},\"yield_us\":{},\
          \"cache_read_us\":{},\"preempted_us\":{},\"other_us\":{},\"logical_reads\":{},\"flash_reads\":{},\"stretch_worst_us\":{}}}}},\
          \"ws\":{{\"clients\":{ws_clients}}},\
-         \"hooks\":{{\"stall_pending_ms\":{},\"hang\":{},\"config_delay_ms\":{},\"config_observations\":{},\"churn_period_ms\":{}}}}}",
+         \"hooks\":{{\"stall_pending_ms\":{},\"hang\":{},\"config_delay_ms\":{},\"config_observations\":{},\"churn_period_ms\":{}}}",
         crate::heap::min_free(),
         esp_alloc::HEAP.used(),
         FLASH_WORST_US.load(Relaxed),
@@ -1155,7 +1266,10 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
         CONFIG_DELAY_MS.load(Relaxed),
         CONFIG_OBSERVATIONS.load(Relaxed),
         CHURN_PERIOD_MS.load(Relaxed),
-    )
+    )?;
+    o.write_str(",\"core0_wait\":")?;
+    write_core0_wait(o)?;
+    o.write_str("}")
 }
 
 /// `bytes=N` from the query: the answer's length, its body generated as it is written.
