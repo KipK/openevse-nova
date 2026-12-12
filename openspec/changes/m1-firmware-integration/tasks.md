@@ -119,7 +119,7 @@ Agent routing: `esp-firmware-dev` for groups 1, 4, 5.1, 5.2 and 8.7 (1.7 include
 
 ## 10. Review and documentation
 
-- [ ] 10.1 Send the diff of groups 2–6 (flash owner and first-boot rule, control turn, reset and applier glue, watchdog, AP) and the `evse-core`/`config` additions to `safety-reviewer`; verify verdict OK, or FIX items resolved [review]
+- [x] 10.1 Send the diff of groups 2–6 (flash owner and first-boot rule, control turn, reset and applier glue, watchdog, AP) and the `evse-core`/`config` additions to `safety-reviewer`; verify verdict OK, or FIX items resolved [review] **Done 2026-12-12:** verdict FIX, items resolved: F1 (a restart could cut the `otadata` mark between its erase and its write) fixed by ab6e896 + 7a512e8 (the restart holds while `OTADATA_REWRITE` is set, logged; L2 `test_image_validity.py::test_scenario_restart_during_the_image_mark` fails without the hold, passes with it, esp32s3), re-check PASS WITH FIXES, fixes applied; D1–D5 doc drift fixed in the same commits. Found after the review, at L3 (task 9.4): settings stores hang core 0 intermittently on the classic ESP32, tracked under 9.4.
 - [ ] 10.2 Update `AGENTS.md` (commands: firmware build and size gate, `nova-nvs`, L2 suite), `tests/l2/README.md` and `firmware/esp32/README.md`; verify each documented command runs as written [L1]
 - [ ] 10.3 In the consumed changes, tick the tasks verified here (`m1-api-v1` 8.3–8.5, `m1-config` 6.4 and the L2 part of 6.1/6.2) with their level, and mark their "firmware integration" follow-up lines as covered by this change; verify `openspec validate --strict` passes for each [L1]
 
