@@ -261,7 +261,9 @@ def test_scenario_image_with_an_unreadable_record(image, chip, workdir):
     assert flash.read_bytes()[off:off + size] == before[off:off + size], "otadata written"
 
 
-MARK_PAUSE_MS = 3000  # the `config-delay` hook, between the erase and the write: above the 2000 ms restart bound
+# The `config-delay` hook, between the erase and the write: far above the 2000 ms restart bound, so a request that
+# arrives late in the window still finds the old code giving up inside it (safety review of 10.1).
+MARK_PAUSE_MS = 8000
 ERASED = f"hooks: otadata erased, the mark waits {MARK_PAUSE_MS} ms before its write"
 
 
@@ -269,11 +271,11 @@ ERASED = f"hooks: otadata erased, the mark waits {MARK_PAUSE_MS} ms before its w
                     reason="NOVA_L2_HTTP and NOVA_L2_CONTROL not set")
 def test_scenario_restart_during_the_image_mark(image, chip, workdir):
     """Task 10.1 (global safety review F1): a restart requested while the selected `otadata` entry is erased and
-    not yet written. The `config-delay` hook (3000 ms) holds the mark between its erase and its write, and the
-    restart is requested as soon as the console says so: it lands only after the entry was written and read back
-    (`marked valid` before the restart), and the restarted unit's bootloader finds that entry (it does not set up a
+    not yet written. The `config-delay` hook (8000 ms) holds the mark between its erase and its write, and the
+    restart is requested as soon as the console says so: it says it is held by the mark and lands only after the entry
+    was written and read back (`marked valid` before the restart), and the restarted unit's bootloader finds that entry (it does not set up a
     blank `otadata` again) and the image reads it as valid. Before the fix the restart, waiting only for the
-    observation, gave up at its 2000 ms bound inside the 3000 ms window and cut the mark."""
+    observation, gave up at its 2000 ms bound inside the window and cut the mark."""
     def pending(flash: Path) -> None:
         seed_otadata(flash, STATE_PENDING)
 
@@ -293,6 +295,8 @@ def test_scenario_restart_during_the_image_mark(image, chip, workdir):
         assert requested < reboot, "the restart was requested after the reboot: nothing tested"
         marked = MARKED.search(console, erased)
         assert marked and requested < marked.start() < reboot, "the restart cut the mark"
+        held = console.find("restart: held while the image mark rewrites otadata", requested)
+        assert 0 <= held < marked.start(), "the restart was not held by the mark"
         assert "image: marking the running slot valid failed" not in console
         settled = re.search(r"restart: configuration (not )?settled[^\n]*", console[marked.start():reboot])
         print(f"restart after the mark: {settled and settled.group(0)}")

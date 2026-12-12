@@ -32,7 +32,8 @@
 //! A reset between the erase and the write would leave the entry blank and the bootloader would
 //! boot by the other one. Without this hold the observation condition does not cover it: the mark
 //! can start in the very `config` turn that made the observation the restart waited for. Bounded
-//! by the mark's three flash operations (spacing, turn wait, operation: about 0.6 s), so no cap.
+//! by the mark's flash operations, so no cap: at most four (a failed write is retried), each bounded
+//! by the spacing, the core-1 turn wait and the operation itself.
 //!
 //! Core 0 only. Cancellation: none, the reset ends everything. Reboot: the request is not kept.
 
@@ -93,9 +94,23 @@ fn reset_holds() -> bool {
 struct Hold {
     since_ms: Option<u64>,
     expired: bool,
+    /// The image mark's hold was logged (once per restart).
+    mark_logged: bool,
 }
 
 impl Hold {
+    /// Whether the restart waits for the image mark now (module doc).
+    fn mark_holds(&mut self) -> bool {
+        if !OTADATA_REWRITE.load(Ordering::Acquire) {
+            return false;
+        }
+        if !self.mark_logged {
+            self.mark_logged = true;
+            info!("restart: held while the image mark rewrites otadata");
+        }
+        true
+    }
+
     /// Whether the restart still waits for a factory reset now.
     fn holds(&mut self, now: u64) -> bool {
         if self.expired || !reset_holds() {
@@ -142,7 +157,7 @@ impl Waited {
 
 /// Whether a factory reset or the image mark holds the restart now (module doc).
 fn held(hold: &mut Hold, now: u64) -> bool {
-    OTADATA_REWRITE.load(Ordering::Acquire) || hold.holds(now)
+    hold.mark_holds() || hold.holds(now)
 }
 
 /// Waits until neither a factory reset nor the image mark holds the restart and the configuration
