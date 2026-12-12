@@ -20,7 +20,7 @@
 //! | `POST /debug/heap-leave {"bytes":0\|16384..=262144}` | hold heap in 1 KiB pieces until at most that many bytes (plus one piece) are free, or release it all (`0`): a store and requests at low heap, for the Off latency tests (design D7, D14) |
 //! | `POST /debug/flash-hold {"mode":"ipc"\|"rtc"\|"unheld"}` | how core 1 is kept off the flash (`flash.rs` module doc, bench diagnostics): `ipc` the built-in hold (default), `rtc` the first design's RTC stall (reproduces the 2026-12-12 hang), `unheld` reads with core 1 running |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
-//! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), the longest core-0 executor lag (`core0_lag_worst_us`, a 10 ms probe tick), counters, WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
+//! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), the longest core-0 executor lag (`core0_lag_worst_us`, a 10 ms probe tick), the longest store since the reset split into flash calls, D7 pacing, yields, the cache's own read service and the rest, with its logical and flash reads and longest stretch without an await (`store_worst`, µs; every store's split is also logged), counters (`ops`, `reads`, `holds` and `hold_answer_sum_us` count since boot and are not reset: per-store figures are the differences of the `config: store` lines), WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
 //! | `GET /debug/log` | the console ring of `m1-debug-console` task 4.1 (not built yet: 501) |
 //! | `GET /debug/rng?bytes=1..=1024` | raw TRNG output (`application/octet-stream`), for m1-api-v1 8.2 |
 //! | `GET /debug/noise?bytes=1..=98304` | that many pseudo-random bytes, written like an asset body (`write_all` of slices, so the per-kilobyte write bound of `http_socket.rs` applies): the size of a real UI bundle without one in the image (task 5.10) |
@@ -29,7 +29,7 @@
 //! `Relaxed` (figures, not synchronisation); 32-bit because the chips have no 64-bit atomics, so a
 //! deadline injected as a time wraps after 49.7 days of uptime, which a test image never sees.
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::fmt::{self, Write as _};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
 
@@ -125,6 +125,167 @@ fn now_ms() -> u32 {
 
 fn clamp_u32(v: u64) -> u32 {
     u32::try_from(v).unwrap_or(u32::MAX)
+}
+
+// --- store timing (design D7, task 9.4 on silicon) ----------------------------------------------------
+
+/// Running sums of the store in flight, in µs of `Instant` (wrapping), reset when a store begins.
+/// Only the `config` task touches them (core 0, one store at a time), so plain loads and stores.
+static ST_START: AtomicU32 = AtomicU32::new(0);
+static ST_LOGICAL_READS: AtomicU32 = AtomicU32::new(0);
+static ST_FLASH_READS_AT_START: AtomicU32 = AtomicU32::new(0);
+static ST_READ_STARTED: AtomicU32 = AtomicU32::new(0);
+/// Inside the map's read calls (lines, flash reads and yields included).
+static ST_READ_US: AtomicU32 = AtomicU32::new(0);
+/// Inside flash calls (`note_flash_op`): all of them, and the reads.
+static ST_OP_US: AtomicU32 = AtomicU32::new(0);
+static ST_READ_OP_US: AtomicU32 = AtomicU32::new(0);
+static ST_YIELD_STARTED: AtomicU32 = AtomicU32::new(0);
+static ST_YIELD_US: AtomicU32 = AtomicU32::new(0);
+/// `ParkedFlash`'s D7 pacing awaits (spacing and core-1 turn).
+static ST_PACED_STARTED: AtomicU32 = AtomicU32::new(0);
+static ST_PACED_US: AtomicU32 = AtomicU32::new(0);
+/// The last return from an await of the store, and the longest stretch without one.
+static ST_RESUMED: AtomicU32 = AtomicU32::new(0);
+static ST_STRETCH_US: AtomicU32 = AtomicU32::new(0);
+
+/// One store's time, split (`/debug/stats` `flash.store_worst`, the longest since the last reset).
+#[derive(Clone, Copy, Default)]
+struct StoreTiming {
+    total_us: u32,
+    flash_op_us: u32,
+    paced_wait_us: u32,
+    yield_us: u32,
+    /// Read calls less their flash reads and yields: the cache's own service.
+    cache_read_us: u32,
+    /// The rest: `sequential-storage`'s own work, the `config` task's, and preemption.
+    other_us: u32,
+    logical_reads: u32,
+    flash_reads: u32,
+    stretch_worst_us: u32,
+}
+
+static STORE_WORST: Mutex<CS, Cell<StoreTiming>> = Mutex::new(Cell::new(StoreTiming {
+    total_us: 0,
+    flash_op_us: 0,
+    paced_wait_us: 0,
+    yield_us: 0,
+    cache_read_us: 0,
+    other_us: 0,
+    logical_reads: 0,
+    flash_reads: 0,
+    stretch_worst_us: 0,
+}));
+
+fn now_us() -> u32 {
+    // Truncated: every use is a wrapping difference over less than 71 minutes.
+    Instant::now().as_micros() as u32
+}
+
+fn add(sum: &AtomicU32, us: u32) {
+    sum.store(sum.load(Relaxed).wrapping_add(us), Relaxed);
+}
+
+/// An await of the store may pend at `now`: the stretch since the last resume ends.
+fn stretch_ends(now: u32) {
+    let stretch = now.wrapping_sub(ST_RESUMED.load(Relaxed));
+    ST_STRETCH_US.fetch_max(stretch, Relaxed);
+}
+
+/// The map's probe (`RecordMap::set_cache_probe`): every read call and yield of a store.
+pub fn cache_probe(point: nvs_map::Probe) {
+    let now = now_us();
+    match point {
+        nvs_map::Probe::ReadBegins => {
+            ST_READ_STARTED.store(now, Relaxed);
+            add(&ST_LOGICAL_READS, 1);
+        }
+        nvs_map::Probe::ReadEnds => {
+            add(&ST_READ_US, now.wrapping_sub(ST_READ_STARTED.load(Relaxed)));
+        }
+        nvs_map::Probe::YieldBegins => {
+            stretch_ends(now);
+            ST_YIELD_STARTED.store(now, Relaxed);
+        }
+        nvs_map::Probe::YieldEnds => {
+            add(
+                &ST_YIELD_US,
+                now.wrapping_sub(ST_YIELD_STARTED.load(Relaxed)),
+            );
+            ST_RESUMED.store(now, Relaxed);
+        }
+    }
+}
+
+/// `ParkedFlash` starts (`true`) or ends a D7 pacing await (spacing, core-1 turn).
+pub fn note_paced(begins: bool) {
+    let now = now_us();
+    if begins {
+        stretch_ends(now);
+        ST_PACED_STARTED.store(now, Relaxed);
+    } else {
+        add(
+            &ST_PACED_US,
+            now.wrapping_sub(ST_PACED_STARTED.load(Relaxed)),
+        );
+        ST_RESUMED.store(now, Relaxed);
+    }
+}
+
+fn store_timing_begins() {
+    let now = now_us();
+    for sum in [
+        &ST_LOGICAL_READS,
+        &ST_READ_US,
+        &ST_OP_US,
+        &ST_READ_OP_US,
+        &ST_YIELD_US,
+        &ST_PACED_US,
+        &ST_STRETCH_US,
+    ] {
+        sum.store(0, Relaxed);
+    }
+    ST_START.store(now, Relaxed);
+    ST_RESUMED.store(now, Relaxed);
+    ST_FLASH_READS_AT_START.store(FLASH_READS.load(Relaxed), Relaxed);
+}
+
+fn store_timing_ends() -> StoreTiming {
+    let now = now_us();
+    stretch_ends(now);
+    let total_us = now.wrapping_sub(ST_START.load(Relaxed));
+    let (op, yielded, paced) = (
+        ST_OP_US.load(Relaxed),
+        ST_YIELD_US.load(Relaxed),
+        ST_PACED_US.load(Relaxed),
+    );
+    let cache_read_us = ST_READ_US
+        .load(Relaxed)
+        .saturating_sub(ST_READ_OP_US.load(Relaxed))
+        .saturating_sub(yielded);
+    let timing = StoreTiming {
+        total_us,
+        flash_op_us: op,
+        paced_wait_us: paced,
+        yield_us: yielded,
+        cache_read_us,
+        other_us: total_us
+            .saturating_sub(op)
+            .saturating_sub(paced)
+            .saturating_sub(yielded)
+            .saturating_sub(cache_read_us),
+        logical_reads: ST_LOGICAL_READS.load(Relaxed),
+        flash_reads: FLASH_READS
+            .load(Relaxed)
+            .wrapping_sub(ST_FLASH_READS_AT_START.load(Relaxed)),
+        stretch_worst_us: ST_STRETCH_US.load(Relaxed),
+    };
+    STORE_WORST.lock(|worst| {
+        if timing.total_us >= worst.get().total_us {
+            worst.set(timing);
+        }
+    });
+    timing
 }
 
 // --- control side ------------------------------------------------------------------------------------
@@ -292,7 +453,9 @@ pub fn note_snapshot_age(now_ms: u64, read_at_ms: u64) {
 pub fn note_flash_op(took: Duration, read: bool) {
     let us = clamp_u32(took.as_micros());
     FLASH_WORST_US.fetch_max(us, Relaxed);
+    add(&ST_OP_US, us);
     if read {
+        add(&ST_READ_OP_US, us);
         FLASH_READS.fetch_add(1, Relaxed);
         FLASH_READ_WORST_US.fetch_max(us, Relaxed);
     }
@@ -371,10 +534,24 @@ pub fn note_store(key: config::RecordKey, done: Option<bool>) {
     );
     match done {
         None => {
+            store_timing_begins();
             info!("config: store {key:?} begins: calls {calls} reads {reads} nvs erases {erases}")
         }
         Some(ok) => {
-            info!("config: store {key:?} ok={ok}: calls {calls} reads {reads} nvs erases {erases}")
+            let t = store_timing_ends();
+            info!("config: store {key:?} ok={ok}: calls {calls} reads {reads} nvs erases {erases}");
+            info!(
+                "config: store {key:?} timing us: total {} flash ops {} paced {} yields {} cache reads {} other {}; logical reads {}, flash reads {}, longest stretch {}",
+                t.total_us,
+                t.flash_op_us,
+                t.paced_wait_us,
+                t.yield_us,
+                t.cache_read_us,
+                t.other_us,
+                t.logical_reads,
+                t.flash_reads,
+                t.stretch_worst_us
+            );
         }
     }
 }
@@ -763,12 +940,14 @@ fn reset_figures() {
         figure.store(0, Relaxed);
     }
     CACHE_HEAP_FREE_WORST.store(u32::MAX, Relaxed);
+    STORE_WORST.lock(|worst| worst.set(StoreTiming::default()));
     for hist in [&SUBMIT_TO_ANSWER, &APPLY_TO_WAKE, &SIGNAL_TO_WAKE] {
         hist.reset();
     }
 }
 
 fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
+    let worst = STORE_WORST.lock(Cell::get);
     let (main_used, main_total) = crate::stack::high_water();
     let free = crate::heap::free();
     write!(
@@ -808,7 +987,9 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
          \"flash\":{{\"worst_op_us\":{},\"churn_erases\":{},\"churn_errors\":{},\"ops\":{},\
          \"ops_without_turn\":{},\"turn_wait_worst_us\":{},\"reads\":{},\"read_worst_us\":{},\
          \"hold_mode\":{},\"holds\":{},\"holds_retried\":{},\"hold_timeouts\":{},\
-         \"hold_answer_worst_us\":{},\"hold_answer_sum_us\":{},\"core0_lag_worst_us\":{},\"cache_heap_free_worst\":{},\"cache_lines_cap\":{},\"cache_hot_reserve\":{}}},\
+         \"hold_answer_worst_us\":{},\"hold_answer_sum_us\":{},\"core0_lag_worst_us\":{},\"cache_heap_free_worst\":{},\"cache_lines_cap\":{},\"cache_hot_reserve\":{},\
+         \"store_worst\":{{\"total_us\":{},\"flash_op_us\":{},\"paced_wait_us\":{},\"yield_us\":{},\
+         \"cache_read_us\":{},\"other_us\":{},\"logical_reads\":{},\"flash_reads\":{},\"stretch_worst_us\":{}}}}},\
          \"ws\":{{\"clients\":{ws_clients}}},\
          \"hooks\":{{\"stall_pending_ms\":{},\"hang\":{},\"config_delay_ms\":{},\"config_observations\":{},\"churn_period_ms\":{}}}}}",
         crate::heap::min_free(),
@@ -831,6 +1012,15 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
         CACHE_HEAP_FREE_WORST.load(Relaxed),
         CACHE_LINES_CAP.load(Relaxed),
         crate::storage::CACHE_HOT_RESERVE,
+        worst.total_us,
+        worst.flash_op_us,
+        worst.paced_wait_us,
+        worst.yield_us,
+        worst.cache_read_us,
+        worst.other_us,
+        worst.logical_reads,
+        worst.flash_reads,
+        worst.stretch_worst_us,
         STALL_MS.load(Relaxed),
         HANG.load(Relaxed),
         CONFIG_DELAY_MS.load(Relaxed),

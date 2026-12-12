@@ -188,6 +188,8 @@ async fn open(
     };
     map.set_cache_admit(cache_admit);
     map.set_cache_yield_every(CACHE_YIELD_READS);
+    #[cfg(feature = "test-hooks")]
+    map.set_cache_probe(crate::hooks::cache_probe);
     if !sound {
         map.set_read_only();
     } else if let Err(e) = map.load(|key, bytes| records.push((key, bytes))).await {

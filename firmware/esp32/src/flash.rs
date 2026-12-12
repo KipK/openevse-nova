@@ -161,7 +161,11 @@ impl ParkedFlash {
     /// Step 1 of D7: the spacing since the previous write or erase.
     async fn space(&self) {
         if let Some(end) = self.last_op_end {
+            #[cfg(feature = "test-hooks")]
+            crate::hooks::note_paced(true);
             Timer::at(end + SPACING).await;
+            #[cfg(feature = "test-hooks")]
+            crate::hooks::note_paced(false);
         }
     }
 }
@@ -169,6 +173,8 @@ impl ParkedFlash {
 /// Step 2 of D7: let core 1 complete a turn, or give up after [`TURN_WAIT`] with a warning (the
 /// spec's "a turn between two operations" did not hold for this one; task 7.2 counts them).
 async fn core1_turn() {
+    #[cfg(feature = "test-hooks")]
+    crate::hooks::note_paced(true);
     let seen = CORE1_ALIVE.load(Ordering::Acquire);
     CORE1_WAKE.signal(());
     let deadline = Instant::now() + TURN_WAIT;
@@ -179,6 +185,8 @@ async fn core1_turn() {
     if !turned {
         warn!("flash: no control turn within 100 ms, the operation goes on");
     }
+    #[cfg(feature = "test-hooks")]
+    crate::hooks::note_paced(false);
     #[cfg(feature = "test-hooks")]
     crate::hooks::note_turn_wait(
         TURN_WAIT

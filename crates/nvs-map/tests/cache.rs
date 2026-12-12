@@ -273,3 +273,47 @@ fn a_collecting_store_yields_every_n_reads_and_changes_nothing() {
     assert_eq!(yielded, plain);
     assert!(pending > 100, "{pending}");
 }
+
+#[cfg(feature = "probe")]
+thread_local! {
+    static PROBED: Cell<[u32; 4]> = const { Cell::new([0; 4]) };
+}
+
+#[cfg(feature = "probe")]
+fn count_probe(point: nvs_map::Probe) {
+    let i = match point {
+        nvs_map::Probe::ReadBegins => 0,
+        nvs_map::Probe::ReadEnds => 1,
+        nvs_map::Probe::YieldBegins => 2,
+        nvs_map::Probe::YieldEnds => 3,
+    };
+    PROBED.with(|p| {
+        let mut counts = p.get();
+        counts[i] += 1;
+        p.set(counts);
+    });
+}
+
+/// The store timing of test images (task 9.4 on silicon) sees every logical read call and every
+/// yield of a store, each begun one ended, and only those.
+#[cfg(feature = "probe")]
+#[test]
+fn the_probe_sees_every_read_call_and_yield_of_a_store() {
+    let (image, key, value) = before_collection();
+    let mut map = map_on(image, nvs_map::always);
+    map.set_cache_yield_every(256);
+    map.set_cache_probe(count_probe);
+    PROBED.with(|p| p.set([0; 4]));
+    let before = map.flash().stats();
+    let (res, pending) = run_yielding(map.store(key, &value));
+    res.unwrap();
+    let flash_reads = map.flash().stats().reads - before.reads;
+    let [begins, ends, yields, resumed] = PROBED.with(Cell::get);
+    println!("collecting store: {begins} read calls, {flash_reads} flash reads, {yields} yields");
+    assert_eq!((begins, yields), (ends, resumed));
+    assert_eq!(yields, pending);
+    assert!(
+        begins > 10_000 && flash_reads <= 64,
+        "{begins} {flash_reads}"
+    );
+}

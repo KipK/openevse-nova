@@ -64,6 +64,28 @@ pub const HOT_LINES: usize = 24;
 /// period.
 pub const RETRY_READS: u16 = 256;
 
+/// Where a read call of the map or a yield starts and ends, for the owner's timing probe (feature
+/// `probe`, test images: design D7, the task 9.4 store timing on silicon).
+#[cfg(feature = "probe")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Probe {
+    /// A read call of the map begins (every logical read, whether lines or the flash serve it).
+    ReadBegins,
+    /// That read call ends successfully (an error skips it: the owner drops that one read).
+    ReadEnds,
+    /// The read future is about to return `Pending` for a yield.
+    YieldBegins,
+    /// The executor polled it again.
+    YieldEnds,
+}
+
+/// The owner's probe (feature `probe`); the default does nothing.
+#[cfg(feature = "probe")]
+pub type CacheProbe = fn(Probe);
+
+#[cfg(feature = "probe")]
+fn no_probe(_: Probe) {}
+
 /// Whether the cache, holding `held` bytes of lines, may take `more` bytes of heap now: one
 /// [`LINE`], or before the first line its table of slots (`held` 0). The firmware keeps its
 /// free-heap floor; the host default always says yes.
@@ -102,6 +124,8 @@ pub(crate) struct Cached<F> {
     clock: u32,
     /// Reads left before heap is asked for again after a refusal (0: ask).
     retry_in: u16,
+    #[cfg(feature = "probe")]
+    probe: CacheProbe,
 }
 
 impl<F> Cached<F> {
@@ -136,7 +160,14 @@ impl<F: NorFlash> Cached<F> {
             since_yield: 0,
             clock: 0,
             retry_in: 0,
+            #[cfg(feature = "probe")]
+            probe: no_probe,
         }
+    }
+
+    #[cfg(feature = "probe")]
+    pub(crate) fn set_probe(&mut self, probe: CacheProbe) {
+        self.probe = probe;
     }
 
     pub(crate) fn set_admit(&mut self, admit: CacheAdmit) {
@@ -262,6 +293,8 @@ impl<F: NorFlash> ReadNorFlash for Cached<F> {
     /// Few locals live across an await (they are part of the `config` task's static future on
     /// the target, design D14): the offset, the buffer and how much of it is done.
     async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
+        #[cfg(feature = "probe")]
+        (self.probe)(Probe::ReadBegins);
         if !Self::LINES_FIT {
             return self.inner.read(offset, bytes).await;
         }
@@ -270,7 +303,11 @@ impl<F: NorFlash> ReadNorFlash for Cached<F> {
             self.since_yield = self.since_yield.saturating_add(1);
             if self.since_yield >= self.yield_every {
                 self.since_yield = 0;
+                #[cfg(feature = "probe")]
+                (self.probe)(Probe::YieldBegins);
                 YieldNow(false).await;
+                #[cfg(feature = "probe")]
+                (self.probe)(Probe::YieldEnds);
             }
         }
         let mut done = 0;
@@ -304,6 +341,8 @@ impl<F: NorFlash> ReadNorFlash for Cached<F> {
                 slot.at = Some(from);
             }
         }
+        #[cfg(feature = "probe")]
+        (self.probe)(Probe::ReadEnds);
         Ok(())
     }
 

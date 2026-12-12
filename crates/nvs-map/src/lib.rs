@@ -31,6 +31,8 @@ pub use cache::{
     always, CacheAdmit, HOT_LINES as CACHE_HOT_LINES, LINE as CACHE_LINE,
     MAX_LINES as CACHE_MAX_LINES, RETRY_READS as CACHE_RETRY_READS,
 };
+#[cfg(feature = "probe")]
+pub use cache::{CacheProbe, Probe};
 pub use map::{map_code, MapError, OutsideFlash, OutsideFlashError, RecordMap, DATA_BUFFER_LEN};
 pub use otadata::{
     active_entry, confirmed, parse_entry, seq_crc, ImageState, OtaEntry, OtaLayout, OtaLayoutError,

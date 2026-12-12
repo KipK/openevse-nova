@@ -436,6 +436,12 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         self.map.flash().inner.set_yield_every(reads);
     }
 
+    /// Report each read call and yield of the map to `probe` (feature `probe`, test images).
+    #[cfg(feature = "probe")]
+    pub fn set_cache_probe(&mut self, probe: crate::CacheProbe) {
+        self.map.flash().inner.set_probe(probe);
+    }
+
     /// Start or end a map call: free the read cache (it never outlives a call, `cache` doc).
     fn clear_cache(&mut self) {
         self.map.flash().inner.clear();
