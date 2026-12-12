@@ -36,8 +36,12 @@ from nvs_support import copy_with_nvs, nova_nvs_image
 from test_http import Emu, STATION, http_request, wait_until
 from test_image_validity import STATE_PENDING, seed_otadata
 from test_reset import BANNER, CONFIRMED, RESET, chain_unit
+from test_smoke_chain import _control
 
 CHURN_S = int(os.environ.get("NOVA_L2_CHURN_S", "600"))
+SPEC_STORM_S = 600  # spec `config-storage` "Erase storm during a charge": 10 minutes
+STORM_S = int(os.environ.get("NOVA_L2_STORM_S", str(SPEC_STORM_S)))  # guest seconds
+TRIAL = os.environ.get("NOVA_L2_TRIAL") == "1"  # a shortened soak is a code-path trial, never the scenario
 WEAR_WRITES = int(os.environ.get("NOVA_L2_WEAR_WRITES", "1000"))
 JSON_CT = {"Content-Type": "application/json"}
 NO_TURN = "flash: no control turn within 100 ms"
@@ -248,6 +252,97 @@ def test_scenario_flash_churn_with_command_traffic(layout):
     assert after["flash"]["reads"] > 0 and during, "no record map store (and its reads) during the churn"
     assert all(s["ok"] for s in during), during
     assert "Guru Meditation" not in text and "panicked" not in text
+
+
+_TX_SEQ = re.compile(r"^\s*(\d+) INFO +rapi: \d+ TX (\$\S+(?: [^:\\^]+)*?) :([0-9A-F]{2})\^", re.M)
+_RX_SEQ = re.compile(r"^\s*(\d+) INFO +rapi: \d+ RX \$(?:OK|NK)\b.* :([0-9A-F]{2})\^", re.M)
+
+
+def _failed_attempts(console: str) -> tuple[int, int, list[str]]:
+    """(frames written, written frames that got no reply with their seq id, those frames that Nova did not write
+    again as its next frame of that command): a frame lost to a pause is a TX with no RX of its seq id, and the retry
+    is the same command body written again, with a new seq id, before any other command."""
+    sent = [(m.group(2), m.group(3)) for m in _TX_SEQ.finditer(console)]
+    answered = {m.group(2) for m in _RX_SEQ.finditer(console)}
+    lost, unrecovered = 0, []
+    for i, (body, seq) in enumerate(sent[:-3]):  # the last few may still be in flight when the window closes
+        if seq in answered:
+            continue
+        lost += 1
+        if body not in {b for b, _ in sent[i + 1:i + 3]}:
+            unrecovered.append(body)
+    return len(sent), lost, unrecovered
+
+
+def test_scenario_erase_storm_during_a_charge():
+    """Spec `config-storage` "Erase storm during a charge" (m1-config 6.2 smoke, change task 8.5): configuration
+    sector erases once every 2 s (the flash-churn hook at 2000 ms) for 10 minutes of guest time while the controller
+    is polled and a vehicle charges. The RAPI link never goes down (no `Link(` event at all in the window), no
+    heartbeat pulse is missed (the relay's heartbeat never expires and the gap between two `$SY` pulses Nova wrote
+    stays within two pulse periods), nothing restarts, every erase succeeded and had a control turn before it, and every
+    frame lost to a pause (a written frame with no reply for its seq id) was written again as the next frame of its
+    command. esp-emu does not model the flash cache being disabled, so L2 can find lost frames only if the guest's own
+    scheduling loses them; the count is recorded (figures.txt). L2 smoke: the real answer, with the controller on
+    silicon and a real cache, is L3 (tasks 9.4 and 1.8). A manual soak (NOVA_L2_SOAK=1), never run in CI;
+    NOVA_L2_STORM_S with NOVA_L2_TRIAL=1 shortens it for a trial of the code path."""
+    _needs("NOVA_L2_HTTP", "NOVA_L2_CONTROL", "NOVA_L2_SOAK")
+    if STORM_S < SPEC_STORM_S and not TRIAL:
+        pytest.fail(f"NOVA_L2_STORM_S={STORM_S} is shorter than the scenario's {SPEC_STORM_S} s: "
+                    "set NOVA_L2_TRIAL=1 for a trial of the code path")
+    image = _image("dual")
+    with chain_unit(image, _workdir("storm"), emu_timeout=f"{STORM_S * 4 + 900}s") as unit:
+        port, log = unit["port"], unit["emu_log"]
+        wait_until(lambda: _call(port, "GET", "/api/v1/state")[2]["status"]["kind"] == "charging", timeout_s=180,
+                   what="the charge to start", step_s=2)
+        reply = _control(unit["relay_ctl"], "state")
+        relay_before = dict(kv.split("=", 1) for kv in reply[3:].split())
+        interval_s = int(relay_before["hb_interval"])
+        assert interval_s > 0, relay_before
+        assert _call(port, "POST", "/debug/stats-reset")[0] == 200
+        start, relay_from = len(log.read_text(errors="replace")), len(unit["relay_log"].read_text(errors="replace"))
+        before, erased_before = _stats(port), _erases(port)
+        assert _call(port, "POST", "/debug/flash-churn", {"period_ms": 2000})[0] == 200
+        host_from = time.monotonic()
+        while True:
+            time.sleep(15)
+            assert unit["emu"].poll() is None, "esp-emu exited during the storm"
+            now = _stats(port)
+            if now["uptime_ms"] - before["uptime_ms"] >= STORM_S * 1000:
+                break
+            assert time.monotonic() - host_from < STORM_S * 4 + 120, "the storm did not reach its length in time"
+        assert _call(port, "POST", "/debug/flash-churn", {"period_ms": 0})[0] == 200
+        after, erased_after = _settled_counts(port)
+        text = log.read_text(errors="replace")[start:]
+        relay_text = unit["relay_log"].read_text(errors="replace")[relay_from:]
+        reply = _control(unit["relay_ctl"], "state")
+        relay_after = dict(kv.split("=", 1) for kv in reply[3:].split())
+        state = _call(port, "GET", "/api/v1/state")[2]
+    guest_s = (after["uptime_ms"] - before["uptime_ms"]) // 1000
+    pulses = [int(m.group(1)) for m in re.finditer(r"^\s*(\d+) INFO +rapi: \d+ TX \$SY :", text, re.M)]
+    pulse_gaps = [b - a for a, b in zip(pulses, pulses[1:])]
+    written, lost, unrecovered = _failed_attempts(text)
+    figures = {
+        "guest_s": guest_s, "churn_erases": after["flash"]["churn_erases"] - before["flash"]["churn_erases"],
+        "info_other_erases": erased_after["other"] - erased_before["other"], "flash": after["flash"],
+        "rapi": after["rapi"], "frames_written": written, "frames_without_reply": lost,
+        "lost_not_retried": unrecovered, "pulses": len(pulses), "pulse_gap_worst_ms": max(pulse_gaps, default=None),
+        "hb_interval_s": interval_s, "hb_expired_before_after": [relay_before["hb_expired"], relay_after["hb_expired"]],
+        "stuck_turns": after["control"]["stuck_turns"], "trial": STORM_S < SPEC_STORM_S,
+    }
+    _summary("erase-storm", figures)
+    assert BANNER not in text, "the firmware restarted"
+    assert "Link(" not in text, f"the link changed state: {[l for l in text.splitlines() if 'Link(' in l][:5]}"
+    assert state["link"] == "up" and state["status"]["kind"] == "charging", state
+    # The storm happened: one erase per 2 s of guest time, at least half of them (as the 20 ms churn's bound).
+    assert figures["churn_erases"] >= guest_s // 2 * 0.5 and figures["churn_erases"] >= 1, figures
+    assert after["flash"]["churn_errors"] == 0, after["flash"]
+    assert after["flash"]["ops_without_turn"] == 0 and NO_TURN not in text, after["flash"]
+    # Heartbeat: pulses every interval/3 (10 s), never a gap of a whole interval, the relay's model never expired.
+    assert len(pulses) >= guest_s // (interval_s // 3) // 2, f"too few pulses: {figures}"
+    assert max(pulse_gaps) < interval_s * 1000 * 2 // 3, f"a pulse period was missed: {figures}"
+    assert "heartbeat expired" not in relay_text and relay_after["hb_expired"] == relay_before["hb_expired"], figures
+    assert not unrecovered, f"frames lost and not written again: {unrecovered}"
+    assert after["control"]["stuck_turns"] == 0 and "Guru Meditation" not in text and "panicked" not in text
 
 
 @pytest.mark.parametrize("layout", ["dual", "single"])
