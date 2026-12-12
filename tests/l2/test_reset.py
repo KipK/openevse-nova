@@ -40,8 +40,8 @@ import pytest
 
 from nvs_support import TEST_PIN, copy_with_nvs, nova_nvs_image
 from test_http import STATION, _info_ok, http_request, wait_until
-from test_smoke_chain import (AUGMENT, RELAY_DIR, SIM_IMAGE, _control, _free_port, _relay_events, _sim_answers, _spawn,
-                              _stop, _wait_relay_connected)
+from test_smoke_chain import (AUGMENT, RELAY_DIR, SIM_IMAGE, _capture_stats, _control, _free_port, _relay_events,
+                              _sim_answers, _spawn, _stop, _wait_relay_connected)
 
 pytestmark = [
     pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set"),
@@ -132,6 +132,8 @@ def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s", nvs_args: 
         yield {"port": http_port, "emu_log": emu_log, "relay_log": relay_log, "relay_ctl": relay_ctl,
                "emu": emu, "emu_ctl": emu_ctl, "sim_http": sim_http, "workdir": workdir, "auth": _login(http_port)}
     finally:
+        if procs:  # the figures of the unit as the test left it, for the CI artifacts (8.6)
+            _capture_stats(http_port, workdir / "debug-stats.txt", procs[0])
         for p in reversed(procs):
             _stop(p)
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)

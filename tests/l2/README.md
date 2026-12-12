@@ -121,13 +121,41 @@ against a `build.sh --nvs` image (design `m1-firmware-integration`, Open Questio
 
 ## CI
 
-`.github/workflows/firmware.yml` builds the three image kinds of `firmware/esp32` (release esp32, test esp32s3,
-emu esp32) with the size gate, runs `firmware/esp32/check-guard.sh` and the nova smoke on the last two.
-`.github/workflows/l2.yml` runs this smoke for both spikes (fw-std and fw-nostd, ESP32-S3, TLS) on pushes
-to `main` that touch firmware or L2 code, and on manual dispatch. It pins esp-emu, the simulator image
-(by digest), espup/Xtensa/espflash, uploads `artifacts/` (`emu.log`, `relay.log`, `heap.txt`) on success
-and failure, and sets `NOVA_L2_STRICT=1`. `tests/l2/ci-run.sh <fw-nostd|fw-std> <build|pull|smoke|all>` is what the
-workflow runs; use it locally to reproduce a CI result (the simulator digest lives there).
+Layout since `m1-firmware-integration` 8.6 (L2 evidence only, never hardware). Every job runs `tests/l2/ci-run.sh`, so
+a CI result is reproducible locally with the same command.
+
+| Workflow | Trigger | What it runs | Expected duration |
+|---|---|---|---|
+| `ci.yml` job `no-soak-in-ci` | every push and pull request | `tests/l2/check-no-soak.sh`: fails if a workflow, local action or `tests/l2/*.sh` (`ci-run.sh` included) mentions `NOVA_L2_SOAK` or `NOVA_L2_WEAR` outside a comment | seconds |
+| `firmware.yml` (the push job: the repository has no pull requests in practice, and a `pull_request` run would save its own multi-GB build caches that no other ref can read) | push to `main` touching `firmware/`, `crates/`, `tests/l2/`, the relay, `nova-nvs`, `partitions/` | `release esp32`: lint, build with the size gate, `check-guard.sh`. `test esp32s3`: lint, build, **`ci-run.sh nova smoke-pr`** (scenarios 1, 2, 3 and 6, below). `emu esp32`: lint, build, `ci-run.sh nova smoke` (task 8.7, the 13 radio-free tests) | the smoke-pr itself took 3.5 min locally (7 tests, esp32s3); expect 15 to 30 min per job with warm caches, more on a cold build cache (timeout 75) |
+| `nightly.yml` | cron 01:30 UTC (default branch) and manual dispatch | `test esp32s3`: `ci-run.sh nova build` (the image under test plus the single-core, hook-gated and release images of `test_hooks.py` and `test_auth.py`) then **`ci-run.sh nova smoke`**, the whole suite; `emu esp32`: the same on the classic chip | the whole suite took about 34 min locally and the four builds about 7 min cold: expect 45 to 90 min on a runner, timeout 150 (esp32s3) and 60 (esp32) |
+| `l2.yml` | manual dispatch only | the frozen M0 spikes (`fw-nostd`, `fw-std`, ESP32-S3, TLS) | as before |
+
+`ci-run.sh nova smoke-pr` selects, in one list (`PR_SMOKE` in the script; a renamed test fails the run with "not found"):
+scenario 1 `test_smoke_chain.py::test_scenario_cold_boot_resync_order`,
+`::test_scenario_boot_lock_released_only_after_a_current_generation_target` and
+`::test_scenario_rapi_gv_gs_roundtrip_through_relay`; scenario 2 `test_scenarios.py::test_scenario_plug_charge_unplug`;
+scenario 3 `::test_scenario_user_limit_down_then_up`; scenario 6 `::test_scenario_link_cut_10s` and `::test_scenario_link_cut_90s`
+(design D15 "As built" has the full map). The whole radio-free smoke of the classic chip stays in the push job because it takes seconds.
+
+**Long soaks never run in CI, nightly included** (owner decision 2026-12-11): `test_isolation.py`, `test_pause_flood.py`, the 600 s churn
+and the erase storm of `test_flash_churn.py` (`NOVA_L2_SOAK=1`) and the wear run (`NOVA_L2_WEAR=1`) are manual local runs. No workflow and not
+`ci-run.sh` sets either flag, so those tests skip there; `check-no-soak.sh` fails CI if one ever does.
+
+Every workflow pins esp-emu, the simulator image (by digest, in `ci-run.sh`) and espup/Xtensa/espflash, and sets `NOVA_L2_STRICT=1` (a
+missing image or tool fails instead of skipping). The tool cache (`l2-tools-...`) is shared by all three; `firmware.yml` and `nightly.yml`
+share the build cache key `fw-<os>-<kind>-<chip>-<hash>`. **Artifacts**, uploaded on success and on failure:
+
+| Artifact | Workflow | Content |
+|---|---|---|
+| `firmware-release-esp32`, `firmware-test-esp32s3`, `firmware-emu-esp32` (30 days) | `firmware.yml` | `ci-out/size-report.txt` (one line per build from `build.sh` via `NOVA_SIZE_REPORT`, then `ls -l dist/`), and for the two smoke jobs `tests/l2/artifacts/` |
+| `nightly-test-esp32s3`, `nightly-emu-esp32` (14 days) | `nightly.yml` | the same, plus `ci-out/build.log`; the whole of `tests/l2/artifacts/` |
+| `l2-fw-nostd-esp32s3-tls`, `l2-fw-std-esp32s3-tls` (30 days) | `l2.yml` | `emu.log`, `relay.log`, `heap.txt`, `emu-host.log`, `relay.out` |
+
+`tests/l2/artifacts/` holds, per test or fixture: `emu.log` (the firmware console), `relay.log` (every frame the relay forwarded, answered,
+injected or dropped), `relay.out`, `emu-host.log`, the per-area logs and `figures` files, and `debug-stats.txt`: `GET /debug/stats` of the
+unit, taken just before it is stopped (the `chain` fixture of `test_smoke_chain.py` on station images, and `chain_unit` of `test_reset.py`
+for every scenario test; best effort, the reason is written when the unit does not answer). Flash image copies (`*.bin`) are not uploaded.
 
 ## Known simulator divergence
 

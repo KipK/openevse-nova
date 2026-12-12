@@ -8,6 +8,7 @@ target re-sent before `$GV` after an injected `$AB`, and `$SB` only after a curr
 Everything is torn down at the end, also on failure.
 See README.md for the environment variables. L2 evidence only: nothing here is hardware-verified.
 """
+import http.client
 import os
 import re
 import shutil
@@ -75,6 +76,26 @@ def _spawn(cmd, log: Path, cwd=None, env=None) -> subprocess.Popen:
                             start_new_session=True)
 
 
+def _capture_stats(port: int, path: Path, emu: subprocess.Popen | None) -> None:
+    """Best-effort `GET /debug/stats` of a test image into `path`, taken just before the unit is stopped, so the CI
+    artifacts carry the device-side figures (control stack high-water, free heap, worst gaps) of every run
+    (m1-firmware-integration 8.6). Never fails a test: an image without the route or a unit that no longer
+    answers leaves the reason in the file."""
+    if emu is None or emu.poll() is not None:
+        path.write_text("unit not running\n")
+        return
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.putrequest("GET", "/debug/stats", skip_host=True, skip_accept_encoding=True)
+        conn.putheader("Host", "10.0.2.2")  # the station address: the Host check rejects anything else
+        conn.endheaders()
+        r = conn.getresponse()
+        path.write_text(f"HTTP {r.status}\n{r.read().decode(errors='replace')}\n")
+        conn.close()
+    except (OSError, http.client.HTTPException) as e:
+        path.write_text(f"no answer: {e!r}\n")
+
+
 def _stop(proc: subprocess.Popen) -> None:
     if proc.poll() is None:
         os.killpg(proc.pid, signal.SIGTERM)
@@ -128,7 +149,7 @@ def _sim_answers(port: int) -> bool:
 def artifacts() -> Path:
     base = Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts"))
     base.mkdir(parents=True, exist_ok=True)
-    for stale in ("relay.log", "emu.log", "heap.txt"):  # the relay appends: start each run clean
+    for stale in ("relay.log", "emu.log", "heap.txt", "debug-stats.txt"):  # the relay appends: start each run clean
         (base / stale).unlink(missing_ok=True)
     return base
 
@@ -153,6 +174,7 @@ def chain(artifacts):
     sim_port, uart_port, relay_ctl, emu_ctl, http_port = (_free_port() for _ in range(5))
     name = f"nova-l2-sim-{uuid.uuid4().hex[:8]}"
     procs: list[subprocess.Popen] = []
+    emu = None
     try:
         subprocess.run(
             ["docker", "run", "-d", "--rm", "--name", name, "-p", f"127.0.0.1:{sim_port}:8023",
@@ -200,6 +222,8 @@ def chain(artifacts):
         yield {"emu_log": emu_log, "relay_log": artifacts / "relay.log", "emu": emu, "chip": chip,
                "relay_ctl": relay_ctl, "http_port": http_port}
     finally:
+        if os.environ.get("NOVA_L2_STA_JOIN"):  # without the station there is no HTTP to ask
+            _capture_stats(http_port, artifacts / "debug-stats.txt", emu)
         for p in reversed(procs):
             _stop(p)
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)

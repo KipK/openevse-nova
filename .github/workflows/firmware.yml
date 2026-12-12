@@ -1,7 +1,12 @@
-# Nova firmware (firmware/esp32): builds the three image kinds (design D13) with the size gate, runs
-# the build.rs guard's negative checks and the L2 smoke on the test (esp32s3) and emu (esp32) images.
+# Nova firmware (firmware/esp32), the push job (m1-firmware-integration 8.6; the repository has no pull requests
+# in practice, and a pull_request run would save its own multi-GB build caches that no other ref can read):
+# builds the three image kinds (design D13) with the size gate, runs the build.rs guard's negative checks, the
+# PR smoke on the test image (esp32s3: scenarios 1, 2, 3 and 6, `ci-run.sh nova smoke-pr`) and the classic-chip
+# smoke on the emu image (esp32, task 8.7: the whole radio-free suite, `ci-run.sh nova smoke`).
+# The whole suite runs in nightly.yml. The long soaks (NOVA_L2_SOAK, NOVA_L2_WEAR) run in no workflow, ever
+# (owner decision 2026-12-11; tests/l2/check-no-soak.sh, run by ci.yml, enforces it).
 # L2 evidence only, never hardware (tests/l2/README.md). Separate from ci.yml so host CI stays fast.
-# The Xtensa pins mirror spikes/TOOLCHAIN.md and l2.yml (same tool cache key): change them together.
+# The Xtensa pins mirror spikes/TOOLCHAIN.md, l2.yml and nightly.yml (same tool cache key): change them together.
 name: firmware
 on:
   push:
@@ -37,14 +42,15 @@ jobs:
   build:
     name: ${{ matrix.kind }} ${{ matrix.chip }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { kind: release, chip: esp32, smoke: false }
-          - { kind: test, chip: esp32s3, smoke: true }
-          - { kind: emu, chip: esp32, smoke: true }
+          # l2: the ci-run.sh step run after the build (none = build and size gate only)
+          - { kind: release, chip: esp32, l2: none }
+          - { kind: test, chip: esp32s3, l2: smoke-pr }
+          - { kind: emu, chip: esp32, l2: smoke }
     steps:
       - uses: actions/checkout@v5
 
@@ -111,23 +117,16 @@ jobs:
           NOVA_LINT=1 firmware/esp32/build.sh ${{ matrix.kind }} ${{ matrix.chip }}
 
       - name: Build ${{ matrix.kind }} ${{ matrix.chip }} (size gate 1,074,560 B)
+        env:
+          NOVA_SIZE_REPORT: ${{ github.workspace }}/ci-out/size-report.txt # one line per build, uploaded
         run: |
           set -euo pipefail
           . ~/export-esp.sh
           # Test and emu images: the SNTP port of the L2 responder (test_sntp.py; port 123 is
           # privileged). Release images ignore it (src/sntp.rs). Same default as tests/l2/ci-run.sh.
           if [ "${{ matrix.kind }}" != release ]; then export NOVA_SNTP_PORT=12123; fi
-          # test_hooks.py (task 5.2) also needs, on esp32s3 test only, the test image built single-core
-          # (design D16) and the release image (every hook route answers 404), as tests/l2/ci-run.sh
-          # `build` does; test_auth.py (task 5.6) the test image with the hook routes' installer-session
-          # gate forced on (`force-hook-gate`). Built first and set aside; the image under test is built last.
-          if [ "${{ matrix.kind }}" = test ] && [ "${{ matrix.chip }}" = esp32s3 ]; then
-            (cd firmware/esp32 && ./build.sh test esp32s3 -- --features force-single-core \
-              && cp dist/nova-test-esp32s3.merged.bin dist/nova-test-single-esp32s3.merged.bin \
-              && ./build.sh test esp32s3 -- --features force-hook-gate \
-              && cp dist/nova-test-esp32s3.merged.bin dist/nova-test-gated-esp32s3.merged.bin \
-              && ./build.sh release esp32s3)
-          fi
+          # The single-core, hook-gated and release images that test_hooks.py and test_auth.py need
+          # (tests/l2/ci-run.sh `build`) are built by nightly.yml only: the PR smoke does not run those tests.
           firmware/esp32/build.sh ${{ matrix.kind }} ${{ matrix.chip }}
 
       - name: Guard negative checks (each build must be refused)
@@ -137,12 +136,12 @@ jobs:
           firmware/esp32/check-guard.sh
 
       - uses: actions/setup-python@v6
-        if: matrix.smoke
+        if: matrix.l2 != 'none'
         with:
           python-version: "3.12" # the relay needs >= 3.11
 
       - name: Install esp-emu ${{ env.ESP_EMU_VERSION }}
-        if: matrix.smoke
+        if: matrix.l2 != 'none'
         run: |
           set -euo pipefail
           curl -fsSL https://raw.githubusercontent.com/espressif/esp-emulator/main/install.sh \
@@ -151,28 +150,31 @@ jobs:
           "$HOME/.local/bin/esp-emu" --version | grep -F "$ESP_EMU_VERSION"
 
       - name: Pull simulator image (pinned by digest)
-        if: matrix.smoke
+        if: matrix.l2 != 'none'
         run: L2_CHIP=${{ matrix.chip }} tests/l2/ci-run.sh nova pull
 
-      - name: L2 smoke
-        if: matrix.smoke
-        run: L2_CHIP=${{ matrix.chip }} tests/l2/ci-run.sh nova smoke
+      - name: L2 ${{ matrix.l2 }}
+        if: matrix.l2 != 'none'
+        run: L2_CHIP=${{ matrix.chip }} tests/l2/ci-run.sh nova ${{ matrix.l2 }}
 
-      - name: Upload L2 artifacts
-        if: always() && matrix.smoke
+      - name: Size report
+        if: always()
+        run: |
+          mkdir -p ci-out
+          { echo "image sizes (${{ matrix.kind }} ${{ matrix.chip }}):"; ls -l firmware/esp32/dist/ 2>/dev/null || true; } \
+            >> ci-out/size-report.txt
+          { echo '```'; cat ci-out/size-report.txt; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # emu.log, relay.log, debug-stats.txt (`GET /debug/stats` taken when each unit stops), the per-test logs and
+      # figures of every directory under tests/l2/artifacts, and the size report. Flash image copies (*.bin) are left out.
+      - name: Upload L2 artifacts and size report
+        if: always()
         uses: actions/upload-artifact@v5
         with:
-          name: firmware-l2-${{ matrix.kind }}-${{ matrix.chip }}
+          name: firmware-${{ matrix.kind }}-${{ matrix.chip }}
           path: |
-            tests/l2/artifacts/emu.log
-            tests/l2/artifacts/relay.log
-            tests/l2/artifacts/heap.txt
-            tests/l2/artifacts/emu-host.log
-            tests/l2/artifacts/relay.out
-            tests/l2/artifacts/config/*.log
-            tests/l2/artifacts/boot-state/*.log
+            tests/l2/artifacts/
+            !tests/l2/artifacts/**/*.bin
+            ci-out/
           if-no-files-found: warn
           retention-days: 30
-
-      - name: Image sizes
-        run: ls -l firmware/esp32/dist/

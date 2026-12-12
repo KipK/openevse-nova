@@ -19,6 +19,14 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+  # Owner decision 2026-12-11 (m1-firmware-integration 8.6): the long L2 soaks (NOVA_L2_SOAK, NOVA_L2_WEAR) never
+  # run in CI, nightly included. Fails when a workflow or tests/l2/ci-run.sh sets either flag.
+  no-soak-in-ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: tests/l2/check-no-soak.sh
+
   # The API contract (m1-api-v1 task 3.3): the handler tests write every response body they
   # produce to target/api-samples, and api/check.sh lints openapi.yaml and validates the samples.
   api-contract:

@@ -1,17 +1,10 @@
-# L2 smoke: firmware image in esp-emu <-> nova-rapi-relay <-> OpenEVSE_Emulator ($GV/$GS round trip).
-# Separate from ci.yml so host CI stays fast. L2 evidence only, never hardware (see tests/l2/README.md).
+# L2 smoke of the two frozen M0 spikes (fw-nostd and fw-std): firmware image in esp-emu <-> nova-rapi-relay <->
+# OpenEVSE_Emulator ($GV/$GS round trip). Manual dispatch only since m1-firmware-integration 8.6: the Nova firmware
+# is tested by firmware.yml (push) and nightly.yml, and the spikes no longer change.
+# L2 evidence only, never hardware (see tests/l2/README.md).
 # The build and smoke commands live in tests/l2/ci-run.sh so they can be reproduced locally.
 name: l2
 on:
-  push:
-    branches: [main]
-    paths:
-      - "crates/**"
-      - "spikes/**"
-      - "tests/l2/**"
-      - "tools/nova-rapi-relay/**"
-      - "partitions/**"
-      - ".github/workflows/l2.yml"
   workflow_dispatch:
 
 concurrency:

@@ -10,6 +10,7 @@
 #         than 1,074,560 B (no TLS: the 1,474,560 B bound, 75 % of the 1,966,080 B OTA slot, minus the
 #         400,000 B kept for TLS; spec firmware-runtime); NOVA_SIZE_GATE lowers it for the
 #         "Oversized image" check.
+# NOVA_SIZE_REPORT=<file> appends one line per build (kind, chip, size, gate, headroom, extra cargo args) to <file>.
 # NOVA_LINT=1 runs `cargo clippy -D warnings` for the same kind and chip instead of building images.
 # Only this script sets NOVA_IMAGE; build.rs refuses every other combination (design D13).
 # Reproducible: SOURCE_DATE_EPOCH defaults to the commit time, and build-machine paths are remapped.
@@ -83,6 +84,12 @@ merged=dist/nova-$kind-$chip.merged.bin
 espflash save-image --chip "$chip" --flash-size 4mb --partition-table "$part" "$elf" "$app"
 size=$(stat -c %s "$app")
 echo "app image: $size B (gate $gate B, slot 1966080 B, headroom $((gate - size)) B)"
+# CI: one labelled line per build into the size report that the workflows upload (the set-aside variants of
+# tests/l2/ci-run.sh differ from the image under test only by their extra cargo arguments).
+if [ -n "${NOVA_SIZE_REPORT:-}" ]; then
+  mkdir -p "$(dirname "$NOVA_SIZE_REPORT")"
+  echo "$kind $chip app=$size B gate=$gate B headroom=$((gate - size)) B${*:+ extra=\"$*\"}" >> "$NOVA_SIZE_REPORT"
+fi
 if [ "$size" -gt "$gate" ]; then
   echo "FAIL: app image $size B exceeds the gate of $gate B" >&2
   exit 1

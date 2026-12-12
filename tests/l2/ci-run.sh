@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Build one spike image and/or run the L2 smoke on it, exactly as .github/workflows/l2.yml does.
-# Usage: tests/l2/ci-run.sh <fw-nostd|fw-std|nova> <build|pull|smoke|all>
+# Usage: tests/l2/ci-run.sh <fw-nostd|fw-std|nova> <build|pull|smoke|smoke-pr|all>
+#   smoke     every test the flags below switch on (the nightly job on the esp32s3 test image, the whole suite;
+#             on the classic-chip emu image that is the 13 radio-free tests, so the push job runs it too)
+#   smoke-pr  nova only: scenarios 1, 2, 3 and 6 of design D15 (PR_SMOKE below), the push job's smoke on esp32s3
+# Never sets NOVA_L2_SOAK or NOVA_L2_WEAR: the long soaks are manual (owner decision 2026-12-11, enforced by
+# tests/l2/check-no-soak.sh in ci.yml).
 #   nova = firmware/esp32 (`build.sh <L2_KIND> <L2_CHIP>`); the other two are the frozen M0 spikes.
 # Needs (build): the pinned Xtensa toolchain, ldproxy and espflash (spikes/TOOLCHAIN.md), ~/export-esp.sh.
 # Needs (smoke): esp-emu 1.5.0 and docker on PATH, python3 >= 3.11.
 set -euo pipefail
-spike=${1:?spike fw-nostd|fw-std|nova}; step=${2:?build|smoke|all}
+spike=${1:?spike fw-nostd|fw-std|nova}; step=${2:?build|pull|smoke|smoke-pr|all}
 case "$spike" in fw-nostd|fw-std|nova) ;; *) echo "unknown spike: $spike" >&2; exit 2 ;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # Override to try another variant, e.g. L2_CHIP=esp32 L2_TLS=notls
@@ -55,6 +60,19 @@ export NOVA_L2_SIM_IMAGE=${NOVA_L2_SIM_IMAGE:-ghcr.io/jeremypoulter/openevse_emu
 
 pull() { docker pull "$NOVA_L2_SIM_IMAGE"; }
 
+# The PR smoke: scenario 1 (cold boot and boot lock, GV/GS round trip), 2 (plug, charge, unplug), 3 (limit down then up)
+# and 6 (link cut 10 s and 90 s), as mapped in design D15 "As built" of m1-firmware-integration. A renamed test
+# makes pytest fail with "not found" instead of silently dropping out of the smoke.
+PR_SMOKE=(
+  test_smoke_chain.py::test_scenario_cold_boot_resync_order
+  test_smoke_chain.py::test_scenario_boot_lock_released_only_after_a_current_generation_target
+  test_smoke_chain.py::test_scenario_rapi_gv_gs_roundtrip_through_relay
+  test_scenarios.py::test_scenario_plug_charge_unplug
+  test_scenarios.py::test_scenario_user_limit_down_then_up
+  test_scenarios.py::test_scenario_link_cut_10s
+  test_scenarios.py::test_scenario_link_cut_90s
+)
+
 smoke() {
   [ -d "$root/tests/l2/.venv" ] || python3 -m venv "$root/tests/l2/.venv"
   "$root/tests/l2/.venv/bin/pip" install --quiet pytest
@@ -92,13 +110,16 @@ smoke() {
               if [ "$kind" = emu ]; then export NOVA_L2_NO_DOLLAR=1; fi ;;
     fw-std)   export NOVA_L2_GV_DECODED='rapi: version Ok\(' NOVA_L2_GS_DECODED='rapi: status Ok\(' ;;
   esac
-  cd "$root/tests/l2" && .venv/bin/pytest -q -rA
+  cd "$root/tests/l2" && .venv/bin/pytest -q -rA "$@"
 }
 
 case "$step" in
   build) build ;;
   pull) pull ;;
   smoke) smoke ;;
+  smoke-pr)
+    [ "$spike" = nova ] || { echo "smoke-pr is nova only" >&2; exit 2; }
+    smoke "${PR_SMOKE[@]}" ;;
   all) build; pull; smoke ;;
-  *) echo "unknown step: $step (build|pull|smoke|all)" >&2; exit 2 ;;
+  *) echo "unknown step: $step (build|pull|smoke|smoke-pr|all)" >&2; exit 2 ;;
 esac
