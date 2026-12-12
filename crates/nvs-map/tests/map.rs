@@ -784,6 +784,80 @@ fn scenario_power_cut_during_garbage_collection_never_latches() {
     );
 }
 
+fn calls(map: &mut Map) -> u32 {
+    let s = stats(map);
+    s.reads + s.writes + s.erases
+}
+
+/// Design D7 as built: the firmware's `ParkedFlash` refuses a call (`IoTimeout`, nothing
+/// changed) when core 1 is not held in time. Each read, write and erase of a collecting store
+/// refused in turn: the map never latches, the other records (the migrated installer one above
+/// all) read as before and the stored key old or new, the next store on the same instance
+/// succeeds, and a reboot reads it.
+#[test]
+fn a_refused_call_in_a_collecting_store_never_latches_or_loses_a_record() {
+    let (image, key, value, before) = before_gc();
+    let old = before.iter().find(|e| e.0 == key).map(|e| e.1.clone());
+    let (total, kinds) = {
+        let mut map = map_on(image.clone());
+        let (s0, c0) = (stats(&mut map), calls(&mut map));
+        store(&mut map, key, &value).unwrap();
+        let s1 = stats(&mut map);
+        (
+            calls(&mut map) - c0,
+            (
+                s1.reads - s0.reads,
+                s1.writes - s0.writes,
+                s1.erases - s0.erases,
+            ),
+        )
+    };
+    assert!(kinds.0 > 0 && kinds.1 > 0 && kinds.2 > 0, "{kinds:?}");
+    let mut failed = 0;
+    for n in 0..total {
+        let what = format!("refused call {n}/{total}");
+        let mut map = map_on(image.clone());
+        let base = calls(&mut map);
+        map.flash().fail_call = Some(base + n);
+        let res = store(&mut map, key, &value);
+        failed += usize::from(res.is_err());
+        assert!(!map.is_read_only(), "{what}: {res:?}");
+        map.flash().fail_call = None;
+
+        let mut seen: Seen = Vec::new();
+        assert_eq!(
+            block_on(map.load(|k, b| seen.push((k, b.to_vec())))),
+            Ok(()),
+            "{what}"
+        );
+        for (k, v) in &seen {
+            if *k == key {
+                let new_ok = v == &value;
+                assert!(
+                    new_ok || (res.is_err() && Some(v) == old.as_ref()),
+                    "{what}"
+                );
+            } else {
+                assert!(before.contains(&(*k, v.clone())), "{what}: {k:?}");
+            }
+        }
+        for (k, v) in before.iter().filter(|e| e.0 != key) {
+            assert!(seen.contains(&(*k, v.clone())), "{what}: {k:?} lost");
+        }
+
+        assert_eq!(store(&mut map, key, &[0x5A; 21]), Ok(()), "{what}");
+        assert_eq!(fetch(&mut map, key), Some(vec![0x5A; 21]), "{what}");
+        let (map, seen) = boot(bytes(&mut map), &what);
+        assert!(!map.is_read_only(), "{what}");
+        assert!(seen.contains(&(key, vec![0x5A; 21])), "{what}");
+        assert!(
+            seen.contains(&(RecordKey::Installer, vec![0x22; 40])),
+            "{what}"
+        );
+    }
+    assert!(failed > 0, "some refusals failed the store");
+}
+
 /// A cut at every byte of the repairs themselves: the store after an interrupted migration
 /// (the crate erases the copies, copies again, erases the emptied page), and the boot that
 /// finishes erasing a half-erased page.

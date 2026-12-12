@@ -20,7 +20,8 @@ pub struct FlashStats {
 pub enum RamFlashError {
     NotAligned,
     OutOfBounds,
-    /// [`RamFlash::fail_writes`] is set, or the [`RamFlash::cut_after`] budget is spent.
+    /// [`RamFlash::fail_writes`] is set, [`RamFlash::fail_call`] names this call, or the
+    /// [`RamFlash::cut_after`] budget is spent.
     Injected,
 }
 
@@ -49,6 +50,11 @@ pub struct RamFlash<B> {
     /// interrupted erase leaves the whole sector in an unknown state); the call that runs
     /// out, and every later one, fail with [`RamFlashError::Injected`] past that point.
     pub cut_after: Option<usize>,
+    /// A refused call: the read, write or erase whose index (all three counted together, from
+    /// 0 at [`RamFlash::new`], the sum of [`RamFlash::stats`]) equals this fails with
+    /// [`RamFlashError::Injected`] and changes nothing (the firmware's `ParkedFlash` refusing a
+    /// call when core 1 is not held in time, design D7).
+    pub fail_call: Option<u32>,
 }
 
 impl<B: AsRef<[u8]> + AsMut<[u8]>> RamFlash<B> {
@@ -60,6 +66,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> RamFlash<B> {
             fail_writes: false,
             drop_writes: false,
             cut_after: None,
+            fail_call: None,
         }
     }
 
@@ -78,6 +85,15 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> RamFlash<B> {
 
     pub fn stats(&self) -> FlashStats {
         self.stats
+    }
+
+    /// Count one call; `Err` when [`RamFlash::fail_call`] names it.
+    fn call(&mut self) -> Result<(), RamFlashError> {
+        let index = self.stats.reads + self.stats.writes + self.stats.erases - 1;
+        if self.fail_call == Some(index) {
+            return Err(RamFlashError::Injected);
+        }
+        Ok(())
     }
 
     fn span(&mut self, offset: u32, len: usize, align: usize) -> Result<&mut [u8], RamFlashError> {
@@ -102,6 +118,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> ReadNorFlash for RamFlash<B> {
 
     async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
         self.stats.reads += 1;
+        self.call()?;
         bytes.copy_from_slice(self.span(offset, bytes.len(), FLASH_WORD)?);
         Ok(())
     }
@@ -117,6 +134,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> NorFlash for RamFlash<B> {
 
     async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
         self.stats.writes += 1;
+        self.call()?;
         let (fail, drop) = (self.fail_writes, self.drop_writes);
         let kept = self
             .cut_after
@@ -142,6 +160,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> NorFlash for RamFlash<B> {
 
     async fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
         self.stats.erases += 1;
+        self.call()?;
         let (fail, drop) = (self.fail_writes, self.drop_writes);
         let len = to.checked_sub(from).ok_or(RamFlashError::OutOfBounds)?;
         let len = usize::try_from(len).map_err(|_| RamFlashError::OutOfBounds)?;
