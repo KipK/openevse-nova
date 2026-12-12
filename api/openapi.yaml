@@ -1877,7 +1877,7 @@ components:
       enum: [unclaimed, claimed, recovery_required]
     StateWarning:
       type: string
-      enum: [installer_config_unreadable, installer_config_not_saved, user_settings_lost, settings_not_saved, system_config_unreadable, extra_host_names_dropped, clock_jump, reset_stalled, ap_password_default]
+      enum: [installer_config_unreadable, installer_config_not_saved, user_settings_lost, settings_not_saved, system_config_unreadable, extra_host_names_dropped, clock_jump, reset_stalled, ap_password_default, storage_read_only]
       description: |
         Active warning, present while its condition holds.
         - `installer_config_unreadable`: the installer record is unreadable; the
@@ -1896,6 +1896,10 @@ components:
           `openevse` (none stored, or the stored one is unreadable; a factory reset restores it).
           Read from the stored record at boot: a password stored by
           `PUT /api/v1/installer/ap-password` clears it at the next restart.
+        - `storage_read_only`: the settings storage is read-only until Nova restarts: absent,
+          found corrupted, or latched by a storage fault (a garbage collection that lost or
+          changed another record, or reads that kept failing). Changes still apply, but are not
+          saved; a record the fault touched reads as unreadable or missing after the restart.
     TemporaryLimit:
       type: object
       additionalProperties: false

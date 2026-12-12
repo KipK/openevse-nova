@@ -106,6 +106,7 @@ struct Shown {
     commissioned: bool,
     warnings: Warnings,
     clock_jumped: bool,
+    storage_read_only: bool,
     clock_synced: bool,
 }
 
@@ -132,6 +133,7 @@ fn shown(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> Shown {
         commissioned: ctx.commissioned,
         warnings: ctx.warnings,
         clock_jumped: ctx.clock_jumped,
+        storage_read_only: ctx.storage_read_only,
         clock_synced: matches!(ctx.clock, ClockStatus::Synced { .. }),
     }
 }

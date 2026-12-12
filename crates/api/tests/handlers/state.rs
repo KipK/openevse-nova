@@ -21,6 +21,7 @@ pub fn context() -> StateContext {
             last_sync_age_s: 812,
         },
         clock_jumped: false,
+        storage_read_only: false,
         pin_status: PinStatus::Claimed,
         commissioned: true,
         warnings: Warnings::default(),
@@ -202,6 +203,7 @@ fn the_worst_case_state_serialises_within_1536_bytes() {
             last_sync_age_s: u32::MAX,
         },
         clock_jumped: true,
+        storage_read_only: true,
         pin_status: PinStatus::RecoveryRequired,
         commissioned: true,
         warnings: Warnings {
@@ -240,6 +242,7 @@ fn the_worst_case_state_serialises_within_1536_bytes() {
         assert!(body.contains(gate));
     }
     assert!(body.contains("reset_stalled") && body.contains("clock_jump"));
+    assert!(body.contains("storage_read_only"));
     // A buffer one byte short is an error, never a truncated document.
     let mut short = vec![0u8; reply.len - 1];
     assert!(render::json(
@@ -268,6 +271,7 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
     let ctx = StateContext {
         clock: ClockStatus::Unset,
         clock_jumped: false,
+        storage_read_only: false,
         pin_status: PinStatus::Unclaimed,
         commissioned: false,
         warnings: Warnings::default(),
@@ -287,12 +291,25 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
             ..Warnings::default()
         },
         clock_jumped: true,
+        storage_read_only: false,
         ..ctx
     };
     let ex = get_state(&h, 0, &unsaved, "unsaved_decrease");
     assert!(
         ex.body
             .ends_with(r#""warnings":["installer_config_not_saved","clock_jump"]}"#),
+        "{}",
+        ex.body
+    );
+
+    // Design D17: a storage fault latched the map (or it was read-only from boot).
+    let latched = StateContext {
+        storage_read_only: true,
+        ..ctx
+    };
+    let ex = get_state(&h, 0, &latched, "storage_read_only");
+    assert!(
+        ex.body.ends_with(r#""warnings":["storage_read_only"]}"#),
         "{}",
         ex.body
     );

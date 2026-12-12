@@ -605,6 +605,7 @@ fn warnings_of(rig: &Rig) -> String {
     let ctx = StateContext {
         clock: ClockStatus::Synced { last_sync_age_s: 5 },
         clock_jumped: false,
+        storage_read_only: false,
         pin_status: rig.config.pin_status(),
         commissioned: rig.config.is_commissioned(),
         warnings: rig.config.warnings(),

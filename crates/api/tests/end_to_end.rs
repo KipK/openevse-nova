@@ -750,6 +750,7 @@ impl Unit {
                 None => ClockStatus::Unset,
             },
             clock_jumped: false,
+            storage_read_only: false,
             pin_status: self.auth.pin_status(),
             commissioned: self.config.is_commissioned(),
             warnings: self.config.warnings(),

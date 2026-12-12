@@ -33,6 +33,14 @@ pub type Records = RecordMap<ParkedFlash>;
 static READ_ONLY_LOGGED: AtomicBool = AtomicBool::new(false);
 /// The storage fault of the collection guard (design D17), logged once.
 static FAULT_LOGGED: AtomicBool = AtomicBool::new(false);
+/// The map is absent or read-only until the next restart: the state warning
+/// `storage_read_only` (design D17). Set by `boot` and `perform`, never cleared.
+static READ_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// Whether the settings storage is read-only until the next restart (the state warning).
+pub fn read_only() -> bool {
+    READ_ONLY.load(Ordering::Relaxed)
+}
 
 /// What the `config` task takes over (the map) and what it builds from (the manager).
 pub struct Storage {
@@ -82,6 +90,10 @@ pub async fn boot(flash: FLASH<'static>, device_id: [u8; 3]) -> Storage {
     for key in RecordKey::ALL {
         info!("config: {:?} {:?}", key, config.boot_status(key));
     }
+    READ_ONLY.store(
+        map.as_ref().is_none_or(|m| m.is_read_only()),
+        Ordering::Relaxed,
+    );
     Storage { map, config }
 }
 
@@ -93,10 +105,13 @@ pub async fn perform(map: Option<&mut Records>, op: &Op) -> bool {
         return false;
     };
     let res = map.perform(op).await;
-    // The collection guard (design D17): stored or not, the map is now read-only.
+    if map.is_read_only() {
+        READ_ONLY.store(true, Ordering::Relaxed);
+    }
+    // Design D17: stored or not, the map is now read-only.
     if map.storage_fault() && !FAULT_LOGGED.swap(true, Ordering::Relaxed) {
         warn!(
-            "nvs: storage fault: a garbage collection during {op:?} lost or changed another record, read-only until reboot ({})",
+            "nvs: storage fault during {op:?}: a garbage collection lost or changed another record, or reads kept failing; read-only until reboot ({})",
             if res.is_ok() {
                 "this setting stored"
             } else {

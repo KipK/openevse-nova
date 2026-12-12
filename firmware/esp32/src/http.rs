@@ -743,6 +743,7 @@ pub(crate) fn state_context() -> Result<StateContext, ApiError> {
     Ok(StateContext {
         clock: sntp::clock_status().unwrap_or(ClockStatus::Unset),
         clock_jumped: sntp::clock_jumped(),
+        storage_read_only: crate::storage::read_only(),
         pin_status,
         commissioned,
         warnings,

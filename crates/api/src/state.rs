@@ -23,6 +23,9 @@ pub struct StateContext {
     /// `jump_count() > 0` of the clock, not `jump_warning()`, which clears on the next sample
     /// (design D6).
     pub clock_jumped: bool,
+    /// The settings storage is read-only until the next restart (absent, corrupted, or latched
+    /// by a storage fault): changes apply but are not saved.
+    pub storage_read_only: bool,
     pub pin_status: PinStatus,
     /// An installer record is present.
     pub commissioned: bool,
@@ -169,9 +172,9 @@ pub(crate) const fn cap_name(c: CapSource) -> &'static str {
     }
 }
 
-const WARNING_COUNT: usize = 9;
+const WARNING_COUNT: usize = 10;
 
-fn warning_names(w: &Warnings, clock_jumped: bool) -> Vec<&'static str, WARNING_COUNT> {
+fn warning_names(w: &Warnings, ctx: &StateContext) -> Vec<&'static str, WARNING_COUNT> {
     let mut out = Vec::new();
     // Destructured without `..`: a new `Warnings` field fails to compile here until it has a
     // wire name.
@@ -192,13 +195,14 @@ fn warning_names(w: &Warnings, clock_jumped: bool) -> Vec<&'static str, WARNING_
         (settings_not_saved, "settings_not_saved"),
         (system_unreadable, "system_config_unreadable"),
         (extra_host_names_dropped, "extra_host_names_dropped"),
-        (clock_jumped, "clock_jump"),
+        (ctx.clock_jumped, "clock_jump"),
         (reset_stalled, "reset_stalled"),
         (ap_password_default, "ap_password_default"),
+        (ctx.storage_read_only, "storage_read_only"),
     ];
     for (on, name) in flags {
         if on {
-            // Cannot fail: nine flags, capacity nine.
+            // Cannot fail: ten flags, capacity ten.
             let _ = out.push(name);
         }
     }
@@ -314,7 +318,7 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
             },
             commissioned: ctx.commissioned,
         },
-        warnings: warning_names(&ctx.warnings, ctx.clock_jumped),
+        warnings: warning_names(&ctx.warnings, ctx),
     }
 }
 
