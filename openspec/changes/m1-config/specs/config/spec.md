@@ -14,8 +14,9 @@ Nova SHALL store user settings, installer settings, system settings and credenti
 - **THEN** the charger starts with a permanent limit of 10000 mA
 
 #### Scenario: Mode stored promptly
-- **WHEN** the user sets mode Off, even right after other mode changes, and Nova loses power 1500 ms later
+- **WHEN** the user sets mode Off, even right after other mode changes, with the full read cache available to storage, and Nova loses power 1500 ms later
 - **THEN** Nova restarts in mode Off
+
 
 #### Scenario: Automation tracking a limit
 - **WHEN** the permanent limit changes every 1000 ms for 600000 ms
@@ -28,6 +29,13 @@ Nova SHALL store user settings, installer settings, system settings and credenti
 #### Scenario: Change survives a dropped event
 - **WHEN** the event queue overflows after the user selects mode Off
 - **THEN** mode Off is still stored, because storage compares values
+
+### Requirement: Storage latency when heap is low
+While a store in flight compacts the storage with fewer than its 24 hot read cache lines because free heap is low, the 1000 ms storage bounds of user settings SHALL become 5000 ms, a provisional bound until measured on the target (owner decision 2026-12-12). A change to Off SHALL always take effect on the charger without waiting for its storage; only its persistence across a restart is delayed.
+
+#### Scenario: Off stored late when heap is low
+- **WHEN** the user sets mode Off while a store that compacts the storage runs with fewer than 24 read cache lines
+- **THEN** the charger is set to Off without waiting for the store, and mode Off is stored within 5000 ms
 
 ### Requirement: Records are self-validating
 Every record SHALL carry its key, a schema version and an integrity check. A record whose check fails, whose version is unknown or newer, or whose values are outside their absolute valid range SHALL be unreadable, and a warning SHALL be exposed. A user limit above the installer maximum but within 6000 to 80000 mA SHALL stay readable.
