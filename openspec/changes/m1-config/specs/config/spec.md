@@ -38,7 +38,7 @@ While a store in flight compacts the storage with fewer than its 24 hot read cac
 - **THEN** mode Off is stored within 5000 ms of the change
 
 ### Requirement: Off applies before it is stored
-A change to Off SHALL take effect on the charger without waiting for any store: its request SHALL wait at most one yield period of the storage task, including any write or erase call made between two yields, and the control turn that applies it SHALL be delayed only by the flash operations that run during it, each holding the control core for one operation. Only its persistence across a restart MAY be delayed.
+A change to Off SHALL take effect on the charger without waiting for any store: each time its request is ready to run, it SHALL wait at most one yield period of the storage task (that period including any flash operation that runs in it without an await), and the control turn that applies it SHALL be delayed only by the flash operations that run during it, each holding the control core for one operation. Only its persistence across a restart MAY be delayed.
 
 #### Scenario: Off during a slow store
 - **WHEN** the user sets mode Off while a store that compacts the storage runs with no read cache
