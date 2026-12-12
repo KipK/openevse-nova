@@ -87,7 +87,7 @@ use crate::{assets, auth, command_path, events, installer_path};
 use crate::{sntp, storage, wifi};
 
 /// Request line, headers and the first bytes of the body (design D12).
-const HTTP_BUFFER: usize = 2048;
+pub(crate) const HTTP_BUFFER: usize = 2048;
 /// TCP socket buffers of one connection, static (a listening socket needs them): D12's estimate was
 /// 1 KB in and 1.5 KB out; the answer is at most the 1.5 KB state document, which goes out in two
 /// segments through 1 KB, so the transmit buffer is 1 KB (design D14, task 5.1).

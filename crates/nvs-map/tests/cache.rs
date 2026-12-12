@@ -1,6 +1,7 @@
 //! The map's read cache (change `m1-firmware-integration` design D7, the remedy of the task 9.4
 //! gate): it changes no result and no flash byte, whatever heap it is given, and a collecting
 //! store reads the flash a few dozen times instead of tens of thousands. L1, on `RamFlash`.
+use core::cell::Cell;
 use core::future::Future;
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};
@@ -38,8 +39,21 @@ fn lines<const N: usize>(held: usize, more: usize) -> bool {
     more != CACHE_LINE || held + more <= N * CACHE_LINE
 }
 
-/// No cache at all, then one line (every read evicts), three, and the whole map.
-const ADMITS: [CacheAdmit; 4] = [never, lines::<1>, lines::<3>, nvs_map::always];
+thread_local! {
+    static ASKS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Refuses every other ask: a heap that comes and goes (refusals are asked again later).
+fn every_other(_held: usize, _more: usize) -> bool {
+    ASKS.with(|asks| {
+        asks.set(asks.get().wrapping_add(1));
+        asks.get().is_multiple_of(2)
+    })
+}
+
+/// No cache at all, then one line (every read evicts), three, the whole map, and a heap that
+/// refuses every other ask.
+const ADMITS: [CacheAdmit; 5] = [never, lines::<1>, lines::<3>, nvs_map::always, every_other];
 
 type Outcome = Result<(), MapError<RamFlashError>>;
 
@@ -169,6 +183,44 @@ fn a_collecting_store_reads_the_flash_a_few_dozen_times() {
     println!("collecting store: {uncached} flash reads uncached, {cached} cached");
     assert!(uncached > 10_000, "{uncached}");
     assert!(cached <= 64, "{cached}");
+}
+
+thread_local! {
+    static REFUSE_FIRST: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Refuses its first `REFUSE_FIRST` asks, then admits every one: a short heap dip.
+fn after_a_dip(_held: usize, _more: usize) -> bool {
+    REFUSE_FIRST.with(|left| {
+        let refuse = left.get() > 0;
+        left.set(left.get().saturating_sub(1));
+        !refuse
+    })
+}
+
+/// Safety review of task 9.4: a refusal holds the asks back for `CACHE_RETRY_READS` reads, not
+/// for the rest of the call, so a short heap dip at the start of a collecting store still leaves
+/// it a cache (a few hundred more reads), where a latch until the end of the call would leave
+/// it uncached (tens of thousands).
+#[test]
+fn a_collecting_store_asks_for_heap_again_after_a_refusal() {
+    let (image, key, value) = before_collection();
+    let reads = |refusals: u32| {
+        REFUSE_FIRST.with(|left| left.set(refusals));
+        let mut map = map_on(image.clone(), after_a_dip);
+        block_on(map.load(|_, _| {})).unwrap();
+        REFUSE_FIRST.with(|left| left.set(refusals));
+        let before = map.flash().stats();
+        block_on(map.store(key, &value)).unwrap();
+        map.flash().stats().reads - before.reads
+    };
+    let (whole, one, three) = (reads(0), reads(1), reads(3));
+    println!("collecting store after a dip: {whole} reads, {one} after 1 refusal, {three} after 3");
+    // Measured 49, 299 and 811; latched until the end of the call, 51,424 for both.
+    assert!(
+        whole <= 64 && one <= 1_200 && three <= 1_200,
+        "{whole} {one} {three}"
+    );
 }
 
 /// Polls `f` to completion on a waker that records its wakes; returns the output and how many

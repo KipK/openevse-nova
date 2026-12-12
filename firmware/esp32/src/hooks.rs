@@ -17,6 +17,7 @@
 //! | `POST /debug/flash-churn {"period_ms":0\|20..=60000}` | the `config` task erases the last sector of the `spiffs` partition every period (the unused FS partition; through the one flash owner; the sector comes from `nvs_map::find_scratch_sector`, which refuses a malformed or overlapping entry) |
 //! | `POST /debug/config-delay {"ms":0..=120000}` | the `config` task waits that long before it observes each new snapshot (design D5 restart tests; above 60 s it wedges the task past the cap on a restart held by a factory reset), and the `otadata` mark waits that long between its erase and its write (task 10.1) |
 //! | `POST /debug/cache-lines {"lines":0..=255}` | the record map's read cache gets at most that many 512 B lines per map call (design D7; 255, the default, is no cap): a store under heap pressure, for the Off latency tests |
+//! | `POST /debug/heap-leave {"bytes":0\|16384..=262144}` | hold heap in 1 KiB pieces until at most that many bytes (plus one piece) are free, or release it all (`0`): a store and requests at low heap, for the Off latency tests (design D7, D14) |
 //! | `POST /debug/flash-hold {"mode":"ipc"\|"rtc"\|"unheld"}` | how core 1 is kept off the flash (`flash.rs` module doc, bench diagnostics): `ipc` the built-in hold (default), `rtc` the first design's RTC stall (reproduces the 2026-12-12 hang), `unheld` reads with core 1 running |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
 //! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), the longest core-0 executor lag (`core0_lag_worst_us`, a 10 ms probe tick), counters, WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
@@ -28,12 +29,14 @@
 //! `Relaxed` (figures, not synchronisation); 32-bit because the chips have no 64-bit atomics, so a
 //! deadline injected as a time wraps after 49.7 days of uptime, which a test image never sees.
 
+use core::cell::RefCell;
 use core::fmt::{self, Write as _};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
 
 use api::error::ApiError;
 use api::guard::MAX_BODY;
 use api::render::Reply;
+use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use embassy_time::{Duration, Instant, Timer};
 use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
 use log::{info, warn};
@@ -94,6 +97,12 @@ static FLASH_READ_WORST_US: AtomicU32 = AtomicU32::new(0);
 static CACHE_LINES_CAP: AtomicU8 = AtomicU8::new(u8::MAX);
 /// Lowest free heap the read cache saw when it asked for heap (`u32::MAX`: never asked).
 static CACHE_HEAP_FREE_WORST: AtomicU32 = AtomicU32::new(u32::MAX);
+/// Heap held by `/debug/heap-leave`, in `EATEN_PIECE` pieces (at most `EATEN_MAX_PIECES`).
+static EATEN: Mutex<CS, RefCell<Vec<Vec<u8>>>> = Mutex::new(RefCell::new(Vec::new()));
+const EATEN_PIECE: usize = 1024;
+const EATEN_MAX_PIECES: usize = 256;
+const HEAP_LEAVE_MIN: u32 = 16 * 1024;
+const HEAP_LEAVE_MAX: u32 = 256 * 1024;
 /// Longest delay of a due core-0 timer (`heap::heap_task`'s 10 ms tick): how long the core-0
 /// executor ran one task without yielding.
 static CORE0_LAG_WORST_US: AtomicU32 = AtomicU32::new(0);
@@ -576,6 +585,7 @@ pub fn serve(
         | b"/debug/config-delay"
         | b"/debug/flash-hold"
         | b"/debug/cache-lines"
+        | b"/debug/heap-leave"
         | b"/debug/stats-reset" => true,
         b"/debug/stats" | b"/debug/log" | b"/debug/rng" | b"/debug/noise" => false,
         _ => return Err(ApiError::NotFound),
@@ -677,6 +687,19 @@ pub fn serve(
             warn!("hooks: read cache capped at {} lines", lines);
             json(200, buf, |o| write!(o, "{{\"lines\":{lines}}}"))
         }
+        b"/debug/heap-leave" => {
+            let leave = required(body, "bytes", 0, HEAP_LEAVE_MAX)?;
+            if leave != 0 && leave < HEAP_LEAVE_MIN {
+                return Err(ApiError::InvalidField {
+                    field: "bytes",
+                    min: Some(HEAP_LEAVE_MIN),
+                    max: Some(HEAP_LEAVE_MAX),
+                });
+            }
+            let (held, free) = heap_leave(leave as usize);
+            warn!("hooks: heap held {} B, {} B free", held, free);
+            json(200, buf, |o| write!(o, "{{\"held\":{held},\"free\":{free}}}"))
+        }
         b"/debug/stats-reset" => {
             reset_figures();
             info!("hooks: worst-case figures reset");
@@ -690,6 +713,29 @@ pub fn serve(
         b"/debug/noise" => noise(query),
         _ => rng(query, buf),
     }
+}
+
+/// Releases the heap `/debug/heap-leave` held, then (`leave` > 0) takes pieces until at most
+/// `leave` plus one piece is free. Returns the bytes held and free. Reads the allocator directly,
+/// so `heap.min_free` stays the low-water mark of the firmware's own use.
+fn heap_leave(leave: usize) -> (usize, usize) {
+    drop(EATEN.lock(|eaten| core::mem::take(&mut *eaten.borrow_mut())));
+    let mut pieces = Vec::new();
+    if leave > 0 && pieces.try_reserve_exact(EATEN_MAX_PIECES).is_ok() {
+        while pieces.len() < EATEN_MAX_PIECES
+            && esp_alloc::HEAP.free() > leave.saturating_add(EATEN_PIECE)
+        {
+            let mut piece = Vec::new();
+            if piece.try_reserve_exact(EATEN_PIECE).is_err() {
+                break;
+            }
+            piece.resize(EATEN_PIECE, 0);
+            pieces.push(piece);
+        }
+    }
+    let held = pieces.len() * EATEN_PIECE;
+    EATEN.lock(|eaten| *eaten.borrow_mut() = pieces);
+    (held, esp_alloc::HEAP.free())
 }
 
 fn reset_figures() {

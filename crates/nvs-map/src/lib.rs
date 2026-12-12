@@ -29,7 +29,7 @@ mod ram;
 pub use boot::{BootContent, BootScan};
 pub use cache::{
     always, CacheAdmit, HOT_LINES as CACHE_HOT_LINES, LINE as CACHE_LINE,
-    MAX_LINES as CACHE_MAX_LINES,
+    MAX_LINES as CACHE_MAX_LINES, RETRY_READS as CACHE_RETRY_READS,
 };
 pub use map::{map_code, MapError, OutsideFlash, OutsideFlashError, RecordMap, DATA_BUFFER_LEN};
 pub use otadata::{

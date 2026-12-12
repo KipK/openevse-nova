@@ -24,9 +24,11 @@
 //!   (`try_reserve_exact`: a refusal never reaches the allocation error handler). Direct-mapped
 //!   (one slot per line address modulo [`MAX_LINES`], so a lookup is one comparison): a slot
 //!   without a buffer of its own takes the least recently used slot's when no new one is
-//!   admitted; with none at all the read goes to the flash as before. The first refusal (owner
-//!   or allocator) latches until the end of the call: no more heap is asked for meanwhile. A
-//!   slot whose fill failed is left empty and the error is the read's.
+//!   admitted; with none at all the read goes to the flash as before. After a refusal (owner or
+//!   allocator) no heap is asked for during the next [`RETRY_READS`] reads, so a short heap dip
+//!   costs a store a few hundred reads, not the rest of the call, and a lasting one costs one
+//!   refused ask per [`RETRY_READS`] reads. A slot whose fill failed is left empty and the error
+//!   is the read's.
 //! - **Yields** (optional, [`Cached::set_yield_every`]): every that many reads the read future
 //!   returns `Pending` once (waking itself), so the executor that runs the map runs its other
 //!   tasks during a collection; the reads answered from lines never wait otherwise. Off by
@@ -56,6 +58,11 @@ pub const MAX_LINES: usize = 40;
 /// source and the target lines; at 16 lines the least recently used line is always about to be
 /// needed again (2,072 reads), at 18 the reads fall to 262. 24 keeps 6 lines of margin.
 pub const HOT_LINES: usize = 24;
+
+/// Reads after a refusal during which no heap is asked for (module doc): the firmware's yield
+/// period, so a refused ask costs at most one admission check and one failed reservation per
+/// period.
+pub const RETRY_READS: u16 = 256;
 
 /// Whether the cache, holding `held` bytes of lines, may take `more` bytes of heap now: one
 /// [`LINE`], or before the first line its table of slots (`held` 0). The firmware keeps its
@@ -93,15 +100,15 @@ pub(crate) struct Cached<F> {
     since_yield: u16,
     /// Counts lookups, for the least recently used buffer.
     clock: u32,
-    /// The owner or the allocator refused heap in this call: no more is asked until `clear`.
-    refused: bool,
+    /// Reads left before heap is asked for again after a refusal (0: ask).
+    retry_in: u16,
 }
 
 impl<F> Cached<F> {
-    /// A new line buffer, if the call has not been refused yet, the owner admits it and the
-    /// allocator gives it; a refusal latches until `clear`.
+    /// A new line buffer, if no refusal is recent, the owner admits it and the allocator gives
+    /// it; a refusal holds the asks back for [`RETRY_READS`] reads.
     fn new_buffer(&mut self) -> Option<Vec<u8>> {
-        if self.refused {
+        if self.retry_in > 0 {
             return None;
         }
         let held = self.slots.iter().filter(|s| !s.data.is_empty()).count() * LINE;
@@ -110,7 +117,7 @@ impl<F> Cached<F> {
             data.resize(LINE, 0xFF);
             return Some(data);
         }
-        self.refused = true;
+        self.retry_in = RETRY_READS;
         None
     }
 }
@@ -128,7 +135,7 @@ impl<F: NorFlash> Cached<F> {
             yield_every: 0,
             since_yield: 0,
             clock: 0,
-            refused: false,
+            retry_in: 0,
         }
     }
 
@@ -143,7 +150,7 @@ impl<F: NorFlash> Cached<F> {
     /// Free every line (the start and end of each map call, module doc).
     pub(crate) fn clear(&mut self) {
         self.slots = Vec::new();
-        (self.clock, self.refused) = (0, false);
+        (self.clock, self.retry_in) = (0, 0);
     }
 
     /// Empty every slot whose line overlaps `from..to`.
@@ -186,11 +193,11 @@ impl<F: NorFlash> Cached<F> {
     /// The table of empty slots, if admitted and allocated.
     fn make_slots(&mut self) -> bool {
         let table = MAX_LINES * core::mem::size_of::<Slot>();
-        if self.refused
-            || !(self.admit)(0, table)
-            || self.slots.try_reserve_exact(MAX_LINES).is_err()
-        {
-            self.refused = true;
+        if self.retry_in > 0 {
+            return false;
+        }
+        if !(self.admit)(0, table) || self.slots.try_reserve_exact(MAX_LINES).is_err() {
+            self.retry_in = RETRY_READS;
             return false;
         }
         self.slots.resize_with(MAX_LINES, || Slot {
@@ -201,8 +208,8 @@ impl<F: NorFlash> Cached<F> {
         true
     }
 
-    /// A buffer for slot `i`: a new one if admitted and allocated (asked until the first
-    /// refusal of the call), else the least recently used slot's (that slot is emptied).
+    /// A buffer for slot `i`: a new one if admitted and allocated (not asked for a while after a
+    /// refusal), else the least recently used slot's (that slot is emptied).
     fn give_buffer(&mut self, i: usize) -> bool {
         let data = match self.new_buffer() {
             Some(data) => data,
@@ -258,6 +265,7 @@ impl<F: NorFlash> ReadNorFlash for Cached<F> {
         if !Self::LINES_FIT {
             return self.inner.read(offset, bytes).await;
         }
+        self.retry_in = self.retry_in.saturating_sub(1);
         if self.yield_every > 0 {
             self.since_yield = self.since_yield.saturating_add(1);
             if self.since_yield >= self.yield_every {
