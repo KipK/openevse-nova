@@ -38,7 +38,9 @@
 //! SPI1 registers inside the ROM flash routine, while core 1 stays stalled (bench, 2026-12-12: TG0
 //! watchdog resets in `esp_rom_spiflash_read`, about one store in three). Core 1 reads the RAPI
 //! UART FIFO only inside `critical_section::with` (`rapi_link::read_chunk`); any new FIFO reader
-//! on core 1 (UART, I2S) must do the same.
+//! on core 1 (UART, I2S) must do the same. Assumption: the erratum concerns FIFO *reads* only (it
+//! says writes are not affected, and esp-hal masks interrupts around reads only), so core 1's TX
+//! FIFO writes in `write_async` stay outside the critical section.
 //!
 //! Reads are not parked by esp-storage; this wrapper parks core 1 around each read itself, in
 //! the same critical section, without the spacing or the turn wait, in chunks of at most

@@ -47,6 +47,7 @@ INSTALLER_MAX_MA = 16_000
 # One control cycle: the longest a control turn waits with nothing to do (`control::PUBLISH_PERIOD_MS`, design D4).
 CONTROL_CYCLE_MS = 500
 REPLY_TIMEOUT_MS = 2000  # rapi::link reply timeout
+STATE_READ_RETRY_MS = 1000  # rapi::link spacing after a failed `$GS`; other due polls may go first
 
 _TX = re.compile(r"^\s*(\d+) INFO +rapi: \d+ TX \$(\S+(?: \S+)*?)(?: :[0-9A-F]{2})?\^[0-9A-F]{2}", re.M)
 _RX_OK = re.compile(r"^\s*(\d+) INFO +rapi: \d+ RX \$OK ", re.M)
@@ -333,7 +334,9 @@ def _request_of(frames: list[tuple[int, str, str, str]], at: int) -> tuple[int, 
 
 def _assert_retried(unit, relay_start: int, damaged) -> None:
     """The reply `damaged` (a predicate on a relay line) was lost or unreadable: after the reply timeout Nova wrote
-    the same request again (a new seq id), and the first reply to it was read."""
+    the same request again (a new seq id), and the first reply to it was read. A failed `$GS` is the exception: the
+    link waits `STATE_READ_RETRY_MS` after the timeout before the next `$GS` and sends other due polls meanwhile
+    (crates/rapi `link::state_read_failed`), so the retry is the next `$GS`, not the next frame."""
     def find():
         frames = _relay_frames(_relay_text(unit, relay_start))
         for i, (_, direction, kind, raw) in enumerate(frames):
@@ -344,17 +347,23 @@ def _assert_retried(unit, relay_start: int, damaged) -> None:
     frames, at = wait_until(find, timeout_s=15, what="the damaged reply in the relay log", step_s=0.2)
     asked_ms, request = _request_of(frames, at)
 
+    state_read = request == "$GS"
+    earliest_ms = REPLY_TIMEOUT_MS + (STATE_READ_RETRY_MS if state_read else 0)
+
     def retry():
         later = _relay_frames(_relay_text(unit, relay_start))
         after = [f for f in later if f[0] > asked_ms and f[1] == "ESP→EVSE" and f[3].startswith("$")]
+        if state_read:
+            after = [f for f in after if _SEQ.sub("", f[3].split("^", 1)[0]) == request]
         return after[0] if after else None
 
-    again = wait_until(retry, timeout_s=REPLY_TIMEOUT_MS / 1000 + 8, what="Nova's next frame after the damaged reply",
+    again = wait_until(retry, timeout_s=earliest_ms / 1000 + 8, what="Nova's next frame after the damaged reply",
                        step_s=0.2)
     again_body = _SEQ.sub("", again[3].split("^", 1)[0])
-    print(f"damaged reply to `{request}`; next frame `{again_body}` after {again[0] - asked_ms} ms")
+    print(f"damaged reply to `{request}`; {'next `$GS`' if state_read else 'next frame'} `{again_body}` "
+          f"after {again[0] - asked_ms} ms")
     assert again_body == request, f"Nova did not retry `{request}`: its next frame was `{again_body}`"
-    assert again[0] - asked_ms >= REPLY_TIMEOUT_MS - 400, f"retried after {again[0] - asked_ms} ms, before the reply timeout"
+    assert again[0] - asked_ms >= earliest_ms - 400, f"retried after {again[0] - asked_ms} ms, before {earliest_ms} ms"
 
 
 def _assert_link_undisturbed(unit, console_start: int, replies_wanted: int = 3) -> None:
