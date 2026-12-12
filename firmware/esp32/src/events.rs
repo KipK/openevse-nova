@@ -70,6 +70,17 @@ const FRAME_READ: Duration = Duration::from_secs(2);
 const POLL_PERIOD: Duration = Duration::from_millis(ws::POLL_PERIOD_MS);
 /// One message out (the largest state frame) and one client frame in.
 const SESSION_BUFFER: usize = FRAME_BUF + MAX_CLIENT_FRAME;
+/// Most heap the boxed upgrade future (`upgrade`) may take: 1,136 B measured (the `ws: upgrade`
+/// line), checked at compile time for each instantiation.
+const UPGRADE_STATE_BYTES: usize = 1280;
+/// Heap a WebSocket upgrade on a fresh connection holds at its peak (design D7, the read cache's
+/// HTTP headroom): the request buffer, the reply buffer (freed only once `upgrade` succeeded),
+/// the session's buffer and box, and the upgrade future.
+pub(crate) const UPGRADE_PEAK_BYTES: usize = crate::http::HTTP_BUFFER
+    + api::render::STATE_BUF
+    + SESSION_BUFFER
+    + core::mem::size_of::<Session>()
+    + UPGRADE_STATE_BYTES;
 
 /// The hub, on the heap for the life of the firmware (its sessions hold queues and the last shown
 /// state, which would otherwise be static DRAM, design D14). Call once, at boot.
@@ -121,12 +132,26 @@ pub fn upgrade<'a, R: Read + 'a, W: ResponseWriter<Error = R::Error> + 'a>(
     upgrade: Upgrade<'a, R, W>,
 ) -> Result<Pin<Box<impl Future<Output = Result<ResponseSent, W::Error>> + 'a>>, Upgrade<'a, R, W>>
 {
-    let session_state = try_box_with(upgrade, run_upgrade)?;
+    let session_state = try_box_with(upgrade, |upgrade| {
+        within_upgrade_budget(run_upgrade(upgrade))
+    })?;
     info!(
         "ws: upgrade, {} B of session state on the heap",
         core::mem::size_of_val(&*session_state)
     );
     Ok(Box::into_pin(session_state))
+}
+
+/// `f`, refused at compile time if it is larger than `UPGRADE_STATE_BYTES` (the heap budget that
+/// `UPGRADE_PEAK_BYTES` counts on).
+fn within_upgrade_budget<F>(f: F) -> F {
+    const {
+        assert!(
+            core::mem::size_of::<F>() <= UPGRADE_STATE_BYTES,
+            "the upgrade future outgrew UPGRADE_STATE_BYTES"
+        )
+    };
+    f
 }
 
 async fn run_upgrade<'a, R: Read + 'a, W: ResponseWriter<Error = R::Error> + 'a>(

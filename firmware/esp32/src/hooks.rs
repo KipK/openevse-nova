@@ -698,7 +698,9 @@ pub fn serve(
             }
             let (held, free) = heap_leave(leave as usize);
             warn!("hooks: heap held {} B, {} B free", held, free);
-            json(200, buf, |o| write!(o, "{{\"held\":{held},\"free\":{free}}}"))
+            json(200, buf, |o| {
+                write!(o, "{{\"held\":{held},\"free\":{free}}}")
+            })
         }
         b"/debug/stats-reset" => {
             reset_figures();
@@ -806,7 +808,7 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
          \"flash\":{{\"worst_op_us\":{},\"churn_erases\":{},\"churn_errors\":{},\"ops\":{},\
          \"ops_without_turn\":{},\"turn_wait_worst_us\":{},\"reads\":{},\"read_worst_us\":{},\
          \"hold_mode\":{},\"holds\":{},\"holds_retried\":{},\"hold_timeouts\":{},\
-         \"hold_answer_worst_us\":{},\"hold_answer_sum_us\":{},\"core0_lag_worst_us\":{},\"cache_heap_free_worst\":{},\"cache_lines_cap\":{}}},\
+         \"hold_answer_worst_us\":{},\"hold_answer_sum_us\":{},\"core0_lag_worst_us\":{},\"cache_heap_free_worst\":{},\"cache_lines_cap\":{},\"cache_hot_reserve\":{}}},\
          \"ws\":{{\"clients\":{ws_clients}}},\
          \"hooks\":{{\"stall_pending_ms\":{},\"hang\":{},\"config_delay_ms\":{},\"config_observations\":{},\"churn_period_ms\":{}}}}}",
         crate::heap::min_free(),
@@ -828,6 +830,7 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
         CORE0_LAG_WORST_US.load(Relaxed),
         CACHE_HEAP_FREE_WORST.load(Relaxed),
         CACHE_LINES_CAP.load(Relaxed),
+        crate::storage::CACHE_HOT_RESERVE,
         STALL_MS.load(Relaxed),
         HANG.load(Relaxed),
         CONFIG_DELAY_MS.load(Relaxed),
