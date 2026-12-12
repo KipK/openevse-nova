@@ -223,7 +223,11 @@ const CACHE_HOT_BYTES: usize = nvs_map::CACHE_HOT_LINES * nvs_map::CACHE_LINE;
 
 /// How long the map runs between two yields of the `config` task (design D7): a collecting store
 /// makes about 69,000 read calls, so the core-0 executor runs its other tasks (HTTP, Wi-Fi, the
-/// watchdog feed) at least every 10 ms or so instead of waiting for the whole collection. By time,
+/// watchdog feed) during the collection instead of after it. The budget runs from the `config`
+/// task's last real resume (a yield, or a paced write or erase that pended), so a stretch without
+/// an await is at most 10 ms plus the one flash call that ran in it without pending (a sector
+/// erase, about 50 ms; nvs-map `cache` module doc); with a stuck clock, 4,096 reads at the latest
+/// (about 40 ms cached, 200 ms uncached on the ESP32). By time,
 /// not by read count: on silicon a yield lets the waiting HTTP requests run, a few ms each, so a
 /// yield every 256 reads (269 per collecting store) cost 975 ms of a 2.1 s store at L3 under
 /// HTTP polling. 10 ms keeps the lag far under the 100 ms core-0 lag bound of the L2 tests and

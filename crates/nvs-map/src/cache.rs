@@ -30,20 +30,24 @@
 //!   refused ask per [`RETRY_READS`] reads. A slot whose fill failed is left empty and the error
 //!   is the read's.
 //! - **Yields** (optional, [`Cached::set_yield`]): once the map has run for the owner's budget
-//!   since its last await (the start of the call, a write or erase call, or a yield), the next
-//!   read returns `Pending` once (waking itself), so the executor that runs the map runs its
-//!   other tasks during a collection. The clock is read every [`CLOCK_EVERY`] reads, and a yield
-//!   comes at the latest every [`YIELD_MAX_READS`] reads whatever the clock says. The yields
-//!   follow compute time, not read count: a yield costs whatever the other tasks then run (one
-//!   HTTP request is a few ms on the target), so a count fitted to one chip is too many on
-//!   another. Off by default: `RamFlash` callers poll once and expect `Ready`.
+//!   since its task last really resumed (the first poll after a `Pending`: a yield, or a write
+//!   or erase call of the owner that pended), the next read returns `Pending` once (waking
+//!   itself), so the executor that runs the map runs its other tasks during a collection. The
+//!   budget runs on across map calls and across flash calls that did not pend; the clock is read
+//!   every [`CLOCK_EVERY`] reads, so a stretch without a yield is at most the budget plus what
+//!   runs between two looks at the clock (one flash call that did not pend, such as an erase).
+//!   Whatever the clock says, a yield comes at the latest [`YIELD_MAX_READS`] reads after the
+//!   last resume (a fallback for a stopped clock: on the ESP32, about 40 ms of cached reads,
+//!   about 200 ms uncached). The yields follow compute time, not read count: a yield costs
+//!   whatever the other tasks then run (one HTTP request is a few ms on the target), so a count
+//!   fitted to one chip is too many on another. Off by default: `RamFlash` callers poll once and expect `Ready`.
 //!
 //! Lines start on multiples of [`LINE`]: the map's range starts and ends on erase-sector
 //! boundaries (`MapConfig`), so a line never crosses its edge.
 
 use alloc::vec::Vec;
-use core::future::Future;
-use core::pin::Pin;
+use core::future::{poll_fn, Future};
+use core::pin::{pin, Pin};
 use core::task::{Context, Poll};
 
 use embedded_storage_async::nor_flash::{ErrorType, MultiwriteNorFlash, NorFlash, ReadNorFlash};
@@ -63,9 +67,8 @@ pub const MAX_LINES: usize = 40;
 /// needed again (2,072 reads), at 18 the reads fall to 262. 24 keeps 6 lines of margin.
 pub const HOT_LINES: usize = 24;
 
-/// Reads after a refusal during which no heap is asked for (module doc): the firmware's yield
-/// period, so a refused ask costs at most one admission check and one failed reservation per
-/// period.
+/// Reads after a refusal during which no heap is asked for (module doc), so a refused ask costs
+/// at most one admission check and one failed reservation per that many reads.
 pub const RETRY_READS: u16 = 256;
 
 /// Where a read call of the map or a yield starts and ends, for the owner's timing probe (feature
@@ -199,18 +202,18 @@ impl<F: NorFlash> Cached<F> {
         (self.yield_budget_us, self.now_us) = (budget_us, now_us);
     }
 
-    /// Free every line (the start and end of each map call, module doc); the yield budget
-    /// starts again.
+    /// Free every line (the start and end of each map call, module doc). The yield budget runs
+    /// on: the start of a call is not a resume.
     pub(crate) fn clear(&mut self) {
         self.slots = Vec::new();
         (self.clock, self.retry_in) = (0, 0);
-        self.resumed();
     }
 
-    /// The map's task just resumed from an await (or a call starts): the budget starts again.
-    fn resumed(&mut self) {
+    /// The map's task really resumed at `at_us` (the first poll after a `Pending`): the budget
+    /// starts again.
+    fn resumed_at(&mut self, at_us: u32) {
         if self.yield_budget_us > 0 {
-            (self.resumed_us, self.since_yield) = ((self.now_us)(), 0);
+            (self.resumed_us, self.since_yield) = (at_us, 0);
         }
     }
 
@@ -309,6 +312,29 @@ impl<F: NorFlash> Cached<F> {
     }
 }
 
+/// Awaits the future `op` makes, and gives the clock at its last real resume (the first poll
+/// after a `Pending`), or `None` if it never pended: a flash call that did not pend ran on the
+/// yield budget. `op` makes the future in place: taken by value, it would sit twice in this
+/// future (the argument, then the pinned copy), and the `config` task's future is on the core-0
+/// stack's budget (m1-firmware-integration D14).
+async fn noting_resume<T, O: Future<Output = T>>(
+    now_us: CacheClock,
+    op: impl FnOnce() -> O,
+) -> (T, Option<u32>) {
+    let mut op = pin!(op());
+    let (mut pended, mut resumed) = (false, None);
+    let out = poll_fn(|cx| {
+        if pended {
+            resumed = Some(now_us());
+        }
+        let poll = op.as_mut().poll(cx);
+        pended |= poll.is_pending();
+        poll
+    })
+    .await;
+    (out, resumed)
+}
+
 /// `Pending` once, waking its task: lets the executor run its other tasks.
 struct YieldNow(bool);
 
@@ -347,7 +373,7 @@ impl<F: NorFlash> ReadNorFlash for Cached<F> {
             YieldNow(false).await;
             #[cfg(feature = "probe")]
             (self.probe)(Probe::YieldEnds);
-            self.resumed();
+            self.resumed_at((self.now_us)());
         }
         let mut done = 0;
         while let Some(rest) = bytes.get_mut(done..).filter(|r| !r.is_empty()) {
@@ -397,16 +423,21 @@ impl<F: NorFlash> NorFlash for Cached<F> {
     async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
         let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
         self.drop_lines(offset, offset.saturating_add(len));
-        let written = self.inner.write(offset, bytes).await;
-        // The owner's flash may await (the firmware paces writes and erases, design D7).
-        self.resumed();
+        // The owner's flash may pend (the firmware paces writes and erases, design D7).
+        let (written, resumed) =
+            noting_resume(self.now_us, || self.inner.write(offset, bytes)).await;
+        if let Some(at_us) = resumed {
+            self.resumed_at(at_us);
+        }
         written
     }
 
     async fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
         self.drop_lines(from, to);
-        let erased = self.inner.erase(from, to).await;
-        self.resumed();
+        let (erased, resumed) = noting_resume(self.now_us, || self.inner.erase(from, to)).await;
+        if let Some(at_us) = resumed {
+            self.resumed_at(at_us);
+        }
         erased
     }
 }

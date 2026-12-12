@@ -348,3 +348,114 @@ fn the_probe_sees_every_read_call_and_yield_of_a_store() {
         "{begins} {flash_reads}"
     );
 }
+
+thread_local! {
+    static NOW_US: Cell<u32> = const { Cell::new(0) };
+}
+
+/// A clock the test sets.
+fn set_clock() -> u32 {
+    NOW_US.with(Cell::get)
+}
+
+/// `RamFlash` whose writes take `WRITE_US` of the test clock: waiting for it (`PEND`, the owner's
+/// pacing wait, design D7, the op itself instant) or running it without pending (an op such as
+/// an erase that holds the store without awaiting).
+struct TimedWrites<const PEND: bool>(RamFlash<Vec<u8>>);
+
+const WRITE_US: u32 = 1_000;
+
+fn advance_clock(us: u32) {
+    NOW_US.with(|now| now.set(now.get().wrapping_add(us)));
+}
+
+impl<const PEND: bool> embedded_storage_async::nor_flash::ErrorType for TimedWrites<PEND> {
+    type Error = RamFlashError;
+}
+
+impl<const PEND: bool> embedded_storage_async::nor_flash::ReadNorFlash for TimedWrites<PEND> {
+    const READ_SIZE: usize = RamFlash::<Vec<u8>>::READ_SIZE;
+    async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
+        self.0.read(offset, bytes).await
+    }
+    fn capacity(&self) -> usize {
+        self.0.capacity()
+    }
+}
+
+impl<const PEND: bool> embedded_storage_async::nor_flash::NorFlash for TimedWrites<PEND> {
+    const WRITE_SIZE: usize = RamFlash::<Vec<u8>>::WRITE_SIZE;
+    const ERASE_SIZE: usize = RamFlash::<Vec<u8>>::ERASE_SIZE;
+    async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
+        let mut pended = !PEND;
+        core::future::poll_fn(|cx| {
+            if pended {
+                return Poll::Ready(());
+            }
+            pended = true;
+            advance_clock(WRITE_US);
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        })
+        .await;
+        if !PEND {
+            advance_clock(WRITE_US);
+        }
+        self.0.write(offset, bytes).await
+    }
+    async fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
+        self.0.erase(from, to).await
+    }
+}
+
+impl<const PEND: bool> embedded_storage_async::nor_flash::MultiwriteNorFlash for TimedWrites<PEND> {}
+
+/// Safety review of task 9.4 (the yield budget restarted at points that were not awaits): the
+/// budget runs on from one map call to the next and across flash calls that did not pend, and
+/// restarts when a flash call of the owner really pended.
+#[test]
+fn the_yield_budget_restarts_only_when_the_store_really_resumed() {
+    let budget_us = 100;
+    // Back-to-back calls: the clock moves past the budget between them, so the second call
+    // yields (once: the clock then stands still).
+    let mut map = map_on(vec![0xFF; LEN], nvs_map::always);
+    map.set_cache_yield(budget_us, set_clock);
+    NOW_US.with(|now| now.set(50));
+    let (first, _) = run_yielding(map.store(RecordKey::User, &[1; 13]));
+    first.unwrap();
+    NOW_US.with(|now| now.set(150));
+    let (second, pending) = run_yielding(map.store(RecordKey::User, &[2; 13]));
+    second.unwrap();
+    assert_eq!(pending, 1, "the start of a map call restarted the budget");
+    // Writes that take the clock past the budget: run without pending, the store yields after
+    // them; waited for (pending, the clock moving meanwhile), it resumes after each and only
+    // the writes' own waits pend.
+    let store = |pend: bool| {
+        NOW_US.with(|now| now.set(0));
+        let image = RamFlash::new(vec![0xFF; LEN]);
+        let (res, pending, writes) = if pend {
+            let mut map = RecordMap::new(TimedWrites::<true>(image), 0..LEN as u32).unwrap();
+            map.set_cache_yield(budget_us, set_clock);
+            let (res, pending) = run_yielding(map.store(RecordKey::User, &[3; 13]));
+            (res, pending, map.flash().0.stats().writes)
+        } else {
+            let mut map = RecordMap::new(TimedWrites::<false>(image), 0..LEN as u32).unwrap();
+            map.set_cache_yield(budget_us, set_clock);
+            let (res, pending) = run_yielding(map.store(RecordKey::User, &[3; 13]));
+            (res, pending, map.flash().0.stats().writes)
+        };
+        res.unwrap();
+        (pending, writes)
+    };
+    let (unpended, writes) = store(false);
+    let (pended, pended_writes) = store(true);
+    println!("store: {writes} writes; {unpended} yields unpended, {pended} pendings pended");
+    assert!(
+        unpended >= 1,
+        "a write that did not pend restarted the budget"
+    );
+    assert_eq!(
+        pended, pended_writes,
+        "the store yielded after its writes resumed"
+    );
+}
