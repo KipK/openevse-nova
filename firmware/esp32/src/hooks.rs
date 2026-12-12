@@ -95,6 +95,8 @@ static FLASH_HOLDS: AtomicU32 = AtomicU32::new(0);
 static FLASH_HOLDS_RETRIED: AtomicU32 = AtomicU32::new(0);
 static FLASH_HOLD_TIMEOUTS: AtomicU32 = AtomicU32::new(0);
 static FLASH_HOLD_ANSWER_WORST_US: AtomicU32 = AtomicU32::new(0);
+/// Sum of the answer times, in µs (with `holds`, the mean; m1-config D6 gate, task 9.4).
+static FLASH_HOLD_ANSWER_SUM_US: AtomicU32 = AtomicU32::new(0);
 /// Turns on which the `stuck` detector held a link deadline out of the wait.
 pub static STUCK_TURNS: AtomicU32 = AtomicU32::new(0);
 /// Times a run of zero-wait turns reached `ZERO_WAIT_CAP` and the turn waited 1 ms instead.
@@ -286,7 +288,9 @@ pub fn note_hold(answered: Duration, retries: u32) {
     if retries > 0 {
         FLASH_HOLDS_RETRIED.fetch_add(1, Relaxed);
     }
-    FLASH_HOLD_ANSWER_WORST_US.fetch_max(clamp_u32(answered.as_micros()), Relaxed);
+    let us = clamp_u32(answered.as_micros());
+    FLASH_HOLD_ANSWER_WORST_US.fetch_max(us, Relaxed);
+    FLASH_HOLD_ANSWER_SUM_US.fetch_add(us, Relaxed);
 }
 
 /// A flash call refused because core 1 was not held in time.
@@ -723,7 +727,7 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
          \"flash\":{{\"worst_op_us\":{},\"churn_erases\":{},\"churn_errors\":{},\"ops\":{},\
          \"ops_without_turn\":{},\"turn_wait_worst_us\":{},\"reads\":{},\"read_worst_us\":{},\
          \"hold_mode\":{},\"holds\":{},\"holds_retried\":{},\"hold_timeouts\":{},\
-         \"hold_answer_worst_us\":{}}},\
+         \"hold_answer_worst_us\":{},\"hold_answer_sum_us\":{}}},\
          \"ws\":{{\"clients\":{ws_clients}}},\
          \"hooks\":{{\"stall_pending_ms\":{},\"hang\":{},\"config_delay_ms\":{},\"config_observations\":{},\"churn_period_ms\":{}}}}}",
         crate::heap::min_free(),
@@ -741,6 +745,7 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
         FLASH_HOLDS_RETRIED.load(Relaxed),
         FLASH_HOLD_TIMEOUTS.load(Relaxed),
         FLASH_HOLD_ANSWER_WORST_US.load(Relaxed),
+        FLASH_HOLD_ANSWER_SUM_US.load(Relaxed),
         STALL_MS.load(Relaxed),
         HANG.load(Relaxed),
         CONFIG_DELAY_MS.load(Relaxed),

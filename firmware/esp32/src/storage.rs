@@ -2,8 +2,8 @@
 //! task 2.3): partition table at 0x8000 → `nvs` by subtype → first-boot classification and
 //! format → the record map on `ParkedFlash` → every record read → `ConfigManager::load`.
 //!
-//! Runs before core 1 starts, so the format and the reads need no parking (they use the raw
-//! `FlashStorage`, or `ParkedFlash`'s read path, which parks only a running core 1).
+//! Runs before core 1 starts, so the format and the reads need no hold (they use the raw
+//! `FlashStorage`, or `ParkedFlash`'s read path, which holds core 1 only when it runs).
 //!
 //! Fail-safe rules: no usable `nvs`, a read error, a format that failed, or a map that does not
 //! load (corruption, design D7) → the storage is read-only (no write or erase ever reaches the
