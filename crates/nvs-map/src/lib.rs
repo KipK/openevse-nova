@@ -12,18 +12,22 @@
 //! - [`BootScan`]: the first-boot rule (format upstream data, never Nova's map).
 //! - [`RamFlash`]: an in-RAM NOR flash with the target's geometry.
 //!
-//! `no_std`, no allocator, no `unsafe`: it builds and is tested on the host (L1).
+//! `no_std` with `alloc` (the map's read cache, [`CacheAdmit`]), no `unsafe`: it builds and is tested on the host (L1).
 // Cargo `[lints]` do not reach doctests (design D13).
 #![doc(test(attr(forbid(unsafe_code))))]
 #![no_std]
 
+extern crate alloc;
+
 mod boot;
+mod cache;
 mod map;
 mod otadata;
 mod partition;
 mod ram;
 
 pub use boot::{BootContent, BootScan};
+pub use cache::{always, CacheAdmit, LINE as CACHE_LINE, MAX_LINES as CACHE_MAX_LINES};
 pub use map::{map_code, MapError, OutsideFlash, OutsideFlashError, RecordMap, DATA_BUFFER_LEN};
 pub use otadata::{
     active_entry, confirmed, parse_entry, seq_crc, ImageState, OtaEntry, OtaLayout, OtaLayoutError,

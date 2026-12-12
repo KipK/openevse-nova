@@ -110,8 +110,15 @@
 //! check. Not cancellation-safe: a store future must run to completion (the crate's own rule).
 //! The map needs at least three pages (the page a garbage collection empties is never the
 //! one being written); [`RecordMap::new`] refuses fewer.
+//!
+//! Every access of the map's range, the crate's and this adapter's own (the check, the repairs,
+//! the read-back), goes through the read cache of [`crate::cache`], which lives for one public
+//! call and drops what a write or erase touches before it is issued: the bytes seen are the
+//! flash's, only fewer read calls reach it (design D7, task 9.4).
 
 mod check;
+
+use crate::cache::{CacheAdmit, Cached};
 
 use core::ops::Range;
 
@@ -206,9 +213,10 @@ pub enum MapError<E> {
 }
 
 /// The guard between the map and the flash: writes and erases go through only while
-/// `writable` is set, which is only inside [`RecordMap::write`]'s store call.
+/// `writable` is set, which is only inside [`RecordMap::write`]'s store call. Under it, the
+/// read cache; the adapter's own accesses use that cache directly (`inner`), past the guard.
 struct Guard<F> {
-    inner: F,
+    inner: Cached<F>,
     writable: bool,
     refused: bool,
 }
@@ -374,7 +382,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         }
         let config = MapConfig::try_new(range)?;
         let guard = Guard {
-            inner: flash,
+            inner: Cached::new(flash),
             writable: false,
             refused: false,
         };
@@ -392,7 +400,9 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
     pub fn outside(&mut self) -> OutsideFlash<'_, F> {
         OutsideFlash {
             map: self.map.flash_range(),
-            flash: &mut self.map.flash().inner,
+            // Past the cache: it holds only the map's range, which this flash never writes,
+            // and is empty between map calls.
+            flash: &mut self.map.flash().inner.inner,
         }
     }
 
@@ -410,7 +420,25 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
     /// `test-util`), e.g. to damage a map or cut the power.
     #[cfg(feature = "test-util")]
     pub fn flash(&mut self) -> &mut F {
-        &mut self.map.flash().inner
+        &mut self.map.flash().inner.inner
+    }
+
+    /// Let the read cache take heap only while `admit` says so (default [`crate::always`]; the
+    /// firmware keeps its free-heap floor). The cache holds memory only during a map call.
+    pub fn set_cache_admit(&mut self, admit: CacheAdmit) {
+        self.map.flash().inner.set_admit(admit);
+    }
+
+    /// Make every that many read calls of the map yield once to the executor (0, the default:
+    /// never; an executor that polls once, like `RamFlash` callers, needs 0). The firmware
+    /// yields so a collecting store does not hold its core's other tasks (design D7).
+    pub fn set_cache_yield_every(&mut self, reads: u16) {
+        self.map.flash().inner.set_yield_every(reads);
+    }
+
+    /// Start or end a map call: free the read cache (it never outlives a call, `cache` doc).
+    fn clear_cache(&mut self) {
+        self.map.flash().inner.clear();
     }
 
     /// The boot read (design D2, D7): every record present, in [`RecordKey::ALL`] order, to
@@ -422,7 +450,9 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         &mut self,
         mut found: impl FnMut(RecordKey, RecordBytes),
     ) -> Result<(), MapError<F::Error>> {
+        self.clear_cache();
         let res = self.read_all(&mut found).await;
+        self.clear_cache();
         if res.is_err() {
             self.read_only = true;
         }
@@ -477,6 +507,17 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
     }
 
     async fn write(&mut self, key: RecordKey, value: &[u8]) -> Result<(), MapError<F::Error>> {
+        self.clear_cache();
+        let res = self.write_records(key, value).await;
+        self.clear_cache();
+        res
+    }
+
+    async fn write_records(
+        &mut self,
+        key: RecordKey,
+        value: &[u8],
+    ) -> Result<(), MapError<F::Error>> {
         if self.read_only {
             return Err(MapError::ReadOnly);
         }

@@ -208,10 +208,11 @@ fn scenario_wear_of_user_writes_is_measured() {
 /// Design D7 operations of one store: a plain user store is 3 write calls (5 when it opens the
 /// next page); one with a garbage collection is at most 18 write and erase calls (the erase plus
 /// the migrated items), each one `ParkedFlash` operation with its spacing and core-1 turn. The
-/// crate's uncached garbage collection reads the map item by item for every migrated item: up to
-/// 59,165 read calls (the `L2Wear` pattern, the same count as its L2 run), each a park of its own
-/// on the target (no read call is over the 1 KiB park piece). Bounds pinned just above the
-/// measured figures so a change shows (`--nocapture` prints them).
+/// crate's uncached garbage collection reads the map item by item for every migrated item (up to
+/// 59,165 read calls without the map's read cache, the `L2Wear` pattern); the read cache answers
+/// them from 512-byte lines, so the flash sees at most 50 reads of one line each (one core-1 hold
+/// each on the target), a plain store 43. Bounds pinned just above the measured figures so a
+/// change shows (`--nocapture` prints them).
 #[test]
 fn worst_store_operation_counts() {
     for largest in [false, true] {
@@ -223,8 +224,8 @@ fn worst_store_operation_counts() {
             );
             assert!(run.worst_plain_ops <= 5, "{} calls", run.worst_plain_ops);
             assert!(run.worst_ops <= 18, "{} calls", run.worst_ops);
-            assert!(run.worst_plain_reads <= 2_000, "{}", run.worst_plain_reads);
-            assert!(run.worst_reads <= 60_000, "{}", run.worst_reads);
+            assert!(run.worst_plain_reads <= 48, "{}", run.worst_plain_reads);
+            assert!(run.worst_reads <= 56, "{}", run.worst_reads);
         }
     }
 }
@@ -244,9 +245,10 @@ fn installer_store(image: &[u8], ma: u32) -> (u32, u32) {
 /// `--aged-for-installer-ma` on the L2 chain's unit (`tests/l2/test_reset.py` `chain_unit`: the
 /// image of an Off behind a collecting installer store): the unit's records are unchanged, and
 /// the next installer store of that maximum collects garbage, where it does not on the fresh
-/// image. That store, an installer record migrating a map full of user items, is the most read
-/// calls measured in one store: 69,228, the same count as its L2 run
-/// (`test_off_behind_a_collecting_installer_store`); pinned just above.
+/// image. That store, an installer record migrating a map full of user items, made the most read
+/// calls measured in one store before the map's read cache: 69,228 (831,044 B, the same count as
+/// its L2 run `test_off_behind_a_collecting_installer_store`). With the cache the flash sees 49
+/// reads of one 512-byte line; pinned just above.
 #[test]
 fn an_aged_image_makes_the_next_installer_store_collect() {
     let spec = |aged| Spec {
@@ -273,5 +275,5 @@ fn an_aged_image_makes_the_next_installer_store_collect() {
     let (erases, reads) = installer_store(&aged, 20_000);
     println!("collecting installer store: {erases} erase, {reads} reads");
     assert_eq!(erases, 1);
-    assert!(reads <= 70_000, "{reads}");
+    assert!(reads <= 56, "{reads}");
 }

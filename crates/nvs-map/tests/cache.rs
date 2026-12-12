@@ -1,0 +1,223 @@
+//! The map's read cache (change `m1-firmware-integration` design D7, the remedy of the task 9.4
+//! gate): it changes no result and no flash byte, whatever heap it is given, and a collecting
+//! store reads the flash a few dozen times instead of tens of thousands. L1, on `RamFlash`.
+use core::future::Future;
+use core::pin::pin;
+use core::task::{Context, Poll, Waker};
+
+use config::{RecordKey, NVS_SECTOR_SIZE};
+use nvs_map::{CacheAdmit, MapError, RamFlash, RamFlashError, RecordMap, CACHE_LINE};
+use proptest::prelude::*;
+
+const LEN: usize = 5 * NVS_SECTOR_SIZE;
+
+type Map = RecordMap<RamFlash<Vec<u8>>>;
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    match pin!(f)
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("RamFlash never pends"),
+    }
+}
+
+fn map_on(bytes: Vec<u8>, admit: CacheAdmit) -> Map {
+    let mut map = RecordMap::new(RamFlash::new(bytes), 0..LEN as u32).unwrap();
+    map.set_cache_admit(admit);
+    map
+}
+
+fn never(_held: usize, _more: usize) -> bool {
+    false
+}
+
+/// At most `N` lines (the table of line headers always admitted).
+fn lines<const N: usize>(held: usize, more: usize) -> bool {
+    more != CACHE_LINE || held + more <= N * CACHE_LINE
+}
+
+/// No cache at all, then one line (every read evicts), three, and the whole map.
+const ADMITS: [CacheAdmit; 4] = [never, lines::<1>, lines::<3>, nvs_map::always];
+
+type Outcome = Result<(), MapError<RamFlashError>>;
+
+#[derive(Clone, Debug)]
+enum Step {
+    Store(usize, Vec<u8>),
+    Erase(usize),
+    /// Flip bits of one flash byte (damage between two calls).
+    Damage(usize, u8),
+    /// A store cut by a power cut after this many more bytes, then a reboot (a new map).
+    CutStore(usize, Vec<u8>, usize),
+    Load,
+}
+
+/// `damage`: in one step of 40 or so, a few bits of the map flipped between two calls.
+fn step(damage: u32) -> impl Strategy<Value = Step> {
+    prop_oneof![
+        40 => (0usize..5, value()).prop_map(|(k, v)| Step::Store(k, v)),
+        4 => (0usize..5).prop_map(Step::Erase),
+        damage => (0..LEN, 1u8..=255).prop_map(|(at, m)| Step::Damage(at, m)),
+        2 => (0usize..5, value(), 0usize..4200).prop_map(|(k, v, n)| Step::CutStore(k, v, n)),
+        4 => Just(Step::Load),
+    ]
+}
+
+/// A record body: never empty, never starting with a zero byte (a record envelope).
+fn value() -> impl Strategy<Value = Vec<u8>> {
+    prop::collection::vec(1u8..=255, 1..=512)
+}
+
+/// Every call's outcome, every record a load gave, and the flash at the end.
+fn run(steps: &[Step], admit: CacheAdmit) -> (Vec<String>, Vec<u8>) {
+    let mut map = map_on(vec![0xFF; LEN], admit);
+    let mut log = Vec::new();
+    let mut erases = 0;
+    for s in steps {
+        match s {
+            Step::Store(k, v) => {
+                let r: Outcome = block_on(map.store(RecordKey::ALL[*k], v));
+                log.push(format!("store {r:?}"));
+            }
+            Step::Erase(k) => {
+                let r: Outcome = block_on(map.erase(RecordKey::ALL[*k]));
+                log.push(format!("erase {r:?}"));
+            }
+            Step::Damage(at, m) => map.flash().bytes_mut()[*at] ^= m,
+            Step::CutStore(k, v, n) => {
+                map.flash().cut_after = Some(*n);
+                let r: Outcome = block_on(map.store(RecordKey::ALL[*k], v));
+                log.push(format!("cut store {r:?}"));
+                erases += map.flash().stats().erases;
+                map = map_on(map.flash().bytes().to_vec(), admit);
+            }
+            Step::Load => {
+                let mut seen = Vec::new();
+                let r: Outcome = block_on(map.load(|k, b| seen.push((k, b.to_vec()))));
+                log.push(format!(
+                    "load {r:?} {seen:?} read-only {}",
+                    map.is_read_only()
+                ));
+            }
+        }
+    }
+    erases += map.flash().stats().erases;
+    log.push(format!("erases {erases}"));
+    (log, map.flash().bytes().to_vec())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    /// The cache is invisible: stores (garbage collections included), erases, loads and power
+    /// cuts with a reboot give the same outcomes, the same records and the same flash bytes with
+    /// no cache, one line, three lines and the whole map cached.
+    #[test]
+    fn the_read_cache_changes_no_outcome_and_no_byte(steps in prop::collection::vec(step(0), 1..200)) {
+        let reference = run(&steps, never);
+        for admit in &ADMITS[1..] {
+            prop_assert_eq!(&run(&steps, *admit), &reference);
+        }
+    }
+
+    /// The same with damage between two calls (bit rot, a cut elsewhere): the latch, the
+    /// unreadable records and the repairs are the same with and without the cache.
+    #[test]
+    fn the_read_cache_changes_nothing_on_a_damaged_map(steps in prop::collection::vec(step(1), 1..200)) {
+        let reference = run(&steps, never);
+        for admit in &ADMITS[1..] {
+            prop_assert_eq!(&run(&steps, *admit), &reference);
+        }
+    }
+}
+
+/// The image just before a store that collects garbage, the key and value of that store.
+fn before_collection() -> (Vec<u8>, RecordKey, Vec<u8>) {
+    let mut map = map_on(vec![0xFF; LEN], never);
+    block_on(map.store(RecordKey::Installer, &[0x22; 40])).unwrap();
+    block_on(map.store(RecordKey::Credentials, &[0x44; 70])).unwrap();
+    for i in 0u32.. {
+        let image = map.flash().bytes().to_vec();
+        let erases = map.flash().stats().erases;
+        let value = [(i % 250 + 1) as u8; 13];
+        block_on(map.store(RecordKey::User, &value)).unwrap();
+        if map.flash().stats().erases > erases {
+            return (image, RecordKey::User, value.to_vec());
+        }
+    }
+    unreachable!()
+}
+
+/// Regression, task 9.4 (L3: a collecting store took 3.3 s, 70,001 read calls each holding
+/// core 1): with the cache a collecting store reads each line of the map about once, a few
+/// dozen flash reads, against tens of thousands without it.
+#[test]
+fn a_collecting_store_reads_the_flash_a_few_dozen_times() {
+    let (image, key, value) = before_collection();
+    let reads = |admit: CacheAdmit| {
+        let mut map = map_on(image.clone(), admit);
+        block_on(map.load(|_, _| {})).unwrap();
+        let before = map.flash().stats();
+        block_on(map.store(key, &value)).unwrap();
+        let after = map.flash().stats();
+        assert_eq!(after.erases - before.erases, 1, "the store collects");
+        after.reads - before.reads
+    };
+    let (uncached, cached) = (reads(never), reads(nvs_map::always));
+    println!("collecting store: {uncached} flash reads uncached, {cached} cached");
+    assert!(uncached > 10_000, "{uncached}");
+    assert!(cached <= 64, "{cached}");
+}
+
+/// Polls `f` to completion on a waker that records its wakes; returns the output and how many
+/// times it was pending. Each pending poll must have woken the task first (else an executor
+/// would never poll it again).
+fn run_yielding<F: Future>(f: F) -> (F::Output, u32) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::task::Wake;
+    struct Flag(AtomicBool);
+    impl Wake for Flag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let flag = Arc::new(Flag(AtomicBool::new(false)));
+    let waker = Waker::from(flag.clone());
+    let mut f = pin!(f);
+    let mut pending = 0;
+    loop {
+        match f.as_mut().poll(&mut Context::from_waker(&waker)) {
+            Poll::Ready(v) => return (v, pending),
+            Poll::Pending => {
+                assert!(
+                    flag.0.swap(false, Ordering::SeqCst),
+                    "pending without a wake"
+                );
+                pending += 1;
+            }
+        }
+    }
+}
+
+/// With yields on, a collecting store returns `Pending` (woken) once every that many read calls
+/// and writes the same bytes as without; with them off (the default) it never pends.
+#[test]
+fn a_collecting_store_yields_every_n_reads_and_changes_nothing() {
+    let (image, key, value) = before_collection();
+    let store = |every: u16| {
+        let mut map = map_on(image.clone(), nvs_map::always);
+        map.set_cache_yield_every(every);
+        let (res, pending) = run_yielding(map.store(key, &value));
+        res.unwrap();
+        (pending, map.flash().bytes().to_vec())
+    };
+    let (none, plain) = store(0);
+    let (pending, yielded) = store(256);
+    println!("collecting store: {pending} yields");
+    assert_eq!(none, 0);
+    assert_eq!(yielded, plain);
+    assert!(pending > 100, "{pending}");
+}

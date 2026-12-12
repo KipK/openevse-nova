@@ -18,7 +18,7 @@
 //! | `POST /debug/config-delay {"ms":0..=120000}` | the `config` task waits that long before it observes each new snapshot (design D5 restart tests; above 60 s it wedges the task past the cap on a restart held by a factory reset), and the `otadata` mark waits that long between its erase and its write (task 10.1) |
 //! | `POST /debug/flash-hold {"mode":"ipc"\|"rtc"\|"unheld"}` | how core 1 is kept off the flash (`flash.rs` module doc, bench diagnostics): `ipc` the built-in hold (default), `rtc` the first design's RTC stall (reproduces the 2026-12-12 hang), `unheld` reads with core 1 running |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
-//! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), counters, WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
+//! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), the longest core-0 executor lag (`core0_lag_worst_us`, a 10 ms probe tick), counters, WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
 //! | `GET /debug/log` | the console ring of `m1-debug-console` task 4.1 (not built yet: 501) |
 //! | `GET /debug/rng?bytes=1..=1024` | raw TRNG output (`application/octet-stream`), for m1-api-v1 8.2 |
 //! | `GET /debug/noise?bytes=1..=98304` | that many pseudo-random bytes, written like an asset body (`write_all` of slices, so the per-kilobyte write bound of `http_socket.rs` applies): the size of a real UI bundle without one in the image (task 5.10) |
@@ -89,6 +89,9 @@ static FLASH_OPS_WITHOUT_TURN: AtomicU32 = AtomicU32::new(0);
 static FLASH_TURN_WAIT_WORST_US: AtomicU32 = AtomicU32::new(0);
 static FLASH_READS: AtomicU32 = AtomicU32::new(0);
 static FLASH_READ_WORST_US: AtomicU32 = AtomicU32::new(0);
+/// Longest delay of a due core-0 timer (`heap::heap_task`'s 10 ms tick): how long the core-0
+/// executor ran one task without yielding.
+static CORE0_LAG_WORST_US: AtomicU32 = AtomicU32::new(0);
 /// Flash calls made with core 1 held, those that needed more than one request, the refused ones,
 /// and the longest time core 1 took to answer a request (`flash::exclusive`, design D7).
 static FLASH_HOLDS: AtomicU32 = AtomicU32::new(0);
@@ -279,6 +282,11 @@ pub fn note_flash_op(took: Duration, read: bool) {
         FLASH_READS.fetch_add(1, Relaxed);
         FLASH_READ_WORST_US.fetch_max(us, Relaxed);
     }
+}
+
+/// How late the core-0 probe tick ran (`heap::heap_task`).
+pub fn note_core0_lag(late: Duration) {
+    CORE0_LAG_WORST_US.fetch_max(clamp_u32(late.as_micros()), Relaxed);
 }
 
 /// One flash call made with core 1 held: how long core 1 took to answer, and how many requests
@@ -675,6 +683,7 @@ fn reset_figures() {
         &FLASH_HOLDS_RETRIED,
         &FLASH_HOLD_TIMEOUTS,
         &FLASH_HOLD_ANSWER_WORST_US,
+        &CORE0_LAG_WORST_US,
         &STUCK_TURNS,
         &ZERO_WAIT_CAPS,
         &COMMANDS_WOKEN,
@@ -727,7 +736,7 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
          \"flash\":{{\"worst_op_us\":{},\"churn_erases\":{},\"churn_errors\":{},\"ops\":{},\
          \"ops_without_turn\":{},\"turn_wait_worst_us\":{},\"reads\":{},\"read_worst_us\":{},\
          \"hold_mode\":{},\"holds\":{},\"holds_retried\":{},\"hold_timeouts\":{},\
-         \"hold_answer_worst_us\":{},\"hold_answer_sum_us\":{}}},\
+         \"hold_answer_worst_us\":{},\"hold_answer_sum_us\":{},\"core0_lag_worst_us\":{}}},\
          \"ws\":{{\"clients\":{ws_clients}}},\
          \"hooks\":{{\"stall_pending_ms\":{},\"hang\":{},\"config_delay_ms\":{},\"config_observations\":{},\"churn_period_ms\":{}}}}}",
         crate::heap::min_free(),
@@ -746,6 +755,7 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
         FLASH_HOLD_TIMEOUTS.load(Relaxed),
         FLASH_HOLD_ANSWER_WORST_US.load(Relaxed),
         FLASH_HOLD_ANSWER_SUM_US.load(Relaxed),
+        CORE0_LAG_WORST_US.load(Relaxed),
         STALL_MS.load(Relaxed),
         HANG.load(Relaxed),
         CONFIG_DELAY_MS.load(Relaxed),

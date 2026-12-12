@@ -112,7 +112,7 @@ edge-nal-embassy = { version = "=0.9.1", default-features = false, features = ["
 picoserve = { version = "=0.21.0", default-features = false, features = ["embassy", "ws"] }
 edge-dhcp = { version = "=0.8.1", default-features = false, features = ["io", "log"] }
 # The record map shared with `tools/nova-nvs` (sequential-storage 8.0.2, MIT OR Apache-2.0,
-# no_std, no alloc): design D8.
+# no_std; its read cache allocates during a map call only, design D7): design D8.
 nvs-map = { path = "../../crates/nvs-map" }
 
 # Task 5.9: `build.rs` gzips the files of `ui/` into the image. Build host only, so it adds nothing

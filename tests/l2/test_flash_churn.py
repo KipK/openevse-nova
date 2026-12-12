@@ -50,6 +50,9 @@ STORE = re.compile(r"^\s*(\d+) +INFO +\S+: config: store (\w+) (begins|ok=(true|
 OBSERVED_OFF = re.compile(r"^\s*(\d+) +INFO +\S+: config: observed mode Off, read by the control turn at (\d+) ms$",
                           re.M)
 USER_STORED = re.compile(r"^\s*(\d+) +INFO +\S+: config: UserStored$", re.M)
+# Longest the core-0 executor may go without polling a due timer around a collecting store (`/debug/stats` `flash`
+# `core0_lag_worst_us`, a 10 ms probe tick in test images; design D7, task 9.4).
+CORE0_LAG_BOUND_MS = 100
 MARK = re.compile(r"^\s*(\d+) +INFO +\S+: image: the mark held the config task (\d+) us$", re.M)
 
 
@@ -381,6 +384,7 @@ def test_off_behind_a_collecting_installer_store():
     _needs("NOVA_L2_HTTP", "NOVA_L2_CONTROL")
     with chain_unit(_image("dual"), _workdir("off-behind-gc"), nvs_args=("--aged-for-installer-ma", "20000")) as unit:
         port, log = unit["port"], unit["emu_log"]
+        assert _call(port, "POST", "/debug/stats-reset", {})[0] == 200
         start = len(log.read_text(errors="replace"))
         put: list[int] = []
         request = threading.Thread(target=lambda: put.append(_call(
@@ -393,6 +397,7 @@ def test_off_behind_a_collecting_installer_store():
         wait_until(lambda: USER_STORED.search(log.read_text(errors="replace")[start:]), timeout_s=30,
                    what="the Off stored", step_s=0.2)
         text = log.read_text(errors="replace")[start:]
+        lag_ms = _stats(port)["flash"]["core0_lag_worst_us"] // 1000
     installer = [s for s in stores(text) if s["key"] == "Installer"]
     assert put and 200 <= put[0] < 300 and off == 200, (put, off)
     assert installer and installer[0]["ok"] and installer[0]["erases"] == 1, \
@@ -400,9 +405,12 @@ def test_off_behind_a_collecting_installer_store():
     stored_at = stored_after(text, installer[0]["t0"])
     assert stored_at is not None, "the Off was not stored"
     figures = {"installer_store": installer[0], "off_stored_ms_after_the_store_began": stored_at - installer[0]["t0"],
-               "off_seen_in_snapshot": off_latencies(text)}
+               "off_seen_in_snapshot": off_latencies(text), "core0_lag_worst_ms": lag_ms}
     _summary("off-behind-gc", figures)
     assert figures["off_stored_ms_after_the_store_began"] < 1000, figures
+    # Design D7 (task 9.4): the map's read cache keeps a collecting store from holding the core-0 executor for
+    # seconds (3,287 ms store, 2.3 s HTTP stall at L3 before it).
+    assert lag_ms < CORE0_LAG_BOUND_MS, figures
 
 
 def test_off_whose_own_store_collects():
@@ -418,10 +426,12 @@ def test_off_whose_own_store_collects():
     emu = Emu("esp32s3", copy_with_nvs(_image("dual"), workdir, "aged", nvs), workdir / "aged.log", timeout_s=180)
     try:
         wait_until(lambda: _call(emu.port, "GET", "/debug/stats")[0] == 200, timeout_s=90, what="HTTP")
+        assert _call(emu.port, "POST", "/debug/stats-reset", {})[0] == 200
         before = _uptime_then_off(emu.port)
         wait_until(lambda: USER_STORED.search(emu.log.read_text(errors="replace")), timeout_s=60,
                    what="the Off stored", step_s=0.2)
         text = emu.log.read_text(errors="replace")
+        lag_ms = _stats(emu.port)["flash"]["core0_lag_worst_us"] // 1000
     finally:
         emu.stop()
     user = [s for s in stores(text) if s["key"] == "User"]
@@ -429,9 +439,10 @@ def test_off_whose_own_store_collects():
     stored_at = stored_after(text, before)
     assert stored_at is not None, "the Off was not stored"
     figures = {"store": user[0], "off_stored_ms_after_the_uptime_read": stored_at - before,
-               "off_seen_in_snapshot": off_latencies(text)}
+               "off_seen_in_snapshot": off_latencies(text), "core0_lag_worst_ms": lag_ms}
     _summary("own-gc", figures)
     assert figures["off_stored_ms_after_the_uptime_read"] < 1000, figures
+    assert lag_ms < CORE0_LAG_BOUND_MS, figures
 
 
 # --- an Off during the image mark (task 6.3) --------------------------------------------------------------------

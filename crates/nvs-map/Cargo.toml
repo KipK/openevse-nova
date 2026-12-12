@@ -2,7 +2,7 @@
 name = "nvs-map"
 version = "0.1.0"
 edition = "2021"
-description = "Nova's record map on the nvs partition: sequential-storage adapter with the corruption latch, partition table lookup, in-RAM flash (no_std, no alloc)"
+description = "Nova's record map on the nvs partition: sequential-storage adapter with the corruption latch, partition table lookup, in-RAM flash, read cache (no_std + alloc)"
 license = "GPL-3.0-only"
 
 [lints]

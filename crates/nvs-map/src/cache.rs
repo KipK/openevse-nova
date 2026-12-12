@@ -1,0 +1,276 @@
+//! A read cache under the record map (change `m1-firmware-integration` design D7, the remedy of
+//! the task 9.4 gate): the bytes of the map in [`LINE`]-byte lines on the heap, so a store reads
+//! each part of the map from the flash about once instead of once per lookup.
+//!
+//! Why: `sequential-storage` 8.0.2, uncached, looks every item of the page it collects up again
+//! by scanning the newer pages item by item (`migrate_items` → `fetch_item_with_location`): on
+//! an aged 5-sector map one installer store made 69,228 read calls of 4 to 520 bytes (831 KB)
+//! over a 20 KiB partition, and each call is a core-1 hold on the target. The cache changes no
+//! byte the map sees, only how often the flash is asked:
+//!
+//! - **Coherent by construction.** Every write and erase of the map goes through this layer and
+//!   first drops the lines it touches, whatever its result (a failed call may have changed
+//!   bytes). A write is never copied into a line, so the read-back of a store
+//!   (`RecordMap::put`) and the check after a repair read the flash itself, and a write the
+//!   flash dropped is still seen. `RecordMap::outside` passes this layer by: it never writes the
+//!   map's range, and the cache is empty between map calls.
+//! - **One map call at a time.** [`Cached::clear`] frees every line; `RecordMap` calls it at the
+//!   start and the end of each public call, so nothing is kept between calls (no RAM held at
+//!   rest, and a change of the flash between two calls, bit rot included, is read fresh). Inside
+//!   one call a cached byte is the byte read earlier in the same call, as if the flash had been
+//!   read then.
+//! - **Bounded and fallible.** At most [`MAX_LINES`] lines (the whole 20 KiB `nvs` partition),
+//!   each taken only when the owner's [`CacheAdmit`] allows it and the allocator gives it
+//!   (`try_reserve_exact`: a refusal never reaches the allocation error handler). Direct-mapped
+//!   (one slot per line address modulo [`MAX_LINES`], so a lookup is one comparison): a slot
+//!   without a buffer of its own takes another slot's when no new one is admitted; with none at
+//!   all the read goes to the flash as before. A slot whose fill failed is left empty and the
+//!   error is the read's.
+//! - **Yields** (optional, [`Cached::set_yield_every`]): every that many reads the read future
+//!   returns `Pending` once (waking itself), so the executor that runs the map runs its other
+//!   tasks during a collection; the reads answered from lines never wait otherwise. Off by
+//!   default: `RamFlash` callers poll once and expect `Ready`.
+//!
+//! Lines start on multiples of [`LINE`]: the map's range starts and ends on erase-sector
+//! boundaries (`MapConfig`), so a line never crosses its edge.
+
+use alloc::vec::Vec;
+use core::future::Future;
+use core::pin::Pin;
+use core::task::{Context, Poll};
+
+use embedded_storage_async::nor_flash::{ErrorType, MultiwriteNorFlash, NorFlash, ReadNorFlash};
+
+/// Bytes per line: one flash read call fills one (one core-1 hold on the target, under its
+/// 1 KiB piece), and a write drops only the line or two it touches.
+pub const LINE: usize = 512;
+/// Slots (and most lines held): 40 × 512 B = the 20 KiB `nvs` partition of both partition
+/// tables, whose 40 lines then each have a slot of their own.
+pub const MAX_LINES: usize = 40;
+
+/// Whether the cache, holding `held` bytes of lines, may take `more` bytes of heap now: one
+/// [`LINE`], or before the first line its table of slots (`held` 0). The firmware keeps its
+/// free-heap floor; the host default always says yes.
+pub type CacheAdmit = fn(held: usize, more: usize) -> bool;
+
+/// The default [`CacheAdmit`]: always.
+pub fn always(_held: usize, _more: usize) -> bool {
+    true
+}
+
+/// One direct-mapped slot: the line it holds, if any, and its buffer (empty: none yet).
+struct Slot {
+    at: Option<u32>,
+    data: Vec<u8>,
+}
+
+/// See [`Cached::find`].
+enum Source {
+    Line(usize),
+    Fill(usize),
+    Flash,
+}
+
+/// The flash under the map's guard, with the read cache of the module doc. Few fields: it lives
+/// in the `config` task's static future on the target (design D14).
+pub(crate) struct Cached<F> {
+    pub(crate) inner: F,
+    slots: Vec<Slot>,
+    admit: CacheAdmit,
+    /// Yield every this many reads (0: never), and the reads since the last yield.
+    yield_every: u16,
+    since_yield: u16,
+}
+
+impl<F: NorFlash> Cached<F> {
+    /// Lines need the erase sector to be whole lines (true of the target and `RamFlash`);
+    /// otherwise every read goes to the flash.
+    const LINES_FIT: bool = F::ERASE_SIZE.is_multiple_of(LINE) && LINE.is_multiple_of(F::READ_SIZE);
+
+    pub(crate) fn new(inner: F) -> Self {
+        Cached {
+            inner,
+            slots: Vec::new(),
+            admit: always,
+            yield_every: 0,
+            since_yield: 0,
+        }
+    }
+
+    pub(crate) fn set_admit(&mut self, admit: CacheAdmit) {
+        self.admit = admit;
+    }
+
+    pub(crate) fn set_yield_every(&mut self, reads: u16) {
+        self.yield_every = reads;
+    }
+
+    /// Free every line (the start and end of each map call, module doc).
+    pub(crate) fn clear(&mut self) {
+        self.slots = Vec::new();
+    }
+
+    /// Empty every slot whose line overlaps `from..to`.
+    fn drop_lines(&mut self, from: u32, to: u32) {
+        for slot in &mut self.slots {
+            if slot
+                .at
+                .is_some_and(|at| at < to && from < at.saturating_add(LINE as u32))
+            {
+                slot.at = None;
+            }
+        }
+    }
+
+    /// Where the line at `start` comes from: its slot holding it, its slot to fill first (with
+    /// a buffer), or the flash.
+    fn find(&mut self, start: u32) -> Source {
+        let i = (start / LINE as u32) as usize % MAX_LINES;
+        if self.slots.is_empty() && !self.make_slots() {
+            return Source::Flash;
+        }
+        let Some(slot) = self.slots.get(i) else {
+            return Source::Flash;
+        };
+        if slot.at == Some(start) {
+            return Source::Line(i);
+        }
+        if slot.data.is_empty() && !self.give_buffer(i) {
+            return Source::Flash;
+        }
+        if let Some(slot) = self.slots.get_mut(i) {
+            slot.at = None;
+        }
+        Source::Fill(i)
+    }
+
+    /// The table of empty slots, if admitted and allocated.
+    fn make_slots(&mut self) -> bool {
+        let table = MAX_LINES * core::mem::size_of::<Slot>();
+        if !(self.admit)(0, table) || self.slots.try_reserve_exact(MAX_LINES).is_err() {
+            return false;
+        }
+        self.slots.resize_with(MAX_LINES, || Slot {
+            at: None,
+            data: Vec::new(),
+        });
+        true
+    }
+
+    /// A buffer for slot `i`: a new one if admitted and allocated, else another slot's (that
+    /// slot is emptied).
+    fn give_buffer(&mut self, i: usize) -> bool {
+        let held = self.slots.iter().filter(|s| !s.data.is_empty()).count() * LINE;
+        let mut data = Vec::new();
+        if (self.admit)(held, LINE) && data.try_reserve_exact(LINE).is_ok() {
+            data.resize(LINE, 0xFF);
+        } else {
+            let Some(donor) = self.slots.iter_mut().find(|s| !s.data.is_empty()) else {
+                return false;
+            };
+            donor.at = None;
+            data = core::mem::take(&mut donor.data);
+        }
+        match self.slots.get_mut(i) {
+            Some(slot) => {
+                slot.data = data;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// `Pending` once, waking its task: lets the executor run its other tasks.
+struct YieldNow(bool);
+
+impl Future for YieldNow {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            return Poll::Ready(());
+        }
+        self.0 = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+}
+
+impl<F: ErrorType> ErrorType for Cached<F> {
+    type Error = F::Error;
+}
+
+impl<F: NorFlash> ReadNorFlash for Cached<F> {
+    const READ_SIZE: usize = F::READ_SIZE;
+
+    /// Few locals live across an await (they are part of the `config` task's static future on
+    /// the target, design D14): the offset, the buffer and how much of it is done.
+    async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
+        if !Self::LINES_FIT {
+            return self.inner.read(offset, bytes).await;
+        }
+        if self.yield_every > 0 {
+            self.since_yield = self.since_yield.saturating_add(1);
+            if self.since_yield >= self.yield_every {
+                self.since_yield = 0;
+                YieldNow(false).await;
+            }
+        }
+        let mut done = 0;
+        while let Some(rest) = bytes.get_mut(done..).filter(|r| !r.is_empty()) {
+            let at = offset.saturating_add(done as u32);
+            let (start, skip) = (at - at % LINE as u32, at as usize % LINE);
+            let len = rest.len().min(LINE - skip);
+            let piece = rest.get_mut(..len).unwrap_or_default();
+            // One await below, whatever the source: a fill reads the whole line, then the
+            // next turn of the loop copies from it; without a line the piece is read directly
+            // (lines start on read-size boundaries, so it is whole read units). Only `done` and
+            // the filled slot's index live across it.
+            let (from, into, filled) = match self.find(start) {
+                Source::Line(i) => {
+                    if let Some(src) = self.slots.get(i).and_then(|l| l.data.get(skip..skip + len))
+                    {
+                        piece.copy_from_slice(src);
+                        done += len;
+                        continue;
+                    }
+                    (at, piece, None)
+                }
+                Source::Fill(i) => match self.slots.get_mut(i) {
+                    Some(slot) => (start, slot.data.as_mut_slice(), Some(i)),
+                    None => (at, piece, None),
+                },
+                Source::Flash => (at, piece, None),
+            };
+            done += into.len() * usize::from(filled.is_none());
+            self.inner.read(from, into).await?;
+            if let Some(slot) = filled.and_then(|i| self.slots.get_mut(i)) {
+                slot.at = Some(from);
+            }
+        }
+        Ok(())
+    }
+
+    fn capacity(&self) -> usize {
+        self.inner.capacity()
+    }
+}
+
+impl<F: NorFlash> NorFlash for Cached<F> {
+    const WRITE_SIZE: usize = F::WRITE_SIZE;
+    const ERASE_SIZE: usize = F::ERASE_SIZE;
+
+    async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
+        let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        self.drop_lines(offset, offset.saturating_add(len));
+        self.inner.write(offset, bytes).await
+    }
+
+    async fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
+        self.drop_lines(from, to);
+        self.inner.erase(from, to).await
+    }
+}
+
+impl<F: MultiwriteNorFlash> MultiwriteNorFlash for Cached<F> {}

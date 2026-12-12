@@ -22,9 +22,11 @@ const RECLAIMED_BYTES: usize = 73_744;
 // back the 8 KB that the static stack held in `.bss`, on both chips. Classic chip: 44 KB at task
 // 5.1 (the HTTP tasks' socket buffers and the two network stacks took the static data past what
 // leaves the 32 KB main stack, design D14), 52 KB again since 5.12. Free heap on the classic chip
-// is L3 (esp-emu cannot run its radio).
+// is L3 (esp-emu cannot run its radio). Less 256 B since task 9.4: the record map's read cache
+// (design D7) grew the `config` task's static future by 96 B and `main`'s by 48 B, past the 48 B
+// the `test` image had over the 32 KB main stack floor (design D14: this is the balancing item).
 #[cfg(feature = "esp32")]
-const MAIN_BYTES: usize = 52 * 1024;
+const MAIN_BYTES: usize = 52 * 1024 - 256;
 #[cfg(feature = "esp32s3")]
 const MAIN_BYTES: usize = 72 * 1024;
 
@@ -151,7 +153,18 @@ pub async fn heap_task() {
     let mut ticks = 0u32;
     loop {
         // Sample every second to keep a usable low-water mark; log every 10 s.
+        #[cfg(not(feature = "test-hooks"))]
         Timer::after(Duration::from_secs(1)).await;
+        // Test images: the same second in 10 ms ticks, each late by the time the core-0 executor
+        // ran something else without yielding (a store's synchronous flash reads, design D7).
+        #[cfg(feature = "test-hooks")]
+        for _ in 0..100 {
+            let due = embassy_time::Instant::now() + Duration::from_millis(10);
+            Timer::at(due).await;
+            crate::hooks::note_core0_lag(
+                embassy_time::Instant::now().saturating_duration_since(due),
+            );
+        }
         free();
         ticks += 1;
         if ticks.is_multiple_of(10) {

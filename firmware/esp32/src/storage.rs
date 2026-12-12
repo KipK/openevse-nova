@@ -186,6 +186,8 @@ async fn open(
             return None;
         }
     };
+    map.set_cache_admit(cache_admit);
+    map.set_cache_yield_every(CACHE_YIELD_READS);
     if !sound {
         map.set_read_only();
     } else if let Err(e) = map.load(|key, bytes| records.push((key, bytes))).await {
@@ -194,6 +196,24 @@ async fn open(
         );
     }
     Some(map)
+}
+
+/// Free heap the map's read cache leaves (design D7): the HTTP floor plus 16 KiB, so a store never
+/// pushes the HTTP buffers or the radio's allocations under their floor. At rest (≈ 105 KB free on
+/// the classic chip) the cache gets the whole 20 KiB map; under load it gets fewer lines, down to
+/// none (each read then goes to the flash, as before).
+const CACHE_HEAP_RESERVE: usize = crate::http::HEAP_FLOOR_BYTES + 16 * 1024;
+
+/// Map read calls between two yields of the `config` task (design D7): a collecting store makes
+/// about 60,000, nearly all answered from the cache in a few microseconds each, so the core-0
+/// executor runs its other tasks (HTTP, Wi-Fi, the watchdog feed) every millisecond or so instead
+/// of waiting for the whole collection.
+const CACHE_YIELD_READS: u16 = 256;
+
+/// The read cache's heap admission (nvs-map `CacheAdmit`): the cache holds heap only during a map
+/// call, and frees it before the call returns.
+fn cache_admit(_held: usize, more: usize) -> bool {
+    crate::heap::free().saturating_sub(more) >= CACHE_HEAP_RESERVE
 }
 
 /// A word-aligned 4 KiB buffer on the heap for the boot reads, freed once they are done (no
