@@ -19,7 +19,7 @@ use super::{
 pub(super) struct Keys(u8);
 
 impl Keys {
-    const NONE: Keys = Keys(0);
+    pub(super) const NONE: Keys = Keys(0);
 
     pub(super) fn all() -> Keys {
         RecordKey::ALL.into_iter().fold(Keys::NONE, Keys::with)
@@ -81,8 +81,21 @@ pub(super) enum Repair {
 
 /// Each record's newest intact item as the walk found it (its data CRC and length), the
 /// collection guard's reference (design D17). CRC 0 for none: the crate's data CRC is never 0.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Newest([(u32, u16); RecordKey::ALL.len()]);
+/// With the item's address when the walk found it (0 when a `put` recorded its own item), so the
+/// guard can neutralize a changed one; addresses are not compared.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Newest {
+    items: [(u32, u16); RecordKey::ALL.len()],
+    at: [u32; RecordKey::ALL.len()],
+}
+
+impl PartialEq for Newest {
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items
+    }
+}
+
+impl Eq for Newest {}
 
 impl Newest {
     fn slot(key: RecordKey) -> usize {
@@ -92,25 +105,40 @@ impl Newest {
             .unwrap_or_default()
     }
 
-    pub(super) fn set(&mut self, key: RecordKey, crc: u32, length: u16) {
-        if let Some(slot) = self.0.get_mut(Self::slot(key)) {
-            *slot = (crc, length);
+    /// `at`: the item's address, 0 if unknown.
+    pub(super) fn set(&mut self, key: RecordKey, crc: u32, length: u16, at: u32) {
+        let slot = Self::slot(key);
+        if let (Some(item), Some(addr)) = (self.items.get_mut(slot), self.at.get_mut(slot)) {
+            (*item, *addr) = ((crc, length), at);
         }
     }
 
     fn get(&self, key: RecordKey) -> Option<(u32, u16)> {
-        self.0.get(Self::slot(key)).copied()
+        self.items.get(Self::slot(key)).copied()
     }
 
-    /// Whether every record but `stored` has its newest item of `self` in `after` or is one of
-    /// `suspects` (the guard's test, design D17): a record missing, or with another newest item
-    /// (an older version copied forward), fails. A 32-bit CRC collision of the same length
+    /// The newest item of `key` as [`Torn::Data`] (its address and length), the guard's
+    /// neutralization (design D17); `None` without one, or without its address.
+    pub(super) fn item(&self, key: RecordKey) -> Option<Torn> {
+        let slot = Self::slot(key);
+        match (self.items.get(slot), self.at.get(slot)) {
+            (Some(&(crc, length)), Some(&at)) if crc != 0 && at != 0 => {
+                Some(Torn::Data { at, length })
+            }
+            _ => None,
+        }
+    }
+
+    /// The records but `stored` whose newest item of `self` is not the one in `after`, suspects
+    /// of `after` excepted (the guard's test, design D17): a record missing, or with another
+    /// newest item (an older version copied forward). A 32-bit CRC collision of the same length
     /// passes (residual).
-    pub(super) fn kept_in(&self, after: &Newest, suspects: Keys, stored: RecordKey) -> bool {
+    pub(super) fn changed_in(&self, after: &Newest, suspects: Keys, stored: RecordKey) -> Keys {
         RecordKey::ALL
             .into_iter()
             .filter(|k| *k != stored && !suspects.contains(*k))
-            .all(|k| self.get(k) == after.get(k))
+            .filter(|k| self.get(*k) != after.get(*k))
+            .fold(Keys::NONE, Keys::with)
     }
 }
 
@@ -504,7 +532,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                 if let Some(key) = key {
                     *present = present.with(key);
                     if let Some(table) = table.as_deref_mut() {
-                        table.set(key, header.crc, header.length);
+                        table.set(key, header.crc, header.length, at);
                     }
                 }
             } else {
@@ -752,32 +780,71 @@ mod tests {
     }
 
     /// Design D17: the guard compares data CRC and length, of every record but the stored one,
-    /// a suspect excepted.
+    /// a suspect excepted, and names the records that changed; addresses are not compared.
     #[test]
     fn the_guard_compares_crc_and_length_of_the_other_records() {
         use RecordKey::{Installer, System, User};
         let mut before = Newest::default();
-        before.set(User, 0x1234_5601, 31);
-        before.set(Installer, 0x2345_6701, 41);
+        before.set(User, 0x1234_5601, 31, 0x100);
+        before.set(Installer, 0x2345_6701, 41, 0);
         let none = Keys::NONE;
-        assert!(before.kept_in(&before, none, System));
+        assert_eq!(before.changed_in(&before, none, System), none);
         let mut after = before;
-        after.set(User, 0x1234_5602, 31);
-        assert!(!before.kept_in(&after, none, System), "another CRC");
-        assert!(before.kept_in(&after, none, User), "the stored record");
-        assert!(before.kept_in(&after, none.with(User), System), "a suspect");
-        let mut after = before;
-        after.set(Installer, 0x2345_6701, 45);
-        assert!(!before.kept_in(&after, none, System), "another length");
-        let mut after = before;
-        after.set(Installer, 0, 0);
-        assert!(!before.kept_in(&after, none, System), "lost");
-        let mut after = before;
-        after.set(System, 0x3456_7801, 20);
-        assert!(
-            !before.kept_in(&after, none, User),
-            "a record that appeared"
+        after.set(User, 0x1234_5601, 31, 0x2040);
+        assert_eq!(before.changed_in(&after, none, System), none, "moved");
+        after.set(User, 0x1234_5602, 31, 0x2040);
+        assert_eq!(
+            before.changed_in(&after, none, System),
+            none.with(User),
+            "CRC"
         );
+        assert_eq!(
+            before.changed_in(&after, none, User),
+            none,
+            "the stored record"
+        );
+        assert_eq!(
+            before.changed_in(&after, none.with(User), System),
+            none,
+            "a suspect"
+        );
+        let mut after = before;
+        after.set(Installer, 0x2345_6701, 45, 0x2040);
+        assert_eq!(
+            before.changed_in(&after, none, System),
+            none.with(Installer),
+            "length"
+        );
+        let mut after = before;
+        after.set(Installer, 0, 0, 0);
+        assert_eq!(
+            before.changed_in(&after, none, System),
+            none.with(Installer),
+            "lost"
+        );
+        let mut after = before;
+        after.set(System, 0x3456_7801, 20, 0x2040);
+        assert_eq!(
+            before.changed_in(&after, none, User),
+            none.with(System),
+            "appeared"
+        );
+    }
+
+    /// Design D17: the item the guard neutralizes is the one the walk found, never one a `put`
+    /// recorded without its address, nor a missing one.
+    #[test]
+    fn only_an_item_found_by_the_walk_can_be_neutralized() {
+        let mut table = Newest::default();
+        table.set(RecordKey::User, 0x1234_5601, 31, 0x2040);
+        table.set(RecordKey::System, 0x2345_6701, 41, 0);
+        let at = |t: Option<Torn>| match t {
+            Some(Torn::Data { at, length }) => Some((at, length)),
+            _ => None,
+        };
+        assert_eq!(at(table.item(RecordKey::User)), Some((0x2040, 31)));
+        assert_eq!(at(table.item(RecordKey::System)), None);
+        assert_eq!(at(table.item(RecordKey::Installer)), None);
     }
 
     const LEN: u32 = 5 * crate::FLASH_SECTOR as u32;

@@ -58,11 +58,13 @@ impl Call {
 }
 
 /// The value-regression hook: the item first written with `new`'s header is written as `old`
-/// (an older item of the same key and length) instead, header and data.
+/// (an older item of the same key and length) instead, header and data; later writes over it
+/// (the guard's neutralization) go through.
 struct Swap {
     new: Vec<u8>,
     old: Vec<u8>,
     at: Option<u32>,
+    done: bool,
 }
 
 /// `RamFlash` that logs the writes and erases, counts the read calls, and can fail one write or
@@ -75,6 +77,9 @@ struct Logged {
     swap: Option<Swap>,
     /// Reads refused (an error, nothing read) once an erase was made: a `ParkedFlash` timeout.
     refused_reads_after_erase: u32,
+    /// Reads refused once this many writes and erases were made, then how many (`u32::MAX`:
+    /// core 1 stopped answering, `ParkedFlash` `IoTimeout`).
+    refuse_reads_from: Option<(u32, u32)>,
 }
 
 impl Logged {
@@ -86,6 +91,7 @@ impl Logged {
             fail_at: None,
             swap: None,
             refused_reads_after_erase: 0,
+            refuse_reads_from: None,
         }
     }
 
@@ -96,11 +102,12 @@ impl Logged {
     }
 
     fn swapped(&mut self, offset: u32, bytes: &[u8]) -> Option<Vec<u8>> {
-        let swap = self.swap.as_mut()?;
+        let swap = self.swap.as_mut().filter(|swap| !swap.done)?;
         if swap.at.is_none() && swap.new.get(..HEADER) == Some(bytes) {
             swap.at = Some(offset);
         }
         let from = offset.checked_sub(swap.at?)? as usize;
+        swap.done = from + bytes.len() >= swap.old.len();
         swap.old.get(from..from + bytes.len()).map(<[u8]>::to_vec)
     }
 }
@@ -114,6 +121,13 @@ impl ReadNorFlash for Logged {
 
     async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
         self.reads += 1;
+        let index = self.index();
+        if let Some((from, left)) = self.refuse_reads_from.as_mut() {
+            if index >= *from && *left > 0 {
+                *left -= 1;
+                return Err(RamFlashError::Injected);
+            }
+        }
         if self.ram.stats().erases > 0 && self.refused_reads_after_erase > 0 {
             self.refused_reads_after_erase -= 1;
             return Err(RamFlashError::Injected);
@@ -855,7 +869,9 @@ fn scenario_collection_that_loses_a_record_latches() {
 
 /// Design D17 test 6, the value-regression oracle: a collection that ends with an older version
 /// of another record as its newest (a test hook writes the older item over the copy) fails the
-/// guard, which compares values, not presence.
+/// guard, which compares values, not presence. The guard neutralizes that item: after a reboot
+/// the record reads as unreadable (its fail-safe), never as the older value, and the record just
+/// stored reads as written.
 #[test]
 #[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
 fn a_collection_that_brings_an_older_value_back_latches() {
@@ -866,6 +882,7 @@ fn a_collection_that_brings_an_older_value_back_latches() {
             new: new.clone(),
             old: old.clone(),
             at: None,
+            done: false,
         });
         let o = outcome(&mut map, &step);
         assert!(
@@ -875,8 +892,10 @@ fn a_collection_that_brings_an_older_value_back_latches() {
         assert_eq!(o.result, Ok(()), "key cache {key_cache}");
         assert!(o.read_only && o.fault, "key cache {key_cache}: not latched");
         let seen = boot(o.image, key_cache).0.unwrap();
+        let user: Vec<_> = seen.iter().filter(|(k, _)| *k == RecordKey::User).collect();
+        assert_eq!(user, [&(RecordKey::User, vec![])], "{seen:?}");
         assert!(
-            seen.contains(&(RecordKey::User, body(30, 0x11))),
+            seen.contains(&(RecordKey::System, body(400, 0x67))),
             "{seen:?}"
         );
     }
@@ -928,6 +947,7 @@ fn a_failed_guard_with_a_store_that_does_not_read_back_is_corrupted() {
             new: new.clone(),
             old: old.clone(),
             at: None,
+            done: false,
         });
         map.flash().ram.drop_calls = stored.clone();
         let o = outcome(&mut map, &step);
@@ -975,8 +995,9 @@ fn a_collection_that_leaves_the_map_unsound_is_corrupted() {
 
 /// Design D17 (a read refused during the guard, the firmware's `ParkedFlash` timeout, design
 /// D7): the guard's check is tried again, so a few refusals after the collection's erase cost a
-/// flash error at most, never the latch; reads refused for good leave nothing vouched for, and
-/// the store is `Corrupted`, latched.
+/// flash error at most, never the latch; reads refused for good leave nothing vouched for: the
+/// map latches with the fault and the store keeps its own outcome (here the crate's copy read
+/// failed: a flash error, the item not written).
 #[test]
 #[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
 fn refused_reads_in_the_guard_latch_only_when_they_last() {
@@ -990,7 +1011,11 @@ fn refused_reads_in_the_guard_latch_only_when_they_last() {
             let at = format!("{refused} refused, key cache {key_cache}: {:?}", o.result);
             assert_eq!((o.read_only, o.fault), (latched, latched), "{at}");
             if latched {
-                assert_eq!(o.result, Err(MapError::Corrupted), "{at}");
+                assert_eq!(
+                    o.result,
+                    Err(MapError::Flash(RamFlashError::Injected)),
+                    "{at}"
+                );
             } else {
                 map.flash().refused_reads_after_erase = 0;
                 assert_eq!(run(&mut map, &step), Ok(()), "{at}");
@@ -999,4 +1024,89 @@ fn refused_reads_in_the_guard_latch_only_when_they_last() {
             }
         }
     }
+}
+
+/// The m1-config D5 backend contract ("failed" only while the old record is intact), design
+/// D17: reads refused for good once `step`'s last write is made (core 1 stopped answering). The
+/// store is reported stored, the map latched with the storage fault, and the next boot reads
+/// what `expect` says, `step`'s record as written.
+fn refused_after_the_write(image: Vec<u8>, step: &Step, swap: Option<(Vec<u8>, Vec<u8>)>) -> Seen {
+    let mut seen = None;
+    for key_cache in [true, false] {
+        let with_swap = |map: &mut Map| {
+            map.flash().swap = swap.clone().map(|(new, old)| Swap {
+                new,
+                old,
+                at: None,
+                done: false,
+            });
+        };
+        let mut map = map_on(image.clone(), key_cache);
+        with_swap(&mut map);
+        let written = outcome(&mut map, step).calls.len() as u32;
+        let mut map = map_on(image.clone(), key_cache);
+        with_swap(&mut map);
+        map.flash().refuse_reads_from = Some((written, u32::MAX));
+        let o = outcome(&mut map, step);
+        let at = format!("key cache {key_cache}");
+        assert_eq!(o.calls.len() as u32, written, "{at}");
+        assert_eq!(o.result, Ok(()), "{at}");
+        assert!(o.read_only && o.fault, "{at}: not latched");
+        let now = boot(o.image, key_cache).0;
+        assert!(seen.is_none() || seen == Some(now.clone()), "{at}");
+        seen = Some(now);
+    }
+    seen.flatten()
+}
+
+/// A plain store whose read-back is refused for good after its write.
+#[test]
+#[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
+fn a_store_whose_read_back_is_refused_is_stored_and_latched() {
+    let image = aged(3);
+    let step = Step::Store(RecordKey::Installer, body(200, 0x23));
+    assert_eq!(outcome(&mut map_on(image.clone(), true), &step).erases(), 0);
+    let seen = refused_after_the_write(image.clone(), &step, None).unwrap();
+    assert!(
+        seen.contains(&(RecordKey::Installer, body(200, 0x23))),
+        "{seen:?}"
+    );
+    // Refused a few times only: the read-back is tried again, nothing latches.
+    let written = outcome(&mut map_on(image.clone(), true), &step).calls.len() as u32;
+    for refused in 1..3 {
+        let mut map = map_on(image.clone(), true);
+        map.flash().refuse_reads_from = Some((written, refused));
+        let o = outcome(&mut map, &step);
+        assert_eq!(o.result, Ok(()), "{refused} refused");
+        assert!(!o.read_only && !o.fault, "{refused} refused: latched");
+    }
+}
+
+/// A collecting store whose guard cannot read (the installer raise of the safety review: 16 A
+/// in RAM, 32 A applied by the next boot, before this fix).
+#[test]
+#[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
+fn a_collecting_store_whose_guard_cannot_read_is_stored_and_latched() {
+    let step = Step::Store(RecordKey::Installer, body(200, 0x21));
+    let image = before_collection(1, &step);
+    let seen = refused_after_the_write(image, &step, None).unwrap();
+    assert!(
+        seen.contains(&(RecordKey::Installer, body(200, 0x21))),
+        "{seen:?}"
+    );
+    assert_eq!(seen.len(), RecordKey::ALL.len(), "{seen:?}");
+}
+
+/// A collection that brought an older value back, then the read-back refused: stored and
+/// latched, the regressed record neutralized (unreadable at the next boot).
+#[test]
+#[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
+fn a_regression_whose_read_back_is_refused_is_stored_and_latched() {
+    let (image, step, new, old) = regression_case();
+    let seen = refused_after_the_write(image, &step, Some((new, old))).unwrap();
+    assert!(
+        seen.contains(&(RecordKey::System, body(400, 0x67))),
+        "{seen:?}"
+    );
+    assert!(seen.contains(&(RecordKey::User, vec![])), "{seen:?}");
 }

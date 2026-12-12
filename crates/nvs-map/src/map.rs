@@ -107,7 +107,10 @@
 //! stores and erases return [`MapError::ReadOnly`] without touching the flash. Flash I/O
 //! errors, a read-back mismatch and a full map are not latched by the call that sees them (the
 //! old record is intact; m1-config retries), but what they leave on the flash may fail a later
-//! check. Not cancellation-safe: a store future must run to completion (the crate's own rule).
+//! check. One exception: a store written whose read-back fails `GUARD_TRIES` times cannot be
+//! told from a stored one, so it is reported stored (m1-config D5: never "failed" over changed
+//! bytes) and the map latches with [`RecordMap::storage_fault`]. Not cancellation-safe: a store
+//! future must run to completion (the crate's own rule).
 //! The map needs at least three pages (the page a garbage collection empties is never the
 //! one being written); [`RecordMap::new`] refuses fewer.
 //!
@@ -125,11 +128,13 @@
 //! returns a cached item without comparing its key, so a store that erased (a collection, or the
 //! crate's repair inside the store) is followed by the check again, `Ok` or not: every other
 //! record must keep its newest item (data CRC and length) or be a suspect. If one does not (lost,
-//! or an older version copied forward), the map latches with [`RecordMap::storage_fault`] set;
-//! the store is reported stored only if it reads back, `Corrupted` otherwise. The lost or older
-//! record is already on the flash then: the latch keeps the settings in RAM and the next boot
-//! reads it as missing or older (missing fails safe, m1-config "Unreadable or missing records
-//! fail safe").
+//! or an older version copied forward), its newest item is neutralized like a damaged one, and
+//! the map latches with [`RecordMap::storage_fault`] set; the store is reported stored if it
+//! reads back (or its read-back keeps failing), `Corrupted` otherwise. The latch keeps the
+//! settings in RAM; the next boot reads the record as missing or unreadable, never older (both
+//! fail safe, m1-config "Unreadable or missing records fail safe"). A check that proves
+//! corruption is `Corrupted`; one whose reads keep failing latches with the fault and leaves the
+//! store's own outcome.
 
 mod check;
 
@@ -240,10 +245,13 @@ const GUARD_TRIES: u32 = 3;
 enum Collection {
     /// Every other record keeps its newest item, or is a suspect.
     Kept,
-    /// The map is sound, but another record lost its newest item or has another one.
+    /// The map is sound, but another record lost its newest item or has another one (now
+    /// neutralized, when there was one).
     Changed,
-    /// The check failed: corruption or a flash error.
-    Unsound,
+    /// The check proved the map corrupted (and latched it).
+    Corrupt,
+    /// The check's reads failed [`GUARD_TRIES`] times: nothing is known of the other records.
+    Unreadable,
 }
 
 /// The guard between the map and the flash: writes and erases go through only while
@@ -667,7 +675,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         body: &[u8],
         newest: &mut Newest,
     ) -> Result<(), MapError<F::Error>> {
-        // Latched by the guard of an earlier `put` of this write: this call found corruption.
+        // Latched by an earlier `put` of this write (its guard, or a read-back refused for good).
         if self.read_only {
             return Err(MapError::Corrupted);
         }
@@ -696,27 +704,37 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         } else {
             Collection::Kept
         };
-        if verdict != Collection::Kept {
-            (self.read_only, self.storage_fault) = (true, true);
-            // A sound map that changed another record: what was stored stays true for RAM and
-            // for the next boot. A map that fails the check does not open at the next boot.
-            let back = match (verdict, stored) {
-                (Collection::Changed, Ok(())) => self.reads_back(code, len).await,
-                _ => Ok(false),
-            };
-            return match back {
-                Ok(true) => Ok(()),
-                _ => Err(MapError::Corrupted),
-            };
+        // The m1-config D5 backend contract: "failed" only while the old record is intact; a
+        // store that was written but cannot be read back is reported stored, and latched.
+        match verdict {
+            Collection::Kept => {}
+            // That map does not open at the next boot: nothing it holds can be acknowledged.
+            Collection::Corrupt => return self.fault(Err(MapError::Corrupted)),
+            // Nothing is known of the other records; the store's own outcome stands.
+            Collection::Unreadable => return self.fault(stored),
+            // What was stored stays true for RAM and for the next boot.
+            Collection::Changed => {
+                let back = match stored {
+                    Ok(()) => self.reads_back(code, len).await,
+                    Err(_) => Ok(false),
+                };
+                return self.fault(match back {
+                    Ok(true) | Err(MapError::Flash(_)) => Ok(()),
+                    _ => Err(MapError::Corrupted),
+                });
+            }
         }
         stored?;
         // Acknowledge only what the next boot will read.
-        if !self.reads_back(code, len).await? {
-            return Err(MapError::ReadBack);
+        match self.reads_back(code, len).await {
+            Ok(true) => {}
+            Ok(false) => return Err(MapError::ReadBack),
+            Err(MapError::Flash(_)) => return self.fault(Ok(())),
+            Err(e) => return Err(e),
         }
         let value = self.frame.get(..len).unwrap_or_default();
         let crc = item_crc(core::iter::once(code).chain(value.iter().copied()));
-        newest.set(key, crc, (1 + len) as u16);
+        newest.set(key, crc, (1 + len) as u16, 0);
         Ok(())
     }
 
@@ -738,13 +756,28 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         map.store_item(&mut self.buf, &code, &value).await
     }
 
+    /// Latch the map with the storage fault (design D17), then `res`.
+    fn fault(&mut self, res: Result<(), MapError<F::Error>>) -> Result<(), MapError<F::Error>> {
+        (self.read_only, self.storage_fault) = (true, true);
+        res
+    }
+
     /// Whether the newest item of `code` is `frame[..len]`, read uncached, with writes refused.
+    /// Only reads, so a flash error is tried again, [`GUARD_TRIES`] reads in all (a refused read,
+    /// design D7).
     async fn reads_back(&mut self, code: u8, len: usize) -> Result<bool, MapError<F::Error>> {
-        let value = self.frame.get(..len).unwrap_or_default();
-        let mut map = crate_map(&mut self.guard, &self.range, Cache::new_uncached());
-        let res = map.fetch_item::<&[u8]>(&mut self.buf, &code).await;
-        let same = res.map(|back| back == Some(value));
-        self.outcome(same)
+        let mut res = Ok(false);
+        for _ in 0..GUARD_TRIES {
+            let value = self.frame.get(..len).unwrap_or_default();
+            let mut map = crate_map(&mut self.guard, &self.range, Cache::new_uncached());
+            let back = map.fetch_item::<&[u8]>(&mut self.buf, &code).await;
+            let same = back.map(|back| back == Some(value));
+            res = self.outcome(same);
+            if !matches!(res, Err(MapError::Flash(_))) {
+                break;
+            }
+        }
+        res
     }
 
     /// The collection guard (design D17): after a store of `key` that erased, the check again,
@@ -760,17 +793,39 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         let mut after = Newest::default();
         for _ in 0..GUARD_TRIES {
             match self.check(Some(&mut after)).await {
-                Ok(survey) if reference.kept_in(&after, survey.suspects, key) => {
-                    return Collection::Kept;
+                Ok(survey) => {
+                    let changed = reference.changed_in(&after, survey.suspects, key);
+                    if changed == Keys::NONE {
+                        return Collection::Kept;
+                    }
+                    self.neutralize_changed(changed, &after).await;
+                    return Collection::Changed;
                 }
-                Ok(_) => return Collection::Changed,
                 Err(MapError::Flash(_)) => {}
                 // Corruption, latched by the check.
-                Err(_) => break,
+                Err(_) => return Collection::Corrupt,
             }
         }
-        // Nothing can be vouched for.
-        Collection::Unsound
+        Collection::Unreadable
+    }
+
+    /// Make the newest item of each `changed` record (never the one just stored) an erased
+    /// item, one CRC word as for a damaged item (module doc): the next boot reads that record
+    /// as unreadable, its fail-safe, never as the older value a collection brought back
+    /// (design D17). A record lost has no item: it reads as missing. Each write is tried
+    /// [`GUARD_TRIES`] times (a refused write, design D7); one that still fails leaves that
+    /// item as it is (residual).
+    async fn neutralize_changed(&mut self, changed: Keys, after: &Newest) {
+        for key in changed.iter() {
+            let Some(item) = after.item(key) else {
+                continue;
+            };
+            for _ in 0..GUARD_TRIES {
+                if self.neutralize(item).await.is_ok() {
+                    break;
+                }
+            }
+        }
     }
 
     /// The record of the newest intact item of `key` ([`unframe`]), `None` if absent: what the
