@@ -80,7 +80,13 @@ pub fn log() {
         } else {
             "core1"
         };
-        info!("STACK {} high-water: {} of {} bytes", which, used, total);
+        // `turns` is the core-1 progress counter (`CORE1_ALIVE`, the one the watchdog supervises): a
+        // line that repeats it unchanged is a stuck control turn (task 3.3).
+        let turns = crate::shared::CORE1_ALIVE.load(Ordering::Relaxed);
+        info!(
+            "STACK {} high-water: {} of {} bytes, turns {}",
+            which, used, total, turns
+        );
     }
 }
 

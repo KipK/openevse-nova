@@ -365,6 +365,20 @@ def test_scenario_cold_boot_resync_order(chain):
 
 
 @control_only
+def test_scenario_core1_progress_and_stack_after_the_resync(chain):
+    """Task 3.3 (design D14), after scenario 1: the 10 s control-stack lines carry the core-1 progress counter, which
+    rises from line to line, and the high-water is at most 50 % of the window (dual layout: core 1). esp32s3 only:
+    the periodic lines come from the heap task, which the classic-chip `emu` image never reaches (esp-emu 1.5.0 does
+    not return from `WifiController::new`, the same wait as the other network tests)."""
+    if chain["chip"] != "esp32s3":
+        pytest.skip("esp32 emu image: esp-emu never returns from WifiController::new, the periodic log task never runs")
+    from test_hooks import assert_core1_headroom_and_progress, core1_samples
+    text = _wait_for(chain, lambda t: len(core1_samples(t)) >= 3)
+    assert_core1_headroom_and_progress(text, "dual")
+    print(f"control stack and progress counter: {core1_samples(text)}")
+
+
+@control_only
 def test_scenario_controller_reboot_target_resent_before_gv(chain):
     """Injected `$AB` (relay `reboot` under --augment): the target in force is re-sent, then the resync's `$GV`."""
     _wait_for(chain, lambda t: _LINK_UP.search(t))

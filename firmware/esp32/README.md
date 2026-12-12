@@ -90,7 +90,7 @@ ESP32 v1.0, running another firmware (upstream or the `fw-std` spike) under its 
    `nvs: Nova map (or damage)`); `config: commissioned=false installer_max_ma=0 pin=Unclaimed mode=Normal storage=writable` and five
    `config: <record> Absent` lines; `HEAP core1-started`; with the controller attached, `rapi: <ms> TX $GV ...` and
    `rapi: <ms> RX $OK ...` every second or two, then `charger: event .. Link(Up)`; `HEAP periodic` and
-   `STACK main high-water: <n> of <total> bytes` and `STACK core1 high-water: ...` every 10 s.
+   `STACK main high-water: <n> of <total> bytes` and `STACK core1 high-water: <n> of <total> bytes, turns <count>` (the control-turn counter, rising) every 10 s.
 5. Pass: no panic, no reset loop and no `CoreAlreadyRunning` over 10 minutes; the bootloader accepts the image
    (no "Image requires chip rev"); `<total>` of the main stack at least 32,768 (the build gives 86,784 B for the release
    image); main high-water under about 24,000 B (esp-emu esp32s3 measured 17,904 B; the spike's OTA code needed 19,296 B);

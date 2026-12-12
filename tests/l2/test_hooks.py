@@ -372,6 +372,33 @@ _RESET_CAUSE = re.compile(r"reset cause: (\d+) ")  # 3 software (restart, panic)
 WATCHDOG_TIMEOUT_MS = 5000
 
 
+CORE1_LINE = re.compile(
+    r"^\s*(\d+) INFO\s+nova_esp32::stack: STACK (core1|control thread) high-water: (\d+) of (\d+) bytes, turns (\d+)",
+    re.M)
+
+
+def core1_samples(text: str) -> list[tuple[int, str, int, int, int]]:
+    """The 10 s `STACK core1|control thread high-water ..., turns N` lines of `text`: (ms, which, used, window, turns)."""
+    return [(int(t), w, int(u), int(win), int(n)) for t, w, u, win, n in CORE1_LINE.findall(text)]
+
+
+def assert_core1_headroom_and_progress(text: str, layout: str) -> None:
+    """Task 3.3 (design D14): in the console `text`, at least two periodic control-stack lines (10 s apart in guest
+    time), the high-water of every one at most 50 % of the painted window, and the progress counter (`CORE1_ALIVE`)
+    strictly rising from one line to the next. The window is 7,936 B on core 1 (the 8 KB stack of the dual layout)
+    and 11,776 B on the single-core control thread (12 KB, D16), so the bound applied is 50 % of the window: 3,968 B
+    and 5,888 B, which is tighter than 50 % of the raw 8,192 B and 12,288 B stacks. `layout` is `dual` or `single`."""
+    samples = core1_samples(text)
+    assert len(samples) >= 2, f"fewer than two control-stack lines: {samples}"
+    which = "core1" if layout == "dual" else "control thread"
+    for ms, name, used, window, _ in samples:
+        assert name == which, (layout, samples)
+        assert 0 < used and used * 2 <= window, f"control stack high-water {used} of {window} B at {ms} ms"
+    turns = [n for *_, n in samples]
+    assert all(b > a for a, b in zip(turns, turns[1:])), f"the core-1 progress counter did not advance: {samples}"
+    assert all(b[0] - a[0] >= 9_000 for a, b in zip(samples, samples[1:])), f"lines are not 10 s apart: {samples}"
+
+
 def assert_watchdog_restart(text: str) -> dict:
     """Task 6.1 (design D9, spec "Control core hangs"): in `text` (the console from before a `/debug/hang`), the
     supervisor stopped feeding the TIMG0 watchdog once the control turn had made no progress for 10 s, the watchdog
