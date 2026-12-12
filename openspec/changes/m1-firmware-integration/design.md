@@ -254,6 +254,7 @@ Image: `esp32s3` + `test-hooks`, merged with an `nvs` image from `tools/nova-nvs
 | Scenario 5 Nova reboot | esp-emu `--control-tcp` reset: no `$FS` on restart, resync, records survive (record whether esp-emu keeps flash across reset) | nightly |
 | Scenario 6 link cut 10 s / 90 s | relay `cut`: `link: down`, only `$GV` probes, recovery; commands accepted and applied at resync (m1-api-v1 failure modes supersede the addendum's "rejected" wording; follow-up for the coordinator). 6 A fallback observed only if the relay's augment models it, else L3 (link 7.4) | PR |
 | Scenario 7 bad frames | relay drop/corrupt/garbage/over-long: retries, no desync, no panic | nightly |
+| m1-api-v1 8.3 local API guards | `tests/l2/api_guard.sh` (esp-emu alone with a `nova-nvs` image, curl through `hostfwd`: 35 checks, foreign and `null` Origin, rebinding, trailing-dot Host, an extra host name 403 until the installer restart then 200, look-alike media types 415, bodies of 1025 and 20000 B 413, a foreign-Origin upgrade 403, a 4th WebSocket client 503, 6 wrong PINs 401 then 429 with `Retry-After` 30) | L2, exit 0 |
 | m1-api-v1 8.3 | `tests/l2/api_guard.sh` | nightly |
 | m1-api-v1 8.4 | 5 min pause/resume flood at 10 Hz, count `$FE` | nightly |
 | m1-api-v1 8.5 | stall hook, two installer PUTs | nightly |
