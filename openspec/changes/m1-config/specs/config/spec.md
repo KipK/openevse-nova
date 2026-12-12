@@ -31,14 +31,14 @@ Nova SHALL store user settings, installer settings, system settings and credenti
 - **THEN** mode Off is still stored, because storage compares values
 
 ### Requirement: Storage latency when heap is low
-While a store in flight compacts the storage with fewer than its 24 hot read cache lines because free heap is low, a change to Off or to Normal SHALL be stored within 5000 ms of the change, counted from the change and including any user store already in flight, a provisional bound until measured on the target (owner decision 2026-12-12). The failed-write retry and the other bounds keep their values.
+While a store in flight compacts the storage with fewer than its 24 hot read cache lines because free heap is low, a change to Off or to Normal SHALL be stored within 5000 ms of the change (for Normal, or at the end of the Normal floor, whichever is later), counted from the change and including any user store already in flight, a provisional bound until measured on the target (owner decision 2026-12-12). The failed-write retry and the other bounds keep their values.
 
 #### Scenario: Off stored late when heap is low
 - **WHEN** the user sets mode Off while a store that compacts the storage runs with fewer than 24 read cache lines, a store of mode Normal included
 - **THEN** mode Off is stored within 5000 ms of the change
 
 ### Requirement: Off applies before it is stored
-A change to Off SHALL take effect on the charger without waiting for any store: its request SHALL wait at most one yield period of the storage task, and the charging control at most one flash operation in progress. Only its persistence across a restart MAY be delayed.
+A change to Off SHALL take effect on the charger without waiting for any store: its request SHALL wait at most one yield period of the storage task, including any write or erase call made between two yields, and the control turn that applies it SHALL be delayed only by the flash operations that run during it, each holding the control core for one operation. Only its persistence across a restart MAY be delayed.
 
 #### Scenario: Off during a slow store
 - **WHEN** the user sets mode Off while a store that compacts the storage runs with no read cache

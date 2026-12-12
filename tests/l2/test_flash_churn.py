@@ -403,8 +403,8 @@ def test_off_behind_a_collecting_installer_store(cache_lines, low_heap):
     preempt the store in flight (the `config` task only orders it ahead of queued jobs), so it waits for the whole
     collection. The Off is sent only after the store began, so the time from the store's start to the Off's stored
     record bounds its latency from above: asserted < 1000 ms with the hot lines of read cache, ≤ 5000 ms below them
-    (the degraded case of m1-config "Settings survive a restart"; the Off is applied on core 1 at once either way,
-    which `off == 200` shows). Run with the whole read cache, with the lines the
+    (the degraded case of m1-config "Storage latency when heap is low"; either way the Off is applied without
+    waiting for the store, m1-config "Off applies before it is stored", which `off == 200` shows). Run with the whole read cache, with the lines the
     firmware admits down to its HTTP headroom, 16 and none (`/debug/cache-lines`, design D7/D14: a store while the
     UI holds heap; the figures are in D7), and at low heap (`/debug/heap-leave`, `LOW_HEAP_ABOVE_RESERVE` above the
     cache's hot reserve, so the cache gets only a few lines and fills down to that reserve): a WebSocket client
@@ -470,6 +470,8 @@ def test_off_behind_a_collecting_installer_store(cache_lines, low_heap):
         # refused ask saw less than one more line or table above it): the headroom was really put to the test.
         assert upgrade and installer[0]["t0"] <= int(upgrade.group(1)) <= installer[0]["t1"], figures
         assert flash["cache_heap_free_worst"] < hot_reserve + 2 * CACHE_LINE, figures
+        # The cache served the store: the WebSocket's own allocation alone also meets the bound above.
+        assert installer[0]["reads"] < 10_000, figures
     degraded = low_heap or (cache_lines is not None and cache_lines < HOT_LINES)
     if degraded:
         assert figures["off_stored_ms_after_the_store_began"] <= OFF_STORED_DEGRADED_BOUND_MS, figures
