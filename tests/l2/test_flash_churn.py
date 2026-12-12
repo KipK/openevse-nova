@@ -53,6 +53,9 @@ USER_STORED = re.compile(r"^\s*(\d+) +INFO +\S+: config: UserStored$", re.M)
 # Longest the core-0 executor may go without polling a due timer around a collecting store (`/debug/stats` `flash`
 # `core0_lag_worst_us`, a 10 ms probe tick in test images; design D7, task 9.4).
 CORE0_LAG_BOUND_MS = 100
+# The mark's stretch (test images: `/debug/config-delay` between its erase and its write), and the console line of it.
+MARK_PAUSE_MS = 600
+MARK_WAITS = re.compile(rf"hooks: otadata erased, the mark waits {MARK_PAUSE_MS} ms before its write")
 MARK = re.compile(r"^\s*(\d+) +INFO +\S+: image: the mark held the config task (\d+) us$", re.M)
 
 
@@ -464,48 +467,41 @@ def _wait_log(emu: Emu, *patterns: re.Pattern, timeout_s: float = 120) -> str:
 
 def test_off_during_the_image_mark():
     """The mark of task 6.3 (one `otadata` erase and one write, on the `config` task) with a user Off applied while
-    it runs: the Off waits for it. A first boot measures when the mark runs (guest time; the gate samples on a
-    fixed 1 s grid, so the next boots mark at the same time); later boots read the guest uptime until it is inside
-    that window and send the Off right after the reading that is. The Off is then applied after the mark began, and
-    the time from that reading to the stored record bounds its latency from above: m1-config D6 "Off stored within
-    1000 ms" is asserted on that bound, and the mark's hold of the `config` task is recorded."""
+    it runs: the Off waits for it. The mark lasts about 22 ms, too short to aim at from the host (CI run
+    48989826654 missed it 8 times), so the test stretches it: `/debug/config-delay` makes the mark wait
+    `MARK_PAUSE_MS` between its erase and its write (test images only, task 10.1), the host sends the Off as soon as
+    the console shows that wait, after setting the delay back to 0 (so the `config` task observes the Off's snapshot
+    without one). The Off is then applied inside the mark (asserted from the guest uptime read before it). Two
+    bounds, both asserted < 1000 ms (m1-config D6): from that reading to the stored record (it includes what was
+    left of the pause), and an Off arriving at the very start of an unstretched mark: the mark's own time (its hold
+    less the pause) plus the time from its end to the stored record."""
     _needs("NOVA_L2_CONFIG")
     image = _image("dual")
     workdir = _workdir("mark")
-    emu = _marked_unit(image, workdir, "calibration")
+    emu = _marked_unit(image, workdir, "mark")
     try:
-        text = _wait_log(emu, MARK)
+        wait_until(lambda: _call(emu.port, "GET", "/debug/stats")[0] == 200, timeout_s=90, what="HTTP")
+        assert _call(emu.port, "POST", "/debug/config-delay", {"ms": MARK_PAUSE_MS})[0] == 200
+        wait_until(lambda: MARK_WAITS.search(emu.log.read_text(errors="replace")), timeout_s=120,
+                   what="the mark's wait", step_s=0.02)
+        assert _call(emu.port, "POST", "/debug/config-delay", {"ms": 0})[0] == 200
+        before = _uptime_then_off(emu.port)
+        text = _wait_log(emu, MARK, USER_STORED, timeout_s=60)
     finally:
         emu.stop()
     m = MARK.search(text)
-    mark_end, held_us = int(m.group(1)), int(m.group(2))
-    mark_start = mark_end - held_us // 1000
-    results = []
-    for attempt, aim in enumerate([0, 5, 10, -5, 15, 20, -10, 25]):
-        emu = _marked_unit(image, workdir, f"attempt-{attempt}")
-        try:
-            wait_until(lambda: _call(emu.port, "GET", "/debug/stats")[0] == 200, timeout_s=90, what="HTTP")
-            # Poll the guest's uptime until a reading reaches the aim, then send the Off right after it.
-            while (left := mark_start + aim - _stats(emu.port)["uptime_ms"]) > 0:
-                time.sleep(max(0.0, left - 300) / 1000)
-            before = _uptime_then_off(emu.port)
-            text = _wait_log(emu, MARK, USER_STORED, timeout_s=60)
-        finally:
-            emu.stop()
-        m = MARK.search(text)
-        end, held = int(m.group(1)), int(m.group(2)) // 1000
-        stored_at = stored_after(text, before)
-        assert stored_at is not None, "the Off was not stored"
-        inside = end - held <= before <= end
-        results.append({"aim": aim, "mark": (end - held, end), "uptime_read": before,
-                        "stored_ms_after_the_uptime_read": stored_at - before, "inside": inside,
-                        "seen_in_snapshot": off_latencies(text)})
-        if inside:
-            break
-    _summary("mark", {"calibration_mark_ms": (mark_start, mark_end), "attempts": results})
-    hits = [r for r in results if r["inside"]]
-    assert hits, f"no Off was sent while the mark ran: {results}"
-    assert hits[0]["stored_ms_after_the_uptime_read"] < 1000, hits[0]
+    end, held = int(m.group(1)), int(m.group(2)) // 1000
+    stored_at = stored_after(text, before)
+    assert stored_at is not None, "the Off was not stored"
+    figures = {"mark": (end - held, end), "pause_ms": MARK_PAUSE_MS, "uptime_read": before,
+               "inside": end - held <= before <= end, "stored_ms_after_the_uptime_read": stored_at - before,
+               "unstretched_mark_ms": held - MARK_PAUSE_MS, "stored_ms_after_the_mark": stored_at - end,
+               "seen_in_snapshot": off_latencies(text)}
+    figures["off_at_the_start_of_an_unstretched_mark_ms"] = figures["unstretched_mark_ms"] + stored_at - end
+    _summary("mark", figures)
+    assert figures["inside"], f"the Off was not sent while the mark ran: {figures}"
+    assert figures["stored_ms_after_the_uptime_read"] < 1000, figures
+    assert figures["off_at_the_start_of_an_unstretched_mark_ms"] < 1000, figures
 
 
 # --- wear through the API (m1-config D6) ------------------------------------------------------------------------
