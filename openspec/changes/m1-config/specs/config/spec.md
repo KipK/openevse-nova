@@ -7,14 +7,14 @@ Keeps Nova's user settings, installer settings, system settings and credentials 
 ## ADDED Requirements
 
 ### Requirement: Settings survive a restart
-Nova SHALL store user settings, installer settings, system settings and credentials as separate records and restore them at start. User settings SHALL be stored whenever they differ in value from the last stored settings, latest value first: a change to Off within 1000 ms always, a change to Normal within 1000 ms but at most once per 10000 ms, a limit-only change within 30000 ms.
+Nova SHALL store user settings, installer settings, system settings and credentials as separate records and restore them at start. User settings SHALL be stored whenever they differ in value from the last stored settings, latest value first: a change to Off within 1000 ms (except as in "Storage latency when heap is low"), a change to Normal within 1000 ms but at most once per 10000 ms, a limit-only change within 30000 ms.
 
 #### Scenario: Limit restored after restart
 - **WHEN** the user sets a permanent limit of 10000 mA, 30000 ms pass, and Nova restarts
 - **THEN** the charger starts with a permanent limit of 10000 mA
 
 #### Scenario: Mode stored promptly
-- **WHEN** the user sets mode Off, even right after other mode changes, with the full read cache available to storage, and Nova loses power 1500 ms later
+- **WHEN** the user sets mode Off, even right after other mode changes, with at least its 24 hot read cache lines available to storage, and Nova loses power 1500 ms later
 - **THEN** Nova restarts in mode Off
 
 
@@ -31,11 +31,18 @@ Nova SHALL store user settings, installer settings, system settings and credenti
 - **THEN** mode Off is still stored, because storage compares values
 
 ### Requirement: Storage latency when heap is low
-While a store in flight compacts the storage with fewer than its 24 hot read cache lines because free heap is low, the 1000 ms storage bounds of user settings SHALL become 5000 ms, a provisional bound until measured on the target (owner decision 2026-12-12). A change to Off SHALL always take effect on the charger without waiting for its storage; only its persistence across a restart is delayed.
+While a store in flight compacts the storage with fewer than its 24 hot read cache lines because free heap is low, a change to Off or to Normal SHALL be stored within 5000 ms of the change, counted from the change and including any user store already in flight, a provisional bound until measured on the target (owner decision 2026-12-12). The failed-write retry and the other bounds keep their values.
 
 #### Scenario: Off stored late when heap is low
-- **WHEN** the user sets mode Off while a store that compacts the storage runs with fewer than 24 read cache lines
-- **THEN** the charger is set to Off without waiting for the store, and mode Off is stored within 5000 ms
+- **WHEN** the user sets mode Off while a store that compacts the storage runs with fewer than 24 read cache lines, a store of mode Normal included
+- **THEN** mode Off is stored within 5000 ms of the change
+
+### Requirement: Off applies before it is stored
+A change to Off SHALL take effect on the charger without waiting for any store: its request SHALL wait at most one yield period of the storage task, and the charging control at most one flash operation in progress. Only its persistence across a restart MAY be delayed.
+
+#### Scenario: Off during a slow store
+- **WHEN** the user sets mode Off while a store that compacts the storage runs with no read cache
+- **THEN** the charger is set to Off before that store ends
 
 ### Requirement: Records are self-validating
 Every record SHALL carry its key, a schema version and an integrity check. A record whose check fails, whose version is unknown or newer, or whose values are outside their absolute valid range SHALL be unreadable, and a warning SHALL be exposed. A user limit above the installer maximum but within 6000 to 80000 mA SHALL stay readable.
