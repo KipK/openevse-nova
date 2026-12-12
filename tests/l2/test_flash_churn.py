@@ -448,6 +448,7 @@ def test_off_behind_a_collecting_installer_store(cache_lines, low_heap):
         text = log.read_text(errors="replace")[start:]
         flash = _stats(port)["flash"]
         lag_ms = flash["core0_lag_worst_us"] // 1000
+        wait_ms = flash["core0_wait_worst_us"] // 1000
         if ws is not None:
             ws.close()
     installer = [s for s in stores(text) if s["key"] == "Installer"]
@@ -459,7 +460,7 @@ def test_off_behind_a_collecting_installer_store(cache_lines, low_heap):
     assert stored_at is not None, "the Off was not stored"
     figures = {"installer_store": installer[0], "off_stored_ms_after_the_store_began": stored_at - installer[0]["t0"],
                "off_seen_in_snapshot": off_latencies(text), "core0_lag_worst_ms": lag_ms,
-               "cache_lines_cap": flash["cache_lines_cap"], "cache_heap_free_worst": flash["cache_heap_free_worst"],
+               "core0_wait_worst_ms": wait_ms, "cache_lines_cap": flash["cache_lines_cap"], "cache_heap_free_worst": flash["cache_heap_free_worst"],
                "heap_held": held, "cache_hot_reserve": hot_reserve, "store_worst": flash["store_worst"]}
     if low_heap:
         upgrade = WS_UPGRADE.search(text)
@@ -475,7 +476,7 @@ def test_off_behind_a_collecting_installer_store(cache_lines, low_heap):
     # The store timing of test images (task 9.4 on silicon): the longest store since the reset is the installer's,
     # its parts add up to its duration, and the map made at least as many read calls as reached the flash.
     worst = flash["store_worst"]
-    parts = ("flash_op_us", "paced_wait_us", "yield_us", "cache_read_us", "other_us")
+    parts = ("flash_op_us", "paced_wait_us", "yield_us", "cache_read_us", "preempted_us", "other_us")
     assert worst["flash_reads"] == installer[0]["reads"], figures
     assert worst["logical_reads"] >= worst["flash_reads"] > 0, figures
     assert sum(worst[p] for p in parts) <= worst["total_us"] <= installer[0]["ms"] * 1000 + 2000, figures

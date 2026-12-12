@@ -43,7 +43,9 @@ esp32s3 = [
 # `nvs-map/test-util` gives `RecordMap::flash`: the flash-churn hook erases a scratch sector of the
 # FS partition through the one flash owner, behind the map's back. `nvs-map/probe` times the map's
 # read calls and yields for the store timing in `/debug/stats` (design D7, task 9.4).
-test-hooks = ["nvs-map/test-util", "nvs-map/probe"]
+# `esp-rtos/rtos-trace`: its thread switches time how long the core-0 executor waited for the CPU
+# (`hooks::Trace`), so the store timing tells preemption from the store's own work.
+test-hooks = ["nvs-map/test-util", "nvs-map/probe", "esp-rtos/rtos-trace", "dep:rtos-trace"]
 # Emulator-only, classic ESP32 only, `NOVA_IMAGE=emu` only, never flashed on hardware (design D13):
 # poll the RAPI RX FIFO instead of the UART interrupt (esp-emu delivers no UART interrupt there).
 emu-poll-rx = []
@@ -98,6 +100,9 @@ esp-storage = "=0.10.0"
 # esp-rtos thread with its own stack and a priority above the Wi-Fi task. Already in the tree through
 # esp-rtos and esp-radio (same version), MIT OR Apache-2.0, no_std.
 esp-radio-rtos-driver = "=0.4.2"
+# Test images only (`test-hooks`): the trace hooks of esp-rtos's scheduler, which already depends on
+# it (optional, same version). 450 lines, no_std, MIT.
+rtos-trace = { version = "=0.2.0", optional = true }
 # The async NOR flash traits `ParkedFlash` implements for the record map; already in the tree.
 embedded-storage-async = "=0.4.2"
 # mDNS responder (task 4.3, design D11): `<hostname>.local` and `_http._tcp`. no_std, no alloc,

@@ -20,7 +20,7 @@
 //! | `POST /debug/heap-leave {"bytes":0\|16384..=262144}` | hold heap in 1 KiB pieces until at most that many bytes (plus one piece) are free, or release it all (`0`): a store and requests at low heap, for the Off latency tests (design D7, D14) |
 //! | `POST /debug/flash-hold {"mode":"ipc"\|"rtc"\|"unheld"}` | how core 1 is kept off the flash (`flash.rs` module doc, bench diagnostics): `ipc` the built-in hold (default), `rtc` the first design's RTC stall (reproduces the 2026-12-12 hang), `unheld` reads with core 1 running |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
-//! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), the longest core-0 executor lag (`core0_lag_worst_us`, a 10 ms probe tick), the longest store since the reset split into flash calls, D7 pacing, yields, the cache's own read service and the rest, with its logical and flash reads and longest stretch without an await (`store_worst`, µs; every store's split is also logged), counters (`ops`, `reads`, `holds` and `hold_answer_sum_us` count since boot and are not reset: per-store figures are the differences of the `config: store` lines), WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
+//! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), the longest core-0 executor lag (`core0_lag_worst_us`, a 10 ms probe tick) and the longest time its thread was ready but off the CPU (`core0_wait_worst_us`, esp-rtos trace hooks), the longest store since the reset split into flash calls, D7 pacing, yields, the cache's own read service, preemption by other threads and the rest, with its logical and flash reads and longest stretch without an await (`store_worst`, µs; every store's split is also logged), counters (`ops`, `reads`, `holds` and `hold_answer_sum_us` count since boot and are not reset: per-store figures are the differences of the `config: store` lines), WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
 //! | `GET /debug/log` | the console ring of `m1-debug-console` task 4.1 (not built yet: 501) |
 //! | `GET /debug/rng?bytes=1..=1024` | raw TRNG output (`application/octet-stream`), for m1-api-v1 8.2 |
 //! | `GET /debug/noise?bytes=1..=98304` | that many pseudo-random bytes, written like an asset body (`write_all` of slices, so the per-kilobyte write bound of `http_socket.rs` applies): the size of a real UI bundle without one in the image (task 5.10) |
@@ -148,6 +148,12 @@ static ST_PACED_US: AtomicU32 = AtomicU32::new(0);
 /// The last return from an await of the store, and the longest stretch without one.
 static ST_RESUMED: AtomicU32 = AtomicU32::new(0);
 static ST_STRETCH_US: AtomicU32 = AtomicU32::new(0);
+/// The store runs a stretch (not awaiting), and is inside a read call: where `Trace` puts the
+/// time the core-0 executor waited for the CPU (`ST_PREEMPT_US`, `ST_READ_PREEMPT_US`).
+static ST_IN_STRETCH: AtomicBool = AtomicBool::new(false);
+static ST_IN_READ: AtomicBool = AtomicBool::new(false);
+static ST_PREEMPT_US: AtomicU32 = AtomicU32::new(0);
+static ST_READ_PREEMPT_US: AtomicU32 = AtomicU32::new(0);
 
 /// One store's time, split (`/debug/stats` `flash.store_worst`, the longest since the last reset).
 #[derive(Clone, Copy, Default)]
@@ -158,7 +164,10 @@ struct StoreTiming {
     yield_us: u32,
     /// Read calls less their flash reads and yields: the cache's own service.
     cache_read_us: u32,
-    /// The rest: `sequential-storage`'s own work, the `config` task's, and preemption.
+    /// Time the core-0 executor was ready but off the CPU (other esp-rtos threads), in read
+    /// calls or not; taken out of `cache_read_us` and `other_us`. Interrupts are not in it.
+    preempted_us: u32,
+    /// The rest: `sequential-storage`'s own work, the `config` task's, and interrupts.
     other_us: u32,
     logical_reads: u32,
     flash_reads: u32,
@@ -171,6 +180,7 @@ static STORE_WORST: Mutex<CS, Cell<StoreTiming>> = Mutex::new(Cell::new(StoreTim
     paced_wait_us: 0,
     yield_us: 0,
     cache_read_us: 0,
+    preempted_us: 0,
     other_us: 0,
     logical_reads: 0,
     flash_reads: 0,
@@ -188,8 +198,15 @@ fn add(sum: &AtomicU32, us: u32) {
 
 /// An await of the store may pend at `now`: the stretch since the last resume ends.
 fn stretch_ends(now: u32) {
+    ST_IN_STRETCH.store(false, Relaxed);
     let stretch = now.wrapping_sub(ST_RESUMED.load(Relaxed));
     ST_STRETCH_US.fetch_max(stretch, Relaxed);
+}
+
+/// An await of the store returned at `now`: a stretch begins.
+fn resumed(now: u32) {
+    ST_RESUMED.store(now, Relaxed);
+    ST_IN_STRETCH.store(true, Relaxed);
 }
 
 /// The map's probe (`RecordMap::set_cache_probe`): every read call and yield of a store.
@@ -198,9 +215,11 @@ pub fn cache_probe(point: nvs_map::Probe) {
     match point {
         nvs_map::Probe::ReadBegins => {
             ST_READ_STARTED.store(now, Relaxed);
+            ST_IN_READ.store(true, Relaxed);
             add(&ST_LOGICAL_READS, 1);
         }
         nvs_map::Probe::ReadEnds => {
+            ST_IN_READ.store(false, Relaxed);
             add(&ST_READ_US, now.wrapping_sub(ST_READ_STARTED.load(Relaxed)));
         }
         nvs_map::Probe::YieldBegins => {
@@ -212,7 +231,7 @@ pub fn cache_probe(point: nvs_map::Probe) {
                 &ST_YIELD_US,
                 now.wrapping_sub(ST_YIELD_STARTED.load(Relaxed)),
             );
-            ST_RESUMED.store(now, Relaxed);
+            resumed(now);
         }
     }
 }
@@ -228,7 +247,7 @@ pub fn note_paced(begins: bool) {
             &ST_PACED_US,
             now.wrapping_sub(ST_PACED_STARTED.load(Relaxed)),
         );
-        ST_RESUMED.store(now, Relaxed);
+        resumed(now);
     }
 }
 
@@ -242,11 +261,13 @@ fn store_timing_begins() {
         &ST_YIELD_US,
         &ST_PACED_US,
         &ST_STRETCH_US,
+        &ST_PREEMPT_US,
+        &ST_READ_PREEMPT_US,
     ] {
         sum.store(0, Relaxed);
     }
     ST_START.store(now, Relaxed);
-    ST_RESUMED.store(now, Relaxed);
+    resumed(now);
     ST_FLASH_READS_AT_START.store(FLASH_READS.load(Relaxed), Relaxed);
 }
 
@@ -259,21 +280,26 @@ fn store_timing_ends() -> StoreTiming {
         ST_YIELD_US.load(Relaxed),
         ST_PACED_US.load(Relaxed),
     );
+    let read_preempted = ST_READ_PREEMPT_US.load(Relaxed);
+    let preempted_us = read_preempted.saturating_add(ST_PREEMPT_US.load(Relaxed));
     let cache_read_us = ST_READ_US
         .load(Relaxed)
         .saturating_sub(ST_READ_OP_US.load(Relaxed))
-        .saturating_sub(yielded);
+        .saturating_sub(yielded)
+        .saturating_sub(read_preempted);
     let timing = StoreTiming {
         total_us,
         flash_op_us: op,
         paced_wait_us: paced,
         yield_us: yielded,
         cache_read_us,
+        preempted_us,
         other_us: total_us
             .saturating_sub(op)
             .saturating_sub(paced)
             .saturating_sub(yielded)
-            .saturating_sub(cache_read_us),
+            .saturating_sub(cache_read_us)
+            .saturating_sub(preempted_us),
         logical_reads: ST_LOGICAL_READS.load(Relaxed),
         flash_reads: FLASH_READS
             .load(Relaxed)
@@ -471,9 +497,109 @@ pub fn cache_admit(free: usize, held: usize, more: usize) -> bool {
         || held + more <= cap * nvs_map::CACHE_LINE
 }
 
-/// How late the core-0 probe tick ran (`heap::heap_task`).
+/// How late the core-0 probe tick ran (`heap::heap_task`). The tick runs on the core-0 executor's
+/// thread: the thread core 0 runs now is that thread, for `Trace`.
 pub fn note_core0_lag(late: Duration) {
     CORE0_LAG_WORST_US.fetch_max(clamp_u32(late.as_micros()), Relaxed);
+    let running = RUNNING[0].load(Relaxed);
+    if running != 0 {
+        let _ = MAIN0.compare_exchange(0, running, Relaxed, Relaxed);
+    }
+}
+
+// --- core-0 preemption (esp-rtos trace hooks) --------------------------------------------------------
+
+/// The core-0 executor's thread (its trace id, 0 until the probe tick learnt it).
+static MAIN0: AtomicU32 = AtomicU32::new(0);
+/// The thread each core runs (trace id; 0: idle, or not seen yet).
+static RUNNING: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+/// The core-0 executor's thread is ready (not blocked), and since when it waits for the CPU
+/// (µs of `esp_hal::time::Instant`, at least 1; 0: it runs, or it is blocked).
+static MAIN0_READY: AtomicBool = AtomicBool::new(true);
+static MAIN0_WAITS_SINCE: AtomicU32 = AtomicU32::new(0);
+/// The longest such wait since the reset (`/debug/stats` `flash.core0_wait_worst_us`).
+static CORE0_WAIT_WORST_US: AtomicU32 = AtomicU32::new(0);
+
+fn trace_now_us() -> u32 {
+    // Truncated like `now_us`: only differences of less than 71 minutes.
+    (esp_hal::time::Instant::now()
+        .duration_since_epoch()
+        .as_micros() as u32)
+        .max(1)
+}
+
+/// esp-rtos's scheduler calls these on every thread switch (interrupts off, either core): they
+/// time how long the core-0 executor's thread was ready but off the CPU, the preemption by the
+/// radio and other threads that `/debug/stats` adds to a store's split and to `core0_lag`.
+struct Trace;
+rtos_trace::global_trace!(Trace);
+
+impl rtos_trace::RtosTrace for Trace {
+    fn task_exec_begin(id: u32) {
+        let core = esp_hal::system::Cpu::current() as usize;
+        if let Some(running) = RUNNING.get(core) {
+            running.store(id, Relaxed);
+        }
+        if core != 0 || id != MAIN0.load(Relaxed) {
+            return;
+        }
+        let since = MAIN0_WAITS_SINCE.swap(0, Relaxed);
+        if since == 0 {
+            return;
+        }
+        let waited = trace_now_us().wrapping_sub(since);
+        CORE0_WAIT_WORST_US.fetch_max(waited, Relaxed);
+        // The store cannot await while its thread is off the CPU: it resumes in the same stretch.
+        if ST_IN_STRETCH.load(Relaxed) {
+            let sum = if ST_IN_READ.load(Relaxed) {
+                &ST_READ_PREEMPT_US
+            } else {
+                &ST_PREEMPT_US
+            };
+            sum.fetch_add(waited, Relaxed);
+        }
+    }
+
+    fn task_exec_end() {
+        let core = esp_hal::system::Cpu::current() as usize;
+        let ended = RUNNING.get(core).map_or(0, |r| r.swap(0, Relaxed));
+        if core == 0 && ended != 0 && ended == MAIN0.load(Relaxed) && MAIN0_READY.load(Relaxed) {
+            MAIN0_WAITS_SINCE.store(trace_now_us(), Relaxed);
+        }
+    }
+
+    fn task_ready_begin(id: u32) {
+        let main = MAIN0.load(Relaxed);
+        if main != 0 && id == main {
+            MAIN0_READY.store(true, Relaxed);
+            if RUNNING[0].load(Relaxed) != id {
+                MAIN0_WAITS_SINCE.store(trace_now_us(), Relaxed);
+            }
+        }
+    }
+
+    fn task_ready_end(id: u32) {
+        let main = MAIN0.load(Relaxed);
+        if main != 0 && id == main {
+            MAIN0_READY.store(false, Relaxed);
+            MAIN0_WAITS_SINCE.store(0, Relaxed);
+        }
+    }
+
+    fn start() {}
+    fn stop() {}
+    fn task_new(_: u32) {}
+    fn task_send_info(_: u32, _: rtos_trace::TaskInfo) {}
+    fn task_new_stackless(_: u32, _: &'static str, _: u32) {}
+    fn task_terminate(_: u32) {}
+    fn system_idle() {}
+    fn isr_enter() {}
+    fn isr_exit() {}
+    fn isr_exit_to_scheduler() {}
+    fn name_marker(_: u32, _: &'static str) {}
+    fn marker(_: u32) {}
+    fn marker_begin(_: u32) {}
+    fn marker_end(_: u32) {}
 }
 
 /// One flash call made with core 1 held: how long core 1 took to answer, and how many requests
@@ -541,12 +667,13 @@ pub fn note_store(key: config::RecordKey, done: Option<bool>) {
             let t = store_timing_ends();
             info!("config: store {key:?} ok={ok}: calls {calls} reads {reads} nvs erases {erases}");
             info!(
-                "config: store {key:?} timing us: total {} flash ops {} paced {} yields {} cache reads {} other {}; logical reads {}, flash reads {}, longest stretch {}",
+                "config: store {key:?} timing us: total {} flash ops {} paced {} yields {} cache reads {} preempted {} other {}; logical reads {}, flash reads {}, longest stretch {}",
                 t.total_us,
                 t.flash_op_us,
                 t.paced_wait_us,
                 t.yield_us,
                 t.cache_read_us,
+                t.preempted_us,
                 t.other_us,
                 t.logical_reads,
                 t.flash_reads,
@@ -987,9 +1114,9 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
          \"flash\":{{\"worst_op_us\":{},\"churn_erases\":{},\"churn_errors\":{},\"ops\":{},\
          \"ops_without_turn\":{},\"turn_wait_worst_us\":{},\"reads\":{},\"read_worst_us\":{},\
          \"hold_mode\":{},\"holds\":{},\"holds_retried\":{},\"hold_timeouts\":{},\
-         \"hold_answer_worst_us\":{},\"hold_answer_sum_us\":{},\"core0_lag_worst_us\":{},\"cache_heap_free_worst\":{},\"cache_lines_cap\":{},\"cache_hot_reserve\":{},\
+         \"hold_answer_worst_us\":{},\"hold_answer_sum_us\":{},\"core0_lag_worst_us\":{},\"core0_wait_worst_us\":{},\"cache_heap_free_worst\":{},\"cache_lines_cap\":{},\"cache_hot_reserve\":{},\
          \"store_worst\":{{\"total_us\":{},\"flash_op_us\":{},\"paced_wait_us\":{},\"yield_us\":{},\
-         \"cache_read_us\":{},\"other_us\":{},\"logical_reads\":{},\"flash_reads\":{},\"stretch_worst_us\":{}}}}},\
+         \"cache_read_us\":{},\"preempted_us\":{},\"other_us\":{},\"logical_reads\":{},\"flash_reads\":{},\"stretch_worst_us\":{}}}}},\
          \"ws\":{{\"clients\":{ws_clients}}},\
          \"hooks\":{{\"stall_pending_ms\":{},\"hang\":{},\"config_delay_ms\":{},\"config_observations\":{},\"churn_period_ms\":{}}}}}",
         crate::heap::min_free(),
@@ -1009,6 +1136,7 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
         FLASH_HOLD_ANSWER_WORST_US.load(Relaxed),
         FLASH_HOLD_ANSWER_SUM_US.load(Relaxed),
         CORE0_LAG_WORST_US.load(Relaxed),
+        CORE0_WAIT_WORST_US.load(Relaxed),
         CACHE_HEAP_FREE_WORST.load(Relaxed),
         CACHE_LINES_CAP.load(Relaxed),
         crate::storage::CACHE_HOT_RESERVE,
@@ -1017,6 +1145,7 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
         worst.paced_wait_us,
         worst.yield_us,
         worst.cache_read_us,
+        worst.preempted_us,
         worst.other_us,
         worst.logical_reads,
         worst.flash_reads,
