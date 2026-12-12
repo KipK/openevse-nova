@@ -33,6 +33,13 @@
 //! its instance to `ParkedFlash::new`). The APP CPU is parked at the top of
 //! `main` on the classic chip, so even the boot-time format starts with the other core stalled.
 //!
+//! The same critical section keeps core 1 out of a UART FIFO read while it is parked: a FIFO read
+//! stopped midway hangs every later APB access of both CPUs (ESP32 errata CPU-3.21), here core 0's
+//! SPI1 registers inside the ROM flash routine, while core 1 stays stalled (bench, 2026-12-12: TG0
+//! watchdog resets in `esp_rom_spiflash_read`, about one store in three). Core 1 reads the RAPI
+//! UART FIFO only inside `critical_section::with` (`rapi_link::read_chunk`); any new FIFO reader
+//! on core 1 (UART, I2S) must do the same.
+//!
 //! Reads are not parked by esp-storage; this wrapper parks core 1 around each read itself, in
 //! the same critical section, without the spacing or the turn wait, in chunks of at most
 //! [`CHUNK`] bytes so each park stays short.

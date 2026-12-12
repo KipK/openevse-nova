@@ -49,20 +49,29 @@ pub fn log_raw(dir: &str, bytes: &[u8]) {
 /// Read at least one byte. With `emu-poll-rx` the FIFO is polled (esp-emu's classic ESP32 does not
 /// raise UART interrupts to the async driver; emulator image only); otherwise the
 /// interrupt-driven `read_async`.
+///
+/// Every RX FIFO read runs inside the global critical section: `read_buffered` directly, and each
+/// poll of `read_async` (only a poll reads the FIFO; nothing is held between polls). Core 1 is
+/// parked only while core 0 holds that critical section, so it is never parked inside a FIFO
+/// read, which would hang every APB access of both CPUs (ESP32 errata CPU-3.21; esp-hal's
+/// interrupt mask does not stop an RTC_CNTL stall). See `flash.rs`, design D7.
 async fn read_chunk(
     rx: &mut UartRx<'static, Async>,
     buf: &mut [u8],
 ) -> Result<usize, esp_hal::uart::RxError> {
     #[cfg(feature = "emu-poll-rx")]
     loop {
-        let n = rx.read_buffered(buf)?;
+        let n = critical_section::with(|_| rx.read_buffered(&mut *buf))?;
         if n > 0 {
             return Ok(n);
         }
         embassy_futures::yield_now().await;
     }
     #[cfg(not(feature = "emu-poll-rx"))]
-    rx.read_async(buf).await
+    {
+        let mut read = core::pin::pin!(rx.read_async(buf));
+        core::future::poll_fn(|cx| critical_section::with(|_| read.as_mut().poll(cx))).await
+    }
 }
 
 /// Push what fits without waiting; returns how many bytes were taken. `try_write` stops at the end
