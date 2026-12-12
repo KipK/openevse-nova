@@ -35,6 +35,7 @@ import pytest
 
 from nvs_support import copy_with_nvs, nova_nvs_image
 from test_http import Emu, STATION, http_request, wait_until
+from ws_client import WsClient
 from test_image_validity import STATE_PENDING, seed_otadata
 from test_reset import BANNER, CONFIRMED, RESET, chain_unit
 from test_smoke_chain import _control
@@ -60,9 +61,12 @@ HOT_LINES = 24
 # store in flight collects with fewer than the hot lines of read cache (owner decision 2026-12-12; L3 task 9.4).
 OFF_STORED_BOUND_MS = 1000
 OFF_STORED_DEGRADED_BOUND_MS = 5000
-# Free heap left by `/debug/heap-leave` for the low-heap case: under the HTTP floor (32 KiB) plus what the hot lines
-# take (about 13 KB), so a cache that kept no headroom above the floor would leave a fresh connection no buffer.
-LOW_HEAP_LEAVE = 40 * 1024
+# Free heap left by `/debug/heap-leave` for the low-heap case, above the cache's hot reserve (`/debug/stats` `flash`
+# `cache_hot_reserve`: the HTTP floor plus the headroom of a WebSocket upgrade and an Off): the cache gets only a few
+# lines, down to that reserve, and the upgrade and the Off must still get their buffers.
+LOW_HEAP_ABOVE_RESERVE = 4096
+CACHE_LINE = 512
+WS_UPGRADE = re.compile(r"^\s*(\d+) +INFO +\S+: ws: upgrade, (\d+) B", re.M)
 # `http.rs`: a connection the heap could not give a request buffer.
 DROPPED = "no memory for a request buffer, connection dropped"
 # The mark's stretch (test images: `/debug/config-delay` between its erase and its write), and the console line of it.
@@ -389,10 +393,10 @@ def test_scenario_back_to_back_writes(layout):
 
 # --- an Off behind another record's collecting store (m1-config D6, safety review of task 7.2) ------------------
 
-@pytest.mark.parametrize("cache_lines,heap_leave", [
-    (None, None), (HOT_LINES, None), (16, None), (0, None), (HOT_LINES, LOW_HEAP_LEAVE),
+@pytest.mark.parametrize("cache_lines,low_heap", [
+    (None, False), (HOT_LINES, False), (16, False), (0, False), (HOT_LINES, True),
 ], ids=["whole-cache", "hot-lines-only", "16-lines", "no-cache", "low-heap"])
-def test_off_behind_a_collecting_installer_store(cache_lines, heap_leave):
+def test_off_behind_a_collecting_installer_store(cache_lines, low_heap):
     """m1-config D6 "Off stored within 1000 ms" with the Off queued behind another record's store that collects
     garbage: the unit's map is aged (`nova-nvs --aged-for-installer-ma`) so that the next installer store of 20 A
     erases a sector; an installer PUT starts that store and an Off is sent as soon as it begins. The Off cannot
@@ -402,20 +406,26 @@ def test_off_behind_a_collecting_installer_store(cache_lines, heap_leave):
     (the degraded case of m1-config "Settings survive a restart"; the Off is applied on core 1 at once either way,
     which `off == 200` shows). Run with the whole read cache, with the lines the
     firmware admits down to its HTTP headroom, 16 and none (`/debug/cache-lines`, design D7/D14: a store while the
-    UI holds heap; the figures are in D7), and with the heap held down to `LOW_HEAP_LEAVE` (`/debug/heap-leave`):
-    the Off's fresh connection must still get its buffers (no connection dropped) while the cache holds lines."""
+    UI holds heap; the figures are in D7), and at low heap (`/debug/heap-leave`, `LOW_HEAP_ABOVE_RESERVE` above the
+    cache's hot reserve, so the cache gets only a few lines and fills down to that reserve): a WebSocket client
+    connects during the store, then the Off arrives on a fresh connection; both must get their buffers (no
+    connection dropped)."""
     _needs("NOVA_L2_HTTP", "NOVA_L2_CONTROL")
     name = "off-behind-gc" if cache_lines is None else f"off-behind-gc-{cache_lines}-lines"
-    if heap_leave is not None:
+    if low_heap:
         name += "-low-heap"
     with chain_unit(_image("dual"), _workdir(name), nvs_args=("--aged-for-installer-ma", "20000")) as unit:
         port, log = unit["port"], unit["emu_log"]
         if cache_lines is not None:
             assert _call(port, "POST", "/debug/cache-lines", {"lines": cache_lines})[0] == 200
-        held = None
-        if heap_leave is not None:
-            status, _, held = _call(port, "POST", "/debug/heap-leave", {"bytes": heap_leave})
+        held, leave = None, None
+        hot_reserve = _stats(port)["flash"]["cache_hot_reserve"]
+        if low_heap:
+            leave = hot_reserve + LOW_HEAP_ABOVE_RESERVE
+            status, _, held = _call(port, "POST", "/debug/heap-leave", {"bytes": leave})
             assert status == 200, (status, held)
+            # The hook really held heap: the case is not vacuous.
+            assert held["held"] > 0 and held["free"] <= leave + 1024, (leave, held)
         assert _call(port, "POST", "/debug/stats-reset", {})[0] == 200
         start = len(log.read_text(errors="replace"))
         put: list[int] = []
@@ -424,6 +434,9 @@ def test_off_behind_a_collecting_installer_store(cache_lines, heap_leave):
         request.start()
         wait_until(lambda: "config: store Installer begins" in log.read_text(errors="replace")[start:],
                    timeout_s=30, what="the installer store", step_s=0.02)
+        ws = None
+        if low_heap:
+            ws = WsClient.connect(port, host=STATION, timeout=15)
         try:
             off = _call(port, "POST", "/api/v1/commands/mode", {"mode": "off"})[0]
         except (OSError, http.client.HTTPException) as e:
@@ -435,6 +448,8 @@ def test_off_behind_a_collecting_installer_store(cache_lines, heap_leave):
         text = log.read_text(errors="replace")[start:]
         flash = _stats(port)["flash"]
         lag_ms = flash["core0_lag_worst_us"] // 1000
+        if ws is not None:
+            ws.close()
     installer = [s for s in stores(text) if s["key"] == "Installer"]
     assert DROPPED not in text, f"a connection was dropped for want of heap (Off: {off})"
     assert put and 200 <= put[0] < 300 and off == 200, (put, off)
@@ -445,9 +460,17 @@ def test_off_behind_a_collecting_installer_store(cache_lines, heap_leave):
     figures = {"installer_store": installer[0], "off_stored_ms_after_the_store_began": stored_at - installer[0]["t0"],
                "off_seen_in_snapshot": off_latencies(text), "core0_lag_worst_ms": lag_ms,
                "cache_lines_cap": flash["cache_lines_cap"], "cache_heap_free_worst": flash["cache_heap_free_worst"],
-               "heap_held": held}
+               "heap_held": held, "cache_hot_reserve": hot_reserve}
+    if low_heap:
+        upgrade = WS_UPGRADE.search(text)
+        figures["ws_upgrade"] = upgrade and (int(upgrade.group(1)), int(upgrade.group(2)))
     _summary(name, figures)
-    degraded = heap_leave is not None or (cache_lines is not None and cache_lines < HOT_LINES)
+    if low_heap:
+        # The WebSocket upgrade happened while the store ran, and the cache filled down to its hot reserve (its
+        # refused ask saw less than one more line or table above it): the headroom was really put to the test.
+        assert upgrade and installer[0]["t0"] <= int(upgrade.group(1)) <= installer[0]["t1"], figures
+        assert flash["cache_heap_free_worst"] < hot_reserve + 2 * CACHE_LINE, figures
+    degraded = low_heap or (cache_lines is not None and cache_lines < HOT_LINES)
     if degraded:
         assert figures["off_stored_ms_after_the_store_began"] <= OFF_STORED_DEGRADED_BOUND_MS, figures
     else:
@@ -487,6 +510,49 @@ def test_off_whose_own_store_collects():
     _summary("own-gc", figures)
     assert figures["off_stored_ms_after_the_uptime_read"] < 1000, figures
     assert lag_ms < CORE0_LAG_BOUND_MS, figures
+
+
+def test_off_behind_a_collecting_normal_store_without_cache():
+    """m1-config "Storage latency when heap is low": the 5000 ms bound counts from the Off, a user store already in
+    flight included. The unit's map is aged so that the next user store collects, its user record is Off; the cache
+    gets no line (`/debug/cache-lines` 0, the slowest degraded store); a Normal starts that store and an Off is sent
+    as soon as it begins. The Normal's store cannot be preempted, so the stored mode stays Normal until the Off's
+    own store (the next user store) ends: from the guest uptime read before the Off to that store's end, asserted
+    ≤ 5000 ms. The Off itself is applied before the Normal's store ends (m1-config "Off applies before it is
+    stored")."""
+    _needs("NOVA_L2_CONFIG")
+    workdir = _workdir("normal-gc")
+    nvs = nova_nvs_image(workdir, "aged", ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", "",
+                                           "--installer-max-ma", "16000", "--user-off",
+                                           "--aged-for-installer-ma", "20000"])
+    emu = Emu("esp32s3", copy_with_nvs(_image("dual"), workdir, "aged", nvs), workdir / "aged.log", timeout_s=180)
+    try:
+        wait_until(lambda: _call(emu.port, "GET", "/debug/stats")[0] == 200, timeout_s=90, what="HTTP")
+        assert _call(emu.port, "POST", "/debug/cache-lines", {"lines": 0})[0] == 200
+        start = len(emu.log.read_text(errors="replace"))
+        assert _call(emu.port, "POST", "/api/v1/commands/mode", {"mode": "normal"})[0] == 200
+        wait_until(lambda: "config: store User begins" in emu.log.read_text(errors="replace")[start:],
+                   timeout_s=30, what="the Normal store", step_s=0.02)
+        before = _uptime_then_off(emu.port)
+        answered = _stats(emu.port)["uptime_ms"]
+        wait_until(lambda: len(USER_STORED.findall(emu.log.read_text(errors="replace")[start:])) >= 2,
+                   timeout_s=60, what="the Off stored", step_s=0.2)
+        text = emu.log.read_text(errors="replace")[start:]
+    finally:
+        emu.stop()
+    user = [s for s in stores(text) if s["key"] == "User"]
+    assert len(user) >= 2, user
+    normal, off = user[0], user[1]
+    assert normal["ok"] and normal["erases"] == 1 and normal["t0"] <= before <= normal["t1"], \
+        f"the Normal's store did not collect, or the Off was not sent while it ran: {user}"
+    assert off["ok"] and off["t0"] >= normal["t1"], user
+    figures = {"normal_store": normal, "off_store": off, "off_stored_ms_after_the_uptime_read": off["t1"] - before,
+               "off_answered_at": answered}
+    _summary("normal-gc-0-lines", figures)
+    # m1-config "Off applies before it is stored": the 200 is core 1's reply after the Off was applied, and the
+    # uptime read after it still falls inside the Normal's store.
+    assert answered < normal["t1"], figures
+    assert figures["off_stored_ms_after_the_uptime_read"] <= OFF_STORED_DEGRADED_BOUND_MS, figures
 
 
 # --- an Off during the image mark (task 6.3) --------------------------------------------------------------------
