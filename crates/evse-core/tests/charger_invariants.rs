@@ -668,4 +668,15 @@ fn regression_press_right_after_a_lost_user_pause_is_attributed_to_nova() {
     ];
     let counts = RefCell::new(Counts::default());
     run_case(ctl, false, 0, ops, &counts).unwrap();
+    // The sleep is Nova's: Off → Normal ends it with a `$FE`, and that `$FE` ends no
+    // external stop (if Nova latched the sleep as external, no `$FE` would be sent).
+    let c = counts.into_inner();
+    assert_eq!(
+        c.fe, 1,
+        "Off → Normal must resume Nova's own pause with a $FE"
+    );
+    assert_eq!(
+        c.fe_after_external, 0,
+        "the $FE must not end an external stop"
+    );
 }
