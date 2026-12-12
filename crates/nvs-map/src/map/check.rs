@@ -79,6 +79,41 @@ pub(super) enum Repair {
     Erase(u32),
 }
 
+/// Each record's newest intact item as the walk found it (its data CRC and length), the
+/// collection guard's reference (design D17). CRC 0 for none: the crate's data CRC is never 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Newest([(u32, u16); RecordKey::ALL.len()]);
+
+impl Newest {
+    fn slot(key: RecordKey) -> usize {
+        RecordKey::ALL
+            .iter()
+            .position(|k| *k == key)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set(&mut self, key: RecordKey, crc: u32, length: u16) {
+        if let Some(slot) = self.0.get_mut(Self::slot(key)) {
+            *slot = (crc, length);
+        }
+    }
+
+    fn get(&self, key: RecordKey) -> Option<(u32, u16)> {
+        self.0.get(Self::slot(key)).copied()
+    }
+
+    /// Whether every record but `stored` has its newest item of `self` in `after` or is one of
+    /// `suspects` (the guard's test, design D17): a record missing, or with another newest item
+    /// (an older version copied forward), fails. A 32-bit CRC collision of the same length
+    /// passes (residual).
+    pub(super) fn kept_in(&self, after: &Newest, suspects: Keys, stored: RecordKey) -> bool {
+        RecordKey::ALL
+            .into_iter()
+            .filter(|k| *k != stored && !suspects.contains(*k))
+            .all(|k| self.get(k) == after.get(k))
+    }
+}
+
 pub(super) struct Survey {
     pub(super) repair: Repair,
     /// On the partially open page.
@@ -138,17 +173,28 @@ fn ensure<E>(sound: bool) -> Result<(), MapError<E>> {
 }
 
 impl<F: MultiwriteNorFlash> RecordMap<F> {
-    /// The check: latches on corruption; flash I/O errors are returned, not latched.
-    pub(super) async fn check(&mut self) -> Result<Survey, MapError<F::Error>> {
-        let res = self.survey().await;
+    /// The check: latches on corruption; flash I/O errors are returned, not latched. Fills
+    /// `table`, if given, with each record's newest intact item (the collection guard's
+    /// reference, design D17; only stores need it, so `load` keeps it off the boot stack).
+    pub(super) async fn check(
+        &mut self,
+        table: Option<&mut Newest>,
+    ) -> Result<Survey, MapError<F::Error>> {
+        let res = self.survey(table).await;
         if matches!(res, Err(MapError::Corrupted)) {
             self.read_only = true;
         }
         res
     }
 
-    async fn survey(&mut self) -> Result<Survey, MapError<F::Error>> {
-        let range = self.map.flash_range();
+    async fn survey(
+        &mut self,
+        mut table: Option<&mut Newest>,
+    ) -> Result<Survey, MapError<F::Error>> {
+        if let Some(table) = table.as_deref_mut() {
+            *table = Newest::default();
+        }
+        let range = self.range.clone();
         let page_len = F::ERASE_SIZE as u32;
         let pages = (range.end - range.start) / page_len;
         let start_of = |page: u32| range.start + page * page_len;
@@ -227,7 +273,13 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                     let mut suspects = survey.suspects;
                     let mut keys = Keys::NONE;
                     match self
-                        .page(source_start, Role::Closed, &mut suspects, &mut keys)
+                        .page(
+                            source_start,
+                            Role::Closed,
+                            &mut suspects,
+                            &mut keys,
+                            table.as_deref_mut(),
+                        )
                         .await
                     {
                         Ok(_) => {
@@ -244,15 +296,25 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                 PageState::HalfErased => return Err(MapError::Corrupted),
                 PageState::Open => ensure(self.blank_page(start).await?)?,
                 PageState::Closed => {
-                    self.page(start, Role::Closed, &mut survey.suspects, &mut present)
-                        .await?;
+                    self.page(
+                        start,
+                        Role::Closed,
+                        &mut survey.suspects,
+                        &mut present,
+                        table.as_deref_mut(),
+                    )
+                    .await?;
                 }
                 PageState::PartialOpen => {
                     let walk = match source {
                         Some((page, _)) if source_intact => {
                             let (mut suspects, mut keys) = (survey.suspects, present);
                             let role = Role::Copies(page);
-                            match self.page(start, role, &mut suspects, &mut keys).await {
+                            let found = table.as_deref_mut();
+                            match self
+                                .page(start, role, &mut suspects, &mut keys, found)
+                                .await
+                            {
                                 Ok(walk) => {
                                     (survey.suspects, present) = (suspects, keys);
                                     walk
@@ -270,8 +332,9 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                     };
                     if let Walk::NotCopies = walk {
                         newest = true;
+                        let (suspects, found) = (&mut survey.suspects, table.as_deref_mut());
                         let walk = self
-                            .page(start, Role::Newest, &mut survey.suspects, &mut present)
+                            .page(start, Role::Newest, suspects, &mut present, found)
                             .await?;
                         let Walk::Items(torn) = walk else {
                             return Err(MapError::Corrupted);
@@ -335,7 +398,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
     async fn marked(&mut self, address: u32) -> Result<bool, MapError<F::Error>> {
         let mut word = [0u8; MAX_WORD];
         let word = word.get_mut(..F::READ_SIZE).ok_or(MapError::Corrupted)?;
-        read(&mut self.map.flash().inner, address, word).await?;
+        read(&mut self.guard.inner, address, word).await?;
         Ok(word.iter().map(|b| b.count_zeros()).sum::<u32>() >= MARKER_ZERO_BITS)
     }
 
@@ -348,7 +411,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
             let Some(piece) = self.buf.get_mut(..len) else {
                 return Ok(false);
             };
-            read(&mut self.map.flash().inner, at, piece).await?;
+            read(&mut self.guard.inner, at, piece).await?;
             if piece.iter().any(|&b| b != 0xFF) {
                 return Ok(false);
             }
@@ -370,7 +433,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         let raw = raw
             .get_mut(..header_span::<F>() as usize)
             .ok_or(MapError::Corrupted)?;
-        read(&mut self.map.flash().inner, at, raw).await?;
+        read(&mut self.guard.inner, at, raw).await?;
         if raw.iter().all(|&b| b == 0xFF) {
             return Ok(None);
         }
@@ -380,13 +443,17 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
 
     /// Walk the items of the page at `start` (module doc) as `role` says. Folds into
     /// `suspects` what torn and erased items suspect and poison items cover, oldest first,
-    /// except on a page of copies; adds the keys of its intact items to `present`.
+    /// except on a page of copies; adds the keys of its intact items to `present` and records
+    /// each as its key's newest so far. A walk the caller drops is walked again (a page that
+    /// is not copies, as the newest page) or followed by a repair and a new check, so what it
+    /// recorded never stands alone.
     async fn page(
         &mut self,
         start: u32,
         role: Role,
         suspects: &mut Keys,
         present: &mut Keys,
+        mut table: Option<&mut Newest>,
     ) -> Result<Walk, MapError<F::Error>> {
         let word = word::<F>() as u32;
         let data_end = start + F::ERASE_SIZE as u32 - word;
@@ -436,6 +503,9 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                 }
                 if let Some(key) = key {
                     *present = present.with(key);
+                    if let Some(table) = table.as_deref_mut() {
+                        table.set(key, header.crc, header.length);
+                    }
                 }
             } else {
                 let (length, unfinished) = (header.length, self.unfinished(&header));
@@ -471,14 +541,14 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         let len = usize::from(length).next_multiple_of(word::<F>());
         // Longer than any record: the crate's fetch fails on it too.
         let data = self.buf.get_mut(..len).ok_or(MapError::Corrupted)?;
-        read(&mut self.map.flash().inner, at + header_span::<F>(), data).await?;
+        read(&mut self.guard.inner, at + header_span::<F>(), data).await?;
         data.get(..usize::from(length)).ok_or(MapError::Corrupted)
     }
 
     /// Whether the item at `at` passes the crate's data CRC; its data is then in `buf`.
     async fn intact(&mut self, at: u32, header: &Header) -> Result<bool, MapError<F::Error>> {
         let data = self.data(at, header.length).await?;
-        Ok(item_crc(data) == header.crc)
+        Ok(item_crc(data.iter().copied()) == header.crc)
     }
 
     /// Whether the damaged item just read into `buf` is [`Torn::Unfinished`]: its trailer
@@ -500,7 +570,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
             return false;
         }
         *last = TRAILER;
-        let whole = item_crc(data) == header.crc;
+        let whole = item_crc(data.iter().copied()) == header.crc;
         if let Some(last) = data.last_mut() {
             *last = written;
         }
@@ -644,9 +714,9 @@ fn length_crc(data: &[u8]) -> u16 {
 
 /// sequential-storage 8.0.2 `adapted_crc32` (CRC-32C, initial value 0xEEEEEEEE, never 0, low
 /// byte never 0x00 or 0xFF), over an item's data.
-fn item_crc(data: &[u8]) -> u32 {
+pub(super) fn item_crc(data: impl IntoIterator<Item = u8>) -> u32 {
     let mut crc: u32 = 0xEEEE_EEEE;
-    for &byte in data {
+    for byte in data {
         crc ^= u32::from(byte);
         for _ in 0..8 {
             crc = if crc & 1 == 1 {
@@ -666,6 +736,89 @@ fn item_crc(data: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RamFlash;
+    use core::future::Future;
+    use core::pin::pin;
+    use core::task::{Context, Poll, Waker};
+
+    fn block_on<T>(f: impl Future<Output = T>) -> T {
+        match pin!(f)
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(v) => v,
+            Poll::Pending => panic!("RamFlash never pends"),
+        }
+    }
+
+    /// Design D17: the guard compares data CRC and length, of every record but the stored one,
+    /// a suspect excepted.
+    #[test]
+    fn the_guard_compares_crc_and_length_of_the_other_records() {
+        use RecordKey::{Installer, System, User};
+        let mut before = Newest::default();
+        before.set(User, 0x1234_5601, 31);
+        before.set(Installer, 0x2345_6701, 41);
+        let none = Keys::NONE;
+        assert!(before.kept_in(&before, none, System));
+        let mut after = before;
+        after.set(User, 0x1234_5602, 31);
+        assert!(!before.kept_in(&after, none, System), "another CRC");
+        assert!(before.kept_in(&after, none, User), "the stored record");
+        assert!(before.kept_in(&after, none.with(User), System), "a suspect");
+        let mut after = before;
+        after.set(Installer, 0x2345_6701, 45);
+        assert!(!before.kept_in(&after, none, System), "another length");
+        let mut after = before;
+        after.set(Installer, 0, 0);
+        assert!(!before.kept_in(&after, none, System), "lost");
+        let mut after = before;
+        after.set(System, 0x3456_7801, 20);
+        assert!(
+            !before.kept_in(&after, none, User),
+            "a record that appeared"
+        );
+    }
+
+    const LEN: u32 = 5 * crate::FLASH_SECTOR as u32;
+
+    /// The newest item of a map whose items all sit on page 0: its address.
+    fn last_item(bytes: &[u8]) -> usize {
+        let (mut at, mut last) = (crate::FLASH_WORD, 0);
+        while bytes[at..at + HEADER_LEN].iter().any(|&b| b != 0xFF) {
+            let len = usize::from(u16::from_le_bytes([bytes[at + 4], bytes[at + 5]]));
+            last = at;
+            at += HEADER_LEN + len.next_multiple_of(crate::FLASH_WORD);
+        }
+        last
+    }
+
+    /// Design D17: the reference a write keeps across its `put`s (tombstones for the records
+    /// without an item, poisons for the suspects, then the store) is what the check reads after
+    /// them.
+    #[test]
+    fn the_reference_follows_poisons_and_tombstones() {
+        let mut map =
+            RecordMap::new(RamFlash::new(alloc::vec![0xFF; LEN as usize]), 0..LEN).unwrap();
+        // A blank map: four tombstones, then the installer record.
+        let newest = block_on(map.write_records(RecordKey::Installer, &[0x22; 40])).unwrap();
+        map.clear_cache();
+        let mut after = Newest::default();
+        block_on(map.check(Some(&mut after))).ok().unwrap();
+        assert_eq!(newest, after);
+        // The user record damaged after it was written: a poison, then the store.
+        block_on(map.store(RecordKey::User, &[0x11; 30])).unwrap();
+        let at = last_item(map.flash().bytes());
+        map.flash().bytes_mut()[at + HEADER_LEN + 3] ^= 0x10;
+        map.clear_cache();
+        let newest = block_on(map.write_records(RecordKey::System, &[0x33; 20])).unwrap();
+        map.clear_cache();
+        let mut after = Newest::default();
+        let survey = block_on(map.check(Some(&mut after))).ok().unwrap();
+        assert_eq!(survey.suspects, Keys::NONE);
+        assert_eq!(newest, after);
+        assert_ne!(newest.get(RecordKey::User), Some((0, 0)));
+    }
 
     /// The bytes a program of `target` over erased flash can leave when cut: its 0 bits
     /// partly cleared, its 1 bits still set.

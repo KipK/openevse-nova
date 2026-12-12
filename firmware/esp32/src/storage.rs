@@ -31,6 +31,8 @@ pub type Records = RecordMap<ParkedFlash>;
 
 /// The read-only refusal was logged (`perform`).
 static READ_ONLY_LOGGED: AtomicBool = AtomicBool::new(false);
+/// The storage fault of the collection guard (design D17), logged once.
+static FAULT_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// What the `config` task takes over (the map) and what it builds from (the manager).
 pub struct Storage {
@@ -90,7 +92,19 @@ pub async fn perform(map: Option<&mut Records>, op: &Op) -> bool {
     let Some(map) = map else {
         return false;
     };
-    match map.perform(op).await {
+    let res = map.perform(op).await;
+    // The collection guard (design D17): stored or not, the map is now read-only.
+    if map.storage_fault() && !FAULT_LOGGED.swap(true, Ordering::Relaxed) {
+        warn!(
+            "nvs: storage fault: a garbage collection during {op:?} lost or changed another record, read-only until reboot ({})",
+            if res.is_ok() {
+                "this setting stored"
+            } else {
+                "this setting not saved"
+            }
+        );
+    }
+    match res {
         Ok(()) => true,
         Err(MapError::ReadOnly) => {
             if !READ_ONLY_LOGGED.swap(true, Ordering::Relaxed) {

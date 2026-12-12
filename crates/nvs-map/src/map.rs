@@ -54,8 +54,8 @@
 //!     reads as torn; damage to both key bytes and the trailer names no record.
 //!
 //!   Before the next store a torn or damaged item becomes an erased item (header CRC 0),
-//!   writing the flash directly (the crate's cache is `Uncached`, it keeps no item
-//!   positions), so the crate's next item does not follow damage:
+//!   writing the flash directly (the crate keeps item positions only inside one store call,
+//!   below), so the crate's next item does not follow damage:
 //!   - damage in the data: the CRC word set to 0, the length kept: what the crate's own
 //!     `ItemHeader::erase_data` writes, one word. A cut in that write leaves a CRC that still
 //!     fails, the same item; the next store writes it again;
@@ -115,6 +115,21 @@
 //! the read-back), goes through the read cache of [`crate::cache`], which lives for one public
 //! call and drops what a write or erase touches before it is issued: the bytes seen are the
 //! flash's, only fewer read calls reach it (design D7, task 9.4).
+//!
+//! # The crate's key cache and the collection guard (design D17)
+//! Each crate store runs with the crate's key-pointer cache (`ArrayKeyPointers`, [`KEY_SLOTS`]
+//! keys), so a garbage collection looks each key up once, not once per item it copies. That
+//! cache lives in a crate map built for that one `store_item` call, which holds the only `&mut`
+//! to the guard: nothing this adapter writes (the repairs, `outside`) can reach a live cache, an
+//! error drops it, and every other crate call (the read-back, `load`) runs uncached. The crate
+//! returns a cached item without comparing its key, so a store that erased (a collection, or the
+//! crate's repair inside the store) is followed by the check again, `Ok` or not: every other
+//! record must keep its newest item (data CRC and length) or be a suspect. If one does not (lost,
+//! or an older version copied forward), the map latches with [`RecordMap::storage_fault`] set;
+//! the store is reported stored only if it reads back, `Corrupted` otherwise. The lost or older
+//! record is already on the flash then: the latch keeps the settings in RAM and the next boot
+//! reads it as missing or older (missing fails safe, m1-config "Unreadable or missing records
+//! fail safe").
 
 mod check;
 
@@ -126,12 +141,17 @@ use config::{Op, RecordBytes, RecordKey, MAX_RECORD_LEN};
 use embedded_storage_async::nor_flash::{
     ErrorType, MultiwriteNorFlash, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
 };
-use sequential_storage::cache::{Cache, Uncached};
+use sequential_storage::cache::key_pointers::ArrayKeyPointers;
+use sequential_storage::cache::{Cache, CacheImpl, Uncached};
 use sequential_storage::map::{MapConfig, MapConfigError, MapStorage};
 use sequential_storage::Error;
 
 use crate::FLASH_WORD;
-use check::{erased_header, Keys, Repair, Survey, Torn};
+use check::{erased_header, item_crc, Keys, Newest, Repair, Survey, Torn};
+
+/// Keys the crate's key cache holds during one store (design D17): every record's key. More key
+/// bytes on the flash (the check admits items of other keys) only evict entries.
+pub const KEY_SLOTS: usize = RecordKey::ALL.len();
 
 /// Bytes the frame adds around a record (module doc): the key code before, the trailer after.
 const FRAME_LEN: usize = 2;
@@ -212,6 +232,20 @@ pub enum MapError<E> {
     BadRecord,
 }
 
+/// Checks the collection guard tries before it gives up on flash errors (design D17).
+const GUARD_TRIES: u32 = 3;
+
+/// What the collection guard found after a store that erased (design D17).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Collection {
+    /// Every other record keeps its newest item, or is a suspect.
+    Kept,
+    /// The map is sound, but another record lost its newest item or has another one.
+    Changed,
+    /// The check failed: corruption or a flash error.
+    Unsound,
+}
+
 /// The guard between the map and the flash: writes and erases go through only while
 /// `writable` is set, which is only inside [`RecordMap::write`]'s store call. Under it, the
 /// read cache; the adapter's own accesses use that cache directly (`inner`), past the guard.
@@ -219,6 +253,9 @@ struct Guard<F> {
     inner: Cached<F>,
     writable: bool,
     refused: bool,
+    /// Erases let through since the start of the crate store in progress (design D17: a store
+    /// that erased is checked again).
+    erases: u8,
 }
 
 #[derive(Debug)]
@@ -280,6 +317,7 @@ impl<F: NorFlash> NorFlash for Guard<F> {
 
     async fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
         self.admit()?;
+        self.erases = self.erases.saturating_add(1);
         self.inner.erase(from, to).await.map_err(GuardError::Flash)
     }
 }
@@ -362,15 +400,30 @@ impl<F: NorFlash> NorFlash for OutsideFlash<'_, F> {
     }
 }
 
-type Map<F> = MapStorage<u8, Guard<F>, Cache<Uncached, Uncached, Uncached, u8>>;
+/// The crate's map over `guard` for one call, with `cache` (design D17): the cache cannot
+/// outlive the call, and nothing else can write while the crate map holds the guard.
+fn crate_map<'g, F: NorFlash, C: CacheImpl<u8>>(
+    guard: &'g mut Guard<F>,
+    range: &Range<u32>,
+    cache: C,
+) -> MapStorage<u8, &'g mut Guard<F>, C> {
+    // `RecordMap::new` checked this range with the same flash geometry: no panic here.
+    MapStorage::new(guard, MapConfig::new(range.clone()), cache)
+}
 
 /// The records of one `nvs` partition. One instance per partition, owned by one task.
 pub struct RecordMap<F: NorFlash> {
-    map: Map<F>,
+    guard: Guard<F>,
+    range: Range<u32>,
     buf: [u8; DATA_BUFFER_LEN],
     /// The framed value of the store in progress.
     frame: [u8; MAX_FRAME_LEN],
     read_only: bool,
+    storage_fault: bool,
+    #[cfg(feature = "key-cache-switch")]
+    key_cache: bool,
+    #[cfg(feature = "key-cache-switch")]
+    collection_checks: u32,
 }
 
 impl<F: MultiwriteNorFlash> RecordMap<F> {
@@ -380,17 +433,24 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         if range.end.saturating_sub(range.start) < 3 * F::ERASE_SIZE as u32 {
             return Err(MapConfigError::RangeTooSmall);
         }
-        let config = MapConfig::try_new(range)?;
+        MapConfig::<Guard<F>>::try_new(range.clone())?;
         let guard = Guard {
             inner: Cached::new(flash),
             writable: false,
             refused: false,
+            erases: 0,
         };
         Ok(RecordMap {
-            map: MapStorage::new(guard, config, Cache::new_uncached()),
+            guard,
+            range,
             buf: [0; DATA_BUFFER_LEN],
             frame: [0; MAX_FRAME_LEN],
             read_only: false,
+            storage_fault: false,
+            #[cfg(feature = "key-cache-switch")]
+            key_cache: true,
+            #[cfg(feature = "key-cache-switch")]
+            collection_checks: 0,
         })
     }
 
@@ -399,16 +459,35 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
     /// `RecordMap::flash`, a wrong offset cannot reach the map's sectors through it.
     pub fn outside(&mut self) -> OutsideFlash<'_, F> {
         OutsideFlash {
-            map: self.map.flash_range(),
+            map: self.range.clone(),
             // Past the cache: it holds only the map's range, which this flash never writes,
             // and is empty between map calls.
-            flash: &mut self.map.flash().inner.inner,
+            flash: &mut self.guard.inner.inner,
         }
     }
 
     /// True once corruption was seen or [`RecordMap::set_read_only`] was called.
     pub fn is_read_only(&self) -> bool {
         self.read_only
+    }
+
+    /// True once a garbage collection lost or changed another record (the collection guard,
+    /// design D17); the map is then read-only too.
+    pub fn storage_fault(&self) -> bool {
+        self.storage_fault
+    }
+
+    /// Run the crate's stores with its key cache (`on`, the default) or uncached: the
+    /// differential tests of design D17 (feature `key-cache-switch`, tests only).
+    #[cfg(feature = "key-cache-switch")]
+    pub fn set_key_cache(&mut self, on: bool) {
+        self.key_cache = on;
+    }
+
+    /// How many times the collection guard ran (feature `key-cache-switch`, tests only).
+    #[cfg(feature = "key-cache-switch")]
+    pub fn collection_checks(&self) -> u32 {
+        self.collection_checks
     }
 
     /// Refuse every later store and erase (boot read-only mode, design D7).
@@ -420,13 +499,13 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
     /// `test-util`), e.g. to damage a map or cut the power.
     #[cfg(feature = "test-util")]
     pub fn flash(&mut self) -> &mut F {
-        &mut self.map.flash().inner.inner
+        &mut self.guard.inner.inner
     }
 
     /// Let the read cache take heap only while `admit` says so (default [`crate::always`]; the
     /// firmware keeps its free-heap floor). The cache holds memory only during a map call.
     pub fn set_cache_admit(&mut self, admit: CacheAdmit) {
-        self.map.flash().inner.set_admit(admit);
+        self.guard.inner.set_admit(admit);
     }
 
     /// Make the map yield once to the executor when it has run `budget_us` since its last await,
@@ -434,18 +513,18 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
     /// needs 0). The firmware yields so a collecting store does not hold its core's other tasks
     /// (design D7; `cache` module doc).
     pub fn set_cache_yield(&mut self, budget_us: u32, now_us: crate::CacheClock) {
-        self.map.flash().inner.set_yield(budget_us, now_us);
+        self.guard.inner.set_yield(budget_us, now_us);
     }
 
     /// Report each read call and yield of the map to `probe` (feature `probe`, test images).
     #[cfg(feature = "probe")]
     pub fn set_cache_probe(&mut self, probe: crate::CacheProbe) {
-        self.map.flash().inner.set_probe(probe);
+        self.guard.inner.set_probe(probe);
     }
 
     /// Start or end a map call: free the read cache (it never outlives a call, `cache` doc).
     fn clear_cache(&mut self) {
-        self.map.flash().inner.clear();
+        self.guard.inner.clear();
     }
 
     /// The boot read (design D2, D7): every record present, in [`RecordKey::ALL`] order, to
@@ -470,7 +549,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         &mut self,
         found: &mut impl FnMut(RecordKey, RecordBytes),
     ) -> Result<(), MapError<F::Error>> {
-        let survey = self.settle(false).await?;
+        let survey = self.settle(false, None).await?;
         // A store whose trailer's write was cut reads as written (module doc); the crate,
         // until the next store finishes it, reads the previous version.
         let mut unfinished = match survey.torn {
@@ -515,55 +594,64 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
 
     async fn write(&mut self, key: RecordKey, value: &[u8]) -> Result<(), MapError<F::Error>> {
         self.clear_cache();
-        let res = self.write_records(key, value).await;
+        let res = self.write_records(key, value).await.map(|_| ());
         self.clear_cache();
         res
     }
 
+    /// The stores of [`RecordMap::write`]; `Ok`: each record's newest item after them, as the
+    /// collection guard's reference followed them (design D17).
     async fn write_records(
         &mut self,
         key: RecordKey,
         value: &[u8],
-    ) -> Result<(), MapError<F::Error>> {
+    ) -> Result<Newest, MapError<F::Error>> {
         if self.read_only {
             return Err(MapError::ReadOnly);
         }
-        let survey = self.settle(true).await?;
+        // Exact before every `put`: the check's, then each `put` records its own item.
+        let mut newest = Newest::default();
+        let survey = self.settle(true, Some(&mut newest)).await?;
         // `key` included: its own store would not clear it (module doc).
         for suspect in survey.suspects.iter() {
-            self.put(suspect, &[POISON]).await?;
+            self.put(suspect, &[POISON], &mut newest).await?;
         }
         // Every record keeps an item, so a page none of them needs is known (module doc). A
         // suspect has its poison now.
         let missing = Keys::all().minus(survey.present).minus(survey.suspects);
         for missing in missing.iter() {
             if missing != key {
-                self.put(missing, &[]).await?;
+                self.put(missing, &[], &mut newest).await?;
             }
         }
-        self.put(key, value).await
+        self.put(key, value, &mut newest).await?;
+        Ok(newest)
     }
 
     /// Check the map and do what loses nothing first (module doc): finish an interrupted
     /// erase, and before a store (`storing`) neutralize a torn item. Every such write is
-    /// checked again after.
-    async fn settle(&mut self, storing: bool) -> Result<Survey, MapError<F::Error>> {
-        let mut survey = self.check().await?;
+    /// checked again after. `table`: as [`RecordMap::check`] fills it, for the survey returned.
+    async fn settle(
+        &mut self,
+        storing: bool,
+        mut table: Option<&mut Newest>,
+    ) -> Result<Survey, MapError<F::Error>> {
+        let mut survey = self.check(table.as_deref_mut()).await?;
         if let Repair::Erase(page) = survey.repair {
             if self.read_only {
                 return Err(MapError::ReadOnly);
             }
             let end = page + F::ERASE_SIZE as u32;
-            let inner = &mut self.map.flash().inner;
+            let inner = &mut self.guard.inner;
             inner.erase(page, end).await.map_err(MapError::Flash)?;
-            survey = self.check().await?;
+            survey = self.check(table.as_deref_mut()).await?;
             if matches!(survey.repair, Repair::Erase(_)) {
                 return Err(MapError::ReadBack);
             }
         }
         if let (true, Some(torn)) = (storing, survey.torn) {
             self.neutralize(torn).await?;
-            survey = self.check().await?;
+            survey = self.check(table).await?;
             if survey.torn.is_some() {
                 return Err(MapError::ReadBack);
             }
@@ -571,8 +659,18 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         Ok(survey)
     }
 
-    /// One crate store of `body` framed (module doc), read back.
-    async fn put(&mut self, key: RecordKey, body: &[u8]) -> Result<(), MapError<F::Error>> {
+    /// One crate store of `body` framed (module doc), checked by the collection guard if it
+    /// erased, then read back; `newest` (the guard's reference) then holds its item.
+    async fn put(
+        &mut self,
+        key: RecordKey,
+        body: &[u8],
+        newest: &mut Newest,
+    ) -> Result<(), MapError<F::Error>> {
+        // Latched by the guard of an earlier `put` of this write: this call found corruption.
+        if self.read_only {
+            return Err(MapError::Corrupted);
+        }
         let code = map_code(key);
         // The item's data (the crate's key byte, then the frame) ends one byte past a word, so
         // the crate writes the trailer alone, after the rest (module doc).
@@ -587,28 +685,100 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         for (slot, byte) in record.iter_mut().zip(body) {
             *slot = *byte;
         }
-        let value = self.frame.get(..len).unwrap_or_default();
-        self.map.flash().writable = true;
-        let res = self.map.store_item(&mut self.buf, &code, &value).await;
-        self.map.flash().writable = false;
-        self.outcome(res)?;
-
-        // Acknowledge only what the next boot will read.
-        let value = self.frame.get(..len).unwrap_or_default();
-        let res = self.map.fetch_item::<&[u8]>(&mut self.buf, &code).await;
-        let same = res.map(|back| back == Some(value));
-        if self.outcome(same)? {
-            Ok(())
+        (self.guard.writable, self.guard.erases) = (true, 0);
+        let res = self.store_item(code, len).await;
+        self.guard.writable = false;
+        let erased = core::mem::take(&mut self.guard.erases) > 0;
+        let stored = self.outcome(res);
+        // `newest` is still the reference: it takes this item only once read back.
+        let verdict = if erased {
+            self.collection_guard(key, newest).await
         } else {
-            Err(MapError::ReadBack)
+            Collection::Kept
+        };
+        if verdict != Collection::Kept {
+            (self.read_only, self.storage_fault) = (true, true);
+            // A sound map that changed another record: what was stored stays true for RAM and
+            // for the next boot. A map that fails the check does not open at the next boot.
+            let back = match (verdict, stored) {
+                (Collection::Changed, Ok(())) => self.reads_back(code, len).await,
+                _ => Ok(false),
+            };
+            return match back {
+                Ok(true) => Ok(()),
+                _ => Err(MapError::Corrupted),
+            };
         }
+        stored?;
+        // Acknowledge only what the next boot will read.
+        if !self.reads_back(code, len).await? {
+            return Err(MapError::ReadBack);
+        }
+        let value = self.frame.get(..len).unwrap_or_default();
+        let crc = item_crc(core::iter::once(code).chain(value.iter().copied()));
+        newest.set(key, crc, (1 + len) as u16);
+        Ok(())
+    }
+
+    /// The crate's store of the framed value `frame[..len]` under `code`, with its key cache
+    /// (design D17).
+    async fn store_item(
+        &mut self,
+        code: u8,
+        len: usize,
+    ) -> Result<(), Error<GuardError<F::Error>>> {
+        let value = self.frame.get(..len).unwrap_or_default();
+        #[cfg(feature = "key-cache-switch")]
+        if !self.key_cache {
+            let mut map = crate_map(&mut self.guard, &self.range, Cache::new_uncached());
+            return map.store_item(&mut self.buf, &code, &value).await;
+        }
+        let cache = Cache::new(Uncached, Uncached, ArrayKeyPointers::<u8, KEY_SLOTS>::new());
+        let mut map = crate_map(&mut self.guard, &self.range, cache);
+        map.store_item(&mut self.buf, &code, &value).await
+    }
+
+    /// Whether the newest item of `code` is `frame[..len]`, read uncached, with writes refused.
+    async fn reads_back(&mut self, code: u8, len: usize) -> Result<bool, MapError<F::Error>> {
+        let value = self.frame.get(..len).unwrap_or_default();
+        let mut map = crate_map(&mut self.guard, &self.range, Cache::new_uncached());
+        let res = map.fetch_item::<&[u8]>(&mut self.buf, &code).await;
+        let same = res.map(|back| back == Some(value));
+        self.outcome(same)
+    }
+
+    /// The collection guard (design D17): after a store of `key` that erased, the check again,
+    /// and every other record keeps its newest item of `reference` or is a suspect of it. The
+    /// check only reads, so a flash error is tried again, [`GUARD_TRIES`] times in all: a refused
+    /// read (the firmware's `ParkedFlash`, design D7) must not latch, and the guard cannot be
+    /// left for later (its reference lives only in this write).
+    async fn collection_guard(&mut self, key: RecordKey, reference: &Newest) -> Collection {
+        #[cfg(feature = "key-cache-switch")]
+        {
+            self.collection_checks += 1;
+        }
+        let mut after = Newest::default();
+        for _ in 0..GUARD_TRIES {
+            match self.check(Some(&mut after)).await {
+                Ok(survey) if reference.kept_in(&after, survey.suspects, key) => {
+                    return Collection::Kept;
+                }
+                Ok(_) => return Collection::Changed,
+                Err(MapError::Flash(_)) => {}
+                // Corruption, latched by the check.
+                Err(_) => break,
+            }
+        }
+        // Nothing can be vouched for.
+        Collection::Unsound
     }
 
     /// The record of the newest intact item of `key` ([`unframe`]), `None` if absent: what the
     /// crate reads, without the suspects of [`RecordMap::load`]. Never writes.
     async fn fetch(&mut self, key: RecordKey) -> Result<Option<RecordBytes>, MapError<F::Error>> {
         let code = map_code(key);
-        let res = self.map.fetch_item::<&[u8]>(&mut self.buf, &code).await;
+        let mut map = crate_map(&mut self.guard, &self.range, Cache::new_uncached());
+        let res = map.fetch_item::<&[u8]>(&mut self.buf, &code).await;
         let record = res.map(|value| value.and_then(|v| unframe(code, v)));
         self.outcome(record)
     }
@@ -625,7 +795,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                 let trailer = at + header_len as u32 + u32::from(length) - 1;
                 let zeros = [0u8; MAX_WORD];
                 let bytes = zeros.get(..word).ok_or(MapError::Corrupted)?;
-                let inner = &mut self.map.flash().inner;
+                let inner = &mut self.guard.inner;
                 return inner.write(trailer, bytes).await.map_err(MapError::Flash);
             }
             // Only the words that hold the CRC: the rest of the header is already this.
@@ -633,7 +803,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
             Torn::Header { at, data_end } => {
                 let mut buf = [0u8; MAX_WORD];
                 let now = buf.get_mut(..header_len).ok_or(MapError::Corrupted)?;
-                read(&mut self.map.flash().inner, at, now).await?;
+                read(&mut self.guard.inner, at, now).await?;
                 let now = buf.first_chunk::<HEADER_LEN>().ok_or(MapError::Corrupted)?;
                 let room = data_end.saturating_sub(at.saturating_add(header_len as u32));
                 let length = (0..=u16::MAX)
@@ -656,8 +826,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
             *r = h;
         }
         let bytes = raw.get(..len).ok_or(MapError::Corrupted)?;
-        self.map
-            .flash()
+        self.guard
             .inner
             .write(at, bytes)
             .await
@@ -669,7 +838,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         &mut self,
         res: Result<T, Error<GuardError<F::Error>>>,
     ) -> Result<T, MapError<F::Error>> {
-        let repair_refused = core::mem::take(&mut self.map.flash().refused);
+        let repair_refused = core::mem::take(&mut self.guard.refused);
         let err = match res {
             _ if repair_refused => MapError::Corrupted,
             Ok(v) => return Ok(v),

@@ -25,11 +25,13 @@ const RECLAIMED_BYTES: usize = 73_744;
 // is L3 (esp-emu cannot run its radio). Less 256 B since task 9.4: the record map's read cache
 // (design D7) grew the `config` task's static future by 96 B and `main`'s by 48 B, past the 48 B
 // the `test` image had over the 32 KB main stack floor (design D14: this is the balancing item).
-// Test images give 256 B more for the store timing statics of `hooks` (task 9.4 on silicon).
+// Test images give 256 B more for the store timing statics of `hooks` (task 9.4 on silicon), and
+// 512 B more for the crate's key cache and the collection guard of design D17 (the `config`
+// task's future, which took the `test` image's margin below the floor; release kept its heap).
 #[cfg(all(feature = "esp32", not(feature = "test-hooks")))]
 const MAIN_BYTES: usize = 52 * 1024 - 256;
 #[cfg(all(feature = "esp32", feature = "test-hooks"))]
-const MAIN_BYTES: usize = 52 * 1024 - 512;
+const MAIN_BYTES: usize = 52 * 1024 - 1024;
 #[cfg(feature = "esp32s3")]
 const MAIN_BYTES: usize = 72 * 1024;
 

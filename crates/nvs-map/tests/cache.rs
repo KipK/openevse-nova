@@ -166,7 +166,8 @@ fn before_collection() -> (Vec<u8>, RecordKey, Vec<u8>) {
 
 /// Regression, task 9.4 (L3: a collecting store took 3.3 s, 70,001 read calls each holding
 /// core 1): with the cache a collecting store reads each line of the map about once, a few
-/// dozen flash reads, against tens of thousands without it.
+/// dozen flash reads, against thousands without it (51,424 before the crate's key cache of
+/// design D17, 7,979 since, the collection guard's check included).
 #[test]
 fn a_collecting_store_reads_the_flash_a_few_dozen_times() {
     let (image, key, value) = before_collection();
@@ -181,7 +182,7 @@ fn a_collecting_store_reads_the_flash_a_few_dozen_times() {
     };
     let (uncached, cached) = (reads(never), reads(nvs_map::always));
     println!("collecting store: {uncached} flash reads uncached, {cached} cached");
-    assert!(uncached > 10_000, "{uncached}");
+    assert!(uncached > 5_000, "{uncached}");
     assert!(cached <= 64, "{cached}");
 }
 
@@ -216,7 +217,8 @@ fn a_collecting_store_asks_for_heap_again_after_a_refusal() {
     };
     let (whole, one, three) = (reads(0), reads(1), reads(3));
     println!("collecting store after a dip: {whole} reads, {one} after 1 refusal, {three} after 3");
-    // Measured 49, 299 and 811; latched until the end of the call, 51,424 for both.
+    // Measured 54, 310 and 822 (49, 299 and 811 before the collection guard of design D17);
+    // with a refusal latched until the end of the call, 51,424 for both before the key cache.
     assert!(
         whole <= 64 && one <= 1_200 && three <= 1_200,
         "{whole} {one} {three}"
@@ -295,14 +297,11 @@ fn a_collecting_store_yields_by_run_time_and_changes_nothing() {
         (&plain, &plain, &plain)
     );
     // One clock read per 16 read calls: 4 ticks is about every 64 calls, 64 ticks about 1,024.
-    assert!(short > 8 * long && long > 10, "{short} {long}");
-    // 51,424 read calls, a yield at the latest 4,096 reads after the last await (a write or
-    // erase call also counts as one): measured 10.
-    let most = 51_424 / u32::from(nvs_map::CACHE_YIELD_MAX_READS);
-    assert!(
-        (most - 3..=most).contains(&stopped_yields),
-        "{stopped_yields}"
-    );
+    assert!(short > 8 * long && long >= 5, "{short} {long}");
+    // 7,979 read calls (design D17; `the_probe_sees_every_read_call_and_yield_of_a_store`), a
+    // yield at the latest 4,096 reads after the last resume: at least one, at most one per 4,096.
+    let most = 7_979 / u32::from(nvs_map::CACHE_YIELD_MAX_READS);
+    assert!((1..=most).contains(&stopped_yields), "{stopped_yields}");
 }
 
 #[cfg(feature = "probe")]
@@ -344,7 +343,7 @@ fn the_probe_sees_every_read_call_and_yield_of_a_store() {
     assert_eq!((begins, yields), (ends, resumed));
     assert_eq!(yields, pending);
     assert!(
-        begins > 10_000 && flash_reads <= 64,
+        begins > 5_000 && flash_reads <= 64,
         "{begins} {flash_reads}"
     );
 }

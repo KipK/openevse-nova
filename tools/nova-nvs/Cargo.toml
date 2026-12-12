@@ -20,5 +20,7 @@ evse-core = { path = "../../crates/evse-core" }
 api = { path = "../../crates/api" }
 
 [dev-dependencies]
-# `RecordMap::flash`: the flash call counters under one long-lived map (tests/wear.rs).
-nvs-map = { path = "../../crates/nvs-map", features = ["test-util"] }
+# `RecordMap::flash`: the flash call counters under one long-lived map (tests/wear.rs);
+# `RecordMap::set_key_cache`: the read calls of a store with and without the crate's key cache
+# (design D17).
+nvs-map = { path = "../../crates/nvs-map", features = ["test-util", "key-cache-switch"] }

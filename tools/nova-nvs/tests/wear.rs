@@ -329,6 +329,41 @@ fn reads_of_a_collecting_store_by_cache_line_budget() {
     }
 }
 
+/// Read calls (no line of the map's read cache: every logical read) and erases of one installer
+/// store of `ma` on a loaded copy of `image`, the crate's stores with or without its key cache.
+fn logical_reads(image: &[u8], ma: u32, key_cache: bool) -> (u32, u32) {
+    let installer = config::validate_installer_max(ma).expect("a valid maximum");
+    let bytes = encode(&Record::Installer(installer)).expect("encodes");
+    let mut map = RecordMap::new(RamFlash::new(image.to_vec()), 0..SIZE).expect("five sectors");
+    map.set_cache_admit(lines::<0>);
+    map.set_key_cache(key_cache);
+    block_on(map.load(|_, _| {})).expect("the unit loads");
+    let before = map.flash().stats();
+    block_on(map.store(RecordKey::Installer, &bytes)).expect("the store succeeds");
+    let after = map.flash().stats();
+    (after.reads - before.reads, after.erases - before.erases)
+}
+
+/// Design D17 test 8: the logical read calls of the collecting installer store of the aged image
+/// (`an_aged_image_makes_the_next_installer_store_collect`), the collection guard's second check
+/// included, with the crate's key cache and without it (the crate's lookups rescan the newer
+/// pages for every item it copies); and of a plain installer store, which looks nothing up and
+/// erases nothing, so the guard does not run: the same with and without. Pinned 10 % above the
+/// figures measured (`--nocapture`).
+#[test]
+fn logical_reads_of_a_store_with_the_key_cache() {
+    let aged = build_image(&aged_spec(Some(20_000)), SIZE).expect("a valid spec");
+    let fresh = build_image(&aged_spec(None), SIZE).expect("a valid spec");
+    let (with, erases) = logical_reads(&aged, 20_000, true);
+    let (without, _) = logical_reads(&aged, 20_000, false);
+    let (plain, plain_erases) = logical_reads(&fresh, 20_000, true);
+    println!("collecting installer store: {with} logical reads with the key cache, {without} without; plain store {plain}");
+    assert_eq!((erases, plain_erases), (1, 0));
+    assert!(with <= 9_271 * 11 / 10, "{with}");
+    assert!(without > 60_000, "{without}");
+    assert_eq!(plain, logical_reads(&fresh, 20_000, false).0);
+}
+
 fn aged_spec(aged: Option<u32>) -> Spec {
     Spec {
         system: Some({

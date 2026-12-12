@@ -2,6 +2,8 @@
 //! backing store of `tools/nova-nvs` images and of the L1 tests. NOR semantics: a write only
 //! clears bits, an erase sets a whole sector to `0xFF`, a word can be written again.
 
+use core::ops::Range;
+
 use embedded_storage_async::nor_flash::{
     ErrorType, MultiwriteNorFlash, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
 };
@@ -55,6 +57,11 @@ pub struct RamFlash<B> {
     /// [`RamFlashError::Injected`] and changes nothing (the firmware's `ParkedFlash` refusing a
     /// call when core 1 is not held in time, design D7).
     pub fail_call: Option<u32>,
+    /// Dropped calls: the writes and erases whose index (those two counted together, from 0 at
+    /// [`RamFlash::new`]: reads, which a read cache changes, do not shift it) is in this range
+    /// report success and change nothing, as [`RamFlash::drop_writes`] does for all of them
+    /// (the collection guard tests of design D17).
+    pub drop_calls: Range<u32>,
 }
 
 impl<B: AsRef<[u8]> + AsMut<[u8]>> RamFlash<B> {
@@ -67,6 +74,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> RamFlash<B> {
             drop_writes: false,
             cut_after: None,
             fail_call: None,
+            drop_calls: 0..0,
         }
     }
 
@@ -94,6 +102,14 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> RamFlash<B> {
             return Err(RamFlashError::Injected);
         }
         Ok(())
+    }
+
+    /// Whether the write or erase just counted is dropped ([`RamFlash::drop_calls`]).
+    fn dropped(&self) -> bool {
+        self.drop_writes
+            || self
+                .drop_calls
+                .contains(&(self.stats.writes + self.stats.erases - 1))
     }
 
     fn span(&mut self, offset: u32, len: usize, align: usize) -> Result<&mut [u8], RamFlashError> {
@@ -135,7 +151,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> NorFlash for RamFlash<B> {
     async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
         self.stats.writes += 1;
         self.call()?;
-        let (fail, drop) = (self.fail_writes, self.drop_writes);
+        let (fail, drop) = (self.fail_writes, self.dropped());
         let kept = self
             .cut_after
             .map_or(bytes.len(), |left| left.min(bytes.len()));
@@ -161,7 +177,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> NorFlash for RamFlash<B> {
     async fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
         self.stats.erases += 1;
         self.call()?;
-        let (fail, drop) = (self.fail_writes, self.drop_writes);
+        let (fail, drop) = (self.fail_writes, self.dropped());
         let len = to.checked_sub(from).ok_or(RamFlashError::OutOfBounds)?;
         let len = usize::try_from(len).map_err(|_| RamFlashError::OutOfBounds)?;
         let kept = self.cut_after.map_or(len, |left| left.min(len));

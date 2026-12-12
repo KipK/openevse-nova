@@ -25,8 +25,17 @@ test-util = []
 # `RecordMap::set_cache_probe`: each read call and yield of the map reported to the owner, for
 # the store timing of test images (design D7, task 9.4).
 probe = []
+# `RecordMap::set_key_cache` and `RecordMap::collection_checks`: the crate's key cache off, and the
+# collection guard's runs counted, for the differential L1 tests of design D17. Tests only, never
+# in a firmware image (`test-hooks` takes `test-util` and `probe` only).
+key-cache-switch = []
+# sequential-storage's own `_test` checks (a "Wrong cache value" panic when the key cache points at
+# no item): only for `tests/key_cache.rs` run on its own without fault injection (design D17 test
+# 7), since a dropped write legitimately takes that path. Opt-in, not a dev-dependency feature: in
+# `cargo test --workspace` a dev-dependency feature would reach every map test. Pulls std.
+crate-cache-asserts = ["sequential-storage/_test"]
 
 [dev-dependencies]
 proptest = "1"
 # The integration tests damage the flash through `RecordMap::flash` and check the store probe.
-nvs-map = { path = ".", features = ["test-util", "probe"] }
+nvs-map = { path = ".", features = ["test-util", "probe", "key-cache-switch"] }
