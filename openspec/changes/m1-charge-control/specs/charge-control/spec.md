@@ -26,7 +26,7 @@ Nova SHALL report a charge status (unknown, disconnected, connected, charging, p
 - **THEN** the status is "disabled" and neither `$FS` nor `$FE` is sent
 
 ### Requirement: Pause cause is reported
-A controller held only by the minimum off time SHALL be reported as paused by Nova for that cause, with the time the hold ends. From an accepted `$FE` until the next state reading, a sleeping controller SHALL be reported as paused by Nova (resuming). A sleeping controller that Nova neither paused nor is resuming SHALL be reported as paused externally, since only a resume ends it.
+A controller held only by the minimum off time SHALL be reported as paused by Nova for that cause, with the time the hold ends. From an accepted `$FE` until the next state reading, a sleeping controller SHALL be reported as paused by Nova (resuming). A sleeping controller that Nova neither paused nor is resuming SHALL be reported as paused externally, since only a resume decision ends it.
 
 #### Scenario: Power restore with the boot lock
 - **WHEN** Nova and the controller start together, the controller in state 0x00 with its boot lock, every gate open
@@ -163,7 +163,7 @@ After each resync, when the controller settings show its button enabled, Nova SH
 - **THEN** no control frame is sent and the press is reported
 
 ### Requirement: Nova resumes only what it paused or the user resumes
-Nova SHALL end a pause (by `$FE`, or by releasing the boot lock while a pause is held) only in mode Normal with every gate open, no external stop and no user pause, and either after an accepted resume or mode change from Off, or when Nova paused it itself and every gate has stayed open for the resume dwell (default 60000 ms) since they last reopened. Pausing SHALL never wait.
+Nova SHALL end a pause (by `$FE`, or by releasing the boot lock while a pause is held) only in mode Normal with every gate open and no user pause, and either after an accepted resume or mode change from Off, or, with no external stop, when Nova paused it itself and every gate has stayed open for the resume dwell (default 60000 ms) since they last reopened. Pausing SHALL never wait.
 
 #### Scenario: Resume after Off
 - **WHEN** Nova paused the controller for mode Off more than 60000 ms ago and the user sets mode Normal with every gate open
@@ -181,8 +181,23 @@ Nova SHALL end a pause (by `$FE`, or by releasing the boot lock while a pause is
 - **WHEN** Nova paused the controller, the dwell is running, and the controller reboots with the boot lock enabled (state 0x00)
 - **THEN** `$SB` is not sent before the dwell has passed
 
+### Requirement: Off then Normal is a resume
+A mode change from Off to Normal accepted with every other gate open, on a controller not reported disabled, SHALL count as a resume decision that also ends an external stop (owner decision 2026-12-13); with a gate closed it SHALL end only a user pause. A mode change to Normal that does not leave Off SHALL end no pause. Nova SHALL NOT change the persisted mode by itself.
+
+#### Scenario: Normal after Off resumes an external stop
+- **WHEN** the status is "paused externally" because Nova started with the controller asleep, and the user sets mode Off then mode Normal more than 60000 ms after the off time started, with every gate open
+- **THEN** exactly one `$FE` is sent and the status becomes "charging" once the controller reports state 0x03
+
+#### Scenario: Normal without Off keeps an external stop
+- **WHEN** the status is "paused externally" in mode Normal and the user sets mode Normal again
+- **THEN** no `$FE` and no `$SB` are sent and the status stays "paused externally"
+
+#### Scenario: Normal after Off with a closed gate keeps an external stop
+- **WHEN** the status is "paused externally", mode Off is set, and mode Normal is set while the state reading is stale
+- **THEN** no `$FE` is sent, and none and no `$SB` once the reading is fresh again, nor after a controller reboot into its boot lock
+
 ### Requirement: Pause ownership survives a link cut
-A link cut alone SHALL NOT change who paused the controller. Each resume decision SHALL send at most one `$FE` that gets a final answer; a controller still sleeping after it is then a stop only a new resume ends.
+A link cut alone SHALL NOT change who paused the controller. Each resume decision SHALL send at most one `$FE` that gets a final answer; a controller still sleeping after it is then a stop only a new resume decision ends (a resume command, a short press, or a mode change from Off to Normal).
 
 #### Scenario: Nova pause survives a link flap
 - **WHEN** Nova paused the controller for mode Off, the link goes down and resyncs, and the user sets mode Normal after the minimum off time
@@ -254,7 +269,7 @@ Nova SHALL accept a new installer maximum at run time without losing its pause a
 - **THEN** nothing panics, the user limit is 6000 mA, and the closed gate "installer configuration invalid" is reported
 
 ### Requirement: External stops are respected
-A transition into sleeping (0xFE) SHALL latch an external stop unless the latest `$FS` of the current controller boot is pending, or is unconfirmed or accepted with no state other than 0xFE read since (see design D5). A first 0xFE reading with no known previous state (Nova start, lost reboot) SHALL latch one regardless. It SHALL be reported as "paused externally"; Nova SHALL NOT resume it nor release the boot lock until a resume. A reboot SHALL NOT clear it; a later active state SHALL.
+A transition into sleeping (0xFE) SHALL latch an external stop unless the latest `$FS` of the current controller boot is pending, or is unconfirmed or accepted with no state other than 0xFE read since (design D5). A first 0xFE reading with no known previous state (Nova start, lost reboot) SHALL latch one regardless. It SHALL be reported as "paused externally"; Nova SHALL NOT resume it nor release the boot lock until a resume decision. A reboot SHALL NOT clear it; a later active state SHALL.
 
 #### Scenario: Local stop during charge
 - **WHEN** the controller charges at 16 A in mode Normal and reports state 0xFE on its own (its button is still enabled)
@@ -274,11 +289,11 @@ A transition into sleeping (0xFE) SHALL latch an external stop unless the latest
 
 #### Scenario: Lost reboot into sleep
 - **WHEN** Nova paused the controller with an accepted `$FS` for mode Off, and the controller reboots into its delay timer's sleep while every byte it sends is lost, then the link detects the reboot
-- **THEN** the first state reading (0xFE, no known previous state) latches an external stop: setting mode Normal sends no `$FE` and no `$SB`, and only a resume command does
+- **THEN** the first state reading (0xFE, no known previous state) latches an external stop: no `$FE` and no `$SB` are sent while the mode stays Off, and setting mode Normal (leaving Off) then sends exactly one `$FE`
 
 #### Scenario: Button sleep after a seen button wake under the boot lock
 - **WHEN** Nova paused a boot-locked controller with an accepted `$FS` for mode Off, a press wakes it into 0x00 and Nova reads 0x00, then a second press sleeps it again
-- **THEN** the stop is latched as external: setting mode Normal sends no `$SB` and no `$FE`, and only a resume command does
+- **THEN** the stop is latched as external: no `$SB` and no `$FE` are sent while the mode stays Off, and setting mode Normal (leaving Off) then releases the lock and sends one `$FE`
 
 #### Scenario: Held after a controller reboot
 - **WHEN** an external stop is latched and the controller reboots into state 0x00 with the boot lock enabled
@@ -298,7 +313,7 @@ A transition into sleeping (0xFE) SHALL latch an external stop unless the latest
 
 #### Scenario: Controller reboot keeps a local stop
 - **WHEN** the controller was stopped locally, then reboots with the boot lock enabled and reports state 0x00
-- **THEN** `$SC n V` may be sent but no `$SB` and no `$FE` are sent until a resume command
+- **THEN** `$SC n V` may be sent but no `$SB` and no `$FE` are sent until a resume decision
 
 #### Scenario: Local resume ends the stop
 - **WHEN** the controller was stopped locally and then reports state 0x03 on its own

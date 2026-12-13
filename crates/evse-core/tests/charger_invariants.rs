@@ -644,6 +644,10 @@ fn regression_reboot_after_boot_lock_release_from_pressed_0x00_starts_the_window
 /// Nova's (spec "External stops are respected", design D5 "Attribution"), and Off → Normal
 /// may resume it once the minimum off time has run. The oracle ordered run frames against
 /// transitions by ms only, so a `$FS` sent in the press's ms did not count as before it.
+/// Since Off → Normal also ends an external stop (owner decision 2026-12-13, Q1 reversed),
+/// the final `$FE` no longer tells the two attributions apart: this case now guards the
+/// oracle's frame ordering and the single `$FE`; the attribution itself is pinned by
+/// `run_state` unit tests and `charger_run_state` scenarios.
 #[test]
 fn regression_press_right_after_a_lost_user_pause_is_attributed_to_nova() {
     let mut ctl = FakeController::charging_v9();
@@ -668,8 +672,8 @@ fn regression_press_right_after_a_lost_user_pause_is_attributed_to_nova() {
     ];
     let counts = RefCell::new(Counts::default());
     run_case(ctl, false, 0, ops, &counts).unwrap();
-    // The sleep is Nova's: Off → Normal ends it with a `$FE`, and that `$FE` ends no
-    // external stop (if Nova latched the sleep as external, no `$FE` would be sent).
+    // The sleep is Nova's (ground truth): Off → Normal ends it with exactly one `$FE`,
+    // which ends no external stop of the fake.
     let c = counts.into_inner();
     assert_eq!(
         c.fe, 1,

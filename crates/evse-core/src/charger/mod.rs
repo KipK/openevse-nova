@@ -246,11 +246,13 @@ impl Charger {
                 let changed = self.user.set_mode(mode);
                 match mode {
                     Mode::Off => self.run.cancel_resume(),
-                    // Normal resumes Nova's pause only (Q1); an external stop needs
-                    // `Resume`. Deferred to the end of the minimum off time (D11).
-                    Mode::Normal if from_off => self
-                        .run
-                        .leave_off(self.other_gates_closed().is_empty() && !self.run.external_stop),
+                    // A real Off → Normal is an explicit user resume, an external stop
+                    // included (Q1 reversed by the owner, 2026-12-13). With a gate closed
+                    // or a disabled controller (where `Resume` is refused) nothing is
+                    // resumed and an external stop stays. Deferred to the end of the
+                    // minimum off time (D11).
+                    Mode::Normal if from_off && self.off_to_normal_resumes() => self.run.resume(),
+                    Mode::Normal if from_off => self.run.leave_off(),
                     Mode::Normal => {}
                 }
                 changed
@@ -753,6 +755,14 @@ impl Charger {
             return Err(Rejected::TooSoon { retry_after_s });
         }
         Ok(true)
+    }
+
+    /// Off → Normal is a resume decision (D5, D6): every gate but Off open and the
+    /// controller not disabled, the conditions of `Resume` apart from the minimum off time,
+    /// which defers it instead.
+    fn off_to_normal_resumes(&self) -> bool {
+        let state = self.link.snapshot().state.map(|o| o.value);
+        self.other_gates_closed().is_empty() && state != Some(STATE_DISABLED)
     }
 
     // ---- state and events -------------------------------------------------------------

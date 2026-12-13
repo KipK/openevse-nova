@@ -15,8 +15,9 @@
 //!   active → 0xFE transition caused by Nova's `$FS`, or of a reboot from 0x02/0x03 (design
 //!   D11 as amended; local stops start the window only once observed, which the scenario
 //!   tests cover); never while the controller's latest sleep was not Nova's (button, delay
-//!   timer, own) unless a `Resume` (command or button) came after it (Off → Normal does not
-//!   end it, owner decision Q1);
+//!   timer, own) unless a `Resume` (command or button), or an Off → Normal with every other
+//!   gate open on a controller not read as disabled, came after it (owner decision Q1
+//!   reversed, 2026-12-13; a Normal → Normal never ends it);
 //! - `$FE`, `$SB`: never while a user pause (accepted `Pause` in Normal, button `Paused`)
 //!   is held, i.e. not followed by a resume decision, a local wake it yields to (button,
 //!   or the controller's own wake when the button is not owned; never a boot, D5) or a Nova
@@ -115,7 +116,9 @@ pub struct ChargerHarness {
     /// `Resumed`.
     pub resumes: Vec<u64>,
     /// Times of the decisions that end an external stop: accepted `Resume`, button
-    /// `Resumed` (not Off → Normal, owner decision Q1).
+    /// `Resumed`, and an accepted Off → Normal with every other gate open and the
+    /// controller not read as disabled (owner decision Q1 reversed, 2026-12-13). Never a
+    /// Normal → Normal.
     pub stop_resumes: Vec<u64>,
     /// Nova (re)start time: the minimum off time also runs from it (D11 amendment B).
     pub nova_start_ms: u64,
@@ -275,6 +278,15 @@ impl ChargerHarness {
                     self.mode_off = false;
                     if was_off {
                         self.resumes.push(self.now);
+                        // The gates are resolver output at this very ms (Off itself is
+                        // no longer closed), not a run latch: the oracle still judges
+                        // the latches only from the fake's ground truth.
+                        let gates_open = self.ch.state(self.now).closed.is_empty();
+                        let disabled =
+                            self.ch.link().snapshot().state.map(|o| o.value) == Some(0xFF);
+                        if gates_open && !disabled {
+                            self.stop_resumes.push(self.now);
+                        }
                     }
                 }
                 Command::Resume => {
@@ -708,7 +720,8 @@ impl ChargerHarness {
         (!ended).then_some(p)
     }
 
-    /// Ground truth: an external stop is held (not ended by a `Resume`).
+    /// Ground truth: an external stop is held (not ended by a resume decision that ends
+    /// one, see `stop_resumes`).
     pub fn external_stop_held(&self) -> bool {
         self.external_stop_truth()
             .is_some_and(|stop_ms| !self.stop_resumes.iter().any(|r| *r >= stop_ms))

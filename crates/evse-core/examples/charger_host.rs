@@ -22,7 +22,9 @@
 //!    `$FS`/`$FE`;
 //! 6. `cut 10` → down, resync, no `$FE`;
 //! 7. external stop (task 6.4): the simulator sleeps by itself (`POST /api/evse/disable`),
-//!    then `cut 10` and `reboot lock`: status "paused externally", no `$FE`/`$SB`.
+//!    then `cut 10` and `reboot lock`: status "paused externally", no `$FE`/`$SB`;
+//! 8. Normal → Normal leaves it alone; Off then Normal resumes it (owner decision
+//!    2026-12-13, Q1 reversed): exactly one `$FE`, charging again.
 //!
 //! Without `--augment` the simulator has no heartbeat: Nova must fail closed (heartbeat
 //! gate closed, no `$FE`, no `$SB`, no pulse) across Off/Normal, `$AB` and a cut. After
@@ -502,6 +504,25 @@ fn augmented(h: &mut Host) -> Res<()> {
     );
     let sim = h.sim_sleeping()?;
     h.check(sim, "external stop: the simulator still sleeps");
+
+    // 8. A Normal that does not leave Off is no resume; Off then Normal is.
+    h.command(Command::SetMode(Mode::Normal));
+    h.run_for(10_000)?;
+    h.check(
+        h.sent_since(from, "FE") + h.sent_since(from, "SB") == 0 && h.status() == external(),
+        "Normal → Normal: external stop kept, no FE/SB",
+    );
+    let from = h.tx.len();
+    h.command(Command::SetMode(Mode::Off));
+    h.run_for(3000)?;
+    h.command(Command::SetMode(Mode::Normal));
+    let ok = h.wait_until(MIN_OFF_MS + 10_000, charging)?;
+    h.check(ok, "Off then Normal: charging again");
+    h.run_for(5000)?;
+    h.check(
+        h.sent_since(from, "FE") == 1,
+        "Off then Normal: exactly one FE",
+    );
     Ok(())
 }
 

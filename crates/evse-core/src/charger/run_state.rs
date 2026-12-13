@@ -206,9 +206,10 @@ impl RunLatches {
         }
         // The first reading after Nova's answered `$FE` shows the controller asleep: nothing
         // of Nova's holds it (status "paused externally", D9), so it is latched as an
-        // external stop that only a resume ends, not Off → Normal nor a later Nova pause
-        // on top of it (proptest seed of the 6.6 verification: a wake and a local sleep,
-        // both unseen during a cut).
+        // external stop that only a new resume decision ends (a resume command or press, or
+        // Off → Normal since the owner reversed Q1 on 2026-12-13), not a later Nova pause on
+        // top of it nor its dwell (proptest seed of the 6.6 verification: a wake and a local
+        // sleep, both unseen during a cut).
         if state == STATE_SLEEPING && wake_answered {
             self.external_stop = true;
         }
@@ -346,7 +347,8 @@ impl RunLatches {
         }
     }
 
-    /// Accept an explicit resume (command, short press, Off → Normal).
+    /// Accept an explicit resume (command, short press, Off → Normal with every gate
+    /// open): it ends an external stop too.
     pub(crate) fn resume(&mut self) {
         self.external_stop = false;
         self.intent = UserIntent::Resume;
@@ -374,13 +376,10 @@ impl RunLatches {
         self.intent = UserIntent::Pause;
     }
 
-    /// Off → Normal ends a user pause; `resume`: the implied resume of Nova's pause.
-    pub(crate) fn leave_off(&mut self, resume: bool) {
-        self.intent = if resume {
-            UserIntent::Resume
-        } else {
-            UserIntent::None
-        };
+    /// Off → Normal with a gate closed: it ends a user pause but resumes nothing (with every
+    /// gate open it is [`RunLatches::resume`]).
+    pub(crate) fn leave_off(&mut self) {
+        self.intent = UserIntent::None;
     }
 }
 
