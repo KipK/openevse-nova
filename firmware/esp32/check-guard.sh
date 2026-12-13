@@ -48,10 +48,10 @@ expect_refused 'exceeds the gate of 500000 B' \
 # workaround on level 4), so the ROM flash calls of `flash.rs` run with levels 4 and 5 enabled on
 # core 0. Sound only while nothing of ours binds a level 4 or higher interrupt and PSRAM stays off
 # (no PSRAM, no live-lock workaround on CPU interrupt 24). Any match below fails the check.
-expect_absent() { # <extended regex> <description> <paths...>
+expect_absent() { # <extended regex> <description> <paths...> (case-insensitive when GUARD_ICASE=1)
   local regex=$1 what=$2; shift 2
   local hits
-  hits=$(grep -rnE -- "$regex" "$@" 2>/dev/null)
+  hits=$(grep -rnE ${GUARD_ICASE:+-i} -- "$regex" "$@" 2>/dev/null)
   if [ -z "$hits" ]; then
     echo "ok   absent: $what"
   else
@@ -62,5 +62,13 @@ expect_absent() { # <extended regex> <description> <paths...>
 }
 expect_absent 'Priority[4-7]|LevelPriority[4-7]|level_?[4-7]_interrupt|__level_[4-7]|Interrupt[0-9]+(Level|Edge)Priority[4-7]' \
   "interrupt binding at level 4 or above (critical sections leave levels 4-5 enabled)" src
-expect_absent 'psram' "PSRAM feature or use (esp-hal's level-4 cache live-lock workaround)" src Cargo.toml
+expect_absent 'enable_mask|map_raw|interrupt::map[^_a-z]' \
+  "raw CPU interrupt enable or matrix map by number (could reach level 4 or above unseen)" src
+GUARD_ICASE=1 expect_absent 'psram' "PSRAM feature or use (esp-hal's level-4 cache live-lock workaround)" src Cargo.toml
+if cargo tree -e features --no-default-features --features esp32,test-hooks --target xtensa-esp32-none-elf 2>/dev/null \
+    | grep -qi 'esp-hal feature "psram"'; then
+  echo "FAIL found: esp-hal psram feature enabled through a dependency" >&2; status=1
+else
+  echo "ok   absent: esp-hal psram feature in the dependency graph"
+fi
 exit $status
