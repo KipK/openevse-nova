@@ -397,6 +397,11 @@ impl Charger {
                 observed_at_ms: o.observed_at_ms,
                 stale: value(o.observed_at_ms, polls.status_ms),
             }),
+            controller_max_ma: snap.controller_max_a.map(|o| Value {
+                value: u32::from(o.value) * 1000,
+                observed_at_ms: o.observed_at_ms,
+                stale: value(o.observed_at_ms, polls.current_range_idle_ms),
+            }),
             measured_current_ma: snap.meter.map(|o| Value {
                 value: o.value.current_ma,
                 observed_at_ms: o.observed_at_ms,

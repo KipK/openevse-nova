@@ -608,6 +608,7 @@ fn warnings_of(rig: &Rig) -> String {
         storage_read_only: false,
         pin_status: rig.config.pin_status(),
         commissioned: rig.config.is_commissioned(),
+        firmware_update: None,
         warnings: rig.config.warnings(),
     };
     let snapshot = Snapshot::read(&rig.h.ch, rig.now());

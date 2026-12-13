@@ -78,6 +78,10 @@ struct Detail {
     retry_after_s: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gates: Option<Vec<&'static str, GATE_COUNT>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_bytes: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
 }
 
 impl Detail {
@@ -93,6 +97,8 @@ impl Detail {
             max_s: None,
             retry_after_s: None,
             gates: None,
+            max_bytes: None,
+            reason: None,
         }
     }
 }
@@ -116,6 +122,8 @@ fn detail(e: ApiError) -> Detail {
         ApiError::LockedOut { retry_after_s } | ApiError::TooSoon { retry_after_s } => {
             d.retry_after_s = Some(retry_after_s);
         }
+        ApiError::ImageTooLarge { max_bytes } => d.max_bytes = Some(max_bytes),
+        ApiError::InvalidImage { reason } => d.reason = Some(reason),
         ApiError::GateClosed(gates) => {
             let mut names = Vec::new();
             for gate in gates.iter() {

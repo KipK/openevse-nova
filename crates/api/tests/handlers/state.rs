@@ -24,6 +24,7 @@ pub fn context() -> StateContext {
         storage_read_only: false,
         pin_status: PinStatus::Claimed,
         commissioned: true,
+        firmware_update: None,
         warnings: Warnings::default(),
     }
 }
@@ -61,7 +62,7 @@ fn scenario_requested_effective_and_measured_current() {
 
     let ex = get_state(&h, h.now, &context(), "charging_user_limit");
     assert_eq!(ex.status, 200);
-    let limits = r#""limits":{"permanent_ma":16000,"temporary":null,"user_limit_ma":16000,"installer_max_ma":32000,"permitted_ma":16000,"binding":"user"}"#;
+    let limits = r#""limits":{"permanent_ma":16000,"temporary":null,"user_limit_ma":16000,"installer_max_ma":32000,"controller_max_ma":32000,"permitted_ma":16000,"binding":"user"}"#;
     assert!(ex.body.contains(limits), "{}", ex.body);
     assert!(
         ex.body
@@ -185,6 +186,7 @@ pub fn full_state() -> ChargerState {
         closed,
         requested: ControllerTarget::Run { current_a: 255 },
         controller_capacity_ma: Some(value(u32::MAX, 0)),
+        controller_max_ma: Some(value(u32::MAX, 0)),
         measured_current_ma: Some(value(i32::MIN, 0)),
         voltage_mv: Some(value(i32::MIN, 0)),
         session_energy_wh: Some(value(u32::MAX, 0)),
@@ -206,6 +208,11 @@ fn the_worst_case_state_serialises_within_1536_bytes() {
         storage_read_only: true,
         pin_status: PinStatus::RecoveryRequired,
         commissioned: true,
+        // An update under way, every field at its widest (`m1-ota` D2).
+        firmware_update: Some(api::state::FirmwareProgress {
+            received_bytes: u32::MAX,
+            total_bytes: u32::MAX,
+        }),
         warnings: Warnings {
             installer_unreadable: true,
             user_settings_lost: true,
@@ -243,6 +250,9 @@ fn the_worst_case_state_serialises_within_1536_bytes() {
     }
     assert!(body.contains("reset_stalled") && body.contains("clock_jump"));
     assert!(body.contains("storage_read_only"));
+    assert!(body
+        .contains(r#""firmware_update":{"received_bytes":4294967295,"total_bytes":4294967295}"#));
+    assert!(body.contains(r#""controller_max_ma":4294967295"#));
     // A buffer one byte short is an error, never a truncated document.
     let mut short = vec![0u8; reply.len - 1];
     assert!(render::json(
@@ -274,6 +284,7 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
         storage_read_only: false,
         pin_status: PinStatus::Unclaimed,
         commissioned: false,
+        firmware_update: None,
         warnings: Warnings::default(),
     };
     let fresh = get_state(&h, 0, &ctx, "fresh_unit");
@@ -283,9 +294,16 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
     assert!(fresh
         .body
         .contains(r#""installer":{"pin_status":"unclaimed","commissioned":false}"#));
-    assert!(fresh.body.ends_with(r#""warnings":[]}"#), "{}", fresh.body);
+    assert!(
+        fresh
+            .body
+            .ends_with(r#""warnings":[],"firmware_update":null}"#),
+        "{}",
+        fresh.body
+    );
 
     let unsaved = StateContext {
+        firmware_update: None,
         warnings: Warnings {
             installer_not_saved: true,
             ..Warnings::default()
@@ -296,8 +314,9 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
     };
     let ex = get_state(&h, 0, &unsaved, "unsaved_decrease");
     assert!(
-        ex.body
-            .ends_with(r#""warnings":["installer_config_not_saved","clock_jump"]}"#),
+        ex.body.ends_with(
+            r#""warnings":["installer_config_not_saved","clock_jump"],"firmware_update":null}"#
+        ),
         "{}",
         ex.body
     );
@@ -309,7 +328,8 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
     };
     let ex = get_state(&h, 0, &latched, "storage_read_only");
     assert!(
-        ex.body.ends_with(r#""warnings":["storage_read_only"]}"#),
+        ex.body
+            .ends_with(r#""warnings":["storage_read_only"],"firmware_update":null}"#),
         "{}",
         ex.body
     );

@@ -1396,6 +1396,232 @@ paths:
                   value:
                     error:
                       code: outcome_unknown
+  /api/v1/installer/firmware:
+    post:
+      tags: [installer]
+      operationId: updateFirmware
+      summary: Replace the running firmware (OTA)
+      description: |
+        Streams a raw app image into the inactive OTA slot, validates it, switches the boot slot
+        and restarts. Needs an installer session and the installer PIN again, base64-encoded in
+        `Nova-Installer-Pin` (a PIN may begin or end with a space, which header parsing strips).
+        The PIN is checked like a login: the same lockout (a wrong one is 401 `wrong_pin` and
+        counts), the same 429. The body is the image itself with `Content-Type:
+        application/octet-stream` and a `Content-Length`; `Transfer-Encoding` is refused.
+        Multipart is refused with 415. The 1024-byte body bound of other routes does not apply.
+
+        An image that does not name Nova is "foreign" and needs `?confirm=foreign-image`; it is
+        installed only with no vehicle connected (a fresh controller reading: state A, or
+        sleeping without a vehicle), checked when the image is identified and again just before
+        the switch. Nova images are accepted in any charging state.
+
+        **Precedence of refusals** (this route reads no JSON body, so it differs from the other
+        installer routes): 403; 404, 405; 400 (framing, or a query other than
+        `confirm=foreign-image`), 411; 413 (or 409 `ota_unavailable` while the OTA layout is not
+        known yet); 415; then access control (409 PIN state, 401 session, 429 lockout); then the
+        admission checks (409 `ota_unavailable`, 503 `busy`, 409 `update_in_progress`, 409
+        `image_not_confirmed`, 503 `too_many_clients`, 503 `busy`); then 401 `pin_required` (no
+        usable PIN header, not counted) and the PIN check; then the image itself.
+
+        A refusal closes the connection. One made before the body is streamed is written about
+        5 s after the request start (the unread body is drained until then); one made during the
+        body is written at once, and the client may see a connection reset instead of the status.
+        An upload takes one of the three long-lived connection slots of the WebSocket stream.
+        Progress is in `GET /api/v1/state` (`firmware_update`).
+
+        The 202 is sent after the boot slot is switched; the unit restarts within 3000 ms of the
+        switch (waiting for a pending mode Off to be stored). Sessions are lost.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: Nova-Installer-Pin
+          in: header
+          required: true
+          description: Base64 (standard alphabet, padded, at most 44 characters) of the installer PIN bytes.
+          schema:
+            type: string
+            maxLength: 44
+        - name: confirm
+          in: query
+          required: false
+          description: Required for an image that does not name Nova. Any other query is 400 `invalid_body`.
+          schema:
+            type: string
+            enum: [foreign-image]
+      requestBody:
+        required: true
+        description: The raw app image.
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              contentEncoding: binary
+      responses:
+        "202":
+          description: The image was written, validated and switched to; the unit restarts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FirmwareAccepted"
+              examples:
+                nova:
+                  summary: A Nova image
+                  value:
+                    project: openevse-nova
+                    version: 0.2.0+1a2b3c4
+                    foreign: false
+        "400":
+          description: Framing refused (`Transfer-Encoding`, a repeated or malformed `Content-Length`), or a query other than `confirm=foreign-image`. Nothing written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidBody"
+              examples:
+                chunked:
+                  summary: "Scenario: Chunked upload"
+                  value:
+                    error:
+                      code: invalid_body
+        "401":
+          description: |
+            No valid session (`unauthorized`); no usable `Nova-Installer-Pin` header
+            (`pin_required`, not counted); a wrong PIN (`wrong_pin`, counted toward the lockout).
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/WWW-Authenticate"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorUnauthorized"
+                  - $ref: "#/components/schemas/ErrorPinRequired"
+                  - $ref: "#/components/schemas/ErrorWrongPin"
+              examples:
+                pin_required:
+                  summary: "Scenario: Valid session without the PIN"
+                  value:
+                    error:
+                      code: pin_required
+                wrong_pin:
+                  summary: "Scenario: Wrong PIN"
+                  value:
+                    error:
+                      code: wrong_pin
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          description: |
+            `pin_not_set`, `recovery_required`: as every installer route. `ota_unavailable`: no
+            OTA layout known or usable, or the configuration storage is read-only.
+            `update_in_progress`: another update runs, or one has switched and awaits its restart.
+            `image_not_confirmed`: the running image is not marked valid yet (about 30 s after a
+            boot). `confirmation_required`: a foreign image without `confirm=foreign-image`.
+            `vehicle_connected`, `controller_state_unknown`: the foreign-image rule. Nothing
+            written (nothing erased before the image is identified).
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorPinNotSet"
+                  - $ref: "#/components/schemas/ErrorRecoveryRequired"
+                  - $ref: "#/components/schemas/ErrorOtaUnavailable"
+                  - $ref: "#/components/schemas/ErrorUpdateInProgress"
+                  - $ref: "#/components/schemas/ErrorImageNotConfirmed"
+                  - $ref: "#/components/schemas/ErrorConfirmationRequired"
+                  - $ref: "#/components/schemas/ErrorVehicleConnected"
+                  - $ref: "#/components/schemas/ErrorControllerStateUnknown"
+              examples:
+                not_confirmed:
+                  summary: "Scenario: Upload right after an OTA boot"
+                  value:
+                    error:
+                      code: image_not_confirmed
+                unavailable:
+                  summary: "Scenario: Read-only storage"
+                  value:
+                    error:
+                      code: ota_unavailable
+                vehicle:
+                  summary: "Scenario: Foreign image during a charge"
+                  value:
+                    error:
+                      code: vehicle_connected
+        "411":
+          description: No `Content-Length`. Nothing written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorLengthRequired"
+              examples:
+                absent:
+                  summary: No length
+                  value:
+                    error:
+                      code: length_required
+        "413":
+          description: The image is larger than the target slot (`max_bytes`). Nothing written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorImageTooLarge"
+              examples:
+                too_large:
+                  summary: "Scenario: Upstream 16 MB build on a 4 MB layout"
+                  value:
+                    error:
+                      code: image_too_large
+                      max_bytes: 1966080
+        "415":
+          description: Content-Type is not exactly `application/octet-stream`. Nothing written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorUnsupportedMediaType"
+              examples:
+                multipart:
+                  summary: "Scenario: Multipart upload"
+                  value:
+                    error:
+                      code: unsupported_media_type
+        "422":
+          description: The image failed validation (`reason` names the check). `otadata` is unchanged.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidImage"
+              examples:
+                chip:
+                  summary: "Scenario: Image for another chip"
+                  value:
+                    error:
+                      code: invalid_image
+                      reason: chip
+        "429":
+          $ref: "#/components/responses/LockedOut"
+        "503":
+          description: |
+            Nothing switched. `busy`: a factory reset holds its latch (also from the switch to the
+            restart), or the heap does not cover the update's work block. `too_many_clients`: the
+            long-lived connection slots are taken. `storage_error`: a flash error or a sector that
+            read back different; `otadata` is unchanged.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorBusy"
+                  - $ref: "#/components/schemas/ErrorTooManyClients"
+                  - $ref: "#/components/schemas/ErrorStorageError"
+              examples:
+                busy:
+                  summary: "Scenario: Heap too low for an update"
+                  value:
+                    error:
+                      code: busy
+                too_many_clients:
+                  summary: "Scenario: Upload with the long-lived slots full"
+                  value:
+                    error:
+                      code: too_many_clients
 components:
   securitySchemes:
     bearerAuth:
@@ -1609,6 +1835,7 @@ components:
           temporary: null
           user_limit_ma: 16000
           installer_max_ma: 32000
+          controller_max_ma: 32000
           permitted_ma: 16000
           binding: user
         settings_rev: 7
@@ -1647,6 +1874,7 @@ components:
           pin_status: claimed
           commissioned: true
         warnings: []
+        firmware_update: null
     StateFresh:
       summary: Fresh unit, unclaimed, not commissioned, no voltage reading yet
       value:
@@ -1662,6 +1890,7 @@ components:
           temporary: null
           user_limit_ma: 6000
           installer_max_ma: 0
+          controller_max_ma: null
           permitted_ma: 0
           binding: installer
         settings_rev: 0
@@ -1691,6 +1920,7 @@ components:
           pin_status: unclaimed
           commissioned: false
         warnings: []
+        firmware_update: null
     StateModeOff:
       summary: Mode Off confirmed by the controller
       value:
@@ -1706,6 +1936,7 @@ components:
           temporary: null
           user_limit_ma: 16000
           installer_max_ma: 32000
+          controller_max_ma: 32000
           permitted_ma: 16000
           binding: user
         settings_rev: 9
@@ -1744,6 +1975,7 @@ components:
           pin_status: claimed
           commissioned: true
         warnings: []
+        firmware_update: null
     StateClaimed:
       summary: Claimed, not commissioned yet
       value:
@@ -1759,6 +1991,7 @@ components:
           temporary: null
           user_limit_ma: 6000
           installer_max_ma: 0
+          controller_max_ma: null
           permitted_ma: 0
           binding: installer
         settings_rev: 0
@@ -1794,6 +2027,7 @@ components:
           pin_status: claimed
           commissioned: false
         warnings: []
+        firmware_update: null
     StateUnsavedDecrease:
       summary: Installer maximum lowered to 16000 mA, write failed, retrying
       value:
@@ -1811,6 +2045,7 @@ components:
             until_unix_s: 1796743800
           user_limit_ma: 10000
           installer_max_ma: 16000
+          controller_max_ma: 32000
           permitted_ma: 10000
           binding: user
         settings_rev: 12
@@ -1849,6 +2084,7 @@ components:
           pin_status: claimed
           commissioned: true
         warnings: [installer_config_not_saved, settings_not_saved]
+        firmware_update: null
   schemas:
     # ---------- shared enums and value types ----------
     LinkStatus:
@@ -1970,7 +2206,7 @@ components:
       type: object
       additionalProperties: false
       description: Canonical charger state (design D6). Serialised size ≤ 1536 bytes.
-      required: [seq, link, status, mode, limits, settings_rev, closed_gates, requested, measurements, resume_in_ms, button_owned, events_dropped, clock, installer, warnings]
+      required: [seq, link, status, mode, limits, settings_rev, closed_gates, requested, measurements, resume_in_ms, button_owned, events_dropped, clock, installer, warnings, firmware_update]
       properties:
         seq:
           type: integer
@@ -1986,7 +2222,7 @@ components:
         limits:
           type: object
           additionalProperties: false
-          required: [permanent_ma, temporary, user_limit_ma, installer_max_ma, permitted_ma, binding]
+          required: [permanent_ma, temporary, user_limit_ma, installer_max_ma, controller_max_ma, permitted_ma, binding]
           properties:
             permanent_ma:
               type: integer
@@ -2009,6 +2245,14 @@ components:
               minimum: 0
               maximum: 80000
               description: Installer maximum in force. 0 until commissioning, or when the record is unreadable (gate closed).
+            controller_max_ma:
+              type: [integer, "null"]
+              minimum: 0
+              maximum: 4294967295
+              description: |
+                The controller's own stored maximum current (RAPI `$GC`, whole amperes in mA), `null`
+                until it has been read. Shown next to `installer_max_ma` when a firmware image from
+                another project is confirmed.
             permitted_ma:
               type: integer
               minimum: 0
@@ -2096,6 +2340,44 @@ components:
           uniqueItems: true
           items:
             $ref: "#/components/schemas/StateWarning"
+        firmware_update:
+          description: |
+            Progress of the firmware update that is receiving its image, `null` when none runs. A
+            change of it triggers a WebSocket state message under the usual one-per-second limit.
+          oneOf:
+            - $ref: "#/components/schemas/FirmwareProgress"
+            - type: "null"
+    FirmwareProgress:
+      type: object
+      additionalProperties: false
+      required: [received_bytes, total_bytes]
+      properties:
+        received_bytes:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Image bytes received so far.
+        total_bytes:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: The upload's `Content-Length`.
+    FirmwareAccepted:
+      type: object
+      additionalProperties: false
+      required: [project, version, foreign]
+      properties:
+        project:
+          type: string
+          maxLength: 32
+          description: Project name from the image's app descriptor.
+        version:
+          type: string
+          maxLength: 32
+          description: Version string from the image's app descriptor.
+        foreign:
+          type: boolean
+          description: The image does not name Nova (confirmed with `confirm=foreign-image`).
     Info:
       type: object
       additionalProperties: false
@@ -2403,6 +2685,7 @@ components:
               temporary: null
               user_limit_ma: 32000
               installer_max_ma: 32000
+              controller_max_ma: 32000
               permitted_ma: 32000
               binding: installer
             settings_rev: 0
@@ -2426,6 +2709,7 @@ components:
               pin_status: claimed
               commissioned: true
             warnings: []
+            firmware_update: null
         - type: state
           seq: 61
           resync: true
@@ -2442,6 +2726,7 @@ components:
               temporary: null
               user_limit_ma: 32000
               installer_max_ma: 32000
+              controller_max_ma: 32000
               permitted_ma: 32000
               binding: installer
             settings_rev: 0
@@ -2465,6 +2750,7 @@ components:
               pin_status: claimed
               commissioned: true
             warnings: []
+            firmware_update: null
         - type: event
           seq: 43
           age_ms: 5
@@ -2499,6 +2785,7 @@ components:
               temporary: null
               user_limit_ma: 32000
               installer_max_ma: 32000
+              controller_max_ma: 32000
               permitted_ma: 32000
               binding: installer
             settings_rev: 0
@@ -2522,6 +2809,7 @@ components:
               pin_status: claimed
               commissioned: true
             warnings: []
+            firmware_update: null
     WsState:
       type: object
       additionalProperties: false
@@ -2750,6 +3038,16 @@ components:
         - $ref: "#/components/schemas/ErrorPauseNotConfirmed"
         - $ref: "#/components/schemas/ErrorTooManyClients"
         - $ref: "#/components/schemas/ErrorUpgradeRequired"
+        - $ref: "#/components/schemas/ErrorLengthRequired"
+        - $ref: "#/components/schemas/ErrorImageTooLarge"
+        - $ref: "#/components/schemas/ErrorPinRequired"
+        - $ref: "#/components/schemas/ErrorOtaUnavailable"
+        - $ref: "#/components/schemas/ErrorUpdateInProgress"
+        - $ref: "#/components/schemas/ErrorImageNotConfirmed"
+        - $ref: "#/components/schemas/ErrorConfirmationRequired"
+        - $ref: "#/components/schemas/ErrorVehicleConnected"
+        - $ref: "#/components/schemas/ErrorControllerStateUnknown"
+        - $ref: "#/components/schemas/ErrorInvalidImage"
     ErrorInvalidBody:
       description: 400. Not JSON, unknown or missing field, wrong type, unconfirmed factory reset.
       type: object
@@ -3138,3 +3436,139 @@ components:
           properties:
             code:
               const: upgrade_required
+    ErrorLengthRequired:
+      description: "411. The firmware upload has no `Content-Length`."
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: length_required
+    ErrorImageTooLarge:
+      description: "413. The image is larger than the target slot; `max_bytes` is the slot size."
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, max_bytes]
+          properties:
+            code:
+              const: image_too_large
+            max_bytes:
+              type: integer
+              minimum: 0
+    ErrorPinRequired:
+      description: "401. The firmware upload has no usable `Nova-Installer-Pin` header. Nothing counted."
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: pin_required
+    ErrorOtaUnavailable:
+      description: "409. The unit cannot update over the air: OTA layout not known or not usable, or the configuration storage absent or read-only."
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: ota_unavailable
+    ErrorUpdateInProgress:
+      description: "409. Another firmware update runs, or one has switched and the restart is pending."
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: update_in_progress
+    ErrorImageNotConfirmed:
+      description: "409. The running image has not been marked valid yet."
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: image_not_confirmed
+    ErrorConfirmationRequired:
+      description: "409. The image is not Nova's and the request lacks `confirm=foreign-image`."
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: confirmation_required
+    ErrorVehicleConnected:
+      description: "409. A vehicle is connected; a foreign image is not installed."
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: vehicle_connected
+    ErrorControllerStateUnknown:
+      description: "409. The controller state is not known well enough to install a foreign image."
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: controller_state_unknown
+    ErrorInvalidImage:
+      description: "422. The image failed validation; `reason` names the failing check."
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, reason]
+          properties:
+            code:
+              const: invalid_image
+            reason:
+              type: string
+              maxLength: 32

@@ -11,6 +11,7 @@ pub mod auth;
 pub mod command;
 pub mod dto;
 pub mod error;
+pub mod firmware_update;
 pub mod guard;
 pub mod installer;
 pub mod installer_auth;

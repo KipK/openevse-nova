@@ -30,6 +30,15 @@ pub struct StateContext {
     /// An installer record is present.
     pub commissioned: bool,
     pub warnings: Warnings,
+    /// The update in progress, if any (`m1-ota` D2): progress atomics of the upload task.
+    pub firmware_update: Option<FirmwareProgress>,
+}
+
+/// `firmware_update` of the state document while an update runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct FirmwareProgress {
+    pub received_bytes: u32,
+    pub total_bytes: u32,
 }
 
 #[derive(Serialize)]
@@ -49,6 +58,7 @@ pub struct StateDoc {
     clock: ClockDoc,
     installer: InstallerDoc,
     warnings: Vec<&'static str, WARNING_COUNT>,
+    firmware_update: Option<FirmwareProgress>,
 }
 
 #[derive(Serialize)]
@@ -64,6 +74,8 @@ struct LimitsDoc {
     temporary: Option<TemporaryDoc>,
     user_limit_ma: u32,
     installer_max_ma: u32,
+    /// The controller's stored maximum (`$GC`), `null` until read.
+    controller_max_ma: Option<u32>,
     permitted_ma: u32,
     binding: &'static str,
 }
@@ -287,6 +299,7 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
             }),
             user_limit_ma: s.user_limit_ma,
             installer_max_ma,
+            controller_max_ma: s.controller_max_ma.map(|v| v.value),
             permitted_ma: s.permitted_ma,
             binding: cap_name(s.binding),
         },
@@ -319,6 +332,7 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
             commissioned: ctx.commissioned,
         },
         warnings: warning_names(&ctx.warnings, ctx),
+        firmware_update: ctx.firmware_update,
     }
 }
 

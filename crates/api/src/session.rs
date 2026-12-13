@@ -343,6 +343,7 @@ mod tests {
             origin: None,
             content_type: Some(b"application/json"),
             authorization: None,
+            query: &[],
             websocket_upgrade: false,
             body,
         }

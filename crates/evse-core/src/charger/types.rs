@@ -203,6 +203,9 @@ pub struct ChargerState {
     pub closed: Gates,
     pub requested: ControllerTarget,
     pub controller_capacity_ma: Option<Value<u32>>,
+    /// The controller's stored maximum from `$GC` (`controller_max_a`), `None` until read. Shown
+    /// next to the installer maximum in the foreign-image confirmation (`m1-ota` D2).
+    pub controller_max_ma: Option<Value<u32>>,
     pub measured_current_ma: Option<Value<i32>>,
     pub voltage_mv: Option<Value<i32>>,
     pub session_energy_wh: Option<Value<u32>>,

@@ -55,6 +55,14 @@ pub const PAUSE_WAIT_MS: u64 = 10_000;
 #[must_use = "the glue restarts after the response"]
 pub struct Restart(());
 
+impl Restart {
+    /// The only constructor besides [`restart`]: a firmware switch (`m1-ota` D2, architecture
+    /// re-pass A5), called by `firmware_update` alone.
+    pub(crate) fn for_switch() -> Self {
+        Restart(())
+    }
+}
+
 /// `POST /installer/restart`: 409, 401, then the body (400), and 503 `busy` while a factory
 /// reset pauses the charger (at most the PIN check plus 11 s; a restart would abandon it
 /// half-way). Once the erase is accepted a restart is allowed: every prefix of the erase is
@@ -172,7 +180,8 @@ impl<'a> ResetFlow<'a> {
         now_ms: u64,
         slots: &'a Slots,
     ) -> Result<Self, ApiError> {
-        let check = auth.begin_factory_reset(call, authorization, now_ms, slots.is_latched())?;
+        let running = slots.is_latched() || slots.is_switched();
+        let check = auth.begin_factory_reset(call, authorization, now_ms, running)?;
         Ok(Self {
             slots,
             phase: Phase::Checking(check),

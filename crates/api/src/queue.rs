@@ -40,6 +40,7 @@ use critical_section::Mutex;
 use evse_core::charger::{Accepted, Command, Rejected};
 
 use crate::command::Outcome;
+use crate::error::ApiError;
 
 /// How long a handler waits for the charger's reply once its command is queued.
 pub const REPLY_TIMEOUT_MS: u64 = 1000;
@@ -121,6 +122,10 @@ pub enum Latch {
 struct Table {
     slots: [Slot; SLOTS],
     latch: Latch,
+    /// A firmware update switched the boot slot and waits for its restart (`m1-ota` D2
+    /// `Switched`). Held until the restart; only a factory reset is refused for it, so an Off
+    /// still reaches the store in that window.
+    switched: bool,
 }
 
 #[derive(Debug)]
@@ -140,6 +145,7 @@ impl Slots {
             table: Mutex::new(RefCell::new(Table {
                 slots: [FREE; SLOTS],
                 latch: Latch::Open,
+                switched: false,
             })),
         }
     }
@@ -175,7 +181,7 @@ impl Slots {
         now_ms: u64,
     ) -> Option<(Exclusive<'_>, Pending<'_>, QueuedCommand)> {
         let ticket = self.with_table(|t| {
-            if t.latch != Latch::Open {
+            if t.latch != Latch::Open || t.switched {
                 return None;
             }
             let ticket = take(&mut t.slots, true)?;
@@ -189,6 +195,24 @@ impl Slots {
     /// A factory reset holds the command path: every command source refuses with 503 `busy`.
     pub fn is_latched(&self) -> bool {
         self.latch() != Latch::Open
+    }
+
+    /// The firmware switch is done and the restart is pending: a factory reset is refused with
+    /// 503 `busy` (`m1-ota` D2).
+    pub fn is_switched(&self) -> bool {
+        self.with_table(|t| t.switched)
+    }
+
+    /// Moves to `Switched` unless a factory reset holds the latch, checked and moved in one
+    /// critical section so the two cannot race: 503 `busy`, nothing switched, if it does.
+    pub(crate) fn enter_switched(&self) -> Result<(), ApiError> {
+        self.with_table(|t| {
+            if t.latch != Latch::Open {
+                return Err(ApiError::Busy);
+            }
+            t.switched = true;
+            Ok(())
+        })
     }
 
     pub fn latch(&self) -> Latch {

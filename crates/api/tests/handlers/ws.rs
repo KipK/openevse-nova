@@ -497,6 +497,11 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         storage_read_only: true,
         pin_status: PinStatus::RecoveryRequired,
         commissioned: true,
+        // An update under way, every field at its widest (`m1-ota` D2).
+        firmware_update: Some(api::state::FirmwareProgress {
+            received_bytes: u32::MAX,
+            total_bytes: u32::MAX,
+        }),
         warnings: Warnings {
             installer_unreadable: true,
             user_settings_lost: true,

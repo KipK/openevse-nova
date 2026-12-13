@@ -74,6 +74,7 @@ pub fn request<'a>(method: &'a str, path: &'a str, body: &'a str) -> Request<'a>
         origin: None,
         content_type: Some(b"application/json"),
         authorization: None,
+        query: &[],
         websocket_upgrade: false,
         body: body.as_bytes(),
     }

@@ -1,0 +1,1113 @@
+//! `m1-ota` task 2.4 (admission, `Switched`, DTOs) and task 2.5 (the foreign-image rule), L1.
+//! The glue is played by the tests: they build the [`Unit`] the way the firmware reads it.
+
+use std::format;
+use std::string::String;
+use std::vec::Vec;
+
+use evse_core::charger::{Charger, ChargerConfig, UserSettings};
+use proptest::prelude::*;
+use rapi::link::{Observed, Snapshot as LinkSnapshot};
+
+use super::*;
+use crate::guard::HostPolicy;
+use crate::installer_auth::tests::{b64, Rig};
+use crate::installer_auth::PinCheckStep;
+use crate::pin::STEP_ITERATIONS;
+use crate::state::{state_doc, Snapshot, StateContext};
+
+const POLICY: HostPolicy = HostPolicy {
+    hostname: "nova-a1b2c3",
+    ipv4: &[],
+    extra_host_names: &[],
+};
+const PIN: &str = "482916";
+/// The 4 MB layout's slots (design D1 facts): 1,966,080 B each.
+const SLOT_4MB: u32 = 1_966_080;
+/// The 16 MB layout's slots: 6,553,600 B each.
+const SLOT_16MB: u32 = 6_553_600;
+
+fn ota(size: u32, capacity: u32) -> OtaState {
+    OtaState {
+        target: Some(Slot {
+            offset: 0x1f0000,
+            size,
+        }),
+        flash_capacity: capacity,
+        confirmed: true,
+    }
+}
+
+fn ota_4mb() -> OtaState {
+    ota(SLOT_4MB, 4 * 1024 * 1024)
+}
+
+fn heap_ok() -> Heap {
+    Heap {
+        free_bytes: 105_000,
+        work_block_bytes: 7_000,
+        reserve_bytes: 40_000,
+    }
+}
+
+/// The unit's shared state, owned by the test as the firmware's statics are.
+struct Statics {
+    slots: Slots,
+    hub: Hub,
+    latch: UpdateLatch,
+}
+
+impl Statics {
+    fn new() -> Self {
+        Self {
+            slots: Slots::new(),
+            hub: Hub::new(),
+            latch: UpdateLatch::new(),
+        }
+    }
+
+    fn unit(&self) -> Unit<'_> {
+        Unit {
+            ota: Some(ota_4mb()),
+            storage_read_only: false,
+            interface: Interface::Station,
+            heap: heap_ok(),
+            slots: &self.slots,
+            hub: &self.hub,
+            latch: &self.latch,
+        }
+    }
+}
+
+fn request<'a>(token: Option<&'a [u8]>, pin: Option<&'a [u8]>, length: u64) -> Request<'a> {
+    Request {
+        method: b"POST",
+        path: PATH,
+        query: b"",
+        host: Some(b"nova-a1b2c3.local"),
+        origin: None,
+        content_type: Some(b"application/octet-stream"),
+        authorization: token,
+        installer_pin: pin,
+        content_length: ContentLength::Bytes(length),
+    }
+}
+
+struct Session {
+    rig: Rig,
+}
+
+/// What the client holds: its session token and the PIN header; requests borrow it.
+struct Creds {
+    token: Vec<u8>,
+    pin: Vec<u8>,
+}
+
+impl Creds {
+    fn request(&self, length: u64) -> Request<'_> {
+        request(Some(&self.token), Some(&self.pin), length)
+    }
+}
+
+impl Session {
+    fn new() -> (Self, Creds) {
+        let mut rig = Rig::claimed(PIN);
+        let token = rig.login(PIN).unwrap();
+        let creds = Creds {
+            token,
+            pin: b64(PIN.as_bytes()),
+        };
+        (Self { rig }, creds)
+    }
+
+    fn admit<'a>(
+        &mut self,
+        req: &Request<'_>,
+        unit: &Unit<'a>,
+    ) -> Result<(PinCheck, Held<'a>), ApiError> {
+        admit(&POLICY, req, unit, &mut self.rig.auth, self.rig.now_ms)
+    }
+
+    /// Admission and the PIN check to its end: the upload that may stream.
+    fn upload<'a>(&mut self, req: &Request<'_>, unit: &Unit<'a>) -> Result<Upload<'a>, ApiError> {
+        let (mut check, held) = self.admit(req, unit)?;
+        loop {
+            match self
+                .rig
+                .auth
+                .step_pin_check(check, STEP_ITERATIONS, self.rig.now_ms)?
+            {
+                PinCheckStep::Pending(next) => check = next,
+                PinCheckStep::Matched(proof) => return Ok(held.matched(proof)),
+            }
+        }
+    }
+
+    fn refused(&mut self, req: &Request<'_>, unit: &Unit<'_>) -> ApiError {
+        match self.admit(req, unit) {
+            Ok(_) => panic!("admitted"),
+            Err(e) => e,
+        }
+    }
+}
+
+fn assert_nothing_held(s: &Statics) {
+    assert_eq!(s.hub.clients(), 0, "hub slot released");
+    assert!(s.latch.take().is_ok(), "update latch released");
+}
+
+// ---- 2.4: the admission and refusal scenarios ------------------------------------------------
+
+#[test]
+fn scenario_upload_after_the_image_was_marked_valid() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let unit = st.unit();
+    let upload = s.upload(&c.request(935_312), &unit).expect("accepted");
+    assert_eq!(upload.total_bytes(), 935_312);
+    assert_eq!(upload.target().size, SLOT_4MB);
+    assert!(!upload.foreign_confirmed());
+    assert_eq!(st.hub.clients(), 1, "the upload holds a hub slot");
+    drop(upload);
+    assert_nothing_held(&st);
+}
+
+#[test]
+fn scenario_upload_without_a_session() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let req = request(None, Some(&c.pin), 935_312);
+    assert_eq!(s.refused(&req, &st.unit()), ApiError::Unauthorized);
+    assert_nothing_held(&st);
+}
+
+#[test]
+fn scenario_multipart_upload() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let mut req = c.request(935_312);
+    for ct in [
+        b"multipart/form-data; boundary=x".as_slice(),
+        b"application/octet-stream; charset=x",
+        b"application/json",
+    ] {
+        req.content_type = Some(ct);
+        assert_eq!(s.refused(&req, &st.unit()), ApiError::UnsupportedMediaType);
+    }
+    req.content_type = None;
+    assert_eq!(s.refused(&req, &st.unit()), ApiError::UnsupportedMediaType);
+    // Case-insensitive, no parameter.
+    req.content_type = Some(b"Application/Octet-Stream");
+    assert!(s.admit(&req, &st.unit()).is_ok());
+}
+
+#[test]
+fn scenario_chunked_upload() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let mut req = c.request(0);
+    req.content_length = ContentLength::Malformed;
+    assert_eq!(s.refused(&req, &st.unit()), ApiError::InvalidBody);
+    req.content_length = ContentLength::Absent;
+    assert_eq!(s.refused(&req, &st.unit()), ApiError::LengthRequired);
+    assert_eq!(ApiError::LengthRequired.status(), 411);
+    assert_eq!(ApiError::LengthRequired.code(), "length_required");
+}
+
+#[test]
+fn scenario_valid_session_without_the_pin_at_admission() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let req = request(Some(&c.token), None, 935_312);
+    assert_eq!(s.refused(&req, &st.unit()), ApiError::PinRequired);
+    assert_eq!(ApiError::PinRequired.code(), "pin_required");
+    assert_nothing_held(&st);
+}
+
+#[test]
+fn scenario_upstream_16mb_build_on_a_4mb_layout() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    assert_eq!(
+        s.refused(&c.request(2_026_720), &st.unit()),
+        ApiError::ImageTooLarge {
+            max_bytes: 1_966_080
+        }
+    );
+    assert_nothing_held(&st);
+}
+
+#[test]
+fn scenario_same_image_on_a_16mb_layout() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let mut unit = st.unit();
+    unit.ota = Some(ota(SLOT_16MB, 16 * 1024 * 1024));
+    let upload = s.upload(&c.request(2_026_720), &unit).expect("size passes");
+    assert_eq!(upload.total_bytes(), 2_026_720);
+}
+
+#[test]
+fn scenario_upload_before_the_ota_layout_is_known() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let mut unit = st.unit();
+    unit.ota = None;
+    // Whatever the length: the 413 step answers 409 while nothing is published.
+    for length in [935_312, 9_000_000] {
+        assert_eq!(
+            s.refused(&c.request(length), &unit),
+            ApiError::OtaUnavailable
+        );
+    }
+    // Before the access checks, as the 413 step is: no session needed to learn it.
+    let req = request(None, None, 935_312);
+    assert_eq!(s.refused(&req, &unit), ApiError::OtaUnavailable);
+    assert_nothing_held(&st);
+}
+
+#[test]
+fn ota_unavailable_for_a_table_that_is_not_an_ota_layout_or_ends_past_the_flash() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let mut unit = st.unit();
+    unit.ota = Some(OtaState {
+        target: None,
+        ..ota_4mb()
+    });
+    assert_eq!(
+        s.refused(&c.request(935_312), &unit),
+        ApiError::OtaUnavailable
+    );
+    // The slot ends past the capacity: 0x1f0000 + 1,966,080 > 2 MiB.
+    unit.ota = Some(ota(SLOT_4MB, 2 * 1024 * 1024));
+    assert_eq!(
+        s.refused(&c.request(935_312), &unit),
+        ApiError::OtaUnavailable
+    );
+    // Exactly at the end of the flash is usable.
+    unit.ota = Some(ota(SLOT_4MB, 0x1f0000 + SLOT_4MB));
+    assert!(s.admit(&c.request(935_312), &unit).is_ok());
+}
+
+#[test]
+fn scenario_read_only_storage() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let mut unit = st.unit();
+    unit.storage_read_only = true;
+    assert_eq!(
+        s.refused(&c.request(935_312), &unit),
+        ApiError::OtaUnavailable
+    );
+    assert_nothing_held(&st);
+    // At the switch too: the storage latched read-only after admission.
+    unit.storage_read_only = false;
+    let upload = s.upload(&c.request(935_312), &unit).unwrap();
+    assert_eq!(
+        upload.switch(&st.slots, true).unwrap_err(),
+        ApiError::OtaUnavailable
+    );
+    assert!(!st.slots.is_switched(), "nothing switched");
+    assert!(st.latch.take().is_ok(), "released");
+}
+
+#[test]
+fn scenario_upload_right_after_an_ota_boot() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let mut unit = st.unit();
+    unit.ota = Some(OtaState {
+        confirmed: false,
+        ..ota_4mb()
+    });
+    assert_eq!(
+        s.refused(&c.request(935_312), &unit),
+        ApiError::ImageNotConfirmed
+    );
+    assert_nothing_held(&st);
+}
+
+#[test]
+fn scenario_second_upload_during_an_update() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let unit = st.unit();
+    let first = s.upload(&c.request(935_312), &unit).unwrap();
+    assert_eq!(
+        s.refused(&c.request(935_312), &unit),
+        ApiError::UpdateInProgress
+    );
+    // The first update continues, and its slot is the only one taken.
+    assert_eq!(st.hub.clients(), 1);
+    drop(first);
+    assert!(s.upload(&c.request(935_312), &unit).is_ok(), "latch freed");
+}
+
+#[test]
+fn scenario_upload_with_the_long_lived_slots_full() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let unit = st.unit();
+    let _a = st.hub.admit(Interface::Station).unwrap();
+    let _b = st.hub.admit(Interface::Station).unwrap();
+    let _c = st.hub.admit(Interface::Station).unwrap();
+    assert_eq!(
+        s.refused(&c.request(935_312), &unit),
+        ApiError::TooManyClients
+    );
+    assert_eq!(st.hub.clients(), 3, "the other connections are unchanged");
+    assert!(st.latch.take().is_ok(), "the latch was released");
+}
+
+#[test]
+fn an_upload_counts_in_the_hub_totals_and_the_ap_cap() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let unit = st.unit();
+    let upload = s.upload(&c.request(935_312), &unit).unwrap();
+    // 1 upload + 2 clients fill the three slots: a WebSocket client is refused.
+    let _a = st.hub.admit(Interface::Station).unwrap();
+    let _b = st.hub.admit(Interface::Station).unwrap();
+    assert_eq!(
+        st.hub.admit(Interface::Station).err(),
+        Some(ApiError::TooManyClients)
+    );
+    drop((upload, _a, _b));
+    // One AP client leaves no AP room for an upload through the AP, but room through the station.
+    let _ap = st.hub.admit(Interface::AccessPoint).unwrap();
+    let mut ap_unit = st.unit();
+    ap_unit.interface = Interface::AccessPoint;
+    assert_eq!(
+        s.refused(&c.request(935_312), &ap_unit),
+        ApiError::TooManyClients
+    );
+    assert!(s.upload(&c.request(935_312), &st.unit()).is_ok());
+    // An upload through the AP takes the one AP slot: no WebSocket client through it after.
+    drop(_ap);
+    let up = s.upload(&c.request(935_312), &ap_unit).unwrap();
+    assert_eq!(
+        st.hub.admit(Interface::AccessPoint).err(),
+        Some(ApiError::TooManyClients)
+    );
+    drop(up);
+}
+
+#[test]
+fn a_hub_upload_slot_gets_no_events_and_polls_nothing() {
+    let st = Statics::new();
+    let slot = st.hub.admit_upload(Interface::Station).unwrap();
+    st.hub.push_event(evse_core::charger::Event {
+        seq: 1,
+        at_ms: 0,
+        kind: evse_core::charger::EventKind::Link(evse_core::charger::LinkStatus::Up),
+    });
+    let snapshot = idle_snapshot(0);
+    let mut buf = [0u8; crate::ws::FRAME_BUF];
+    assert_eq!(slot.poll(0, &snapshot, &context(None), &mut buf), Ok(None));
+}
+
+#[test]
+fn scenario_heap_too_low_for_an_update() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let mut unit = st.unit();
+    // free - block = 39,999 < reserve 40,000.
+    unit.heap = Heap {
+        free_bytes: 46_999,
+        work_block_bytes: 7_000,
+        reserve_bytes: 40_000,
+    };
+    assert_eq!(s.refused(&c.request(935_312), &unit), ApiError::Busy);
+    assert_nothing_held(&st);
+    // Exactly the reserve left is enough.
+    unit.heap.free_bytes = 47_000;
+    assert!(s.admit(&c.request(935_312), &unit).is_ok());
+}
+
+#[test]
+fn the_heap_rule_does_not_overflow() {
+    let h = Heap {
+        free_bytes: u32::MAX,
+        work_block_bytes: u32::MAX,
+        reserve_bytes: u32::MAX,
+    };
+    assert!(!h.allows());
+}
+
+#[test]
+fn a_factory_reset_holding_its_latch_makes_an_upload_busy() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let unit = st.unit();
+    let hold = st
+        .slots
+        .submit_exclusive(
+            evse_core::charger::Command::SetMode(evse_core::charger::Mode::Off),
+            0,
+        )
+        .expect("latched");
+    assert_eq!(s.refused(&c.request(935_312), &unit), ApiError::Busy);
+    assert_nothing_held(&st);
+    drop(hold);
+}
+
+#[test]
+fn the_admission_checks_run_in_the_order_of_the_design() {
+    // Everything wrong at once; fix one cause at a time, in the documented order.
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let _ws: Vec<_> = (0..3)
+        .map(|_| st.hub.admit(Interface::Station).unwrap())
+        .collect();
+    let hold = st
+        .slots
+        .submit_exclusive(
+            evse_core::charger::Command::SetMode(evse_core::charger::Mode::Off),
+            0,
+        )
+        .unwrap();
+    let busy = st.latch.take().unwrap();
+    let mut unit = st.unit();
+    unit.ota = Some(OtaState {
+        confirmed: false,
+        ..ota_4mb()
+    });
+    unit.storage_read_only = true;
+    unit.heap.free_bytes = 0;
+    let order = [
+        ApiError::OtaUnavailable,
+        ApiError::Busy,
+        ApiError::UpdateInProgress,
+        ApiError::ImageNotConfirmed,
+        ApiError::TooManyClients,
+        ApiError::Busy,
+    ];
+    let req = request(Some(&c.token), None, 935_312);
+    assert_eq!(s.refused(&req, &unit), order[0]);
+    unit.storage_read_only = false;
+    assert_eq!(s.refused(&req, &unit), order[1]);
+    drop(hold);
+    assert_eq!(s.refused(&req, &unit), order[2]);
+    drop(busy);
+    assert_eq!(s.refused(&req, &unit), order[3]);
+    unit.ota = Some(ota_4mb());
+    assert_eq!(s.refused(&req, &unit), order[4]);
+    drop(_ws);
+    assert_eq!(s.refused(&req, &unit), order[5]);
+    unit.heap = heap_ok();
+    // The PIN comes last: all of admission passed, the header is missing.
+    assert_eq!(s.refused(&req, &unit), ApiError::PinRequired);
+}
+
+#[test]
+fn the_early_steps_come_first() {
+    let (mut s, _c) = Session::new();
+    let st = Statics::new();
+    let mut unit = st.unit();
+    unit.ota = None;
+    let mut req = request(None, None, 9_000_000);
+    req.content_type = Some(b"text/plain");
+    // 403, then 404, 405, 400/411, then the 409 of the missing state, then 415, then 401.
+    req.host = Some(b"evil.example");
+    assert_eq!(s.refused(&req, &unit), ApiError::OriginRejected);
+    req.host = Some(b"nova-a1b2c3.local");
+    req.path = b"/api/v1/installer/firmwares";
+    assert_eq!(s.refused(&req, &unit), ApiError::NotFound);
+    req.path = PATH;
+    req.method = b"PUT";
+    assert_eq!(s.refused(&req, &unit), ApiError::MethodNotAllowed);
+    req.method = b"POST";
+    req.content_length = ContentLength::Malformed;
+    assert_eq!(s.refused(&req, &unit), ApiError::InvalidBody);
+    req.content_length = ContentLength::Bytes(9_000_000);
+    req.query = b"confirm=other";
+    assert_eq!(s.refused(&req, &unit), ApiError::InvalidBody);
+    req.query = b"";
+    assert_eq!(s.refused(&req, &unit), ApiError::OtaUnavailable);
+    unit.ota = Some(ota_4mb());
+    assert_eq!(
+        s.refused(&req, &unit),
+        ApiError::ImageTooLarge {
+            max_bytes: SLOT_4MB
+        }
+    );
+    req.content_length = ContentLength::Bytes(1000);
+    assert_eq!(s.refused(&req, &unit), ApiError::UnsupportedMediaType);
+    req.content_type = Some(b"application/octet-stream");
+    assert_eq!(s.refused(&req, &unit), ApiError::Unauthorized);
+}
+
+#[test]
+fn the_query_is_confirm_foreign_image_or_nothing() {
+    assert_eq!(parse_query(b""), Ok(false));
+    assert_eq!(parse_query(b"confirm=foreign-image"), Ok(true));
+    for q in [
+        b"confirm=foreign".as_slice(),
+        b"confirm=foreign-image&x=1",
+        b"x=1&confirm=foreign-image",
+        b"confirm=Foreign-Image",
+        b"confirm",
+        b"?",
+    ] {
+        assert_eq!(parse_query(q), Err(ApiError::InvalidBody), "{q:?}");
+    }
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let mut req = c.request(935_312);
+    req.query = CONFIRM_FOREIGN;
+    let upload = s.upload(&req, &st.unit()).unwrap();
+    assert!(upload.foreign_confirmed());
+}
+
+#[test]
+fn a_wrong_pin_after_admission_releases_everything_and_counts_one() {
+    let (mut s, mut c) = Session::new();
+    let st = Statics::new();
+    c.pin = b64(b"000000");
+    assert_eq!(
+        s.upload(&c.request(935_312), &st.unit()).unwrap_err(),
+        ApiError::WrongPin
+    );
+    assert_nothing_held(&st);
+}
+
+#[test]
+fn a_dropped_admission_releases_the_latch_and_the_hub_slot() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let unit = st.unit();
+    let (check, held) = s.admit(&c.request(935_312), &unit).unwrap();
+    assert_eq!(st.hub.clients(), 1);
+    drop((check, held));
+    assert_nothing_held(&st);
+}
+
+// ---- 2.4: Switched ---------------------------------------------------------------------------
+
+fn reset_flow<'a>(
+    s: &mut Session,
+    c: &Creds,
+    slots: &'a Slots,
+) -> Result<crate::reset::ResetFlow<'a>, ApiError> {
+    use crate::route::{dispatch, Call, Request as Routed};
+    let body = format!(r#"{{"confirm":"factory-reset","current_pin":"{PIN}"}}"#);
+    let req = Routed {
+        method: b"POST",
+        path: b"/api/v1/installer/factory-reset",
+        query: &[],
+        host: Some(b"nova-a1b2c3.local"),
+        origin: None,
+        content_type: Some(b"application/json"),
+        authorization: Some(&c.token),
+        websocket_upgrade: false,
+        body: body.as_bytes(),
+    };
+    let Call::FactoryReset(gated) = dispatch(&POLICY, &req)? else {
+        panic!("not the factory-reset route");
+    };
+    crate::reset::ResetFlow::begin(&mut s.rig.auth, gated, Some(&c.token), s.rig.now_ms, slots)
+}
+
+#[test]
+fn scenario_factory_reset_after_the_switch() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let unit = st.unit();
+    let upload = s.upload(&c.request(935_312), &unit).unwrap();
+    let restart = upload.switch(&st.slots, false).expect("switched");
+    // The restart token is the one a switch mints.
+    drop(restart);
+    assert!(st.slots.is_switched());
+    assert_eq!(
+        reset_flow(&mut s, &c, &st.slots).unwrap_err(),
+        ApiError::Busy
+    );
+    // Still no reset when it reaches the exclusive command (taken after the PIN check).
+    assert!(st
+        .slots
+        .submit_exclusive(
+            evse_core::charger::Command::SetMode(evse_core::charger::Mode::Off),
+            0
+        )
+        .is_none());
+    // A user command still goes through: an Off is stored in this window.
+    assert!(st
+        .slots
+        .submit(
+            evse_core::charger::Command::SetMode(evse_core::charger::Mode::Off),
+            0
+        )
+        .is_some());
+    // An installer restart stays possible.
+    assert!(!crate::reset::restart_waits_for_reset(
+        st.slots.latch(),
+        true,
+        false
+    ));
+    // Switched is not released by anything but the restart: a new upload is 409.
+    assert_eq!(
+        s.refused(&c.request(935_312), &unit),
+        ApiError::UpdateInProgress
+    );
+}
+
+#[test]
+fn the_switch_is_refused_while_a_factory_reset_holds_its_latch() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let unit = st.unit();
+    let upload = s.upload(&c.request(935_312), &unit).unwrap();
+    let hold = st
+        .slots
+        .submit_exclusive(
+            evse_core::charger::Command::SetMode(evse_core::charger::Mode::Off),
+            0,
+        )
+        .unwrap();
+    assert_eq!(upload.switch(&st.slots, false).unwrap_err(), ApiError::Busy);
+    assert!(!st.slots.is_switched(), "nothing switched");
+    assert!(st.latch.take().is_ok(), "the update latch was released");
+    drop(hold);
+}
+
+// ---- 2.4: DTOs and the state document --------------------------------------------------------
+
+fn context(firmware_update: Option<FirmwareProgress>) -> StateContext {
+    StateContext {
+        clock: config::clock::ClockStatus::Unset,
+        clock_jumped: false,
+        storage_read_only: false,
+        pin_status: config::PinStatus::Claimed,
+        commissioned: true,
+        warnings: config::Warnings::default(),
+        firmware_update,
+    }
+}
+
+fn idle_snapshot(now_ms: u64) -> Snapshot {
+    let cfg = ChargerConfig::new(32_000);
+    Snapshot::read(&Charger::new(cfg, UserSettings::defaults(&cfg)), now_ms)
+}
+
+fn state_json(snapshot: &Snapshot, ctx: &StateContext) -> String {
+    let mut buf = [0u8; crate::render::STATE_BUF];
+    let n = serde_json_core::to_slice(&state_doc(snapshot, 0, ctx), &mut buf).unwrap();
+    String::from_utf8(buf[..n].to_vec()).unwrap()
+}
+
+#[test]
+fn scenario_second_client_watches_an_update() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let upload = s.upload(&c.request(935_312), &st.unit()).unwrap();
+    let progress = upload.progress(400_000);
+    let json = state_json(&idle_snapshot(0), &context(Some(progress)));
+    assert!(
+        json.contains(r#""firmware_update":{"received_bytes":400000,"total_bytes":935312}"#),
+        "{json}"
+    );
+}
+
+#[test]
+fn scenario_no_update() {
+    let json = state_json(&idle_snapshot(0), &context(None));
+    assert!(json.contains(r#""firmware_update":null"#), "{json}");
+}
+
+#[test]
+fn scenario_websocket_client_during_an_update() {
+    // A change of `firmware_update` is a state change for the push, under the 1000 ms limit.
+    let snapshot = idle_snapshot(0);
+    let mut session = crate::ws::Session::new();
+    let mut buf = [0u8; crate::ws::FRAME_BUF];
+    let progress = |received_bytes| {
+        context(Some(FirmwareProgress {
+            received_bytes,
+            total_bytes: 935_312,
+        }))
+    };
+    assert!(session
+        .poll(0, &snapshot, &progress(0), &mut buf)
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        session.poll(500, &snapshot, &progress(100), &mut buf),
+        Ok(None),
+        "rate limited"
+    );
+    let n = session
+        .poll(1000, &snapshot, &progress(200_000), &mut buf)
+        .unwrap()
+        .expect("a state");
+    let frame = std::str::from_utf8(&buf[..n]).unwrap();
+    assert!(frame.contains(r#""received_bytes":200000"#), "{frame}");
+    assert_eq!(
+        session.poll(1000, &snapshot, &progress(200_000), &mut buf),
+        Ok(None)
+    );
+}
+
+#[test]
+fn accepted_202_carries_project_version_and_foreign() {
+    let mut buf = [0u8; ACCEPTED_BUF];
+    let reply = render_accepted("nova", "0.1.0+abc", false, &mut buf).unwrap();
+    assert_eq!(reply.status, 202);
+    assert_eq!(
+        &buf[..reply.len],
+        br#"{"project":"nova","version":"0.1.0+abc","foreign":false}"#
+    );
+    // The worst case: two 32 B strings of control characters.
+    let worst = "\u{1}".repeat(32);
+    let reply = render_accepted(&worst, &worst, true, &mut buf).unwrap();
+    assert!(reply.len < ACCEPTED_BUF);
+}
+
+// ---- 2.4: the Nova-Installer-Pin decode ------------------------------------------------------
+
+#[test]
+fn decode_pin_accepts_standard_padded_base64() {
+    for pin in [
+        b"482916".as_slice(),
+        b"4829165",
+        b"48291656",
+        b" 482916 ",
+        &[b'x'; 32],
+    ] {
+        assert_eq!(decode_pin(&b64(pin)).as_deref(), Some(pin));
+    }
+    assert!(b64(&[b'x'; 32]).len() <= MAX_PIN_HEADER);
+}
+
+#[test]
+fn decode_pin_refuses_everything_else() {
+    for header in [
+        b"".as_slice(),
+        b"NDgyOTE2=",  // not a multiple of 4
+        b"NDgyOTE",    // missing padding
+        b"NDgy OTE2",  // space
+        b"NDgyOTE2\n", // newline
+        b"ND=yOTE2",   // padding in the middle
+        b"NDgyOT==",   // non-zero bits under the padding
+        b"NDgyOTF=",   // non-zero bits under the padding
+        b"====",       // only padding
+        b"N===",       // three paddings
+        b"-_-_",       // url-safe alphabet
+    ] {
+        assert_eq!(
+            decode_pin(header),
+            None,
+            "{}",
+            String::from_utf8_lossy(header)
+        );
+    }
+    // 33 decoded bytes (44 characters) do not fit a PIN.
+    assert_eq!(decode_pin(&b64(&[b'1'; 33])), None);
+    // A header over 44 bytes.
+    assert_eq!(decode_pin(&[b'A'; 48]), None);
+}
+
+proptest! {
+    #[test]
+    fn decode_pin_is_total(bytes in proptest::collection::vec(any::<u8>(), 0..80)) {
+        let _ = decode_pin(&bytes);
+    }
+
+    #[test]
+    fn decode_pin_inverts_the_encoding(pin in proptest::collection::vec(any::<u8>(), 1..=32)) {
+        let encoded = b64(&pin);
+        let decoded = decode_pin(&encoded);
+        prop_assert_eq!(decoded.as_deref(), Some(pin.as_slice()));
+    }
+}
+
+// ---- 2.4 / 2.5: limits.controller_max_ma and the worst case ----------------------------------
+
+#[test]
+fn scenario_controller_maximum_read() {
+    let mut snapshot = idle_snapshot(0);
+    assert!(
+        state_json(&snapshot, &context(None)).contains(r#""controller_max_ma":null"#),
+        "not read yet"
+    );
+    snapshot.state.controller_max_ma = Some(evse_core::charger::Value {
+        value: 32_000,
+        observed_at_ms: 0,
+        stale: false,
+    });
+    snapshot.installer_max_ma = 16_000;
+    let json = state_json(&snapshot, &context(None));
+    assert!(
+        json.contains(r#""installer_max_ma":16000,"controller_max_ma":32000"#),
+        "{json}"
+    );
+}
+
+// ---- 2.5: the foreign-image rule -------------------------------------------------------------
+
+const NOW: u64 = 100_000;
+const MAX_AGE_MS: u64 = 15_000;
+
+fn link(state: Option<(u8, u64)>, vflags: Option<(u16, u64)>) -> LinkSnapshot {
+    LinkSnapshot {
+        state: state.map(|(value, observed_at_ms)| Observed {
+            value,
+            observed_at_ms,
+        }),
+        vflags: vflags.map(|(value, observed_at_ms)| Observed {
+            value,
+            observed_at_ms,
+        }),
+        ..LinkSnapshot::default()
+    }
+}
+
+fn reading(state: u8, vflags: u16, at_ms: u64) -> LinkSnapshot {
+    link(Some((state, at_ms)), Some((vflags, at_ms)))
+}
+
+fn check(link: &LinkSnapshot) -> Result<(), ApiError> {
+    vehicle_check(link, Health::Up, NOW, MAX_AGE_MS)
+}
+
+const EV: u16 = 0x0100;
+
+#[test]
+fn foreign_rule_allows_state_a_and_a_sleeping_controller_without_a_vehicle() {
+    assert_eq!(check(&reading(0x01, 0, NOW)), Ok(()));
+    assert_eq!(check(&reading(0xFE, 0, NOW)), Ok(()));
+    assert_eq!(
+        check(&reading(0xFE, 0x0002 | 0x4000, NOW)),
+        Ok(()),
+        "other flags"
+    );
+    // A reading exactly at the staleness bound is still fresh.
+    assert_eq!(check(&reading(0x01, 0, NOW - MAX_AGE_MS)), Ok(()));
+}
+
+#[test]
+fn foreign_rule_refuses_a_connected_vehicle() {
+    for (state, vflags) in [(0x02, 0), (0x03, 0), (0x02, EV), (0x03, EV), (0xFE, EV)] {
+        assert_eq!(
+            check(&reading(state, vflags, NOW)),
+            Err(ApiError::VehicleConnected),
+            "state {state:#04x} flags {vflags:#06x}"
+        );
+    }
+}
+
+#[test]
+fn foreign_rule_refuses_an_unknown_controller_state() {
+    // Boot lock, disabled, every fault state, anything else.
+    for state in [0x00, 0xFF, 0x04, 0x05, 0x08, 0x11, 0x12, 0x40, 0xFD] {
+        assert_eq!(
+            check(&reading(state, 0, NOW)),
+            Err(ApiError::ControllerStateUnknown),
+            "state {state:#04x}"
+        );
+    }
+    // No reading yet, or only half of it.
+    assert_eq!(
+        check(&link(None, None)),
+        Err(ApiError::ControllerStateUnknown)
+    );
+    assert_eq!(
+        check(&link(Some((0x01, NOW)), None)),
+        Err(ApiError::ControllerStateUnknown)
+    );
+    assert_eq!(
+        check(&link(None, Some((0, NOW)))),
+        Err(ApiError::ControllerStateUnknown)
+    );
+}
+
+#[test]
+fn foreign_rule_refuses_a_reading_past_the_staleness_bound() {
+    let old = NOW - MAX_AGE_MS - 1;
+    assert_eq!(
+        check(&reading(0x01, 0, old)),
+        Err(ApiError::ControllerStateUnknown)
+    );
+    // The state is fresh but the flags are old (and the other way round).
+    assert_eq!(
+        check(&link(Some((0xFE, NOW)), Some((0, old)))),
+        Err(ApiError::ControllerStateUnknown)
+    );
+    assert_eq!(
+        check(&link(Some((0x01, old)), Some((0, NOW)))),
+        Err(ApiError::ControllerStateUnknown)
+    );
+    // A reading from the future of `now` (a clock that stepped back) is not fresh.
+    assert_eq!(
+        check(&reading(0x01, 0, NOW + 1)),
+        Err(ApiError::ControllerStateUnknown)
+    );
+}
+
+#[test]
+fn scenario_link_down_during_a_foreign_upload() {
+    for health in [Health::Down, Health::Syncing, Health::Unsupported] {
+        assert_eq!(
+            vehicle_check(&reading(0x01, 0, NOW), health, NOW, MAX_AGE_MS),
+            Err(ApiError::ControllerStateUnknown),
+            "{health:?}"
+        );
+        assert_eq!(
+            final_vehicle_check(&reading(0x01, 0, NOW), health, NOW, NOW - 10, MAX_AGE_MS),
+            Err(ApiError::ControllerStateUnknown),
+            "{health:?}"
+        );
+    }
+}
+
+#[test]
+fn scenario_foreign_image_during_a_charge() {
+    assert_eq!(
+        check(&reading(0x03, 0, NOW)),
+        Err(ApiError::VehicleConnected)
+    );
+    assert_eq!(ApiError::VehicleConnected.status(), 409);
+    assert_eq!(ApiError::VehicleConnected.code(), "vehicle_connected");
+}
+
+#[test]
+fn scenario_vehicle_connected_but_not_charging() {
+    assert_eq!(
+        check(&reading(0x02, 0, NOW)),
+        Err(ApiError::VehicleConnected)
+    );
+}
+
+#[test]
+fn scenario_sleeping_controller_with_a_vehicle() {
+    assert_eq!(
+        check(&reading(0xFE, EV, NOW)),
+        Err(ApiError::VehicleConnected)
+    );
+}
+
+#[test]
+fn scenario_disabled_controller() {
+    assert_eq!(
+        check(&reading(0xFF, 0, NOW)),
+        Err(ApiError::ControllerStateUnknown)
+    );
+    assert_eq!(
+        ApiError::ControllerStateUnknown.code(),
+        "controller_state_unknown"
+    );
+}
+
+const T_REQ: u64 = 50_000;
+
+fn final_check(link: &LinkSnapshot, now_ms: u64) -> Result<FinalCheck, ApiError> {
+    final_vehicle_check(link, Health::Up, now_ms, T_REQ, MAX_AGE_MS)
+}
+
+#[test]
+fn scenario_final_check_with_only_an_old_reading() {
+    // State A read 4000 ms before the request: never used, however fresh it still is.
+    let old = reading(0x01, 0, T_REQ - 4000);
+    assert_eq!(final_check(&old, T_REQ), Ok(FinalCheck::Waiting));
+    assert_eq!(final_check(&old, T_REQ + 999), Ok(FinalCheck::Waiting));
+    assert_eq!(
+        final_check(&old, T_REQ + 1000),
+        Err(ApiError::ControllerStateUnknown),
+        "no new reading within 1000 ms"
+    );
+    assert_eq!(
+        final_check(&old, T_REQ + 5000),
+        Err(ApiError::ControllerStateUnknown)
+    );
+    // A reading before the request by one millisecond is still old.
+    assert_eq!(
+        final_check(&reading(0x01, 0, T_REQ - 1), T_REQ + 10),
+        Ok(FinalCheck::Waiting)
+    );
+    // Nothing at all.
+    assert_eq!(
+        final_check(&link(None, None), T_REQ + 1000),
+        Err(ApiError::ControllerStateUnknown)
+    );
+    // Only one of the two parts is new.
+    assert_eq!(
+        final_check(
+            &link(Some((0x01, T_REQ + 10)), Some((0, T_REQ - 4000))),
+            T_REQ + 20
+        ),
+        Ok(FinalCheck::Waiting)
+    );
+}
+
+#[test]
+fn scenario_final_check_with_a_fresh_reading() {
+    for at in [T_REQ, T_REQ + 300, T_REQ + 1000] {
+        assert_eq!(
+            final_check(&reading(0x01, 0, at), at),
+            Ok(FinalCheck::Clear),
+            "received at {at}"
+        );
+    }
+    assert_eq!(
+        final_check(&reading(0xFE, 0, T_REQ + 40), T_REQ + 40),
+        Ok(FinalCheck::Clear)
+    );
+    // The same rule on the new reading.
+    assert_eq!(
+        final_check(&reading(0x02, 0, T_REQ + 40), T_REQ + 40),
+        Err(ApiError::VehicleConnected)
+    );
+    assert_eq!(
+        final_check(&reading(0xFE, EV, T_REQ + 40), T_REQ + 40),
+        Err(ApiError::VehicleConnected)
+    );
+    assert_eq!(
+        final_check(&reading(0xFF, 0, T_REQ + 40), T_REQ + 40),
+        Err(ApiError::ControllerStateUnknown)
+    );
+    // A reading that arrives after the window does not rescue a check that waited out.
+    assert_eq!(
+        final_check(&reading(0x01, 0, T_REQ + 1001), T_REQ + 1500),
+        Err(ApiError::ControllerStateUnknown)
+    );
+}
+
+proptest! {
+    /// Whatever the readings, a foreign switch is allowed only on state A, or sleeping without
+    /// the flag, on a link that is up and fresh readings (design D5).
+    #[test]
+    fn foreign_rule_allows_only_no_vehicle(
+        state in any::<u8>(),
+        vflags in any::<u16>(),
+        state_at in 0u64..200_000,
+        flags_at in 0u64..200_000,
+        health in prop_oneof![
+            Just(Health::Up), Just(Health::Down), Just(Health::Syncing), Just(Health::Unsupported)
+        ],
+    ) {
+        let l = link(Some((state, state_at)), Some((vflags, flags_at)));
+        let verdict = vehicle_check(&l, health, NOW, MAX_AGE_MS);
+        if verdict.is_ok() {
+            prop_assert_eq!(health, Health::Up);
+            prop_assert!(NOW >= state_at && NOW - state_at <= MAX_AGE_MS);
+            prop_assert!(NOW >= flags_at && NOW - flags_at <= MAX_AGE_MS);
+            prop_assert!(state == 0x01 || (state == 0xFE && vflags & EV == 0));
+        }
+    }
+
+    /// The final check never uses a reading received before the request.
+    #[test]
+    fn final_check_never_uses_an_old_reading(
+        state in prop_oneof![Just(0x01u8), Just(0xFE), any::<u8>()],
+        vflags in any::<u16>(),
+        state_at in 0u64..200_000,
+        flags_at in 0u64..200_000,
+        now in 50_000u64..200_000,
+    ) {
+        let l = link(Some((state, state_at)), Some((vflags, flags_at)));
+        if final_check(&l, now) == Ok(FinalCheck::Clear) {
+            prop_assert!(state_at >= T_REQ && flags_at >= T_REQ);
+            prop_assert!(state_at <= T_REQ + 1000 && flags_at <= T_REQ + 1000);
+        }
+    }
+}

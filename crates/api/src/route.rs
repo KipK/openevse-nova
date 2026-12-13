@@ -48,6 +48,9 @@ impl Method {
 pub struct Request<'a> {
     pub method: &'a [u8],
     pub path: &'a [u8],
+    /// The raw query string after `?`, empty when there is none. Only the firmware upload reads
+    /// it (`confirm=foreign-image`, `firmware_update::parse_query`); every other route ignores it.
+    pub query: &'a [u8],
     pub host: Option<&'a [u8]>,
     pub origin: Option<&'a [u8]>,
     pub content_type: Option<&'a [u8]>,
@@ -62,6 +65,7 @@ impl fmt::Debug for Request<'_> {
         f.debug_struct("Request")
             .field("method", &self.method)
             .field("path", &self.path)
+            .field("query", &self.query)
             .field("host", &self.host)
             .field("origin", &self.origin)
             .field("content_type", &self.content_type)
@@ -218,6 +222,8 @@ enum Route {
     ApPassword,
     Restart,
     FactoryReset,
+    /// Served outside `dispatch` (it streams its body); listed so that a wrong method is 405.
+    Firmware,
 }
 
 impl Route {
@@ -239,7 +245,8 @@ impl Route {
             | Self::InstallerSystem
             | Self::ApPassword
             | Self::Restart
-            | Self::FactoryReset => Access::Installer,
+            | Self::FactoryReset
+            | Self::Firmware => Access::Installer,
         }
     }
 }
@@ -284,6 +291,7 @@ const ROUTES: &[(&[u8], Route, &[Method])] = &[
         Route::FactoryReset,
         POST,
     ),
+    (b"/api/v1/installer/firmware", Route::Firmware, POST),
 ];
 
 /// The whole request pipeline in front of the handlers: guard, then route.
@@ -364,6 +372,8 @@ fn build<'a>(route: Route, method: Method, req: &Request<'a>) -> Result<Call<'a>
         Route::ApPassword => Ok(Call::PutApPassword(gated(req, parse_ap_password))),
         Route::Restart => Ok(Call::Restart(gated(req, parse_empty))),
         Route::FactoryReset => Ok(Call::FactoryReset(gated(req, parse_factory_reset))),
+        // The upload never goes through `dispatch`: `firmware_update::admit` answers it.
+        Route::Firmware => Err(ApiError::NotFound),
     }
 }
 

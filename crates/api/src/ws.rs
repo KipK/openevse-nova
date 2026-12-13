@@ -37,8 +37,8 @@ use serde::Serialize;
 use crate::error::ApiError;
 use crate::render::{gate_name, BufferFull, GATE_COUNT, STATE_BUF};
 use crate::state::{
-    cap_name, link_name, mode_name, state_doc, status, Snapshot, StateContext, StateDoc, StatusDoc,
-    TemporaryDoc, SNAPSHOT_MAX_AGE_MS,
+    cap_name, link_name, mode_name, state_doc, status, FirmwareProgress, Snapshot, StateContext,
+    StateDoc, StatusDoc, TemporaryDoc, SNAPSHOT_MAX_AGE_MS,
 };
 
 /// The glue polls each session at least this often (see the module documentation).
@@ -108,6 +108,7 @@ struct Shown {
     clock_jumped: bool,
     storage_read_only: bool,
     clock_synced: bool,
+    firmware_update: Option<FirmwareProgress>,
 }
 
 fn untimed<T>(v: Option<Value<T>>) -> Option<Value<T>> {
@@ -135,6 +136,7 @@ fn shown(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> Shown {
         clock_jumped: ctx.clock_jumped,
         storage_read_only: ctx.storage_read_only,
         clock_synced: matches!(ctx.clock, ClockStatus::Synced { .. }),
+        firmware_update: ctx.firmware_update,
     }
 }
 
@@ -260,7 +262,16 @@ impl Default for Session {
 
 /// The sessions of up to [`MAX_CLIENTS`] clients.
 pub struct Hub {
-    slots: RefCell<[Option<(Interface, Session)>; MAX_CLIENTS]>,
+    slots: RefCell<[Option<(Interface, Occupant)>; MAX_CLIENTS]>,
+}
+
+/// What holds a slot: a WebSocket client, or a firmware upload (`m1-ota` D4), which takes one of
+/// the same long-lived connection slots and has no session.
+// No allocator to box the session into; the hub holds a fixed array of these.
+#[allow(clippy::large_enum_variant)]
+enum Occupant {
+    Client(Session),
+    Upload,
 }
 
 /// An admitted client. Dropping it frees its slot.
@@ -280,6 +291,18 @@ impl Hub {
     /// 503 `too_many_clients` before the upgrade (every slot taken, or [`MAX_AP_CLIENTS`] through
     /// the access point). Hold the [`Client`] for the life of the connection.
     pub fn admit(&self, interface: Interface) -> Result<Client<'_>, ApiError> {
+        self.take(interface, Occupant::Client(Session::new()))
+    }
+
+    /// A firmware upload through `interface` takes a slot under the same totals as
+    /// [`Hub::admit`]: 503 `too_many_clients` when every slot is taken or [`MAX_AP_CLIENTS`]
+    /// are through the access point. The returned [`Client`] never polls anything; hold it for
+    /// the life of the upload.
+    pub fn admit_upload(&self, interface: Interface) -> Result<Client<'_>, ApiError> {
+        self.take(interface, Occupant::Upload)
+    }
+
+    fn take(&self, interface: Interface, occupant: Occupant) -> Result<Client<'_>, ApiError> {
         // No borrow outlives a method, so none can nest: `borrow_mut` cannot fail.
         let mut slots = self.slots.borrow_mut();
         let through_ap = slots
@@ -294,14 +317,16 @@ impl Hub {
             .iter()
             .position(Option::is_none)
             .ok_or(ApiError::TooManyClients)?;
-        slots[slot] = Some((interface, Session::new()));
+        slots[slot] = Some((interface, occupant));
         Ok(Client { hub: self, slot })
     }
 
     /// Fans a charger event out to every client; one client's overflow affects only its queue.
     pub fn push_event(&self, event: Event) {
-        for (_, s) in self.slots.borrow_mut().iter_mut().flatten() {
-            s.push_event(event);
+        for (_, o) in self.slots.borrow_mut().iter_mut().flatten() {
+            if let Occupant::Client(s) = o {
+                s.push_event(event);
+            }
         }
     }
 
@@ -330,8 +355,8 @@ impl Client<'_> {
         buf: &mut [u8],
     ) -> Result<Option<usize>, BufferFull> {
         match self.hub.slots.borrow_mut()[self.slot].as_mut() {
-            Some((_, s)) => s.poll(now_ms, snapshot, ctx, buf),
-            None => Ok(None),
+            Some((_, Occupant::Client(s))) => s.poll(now_ms, snapshot, ctx, buf),
+            _ => Ok(None),
         }
     }
 }

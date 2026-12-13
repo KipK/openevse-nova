@@ -27,6 +27,7 @@ fn req<'a>(method: &'a [u8], path: &'a [u8], body: &'a [u8]) -> Request<'a> {
         origin: None,
         content_type: Some(JSON),
         authorization: None,
+        query: &[],
         websocket_upgrade: false,
         body,
     }
@@ -859,6 +860,7 @@ proptest! {
             origin: origin.as_deref(),
             content_type: content_type.as_deref(),
             authorization: authorization.as_deref(),
+            query: &[],
             websocket_upgrade: upgrade,
             body: &body,
         };

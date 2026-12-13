@@ -85,6 +85,21 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
         ("pause_not_confirmed", ApiError::PauseNotConfirmed),
         ("too_many_clients", ApiError::TooManyClients),
         ("upgrade_required", ApiError::UpgradeRequired),
+        ("length_required", ApiError::LengthRequired),
+        (
+            "image_too_large",
+            ApiError::ImageTooLarge {
+                max_bytes: 1_966_080,
+            },
+        ),
+        ("pin_required", ApiError::PinRequired),
+        ("ota_unavailable", ApiError::OtaUnavailable),
+        ("update_in_progress", ApiError::UpdateInProgress),
+        ("image_not_confirmed", ApiError::ImageNotConfirmed),
+        ("confirmation_required", ApiError::ConfirmationRequired),
+        ("vehicle_connected", ApiError::VehicleConnected),
+        ("controller_state_unknown", ApiError::ControllerStateUnknown),
+        ("invalid_image", ApiError::InvalidImage { reason: "chip" }),
     ]
 }
 
@@ -252,6 +267,7 @@ fn scenario_response_matches_the_contract_for_every_route() {
         storage_read_only: false,
         pin_status: PinStatus::Claimed,
         commissioned: true,
+        firmware_update: None,
         warnings: Warnings::default(),
     };
     let ex = exchange(|b| {
@@ -404,6 +420,39 @@ fn scenario_response_matches_the_contract_for_every_route() {
         "Empty",
         "route_restart",
         &accepted,
+    );
+    let firmware = exchange(|b| {
+        api::firmware_update::render_accepted("openevse-nova", "0.2.0+1a2b3c4", false, b)
+    });
+    done(
+        "POST",
+        "/api/v1/installer/firmware",
+        "FirmwareAccepted",
+        "route_firmware",
+        &firmware,
+    );
+    // A foreign image: the same schema with `foreign` set.
+    write(
+        "FirmwareAccepted",
+        "route_firmware_foreign",
+        &exchange(|b| api::firmware_update::render_accepted("openevse_wifi_v1", "6.0.0", true, b)),
+    );
+    // While an update runs the state carries its progress (schema `State`).
+    let mut updating = ctx;
+    updating.firmware_update = Some(api::state::FirmwareProgress {
+        received_bytes: 400_000,
+        total_bytes: 935_312,
+    });
+    write(
+        "State",
+        "firmware_update_running",
+        &exchange(|b| {
+            render::json(
+                200,
+                &state_doc(&Snapshot::read(&h.ch, h.now), h.now, &updating),
+                b,
+            )
+        }),
     );
     done(
         "POST",

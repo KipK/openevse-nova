@@ -462,6 +462,7 @@ impl PathRouterService for Api {
                     origin,
                     content_type: wanted.content_type.get(Some(UNUSABLE)),
                     authorization: wanted.authorization.get(Some(UNUSABLE)),
+                    query: &[],
                     websocket_upgrade: is_websocket_handshake(&parts),
                     body,
                 };

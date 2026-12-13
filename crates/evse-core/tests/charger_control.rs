@@ -138,6 +138,8 @@ fn scenario_requested_effective_and_measured_current() {
     assert_eq!(snap.cable_cap_a.map(|o| o.value), Some(Some(20)));
     assert_eq!(snap.controller_max_a.map(|o| o.value), Some(32));
     let s = h.ch.state(h.now);
+    // `m1-ota` "Controller maximum read": the stored maximum, not the cable clamp.
+    assert_eq!(s.controller_max_ma.map(|v| v.value), Some(32_000));
     assert_eq!(s.user_limit_ma, 16_000);
     assert_eq!(s.permitted_ma, 16_000);
     assert_eq!(s.binding, CapSource::User);

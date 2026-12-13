@@ -79,6 +79,7 @@ use config::{Completion, ConfigManager, Credentials, PinRecord, PinStatus, Stage
 use crate::auth::{Authorized, LoginGate, PinGate};
 use crate::dto::{LoginRequest, PinRequest};
 use crate::error::ApiError;
+use crate::firmware_update::decode_pin;
 use crate::lockout::{Lockout, PinMatched, Step, Verification};
 use crate::pin::{HashError, PinError, PinHasher};
 use crate::route::{FactoryReset, Gated};
@@ -435,6 +436,36 @@ impl InstallerAuth {
             .map(PinCheck)
     }
 
+    /// `POST /installer/firmware` up to the hash of the step-up PIN (`m1-ota` D2): 409 (PIN
+    /// state), 401 (session), 429 (a PIN write pending, lockout, a verification running), then
+    /// `admission` (the cheap checks of step 7; its refusal frees the lockout slot and counts
+    /// nothing), then the `Nova-Installer-Pin` header: missing or malformed is 401
+    /// `pin_required` and counts nothing. Only then is the PIN hashed, one verification like a
+    /// login's; a wrong PIN is 401 `wrong_pin` and counted by [`Self::step_pin_check`].
+    pub fn begin_firmware_update<T>(
+        &mut self,
+        authorization: Option<&[u8]>,
+        pin_header: Option<&[u8]>,
+        now_ms: u64,
+        admission: impl FnOnce() -> Result<T, ApiError>,
+    ) -> Result<(PinCheck, T), ApiError> {
+        let _session = self.authorize(authorization, now_ms)?;
+        let (gate, record) = self.admit(now_ms)?;
+        let admitted = match admission() {
+            Ok(admitted) => admitted,
+            Err(e) => {
+                self.lockout.release(gate.into_attempt());
+                return Err(e);
+            }
+        };
+        let Some(pin) = pin_header.and_then(decode_pin) else {
+            self.lockout.release(gate.into_attempt());
+            return Err(ApiError::PinRequired);
+        };
+        let verification = Verification::new(gate.into_attempt(), record, &pin);
+        Ok((PinCheck(verification), admitted))
+    }
+
     /// Runs up to `max_iterations` of a PIN check. A wrong PIN is 401 `wrong_pin` and counted.
     pub fn step_pin_check(
         &mut self,
@@ -673,4 +704,4 @@ impl InstallerAuth {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

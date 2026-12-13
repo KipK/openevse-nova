@@ -68,13 +68,33 @@ pub enum ApiError {
     PauseNotConfirmed,
     /// 503: three WebSocket clients already connected.
     TooManyClients,
+    /// 411: the firmware upload has no `Content-Length`.
+    LengthRequired,
+    /// 413: the image is larger than the target slot (`m1-ota` D2).
+    ImageTooLarge { max_bytes: u32 },
+    /// 401: the firmware upload has no usable `Nova-Installer-Pin`; nothing was counted.
+    PinRequired,
+    /// 409: no OTA layout known, usable, or no writable record storage.
+    OtaUnavailable,
+    /// 409: another firmware update runs, or its switch is done and the restart is pending.
+    UpdateInProgress,
+    /// 409: the running image is not confirmed yet.
+    ImageNotConfirmed,
+    /// 409: a foreign image without `confirm=foreign-image`.
+    ConfirmationRequired,
+    /// 409: a vehicle is connected (foreign image).
+    VehicleConnected,
+    /// 409: the controller state is not known well enough (foreign image).
+    ControllerStateUnknown,
+    /// 422: the image failed validation; `reason` is the parser's failing reason.
+    InvalidImage { reason: &'static str },
 }
 
 impl ApiError {
     pub const fn status(self) -> u16 {
         match self {
             Self::InvalidBody => 400,
-            Self::Unauthorized | Self::WrongPin => 401,
+            Self::Unauthorized | Self::WrongPin | Self::PinRequired => 401,
             Self::OriginRejected => 403,
             Self::NotFound => 404,
             Self::MethodNotAllowed => 405,
@@ -88,8 +108,18 @@ impl ApiError {
             | Self::ModeOff
             | Self::GateClosed(_)
             | Self::ControllerDisabled
-            | Self::TooSoon { .. } => 409,
-            Self::LimitOutOfRange { .. } | Self::DurationOutOfRange { .. } => 422,
+            | Self::TooSoon { .. }
+            | Self::OtaUnavailable
+            | Self::UpdateInProgress
+            | Self::ImageNotConfirmed
+            | Self::ConfirmationRequired
+            | Self::VehicleConnected
+            | Self::ControllerStateUnknown => 409,
+            Self::LimitOutOfRange { .. }
+            | Self::DurationOutOfRange { .. }
+            | Self::InvalidImage { .. } => 422,
+            Self::LengthRequired => 411,
+            Self::ImageTooLarge { .. } => 413,
             Self::OutcomeUnknown | Self::StoredApplyPending => 504,
             Self::UpgradeRequired => 426,
             Self::LockedOut { .. } => 429,
@@ -126,6 +156,16 @@ impl ApiError {
             Self::StoredApplyPending => "stored_apply_pending",
             Self::PauseNotConfirmed => "pause_not_confirmed",
             Self::TooManyClients => "too_many_clients",
+            Self::LengthRequired => "length_required",
+            Self::ImageTooLarge { .. } => "image_too_large",
+            Self::PinRequired => "pin_required",
+            Self::OtaUnavailable => "ota_unavailable",
+            Self::UpdateInProgress => "update_in_progress",
+            Self::ImageNotConfirmed => "image_not_confirmed",
+            Self::ConfirmationRequired => "confirmation_required",
+            Self::VehicleConnected => "vehicle_connected",
+            Self::ControllerStateUnknown => "controller_state_unknown",
+            Self::InvalidImage { .. } => "invalid_image",
         }
     }
 

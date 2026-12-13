@@ -32,6 +32,7 @@ fn request<'a>(path: &'a str, body: &'a str, authorization: Option<&'a [u8]>) ->
         origin: None,
         content_type: Some(b"application/json"),
         authorization,
+        query: &[],
         websocket_upgrade: false,
         body: body.as_bytes(),
     }
@@ -54,10 +55,10 @@ enum Stepped {
 
 /// The firmware around one [`InstallerAuth`]: the router, the RNG, the clock and the config
 /// manager's flash-writer loop.
-struct Rig {
-    auth: InstallerAuth,
+pub(crate) struct Rig {
+    pub(crate) auth: InstallerAuth,
     config: ConfigManager,
-    now_ms: u64,
+    pub(crate) now_ms: u64,
     random: u8,
 }
 
@@ -84,7 +85,7 @@ impl Rig {
         ))
     }
 
-    fn claimed(pin: &str) -> Self {
+    pub(crate) fn claimed(pin: &str) -> Self {
         let mut rig = Self::fresh();
         rig.set_pin(&pin_body(pin, None), None).unwrap();
         assert_eq!(rig.finish(true), Ok(()));
@@ -133,7 +134,7 @@ impl Rig {
         }
     }
 
-    fn login(&mut self, pin: &str) -> Result<Vec<u8>, ApiError> {
+    pub(crate) fn login(&mut self, pin: &str) -> Result<Vec<u8>, ApiError> {
         let mut login = self.begin_login(pin)?;
         loop {
             match self.step_login(login, STEP_ITERATIONS) {
@@ -1299,4 +1300,203 @@ fn a_reset_flow_taken_over_stops_hashing() {
     assert_eq!(iterations_run(), before, "a taken-over check hashed again");
     assert_eq!(slots.latch(), Latch::Open, "nothing latched");
     drop(login);
+}
+
+// --- Step-up PIN of the firmware upload (`m1-ota` task 2.6), virtual clock ---
+
+/// Standard base64 with padding, as a client builds the `Nova-Installer-Pin` header.
+pub(crate) fn b64(bytes: &[u8]) -> Vec<u8> {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, &b)| n | (u32::from(b) << (16 - 8 * i)));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize]);
+            } else {
+                out.push(b'=');
+            }
+        }
+    }
+    out
+}
+
+impl Rig {
+    /// A whole step-up PIN check of an upload, the admission always passing: the refusal, or
+    /// `Ok` once the PIN matched.
+    fn firmware_pin_check(
+        &mut self,
+        authorization: Option<&[u8]>,
+        pin_header: Option<&[u8]>,
+    ) -> Result<(), ApiError> {
+        let (mut check, ()) =
+            self.auth
+                .begin_firmware_update(authorization, pin_header, self.now_ms, || Ok(()))?;
+        loop {
+            match self
+                .auth
+                .step_pin_check(check, STEP_ITERATIONS, self.now_ms)?
+            {
+                PinCheckStep::Pending(next) => check = next,
+                PinCheckStep::Matched(_) => return Ok(()),
+            }
+        }
+    }
+}
+
+#[test]
+fn scenario_valid_session_without_the_pin() {
+    let mut rig = Rig::claimed("482916");
+    let t = rig.login("482916").unwrap();
+    let before = iterations_run();
+    assert_eq!(
+        rig.firmware_pin_check(Some(&t), None),
+        Err(ApiError::PinRequired)
+    );
+    assert_eq!(rig.auth.lockout.failures(), 0, "no failed attempt counted");
+    assert_eq!(iterations_run(), before, "nothing was hashed");
+    // The lockout slot was freed: the next check starts at once.
+    assert_eq!(
+        rig.firmware_pin_check(Some(&t), Some(&b64(b"482916"))),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_malformed_pin_header_is_pin_required_and_counts_nothing() {
+    let mut rig = Rig::claimed("482916");
+    let t = rig.login("482916").unwrap();
+    let too_long = [b'A'; 48];
+    let not_base64 = b"4829!6==".as_slice();
+    let thirty_three = b64(&[b'1'; 33]);
+    for header in [
+        b"".as_slice(),
+        not_base64,
+        b"NDgyOTE2".get(..7).unwrap(),
+        &too_long,
+        &thirty_three,
+    ] {
+        assert_eq!(
+            rig.firmware_pin_check(Some(&t), Some(header)),
+            Err(ApiError::PinRequired),
+            "{header:?}"
+        );
+    }
+    assert_eq!(rig.auth.lockout.failures(), 0);
+}
+
+#[test]
+fn scenario_wrong_pin() {
+    let mut rig = Rig::claimed("482916");
+    let t = rig.login("482916").unwrap();
+    assert_eq!(
+        rig.firmware_pin_check(Some(&t), Some(&b64(b"000000"))),
+        Err(ApiError::WrongPin)
+    );
+    assert_eq!(
+        rig.auth.lockout.failures(),
+        1,
+        "one counted failure in the login lockout"
+    );
+}
+
+#[test]
+fn a_pin_with_edge_spaces_matches_through_base64() {
+    // A header parser strips a leading or trailing space, which is why the PIN is base64.
+    let mut rig = Rig::claimed(" 48291 ");
+    let t = rig.login(" 48291 ").unwrap();
+    assert_eq!(
+        rig.firmware_pin_check(Some(&t), Some(&b64(b" 48291 "))),
+        Ok(())
+    );
+    assert_eq!(
+        rig.firmware_pin_check(Some(&t), Some(&b64(b"48291"))),
+        Err(ApiError::WrongPin)
+    );
+}
+
+#[test]
+fn scenario_lockout_shared_with_login() {
+    let mut rig = Rig::claimed("482916");
+    let t = rig.login("482916").unwrap();
+    // Failed logins put the PIN into lockout.
+    let retry_after_s = loop {
+        match rig.login("000000") {
+            Err(ApiError::WrongPin) => {}
+            Err(ApiError::LockedOut { retry_after_s }) => break retry_after_s,
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    assert!(retry_after_s >= 1);
+    let before = iterations_run();
+    assert_eq!(
+        rig.firmware_pin_check(Some(&t), Some(&b64(b"482916"))),
+        Err(ApiError::LockedOut { retry_after_s }),
+        "the right PIN is refused during the lockout"
+    );
+    assert_eq!(iterations_run(), before, "no hash during the lockout");
+    // Virtual clock: past the lockout the right PIN is accepted and the count resets.
+    rig.now_ms += u64::from(retry_after_s) * 1000 + 1;
+    assert_eq!(
+        rig.firmware_pin_check(Some(&t), Some(&b64(b"482916"))),
+        Ok(())
+    );
+    assert_eq!(rig.auth.lockout.failures(), 0);
+}
+
+#[test]
+fn a_wrong_step_up_pin_counts_toward_the_login_lockout() {
+    let mut rig = Rig::claimed("482916");
+    let t = rig.login("482916").unwrap();
+    let mut refused_at = None;
+    for i in 0..10 {
+        match rig.firmware_pin_check(Some(&t), Some(&b64(b"000000"))) {
+            Err(ApiError::WrongPin) => {}
+            Err(ApiError::LockedOut { .. }) => {
+                refused_at = Some(i);
+                break;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert!(refused_at.is_some(), "uploads fill the same lockout");
+    assert!(matches!(
+        rig.login("482916"),
+        Err(ApiError::LockedOut { .. })
+    ));
+}
+
+#[test]
+fn an_admission_refusal_frees_the_lockout_slot_and_counts_nothing() {
+    let mut rig = Rig::claimed("482916");
+    let t = rig.login("482916").unwrap();
+    let refused =
+        rig.auth
+            .begin_firmware_update::<()>(Some(&t), Some(&b64(b"482916")), rig.now_ms, || {
+                Err(ApiError::OtaUnavailable)
+            });
+    assert_eq!(refused.unwrap_err(), ApiError::OtaUnavailable);
+    assert_eq!(rig.auth.lockout.failures(), 0);
+    assert_eq!(
+        rig.firmware_pin_check(Some(&t), Some(&b64(b"482916"))),
+        Ok(())
+    );
+    // The PIN state and the session come before the admission, and the PIN header after it.
+    let mut ran = false;
+    let refused = rig.auth.begin_firmware_update(None, None, rig.now_ms, || {
+        ran = true;
+        Ok(())
+    });
+    assert_eq!(refused.unwrap_err(), ApiError::Unauthorized);
+    assert!(!ran);
+    assert_eq!(
+        Rig::fresh()
+            .auth
+            .begin_firmware_update(Some(&t), None, 0, || Ok(()))
+            .unwrap_err(),
+        ApiError::PinNotSet
+    );
 }

@@ -753,6 +753,7 @@ impl Unit {
             storage_read_only: false,
             pin_status: self.auth.pin_status(),
             commissioned: self.config.is_commissioned(),
+            firmware_update: None,
             warnings: self.config.warnings(),
         }
     }
