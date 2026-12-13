@@ -228,12 +228,17 @@ def test_scenario_plug_charge_unplug(charging):
     _wait_sim_amps(charging, 16.0)
     # The new session's energy starts again and is monotonic as well (it need not be below the old session's
     # last value if the simulator keeps counting: only its direction is a property of Nova).
+    # Only readings taken after the replug: the state carries the latest `$GU` value with its age, and `$GU` is polled
+    # about every 10 s, so the first reads can still show the old session's last value (CI 2026-12-13: [32, 1, 1, ...]).
+    replugged_at = time.monotonic()
     later = []
     for _ in range(12):
         s = _state(charging["port"])
-        if (e := s["measurements"]["session_energy_wh"]) is not None:
+        if (e := s["measurements"]["session_energy_wh"]) is not None \
+                and time.monotonic() - e["age_ms"] / 1000 > replugged_at:
             later.append(e["value"])
         time.sleep(2.5)
+    assert len(later) >= 6, f"too few session energy readings after the replug: {later}"
     assert later == sorted(later), f"session energy went down in the second session: {later}"
     print(f"session 2 energy: {later}")
 
