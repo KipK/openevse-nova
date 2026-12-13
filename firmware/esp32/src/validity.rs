@@ -44,9 +44,9 @@
 //! When the running image is already confirmed (`Standing::confirmed`, design D7 "Gates": `Valid`,
 //! `Undefined` with no previous image, no live entry) it also calls
 //! `ConfigManager::image_confirmed` and wakes the `config` task; otherwise the mark does, and
-//! flips the published `confirmed` (a mark that finds the entry already `Valid` also calls it,
-//! for a boot whose scan never succeeded). Until then the manager writes only rollback-safe
-//! records (`config::formats`).
+//! flips the published `confirmed` (a mark that finds the image already confirmed by the same
+//! `Standing::confirmed` also calls it, for a boot whose five scans all failed). Until then the
+//! manager writes only rollback-safe records (`config::formats`).
 //!
 //! At most one mark per boot. Each is a normal flash operation of design D7 (spacing, one core-1
 //! turn, core 1 parked inside the critical section), so a user write that arrives meanwhile waits
@@ -221,15 +221,17 @@ impl Marker {
                     // is static memory, with little margin over the stack floor).
                     match crate::http::try_box_with(map.outside(), mark) {
                         Ok(call) => {
-                            let outcome = Box::into_pin(call).await;
+                            let (outcome, confirmed_at_boot) = Box::into_pin(call).await;
                             let marked = matches!(outcome, Outcome::Marked { .. });
-                            // Also when the scan never succeeded: the image was valid at boot.
-                            let valid = matches!(outcome, Outcome::Settled(ImageState::Valid));
                             report(outcome);
                             if marked {
                                 ota::mark_confirmed();
                             }
-                            if marked || valid {
+                            // Also when every scan of the OTA state failed: an image that was
+                            // confirmed at boot (`Valid`, `Undefined` with no previous image,
+                            // blank `otadata`) still releases the record formats here, whatever
+                            // the outcome's name (`Settled(Undefined)`, `NoOtaSlot`).
+                            if marked || confirmed_at_boot {
                                 image_confirmed();
                             }
                         }
@@ -382,11 +384,13 @@ async fn read(
         .map_err(|e| Outcome::Failed(step, e))
 }
 
-/// The whole mark, see the module doc.
-async fn mark(mut flash: Flash<'_>) -> Outcome {
+/// The whole mark, see the module doc. The flag is `Standing::confirmed` of the entries as this
+/// call read them: the image needed no mark (it was confirmed at boot), whatever the outcome.
+async fn mark(mut flash: Flash<'_>) -> (Outcome, bool) {
     #[cfg(feature = "test-hooks")]
     let started = Instant::now();
-    let outcome = match try_mark(&mut flash).await {
+    let mut confirmed_at_boot = false;
+    let outcome = match try_mark(&mut flash, &mut confirmed_at_boot).await {
         Ok(outcome) | Err(outcome) => outcome,
     };
     // Test images: how long a user Off arriving now waits for the mark (task 7.2).
@@ -395,10 +399,10 @@ async fn mark(mut flash: Flash<'_>) -> Outcome {
         "image: the mark held the config task {} us",
         started.elapsed().as_micros()
     );
-    outcome
+    (outcome, confirmed_at_boot)
 }
 
-async fn try_mark(flash: &mut Flash<'_>) -> Result<Outcome, Outcome> {
+async fn try_mark(flash: &mut Flash<'_>, confirmed_at_boot: &mut bool) -> Result<Outcome, Outcome> {
     let mut raw = [0u8; ENTRY];
     // The partition table, one entry at a time, to the end marker.
     let mut scan = OtaScan::new();
@@ -432,6 +436,7 @@ async fn try_mark(flash: &mut Flash<'_>) -> Result<Outcome, Outcome> {
         return Ok(Outcome::Unusable("the running image is in no OTA slot"));
     };
     let standing = layout.standing(&entries, running);
+    *confirmed_at_boot = standing.confirmed();
     if let Some(write) = standing.validate() {
         // `Invalid` -> `Valid` (or `Undefined` -> `Valid`): only bits are cleared, no erase. Torn or
         // failed, the word is still one the bootloader reads (module doc).
