@@ -9,6 +9,8 @@
 //! 3. the emulator image is the classic ESP32 only; exactly one chip feature is active;
 //! 4. a `--cfg feature="..."` in the rustflags would switch a feature on behind Cargo's back,
 //!    past every check above: it fails.
+//! 5. `fail-boot` (a deliberate panic, `m1-ota` task 3.0) and `NOVA_VERSION_SUFFIX` (a second
+//!    version for the OTA probe) need `NOVA_IMAGE=test`: not release, not emu.
 
 use std::process::Command;
 
@@ -134,6 +136,8 @@ fn image_kind_verdict(
     emu_features: &[&str],
     chips: &[&str],
     rustflags: &str,
+    fail_boot: bool,
+    version_suffix: Option<&str>,
 ) -> Result<(), String> {
     if rustflags.contains(r#"feature=""#) {
         return Err(format!(
@@ -161,6 +165,16 @@ fn image_kind_verdict(
             return Err("the emulator image is the classic ESP32 only".into());
         }
     }
+    if fail_boot && image != Some("test") {
+        return Err(format!(
+            "fail-boot (a deliberate panic) needs NOVA_IMAGE=test (got {image:?})"
+        ));
+    }
+    if version_suffix.is_some() && image != Some("test") {
+        return Err(format!(
+            "NOVA_VERSION_SUFFIX needs NOVA_IMAGE=test (got {image:?})"
+        ));
+    }
     if test_hooks && !matches!(image, Some("test" | "emu")) {
         return Err(format!(
             "test-hooks need NOVA_IMAGE=test or emu in every profile (got {image:?})"
@@ -183,13 +197,46 @@ fn check_image_kind() -> Result<(), String> {
     // Cargo passes the effective rustflags (RUSTFLAGS and config files) to build scripts.
     println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
     let rustflags = std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
+    println!("cargo:rerun-if-env-changed=NOVA_VERSION_SUFFIX");
+    let suffix = std::env::var("NOVA_VERSION_SUFFIX")
+        .ok()
+        .filter(|s| !s.is_empty());
     image_kind_verdict(
         image.as_deref(),
         feature("test-hooks"),
         &emu,
         &chips,
         &rustflags,
-    )
+        feature("fail-boot"),
+        suffix.as_deref(),
+    )?;
+    if let Some(suffix) = &suffix {
+        // The app descriptor's version field is 32 bytes and `/api/v1/info` splits on '+'.
+        let ok = suffix.len() <= 8
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+        if !ok {
+            return Err(format!(
+                "NOVA_VERSION_SUFFIX {suffix:?}: at most 8 characters of [A-Za-z0-9.-]"
+            ));
+        }
+    }
+    println!("cargo:rerun-if-env-changed=NOVA_FAIL_BOOT_S");
+    if feature("fail-boot") {
+        let seconds = std::env::var("NOVA_FAIL_BOOT_S").unwrap_or_else(|_| "10".to_owned());
+        match seconds.parse::<u32>() {
+            Ok(n) if (1..=3600).contains(&n) => {
+                println!("cargo:rustc-env=NOVA_FAIL_BOOT_S={n}");
+            }
+            _ => {
+                return Err(format!(
+                    "NOVA_FAIL_BOOT_S={seconds:?} is not 1..=3600 seconds"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `NOVA_VERSION=<crate version>+<git describe>` and `BUILD_UNIX_S`. Both are a function of the
@@ -205,10 +252,17 @@ fn export_version() {
     };
     let describe = git(&["describe", "--always", "--dirty", "--abbrev=7"])
         .unwrap_or_else(|| "nogit".to_owned());
+    // Test images only (check_image_kind): a build-time suffix, so two test images of one commit
+    // differ in their app descriptor version (the OTA probe, `m1-ota` task 3.0).
+    let suffix = match std::env::var("NOVA_VERSION_SUFFIX") {
+        Ok(s) if !s.is_empty() => format!(".{s}"),
+        _ => String::new(),
+    };
     println!(
-        "cargo:rustc-env=NOVA_VERSION={}+{}",
+        "cargo:rustc-env=NOVA_VERSION={}+{}{}",
         std::env::var("CARGO_PKG_VERSION").unwrap_or_default(),
-        describe
+        describe,
+        suffix
     );
 
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");

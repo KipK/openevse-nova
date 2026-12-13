@@ -23,6 +23,8 @@ mod events;
 // `emu-console-uart0` is classic ESP32 only (build.rs).
 #[cfg(feature = "emu-console-uart0")]
 mod console;
+#[cfg(feature = "fail-boot")]
+mod fail_boot;
 mod flash;
 mod heap;
 mod hold;
@@ -278,6 +280,8 @@ async fn main(spawner: Spawner) -> ! {
     // A radio or heap failure must not panic: the reset loop would also take the RAPI link on
     // core 1 down with it. Without the radio the unit has no network and the link keeps running.
     spawner.spawn(heap::heap_task().expect("heap task"));
+    #[cfg(feature = "fail-boot")]
+    spawner.spawn(fail_boot::fail_boot_task().expect("fail-boot task"));
     // esp-radio 1.0.0-rc.0 raised the default queues to 32 RX frames and 32 TX frames in flight
     // (ESP-IDF's): each queued frame holds a 1.6 KB driver buffer from the heap, so a burst of
     // broadcast frames could take about 50 KB of the classic chip's heap, which the HTTP floor

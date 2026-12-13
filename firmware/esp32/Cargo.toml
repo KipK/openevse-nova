@@ -46,6 +46,10 @@ esp32s3 = [
 # `esp-rtos/rtos-trace`: its thread switches time how long the core-0 executor waited for the CPU
 # (`hooks::Trace`), so the store timing tells preemption from the store's own work.
 test-hooks = ["nvs-map/test-util", "nvs-map/probe", "esp-rtos/rtos-trace", "dep:rtos-trace"]
+# Test images only (`NOVA_IMAGE=test`, build.rs refuses it in release and emu images): panic
+# `NOVA_FAIL_BOOT_S` seconds after start (`src/fail_boot.rs`), the rollback test image of `m1-ota`
+# task 3.0 (`build.sh test <chip> --fail-boot <s>`).
+fail-boot = ["test-hooks"]
 # Emulator-only, classic ESP32 only, `NOVA_IMAGE=emu` only, never flashed on hardware (design D13):
 # poll the RAPI RX FIFO instead of the UART interrupt (esp-emu delivers no UART interrupt there).
 emu-poll-rx = []

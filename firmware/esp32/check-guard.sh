@@ -40,6 +40,21 @@ expect_refused 'image kind guard: emulator-only features .*need NOVA_IMAGE=emu' 
 expect_refused 'image kind guard: emulator-only features .*need NOVA_IMAGE=emu' \
   "test image with an emulator workaround (spec: Test image with an emulator workaround)" NOVA_IMAGE=test \
   cargo build --release --features test-hooks,emu-poll-rx
+expect_refused 'image kind guard: fail-boot .*needs NOVA_IMAGE=test' \
+  "release build with fail-boot (m1-ota 3.0: a deliberate panic never ships)" - \
+  cargo build --release --features fail-boot
+expect_refused 'image kind guard: fail-boot .*needs NOVA_IMAGE=test' \
+  "NOVA_IMAGE=release with fail-boot" NOVA_IMAGE=release \
+  cargo build --release --features fail-boot
+expect_refused 'image kind guard: fail-boot .*needs NOVA_IMAGE=test' \
+  "emulator image with fail-boot" NOVA_IMAGE=emu \
+  cargo build --release --features fail-boot,emu-poll-rx,emu-console-uart0
+expect_refused 'image kind guard: NOVA_VERSION_SUFFIX needs NOVA_IMAGE=test' \
+  "release build with a version suffix" NOVA_VERSION_SUFFIX=b \
+  cargo build --release
+expect_refused 'for the test image kind only' \
+  "build.sh release with --fail-boot" - \
+  ./build.sh release esp32 --fail-boot 10
 expect_refused 'exceeds the gate of 500000 B' \
   "oversized image with a lowered bound (spec: Oversized image)" NOVA_SIZE_GATE=500000 \
   ./build.sh release esp32
