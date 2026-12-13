@@ -137,13 +137,15 @@ fn run_control(
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
-    // Bench 2026-12-09 (task 1.6): after an OTA from another firmware the APP CPU is clock-enabled
-    // and not stalled when we start, and it is not ours: stall it first, before anything uses the
-    // flash. `start_second_core` below resets and starts it on v3.0+ chips (esp-hal 1.3.0 no longer
-    // refuses with `CoreAlreadyRunning` there). Older chips leave it stalled for good (errata
-    // CPU-3.10, `cores`, design D16): a stalled CPU makes no bus access. Through the registers, as
-    // esp-hal 1.2.3's `park_core` did: since 1.3.0 that parks over IPC and ignores a core
-    // `CpuControl` did not start (task 1.9).
+    // Bench 2026-12-09 (task 1.6): after an OTA from another firmware the APP CPU runs when the
+    // application starts, and it is not ours. Since esp-hal 1.3.0 the first thing `esp_hal::init`
+    // does is gate its clock (`soc::esp32::pre_init`, against ROM code left running after a
+    // debugger reset), so it is already stopped here; the RTC stall below is kept so that only
+    // `start_second_core` can run it again (it resets it through DPORT and clears the stall on
+    // v3.0+ chips; esp-hal 1.3.0 no longer refuses with `CoreAlreadyRunning` there). Older chips
+    // leave it gated and stalled for good (errata CPU-3.10, `cores`, design D16): a stopped CPU
+    // makes no bus access. Through the registers, as esp-hal 1.2.3's `park_core` did: since 1.3.0
+    // that parks over IPC and ignores a core `CpuControl` did not start (task 1.9).
     // Classic chip only: on esp32s3 under esp-emu a core parked like this never runs again (L2).
     // SAFETY: nothing of ours runs on the APP CPU yet, and the core is not the one running this.
     #[cfg(feature = "esp32")]
@@ -259,14 +261,13 @@ async fn main(spawner: Spawner) -> ! {
     #[cfg(not(feature = "esp32"))]
     let _ = control_running;
 
-    // The TRNG source is kept for the life of the firmware; draws wait for the radio (task 4.5,
-    // design D13): the network seed and the SNTP nonce below, the session tokens and PIN salts later.
-    rng::init(
-        peripherals.RNG,
-        peripherals.ADC1,
-        #[cfg(feature = "esp32")]
-        peripherals.I2S0,
-    );
+    // The TRNG source is kept for the life of the firmware (esp32s3; none on the classic chip, whose
+    // ADC2 the radio needs); draws wait for the radio (task 4.5, design D13): the network seed and
+    // the SNTP nonce below, the session tokens and PIN salts later.
+    #[cfg(feature = "esp32s3")]
+    rng::init(peripherals.RNG, peripherals.ADC1);
+    #[cfg(feature = "esp32")]
+    rng::init();
     #[cfg(feature = "test-hooks")]
     rng::probe_before_radio();
 

@@ -3,11 +3,14 @@
 //! SNTP nonce, and, with the HTTP server, the session tokens and the PIN salts.
 //!
 //! Two rules:
-//! 1. The `TrngSource` (SAR ADC entropy) is created once at boot and kept in a static for the life
-//!    of the firmware: dropping it would turn every later draw back into pseudo-random numbers
-//!    without any error. Nothing here can drop it. Since esp-hal 1.3.0 (#6962, task 1.9) it takes
-//!    `I2S0` on the classic ESP32, whose clock runs the ADC conversions, and really enables that
-//!    source there: with 1.2.3 the classic chip's draws had the radio's entropy only.
+//! 1. esp32s3: the `TrngSource` (SAR ADC entropy) is created once at boot and kept in a static for
+//!    the life of the firmware: dropping it would turn every later draw back into pseudo-random
+//!    numbers without any error. Nothing here can drop it. Classic ESP32: no `TrngSource` (task 1.9
+//!    safety review). From esp-hal 1.3.0 (#6962) it really runs there: it puts SAR ADC2 in digital
+//!    test mode, clocked from I2S0, for the life of the firmware, while Wi-Fi needs ADC2 (esp-radio
+//!    claims it for the PHY) and ESP-IDF turns that source off before RF init. The radio is the
+//!    classic chip's only entropy source, as with esp-hal 1.2.3, and `Trng::try_new` succeeds only
+//!    once esp-radio has counted it, so a draw cannot be weaker than rule 2 allows.
 //! 2. No draw before the radio has started. On the ESP32 family the hardware generator is only
 //!    random while an RF entropy source runs, and `TrngSource` adds the ADC on top. esp-radio
 //!    registers itself as that entropy source inside `WifiController::new` (its driver init calls
@@ -21,13 +24,16 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-#[cfg(feature = "esp32")]
-use esp_hal::peripherals::I2S0;
+#[cfg(feature = "esp32s3")]
 use esp_hal::peripherals::{ADC1, RNG};
-use esp_hal::rng::{Trng, TrngSource};
+use esp_hal::rng::Trng;
+#[cfg(feature = "esp32s3")]
+use esp_hal::rng::TrngSource;
 use log::{info, warn};
+#[cfg(feature = "esp32s3")]
 use static_cell::StaticCell;
 
+#[cfg(feature = "esp32s3")]
 static SOURCE: StaticCell<TrngSource<'static>> = StaticCell::new();
 static RADIO_STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -56,19 +62,22 @@ static FIRST: [AtomicBool; 6] = [const { AtomicBool::new(true) }; 6];
 pub enum Refused {
     /// `radio_started` has not been called.
     RadioNotStarted,
-    /// The TRNG source is not enabled (never expected after `init`).
+    /// No entropy source is counted: never expected after `init` on esp32s3; on the classic chip,
+    /// only if the radio driver were shut down (Nova never drops its controller).
     NoSource,
 }
 
 /// Enable the TRNG source for the life of the firmware. Call once, before the radio starts.
-pub fn init(rng: RNG<'static>, adc: ADC1<'static>, #[cfg(feature = "esp32")] i2s: I2S0<'static>) {
-    SOURCE.init(TrngSource::new(
-        rng,
-        adc,
-        #[cfg(feature = "esp32")]
-        i2s,
-    ));
+#[cfg(feature = "esp32s3")]
+pub fn init(rng: RNG<'static>, adc: ADC1<'static>) {
+    SOURCE.init(TrngSource::new(rng, adc));
     info!("rng: TRNG source enabled and kept, draws refused until the radio has started");
+}
+
+/// Classic ESP32: no ADC entropy source (rule 1); the radio is the source.
+#[cfg(feature = "esp32")]
+pub fn init() {
+    info!("rng: radio is the only entropy source, draws refused until the radio has started");
 }
 
 /// The radio driver is up: draws are allowed from now on.

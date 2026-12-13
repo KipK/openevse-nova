@@ -15,7 +15,9 @@
 //!   APB, until core 0 sets `IDLE` after the flash call.
 //!
 //! Core 1 takes the interrupt only with interrupts enabled, so never inside an esp-sync lock (they
-//! mask up to level 5) and never inside an esp-hal UART FIFO read (masked for errata CPU-3.21).
+//! mask levels 1 to 3 on the classic chip since esp-sync 0.4.0, 1 to 5 on esp32s3; this level 3
+//! handler is masked either way) and never inside an esp-hal UART FIFO read (masked for errata
+//! CPU-3.21).
 //! The handler runs at level 3, so core 1's level 1 to 3 interrupts wait until it returns; nothing
 //! above level 3 is bound on core 1. Core 0 asks from inside the global critical section: if
 //! core 1 is waiting for that lock it cannot answer; core 0 then withdraws the request after

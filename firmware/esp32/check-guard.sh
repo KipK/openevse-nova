@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Negative checks of the image-kind guard (build.rs, design D13) and of the size gate (build.sh):
-# every command below must FAIL, and fail for the expected reason. Exit 0 = all refused.
+# every command below must FAIL, and fail for the expected reason; then source invariants that must
+# not match. Exit 0 = all refused and all absent.
 # Needs: source ~/.cargo/env && . ~/export-esp.sh
 set -uo pipefail
 cd "$(dirname "$0")"
@@ -42,4 +43,24 @@ expect_refused 'image kind guard: emulator-only features .*need NOVA_IMAGE=emu' 
 expect_refused 'exceeds the gate of 500000 B' \
   "oversized image with a lowered bound (spec: Oversized image)" NOVA_SIZE_GATE=500000 \
   ./build.sh release esp32
+# Source invariants (task 1.9 safety review, design D7): since esp-sync 0.4.0 a critical section on
+# the classic ESP32 masks levels 1 to 3 only (`rsil 3`, for esp-hal's PSRAM cache live-lock
+# workaround on level 4), so the ROM flash calls of `flash.rs` run with levels 4 and 5 enabled on
+# core 0. Sound only while nothing of ours binds a level 4 or higher interrupt and PSRAM stays off
+# (no PSRAM, no live-lock workaround on CPU interrupt 24). Any match below fails the check.
+expect_absent() { # <extended regex> <description> <paths...>
+  local regex=$1 what=$2; shift 2
+  local hits
+  hits=$(grep -rnE -- "$regex" "$@" 2>/dev/null)
+  if [ -z "$hits" ]; then
+    echo "ok   absent: $what"
+  else
+    echo "FAIL found: $what" >&2
+    echo "$hits" | head -5 >&2
+    status=1
+  fi
+}
+expect_absent 'Priority[4-7]|LevelPriority[4-7]|level_?[4-7]_interrupt|__level_[4-7]|Interrupt[0-9]+(Level|Edge)Priority[4-7]' \
+  "interrupt binding at level 4 or above (critical sections leave levels 4-5 enabled)" src
+expect_absent 'psram' "PSRAM feature or use (esp-hal's level-4 cache live-lock workaround)" src Cargo.toml
 exit $status
