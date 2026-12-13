@@ -1,6 +1,20 @@
-//! Image validity (change `m1-firmware-integration`, design D9 "Image validity", task 6.3): the
-//! `config` task, the one flash owner, marks the running OTA slot valid once the image has been
-//! healthy for 30 s, so a rollback-capable bootloader keeps it at the next reboot.
+//! Image validity (change `m1-firmware-integration`, design D9 "Image validity", task 6.3; change
+//! `m1-ota`, design D7 "self-mark"): the running OTA slot is marked valid once the image has been
+//! healthy for 30 s, and an image that an OTA switch just selected rolls itself back if it never
+//! gets there, whatever the bootloader supports.
+//!
+//! **The scheme.** A switch writes the new `otadata` entry with state `Undefined` (`0xFFFFFFFF`),
+//! which every bootloader boots. Very early in boot ([`self_mark_at_boot`], before core 1 and the
+//! radio) the image writes `Invalid` (3) over that word, in place: a flash program only clears
+//! bits, so no erase and the CRC (over the sequence alone) is unchanged. ESP-IDF's
+//! `bootloader_common_ota_select_invalid` is `seq == 0xFFFFFFFF || state == 3 || state == 4`, with
+//! or without `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`, so from then on the bootloader skips this
+//! entry and boots the previous image: a panic, a watchdog reset or a power cut before the mark
+//! returns to it (probed with the bundled bootloader, design D7). At 30 s the mark writes `Valid` (2)
+//! over the `3`: one bit moves. No cut can leave a state that boots nothing (`nvs_map::otadata`,
+//! L1 properties). `New` and `PendingVerify`, the states a rollback-capable bootloader or an
+//! upstream `/update` with rollback leaves, cannot be changed in place; they keep the erase and
+//! rewrite below, and the rollback is that bootloader's.
 //!
 //! The decision is `api::validity::ImageValidity` (L1). This module samples its inputs about
 //! once a second from the `config` task's loop ([`Marker::poll`], [`Marker::deadline`]): the
@@ -12,31 +26,37 @@
 //! The `otadata` logic is `nvs_map::otadata` (L1): the partition table is read one 32-byte entry
 //! at a time, then the two 32-byte `otadata` entries, all through `ParkedFlash::read` (no table
 //! buffer, no 4 KiB stack buffer: the library `esp-bootloader-esp-idf` reads through both). The
-//! active entry is the one the bootloader boots by; its slot must be the running one (the cache
-//! MMU's first entry, as ESP-IDF and the library read it), and its state must await confirmation
-//! (`New` or `PendingVerify`). Then, through `RecordMap::outside` (a flash that refuses the
-//! map's own sectors), one `ParkedFlash::erase` of that entry's sector and one
-//! `ParkedFlash::write` of the 32 bytes with the state set to `Valid`, the sequence, label and
-//! CRC as they were: **one mark costs one erase of one 4 KiB `otadata` sector**, at most one
-//! mark per boot, none when the state is settled (`Valid`, or `Undefined` from a bootloader
-//! without rollback). Each is a normal flash operation of design D7 (spacing, one core-1 turn,
-//! core 1 parked inside the critical section), so a user write that arrives meanwhile waits for
-//! at most the three operations (about 0.6 s worst case).
+//! running slot is the cache MMU's first entry, as ESP-IDF and the library read it;
+//! `OtaLayout::standing` finds the entry that selects it, the bootloader's or one this image
+//! invalidated. Through `RecordMap::outside` (a flash that refuses the map's own sectors):
 //!
-//! Power cut between the erase and the write: the selected entry is blank or has a bad CRC, so
-//! the bootloader ignores it and boots by the other `otadata` sector if that holds a valid
-//! entry, else the factory app, else `ota_0` (not necessarily the previous slot). The window is
+//! - `Invalid` (or an `Undefined` whose invalidation was refused): one 4-byte `ParkedFlash::write`
+//!   of `Valid`, no erase;
+//! - `New` or `PendingVerify`: one `ParkedFlash::erase` of that entry's sector and one write of the
+//!   32 bytes with the state `Valid`, the sequence, label and CRC as they were (**one erase of one
+//!   4 KiB `otadata` sector**);
+//! - `Valid`, or `Undefined` with no previous image: nothing.
+//!
+//! At most one mark per boot. Each is a normal flash operation of design D7 (spacing, one core-1
+//! turn, core 1 parked inside the critical section), so a user write that arrives meanwhile waits
+//! for at most the three operations (about 0.6 s worst case).
+//!
+//! Power cut between the erase and the write (the rewrite path only): the selected entry is blank or
+//! has a bad CRC, so the bootloader ignores it and boots by the other `otadata` sector if that holds a
+//! valid entry, else the factory app, else `ota_0` (not necessarily the previous slot). The window is
 //! the erase plus the write (about 60 to 120 ms), against the 11 ms of a single 4 KiB program.
-//! Availability only.
-//! A write that fails after the erase is tried once more at once.
+//! Availability only. A write that fails after the erase is tried once more at once.
 //!
 //! Restart in that window (task 10.1, global safety review): [`OTADATA_REWRITE`] is set from just
 //! before the erase through the read-back, and `restart_task` does not reset while it is set (it
 //! checks it again after its log flush, with no `.await` before the reset; both tasks run on the
 //! core-0 executor). So a restart lands before the erase or after the read-back, never between.
+//! The in-place write needs no such guard: every cut of it is safe.
 //!
 //! One attempt per boot, success or not: a failing flash must not turn into an erase loop.
-//! Reboot: everything here starts again from the stored state.
+//! Reboot: everything here starts again from the stored state. An image that never marks itself (a
+//! read-only map, an unreadable record, no network by 90 s) is, at its next restart, replaced by the
+//! previous image: the rollback that a rollback-capable bootloader gives for the same reason.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -46,6 +66,7 @@ use api::validity::{Denied, Health, ImageValidity, Verdict};
 use config::{RecordKey, RecordStatus};
 use embassy_time::{Duration, Instant};
 use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
+use esp_storage::FlashStorage;
 use log::{info, warn};
 use nvs_map::{
     ImageState, OTA_ENTRY_LEN, OtaLayoutError, OtaScan, OutsideFlash, OutsideFlashError,
@@ -89,8 +110,8 @@ type FlashFailure = OutsideFlashError<FlashError>;
 /// What the mark found or did.
 #[derive(Debug)]
 enum Outcome {
-    /// The entry awaited confirmation and reads back `Valid`.
-    Marked(ImageState),
+    /// The entry awaited confirmation and reads back `Valid`; `erased` is the rewrite path.
+    Marked { from: ImageState, erased: bool },
     /// The state needs no change.
     Settled(ImageState),
     /// Not an OTA unit (no `otadata`, fewer than two slots), or no entry selects a slot (a USB
@@ -176,8 +197,14 @@ impl Marker {
 
 fn report(outcome: Outcome) {
     match outcome {
-        Outcome::Marked(from) => info!(
+        Outcome::Marked { from, erased: true } => info!(
             "image: running slot marked valid after 30 s of healthy running (otadata {from:?} -> Valid, one sector erased)"
+        ),
+        Outcome::Marked {
+            from,
+            erased: false,
+        } => info!(
+            "image: running slot marked valid after 30 s of healthy running (otadata {from:?} -> Valid, written in place, no erase)"
         ),
         Outcome::Settled(state) => info!("image: otadata state {state:?}, nothing to mark"),
         Outcome::NoOtaSlot => info!("image: no OTA slot selected in otadata, nothing to mark"),
@@ -195,7 +222,7 @@ fn report(outcome: Outcome) {
 /// Flash offset of the app partition the cache MMU maps first: the running image's, in 64 KB
 /// pages as ESP-IDF's `mmu_hal` and esp-bootloader-esp-idf 0.6.0 read it. esp-emu runs this on
 /// esp32s3 (L2); the classic chip's register is L3.
-fn booted_offset() -> u32 {
+pub(crate) fn booted_offset() -> u32 {
     #[cfg(feature = "esp32")]
     const MMU_ENTRY_0: usize = 0x3FF1_0000;
     #[cfg(feature = "esp32s3")]
@@ -256,22 +283,53 @@ async fn try_mark(flash: &mut Flash<'_>) -> Result<Outcome, Outcome> {
             return Ok(Outcome::Unusable("the otadata partition is unusable"));
         }
     };
-    // The two entries; the active one is what the bootloader boots by.
+    // The two entries, and the one that selects the running slot (`standing`): the bootloader's
+    // active entry, or one this image invalidated at boot, which the bootloader ignores.
     let mut entries = [[0u8; ENTRY]; 2];
     for (sector, entry) in entries.iter_mut().enumerate() {
         read(flash, layout.entry_offset(sector), entry, "otadata read").await?;
     }
-    let Some((sector, active)) = active_entry([parse_entry(&entries[0]), parse_entry(&entries[1])])
-    else {
-        return Ok(Outcome::NoOtaSlot);
-    };
-    let Some(selected) = layout.slot_offset(active.seq) else {
-        return Ok(Outcome::Unusable("the selected slot has no partition"));
-    };
     let booted = booted_offset();
-    if booted != selected {
-        return Ok(Outcome::NotTheRunningSlot { selected, booted });
+    let Some(running) = layout.slot_index_at(booted) else {
+        return Ok(Outcome::Unusable("the running image is in no OTA slot"));
+    };
+    let standing = layout.standing(&entries, running);
+    if let Some(write) = standing.validate() {
+        // `Invalid` -> `Valid` (or `Undefined` -> `Valid`): only bits are cleared, no erase. Torn or
+        // failed, the word is still one the bootloader reads (module doc).
+        let own = standing.own.map_or(ImageState::Undefined, |own| own.state);
+        flash
+            .write(write.at, &write.word)
+            .await
+            .map_err(|e| Outcome::Failed("otadata state write", e))?;
+        read(
+            flash,
+            layout.entry_offset(write.sector),
+            &mut raw,
+            "otadata read-back",
+        )
+        .await?;
+        return Ok(match parse_entry(&raw) {
+            Some(e) if e.state == ImageState::Valid => Outcome::Marked {
+                from: own,
+                erased: false,
+            },
+            _ => Outcome::NotConfirmed,
+        });
     }
+    let Some(sector) = standing.needs_rewrite() else {
+        return Ok(match standing.own {
+            Some(own) => Outcome::Settled(own.state),
+            None if standing.no_entry => Outcome::NoOtaSlot,
+            None => {
+                let selected = active_entry(entries.each_ref().map(parse_entry))
+                    .and_then(|(_, e)| layout.slot_offset(e.seq))
+                    .unwrap_or(0);
+                Outcome::NotTheRunningSlot { selected, booted }
+            }
+        });
+    };
+    let active = parse_entry(&entries[sector]).ok_or(Outcome::NotConfirmed)?;
     let Some(new) = confirmed(&entries[sector]) else {
         return Ok(Outcome::Settled(active.state));
     };
@@ -292,9 +350,93 @@ async fn try_mark(flash: &mut Flash<'_>) -> Result<Outcome, Outcome> {
     written.map_err(|e| Outcome::Failed("otadata write", e))?;
     read(flash, at, &mut raw, "otadata read-back").await?;
     match parse_entry(&raw) {
-        Some(e) if e.seq == active.seq && e.state == ImageState::Valid => {
-            Ok(Outcome::Marked(active.state))
-        }
+        Some(e) if e.seq == active.seq && e.state == ImageState::Valid => Ok(Outcome::Marked {
+            from: active.state,
+            erased: true,
+        }),
         _ => Ok(Outcome::NotConfirmed),
+    }
+}
+
+/// Early in boot, before core 1 and the radio start (called from `storage::boot` with the partition
+/// table it just read): if the entry that selects the running slot is `Undefined` and a previous
+/// image would boot without it, write `Invalid` over its state word (module doc). Also logs the
+/// failed update an older image finds after the bootloader fell back. Blocking, on the raw
+/// `FlashStorage` like the rest of the boot sequence: nothing else touches the flash yet. One
+/// attempt; a failure leaves the entry `Undefined` (the image then boots as before, and the mark
+/// finishes the job).
+pub fn self_mark_at_boot(flash: &mut FlashStorage<'static>, table: &[u8]) {
+    // Word-aligned buffers: esp-storage reads an unaligned buffer through a 4 KiB stack copy.
+    #[repr(C, align(4))]
+    struct Entry([u8; ENTRY]);
+    #[repr(C, align(4))]
+    struct Word([u8; 4]);
+    let mut scan = OtaScan::new();
+    for entry in table.as_chunks::<ENTRY>().0 {
+        if !scan.add(entry) {
+            break;
+        }
+    }
+    let Ok(layout) = scan.layout() else {
+        return;
+    };
+    let mut words = [Entry([0; ENTRY]), Entry([0; ENTRY])];
+    for (sector, entry) in words.iter_mut().enumerate() {
+        if flash
+            .read_nor(layout.entry_offset(sector), &mut entry.0)
+            .is_err()
+        {
+            warn!("image: otadata unreadable at boot, nothing invalidated");
+            return;
+        }
+    }
+    let entries = [words[0].0, words[1].0];
+    let Some(running) = layout.slot_index_at(booted_offset()) else {
+        return;
+    };
+    let standing = layout.standing(&entries, running);
+    if standing.last_update_failed {
+        warn!(
+            "image: the last update failed: its otadata entry is invalid, this is the previous image"
+        );
+    }
+    // The fallback must at least look like an image: the bootloader checks its header magic (0xE9).
+    let mut bootable = |slot: usize| {
+        let mut header = Word([0; 4]);
+        layout
+            .slot(slot)
+            .is_some_and(|(at, _)| flash.read_nor(at, &mut header.0).is_ok() && header.0[0] == 0xE9)
+    };
+    if let Some(write) = standing.invalidate(&mut bootable) {
+        let mut back = Word([0; 4]);
+        let done = flash.write_nor(write.at, &Word(write.word).0).is_ok()
+            && flash.read_nor(write.at, &mut back.0).is_ok()
+            && back.0 == write.word;
+        report_invalidation(done, "in place");
+    } else if let Some(rewrite) = standing.invalidate_by_rewrite(&entries, &mut bootable) {
+        // `New` left by a bootloader without rollback: one erase and one write (the mark is then in
+        // place). A cut leaves the old entry or one the bootloader ignores (nvs_map::otadata).
+        let at = rewrite.at;
+        let mut new = Entry(rewrite.bytes);
+        let mut back = Entry([0; ENTRY]);
+        let mut written =
+            flash.erase(at, at + SECTOR).is_ok() && flash.write_nor(at, &new.0).is_ok();
+        if !written {
+            // The sector is blank until this succeeds: do not leave it.
+            written = flash.write_nor(at, &new.0).is_ok();
+        }
+        let done = written && flash.read_nor(at, &mut back.0).is_ok() && back.0 == new.0;
+        new.0.fill(0);
+        report_invalidation(done, "by rewriting the entry");
+    }
+}
+
+fn report_invalidation(done: bool, how: &str) {
+    if done {
+        info!(
+            "image: otadata entry invalidated {how} until the healthy mark (a crash or power cut before it boots the previous image)"
+        );
+    } else {
+        warn!("image: otadata entry could not be invalidated, this image boots as before");
     }
 }

@@ -219,7 +219,7 @@ is `POST /api/evse/disable`, and button presses are injected `$AN` lines.
 
 ## OTA bootloader probe (m1-ota task 3.0, manual)
 
-`ota_probe.py boot|rollback [--other blank|valid]` copies the merged image of Nova test image A, writes test image B (or the `fail-boot` image) into `ota_1` with a `New` `otadata` entry (sequence 2), boots it in esp-emu with `--save-state` and prints the bootloader and Nova log lines with `otadata` before and after. Result (esp32s3, the bundled espflash bootloader): boots, stays `New`, no rollback after a panic (design D7 of `m1-ota`). Images, all from `firmware/esp32` (version suffixes make the app descriptor versions differ; `--fail-boot <s>` panics `<s>` seconds after start, test kind only):
+`ota_probe.py boot|rollback [--other blank|valid]` copies the merged image of Nova test image A, writes test image B (or the `fail-boot` image) into `ota_1` with a `New` `otadata` entry (sequence 2), boots it in esp-emu with `--save-state` and prints the bootloader and Nova log lines with `otadata` before and after. Result (esp32s3, the bundled espflash bootloader): boots, stays `New`, no rollback after a panic (design D7 of `m1-ota`). `--state new|undefined|invalid|<word>` seeds the new entry's state (the self-mark scheme: `undefined` boots, `invalid` is skipped, in favour of the previous slot or, with the other sector blank, `ota_0`). Images, all from `firmware/esp32` (version suffixes make the app descriptor versions differ; `--fail-boot <s>` panics `<s>` seconds after start, test kind only):
 
 ```sh
 firmware/esp32/build.sh test esp32s3 --version-suffix a
@@ -229,3 +229,5 @@ cd tests/l2 && python3 ota_probe.py boot --timeout 45s && python3 ota_probe.py r
 ```
 
 Output goes to `artifacts/ota-probe/` (gitignored; blank `nvs`, no credentials). L2 only, never against a serial port.
+
+`test_image_validity.py` also holds the self-mark scenarios (m1-ota design D7, esp32s3, `NOVA_L2_CONFIG=1`): `test_scenario_new_image_invalidates_itself_and_confirms_after_30_s` (the image booted from `ota_1` under an `Undefined` entry writes `Invalid` early, `Valid` at 30 s, state word only, no erase), `test_scenario_power_cut_in_the_first_30_s_returns_to_the_previous_image` (the saved flash after 15 s boots `ota_0`, which logs "the last update failed" and writes nothing), `test_scenario_crash_in_the_first_30_s_returns_to_the_previous_image` (needs `NOVA_L2_FAIL_BOOT_IMAGE`, the `--fail-boot 10` merged image that `ci-run.sh nova build` sets aside), `test_scenario_new_entry_without_a_rollback_bootloader_is_rewritten_invalid`, `test_scenario_no_previous_image_to_fall_back_to_is_not_invalidated` and `test_scenario_normal_boot_writes_nothing_to_otadata`.

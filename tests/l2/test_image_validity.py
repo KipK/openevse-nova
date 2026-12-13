@@ -10,6 +10,10 @@ boot of the saved flash is the restart. The restart during the mark (task 10.1) 
 test_reset.py instead, which needs the API (NOVA_L2_HTTP and NOVA_L2_CONTROL too); its restart is esp-emu's own reset,
 so it is checked on the console of the restarted unit.
 
+Self-mark (m1-ota design D7, tests at the end): a switch leaves the new entry `Undefined`; the running image
+writes `Invalid` over its word in place early in boot and `Valid` at 30 s, so a crash or a power cut in between boots
+the previous image under the bundled bootloader, which has no rollback of its own.
+
 What is NOT shown here: the behaviour under the upstream bootloaders (Arduino core 2 / IDF 4.4 on 4 MB
 units, IDF 5.x on 16 MB units), which only hardware shows (task 9.6, L3), and a power cut inside the
 sector rewrite. The unit tests of the gate (30 s, stalls, latch) are `crates/api/src/validity.rs` (L1).
@@ -308,3 +312,148 @@ def test_scenario_restart_during_the_image_mark(image, chip, workdir):
         after = wait_until(restarted_reads_valid, timeout_s=120, what="the restarted unit's otadata read", step_s=1)
         assert "Set actual ota_seq" not in after, "the bootloader found no valid otadata entry after the restart"
         assert MARKED_ANY not in after, "marked again after the restart"
+
+
+# --- the self-mark of a freshly switched image (m1-ota design D7) ------------------------------------------------
+
+STATE_UNDEFINED, STATE_INVALID = 0xFFFFFFFF, 3
+OTA_0, OTA_1, SLOT_SIZE = 0x10000, 0x1F0000, 0x1E0000
+INVALIDATED = "image: otadata entry invalidated in place until the healthy mark"
+REWRITTEN = "image: otadata entry invalidated by rewriting the entry until the healthy mark"
+LAST_FAILED = "image: the last update failed"
+LOADED = re.compile(r"boot: Loaded app from partition at offset (0x[0-9a-f]+)")
+
+
+def _switched_unit(image: Path, workdir: Path, name: str, running_app: Path | None = None,
+                   entries: tuple[bytes, bytes] | None = None) -> Path:
+    """What an OTA switch to `ota_1` leaves: the previous image in `ota_0` under a `Valid` sequence-1 entry, the
+    new one (the same image, or `running_app`'s app) in `ota_1` under a sequence-2 entry that selects it, state
+    `Undefined`, in the other sector."""
+    flash = copy_with_nvs(image, workdir, name, b"\xFF" * nv.nvs_row()[1])
+    data = flash.read_bytes()
+    app = data[OTA_0:OTA_0 + SLOT_SIZE] if running_app is None else \
+        running_app.read_bytes()[OTA_0:OTA_0 + SLOT_SIZE]
+    nv.place(flash, OTA_1, app)
+    off, size = _otadata(data)
+    first, second = entries or (_entry(1, STATE_VALID), _entry(2, STATE_UNDEFINED))
+    nv.place(flash, off, first.ljust(SECTOR, b"\xFF") + second.ljust(SECTOR, b"\xFF"))
+    return flash
+
+
+def _slots_booted(text: str) -> list[str]:
+    return LOADED.findall(text)
+
+
+def test_scenario_new_image_invalidates_itself_and_confirms_after_30_s(image, chip, workdir):
+    """Spec "Image rolls itself back": the image the bootloader boots from `ota_1` (entry `Undefined`) writes
+    `Invalid` over its state word early in boot (after 15 s the saved `otadata` reads sequence 2 `Invalid`, CRC
+    unchanged, one word differs from the seed, the other sector and every other byte untouched), and at 30 s
+    `Valid` in place (no erase: the log says so and the rest of the sector stays erased)."""
+    flash = _switched_unit(image, workdir, "selfmark")
+    off, size = _otadata(flash.read_bytes())
+    seed = read_entries(flash.read_bytes())
+    text, before = _run(chip, flash, workdir / "selfmark-15.log", "--timeout", "15s")
+    assert _slots_booted(text) == ["0x1f0000"], "the new image must be the one booted"
+    assert INVALIDATED in text and MARKED_ANY not in text
+    after = flash.read_bytes()
+    assert read_entries(after)[1] == (2, STATE_INVALID, seed[1][2]), read_entries(after)
+    assert read_entries(after)[0] == seed[0]
+    nvs_off, nvs_size = nv.nvs_row()
+    changed = _changed_outside(before, after, [(nvs_off, nvs_off + nvs_size)])
+    assert changed and all(off + SECTOR + 24 <= i < off + SECTOR + 28 for i in changed), \
+        f"only the state word may change: {changed[:8]}"
+    # 30 s of healthy running from a fresh boot of the invalidated entry? No: that boots the previous image
+    # (next test). The confirmation is its own run, from the start.
+    flash2 = _switched_unit(image, workdir, "selfmark-45")
+    text2, before2 = _run(chip, flash2, workdir / "selfmark-45.log", "--timeout", "45s")
+    assert INVALIDATED in text2
+    assert re.search(r"image: running slot marked valid after 30 s of healthy running "
+                     r"\(otadata Invalid -> Valid, written in place, no erase\)", text2)
+    after2 = flash2.read_bytes()
+    assert read_entries(after2)[1] == (2, STATE_VALID, seed[1][2])
+    assert after2[off + SECTOR + 32:off + 2 * SECTOR] == b"\xFF" * (SECTOR - 32)
+    assert not _changed_outside(before2, after2, [(nvs_off, nvs_off + nvs_size)] +
+                                [(off + SECTOR + 24, off + SECTOR + 28)]), "more than the state word changed"
+
+
+def test_scenario_power_cut_in_the_first_30_s_returns_to_the_previous_image(image, chip, workdir):
+    """The `otadata` the first run leaves after 15 s (entry `Invalid`) is what a power cut then leaves: the
+    bootloader skips it and boots `ota_0`, which says the last update failed, and does not touch `otadata`
+    (`Valid` entry of sequence 1 is its own)."""
+    flash = _switched_unit(image, workdir, "power-cut")
+    _run(chip, flash, workdir / "power-cut-1.log", "--timeout", "15s")
+    assert read_entries(flash.read_bytes())[1][1] == STATE_INVALID
+    text, before = _run(chip, flash, workdir / "power-cut-2.log", "--timeout", "12s")
+    assert _slots_booted(text) == ["0x10000"], "the previous image must boot"
+    assert LAST_FAILED in text and INVALIDATED not in text
+    off, size = _otadata(before)
+    assert flash.read_bytes()[off:off + size] == before[off:off + size], "otadata written by the previous image"
+
+
+def test_scenario_crash_in_the_first_30_s_returns_to_the_previous_image(image, chip, workdir):
+    """A panic 10 s after start (the `fail-boot` image in `ota_1`): the first boot invalidated its entry, the
+    reset boots `ota_0` (the base image), and it stays there: one boot of the failing image, no loop."""
+    failing = os.environ.get("NOVA_L2_FAIL_BOOT_IMAGE")
+    if not failing or not Path(failing).is_file():
+        _missing("NOVA_L2_FAIL_BOOT_IMAGE not set (build.sh test esp32s3 --fail-boot 10)")
+    flash = _switched_unit(image, workdir, "crash", running_app=Path(failing))
+    text, _ = _run(chip, flash, workdir / "crash.log", "--timeout", "50s")
+    boots = _slots_booted(text)
+    assert boots[0] == "0x1f0000" and len(boots) == 2 and boots[1] == "0x10000", boots
+    assert text.count("fail-boot: this image panics on purpose") == 1  # the panic line itself is not flushed
+    assert LAST_FAILED in text
+    assert read_entries(flash.read_bytes())[1][1] == STATE_INVALID
+
+
+def test_scenario_no_previous_image_to_fall_back_to_is_not_invalidated(image, chip, workdir):
+    """The entry of the running slot is `Undefined` and the other sector selects the same slot (sequence 1 and 3
+    are both `ota_0`): nothing to roll back to, so nothing is written (as before the self-mark); the same when the
+    previous slot holds no image header."""
+    # Running from ota_0 under seq 3, the other sector seq 1 (also ota_0).
+    flash = copy_with_nvs(image, workdir, "no-fallback", b"\xFF" * nv.nvs_row()[1])
+    off, size = _otadata(flash.read_bytes())
+    nv.place(flash, off, _entry(1, STATE_VALID).ljust(SECTOR, b"\xFF") + _entry(3, STATE_UNDEFINED).ljust(SECTOR, b"\xFF"))
+    text, before = _run(chip, flash, workdir / "no-fallback.log", "--timeout", "40s")
+    assert INVALIDATED not in text and "otadata state Undefined, nothing to mark" in text
+    assert flash.read_bytes()[off:off + size] == before[off:off + size]
+    # The previous slot is empty: ota_1 has no image, the entry is not invalidated.
+    flash = _switched_unit(image, workdir, "empty-fallback")
+    nv.place(flash, OTA_0, b"\xFF" * 16)  # the previous image's header is gone
+    off, size = _otadata(flash.read_bytes())
+    text, before = _run(chip, flash, workdir / "empty-fallback.log", "--timeout", "15s")
+    assert _slots_booted(text) == ["0x1f0000"]
+    assert INVALIDATED not in text
+    assert flash.read_bytes()[off:off + size] == before[off:off + size]
+
+
+def test_scenario_new_entry_without_a_rollback_bootloader_is_rewritten_invalid(image, chip, workdir):
+    """An entry left `New` (an upstream `/update` built with rollback, under a bootloader that does not turn it
+    into `PendingVerify`): `0` cannot become `3` in place, so the image rewrites the entry as `Invalid` (one erase
+    and one write; only the state word differs), and the mark at 30 s is the in-place word write: one erase in all.
+    A power cut after the rewrite boots the previous image."""
+    flash = _switched_unit(image, workdir, "new-entry", entries=(_entry(1, STATE_VALID), _entry(2, STATE_NEW)))
+    off, size = _otadata(flash.read_bytes())
+    text, before = _run(chip, flash, workdir / "new-entry-15.log", "--timeout", "15s")
+    assert _slots_booted(text) == ["0x1f0000"] and REWRITTEN in text and INVALIDATED not in text
+    after = flash.read_bytes()
+    assert after[off + SECTOR:off + SECTOR + 32] == _entry(2, STATE_INVALID)
+    assert after[off + SECTOR + 32:off + 2 * SECTOR] == b"\xFF" * (SECTOR - 32)
+    assert after[off:off + SECTOR] == before[off:off + SECTOR], "the other sector was touched"
+    text2, _ = _run(chip, flash, workdir / "new-entry-cut.log", "--timeout", "12s")
+    assert _slots_booted(text2) == ["0x10000"] and LAST_FAILED in text2
+    flash = _switched_unit(image, workdir, "new-entry-45", entries=(_entry(1, STATE_VALID), _entry(2, STATE_NEW)))
+    text3, _ = _run(chip, flash, workdir / "new-entry-45.log", "--timeout", "45s")
+    assert re.search(r"otadata Invalid -> Valid, written in place, no erase", text3)
+    assert flash.read_bytes()[off + SECTOR:off + SECTOR + 32] == _entry(2, STATE_VALID)
+
+
+def test_scenario_normal_boot_writes_nothing_to_otadata(image, chip, workdir):
+    """Spec "Normal boot writes nothing to otadata": the entry of the running slot is already `Valid`, and the
+    image runs 45 s (past the mark): `otadata` and the whole flash outside `nvs` are byte-identical, no
+    invalidation, no mark."""
+    flash = _switched_unit(image, workdir, "normal", entries=(_entry(1, STATE_VALID), _entry(2, STATE_VALID)))
+    text, before = _run(chip, flash, workdir / "normal.log", "--timeout", "45s")
+    assert _slots_booted(text) == ["0x1f0000"]
+    assert INVALIDATED not in text and REWRITTEN not in text and MARKED_ANY not in text
+    nvs_off, nvs_size = nv.nvs_row()
+    assert not _changed_outside(before, flash.read_bytes(), [(nvs_off, nvs_off + nvs_size)])

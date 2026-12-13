@@ -38,12 +38,14 @@ build() {
     # test_hooks.py (task 5.2) also needs, on esp32s3 only: the `test` image built single-core (the layout of
     # chips older than v3.0, design D16) and the release image (every hook route must answer 404). They are
     # built first and set aside; the image under test is built last so `dist/` ends with it. test_auth.py (task 5.6)
-    # also needs the `test` image with the hook routes' installer-session gate forced on (`force-hook-gate`).
+    # also needs the `test` image with the hook routes' installer-session gate forced on (`force-hook-gate`);
+    # test_image_validity.py (m1-ota 3.0) the one that panics 10 s after start (`--fail-boot 10`).
     if [ "$chip" = esp32s3 ] && [ "$kind" = test ]; then
       (cd "$root/firmware/esp32" && ./build.sh test esp32s3 ${L2_NVS:+--nvs "$L2_NVS"} -- --features force-single-core \
         && cp dist/nova-test-esp32s3.merged.bin dist/nova-test-single-esp32s3.merged.bin \
         && ./build.sh test esp32s3 ${L2_NVS:+--nvs "$L2_NVS"} -- --features force-hook-gate \
         && cp dist/nova-test-esp32s3.merged.bin dist/nova-test-gated-esp32s3.merged.bin \
+        && ./build.sh test esp32s3 ${L2_NVS:+--nvs "$L2_NVS"} --fail-boot 10 \
         && ./build.sh release esp32s3)
     fi
     (cd "$root/firmware/esp32" && ./build.sh "$kind" "$chip" ${L2_NVS:+--nvs "$L2_NVS"} ${L2_BUILD_ARGS:+-- $L2_BUILD_ARGS})
@@ -104,7 +106,8 @@ smoke() {
               if [ "$chip" = esp32s3 ] && [ "$kind" = test ]; then
                 export NOVA_L2_SINGLE_IMAGE=$root/firmware/esp32/dist/nova-test-single-esp32s3.merged.bin \
                        NOVA_L2_RELEASE_IMAGE=$root/firmware/esp32/dist/nova-release-esp32s3.merged.bin \
-                       NOVA_L2_GATED_IMAGE=$root/firmware/esp32/dist/nova-test-gated-esp32s3.merged.bin
+                       NOVA_L2_GATED_IMAGE=$root/firmware/esp32/dist/nova-test-gated-esp32s3.merged.bin \
+                       NOVA_L2_FAIL_BOOT_IMAGE=$root/firmware/esp32/dist/nova-test-esp32s3-fail-boot.merged.bin
               fi
               if [ "$chip" = esp32s3 ]; then export NOVA_L2_STA_JOIN='net: station address 10\.0\.2\.[0-9]+'; fi
               if [ "$kind" = emu ]; then export NOVA_L2_NO_DOLLAR=1; fi ;;

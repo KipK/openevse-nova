@@ -62,7 +62,11 @@ pub async fn boot(flash: FLASH<'static>, device_id: [u8; 3]) -> Storage {
     let mut flash = FlashStorage::new(flash).multicore_auto_park();
     let mut scratch = Scratch::new();
     let mut records: Vec<(RecordKey, RecordBytes)> = Vec::new();
-    let map = match locate(&mut flash, scratch.sector()) {
+    let located = locate(&mut flash, scratch.sector());
+    // Before anything else runs (core 1, the radio): the self-mark of a freshly switched image
+    // (design D7 of m1-ota). The table is still in the scratch sector.
+    crate::validity::self_mark_at_boot(&mut flash, &scratch.sector()[..PARTITION_TABLE_LEN]);
+    let map = match located {
         Some(part) => open(flash, part, scratch.sector(), &mut records).await,
         None => None,
     };

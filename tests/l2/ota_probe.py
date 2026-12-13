@@ -12,7 +12,8 @@ firmware lines that answer the three questions, and the `otadata` entries before
   rollback  fail-boot image in ota_1, entry New, `--timeout` default 45 s: (c) after the panic, does it
             boot A again from ota_0?
 
-`--other blank` leaves the other `otadata` sector erased (a unit installed over USB); `--other valid` puts a
+`--state new|undefined|invalid|<word>` is the state of that entry (default `new`; self-mark scheme of m1-ota D7: the switch
+writes `undefined`, a booted image writes `invalid` over it in place and `valid` at 30 s, no erase). `--other blank` leaves the other `otadata` sector erased (a unit installed over USB); `--other valid` puts a
 Valid sequence-1 entry for `ota_0` there (a unit already switched once).
 
 Build the images first (firmware/esp32/build.sh, see firmware/esp32/README.md "OTA probe"):
@@ -65,6 +66,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("scenario", choices=["boot", "rollback"])
     ap.add_argument("--other", choices=["blank", "valid"], default="blank")
+    ap.add_argument("--state", default="new", help="new|undefined|invalid, or a word such as 0xFFFFFFF3 "
+                    "(a torn write of `invalid` over `undefined` leaves a superset of the bits of 3)")
     ap.add_argument("--chip", default="esp32s3")
     ap.add_argument("--dist", type=Path, default=DIST)
     ap.add_argument("--a", default="nova-test-{chip}-a", help="image A (ota_0), name without .bin")
@@ -83,7 +86,8 @@ def main() -> int:
 
     work = Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts")) / "ota-probe"
     work.mkdir(parents=True, exist_ok=True)
-    name = f"{args.scenario}-{args.other}"
+    state = {"new": 0, "undefined": 0xFFFFFFFF, "invalid": 3}.get(args.state) or int(args.state, 0)
+    name = f"{args.scenario}-{args.other}-{args.state}"
     flash = copy_with_nvs(a_merged, work, name, b"\xFF" * nv.nvs_row()[1])
     raw = flash.read_bytes()
     ota1_off, ota1_size = table_row(raw, 0x00, SUBTYPE_OTA_1)
@@ -93,9 +97,9 @@ def main() -> int:
     place(flash, ota1_off, image)
     # The switch writes into the sector that does not hold the active entry: sector 0 when neither is valid.
     if args.other == "valid":  # a unit that ran from ota_0 under a valid sequence-1 entry
-        sectors = entry(1, 2).ljust(SECTOR, b"\xFF") + entry(2, 0).ljust(SECTOR, b"\xFF")
+        sectors = entry(1, 2).ljust(SECTOR, b"\xFF") + entry(2, state).ljust(SECTOR, b"\xFF")
     else:
-        sectors = entry(2, 0).ljust(SECTOR, b"\xFF") + b"\xFF" * SECTOR
+        sectors = entry(2, state).ljust(SECTOR, b"\xFF") + b"\xFF" * SECTOR
     place(flash, otadata_off, sectors.ljust(otadata_size, b"\xFF"))
 
     print(f"A (ota_0): {a_merged.name}\nota_1 @ {ota1_off:#x}: {b_app.name} ({len(image)} B)")

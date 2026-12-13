@@ -119,7 +119,7 @@ proptest! {
             None => prop_assert!(want.is_none()),
             Some(w) => {
                 prop_assert_eq!(Some(u64::from(parse_entry(&w.bytes).unwrap().seq)), want);
-                prop_assert_eq!(parse_entry(&w.bytes).unwrap().state, ImageState::New);
+                prop_assert_eq!(parse_entry(&w.bytes).unwrap().state, ImageState::Undefined);
                 // The active sector is never the one written.
                 prop_assert_eq!(w.sector, active.map_or(0, |(s, _)| 1 - s));
                 let mut after = raw;
