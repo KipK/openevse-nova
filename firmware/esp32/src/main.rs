@@ -36,6 +36,7 @@ mod installer_path;
 mod logger;
 mod mdns;
 mod net;
+mod ota;
 mod rapi_link;
 mod reset_path;
 mod restart;
@@ -250,7 +251,10 @@ async fn main(spawner: Spawner) -> ! {
         }
     }
     heap::log("control-started");
-    spawner.spawn(config_task::config_task(map).expect("config task"));
+    // The firmware update's mailbox (change `m1-ota`, task 3.2): the upload route and the
+    // `config` task, both on core 0.
+    let ota_mailbox = ota::init();
+    spawner.spawn(config_task::config_task(map, ota_mailbox).expect("config task"));
     spawner.spawn(restart::restart_task().expect("restart task"));
     spawner.spawn(installer_path::installer_submit_task().expect("installer submit task"));
     let control_running = wait_for_rapi_uart().await;
@@ -314,7 +318,7 @@ async fn main(spawner: Spawner) -> ! {
                     spawner.spawn(sntp::sntp_task(sta_stack).expect("sntp task"));
                     spawner.spawn(mdns::mdns_task(sta_stack).expect("mdns task"));
                     spawner.spawn(ap_dhcp::ap_dhcp_task(ap_stack).expect("ap dhcp task"));
-                    let app = http::init(sta_stack);
+                    let app = http::init(sta_stack, ota_mailbox);
                     // The event stream's fan-out (task 5.8, design D6). Without a network nobody
                     // drains `EVENTS`, and core 1 drops what does not fit, as it always may.
                     spawner.spawn(events::events_task(app.hub()).expect("events task"));

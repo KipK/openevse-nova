@@ -18,6 +18,7 @@ use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use evse_core::charger::Event;
+use rapi::link::{Health, Observed, Snapshot as LinkSnapshot};
 
 /// The command reply slots and the factory-reset latch (both cores; its own critical sections).
 /// Named as in design D3; the slot count is the `const api::queue::SLOTS`, imported elsewhere as
@@ -57,6 +58,55 @@ pub static SNAPSHOT_TO_CONFIG: Signal<CS, ()> = Signal::new();
 /// The restart path asks core 1 for a publish now (design D5); core 1 clears it with `swap(false)`
 /// so a request raised during a publish is not lost.
 pub static PUBLISH_REQ: AtomicBool = AtomicBool::new(false);
+
+/// The final vehicle check of a foreign firmware switch asks core 1 for a `$GS` now (change
+/// `m1-ota`, design D5): core 1 clears it with `swap(false)`, calls
+/// `Charger::request_status_now` and then writes [`STATUS_READING`] on every turn for
+/// [`STATUS_WATCH_MS`], so the reply reaches core 0 without waiting for a publish.
+pub static STATUS_REQ: AtomicBool = AtomicBool::new(false);
+
+/// How long core 1 writes [`STATUS_READING`] on every turn after a [`STATUS_REQ`]: the 1000 ms
+/// the check waits, plus margin.
+pub const STATUS_WATCH_MS: u64 = 1500;
+
+/// The link's latest controller state reading, 1 -> 0 (`m1-ota` D5): written with every publish
+/// and, after a [`STATUS_REQ`], on every turn. Read by the foreign-image checks.
+pub static STATUS_READING: Mutex<CS, Cell<Option<StatusReading>>> = Mutex::new(Cell::new(None));
+
+/// What the foreign-image rule reads of the link (`api::firmware_update::vehicle_check`): the
+/// `$GS`/`$AT` state and vflags with their receive times, the send time of the `$GS` last
+/// answered, the link's health, and the staleness bound of a status reading.
+#[derive(Clone, Copy, Debug)]
+pub struct StatusReading {
+    pub state: Option<Observed<u8>>,
+    pub vflags: Option<Observed<u16>>,
+    pub status_sent_at_ms: Option<u64>,
+    pub health: Health,
+    pub max_age_ms: u64,
+}
+
+impl StatusReading {
+    /// The fields the rule reads, in the link's own snapshot type (every other field empty).
+    pub fn link_snapshot(&self) -> LinkSnapshot {
+        LinkSnapshot {
+            state: self.state,
+            vflags: self.vflags,
+            status_sent_at_ms: self.status_sent_at_ms,
+            ..LinkSnapshot::default()
+        }
+    }
+}
+
+/// The latest [`STATUS_READING`], or one that every check refuses (link down, no reading).
+pub fn status_reading() -> StatusReading {
+    STATUS_READING.lock(|r| r.get()).unwrap_or(StatusReading {
+        state: None,
+        vflags: None,
+        status_sent_at_ms: None,
+        health: Health::Down,
+        max_age_ms: 0,
+    })
+}
 
 /// `read_at_ms` (low 32 bits) of the last snapshot the `config` task took, set even when the
 /// manager ignores it (core 0 only; the restart wait, design D5).

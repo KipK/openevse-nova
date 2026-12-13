@@ -10,7 +10,7 @@
 //! 429, `Retry-After`.
 //!
 //! Memory (design D14): a task's static part is its two socket buffers (1 KB each way). The request
-//! buffer (2048 B: request line, headers and body, design D12) and the reply buffer (the 1536 B
+//! buffer (2048 B: request line, headers and body, design D12) and the reply buffer (the 1600 B
 //! state document) come from the heap while a connection or a request needs them, so nine idle
 //! tasks cost 9 x 4.3 KB of DRAM and nine busy ones add at most 9 x 3.6 KB of heap for as long as
 //! their requests last. Without memory, or when a buffer would leave less than 32 KB of free heap
@@ -44,6 +44,11 @@
 //! handed to `events.rs` (task 5.8, design D6), which runs the session in this connection task.
 //! Test images (`test-hooks`, task 5.2) also answer `/debug/...` from `hooks.rs`, behind the same
 //! guard.
+//!
+//! Firmware upload (change `m1-ota`, task 3.1): `POST /api/v1/installer/firmware` is taken
+//! before `read_body` (its body is an image, not a 1 KB JSON document) and served by `upload.rs`
+//! in a heap future of its own; without memory for that future it is answered 503 `busy` after
+//! the Host and Origin check, like any refusal.
 //!
 //! Held tokens (design D12, task 5.7): a 202 of restart or factory reset comes with a
 //! `reset_path::Held` that owns the `Restart` token or the `EraseOrder`. It is kept until the
@@ -84,7 +89,9 @@ use crate::net::{AP_ADDRESS, AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
 use crate::reset_path::{self, Held};
 use crate::shared::SNAPSHOT;
 use crate::{assets, auth, command_path, events, installer_path};
-use crate::{sntp, storage, wifi};
+use crate::{ota, sntp, storage, wifi};
+
+mod upload;
 
 /// Request line, headers and the first bytes of the body (design D12).
 pub(crate) const HTTP_BUFFER: usize = 2048;
@@ -157,6 +164,8 @@ pub struct Shared {
     /// The event stream's sessions (task 5.8, `events.rs`): core 0 only, which is why `Shared` is
     /// not `Sync` and is only ever reached from tasks of the core-0 executor.
     hub: &'static Hub,
+    /// The firmware update's mailbox to the `config` task (`ota.rs`), core 0 only as the hub.
+    ota: &'static ota::Mailbox,
 }
 
 impl Shared {
@@ -188,7 +197,7 @@ pub struct Api {
 pub type App = Router<ServicePathRouter<Api>>;
 
 /// Build the shared state once, before the tasks start. Call after the configuration is installed.
-pub fn init(sta: Stack<'static>) -> &'static Shared {
+pub fn init(sta: Stack<'static>, ota: &'static ota::Mailbox) -> &'static Shared {
     let names: &'static HostNames = NAMES.init(HostNames::load());
     let extra: &'static Vec<&'static str, { config::EXTRA_HOST_NAMES_MAX }> =
         EXTRA_NAMES.init(names.extra.iter().map(String::as_str).collect());
@@ -202,6 +211,7 @@ pub fn init(sta: Stack<'static>) -> &'static Shared {
         mac,
         sta,
         hub: events::init(),
+        ota,
     })
 }
 
@@ -326,6 +336,8 @@ struct Wanted<'a> {
     origin: Header<'a>,
     content_type: Header<'a>,
     authorization: Header<'a>,
+    /// `Nova-Installer-Pin`, the firmware upload's step-up PIN (`m1-ota` D2).
+    installer_pin: Header<'a>,
     content_length: Header<'a>,
     transfer_encoding: bool,
 }
@@ -343,6 +355,8 @@ impl<'a> Wanted<'a> {
                 wanted.content_type.see(value);
             } else if name == "authorization" {
                 wanted.authorization.see(value);
+            } else if name == "nova-installer-pin" {
+                wanted.installer_pin.see(value);
             } else if name == "content-length" {
                 wanted.content_length.see(value);
             } else if name == "transfer-encoding" {
@@ -401,12 +415,25 @@ impl PathRouterService for Api {
         _path_parameters: (),
         _path: Path<'_>,
         request: Request<'_, R>,
-        mut response_writer: W,
+        response_writer: W,
     ) -> Result<ResponseSent, W::Error> {
         let Request {
             parts,
-            mut body_connection,
+            body_connection,
         } = request;
+        // The firmware upload (module doc), before any buffer of this handler is taken.
+        let upload = parts.path().encoded().as_bytes() == api::firmware_update::PATH;
+        let (mut body_connection, mut response_writer) = if upload {
+            let args = (*self, parts, body_connection, response_writer);
+            match try_box_with(args, |(api, parts, body, writer)| {
+                upload::serve(api, parts, body, writer)
+            }) {
+                Ok(serve) => return Box::into_pin(serve).await,
+                Err((_, _, body, writer)) => (body, writer),
+            }
+        } else {
+            (body_connection, response_writer)
+        };
         // The reply buffer is taken from the heap per request; without memory the small one still
         // holds every error envelope (`Busy` for a state document that does not fit).
         let mut small = [0u8; ERROR_BUF];
@@ -426,7 +453,9 @@ impl PathRouterService for Api {
         let wanted = Wanted::of(parts.headers());
         let host = wanted.host.get(None);
         let origin = wanted.origin.get(Some(NULL_ORIGIN));
-        let body = if wanted.framing_is_bad() {
+        let body = if upload {
+            Err(ApiError::Busy)
+        } else if wanted.framing_is_bad() {
             Err(ApiError::InvalidBody)
         } else {
             read_body(&mut body_connection).await
@@ -748,8 +777,8 @@ pub(crate) fn state_context() -> Result<StateContext, ApiError> {
         pin_status,
         commissioned,
         warnings,
-        // Task 3.1 feeds the upload progress here.
-        firmware_update: None,
+        firmware_update: ota::progress(),
+        last_update_failed: ota::last_update_failed(),
     })
 }
 

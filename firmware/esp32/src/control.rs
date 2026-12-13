@@ -27,7 +27,8 @@ use static_cell::StaticCell;
 use crate::rapi_link::{RxPipe, write_frame};
 use crate::shared::{
     APPLIER, CMD, CORE1_ALIVE, CORE1_WAKE, DOORBELL, EVENTS, PUBLISH_REQ, REPLY_WAKE, SLOTS,
-    SNAPSHOT, SNAPSHOT_TO_CONFIG, SUBMIT_WAKE, WALL_CLOCK,
+    SNAPSHOT, SNAPSHOT_TO_CONFIG, STATUS_READING, STATUS_REQ, STATUS_WATCH_MS, SUBMIT_WAKE,
+    StatusReading, WALL_CLOCK,
 };
 
 static CHARGER: StaticCell<Charger> = StaticCell::new();
@@ -78,6 +79,9 @@ struct Turn {
     next_publish_ms: u64,
     /// The time the last `handle_tick` was given.
     ticked_ms: u64,
+    /// Until when every turn writes `STATUS_READING` (a foreign switch's final check, `m1-ota`
+    /// D5).
+    status_watch_until_ms: u64,
     #[cfg(feature = "test-hooks")]
     last_tx_ms: Option<u64>,
 }
@@ -203,7 +207,34 @@ impl Turn {
         }
     }
 
+    /// Step 2b (`m1-ota` D5): a `$GS` now when core 0 asks for one, its frame sent at once.
+    async fn status_request(&mut self) {
+        if STATUS_REQ.swap(false, Ordering::AcqRel) {
+            let now = now_ms();
+            self.charger.request_status_now(now);
+            self.status_watch_until_ms = now.saturating_add(STATUS_WATCH_MS);
+            self.transmit().await;
+        }
+    }
+
+    /// The link's state reading for core 0's foreign-image checks.
+    fn note_status(&self) {
+        let link = self.charger.link();
+        let snapshot = link.snapshot();
+        let max_age_ms = u64::from(link.config().polls.status_ms)
+            .saturating_mul(u64::from(evse_core::charger::READING_POLL_PERIODS));
+        let reading = StatusReading {
+            state: snapshot.state,
+            vflags: snapshot.vflags,
+            status_sent_at_ms: snapshot.status_sent_at_ms,
+            health: link.health(),
+            max_age_ms,
+        };
+        STATUS_READING.lock(|r| r.set(Some(reading)));
+    }
+
     fn publish(&mut self, now: u64) {
+        self.note_status();
         let snapshot = Snapshot::read(self.charger, now);
         SNAPSHOT.lock(|s| s.set(Some(snapshot)));
         SNAPSHOT_TO_CONFIG.signal(());
@@ -262,6 +293,7 @@ pub async fn control_task(
         tx,
         next_publish_ms: 0,
         ticked_ms: 0,
+        status_watch_until_ms: 0,
         #[cfg(feature = "test-hooks")]
         last_tx_ms: None,
     };
@@ -281,6 +313,10 @@ pub async fn control_task(
         }
         turn.feed(rx_buf.get(..rx_len).unwrap_or(&[])).await;
         rx_len = 0;
+        turn.status_request().await;
+        if now_ms() <= turn.status_watch_until_ms {
+            turn.note_status();
+        }
         // 3-5.
         turn.commands().await;
         turn.doorbell().await;

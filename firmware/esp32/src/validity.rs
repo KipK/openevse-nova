@@ -37,6 +37,15 @@
 //!   4 KiB `otadata` sector**);
 //! - `Valid`, or `Undefined` with no previous image: nothing.
 //!
+//! **Published OTA state** (change `m1-ota`, design D4, task 3.2): the first sample, whatever the
+//! gate's verdict, makes one read-only scan (the table, the two entries, the running slot, the
+//! flash capacity) and publishes it ([`crate::ota::publish`]): the upload route reads only that.
+//! When the running image is already confirmed (`Standing::confirmed`, design D7 "Gates": `Valid`,
+//! `Undefined` with no previous image, no live entry) it also calls
+//! `ConfigManager::image_confirmed` and wakes the `config` task; otherwise the mark does, and
+//! flips the published `confirmed`. Until then the manager writes only rollback-safe records
+//! (`config::formats`).
+//!
 //! At most one mark per boot. Each is a normal flash operation of design D7 (spacing, one core-1
 //! turn, core 1 parked inside the critical section), so a user write that arrives meanwhile waits
 //! for at most the three operations (about 0.6 s worst case).
@@ -69,12 +78,13 @@ use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
 use esp_storage::FlashStorage;
 use log::{info, warn};
 use nvs_map::{
-    ImageState, OTA_ENTRY_LEN, OtaLayoutError, OtaScan, OutsideFlash, OutsideFlashError,
-    PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET, active_entry, confirmed, parse_entry,
+    ImageState, OTA_ENTRY_LEN, OtaBoot, OtaLayoutError, OtaScan, OutsideFlash, OutsideFlashError,
+    PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET, active_entry, boot_state, confirmed, parse_entry,
 };
 
-use crate::config_task::with_config;
+use crate::config_task::{CONFIG_WAKE, with_config};
 use crate::flash::{FlashError, ParkedFlash};
+use crate::ota::{self, Published};
 use crate::storage::Records;
 
 /// Set by every HTTP task just before its first `accept` (a TCP socket listens from that call).
@@ -84,11 +94,12 @@ pub static HTTP_LISTENING: AtomicBool = AtomicBool::new(false);
 /// restart waits (module doc). Written only by [`Rewrite`].
 pub static OTADATA_REWRITE: AtomicBool = AtomicBool::new(false);
 
-/// Holds [`OTADATA_REWRITE`] for its lifetime, so every exit of the mark releases the restart.
-struct Rewrite;
+/// Holds [`OTADATA_REWRITE`] for its lifetime, so every exit of the mark (or of a firmware
+/// switch, `crate::ota`) releases the restart.
+pub(crate) struct Rewrite;
 
 impl Rewrite {
-    fn begin() -> Self {
+    pub(crate) fn begin() -> Self {
         OTADATA_REWRITE.store(true, Ordering::Release);
         Rewrite
     }
@@ -132,6 +143,8 @@ enum Outcome {
 pub struct Marker {
     gate: Option<ImageValidity>,
     next_sample: Instant,
+    /// The OTA state was scanned (once, at the first sample).
+    scanned: bool,
 }
 
 impl Marker {
@@ -139,6 +152,7 @@ impl Marker {
         Marker {
             gate: Some(ImageValidity::new()),
             next_sample: Instant::MIN,
+            scanned: false,
         }
     }
 
@@ -147,8 +161,15 @@ impl Marker {
         self.gate.is_some().then_some(self.next_sample)
     }
 
-    /// Sample once if a second has passed; mark or deny when the gate says so.
+    /// Sample once if a second has passed; mark or deny when the gate says so. The first call
+    /// publishes the OTA state (module doc).
     pub async fn poll(&mut self, map: &mut Option<Records>) {
+        if !self.scanned {
+            self.scanned = true;
+            if let Some(map) = map.as_mut() {
+                publish_ota_state(map).await;
+            }
+        }
         let now = Instant::now();
         let Some(gate) = self.gate.as_mut().filter(|_| now >= self.next_sample) else {
             return;
@@ -186,13 +207,111 @@ impl Marker {
                     // length of the call, not in the `config` task's future (design D14: that
                     // is static memory, with little margin over the stack floor).
                     match crate::http::try_box_with(map.outside(), mark) {
-                        Ok(call) => report(Box::into_pin(call).await),
+                        Ok(call) => {
+                            let outcome = Box::into_pin(call).await;
+                            let marked = matches!(outcome, Outcome::Marked { .. });
+                            report(outcome);
+                            if marked {
+                                ota::mark_confirmed();
+                                image_confirmed();
+                            }
+                        }
                         Err(_) => warn!("image: no memory for the mark, not marked valid"),
                     }
                 }
             }
         }
     }
+}
+
+/// The running image is confirmed: records of new formats may be written (`config::formats`),
+/// at once (a config turn).
+fn image_confirmed() {
+    with_config(|c| c.image_confirmed());
+    CONFIG_WAKE.signal(());
+}
+
+/// The scan of the module doc, published on the heap for good. One attempt: without it every
+/// upload is refused 409 `ota_unavailable`.
+async fn publish_ota_state(map: &mut Records) {
+    let scanned = match crate::http::try_box_with(map.outside(), scan) {
+        Ok(call) => Box::into_pin(call).await,
+        Err(_) => {
+            warn!("ota: no memory to read the OTA state, updates unavailable");
+            return;
+        }
+    };
+    let published = match scanned {
+        Ok(published) => published,
+        Err(outcome) => {
+            warn!("ota: the OTA state could not be read, updates unavailable");
+            report(outcome);
+            return;
+        }
+    };
+    let confirmed = published.state().confirmed;
+    match crate::http::try_box_with(published, |p| p) {
+        Ok(published) => ota::publish(Box::leak(published)),
+        Err(_) => warn!("ota: no memory to publish the OTA state, updates unavailable"),
+    }
+    if confirmed {
+        image_confirmed();
+    }
+}
+
+/// The read-only scan behind the published OTA state (design D4 of `m1-ota`).
+async fn scan(mut flash: Flash<'_>) -> Result<Published, Outcome> {
+    let mut raw = [0u8; ENTRY];
+    let mut table = OtaScan::new();
+    for i in 0..(PARTITION_TABLE_LEN / ENTRY) as u32 {
+        let at = PARTITION_TABLE_OFFSET + i * ENTRY as u32;
+        read(&mut flash, at, &mut raw, "table read").await?;
+        if !table.add(&raw) {
+            break;
+        }
+    }
+    let capacity = u32::try_from(flash.capacity()).unwrap_or(u32::MAX);
+    let layout = match table.layout() {
+        Ok(layout) => layout,
+        Err(e) => {
+            info!("ota: not an OTA layout ({e:?}): updates unavailable");
+            return Ok(Published::new(None, None, capacity, false, false));
+        }
+    };
+    let mut entries = [[0u8; ENTRY]; 2];
+    for (sector, entry) in entries.iter_mut().enumerate() {
+        read(
+            &mut flash,
+            layout.entry_offset(sector),
+            entry,
+            "otadata read",
+        )
+        .await?;
+    }
+    let running = layout.slot_index_at(booted_offset());
+    let standing = running.map(|r| layout.standing(&entries, r));
+    let confirmed = standing.as_ref().is_some_and(|s| s.confirmed());
+    let failed = standing.as_ref().is_some_and(|s| s.last_update_failed);
+    let published = Published::new(Some(layout), running, capacity, confirmed, failed);
+    let target = published.state().target;
+    info!(
+        "ota: {} OTA slots, running ota_{:?}, target {:?}, otadata {}, image {}, flash {} B",
+        layout.slot_count(),
+        running,
+        target.map(|t| (t.offset, t.size)),
+        if boot_state(&entries) == OtaBoot::Blank {
+            "blank"
+        } else {
+            "written"
+        },
+        if confirmed {
+            "confirmed"
+        } else {
+            "not confirmed until the mark"
+        },
+        capacity
+    );
+    Ok(published)
 }
 
 fn report(outcome: Outcome) {

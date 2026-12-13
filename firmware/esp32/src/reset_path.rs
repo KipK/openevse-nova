@@ -69,6 +69,12 @@ impl Held {
         Held(None)
     }
 
+    /// The answer of a firmware switch (`m1-ota` D2, architecture re-pass A5): the `Restart` that
+    /// `api::firmware_update::Switching::switched` alone mints, requested when this is dropped.
+    pub fn restart(restart: Restart) -> Held {
+        Held(Some(Token::Restart(restart)))
+    }
+
     /// A restart or erase waits on this answer.
     pub fn is_token(&self) -> bool {
         self.0.is_some()

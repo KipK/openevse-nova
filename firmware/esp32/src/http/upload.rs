@@ -1,0 +1,300 @@
+//! `POST /api/v1/installer/firmware` (change `m1-ota`, task 3.1, design D2, D4, D5): the HTTP
+//! side of a firmware update. `http.rs` branches here before `read_body`, in a future of its own
+//! on the heap (`try_box_with`), so the connection tasks' static futures do not grow and no other
+//! route pays for the parser.
+//!
+//! The order (design D2): `api::firmware_update::admit` on the headers alone (the update latch and
+//! a hub `Upload` slot are taken there), the step-up PIN hashed in steps outside the lock with a
+//! yield between them (as the login, `auth.rs`), the work block, then the body streamed through
+//! the image parser into 4 KiB sectors, each handed to the `config` task with the block and
+//! awaited back (`ota::Mailbox`), then the switch in the `config` task and the 202.
+//!
+//! Bounds: the body reader's deadline is replaced by 300 s for the whole upload, and each read has
+//! its own 10 s; either ends the update with 400 `invalid_body` and nothing switched. Every answer
+//! closes the connection: a refusal before the body is read is written once picoserve has drained
+//! it until the 5 s request deadline, one during the body at once (the client may see a reset).
+//!
+//! Exit paths: the `Upload` (latch and hub slot), the progress and the work block are values of
+//! this future, dropped on every return; once the switch request has gone, the `config` task owns
+//! the `Upload` and the outcome. The 202's restart token (`reset_path::Held`) is dropped once the
+//! answer is written, or after 2000 ms of writing, or when the write fails.
+
+use embassy_futures::select::{Either, select};
+use embassy_futures::yield_now;
+use embassy_time::{Duration, Instant, Timer, with_timeout};
+use heapless::String;
+use log::{info, warn};
+use picoserve::ResponseSent;
+use picoserve::io::Read;
+use picoserve::request::{RequestBodyConnection, RequestParts};
+use picoserve::response::{IntoResponse, Response, ResponseWriter, StatusCode};
+
+use api::error::ApiError;
+use api::firmware_update::{
+    self as fw, ACCEPTED_BUF, ContentLength, Heap, Unit, render_accepted, vehicle_check,
+};
+use api::installer_auth::PinCheckStep;
+use api::pin::STEP_ITERATIONS;
+use api::render::Reply;
+use nvs_map::{AppDescriptor, ChipTarget, ImageParser};
+
+use super::{Api, UNUSABLE, Wanted, error_reply};
+use crate::assets::{self, Payload};
+use crate::auth::with_auth;
+use crate::ota::{self, Block, ProgressShown};
+use crate::reset_path::Held;
+use crate::shared::{SLOTS, status_reading};
+
+/// The whole upload (design D2).
+const TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
+/// No body byte for this long ends the upload.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The 202 holds the restart token at most this long (design D2).
+const ACCEPTED_WRITE_MS: u64 = 2000;
+const SECTOR: usize = nvs_map::FLASH_SECTOR;
+
+#[cfg(feature = "esp32")]
+const CHIP_ID: u16 = nvs_map::CHIP_ESP32;
+#[cfg(feature = "esp32s3")]
+const CHIP_ID: u16 = nvs_map::CHIP_ESP32S3;
+
+fn now_ms() -> u64 {
+    Instant::now().as_millis()
+}
+
+/// The request, answered. See the module doc.
+pub(super) async fn serve<R: Read, W: ResponseWriter<Error = R::Error>>(
+    api: Api,
+    parts: RequestParts<'_>,
+    mut body: RequestBodyConnection<'_, R>,
+    response_writer: W,
+) -> Result<ResponseSent, W::Error> {
+    let mut buf = [0u8; ACCEPTED_BUF];
+    let (reply, held) = match receive(api, &parts, &mut body, &mut buf).await {
+        Ok(accepted) => accepted,
+        Err(e) => {
+            info!("ota: upload refused ({} {})", e.status(), e.code());
+            (error_reply(e, &mut buf), Held::none())
+        }
+    };
+    // Every answer of this route ends the connection (module doc); after a 202 the unit restarts.
+    api.conn.close_after_response();
+    // Drains a body that was not read (a refusal before the body) until the request deadline.
+    let connection = body.finalize().await?;
+    let len = reply.len.min(buf.len());
+    let write = Response::new(StatusCode::new(reply.status), Payload::Bytes(&buf[..len]))
+        .with_content_type("application/json")
+        .with_headers(assets::Headers::Api {
+            retry_after_s: reply.retry_after_s,
+            ui: false,
+        })
+        .write_to(connection, response_writer);
+    let mut write = core::pin::pin!(write);
+    let sent = match select(
+        write.as_mut(),
+        Timer::after(Duration::from_millis(ACCEPTED_WRITE_MS)),
+    )
+    .await
+    {
+        Either::First(sent) => sent,
+        Either::Second(()) => {
+            if held.is_token() {
+                warn!(
+                    "ota: the 202 is not written after {ACCEPTED_WRITE_MS} ms, restarting anyway"
+                );
+            }
+            drop(held);
+            return write.await;
+        }
+    };
+    // Written or failed: the restart is requested now. (A closing connection's write ends in an
+    // error after its flush, so the result does not tell a failed 202 from a sent one.)
+    drop(held);
+    sent
+}
+
+/// Admission, PIN, body and switch; the 202 rendered into `buf` with its restart token.
+async fn receive<R: Read>(
+    api: Api,
+    parts: &RequestParts<'_>,
+    body: &mut RequestBodyConnection<'_, R>,
+    buf: &mut [u8],
+) -> Result<(Reply, Held), ApiError> {
+    let wanted = Wanted::of(parts.headers());
+    let content_length = if wanted.framing_is_bad() {
+        ContentLength::Malformed
+    } else {
+        match wanted.content_length.get(None) {
+            None => ContentLength::Absent,
+            Some(v) => core::str::from_utf8(v)
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok())
+                .map_or(ContentLength::Malformed, ContentLength::Bytes),
+        }
+    };
+    let request = fw::Request {
+        method: parts.method().as_bytes(),
+        path: parts.path().encoded().as_bytes(),
+        query: parts.query().map_or(&b""[..], |q| q.0.as_bytes()),
+        host: wanted.host.get(None),
+        origin: wanted.origin.get(Some(super::NULL_ORIGIN)),
+        content_type: wanted.content_type.get(Some(UNUSABLE)),
+        authorization: wanted.authorization.get(Some(UNUSABLE)),
+        installer_pin: wanted.installer_pin.get(Some(UNUSABLE)),
+        content_length,
+    };
+    let mailbox = api.shared.ota;
+    let unit = Unit {
+        ota: ota::published().map(|p| p.state()),
+        storage_read_only: crate::storage::read_only(),
+        interface: api.interface(),
+        heap: Heap {
+            free_bytes: u32::try_from(crate::heap::free()).unwrap_or(u32::MAX),
+            work_block_bytes: ota::WORK_BLOCK_BYTES as u32,
+            reserve_bytes: ota::HEAP_RESERVE_BYTES as u32,
+        },
+        slots: &SLOTS,
+        hub: api.shared.hub,
+        latch: mailbox.latch(),
+    };
+    let (check, held) =
+        api.with_policy(|policy| with_auth(|a| fw::admit(policy, &request, &unit, a, now_ms())))??;
+
+    // The step-up PIN (design D2): settle, then one step of hashing with no lock held, then yield.
+    let mut check = check;
+    let proof = loop {
+        match with_auth(|a| a.settle_pin_check(check, now_ms()))?? {
+            PinCheckStep::Pending(mut pending) => {
+                pending.hash(STEP_ITERATIONS);
+                check = pending;
+            }
+            PinCheckStep::Matched(proof) => break proof,
+        }
+        yield_now().await;
+    };
+    let upload = held.matched(proof);
+    let total = upload.total_bytes();
+    let target = upload.target();
+    let block = Block::take().ok_or(ApiError::Busy)?;
+    let number = mailbox.next_upload();
+    info!(
+        "ota: upload {number} admitted: {total} B for the slot at {:#x}",
+        target.offset
+    );
+    let progress = ProgressShown::new(total);
+
+    let revision = esp_hal::efuse::chip_revision();
+    let mut parser = ImageParser::new(
+        ChipTarget {
+            chip_id: CHIP_ID,
+            revision_full: u16::from(revision.major) * 100 + u16::from(revision.minor),
+        },
+        total,
+    );
+    let mut reader = body.body().reader().with_different_timeout(TOTAL_TIMEOUT);
+    let mut block = Some(block);
+    let mut descriptor: Option<AppDescriptor> = None;
+    let mut received = 0u32;
+    let mut filled = 0usize;
+    let mut offset = target.offset;
+    while received < total {
+        let Some(b) = block.as_mut() else {
+            return Err(ApiError::StorageError);
+        };
+        let left = usize::try_from(total - received).unwrap_or(usize::MAX);
+        let end = SECTOR.min(filled.saturating_add(left));
+        let Some(room) = b.sector_mut().get_mut(filled..end) else {
+            return Err(ApiError::StorageError);
+        };
+        let n = match with_timeout(IDLE_TIMEOUT, reader.read(room)).await {
+            Ok(Ok(n)) if n > 0 => n,
+            // The peer closed, stalled 10 s, or the 300 s ran out: nothing is switched.
+            Ok(Ok(_)) | Ok(Err(_)) | Err(_) => {
+                info!("ota: upload {number}: the body stopped at {received} of {total} B");
+                return Err(ApiError::InvalidBody);
+            }
+        };
+        let fresh = room.get(..n).unwrap_or(&[]);
+        parser
+            .feed(fresh)
+            .map_err(|r| ApiError::InvalidImage { reason: r.as_str() })?;
+        filled += n;
+        received = received.saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
+        progress.received(received);
+        if descriptor.is_none()
+            && let Some(d) = parser.descriptor()
+        {
+            identify(d, &upload)?;
+            descriptor = Some(*d);
+        }
+        if filled == SECTOR || received >= total {
+            if received >= total {
+                // The image's verdict before its last sector is written.
+                parser
+                    .finish()
+                    .map_err(|r| ApiError::InvalidImage { reason: r.as_str() })?;
+            }
+            if descriptor.is_none() {
+                return Err(ApiError::InvalidImage {
+                    reason: nvs_map::ImageRefusal::NoAppDescriptor.as_str(),
+                });
+            }
+            let Some(full) = block.take() else {
+                return Err(ApiError::StorageError);
+            };
+            let len = filled as u32;
+            let (back, result) = mailbox.sector(number, total, offset, len, full).await;
+            block = back;
+            result?;
+            offset = offset.saturating_add(len);
+            filled = 0;
+        }
+    }
+    // The work block goes back to the heap before the switch.
+    drop(block);
+    let Some(descriptor) = descriptor else {
+        return Err(ApiError::StorageError);
+    };
+    let foreign = !descriptor.is_nova();
+    let held = mailbox.switch(number, upload, foreign).await?;
+    drop(progress);
+    let project = printable(descriptor.project());
+    let version = printable(descriptor.version());
+    info!("ota: upload {number} switched to {project} {version}");
+    let reply = render_accepted(&project, &version, foreign, buf).map_err(|_| ApiError::Busy)?;
+    Ok((reply, held))
+}
+
+/// The first check of a foreign image, once its descriptor is read (design D5): it needs the
+/// confirmation, and no vehicle on the latest reading. Both come before any erase: the first
+/// sector goes to the flash only after byte 4096, and the descriptor ends at byte 112.
+fn identify(descriptor: &AppDescriptor, upload: &fw::Upload<'_>) -> Result<(), ApiError> {
+    if descriptor.is_nova() {
+        return Ok(());
+    }
+    if !upload.foreign_confirmed() {
+        return Err(ApiError::ConfirmationRequired);
+    }
+    let reading = status_reading();
+    vehicle_check(
+        &reading.link_snapshot(),
+        reading.health,
+        now_ms(),
+        reading.max_age_ms,
+    )
+}
+
+/// A descriptor string for the 202: printable ASCII kept, every other byte `?` (design D2).
+fn printable(field: &[u8]) -> String<32> {
+    let mut out = String::new();
+    for &b in field.iter().take(32) {
+        let c = if (0x20..0x7F).contains(&b) {
+            char::from(b)
+        } else {
+            '?'
+        };
+        // Cannot fail: at most 32 one-byte characters.
+        let _ = out.push(c);
+    }
+    out
+}

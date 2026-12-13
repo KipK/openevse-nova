@@ -18,8 +18,16 @@
 //!    password PUT waiters ([`SYSTEM_RESULT`], [`AP_PASSWORD_RESULT`]); no `.await` sits between
 //!    a `done` and its delivery;
 //! 4. once `reset_complete()`: a restart request, once ([`crate::restart`]);
-//! 5. the image-validity sample, about once a second: after 30 s of healthy running the one
+//! 5. the firmware update in progress (change `m1-ota`, [`crate::ota`]): one flash call, then
+//!    back to step 1, so the latest snapshot is observed and every configuration `Op` due runs
+//!    before its next call (design D6), until it waits for the upload, the final vehicle check or
+//!    its restart deadline;
+//! 6. the image-validity sample, about once a second: after 30 s of healthy running the one
 //!    `otadata` mark ([`crate::validity`], design D9), made here because this task owns the flash.
+//!
+//! The task wakes on a new snapshot, `CONFIG_WAKE`, the earliest deadline (the manager's, the
+//! sample's, the update's: a sector call, the final check, the restart 3000 ms after a switch) or
+//! a request of the upload ([`crate::ota::Mailbox`]).
 //!
 //! Cancellation: the task never ends; an operation in flight runs to completion (the map's
 //! rule). Reboot: everything here is rebuilt from the stored records (`storage::boot`).
@@ -29,18 +37,19 @@
 //! manager retries as it would after any failure.
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use api::error::ApiError;
 use api::installer::{ap_password_result, system_result};
 use api::installer_auth::InstallerAuth;
 use config::{Completion, ConfigManager, Step};
-use embassy_futures::select::{Either3, select3};
+use embassy_futures::select::{Either4, select4};
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use log::info;
 
+use crate::ota::{Mailbox, Next, Updater};
 use crate::shared::{
     APPLIER, CONFIG_OBSERVED_AT, SLOTS, SNAPSHOT, SNAPSHOT_TO_CONFIG, SUBMIT_WAKE,
 };
@@ -73,6 +82,14 @@ pub static CONFIG_WAKE: Signal<CS, ()> = Signal::new();
 /// A configuration `Op` (a whole map store or erase, garbage collection included) is in
 /// flight: the restart wait does not cut it (design D5).
 pub static OP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Configuration `Op`s run since boot (wraps): the final check of a foreign switch starts again
+/// when one ran after its request (`m1-ota`, safety re-pass of 2.8).
+static OPS_RUN: AtomicU32 = AtomicU32::new(0);
+
+pub fn ops_run() -> u32 {
+    OPS_RUN.load(Ordering::Acquire)
+}
 
 fn now_ms() -> u64 {
     Instant::now().as_millis()
@@ -141,6 +158,7 @@ async fn write_due(map: &mut Option<Records>) {
         let completion = match step {
             Step::Report(c) => Some(c),
             Step::Run(op) => {
+                OPS_RUN.fetch_add(1, Ordering::AcqRel);
                 OP_IN_FLIGHT.store(true, Ordering::Release);
                 #[cfg(feature = "test-hooks")]
                 crate::hooks::note_store(op.key(), None);
@@ -160,7 +178,7 @@ async fn write_due(map: &mut Option<Records>) {
 
 /// `config` (core 0): see the module doc. `map` is `None` without a usable `nvs` partition.
 #[embassy_executor::task]
-pub async fn config_task(mut map: Option<Records>) -> ! {
+pub async fn config_task(mut map: Option<Records>, mailbox: &'static Mailbox) -> ! {
     info!(
         "config: task running, storage {}",
         match &map {
@@ -170,6 +188,7 @@ pub async fn config_task(mut map: Option<Records>) -> ! {
         }
     );
     let mut restart_requested = false;
+    let mut updater = Updater::new(mailbox);
     // On the heap, not in this future (static memory, design D14); without memory: never marked.
     let mut image = crate::http::try_box_with((), |()| crate::validity::Marker::new()).ok();
     // A snapshot published since the last observation: the wait below took its wake, or it
@@ -192,10 +211,25 @@ pub async fn config_task(mut map: Option<Records>) -> ! {
             info!("config: factory reset complete, restart requested");
             crate::restart::request();
         }
+        // Step 5: one flash call of the update, then back to the top, so the latest snapshot is
+        // observed and every configuration `Op` due runs before its next call (design D6; an Off
+        // made during a call is stored before the next one).
+        let update_wake = match updater.next(now_ms()) {
+            Next::Call => {
+                updater.call(&mut map).await;
+                fresh = false;
+                continue;
+            }
+            Next::Idle(wake) => wake,
+        };
         if let Some(image) = image.as_mut() {
             image.poll(&mut map).await;
         }
         // The snapshot wake (every publish, ≤ 500 ms) bounds this wait even without a deadline.
+        let deadline = match (deadline, update_wake) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let deadline = deadline.map_or(Instant::MAX, Instant::from_millis);
         // A hung core 1 publishes nothing, so the validity sample brings its own wake.
         let deadline = image
@@ -205,15 +239,17 @@ pub async fn config_task(mut map: Option<Records>) -> ! {
         // Test images: also wake for the flash-churn hook (task 5.2).
         #[cfg(feature = "test-hooks")]
         let deadline = crate::hooks::churn_deadline().map_or(deadline, |c| c.min(deadline));
-        fresh = matches!(
-            select3(
-                SNAPSHOT_TO_CONFIG.wait(),
-                CONFIG_WAKE.wait(),
-                Timer::at(deadline),
-            )
-            .await,
-            Either3::First(())
-        );
+        let woken = select4(
+            SNAPSHOT_TO_CONFIG.wait(),
+            CONFIG_WAKE.wait(),
+            Timer::at(deadline),
+            updater.mailbox().request(),
+        )
+        .await;
+        fresh = matches!(woken, Either4::First(()));
+        if let Either4::Fourth(request) = woken {
+            updater.take(request, &mut map).await;
+        }
         #[cfg(feature = "test-hooks")]
         crate::hooks::churn_if_due(&mut map).await;
     }
