@@ -495,6 +495,8 @@ impl Link {
     fn observe_status(&mut self, status: typed::Status, sent_at_ms: u64) {
         let now = self.now_ms;
         self.snapshot.status_sent_at_ms = Some(sent_at_ms);
+        // One frame in flight at a time: the `$GS` answered is the last one sent.
+        self.snapshot.status_reply_to = Some(self.status_sends);
         self.observe_state(status.state);
         self.observe_vflags(status.vflags);
         self.boot.lock_release_unanswered = false;

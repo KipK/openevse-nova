@@ -26,6 +26,11 @@ pub struct Snapshot {
     /// The final check of a foreign switch (`m1-ota` D5) needs a reply to a `$GS` sent at or
     /// after its request: one received after the request may have been sent before it.
     pub status_sent_at_ms: Option<u64>,
+    /// The number ([`super::Link::status_sends`]) of the `$GS` whose reply was observed last:
+    /// the final check counts a reply only when this is above the count read at its request, so
+    /// a `$GS` sent in the same millisecond before the request never counts (safety review of
+    /// the `m1-ota` glue, item 3).
+    pub status_reply_to: Option<u64>,
     pub elapsed_s: Option<Observed<u32>>,
     /// Current capacity in force, from `$AT`, `$GC`, `$GE` or the `$SC` reply.
     pub capacity_a: Option<Observed<u8>>,

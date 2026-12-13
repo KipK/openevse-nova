@@ -208,6 +208,8 @@ pub struct Link {
     state_read_refusals: u8,
     /// An immediate `$GS` was asked for ([`Link::request_status_now`]) and not sent yet.
     status_now: bool,
+    /// `$GS` frames sent, polled and resync alike ([`Link::status_sends`]).
+    status_sends: u64,
     /// A target not marked wake was accepted since the last `$FE` was sent: a later wake
     /// target is a new resume decision, so a final `$FE` answer no longer blocks it.
     wake_rearmed: bool,
@@ -244,6 +246,7 @@ impl Link {
             state_read_retry_at_ms: 0,
             state_read_refusals: 0,
             status_now: false,
+            status_sends: 0,
             wake_rearmed: false,
         }
     }
@@ -328,6 +331,12 @@ impl Link {
     pub fn request_status_now(&mut self, now_ms: u64) {
         self.advance_clock(now_ms);
         self.status_now = true;
+    }
+
+    /// How many `$GS` frames were sent so far. Read before [`Link::request_status_now`]: a reply
+    /// whose [`Snapshot::status_reply_to`] is above it answers a `$GS` sent after the request.
+    pub fn status_sends(&self) -> u64 {
+        self.status_sends
     }
 
     pub fn poll_event(&mut self) -> Option<LinkEvent> {

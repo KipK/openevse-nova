@@ -1219,6 +1219,45 @@ fn a_gs_in_flight_at_the_request_is_marked_with_its_send_time() {
     assert_eq!(h.link.snapshot().status_sent_at_ms, Some(asked));
 }
 
+/// Safety review of the `m1-ota` glue, item 3: a poll `$GS` sent in the same millisecond as the
+/// request (so its send time does not tell it from the requested one) is still told apart by its
+/// number: its reply answers a `$GS` counted before the request, the next one's after it.
+#[test]
+fn a_gs_sent_in_the_same_millisecond_as_the_request_is_told_apart_by_its_number() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    h.ctl.override_next("GS", Override::Mute);
+    let before = h.sent.len();
+    h.advance_until(10_000, |h| {
+        h.sent.len() > before && h.sent.last().is_some_and(|s| s.body == "GS")
+    });
+    let polled = h.sent.last().expect("GS sent").clone();
+    // The request in the very millisecond the poll went out.
+    assert_eq!(h.now, polled.at_ms);
+    let sends_at_request = h.link.status_sends();
+    h.link.request_status_now(h.now);
+    h.advance(50);
+    let vflags = h.link.snapshot().vflags.expect("vflags").value;
+    let data = format!("{:02x} {} 01 {vflags:04x}", h.ctl.state, h.ctl.elapsed_s);
+    h.receive(&line(&format!("OK {data} :{:02X}", polled.seq)));
+    let snap = h.link.snapshot();
+    assert_eq!(
+        snap.status_sent_at_ms,
+        Some(polled.at_ms),
+        "same send time as the request"
+    );
+    assert_eq!(
+        snap.status_reply_to,
+        Some(sends_at_request),
+        "but numbered before it"
+    );
+    let from = h.sent.len();
+    h.advance_until(200, |h| h.sent.len() > from);
+    assert_eq!(h.sent[from].body, "GS", "{:?}", h.bodies_from(from));
+    h.advance(10);
+    assert!(h.link.snapshot().status_reply_to > Some(sends_at_request));
+}
+
 #[test]
 fn request_status_now_sends_gs_at_once_when_idle() {
     let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));

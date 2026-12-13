@@ -245,7 +245,10 @@ impl Link {
                 self.wake_rearmed = false;
                 self.run_command_sent(RunOp::Enable);
             }
-            Op::Poll(Poll::Status) | Op::Resync(super::ops::Step::Gs) => self.status_now = false,
+            Op::Poll(Poll::Status) | Op::Resync(super::ops::Step::Gs) => {
+                self.status_now = false;
+                self.status_sends = self.status_sends.wrapping_add(1);
+            }
             _ => {}
         }
     }
