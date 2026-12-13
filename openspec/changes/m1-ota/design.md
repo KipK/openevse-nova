@@ -2,18 +2,18 @@
 
 ## Context
 
-- Owner, 2026-12-13: Nova OTA is needed before Nova goes on the test EVSE (16 MB `openevse_wifi_v1`, ESP32 v3.0, controller 8.2.3.EU, now running upstream v6.0.0). The USB dongle stays on the 4 MB bench board, so the way back from Nova to upstream on the test EVSE must also be an OTA. This change is the one owner Q2 foresaw (m1-firmware-integration design, "Owner answers (2026-12-09)", Q2, QA, QB).
-- Depends on:
-  - `m1-firmware-integration`: the flash owner and `ParkedFlash` (D7), image validity and the `otadata` code in `nvs_map::otadata` (D9 "As built (task 6.3)"), the restart path and its `OTADATA_REWRITE` hold, the connection budget (D12) and the size gate (D14);
-  - `m1-api-v1`: the installer session (D11), the route precedence and error model (D4), cross-origin rules (D9);
+- **Why now.** Owner, 2026-12-13: Nova OTA is needed before Nova goes on the test EVSE (16 MB `openevse_wifi_v1`, ESP32 v3.0, controller 8.2.3.EU, now running upstream v6.0.0). The USB dongle stays on the 4 MB bench board, so the way back from Nova to upstream on the test EVSE must also be an OTA. This change is the one owner Q2 foresaw (m1-firmware-integration design, "Owner answers (2026-12-09)", Q2, QA, QB).
+- **Depends on:**
+  - `m1-firmware-integration`: the flash owner and `ParkedFlash` (D7); image validity, `nvs_map::otadata` and the `Marker` (D9 "As built (task 6.3)"); the restart path, its `OTADATA_REWRITE` hold and the `reset_path::Held` answer token (D5, D12); the connection budget (D12); the read-cache reserve (D7, `storage.rs`); the size gate (D14);
+  - `m1-api-v1`: the installer session and PIN lockout (D11), the route precedence and error model (D4), cross-origin rules (D9);
   - `m1-config`: the D6 bound "Off stored within 1000 ms" and its degraded case.
-- Facts, with their evidence level:
+- **Facts**, with their evidence level:
   - **Upstream v6.0.0 `/update`** accepts a raw app image (`Content-Type: application/octet-stream`) and refuses multipart with 413. A 935 KB Nova image took 16.6 s on the 4 MB board, followed by one `SW_CPU_RESET`. L3, m1-firmware-integration 9.6, 2026-12-13.
   - **Partition tables.**
     - 4 MB: `otadata` 0xe000; `app0` 0x10000 and `app1` 0x1f0000, each 0x1e0000 (1,966,080 B).
     - 16 MB: the same, but `app0` 0x10000 and `app1` 0x650000, each 0x640000 (6,553,600 B).
     - `nvs` is at 0x9000 in both. Nova reads the table at run time (D9, `OtaScan`).
-  - **Image headers, read on 2026-12-13 with a throwaway script that walks the ESP-IDF app image format** (L1 measurement on the files, not a Nova test):
+  - **Image headers, read on 2026-12-13 with a throwaway script that walks the ESP-IDF app image format** (L1 measurement on the files, not a Nova test). Every segment length is a multiple of 4.
 
     | Image | Bytes | chip id | min/max rev (full) | hash appended | checksum, SHA-256 | flash-size nibble | app descriptor `project_name`, version, IDF |
     |---|---|---|---|---|---|---|---|
@@ -21,16 +21,27 @@
     | upstream `openevse_wifi_v1.bin` | 1,848,192 | 0 | 0 / 65535 | yes | both OK, end = length | 4 MB | `arduino-lib-builder`, `esp-idf: v4.4.7 …`, `v4.4.7-dirty` |
     | upstream `openevse_wifi_v1_16mb.bin` | 2,026,720 | 0 | 0 / 65535 | yes | both OK, end = length | 16 MB | `openevse_esp32_firmware`, `v6.0.0`, `5.5.5` |
 
-    **Correction to the brief:** the upstream 16 MB app (2,026,720 B) does **not** fit a 4 MB slot (1,966,080 B). Only `openevse_wifi_v1.bin` fits there. The slot-size rule (D8) refuses the 16 MB build on a 4 MB layout before anything is written.
-  - **Rollback.** Upstream's bootloaders rolled a failing spike image back to the previous slot: on 4 MB (IDF 4.4.7) and on 16 MB (IDF 5.5.5), with the spike writing the new entry as its OTA library does. Owner answers QC (d), L3 2026-12-09. The prebuilt bootloader that espflash bundles (USB installs, L2) is not characterised: rollback is unverified there (task 3.6).
+    **Correction to the first brief:** the upstream 16 MB app (2,026,720 B) does **not** fit a 4 MB slot (1,966,080 B). Only `openevse_wifi_v1.bin` fits there, and the slot-size rule (D8) refuses the other one before anything is written.
+  - **Rollback.** Upstream's bootloaders rolled a failing spike image back to the previous slot: on 4 MB (IDF 4.4.7) and on 16 MB (IDF 5.5.5), with the spike writing the new entry as its OTA library does. Owner answers QC (d), L3 2026-12-09. The prebuilt bootloader that espflash bundles (USB installs, L2) is not characterised; task 3.0 answers it early.
   - **Flash timing.** The worst erase measured on silicon is 53.9 ms (16 MB board, task 9.4, 600 erases, L3). At L2, 28,000 erases of churn ran with no control turn missed (task 7.2). The m1-config D6 Off bound holds at L3 for config stores.
-  - **Heap and stack.** About 105 KB is free at rest on the classic chip (L3, task 9.3), above a 32 KB floor on HTTP buffers. The `config` task's static future sits on the core-0 stack, whose link margin is 112 B in the `test` image and 888 B in `release` (D14).
-  - **picoserve 0.21.0** reads a body incrementally (`RequestBody::reader()`, with the read timeout, `src/request.rs` l.569; L1 reading of its source). Nova's HTTP buffer is 2048 B per connection, and `TCP_RX` is 1024 B.
+  - **Heap and stack.**
+    - About 105 KB is free at rest on the classic chip (L3, task 9.3).
+    - The map's read cache leaves `CACHE_HOT_RESERVE` free (the 32 KB HTTP floor plus `CACHE_HTTP_HEADROOM`) and needs 24 hot lines of 512 B for a collecting store to stay fast (`storage.rs`; D7 measurements: an Off behind a collecting store at 589 ms with 24 lines, 1,041 ms with none).
+    - The core-0 stack link margin is 1,888 B in the `test` image and 2,208 B in `release` (D14 row "Measured, task 1.9").
+    - The 9 HTTP connection tasks have static futures of 3,960 B each.
+  - **picoserve 0.21.0** (source read, L1):
+    - One `read_request` deadline runs from the start of the request (`lib.rs` ≈ l.399–404). `RequestBody::reader()` inherits it, and `RequestBodyReader::with_different_timeout` replaces it (`request.rs` l.483).
+    - `finalize` drains an unread body until that deadline before the response is written (`request.rs` l.646 ff.).
+    - Nova's HTTP buffer is 2048 B per connection; `TCP_RX` and `TCP_TX` are 1024 B.
+  - **Nova's HTTP glue** (`http.rs` l.429–432, `api::guard::check_body_len`, `api::route::Request`):
+    - `read_body` and the 1024 B 413 run before routing;
+    - `Request` ignores the query string.
+  - **Controller vehicle flag.** `ECVF_EV_CONNECTED` = 0x0100 in the `$GS`/`$AT` vflags, "valid only when pilot not N12" (`J1772EvseController.h` l.110). `Sleep()` keeps the pilot at +12 V and `Disable()` sets N12 (`J1772EvseController.cpp` l.729–751). So the flag is meaningful in state 0xFE (sleeping) and not in 0xFF (disabled). Source read, L1.
 
 ## Goals / Non-Goals
 
 **Goals:**
-- Nova → Nova and Nova → upstream over the local API, using the same raw-body tooling as upstream (`curl --data-binary`).
+- Nova → Nova and Nova → upstream over the local API, with the same raw-body tooling as upstream (`curl --data-binary`).
 - Nothing is switched unless the whole image was received, is valid for this chip and slot, and reads back as written.
 - Control keeps running during the upload, and a user Off is still stored within the m1-config D6 bound.
 - A power cut at any point leaves a bootable unit.
@@ -42,49 +53,68 @@
 
 ### D1. Library choice: Nova's own image and `otadata` code, through the existing flash owner (asked by the owner, 2026-12-13)
 
-The question is whether Nova uses an OTA crate or its own code.
-
 | Option | Cost | Risk | Blocks later |
 |---|---|---|---|
-| **A. Nova's own code (chosen).** `nvs_map::app_image` (streaming header, segment, checksum and SHA-256 parser) and `nvs_map::otadata::switch_entry` (next sequence and target sector), both sans-IO, with every erase and write through `ParkedFlash` (D7) and the `config` task | ≈ 300 lines in host-tested crates plus glue. The `otadata` reader/CRC and the booted-slot detection already exist and are property-tested (task 6.3) | Our parser must match the ESP-IDF format; checked against the three real images above and the IDF docs (task 1.1) | Nothing. Signatures, if ever wanted, would add a trailer check to the same parser |
+| **A. Nova's own code (chosen).** `nvs_map::app_image` (streaming header, segment, checksum and SHA-256 parser), `nvs_map::otadata::switch_entry` (next sequence and target sector) and `nvs_map::ota_plan` (the sector ops and the scheduling stepper, D6), all sans-IO, with every erase and write through `ParkedFlash` (D7) and the `config` task | ≈ 400 lines in host-tested crates, plus glue. The `otadata` reader/CRC and the booted-slot detection already exist and are property-tested (task 6.3) | Our parser must match the ESP-IDF format. It is checked against the three real images above and the IDF docs and source (task 1.1) | Nothing |
 | B. `esp-bootloader-esp-idf` 0.7.0 `OtaUpdater` (official esp-rs, already a dependency, MIT OR Apache-2.0) | Small glue | Its `FlashStorage` is the type alias `esp_hal::flash::Flash<'d, Blocking>` (`src/flash/mod.rs`; the internal `FlashAccess` trait is `#[doc(hidden)]` and implemented only for that type and a `std` mock). It therefore needs a second flash driver on the `FLASH` peripheral, which esp-storage's `FlashStorage` already consumes. It runs blocking calls with no D7 spacing, no control-turn wait and no core-1 hold, and stages through a 256 B bounce buffer on the stack. `OtaUpdater::new` also needs a `[u8; PARTITION_TABLE_MAX_LEN]` (0xC00 = 3 KB) buffer. Task 6.3 already left it for these reasons (D9 (3)) | A second flash owner |
-| C. `esp-hal-ota` 0.7.2 (third party, MIT, github.com/filipton/esp-hal-ota) | Small glue | `Ota<S: ReadStorage + Storage>` uses the blocking, read-modify-write `embedded_storage::Storage`. Over esp-storage 0.11.0 each `write` call reads, erases and rewrites the whole sector through a 4 KiB stack buffer (`src/storage.rs` l.74–93), so streamed chunks erase each sector several times (wear) and cannot yield for the D7 spacing. A blocking adapter over the async `ParkedFlash` would stall the core-0 executor, user Off store included. It checks a CRC-32 only: no header, chip or SHA-256 check. `booted_partition()` reads the MMU through the `esp32` PAC ^0.41, while esp-hal 1.3.0 locks 0.43.0 (`firmware/esp32/Cargo.lock`), so a second PAC copy comes in with that feature. It is a single-maintainer crate (repo README and lib.rs read 2026-12-13; crates.io metadata from the coordinator) | Flash-owner bypass, wear, PAC duplication, maintenance |
+| C. `esp-hal-ota` 0.7.2 (third party, MIT, github.com/filipton/esp-hal-ota) | Small glue | `Ota<S: ReadStorage + Storage>` uses the blocking, read-modify-write `embedded_storage::Storage`. Over esp-storage 0.11.0 each `write` reads, erases and rewrites the whole sector through a 4 KiB stack buffer (`src/storage.rs` l.74–93). Streamed chunks would therefore erase each sector several times, and could not yield for the D7 spacing; a blocking adapter over the async `ParkedFlash` would stall the core-0 executor. It checks a CRC-32 only. `booted_partition()` uses the `esp32` PAC ^0.41, while esp-hal 1.3.0 locks 0.43.0, so a second PAC copy would come in. Single-maintainer crate | Flash-owner bypass, wear, PAC duplication, maintenance |
 
-No crate can be driven through Nova's flash owner as published: B is tied to a concrete esp-hal type, and C to a blocking read-modify-write trait. A is the smallest change that keeps D7's single owner. No licence question arises, because no crate is added. `sha2` 0.10 is already in the tree through `api`.
+As published, no crate can be driven through Nova's flash owner. A is the smallest change that keeps D7's single owner. No licence question arises: no crate is added, and `sha2` 0.10 is already in the tree through `api`.
 
 ### D2. API
 
-- **Route.** `POST /api/v1/installer/firmware`, installer level.
-  - Body: the raw app image (`Content-Type: application/octet-stream`, exact, case-insensitive, no parameters).
-  - `Content-Length` is required. `Transfer-Encoding` and a repeated or malformed length are refused 400 (the existing `framing_is_bad`). A missing length is 411 `length_required`.
-  - The only query parameter accepted is `confirm=foreign-image` (D3). Any other query is 400 `invalid_body`.
-  - No `/update` alias: no legacy API (hard rule). Tools send the same raw body to a different path with a Bearer token: `curl -H "Authorization: Bearer $T" -H "Content-Type: application/octet-stream" --data-binary @img.bin http://nova/api/v1/installer/firmware`.
+- **Route.** `POST /api/v1/installer/firmware`, installer level, with a **step-up PIN** (owner answer A).
+  - **Body:** the raw app image. `Content-Type` must be exactly `application/octet-stream` (case-insensitive, no parameters).
+  - **Length:** `Content-Length` is required. `Transfer-Encoding`, or a repeated or malformed length, is refused 400 (the existing `framing_is_bad`). A missing length is 411 `length_required`.
+  - **Session:** `Authorization: Bearer <token>`, as every installer route.
+  - **Step-up PIN:** the header `Nova-Installer-Pin: <base64 of the PIN bytes>`, standard alphabet with padding, ≤ 44 B for a 32-byte PIN. Base64 is used because a PIN may begin or end with a space, which header parsing strips. The PIN is verified by `InstallerAuth` exactly as a login is: one PBKDF2 verification at a time on core 0, about 340 ms (L3, m1-api-v1 D11), the same global lockout and the same 429.
+  - **Query:** the only parameter accepted is `confirm=foreign-image` (D3). Any other query is 400 `invalid_body`. `api::route::Request` gains a `query` field for this; other routes keep ignoring it.
+  - **No `/update` alias:** no legacy API (hard rule). Example: `curl -H "Authorization: Bearer $T" -H "Nova-Installer-Pin: $(printf %s "$PIN" | base64)" -H "Content-Type: application/octet-stream" --data-binary @img.bin "http://nova/api/v1/installer/firmware"`.
 - **Why a raw body.** It is streamable with a fixed buffer and needs no multipart parser. Like `application/json`, the media type forces a CORS preflight, which Nova never answers. A plain HTML form can post multipart without a preflight; that is refused 415.
-- **Precedence**, extending m1-api-v1 D4. The 1024 B body bound does not apply to this route.
+- **Glue path** (architecture review 3).
+  - `http.rs` branches on this method and path **before `read_body`**, so neither the 1024 B bound nor `read_body` applies.
+  - `api::firmware_update::admit` takes the headers, the query and `Content-Length`, but no body.
+  - The upload's future is boxed with `http::try_box_with`, so the 3,960 B static future of each connection task does not grow.
+- **Precedence**, extending m1-api-v1 D4:
   1. 403 (Host, Origin);
   2. 404, 405;
   3. 400 framing, 411;
   4. 413 `image_too_large {max_bytes}` when the length exceeds the target slot;
   5. 415;
-  6. access control: the PIN-state 409, then 401, then 429;
-  7. admission: 503 `busy` while a factory reset holds the latch; 409 `update_in_progress`; 409 `image_not_confirmed`; 503 `too_many_clients` when the long-lived budget is full (D4); 503 `busy` when the 4.5 KB work block cannot be allocated above the heap floor;
-  8. the body (D3).
+  6. access control: the PIN-state 409, then 401 (session), then 429 (lockout, a verification running, a PIN write pending);
+  7. admission, cheap checks first, before the PIN is hashed:
+     - 409 `ota_unavailable` (D4: not an OTA layout, the slot beyond the flash, the storage map read-only or absent);
+     - 503 `busy` while a factory reset holds the latch;
+     - 409 `update_in_progress` (the latch is taken here);
+     - 409 `image_not_confirmed`;
+     - 503 `too_many_clients` (the long-lived budget, D4);
+     - 503 `busy` when the work block does not fit the heap rule (D4);
+  8. the step-up PIN: a missing or malformed header is 401 `pin_required` (not counted); a wrong PIN is 401 `wrong_pin` (counted toward the lockout);
+  9. the body (D3).
+- **Every refusal** before or during the body:
+  - closes the connection (`Conn::close_after_response`);
+  - is answered within the 5 s request bound of a request that is not streamed: picoserve's `finalize` drains unread bytes until that deadline, and they are discarded;
+  - runs no flash operation.
 
-  Every refusal answered before the body is consumed closes the connection. It never drains megabytes.
-- **Success.** `202 {"project": "...", "version": "...", "foreign": bool}`. The fields come from the image's app descriptor, bounded strings (32 B each, as in the descriptor), with non-UTF-8 bytes replaced. The answer is sent after the switch, and the restart follows through the existing restart path, which waits for a pending Off store (firmware-runtime "Restart does not lose a stored Off"). Once switched, the restart happens even if the client is gone.
-- **Body refusals** come after a partial read; the server stops reading, answers and closes the connection.
-  - 422 `invalid_image {reason}`, where `reason` is one of `magic`, `chip`, `chip_revision`, `segments`, `no_app_descriptor`, `no_hash`, `checksum`, `sha256`, `length`.
-  - 409 `confirmation_required`, `charging`, `controller_state_unknown` (D5).
-  - 503 `storage_error` (an operation failed or a read-back mismatched).
-  - A client that stops sending is cut by the read timeout. Nothing is switched.
-- **Progress.** While an update runs, the state document carries `firmware_update: {received_bytes, total_bytes}`, and `null` otherwise. It is additive in v1 and sent over the WebSocket under the existing 1000 ms rate limit. The uploading browser shows its own XHR upload progress. The field lets other clients (a second browser, HA in M3) show "updating, restart coming".
+  A refusal during the body (422, 409, 503) stops reading. The bytes still in flight are drained and discarded by `finalize`, and the update latch is already released.
+- **Timeouts** (architecture review 1, 11):
+  - The streamed body uses `reader().with_different_timeout(300 s)`, a total cap for the whole upload.
+  - Each read is also wrapped in `embassy_time::with_timeout(10 s)`, an idle bound.
+  - 300 s covers the D6 estimate of the largest upstream image (≈ 100 s) three times over.
+  - Either timeout aborts the update with nothing switched.
+- **Success.** `202 {"project": "...", "version": "...", "foreign": bool}`. The fields come from the app descriptor: bounded strings of 32 B, as in the descriptor, with non-UTF-8 bytes replaced. The 202 is sent after the switch (D7).
+- **The restart never depends on the client** (safety review 3; architecture review 8).
+  - The switch result carries a `reset_path::Held` restart token. Dropping it requests the restart: once the 202 is written, after a 2000 ms write bound, or on any exit path of the HTTP future.
+  - If the HTTP side is gone before it takes the result, the `config` task requests the restart itself 3000 ms after the switch.
+  - The restart then follows the existing path, which waits for a pending Off store (firmware-runtime "Restart does not lose a stored Off").
+- **Progress.** While an update runs, the state document carries `firmware_update: {received_bytes, total_bytes}`, and `null` otherwise. A change of the field counts as a state change for the WebSocket push, under the existing 1000 ms rate limit. The state document also gains `limits.controller_max_ma`, the controller's stored maximum from `$GC`, already in the link snapshot as `controller_max_a`. Both are additive in v1. The worst-case state document test is re-run against `STATE_BUF` (1536 B; about +85 B; task 2.4).
 - **Concurrency and abort.**
-  - One update at a time: a latch taken at admission and released by a drop guard on every exit path, as the WebSocket `Client` guard does.
-  - Abort means closing the connection. There is no abort route (YAGNI). An aborted update leaves the inactive slot partly written and `otadata` untouched, which is harmless: the next update rewrites the slot.
+  - One update at a time: a latch taken at admission and released by a drop guard on every exit path.
+  - Abort means closing the connection or timing out. There is no abort route (YAGNI). The inactive slot is left partly written and `otadata` untouched.
   - An installer restart or a factory reset during an upload wins: its restart cuts the upload.
 - **What the UI and HA show** (UI work belongs to the Web UI change):
-  - a file picker, then the image's descriptor, read in the browser from bytes 32–288 of the file;
-  - for a non-Nova image, a confirmation dialog ("this replaces Nova; settings are not kept; the other firmware takes over the charger");
+  - a file picker, then the image's descriptor, read in the browser from bytes 32–288 of the file, and the PIN field (step-up);
+  - for a non-Nova image, a confirmation dialog. It shows the controller's stored maximum (`limits.controller_max_ma`) next to Nova's installer maximum (`limits.installer_max_ma`), and says that the other firmware takes over the charger, that Nova's settings are not kept, and that no vehicle may be connected (owner answer B);
   - an upload bar, then "restarting", then a poll of `/api/v1/info` until the version changes, or a rollback message if the old version comes back after about 120 s.
   - HA (M3) shows `firmware_update` as an attribute and does not drive updates in v1.
 
@@ -101,85 +131,141 @@ No crate can be driven through Nova's flash owner as published: B is tied to a c
    - `hash_appended` is 1, so an image without the SHA-256 is refused `no_hash`.
 
    The SPI mode and flash-size fields are not judged: the bootloader uses its own (fw-std bench note, D14).
-2. **Segments.** Each 8-byte segment header is followed by its data, and the running length must stay within `Content-Length`. The XOR checksum starts at 0xEF and covers the segment data bytes. It is checked at the last byte of the 16-byte-padded block. The SHA-256 covers every byte up to and including the checksum and is compared with the 32 trailing bytes. Image end = `Content-Length`, exactly, or the image is refused `length`: no trailing data. Upstream signed images append a 512 B trailer; they are not shipped (§21.7 item 3). Signature checking, if it is ever added, would relax this rule.
-3. **App descriptor**: magic 0xABCD5432 at offset 32, the start of the first segment's data. Without it, the image is refused `no_app_descriptor`. **Nova** means `project_name == "nova-esp32"` (the firmware package name, `esp_app_desc!` in `main.rs`). Anything else is **foreign**.
-4. **Foreign images** need `confirm=foreign-image` (§21.7 item 4, "behind installer confirmation"). The descriptor is complete after byte 288, and nothing is erased before the first 4 KiB sector is buffered. So a missing confirmation is refused 409 `confirmation_required` with the flash untouched. The flag is a permission: a Nova image sent with it is accepted as Nova.
+2. **Segments.**
+   - Each 8-byte segment header is followed by its data. Each length must be a multiple of 4, as in all three images and as the IDF loader requires (task 1.1 confirms), and the running length must stay within `Content-Length`.
+   - The XOR checksum starts at 0xEF, covers the segment data bytes, and is checked at the last byte of the 16-byte-padded block.
+   - The SHA-256 covers every byte up to and including the checksum, and is compared with the 32 trailing bytes.
+   - The image end must equal `Content-Length` exactly, or the image is refused `length`: no trailing data. Upstream's signed images append a 512 B trailer, but they are not shipped (§21.7 item 3).
+3. **App descriptor**: magic 0xABCD5432 at offset 32, the start of the first segment's data. Without it, the image is refused `no_app_descriptor`. **Nova** means `project_name == "nova-esp32"` (the firmware package name, `esp_app_desc!` in `main.rs`). Anything else is **foreign**. This identity is a label, not a proof: see the residuals under Q4.
+4. **Foreign images** need `confirm=foreign-image` (§21.7 item 4) and the no-vehicle rule (D5).
+   - The descriptor is complete after byte 288, and nothing is erased before the first 4 KiB sector is buffered.
+   - So a missing confirmation is refused 409 `confirmation_required`, and a connected vehicle 409 `vehicle_connected`, both with the flash untouched.
+   - The flag is a permission: a Nova image sent with it is accepted as Nova.
 5. **What is not checked:**
    - segment load addresses (the bootloader refuses bad ones and falls back to the running slot: availability, never a wrong boot);
    - whether a foreign build suits the board (D8; the installer picks `openevse_wifi_v1.bin` for 4 MB layouts and `_16mb` for 16 MB);
-   - Nova versions: a downgrade is allowed, and a downgrade that cannot read newer records never marks itself and rolls back (D9, accepted).
-- **Signatures and anti-rollback.** Not planned (owner Q4, 2026-12-13): an installer session alone authorises any image, Nova or foreign (with the D5 confirmation).
+   - Nova versions: a downgrade is allowed. A downgrade that cannot read newer records never marks itself and rolls back (D9, accepted); the new-format rule of D7 keeps the reverse case safe.
+- **Signatures and anti-rollback.** Not planned (owner Q4, 2026-12-13). An installer session plus the step-up PIN authorises any image, Nova or foreign (the latter with the D5 rules).
 
   | Option | Cost | Risk |
   |---|---|---|
-  | Ed25519 over the image, Nova release key, checked in the parser (not planned) | A key in CI, ≈ 10–20 KB of code (estimate) | Foreign images would need the confirmation path anyway, so it only stops unsigned Nova look-alikes. A lost key means USB re-flash |
+  | Ed25519 over the image, Nova release key, checked in the parser (not planned) | A key in CI, ≈ 10–20 KB of code (estimate) | Foreign images would need the confirmation path anyway, so it only stops unsigned Nova look-alikes. A lost key means a USB re-flash |
   | Secure version + eFuse anti-rollback | eFuse burns, irreversible | Blocks the way back to upstream and bench downgrades: rejected |
   | Soft refusal of older Nova versions | Small | Blocks bench rollbacks; the gain is small because installer access already implies control: not now |
 
-  Today an installer session can install any image. The controller's own maximum and its safety checks still bound what any firmware can do electrically.
-
 ### D4. Admission rules (before any byte is written)
 
-- **The running image must be confirmed.** `otadata`'s selected slot must be the running slot (D9 (4) detection), and its state must be `Valid` or `Undefined`. Blank `otadata` with `ota_0` running also counts. Otherwise the answer is 409 `image_not_confirmed`.
-  - Why: an update on top of an unconfirmed image would leave two unconfirmed entries. A failure of the new image would then roll back into an image never shown healthy, or into neither.
-  - Cost: no update within about 30 s of a boot (about 90 s when the home network is down, D9). A unit whose storage is read-only never marks itself, so it cannot be updated over the air; it needs USB anyway (D7).
-- **Target slot:** the `ota_N` partition that is not running, of exactly two (both tables). Any other table is refused 409 `image_not_confirmed`; it is not an OTA unit (`OtaLayoutError`).
-- **One update at a time; factory reset latch** → 503 `busy`.
-- **Long-lived connection budget.** An upload holds an HTTP connection for about 30–60 s. It counts against the per-interface budget of long-lived clients that WebSocket clients use (station: 3, so 4 of 7 stay for commands; AP: 1 of 2). A full budget answers 503 `too_many_clients`. The `http-server` requirement "Commands always find a connection" is therefore unchanged. The cost: an upload is refused while 3 WebSocket clients are connected on the station interface.
-- **Heap.** One block of about 4.5 KB (a 4 KiB sector buffer, the parser with its SHA-256 state, the descriptor strings) is taken with `try_box`, above the 32 KB HTTP floor, and freed at the end. The `config` task only gets a reference to the block per operation, so its static future grows by a few words (D14 link margin).
+- **OTA state is published once at boot** (architecture review 4, 5).
+  - The `Marker` makes one read-only scan at its first sample, whatever its verdict. It publishes:
+    - the layout, with sizes kept (`OtaLayout` gains each slot's size);
+    - the running slot;
+    - the target slot's offset and size;
+    - whether `otadata` is blank, which is distinct from "not an OTA unit";
+    - `confirmed`, updated again after its mark.
+  - The HTTP task reads only this published state; it never reads flash.
+- **409 `ota_unavailable`** when:
+  - the table does not have exactly two `ota_N` app slots and one `otadata`;
+  - the target slot ends past the flash capacity (`FlashStorage::capacity()`, from `g_rom_flashchip.chip_size` as the bootloader set it);
+  - the record map is absent or read-only (D7 of m1-firmware-integration). Such an image can never mark itself, so an update onto it could not roll back cleanly; recovery is USB.
+- **The running image must be confirmed.**
+  - `otadata`'s selected slot must be the running slot (D9 (4) detection), and its state must be `Valid` or `Undefined`. Blank `otadata` with `ota_0` running also counts. Otherwise the answer is 409 `image_not_confirmed`.
+  - Why: an update on top of an unconfirmed image would leave two unconfirmed entries, so a failure of the new image would roll back into an image never shown healthy, or into neither.
+  - Cost: no update within about 30 s of a boot (about 90 s when the home network is down, D9).
+- **Target slot:** the `ota_N` partition that is not running.
+- **Factory reset latch** → 503 `busy`. **One update at a time** → 409 `update_in_progress`.
+- **Long-lived connection budget** (architecture review 6).
+  - The WebSocket hub has 3 slots in total, at most 1 through the AP (`api::ws`, `MAX_CLIENTS`, `MAX_AP_CLIENTS`). Each slot holds a `Session`.
+  - An upload takes a hub slot of a new session-less kind (`Upload`), under the same totals. So at most 3 long-lived connections exist in total and at most 1 through the AP. The `http-server` requirement "Commands always find a connection" is unchanged.
+  - Cost: an upload is refused while 3 WebSocket clients are connected (or 1 through the AP when the upload comes through the AP).
+- **Heap** (safety review 5; architecture review 7).
+  - One work block of about 5.5 KB: the 4 KiB sector buffer, a word-aligned 1 KiB read-back buffer and the parser with its SHA-256 state.
+  - It is taken only if, after it, free heap ≥ `CACHE_HOT_RESERVE` + the 24 hot cache lines (12 KiB) + the cache slot table. An Off's collecting store during the update then still gets its hot lines (D6).
+  - Otherwise the answer is 503 `busy`. At rest (≈ 105 KB free) the rule leaves about 45 KB of slack (estimate; task 4.1 measures).
+  - The block's ownership moves into each flash request and back in its reply, tagged with an upload number, so a late reply from an aborted upload is dropped, not taken by the next one. No `unsafe` code is needed in the glue; the workspace `unsafe_code` policy holds.
 
-### D5. Charging safety during an update (safety-relevant: `safety-reviewer`, task 0.2)
+### D5. Charging safety during an update (safety-relevant: `safety-reviewer`; owner answers Q1 and B)
 
 **What happens to the charger.**
-- **During the upload**, control runs normally. Every flash operation holds core 1 as config stores do (D7, measured above). An update adds about 230 (Nova) to 500 (upstream 16 MB) erases, against the 28,000 of the L2 churn run. Only 600 have been measured at L3, so L3 tasks 6.2 and 6.5 record the RAPI gaps during a real update.
+- **During the upload**, control runs normally. Every flash call holds core 1 as config stores do (D7, measured above). An update adds about 230 (Nova) to 500 (upstream 16 MB) erases, against the 28,000 of the L2 churn run. Only 600 have been measured at L3, so L3 tasks 6.2 and 6.5 record the RAPI gaps during a real update.
 - **During the restart**, Nova is away about 0.4–0.65 s from reset to its first frame (L3, 4 MB, 9.6), then it resyncs.
-  - The controller keeps its last current. That current is bounded by the controller's own maximum and by what Nova last applied (min-combined).
-  - A resync never pulses the heartbeat (link D7). So an image that crash-loops cannot hold off the controller's 6 A fallback, which comes ≤ 30 s after the last pulse.
-  - A rollback-capable bootloader reverts an image that resets before its 30 s mark (L3 with the spike, D7 below). A hang is reset by the watchdog: the boot budget is 60 s, then ≤ 15 s (D9).
+  - The controller keeps its last current, within the controller's stored maximum.
+  - A resync never pulses the heartbeat, and pulses need a current-generation target (link D7). So an image that resets **before its first target**, boot after boot, cannot hold off the controller's 6 A fallback, which comes ≤ 30 s after the last pulse. An image that crashes later in each boot may pulse once per boot; the rollback-capable bootloader and the 30 s mark bound that case, not the heartbeat.
+  - A rollback-capable bootloader reverts an image that resets before its 30 s mark (D7). A hang is reset by the watchdog (60 s boot budget, then ≤ 15 s, D9).
   - Mode Off is stored and survives, but a user pause does not (charge-control failure modes, "Nova restart").
-- **A Nova → Nova update is therefore the existing installer restart plus a new image.** The new-image risk is a code-quality risk that rollback bounds, not an electrical one.
-- **After a Nova → upstream switch, Nova has no say.** Upstream boots on an `nvs` it cannot read as its own config, so it runs on its defaults. It may wake a controller Nova had paused, set its own current (within the controller's maximum), and reconfigure the heartbeat (upstream defaults: 5 s interval, 6 A, `app_config.cpp` l.458–459, source read; behaviour at its first boot is L3, task 6.4).
+- **A Nova → Nova update is the existing installer restart plus a new image.** Owner answer Q1: allowed in any charging state.
+- **After a Nova → upstream switch, Nova has no say.**
+  - Upstream boots on an `nvs` it cannot read as its own config, so it runs on its defaults.
+  - It may wake a sleeping controller, set its own current within the controller's maximum, and reconfigure the heartbeat (upstream defaults: 5 s, 6 A, `app_config.cpp` l.458–459; source read; L3 task 6.4).
+
+**Rule for foreign images** (owner answer B, tightening Q1: no vehicle connected, unknown means refused).
+- **Accepted only with a fresh state reading** that shows state 0x01 (A, no vehicle), or state 0xFE (sleeping) with `ECVF_EV_CONNECTED` clear.
+- **Refused 409 `vehicle_connected`** for states 0x02 or 0x03, or the EV flag set.
+- **Refused 409 `controller_state_unknown`** for anything else:
+  - the link down, or the reading older than the link's staleness bound;
+  - 0x00 (boot lock), 0xFF (disabled, where the flag is invalid), or a fault state.
+- **Checked twice:**
+  1. when the descriptor identifies the image as foreign;
+  2. **in the `config` task just before the `otadata` erase** (safety review 3): the switch raises `PUBLISH_REQ` and `CORE1_WAKE` (as `restart.rs` does), waits for the D7 spacing and the control turn, then reads a snapshot published at or after that request. If none comes within 1000 ms, the answer is 409 `controller_state_unknown`. Only then does it erase.
+- **Window:** from that snapshot to the reset, about one control turn plus the erase, write and read-back of `otadata` (≈ 100–200 ms) and the restart's own waits (≤ 2000 ms plus the log flush). A vehicle plugged in during that window is handed to upstream (residual).
+- **No new RAPI command:** Nova sends nothing to "hand over" the controller.
 
 | Option | Cost | Risk | Blocks later |
 |---|---|---|---|
-| **A. Nova image: allowed in any charging state. Foreign image: refused while the controller is charging (state 0x03 in a snapshot younger than the 1000 ms state bound) or its state is unknown (link down, stale snapshot), checked when the descriptor is parsed and again just before the `otadata` write (chosen)** | Two checks on the snapshot | A charge that starts in the window between the last check and the reset (≤ a few hundred ms) is handed to upstream; upstream starting a charge on a connected vehicle (not charging) is accepted with the confirmation dialog | Nothing |
-| B. Refuse every update while charging, with no override | One check | Gives up nothing electrically, but blocks updates during long sessions; inconsistent with the installer restart, which is allowed | Nothing |
-| C. Defer the restart until the session ends | A "switched, restart pending" state across hours | A power cut or crash boots the new image at an unplanned moment, and the restart lands at an unrelated time: rejected | — |
-
-The foreign rule needs no new RAPI command: Nova sends nothing to "hand over" the controller. Flagged for `safety-reviewer`: A versus B, the window after the last check, and the claim that a Nova → Nova update equals the restart already accepted in m1-api-v1.
+| **A'. Nova image in any state; foreign image only with no vehicle connected and a fresh reading, checked at the descriptor and just before the switch (chosen, owner answers Q1 and B)** | Two checks on the snapshot, one publish round trip | The window above | Nothing |
+| A. Foreign image refused only while charging (first draft, Q1 as first answered) | Same | Upstream starting a charge on a connected vehicle | Superseded by owner answer B |
+| B. Refuse every update while charging | One check | Blocks updates during long sessions; inconsistent with the installer restart | — |
+| C. Defer the restart until the session ends | A "switched, restart pending" state across hours | A power cut or crash boots the new image at an unplanned moment: rejected | — |
 
 ### D6. Flash-owner integration (D7 of m1-firmware-integration, reused unchanged)
 
 - **Pipeline.**
-  1. The HTTP task reads the body into the 4 KiB sector buffer and feeds the parser.
-  2. When the buffer is full, or at the end of the body, it sends one `OtaSector { slot_offset, len }` request (a one-slot channel, holding a reference to the block) to the `config` task and awaits its completion before reading more. TCP backpressure holds the sender meanwhile.
-  3. The `config` task runs the sector as:
-     - one erase call (4 KiB);
-     - one write call of up to 4 KiB, split by `ParkedFlash` into 1 KiB chunks, each its own hold, as garbage-collection migrations are today ("spacing applies per call");
-     - a read-back of the sector in ≤ 1 KiB parked reads, compared with the buffer.
+  1. The HTTP task reads the body into the sector buffer of the work block and feeds the parser.
+  2. When the buffer is full, or at the end of the body, it moves the block into an `OtaSector { upload, slot_offset, len }` request to the `config` task (a one-slot channel), and waits for the block to come back before reading more. TCP backpressure holds the sender meanwhile.
+  3. The `config` task runs the sector as **separate flash calls**:
+     - one erase (4 KiB);
+     - one write per 1 KiB chunk, each its own D7 call (spacing, a control turn, core 1 held);
+     - a read-back of the sector in 1 KiB parked reads into the block's read-back buffer, compared with the sector buffer.
 
-     A mismatch or flash error answers 503 `storage_error`. There is no retry loop, so a failing flash is not hammered.
+     A mismatch or a flash error ends the update with 503 `storage_error`. There is no retry loop, so a failing flash is not hammered.
   4. The parser's final verdict (checksum, SHA-256, length) comes when the last bytes arrive, before the switch. The per-sector read-back plus the hash of the received bytes vouch for the stored image, so there is no second full read.
-- **Priority.** Before each OTA operation the `config` task first serves any `Op` that `poll_write` has due. An Off therefore waits for at most the one OTA operation in flight (an erase: 53.9 ms worst at L3 so far; datasheet class up to a few hundred ms, unverified for these chips), then the D7 spacing and turn wait, then its own store. This is the "operation in flight, at most one" clause of m1-config D6, so no new bound is needed. L1 checks it with a virtual clock (task 2.3), and L2/L3 measure an Off during an update (tasks 3.3 and 6.2, target ≤ 800 ms, bound 1000 ms). The degraded 5000 ms case of D6 (an uncached collecting store already in flight) is unchanged.
+- **Priority** (safety review 4; architecture review 9).
+  - **Between every two flash calls of an update** (each erase, each 1 KiB write, each read-back), the `config` task first serves any `Op` that `poll_write` has due.
+  - The decision is a sans-IO stepper, `nvs_map::ota_plan::Stepper`: it is given "a config `Op` is due" and "the next OTA call", and returns which to run.
+  - So an Off waits for at most the one OTA call in flight (an erase: 53.9 ms worst at L3 so far; datasheet class up to a few hundred ms, unverified for these chips), then the D7 spacing and turn wait, then its own store. This is the "operation in flight, at most one" clause of m1-config D6, so the bound is not restated.
+  - The heap rule of D4 keeps that store in the hot-cache tier: about 589 ms behind a collecting store at L2. Without the rule it could fall into the 5000 ms degraded case.
+  - L1 simulates a whole sector with an Off staged at every call boundary (task 2.3). L2 and L3 measure an Off during an update (tasks 3.3 and 6.2: target ≤ 800 ms, bound 1000 ms).
 - **Invariant.** The op plan only ever touches `[target.offset, target.offset + round_up(image_len, 4096))` and the inactive `otadata` sector. The running slot, `nvs` (through `RecordMap::outside`), the table and the bootloader are never written. This is property-tested at L1 and asserted again in the glue before each call.
-- **Timing (estimate).** Per sector: 2 calls × (20 ms spacing + one turn) + an erase (≈ 45–54 ms) + a 4 KiB program (≈ 3–12 ms), so ≈ 110 ms. That gives ≈ 26 s for a 935 KB Nova image and ≈ 50–55 s for an upstream image. Upstream's own `/update` takes 16.6 s; the pacing is the price of control turns, and L3 records the real figures. During an erase, core-0 interrupts are off, so Wi-Fi is deaf (existing D7 risk). The 20 ms spacing gives the radio time between erases; L3 records whether the upload stalls.
-- **Wear.** Each sector the image covers is erased once (229 for the Nova image, 452 for upstream 4 MB), never the whole slot. The `otadata` switch costs one erase; the D9 mark of the new image costs one more. Skipping sectors whose contents already match was rejected: a Rust rebuild changes almost every sector, so it would cost a read per sector for little saving.
+- **Timing (estimate; architecture review 11).**
+  - Per sector: 5 spaced calls × (20 ms + one turn) ≈ 105 ms, plus an erase (≈ 45–54 ms), plus 4 programs (≈ 3 ms each), plus receiving 4 KiB through a 1 KB TCP window (≈ 20–40 ms on a LAN): about 200 ms.
+  - So ≈ 45 s for a 935 KB Nova image, ≈ 90 s for upstream 4 MB and ≈ 100 s for upstream 16 MB. Upstream's own `/update` takes 16.6 s; the pacing is the price of control turns and of the Off priority. L3 records the real figures.
+  - A second sector buffer (+4 KiB heap) would overlap receiving with flashing. It is rejected until L3 shows a need.
+  - During an erase, core-0 interrupts are off, so Wi-Fi is deaf (existing D7 risk). The spacing gives the radio time between calls.
+- **Wear.** Each covered sector is erased once (229 for the Nova image, 452 for upstream 4 MB), never the whole slot. The switch costs one `otadata` erase; the D9 mark of the new image costs one more. Skipping sectors that already match was rejected: a rebuild changes almost every sector, so it would cost a read per sector for little saving.
 
-### D7. `otadata` switch, rollback and power cuts
+### D7. `otadata` switch, rollback, power cuts and record formats
 
-- **The switch** (`nvs_map::otadata::switch_entry`, L1 property tests against the existing `active_entry` rule):
+- **The switch** (`nvs_map::otadata::switch_entry`; L1 property tests against the existing `active_entry` rule, including the sequence-overflow edge):
   - the new sequence is the smallest `s > max(valid sequences)` with `(s − 1) mod 2 = target index`, and the state is `New` (0), as ESP-IDF writes it with rollback enabled;
-  - it is written into the sector that does **not** hold the active entry (sector 0 when neither is valid), so the active entry is never touched;
-  - one erase, one 32 B write and a read-back, through the flash owner, with `OTADATA_REWRITE` held as for the D9 mark, so a restart cannot cut it;
-  - then `restart::request()`.
+  - if no such `s` fits in a `u32` below `0xFFFF_FFFF` (the "erased" value), the switch refuses with 503 `storage_error` and writes nothing. This is unreachable in practice (one sequence step per update), but `switch_entry` is total;
+  - the entry is written into the sector that does **not** hold the active entry (sector 0 when neither is valid), so the active entry is never touched;
+  - the steps are the final charging check (D5), then one erase, one 32 B write and a read-back, through the flash owner, with `OTADATA_REWRITE` held as for the D9 mark, so a restart cannot cut it;
+  - then the restart token is created (D2).
 - **Boot after the switch.**
 
   | Bootloader | New image boots | It reaches the D9 mark (30 s healthy) | It resets or hangs before the mark |
   |---|---|---|---|
   | Upstream IDF 4.4.7 (4 MB) and IDF 5.5.5 (16 MB), rollback enabled (spike rollback observed, L3) | `New` → the bootloader sets `PendingVerify` | `PendingVerify` → `Valid` (D9, one erase) | The next boot sets `Aborted` and boots the previous slot, whose entry is still valid |
-  | Bundled espflash bootloader (USB installs, L2) | Rollback support unknown (task 3.6) | If rollback is off, `New` is read as valid and D9 marks it from `New` | If rollback is off: the image keeps booting and the watchdog keeps resetting it. Recovery is USB (residual) |
+  | Bundled espflash bootloader (USB installs, L2) | Task 3.0 records whether it boots `New` and moves it to `PendingVerify` | If rollback is off, `New` reads as valid and D9 marks it from `New` | If rollback is off, the image keeps booting and the watchdog keeps resetting it; recovery is USB (residual) |
 
-- **Nova → upstream.** Upstream (Arduino-ESP32 / IDF) confirms its own image. Bench (c) showed upstream booting after a spike OTA. If upstream fails to boot, the bootloader returns to Nova, which comes back unchanged: Nova's records are never touched by the switch.
+- **Nova → upstream** (safety review 8).
+  - Arduino-ESP32 is expected to mark its image valid early in its start-up, before upstream's own setup runs (unverified; L3 task 6.4 reads `otadata` after upstream's first boot).
+  - So the bootloader returns to Nova only if upstream fails before that point. A failure after it, such as a boot loop on the Nova-formatted `nvs`, is not rolled back, and the way back is USB.
+  - That is why **L3 task 6.4 on the 4 MB bench board (USB at hand) is a hard gate before task 6.6 on the test EVSE (no USB)**.
+  - The switch never touches Nova's records, so a rollback to Nova finds them as they were.
+- **New record formats wait for the mark** (safety review 7).
+  - Until the running image is marked valid, the configuration layer writes each record only in the format version it read at boot (an absent record in the current version), and runs no format migration.
+  - So a rollback to the previous image finds records it can read.
+  - Today every record is version 1, so the rule costs nothing. It is an L1 test now, and the first format bump must route its migration through it.
 - **Power cuts.**
 
   | Cut during | State on the next boot |
@@ -193,60 +279,67 @@ The foreign rule needs no new RAPI command: Nova sends nothing to "hand over" th
 ### D8. Size and slots
 
 - The device checks the image against the **target slot size read from the partition table**: 1,966,080 B on the 4 MB layout and 6,553,600 B on the 16 MB layout. This is checked at admission from `Content-Length` (413) and again from the image end.
-- The build gate of D14 (1,074,560 B without TLS) stays a build-time budget for Nova images. The device does not enforce it, so a later TLS image (≤ 1,474,560 B) installs without a firmware change.
-- Measured: Nova 935,312 B and upstream 4 MB 1,848,192 B fit both layouts; upstream 16 MB 2,026,720 B fits only the 16 MB layout.
+- The slot must also end within the flash capacity (D4), which task 6.5 records on the test EVSE.
+- The D14 build gate (1,074,560 B without TLS) stays a build-time budget for Nova images. The device does not enforce it, so a later TLS image (≤ 1,474,560 B) installs without a firmware change.
+- Measured:
+  - Nova (935,312 B) and upstream 4 MB (1,848,192 B) fit both layouts;
+  - upstream 16 MB (2,026,720 B) fits only the 16 MB layout.
 
-### D9. QB: importing upstream's Wi-Fi settings (recommendation: not in this change)
+### D9. QB: importing upstream's Wi-Fi settings (owner Q2: not in this change)
 
-- Upstream keeps its configuration through the Arduino `EEPROM` emulation, a 4096 B area (`app_config.cpp` l.58, 618; source read). In Arduino-ESP32 that area is an NVS blob.
-- An import needs an ESP-IDF NVS page and blob parser (multi-page blob index), then upstream's JSON config, run on the boot path before the first-boot format, on untrusted flash data that must be fuzzed. That is about a week of work.
-- The owner accepted the AP-only path (QA, QB "if feasible, not required"), and task 9.6 shows it works on silicon.
-- It is a separate follow-up change if the owner still wants it after the test EVSE runs. Nothing in this change blocks it: the first-boot classifier already tells upstream NVS from Nova's map.
+- Upstream keeps its configuration in an Arduino `EEPROM` area of 4096 B (`app_config.cpp` l.58, 618), which is an NVS blob in Arduino-ESP32.
+- An import would need an ESP-IDF NVS page and blob parser plus upstream's JSON. It would run on the boot path before the first-boot format, on untrusted flash, and would need fuzzing: about a week.
+- It is a follow-up change if still wanted. Nothing here blocks it.
 
 ### D10. Code placement
 
 | Where | What |
 |---|---|
-| `crates/nvs-map` | `app_image` (parser and verdict, `sha2` added as a dependency, already in the lockfile), `otadata::switch_entry`, `ota_plan` (sector ops and the range invariant). Host-buildable, `no_std`, no alloc |
-| `crates/api` | `firmware_update`: admission and precedence on typed inputs (latch, image state, reset latch, budget, the charging rule over a `Snapshot`), the refusal codes, the 202 and progress DTOs; `api/openapi.yaml` |
-| `firmware/esp32` | The route (`http.rs`: streaming body reader, latch guard, heap block), the OTA branch of `config_task.rs`, the switch with `OTADATA_REWRITE`, the restart request, the progress atomics read by the state renderer. Kept as thin as possible |
+| `crates/nvs-map` | `app_image` (parser and verdict; adds `sha2`, already in the lockfile), `otadata::switch_entry`, `OtaLayout` with slot sizes, `ota_plan` (sector ops, the range invariant, the scheduling `Stepper`). Host-buildable, `no_std` |
+| `crates/api` | `firmware_update`: body-less admission and precedence on typed inputs (published OTA state, latch, reset latch, hub budget, heap figures, the foreign rule over a `Snapshot`), the step-up PIN header decode, the refusal codes, the 202 and progress DTOs; `route::Request::query`; the `Upload` hub slot kind in `ws`; `limits.controller_max_ma`; `api/openapi.yaml` |
+| `crates/evse-core` | `ChargerState` exposes `controller_max_ma` (from `controller_max_a`) |
+| `crates/config` | The record-format rule of D7 (`ConfigManager` takes "image confirmed") |
+| `firmware/esp32` | The pre-`read_body` branch in `http.rs`, the boxed upload future, the timeouts, the PIN step through `InstallerAuth`, the OTA branch of `config_task.rs` (stepper, switch, `OTADATA_REWRITE`, restart fallback), the `Marker`'s published OTA state, the progress atomics. Kept thin |
 
-Rejected: a new `ota` crate. `nvs-map` already owns the flash formats (`otadata`, partition table scan), and a crate boundary would add nothing.
+Rejected: a new `ota` crate. `nvs-map` already owns the flash formats, and a crate boundary would add nothing.
 
 ## Failure modes
 
 | Failure | Behaviour |
 |---|---|
-| Client disconnects or stalls mid-upload | Read timeout or EOF → aborted, latch released, `otadata` untouched, the running image keeps running |
+| Client disconnects, stalls 10 s, or exceeds 300 s | Aborted, latch released, `otadata` untouched, the running image keeps running |
+| Client never reads the 202 | The restart follows: the token drops after the 2000 ms write bound, or the `config` task requests it 3000 ms after the switch |
 | Hostile or corrupt body (wrong chip, bad segments, bad hash, lying length) | The total parser refuses with 422 before the switch; at most the inactive slot was written |
-| `Content-Length` larger than the slot | 413 before any read |
+| Stolen session token without the PIN | 401 `pin_required` / `wrong_pin`; wrong PINs feed the shared lockout |
+| `Content-Length` larger than the slot | 413, connection closed, nothing written |
 | Foreign image without confirmation | 409 before any erase |
-| Foreign image while charging, or the controller state unknown (link down, stale snapshot) | 409 `charging` / `controller_state_unknown`, at the descriptor and again before the switch |
+| Foreign image with a vehicle connected, or the state unknown | 409 `vehicle_connected` / `controller_state_unknown`, at the descriptor and again just before the `otadata` erase, on a fresh snapshot |
 | Flash write or read-back failure | 503 `storage_error`, no switch, no retry loop |
-| User Off during an update | Served before the next OTA operation (D6); stored within the m1-config D6 bound |
+| User Off during an update | Served before the next flash call (D6); stored within the m1-config D6 bound |
 | Factory reset or installer restart during an upload | Its restart cuts the upload; nothing switched |
-| Restart requested during the `otadata` write | Held by `OTADATA_REWRITE` until the read-back (existing D9 hold) |
+| Restart requested during the `otadata` write | Held by `OTADATA_REWRITE` until the read-back |
 | Power cut at any step | D7 table: the old or the new validated image boots |
-| New image crashes or hangs before its mark | Rollback-capable bootloader → previous image; otherwise a boot loop (bundled bootloader, residual); the heartbeat fallback bounds the current at 6 A ≤ 30 s after the last pulse |
-| Comms loss with the controller during an update | The update goes on; a Nova image switches; a foreign image is refused (`controller_state_unknown`) |
-| Stale snapshot (core 1 stalled) | Treated as unknown for the foreign rule; a stalled core 1 is the watchdog's job (D9) |
-| Low heap | 503 `busy` at admission; nothing else is degraded |
+| New image crashes before its first target | Rollback-capable bootloader → previous image; otherwise a boot loop (bundled bootloader, residual), with no pulse, so 6 A ≤ 30 s after the last pulse |
+| New image never marked (stays unconfirmed) | It writes no new record format, so a rollback reads every record |
+| Upstream fails after marking itself valid | No rollback; USB (gate 6.4 before the test EVSE) |
+| Comms loss during an update | A Nova image switches; a foreign image is refused (`controller_state_unknown`) |
+| Low heap | 503 `busy` at admission |
 | Update right after boot | 409 `image_not_confirmed` until the D9 mark |
 
 ## Risks / Trade-offs
 
-- [Upstream on a Nova-formatted `nvs`: never observed. The spike runs left `nvs` untouched] → L3 task 6.4. Arduino-ESP32's start-up is expected to erase and re-initialise an NVS it cannot read (unverified). If upstream boot-loops instead, the fallback is that the foreign switch also erases `nvs`. That has a cost: a later rollback to Nova would come back unclaimed (claim reopened). It needs an owner decision and a safety review.
-- [The bundled bootloader may lack rollback] → L2 task 3.6 answers it. If it does, USB-installed units have no automatic rollback; the D4 rule and the validation still prevent switching to a broken file, but not to a broken build.
-- [Wi-Fi deaf during erases, upload slower than upstream (estimate ≈ 26–55 s)] → L3 figures. The spacing can be tuned without a spec change.
-- [Core-0 stack margin (112 B, `test`)] → the work block is on the heap and the `config` task holds only a reference. The link is the check (task 4.1).
-- [The foreign-image window (D5 A)] → bounded to the time from the last check to the reset; flagged for safety review.
+- [Upstream on a Nova-formatted `nvs`: never observed, since the spike runs left `nvs` untouched] → L3 task 6.4, a hard gate before 6.6. Arduino-ESP32 is expected to erase and re-initialise an NVS it cannot read (unverified). If upstream boot-loops instead, the fallback is that the foreign switch also erases `nvs`. A later rollback to Nova would then come back unclaimed (claim reopened), so that fallback needs an owner decision and a safety review.
+- [The bundled bootloader may not move `New` to `PendingVerify`, and may not roll back] → L2 task 3.0 answers it first.
+- [Upload ≈ 45–100 s, against 16.6 s for upstream] → it is the cost of the Off priority and the pacing. A second buffer is the tuning option.
+- [Core-0 stack and static futures] → the upload future is boxed and the work block is on the heap. Task 4.1 records the margins (1,888 B `test` and 2,208 B `release` before this change).
+- [The foreign-image window (D5)] → bounded to one turn, the `otadata` write and the restart's waits; flagged for safety review.
 - [Downgrades that cannot read newer records] → never marked → rollback (D9, accepted).
 - [Wrong upstream build for the board] → the slot size refuses the 16 MB build on 4 MB layouts. A 4 MB build on a 16 MB layout fits and is the installer's choice (L3 uses the matching build).
 
 ## Migration Plan
 
-1. Land groups 1–4. L2 scenario 13 passes on esp32s3 (group 3 for the flows, group 5 for the full scenario).
-2. L3 on the 4 MB board: Nova → Nova, Off during an update, Nova → upstream → Nova, power cuts.
+1. Land groups 1–4. L2 scenario 13 passes on esp32s3.
+2. L3 on the 4 MB board: Nova → Nova, Off during an update, power cuts, Nova → upstream → Nova (task 6.4, the gate).
 3. Test EVSE: upstream → Nova through upstream's `/update` (Nova's first run on the upstream 16 MB layout), then Nova → Nova, then Nova → upstream.
 
 Rollback of this change: a unit that has it can install an image that does not; nothing on flash changes format.
@@ -255,7 +348,44 @@ Rollback of this change: a unit that has it can install an image that does not; 
 
 Answered by the owner on 2026-12-13:
 
-- **Q1. Updates during a charge:** D5 option A, as recommended. A Nova image installs in any state, like the installer restart. A foreign image is refused while charging or when the state is unknown.
+- **Q1. Updates during a charge:** a Nova image installs in any state, like the installer restart. A foreign image is refused while charging or when the state is unknown. **Tightened by answer B below.**
 - **Q2. QB, import of upstream's Wi-Fi settings:** not in this change, as recommended. A follow-up change if still wanted after the test EVSE runs (D9).
 - **Q3. Confirmation shape for foreign images:** one request with `?confirm=foreign-image`, after a UI dialog that shows the file's descriptor, as recommended.
-- **Q4. Signatures:** no image signature is planned for now, in M1 or later (this differs from the recommendation, which was Ed25519 in M5). An installer session alone authorises any image. The D3 table stays as a record of the options.
+- **Q4. Signatures:** no image signature is planned for now, in M1 or later (this differs from the recommendation, which was Ed25519 in M5). An installer session (plus the step-up PIN, answer A) authorises any image. The D3 table stays as a record of the options. **Accepted residual risks (owner answer C):**
+  1. Any installed image, Nova or not, owns the RAPI line. It can disable the controller's self-tests (`$FF G 0`, `$FF R 0`, `$FF F 0`) and rewrite the controller's stored maximum (`$SC n M`). Nova never sends these in normal paths, but nothing on the controller stops another firmware from doing so. The installer PIN is the only barrier.
+  2. "Nova" is only `project_name == "nova-esp32"` in the app descriptor. A foreign image renamed to it skips the confirmation and the no-vehicle rule, and installs like a Nova update.
+
+Answered by the owner on 2026-12-13, after the safety review:
+
+- **A. Step-up authentication:** every upload carries the installer PIN again, in the `Nova-Installer-Pin` header, verified like a login and counted in the same lockout (D2).
+- **B. Foreign images only with no vehicle connected:** state 0x01, or sleeping (0xFE) with the EV flag clear, on a fresh reading; anything unknown is refused. The UI dialog shows the controller's stored maximum next to Nova's installer maximum (D2, D5). Nova images still install in any state.
+- **C. Accepted residuals:** recorded under Q4.
+
+No new owner question is open.
+
+## Review record (2026-12-13)
+
+- **Safety review, PASS WITH FIXES:**
+  - 3: D2 restart token and fallback, D5 final check on a published snapshot;
+  - 4: D6 priority per call;
+  - 5: D4 heap rule;
+  - 6: D5 "before its first target", plus a test;
+  - 7: D7 record formats;
+  - 8: D7 Nova → upstream, and the 6.4 gate;
+  - 10: tests for every scenario;
+  - the `switch_entry` overflow proptest.
+- **Architecture review, FIX before implementation:**
+  - 1: timeouts, D2;
+  - 2: refusals and `finalize`, D2;
+  - 3: the pre-`read_body` branch and the `query` field, D2 and D10;
+  - 4: the published OTA state with sizes, and blank vs not-OTA, D4;
+  - 5: flash capacity, D4 and D8;
+  - 6: the hub `Upload` slot, D4;
+  - 7: block ownership and the read-back buffer, D4 and D6;
+  - 8: with safety 3, D2;
+  - 9: the `Stepper`, D6;
+  - 10: `try_box_with` and the margins, D2 and Risks;
+  - 11: timing, D6;
+  - 12: L2 task 3.0 and the test images, tasks;
+  - 13: `STATE_BUF`, the WebSocket push and the segment-length rule, D2 and D3.
+- **Rejected:** nothing. The optional segment-length rule (architecture 13) is taken, because all three real images satisfy it.
