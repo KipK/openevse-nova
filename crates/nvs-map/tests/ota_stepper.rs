@@ -9,7 +9,8 @@
 //!   for a control turn, taken at its bound [`TURN_WAIT_MS`] every time (the worst case), then runs;
 //! - a read-back is neither spaced nor preceded by a turn wait (D6, architecture re-pass A2);
 //! - an erase takes 54 ms (53.9 ms, the worst measured on silicon, L3) or 400 ms (a datasheet-class
-//!   worst case, unverified for these chips);
+//!   worst case, unverified for these chips; with a collecting Off store it is a would-breach row
+//!   that L3 must exclude, see `scenario_off_during_an_update`);
 //! - a configuration store is either a plain store, 3 calls through the same path (L1 `wear.rs`),
 //!   or the measured worst Off store: an Off whose own store collected was stored ≤ 658 ms after
 //!   its POST at L2 (m1-firmware-integration D7). That figure is added after the first call's
@@ -229,7 +230,10 @@ impl Sim {
             }
             OtaProgress::SectorDone => self.feed_at = Some(self.now + RECEIVE_MS),
             OtaProgress::Switched => self.out.switched_at = Some(self.now),
-            OtaProgress::Failed => panic!("no call fails here"),
+            OtaProgress::Failed
+            | OtaProgress::Restoring
+            | OtaProgress::Restored
+            | OtaProgress::Unrestored => panic!("no call fails here"),
         }
     }
 
@@ -317,6 +321,7 @@ impl Sim {
                     assert!(!config_due);
                     self.ota(op, true)
                 }
+                OtaAction::Restore(op) => panic!("no switch call fails here: {op:?}"),
                 OtaAction::RequestRestart => {
                     assert!(self.out.stepper_restart.is_none(), "requested once");
                     self.out.stepper_restart = Some(self.now);
@@ -468,14 +473,21 @@ fn scenario_off_during_an_update() {
         let worst = lat.iter().map(|l| l.2).max().unwrap();
         assert!(worst <= OFF_BOUND_MS, "erase {erase_ms} ms: {worst} ms");
     }
-    // Behind a 400 ms erase, a collecting Off store stays within the derived bound, which is
-    // above 1000 ms: that case is the "operation in flight" clause of m1-config D6.
+    // WOULD-BREACH, to be excluded at L3 (safety review 2.8, item 3; design D6 "Residual").
+    // Behind a 400 ms erase (datasheet class, never measured on these chips), a collecting Off
+    // store ends 1,277 ms after the Off was staged in this model, above the 1000 ms bound of
+    // m1-config D6, whose "operation in flight" clause does not cover it. Only L3 task 6.2 (the worst sector erase observed during an update, and the Off
+    // stored within 1000 ms) shows that this row does not happen; here it pins the arithmetic.
     let lat = sweep(Costs {
         erase_ms: ERASE_WORST_MS,
         store: StoreCost::Measured(OFF_STORE_MEASURED_MS),
     });
     let worst = lat.iter().map(|l| l.2).max().unwrap();
     assert!(worst <= start_bound(ERASE_WORST_MS) + OFF_STORE_MEASURED_MS);
+    assert!(
+        worst > OFF_BOUND_MS,
+        "{worst} ms: no longer a would-breach row"
+    );
 }
 
 #[test]
@@ -652,8 +664,10 @@ fn a_failed_call_ends_the_update() {
     assert_eq!(st.feed(0x1f0000, SECTOR), Err(OtaStepError::NotReady));
     assert_eq!(st.begin_switch(switch()), Err(OtaStepError::NotReady));
     assert_eq!(st.restart_deadline_ms(), None);
+}
 
-    // A failed switch call: nothing switched, no restart.
+/// A stepper whose image is written and whose switch has begun.
+fn switching_stepper() -> OtaStepper {
     let mut st = OtaStepper::new(plan(100));
     st.feed(0x1f0000, 100).unwrap();
     while !st.is_written() {
@@ -661,13 +675,89 @@ fn a_failed_call_ends_the_update() {
         st.done(0, true).unwrap();
     }
     st.begin_switch(switch()).unwrap();
-    assert!(matches!(st.next(0, false), OtaAction::Switch(op) if op.kind == OpKind::Erase));
-    assert_eq!(st.done(0, false), Ok(OtaProgress::Failed));
-    assert_eq!(
-        st.next(100_000, false),
-        OtaAction::Idle { wake_at_ms: None }
-    );
-    assert_eq!(st.restart_deadline_ms(), None);
+    st
+}
+
+/// Runs the switch calls; the one at `fail_at` (0 erase, 1 write, 2 read-back) fails.
+fn fail_switch_call(st: &mut OtaStepper, fail_at: usize) {
+    for (i, want) in switch().into_iter().enumerate().take(fail_at + 1) {
+        assert_eq!(st.next(10, false), OtaAction::Switch(want));
+        let progress = st.done(10, i != fail_at).unwrap();
+        if i == fail_at {
+            assert_eq!(progress, OtaProgress::Restoring, "call {i}");
+        } else {
+            assert_eq!(progress, OtaProgress::Continue);
+        }
+    }
+}
+
+/// The restore: the erase of the inactive `otadata` sector again, then a read-back of the entry.
+fn restore_calls() -> [Op; 2] {
+    let [erase, _, read_back] = switch();
+    [erase, read_back]
+}
+
+/// Safety review 2.8, item 1: once the switch erase has begun, a failed call (the erase, the
+/// write, or the read-back after a write that took) may leave a CRC-good entry for the new image
+/// in the inactive sector. The sector is erased again and read back blank: nothing switched, no
+/// restart, and the latch may be released.
+#[test]
+fn scenario_switch_write_fails_after_the_otadata_erase() {
+    for fail_at in 0..3 {
+        let mut st = switching_stepper();
+        fail_switch_call(&mut st, fail_at);
+        let [erase, read_back] = restore_calls();
+        assert_eq!(erase.kind, OpKind::Erase);
+        assert_eq!(
+            (read_back.kind, read_back.len),
+            (OpKind::ReadBack, OTA_ENTRY_LEN as u32)
+        );
+        // A due config Op still comes first, as before any flash call of the update.
+        assert_eq!(st.next(20, true), OtaAction::Config);
+        assert_eq!(st.next(20, false), OtaAction::Restore(erase));
+        assert_eq!(st.done(20, true), Ok(OtaProgress::Continue));
+        assert_eq!(st.next(30, false), OtaAction::Restore(read_back));
+        assert_eq!(st.done(30, true), Ok(OtaProgress::Restored));
+        // Nothing switched: no restart, ever, and the update is over.
+        assert!(st.is_failed());
+        assert_eq!(st.restart_deadline_ms(), None);
+        assert_eq!(
+            st.next(100_000, false),
+            OtaAction::Idle { wake_at_ms: None }
+        );
+        assert_eq!(st.begin_switch(switch()), Err(OtaStepError::NotReady));
+    }
+}
+
+/// Safety review 2.8, item 1: the restore fails too (its erase, or a read-back that is not blank),
+/// so the inactive sector may still select the new image. Counted as switched, with the restart
+/// requested at once rather than at some unplanned later moment.
+#[test]
+fn scenario_restore_of_otadata_fails() {
+    for fail_at in 0..3 {
+        for restore_fail_at in 0..2 {
+            let mut st = switching_stepper();
+            fail_switch_call(&mut st, fail_at);
+            let restore = restore_calls();
+            for (i, want) in restore.into_iter().enumerate().take(restore_fail_at + 1) {
+                assert_eq!(st.next(40, false), OtaAction::Restore(want));
+                let progress = st.done(50, i != restore_fail_at).unwrap();
+                let want = if i == restore_fail_at {
+                    OtaProgress::Unrestored
+                } else {
+                    OtaProgress::Continue
+                };
+                assert_eq!(progress, want);
+            }
+            assert!(!st.is_failed());
+            assert_eq!(st.restart_deadline_ms(), Some(50));
+            // At once, ahead of a due config Op (a request delays no store), then only stores.
+            assert_eq!(st.next(50, true), OtaAction::RequestRestart);
+            assert_eq!(st.next(50, true), OtaAction::Config);
+            assert_eq!(st.next(60, false), OtaAction::Idle { wake_at_ms: None });
+            assert_eq!(st.begin_switch(switch()), Err(OtaStepError::NotReady));
+        }
+    }
 }
 
 proptest! {
@@ -705,6 +795,7 @@ proptest! {
                     calls.push(op);
                     st.done(now, true).unwrap();
                 }
+                OtaAction::Restore(op) => prop_assert!(false, "nothing failed: {:?}", op),
                 OtaAction::Switch(op) => {
                     prop_assert!(!config_due);
                     calls.push(op);

@@ -263,6 +263,17 @@ The firmware SHALL switch by writing a new `otadata` entry, which selects the ta
 - **WHEN** an installer restart is requested while the new `otadata` entry is between its erase and its read-back
 - **THEN** the restart waits until the read-back, and the next boot starts the new image
 
+### Requirement: A failed switch never leaves otadata in doubt
+If any call of the switch fails once its `otadata` erase has begun, the firmware SHALL erase that sector again and read it back blank before releasing the update, with no restart. If that fails, it SHALL treat the update as switched and request the restart at once.
+
+#### Scenario: Switch write fails after the otadata erase
+- **WHEN** the new `otadata` entry is erased and written, and the write or its read-back fails
+- **THEN** the firmware erases that `otadata` sector again and reads it back blank, the response is 503 `storage_error`, nothing is switched, no restart follows, and a factory reset or a new upload is accepted again
+
+#### Scenario: Restore of otadata fails
+- **WHEN** a switch call failed and the erase of that `otadata` sector again fails, or its read-back is not blank
+- **THEN** the response is 503 `storage_error`, the update counts as switched (a factory reset is refused with 503 `busy`), and the restart is requested at once
+
 ### Requirement: A new image that does not confirm itself is rolled back
 A new Nova image SHALL roll itself back, whatever the bootloader supports. Early in its first boot after a switch it SHALL write the invalid state over its own `otadata` entry's state word when a previous image would boot instead, and the valid state only at the healthy-start mark (30 s). Both are word writes that clear bits, with no erase. A panic, a watchdog reset or a power cut between them SHALL boot the previous image, which SHALL report that the last update failed.
 

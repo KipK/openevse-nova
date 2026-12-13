@@ -26,10 +26,13 @@
 //!   latch and the hub slot;
 //! - the final foreign check, in the `config` task, is [`final_vehicle_check`] on a link snapshot
 //!   taken after `Link::request_status_now`;
-//! - at the switch, call [`Upload::switch`]: it refuses with 503 `busy` while a factory reset
-//!   holds its latch, moves to `Switched` in the same step, and returns the only [`Restart`] a
-//!   switch can mint. The firmware's `reset_path::Held` must gain `Held::restart(Restart)`
-//!   (architecture re-pass A5), so that no other path can produce a restart token.
+//! - at the switch, call [`Upload::switch`] before the `otadata` erase: it refuses with 503 `busy`
+//!   while a factory reset holds its latch, and moves to `Switched` in the same step. Report the
+//!   stepper's outcome on the returned [`Switching`]: `Switched` or `Unrestored` →
+//!   [`Switching::switched`], which returns the only [`Restart`] a switch can mint; `Restored` →
+//!   [`Switching::restored`], which releases the latch. The firmware's `reset_path::Held` must
+//!   gain `Held::restart(Restart)` (architecture re-pass A5), so that no other path can produce a
+//!   restart token.
 
 use core::cell::Cell;
 
@@ -223,7 +226,7 @@ impl core::fmt::Debug for Upload<'_> {
     }
 }
 
-impl Upload<'_> {
+impl<'a> Upload<'a> {
     /// `Content-Length`: the image's size, within the target slot.
     pub fn total_bytes(&self) -> u32 {
         self.total_bytes
@@ -247,19 +250,54 @@ impl Upload<'_> {
         }
     }
 
-    /// The `otadata` entry is about to be written, then read back. Refused with 409
+    /// The `otadata` entry is about to be erased, written, then read back. Refused with 409
     /// `ota_unavailable` if the storage has become read-only (checked again at the switch,
     /// design D4), and 503 `busy` if a factory reset holds its latch (nothing switched; its own
     /// restart follows). Otherwise the latch moves to `Switched` in the same step, which refuses
-    /// a factory reset until the restart, and the restart token comes back. The latch stays
-    /// `Switched` after the drop, until the unit restarts.
-    pub fn switch(self, slots: &Slots, storage_read_only: bool) -> Result<Restart, ApiError> {
+    /// a factory reset and a new upload, and the [`Switching`] that ends it comes back.
+    pub fn switch<'s>(
+        self,
+        slots: &'s Slots,
+        storage_read_only: bool,
+    ) -> Result<Switching<'s>, ApiError>
+    where
+        'a: 's,
+    {
         if storage_read_only {
             return Err(ApiError::OtaUnavailable);
         }
         slots.enter_switched()?;
-        self.guard.latch.phase.set(Phase::Switched);
-        Ok(Restart::for_switch())
+        let latch = self.guard.latch;
+        latch.phase.set(Phase::Switched);
+        Ok(Switching { latch, slots })
+    }
+}
+
+/// A switch whose `otadata` calls have begun (design D7). The latch is `Switched` from before the
+/// erase: from then on the inactive sector may hold an entry the bootloader would boot. Dropped
+/// without an outcome, it stays `Switched` until the restart, the safe side for an unknown
+/// `otadata`; the glue reports the stepper's outcome on it.
+#[must_use = "report the outcome of the switch"]
+#[derive(Debug)]
+pub struct Switching<'a> {
+    latch: &'a UpdateLatch,
+    slots: &'a Slots,
+}
+
+impl Switching<'_> {
+    /// The entry was read back (`Progress::Switched`), or the restore failed
+    /// (`Progress::Unrestored`, treated as switched): the latch stays `Switched` until the
+    /// restart, and the restart token comes back.
+    pub fn switched(self) -> Restart {
+        Restart::for_switch()
+    }
+
+    /// The restore read the inactive entry back blank (`Progress::Restored`): `otadata` selects
+    /// the running image as before, so a factory reset and a new upload are allowed again, and no
+    /// restart follows (safety review 2.8, item 1).
+    pub fn restored(self) {
+        self.slots.leave_switched();
+        self.latch.phase.set(Phase::Idle);
     }
 }
 

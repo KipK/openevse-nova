@@ -615,7 +615,10 @@ fn scenario_factory_reset_after_the_switch() {
     let st = Statics::new();
     let unit = st.unit();
     let upload = s.upload(&c.request(935_312), &unit).unwrap();
-    let restart = upload.switch(&st.slots, false).expect("switched");
+    let restart = upload
+        .switch(&st.slots, false)
+        .expect("switching")
+        .switched();
     // The restart token is the one a switch mints.
     drop(restart);
     assert!(st.slots.is_switched());
@@ -646,6 +649,71 @@ fn scenario_factory_reset_after_the_switch() {
         false
     ));
     // Switched is not released by anything but the restart: a new upload is 409.
+    assert_eq!(
+        s.refused(&c.request(935_312), &unit),
+        ApiError::UpdateInProgress
+    );
+}
+
+/// Safety review 2.8, item 1: a switch call failed and the restore read the inactive `otadata`
+/// entry back blank. Nothing switched, so the latch is released: a factory reset and a new upload
+/// are allowed again. Until the outcome is known both are refused.
+#[test]
+fn scenario_switch_write_fails_after_the_otadata_erase_releases_the_latch() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let unit = st.unit();
+    let upload = s.upload(&c.request(935_312), &unit).unwrap();
+    let switching = upload.switch(&st.slots, false).expect("switching");
+    // From before the erase to the restore's read-back: both refused.
+    assert!(st.slots.is_switched());
+    assert_eq!(
+        reset_flow(&mut s, &c, &st.slots).unwrap_err(),
+        ApiError::Busy
+    );
+    assert_eq!(
+        s.refused(&c.request(935_312), &unit),
+        ApiError::UpdateInProgress
+    );
+    switching.restored();
+    assert!(!st.slots.is_switched(), "released");
+    assert!(reset_flow(&mut s, &c, &st.slots).is_ok());
+}
+
+#[test]
+fn a_restored_switch_admits_a_new_upload() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let unit = st.unit();
+    let upload = s.upload(&c.request(935_312), &unit).unwrap();
+    upload.switch(&st.slots, false).unwrap().restored();
+    assert!(s.upload(&c.request(935_312), &unit).is_ok());
+}
+
+/// The restore failed (`Unrestored`), or the outcome was never reported: the latch stays
+/// `Switched` until the restart.
+#[test]
+fn an_unrestored_or_unreported_switch_stays_switched() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let unit = st.unit();
+    let upload = s.upload(&c.request(935_312), &unit).unwrap();
+    drop(upload.switch(&st.slots, false).unwrap().switched());
+    assert!(st.slots.is_switched());
+    assert_eq!(
+        s.refused(&c.request(935_312), &unit),
+        ApiError::UpdateInProgress
+    );
+
+    let st = Statics::new();
+    let unit = st.unit();
+    let upload = s.upload(&c.request(935_312), &unit).unwrap();
+    drop(upload.switch(&st.slots, false).unwrap());
+    assert!(st.slots.is_switched());
+    assert_eq!(
+        reset_flow(&mut s, &c, &st.slots).unwrap_err(),
+        ApiError::Busy
+    );
     assert_eq!(
         s.refused(&c.request(935_312), &unit),
         ApiError::UpdateInProgress

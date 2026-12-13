@@ -6,7 +6,9 @@
 //!
 //! Per 4 KiB sector of the image: one erase, four 1 KiB writes, four 1 KiB read-backs (the last
 //! sector only as many as it has bytes). The switch is a separate list ([`switch_ops`]), run after
-//! every sector, so a cut anywhere in the slot ops leaves `otadata` untouched.
+//! every sector, so a cut anywhere in the slot ops leaves `otadata` untouched. A switch call that
+//! fails is followed by a restore (erase the inactive `otadata` sector again, read it back blank);
+//! if that fails too, the switch counts as done and the restart is requested at once.
 
 use crate::otadata::OtaLayout;
 use crate::{FLASH_SECTOR, FLASH_WORD};
@@ -148,6 +150,13 @@ pub fn switch_ops(layout: &OtaLayout, sector: usize, entry_len: u32) -> [Op; 3] 
     ]
 }
 
+/// The two calls that undo a failed switch (design D7, safety review 2.8 item 1): erase the
+/// inactive `otadata` sector again, then read its entry back, which must be all 0xFF.
+fn restore_ops(switch: [Op; 3]) -> [Op; 2] {
+    let [erase, _, read_back] = switch;
+    [erase, read_back]
+}
+
 /// From the switch's read-back to the unconditional restart request (design D2, safety re-pass
 /// S2): the HTTP side's restart token normally requests it sooner, this one does not depend on it.
 pub const RESTART_AFTER_SWITCH_MS: u64 = 3000;
@@ -161,8 +170,14 @@ pub enum Action {
     /// Run this call on the target slot, then report it with [`Stepper::done`].
     Slot(Op),
     /// Run this call of the switch on `otadata`, then report it with [`Stepper::done`]. The
-    /// restart is held (`OTADATA_REWRITE`) from the erase through the read-back.
+    /// restart is held (`OTADATA_REWRITE`) from the erase through the read-back, and through the
+    /// restore if a call fails.
     Switch(Op),
+    /// Run this call of the restore after a failed switch call, then report it with
+    /// [`Stepper::done`]: the erase of the inactive `otadata` sector again, then the read-back of
+    /// its entry, `ok` only if every byte is 0xFF (the sector is blank: "untouched" for the
+    /// bootloader). Held like the switch.
+    Restore(Op),
     /// Request the restart now ([`RESTART_AFTER_SWITCH_MS`] after the switch), whether or not
     /// the restart token already did. Given once.
     RequestRestart,
@@ -181,8 +196,21 @@ pub enum Progress {
     SectorDone,
     /// The switch entry was read back: the restart deadline runs from now.
     Switched,
-    /// A call failed (a flash error or a read-back mismatch): the update ends with nothing more
-    /// flashed and, if before [`Progress::Switched`], nothing switched.
+    /// A switch call failed (a flash error or a read-back mismatch) after the erase began: the
+    /// inactive sector may hold a CRC-good entry for the new image. The restore follows
+    /// ([`Action::Restore`]); the update latch stays `Switched` and nothing is answered yet.
+    Restoring,
+    /// The restore read the inactive entry back blank: `otadata` selects what it did before the
+    /// switch. Nothing switched: release the update latch (`Switching::restored`), answer 503
+    /// `storage_error`, no restart.
+    Restored,
+    /// The restore failed: a later restart might boot the new image at an unplanned moment (the
+    /// option C that design D5 rejects). Treated as switched: the latch stays `Switched` and the
+    /// restart is requested at once (the next [`Stepper::next`] gives
+    /// [`Action::RequestRestart`]); answer 503 `storage_error`.
+    Unrestored,
+    /// A slot call failed (a flash error or a read-back mismatch): the update ends with nothing
+    /// more flashed and nothing switched.
     Failed,
 }
 
@@ -210,8 +238,13 @@ enum Phase {
         ops: [Op; 3],
         next: usize,
     },
+    /// A switch call failed: re-erase the inactive sector and check it blank.
+    Restore {
+        ops: [Op; 2],
+        next: usize,
+    },
     Switched {
-        at_ms: u64,
+        deadline_ms: u64,
         restart_requested: bool,
     },
     Failed,
@@ -226,9 +259,12 @@ enum Phase {
 /// most the one call in flight (D6; m1-config D6 "operation in flight, at most one").
 ///
 /// The stepper holds no time source and no flash: the D7 spacing and turn wait are in the flash
-/// owner. Cancellation: dropping it abandons the update (an upload abort); the call in flight
-/// has already run to completion, since the caller is sequential. Reboot: nothing is kept; the
-/// partly written slot is harmless while `otadata` is untouched (D7).
+/// owner. Cancellation: dropping it before the switch abandons the update (an upload abort); the
+/// call in flight has already run to completion, since the caller is sequential. Once
+/// [`begin_switch`](Self::begin_switch) is accepted it must be run to [`Progress::Switched`],
+/// [`Progress::Restored`] or [`Progress::Unrestored`], whatever the HTTP side does: only those
+/// leave `otadata` in a known state. Reboot: nothing is kept; the partly written slot is harmless
+/// while `otadata` is untouched (D7).
 #[derive(Clone, Debug)]
 pub struct Stepper {
     plan: OtaPlan,
@@ -282,11 +318,11 @@ impl Stepper {
             return Action::Idle { wake_at_ms: None };
         }
         if let Phase::Switched {
-            at_ms,
+            deadline_ms,
             restart_requested,
         } = &mut self.phase
         {
-            let deadline = at_ms.saturating_add(RESTART_AFTER_SWITCH_MS);
+            let deadline = *deadline_ms;
             // First: a request is only a signal, so it delays no store, while a store first
             // would push the request back by up to one store.
             if !*restart_requested && now_ms >= deadline {
@@ -305,6 +341,7 @@ impl Stepper {
         let call = match self.phase {
             Phase::Slot { next, ready } if next < ready => self.plan.op(next).map(Action::Slot),
             Phase::Switch { ops, next } => ops.get(next).copied().map(Action::Switch),
+            Phase::Restore { ops, next } => ops.get(next).copied().map(Action::Restore),
             _ => return Action::Idle { wake_at_ms: None },
         };
         match call {
@@ -312,7 +349,7 @@ impl Stepper {
                 self.in_flight = true;
                 action
             }
-            // Unreachable: `ready` never passes the plan's length, `next` never the three ops.
+            // Unreachable: `ready` never passes the plan's length, `next` never the ops' count.
             None => {
                 self.phase = Phase::Failed;
                 Action::Idle { wake_at_ms: None }
@@ -321,15 +358,14 @@ impl Stepper {
     }
 
     /// The result of the call [`next`](Self::next) gave: `ok` is false on a flash error or a
-    /// read-back that differs from the data.
+    /// read-back that differs from the data (all 0xFF for a [`Action::Restore`] read-back).
     pub fn done(&mut self, now_ms: u64, ok: bool) -> Result<Progress, StepError> {
         if !self.in_flight {
             return Err(StepError::NothingInFlight);
         }
         self.in_flight = false;
         if !ok {
-            self.phase = Phase::Failed;
-            return Ok(Progress::Failed);
+            return Ok(self.call_failed(now_ms));
         }
         Ok(match self.phase {
             Phase::Slot { next, ready } => {
@@ -353,16 +389,55 @@ impl Stepper {
                     };
                     Progress::Continue
                 } else {
-                    self.phase = Phase::Switched {
-                        at_ms: now_ms,
-                        restart_requested: false,
-                    };
+                    self.switched(now_ms.saturating_add(RESTART_AFTER_SWITCH_MS));
                     Progress::Switched
                 }
             }
-            // `in_flight` is only set in the two phases above.
+            Phase::Restore { ops, next } => {
+                if next + 1 < ops.len() {
+                    self.phase = Phase::Restore {
+                        ops,
+                        next: next + 1,
+                    };
+                    Progress::Continue
+                } else {
+                    self.phase = Phase::Failed;
+                    Progress::Restored
+                }
+            }
+            // `in_flight` is only set in the three phases above.
             Phase::Written | Phase::Switched { .. } | Phase::Failed => Progress::Failed,
         })
+    }
+
+    /// A call failed. Once the switch erase has begun the inactive sector is in doubt: restore
+    /// it, and if the restore fails too, count the switch as done and restart at once, so the new
+    /// image never boots later at an unplanned moment (design D7, safety review 2.8 item 1).
+    fn call_failed(&mut self, now_ms: u64) -> Progress {
+        match self.phase {
+            Phase::Switch { ops, .. } => {
+                self.phase = Phase::Restore {
+                    ops: restore_ops(ops),
+                    next: 0,
+                };
+                Progress::Restoring
+            }
+            Phase::Restore { .. } => {
+                self.switched(now_ms);
+                Progress::Unrestored
+            }
+            Phase::Slot { .. } | Phase::Written | Phase::Switched { .. } | Phase::Failed => {
+                self.phase = Phase::Failed;
+                Progress::Failed
+            }
+        }
+    }
+
+    fn switched(&mut self, deadline_ms: u64) {
+        self.phase = Phase::Switched {
+            deadline_ms,
+            restart_requested: false,
+        };
     }
 
     /// Every sector is written and read back, and the switch has not begun.
@@ -370,10 +445,10 @@ impl Stepper {
         self.phase == Phase::Written
     }
 
-    /// When the restart is requested unconditionally, once switched.
+    /// When the restart is requested unconditionally, once switched (or the restore failed).
     pub fn restart_deadline_ms(&self) -> Option<u64> {
         match self.phase {
-            Phase::Switched { at_ms, .. } => Some(at_ms.saturating_add(RESTART_AFTER_SWITCH_MS)),
+            Phase::Switched { deadline_ms, .. } => Some(deadline_ms),
             _ => None,
         }
     }

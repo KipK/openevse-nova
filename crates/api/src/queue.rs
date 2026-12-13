@@ -215,6 +215,11 @@ impl Slots {
         })
     }
 
+    /// Leaves `Switched`: a failed switch was restored, `otadata` is as before it (`m1-ota` D7).
+    pub(crate) fn leave_switched(&self) {
+        self.with_table(|t| t.switched = false);
+    }
+
     pub fn latch(&self) -> Latch {
         self.with_table(|t| t.latch)
     }
