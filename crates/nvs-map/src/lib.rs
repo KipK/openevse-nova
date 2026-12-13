@@ -45,6 +45,10 @@ pub use ota_plan::{
     switch_ops, Op, OpKind, OtaPlan, PlanError, CHUNK as OTA_CHUNK,
     OPS_PER_SECTOR as OTA_OPS_PER_SECTOR,
 };
+pub use ota_plan::{
+    Action as OtaAction, Progress as OtaProgress, StepError as OtaStepError, Stepper as OtaStepper,
+    RESTART_AFTER_SWITCH_MS,
+};
 pub use otadata::{
     active_entry, boot_state, confirmed, parse_entry, seq_crc, switch_entry, ImageState, OtaBoot,
     OtaEntry, OtaLayout, OtaLayoutError, OtaScan, SwitchEntry, MAX_OTA_SLOTS, OTADATA_SIZE,

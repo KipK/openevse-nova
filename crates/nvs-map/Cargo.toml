@@ -41,5 +41,6 @@ crate-cache-asserts = ["sequential-storage/_test"]
 
 [dev-dependencies]
 proptest = "1"
+evse-core = { path = "../evse-core" }
 # The integration tests damage the flash through `RecordMap::flash` and check the store probe.
 nvs-map = { path = ".", features = ["test-util", "probe", "key-cache-switch"] }

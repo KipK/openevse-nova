@@ -1,8 +1,8 @@
 //! The flash operations of an update, as a pure list (change `m1-ota`, design D6, D7).
 //!
 //! Sans-IO: nothing here touches flash. The firmware's `config` task runs the ops one at a time
-//! through the flash owner; the scheduling between them (a due config write first) is the
-//! stepper of task 2.3, built on top of this list.
+//! through the flash owner, in the order [`Stepper`] gives (a due config write first, task 2.3),
+//! and requests the restart when it says so.
 //!
 //! Per 4 KiB sector of the image: one erase, four 1 KiB writes, four 1 KiB read-backs (the last
 //! sector only as many as it has bytes). The switch is a separate list ([`switch_ops`]), run after
@@ -146,4 +146,239 @@ pub fn switch_ops(layout: &OtaLayout, sector: usize, entry_len: u32) -> [Op; 3] 
             len: entry_len,
         },
     ]
+}
+
+/// From the switch's read-back to the unconditional restart request (design D2, safety re-pass
+/// S2): the HTTP side's restart token normally requests it sooner, this one does not depend on it.
+pub const RESTART_AFTER_SWITCH_MS: u64 = 3000;
+
+/// What the `config` task runs next while an update is in progress (design D6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// A configuration `Op` is due: run it (`poll_write`, the store, `done`) before any flash
+    /// call of the update, then ask again.
+    Config,
+    /// Run this call on the target slot, then report it with [`Stepper::done`].
+    Slot(Op),
+    /// Run this call of the switch on `otadata`, then report it with [`Stepper::done`]. The
+    /// restart is held (`OTADATA_REWRITE`) from the erase through the read-back.
+    Switch(Op),
+    /// Request the restart now ([`RESTART_AFTER_SWITCH_MS`] after the switch), whether or not
+    /// the restart token already did. Given once.
+    RequestRestart,
+    /// Nothing of the update to run. Wait for a wake (a sector fed, the switch begun, a config
+    /// deadline, a new snapshot) or until `wake_at_ms`.
+    Idle { wake_at_ms: Option<u64> },
+}
+
+/// The outcome of one reported call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    /// More calls follow for the sector or the switch.
+    Continue,
+    /// The sector fed last is erased, written and read back: its buffer goes back to the HTTP
+    /// side. After the last sector, [`Stepper::begin_switch`] is accepted.
+    SectorDone,
+    /// The switch entry was read back: the restart deadline runs from now.
+    Switched,
+    /// A call failed (a flash error or a read-back mismatch): the update ends with nothing more
+    /// flashed and, if before [`Progress::Switched`], nothing switched.
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepError {
+    /// Not now: a sector or a call is still in progress, the image is not fully written, the
+    /// switch has begun, or the update failed.
+    NotReady,
+    /// The sector fed is not the next one of the plan (offset or length).
+    Mismatch,
+    /// `done` without a call in flight.
+    NothingInFlight,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// Slot ops `[next, ready)` may run; `ready` is the end of the sectors fed.
+    Slot {
+        next: u32,
+        ready: u32,
+    },
+    /// Every sector is written and read back; waiting for [`Stepper::begin_switch`].
+    Written,
+    Switch {
+        ops: [Op; 3],
+        next: usize,
+    },
+    Switched {
+        at_ms: u64,
+        restart_requested: bool,
+    },
+    Failed,
+}
+
+/// The scheduling of one update's flash calls against configuration stores (design D6), sans-IO.
+///
+/// The `config` task owns it, from the first sector to the restart. Before each [`next`](Self::next)
+/// it observes the latest snapshot (so an Off made during the call that just ended is in the
+/// manager), and passes `config_due` = the manager's `next_deadline_ms() <= now`. A due config
+/// `Op` is then always returned before the next flash call of the update, so an Off waits for at
+/// most the one call in flight (D6; m1-config D6 "operation in flight, at most one").
+///
+/// The stepper holds no time source and no flash: the D7 spacing and turn wait are in the flash
+/// owner. Cancellation: dropping it abandons the update (an upload abort); the call in flight
+/// has already run to completion, since the caller is sequential. Reboot: nothing is kept; the
+/// partly written slot is harmless while `otadata` is untouched (D7).
+#[derive(Clone, Debug)]
+pub struct Stepper {
+    plan: OtaPlan,
+    phase: Phase,
+    in_flight: bool,
+}
+
+impl Stepper {
+    pub fn new(plan: OtaPlan) -> Self {
+        Stepper {
+            plan,
+            phase: Phase::Slot { next: 0, ready: 0 },
+            in_flight: false,
+        }
+    }
+
+    /// The HTTP side buffered the next sector: `offset` (flash) and `len` bytes of image data.
+    /// Accepted only once the previous sector is done, and only for the plan's next sector.
+    pub fn feed(&mut self, offset: u32, len: u32) -> Result<(), StepError> {
+        let Phase::Slot { next, ready } = self.phase else {
+            return Err(StepError::NotReady);
+        };
+        if self.in_flight || next != ready {
+            return Err(StepError::NotReady);
+        }
+        let sector = next / OPS_PER_SECTOR;
+        let first = sector * SECTOR;
+        let expected = self.plan.image_len.saturating_sub(first).min(SECTOR);
+        if sector >= self.plan.sectors() || offset != self.plan.target + first || len != expected {
+            return Err(StepError::Mismatch);
+        }
+        let ready = next.saturating_add(OPS_PER_SECTOR).min(self.plan.len());
+        self.phase = Phase::Slot { next, ready };
+        Ok(())
+    }
+
+    /// The image is complete and passed its final checks (the parser's verdict, the D5 check):
+    /// run the three calls of [`switch_ops`]. Accepted only after the last sector is done.
+    pub fn begin_switch(&mut self, ops: [Op; 3]) -> Result<(), StepError> {
+        if self.phase != Phase::Written || self.in_flight {
+            return Err(StepError::NotReady);
+        }
+        self.phase = Phase::Switch { ops, next: 0 };
+        Ok(())
+    }
+
+    /// What to run now. `config_due`: a configuration `Op` is due (see the type's doc).
+    pub fn next(&mut self, now_ms: u64, config_due: bool) -> Action {
+        if self.in_flight {
+            // The caller is sequential: a call is reported before the next is asked for.
+            return Action::Idle { wake_at_ms: None };
+        }
+        if let Phase::Switched {
+            at_ms,
+            restart_requested,
+        } = &mut self.phase
+        {
+            let deadline = at_ms.saturating_add(RESTART_AFTER_SWITCH_MS);
+            // First: a request is only a signal, so it delays no store, while a store first
+            // would push the request back by up to one store.
+            if !*restart_requested && now_ms >= deadline {
+                *restart_requested = true;
+                return Action::RequestRestart;
+            }
+            if config_due {
+                return Action::Config;
+            }
+            let wake_at_ms = (!*restart_requested).then_some(deadline);
+            return Action::Idle { wake_at_ms };
+        }
+        if config_due {
+            return Action::Config;
+        }
+        let call = match self.phase {
+            Phase::Slot { next, ready } if next < ready => self.plan.op(next).map(Action::Slot),
+            Phase::Switch { ops, next } => ops.get(next).copied().map(Action::Switch),
+            _ => return Action::Idle { wake_at_ms: None },
+        };
+        match call {
+            Some(action) => {
+                self.in_flight = true;
+                action
+            }
+            // Unreachable: `ready` never passes the plan's length, `next` never the three ops.
+            None => {
+                self.phase = Phase::Failed;
+                Action::Idle { wake_at_ms: None }
+            }
+        }
+    }
+
+    /// The result of the call [`next`](Self::next) gave: `ok` is false on a flash error or a
+    /// read-back that differs from the data.
+    pub fn done(&mut self, now_ms: u64, ok: bool) -> Result<Progress, StepError> {
+        if !self.in_flight {
+            return Err(StepError::NothingInFlight);
+        }
+        self.in_flight = false;
+        if !ok {
+            self.phase = Phase::Failed;
+            return Ok(Progress::Failed);
+        }
+        Ok(match self.phase {
+            Phase::Slot { next, ready } => {
+                let next = next + 1;
+                self.phase = if next >= self.plan.len() {
+                    Phase::Written
+                } else {
+                    Phase::Slot { next, ready }
+                };
+                if next < ready {
+                    Progress::Continue
+                } else {
+                    Progress::SectorDone
+                }
+            }
+            Phase::Switch { ops, next } => {
+                if next + 1 < ops.len() {
+                    self.phase = Phase::Switch {
+                        ops,
+                        next: next + 1,
+                    };
+                    Progress::Continue
+                } else {
+                    self.phase = Phase::Switched {
+                        at_ms: now_ms,
+                        restart_requested: false,
+                    };
+                    Progress::Switched
+                }
+            }
+            // `in_flight` is only set in the two phases above.
+            Phase::Written | Phase::Switched { .. } | Phase::Failed => Progress::Failed,
+        })
+    }
+
+    /// Every sector is written and read back, and the switch has not begun.
+    pub fn is_written(&self) -> bool {
+        self.phase == Phase::Written
+    }
+
+    /// When the restart is requested unconditionally, once switched.
+    pub fn restart_deadline_ms(&self) -> Option<u64> {
+        match self.phase {
+            Phase::Switched { at_ms, .. } => Some(at_ms.saturating_add(RESTART_AFTER_SWITCH_MS)),
+            _ => None,
+        }
+    }
+
+    pub fn is_failed(&self) -> bool {
+        self.phase == Phase::Failed
+    }
 }
