@@ -237,6 +237,14 @@ pub enum MapError<E> {
     BadRecord,
 }
 
+/// The records the collection guard neutralizes when a collection changed them (design D17,
+/// owner decision 2026-12-13): unreadable, the user record boots Off and the installer record
+/// at 0 mA with its gate closed. Never the others, which keep the older value under the latch
+/// and its `storage_read_only` warning: unreadable credentials put the unit in "recovery
+/// required", which only a physical erase clears, and an unreadable provisioning record brings
+/// back the public default AP password, weaker than an older one the installer chose.
+const NEUTRALIZED_ON_REGRESSION: [RecordKey; 2] = [RecordKey::User, RecordKey::Installer];
+
 /// Checks the collection guard tries before it gives up on flash errors (design D17).
 const GUARD_TRIES: u32 = 3;
 
@@ -809,14 +817,17 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         Collection::Unreadable
     }
 
-    /// Make the newest item of each `changed` record (never the one just stored) an erased
-    /// item, one CRC word as for a damaged item (module doc): the next boot reads that record
-    /// as unreadable, its fail-safe, never as the older value a collection brought back
-    /// (design D17). A record lost has no item: it reads as missing. Each write is tried
-    /// [`GUARD_TRIES`] times (a refused write, design D7); one that still fails leaves that
-    /// item as it is (residual).
+    /// Make the newest item of each `changed` record of [`NEUTRALIZED_ON_REGRESSION`] (never
+    /// the one just stored) an erased item, one CRC word as for a damaged item (module doc):
+    /// the next boot reads that record as unreadable, its fail-safe, never as the older value
+    /// a collection brought back (design D17). A record lost has no item: it reads as missing.
+    /// Each write is tried [`GUARD_TRIES`] times (a refused write, design D7); one that still
+    /// fails leaves that item as it is (residual).
     async fn neutralize_changed(&mut self, changed: Keys, after: &Newest) {
-        for key in changed.iter() {
+        let allowed = changed
+            .iter()
+            .filter(|k| NEUTRALIZED_ON_REGRESSION.contains(k));
+        for key in allowed {
             let Some(item) = after.item(key) else {
                 continue;
             };

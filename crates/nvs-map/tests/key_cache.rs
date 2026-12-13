@@ -799,18 +799,53 @@ fn page_items(image: &[u8], page: usize) -> Vec<(usize, Vec<u8>)> {
     items
 }
 
-/// A collecting `step` whose source page holds two User items of the same length, the newer one
-/// the record's newest; the bytes of both items (the newer, then the older).
-fn regression_case() -> (Vec<u8>, Step, Vec<u8>, Vec<u8>) {
+/// The records of [`regression_case`] but the system record: each one's current body, and the
+/// older body of the same length it had before.
+fn regression_records() -> [(RecordKey, Vec<u8>, Vec<u8>); 4] {
+    [
+        (RecordKey::User, body(30, 0x12), body(30, 0x11)),
+        (RecordKey::Installer, body(40, 0x22), body(40, 0x21)),
+        (RecordKey::Credentials, body(70, 0x44), body(70, 0x43)),
+        (RecordKey::Provisioning, body(20, 0x55), body(20, 0x54)),
+    ]
+}
+
+/// What the next boot of a [`regression_case`] of `regressed` should read: every record as
+/// stored (the system record as the collecting step wrote it), `regressed` as `read_as`.
+fn regression_seen(regressed: RecordKey, read_as: Vec<u8>) -> Vec<(RecordKey, Vec<u8>)> {
+    let mut seen: Vec<(RecordKey, Vec<u8>)> = regression_records()
+        .into_iter()
+        .map(|(key, current, _)| {
+            (
+                key,
+                if key == regressed {
+                    read_as.clone()
+                } else {
+                    current
+                },
+            )
+        })
+        .collect();
+    seen.push((RecordKey::System, body(400, 0x67)));
+    sorted(seen)
+}
+
+/// `seen` in the order of `RecordKey::ALL`.
+fn sorted(mut seen: Vec<(RecordKey, Vec<u8>)>) -> Vec<(RecordKey, Vec<u8>)> {
+    seen.sort_by_key(|(k, _)| RecordKey::ALL.iter().position(|a| a == k));
+    seen
+}
+
+/// A collecting `step` (a system store) whose source page holds two items of `regressed` of the
+/// same length, the newer one the record's newest; the bytes of both items (the newer, then the
+/// older).
+fn regression_case(regressed: RecordKey) -> (Vec<u8>, Step, Vec<u8>, Vec<u8>) {
     let mut map = map_on(vec![0xFF; LEN], false);
-    for (key, len, fill) in [
-        (RecordKey::User, 30, 0x11),
-        (RecordKey::User, 30, 0x12),
-        (RecordKey::Installer, 40, 0x22),
-        (RecordKey::Credentials, 70, 0x44),
-        (RecordKey::Provisioning, 20, 0x55),
-    ] {
-        run(&mut map, &Step::Store(key, body(len, fill))).unwrap();
+    let records = regression_records();
+    let older = records.iter().filter(|(k, _, _)| *k == regressed);
+    let current = records.iter().map(|(k, body, _)| (k, body));
+    for (key, value) in older.map(|(k, _, old)| (k, old)).chain(current) {
+        run(&mut map, &Step::Store(*key, value.clone())).unwrap();
     }
     // The collecting store's value is new: its read-back tells it from the previous one.
     let step = Step::Store(RecordKey::System, body(400, 0x67));
@@ -823,12 +858,12 @@ fn regression_case() -> (Vec<u8>, Step, Vec<u8>, Vec<u8>) {
         }
         run(&mut map, &Step::Store(RecordKey::System, body(400, 0x66))).unwrap();
     };
-    let users: Vec<Vec<u8>> = page_items(&image, 0)
+    let items: Vec<Vec<u8>> = page_items(&image, 0)
         .into_iter()
         .map(|(_, item)| item)
-        .filter(|item| item.get(HEADER) == Some(&map_code(RecordKey::User)))
+        .filter(|item| item.get(HEADER) == Some(&map_code(regressed)))
         .collect();
-    let [old, new] = <[Vec<u8>; 2]>::try_from(users).unwrap();
+    let [old, new] = <[Vec<u8>; 2]>::try_from(items).unwrap();
     (image, step, new, old)
 }
 
@@ -867,37 +902,63 @@ fn scenario_collection_that_loses_a_record_latches() {
     assert!(tried > 0);
 }
 
+/// A collecting store of [`regression_case`] of `regressed` with its copy swapped for the older
+/// item: stored, latched with the fault; what the next boot reads.
+fn regressed(regressed: RecordKey, key_cache: bool) -> Vec<(RecordKey, Vec<u8>)> {
+    let (image, step, new, old) = regression_case(regressed);
+    let mut map = map_on(image, key_cache);
+    map.flash().swap = Some(Swap {
+        new,
+        old,
+        at: None,
+        done: false,
+    });
+    let o = outcome(&mut map, &step);
+    let at = format!("{regressed:?}, key cache {key_cache}");
+    assert!(
+        map.flash().swap.as_ref().unwrap().at.is_some(),
+        "{at}: no copy swapped"
+    );
+    assert_eq!(o.result, Ok(()), "{at}");
+    assert!(o.read_only && o.fault, "{at}: not latched");
+    sorted(boot(o.image, key_cache).0.unwrap())
+}
+
 /// Design D17 test 6, the value-regression oracle: a collection that ends with an older version
 /// of another record as its newest (a test hook writes the older item over the copy) fails the
-/// guard, which compares values, not presence. The guard neutralizes that item: after a reboot
-/// the record reads as unreadable (its fail-safe), never as the older value, and the record just
-/// stored reads as written.
+/// guard, which compares values, not presence. The guard neutralizes the user and installer
+/// records (owner decision 2026-12-13): after a reboot such a record reads as unreadable (its
+/// fail-safe), never as the older value, and every other record, the one just stored included,
+/// reads as written.
 #[test]
 #[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
 fn a_collection_that_brings_an_older_value_back_latches() {
-    let (image, step, new, old) = regression_case();
-    for key_cache in [true, false] {
-        let mut map = map_on(image.clone(), key_cache);
-        map.flash().swap = Some(Swap {
-            new: new.clone(),
-            old: old.clone(),
-            at: None,
-            done: false,
-        });
-        let o = outcome(&mut map, &step);
-        assert!(
-            map.flash().swap.as_ref().unwrap().at.is_some(),
-            "no copy swapped"
-        );
-        assert_eq!(o.result, Ok(()), "key cache {key_cache}");
-        assert!(o.read_only && o.fault, "key cache {key_cache}: not latched");
-        let seen = boot(o.image, key_cache).0.unwrap();
-        let user: Vec<_> = seen.iter().filter(|(k, _)| *k == RecordKey::User).collect();
-        assert_eq!(user, [&(RecordKey::User, vec![])], "{seen:?}");
-        assert!(
-            seen.contains(&(RecordKey::System, body(400, 0x67))),
-            "{seen:?}"
-        );
+    for key in [RecordKey::User, RecordKey::Installer] {
+        for key_cache in [true, false] {
+            assert_eq!(
+                regressed(key, key_cache),
+                regression_seen(key, vec![]),
+                "{key:?}"
+            );
+        }
+    }
+}
+
+/// Design D17, owner decision 2026-12-13: a regression of the credentials or the provisioning
+/// record is not neutralized (unreadable credentials need a physical erase, an unreadable
+/// provisioning record brings back the default AP password). The record keeps the older value,
+/// under the latch and its warning; nothing else changes.
+#[test]
+#[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
+fn a_regression_of_credentials_or_provisioning_keeps_the_older_value_latched() {
+    for (key, _, older) in regression_records().into_iter().skip(2) {
+        for key_cache in [true, false] {
+            assert_eq!(
+                regressed(key, key_cache),
+                regression_seen(key, older.clone()),
+                "{key:?}"
+            );
+        }
     }
 }
 
@@ -938,7 +999,7 @@ fn a_collection_loss_on_an_error_exit_latches() {
 #[test]
 #[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
 fn a_failed_guard_with_a_store_that_does_not_read_back_is_corrupted() {
-    let (image, step, new, old) = regression_case();
+    let (image, step, new, old) = regression_case(RecordKey::User);
     let calls = outcome(&mut map_on(image.clone(), false), &step).calls;
     let stored = after_erase(&calls)..calls.len() as u32;
     for key_cache in [true, false] {
@@ -1102,11 +1163,51 @@ fn a_collecting_store_whose_guard_cannot_read_is_stored_and_latched() {
 #[test]
 #[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
 fn a_regression_whose_read_back_is_refused_is_stored_and_latched() {
-    let (image, step, new, old) = regression_case();
+    let (image, step, new, old) = regression_case(RecordKey::User);
     let seen = refused_after_the_write(image, &step, Some((new, old))).unwrap();
-    assert!(
-        seen.contains(&(RecordKey::System, body(400, 0x67))),
-        "{seen:?}"
+    assert_eq!(sorted(seen), regression_seen(RecordKey::User, vec![]));
+}
+
+/// Design D17 residual, pinned so that a fix shows here: a power cut inside the one-word write
+/// that neutralizes a regressed record leaves its CRC neither valid nor 0, a damaged item that is
+/// not the tail of the newest page (the stored item follows it). The next boot's check finds the
+/// map corrupted: every record unreadable. It needs a detected regression and a cut in that
+/// window.
+#[test]
+#[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
+fn residual_a_cut_inside_a_neutralization_leaves_the_map_unreadable() {
+    let (image, step, new, old) = regression_case(RecordKey::User);
+    let swap = || Swap {
+        new: new.clone(),
+        old: old.clone(),
+        at: None,
+        done: false,
+    };
+    let mut map = map_on(image.clone(), true);
+    map.flash().swap = Some(swap());
+    let calls = outcome(&mut map, &step).calls;
+    let Some((Call::Write(_, last), before)) = calls.split_last() else {
+        panic!("no neutralization write");
+    };
+    assert_eq!(
+        last,
+        &vec![0; WORD],
+        "the last write is not the neutralization"
     );
-    assert!(seen.contains(&(RecordKey::User, vec![])), "{seen:?}");
+    let before: usize = before.iter().map(Call::bytes).sum();
+    for cut in [0, WORD / 2, WORD] {
+        let mut map = map_on(image.clone(), true);
+        map.flash().swap = Some(swap());
+        map.flash().ram.cut_after = Some(before + cut);
+        let o = outcome(&mut map, &step);
+        let seen = boot(o.image, true).0;
+        match cut {
+            0 => assert!(seen.is_some_and(|s| s.contains(&(RecordKey::User, body(30, 0x11))))),
+            c if c == WORD => assert_eq!(
+                seen.map(sorted),
+                Some(regression_seen(RecordKey::User, vec![]))
+            ),
+            _ => assert_eq!(seen, None, "cut after {cut} B of the neutralization"),
+        }
+    }
 }
