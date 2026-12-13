@@ -81,10 +81,14 @@ The firmware SHALL run at most one firmware update at a time. A second upload SH
 - **THEN** the response is 503 `too_many_clients`, and the connections kept for commands are unchanged
 
 ### Requirement: Updates start only from a confirmed image on an OTA layout
-The firmware SHALL refuse an upload with 409 `ota_unavailable` when the OTA layout is not known yet, the partition table does not have exactly two OTA app slots, the target slot ends past the flash capacity, or the configuration storage is absent or read-only at admission or at the switch. It SHALL refuse with 409 `image_not_confirmed` unless the slot that `otadata` selects is the running slot in the valid or undefined state, or `otadata` is blank with the first slot running.
+The firmware SHALL refuse an upload with 409 `ota_unavailable` when the OTA layout is not known yet, the partition table does not have exactly two OTA app slots, the target slot ends past the flash capacity, or the configuration storage is absent or read-only. It SHALL refuse with 409 `image_not_confirmed` unless the running image is confirmed: its `otadata` entry is valid, or undefined with no previous image, or `otadata` holds no live entry and the first slot runs.
+
+#### Scenario: Unconfirmed entry states
+- **WHEN** the entry that selects the running slot is undefined with a previous image, new, pending verification, or invalidated by this image
+- **THEN** an upload is refused with 409 `image_not_confirmed`
 
 #### Scenario: Upload right after an OTA boot
-- **WHEN** an installer posts an image 10 s after a new image booted in the pending-verify state
+- **WHEN** an installer posts an image 10 s after a new image booted from an entry it invalidated itself
 - **THEN** the response is 409 `image_not_confirmed` and nothing is written
 
 #### Scenario: Upload after the image was marked valid
@@ -201,7 +205,7 @@ The firmware SHALL accept and switch to a Nova image in any charging state. The 
 - **THEN** control frames keep their period during the upload, the unit restarts after the 202, the new image resyncs with the controller without a heartbeat pulse, and the controller current stays at or below 16000 mA until the new image applies its own target
 
 #### Scenario: New image that resets before its first target during a charge
-- **WHEN** the new Nova image resets, boot after boot, before it sets its first target, under a bootloader without rollback
+- **WHEN** the new Nova image resets, boot after boot, before it sets its first target and before its early invalidating write
 - **THEN** none of its boots sends a heartbeat pulse, and the controller falls back to 6000 mA within 30 s of the last pulse
 
 ### Requirement: The restart follows a switch whatever the client does
@@ -245,7 +249,7 @@ An update SHALL erase only the sectors of the target slot that the image covers,
 - **THEN** 229 slot sectors and one `otadata` sector are erased, every other byte of the flash (the `nvs` partition and the running slot included) reads back unchanged until the restart, and the rest of the target slot is not erased
 
 ### Requirement: The switch never damages the active boot entry
-The firmware SHALL switch by writing a new `otadata` entry, which selects the target slot in the state New, into the `otadata` sector that does not hold the active entry. It SHALL read the entry back and then restart. A restart requested during that write SHALL wait until the read-back.
+The firmware SHALL switch by writing a new `otadata` entry, which selects the target slot in the undefined state (`0xFFFFFFFF`), into the `otadata` sector that does not hold the active entry. It SHALL read the entry back and then restart. A restart requested during that write SHALL wait until the read-back.
 
 #### Scenario: Power cut during the otadata write
 - **WHEN** power is cut while the new `otadata` entry is being erased or written
@@ -260,15 +264,42 @@ The firmware SHALL switch by writing a new `otadata` entry, which selects the ta
 - **THEN** the restart waits until the read-back, and the next boot starts the new image
 
 ### Requirement: A new image that does not confirm itself is rolled back
-A new Nova image SHALL confirm itself only through the existing healthy-start mark. A bootloader with rollback SHALL then boot the previous image if the new one resets before that mark.
+A new Nova image SHALL roll itself back, whatever the bootloader supports. Early in its first boot after a switch it SHALL write the invalid state over its own `otadata` entry's state word when a previous image would boot instead, and the valid state only at the healthy-start mark (30 s). Both are word writes that clear bits, with no erase. A panic, a watchdog reset or a power cut between them SHALL boot the previous image, which SHALL report that the last update failed.
 
-#### Scenario: Failing image under a rollback bootloader
-- **WHEN** a Nova image that panics 10 s after boot is installed under an upstream bootloader
-- **THEN** the unit boots the previous image at the next reset, which keeps its configuration and accepts a new upload once it is confirmed
+#### Scenario: Crash during the first 30 s
+- **WHEN** a Nova image that panics 10 s after boot is installed over a Nova image, under a bootloader with no rollback of its own
+- **THEN** it boots once, invalidates its entry, and the reset boots the previous image, which keeps its configuration, reports that the last update failed, and accepts a new upload once it is confirmed
+
+#### Scenario: Power cut during the first 30 s
+- **WHEN** power is cut 15 s after a new image booted, and the unit is powered again
+- **THEN** the previous image boots, its `otadata` entry is untouched, and the state carries the warning `last_update_failed`
 
 #### Scenario: Healthy image
 - **WHEN** a valid Nova image boots and runs healthy for 30 s
-- **THEN** its `otadata` entry reads back valid and a reset boots it again
+- **THEN** its `otadata` entry reads back valid by a word write with no erase, and a reset boots it again
+
+#### Scenario: Old image reports the failed update
+- **WHEN** the previous image has booted after a fallback
+- **THEN** its state document carries the warning `last_update_failed`, and a later successful update clears it
+
+#### Scenario: Entry left new by a bootloader without rollback
+- **WHEN** the running image's entry is in the new state (an upstream update built with rollback, under a bootloader that did not move it) and a previous image exists
+- **THEN** the image rewrites the entry as invalid early in boot, marks it valid in place at 30 s, and a reset before 30 s boots the previous image
+
+#### Scenario: Nothing to fall back to
+- **WHEN** the running image's entry is undefined and the other entry selects the same slot, or the previous slot holds no image header
+- **THEN** the image writes nothing early in boot
+
+### Requirement: A normal boot writes nothing to otadata
+Only the first boot after a switch SHALL write `otadata`: the invalid state early in boot and the valid state at 30 s. A boot whose entry is already valid, or whose `otadata` holds no entry for the running slot, SHALL perform no flash write and no erase of `otadata` on the boot path or at the mark.
+
+#### Scenario: Normal boot writes nothing to otadata
+- **WHEN** a unit boots from an `otadata` entry that is valid and runs for 45 s
+- **THEN** `otadata` and every other flash byte outside the configuration storage are unchanged
+
+#### Scenario: Blank otadata: nothing written
+- **WHEN** a unit boots with no `otadata` entry for the running slot (the bundled bootloader initialises it, or none exists)
+- **THEN** the image writes nothing to `otadata`
 
 ### Requirement: An unconfirmed image writes no new record format
 Until the running image is marked valid, the firmware SHALL write a configuration record only in a kind and version that every image it may roll back to can read: an existing record in the version it was read in, an absent record only if its kind and version are in that set. It SHALL run no record format migration, and SHALL defer any other write until the mark.
