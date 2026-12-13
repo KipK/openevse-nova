@@ -11,6 +11,7 @@ pub mod clock;
 mod crc;
 mod dto;
 mod error;
+mod formats;
 mod manager;
 mod nvs;
 mod record;
@@ -19,6 +20,7 @@ mod validate;
 pub mod wifi;
 
 pub use error::{Bounds, DecodeError, FieldError};
+pub use formats::{FormatGate, RecordFormat, ROLLBACK_SAFE};
 pub use manager::{
     Completion, ConfigManager, InstallerTicket, Op, PinStatus, RecordStatus, StageError, Step,
     Warnings, DEFAULT_AP_PSK, LIMIT_WRITE_DELAY_MS, NORMAL_WRITE_PERIOD_MS, RESET_ORDER,

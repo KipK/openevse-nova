@@ -211,6 +211,16 @@ pub fn charger_config(installer: Option<&Installer>, system: &SystemConfig) -> C
 
 /// Validate, then serialise as the current schema version.
 pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
+    encode_version(record, SCHEMA_VERSION)
+}
+
+/// Validate, then serialise in `version` (m1-ota D7: before the image mark an existing record
+/// is rewritten in the version it was read in). One payload per version this image writes;
+/// today only [`SCHEMA_VERSION`].
+pub(crate) fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, FieldError> {
+    if version != SCHEMA_VERSION {
+        return Err(FieldError::format("record", "unknown version"));
+    }
     let mut payload = [0u8; MAX_RECORD_LEN - HEADER_LEN - CRC_LEN];
     let used = match record {
         Record::User(u) => {
@@ -250,7 +260,7 @@ pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
     let mut out = RecordBytes::new();
     let too_big = || FieldError::format("record", "does not fit in 512 bytes");
     out.push(record.key() as u8).map_err(|_| too_big())?;
-    out.push(SCHEMA_VERSION).map_err(|_| too_big())?;
+    out.push(version).map_err(|_| too_big())?;
     out.extend_from_slice(&payload[..used])
         .map_err(|_| too_big())?;
     let crc = crc32(&out);
@@ -293,6 +303,11 @@ fn open(key: RecordKey, bytes: &[u8]) -> Result<(u8, &[u8]), DecodeError> {
         v if v > SCHEMA_VERSION => Err(DecodeError::NewerVersion(v)),
         v => Ok((v, payload)),
     }
+}
+
+/// The version byte of an envelope; meaningful once the record decoded.
+pub(crate) fn envelope_version(bytes: &[u8]) -> Option<u8> {
+    bytes.get(1).copied()
 }
 
 /// Total over arbitrary bytes: never panics. `key` is the key the bytes were stored under.

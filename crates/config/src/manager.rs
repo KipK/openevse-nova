@@ -10,6 +10,12 @@
 //! completes or fails before the next one starts. A reboot drops everything not yet
 //! written; the next `load` sees the flash as it is, and D4 makes every prefix safe.
 //!
+//! Record formats wait for the image mark (m1-ota D7, [`crate::formats`]): until
+//! [`ConfigManager::image_confirmed`], a write that would create a record in a format outside
+//! the rollback-safe set stays queued ([`ConfigManager::writes_wait_for_mark`]); it is written
+//! once the image is confirmed (poll again after `image_confirmed`), or refused by a factory
+//! reset like any queued job. The user record is never deferred: it carries the Off.
+//!
 //! The manager owns the installer verdict (design D6): the accepted maximum, whether it is
 //! saved, and whether a failed write is a decrease. The `m1-api-v1` applier keeps only its
 //! generation counter, the commissioning flag and the submit path to the charger, and
@@ -20,10 +26,11 @@ use evse_core::charger::{ChargerConfig, Mode, UserSettings, MIN_LIMIT_MA};
 use heapless::Deque;
 
 use crate::error::{DecodeError, FieldError};
+use crate::formats::{FormatGate, RecordFormat, ROLLBACK_SAFE};
 use crate::record::{
     charger_config, decode_credentials, decode_installer, decode_provisioning,
-    decode_system_report, decode_user, encode, Credentials, Provisioning, Record, RecordBytes,
-    RecordKey, SystemConfig,
+    decode_system_report, decode_user, encode, encode_version, envelope_version, Credentials,
+    Provisioning, Record, RecordBytes, RecordKey, SystemConfig, SCHEMA_VERSION,
 };
 use crate::secret::Secret;
 use crate::validate::validate_installer_max;
@@ -389,9 +396,11 @@ pub struct ConfigManager {
     reset: Option<Reset>,
     /// Completions of jobs dropped by a factory reset: at most one per record kind.
     reports: Deque<Completion, 4>,
+    /// Which version each record may be written in before the image mark (m1-ota D7).
+    formats: FormatGate,
 }
 
-fn status_index(key: RecordKey) -> usize {
+pub(crate) fn status_index(key: RecordKey) -> usize {
     match key {
         RecordKey::User => 0,
         RecordKey::Installer => 1,
@@ -417,9 +426,12 @@ fn fail_safe_user(mode: Mode) -> UserSettings {
     }
 }
 
-fn write(key: RecordKey, record: &Record) -> Option<Op> {
-    let bytes = encode(record).ok()?;
-    Some(Op::Write { key, bytes })
+fn write(record: &Record, version: u8) -> Option<Op> {
+    let bytes = encode_version(record, version).ok()?;
+    Some(Op::Write {
+        key: record.key(),
+        bytes,
+    })
 }
 
 impl ConfigManager {
@@ -441,6 +453,13 @@ impl ConfigManager {
             status_of(&credentials),
             status_of(&provisioning),
         ];
+        let mut formats = FormatGate::new(ROLLBACK_SAFE);
+        for (key, status) in RecordKey::ALL.into_iter().zip(statuses) {
+            let version = find(key).and_then(envelope_version);
+            if let (RecordStatus::Loaded, Some(v)) = (status, version) {
+                formats.found(key, v);
+            }
+        }
 
         let present = installer.is_some();
         let accepted_ma = match &installer {
@@ -511,7 +530,55 @@ impl ConfigManager {
             in_flight: None,
             reset: None,
             reports: Deque::new(),
+            formats,
         }
+    }
+
+    /// Replace the rollback-safe set (default [`ROLLBACK_SAFE`]); for tests of the m1-ota D7
+    /// rule with a fake new kind or version.
+    pub fn with_rollback_safe(mut self, rollback_safe: &'static [RecordFormat]) -> ConfigManager {
+        self.formats = self.formats.with_rollback_safe(rollback_safe);
+        self
+    }
+
+    /// The running image is marked valid, or cannot be rolled back (m1-ota D7): records may
+    /// be written in this image's formats from now on, and deferred writes become due. Call
+    /// `poll_write` after it. Idempotent.
+    pub fn image_confirmed(&mut self) {
+        self.formats.confirm();
+    }
+
+    pub fn is_image_confirmed(&self) -> bool {
+        self.formats.is_confirmed()
+    }
+
+    /// A staged job waits for the image mark (m1-ota D7): its record would be created in a
+    /// format the previous image cannot read. It stays queued (a new one for the same record
+    /// is `Busy`) and is written after [`ConfigManager::image_confirmed`].
+    pub fn writes_wait_for_mark(&self) -> bool {
+        let waits = |queued: bool, key| queued && self.write_version(key).is_none();
+        waits(self.installer.job.is_some(), RecordKey::Installer)
+            || waits(self.credentials_job.is_some(), RecordKey::Credentials)
+            || waits(self.system_job.is_some(), RecordKey::System)
+            || waits(self.provisioning_job.is_some(), RecordKey::Provisioning)
+    }
+
+    /// The version to write `key` in now; `None`: wait for the image mark.
+    fn write_version(&self, key: RecordKey) -> Option<u8> {
+        self.formats.write_version(key, SCHEMA_VERSION)
+    }
+
+    /// The user record is never deferred: it carries the Off (m1-config D6), and a deferred
+    /// Off would let a stored Normal resume after a restart. Before the mark it is written in
+    /// the version it was read in when the image can, else in this image's version: one the
+    /// previous image cannot read comes back "unreadable" there, which starts Off (m1-config
+    /// D4). `ROLLBACK_SAFE` must list it anyway (const assert in `formats`).
+    fn user_write(&self, value: UserSettings) -> Option<Op> {
+        let record = Record::User(value);
+        let version = self
+            .write_version(RecordKey::User)
+            .unwrap_or(SCHEMA_VERSION);
+        write(&record, version).or_else(|| write(&record, SCHEMA_VERSION))
     }
 
     // ---- boot results and status ----
@@ -808,13 +875,19 @@ impl ConfigManager {
         if let Some(r) = self.reset {
             return (!r.finished()).then_some(r.not_before_ms);
         }
-        if self.credentials_job.is_some()
-            || self.system_job.is_some()
-            || self.provisioning_job.is_some()
+        // A job waiting for the image mark is not due: `image_confirmed` is an input.
+        let due = |queued: bool, key| queued && self.write_version(key).is_some();
+        if due(self.credentials_job.is_some(), RecordKey::Credentials)
+            || due(self.system_job.is_some(), RecordKey::System)
+            || due(self.provisioning_job.is_some(), RecordKey::Provisioning)
         {
             return Some(0);
         }
-        let installer = self.installer.job.map(|j| j.not_before_ms);
+        let installer = self
+            .installer
+            .job
+            .filter(|_| self.write_version(RecordKey::Installer).is_some())
+            .map(|j| j.not_before_ms);
         [installer, self.user.due_ms()].into_iter().flatten().min()
     }
 
@@ -869,6 +942,7 @@ impl ConfigManager {
                     if k == RecordKey::Provisioning {
                         self.provisioning = None;
                     }
+                    self.formats.erased(k);
                 }
                 r.step_done(now_ms, ok);
                 ok.then_some(Completion::Erased(k))
@@ -885,8 +959,9 @@ impl ConfigManager {
             }
             if let Some(off) = r.off {
                 // The live settings always encode; the fail-safe keeps the reset moving if not.
-                let op = write(RecordKey::User, &Record::User(off))
-                    .or_else(|| write(RecordKey::User, &Record::User(fail_safe_user(Mode::Off))))?;
+                let op = self
+                    .user_write(off)
+                    .or_else(|| self.user_write(fail_safe_user(Mode::Off)))?;
                 return Some(Ok((InFlight::ResetOff, op)));
             }
             let key = *RESET_ORDER.get(r.next)?;
@@ -901,30 +976,35 @@ impl ConfigManager {
                 return self.user_op(now_ms, off, None).map(Ok);
             }
         }
-        if let Some(job) = self.installer.job.filter(|j| j.not_before_ms <= now_ms) {
-            return self.installer_op(now_ms, job);
+        // Jobs whose record waits for the image mark (m1-ota D7) stay queued.
+        if let Some(version) = self.write_version(RecordKey::Installer) {
+            if let Some(job) = self.installer.job.filter(|j| j.not_before_ms <= now_ms) {
+                return self.installer_op(now_ms, job, version);
+            }
         }
-        if let Some(c) = self.credentials_job.take() {
-            return Some(
-                match write(RecordKey::Credentials, &Record::Credentials(c.clone())) {
+        if let Some(version) = self.write_version(RecordKey::Credentials) {
+            if let Some(c) = self.credentials_job.take() {
+                return Some(match write(&Record::Credentials(c.clone()), version) {
                     Some(op) => Ok((InFlight::Credentials(c), op)),
                     None => Err(Completion::CredentialsRefused),
-                },
-            );
+                });
+            }
         }
-        if let Some(s) = self.system_job.take() {
-            return Some(match write(RecordKey::System, &Record::System(s.clone())) {
-                Some(op) => Ok((InFlight::System(s), op)),
-                None => Err(Completion::SystemRefused),
-            });
+        if let Some(version) = self.write_version(RecordKey::System) {
+            if let Some(s) = self.system_job.take() {
+                return Some(match write(&Record::System(s.clone()), version) {
+                    Some(op) => Ok((InFlight::System(s), op)),
+                    None => Err(Completion::SystemRefused),
+                });
+            }
         }
-        if let Some(p) = self.provisioning_job.take() {
-            return Some(
-                match write(RecordKey::Provisioning, &Record::Provisioning(p.clone())) {
+        if let Some(version) = self.write_version(RecordKey::Provisioning) {
+            if let Some(p) = self.provisioning_job.take() {
+                return Some(match write(&Record::Provisioning(p.clone()), version) {
                     Some(op) => Ok((InFlight::Provisioning(p), op)),
                     None => Err(Completion::ProvisioningRefused),
-                },
-            );
+                });
+            }
         }
         let value = self.user.pending()?;
         if self.user.due_ms()? > now_ms {
@@ -936,11 +1016,13 @@ impl ConfigManager {
     /// Commissioning when no readable installer maximum runs (absent or unreadable
     /// record, S4): the user record (current mode, permanent limit = the new maximum)
     /// first, then the installer record. The job stays queued until its user record is
-    /// stored.
+    /// stored. Called only when the installer record may be written (`version`), so a
+    /// commissioning that waits for the image mark writes neither half.
     fn installer_op(
         &mut self,
         now_ms: u64,
         job: InstallerJob,
+        version: u8,
     ) -> Option<Result<(InFlight, Op), Completion>> {
         // A retry (no ticket) only exists while a decrease runs unsaved, so never here.
         let commissioning = self.installer.accepted_ma < MIN_LIMIT_MA && job.ticket.is_some();
@@ -963,7 +1045,7 @@ impl ConfigManager {
         self.installer.job = None;
         let op = validate_installer_max(job.max_ma)
             .ok()
-            .and_then(|i| write(RecordKey::Installer, &Record::Installer(i)));
+            .and_then(|i| write(&Record::Installer(i), version));
         match op {
             Some(op) => Some(Ok((InFlight::Installer { job, commissioning }, op))),
             None => refused.map(Err),
@@ -976,7 +1058,7 @@ impl ConfigManager {
         value: UserSettings,
         commissioning: Option<InstallerTicket>,
     ) -> Option<(InFlight, Op)> {
-        let Some(op) = write(RecordKey::User, &Record::User(value)) else {
+        let Some(op) = self.user_write(value) else {
             // Unreachable with settings from a `Charger`; fail without looping.
             self.user.failed = true;
             self.user.retry_at_ms = Some(now_ms.saturating_add(RETRY_MS));

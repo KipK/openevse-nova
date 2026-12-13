@@ -1,0 +1,115 @@
+//! Record formats wait for the image mark (change `m1-ota`, design D7, safety review 7 and
+//! re-pass S5).
+//!
+//! Until the running image is marked valid, a rollback to the previous image is possible, and
+//! that image must find every record it can read and none it cannot. So, until
+//! [`FormatGate::confirm`]:
+//! - an existing record is rewritten in the version it was read in (no migration runs);
+//! - an absent record (or an unreadable one, which no image reads either) is created only in a
+//!   format of [`ROLLBACK_SAFE`]; otherwise its write waits for the mark.
+//!
+//! Nothing relies on older images ignoring unknown keys or versions: m1-config D4 reads those
+//! as unreadable and fails safe.
+//!
+//! The first format bump or new record kind must update [`ROLLBACK_SAFE`] (the formats every
+//! image this one may roll back to can read) and keep the encoder of each version it still
+//! reads, so an existing record can be rewritten in its own version before the mark.
+use crate::manager::status_index;
+use crate::record::{RecordKey, SCHEMA_VERSION};
+
+/// A record kind and the version of its envelope.
+pub type RecordFormat = (RecordKey, u8);
+
+/// The formats every image this one may roll back to can read. Today every kind is version 1,
+/// which every released Nova image reads, so the rule defers nothing.
+pub const ROLLBACK_SAFE: &[RecordFormat] = &[
+    (RecordKey::User, 1),
+    (RecordKey::Installer, 1),
+    (RecordKey::System, 1),
+    (RecordKey::Credentials, 1),
+    (RecordKey::Provisioning, 1),
+];
+
+const fn lists(set: &[RecordFormat], key: RecordKey, version: u8) -> bool {
+    let mut i = 0;
+    while i < set.len() {
+        if set[i].0 as u8 == key as u8 && set[i].1 == version {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+// The user record carries the mode: an Off must reach flash at once (m1-config D6), so the
+// user record this image writes must always be rollback-safe. The manager never defers it
+// anyway (see `ConfigManager`), but a format the previous image cannot read would come back
+// as "unreadable" (Off, `user_settings_lost`) after a rollback.
+const _: () = assert!(
+    lists(ROLLBACK_SAFE, RecordKey::User, SCHEMA_VERSION),
+    "the user record this image writes must be in ROLLBACK_SAFE (m1-ota D7)"
+);
+
+/// The D7 rule for one boot: which version a record may be written in now.
+#[derive(Clone, Copy, Debug)]
+pub struct FormatGate {
+    confirmed: bool,
+    rollback_safe: &'static [RecordFormat],
+    /// Version of each record present and readable, by `status_index`; `None` when absent or
+    /// unreadable.
+    stored: [Option<u8>; 5],
+}
+
+impl FormatGate {
+    /// Unconfirmed, with every record absent.
+    pub fn new(rollback_safe: &'static [RecordFormat]) -> FormatGate {
+        FormatGate {
+            confirmed: false,
+            rollback_safe,
+            stored: [None; 5],
+        }
+    }
+
+    /// The same state under another rollback-safe set.
+    pub fn with_rollback_safe(self, rollback_safe: &'static [RecordFormat]) -> FormatGate {
+        FormatGate {
+            rollback_safe,
+            ..self
+        }
+    }
+
+    /// The record of `key` is stored, readable, in `version` (read at boot).
+    pub fn found(&mut self, key: RecordKey, version: u8) {
+        self.stored[status_index(key)] = Some(version);
+    }
+
+    /// The record of `key` was erased.
+    pub fn erased(&mut self, key: RecordKey) {
+        self.stored[status_index(key)] = None;
+    }
+
+    /// The running image is marked valid, or cannot be rolled back: every write is free from
+    /// now on. Idempotent; never undone until the next boot.
+    pub fn confirm(&mut self) {
+        self.confirmed = true;
+    }
+
+    pub fn is_confirmed(&self) -> bool {
+        self.confirmed
+    }
+
+    /// The version to write `key` in now, given the version this image writes (`current`);
+    /// `None`: the write waits for the mark.
+    ///
+    /// A write leaves the record in the version returned here, so the answer for the next write
+    /// of the same kind is unchanged: the manager needs to report only erases.
+    pub fn write_version(&self, key: RecordKey, current: u8) -> Option<u8> {
+        if self.confirmed {
+            return Some(current);
+        }
+        match self.stored[status_index(key)] {
+            Some(read) => Some(read),
+            None => lists(self.rollback_safe, key, current).then_some(current),
+        }
+    }
+}

@@ -287,6 +287,8 @@ As published, no crate can be driven through Nova's flash owner. A is the smalle
   - A rollback-safe record is one whose kind and version every image this one may roll back to can read. The image carries that set as a constant (`ROLLBACK_SAFE`: kinds with their version).
     - An existing record is rewritten in the version it was read in.
     - An **absent** record is created only if its kind and version are in the set; otherwise its write waits for the mark.
+    - The user record is never deferred, whatever the set: it carries the Off (m1-config D6), and a deferred Off would let a stored Normal resume. A user format the previous image could not read would come back there as unreadable, which starts Off (m1-config D4); a compile-time assertion keeps the user record's current version in `ROLLBACK_SAFE` anyway.
+    - A deferred job stays queued (a second one for the same record is `Busy`), is not due (no busy loop), shows in `ConfigManager::writes_wait_for_mark`, is written after `ConfigManager::image_confirmed`, and is refused by a factory reset like any queued job.
     - Nothing relies on older images ignoring unknown keys or versions. m1-config D4 would read those as unreadable, and fail safe.
   - So a rollback to the previous image finds every record it can read, and no record it cannot.
   - Today every kind (installer, user, system, credentials, provisioning) is version 1 and in the set, so the rule costs nothing.
