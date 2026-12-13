@@ -36,7 +36,7 @@
 - A power cut at any point leaves a bootable unit.
 - Wear: one erase per sector the image covers, plus one `otadata` erase at the switch.
 
-**Non-Goals:** signatures and anti-rollback (M5), pulls from a URL, upstream settings import (QB), repartitioning, flash encryption, the UI page, MQTT/HA update entities (M3), and upstream → Nova (upstream's own `/update`).
+**Non-Goals:** signatures and anti-rollback (not planned, owner Q4), pulls from a URL, upstream settings import (QB), repartitioning, flash encryption, the UI page, MQTT/HA update entities (M3), and upstream → Nova (upstream's own `/update`).
 
 ## Decisions
 
@@ -46,7 +46,7 @@ The question is whether Nova uses an OTA crate or its own code.
 
 | Option | Cost | Risk | Blocks later |
 |---|---|---|---|
-| **A. Nova's own code (chosen).** `nvs_map::app_image` (streaming header, segment, checksum and SHA-256 parser) and `nvs_map::otadata::switch_entry` (next sequence and target sector), both sans-IO, with every erase and write through `ParkedFlash` (D7) and the `config` task | ≈ 300 lines in host-tested crates plus glue. The `otadata` reader/CRC and the booted-slot detection already exist and are property-tested (task 6.3) | Our parser must match the ESP-IDF format; checked against the three real images above and the IDF docs (task 1.1) | Nothing. Signatures (M5) add a trailer check to the same parser |
+| **A. Nova's own code (chosen).** `nvs_map::app_image` (streaming header, segment, checksum and SHA-256 parser) and `nvs_map::otadata::switch_entry` (next sequence and target sector), both sans-IO, with every erase and write through `ParkedFlash` (D7) and the `config` task | ≈ 300 lines in host-tested crates plus glue. The `otadata` reader/CRC and the booted-slot detection already exist and are property-tested (task 6.3) | Our parser must match the ESP-IDF format; checked against the three real images above and the IDF docs (task 1.1) | Nothing. Signatures, if ever wanted, would add a trailer check to the same parser |
 | B. `esp-bootloader-esp-idf` 0.7.0 `OtaUpdater` (official esp-rs, already a dependency, MIT OR Apache-2.0) | Small glue | Its `FlashStorage` is the type alias `esp_hal::flash::Flash<'d, Blocking>` (`src/flash/mod.rs`; the internal `FlashAccess` trait is `#[doc(hidden)]` and implemented only for that type and a `std` mock). It therefore needs a second flash driver on the `FLASH` peripheral, which esp-storage's `FlashStorage` already consumes. It runs blocking calls with no D7 spacing, no control-turn wait and no core-1 hold, and stages through a 256 B bounce buffer on the stack. `OtaUpdater::new` also needs a `[u8; PARTITION_TABLE_MAX_LEN]` (0xC00 = 3 KB) buffer. Task 6.3 already left it for these reasons (D9 (3)) | A second flash owner |
 | C. `esp-hal-ota` 0.7.2 (third party, MIT, github.com/filipton/esp-hal-ota) | Small glue | `Ota<S: ReadStorage + Storage>` uses the blocking, read-modify-write `embedded_storage::Storage`. Over esp-storage 0.11.0 each `write` call reads, erases and rewrites the whole sector through a 4 KiB stack buffer (`src/storage.rs` l.74–93), so streamed chunks erase each sector several times (wear) and cannot yield for the D7 spacing. A blocking adapter over the async `ParkedFlash` would stall the core-0 executor, user Off store included. It checks a CRC-32 only: no header, chip or SHA-256 check. `booted_partition()` reads the MMU through the `esp32` PAC ^0.41, while esp-hal 1.3.0 locks 0.43.0 (`firmware/esp32/Cargo.lock`), so a second PAC copy comes in with that feature. It is a single-maintainer crate (repo README and lib.rs read 2026-12-13; crates.io metadata from the coordinator) | Flash-owner bypass, wear, PAC duplication, maintenance |
 
@@ -101,18 +101,18 @@ No crate can be driven through Nova's flash owner as published: B is tied to a c
    - `hash_appended` is 1, so an image without the SHA-256 is refused `no_hash`.
 
    The SPI mode and flash-size fields are not judged: the bootloader uses its own (fw-std bench note, D14).
-2. **Segments.** Each 8-byte segment header is followed by its data, and the running length must stay within `Content-Length`. The XOR checksum starts at 0xEF and covers the segment data bytes. It is checked at the last byte of the 16-byte-padded block. The SHA-256 covers every byte up to and including the checksum and is compared with the 32 trailing bytes. Image end = `Content-Length`, exactly, or the image is refused `length`: no trailing data. Upstream signed images append a 512 B trailer; they are not shipped (§21.7 item 3). M5 relaxes this rule together with signature checking.
+2. **Segments.** Each 8-byte segment header is followed by its data, and the running length must stay within `Content-Length`. The XOR checksum starts at 0xEF and covers the segment data bytes. It is checked at the last byte of the 16-byte-padded block. The SHA-256 covers every byte up to and including the checksum and is compared with the 32 trailing bytes. Image end = `Content-Length`, exactly, or the image is refused `length`: no trailing data. Upstream signed images append a 512 B trailer; they are not shipped (§21.7 item 3). Signature checking, if it is ever added, would relax this rule.
 3. **App descriptor**: magic 0xABCD5432 at offset 32, the start of the first segment's data. Without it, the image is refused `no_app_descriptor`. **Nova** means `project_name == "nova-esp32"` (the firmware package name, `esp_app_desc!` in `main.rs`). Anything else is **foreign**.
 4. **Foreign images** need `confirm=foreign-image` (§21.7 item 4, "behind installer confirmation"). The descriptor is complete after byte 288, and nothing is erased before the first 4 KiB sector is buffered. So a missing confirmation is refused 409 `confirmation_required` with the flash untouched. The flag is a permission: a Nova image sent with it is accepted as Nova.
 5. **What is not checked:**
    - segment load addresses (the bootloader refuses bad ones and falls back to the running slot: availability, never a wrong boot);
    - whether a foreign build suits the board (D8; the installer picks `openevse_wifi_v1.bin` for 4 MB layouts and `_16mb` for 16 MB);
    - Nova versions: a downgrade is allowed, and a downgrade that cannot read newer records never marks itself and rolls back (D9, accepted).
-- **Signatures and anti-rollback.** The owner has not asked for them, and plan M5 holds them.
+- **Signatures and anti-rollback.** Not planned (owner Q4, 2026-12-13): an installer session alone authorises any image, Nova or foreign (with the D5 confirmation).
 
   | Option | Cost | Risk |
   |---|---|---|
-  | Ed25519 over the image, Nova release key, checked in the parser (M5 candidate) | A key in CI, ≈ 10–20 KB of code (estimate) | Foreign images would need the confirmation path anyway, so it only stops unsigned Nova look-alikes. A lost key means USB re-flash |
+  | Ed25519 over the image, Nova release key, checked in the parser (not planned) | A key in CI, ≈ 10–20 KB of code (estimate) | Foreign images would need the confirmation path anyway, so it only stops unsigned Nova look-alikes. A lost key means USB re-flash |
   | Secure version + eFuse anti-rollback | eFuse burns, irreversible | Blocks the way back to upstream and bench downgrades: rejected |
   | Soft refusal of older Nova versions | Small | Blocks bench rollbacks; the gain is small because installer access already implies control: not now |
 
@@ -253,7 +253,9 @@ Rollback of this change: a unit that has it can install an image that does not; 
 
 ## Open Questions
 
-- **Q1 (owner). Updates during a charge.** Recommended: D5 option A. A Nova image installs in any state, like the installer restart. A foreign image is refused while charging or when the state is unknown. Alternative: B, refuse every update while charging.
-- **Q2 (owner). QB, import of upstream's Wi-Fi settings.** Recommended: not in this change; a follow-up change if still wanted after the test EVSE runs (D9). Alternative: add it here (+≈ 1 week, a fuzzed NVS parser on the boot path).
-- **Q3 (owner). Confirmation shape for foreign images.** Recommended: one request with `?confirm=foreign-image`, after a UI dialog that shows the file's descriptor. Alternative: a two-step upload then `POST …/activate {confirm}`; it costs a held "validated, not switched" state with a timeout.
-- **Q4 (owner). Signatures.** Recommended: none in M1, Ed25519 in M5 as the plan says (D3 table). Confirm that an installer session alone authorises any image until then.
+Answered by the owner on 2026-12-13:
+
+- **Q1. Updates during a charge:** D5 option A, as recommended. A Nova image installs in any state, like the installer restart. A foreign image is refused while charging or when the state is unknown.
+- **Q2. QB, import of upstream's Wi-Fi settings:** not in this change, as recommended. A follow-up change if still wanted after the test EVSE runs (D9).
+- **Q3. Confirmation shape for foreign images:** one request with `?confirm=foreign-image`, after a UI dialog that shows the file's descriptor, as recommended.
+- **Q4. Signatures:** no image signature is planned for now, in M1 or later (this differs from the recommendation, which was Ed25519 in M5). An installer session alone authorises any image. The D3 table stays as a record of the options.

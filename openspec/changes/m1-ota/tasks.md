@@ -12,7 +12,7 @@ Every code task ends with `cargo fmt --check && cargo clippy --workspace --all-t
 
 - [ ] 0.1 Design review by a fresh `architect` (functional and technical: D1–D8 against m1-firmware-integration D7/D9/D12/D14, m1-api-v1 D4/D9/D11, m1-config D6; RAM, stack margin, latency); verify a recorded verdict, with FIX items folded back and `openspec validate m1-ota --strict` passing [review]
 - [ ] 0.2 `safety-reviewer` on design D5 (charging rule, the window after the last check, Nova → Nova = installer restart), D6 (Off priority, operation count per update), D7 (switch, rollback, power cuts) and the spec delta; verify a recorded verdict OK, or FIX items resolved [review]
-- [ ] 0.3 Record the owner answers to Open Questions Q1–Q4 in `design.md` and in the plan (M1 decisions); verify specs and tasks match every answer that differs from the recommendation [review]
+- [x] 0.3 Record the owner answers to Open Questions Q1–Q4 in `design.md` and in the plan (M1 decisions); verify specs and tasks match every answer that differs from the recommendation [review]
 
 ## 1. Image parser (`crates/nvs-map`, design D3)
 
@@ -67,5 +67,5 @@ Every code task ends with `cargo fmt --check && cargo clippy --workspace --all-t
 
 - Archive after 0.1–0.3, 2.5, 4.6 and the L3 reports of group 6 (6.4 and 6.6 are the owner's prerequisite for Nova on the test EVSE beyond the bench).
 - QB (upstream Wi-Fi import): a separate change if the owner's answer to Q2 asks for it.
-- M5: image signatures (design D3 table); M3: HA shows `firmware_update`.
+- Image signatures: not planned (owner Q4); M3: HA shows `firmware_update`.
 - If 6.4 shows upstream boot-looping on a Nova-formatted `nvs`: a design amendment (erase `nvs` on the foreign switch, claim implications) with a safety review before the way back is used on the test EVSE.

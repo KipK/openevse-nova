@@ -30,7 +30,7 @@ None in `openspec/specs/` (nothing archived yet). In-flight `firmware-runtime`, 
 
 ## Out of scope
 
-- Signatures and anti-rollback (plan M5; options in design D3).
+- Signatures and anti-rollback (not planned, owner Q4; options recorded in design D3).
 - Pulling images from a URL.
 - Importing upstream Wi-Fi settings (owner QB; follow-up change recommended).
 - Repartitioning, flash encryption, secure boot.
