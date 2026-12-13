@@ -149,6 +149,17 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/esp-emu" --version | grep -F "$ESP_EMU_VERSION"
 
+      # The L2 tests run `cargo run -p nova-nvs` from the repository root, whose rust-toolchain.toml pins the host
+      # toolchain. Install it and build the tool here, once: left to the first test, rustup's auto-install ran inside
+      # the suite and a partial install broke every later test (nightly 2026-12-13: `detected conflict: bin/cargo-clippy`).
+      - name: Host toolchain and nova-nvs
+        if: matrix.l2 != 'none'
+        run: |
+          set -euo pipefail
+          df -h / | tail -1
+          rustup toolchain install --profile minimal
+          cargo build -q --locked -p nova-nvs
+
       - name: Pull simulator image (pinned by digest)
         if: matrix.l2 != 'none'
         run: L2_CHIP=${{ matrix.chip }} tests/l2/ci-run.sh nova pull
