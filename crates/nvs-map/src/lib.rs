@@ -36,7 +36,7 @@ pub use boot::{BootContent, BootScan};
 pub use cache::{
     always, CacheAdmit, CacheClock, CLOCK_EVERY as CACHE_CLOCK_EVERY, HOT_LINES as CACHE_HOT_LINES,
     LINE as CACHE_LINE, MAX_LINES as CACHE_MAX_LINES, RETRY_READS as CACHE_RETRY_READS,
-    YIELD_MAX_READS as CACHE_YIELD_MAX_READS,
+    SLOT_TABLE_BYTES as CACHE_SLOT_TABLE_BYTES, YIELD_MAX_READS as CACHE_YIELD_MAX_READS,
 };
 #[cfg(feature = "probe")]
 pub use cache::{CacheProbe, Probe};

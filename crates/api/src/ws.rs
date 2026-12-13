@@ -107,6 +107,7 @@ struct Shown {
     warnings: Warnings,
     clock_jumped: bool,
     storage_read_only: bool,
+    last_update_failed: bool,
     clock_synced: bool,
     firmware_update: Option<FirmwareProgress>,
 }
@@ -135,6 +136,7 @@ fn shown(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> Shown {
         warnings: ctx.warnings,
         clock_jumped: ctx.clock_jumped,
         storage_read_only: ctx.storage_read_only,
+        last_update_failed: ctx.last_update_failed,
         clock_synced: matches!(ctx.clock, ClockStatus::Synced { .. }),
         firmware_update: ctx.firmware_update,
     }

@@ -272,3 +272,23 @@ fn times_near_the_end_of_the_clock_do_not_panic() {
         while ch.poll_event().is_some() {}
     }
 }
+
+/// `m1-ota` D5: the final check of a foreign switch asks the charger for a `$GS` now; the next
+/// frame sent is that `$GS`, and its reply carries a send time at or after the request.
+#[test]
+fn request_status_now_sends_a_gs_next() {
+    let mut h = ChargerHarness::started(FakeController::idle_v9(), 16_000);
+    h.pump();
+    let requested_at = h.now;
+    h.ch.request_status_now(requested_at);
+    let from = h.sent.len();
+    assert!(h.step(), "a frame is due at once");
+    assert_eq!(h.sent[from].body, "GS", "{:?}", &h.sent[from..]);
+    let snapshot = h.ch.link().snapshot();
+    assert!(snapshot
+        .status_sent_at_ms
+        .is_some_and(|t| t >= requested_at));
+    assert!(snapshot
+        .state
+        .is_some_and(|s| s.observed_at_ms >= requested_at));
+}

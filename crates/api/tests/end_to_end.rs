@@ -751,6 +751,7 @@ impl Unit {
             },
             clock_jumped: false,
             storage_read_only: false,
+            last_update_failed: false,
             pin_status: self.auth.pin_status(),
             commissioned: self.config.is_commissioned(),
             firmware_update: None,

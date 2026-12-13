@@ -123,6 +123,10 @@ struct Slot {
     data: Vec<u8>,
 }
 
+/// Heap the table of slots takes while the cache holds any line (the firmware's heap rules
+/// count it, `m1-ota` D4).
+pub const SLOT_TABLE_BYTES: usize = MAX_LINES * core::mem::size_of::<Slot>();
+
 /// See [`Cached::find`].
 enum Source {
     Line(usize),

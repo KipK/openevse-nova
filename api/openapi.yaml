@@ -2113,7 +2113,7 @@ components:
       enum: [unclaimed, claimed, recovery_required]
     StateWarning:
       type: string
-      enum: [installer_config_unreadable, installer_config_not_saved, user_settings_lost, settings_not_saved, system_config_unreadable, extra_host_names_dropped, clock_jump, reset_stalled, ap_password_default, storage_read_only]
+      enum: [installer_config_unreadable, installer_config_not_saved, user_settings_lost, settings_not_saved, system_config_unreadable, extra_host_names_dropped, clock_jump, reset_stalled, ap_password_default, storage_read_only, last_update_failed]
       description: |
         Active warning, present while its condition holds.
         - `installer_config_unreadable`: the installer record is unreadable; the
@@ -2136,6 +2136,9 @@ components:
           found corrupted, or latched by a storage fault (a garbage collection that lost or
           changed another record, or reads that kept failing). Changes still apply, but are not
           saved; a record the fault touched reads as unreadable or missing after the restart.
+        - `last_update_failed`: the last firmware update did not confirm itself within its first
+          30 s (it crashed, hung or lost power) and this is the previous image, which booted
+          instead. Stays until the next update switches the boot slot.
     TemporaryLimit:
       type: object
       additionalProperties: false

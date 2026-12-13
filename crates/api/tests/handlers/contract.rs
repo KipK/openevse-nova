@@ -265,6 +265,7 @@ fn scenario_response_matches_the_contract_for_every_route() {
         clock: ClockStatus::Synced { last_sync_age_s: 5 },
         clock_jumped: false,
         storage_read_only: false,
+        last_update_failed: false,
         pin_status: PinStatus::Claimed,
         commissioned: true,
         firmware_update: None,

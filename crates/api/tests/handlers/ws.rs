@@ -495,6 +495,7 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         },
         clock_jumped: true,
         storage_read_only: true,
+        last_update_failed: false,
         pin_status: PinStatus::RecoveryRequired,
         commissioned: true,
         // An update under way, every field at its widest (`m1-ota` D2).

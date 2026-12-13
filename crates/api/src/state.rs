@@ -26,6 +26,9 @@ pub struct StateContext {
     /// The settings storage is read-only until the next restart (absent, corrupted, or latched
     /// by a storage fault): changes apply but are not saved.
     pub storage_read_only: bool,
+    /// The previous firmware update failed and this image is the one it fell back to
+    /// (`m1-ota` D7, `nvs_map::Standing::last_update_failed`): sticky until the next switch.
+    pub last_update_failed: bool,
     pub pin_status: PinStatus,
     /// An installer record is present.
     pub commissioned: bool,
@@ -184,7 +187,7 @@ pub(crate) const fn cap_name(c: CapSource) -> &'static str {
     }
 }
 
-const WARNING_COUNT: usize = 10;
+const WARNING_COUNT: usize = 11;
 
 fn warning_names(w: &Warnings, ctx: &StateContext) -> Vec<&'static str, WARNING_COUNT> {
     let mut out = Vec::new();
@@ -211,10 +214,11 @@ fn warning_names(w: &Warnings, ctx: &StateContext) -> Vec<&'static str, WARNING_
         (reset_stalled, "reset_stalled"),
         (ap_password_default, "ap_password_default"),
         (ctx.storage_read_only, "storage_read_only"),
+        (ctx.last_update_failed, "last_update_failed"),
     ];
     for (on, name) in flags {
         if on {
-            // Cannot fail: ten flags, capacity ten.
+            // Cannot fail: as many flags as capacity.
             let _ = out.push(name);
         }
     }

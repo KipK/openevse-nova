@@ -22,6 +22,7 @@ pub fn context() -> StateContext {
         },
         clock_jumped: false,
         storage_read_only: false,
+        last_update_failed: false,
         pin_status: PinStatus::Claimed,
         commissioned: true,
         firmware_update: None,
@@ -199,13 +200,14 @@ pub fn full_state() -> ChargerState {
 }
 
 #[test]
-fn the_worst_case_state_serialises_within_1536_bytes() {
+fn the_worst_case_state_serialises_within_the_state_buffer() {
     let ctx = StateContext {
         clock: ClockStatus::Synced {
             last_sync_age_s: u32::MAX,
         },
         clock_jumped: true,
         storage_read_only: true,
+        last_update_failed: true,
         pin_status: PinStatus::RecoveryRequired,
         commissioned: true,
         // An update under way, every field at its widest (`m1-ota` D2).
@@ -243,13 +245,13 @@ fn the_worst_case_state_serialises_within_1536_bytes() {
         &mut buf,
     )
     .expect("fits");
-    assert!(reply.len <= 1536, "{} bytes", reply.len);
+    assert!(reply.len <= STATE_BUF, "{} bytes", reply.len);
     let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
     for gate in ["mode_off", "below_minimum", "installer_config_invalid"] {
         assert!(body.contains(gate));
     }
     assert!(body.contains("reset_stalled") && body.contains("clock_jump"));
-    assert!(body.contains("storage_read_only"));
+    assert!(body.contains("storage_read_only") && body.contains("last_update_failed"));
     assert!(body
         .contains(r#""firmware_update":{"received_bytes":4294967295,"total_bytes":4294967295}"#));
     assert!(body.contains(r#""controller_max_ma":4294967295"#));
@@ -282,6 +284,7 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
         clock: ClockStatus::Unset,
         clock_jumped: false,
         storage_read_only: false,
+        last_update_failed: false,
         pin_status: PinStatus::Unclaimed,
         commissioned: false,
         firmware_update: None,
@@ -310,6 +313,7 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
         },
         clock_jumped: true,
         storage_read_only: false,
+        last_update_failed: false,
         ..ctx
     };
     let ex = get_state(&h, 0, &unsaved, "unsaved_decrease");
@@ -324,6 +328,7 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
     // Design D17: a storage fault latched the map (or it was read-only from boot).
     let latched = StateContext {
         storage_read_only: true,
+        last_update_failed: false,
         ..ctx
     };
     let ex = get_state(&h, 0, &latched, "storage_read_only");

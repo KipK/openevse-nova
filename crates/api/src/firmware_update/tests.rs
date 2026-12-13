@@ -746,6 +746,7 @@ fn context(firmware_update: Option<FirmwareProgress>) -> StateContext {
         clock: config::clock::ClockStatus::Unset,
         clock_jumped: false,
         storage_read_only: false,
+        last_update_failed: false,
         pin_status: config::PinStatus::Claimed,
         commissioned: true,
         warnings: config::Warnings::default(),
@@ -781,6 +782,38 @@ fn scenario_second_client_watches_an_update() {
 fn scenario_no_update() {
     let json = state_json(&idle_snapshot(0), &context(None));
     assert!(json.contains(r#""firmware_update":null"#), "{json}");
+}
+
+/// Design D7 "After a rollback": the image the self-mark fell back to shows the warning (its
+/// value comes from `nvs_map::Standing::last_update_failed`, published by the firmware's
+/// `Marker`), and a push carries it like any other warning change.
+#[test]
+fn scenario_old_image_reports_the_failed_update() {
+    let failed = StateContext {
+        last_update_failed: true,
+        ..context(None)
+    };
+    let json = state_json(&idle_snapshot(0), &failed);
+    assert!(
+        json.contains(r#""warnings":["last_update_failed"]"#),
+        "{json}"
+    );
+    let json = state_json(&idle_snapshot(0), &context(None));
+    assert!(json.contains(r#""warnings":[]"#), "{json}");
+    let mut session = crate::ws::Session::new();
+    let mut buf = [0u8; crate::ws::FRAME_BUF];
+    let snapshot = idle_snapshot(0);
+    assert!(session
+        .poll(0, &snapshot, &context(None), &mut buf)
+        .unwrap()
+        .is_some());
+    assert!(
+        session
+            .poll(2000, &snapshot, &failed, &mut buf)
+            .unwrap()
+            .is_some(),
+        "the warning is a state change"
+    );
 }
 
 #[test]

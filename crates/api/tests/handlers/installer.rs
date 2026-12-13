@@ -606,6 +606,7 @@ fn warnings_of(rig: &Rig) -> String {
         clock: ClockStatus::Synced { last_sync_age_s: 5 },
         clock_jumped: false,
         storage_read_only: false,
+        last_update_failed: false,
         pin_status: rig.config.pin_status(),
         commissioned: rig.config.is_commissioned(),
         firmware_update: None,

@@ -157,6 +157,14 @@ impl Charger {
         &self.link
     }
 
+    /// Asks the link for a `$GS` as its next frame once the command in flight is answered
+    /// (`Link::request_status_now`): the final vehicle check of a foreign firmware switch
+    /// (`m1-ota` D5). Read only; the caller then calls [`Charger::poll_transmit`] as after any
+    /// input.
+    pub fn request_status_now(&mut self, now_ms: u64) {
+        self.link.request_status_now(now_ms.max(self.now_ms));
+    }
+
     /// Feed bytes received from the UART.
     pub fn handle_bytes(&mut self, now_ms: u64, rx: &[u8]) {
         self.begin(now_ms);

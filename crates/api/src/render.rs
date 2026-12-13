@@ -25,8 +25,10 @@ pub struct Reply {
 /// Number of permission gates; the capacity of every gate list.
 pub const GATE_COUNT: usize = Gate::ALL.len();
 
-/// Buffer sizes of the documents (design D2).
-pub const STATE_BUF: usize = 1536;
+/// Buffer sizes of the documents (design D2). The state document's worst case (every warning,
+/// every age at 20 digits) is 1,553 B since `m1-ota` added `last_update_failed` (1,532 B before):
+/// 1536 B no longer held it.
+pub const STATE_BUF: usize = 1600;
 /// Enough for every error envelope (a test renders them all into it).
 pub const ERROR_BUF: usize = 192;
 
