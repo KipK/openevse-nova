@@ -67,7 +67,7 @@ async fn read_chunk(
         if n > 0 {
             return Ok(n);
         }
-        embassy_futures::yield_now().await;
+        crate::cores::emu_poll_yield().await;
     }
     #[cfg(not(feature = "emu-poll-rx"))]
     {

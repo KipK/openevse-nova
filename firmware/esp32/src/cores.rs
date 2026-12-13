@@ -78,9 +78,9 @@ pub fn start_control_thread(body: impl FnOnce() + Send + 'static) {
     CONTROL_BODY.lock(|b| *b.borrow_mut() = Some(Box::new(body)));
     // esp-rtos's highest priority (31; radio threads get the priority the blobs ask for, clamped
     // to it, so at worst one of them shares it, time-sliced), so a turn is not delayed by the
-    // network. The emulator image polls its UART and its deadlines with `yield_now`
-    // (`emu-poll-rx`), which never blocks: there the thread shares the main thread's priority (0,
-    // time-sliced), otherwise it would starve core 0.
+    // network. The emulator image polls its UART and its deadlines (`emu-poll-rx`), which never
+    // blocks: there the thread shares the main thread's priority (0) and hands it core 0 at every
+    // poll step ([`emu_poll_yield`]), otherwise it would starve core 0.
     let priority = if cfg!(feature = "emu-poll-rx") {
         0
     } else {
@@ -98,6 +98,20 @@ pub fn start_control_thread(body: impl FnOnce() + Send + 'static) {
             CONTROL_THREAD_STACK_BYTES,
         );
     }
+}
+
+/// One poll step of the emulator image (`emu-poll-rx`), which polls its UART and its deadlines
+/// instead of blocking: yield the esp-rtos thread, then the Embassy task. Under esp-emu 1.5.0 the
+/// classic chip never time-slices (presumably its esp-rtos timer alarm never fires, as an Embassy
+/// timer never wakes there, design D15); in the single layout the control thread, at the main
+/// thread's priority, would then keep core 0 for ever (seen at L2 on task 1.9 and before it). The
+/// thread yield is a software interrupt, which esp-emu delivers: it hands core 0 to the main thread
+/// once per poll. On a core with no other ready thread (core 1 in the dual layout) it returns at
+/// once.
+#[cfg(feature = "emu-poll-rx")]
+pub async fn emu_poll_yield() {
+    esp_radio_rtos_driver::yield_task();
+    embassy_futures::yield_now().await;
 }
 
 extern "C" fn control_thread(_: *mut c_void) {

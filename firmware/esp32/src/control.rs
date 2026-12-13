@@ -63,7 +63,7 @@ pub fn build(config: &ConfigManager) -> &'static mut Charger {
 #[cfg(feature = "emu-poll-rx")]
 async fn until(deadline_ms: u64) {
     while now_ms() < deadline_ms {
-        embassy_futures::yield_now().await;
+        crate::cores::emu_poll_yield().await;
     }
 }
 
