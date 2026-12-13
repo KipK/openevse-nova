@@ -206,6 +206,8 @@ pub struct Link {
     state_read_retry_at_ms: u64,
     /// Consecutive `$GS` polls answered `$NK` with sequence id.
     state_read_refusals: u8,
+    /// An immediate `$GS` was asked for ([`Link::request_status_now`]) and not sent yet.
+    status_now: bool,
     /// A target not marked wake was accepted since the last `$FE` was sent: a later wake
     /// target is a new resume decision, so a final `$FE` answer no longer blocks it.
     wake_rearmed: bool,
@@ -241,6 +243,7 @@ impl Link {
             next_request_id: 0,
             state_read_retry_at_ms: 0,
             state_read_refusals: 0,
+            status_now: false,
             wake_rearmed: false,
         }
     }
@@ -312,6 +315,17 @@ impl Link {
         self.advance_clock(now_ms);
         self.check_timers();
         self.schedule()
+    }
+
+    /// Asks for a `$GS` as the next frame once the command in flight (if any) is done, ahead of
+    /// every other synced operation (`m1-ota` design D5, final check of a foreign switch). Read
+    /// only: it adds no kind of command. The reading carries its receive time in
+    /// [`Snapshot::state`]. It waits for the `$GS` retry spacing after a failed read, and is
+    /// dropped once a `$GS` is sent; while the link is not synced the resync reads the state
+    /// itself.
+    pub fn request_status_now(&mut self, now_ms: u64) {
+        self.advance_clock(now_ms);
+        self.status_now = true;
     }
 
     pub fn poll_event(&mut self) -> Option<LinkEvent> {
@@ -668,6 +682,9 @@ impl Link {
     }
 
     fn pick_synced(&self) -> Option<Op> {
+        if self.status_now && self.now_ms >= self.state_read_retry_at_ms {
+            return Some(Op::Poll(Poll::Status));
+        }
         let target = self.control_target();
         if let Some(op) = target.and_then(|k| self.control_op(k, true)) {
             return Some(op);

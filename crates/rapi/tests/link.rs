@@ -1150,3 +1150,42 @@ fn scenario_boot_lock_release_refused() {
     );
     assert!(!h.ctl.boot_locked);
 }
+
+// ---------------------------------------------------------------- m1-ota 2.5
+
+/// `m1-ota` D5 / task 2.5: the final check of a foreign switch asks for a `$GS` that goes out
+/// next, after the command already in flight, and whose reading carries its receive time.
+#[test]
+fn request_status_now_sends_gs_after_the_command_in_flight() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    h.ctl.override_next("GG", Override::Mute);
+    let before = h.sent.len();
+    h.advance_until(5000, |h| {
+        h.sent.len() > before && h.sent.last().is_some_and(|s| s.body == "GG")
+    });
+    let gg_at = h.sent.last().expect("GG sent").at_ms;
+    let from = h.sent.len();
+    h.link.request_status_now(h.now);
+    h.advance(1000);
+    assert_eq!(h.sent.len(), from, "nothing goes out while GG is in flight");
+    h.advance_until(2000, |h| h.sent.len() > from);
+    assert_eq!(h.sent[from].body, "GS", "{:?}", h.bodies_from(from));
+    assert!(h.sent[from].at_ms >= gg_at + 2000, "after the GG timeout");
+    // The reading was received at the time the GS went out (reply is immediate here).
+    let state = h.link.snapshot().state.expect("state read");
+    assert!(state.observed_at_ms >= h.sent[from].at_ms);
+    // One request, one frame: the request is spent.
+    h.advance(10);
+    assert!(h.bodies_from(from + 1).iter().all(|b| *b != "GS"));
+}
+
+#[test]
+fn request_status_now_sends_gs_at_once_when_idle() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    let from = h.sent.len();
+    h.link.request_status_now(h.now);
+    h.advance(1);
+    assert_eq!(h.sent[from].body, "GS");
+}
