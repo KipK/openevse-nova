@@ -82,6 +82,12 @@ struct Turn {
     /// Until when every turn writes `STATUS_READING` (a foreign switch's final check, `m1-ota`
     /// D5).
     status_watch_until_ms: u64,
+    /// The last `STATUS_REQ` number served.
+    status_served: u32,
+    /// A served request not answered yet: its number and `Link::status_sends` when it was served.
+    status_pending: Option<(u32, u64)>,
+    /// The last request number answered by a `$GS` sent after it (`StatusReading::answered`).
+    status_answered: u32,
     #[cfg(feature = "test-hooks")]
     last_tx_ms: Option<u64>,
 }
@@ -209,7 +215,10 @@ impl Turn {
 
     /// Step 2b (`m1-ota` D5): a `$GS` now when core 0 asks for one, its frame sent at once.
     async fn status_request(&mut self) {
-        if STATUS_REQ.swap(false, Ordering::AcqRel) {
+        let wanted = STATUS_REQ.load(Ordering::Acquire);
+        if wanted != self.status_served {
+            self.status_served = wanted;
+            self.status_pending = Some((wanted, self.charger.link().status_sends()));
             let now = now_ms();
             self.charger.request_status_now(now);
             self.status_watch_until_ms = now.saturating_add(STATUS_WATCH_MS);
@@ -218,9 +227,15 @@ impl Turn {
     }
 
     /// The link's state reading for core 0's foreign-image checks.
-    fn note_status(&self) {
+    fn note_status(&mut self) {
         let link = self.charger.link();
         let snapshot = link.snapshot();
+        if let Some((request, sends)) = self.status_pending
+            && snapshot.status_reply_to.is_some_and(|n| n > sends)
+        {
+            self.status_answered = request;
+            self.status_pending = None;
+        }
         let max_age_ms = u64::from(link.config().polls.status_ms)
             .saturating_mul(u64::from(evse_core::charger::READING_POLL_PERIODS));
         let reading = StatusReading {
@@ -229,6 +244,7 @@ impl Turn {
             status_sent_at_ms: snapshot.status_sent_at_ms,
             health: link.health(),
             max_age_ms,
+            answered: self.status_answered,
         };
         STATUS_READING.lock(|r| r.set(Some(reading)));
     }
@@ -294,6 +310,9 @@ pub async fn control_task(
         next_publish_ms: 0,
         ticked_ms: 0,
         status_watch_until_ms: 0,
+        status_served: 0,
+        status_pending: None,
+        status_answered: 0,
         #[cfg(feature = "test-hooks")]
         last_tx_ms: None,
     };

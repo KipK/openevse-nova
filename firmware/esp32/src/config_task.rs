@@ -49,7 +49,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use log::info;
 
-use crate::ota::{Mailbox, Next, Updater};
+use crate::ota::{Mailbox, Next, ToConfig, Updater};
 use crate::shared::{
     APPLIER, CONFIG_OBSERVED_AT, SLOTS, SNAPSHOT, SNAPSHOT_TO_CONFIG, SUBMIT_WAKE,
 };
@@ -194,6 +194,9 @@ pub async fn config_task(mut map: Option<Records>, mailbox: &'static Mailbox) ->
     // A snapshot published since the last observation: the wait below took its wake, or it
     // came during the turn (`try_take`). The first turn takes whatever is published.
     let mut fresh = true;
+    // An upload request the wait below took: served at the top, after the latest snapshot is
+    // observed and the configuration `Op`s due are written (safety review of the glue, item 5).
+    let mut request: Option<ToConfig> = None;
     loop {
         if SNAPSHOT_TO_CONFIG.try_take().is_some() || fresh {
             #[cfg(feature = "test-hooks")]
@@ -210,6 +213,11 @@ pub async fn config_task(mut map: Option<Records>, mailbox: &'static Mailbox) ->
             restart_requested = true;
             info!("config: factory reset complete, restart requested");
             crate::restart::request();
+        }
+        if let Some(request) = request.take() {
+            updater.take(request, &mut map).await;
+            fresh = false;
+            continue;
         }
         // Step 5: one flash call of the update, then back to the top, so the latest snapshot is
         // observed and every configuration `Op` due runs before its next call (design D6; an Off
@@ -247,8 +255,8 @@ pub async fn config_task(mut map: Option<Records>, mailbox: &'static Mailbox) ->
         )
         .await;
         fresh = matches!(woken, Either4::First(()));
-        if let Either4::Fourth(request) = woken {
-            updater.take(request, &mut map).await;
+        if let Either4::Fourth(taken) = woken {
+            request = Some(taken);
         }
         #[cfg(feature = "test-hooks")]
         crate::hooks::churn_if_due(&mut map).await;

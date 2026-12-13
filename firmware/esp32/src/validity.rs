@@ -39,12 +39,14 @@
 //!
 //! **Published OTA state** (change `m1-ota`, design D4, task 3.2): the first sample, whatever the
 //! gate's verdict, makes one read-only scan (the table, the two entries, the running slot, the
-//! flash capacity) and publishes it ([`crate::ota::publish`]): the upload route reads only that.
+//! flash capacity; retried a second apart, at most five times in all, while it fails) and
+//! publishes it ([`crate::ota::publish`]): the upload route reads only that.
 //! When the running image is already confirmed (`Standing::confirmed`, design D7 "Gates": `Valid`,
 //! `Undefined` with no previous image, no live entry) it also calls
 //! `ConfigManager::image_confirmed` and wakes the `config` task; otherwise the mark does, and
-//! flips the published `confirmed`. Until then the manager writes only rollback-safe records
-//! (`config::formats`).
+//! flips the published `confirmed` (a mark that finds the entry already `Valid` also calls it,
+//! for a boot whose scan never succeeded). Until then the manager writes only rollback-safe
+//! records (`config::formats`).
 //!
 //! At most one mark per boot. Each is a normal flash operation of design D7 (spacing, one core-1
 //! turn, core 1 parked inside the critical section), so a user write that arrives meanwhile waits
@@ -143,16 +145,22 @@ enum Outcome {
 pub struct Marker {
     gate: Option<ImageValidity>,
     next_sample: Instant,
-    /// The OTA state was scanned (once, at the first sample).
-    scanned: bool,
+    /// Scans of the OTA state left: one at the first sample, retried a sample period apart
+    /// while it fails (safety review of the glue, item 6), then none.
+    scans_left: u8,
+    next_scan: Instant,
 }
+
+/// Scans of the OTA state per boot, at most.
+const SCAN_TRIES: u8 = 5;
 
 impl Marker {
     pub const fn new() -> Self {
         Marker {
             gate: Some(ImageValidity::new()),
             next_sample: Instant::MIN,
-            scanned: false,
+            scans_left: SCAN_TRIES,
+            next_scan: Instant::MIN,
         }
     }
 
@@ -164,10 +172,15 @@ impl Marker {
     /// Sample once if a second has passed; mark or deny when the gate says so. The first call
     /// publishes the OTA state (module doc).
     pub async fn poll(&mut self, map: &mut Option<Records>) {
-        if !self.scanned {
-            self.scanned = true;
-            if let Some(map) = map.as_mut() {
-                publish_ota_state(map).await;
+        if self.scans_left > 0 && Instant::now() >= self.next_scan {
+            self.scans_left -= 1;
+            self.next_scan = Instant::now() + SAMPLE_PERIOD;
+            let done = match map.as_mut() {
+                Some(map) => publish_ota_state(map).await,
+                None => true,
+            };
+            if done {
+                self.scans_left = 0;
             }
         }
         let now = Instant::now();
@@ -210,9 +223,13 @@ impl Marker {
                         Ok(call) => {
                             let outcome = Box::into_pin(call).await;
                             let marked = matches!(outcome, Outcome::Marked { .. });
+                            // Also when the scan never succeeded: the image was valid at boot.
+                            let valid = matches!(outcome, Outcome::Settled(ImageState::Valid));
                             report(outcome);
                             if marked {
                                 ota::mark_confirmed();
+                            }
+                            if marked || valid {
                                 image_confirmed();
                             }
                         }
@@ -231,14 +248,15 @@ fn image_confirmed() {
     CONFIG_WAKE.signal(());
 }
 
-/// The scan of the module doc, published on the heap for good. One attempt: without it every
-/// upload is refused 409 `ota_unavailable`.
-async fn publish_ota_state(map: &mut Records) {
+/// The scan of the module doc, published on the heap for good. `false` when it could not be
+/// read (the `Marker` tries again); without a publication every upload is refused 409
+/// `ota_unavailable`.
+async fn publish_ota_state(map: &mut Records) -> bool {
     let scanned = match crate::http::try_box_with(map.outside(), scan) {
         Ok(call) => Box::into_pin(call).await,
         Err(_) => {
             warn!("ota: no memory to read the OTA state, updates unavailable");
-            return;
+            return false;
         }
     };
     let published = match scanned {
@@ -246,7 +264,7 @@ async fn publish_ota_state(map: &mut Records) {
         Err(outcome) => {
             warn!("ota: the OTA state could not be read, updates unavailable");
             report(outcome);
-            return;
+            return false;
         }
     };
     let confirmed = published.state().confirmed;
@@ -257,6 +275,7 @@ async fn publish_ota_state(map: &mut Records) {
     if confirmed {
         image_confirmed();
     }
+    true
 }
 
 /// The read-only scan behind the published OTA state (design D4 of `m1-ota`).

@@ -12,10 +12,13 @@
 //! upload to the `config` task and one reply slot back. The 4 KiB sector buffer and the 1 KiB
 //! read-back buffer ([`Block`], the work block of design D4) move by value into a sector request
 //! and back in its reply, tagged with the upload's number, so a late reply of an abandoned upload
-//! is dropped, never taken by the next one. No `unsafe`, no shared buffer. The upload's
-//! [`Upload`] (update latch and hub slot) moves into the switch request: from then on the
-//! `config` task owns the update's outcome, whatever the HTTP side does (safety review 2.8, item
-//! 1).
+//! is dropped, never taken by the next one. No `unsafe`, no shared buffer. An upload that goes
+//! away (its future dropped mid-await) drops its [`Live`] number, which wakes the `config` task:
+//! that task then drops the upload's requests and replies and its update, unless the switch began
+//! (safety review of the glue, item 2), so an abandoned upload does not keep the work block. The
+//! upload's [`Upload`] (update latch and hub slot) moves into the switch request: from then on
+//! the `config` task owns the update's outcome, whatever the HTTP side does (safety review 2.8,
+//! item 1).
 //!
 //! **The `config` task's part** ([`Updater`]). It owns the update from its first sector to the
 //! restart: the sans-IO `nvs_map::OtaStepper` gives one flash call at a time, and the task runs
@@ -23,11 +26,12 @@
 //! `RecordMap::outside` (spacing, a control turn and the core-1 hold for erases and writes; reads
 //! held only), with a range assertion before it: slot calls inside the plan's range
 //! (`OtaPlan::range`), switch and restore calls on the inactive `otadata` entry only. The switch:
-//! - a foreign image first gets the final vehicle check (design D5): `STATUS_REQ` and `CORE1_WAKE`
-//!   (core 1 calls `Charger::request_status_now`), then `final_vehicle_check` on the reply to a
-//!   `$GS` sent at or after the request, within 1000 ms. If a configuration `Op` ran after the
-//!   request, the check starts again with a new request (safety re-pass of 2.8), so no store sits
-//!   between the reading and the erase; the whole check is capped at [`FINAL_CHECK_MAX_MS`];
+//! - a foreign image first gets the final vehicle check (design D5): a new `STATUS_REQ` number and
+//!   `CORE1_WAKE` (core 1 calls `Charger::request_status_now`), then `final_vehicle_check` on the
+//!   reply to a `$GS` sent after the request (core 1 tells by the link's `$GS` count, not the
+//!   millisecond), within 1000 ms. If a configuration `Op` ran after the request, the check
+//!   starts again with a new request (safety re-pass of 2.8), so no store sits between the
+//!   reading and the erase; the whole check is capped at [`FINAL_CHECK_MAX_MS`];
 //! - then `Upload::switch` (the live `storage::read_only()` and factory-reset latch checks, the
 //!   move to `Switched`) and the stepper's switch calls: the inactive `otadata` sector erased, the
 //!   entry written and read back, with `OTADATA_REWRITE` held **continuously** from that erase to
@@ -83,6 +87,10 @@ pub const WORK_BLOCK_BYTES: usize = SECTOR + CHUNK;
 pub const HEAP_RESERVE_BYTES: usize = storage::CACHE_HOT_RESERVE
     + nvs_map::CACHE_HOT_LINES * nvs_map::CACHE_LINE
     + nvs_map::CACHE_SLOT_TABLE_BYTES;
+/// What an update takes from the heap after admission: the work block and the `config` task's
+/// [`Update`]. Admission, [`Block::take`] and [`start`] each check the D4 rule against it in the
+/// same synchronous step as their own allocation.
+pub const UPDATE_HEAP_BYTES: usize = WORK_BLOCK_BYTES + core::mem::size_of::<Update>();
 /// How often the final check looks at the latest reading while it waits.
 const CHECK_POLL_MS: u64 = 20;
 /// Longest final check, restarts after an interleaved store included: past it the switch is
@@ -220,8 +228,13 @@ pub struct Block {
 }
 
 impl Block {
-    /// Both buffers, or `None` when the heap cannot give them above the HTTP floor.
+    /// Both buffers, or `None` when the heap cannot give them with [`HEAP_RESERVE_BYTES`] still
+    /// free after them and the [`Update`] the first sector boxes (design D4). Checked here, not
+    /// only at admission: the PIN loop between them yields to every other core-0 task.
     pub fn take() -> Option<Block> {
+        if crate::heap::free().saturating_sub(UPDATE_HEAP_BYTES) < HEAP_RESERVE_BYTES {
+            return None;
+        }
         Some(Block {
             sector: crate::http::try_buffer(SECTOR)?,
             readback: crate::http::try_buffer(CHUNK)?,
@@ -266,6 +279,14 @@ pub enum ToHttp {
     },
 }
 
+impl ToConfig {
+    fn upload(&self) -> u32 {
+        match self {
+            ToConfig::Sector { upload, .. } | ToConfig::Switch { upload, .. } => *upload,
+        }
+    }
+}
+
 impl ToHttp {
     fn upload(&self) -> u32 {
         match self {
@@ -279,7 +300,28 @@ pub struct Mailbox {
     to_config: Channel<NoopRawMutex, ToConfig, 1>,
     to_http: Channel<NoopRawMutex, ToHttp, 1>,
     uploads: Cell<u32>,
+    /// The last upload number whose [`Live`] was dropped.
+    ended: Cell<u32>,
     latch: UpdateLatch,
+}
+
+/// An upload's number, live until dropped (module doc).
+pub struct Live {
+    mailbox: &'static Mailbox,
+    number: u32,
+}
+
+impl Live {
+    pub fn number(&self) -> u32 {
+        self.number
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.mailbox.ended.set(self.number);
+        crate::config_task::CONFIG_WAKE.signal(());
+    }
 }
 
 /// The mailbox, on the heap for the life of the firmware. Call once, at boot.
@@ -288,6 +330,7 @@ pub fn init() -> &'static Mailbox {
         to_config: Channel::new(),
         to_http: Channel::new(),
         uploads: Cell::new(0),
+        ended: Cell::new(0),
         latch: UpdateLatch::new(),
     }))
 }
@@ -297,11 +340,20 @@ impl Mailbox {
         &self.latch
     }
 
-    /// A number for a new upload.
-    pub fn next_upload(&self) -> u32 {
-        let n = self.uploads.get().wrapping_add(1);
-        self.uploads.set(n);
-        n
+    /// A number for a new upload, live until dropped.
+    pub fn next_upload(&'static self) -> Live {
+        let number = self.uploads.get().wrapping_add(1);
+        self.uploads.set(number);
+        Live {
+            mailbox: self,
+            number,
+        }
+    }
+
+    /// Whether `upload` may still be served: the latest number (the latch admits one upload at a
+    /// time, so any older one went away) and not dropped yet.
+    fn live(&self, upload: u32) -> bool {
+        upload == self.uploads.get() && upload != self.ended.get()
     }
 
     /// The upload's next sector, written and read back; the block comes back either way, unless
@@ -395,6 +447,8 @@ enum SwitchPhase {
         entry: SwitchEntry,
         started_at_ms: u64,
         requested_at_ms: u64,
+        /// The `STATUS_REQ` number of the last request: only a reading that answers it counts.
+        request: u32,
         ops_seen: u32,
     },
     /// The switch's calls run; `switching` is taken by the outcome.
@@ -433,9 +487,11 @@ enum Check {
     Refused(ApiError),
 }
 
-fn request_status() {
-    STATUS_REQ.store(true, Ordering::Release);
+/// Asks core 1 for a `$GS` now; returns the request's number (`shared::STATUS_REQ`).
+fn request_status() -> u32 {
+    let request = STATUS_REQ.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
     CORE1_WAKE.signal(());
+    request
 }
 
 type Flash<'a> = OutsideFlash<'a, ParkedFlash>;
@@ -452,8 +508,40 @@ impl Updater {
         self.mailbox
     }
 
+    /// What an upload that went away left behind (module doc): its update unless the switch began
+    /// (the switch runs to its outcome, which owns the latch), and an untaken reply. A dropped
+    /// switch reply drops its restart token, which requests the restart that is due.
+    fn forget_ended(&mut self) {
+        let mailbox = self.mailbox;
+        if let Some(u) = self
+            .update
+            .take_if(|u| !u.switch_begun() && !mailbox.live(u.upload))
+        {
+            info!("ota: upload {} went away, its update dropped", u.upload);
+        }
+        if let Ok(reply) = mailbox.to_http.try_receive() {
+            if mailbox.live(reply.upload()) {
+                // Cannot fail: the slot was just emptied, and only this task sends.
+                let _ = mailbox.to_http.try_send(reply);
+            } else {
+                info!(
+                    "ota: a reply of upload {} that went away dropped",
+                    reply.upload()
+                );
+            }
+        }
+    }
+
     /// A request of the upload.
     pub async fn take(&mut self, request: ToConfig, map: &mut Option<Records>) {
+        if !self.mailbox.live(request.upload()) {
+            // Dropped here: a block goes back to the heap, an `Upload` releases the latch.
+            info!(
+                "ota: a request of upload {} that went away dropped",
+                request.upload()
+            );
+            return;
+        }
         match request {
             ToConfig::Sector {
                 upload,
@@ -501,13 +589,14 @@ impl Updater {
             // An update whose switch began owns the latch until its outcome: no new upload can
             // have been admitted.
             Some((_, true)) => return Err((block, ApiError::UpdateInProgress)),
-            _ => match start(upload, total_bytes) {
-                Ok(update) => self.update = Some(update),
-                Err(e) => {
-                    self.update = None;
-                    return Err((block, e));
+            _ => {
+                // The previous update (no switch begun) goes first: `start` must not count it.
+                self.update = None;
+                match start(upload, total_bytes) {
+                    Ok(update) => self.update = Some(update),
+                    Err(e) => return Err((block, e)),
                 }
-            },
+            }
         }
         let Some(u) = self.update.as_mut() else {
             return Err((block, ApiError::StorageError));
@@ -565,12 +654,13 @@ impl Updater {
         );
         if foreign {
             let now = now_ms();
-            request_status();
+            let request = request_status();
             u.switch = SwitchPhase::Checking {
                 admitted,
                 entry,
                 started_at_ms: now,
                 requested_at_ms: now,
+                request,
                 ops_seen: crate::config_task::ops_run(),
             };
             return Ok(());
@@ -616,6 +706,7 @@ impl Updater {
     /// `write_due`) and starts the call with no `.await` before it, so the stepper is never told
     /// that one is due: none can come in between (design D6).
     pub fn next(&mut self, now: u64) -> Next {
+        self.forget_ended();
         let Some(u) = self.update.as_mut() else {
             return Next::Idle(None);
         };
@@ -788,6 +879,11 @@ fn start(upload: u32, total_bytes: u32) -> Result<Box<Update>, ApiError> {
         plan.sectors(),
         plan.range().start
     );
+    // The D4 rule again for the `Update` itself (the block is already out of the heap).
+    if crate::heap::free().saturating_sub(core::mem::size_of::<Update>()) < HEAP_RESERVE_BYTES {
+        warn!("ota: upload {upload}: the update would cut into the heap reserve");
+        return Err(ApiError::Busy);
+    }
     crate::http::try_box_with((), |()| Update {
         upload,
         layout,
@@ -820,6 +916,7 @@ impl Update {
         let SwitchPhase::Checking {
             started_at_ms,
             requested_at_ms,
+            request,
             ops_seen,
             ..
         } = &mut self.switch
@@ -835,12 +932,17 @@ impl Update {
             info!("ota: a configuration store ran during the final check, asking again");
             *ops_seen = ops;
             *requested_at_ms = now;
-            request_status();
+            *request = request_status();
             return Check::Wait(now.saturating_add(CHECK_POLL_MS));
         }
         let reading = status_reading();
+        let mut link = reading.link_snapshot();
+        if reading.answered != *request {
+            // No reply to a `$GS` sent after this request yet, whatever the send times say.
+            link.status_sent_at_ms = None;
+        }
         match final_vehicle_check(
-            &reading.link_snapshot(),
+            &link,
             reading.health,
             now,
             *requested_at_ms,
@@ -873,7 +975,9 @@ impl Update {
                     .checked_add(op.len)
                     .is_some_and(|end| self.range.start <= op.offset && end <= self.range.end);
                 let span = match op.kind {
-                    OpKind::Erase => (op.offset == self.sector_at).then_some(0..0),
+                    OpKind::Erase => (op.offset == self.sector_at
+                        && usize::try_from(op.len) == Ok(SECTOR))
+                    .then_some(0..0),
                     _ => self.block_range(op),
                 };
                 let (Some(span), Some(block), true) = (span, self.block.as_mut(), inside) else {

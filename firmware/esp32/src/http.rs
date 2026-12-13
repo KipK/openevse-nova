@@ -593,7 +593,9 @@ impl PathRouterService for Api {
             .with_headers(headers)
             .write_to(connection, response_writer)
             .await;
-        // Written and flushed, or abandoned: either way the token acts now (design D12).
+        // Written and flushed, or abandoned: either way the token acts now (design D12). Unlike
+        // the upload route, a token answer never closes the connection (`close` is set only for
+        // a body refused before any handler runs), so an error here is a real failed write.
         if sent.is_err() && held.is_token() {
             warn!("http: a reset or restart answer could not be written, acting on it anyway");
         }

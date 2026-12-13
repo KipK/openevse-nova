@@ -79,16 +79,19 @@ pub(super) async fn serve<R: Read, W: ResponseWriter<Error = R::Error>>(
     };
     // Every answer of this route ends the connection (module doc); after a 202 the unit restarts.
     api.conn.close_after_response();
-    // Drains a body that was not read (a refusal before the body) until the request deadline.
-    let connection = body.finalize().await?;
     let len = reply.len.min(buf.len());
-    let write = Response::new(StatusCode::new(reply.status), Payload::Bytes(&buf[..len]))
+    let response = Response::new(StatusCode::new(reply.status), Payload::Bytes(&buf[..len]))
         .with_content_type("application/json")
         .with_headers(assets::Headers::Api {
             retry_after_s: reply.retry_after_s,
             ui: false,
-        })
-        .write_to(connection, response_writer);
+        });
+    // Inside the bound below: `finalize` drains a body that was not read (a refusal before the
+    // body) until the request deadline.
+    let write = async {
+        let connection = body.finalize().await?;
+        response.write_to(connection, response_writer).await
+    };
     let mut write = core::pin::pin!(write);
     let sent = match select(
         write.as_mut(),
@@ -150,7 +153,7 @@ async fn receive<R: Read>(
         interface: api.interface(),
         heap: Heap {
             free_bytes: u32::try_from(crate::heap::free()).unwrap_or(u32::MAX),
-            work_block_bytes: ota::WORK_BLOCK_BYTES as u32,
+            work_block_bytes: ota::UPDATE_HEAP_BYTES as u32,
             reserve_bytes: ota::HEAP_RESERVE_BYTES as u32,
         },
         slots: &SLOTS,
@@ -176,7 +179,9 @@ async fn receive<R: Read>(
     let total = upload.total_bytes();
     let target = upload.target();
     let block = Block::take().ok_or(ApiError::Busy)?;
-    let number = mailbox.next_upload();
+    // Dropped with this future, however it ends: the `config` task then frees what is left.
+    let live = mailbox.next_upload();
+    let number = live.number();
     info!(
         "ota: upload {number} admitted: {total} B for the slot at {:#x}",
         target.offset

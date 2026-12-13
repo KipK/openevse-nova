@@ -60,10 +60,12 @@ pub static SNAPSHOT_TO_CONFIG: Signal<CS, ()> = Signal::new();
 pub static PUBLISH_REQ: AtomicBool = AtomicBool::new(false);
 
 /// The final vehicle check of a foreign firmware switch asks core 1 for a `$GS` now (change
-/// `m1-ota`, design D5): core 1 clears it with `swap(false)`, calls
-/// `Charger::request_status_now` and then writes [`STATUS_READING`] on every turn for
-/// [`STATUS_WATCH_MS`], so the reply reaches core 0 without waiting for a publish.
-pub static STATUS_REQ: AtomicBool = AtomicBool::new(false);
+/// `m1-ota`, design D5) by raising this request number (core 0 only). Core 1 serves each new
+/// number once: it reads `Link::status_sends`, calls `Charger::request_status_now`, writes
+/// [`STATUS_READING`] on every turn for [`STATUS_WATCH_MS`], and sets
+/// [`StatusReading::answered`] to the number once a reply answers a `$GS` sent after that point
+/// (a `$GS` sent in the same millisecond just before the request never counts).
+pub static STATUS_REQ: AtomicU32 = AtomicU32::new(0);
 
 /// How long core 1 writes [`STATUS_READING`] on every turn after a [`STATUS_REQ`]: the 1000 ms
 /// the check waits, plus margin.
@@ -83,6 +85,8 @@ pub struct StatusReading {
     pub status_sent_at_ms: Option<u64>,
     pub health: Health,
     pub max_age_ms: u64,
+    /// The last [`STATUS_REQ`] number whose `$GS` this reading's link has a reply to (0: none).
+    pub answered: u32,
 }
 
 impl StatusReading {
@@ -105,6 +109,7 @@ pub fn status_reading() -> StatusReading {
         status_sent_at_ms: None,
         health: Health::Down,
         max_age_ms: 0,
+        answered: 0,
     })
 }
 
