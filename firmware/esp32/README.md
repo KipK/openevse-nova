@@ -58,6 +58,11 @@ header accepts first-generation boards (ESP32 v1.0, esp-hal defaults to v3.0); n
 wall clock; `build.sh` exports `SOURCE_DATE_EPOCH` (the bootloader crate's build time follows it) and remaps
 the home, checkout, target and toolchain paths, so a clean build of one commit is byte-identical anywhere.
 
+`test` images only: `--version-suffix <s>` (<= 8 chars of `[A-Za-z0-9.-]`) makes `NOVA_VERSION` and the app descriptor version
+`<crate>+<describe>.<s>`, and `--fail-boot <seconds>` adds the `fail-boot` feature (a panic that many seconds after start, `src/fail_boot.rs`;
+the OTA rollback probe, `tests/l2/README.md`). Their images are named `nova-test-<chip>[-fail-boot][-<s>]`; `build.rs` and `check-guard.sh`
+refuse both in release and emu images.
+
 Flashing a real board (L3, owner only): on `openevse_wifi_v1` the USB-serial bridge shares GPIO1/3 with the controller's
 RAPI line, so power the controller off or disconnect it while `espflash flash --monitor` runs.
 

@@ -216,3 +216,16 @@ the simulator itself keeps its state (asleep or charging) and sends no `$AT 00`,
 is not reproduced (covered at L1 by `crates/evse-core/tests/end_to_end.rs`). The emulated boot lock does not stop
 the simulator from charging. The simulator has no delay timer and no local button: the autonomous-sleep stand-in
 is `POST /api/evse/disable`, and button presses are injected `$AN` lines.
+
+## OTA bootloader probe (m1-ota task 3.0, manual)
+
+`ota_probe.py boot|rollback [--other blank|valid]` copies the merged image of Nova test image A, writes test image B (or the `fail-boot` image) into `ota_1` with a `New` `otadata` entry (sequence 2), boots it in esp-emu with `--save-state` and prints the bootloader and Nova log lines with `otadata` before and after. Result (esp32s3, the bundled espflash bootloader): boots, stays `New`, no rollback after a panic (design D7 of `m1-ota`). Images, all from `firmware/esp32` (version suffixes make the app descriptor versions differ; `--fail-boot <s>` panics `<s>` seconds after start, test kind only):
+
+```sh
+firmware/esp32/build.sh test esp32s3 --version-suffix a
+firmware/esp32/build.sh test esp32s3 --version-suffix b
+firmware/esp32/build.sh test esp32s3 --fail-boot 10 --version-suffix f
+cd tests/l2 && python3 ota_probe.py boot --timeout 45s && python3 ota_probe.py rollback
+```
+
+Output goes to `artifacts/ota-probe/` (gitignored; blank `nvs`, no credentials). L2 only, never against a serial port.

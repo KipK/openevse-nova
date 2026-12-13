@@ -84,12 +84,13 @@ Every code task ends with `cargo fmt --check && cargo clippy --workspace --all-t
 
 ## 3. Firmware glue, L2 first (`firmware/esp32`, design D2, D4, D6, D7)
 
-- [ ] 3.0 Bootloader probe before any glue. Write a Nova `test` image into `ota_1` with a `New` entry in `otadata`, using the `nova-nvs`-style host tooling and the saved-state image, and boot it in esp-emu (esp32s3). Record:
+- [x] 3.0 Bootloader probe before any glue. Write a Nova `test` image into `ota_1` with a `New` entry in `otadata`, using the `nova-nvs`-style host tooling and the saved-state image, and boot it in esp-emu (esp32s3). Record:
   - whether the bundled bootloader boots it;
   - whether it moves the entry to `PendingVerify`;
   - after a panic before the mark, whether it rolls back.
 
   Also add to `build.sh` a version suffix and a `fail-boot` cargo feature for `test` images only (panic at a set number of seconds, refused in release by `check-guard.sh`), giving two differing Nova images. Verify the answers are recorded in design D7 [L2]
+  - Done (L2, esp-emu esp32s3, bundled espflash bootloader): boots `New` yes; moves it to `PendingVerify` no; rollback after a pre-mark panic no (boot loop on `ota_1`). Recorded in design D7; `tests/l2/ota_probe.py`, `build.sh --version-suffix/--fail-boot` (ec21cc3). 3.6 takes its "otherwise record the residual" branch at L2. The upstream bootloaders' rollback is open for L3 (6.2, 6.4, 6.5).
 - [ ] 3.1 Route in `http.rs`:
   - the pre-`read_body` branch;
   - the boxed upload future (`try_box_with`);
