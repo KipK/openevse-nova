@@ -494,7 +494,7 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
             last_sync_age_s: u32::MAX,
         },
         clock_jumped: true,
-        storage_read_only: false,
+        storage_read_only: true,
         pin_status: PinStatus::RecoveryRequired,
         commissioned: true,
         warnings: Warnings {
