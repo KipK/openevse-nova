@@ -320,7 +320,9 @@ impl Link {
     /// Asks for a `$GS` as the next frame once the command in flight (if any) is done, ahead of
     /// every other synced operation (`m1-ota` design D5, final check of a foreign switch). Read
     /// only: it adds no kind of command. The reading carries its receive time in
-    /// [`Snapshot::state`]. It waits for the `$GS` retry spacing after a failed read, and is
+    /// [`Snapshot::state`], and the send time of its `$GS` in [`Snapshot::status_sent_at_ms`]: a
+    /// `$GS` already in flight at `now_ms` is answered with a reading that may predate the
+    /// request, so the check accepts only a send time at or after it. It waits for the `$GS` retry spacing after a failed read, and is
     /// dropped once a `$GS` is sent; while the link is not synced the resync reads the state
     /// itself.
     pub fn request_status_now(&mut self, now_ms: u64) {

@@ -187,10 +187,14 @@ The firmware SHALL switch to a foreign image only when a fresh controller readin
 - **THEN** the response is 409 `controller_state_unknown` and nothing is switched
 
 ### Requirement: The final vehicle check uses a reading taken after it began
-The check just before a foreign switch SHALL ask the controller for a new state reading and SHALL use only a reading received after it began. Without such a reading within 1000 ms the answer SHALL be 409 `controller_state_unknown`, with nothing switched.
+The check just before a foreign switch SHALL ask the controller for a new state reading and SHALL use only the answer to a reading request sent after it began. Without such an answer within 1000 ms the answer SHALL be 409 `controller_state_unknown`, with nothing switched.
 
 #### Scenario: Final check with only an old reading
 - **WHEN** the last controller reading before the final check is 4000 ms old and shows state A, and no new reading arrives within 1000 ms
+- **THEN** the response is 409 `controller_state_unknown` and nothing is switched
+
+#### Scenario: Final check with a reply to a request sent before it
+- **WHEN** a periodic state request was sent just before the final check began and its answer, showing state A, arrives just after, and no answer to a request sent after the check began arrives within 1000 ms
 - **THEN** the response is 409 `controller_state_unknown` and nothing is switched
 
 #### Scenario: Final check with a fresh reading

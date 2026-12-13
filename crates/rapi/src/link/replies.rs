@@ -178,7 +178,7 @@ impl Link {
             Op::ClearBootLock => self.boot_lock_reply(reply),
             Op::Poll(poll) => {
                 self.poll_due_ms[poll.index()] = after(self.now_ms, self.poll_period_ms(poll));
-                let parsed = ok && self.poll_reply(poll, &reply.data).is_ok();
+                let parsed = ok && self.poll_reply(poll, &reply.data, f.sent_at_ms).is_ok();
                 if ok && !parsed {
                     self.counters.bad_payloads = self.counters.bad_payloads.saturating_add(1);
                 }
@@ -322,7 +322,7 @@ impl Link {
                 // Or the `$AB` after a boot report was lost (see `status_shows_reboot`).
                 let relocked = self.boot.lock_released_seen && status.vflags & VFLAG_BOOT_LOCK != 0;
                 let rebooted = relocked || self.boot.boot_reported;
-                self.observe_status(status);
+                self.observe_status(status, f.sent_at_ms);
                 if rebooted {
                     self.controller_rebooted(true, false);
                 } else {
@@ -429,7 +429,8 @@ impl Link {
         self.snapshot.cable_cap_a = observed(cable, now);
     }
 
-    fn poll_reply(&mut self, poll: Poll, data: &str) -> Result<(), DecodeError> {
+    /// `sent_at_ms`: when the frame this reply answers was handed out.
+    fn poll_reply(&mut self, poll: Poll, data: &str, sent_at_ms: u64) -> Result<(), DecodeError> {
         let now = self.now_ms;
         match poll {
             Poll::Meter => {
@@ -443,11 +444,11 @@ impl Link {
             Poll::Status => {
                 let status = typed::status(data)?;
                 if self.status_shows_reboot(&status) {
-                    self.observe_status(status);
+                    self.observe_status(status, sent_at_ms);
                     self.controller_rebooted(true, false);
                     return Ok(());
                 }
-                self.observe_status(status);
+                self.observe_status(status, sent_at_ms);
                 if !is_fault_state(status.state) {
                     self.boot.lock_release_refused = false;
                 }
@@ -490,8 +491,10 @@ impl Link {
         relocked || elapsed_reset
     }
 
-    fn observe_status(&mut self, status: typed::Status) {
+    /// A `$GS` reply; `sent_at_ms` is when that `$GS` was sent (`m1-ota` D5 final check).
+    fn observe_status(&mut self, status: typed::Status, sent_at_ms: u64) {
         let now = self.now_ms;
+        self.snapshot.status_sent_at_ms = Some(sent_at_ms);
         self.observe_state(status.state);
         self.observe_vflags(status.vflags);
         self.boot.lock_release_unanswered = false;

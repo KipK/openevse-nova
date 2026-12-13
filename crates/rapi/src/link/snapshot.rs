@@ -21,6 +21,11 @@ pub struct Snapshot {
     /// J1772 state (`$GS`/`$AT` field 1).
     pub state: Option<Observed<u8>>,
     pub vflags: Option<Observed<u16>>,
+    /// When the `$GS` (polled or resync) whose reply was observed last was sent: that reply set
+    /// `state` and `vflags`, at or after this time. An `$AT` updates them without changing this.
+    /// The final check of a foreign switch (`m1-ota` D5) needs a reply to a `$GS` sent at or
+    /// after its request: one received after the request may have been sent before it.
+    pub status_sent_at_ms: Option<u64>,
     pub elapsed_s: Option<Observed<u32>>,
     /// Current capacity in force, from `$AT`, `$GC`, `$GE` or the `$SC` reply.
     pub capacity_a: Option<Observed<u8>>,

@@ -25,7 +25,7 @@
 //! - hold the [`Upload`] for the life of the request, whatever happens: its drop releases the
 //!   latch and the hub slot;
 //! - the final foreign check, in the `config` task, is [`final_vehicle_check`] on a link snapshot
-//!   taken after `Link::request_status_now`;
+//!   taken after `Link::request_status_now`, with the request time on the link's clock;
 //! - at the switch, call [`Upload::switch`] before the `otadata` erase: it refuses with 503 `busy`
 //!   while a factory reset holds its latch, and moves to `Switched` in the same step. Report the
 //!   stepper's outcome on the returned [`Switching`]: `Switched` or `Unrestored` →
@@ -499,10 +499,15 @@ pub enum FinalCheck {
 }
 
 /// The check just before the switch (design D5). `requested_at_ms` is when the glue asked the
-/// link for a new `$GS` (`Link::request_status_now`). Only a state and vflags both received at
-/// or after it, and within [`FINAL_CHECK_WAIT_MS`] of it, count; an older reading is never used.
-/// Without such a reading the check is [`FinalCheck::Waiting`] until the wait is over, then
-/// 409 `controller_state_unknown`. A reading that arrives answers as [`vehicle_check`] does.
+/// link for a new `$GS` (`Link::request_status_now`), on the link's clock. Only the reply to a
+/// `$GS` sent at or after it counts ([`LinkSnapshot::status_sent_at_ms`]), with a state and
+/// vflags both received within [`FINAL_CHECK_WAIT_MS`] of it; an older reading is never used.
+/// A reply received after the request to a `$GS` sent before it (a poll in flight then) does not
+/// count, nor does an `$AT` alone: either may describe the controller before the request (safety
+/// review 2.8, item 2). An `$AT` received after a counted reply is newer than it (the controller
+/// sends its frames in order), so its values are used. Without such a reading the check is
+/// [`FinalCheck::Waiting`] until the wait is over, then 409 `controller_state_unknown`. A reading
+/// that arrives answers as [`vehicle_check`] does.
 pub fn final_vehicle_check(
     link: &LinkSnapshot,
     health: Health,
@@ -515,10 +520,14 @@ pub fn final_vehicle_check(
     }
     let window_end = requested_at_ms.saturating_add(FINAL_CHECK_WAIT_MS);
     let in_window = |at_ms: u64| (requested_at_ms..=window_end).contains(&at_ms);
-    let received = matches!(
-        (link.state, link.vflags),
-        (Some(s), Some(v)) if in_window(s.observed_at_ms) && in_window(v.observed_at_ms)
-    );
+    let asked_after = link
+        .status_sent_at_ms
+        .is_some_and(|sent_ms| sent_ms >= requested_at_ms);
+    let received = asked_after
+        && matches!(
+            (link.state, link.vflags),
+            (Some(s), Some(v)) if in_window(s.observed_at_ms) && in_window(v.observed_at_ms)
+        );
     if !received {
         return if now_ms >= window_end {
             Err(ApiError::ControllerStateUnknown)

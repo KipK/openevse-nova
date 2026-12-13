@@ -1180,6 +1180,45 @@ fn request_status_now_sends_gs_after_the_command_in_flight() {
     assert!(h.bodies_from(from + 1).iter().all(|b| *b != "GS"));
 }
 
+/// Safety review 2.8, item 2: a poll `$GS` in flight when the final check asks for one is answered
+/// after the request with a reading taken before it. The snapshot keeps that `$GS`'s send time
+/// (before the request), so the check refuses it; the `$GS` sent next, after the request, records
+/// its own send time.
+#[test]
+fn a_gs_in_flight_at_the_request_is_marked_with_its_send_time() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    h.ctl.override_next("GS", Override::Mute);
+    let before = h.sent.len();
+    h.advance_until(10_000, |h| {
+        h.sent.len() > before && h.sent.last().is_some_and(|s| s.body == "GS")
+    });
+    let polled = h.sent.last().expect("GS sent").clone();
+    h.advance(50);
+    let t_req = h.now;
+    h.link.request_status_now(t_req);
+    h.advance(50);
+    // The late answer to the poll, in the controller's own words.
+    let vflags = h.link.snapshot().vflags.expect("vflags").value;
+    let data = format!("{:02x} {} 01 {vflags:04x}", h.ctl.state, h.ctl.elapsed_s);
+    h.receive(&line(&format!("OK {data} :{:02X}", polled.seq)));
+    let snap = h.link.snapshot();
+    assert!(
+        snap.state.expect("state").observed_at_ms > t_req,
+        "received after"
+    );
+    assert_eq!(snap.status_sent_at_ms, Some(polled.at_ms));
+    assert!(polled.at_ms < t_req, "but sent before the request");
+    // The requested `$GS` goes out next, and its reply carries its own send time.
+    let from = h.sent.len();
+    h.advance_until(200, |h| h.sent.len() > from);
+    assert_eq!(h.sent[from].body, "GS", "{:?}", h.bodies_from(from));
+    let asked = h.sent[from].at_ms;
+    assert!(asked >= t_req);
+    h.advance(10);
+    assert_eq!(h.link.snapshot().status_sent_at_ms, Some(asked));
+}
+
 #[test]
 fn request_status_now_sends_gs_at_once_when_idle() {
     let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));

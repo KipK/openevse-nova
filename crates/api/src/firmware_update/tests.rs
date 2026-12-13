@@ -926,8 +926,16 @@ fn link(state: Option<(u8, u64)>, vflags: Option<(u16, u64)>) -> LinkSnapshot {
             value,
             observed_at_ms,
         }),
+        // A `$GS` answered at once: sent when the older of the two parts was received.
+        status_sent_at_ms: state.zip(vflags).map(|((_, s), (_, v))| s.min(v)),
         ..LinkSnapshot::default()
     }
+}
+
+/// The same reading, its `$GS` sent at `sent_at_ms`.
+fn sent_at(mut link: LinkSnapshot, sent_at_ms: Option<u64>) -> LinkSnapshot {
+    link.status_sent_at_ms = sent_at_ms;
+    link
 }
 
 fn reading(state: u8, vflags: u16, at_ms: u64) -> LinkSnapshot {
@@ -1156,6 +1164,35 @@ fn scenario_final_check_with_a_fresh_reading() {
     );
 }
 
+/// Safety review 2.8, item 2: a poll `$GS` in flight when the final check asks for a new one is
+/// answered after the request, with a reading the controller took before it. Received after the
+/// request, it still does not count: only the reply to the `$GS` sent after the request does.
+#[test]
+fn scenario_final_check_with_a_reply_to_a_request_sent_before_it() {
+    // Sent 5 ms before the request, answered 10 ms after it.
+    let early = sent_at(reading(0x01, 0, T_REQ + 10), Some(T_REQ - 5));
+    assert_eq!(final_check(&early, T_REQ + 10), Ok(FinalCheck::Waiting));
+    assert_eq!(
+        final_check(&early, T_REQ + 1000),
+        Err(ApiError::ControllerStateUnknown),
+        "no $GS sent after the request was answered within 1000 ms"
+    );
+    // An `$AT` received after the request, with no `$GS` answered since: not enough either.
+    let at_only = sent_at(reading(0xFE, 0, T_REQ + 10), None);
+    assert_eq!(final_check(&at_only, T_REQ + 20), Ok(FinalCheck::Waiting));
+    // The `$GS` sent at the request (once the one in flight was answered) counts.
+    let asked = sent_at(reading(0x01, 0, T_REQ + 60), Some(T_REQ + 10));
+    assert_eq!(final_check(&asked, T_REQ + 60), Ok(FinalCheck::Clear));
+    let asked = sent_at(reading(0x01, 0, T_REQ), Some(T_REQ));
+    assert_eq!(final_check(&asked, T_REQ), Ok(FinalCheck::Clear));
+    // An `$AT` after that reply is newer than it, and its values are used.
+    let then_plugged = sent_at(reading(0x02, 0, T_REQ + 80), Some(T_REQ + 10));
+    assert_eq!(
+        final_check(&then_plugged, T_REQ + 80),
+        Err(ApiError::VehicleConnected)
+    );
+}
+
 proptest! {
     /// Whatever the readings, a foreign switch is allowed only on state A, or sleeping without
     /// the flag, on a link that is up and fresh readings (design D5).
@@ -1179,17 +1216,20 @@ proptest! {
         }
     }
 
-    /// The final check never uses a reading received before the request.
+    /// The final check never uses a reading received before the request, nor the reply to a
+    /// `$GS` sent before it.
     #[test]
     fn final_check_never_uses_an_old_reading(
         state in prop_oneof![Just(0x01u8), Just(0xFE), any::<u8>()],
         vflags in any::<u16>(),
         state_at in 0u64..200_000,
         flags_at in 0u64..200_000,
+        gs_sent_at in prop::option::of(0u64..200_000),
         now in 50_000u64..200_000,
     ) {
-        let l = link(Some((state, state_at)), Some((vflags, flags_at)));
+        let l = sent_at(link(Some((state, state_at)), Some((vflags, flags_at))), gs_sent_at);
         if final_check(&l, now) == Ok(FinalCheck::Clear) {
+            prop_assert!(gs_sent_at.is_some_and(|t| t >= T_REQ));
             prop_assert!(state_at >= T_REQ && flags_at >= T_REQ);
             prop_assert!(state_at <= T_REQ + 1000 && flags_at <= T_REQ + 1000);
         }
