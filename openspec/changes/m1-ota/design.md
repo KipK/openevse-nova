@@ -79,11 +79,11 @@ As published, no crate can be driven through Nova's flash owner. A is the smalle
   1. 403 (Host, Origin);
   2. 404, 405;
   3. 400 framing, 411;
-  4. 413 `image_too_large {max_bytes}` when the length exceeds the target slot;
+  4. 413 `image_too_large {max_bytes}` when the length exceeds the target slot. If the OTA state is not published yet (before the `Marker`'s first sample, or its `try_box_with` failed), the answer here is 409 `ota_unavailable` (architecture re-pass A4);
   5. 415;
   6. access control: the PIN-state 409, then 401 (session), then 429 (lockout, a verification running, a PIN write pending);
   7. admission, cheap checks first, before the PIN is hashed:
-     - 409 `ota_unavailable` (D4: not an OTA layout, the slot beyond the flash, the storage map read-only or absent);
+     - 409 `ota_unavailable` (D4: not an OTA layout, the slot beyond the flash, the storage map read-only or absent, read live through `storage::read_only()` and checked again at the switch);
      - 503 `busy` while a factory reset holds the latch;
      - 409 `update_in_progress` (the latch is taken here);
      - 409 `image_not_confirmed`;
@@ -91,12 +91,11 @@ As published, no crate can be driven through Nova's flash owner. A is the smalle
      - 503 `busy` when the work block does not fit the heap rule (D4);
   8. the step-up PIN: a missing or malformed header is 401 `pin_required` (not counted); a wrong PIN is 401 `wrong_pin` (counted toward the lockout);
   9. the body (D3).
-- **Every refusal** before or during the body:
-  - closes the connection (`Conn::close_after_response`);
-  - is answered within the 5 s request bound of a request that is not streamed: picoserve's `finalize` drains unread bytes until that deadline, and they are discarded;
-  - runs no flash operation.
-
-  A refusal during the body (422, 409, 503) stops reading. The bytes still in flight are drained and discarded by `finalize`, and the update latch is already released.
+- **Refusals** (architecture re-pass A1). Each one closes the connection (`Conn::close_after_response`), releases the latch, and starts no further flash operation. Their timing follows picoserve's `finalize` as it is; no workaround is added.
+  - **Before the body is streamed** (steps 1–8): `finalize` drains the unread body until the 5 s request deadline, then writes the answer. The client sees it about 5 s after the request start, plus the write.
+  - **During the body** (422, 409, 503 after the reader was taken): the handler has read past the buffer, so `finalize` does not drain. The answer is written at once and the close may reset the connection with bytes still in flight.
+  - A client such as `curl` may then report a reset rather than the status. L2 tasks 3.1 and 3.4 record what `curl` actually shows (architecture re-pass A6). The UI reads `firmware_update` and `/api/v1/info` anyway.
+  - Rejected: reading one byte past the buffer before a pre-body refusal so that every refusal is immediate. It would trade the 5 s wait for a reset that hides the 401/413 from the client, which is worse for the installer.
 - **Timeouts** (architecture review 1, 11):
   - The streamed body uses `reader().with_different_timeout(300 s)`, a total cap for the whole upload.
   - Each read is also wrapped in `embassy_time::with_timeout(10 s)`, an idle bound.
@@ -105,13 +104,20 @@ As published, no crate can be driven through Nova's flash owner. A is the smalle
 - **Success.** `202 {"project": "...", "version": "...", "foreign": bool}`. The fields come from the app descriptor: bounded strings of 32 B, as in the descriptor, with non-UTF-8 bytes replaced. The 202 is sent after the switch (D7).
 - **The restart never depends on the client** (safety review 3; architecture review 8).
   - The switch result carries a `reset_path::Held` restart token. Dropping it requests the restart: once the 202 is written, after a 2000 ms write bound, or on any exit path of the HTTP future.
-  - If the HTTP side is gone before it takes the result, the `config` task requests the restart itself 3000 ms after the switch.
-  - The restart then follows the existing path, which waits for a pending Off store (firmware-runtime "Restart does not lose a stored Off").
+  - **Unconditional fallback** (safety re-pass S2): the switch arms a deadline at switch + 3000 ms inside the `config` task's select loop. When it fires, the task calls `restart::request()`, whether or not the token already did; the request is idempotent.
+    - The loop keeps serving config `Op`s and the `Stepper` until then. So an Off staged in that window is stored, and the restart's own wait for a due user write covers what remains.
+    - The rule is in the sans-IO `Stepper` (`RequestRestart` at switch + 3000 ms) and tested at L1 (task 2.3).
+  - So the restart is requested ≤ 3000 ms after the switch, whatever the client does. It then follows the existing path, which waits ≤ 2000 ms for a pending Off store (firmware-runtime "Restart does not lose a stored Off") plus the log flush.
+  - **Switched state** (safety re-pass S3). From the switch to the reset, the update latch is in a `Switched` state.
+    - A factory reset is refused 503 `busy`, as during an upload. Otherwise its pause (≈ 11 s) and its restart hold (`RESTART_HOLD_MAX_MS` = 60 s, `crates/api/src/reset.rs` l.100) could stretch the handover window.
+    - Conversely, the switch is refused 503 `busy` if a factory reset holds its latch at the switch. The reset's own restart follows, and nothing is switched.
+    - Both checks and the move to `Switched` happen on the core-0 executor with no `.await` between check and move, so they cannot race.
+  - **Constructors** (architecture re-pass A5). `api::reset::Restart` and `reset_path::Held` have private fields today. `api::firmware_update` gains the only constructor of a `Restart` for a switch (returned by the switch's success step), and `reset_path::Held` gains `Held::restart(Restart)`. No other path can mint a restart token.
 - **Progress.** While an update runs, the state document carries `firmware_update: {received_bytes, total_bytes}`, and `null` otherwise. A change of the field counts as a state change for the WebSocket push, under the existing 1000 ms rate limit. The state document also gains `limits.controller_max_ma`, the controller's stored maximum from `$GC`, already in the link snapshot as `controller_max_a`. Both are additive in v1. The worst-case state document test is re-run against `STATE_BUF` (1536 B; about +85 B; task 2.4).
 - **Concurrency and abort.**
   - One update at a time: a latch taken at admission and released by a drop guard on every exit path.
   - Abort means closing the connection or timing out. There is no abort route (YAGNI). The inactive slot is left partly written and `otadata` untouched.
-  - An installer restart or a factory reset during an upload wins: its restart cuts the upload.
+  - An installer restart or a factory reset during an upload, before the switch, wins: its restart cuts the upload. After the switch, a factory reset is refused until the restart (`Switched`, above).
 - **What the UI and HA show** (UI work belongs to the Web UI change):
   - a file picker, then the image's descriptor, read in the browser from bytes 32–288 of the file, and the PIN field (step-up);
   - for a non-Nova image, a confirmation dialog. It shows the controller's stored maximum (`limits.controller_max_ma`) next to Nova's installer maximum (`limits.installer_max_ma`), and says that the other firmware takes over the charger, that Nova's settings are not kept, and that no vehicle may be connected (owner answer B);
@@ -166,7 +172,8 @@ As published, no crate can be driven through Nova's flash owner. A is the smalle
 - **409 `ota_unavailable`** when:
   - the table does not have exactly two `ota_N` app slots and one `otadata`;
   - the target slot ends past the flash capacity (`FlashStorage::capacity()`, from `g_rom_flashchip.chip_size` as the bootloader set it);
-  - the record map is absent or read-only (D7 of m1-firmware-integration). Such an image can never mark itself, so an update onto it could not roll back cleanly; recovery is USB.
+  - the OTA state is not published yet (before the `Marker`'s first sample, or its `try_box_with` failed);
+  - the record map is absent or read-only (D7 of m1-firmware-integration), read live through `storage::read_only()` at admission and again at the switch. Such an image can never mark itself, so an update onto it could not roll back cleanly; recovery is USB.
 - **The running image must be confirmed.**
   - `otadata`'s selected slot must be the running slot (D9 (4) detection), and its state must be `Valid` or `Undefined`. Blank `otadata` with `ota_0` running also counts. Otherwise the answer is 409 `image_not_confirmed`.
   - Why: an update on top of an unconfirmed image would leave two unconfirmed entries, so a failure of the new image would roll back into an image never shown healthy, or into neither.
@@ -178,7 +185,7 @@ As published, no crate can be driven through Nova's flash owner. A is the smalle
   - An upload takes a hub slot of a new session-less kind (`Upload`), under the same totals. So at most 3 long-lived connections exist in total and at most 1 through the AP. The `http-server` requirement "Commands always find a connection" is unchanged.
   - Cost: an upload is refused while 3 WebSocket clients are connected (or 1 through the AP when the upload comes through the AP).
 - **Heap** (safety review 5; architecture review 7).
-  - One work block of about 5.5 KB: the 4 KiB sector buffer, a word-aligned 1 KiB read-back buffer and the parser with its SHA-256 state.
+  - One work block of about 5.5 KB: the 4 KiB sector buffer, a word-aligned 1 KiB read-back buffer and the parser with its SHA-256 state. The update's heap cost is that block plus the boxed upload future (D2), both freed at the end. Task 4.1 measures the sum, and the heap rule below uses that measured figure (architecture re-pass A3).
   - It is taken only if, after it, free heap ≥ `CACHE_HOT_RESERVE` + the 24 hot cache lines (12 KiB) + the cache slot table. An Off's collecting store during the update then still gets its hot lines (D6).
   - Otherwise the answer is 503 `busy`. At rest (≈ 105 KB free) the rule leaves about 45 KB of slack (estimate; task 4.1 measures).
   - The block's ownership moves into each flash request and back in its reply, tagged with an upload number, so a late reply from an aborted upload is dropped, not taken by the next one. No `unsafe` code is needed in the glue; the workspace `unsafe_code` policy holds.
@@ -205,13 +212,20 @@ As published, no crate can be driven through Nova's flash owner. A is the smalle
   - 0x00 (boot lock), 0xFF (disabled, where the flag is invalid), or a fault state.
 - **Checked twice:**
   1. when the descriptor identifies the image as foreign;
-  2. **in the `config` task just before the `otadata` erase** (safety review 3): the switch raises `PUBLISH_REQ` and `CORE1_WAKE` (as `restart.rs` does), waits for the D7 spacing and the control turn, then reads a snapshot published at or after that request. If none comes within 1000 ms, the answer is 409 `controller_state_unknown`. Only then does it erase.
-- **Window:** from that snapshot to the reset, about one control turn plus the erase, write and read-back of `otadata` (≈ 100–200 ms) and the restart's own waits (≤ 2000 ms plus the log flush). A vehicle plugged in during that window is handed to upstream (residual).
-- **No new RAPI command:** Nova sends nothing to "hand over" the controller.
+  2. **in the `config` task just before the `otadata` erase**, on a **controller reading taken after the request** (safety review 3, re-pass S1).
+     - Why: `PUBLISH_REQ` only republishes the snapshot, whose `$GS` reading may be up to `status_ms` = 5000 ms old (`crates/rapi/src/link/config.rs` l.27), or may miss a lost `$AT`.
+     - So the switch notes `t_req` and raises a new `STATUS_REQ` signal with `CORE1_WAKE`. Core 1 then asks the link for an immediate `$GS` (a new link input, `request_status_now(now)`, which puts a `$GS` at the head of the poll queue; it is read-only, so it is no new kind of command).
+     - The check accepts only a snapshot whose state and vflags were **received at or after `t_req`**. If none arrives within 1000 ms (for example, a command in flight that times out), the answer is 409 `controller_state_unknown`.
+     - The D7 spacing and the turn wait run in the same interval. Only then does the switch erase.
+- **Window** (safety re-pass S3): from that reading to the reset.
+  - It is bounded by the `otadata` erase, write and read-back (≈ 100–200 ms), then the restart request (≤ 3000 ms after the switch, the 2000 ms bound on writing the 202 included, D2), then the restart's own waits (≤ 2000 ms plus the log flush).
+  - So it is ≤ about 5.5 s. The `Switched` state keeps a factory reset from stretching it (D2).
+  - A vehicle plugged in during that window is handed to upstream (residual).
+- **No handover command:** Nova sends nothing to "hand over" the controller. The only new link input is the read-only immediate `$GS`.
 
 | Option | Cost | Risk | Blocks later |
 |---|---|---|---|
-| **A'. Nova image in any state; foreign image only with no vehicle connected and a fresh reading, checked at the descriptor and just before the switch (chosen, owner answers Q1 and B)** | Two checks on the snapshot, one publish round trip | The window above | Nothing |
+| **A'. Nova image in any state; foreign image only with no vehicle connected and a fresh reading, checked at the descriptor and just before the switch (chosen, owner answers Q1 and B)** | Two checks; the final one on an immediate `$GS` read after the request | The window above | Nothing |
 | A. Foreign image refused only while charging (first draft, Q1 as first answered) | Same | Upstream starting a charge on a connected vehicle | Superseded by owner answer B |
 | B. Refuse every update while charging | One check | Blocks updates during long sessions; inconsistent with the installer restart | — |
 | C. Defer the restart until the session ends | A "switched, restart pending" state across hours | A power cut or crash boots the new image at an unplanned moment: rejected | — |
@@ -224,7 +238,7 @@ As published, no crate can be driven through Nova's flash owner. A is the smalle
   3. The `config` task runs the sector as **separate flash calls**:
      - one erase (4 KiB);
      - one write per 1 KiB chunk, each its own D7 call (spacing, a control turn, core 1 held);
-     - a read-back of the sector in 1 KiB parked reads into the block's read-back buffer, compared with the sector buffer.
+     - a read-back of the sector in 1 KiB reads into the block's read-back buffer, compared with the sector buffer. Reads are held like every run-time read (core 1 held for the read), but are neither spaced nor preceded by a turn wait (`flash.rs` l.15–16, D7 "Reads"; architecture re-pass A2).
 
      A mismatch or a flash error ends the update with 503 `storage_error`. There is no retry loop, so a failing flash is not hammered.
   4. The parser's final verdict (checksum, SHA-256, length) comes when the last bytes arrive, before the switch. The per-sector read-back plus the hash of the received bytes vouch for the stored image, so there is no second full read.
@@ -262,10 +276,15 @@ As published, no crate can be driven through Nova's flash owner. A is the smalle
   - So the bootloader returns to Nova only if upstream fails before that point. A failure after it, such as a boot loop on the Nova-formatted `nvs`, is not rolled back, and the way back is USB.
   - That is why **L3 task 6.4 on the 4 MB bench board (USB at hand) is a hard gate before task 6.6 on the test EVSE (no USB)**.
   - The switch never touches Nova's records, so a rollback to Nova finds them as they were.
-- **New record formats wait for the mark** (safety review 7).
-  - Until the running image is marked valid, the configuration layer writes each record only in the format version it read at boot (an absent record in the current version), and runs no format migration.
-  - So a rollback to the previous image finds records it can read.
-  - Today every record is version 1, so the rule costs nothing. It is an L1 test now, and the first format bump must route its migration through it.
+- **Record formats wait for the mark** (safety review 7, re-pass S5).
+  - Until the running image is marked valid, the configuration layer writes only **rollback-safe** records, and runs no format migration.
+  - A rollback-safe record is one whose kind and version every image this one may roll back to can read. The image carries that set as a constant (`ROLLBACK_SAFE`: kinds with their version).
+    - An existing record is rewritten in the version it was read in.
+    - An **absent** record is created only if its kind and version are in the set; otherwise its write waits for the mark.
+    - Nothing relies on older images ignoring unknown keys or versions. m1-config D4 would read those as unreadable, and fail safe.
+  - So a rollback to the previous image finds every record it can read, and no record it cannot.
+  - Today every kind (installer, user, system, credentials, provisioning) is version 1 and in the set, so the rule costs nothing.
+  - It is an L1 test now (task 2.7, with a fake new kind and a fake version 2). The first format bump or new record kind must update the set and route its migration through it.
 - **Power cuts.**
 
   | Cut during | State on the next boot |
@@ -296,10 +315,11 @@ As published, no crate can be driven through Nova's flash owner. A is the smalle
 | Where | What |
 |---|---|
 | `crates/nvs-map` | `app_image` (parser and verdict; adds `sha2`, already in the lockfile), `otadata::switch_entry`, `OtaLayout` with slot sizes, `ota_plan` (sector ops, the range invariant, the scheduling `Stepper`). Host-buildable, `no_std` |
-| `crates/api` | `firmware_update`: body-less admission and precedence on typed inputs (published OTA state, latch, reset latch, hub budget, heap figures, the foreign rule over a `Snapshot`), the step-up PIN header decode, the refusal codes, the 202 and progress DTOs; `route::Request::query`; the `Upload` hub slot kind in `ws`; `limits.controller_max_ma`; `api/openapi.yaml` |
+| `crates/api` | `firmware_update`: body-less admission and precedence on typed inputs (published OTA state, latch, reset latch, hub budget, heap figures, the foreign rule over a `Snapshot`), the step-up PIN header decode, the refusal codes, the 202 and progress DTOs; the only constructor of `api::reset::Restart` for a switch (re-pass A5); the `Switched` latch state that refuses a factory reset; `route::Request::query`; the `Upload` hub slot kind in `ws`; `limits.controller_max_ma`; `api/openapi.yaml` |
 | `crates/evse-core` | `ChargerState` exposes `controller_max_ma` (from `controller_max_a`) |
-| `crates/config` | The record-format rule of D7 (`ConfigManager` takes "image confirmed") |
-| `firmware/esp32` | The pre-`read_body` branch in `http.rs`, the boxed upload future, the timeouts, the PIN step through `InstallerAuth`, the OTA branch of `config_task.rs` (stepper, switch, `OTADATA_REWRITE`, restart fallback), the `Marker`'s published OTA state, the progress atomics. Kept thin |
+| `crates/rapi` | `link::request_status_now(now)`: one `$GS` at the head of the poll queue (re-pass S1), L1-tested |
+| `crates/config` | The record-format rule of D7 (`ConfigManager` takes "image confirmed" and the `ROLLBACK_SAFE` set) |
+| `firmware/esp32` | The pre-`read_body` branch in `http.rs`, the boxed upload future, the timeouts, the PIN step through `InstallerAuth`, the OTA branch of `config_task.rs` (stepper, switch, `OTADATA_REWRITE`, the 3000 ms restart deadline in its select loop), `STATUS_REQ` handling on the control side, `reset_path::Held::restart`, the `Marker`'s published OTA state, the progress atomics. Kept thin |
 
 Rejected: a new `ota` crate. `nvs-map` already owns the flash formats, and a crate boundary would add nothing.
 
@@ -308,12 +328,14 @@ Rejected: a new `ota` crate. `nvs-map` already owns the flash formats, and a cra
 | Failure | Behaviour |
 |---|---|
 | Client disconnects, stalls 10 s, or exceeds 300 s | Aborted, latch released, `otadata` untouched, the running image keeps running |
-| Client never reads the 202 | The restart follows: the token drops after the 2000 ms write bound, or the `config` task requests it 3000 ms after the switch |
+| Client never reads the 202 | The restart follows: the token drops after the 2000 ms write bound, and the `config` task requests it unconditionally 3000 ms after the switch |
+| Factory reset requested after the switch | 503 `busy` until the restart (`Switched`) |
+| Final vehicle check without a fresh `$GS` within 1000 ms | 409 `controller_state_unknown`, nothing switched |
 | Hostile or corrupt body (wrong chip, bad segments, bad hash, lying length) | The total parser refuses with 422 before the switch; at most the inactive slot was written |
 | Stolen session token without the PIN | 401 `pin_required` / `wrong_pin`; wrong PINs feed the shared lockout |
 | `Content-Length` larger than the slot | 413, connection closed, nothing written |
 | Foreign image without confirmation | 409 before any erase |
-| Foreign image with a vehicle connected, or the state unknown | 409 `vehicle_connected` / `controller_state_unknown`, at the descriptor and again just before the `otadata` erase, on a fresh snapshot |
+| Foreign image with a vehicle connected, or the state unknown | 409 `vehicle_connected` / `controller_state_unknown`, at the descriptor and again just before the `otadata` erase, on a `$GS` received after the request |
 | Flash write or read-back failure | 503 `storage_error`, no switch, no retry loop |
 | User Off during an update | Served before the next flash call (D6); stored within the m1-config D6 bound |
 | Factory reset or installer restart during an upload | Its restart cuts the upload; nothing switched |
@@ -389,3 +411,20 @@ No new owner question is open.
   - 12: L2 task 3.0 and the test images, tasks;
   - 13: `STATE_BUF`, the WebSocket push and the segment-length rule, D2 and D3.
 - **Rejected:** nothing. The optional segment-length rule (architecture 13) is taken, because all three real images satisfy it.
+
+Re-pass of e2dfb57 (2026-12-13):
+- **Safety re-pass, PASS WITH FIXES:**
+  - S1: immediate `$GS` read after the request, D5;
+  - S2: unconditional 3000 ms deadline in the `config` loop, D2;
+  - S3: the handover window ≤ about 5.5 s, and the `Switched` state refusing a factory reset, D2 and D5;
+  - S4: tests;
+  - S5: absent records and the `ROLLBACK_SAFE` set, D7;
+  - plus the EV-flag check on 8.2.3.EU in task 6.6.
+- **Architecture re-pass, OK with small fixes:**
+  - A1: refusal timing as picoserve does it, D2;
+  - A2: reads are held but not spaced, in the spec;
+  - A3: the heap cost is the block plus the boxed future, D4;
+  - A4: unpublished OTA state, and read-only storage read live, D2;
+  - A5: the `Restart` and `Held` constructors, D2 and D10;
+  - A6: what `curl` reports, tasks 3.1 and 3.4.
+- **Rejected:** the "read one byte past the buffer" variant of A1 (D2: it hides pre-body refusals behind a reset).

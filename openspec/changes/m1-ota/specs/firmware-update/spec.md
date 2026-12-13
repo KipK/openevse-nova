@@ -36,12 +36,16 @@ An upload SHALL carry the installer PIN, base64-encoded, in the `Nova-Installer-
 - **WHEN** failed logins have put the installer PIN into lockout and an installer posts an image with the right PIN
 - **THEN** the response is 429 `locked_out` with `Retry-After`, and nothing is written
 
-### Requirement: Refusals are answered promptly and close the connection
-Every refusal of an upload SHALL be answered within the 5 s request bound, discard any body bytes read, close the connection, and run no flash operation that the refusal itself causes.
+### Requirement: Refusals close the connection and start no flash operation
+Every refusal of an upload SHALL discard the body bytes it read, close the connection, release the update latch, and start no further flash operation. A refusal before the body is streamed SHALL be answered once the 5 s request deadline has passed (the unread body is drained until then). A refusal during the body SHALL be answered at once, and the client may then see a connection reset.
 
 #### Scenario: Refusal of a large body
 - **WHEN** an installer without the PIN header starts sending a 1,848,192 B image
-- **THEN** the 401 is answered within 5 s of the request start, the connection is closed, and no flash operation runs
+- **THEN** the 401 is written about 5 s after the request start, the connection is closed, and no flash operation runs
+
+#### Scenario: Refusal during the body
+- **WHEN** an image is refused 422 after 300,000 B were received
+- **THEN** the answer is written at once, the connection is closed, no further flash operation starts, and `otadata` is unchanged
 
 ### Requirement: An upload has an idle bound and a total bound
 An upload SHALL be aborted, with nothing switched, when no body byte arrives for 10 s, or when the whole upload has not finished within 300 s of its start.
@@ -59,7 +63,7 @@ The firmware SHALL write the image to the inactive OTA slot as it arrives, holdi
 
 #### Scenario: Image larger than free RAM
 - **WHEN** an installer uploads a 1,848,192 B image to a unit with about 105 KB of free heap
-- **THEN** the upload completes and the free heap never drops by more than about 5.5 KB because of it
+- **THEN** the upload completes, the free heap drops only by the update's work block and its request state, and both are freed when the update ends
 
 #### Scenario: Heap too low for an update
 - **WHEN** free heap minus the work block would fall below the read-cache hot reserve plus its hot lines
@@ -77,7 +81,7 @@ The firmware SHALL run at most one firmware update at a time. A second upload SH
 - **THEN** the response is 503 `too_many_clients`, and the connections kept for commands are unchanged
 
 ### Requirement: Updates start only from a confirmed image on an OTA layout
-The firmware SHALL refuse an upload with 409 `ota_unavailable` when the partition table does not have exactly two OTA app slots, the target slot ends past the flash capacity, or the configuration storage is absent or read-only. It SHALL refuse with 409 `image_not_confirmed` unless the slot that `otadata` selects is the running slot in the valid or undefined state, or `otadata` is blank with the first slot running.
+The firmware SHALL refuse an upload with 409 `ota_unavailable` when the OTA layout is not known yet, the partition table does not have exactly two OTA app slots, the target slot ends past the flash capacity, or the configuration storage is absent or read-only at admission or at the switch. It SHALL refuse with 409 `image_not_confirmed` unless the slot that `otadata` selects is the running slot in the valid or undefined state, or `otadata` is blank with the first slot running.
 
 #### Scenario: Upload right after an OTA boot
 - **WHEN** an installer posts an image 10 s after a new image booted in the pending-verify state
@@ -89,6 +93,10 @@ The firmware SHALL refuse an upload with 409 `ota_unavailable` when the partitio
 
 #### Scenario: Read-only storage
 - **WHEN** the configuration storage is read-only and an installer posts an image
+- **THEN** the response is 409 `ota_unavailable` and nothing is written
+
+#### Scenario: Upload before the OTA layout is known
+- **WHEN** an installer posts an image before the firmware has read its OTA layout after boot
 - **THEN** the response is 409 `ota_unavailable` and nothing is written
 
 ### Requirement: The image is validated before the boot slot is switched
@@ -144,7 +152,7 @@ The firmware SHALL treat an image whose app descriptor does not name Nova as for
 - **THEN** the image is written, validated and switched, the response is 202 with `foreign: true`, and the unit restarts into upstream
 
 ### Requirement: Foreign images are switched to only with no vehicle connected
-The firmware SHALL switch to a foreign image only when a fresh controller reading shows no vehicle: state A (0x01), or sleeping (0xFE) with the EV-connected flag clear. A connected vehicle SHALL get 409 `vehicle_connected`, and any other or stale state 409 `controller_state_unknown`. It SHALL check this when the image is identified and again just before the switch, on a snapshot published after the check began.
+The firmware SHALL switch to a foreign image only when a fresh controller reading shows no vehicle: state A (0x01), or sleeping (0xFE) with the EV-connected flag clear. A connected vehicle SHALL get 409 `vehicle_connected`, and any other or stale state 409 `controller_state_unknown`. It SHALL check this when the image is identified and again just before the switch.
 
 #### Scenario: Foreign image during a charge
 - **WHEN** a vehicle is charging and an installer posts a confirmed upstream image
@@ -170,6 +178,17 @@ The firmware SHALL switch to a foreign image only when a fresh controller readin
 - **WHEN** the RAPI link is down when the confirmed upstream image is complete
 - **THEN** the response is 409 `controller_state_unknown` and nothing is switched
 
+### Requirement: The final vehicle check uses a reading taken after it began
+The check just before a foreign switch SHALL ask the controller for a new state reading and SHALL use only a reading received after it began. Without such a reading within 1000 ms the answer SHALL be 409 `controller_state_unknown`, with nothing switched.
+
+#### Scenario: Final check with only an old reading
+- **WHEN** the last controller reading before the final check is 4000 ms old and shows state A, and no new reading arrives within 1000 ms
+- **THEN** the response is 409 `controller_state_unknown` and nothing is switched
+
+#### Scenario: Final check with a fresh reading
+- **WHEN** the final check asks for a reading and the controller answers state A within 1000 ms
+- **THEN** the switch proceeds
+
 ### Requirement: Nova images may be installed during a charge
 The firmware SHALL accept and switch to a Nova image in any charging state. The restart that follows SHALL behave as the installer restart does, waiting for a pending Off to be stored.
 
@@ -182,11 +201,19 @@ The firmware SHALL accept and switch to a Nova image in any charging state. The 
 - **THEN** none of its boots sends a heartbeat pulse, and the controller falls back to 6000 mA within 30 s of the last pulse
 
 ### Requirement: The restart follows a switch whatever the client does
-Once the boot slot is switched, the firmware SHALL restart even if the client never reads the 202: at most 2000 ms after it starts writing the answer, or 3000 ms after the switch if no answer is being written.
+Once the boot slot is switched, the firmware SHALL request its restart within 3000 ms whatever the client does, while still storing configuration changes until the restart, and SHALL refuse a factory reset with 503 `busy` from the switch until the restart.
 
 #### Scenario: Client gone after the last byte
 - **WHEN** the client closes its connection right after sending the last byte of a valid image
-- **THEN** the unit switches and restarts within about 3000 ms plus the restart's own waits
+- **THEN** the unit switches and requests its restart within 3000 ms of the switch, then restarts after the restart's own waits
+
+#### Scenario: Off in the restart window
+- **WHEN** a user sets mode Off 1000 ms after the switch, while the 202 is still being written
+- **THEN** the Off is stored before the restart and the new image boots with mode Off
+
+#### Scenario: Factory reset after the switch
+- **WHEN** an installer requests a factory reset after the switch and before the restart
+- **THEN** the response is 503 `busy`, and the restart is not delayed
 
 ### Requirement: An Off during an update is stored within the configuration bound
 The firmware SHALL serve every due configuration store between any two flash calls of an update (each erase, each write, each read-back), so that a user change to Off made during an update is stored within 1000 ms (target 800 ms), as without an update.
@@ -200,7 +227,7 @@ The firmware SHALL serve every due configuration store between any two flash cal
 - **THEN** the Off is stored within 1000 ms, the restart after the switch waits until it is stored, and the new image boots with mode Off
 
 ### Requirement: Control keeps running during an update
-Every update flash call SHALL be one erase, one write of at most 1024 B, or one read of at most 1024 B, spaced and preceded by a completed control turn as for configuration stores, so that the gap between two RAPI frames stays below the link reply timeout (2000 ms) during an update.
+Every update erase and every update write of at most 1024 B SHALL be spaced and preceded by a completed control turn, as for configuration stores. Every update read SHALL be at most 1024 B, held as other run-time reads are. The gap between two RAPI frames SHALL stay below the link reply timeout (2000 ms) during an update.
 
 #### Scenario: Upload with a polling link
 - **WHEN** a 935,312 B Nova image is uploaded while the link polls the controller
@@ -240,11 +267,15 @@ A new Nova image SHALL confirm itself only through the existing healthy-start ma
 - **THEN** its `otadata` entry reads back valid and a reset boots it again
 
 ### Requirement: An unconfirmed image writes no new record format
-Until the running image is marked valid, the firmware SHALL write each configuration record only in the format version it read at boot (the current version for an absent record), and SHALL run no record format migration.
+Until the running image is marked valid, the firmware SHALL write a configuration record only in a kind and version that every image it may roll back to can read: an existing record in the version it was read in, an absent record only if its kind and version are in that set. It SHALL run no record format migration, and SHALL defer any other write until the mark.
 
 #### Scenario: Change during the first 30 s
 - **WHEN** a user changes the permanent limit 5 s after a new image booted, before its mark
 - **THEN** the record is written in the format version read at boot, and the previous image reads it after a rollback
+
+#### Scenario: Absent record of a new kind before the mark
+- **WHEN** an unconfirmed image would create a record of a kind or version the previous image cannot read
+- **THEN** that write waits until the image is marked valid, and a rollback before then finds no such record
 
 ### Requirement: Update progress is visible to every client
 While an update runs, the state document SHALL carry `firmware_update` with `received_bytes` and `total_bytes`, and SHALL carry `null` otherwise. A change of it SHALL trigger a WebSocket state message under the existing rate limit. A successful upload SHALL answer 202 with the image's `project`, `version` and `foreign` flag.

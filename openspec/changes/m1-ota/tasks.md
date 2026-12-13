@@ -13,7 +13,7 @@ Every code task ends with `cargo fmt --check && cargo clippy --workspace --all-t
 - [x] 0.1 Design review by a fresh `architect` (functional and technical: D1–D8 against m1-firmware-integration D7/D9/D12/D14, m1-api-v1 D4/D9/D11, m1-config D6; RAM, stack margin, latency); verify a recorded verdict, with FIX items folded back and `openspec validate m1-ota --strict` passing [review] **Done 2026-12-13:** verdict FIX before implementation, items 1–13 folded into design D2, D3, D4, D6, D10 and these tasks ("Review record" in `design.md`)
 - [x] 0.2 `safety-reviewer` on design D5 (charging rule, the window after the last check, Nova → Nova = installer restart), D6 (Off priority, operation count per update), D7 (switch, rollback, power cuts) and the spec delta; verify a recorded verdict OK, or FIX items resolved [review] **Done 2026-12-13:** verdict PASS WITH FIXES, items 3–8 and 10 plus the overflow proptest folded in (design D2, D4, D5, D6, D7; tasks 2.1, 2.3, 2.7, 3.3, 3.4, 3.6)
 - [x] 0.3 Record the owner answers to Open Questions Q1–Q4 in `design.md` and in the plan (M1 decisions); verify specs and tasks match every answer that differs from the recommendation [review]
-- [ ] 0.4 Re-pass by the same `safety-reviewer` and `architect` on the folded revision: the step-up PIN (answer A), the no-vehicle rule (answer B, D5), the residuals under Q4 (answer C), and the D2/D4/D6/D7 fixes; verify both verdicts OK, or FIX items resolved [review]
+- [x] 0.4 Re-pass by the same `safety-reviewer` and `architect` on the folded revision: the step-up PIN (answer A), the no-vehicle rule (answer B, D5), the residuals under Q4 (answer C), and the D2/D4/D6/D7 fixes; verify both verdicts OK, or FIX items resolved [review] **Done 2026-12-13:** safety PASS WITH FIXES (S1–S5 plus the 6.6 EV-flag check) and architecture OK with small fixes (A1–A6). All were folded into design D2, D4, D5, D6, D7, D10, the spec and tasks 2.3, 2.4, 2.5, 2.7, 3.1, 3.2, 4.1, 3.3, 3.4, 3.5 and 6.6 ("Review record", re-pass part). The variant of A1 that reads past the buffer was rejected (D2)
 
 ## 1. Image parser (`crates/nvs-map`, design D3)
 
@@ -50,17 +50,20 @@ Every code task ends with `cargo fmt --check && cargo clippy --workspace --all-t
 - [ ] 2.3 `ota_plan::Stepper` (sans-IO, virtual clock): a due config `Op` always runs before the next OTA call. Simulate whole sectors (erase 54 ms and a 400 ms worst-case variant, 4 writes, 4 read-backs) with an Off staged at every call boundary and in mid-call. Verify:
   - the Off's store starts after at most one OTA call plus spacing and turn wait;
   - scenario "Off during an update" holds under the measured D7 costs;
-  - scenario "Off just before the switch": the Off's store precedes the switch and the restart's wait sees no user write due [L1]
+  - scenario "Off just before the switch": the Off's store precedes the switch and the restart's wait sees no user write due;
+  - after the switch, the stepper keeps serving config `Op`s and emits `RequestRestart` at switch + 3000 ms unconditionally, even when the token already requested it. Scenario "Off in the restart window": an Off staged at switch + 1000 ms and at + 2900 ms is stored before the restart [L1]
 - [ ] 2.4 `api::firmware_update` and the route plumbing:
   - body-less `admit` with the full D2 precedence, including 409 `ota_unavailable`, the hub `Upload` slot (in `api::ws`, under `MAX_CLIENTS` and `MAX_AP_CLIENTS`), and the heap rule as a pure check on given figures;
   - `route::Request::query` (only `confirm=foreign-image` here);
   - the `Nova-Installer-Pin` decode (base64, ≤ 44 B);
   - the 202 and `firmware_update` DTOs;
   - `limits.controller_max_ma` (with `ChargerState::controller_max_ma` in `evse-core`);
-  - `api/openapi.yaml`, all additive.
+  - `api/openapi.yaml`, all additive;
+  - the `Switched` latch state;
+  - the only constructor of `api::reset::Restart` for a switch, in `api::firmware_update` (architecture re-pass A5).
 
   Verify, by name:
-  - the admission and refusal scenarios of the spec;
+  - the admission and refusal scenarios of the spec, including "Upload before the OTA layout is known" (no published state → 409 `ota_unavailable` at the 413 step), "Read-only storage" at admission and at the switch, and "Factory reset after the switch" (503 `busy` while `Switched`; the switch refused while a reset holds its latch);
   - "Second client watches an update" and "No update" on the rendered state;
   - "Controller maximum read";
   - the worst-case state document still fits `STATE_BUF` (1536 B);
@@ -68,11 +71,15 @@ Every code task ends with `cargo fmt --check && cargo clippy --workspace --all-t
 - [ ] 2.5 The foreign-image rule over a `Snapshot`, as a pure function. Verify, by name:
   - allowed: state 0x01, and 0xFE with `ECVF_EV_CONNECTED` clear;
   - `vehicle_connected`: 0x02 and 0x03, the flag set;
-  - `controller_state_unknown`: 0x00, 0xFF, faults, link down, a reading past the staleness bound, a snapshot published before the check began.
+  - `controller_state_unknown`: 0x00, 0xFF, faults, link down, a reading past the staleness bound;
+  - final check: a reading received before the request is refused; a reading received after it within 1000 ms is used; no reading within 1000 ms gives `controller_state_unknown` (scenarios "Final check with only an old reading" and "Final check with a fresh reading").
 
-  Cover the spec scenarios "Foreign image during a charge", "Vehicle connected but not charging", "Sleeping controller with a vehicle", "Disabled controller" and "Link down during a foreign upload" [L1]
+  Cover the spec scenarios "Foreign image during a charge", "Vehicle connected but not charging", "Sleeping controller with a vehicle", "Disabled controller" and "Link down during a foreign upload". Also add `link::request_status_now(now)` in `crates/rapi`, with an L1 test: the next frame sent is `$GS`, after a command already in flight, and the reading carries its receive time [L1]
 - [ ] 2.6 Step-up PIN scenarios against `InstallerAuth` with a virtual clock. Verify "Valid session without the PIN", "Wrong PIN" (one counted failure) and "Lockout shared with login" [L1]
-- [ ] 2.7 Record-format rule in `config` (`ConfigManager` takes "image confirmed"): until confirmed, every write uses the version read at boot (the current one for absent records), and no migration runs. Verify scenario "Change during the first 30 s", and a test with a fake older-version record present that nothing converts it before confirmation [L1]
+- [ ] 2.7 Record-format rule in `config` (`ConfigManager` takes "image confirmed" and the `ROLLBACK_SAFE` set of kinds and versions, today every kind at version 1). Until confirmed: an existing record is written in the version it was read in, an absent record only if its kind and version are in the set, other writes wait for the mark, and no migration runs. Verify:
+  - scenario "Change during the first 30 s";
+  - scenario "Absent record of a new kind before the mark", with a fake new kind and a fake version 2 outside the set: deferred, then written after confirmation;
+  - a fake older-version record is not converted before confirmation [L1]
 - [ ] 2.8 Send groups 1–2 to `safety-reviewer`: the foreign rule, the plan invariant, the switch entry, the stepper bound, the record-format rule. Verify the verdict OK, or FIX items resolved [review]
 
 ## 3. Firmware glue, L2 first (`firmware/esp32`, design D2, D4, D6, D7)
@@ -93,22 +100,28 @@ Every code task ends with `cargo fmt --check && cargo clippy --workspace --all-t
   - the 5.5 KB work block under the heap rule;
   - the progress atomics read by the state renderer.
 
-  Verify at L2 (esp32s3 `test`) the scenarios "Upload without a session", "Multipart upload", "Chunked upload", "Valid session without the PIN", "Refusal of a large body", "Stalled client" and "Second upload during an update" [L2]
+  Verify at L2 (esp32s3 `test`):
+  - the scenarios "Upload without a session", "Multipart upload", "Chunked upload", "Valid session without the PIN", "Refusal of a large body" (answer written about 5 s after the start), "Refusal during the body" (answer at once), "Stalled client", "Slow but steady client" (a 2 MB-class body sent with `curl --limit-rate` over about 120 s, not cut) and "Second upload during an update";
+  - for each refusal of a large upload, record what `curl` actually reports: the status, or a reset (architecture re-pass A6) [L2]
 - [ ] 3.2 OTA branch of the `config` task:
   - the `Marker` publishes the OTA state at its first sample (layout with sizes, running slot, target, blank or not, confirmed, capacity check);
   - `OtaSector` requests carry the block and return it tagged with the upload number;
   - the `Stepper` runs separate calls through `ParkedFlash`/`RecordMap::outside`, with a range assertion before each;
-  - the switch: `PUBLISH_REQ`, then the turn, then the foreign rule on a fresh snapshot, then the `otadata` erase, write and read-back under `OTADATA_REWRITE`;
-  - the restart token in the result, and the 3000 ms fallback.
+  - the switch: `STATUS_REQ` and `CORE1_WAKE` (core 1 calls `request_status_now`), the D7 spacing and turn, the foreign rule on a reading received after the request (≤ 1000 ms), the live `storage::read_only()` and reset-latch checks, the move to `Switched`, then the `otadata` erase, write and read-back under `OTADATA_REWRITE`;
+  - the restart token in the result (`reset_path::Held::restart`), and the unconditional 3000 ms restart deadline inside the `config` task's select loop.
 
   Verify at L2 a Nova → Nova update between the two differing test images (3.0): the 202, the restart, the new version in `/api/v1/info`, the mark line at about 31 s, records unchanged, and the flash outside the image range and the `otadata` sector byte-identical (saved-state compare). Also verify scenario "Client gone after the last byte" [L2]
-- [ ] 3.3 L2 timing under a polling link and client commands (esp32s3, the 7.2 harness). Verify the scenarios "Upload with a polling link", "Off during an update" (an Off at random moments, ≥ 20 runs), "Off just before the switch" (the Off timed into the last sector; the new image boots with mode Off) and "Nova update during a charge" (simulator charging: frame period kept, current never above the last one after the restart). Record the upload time and RAPI gaps (L2 indicative) [L2]
+- [ ] 3.3 L2 timing under a polling link and client commands (esp32s3, the 7.2 harness). Verify the scenario "WebSocket client during an update" (state messages with a growing `received_bytes`, at most one per 1000 ms), and the scenarios "Upload with a polling link", "Off during an update" (an Off at random moments, ≥ 20 runs), "Off just before the switch" (the Off timed into the last sector; the new image boots with mode Off) and "Nova update during a charge" (simulator charging: frame period kept, current never above the last one after the restart). Record the upload time and RAPI gaps (L2 indicative) [L2]
 - [ ] 3.4 L2 refusals and foreign switches. Verify `otadata` is byte-identical after each refusal:
   - a corrupted image, a truncated upload, an image for another chip, an upload within 30 s of an OTA boot (409 `image_not_confirmed`);
   - a foreign image (the `spikes/fw-nostd` esp32s3 build, whose `project_name` differs) without confirmation;
   - with confirmation while the simulator is in state B or C (409 `vehicle_connected`), with a vehicle plugged in mid-upload (scenario "Vehicle plugged in during a foreign upload"), and with the relay cut (409 `controller_state_unknown`);
-  - with confirmation and no vehicle (state A): a successful switch, and `fw-nostd` boots [L2]
-- [ ] 3.5 A `test-hooks` hook that resets the chip after N OTA calls, and one between the `otadata` erase and write (reusing the `config-delay` hold). Verify at L2 that a reset at every call class boots the previous image, and that a restart request during the switch waits for the read-back (scenario "Restart request during the switch") [L2]
+  - with confirmation and no vehicle (state A): a successful switch, and `fw-nostd` boots;
+  - for each refusal during the body, record what `curl` reports (architecture re-pass A6) [L2]
+- [ ] 3.5 `test-hooks` hooks: one resets the chip after N OTA calls, one sits between the `otadata` erase and write (reusing the `config-delay` hold), and one flips a byte of the sector buffer after its write and before its read-back. Verify at L2:
+  - a reset at every call class boots the previous image;
+  - a restart request during the switch waits for the read-back (scenario "Restart request during the switch");
+  - scenario "Read-back mismatch": 503 `storage_error`, `otadata` byte-identical [L2]
 - [ ] 3.6 L2 scenario 13, "OTA plus rollback":
   - install a `fail-boot` image (panic at 10 s). If 3.0 found rollback, verify scenario "Failing image under a rollback bootloader"; otherwise record the residual;
   - install a `fail-boot` image that panics before its first target (at 0.5 s) with the simulator charging, and verify scenario "New image that resets before its first target during a charge": no `$SY` pulse frame from any of its boots, and the simulator reaches its fallback current;
@@ -116,7 +129,7 @@ Every code task ends with `cargo fmt --check && cargo clippy --workspace --all-t
 
 ## 4. Firmware hardening and docs
 
-- [ ] 4.1 Record the size and RAM impact: the image delta for `release` and `test` esp32; the core-0 stack link margin against the D14 row (1,888 B `test` and 2,208 B `release` before this change); the HTTP connection task future size (3,960 B before); the free heap and the heap-rule slack during an update on the esp32 `test` image at L2. Verify both images link with the 32 KB stack floor and stay under 1,074,560 B [L2]
+- [ ] 4.1 Record the size and RAM impact: the image delta for `release` and `test` esp32; the core-0 stack link margin against the D14 row (1,888 B `test` and 2,208 B `release` before this change); the HTTP connection task future size (3,960 B before); the heap cost of an update (the work block plus the boxed upload future), which becomes the figure the D4 heap rule uses; and the free heap and the heap-rule slack during an update on the esp32 `test` image at L2. Verify both images link with the 32 KB stack floor and stay under 1,074,560 B [L2]
 - [ ] 4.2 Run `/simplify` on the diff of groups 1–4 and a code review by a read-only `senior-dev`; verify findings resolved [review]
 - [ ] 4.3 Documentation: update `AGENTS.md` (an "Update a unit by OTA" command row: the `curl` of design D2, with the token from `/api/v1/auth/login` and the base64 PIN header), `firmware/esp32/README.md` and `tests/l2/README.md` (scenario 13); verify each documented command runs as written against an L2 unit [L1]
 - [ ] 4.4 Plan and addendum: in `plans/2026-12-08-plan-openevse-nova.md` (local, French) mark M1 "Nova OTA" done, and map addendum §4 scenario 13 to `tests/l2`; verify `openspec validate m1-ota --strict` passes [L1]
@@ -141,7 +154,7 @@ Every code task ends with `cargo fmt --check && cargo clippy --workspace --all-t
   - upstream sets its own heartbeat (`$GY`);
   - Nova formats upstream's `nvs` again and marks its image (re-runs m1-firmware-integration 9.6) [L3]
 - [ ] 6.5 Test EVSE (16 MB layout, ESP32 v3.0, controller 8.2.3.EU): upstream v6.0.0 → Nova through upstream's `/update`. This is Nova's first run on the upstream 16 MB layout: check the slot at 0x650000, booted-slot detection, the mark, and record the flash capacity Nova reads. Then a Nova → Nova update with no vehicle. Verify both boots, the marks and the controller resync, and record the RAPI worst gap during the update [L3]
-- [ ] 6.6 Test EVSE, only after 6.4 passed: Nova → upstream with `openevse_wifi_v1_16mb.bin`, confirmation and no vehicle. Verify upstream boots, its AP or its old network comes up, and the controller runs under upstream (`$GS`, heartbeat reconfigured). This is the owner's way back [L3]
+- [ ] 6.6 Test EVSE, only after 6.4 passed: Nova → upstream with `openevse_wifi_v1_16mb.bin`, confirmation and no vehicle. Before the switch, if a vehicle (or a J1772 vehicle simulator) can be connected: put the controller to sleep with it connected, and read `$GS` vflags to confirm that `ECVF_EV_CONNECTED` (0x0100) is set while sleeping on controller 8.2.3.EU. Record the result in design D5; if the bit is not set, 0xFE must be refused as unknown before the switch is used. Then verify upstream boots, its AP or its old network comes up, and the controller runs under upstream (`$GS`, heartbeat reconfigured). This is the owner's way back [L3]
 - [ ] 6.7 4 MB board: post the upstream 16 MB image to Nova (with the PIN and confirmation); verify 413 `image_too_large` with `max_bytes` 1966080 and no flash write [L3]
 
 ## Workflow follow-up
