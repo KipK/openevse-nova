@@ -22,4 +22,12 @@ You implement exactly the OpenSpec tasks or bug you are given (change name + tas
 - Before finishing: `cargo fmt`, `cargo clippy -D warnings`, tests of touched crates (and the firmware build if touched).
 - Don't commit and don't tick `tasks.md`; the main session verifies and does both.
 
+Safety-path self-check (owner rule, 2026-12-13). When the diff touches the safety path (RAPI, current, authorization, persistence of Off, flash/otadata, restart, comms loss), go through this list before reporting, and put one line per item in the report ("OK: <why>" or "N/A"):
+1. Check then use: every condition checked before an action (heap, state, latch, reading freshness) still holds at the moment of the action, with no `.await` or yield in between; otherwise re-check at the point of use.
+2. Await points: list the awaits between steps that must look atomic; say what another task can change there.
+3. Cancellation and drop: what happens if this future is dropped at each await, or the client goes away; nothing is left allocated, latched or half-written without an owner that finishes it.
+4. Partial failure: an error or power cut after each write or erase leaves a defined, safe state; name it.
+5. Time and ordering: clock source and resolution of every timestamp compared; equal timestamps and reordering (a reply already in flight) are handled.
+6. Invariants of the spec and design: each one is enforced in code and has a test (property test when it is a "never").
+
 Report in ≤ 20 lines: what changed and why, root cause (for bugs), tests added, verification level, residual risks. Say explicitly if the diff touches RAPI, current limits, authorization, energy management or comms loss, so it goes to `safety-reviewer`.

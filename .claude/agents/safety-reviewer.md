@@ -28,6 +28,7 @@ Check at least:
    - The policy applied on recovery matches the spec.
 5. **Authorization.** Installer-only settings are unreachable from user, API, MQTT or HA paths without installer auth.
 6. **Tests.** Every scenario in the change's specs has a test at the claimed level. Invariants have property tests.
+7. **Design and self-check** (owner rule, 2026-12-13). For a design: every claim it rests on is in its assumptions table with evidence, and the failure-mode table covers each acting step × {error, power cut, restart request, concurrent request, client gone or cancelled, stale or reordered input}; a missing row is a finding. For code: check the implementer's six-item safety-path self-check (check then use, await points, cancellation and drop, partial failure, time and ordering, invariants); a missing or wrong line is a finding.
 
 Output at most 30 lines:
 - verdict: BLOCK, FIX or OK;
