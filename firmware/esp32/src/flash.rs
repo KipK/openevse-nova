@@ -270,6 +270,9 @@ fn exclusive<T>(
             return Err(FlashError(FlashStorageError::IoTimeout));
         }
         embassy_time::block_for(RETRY_GAP);
+        // Not in the call's time (`note_op` starts again): the store split shows it apart.
+        #[cfg(feature = "test-hooks")]
+        crate::hooks::note_hold_retry(started.elapsed());
     }
 }
 

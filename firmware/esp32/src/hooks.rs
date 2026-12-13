@@ -20,7 +20,7 @@
 //! | `POST /debug/heap-leave {"bytes":0\|16384..=262144}` | hold heap in 1 KiB pieces until at most that many bytes (plus one piece) are free, or release it all (`0`): a store and requests at low heap, for the Off latency tests (design D7, D14) |
 //! | `POST /debug/flash-hold {"mode":"ipc"\|"rtc"\|"unheld"}` | how core 1 is kept off the flash (`flash.rs` module doc, bench diagnostics): `ipc` the built-in hold (default), `rtc` the first design's RTC stall (reproduces the 2026-12-12 hang), `unheld` reads with core 1 running |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
-//! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), the longest core-0 executor lag (`core0_lag_worst_us`, a 10 ms probe tick) and the longest time its thread was ready but off the CPU (`core0_wait_worst_us`, esp-rtos trace hooks), the longest store since the reset split into flash calls, D7 pacing, yields, the cache's own read service, preemption by other threads and the rest, with its logical and flash reads and longest stretch without an await (`store_worst`, µs; every store's split is also logged), counters (`ops`, `reads`, `holds` and `hold_answer_sum_us` count since boot and are not reset: per-store figures are the differences of the `config: store` lines), WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
+//! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), the longest core-0 executor lag (`core0_lag_worst_us`, a 10 ms probe tick) and the longest time its thread was ready but off the CPU (`core0_wait_worst_us`, esp-rtos trace hooks), the longest store since the reset split into flash calls, D7 pacing, yields, the cache's own read service, preemption by other threads, failed attempts to hold core 1 and the rest, with its logical and flash reads and longest stretch without an await (`store_worst`, µs; every store's split is also logged), counters (`ops`, `reads`, `holds` and `hold_answer_sum_us` count since boot and are not reset: per-store figures are the differences of the `config: store` lines), WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
 //! | `GET /debug/log` | the console ring of `m1-debug-console` task 4.1 (not built yet: 501) |
 //! | `GET /debug/rng?bytes=1..=1024` | raw TRNG output (`application/octet-stream`), for m1-api-v1 8.2 |
 //! | `GET /debug/noise?bytes=1..=98304` | that many pseudo-random bytes, written like an asset body (`write_all` of slices, so the per-kilobyte write bound of `http_socket.rs` applies): the size of a real UI bundle without one in the image (task 5.10) |
@@ -154,6 +154,11 @@ static ST_IN_STRETCH: AtomicBool = AtomicBool::new(false);
 static ST_IN_READ: AtomicBool = AtomicBool::new(false);
 static ST_PREEMPT_US: AtomicU32 = AtomicU32::new(0);
 static ST_READ_PREEMPT_US: AtomicU32 = AtomicU32::new(0);
+/// Failed attempts to hold core 1 (`flash::exclusive`: the attempt's spin and the retry gap),
+/// in read calls or not, and their count.
+static ST_HOLD_RETRY_US: AtomicU32 = AtomicU32::new(0);
+static ST_READ_HOLD_RETRY_US: AtomicU32 = AtomicU32::new(0);
+static ST_HOLD_RETRIES: AtomicU32 = AtomicU32::new(0);
 
 /// One store's time, split (`/debug/stats` `flash.store_worst`, the longest since the last reset).
 #[derive(Clone, Copy, Default)]
@@ -167,6 +172,10 @@ struct StoreTiming {
     /// Time the core-0 executor was ready but off the CPU (other esp-rtos threads), in read
     /// calls or not; taken out of `cache_read_us` and `other_us`. Interrupts are not in it.
     preempted_us: u32,
+    /// Failed attempts to hold core 1 before a flash call (spin and retry gap), outside the
+    /// call's own time; taken out of `cache_read_us` and `other_us` too.
+    hold_retry_us: u32,
+    hold_retries: u32,
     /// The rest: `sequential-storage`'s own work, the `config` task's, and interrupts.
     other_us: u32,
     logical_reads: u32,
@@ -181,6 +190,8 @@ static STORE_WORST: Mutex<CS, Cell<StoreTiming>> = Mutex::new(Cell::new(StoreTim
     yield_us: 0,
     cache_read_us: 0,
     preempted_us: 0,
+    hold_retry_us: 0,
+    hold_retries: 0,
     other_us: 0,
     logical_reads: 0,
     flash_reads: 0,
@@ -263,6 +274,9 @@ fn store_timing_begins() {
         &ST_STRETCH_US,
         &ST_PREEMPT_US,
         &ST_READ_PREEMPT_US,
+        &ST_HOLD_RETRY_US,
+        &ST_READ_HOLD_RETRY_US,
+        &ST_HOLD_RETRIES,
     ] {
         sum.store(0, Relaxed);
     }
@@ -282,11 +296,14 @@ fn store_timing_ends() -> StoreTiming {
     );
     let read_preempted = ST_READ_PREEMPT_US.load(Relaxed);
     let preempted_us = read_preempted.saturating_add(ST_PREEMPT_US.load(Relaxed));
+    let read_retried = ST_READ_HOLD_RETRY_US.load(Relaxed);
+    let hold_retry_us = read_retried.saturating_add(ST_HOLD_RETRY_US.load(Relaxed));
     let cache_read_us = ST_READ_US
         .load(Relaxed)
         .saturating_sub(ST_READ_OP_US.load(Relaxed))
         .saturating_sub(yielded)
-        .saturating_sub(read_preempted);
+        .saturating_sub(read_preempted)
+        .saturating_sub(read_retried);
     let timing = StoreTiming {
         total_us,
         flash_op_us: op,
@@ -294,12 +311,15 @@ fn store_timing_ends() -> StoreTiming {
         yield_us: yielded,
         cache_read_us,
         preempted_us,
+        hold_retry_us,
+        hold_retries: ST_HOLD_RETRIES.load(Relaxed),
         other_us: total_us
             .saturating_sub(op)
             .saturating_sub(paced)
             .saturating_sub(yielded)
             .saturating_sub(cache_read_us)
-            .saturating_sub(preempted_us),
+            .saturating_sub(preempted_us)
+            .saturating_sub(hold_retry_us),
         logical_reads: ST_LOGICAL_READS.load(Relaxed),
         flash_reads: FLASH_READS
             .load(Relaxed)
@@ -720,6 +740,19 @@ pub fn note_hold(answered: Duration, retries: u32) {
     FLASH_HOLD_ANSWER_SUM_US.fetch_add(us, Relaxed);
 }
 
+/// One failed attempt to hold core 1 before a flash call, and its retry gap (`flash::exclusive`):
+/// in the store split apart from the cache's read service and the rest.
+pub fn note_hold_retry(took: Duration) {
+    let us = clamp_u32(took.as_micros());
+    let sum = if ST_IN_READ.load(Relaxed) {
+        &ST_READ_HOLD_RETRY_US
+    } else {
+        &ST_HOLD_RETRY_US
+    };
+    add(sum, us);
+    add(&ST_HOLD_RETRIES, 1);
+}
+
 /// A flash call refused because core 1 was not held in time.
 pub fn note_hold_timeout() {
     FLASH_HOLD_TIMEOUTS.fetch_add(1, Relaxed);
@@ -773,13 +806,15 @@ pub fn note_store(key: config::RecordKey, done: Option<bool>) {
             let t = store_timing_ends();
             info!("config: store {key:?} ok={ok}: calls {calls} reads {reads} nvs erases {erases}");
             info!(
-                "config: store {key:?} timing us: total {} flash ops {} paced {} yields {} cache reads {} preempted {} other {}; logical reads {}, flash reads {}, longest stretch {}",
+                "config: store {key:?} timing us: total {} flash ops {} paced {} yields {} cache reads {} preempted {} hold retries {} ({}) other {}; logical reads {}, flash reads {}, longest stretch {}",
                 t.total_us,
                 t.flash_op_us,
                 t.paced_wait_us,
                 t.yield_us,
                 t.cache_read_us,
                 t.preempted_us,
+                t.hold_retry_us,
+                t.hold_retries,
                 t.other_us,
                 t.logical_reads,
                 t.flash_reads,
@@ -1227,7 +1262,7 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
          \"hold_mode\":{},\"holds\":{},\"holds_retried\":{},\"hold_timeouts\":{},\
          \"hold_answer_worst_us\":{},\"hold_answer_sum_us\":{},\"core0_lag_worst_us\":{},\"core0_wait_worst_us\":{},\"cache_heap_free_worst\":{},\"cache_lines_cap\":{},\"cache_hot_reserve\":{},\
          \"store_worst\":{{\"total_us\":{},\"flash_op_us\":{},\"paced_wait_us\":{},\"yield_us\":{},\
-         \"cache_read_us\":{},\"preempted_us\":{},\"other_us\":{},\"logical_reads\":{},\"flash_reads\":{},\"stretch_worst_us\":{}}}}},\
+         \"cache_read_us\":{},\"preempted_us\":{},\"hold_retry_us\":{},\"hold_retries\":{},\"other_us\":{},\"logical_reads\":{},\"flash_reads\":{},\"stretch_worst_us\":{}}}}},\
          \"ws\":{{\"clients\":{ws_clients}}},\
          \"hooks\":{{\"stall_pending_ms\":{},\"hang\":{},\"config_delay_ms\":{},\"config_observations\":{},\"churn_period_ms\":{}}}",
         crate::heap::min_free(),
@@ -1257,6 +1292,8 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
         worst.yield_us,
         worst.cache_read_us,
         worst.preempted_us,
+        worst.hold_retry_us,
+        worst.hold_retries,
         worst.other_us,
         worst.logical_reads,
         worst.flash_reads,
