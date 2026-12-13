@@ -46,6 +46,7 @@ PERMANENT_LIMIT = "/api/v1/commands/permanent-limit"
 INSTALLER_MAX_MA = 16_000
 # One control cycle: the longest a control turn waits with nothing to do (`control::PUBLISH_PERIOD_MS`, design D4).
 CONTROL_CYCLE_MS = 500
+SAME_TURN_MS = 20  # a frame and an event line of one control turn: console stamps up to this far apart
 REPLY_TIMEOUT_MS = 2000  # rapi::link reply timeout
 STATE_READ_RETRY_MS = 1000  # rapi::link spacing after a failed `$GS`; other due polls may go first
 
@@ -278,7 +279,11 @@ def test_scenario_user_limit_down_then_up(charging):
             timeout_s=15, what=f"the charger's Settings event for {limit_ma} mA", step_s=0.2)
         print(f"{limit_ma} mA: requested at >= {requested_at} ms, applied at {applied} ms, `$SC {amps} V` at {sc_ms} ms")
         assert applied >= requested_at, "the settings event came before the request"
-        assert 0 <= sc_ms - applied <= CONTROL_CYCLE_MS, f"`$SC` {sc_ms - applied} ms after the charger applied it"
+        # The event line is logged at step 6 of the control turn (`control.rs` `events`), after the doorbell step
+        # transmitted the frame in the same turn, so `$SC` may carry an earlier console stamp by the turn's own run time
+        # (nightly 2026-12-13: -1 ms).
+        assert -SAME_TURN_MS <= sc_ms - applied <= CONTROL_CYCLE_MS, \
+            f"`$SC` {sc_ms - applied} ms after the charger applied it"
         state = _wait_state(charging, lambda s: s["limits"]["permitted_ma"] == limit_ma, f"permitted {limit_ma} mA", 10)
         assert state["limits"]["permanent_ma"] == limit_ma and state["requested"]["current_ma"] == limit_ma, state
         _wait_sim_amps(charging, float(amps))
