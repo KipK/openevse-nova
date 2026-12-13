@@ -5,11 +5,21 @@
 //! so two waiters wake each other in a loop (design D11). A TCP listener needs no address (it
 //! accepts on any the interface gets), the access point's address is static, and the station's is
 //! read from `config_v4()` when a request or a log line needs it.
+//!
+//! The same trap sits in esp-radio: both interfaces register their transmit waker in one static
+//! (`TRANSMIT_WAKER`), and from esp-radio 1.0.0-rc.0 that static is embassy-sync 0.9's
+//! `AtomicWaker`, which wakes the waker it evicts. The two runners then evict and wake each other
+//! on every poll and keep core 0 busy (found at L2 on task 1.9: esp-emu ran at about 30 % of real
+//! time and the SNTP, `$GU` and link-down deadlines slipped). [`RadioInterface`] hands esp-radio
+//! one shared waker instead, which wakes both runners (design D11).
 
 use core::net::Ipv4Addr;
+use core::task::{Context, RawWaker, RawWakerVTable, Waker};
 
 use config::SystemConfig;
 use embassy_net::{Config, DhcpConfig, Ipv4Cidr, Runner, Stack, StackResources, StaticConfigV4};
+use embassy_net_driver::{Capabilities, Driver, HardwareAddress, LinkState};
+use embassy_sync::waitqueue::AtomicWaker;
 use embassy_time::{Duration, Timer};
 use esp_radio::wifi::Interface;
 use log::{info, warn};
@@ -34,9 +44,101 @@ static AP_RES: StaticCell<StackResources<{ 2 + AP_HTTP_TASKS }>> = StaticCell::n
 /// default network, so a phone that has joined an OpenEVSE access point before finds the same one.
 pub const AP_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 4, 1);
 
-pub fn sta_stack(device: Interface, seed: u64) -> (Stack<'static>, Runner<'static, Interface>) {
+/// The runner wakers behind [`FAN_OUT`]: one per stack, each written only by its own runner.
+static STA_RUNNER: AtomicWaker = AtomicWaker::new();
+static AP_RUNNER: AtomicWaker = AtomicWaker::new();
+
+/// Waker vtable of [`FAN_OUT`]: no data, so cloning and dropping are free, and waking it wakes
+/// both runners. Safe from any context: `AtomicWaker` takes a critical section.
+static FAN_OUT_VTABLE: RawWakerVTable =
+    RawWakerVTable::new(fan_out_clone, fan_out_wake, fan_out_wake, fan_out_drop);
+
+fn fan_out_clone(_: *const ()) -> RawWaker {
+    RawWaker::new(core::ptr::null(), &FAN_OUT_VTABLE)
+}
+
+fn fan_out_wake(_: *const ()) {
+    STA_RUNNER.wake();
+    AP_RUNNER.wake();
+}
+
+fn fan_out_drop(_: *const ()) {}
+
+/// The one waker both interfaces give esp-radio. It is always the same waker (`will_wake` holds),
+/// so esp-radio's shared transmit slot never evicts, and a transmit-done event reaches both
+/// runners. The cost is one spurious poll of the other runner per radio event (receive, transmit
+/// done, link change), which finds nothing to do.
+// SAFETY: the vtable functions ignore the null data pointer and are thread safe.
+static FAN_OUT: Waker = unsafe { Waker::new(core::ptr::null(), &FAN_OUT_VTABLE) };
+
+/// esp-radio's [`Interface`], polled with [`FAN_OUT`] in place of the runner's own waker, which is
+/// kept in the runner's slot ([`STA_RUNNER`] or [`AP_RUNNER`]).
+pub struct RadioInterface {
+    inner: Interface,
+    runner: &'static AtomicWaker,
+}
+
+impl RadioInterface {
+    fn station(inner: Interface) -> Self {
+        Self {
+            inner,
+            runner: &STA_RUNNER,
+        }
+    }
+
+    fn access_point(inner: Interface) -> Self {
+        Self {
+            inner,
+            runner: &AP_RUNNER,
+        }
+    }
+
+    fn fan_out(&self, cx: &Context<'_>) -> Context<'static> {
+        self.runner.register(cx.waker());
+        Context::from_waker(&FAN_OUT)
+    }
+}
+
+impl Driver for RadioInterface {
+    type RxToken<'a>
+        = <Interface as Driver>::RxToken<'a>
+    where
+        Self: 'a;
+    type TxToken<'a>
+        = <Interface as Driver>::TxToken<'a>
+    where
+        Self: 'a;
+
+    fn receive(&mut self, cx: &mut Context<'_>) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
+        let mut cx = self.fan_out(cx);
+        Driver::receive(&mut self.inner, &mut cx)
+    }
+
+    fn transmit(&mut self, cx: &mut Context<'_>) -> Option<Self::TxToken<'_>> {
+        let mut cx = self.fan_out(cx);
+        Driver::transmit(&mut self.inner, &mut cx)
+    }
+
+    fn link_state(&mut self, cx: &mut Context<'_>) -> LinkState {
+        let mut cx = self.fan_out(cx);
+        Driver::link_state(&mut self.inner, &mut cx)
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Driver::capabilities(&self.inner)
+    }
+
+    fn hardware_address(&self) -> HardwareAddress {
+        Driver::hardware_address(&self.inner)
+    }
+}
+
+pub fn sta_stack(
+    device: Interface,
+    seed: u64,
+) -> (Stack<'static>, Runner<'static, RadioInterface>) {
     embassy_net::new(
-        device,
+        RadioInterface::station(device),
         Config::dhcpv4(dhcp_config()),
         STA_RES.init(StackResources::new()),
         seed,
@@ -45,9 +147,9 @@ pub fn sta_stack(device: Interface, seed: u64) -> (Stack<'static>, Runner<'stati
 
 /// The access point's stack: a static /24 address from the start (the interface only has a link
 /// while the radio runs the access point), no DHCP client.
-pub fn ap_stack(device: Interface, seed: u64) -> (Stack<'static>, Runner<'static, Interface>) {
+pub fn ap_stack(device: Interface, seed: u64) -> (Stack<'static>, Runner<'static, RadioInterface>) {
     embassy_net::new(
-        device,
+        RadioInterface::access_point(device),
         Config::ipv4_static(StaticConfigV4 {
             address: Ipv4Cidr::new(AP_ADDRESS, 24),
             gateway: None,
@@ -103,6 +205,6 @@ pub async fn sta_watch_task(stack: Stack<'static>) -> ! {
 
 /// One runner per stack (station and access point).
 #[embassy_executor::task(pool_size = 2)]
-pub async fn net_task(mut runner: Runner<'static, Interface>) -> ! {
+pub async fn net_task(mut runner: Runner<'static, RadioInterface>) -> ! {
     runner.run().await
 }

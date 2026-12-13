@@ -3,9 +3,9 @@
 | Component | Version |
 |---|---|
 | espup | 0.19.0 |
-| Xtensa Rust (`esp` channel) | 1.97.0.0 (`rustc 1.97.0-nightly (8ea53bcd7 2026-07-08)`) |
+| Xtensa Rust (`esp` channel) | 1.100.0.0 (`rustc 1.100.0-nightly (860c29730 2026-11-16)`; was 1.97.0.0 until task 1.9 of `m1-firmware-integration`) |
 | xtensa-esp-elf GCC | esp-16.1.0_20260609 |
-| Xtensa LLVM (esp-clang) | esp-21.1.3_20260408 |
+| Xtensa LLVM (esp-clang) | esp-22.1.4_20260825 (installed by espup with 1.100.0.0) |
 | espflash | 4.7.0 |
 | ldproxy | latest at install (2026-12-08) |
 
@@ -13,7 +13,8 @@ Install (reproducible):
 
 ```sh
 cargo install espup@0.19.0 espflash@4.7.0 ldproxy --locked
-espup install --toolchain-version 1.97.0.0 --export-file ~/export-esp.sh
+espup install --targets esp32,esp32s3 --toolchain-version 1.100.0.0 \
+  --crosstool-toolchain-version 16.1.0_20260609 --export-file ~/export-esp.sh
 . ~/export-esp.sh   # every new shell, before building a spike
 ```
 
@@ -58,9 +59,11 @@ cargo build --release --no-default-features --features esp32s3,tls \
             --target xtensa-esp32s3-none-elf                 # xtensa-esp32s3-none-elf (L2 emulator)
 ```
 
-Newer esp-hal crates (esp-hal 1.3.0, esp-rtos 0.5.0, esp-alloc 0.12.0, esp-storage 0.11.0,
-esp-bootloader-esp-idf 0.7.0, published 2026-12) declare `rust-version = 1.100`, which this
-1.97.0.0 Xtensa toolchain does not meet. Stay on the 1.2.x / 0.4.x / 0.6.x set pinned in
-`fw-nostd/Cargo.toml` until the Xtensa fork catches up.
+The firmware (`firmware/esp32`) moved to esp-hal 1.3.0, esp-rtos 0.5.0, esp-radio 1.0.0-rc.0,
+esp-alloc 0.12.0, esp-storage 0.11.0 and esp-bootloader-esp-idf 0.7.0 (task 1.9 of
+`m1-firmware-integration`), which declare `rust-version = 1.100`: hence the 1.100.0.0 toolchain
+above. The frozen spikes keep the 1.2.x / 0.4.x / 0.6.x set pinned in `fw-nostd/Cargo.toml`;
+`fw-nostd` still builds with 1.100.0.0 (checked at task 1.9), `fw-std` was not rebuilt then (the
+manual `l2.yml` dispatch re-runs both).
 `mbedtls-rs` uses prebuilt MbedTLS libs for `xtensa-esp32-none-elf` and `xtensa-esp32s3-none-elf`,
 so no `cmake`/`clang`/`ninja` are needed unless its feature set is changed away from the default `tls`.

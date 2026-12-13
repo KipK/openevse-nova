@@ -60,7 +60,7 @@ fn arm(wdt: &mut Wdt<TIMG0<'static>>, timeout_ms: u64) {
         esp_hal::time::Duration::from_millis(timeout_ms),
     );
     wdt.enable();
-    // `enable` already sets it (esp-hal 1.2.3); said here so it does not depend on that.
+    // `enable` already sets it (esp-hal 1.2.3 and 1.3.0); said here so it does not depend on that.
     wdt.set_stage_action(MwdtStage::Stage0, MwdtStageAction::ResetSystem);
     wdt.feed();
 }

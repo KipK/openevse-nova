@@ -3,9 +3,11 @@
 //! SNTP nonce, and, with the HTTP server, the session tokens and the PIN salts.
 //!
 //! Two rules:
-//! 1. The `TrngSource` (SAR ADC entropy, esp-hal 1.2.3) is created once at boot and kept in a
-//!    static for the life of the firmware: dropping it would turn every later draw back into
-//!    pseudo-random numbers without any error. Nothing here can drop it.
+//! 1. The `TrngSource` (SAR ADC entropy) is created once at boot and kept in a static for the life
+//!    of the firmware: dropping it would turn every later draw back into pseudo-random numbers
+//!    without any error. Nothing here can drop it. Since esp-hal 1.3.0 (#6962, task 1.9) it takes
+//!    `I2S0` on the classic ESP32, whose clock runs the ADC conversions, and really enables that
+//!    source there: with 1.2.3 the classic chip's draws had the radio's entropy only.
 //! 2. No draw before the radio has started. On the ESP32 family the hardware generator is only
 //!    random while an RF entropy source runs, and `TrngSource` adds the ADC on top. esp-radio
 //!    registers itself as that entropy source inside `WifiController::new` (its driver init calls
@@ -19,6 +21,8 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(feature = "esp32")]
+use esp_hal::peripherals::I2S0;
 use esp_hal::peripherals::{ADC1, RNG};
 use esp_hal::rng::{Trng, TrngSource};
 use log::{info, warn};
@@ -57,8 +61,13 @@ pub enum Refused {
 }
 
 /// Enable the TRNG source for the life of the firmware. Call once, before the radio starts.
-pub fn init(rng: RNG<'static>, adc: ADC1<'static>) {
-    SOURCE.init(TrngSource::new(rng, adc));
+pub fn init(rng: RNG<'static>, adc: ADC1<'static>, #[cfg(feature = "esp32")] i2s: I2S0<'static>) {
+    SOURCE.init(TrngSource::new(
+        rng,
+        adc,
+        #[cfg(feature = "esp32")]
+        i2s,
+    ));
     info!("rng: TRNG source enabled and kept, draws refused until the radio has started");
 }
 

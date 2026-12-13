@@ -55,8 +55,7 @@ use embassy_time::{Duration, Instant, Timer};
 use embedded_storage_async::nor_flash::{
     ErrorType, MultiwriteNorFlash, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
 };
-use esp_hal::peripherals::CPU_CTRL;
-use esp_hal::system::{Cpu, CpuControl, is_running};
+use esp_hal::system::Cpu;
 use esp_storage::{FlashStorage, FlashStorageError};
 use log::warn;
 use nvs_map::{FlashRegions, PartitionKind};
@@ -239,7 +238,7 @@ fn exclusive<T>(
     loop {
         let started = Instant::now();
         let mode = hold_mode();
-        if !is_running(Cpu::AppCpu) || (read && mode == HOLD_READS_UNHELD) {
+        if !crate::cores::app_cpu_running() || (read && mode == HOLD_READS_UNHELD) {
             let res = critical_section::with(|_| op());
             note_op(started, read);
             return Ok(res);
@@ -278,13 +277,15 @@ fn exclusive<T>(
 
 /// The first design's park, kept for the `rtc` bench diagnostic only: stall core 1 at whatever
 /// instruction it is on. Inside the global critical section, so core 1 holds no esp-sync lock.
+/// Through the registers (`cores::rtc_stall_app_cpu`): esp-hal 1.3.0's `park_core` parks over IPC
+/// instead, and would wait for ever here for a core 1 spinning on the lock core 0 holds.
 fn rtc_stalled<T>(op: &mut impl FnMut() -> T) -> T {
     // SAFETY: core 0 runs this (`exclusive`) and stalls core 1 only, inside the global critical
     // section; core 1 is released before returning.
-    let mut cpu = CpuControl::new(unsafe { CPU_CTRL::steal() });
-    unsafe { cpu.park_core(Cpu::AppCpu) };
+    unsafe { crate::cores::rtc_stall_app_cpu(true) };
     let out = op();
-    cpu.unpark_core(Cpu::AppCpu);
+    // SAFETY: as above.
+    unsafe { crate::cores::rtc_stall_app_cpu(false) };
     out
 }
 
@@ -384,7 +385,7 @@ impl NorFlash for ParkedFlash {
     }
 }
 
-/// esp-storage 0.10.0 `write_nor` programs the words in place (no read-erase-write) and
-/// `FlashStorage` is `MultiwriteNorFlash`: the record map writes a torn item's CRC word again
-/// to mark it erased (nvs-map `RecordMap`, design D7).
+/// esp-storage 0.10.0 and 0.11.0 (same `nor_flash.rs`) `write_nor` programs the words in place
+/// (no read-erase-write) and `FlashStorage` is `MultiwriteNorFlash`: the record map writes a torn
+/// item's CRC word again to mark it erased (nvs-map `RecordMap`, design D7).
 impl MultiwriteNorFlash for ParkedFlash {}

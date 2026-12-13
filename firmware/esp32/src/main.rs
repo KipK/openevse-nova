@@ -136,21 +136,20 @@ fn run_control(
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
-    #[cfg_attr(feature = "esp32s3", allow(unused_mut))]
-    let mut peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+    let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
     // Bench 2026-12-09 (task 1.6): after an OTA from another firmware the APP CPU is clock-enabled
-    // and not stalled when we start, so esp-hal's `start_app_core` returns `CoreAlreadyRunning`
-    // (esp-rtos then panics), and a flash operation at boot would see the other core running. Park
-    // it first, before anything uses the flash; `start_second_core` below starts it again on v3.0+
-    // chips. Older chips leave it parked for good (errata CPU-3.10, `cores`, design D16): a stalled
-    // CPU makes no bus access.
+    // and not stalled when we start, and it is not ours: stall it first, before anything uses the
+    // flash. `start_second_core` below resets and starts it on v3.0+ chips (esp-hal 1.3.0 no longer
+    // refuses with `CoreAlreadyRunning` there). Older chips leave it stalled for good (errata
+    // CPU-3.10, `cores`, design D16): a stalled CPU makes no bus access. Through the registers, as
+    // esp-hal 1.2.3's `park_core` did: since 1.3.0 that parks over IPC and ignores a core
+    // `CpuControl` did not start (task 1.9).
     // Classic chip only: on esp32s3 under esp-emu a core parked like this never runs again (L2).
     // SAFETY: nothing of ours runs on the APP CPU yet, and the core is not the one running this.
     #[cfg(feature = "esp32")]
     unsafe {
-        esp_hal::system::CpuControl::new(peripherals.CPU_CTRL.reborrow())
-            .park_core(esp_hal::system::Cpu::AppCpu);
-    }
+        cores::rtc_stall_app_cpu(true)
+    };
     // The logger first: it only buffers until the drain task exists, so the messages of the stack
     // painting and the heap setup are not lost.
     logger::init(LevelFilter::Info);
@@ -183,7 +182,7 @@ async fn main(spawner: Spawner) -> ! {
     let mut timg0 = TimerGroup::new(peripherals.TIMG0);
     #[cfg(not(feature = "emu-console-uart0"))]
     watchdog::arm_for_boot(&mut timg0.wdt);
-    esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
+    esp_rtos::start(timg0.timer0);
     heap::log("rtos-started");
 
     // Configuration storage before core 1 starts (design D2): the first-boot format and the boot
@@ -206,10 +205,11 @@ async fn main(spawner: Spawner) -> ! {
         layout,
         esp_hal::efuse::chip_revision()
     );
-    let (rapi_uart1, cpu_ctrl, intr1, hold_intr) = (
+    // `FROM_CPU_INTR0` and `FROM_CPU_INTR1` belong to esp-hal since 1.3.0 (its IPC and context
+    // switches); `FROM_CPU_INTR2` stays ours, for the flash hold (task 1.9).
+    let (rapi_uart1, cpu_ctrl, hold_intr) = (
         peripherals.UART1,
         peripherals.CPU_CTRL,
-        peripherals.FROM_CPU_INTR1,
         peripherals.FROM_CPU_INTR2,
     );
     #[cfg(all(feature = "esp32", not(feature = "emu-console-uart0")))]
@@ -235,7 +235,7 @@ async fn main(spawner: Spawner) -> ! {
             let core1_stack: &'static mut Stack<CORE1_STACK_BYTES> =
                 Box::leak(Box::write(Box::new_uninit(), Stack::new()));
             stack::paint_core1((&raw mut *core1_stack).cast::<u8>(), CORE1_STACK_BYTES);
-            esp_rtos::start_second_core(cpu_ctrl, intr1, core1_stack, move || {
+            esp_rtos::start_second_core(cpu_ctrl, core1_stack, move || {
                 // Bound on core 1, before anything can ask for a flash hold (design D7).
                 hold::arm(hold_intr);
                 run_control(rapi_uart(), charger)
@@ -261,7 +261,12 @@ async fn main(spawner: Spawner) -> ! {
 
     // The TRNG source is kept for the life of the firmware; draws wait for the radio (task 4.5,
     // design D13): the network seed and the SNTP nonce below, the session tokens and PIN salts later.
-    rng::init(peripherals.RNG, peripherals.ADC1);
+    rng::init(
+        peripherals.RNG,
+        peripherals.ADC1,
+        #[cfg(feature = "esp32")]
+        peripherals.I2S0,
+    );
     #[cfg(feature = "test-hooks")]
     rng::probe_before_radio();
 
@@ -272,7 +277,17 @@ async fn main(spawner: Spawner) -> ! {
     // A radio or heap failure must not panic: the reset loop would also take the RAPI link on
     // core 1 down with it. Without the radio the unit has no network and the link keeps running.
     spawner.spawn(heap::heap_task().expect("heap task"));
-    match WifiController::new(peripherals.WIFI, ControllerConfig::default()) {
+    // esp-radio 1.0.0-rc.0 raised the default queues to 32 RX frames and 32 TX frames in flight
+    // (ESP-IDF's): each queued frame holds a 1.6 KB driver buffer from the heap, so a burst of
+    // broadcast frames could take about 50 KB of the classic chip's heap, which the HTTP floor
+    // (D12) and the map's read cache (D7) share. Nova keeps the queues it was measured with
+    // (beta.1's 5 and 3, design D14, task 1.9); its TCP windows are below one segment (1 KB
+    // socket buffers), so the larger queues would gain nothing. The country stays the new default,
+    // "01" with IEEE 802.11d, as in ESP-IDF and upstream (design D10).
+    let radio_config = ControllerConfig::default()
+        .with_rx_queue_size(5)
+        .with_tx_queue_size(3);
+    match WifiController::new(peripherals.WIFI, radio_config) {
         Ok(controller) => {
             // esp-radio has registered its entropy source: draws are allowed (task 4.5).
             rng::radio_started();

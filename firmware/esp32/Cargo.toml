@@ -9,7 +9,7 @@ name = "nova-esp32"
 license = "GPL-3.0-only"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 publish = false
 
 [[bin]]
@@ -62,19 +62,24 @@ emu-console-uart0 = []
 [dependencies]
 # `unstable` is load-bearing and must stay (design D7): without it esp-storage's
 # `multicore_auto_park()` and its `OtherCoreRunning` check are compiled out (`if_unstable_hal!`
-# in esp-storage 0.10.0 `src/common.rs`), so a flash write would run with core 1 executing from
-# flash, silently. esp-radio and esp-rtos need it too.
-esp-hal = { version = "=1.2.3", features = ["unstable", "log-04"] }
-esp-rtos = { version = "=0.4.0", features = ["embassy", "esp-alloc", "esp-radio", "log-04"] }
-esp-radio = { version = "=1.0.0-beta.1", features = ["esp-alloc", "log-04", "unstable", "wifi"] }
-esp-alloc = { version = "=0.11.0", features = ["compat"] }
-esp-bootloader-esp-idf = { version = "=0.6.0", features = ["log-04"] }
-esp-backtrace = { version = "=0.20.0", features = ["panic-handler", "println", "custom-halt"] }
-esp-println = { version = "=0.18.0", default-features = false }
+# in esp-storage 0.10.0 and 0.11.0 `src/common.rs`; 0.11.0's chip feature now turns it on itself),
+# so a flash write would run with core 1 executing from flash, silently. esp-radio and esp-rtos
+# need it too, and so do `CpuControl`, the hold's `SoftwareInterrupt` handler and the register
+# blocks of `cores.rs`.
+esp-hal = { version = "=1.3.0", features = ["unstable", "log-04"] }
+esp-rtos = { version = "=0.5.0", features = ["embassy", "esp-alloc", "esp-radio", "log-04"] }
+esp-radio = { version = "=1.0.0-rc.0", features = ["esp-alloc", "log-04", "unstable", "wifi"] }
+esp-alloc = { version = "=0.12.0", features = ["compat"] }
+esp-bootloader-esp-idf = { version = "=0.7.0", features = ["log-04"] }
+esp-backtrace = { version = "=0.21.0", features = ["panic-handler", "println", "custom-halt"] }
+esp-println = { version = "=0.19.0", default-features = false }
 embassy-executor = { version = "=0.10.0", features = ["log"] }
 embassy-time = { version = "=0.5.2", features = ["log"] }
 embassy-sync = "=0.8.0"
 embassy-futures = "=0.1.2"
+# The driver trait, to wrap esp-radio's interface (`net::RadioInterface`, task 1.9). Already in
+# the tree through embassy-net and esp-radio (same version), MIT OR Apache-2.0, no_std, no code added.
+embassy-net-driver = "=0.2.0"
 # `dhcpv4-hostname`: option 12 = the stored hostname (task 4.2); a crates.io feature of the same
 # release, about 40 B of static resources, no patch.
 embassy-net = { version = "=0.9.1", features = ["log", "dhcpv4", "dhcpv4-hostname", "dns", "proto-ipv4", "medium-ethernet", "tcp", "udp"] }
@@ -95,11 +100,11 @@ config = { path = "../../crates/config" }
 # The one flash owner (design D7). Already in the tree through esp-bootloader-esp-idf (same
 # version); named here for `FlashStorage`. Its default `critical-section` feature runs every ROM
 # flash call with interrupts off.
-esp-storage = "=0.10.0"
+esp-storage = "=0.11.0"
 # The single-core layout's control thread (`src/cores.rs`): `task_create` is the public way to get an
 # esp-rtos thread with its own stack and a priority above the Wi-Fi task. Already in the tree through
 # esp-rtos and esp-radio (same version), MIT OR Apache-2.0, no_std.
-esp-radio-rtos-driver = "=0.4.2"
+esp-radio-rtos-driver = "=0.5.0"
 # Test images only (`test-hooks`): the trace hooks of esp-rtos's scheduler, which already depends on
 # it (optional, same version). 450 lines, no_std, MIT.
 rtos-trace = { version = "=0.2.0", optional = true }
@@ -138,7 +143,7 @@ opt-level = "s"
 overflow-checks = false
 
 # The radio blobs "require optimization level 2 or 3 to function correctly" (esp-radio 1.0.0-beta.1
-# `src/lib.rs` l.94-103); the spike built it at "s". Size delta: design D14 (task 1.3).
+# `src/lib.rs` l.94-103, 1.0.0-rc.0 l.130); the spike built it at "s". Size delta: design D14 (task 1.3).
 [profile.dev.package.esp-radio]
 opt-level = 3
 

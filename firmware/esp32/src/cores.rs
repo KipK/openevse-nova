@@ -14,14 +14,24 @@
 //!   is the same (`run_control`).
 //!
 //! The cross-core statics (`shared`) work unchanged with one core: they are critical-section or
-//! atomic based. `ParkedFlash` holds nothing (`is_running(AppCpu)` is false) and still waits for
+//! atomic based. `ParkedFlash` holds nothing ([`app_cpu_running`] is false) and still waits for
 //! a completed control turn before each write or erase.
+//!
+//! The APP CPU is stopped and checked here through the registers, not through esp-hal's
+//! `CpuControl` (task 1.9): since esp-hal 1.3.0 (#6706) `park_core` parks over IPC and does
+//! nothing to an APP CPU that `CpuControl` did not start (the one found running after an OTA from
+//! another firmware), and `is_running(AppCpu)` is false for it, whatever it executes.
 
 use core::cell::RefCell;
 use core::ffi::c_void;
 
 use alloc::boxed::Box;
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+#[cfg(feature = "esp32")]
+use esp_hal::peripherals::DPORT;
+use esp_hal::peripherals::LPWR;
+#[cfg(feature = "esp32s3")]
+use esp_hal::peripherals::SYSTEM;
 
 /// How the control turn is placed, decided once at boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,4 +105,62 @@ extern "C" fn control_thread(_: *mut c_void) {
     let body = CONTROL_BODY.lock(|b| b.borrow_mut().take());
     // `start_control_thread` stored it before creating this thread, which runs once.
     body.expect("control thread body")()
+}
+
+/// The RTC_CNTL software stall code of the APP CPU (`sw_stall_appcpu_c1` << 2 | `c0`).
+const RTC_STALL_CODE: u8 = 0x86;
+
+/// Stall (`true`) or release the APP CPU through RTC_CNTL, the register writes of esp-hal 1.2.3's
+/// `CpuControl::park_core` and `unpark_core` (and of esp-hal 1.3.0's internal stall), on both
+/// chips. The CPU stops at whatever instruction it is on.
+///
+/// # Safety
+///
+/// Never call it from the APP CPU. A stalled APP CPU may hold a lock or sit in a bus access: the
+/// caller owns the consequences (design D7: only at the top of `main`, before anything of ours
+/// runs there, and in the `rtc` bench diagnostic of `flash`).
+pub unsafe fn rtc_stall_app_cpu(stall: bool) {
+    let (c1, c0) = if stall {
+        (RTC_STALL_CODE >> 2, RTC_STALL_CODE & 0b11)
+    } else {
+        (0, 0)
+    };
+    let rtc = LPWR::regs();
+    // SAFETY: field writes of the documented stall code (esp-hal `internal_park_core`).
+    rtc.sw_cpu_stall()
+        .modify(|_, w| unsafe { w.sw_stall_appcpu_c1().bits(c1) });
+    rtc.options0()
+        .modify(|_, w| unsafe { w.sw_stall_appcpu_c0().bits(c0) });
+}
+
+/// Whether the APP CPU executes anything, read from the hardware: clock on, no run-stall, no RTC
+/// stall. The test of esp-hal 1.2.3's `is_running`, which the D7 and D16 analyses rely on; esp-hal
+/// 1.3.0's `is_running` only says whether `CpuControl` started it in this boot.
+pub fn app_cpu_running() -> bool {
+    #[cfg(feature = "esp32")]
+    {
+        let dport = DPORT::regs();
+        if dport
+            .appcpu_ctrl_b()
+            .read()
+            .appcpu_clkgate_en()
+            .bit_is_clear()
+            || dport.appcpu_ctrl_c().read().appcpu_runstall().bit_is_set()
+        {
+            return false;
+        }
+    }
+    #[cfg(feature = "esp32s3")]
+    {
+        let ctrl = SYSTEM::regs().core_1_control_0().read();
+        if ctrl.control_core_1_clkgate_en().bit_is_clear()
+            || ctrl.control_core_1_runstall().bit_is_set()
+        {
+            return false;
+        }
+    }
+    let rtc = LPWR::regs();
+    let c1 = rtc.sw_cpu_stall().read().sw_stall_appcpu_c1().bits();
+    let c0 = rtc.options0().read().sw_stall_appcpu_c0().bits();
+    ((c1 << 2) | c0) != RTC_STALL_CODE
 }

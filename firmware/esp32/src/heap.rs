@@ -15,8 +15,11 @@ use log::warn;
 // segment's origin, which `reclaim_rom_ram` relies on.
 #[cfg(feature = "esp32")]
 const RECLAIMED_BYTES: usize = 98_768;
+// esp32s3: the whole of `dram2_seg` too. esp-hal 1.3.0 ends that segment 8 KB lower than 1.2.3
+// (0x3fceb710 instead of 0x3fced710), so it holds 65,552 B instead of 73,744 B; the main heap below
+// takes the 8 KB back, so the L2 heap is the one measured before (task 1.9).
 #[cfg(feature = "esp32s3")]
-const RECLAIMED_BYTES: usize = 73_744;
+const RECLAIMED_BYTES: usize = 65_552;
 
 // The core-1 stack is taken from the heap since task 5.12 (8 KB, `main.rs`), so the main heap gets
 // back the 8 KB that the static stack held in `.bss`, on both chips. Classic chip: 44 KB at task
@@ -33,7 +36,7 @@ const MAIN_BYTES: usize = 52 * 1024 - 256;
 #[cfg(all(feature = "esp32", feature = "test-hooks"))]
 const MAIN_BYTES: usize = 52 * 1024 - 1024;
 #[cfg(feature = "esp32s3")]
-const MAIN_BYTES: usize = 72 * 1024;
+const MAIN_BYTES: usize = 80 * 1024;
 
 #[esp_hal::ram(reclaimed)]
 static mut RECLAIMED: MaybeUninit<[u8; RECLAIMED_BYTES]> = MaybeUninit::uninit();
@@ -54,7 +57,8 @@ pub fn init() {
 }
 
 // Classic ESP32 ROM RAM (task 5.12, design D14), from esp-hal 1.2.3 `ld/esp32/memory.x` and the ROM
-// symbols of esp-rom-sys 0.1.5 `ld/esp32/rom/esp32.rom.ld`:
+// symbols of esp-rom-sys 0.1.5 `ld/esp32/rom/esp32.rom.ld` (unchanged in esp-hal 1.3.0, whose
+// esp32 `dram2_seg` still starts at 0x3ffe7e30, and esp-rom-sys 0.1.6):
 // - [0x3ffe0000, 0x3ffe0440) PRO CPU ROM .data/.bss (`UartDev`, `g_ticks_per_us_pro`,
 //   `ets_intr_count`, `user_code_start`, ...): live, never given to the heap.
 // - [0x3ffe0440, 0x3ffe1320) the ROM's xtos exception and interrupt tables (`_xtos_*`, up to
@@ -75,8 +79,9 @@ const ROM_RAM_END_DUAL: usize = 0x3ffe_3f20;
 const ROM_RAM_END_SINGLE: usize = 0x3ffe_7e30;
 
 /// Classic ESP32: give the ROM's dead RAM to the heap (task 5.12), the third and last region esp-alloc
-/// 0.11 accepts. Call once, after the control turn has started: `control_running` says it runs our
-/// code (the RAPI UART was created), so in the dual layout the APP CPU is out of the ROM.
+/// accepts (0.11, and 0.12's default `ESP_ALLOC_CONFIG_MAX_REGIONS`). Call once, after the control
+/// turn has started: `control_running` says it runs our code (the RAPI UART was created), so in the
+/// dual layout the APP CPU is out of the ROM.
 ///
 /// Never overlaps: if the reclaimed region (the dram2 segment) starts below the end of this range,
 /// or the main stack reaches above its start (a future esp-hal linker script), or core 1 may still
@@ -90,7 +95,7 @@ pub fn reclaim_rom_ram(layout: crate::cores::Layout, control_running: bool) {
         // really stopped (`main` parks it; a debugger reset or a later start would not be seen
         // otherwise). A running APP CPU here is not ours and may be anywhere, ROM included.
         crate::cores::Layout::Single => {
-            if esp_hal::system::is_running(esp_hal::system::Cpu::AppCpu) {
+            if crate::cores::app_cpu_running() {
                 warn!("HEAP rom region skipped: single layout, but the APP CPU is running");
                 return;
             }
