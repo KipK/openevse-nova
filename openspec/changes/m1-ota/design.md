@@ -213,8 +213,8 @@ As published, no crate can be driven through Nova's flash owner. A is the smalle
   - It may wake a sleeping controller, set its own current within the controller's maximum, and reconfigure the heartbeat (upstream defaults: 5 s, 6 A, `app_config.cpp` l.458–459; source read; L3 task 6.4).
 
 **Rule for foreign images** (owner answer B, tightening Q1: no vehicle connected, unknown means refused).
-- **Accepted only with a fresh state reading** that shows state 0x01 (A, no vehicle), or state 0xFE (sleeping) with `ECVF_EV_CONNECTED` clear.
-- **Refused 409 `vehicle_connected`** for states 0x02 or 0x03, or the EV flag set.
+- **Accepted only with a fresh state reading** that shows state 0x01 (A) or state 0xFE (sleeping), in both cases with `ECVF_EV_CONNECTED` clear (any sign of a vehicle refuses).
+- **Refused 409 `vehicle_connected`** for states 0x02 or 0x03, or the EV flag set in any accepted state.
 - **Refused 409 `controller_state_unknown`** for anything else:
   - the link down, or the reading older than the link's staleness bound;
   - 0x00 (boot lock), 0xFF (disabled, where the flag is invalid), or a fault state.

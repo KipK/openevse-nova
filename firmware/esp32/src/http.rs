@@ -748,6 +748,8 @@ pub(crate) fn state_context() -> Result<StateContext, ApiError> {
         pin_status,
         commissioned,
         warnings,
+        // Task 3.1 feeds the upload progress here.
+        firmware_update: None,
     })
 }
 

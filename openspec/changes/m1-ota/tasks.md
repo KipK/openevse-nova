@@ -69,8 +69,8 @@ Every code task ends with `cargo fmt --check && cargo clippy --workspace --all-t
   - the worst-case state document still fits `STATE_BUF` (1536 B);
   - the OpenAPI contract test passes [L1] **Done 2026-12-13:** `crates/api/src/firmware_update.rs` (`admit`, `UpdateLatch`, `Upload::switch`, `decode_pin`, `render_accepted`) with its tests in `firmware_update/tests.rs`, one per scenario named above (plus the precedence table and a hub-totals test); `Hub::admit_upload` (the `Upload` occupant), `Slots::enter_switched` (the `Switched` state lives in the `Slots` critical section, so `ResetFlow::begin` and `submit_exclusive` see it and the switch sees the reset latch in one step); `Restart::for_switch` is `pub(crate)` and called only from `Upload::switch`; `route::Request::query`; `ChargerState::controller_max_ma`; `StateContext::firmware_update`. `api/openapi.yaml` additive; `api/check.sh --require-samples` passes (lint, 219 examples, 191 samples); the worst-case state document (with `firmware_update` and `controller_max_ma` at their widest) still fits `STATE_BUF`. **Open for 3.1/3.2:** `reset_path::Held::restart(Restart)` is in `firmware/esp32` (not host-built here): it must be `Held(Some(Token::Restart(restart)))`; `Request::query` is `&[]` in `http.rs` until 3.1 passes the real query
 - [x] 2.5 The foreign-image rule over a `Snapshot`, as a pure function. Verify, by name:
-  - allowed: state 0x01, and 0xFE with `ECVF_EV_CONNECTED` clear;
-  - `vehicle_connected`: 0x02 and 0x03, the flag set;
+  - allowed: state 0x01 and 0xFE, each with `ECVF_EV_CONNECTED` clear;
+  - `vehicle_connected`: 0x02 and 0x03, the flag set in 0x01 or 0xFE;
   - `controller_state_unknown`: 0x00, 0xFF, faults, link down, a reading past the staleness bound;
   - final check: a reading received before the request is refused; a reading received after it within 1000 ms is used; no reading within 1000 ms gives `controller_state_unknown` (scenarios "Final check with only an old reading" and "Final check with a fresh reading").
 

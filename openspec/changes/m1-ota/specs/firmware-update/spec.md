@@ -152,7 +152,7 @@ The firmware SHALL treat an image whose app descriptor does not name Nova as for
 - **THEN** the image is written, validated and switched, the response is 202 with `foreign: true`, and the unit restarts into upstream
 
 ### Requirement: Foreign images are switched to only with no vehicle connected
-The firmware SHALL switch to a foreign image only when a fresh controller reading shows no vehicle: state A (0x01), or sleeping (0xFE) with the EV-connected flag clear. A connected vehicle SHALL get 409 `vehicle_connected`, and any other or stale state 409 `controller_state_unknown`. It SHALL check this when the image is identified and again just before the switch.
+The firmware SHALL switch to a foreign image only when a fresh controller reading shows no vehicle: state A (0x01) or sleeping (0xFE), in both cases with the EV-connected flag clear. A connected vehicle, or the EV-connected flag set in any state, SHALL get 409 `vehicle_connected`, and any other or stale state 409 `controller_state_unknown`. It SHALL check this when the image is identified and again just before the switch.
 
 #### Scenario: Foreign image during a charge
 - **WHEN** a vehicle is charging and an installer posts a confirmed upstream image
@@ -169,6 +169,10 @@ The firmware SHALL switch to a foreign image only when a fresh controller readin
 #### Scenario: Vehicle plugged in during a foreign upload
 - **WHEN** a confirmed upstream upload is in progress and a vehicle is plugged in before the last byte arrives
 - **THEN** the response is 409 `vehicle_connected`, `otadata` is unchanged, and the unit does not restart
+
+#### Scenario: State A with the EV-connected flag set
+- **WHEN** the controller reports state A (0x01) with the EV-connected flag set and a confirmed upstream image is posted
+- **THEN** the response is 409 `vehicle_connected` and nothing is erased
 
 #### Scenario: Disabled controller
 - **WHEN** the controller is disabled (0xFF) and a confirmed upstream image is posted

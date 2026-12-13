@@ -887,7 +887,15 @@ fn foreign_rule_allows_state_a_and_a_sleeping_controller_without_a_vehicle() {
 
 #[test]
 fn foreign_rule_refuses_a_connected_vehicle() {
-    for (state, vflags) in [(0x02, 0), (0x03, 0), (0x02, EV), (0x03, EV), (0xFE, EV)] {
+    for (state, vflags) in [
+        (0x02, 0),
+        (0x03, 0),
+        (0x02, EV),
+        (0x03, EV),
+        (0xFE, EV),
+        (0x01, EV),
+        (0x01, EV | 0x4000),
+    ] {
         assert_eq!(
             check(&reading(state, vflags, NOW)),
             Err(ApiError::VehicleConnected),
@@ -982,6 +990,14 @@ fn scenario_vehicle_connected_but_not_charging() {
 fn scenario_sleeping_controller_with_a_vehicle() {
     assert_eq!(
         check(&reading(0xFE, EV, NOW)),
+        Err(ApiError::VehicleConnected)
+    );
+}
+
+#[test]
+fn scenario_state_a_with_the_ev_connected_flag_set() {
+    assert_eq!(
+        check(&reading(0x01, EV, NOW)),
         Err(ApiError::VehicleConnected)
     );
 }
@@ -1091,7 +1107,7 @@ proptest! {
             prop_assert_eq!(health, Health::Up);
             prop_assert!(NOW >= state_at && NOW - state_at <= MAX_AGE_MS);
             prop_assert!(NOW >= flags_at && NOW - flags_at <= MAX_AGE_MS);
-            prop_assert!(state == 0x01 || (state == 0xFE && vflags & EV == 0));
+            prop_assert!((state == 0x01 || state == 0xFE) && vflags & EV == 0);
         }
     }
 

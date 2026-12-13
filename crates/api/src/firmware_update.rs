@@ -416,8 +416,8 @@ const STATE_C: u8 = 0x03;
 const STATE_SLEEPING: u8 = 0xFE;
 
 /// May a foreign image be switched to, from the link's latest readings (design D5)? Allowed:
-/// state 0x01, or 0xFE with the EV-connected flag clear, on a link that is up and a reading no
-/// older than `max_age_ms`. 409 `vehicle_connected` for 0x02, 0x03, or 0xFE with the flag set;
+/// state 0x01 or 0xFE, each with the EV-connected flag clear, on a link that is up and a reading no
+/// older than `max_age_ms`. 409 `vehicle_connected` for 0x02, 0x03, or the flag set in 0x01 or 0xFE;
 /// 409 `controller_state_unknown` for everything else (link not up, no or old reading, 0x00,
 /// 0xFF, faults). Both the state and the vflags must be fresh.
 pub fn vehicle_check(
@@ -441,10 +441,12 @@ pub fn vehicle_check(
         return Err(ApiError::ControllerStateUnknown);
     }
     match state.value {
-        STATE_A => Ok(()),
         STATE_B | STATE_C => Err(ApiError::VehicleConnected),
-        STATE_SLEEPING if vflags.value & VFLAG_EV_CONNECTED != 0 => Err(ApiError::VehicleConnected),
-        STATE_SLEEPING => Ok(()),
+        // Any sign of a vehicle refuses, so the flag counts in state A too (owner rule).
+        STATE_A | STATE_SLEEPING if vflags.value & VFLAG_EV_CONNECTED != 0 => {
+            Err(ApiError::VehicleConnected)
+        }
+        STATE_A | STATE_SLEEPING => Ok(()),
         _ => Err(ApiError::ControllerStateUnknown),
     }
 }
