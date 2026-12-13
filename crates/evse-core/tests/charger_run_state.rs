@@ -1555,3 +1555,30 @@ fn scenario_deferred_resume_cancelled_by_a_gate_then_off_normal_resumes() {
     assert_eq!(h.count(from, "FE"), 1);
     assert_eq!(h.status(), ChargeStatus::Charging);
 }
+
+/// A pause replacing a deferred Off → Normal resume of an external stop keeps the stop
+/// latched (`RunLatches::pause`): a later Off → Normal with a gate closed only ends the
+/// pause, and nothing then releases the boot lock after a reboot.
+#[test]
+fn scenario_pause_over_a_deferred_resume_keeps_the_external_stop() {
+    let mut h = nova_starts_over_a_sleeping_controller(Mode::Normal);
+    let from = h.sent.len();
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(5000);
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    assert_eq!(h.ch.state(h.now).resume_at_ms, Some(MIN_OFF_MS));
+    h.command(Command::Pause).unwrap();
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.ctl.mute = true;
+    h.advance_until(30_000, |h| {
+        h.ch.state(h.now).closed.iter().any(|g| g != Gate::ModeOff)
+    });
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    assert!(!h.ch.state(h.now).closed.is_empty(), "a gate is closed");
+    h.ctl.mute = false;
+    h.advance_until(30_000, |h| h.ch.state(h.now).closed.is_empty());
+    h.advance(2 * MIN_OFF_MS);
+    assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
+    assert_eq!(h.status(), EXTERNAL);
+    reboot_into_the_boot_lock_stays_held(&mut h, from);
+}

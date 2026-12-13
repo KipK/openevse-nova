@@ -409,6 +409,8 @@ impl RunLatches {
     /// Off → Normal with a gate closed: it ends a user pause but resumes nothing (with every
     /// gate open it is [`RunLatches::resume`]).
     pub(crate) fn leave_off(&mut self) {
+        // The ModeOff gate cancels any resume (and re-latches its stop) before this runs.
+        debug_assert!(self.intent != UserIntent::Resume, "resume pending in Off");
         self.intent = UserIntent::None;
     }
 }
