@@ -435,6 +435,9 @@ Without lines, the key cache alone takes the store from about 69,000 flash reads
 | v5, e82460d (read cache, 256-read yield) | 2,177 ms | 2,229 ms | 975 ms | 491 ms | 418 ms | 175 ms | 68,848 |
 | v7, 4a4a4cd (10 ms yield) | 1,894 ms | 1,919 ms | 378 ms | 827 ms | 420 ms | 152 ms | 68,848 |
 | v8, 07d6d35 (D17 key cache) | 743 ms | **807 ms** | 49 ms | 69 ms | 486 ms | 24 ms | 9,257 |
+| v10, c1cbf02 (final `test` image) | 899 ms | **975 ms** | 85 ms | 73 ms | 494 ms | 133 ms | 9,257 |
+| v10 at rest (no polling) | 656 ms | ≈ 0.65 s | 27 ms | 60 ms | 321 ms | 133 ms | 9,257 |
+| release 3d7d8ac at rest (PUT latency only) | 571 ms | ≈ 0.6 s | | | | | |
 
 The Off answered in 52–57 ms each time; 0 stuck control turns, RAPI gap ≤ 1060 ms, no reset. With D17 the D6 gate (< 1000 ms) holds under this load, at the 800 ms target; the D7 pacing (17 spaced writes, 1 erase, 20 ms spacing plus the control-turn waits) is now 70 % of the store and is left unchanged (a safety value; 10 ms spacing would give about 640 ms). At rest (v5, no polling) a collecting Normal store took 658 ms before D17. `core0_lag_worst` reached 133 ms on v8 (over the 100 ms L2 bound) and `core0_wait_worst` read 628 ms, a probe bug fixed in ea65282 (not cleared by `stats-reset`, so it was the worst since boot): both to re-read on the final image.
 
