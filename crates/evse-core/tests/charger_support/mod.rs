@@ -17,7 +17,8 @@
 //!   tests cover); never while the controller's latest sleep was not Nova's (button, delay
 //!   timer, own) unless a `Resume` (command or button), or an Off → Normal with every other
 //!   gate open on a controller not read as disabled, came after it (owner decision Q1
-//!   reversed, 2026-12-13; a Normal → Normal never ends it);
+//!   reversed, 2026-12-13; a Normal → Normal never ends it), and that decision was not
+//!   dropped (closing gate, Off, pause) before its `$FE` was taken;
 //! - `$FE`, `$SB`: never while a user pause (accepted `Pause` in Normal, button `Paused`)
 //!   is held, i.e. not followed by a resume decision, a local wake it yields to (button,
 //!   or the controller's own wake when the button is not owned; never a boot, D5) or a Nova
@@ -118,8 +119,14 @@ pub struct ChargerHarness {
     /// Times of the decisions that end an external stop: accepted `Resume`, button
     /// `Resumed`, and an accepted Off → Normal with every other gate open and the
     /// controller not read as disabled (owner decision Q1 reversed, 2026-12-13). Never a
-    /// Normal → Normal.
+    /// Normal → Normal. The last `pending_stop_resumes` of them have no `$FE` taken since.
     pub stop_resumes: Vec<u64>,
+    /// Decisions at the end of `stop_resumes` whose `$FE` has not been taken: a closing
+    /// gate (Off included, as the resolver reports it) or an accepted pause drops them,
+    /// so no `$FE`/`$SB` may end a stop on their account afterwards (safety review of the
+    /// Off → Normal change: a cancelled resume leaves the external stop). A `$SB` does
+    /// not take them: a released lock wakes no sleeping controller.
+    pending_stop_resumes: usize,
     /// Nova (re)start time: the minimum off time also runs from it (D11 amendment B).
     pub nova_start_ms: u64,
     /// The fake's state when the current Nova run first read a state. Taken from
@@ -190,6 +197,7 @@ impl ChargerHarness {
             mode_off: settings.mode == Mode::Off,
             resumes: Vec::new(),
             stop_resumes: Vec::new(),
+            pending_stop_resumes: 0,
             run_frames: Vec::new(),
             active_reads: Vec::new(),
             nova_start_ms: 0,
@@ -286,12 +294,14 @@ impl ChargerHarness {
                             self.ch.link().snapshot().state.map(|o| o.value) == Some(0xFF);
                         if gates_open && !disabled {
                             self.stop_resumes.push(self.now);
+                            self.pending_stop_resumes += 1;
                         }
                     }
                 }
                 Command::Resume => {
                     self.resumes.push(self.now);
                     self.stop_resumes.push(self.now);
+                    self.pending_stop_resumes += 1;
                 }
                 Command::SetPermanentLimit { limit_ma } => self.user_permanent_ma = limit_ma,
                 Command::SetTemporaryLimit {
@@ -311,7 +321,10 @@ impl ChargerHarness {
                     });
                 }
                 Command::ClearTemporaryLimit => self.temporary = None,
-                Command::Pause if !was_off => self.pauses.push(self.now),
+                Command::Pause if !was_off => {
+                    self.pauses.push(self.now);
+                    self.drop_pending_stop_resumes();
+                }
                 Command::Pause => {}
             }
         }
@@ -383,6 +396,9 @@ impl ChargerHarness {
         }
         if matches!(body.as_str(), "FE" | "SB") {
             self.button_resumes_undoable = 0;
+        }
+        if body == "FE" {
+            self.pending_stop_resumes = 0;
         }
         let is_gs = body == "GS";
         self.sent.push(Sent {
@@ -480,6 +496,9 @@ impl ChargerHarness {
             self.cov.temporary_active = true;
         }
         self.forget_undoable_after_an_active_read();
+        if !self.ch.state(self.now).closed.is_empty() {
+            self.drop_pending_stop_resumes();
+        }
         if !self.drain {
             return;
         }
@@ -509,6 +528,7 @@ impl ChargerHarness {
                     );
                     self.resumes.push(self.now);
                     self.stop_resumes.push(self.now);
+                    self.pending_stop_resumes += 1;
                     self.button_resumes_undoable += 1;
                 }
                 // The decisions recorded by their `Resumed` events were taken back unsent.
@@ -520,6 +540,7 @@ impl ChargerHarness {
                     self.resumes.truncate(self.resumes.len().saturating_sub(n));
                     self.stop_resumes
                         .truncate(self.stop_resumes.len().saturating_sub(n));
+                    self.pending_stop_resumes = self.pending_stop_resumes.saturating_sub(n);
                 }
                 EventKind::Button {
                     action: ButtonAction::Paused,
@@ -527,12 +548,20 @@ impl ChargerHarness {
                 } => {
                     self.pauses.push(self.now);
                     self.button_resumes_undoable = 0;
+                    self.drop_pending_stop_resumes();
                 }
                 _ => {}
             }
             self.events.push(e);
         }
         self.forget_undoable_after_an_active_read();
+    }
+
+    /// A decision dropped before its `$FE` no longer ends an external stop.
+    fn drop_pending_stop_resumes(&mut self) {
+        let n = core::mem::take(&mut self.pending_stop_resumes);
+        self.stop_resumes
+            .truncate(self.stop_resumes.len().saturating_sub(n));
     }
 
     /// Nova read an active state (its link's latest reading, not a latch): a press resumes

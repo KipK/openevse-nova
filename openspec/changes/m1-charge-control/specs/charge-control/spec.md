@@ -182,7 +182,7 @@ Nova SHALL end a pause (by `$FE`, or by releasing the boot lock while a pause is
 - **THEN** `$SB` is not sent before the dwell has passed
 
 ### Requirement: Off then Normal is a resume
-A mode change from Off to Normal accepted with every other gate open, on a controller not reported disabled, SHALL count as a resume decision that also ends an external stop (owner decision 2026-12-13); with a gate closed it SHALL end only a user pause. A mode change to Normal that does not leave Off SHALL end no pause. Nova SHALL NOT change the persisted mode by itself.
+A mode change from Off to Normal accepted with every other gate open, on a controller not reported disabled, SHALL count as a resume decision that also ends an external stop (owner decision 2026-12-13); with a gate closed it SHALL end only a user pause. A mode change to Normal that does not leave Off SHALL end no pause. Nova SHALL NOT change the persisted mode by itself. A resume decision cancelled before its `$FE` is sent SHALL leave the external stop it ended latched.
 
 #### Scenario: Normal after Off resumes an external stop
 - **WHEN** the status is "paused externally" because Nova started with the controller asleep, and the user sets mode Off then mode Normal more than 60000 ms after the off time started, with every gate open
@@ -195,6 +195,14 @@ A mode change from Off to Normal accepted with every other gate open, on a contr
 #### Scenario: Normal after Off with a closed gate keeps an external stop
 - **WHEN** the status is "paused externally", mode Off is set, and mode Normal is set while the state reading is stale
 - **THEN** no `$FE` is sent, and none and no `$SB` once the reading is fresh again, nor after a controller reboot into its boot lock
+
+#### Scenario: Normal after Off on a disabled controller resumes nothing
+- **WHEN** the status is "paused externally", mode Off is set, the controller reports state 0xFF, and mode Normal is set
+- **THEN** no `$FE` and no `$SB` are sent, and the stop still holds the boot lock after a controller reboot
+
+#### Scenario: Deferred resume cancelled by a gate keeps the external stop
+- **WHEN** the status is "paused externally", mode Off then mode Normal are set inside the minimum off time, and a gate closes before the deferred `$FE` is sent, then reopens
+- **THEN** the status stays "paused externally", no `$FE` and no `$SB` are sent, also after a controller reboot into its boot lock, and a later Off then Normal sends exactly one `$FE`
 
 ### Requirement: Pause ownership survives a link cut
 A link cut alone SHALL NOT change who paused the controller. Each resume decision SHALL send at most one `$FE` that gets a final answer; a controller still sleeping after it is then a stop only a new resume decision ends (a resume command, a short press, or a mode change from Off to Normal).
@@ -324,7 +332,7 @@ An `$AT FE` received while the link is down SHALL latch an external stop and a p
 
 #### Scenario: Sleep reported while the link is down
 - **WHEN** the controller was stopped locally, a resume is accepted while the line is cut, the link goes down, the controller reboots unseen into its boot lock, a press sleeps it and its `$AT FE` reaches Nova while the link is down, then the controller reboots unseen again into 0x00
-- **THEN** an external stop is latched and the resume has no effect: after the resync no `$SB` and no `$FE` are sent until a new resume command; without that `$AT FE`, the resume stands and `$SB` is sent
+- **THEN** an external stop is latched and the resume has no effect: after the resync no `$SB` and no `$FE` are sent until a new resume decision; without that `$AT FE`, the resume stands and `$SB` is sent
 
 #### Scenario: Own pause reported while the link is down
 - **WHEN** Nova's `$FS` for mode Off is lost on a cut line and the link goes down, then the controller's `$AT FE` arrives while the link is still down

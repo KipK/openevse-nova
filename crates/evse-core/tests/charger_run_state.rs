@@ -763,6 +763,7 @@ fn scenario_cancelled_resume_leaves_an_external_stop() {
     h.jump(seen + 14_900 - h.now);
     h.ch.command(h.now, Command::SetPermanentLimit { limit_ma: 10_000 })
         .unwrap();
+    let from = h.sent.len();
     h.ch.command(h.now, Command::Resume).unwrap();
     h.resumes.push(h.now);
     let chunks = h.send_one().expect("SC");
@@ -775,6 +776,10 @@ fn scenario_cancelled_resume_leaves_an_external_stop() {
     assert_eq!(h.ctl.state, 0xFE);
     assert_eq!(h.status(), EXTERNAL);
     assert_eq!(h.ch.state(h.now).resume_at_ms, None);
+    // The latch itself stays, not only the status (safety review of the Off → Normal
+    // change): a reboot into the boot lock is not released.
+    h.ctl.at_events = true;
+    reboot_into_the_boot_lock_stays_held(&mut h, from);
 }
 
 /// Review S2: Nova's own pause resumed after the dwell, the controller answers `$OK` to
@@ -1511,4 +1516,42 @@ fn scenario_normal_after_off_on_a_disabled_controller_resumes_nothing() {
     h.command(Command::SetMode(Mode::Normal)).unwrap();
     h.advance(10_000);
     reboot_into_the_boot_lock_stays_held(&mut h, from);
+}
+
+/// Off → Normal inside the minimum off time, its resume deferred: the line goes silent and
+/// a gate closes before the `$FE`. Safety review of the Off → Normal change (2026-12-13):
+/// the cancelled decision must leave the external stop latched.
+fn deferred_resume_cancelled_by_a_gate() -> (ChargerHarness, usize) {
+    let mut h = nova_starts_over_a_sleeping_controller(Mode::Normal);
+    let from = h.sent.len();
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(5000);
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    assert_eq!(h.ch.state(h.now).resume_at_ms, Some(MIN_OFF_MS));
+    h.ctl.mute = true;
+    h.advance_until(MIN_OFF_MS, |h| !h.ch.state(h.now).closed.is_empty());
+    assert!(h.now < MIN_OFF_MS, "the gate closes during the deferral");
+    h.ctl.mute = false;
+    h.advance_until(30_000, |h| h.ch.state(h.now).closed.is_empty());
+    h.advance(2 * MIN_OFF_MS);
+    assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
+    assert_eq!(h.status(), EXTERNAL);
+    (h, from)
+}
+
+#[test]
+fn scenario_deferred_resume_cancelled_by_a_gate_keeps_the_external_stop() {
+    let (mut h, from) = deferred_resume_cancelled_by_a_gate();
+    reboot_into_the_boot_lock_stays_held(&mut h, from);
+}
+
+#[test]
+fn scenario_deferred_resume_cancelled_by_a_gate_then_off_normal_resumes() {
+    let (mut h, from) = deferred_resume_cancelled_by_a_gate();
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(3000);
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    h.advance(10_000);
+    assert_eq!(h.count(from, "FE"), 1);
+    assert_eq!(h.status(), ChargeStatus::Charging);
 }

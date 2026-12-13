@@ -32,8 +32,8 @@ mod link_support;
 
 use std::cell::RefCell;
 
-use charger_support::{config, normal, ChargerHarness, CLOCK_END_MS};
-use evse_core::charger::{Command, Mode, UserSettings, MIN_LIMIT_MA, PLAUSIBLE_UNIX_S};
+use charger_support::{by_nova, config, normal, ChargerHarness, CLOCK_END_MS};
+use evse_core::charger::{Command, Mode, PauseCause, UserSettings, MIN_LIMIT_MA, PLAUSIBLE_UNIX_S};
 use evse_core::constraints::ControllerTarget;
 use link_support::{Cause, FakeController};
 use proptest::prelude::*;
@@ -645,16 +645,15 @@ fn regression_reboot_after_boot_lock_release_from_pressed_0x00_starts_the_window
 /// may resume it once the minimum off time has run. The oracle ordered run frames against
 /// transitions by ms only, so a `$FS` sent in the press's ms did not count as before it.
 /// Since Off → Normal also ends an external stop (owner decision 2026-12-13, Q1 reversed),
-/// the final `$FE` no longer tells the two attributions apart: this case now guards the
-/// oracle's frame ordering and the single `$FE`; the attribution itself is pinned by
-/// `run_state` unit tests and `charger_run_state` scenarios.
+/// the final `$FE` no longer tells the two attributions apart, so the status is asserted
+/// on a replay of the same operations stopped before Off.
 #[test]
 fn regression_press_right_after_a_lost_user_pause_is_attributed_to_nova() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
     ctl.btn_menu = false;
-    let ops = vec![
+    let before_off = vec![
         Op::LostPauseThenLocalSleep {
             cut_ms: 500,
             read_ms: 4500,
@@ -665,11 +664,26 @@ fn regression_press_right_after_a_lost_user_pause_is_attributed_to_nova() {
         Op::Mute(false),
         Op::Press { long_press: false },
         Op::Advance(6853),
+    ];
+    // The attribution itself, before Off → Normal (which would end either kind of stop).
+    let mut h = ChargerHarness::new(config(), normal(32_000), ctl.clone());
+    h.start();
+    for op in before_off.clone() {
+        apply(&mut h, op);
+    }
+    assert_eq!(h.ctl.state, 0xFE);
+    assert_eq!(
+        h.status(),
+        by_nova(PauseCause::UserPause),
+        "the sleep is attributed to Nova's lost user-pause `$FS`"
+    );
+    let mut ops = before_off;
+    ops.extend([
         Op::Cmd(Command::SetMode(Mode::Off)),
         Op::Advance(18_305),
         Op::Cmd(Command::SetMode(Mode::Normal)),
         Op::Advance(4842),
-    ];
+    ]);
     let counts = RefCell::new(Counts::default());
     run_case(ctl, false, 0, ops, &counts).unwrap();
     // The sleep is Nova's (ground truth): Off → Normal ends it with exactly one `$FE`,
@@ -683,4 +697,36 @@ fn regression_press_right_after_a_lost_user_pause_is_attributed_to_nova() {
         c.fe_after_external, 0,
         "the $FE must not end an external stop"
     );
+}
+
+/// Safety review of the Off → Normal change (2026-12-13), run through the invariant
+/// oracle: an external stop, Off → Normal deferred by the minimum off time, a gate closing
+/// before the `$FE` (silent line), the gate reopening, then a reboot into the boot lock.
+/// The cancelled decision must leave the stop latched: no `$SB`, no `$FE`.
+#[test]
+fn regression_deferred_resume_cancelled_by_a_gate_keeps_the_external_stop() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    let ops = vec![
+        Op::Advance(70_000),
+        Op::LocalSleep(Cause::Own),
+        Op::Advance(5000),
+        Op::Cmd(Command::SetMode(Mode::Off)),
+        Op::Advance(5000),
+        Op::Cmd(Command::SetMode(Mode::Normal)),
+        Op::Mute(true),
+        Op::Advance(25_000),
+        Op::Mute(false),
+        Op::Advance(120_000),
+        Op::Reboot {
+            asleep: false,
+            notice: true,
+            boot_lock: true,
+        },
+        Op::Advance(70_000),
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_case(ctl, false, 0, ops, &counts).unwrap();
+    let c = counts.into_inner();
+    assert_eq!((c.fe, c.sb), (0, 0), "nothing ends the stop");
 }

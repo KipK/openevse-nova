@@ -101,6 +101,13 @@ pub(crate) struct RunLatches {
     /// from B or C. A reading before the reply (a late `$AT` of an earlier command) may
     /// predate the wake and does not count.
     wake_unconfirmed: bool,
+    /// The pending resume decision ended an external stop and its `$FE` has not been taken
+    /// yet: a decision dropped before that (closing gate, Off, a pause) latches the stop
+    /// again, so a cancelled resume cannot leave a sleeping controller with nothing holding
+    /// it, whose boot lock a later reboot would see released (safety review of the
+    /// Off → Normal change, 2026-12-13). Kept across `$SB`: a released lock is not a wake
+    /// of a sleeping controller.
+    resume_ends_stop: bool,
 }
 
 impl RunLatches {
@@ -118,6 +125,7 @@ impl RunLatches {
             wake_answered: false,
             wake_unconfirmed: false,
             after_cut: false,
+            resume_ends_stop: false,
         }
     }
 
@@ -215,6 +223,7 @@ impl RunLatches {
         }
         if is_active(state) {
             self.external_stop = false;
+            self.resume_ends_stop = false;
             self.cancel_resume();
             let pause_pending =
                 rc.is_some_and(|rc| rc.op == RunOp::Sleep && rc.outcome == RunOutcome::Pending);
@@ -271,9 +280,15 @@ impl RunLatches {
     /// press waking a boot-locked controller): the wake may have closed the relay since, so
     /// the boot marker must not let the notice skip the minimum off time (D5 "Unconfirmed
     /// wake"; proptest seed "SB at 67000 within the minimum off time from 66000").
-    pub(crate) fn wake_sent(&mut self) {
+    /// `enable`: the frame is Nova's `$FE`. The decision is then in flight, and its
+    /// outcome rules apply (one `$FE` per decision, D4): a controller still asleep after
+    /// its answer is an external stop again.
+    pub(crate) fn wake_sent(&mut self, enable: bool) {
         self.wake_unconfirmed = true;
         self.boot_marker = false;
+        if enable {
+            self.resume_ends_stop = false;
+        }
     }
 
     fn start_off_window(&mut self, now_ms: u64) {
@@ -316,10 +331,18 @@ impl RunLatches {
     }
 
     /// A closing gate, Off, a new external stop or an observed active state cancels a
-    /// pending resume decision; a user pause stays.
+    /// pending resume decision; a user pause stays. An external stop the decision ended
+    /// before its `$FE` was taken is latched again.
     pub(crate) fn cancel_resume(&mut self) {
         if self.intent == UserIntent::Resume {
             self.intent = UserIntent::None;
+            self.restore_stop();
+        }
+    }
+
+    fn restore_stop(&mut self) {
+        if core::mem::take(&mut self.resume_ends_stop) {
+            self.external_stop = true;
         }
     }
 
@@ -348,8 +371,9 @@ impl RunLatches {
     }
 
     /// Accept an explicit resume (command, short press, Off → Normal with every gate
-    /// open): it ends an external stop too.
+    /// open): it ends an external stop too, for good once its `$FE` is taken.
     pub(crate) fn resume(&mut self) {
+        self.resume_ends_stop |= self.external_stop;
         self.external_stop = false;
         self.intent = UserIntent::Resume;
     }
@@ -368,11 +392,17 @@ impl RunLatches {
     /// holds: an external stop latched since stays, and it is called only while no user
     /// pause is held (`intent` is `Resume` or `None`).
     pub(crate) fn undo_resume(&mut self, before: BeforeResume) {
+        self.restore_stop();
         self.external_stop |= before.external_stop;
         self.intent = before.intent;
     }
 
+    /// A pause replacing a resume decision whose `$FE` was not taken leaves the external
+    /// stop it ended latched (see `resume_ends_stop`).
     pub(crate) fn pause(&mut self) {
+        if self.intent == UserIntent::Resume {
+            self.restore_stop();
+        }
         self.intent = UserIntent::Pause;
     }
 
@@ -480,7 +510,7 @@ mod tests {
         // `$FE` taken, its `$AT 03` not read yet: the relay may have closed.
         let mut r = charging();
         r.on_state(1000, STATE_SLEEPING, fs(RunOutcome::Accepted, false), true);
-        r.wake_sent();
+        r.wake_sent(true);
         r.controller_rebooted(70_010);
         assert_eq!(r.min_off_end_ms(), 130_010);
         // From A or sleeping: the relay was open already.
@@ -499,7 +529,7 @@ mod tests {
         let locked = || {
             let mut r = RunLatches::new(0);
             r.on_state(1000, STATE_BOOT, None, true);
-            r.wake_sent();
+            r.wake_sent(false);
             r
         };
         let mut r = locked();
@@ -526,7 +556,7 @@ mod tests {
         let mut r = RunLatches::new(0);
         r.on_state(0, STATE_SLEEPING, None, true);
         r.on_state(65_000, STATE_BOOT, None, true);
-        r.wake_sent();
+        r.wake_sent(false);
         r.controller_rebooted(67_000);
         assert_eq!(r.min_off_end_ms(), 127_000);
         assert_eq!(r.start(67_000, true, true), Start::Hold);
@@ -586,6 +616,44 @@ mod tests {
             assert_eq!(r.external_stop, external, "{rc:?}");
             assert_eq!(r.user_resume(), !external, "{rc:?}");
         }
+    }
+
+    /// Safety review of the Off → Normal change: a resume that ended an external stop and
+    /// is dropped before its `$FE` is taken leaves the stop latched; once the `$FE` is
+    /// taken, or the controller is seen active, it does not.
+    #[test]
+    fn dropped_resume_latches_the_external_stop_again() {
+        let asleep = || {
+            let mut r = RunLatches::new(0);
+            r.on_state(10, STATE_SLEEPING, None, true);
+            assert!(r.external_stop);
+            r.resume();
+            assert!(!r.external_stop && r.user_resume());
+            r
+        };
+        let mut r = asleep();
+        r.cancel_resume();
+        assert!(r.external_stop, "closing gate or Off");
+        let mut r = asleep();
+        r.pause();
+        assert!(r.external_stop && r.user_pause(), "pause");
+        let mut r = asleep();
+        r.wake_sent(false);
+        r.cancel_resume();
+        assert!(r.external_stop, "`$SB` alone wakes no sleeping controller");
+        let mut r = asleep();
+        r.wake_sent(true);
+        r.cancel_resume();
+        assert!(!r.external_stop, "`$FE` taken: its outcome decides");
+        let mut r = asleep();
+        r.on_state(20, 0x03, None, true);
+        r.cancel_resume();
+        assert!(!r.external_stop, "seen active");
+        // Nothing to restore when no stop was ended.
+        let mut r = RunLatches::new(0);
+        r.resume();
+        r.cancel_resume();
+        assert!(!r.external_stop);
     }
 
     #[test]

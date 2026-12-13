@@ -326,7 +326,7 @@ impl Charger {
         } else {
             if is_wake_frame(&frame) {
                 self.button_resume_undo = None;
-                self.run.wake_sent();
+                self.run.wake_sent(is_enable_frame(&frame));
             }
             self.observe();
             self.emit_changes();
@@ -935,6 +935,10 @@ fn is_sleep_frame(frame: &Frame) -> bool {
 }
 
 /// `$FE` or `$SB`: either may close the relay before Nova reads the new state.
+fn is_enable_frame(frame: &Frame) -> bool {
+    matches!(frame.as_bytes(), [b'$', b'F', b'E', b' ' | b'^', ..])
+}
+
 fn is_wake_frame(frame: &Frame) -> bool {
     matches!(
         frame.as_bytes(),
