@@ -1,9 +1,8 @@
 //! `OtaLayout` slot sizes, `boot_state` and `ota_plan` (change `m1-ota`, task 2.2, design D6, D7).
 
 use nvs_map::{
-    active_entry, boot_state, parse_entry, switch_entry, switch_ops, ImageState, Op, OpKind,
-    OtaBoot, OtaEntry, OtaLayout, OtaLayoutError, OtaPlan, OtaScan, PlanError, OTA_CHUNK,
-    OTA_ENTRY_LEN,
+    active_entry, boot_state, parse_entry, seq_crc, switch_entry, switch_ops, Op, OpKind, OtaBoot,
+    OtaLayout, OtaLayoutError, OtaPlan, OtaScan, PlanError, OTA_CHUNK, OTA_ENTRY_LEN,
 };
 use proptest::prelude::*;
 
@@ -62,7 +61,7 @@ fn blank_otadata_is_told_from_a_corrupt_one() {
     let mut torn = blank;
     torn[0] = 3;
     assert_eq!(boot_state(&[torn, blank]), OtaBoot::Unusable);
-    let w = switch_entry([None, None], 2, 0).unwrap();
+    let w = switch_entry(&[[0xFF; OTA_ENTRY_LEN]; 2], 2, 0).unwrap();
     let mut raws = [blank, blank];
     raws[w.sector] = w.bytes;
     assert!(matches!(boot_state(&raws), OtaBoot::Active(0, e) if e.seq == 1));
@@ -112,7 +111,7 @@ fn scenario_flash_outside_the_image_range() {
     flash_sim(&image, &plan, &mut flash, plan.len());
 
     // The switch: one more erase, in the sector not holding the active entry.
-    let entry = switch_entry([None, None], 2, 1).unwrap();
+    let entry = switch_entry(&[[0xFF; OTA_ENTRY_LEN]; 2], 2, 1).unwrap();
     let ops = switch_ops(&layout, entry.sector, 32);
     assert_eq!(ops.iter().filter(|o| o.kind == OpKind::Erase).count(), 1);
     let o = ops[0];
@@ -148,7 +147,7 @@ fn scenario_power_cut_during_the_slot_write() {
     let image = vec![0x11u8; (3 * SECTOR + 100) as usize];
     let entry_at = |l: &OtaLayout, s: usize| l.entry_offset(s) as usize;
     let mut base = vec![0xFFu8; 0x60000];
-    let a = switch_entry([None, None], 2, 0).unwrap();
+    let a = switch_entry(&[[0xFF; OTA_ENTRY_LEN]; 2], 2, 0).unwrap();
     base[entry_at(&layout, a.sector)..][..32].copy_from_slice(&a.bytes);
     let raws =
         |f: &[u8]| [0, 1].map(|s| <[u8; 32]>::try_from(&f[entry_at(&layout, s)..][..32]).unwrap());
@@ -239,11 +238,13 @@ proptest! {
         prop_assert_eq!(range.start, slots[tgt].0);
         prop_assert!(range.end - range.start >= n && range.end - range.start < n + SECTOR);
 
-        let mut entries = [None, None];
+        let mut entries = [[0xFF; OTA_ENTRY_LEN]; 2];
         if let Some((seq, sector)) = active {
-            entries[sector] = Some(OtaEntry { seq, state: ImageState::Valid });
+            entries[sector][..4].copy_from_slice(&seq.to_le_bytes());
+            entries[sector][24..28].copy_from_slice(&2u32.to_le_bytes());
+            entries[sector][28..].copy_from_slice(&seq_crc(seq).to_le_bytes());
         }
-        let sw = switch_entry(entries, slots.len(), tgt).unwrap();
+        let sw = switch_entry(&entries, slots.len(), tgt).unwrap();
         let inactive = layout.entry_offset(sw.sector)..layout.entry_offset(sw.sector) + SECTOR;
         // The bootloader, the table, `nvs`, and the `otadata` sector that may hold the entry.
         let held = layout.entry_offset(1 - sw.sector);

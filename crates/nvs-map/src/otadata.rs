@@ -92,6 +92,13 @@ fn word(raw: &[u8; OTA_ENTRY_LEN], at: usize) -> u32 {
     u32::from_le_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]])
 }
 
+/// The sequence of an entry whose CRC holds, whatever its state (an `Invalid` or `Aborted` entry
+/// included, which the bootloader skips); `None` when blank or torn.
+fn crc_good_seq(raw: &[u8; OTA_ENTRY_LEN]) -> Option<u32> {
+    let seq = word(raw, 0);
+    (seq != SEQ_BLANK && word(raw, 28) == seq_crc(seq)).then_some(seq)
+}
+
 /// A bootloader-valid entry. ESP-IDF v4.4 (`bootloader_common_ota_select_invalid`, then the CRC
 /// check of `select_valid`) rejects a sequence of `0xFFFFFFFF`, a state `Invalid` (3) or
 /// `Aborted` (4), and a CRC that does not match the sequence; `get_active_otadata` picks among
@@ -316,11 +323,7 @@ impl OtaLayout {
     pub fn standing(&self, raw: &[[u8; OTA_ENTRY_LEN]; 2], running: usize) -> Standing {
         // The newest entry whose CRC holds, whatever its state: an entry the image invalidated
         // itself is still its own, though the bootloader ignores it.
-        let crc_ok = |sector: usize| {
-            let seq = word(&raw[sector], 0);
-            (seq != SEQ_BLANK && word(&raw[sector], 28) == seq_crc(seq)).then_some(seq)
-        };
-        let top = match (crc_ok(0), crc_ok(1)) {
+        let top = match (crc_good_seq(&raw[0]), crc_good_seq(&raw[1])) {
             (Some(a), Some(b)) if b > a => Some((1, b)),
             (Some(a), _) => Some((0, a)),
             (None, Some(b)) => Some((1, b)),
@@ -398,6 +401,19 @@ pub struct EntryRewrite {
     pub bytes: [u8; OTA_ENTRY_LEN],
 }
 
+/// The state a switch leaves, or that a cut inside the invalidating write left: `Undefined`, or
+/// an unknown value whose bits include those of `Invalid` (a torn `0xFFFFFFFF` -> `3`; no ESP-IDF
+/// state is such a value). The bootloader boots both, and `3` can be written over both by
+/// clearing bits only, so both still await the invalidation and the mark (safety review 2.8,
+/// item 4: treating the torn value as confirmed would have disabled the rollback).
+fn unmarked(state: ImageState) -> bool {
+    match state {
+        ImageState::Undefined => true,
+        ImageState::Unknown(raw) => raw & STATE_INVALID == STATE_INVALID,
+        _ => false,
+    }
+}
+
 /// What the running image does about `otadata` (design D7 "self-mark"), from [`OtaLayout::standing`].
 ///
 /// Why the writes are in place: the state word goes `0xFFFFFFFF` -> `3` (invalid) -> `2` (valid),
@@ -431,17 +447,16 @@ impl Standing {
         }
     }
 
-    /// Early at boot: the entry is `Undefined`, the unconfirmed state a switch leaves, and a
-    /// previous image would boot if it were invalid. Write `Invalid` over it, so a crash or a power
-    /// cut before the healthy mark boots the previous image. `fallback_bootable` is asked about the
+    /// Early at boot: the entry is `Undefined`, the unconfirmed state a switch leaves (or a torn
+    /// invalidation of it, see [`unmarked`]), and a previous image would boot if it were invalid.
+    /// Write `Invalid` over it, so a crash or a power cut before the healthy mark boots the
+    /// previous image. `fallback_bootable` is asked about the
     /// slot that would boot (the firmware checks its image header); a `false` answer means no write.
     /// `New` and `PendingVerify` (a rollback-capable bootloader's own states) cannot be changed in
     /// place: they are left to that bootloader.
     pub fn invalidate(&self, fallback_bootable: impl FnOnce(usize) -> bool) -> Option<StateWrite> {
         let own = self.own.as_ref()?;
-        let slot = own
-            .fallback
-            .filter(|_| own.state == ImageState::Undefined)?;
+        let slot = own.fallback.filter(|_| unmarked(own.state))?;
         fallback_bootable(slot).then(|| self.write(own, STATE_INVALID))
     }
 
@@ -472,13 +487,14 @@ impl Standing {
     }
 
     /// At the healthy mark: `Valid` over `Invalid` (the entry invalidated at boot; one bit moves)
-    /// or over an `Undefined` one that has a fallback (the invalidation was refused or failed). An
-    /// `Undefined` entry with no fallback cannot be rolled back and is left as it is.
+    /// or over an `Undefined` (or torn, [`unmarked`]) one that has a fallback (the invalidation
+    /// was refused or failed). Such an entry with no fallback cannot be rolled back and is left as
+    /// it is.
     pub fn validate(&self) -> Option<StateWrite> {
         let own = self.own.as_ref()?;
         match own.state {
             ImageState::Invalid => true,
-            ImageState::Undefined => own.fallback.is_some(),
+            state if unmarked(state) => own.fallback.is_some(),
             _ => false,
         }
         .then(|| self.write(own, STATE_VALID))
@@ -491,14 +507,14 @@ impl Standing {
     }
 
     /// The running image is confirmed, or cannot be rolled back: `Valid`, an unknown state value
-    /// (as the bootloader boots it), no live entry at all, or an `Undefined` entry with no previous
-    /// image to fall back to. `Undefined` with a fallback, `Invalid` (self), `New`, `PendingVerify`
-    /// and an entry for another slot are not.
+    /// that is not a torn invalidation (as the bootloader boots it), no live entry at all, or an
+    /// `Undefined` (or torn, [`unmarked`]) entry with no previous image to fall back to. Those with
+    /// a fallback, `Invalid` (self), `New`, `PendingVerify` and an entry for another slot are not.
     pub fn confirmed(&self) -> bool {
         match &self.own {
             Some(own) => match own.state {
+                state if unmarked(state) => own.fallback.is_none(),
                 ImageState::Valid | ImageState::Unknown(_) => true,
-                ImageState::Undefined => own.fallback.is_none(),
                 _ => false,
             },
             None => self.no_entry,
@@ -516,20 +532,28 @@ pub struct SwitchEntry {
 
 /// The entry that makes `ota_target` boot next (design D7): state `Undefined` (`0xFFFFFFFF`, which
 /// every bootloader boots, with or without rollback support; the image invalidates and then
-/// validates it in place, see [`Standing`]), the smallest sequence
-/// `s` above every valid one with `(s - 1) mod slot_count == target`, written to the sector that
+/// validates it in place, see [`Standing`]), the smallest sequence `s` above every entry whose CRC
+/// holds, whatever its state, with `(s - 1) mod slot_count == target`, written to the sector that
 /// does not hold the active entry (sector 0 when none is valid). `None`, and nothing to write,
 /// when the target is not a slot or no `s` below `0xFFFF_FFFF` (the erased value) exists.
+///
+/// Above the CRC-good entries, not only the valid ones: [`OtaLayout::standing`] finds the running
+/// image's own entry as the newest CRC-good one, so a dead entry left with a higher sequence for
+/// the same slot would otherwise be taken for it (safety review 2.8, item 5).
 pub fn switch_entry(
-    sectors: [Option<OtaEntry>; 2],
+    raw: &[[u8; OTA_ENTRY_LEN]; 2],
     slot_count: usize,
     target: usize,
 ) -> Option<SwitchEntry> {
     let n = u64::try_from(slot_count).ok().filter(|&n| n > 0)?;
     let target = u64::try_from(target).ok().filter(|&t| t < n)?;
-    let active = active_entry(sectors);
-    let above = active.map_or(0, |(_, e)| u64::from(e.seq));
-    // The highest valid sequence is the active one: `active_entry` picks the higher.
+    let active = active_entry(raw.each_ref().map(parse_entry));
+    let above = raw
+        .iter()
+        .filter_map(crc_good_seq)
+        .map(u64::from)
+        .max()
+        .unwrap_or(0);
     let mut seq = above + 1;
     seq += (target + n - (seq - 1) % n) % n;
     let seq = u32::try_from(seq).ok().filter(|&s| s != SEQ_BLANK)?;

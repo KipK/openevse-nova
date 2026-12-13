@@ -230,11 +230,12 @@ fn scenario_previous_image_reports_the_failed_update() {
     let raw: Raw = [raw_of(1, VALID), raw_of(2, VALID)];
     assert!(!l.standing(&raw, 1).last_update_failed);
     assert!(!l.standing(&raw, 1).invalidate(|_| true).is_some());
-    // The next switch overwrites the dead entry's sector (it is not the active one).
+    // The next switch overwrites the dead entry's sector (it is not the active one), with a
+    // sequence above the dead one's too.
     let raw: Raw = [raw_of(1, VALID), raw_of(2, INVALID)];
-    let w = switch_entry(raw.each_ref().map(parse_entry), 2, 1).unwrap();
+    let w = switch_entry(&raw, 2, 1).unwrap();
     assert_eq!(w.sector, 1);
-    assert_eq!(parse_entry(&w.bytes).unwrap().seq, 2);
+    assert_eq!(parse_entry(&w.bytes).unwrap().seq, 4);
 }
 
 #[test]
@@ -270,10 +271,11 @@ fn entries_for_another_slot_are_not_the_running_images_own() {
 
 #[test]
 fn scenario_normal_boot_writes_nothing_to_otadata() {
-    // The entry of the running slot is already Valid (or an unknown value the bootloader boots):
-    // neither the boot path nor the mark has anything to write.
+    // The entry of the running slot is already Valid (or an unknown value the bootloader boots
+    // that no cut of an invalidation leaves: bit 0 or 1 clear): neither the boot path nor the
+    // mark has anything to write.
     let l = two_slots();
-    for state in [VALID, 7, 0x1234_5678] {
+    for state in [VALID, 6, 0x1234_5678] {
         for (raw, running) in [
             ([raw_of(1, state), BLANK], 0),
             ([raw_of(1, VALID), raw_of(2, state)], 1),
@@ -382,6 +384,15 @@ fn arb_entry() -> impl Strategy<Value = [u8; OTA_ENTRY_LEN]> {
     ]
 }
 
+/// `Undefined`, or what a cut inside its invalidation leaves (a superset of the bits of 3).
+fn unmarked(state: ImageState) -> bool {
+    match state {
+        ImageState::Undefined => true,
+        ImageState::Unknown(v) => v & INVALID == INVALID,
+        _ => false,
+    }
+}
+
 /// Intermediate values of a word program from `current` to `target` (only clears bits): every
 /// superset of `target`'s bits inside `current`'s.
 fn torn_word(current: u32, target: u32, extra: u32) -> u32 {
@@ -405,13 +416,14 @@ proptest! {
         let standing = l.standing(&raw, running);
         let Some(write) = standing.invalidate(|_| true) else { return Ok(()); };
         let own = standing.own.expect("an invalidation is for the entry of the running slot");
-        prop_assert_eq!(own.state, ImageState::Undefined);
+        // `Undefined`, or a torn invalidation of it (a superset of the bits of 3).
+        prop_assert!(unmarked(own.state), "{:?}", own.state);
         prop_assert_eq!(write.word, INVALID.to_le_bytes());
         prop_assert_eq!(write.sector, own.sector);
         // Before: the bootloader boots us.
         prop_assert_eq!(l.boot_slot(&raw), Some(running));
         let current = u32::from_le_bytes(raw[write.sector][24..28].try_into().unwrap());
-        prop_assert_eq!(current, UNDEFINED);
+        prop_assert_eq!(current & INVALID, INVALID);
         // After the full write: a slot that is not ours, nameable.
         let mut done = raw;
         program(&l, &mut done, write);
@@ -448,7 +460,7 @@ proptest! {
         let Some(write) = standing.validate() else { return Ok(()); };
         let own = standing.own.expect("own entry");
         prop_assert_eq!(write.word, VALID.to_le_bytes());
-        prop_assert!(matches!(own.state, ImageState::Invalid | ImageState::Undefined));
+        prop_assert!(own.state == ImageState::Invalid || unmarked(own.state));
         let current = u32::from_le_bytes(raw[write.sector][24..28].try_into().unwrap());
         let mut done = raw;
         program(&l, &mut done, write);
@@ -510,7 +522,7 @@ proptest! {
             raw[active_sector] = raw_of(seq, prev_state);
         }
         let target = target_ix.index(n);
-        let Some(switch) = switch_entry(raw.each_ref().map(parse_entry), n, target) else { return Ok(()); };
+        let Some(switch) = switch_entry(&raw, n, target) else { return Ok(()); };
         raw[switch.sector] = switch.bytes;
         let previous_slot = l.boot_slot(&[raw[1 - switch.sector], BLANK]);
         prop_assert_eq!(l.boot_slot(&raw), Some(target));
@@ -547,8 +559,8 @@ proptest! {
         let state = standing.own.map(|o| o.state);
         let pending = matches!(
             state,
-            Some(ImageState::Undefined | ImageState::Invalid | ImageState::New | ImageState::PendingVerify)
-        );
+            Some(ImageState::Invalid | ImageState::New | ImageState::PendingVerify)
+        ) || state.is_some_and(unmarked);
         prop_assert!(!writes || pending, "{state:?}");
         // Never a word write and an erase for the same entry.
         prop_assert!(
@@ -585,5 +597,44 @@ proptest! {
         let mut done = raw;
         done[rewrite.sector] = rewrite.bytes;
         prop_assert_eq!(l.boot_slot(&done), previous);
+    }
+
+    /// Safety review 2.8, item 4: every value a cut inside the invalidation (`0xFFFFFFFF` -> `3`)
+    /// can leave is handled as the `Undefined` entry it was. The bootloader still boots the new
+    /// image, which is not confirmed (an update is refused, record formats wait), writes `3` over
+    /// the torn word again (bits cleared only), and marks `2` at 30 s; with no fallback nothing is
+    /// written and the image counts as confirmed, as for `Undefined`.
+    #[test]
+    fn a_torn_invalidation_is_invalidated_again(
+        extra in any::<u32>(), new in 3..100_000u32, fallback in any::<bool>(),
+    ) {
+        let l = two_slots();
+        let torn = torn_word(UNDEFINED, INVALID, extra);
+        prop_assume!(torn != INVALID);
+        let running = ((new - 1) % 2) as usize;
+        // The other sector selects the other slot (a fallback), or the same one (none).
+        let other = raw_of(if fallback { new - 1 } else { new - 2 }, VALID);
+        let mut raw: Raw = [other, raw_of(new, torn)];
+        prop_assert_eq!(l.boot_slot(&[other, BLANK]) != Some(running), fallback);
+        prop_assert_eq!(l.boot_slot(&raw), Some(running), "{:#x} boots like Undefined", torn);
+        let standing = l.standing(&raw, running);
+        prop_assert_eq!(standing.confirmed(), !fallback);
+        prop_assert!(standing.needs_rewrite().is_none());
+        match standing.invalidate(|_| true) {
+            Some(write) => {
+                prop_assert!(fallback);
+                prop_assert_eq!(write.sector, 1);
+                program(&l, &mut raw, write);
+                prop_assert_eq!(l.boot_slot(&raw), Some(1 - running));
+                let marked = l.standing(&raw, running).validate().expect("mark");
+                program(&l, &mut raw, marked);
+                prop_assert_eq!(l.boot_slot(&raw), Some(running));
+                prop_assert!(l.standing(&raw, running).confirmed());
+            }
+            None => {
+                prop_assert!(!fallback);
+                prop_assert_eq!(standing.validate(), None);
+            }
+        }
     }
 }
