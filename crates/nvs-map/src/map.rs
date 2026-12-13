@@ -128,11 +128,15 @@
 //! returns a cached item without comparing its key, so a store that erased (a collection, or the
 //! crate's repair inside the store) is followed by the check again, `Ok` or not: every other
 //! record must keep its newest item (data CRC and length) or be a suspect. If one does not (lost,
-//! or an older version copied forward), its newest item is neutralized like a damaged one, and
-//! the map latches with [`RecordMap::storage_fault`] set; the store is reported stored if it
-//! reads back (or its read-back keeps failing), `Corrupted` otherwise. The latch keeps the
-//! settings in RAM; the next boot reads the record as missing or unreadable, never older (both
-//! fail safe, m1-config "Unreadable or missing records fail safe"). A check that proves
+//! or an older version copied forward), the map latches with [`RecordMap::storage_fault`] set,
+//! and a changed user or installer record (`NEUTRALIZED_ON_REGRESSION`, owner decision
+//! 2026-12-13) has its newest item neutralized like a damaged one; the store is reported stored
+//! if it reads back (or its read-back keeps failing), `Corrupted` otherwise. The latch keeps the
+//! settings in RAM; the next boot reads a lost record as missing and a neutralized one as
+//! unreadable (both fail safe, m1-config "Unreadable or missing records fail safe"). A regressed
+//! system, credentials or provisioning record keeps its older value, as does a user or installer
+//! record whose neutralization was refused or cut before it programmed (design D17 residual).
+//! A check that proves
 //! corruption is `Corrupted`; one whose reads keep failing latches with the fault and leaves the
 //! store's own outcome.
 
