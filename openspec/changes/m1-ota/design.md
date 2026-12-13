@@ -133,12 +133,20 @@ As published, no crate can be driven through Nova's flash owner. A is the smalle
    - the segment count is 1 to 16;
    - `chip_id` equals the running chip (ESP32 = 0, ESP32-S3 = 9);
    - `min_chip_rev_full` ≤ the running revision;
-   - `max_chip_rev_full` ≥ the running revision, unless it is 0 or 0xFFFF ("unset", as the IDF bootloader's `IS_MAX_REV_SET` reads it: unverified, task 1.1 confirms in the IDF source);
+   - `max_chip_rev_full` ≥ the running revision, unless it is 0 or 0xFFFF ("unset": the IDF bootloader's `IS_FIELD_SET(rev_full)` is "neither 0xFFFF nor 0"; confirmed, task 1.1);
    - `hash_appended` is 1, so an image without the SHA-256 is refused `no_hash`.
+
+   **References (task 1.1, ESP-IDF v5.5, Apache-2.0; no GPL code is used).**
+   - ESP-IDF docs, "App Image Format": field order of `esp_image_header_t`, `max_chip_rev_full` in major × 100 + minor, one checksum byte "on a sixteen byte padded boundary", a SHA-256 appended when `hash_appended` is 1.
+   - `bootloader_support/include/esp_app_format.h`: the packed field order gives the offsets used by `app_image` and confirmed on the three images: magic 0, segment count 1, `chip_id` u16 at 12, `min_chip_rev_full` u16 at 15, `max_chip_rev_full` u16 at 17, `hash_appended` at 23, header 24 B. Segment header `load_addr`, `data_len` (8 B). `esp_app_desc_t`: magic 0xABCD5432, `version` at +16, `project_name` at +48, 256 B, at the start of segment 0.
+   - `bootloader_support/src/esp_image_format.c`: `data_len & 3` must be 0; checksum seeded with `ESP_ROM_CHECKSUM_INITIAL` 0xEF, XOR of the segment data (the word fold equals a byte XOR); the SHA-256 covers the header, every segment header and data, and the padding up to and including the checksum byte; the appended digest is not hashed. The app descriptor is always in segment 0.
+   - `bootloader_support/src/bootloader_common_loader.c`: `chip_id` must equal the running one; the revision check fails when the running revision is below `min_chip_rev_full`, or above `max_chip_rev_full` when `IS_FIELD_SET(max)` (neither 0 nor 0xFFFF).
+   - Correction to the first draft: the macro is `IS_FIELD_SET`, not `IS_MAX_REV_SET`.
+   - Test fixture: a synthetic image built by `tests/app_image.rs` (no binary committed). The three real images are parsed by a test that skips when `.local/upstream/v6.0.0/` or `firmware/esp32/dist/nova-test-esp32.bin` is absent (`NOVA_UPSTREAM_DIR`, `NOVA_TEST_IMAGE` override the places).
 
    The SPI mode and flash-size fields are not judged: the bootloader uses its own (fw-std bench note, D14).
 2. **Segments.**
-   - Each 8-byte segment header is followed by its data. Each length must be a multiple of 4, as in all three images and as the IDF loader requires (task 1.1 confirms), and the running length must stay within `Content-Length`.
+   - Each 8-byte segment header is followed by its data. Each length must be a multiple of 4, as in all three images and as the IDF loader requires (`verify_segment_header`: `data_len & 3`; confirmed, task 1.1), and the running length must stay within `Content-Length`.
    - The XOR checksum starts at 0xEF, covers the segment data bytes, and is checked at the last byte of the 16-byte-padded block.
    - The SHA-256 covers every byte up to and including the checksum, and is compared with the 32 trailing bytes.
    - The image end must equal `Content-Length` exactly, or the image is refused `length`: no trailing data. Upstream's signed images append a 512 B trailer, but they are not shipped (§21.7 item 3).

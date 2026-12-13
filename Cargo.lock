@@ -495,6 +495,7 @@ dependencies = [
  "nvs-map",
  "proptest",
  "sequential-storage",
+ "sha2",
 ]
 
 [[package]]

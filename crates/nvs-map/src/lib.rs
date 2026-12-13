@@ -19,13 +19,19 @@
 
 extern crate alloc;
 
+mod app_image;
 mod boot;
 mod cache;
 mod map;
+mod ota_plan;
 mod otadata;
 mod partition;
 mod ram;
 
+pub use app_image::{
+    AppDescriptor, ChipTarget, Parser as ImageParser, Refusal as ImageRefusal,
+    Verified as VerifiedImage, CHIP_ESP32, CHIP_ESP32S3, NOVA_PROJECT,
+};
 pub use boot::{BootContent, BootScan};
 pub use cache::{
     always, CacheAdmit, CacheClock, CLOCK_EVERY as CACHE_CLOCK_EVERY, HOT_LINES as CACHE_HOT_LINES,
@@ -35,9 +41,14 @@ pub use cache::{
 #[cfg(feature = "probe")]
 pub use cache::{CacheProbe, Probe};
 pub use map::{map_code, MapError, OutsideFlash, OutsideFlashError, RecordMap, DATA_BUFFER_LEN};
+pub use ota_plan::{
+    switch_ops, Op, OpKind, OtaPlan, PlanError, CHUNK as OTA_CHUNK,
+    OPS_PER_SECTOR as OTA_OPS_PER_SECTOR,
+};
 pub use otadata::{
-    active_entry, confirmed, parse_entry, seq_crc, ImageState, OtaEntry, OtaLayout, OtaLayoutError,
-    OtaScan, MAX_OTA_SLOTS, OTADATA_SIZE, OTA_ENTRY_LEN,
+    active_entry, boot_state, confirmed, parse_entry, seq_crc, switch_entry, ImageState, OtaBoot,
+    OtaEntry, OtaLayout, OtaLayoutError, OtaScan, SwitchEntry, MAX_OTA_SLOTS, OTADATA_SIZE,
+    OTA_ENTRY_LEN,
 };
 #[cfg(feature = "test-util")]
 pub use partition::find_scratch_sector;

@@ -60,6 +60,7 @@ impl ImageState {
     }
 }
 
+const STATE_NEW: u32 = 0;
 const STATE_VALID: u32 = 2;
 
 /// CRC-32 of `seq`'s four little-endian bytes as ESP-IDF computes it
@@ -193,7 +194,7 @@ impl OtaScan {
         }
         Ok(OtaLayout {
             otadata: offset,
-            slots: self.slots.map(|slot| slot.map(|(at, _)| at)),
+            slots: self.slots,
             count: self.count,
         })
     }
@@ -212,7 +213,8 @@ fn overlaps((offset, size): (u32, u32), (start, end): (u32, u32)) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OtaLayout {
     otadata: u32,
-    slots: [Option<u32>; MAX_OTA_SLOTS],
+    /// Offset and size of each `ota_N` partition.
+    slots: [Option<(u32, u32)>; MAX_OTA_SLOTS],
     count: usize,
 }
 
@@ -226,6 +228,80 @@ impl OtaLayout {
     /// when that slot has no partition (a table with a gap in its `ota_N` numbers).
     pub fn slot_offset(&self, seq: u32) -> Option<u32> {
         let index = seq.wrapping_sub(1) % self.count as u32;
-        self.slots.get(index as usize).copied().flatten()
+        self.slot(index as usize).map(|(at, _)| at)
     }
+
+    /// Number of `ota_N` partitions: the `n` of `ota_((seq - 1) mod n)`.
+    pub fn slot_count(&self) -> usize {
+        self.count
+    }
+
+    /// Offset and size of `ota_index`, if the table has it.
+    pub fn slot(&self, index: usize) -> Option<(u32, u32)> {
+        self.slots.get(index).copied().flatten()
+    }
+
+    /// The `ota_N` index whose partition starts at `offset` (the running image's slot).
+    pub fn slot_index_at(&self, offset: u32) -> Option<usize> {
+        self.slots
+            .iter()
+            .position(|slot| slot.is_some_and(|(at, _)| at == offset))
+    }
+}
+
+/// What the two `otadata` sectors say as a whole. A blank `otadata` is a unit flashed without an
+/// entry yet (the bootloader then runs `ota_0`): an OTA layout all the same, unlike
+/// [`OtaLayoutError::NotOta`], which is a table without one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OtaBoot {
+    /// Both entries are erased (all 0xFF).
+    Blank,
+    /// The entry the bootloader boots by, and its sector.
+    Active(usize, OtaEntry),
+    /// Written, but no entry is valid (torn or corrupt): never treated as blank.
+    Unusable,
+}
+
+/// Reads the two raw entries, as found at the start of each `otadata` sector.
+pub fn boot_state(raw: &[[u8; OTA_ENTRY_LEN]; 2]) -> OtaBoot {
+    match active_entry(raw.each_ref().map(parse_entry)) {
+        Some((sector, entry)) => OtaBoot::Active(sector, entry),
+        None if raw.iter().all(|e| e.iter().all(|&b| b == 0xFF)) => OtaBoot::Blank,
+        None => OtaBoot::Unusable,
+    }
+}
+
+/// The entry that switches the boot to an app slot, and the `otadata` sector to write it in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwitchEntry {
+    /// The sector to erase and write: never the one holding the active entry.
+    pub sector: usize,
+    pub bytes: [u8; OTA_ENTRY_LEN],
+}
+
+/// The entry that makes `ota_target` boot next (design D7): state `New`, the smallest sequence
+/// `s` above every valid one with `(s - 1) mod slot_count == target`, written to the sector that
+/// does not hold the active entry (sector 0 when none is valid). `None`, and nothing to write,
+/// when the target is not a slot or no `s` below `0xFFFF_FFFF` (the erased value) exists.
+pub fn switch_entry(
+    sectors: [Option<OtaEntry>; 2],
+    slot_count: usize,
+    target: usize,
+) -> Option<SwitchEntry> {
+    let n = u64::try_from(slot_count).ok().filter(|&n| n > 0)?;
+    let target = u64::try_from(target).ok().filter(|&t| t < n)?;
+    let active = active_entry(sectors);
+    let above = active.map_or(0, |(_, e)| u64::from(e.seq));
+    // The highest valid sequence is the active one: `active_entry` picks the higher.
+    let mut seq = above + 1;
+    seq += (target + n - (seq - 1) % n) % n;
+    let seq = u32::try_from(seq).ok().filter(|&s| s != SEQ_BLANK)?;
+    let mut bytes = [0xFF; OTA_ENTRY_LEN];
+    bytes[..4].copy_from_slice(&seq.to_le_bytes());
+    bytes[STATE_AT..STATE_AT + 4].copy_from_slice(&STATE_NEW.to_le_bytes());
+    bytes[28..].copy_from_slice(&seq_crc(seq).to_le_bytes());
+    Some(SwitchEntry {
+        sector: active.map_or(0, |(sector, _)| 1 - sector),
+        bytes,
+    })
 }

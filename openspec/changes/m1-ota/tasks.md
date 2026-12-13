@@ -17,36 +17,36 @@ Every code task ends with `cargo fmt --check && cargo clippy --workspace --all-t
 
 ## 1. Image parser (`crates/nvs-map`, design D3)
 
-- [ ] 1.1 Confirm the following in the ESP-IDF docs and source (bootloader_support), and record the references in D3:
+- [x] 1.1 Confirm the following in the ESP-IDF docs and source (bootloader_support), and record the references in D3:
   - the header offsets;
   - the `max_chip_rev_full` "unset" values (0 and 0xFFFF, `IS_MAX_REV_SET`);
   - the segment-length multiple of 4;
   - the checksum and hash coverage.
 
-  Verify that the three images of the Context table parse to the recorded fields, with a test that skips when `.local/upstream/v6.0.0/` is absent. Upstream binaries are never committed [L1]
-- [ ] 1.2 Implement `app_image::Parser`, a total sans-IO feed of arbitrary slices:
+  Verify that the three images of the Context table parse to the recorded fields, with a test that skips when `.local/upstream/v6.0.0/` is absent. Upstream binaries are never committed [L1] **Done 2026-12-13:** references in design D3; the real-image test passed on all three images (offsets, 0/0xFFFF rule, mod-4, coverage match)
+- [x] 1.2 Implement `app_image::Parser`, a total sans-IO feed of arbitrary slices:
   - header, segments (each length a multiple of 4), checksum;
   - SHA-256 through `sha2`. One-line justification: already in the lockfile through `api`, `no_std`;
   - exact end, app descriptor (`project`, `version`, `is_nova`).
 
-  Verify the scenarios "Image for another chip", "Chip revision too low", "Trailing data after the image" and "One corrupted byte" on a committed Nova test image fixture and on synthetic images [L1]
-- [ ] 1.3 Proptests on the parser, ≥ 10,000 cases each:
+  Verify the scenarios "Image for another chip", "Chip revision too low", "Trailing data after the image" and "One corrupted byte" on a committed Nova test image fixture and on synthetic images [L1] **Done 2026-12-13:** `nvs_map::ImageParser`; synthetic generated fixture in `tests/app_image.rs` instead of a committed binary (no credentials risk, ~1 KB), 14 scenario/unit tests
+- [x] 1.3 Proptests on the parser, ≥ 10,000 cases each:
   - arbitrary bytes never panic;
   - any split of a valid image gives the same verdict as one feed;
   - every single-byte flip of a valid image is refused;
   - every truncation is refused;
-  - the reason for an early refusal (`magic`, `chip`, `chip_revision`, `no_app_descriptor`) is known before byte 4096 [L1]
+  - the reason for an early refusal (`magic`, `chip`, `chip_revision`, `no_app_descriptor`) is known before byte 4096 [L1] **Done 2026-12-13:** six proptests at 10,000 cases, plus exhaustive flip and truncation of the fixture
 
 ## 2. Switch, plan, admission and records (`crates/nvs-map`, `crates/api`, `crates/evse-core`, `crates/config`; design D2, D4, D5, D6, D7)
 
-- [ ] 2.1 `otadata::switch_entry(sectors, target)`: the next sequence, state New, the CRC, written to the sector not holding the active entry (sector 0 when none is valid). Proptests:
+- [x] 2.1 `otadata::switch_entry(sectors, target)`: the next sequence, state New, the CRC, written to the sector not holding the active entry (sector 0 when none is valid). Proptests:
   - after the write, `active_entry` selects the target;
   - a torn write of the new sector (any prefix, random bits) leaves the previous selection;
   - the active sector's bytes are never in the write set;
   - sequences near `u32::MAX`: refused with no write when no valid `s < 0xFFFF_FFFF` exists, never wrapping.
 
-  Verify the scenarios "Power cut during the otadata write" and "Power cut during the slot write" at L1 [L1]
-- [ ] 2.2 `OtaLayout` keeps slot sizes and tells blank `otadata` from "not an OTA unit". `ota_plan` lists the sector ops (erase, 1 KiB writes, 1 KiB read-backs) for an image of length n into a target slot. Proptest: every op lies in `[target, target + round_up(n, 4096))` or the inactive `otadata` sector, with one erase per covered sector, and never touches the running slot, `nvs`, the table or the bootloader. Verify scenario "Flash outside the image range" at L1 (229 sectors for 935,312 B) [L1]
+  Verify the scenarios "Power cut during the otadata write" and "Power cut during the slot write" at L1 [L1] **Done 2026-12-13:** `switch_entry` (`tests/ota_switch.rs`: 10,000-case proptests for selection, active sector untouched, torn write and erase, overflow near `u32::MAX`; exhaustive cut test) and the slot-write cut in `tests/ota_plan.rs`
+- [x] 2.2 `OtaLayout` keeps slot sizes and tells blank `otadata` from "not an OTA unit". `ota_plan` lists the sector ops (erase, 1 KiB writes, 1 KiB read-backs) for an image of length n into a target slot. Proptest: every op lies in `[target, target + round_up(n, 4096))` or the inactive `otadata` sector, with one erase per covered sector, and never touches the running slot, `nvs`, the table or the bootloader. Verify scenario "Flash outside the image range" at L1 (229 sectors for 935,312 B) [L1] **Done 2026-12-13:** `OtaLayout::slot`/`slot_count`, `boot_state` (Blank/Active/Unusable), `OtaPlan` op list (erase, 4 writes, 4 read-backs per sector; `switch_ops` separate), `tests/ota_plan.rs` with a flash simulation and a 2,000-case range proptest
 - [ ] 2.3 `ota_plan::Stepper` (sans-IO, virtual clock): a due config `Op` always runs before the next OTA call. Simulate whole sectors (erase 54 ms and a 400 ms worst-case variant, 4 writes, 4 read-backs) with an Off staged at every call boundary and in mid-call. Verify:
   - the Off's store starts after at most one OTA call plus spacing and turn wait;
   - scenario "Off during an update" holds under the measured D7 costs;
