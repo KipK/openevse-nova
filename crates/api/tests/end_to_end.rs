@@ -756,6 +756,8 @@ impl Unit {
             commissioned: self.config.is_commissioned(),
             firmware_update: None,
             warnings: self.config.warnings(),
+            limits_rev: 0,
+            system_rev: 0,
         }
     }
 

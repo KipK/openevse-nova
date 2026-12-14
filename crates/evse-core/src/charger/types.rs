@@ -3,7 +3,7 @@
 //! and config changes add their formats without changing these types.
 use rapi::link::{LinkConfig, SafetyCheck};
 
-use crate::constraints::{CapSource, ControllerTarget, Gates, MIN_CHARGE_MA};
+use crate::constraints::{CapSource, CapStatus, ControllerTarget, Gates, CAP_COUNT, MIN_CHARGE_MA};
 
 /// Lowest user limit: the J1772 minimum.
 pub const MIN_LIMIT_MA: u32 = MIN_CHARGE_MA;
@@ -200,6 +200,9 @@ pub struct ChargerState {
     pub user_limit_ma: u32,
     pub permitted_ma: u32,
     pub binding: CapSource,
+    /// Every cap of the resolution, in [`CapSource::ALL`] order (`m1-web-ui` A4): the minimum
+    /// of the values present is `permitted_ma`.
+    pub caps: [CapStatus; CAP_COUNT],
     pub closed: Gates,
     pub requested: ControllerTarget,
     pub controller_capacity_ma: Option<Value<u32>>,
@@ -209,7 +212,17 @@ pub struct ChargerState {
     pub measured_current_ma: Option<Value<i32>>,
     pub voltage_mv: Option<Value<i32>>,
     pub session_energy_wh: Option<Value<u32>>,
+    /// Time with the relay closed in the current plug-in session, from the last `$GS`
+    /// (`elapsed_s`); stale on the status poll period (`m1-web-ui` A1).
+    pub charge_time_s: Option<Value<u32>>,
+    /// The controller's lifetime energy total from the last `$GU`; stale on the energy poll
+    /// period (`m1-web-ui` A2).
+    pub lifetime_energy_wh: Option<Value<u32>>,
     pub temperature_dc: Option<Value<i16>>,
+    /// A vehicle is plugged in (`m1-web-ui` A3, F14): state B or C, or the EV-connected flag in
+    /// state A or sleeping, on fresh state and vflags readings with the link up. `None` when
+    /// unknown, never a guess.
+    pub vehicle_connected: Option<bool>,
     /// When a pending resume is due (dwell end or end of the minimum off time).
     pub resume_at_ms: Option<u64>,
     /// `$GE` shows the controller button disabled (`$FF B 0`): presses arrive as `$AN`.

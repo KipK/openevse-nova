@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: OpenEVSE Nova local API
-  version: "1.0"
+  version: "1.1"
   license:
     name: GPL-3.0-only
     identifier: GPL-3.0-only
@@ -149,6 +149,10 @@ paths:
                   $ref: "#/components/examples/StateCharging"
                   summary: "Scenario: Requested, effective and measured current"
                   description: User limit 16000 mA, cable cap 20000 mA, controller reports 15800 mA.
+                cable_below_user_limit:
+                  $ref: "#/components/examples/StateCableLimited"
+                  summary: "Scenario: Cable below the user limit"
+                  description: Cable rating 13000 mA, user limit 16000 mA, installer maximum 32000 mA; `permitted_ma` is 13000.
                 never_observed_measurement:
                   $ref: "#/components/examples/StateFresh"
                   summary: "Scenario: Never-observed measurement (fresh unit, no voltage reading yet)"
@@ -180,7 +184,7 @@ paths:
                 version_reported:
                   summary: "Scenario: Version reported"
                   value:
-                    api_version: "1.0"
+                    api_version: "1.1"
                     firmware_version: 0.1.0
                     build: 2026-12-08.g1a2b3c4
                     device_id: 24a1b2a1b2c3
@@ -1838,6 +1842,12 @@ components:
           controller_max_ma: 32000
           permitted_ma: 16000
           binding: user
+          caps:
+            comms_loss: null
+            cable: 20000
+            controller_max: 32000
+            installer: 32000
+            user: 16000
         settings_rev: 7
         closed_gates: []
         requested:
@@ -1860,10 +1870,19 @@ components:
             value: 312
             age_ms: 4200
             stale: false
+          charge_time_s:
+            value: 6120
+            age_ms: 4200
+            stale: false
+          lifetime_energy_wh:
+            value: 1235000
+            age_ms: 30000
+            stale: false
           controller_capacity_ma:
             value: 32000
             age_ms: 21000
             stale: false
+        vehicle_connected: true
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -1873,6 +1892,80 @@ components:
         installer:
           pin_status: claimed
           commissioned: true
+          limits_rev: 0
+          system_rev: 0
+        warnings: []
+        firmware_update: null
+    StateCableLimited:
+      summary: Cable rated 13000 mA, below the 16000 mA user limit, vehicle plugged
+      value:
+        seq: 42
+        link: up
+        status:
+          kind: charging
+          paused_by: null
+          fault_state: null
+        mode: normal
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 13000
+          binding: cable
+          caps:
+            comms_loss: null
+            cable: 13000
+            controller_max: 32000
+            installer: 32000
+            user: 16000
+        settings_rev: 7
+        closed_gates: []
+        requested:
+          kind: run
+          current_ma: 13000
+        measurements:
+          current_ma:
+            value: 12800
+            age_ms: 1200
+            stale: false
+          voltage_mv:
+            value: 231000
+            age_ms: 1200
+            stale: false
+          session_energy_wh:
+            value: 5320
+            age_ms: 4200
+            stale: false
+          temperature_ddegc:
+            value: 312
+            age_ms: 4200
+            stale: false
+          charge_time_s:
+            value: 6120
+            age_ms: 4200
+            stale: false
+          lifetime_energy_wh:
+            value: 1235000
+            age_ms: 30000
+            stale: false
+          controller_capacity_ma:
+            value: 32000
+            age_ms: 21000
+            stale: false
+        vehicle_connected: true
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock:
+          state: synced
+          last_sync_age_s: 812
+        installer:
+          pin_status: claimed
+          commissioned: true
+          limits_rev: 0
+          system_rev: 0
         warnings: []
         firmware_update: null
     StateFresh:
@@ -1893,6 +1986,12 @@ components:
           controller_max_ma: null
           permitted_ma: 0
           binding: installer
+          caps:
+            comms_loss: null
+            cable: null
+            controller_max: null
+            installer: 0
+            user: 6000
         settings_rev: 0
         closed_gates: [installer_config_invalid]
         requested:
@@ -1906,10 +2005,13 @@ components:
           voltage_mv: null
           session_energy_wh: null
           temperature_ddegc: null
+          charge_time_s: null
+          lifetime_energy_wh: null
           controller_capacity_ma:
             value: 32000
             age_ms: 800
             stale: false
+        vehicle_connected: false
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -1919,6 +2021,8 @@ components:
         installer:
           pin_status: unclaimed
           commissioned: false
+          limits_rev: 0
+          system_rev: 0
         warnings: []
         firmware_update: null
     StateModeOff:
@@ -1939,6 +2043,12 @@ components:
           controller_max_ma: 32000
           permitted_ma: 16000
           binding: user
+          caps:
+            comms_loss: null
+            cable: null
+            controller_max: 32000
+            installer: 32000
+            user: 16000
         settings_rev: 9
         closed_gates: [mode_off]
         requested:
@@ -1961,10 +2071,19 @@ components:
             value: 305
             age_ms: 3900
             stale: false
+          charge_time_s:
+            value: 1500
+            age_ms: 3900
+            stale: false
+          lifetime_energy_wh:
+            value: 1235000
+            age_ms: 30000
+            stale: false
           controller_capacity_ma:
             value: 32000
             age_ms: 40000
             stale: false
+        vehicle_connected: true
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -1974,6 +2093,8 @@ components:
         installer:
           pin_status: claimed
           commissioned: true
+          limits_rev: 1
+          system_rev: 0
         warnings: []
         firmware_update: null
     StateClaimed:
@@ -1994,6 +2115,12 @@ components:
           controller_max_ma: null
           permitted_ma: 0
           binding: installer
+          caps:
+            comms_loss: null
+            cable: null
+            controller_max: null
+            installer: 0
+            user: 6000
         settings_rev: 0
         closed_gates: [installer_config_invalid]
         requested:
@@ -2013,10 +2140,13 @@ components:
             value: 214
             age_ms: 2400
             stale: false
+          charge_time_s: null
+          lifetime_energy_wh: null
           controller_capacity_ma:
             value: 32000
             age_ms: 2400
             stale: false
+        vehicle_connected: false
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -2026,6 +2156,8 @@ components:
         installer:
           pin_status: claimed
           commissioned: false
+          limits_rev: 0
+          system_rev: 0
         warnings: []
         firmware_update: null
     StateUnsavedDecrease:
@@ -2048,6 +2180,12 @@ components:
           controller_max_ma: 32000
           permitted_ma: 10000
           binding: user
+          caps:
+            comms_loss: null
+            cable: null
+            controller_max: 32000
+            installer: 16000
+            user: 10000
         settings_rev: 12
         closed_gates: []
         requested:
@@ -2070,10 +2208,19 @@ components:
             value: 298
             age_ms: 3700
             stale: false
+          charge_time_s:
+            value: 900
+            age_ms: 3700
+            stale: false
+          lifetime_energy_wh:
+            value: 1235000
+            age_ms: 30000
+            stale: false
           controller_capacity_ma:
             value: 32000
             age_ms: 60000
             stale: false
+        vehicle_connected: true
         resume_in_ms: null
         button_owned: true
         events_dropped: 2
@@ -2083,6 +2230,8 @@ components:
         installer:
           pin_status: claimed
           commissioned: true
+          limits_rev: 2
+          system_rev: 0
         warnings: [installer_config_not_saved, settings_not_saved]
         firmware_update: null
   schemas:
@@ -2168,6 +2317,35 @@ components:
         stale:
           type: boolean
           description: Older than its maximum age, or read from a snapshot that core 1 stopped refreshing; not used for control.
+    Caps:
+      type: object
+      additionalProperties: false
+      required: [comms_loss, cable, controller_max, installer, user]
+      description: |
+        Every current cap, each the value in mA that entered the minimum (a stale reading's safe
+        value included) or `null` when that cap is not active. The minimum of the non-null members
+        equals `limits.permitted_ma`, so a client never recomputes caps.
+      properties:
+        comms_loss:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 4294967295
+        cable:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 4294967295
+        controller_max:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 4294967295
+        installer:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 4294967295
+        user:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 4294967295
     NullableMeasurement:
       oneOf:
         - $ref: "#/components/schemas/Measurement"
@@ -2208,8 +2386,11 @@ components:
     State:
       type: object
       additionalProperties: false
-      description: Canonical charger state (design D6). Serialised size ≤ 1536 bytes.
-      required: [seq, link, status, mode, limits, settings_rev, closed_gates, requested, measurements, resume_in_ms, button_owned, events_dropped, clock, installer, warnings, firmware_update]
+      description: |
+        Canonical charger state (design D6). Serialised size ≤ 2048 bytes (`m1-web-ui` D9: 1.1 adds
+        `measurements.charge_time_s`, `measurements.lifetime_energy_wh`, `vehicle_connected`,
+        `limits.caps` and `installer.limits_rev` / `installer.system_rev`).
+      required: [seq, link, status, mode, limits, settings_rev, closed_gates, requested, measurements, vehicle_connected, resume_in_ms, button_owned, events_dropped, clock, installer, warnings, firmware_update]
       properties:
         seq:
           type: integer
@@ -2225,7 +2406,7 @@ components:
         limits:
           type: object
           additionalProperties: false
-          required: [permanent_ma, temporary, user_limit_ma, installer_max_ma, controller_max_ma, permitted_ma, binding]
+          required: [permanent_ma, temporary, user_limit_ma, installer_max_ma, controller_max_ma, permitted_ma, binding, caps]
           properties:
             permanent_ma:
               type: integer
@@ -2262,6 +2443,8 @@ components:
               description: Minimum of every active cap; the value of the binding cap.
             binding:
               $ref: "#/components/schemas/CapSource"
+            caps:
+              $ref: "#/components/schemas/Caps"
         settings_rev:
           type: integer
           minimum: 0
@@ -2289,7 +2472,7 @@ components:
         measurements:
           type: object
           additionalProperties: false
-          required: [current_ma, voltage_mv, session_energy_wh, temperature_ddegc, controller_capacity_ma]
+          required: [current_ma, voltage_mv, session_energy_wh, temperature_ddegc, charge_time_s, lifetime_energy_wh, controller_capacity_ma]
           properties:
             current_ma:
               $ref: "#/components/schemas/NullableMeasurement"
@@ -2299,8 +2482,27 @@ components:
               $ref: "#/components/schemas/NullableMeasurement"
             temperature_ddegc:
               $ref: "#/components/schemas/NullableMeasurement"
+            charge_time_s:
+              $ref: "#/components/schemas/NullableMeasurement"
+              description: |
+                Time with the relay closed in the current plug-in session, from the last controller
+                status reading (`$GS`), with its age and stale flag. It keeps its last value, stale,
+                while the link is down. `null` when never observed. No controller request is added.
+            lifetime_energy_wh:
+              $ref: "#/components/schemas/NullableMeasurement"
+              description: |
+                The controller's lifetime energy total in Wh from its last energy reading (`$GU`),
+                with its age and stale flag. `null` when never observed.
             controller_capacity_ma:
               $ref: "#/components/schemas/NullableMeasurement"
+        vehicle_connected:
+          type: [boolean, "null"]
+          description: |
+            A vehicle is plugged in. `true` when a fresh controller reading shows state B or C, or
+            the EV-connected flag in state A or sleeping; `false` when a fresh reading shows state A
+            or sleeping without that flag; `null` otherwise: the link is not up, the reading is
+            stale (older than 3 status polls), or Nova's charger snapshot is older than its maximum
+            age (then `measurements.charge_time_s` and `lifetime_energy_wh` are `stale` too).
         resume_in_ms:
           type: [integer, "null"]
           minimum: 0
@@ -2331,13 +2533,28 @@ components:
         installer:
           type: object
           additionalProperties: false
-          required: [pin_status, commissioned]
+          required: [pin_status, commissioned, limits_rev, system_rev]
           properties:
             pin_status:
               $ref: "#/components/schemas/PinStatus"
             commissioned:
               type: boolean
               description: An installer record is present.
+            limits_rev:
+              type: integer
+              minimum: 0
+              maximum: 4294967295
+              description: |
+                Change counter of the `GET /api/v1/installer/limits` document: 0 at boot, it increases
+                whenever that document would change (a stored, staged, applied or saved step) and
+                tells that something changed, never what. An installer client that holds the
+                document re-reads it when the counter moves. A change counts as a state change for
+                the event stream.
+            system_rev:
+              type: integer
+              minimum: 0
+              maximum: 4294967295
+              description: Same for the `GET /api/v1/installer/system` document.
         warnings:
           type: array
           uniqueItems: true
@@ -2691,6 +2908,12 @@ components:
               controller_max_ma: 32000
               permitted_ma: 32000
               binding: installer
+              caps:
+                comms_loss: null
+                cable: null
+                controller_max: 32000
+                installer: 32000
+                user: 32000
             settings_rev: 0
             closed_gates: [controller_fault]
             requested:
@@ -2701,7 +2924,10 @@ components:
               voltage_mv: null
               session_energy_wh: null
               temperature_ddegc: null
+              charge_time_s: null
+              lifetime_energy_wh: null
               controller_capacity_ma: null
+            vehicle_connected: null
             resume_in_ms: null
             button_owned: false
             events_dropped: 0
@@ -2711,6 +2937,8 @@ components:
             installer:
               pin_status: claimed
               commissioned: true
+              limits_rev: 0
+              system_rev: 0
             warnings: []
             firmware_update: null
         - type: state
@@ -2732,6 +2960,12 @@ components:
               controller_max_ma: 32000
               permitted_ma: 32000
               binding: installer
+              caps:
+                comms_loss: null
+                cable: null
+                controller_max: 32000
+                installer: 32000
+                user: 32000
             settings_rev: 0
             closed_gates: []
             requested:
@@ -2742,7 +2976,10 @@ components:
               voltage_mv: null
               session_energy_wh: null
               temperature_ddegc: null
+              charge_time_s: null
+              lifetime_energy_wh: null
               controller_capacity_ma: null
+            vehicle_connected: null
             resume_in_ms: null
             button_owned: true
             events_dropped: 0
@@ -2752,6 +2989,8 @@ components:
             installer:
               pin_status: claimed
               commissioned: true
+              limits_rev: 0
+              system_rev: 0
             warnings: []
             firmware_update: null
         - type: event
@@ -2791,6 +3030,12 @@ components:
               controller_max_ma: 32000
               permitted_ma: 32000
               binding: installer
+              caps:
+                comms_loss: null
+                cable: null
+                controller_max: 32000
+                installer: 32000
+                user: 32000
             settings_rev: 0
             closed_gates: []
             requested:
@@ -2801,7 +3046,10 @@ components:
               voltage_mv: null
               session_energy_wh: null
               temperature_ddegc: null
+              charge_time_s: null
+              lifetime_energy_wh: null
               controller_capacity_ma: null
+            vehicle_connected: null
             resume_in_ms: null
             button_owned: true
             events_dropped: 2
@@ -2811,6 +3059,8 @@ components:
             installer:
               pin_status: claimed
               commissioned: true
+              limits_rev: 0
+              system_rev: 0
             warnings: []
             firmware_update: null
     WsState:

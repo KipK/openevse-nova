@@ -110,6 +110,9 @@ struct Shown {
     last_update_failed: bool,
     clock_synced: bool,
     firmware_update: Option<FirmwareProgress>,
+    /// The installer resource revisions are shown values: a change of either is a state change.
+    limits_rev: u32,
+    system_rev: u32,
 }
 
 fn untimed<T>(v: Option<Value<T>>) -> Option<Value<T>> {
@@ -126,6 +129,8 @@ fn shown(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> Shown {
     state.measured_current_ma = untimed(state.measured_current_ma);
     state.voltage_mv = untimed(state.voltage_mv);
     state.session_energy_wh = untimed(state.session_energy_wh);
+    state.charge_time_s = untimed(state.charge_time_s);
+    state.lifetime_energy_wh = untimed(state.lifetime_energy_wh);
     state.temperature_dc = untimed(state.temperature_dc);
     Shown {
         state,
@@ -139,6 +144,8 @@ fn shown(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> Shown {
         last_update_failed: ctx.last_update_failed,
         clock_synced: matches!(ctx.clock, ClockStatus::Synced { .. }),
         firmware_update: ctx.firmware_update,
+        limits_rev: ctx.limits_rev,
+        system_rev: ctx.system_rev,
     }
 }
 

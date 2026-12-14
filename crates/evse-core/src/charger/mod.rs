@@ -44,6 +44,13 @@ fn after(t: u64, ms: impl Into<u64>) -> u64 {
 }
 use user::UserState;
 
+/// `ECVF_EV_CONNECTED`, vflags bit 0x0100: valid with the pilot not at N12, which state A and
+/// the sleeping state keep.
+const VFLAG_EV_CONNECTED: u16 = 0x0100;
+const STATE_A: u8 = 0x01;
+const STATE_B: u8 = 0x02;
+const STATE_C: u8 = 0x03;
+
 /// The target is refreshed at least this often without input (spec "Target follows every
 /// input").
 const REFRESH_MS: u64 = 1000;
@@ -474,6 +481,7 @@ impl Charger {
             user_limit_ma: self.user.limit().effective_ma(now_ms),
             permitted_ma: r.permitted_ma,
             binding: r.binding,
+            caps: r.caps,
             closed: r.closed,
             requested: self.requested,
             controller_capacity_ma: snap.capacity_a.map(|o| Value {
@@ -501,6 +509,17 @@ impl Charger {
                 observed_at_ms: o.observed_at_ms,
                 stale: value(o.observed_at_ms, polls.energy_ms),
             }),
+            charge_time_s: snap.elapsed_s.map(|o| Value {
+                value: o.value,
+                observed_at_ms: o.observed_at_ms,
+                stale: value(o.observed_at_ms, polls.status_ms),
+            }),
+            lifetime_energy_wh: snap.energy.map(|o| Value {
+                value: o.value.total_wh,
+                observed_at_ms: o.observed_at_ms,
+                stale: value(o.observed_at_ms, polls.energy_ms),
+            }),
+            vehicle_connected: self.vehicle_connected(now_ms),
             temperature_dc: snap.temperatures.and_then(|o| {
                 let t = o.value;
                 // The hottest sensor reported.
@@ -518,6 +537,30 @@ impl Charger {
             button_owned: self.button_owned(),
             events_dropped: self.events.dropped(),
             pause_confirmed_at_ms: self.obs.pause_confirmed_at_ms,
+        }
+    }
+
+    /// F14: the vehicle rule of the foreign-image check, on readings no older than the state
+    /// maximum age. `None` unless the link is up and both readings are fresh.
+    fn vehicle_connected(&self, now_ms: u64) -> Option<bool> {
+        if self.link.health() != Health::Up {
+            return None;
+        }
+        let snap = self.link.snapshot();
+        let fresh = |at_ms: u64| {
+            now_ms
+                .checked_sub(at_ms)
+                .is_some_and(|age| age <= u64::from(self.ages.state_ms))
+        };
+        let (state, vflags) = (snap.state?, snap.vflags?);
+        if !fresh(state.observed_at_ms) || !fresh(vflags.observed_at_ms) {
+            return None;
+        }
+        let flag = vflags.value & VFLAG_EV_CONNECTED != 0;
+        match state.value {
+            STATE_B | STATE_C => Some(true),
+            STATE_A | STATE_SLEEPING => Some(flag),
+            _ => None,
         }
     }
 

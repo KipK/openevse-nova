@@ -7,14 +7,14 @@ use config::{PinStatus, Warnings};
 use evse_core::charger::{
     ChargeStatus, Charger, ChargerState, LinkStatus, Mode, PauseCause, PausedBy, Value,
 };
-use evse_core::constraints::{CapSource, ControllerTarget};
+use evse_core::constraints::{CapSource, CapStatus, ControllerTarget};
 use heapless::{String, Vec};
 use serde::Serialize;
 
 use crate::render::{gate_name, GATE_COUNT};
 
 /// `info.api_version`: `1.<minor>`, additive within v1 (design D5).
-pub const API_VERSION: &str = "1.0";
+pub const API_VERSION: &str = "1.1";
 
 /// What the state document takes besides the charger's own state: the config layer's view.
 #[derive(Debug, Clone, Copy)]
@@ -35,6 +35,10 @@ pub struct StateContext {
     pub warnings: Warnings,
     /// The update in progress, if any (`m1-ota` D2): progress atomics of the upload task.
     pub firmware_update: Option<FirmwareProgress>,
+    /// `installer.limits_rev` and `installer.system_rev` (`m1-web-ui` A10): the counters of the
+    /// two revision observers, read by the glue when it builds the context.
+    pub limits_rev: u32,
+    pub system_rev: u32,
 }
 
 /// `firmware_update` of the state document while an update runs.
@@ -55,6 +59,7 @@ pub struct StateDoc {
     closed_gates: Vec<&'static str, GATE_COUNT>,
     requested: RequestedDoc,
     measurements: MeasurementsDoc,
+    vehicle_connected: Option<bool>,
     resume_in_ms: Option<u64>,
     button_owned: bool,
     events_dropped: u32,
@@ -81,6 +86,34 @@ struct LimitsDoc {
     controller_max_ma: Option<u32>,
     permitted_ma: u32,
     binding: &'static str,
+    caps: CapsDoc,
+}
+
+/// `limits.caps`: the value that entered the minimum, `null` when the cap is absent.
+#[derive(Serialize)]
+struct CapsDoc {
+    comms_loss: Option<u32>,
+    cable: Option<u32>,
+    controller_max: Option<u32>,
+    installer: Option<u32>,
+    user: Option<u32>,
+}
+
+impl CapsDoc {
+    fn of(caps: &[CapStatus]) -> CapsDoc {
+        let ma = |source: CapSource| {
+            caps.iter()
+                .find(|c| c.source == source)
+                .and_then(|c| c.state.value_ma())
+        };
+        CapsDoc {
+            comms_loss: ma(CapSource::CommsLoss),
+            cable: ma(CapSource::Cable),
+            controller_max: ma(CapSource::ControllerMax),
+            installer: ma(CapSource::Installer),
+            user: ma(CapSource::User),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -108,6 +141,8 @@ struct MeasurementsDoc {
     voltage_mv: Option<MeasurementDoc>,
     session_energy_wh: Option<MeasurementDoc>,
     temperature_ddegc: Option<MeasurementDoc>,
+    charge_time_s: Option<MeasurementDoc>,
+    lifetime_energy_wh: Option<MeasurementDoc>,
     controller_capacity_ma: Option<MeasurementDoc>,
 }
 
@@ -121,6 +156,8 @@ struct ClockDoc {
 struct InstallerDoc {
     pin_status: &'static str,
     commissioned: bool,
+    limits_rev: u32,
+    system_rev: u32,
 }
 
 fn measurement<T: Into<i64> + Copy>(v: Option<Value<T>>, now_ms: u64) -> Option<MeasurementDoc> {
@@ -275,6 +312,11 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
         s.voltage_mv = outdated(s.voltage_mv);
         s.session_energy_wh = outdated(s.session_energy_wh);
         s.temperature_dc = outdated(s.temperature_dc);
+        s.charge_time_s = outdated(s.charge_time_s);
+        s.lifetime_energy_wh = outdated(s.lifetime_energy_wh);
+        // A vehicle seen by a snapshot that core 1 stopped refreshing is not a vehicle seen now
+        // (F45): unknown, like the status.
+        s.vehicle_connected = None;
         s.controller_capacity_ma = outdated(s.controller_capacity_ma);
     }
     let mut closed_gates = Vec::new();
@@ -306,6 +348,7 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
             controller_max_ma: s.controller_max_ma.map(|v| v.value),
             permitted_ma: s.permitted_ma,
             binding: cap_name(s.binding),
+            caps: CapsDoc::of(&s.caps),
         },
         settings_rev: s.settings_rev,
         closed_gates,
@@ -318,8 +361,11 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
             voltage_mv: measurement(s.voltage_mv, now_ms),
             session_energy_wh: measurement(s.session_energy_wh, now_ms),
             temperature_ddegc: measurement(s.temperature_dc, now_ms),
+            charge_time_s: measurement(s.charge_time_s, now_ms),
+            lifetime_energy_wh: measurement(s.lifetime_energy_wh, now_ms),
             controller_capacity_ma: measurement(s.controller_capacity_ma, now_ms),
         },
+        vehicle_connected: s.vehicle_connected,
         resume_in_ms: s.resume_at_ms.map(|t| t.saturating_sub(now_ms)),
         button_owned: s.button_owned,
         events_dropped: s.events_dropped,
@@ -334,6 +380,8 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
                 PinStatus::RecoveryRequired => "recovery_required",
             },
             commissioned: ctx.commissioned,
+            limits_rev: ctx.limits_rev,
+            system_rev: ctx.system_rev,
         },
         warnings: warning_names(&ctx.warnings, ctx),
         firmware_update: ctx.firmware_update,

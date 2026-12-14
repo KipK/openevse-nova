@@ -54,6 +54,9 @@ fn snapshot(seq: u32, permitted_ma: u32, now_ms: u64) -> Snapshot {
     state.measured_current_ma = Some(at(15_800, now_ms));
     state.voltage_mv = Some(at(230_000, now_ms));
     state.session_energy_wh = Some(at(1_200, now_ms));
+    state.charge_time_s = Some(at(3_600, now_ms));
+    state.lifetime_energy_wh = Some(at(1_235_000, now_ms));
+    state.vehicle_connected = Some(true);
     state.temperature_dc = Some(at(250, now_ms));
     state.resume_at_ms = None;
     state.button_owned = false;
@@ -513,6 +516,8 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
             reset_stalled: true,
             ap_password_default: true,
         },
+        limits_rev: 0,
+        system_rev: 0,
     };
     let mut s = Session::new();
     let mut buf = [0u8; FRAME_BUF];
@@ -521,6 +526,8 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         .expect("fits")
         .expect("a state");
     assert!(len <= FRAME_BUF);
+    // `m1-web-ui` D9: 2,048 B of state and its envelope.
+    assert_eq!((render::STATE_BUF, FRAME_BUF), (2048, 2128));
 }
 
 fn all_event_kinds() -> Vec<(&'static str, EventKind)> {
@@ -740,6 +747,124 @@ proptest! {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn nova_stalled_shows_on_the_stream_like_over_get() {
+    // F45, F-I5 on the stream: the frame embeds the same document as `GET /state`.
+    let mut s = Session::new();
+    let snap = snapshot(3, 16_000, 10_000);
+    let first = drain(&mut s, 10_000, &snap);
+    assert!(
+        first[0].contains(r#""vehicle_connected":true"#),
+        "{}",
+        first[0]
+    );
+    let later = drain(&mut s, 11_500, &snap);
+    assert_eq!(later.len(), 1, "{later:?}");
+    assert!(
+        later[0].contains(r#""vehicle_connected":null"#),
+        "{}",
+        later[0]
+    );
+    assert!(
+        later[0].contains(r#""charge_time_s":{"value":3600,"age_ms":1500,"stale":true}"#),
+        "{}",
+        later[0]
+    );
+}
+
+#[test]
+fn only_values_of_the_new_fields_make_a_state_due_not_their_observation_times() {
+    let mut s = Session::new();
+    drain(&mut s, 0, &snapshot(0, 16_000, 0));
+    // The same values read again later: the observation times move, nothing is shown to change.
+    let mut again = snapshot(0, 16_000, 2_500);
+    again.state.charge_time_s.as_mut().unwrap().observed_at_ms = 2_400;
+    assert!(drain(&mut s, 2_500, &again).is_empty());
+    // A new value is a change, within the minimum interval after the previous state.
+    let mut changed = again;
+    changed.state.charge_time_s.as_mut().unwrap().value += 1;
+    let frames = drain(&mut s, 3_000, &changed);
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    // Vehicle presence and the caps are shown values too.
+    let mut gone = changed;
+    gone.state.vehicle_connected = Some(false);
+    assert_eq!(drain(&mut s, 4_100, &gone).len(), 1);
+    let mut capped = gone;
+    capped.state.caps[1].state = evse_core::constraints::CapState::Fresh { value_ma: 13_000 };
+    assert_eq!(drain(&mut s, 5_200, &capped).len(), 1);
+}
+
+#[test]
+fn a_change_of_either_installer_revision_is_a_state_change() {
+    let mut s = Session::new();
+    let snap = snapshot(0, 16_000, 0);
+    drain(&mut s, 0, &snap);
+    let mut ctx = context();
+    ctx.limits_rev = 1;
+    let frames = collect(|buf| s.poll(1_500, &snap, &ctx, buf));
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert!(
+        frames[0].contains(r#""limits_rev":1,"system_rev":0"#),
+        "{}",
+        frames[0]
+    );
+    ctx.system_rev = 7;
+    let frames = collect(|buf| s.poll(3_000, &snap, &ctx, buf));
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert!(
+        frames[0].contains(r#""limits_rev":1,"system_rev":7"#),
+        "{}",
+        frames[0]
+    );
+}
+
+/// Names of the fields of the installer documents (`installer/limits`, `installer/system`) that
+/// must never reach the open stream (I14).
+const INSTALLER_FIELDS: [&str; 6] = [
+    "max_current_ma",
+    "saved",
+    "apply_pending",
+    "nominal_voltage_mv",
+    "extra_host_names",
+    "wifi_psk_set",
+];
+
+#[test]
+fn scenario_installer_data_stays_off_the_stream() {
+    // Every kind of stream message, with every installer-controlled value at its widest: the
+    // revisions, the installer maximum and the host name.
+    let mut ctx = context();
+    ctx.limits_rev = u32::MAX;
+    ctx.system_rev = u32::MAX;
+    let snap = Snapshot {
+        state: full_state(),
+        read_at_ms: u64::MAX,
+        installer_max_ma: u32::MAX,
+    };
+    let mut s = Session::new();
+    let mut buf = [0u8; FRAME_BUF];
+    let len = s
+        .poll(u64::MAX, &snap, &ctx, &mut buf)
+        .expect("fits")
+        .expect("a state");
+    let mut frames = Vec::from([String::from_utf8(buf[..len].to_vec()).expect("UTF-8")]);
+    for (_, kind) in all_event_kinds() {
+        let ev = Event {
+            seq: 1,
+            at_ms: 0,
+            kind,
+        };
+        let len = render_event(&ev, u64::MAX, &mut buf).expect("fits");
+        frames.push(String::from_utf8(buf[..len].to_vec()).expect("UTF-8"));
+    }
+    assert!(frames.len() > 10);
+    for frame in &frames {
+        for field in INSTALLER_FIELDS {
+            assert!(!frame.contains(field), "{field} in {frame}");
         }
     }
 }

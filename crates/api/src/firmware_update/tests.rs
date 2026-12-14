@@ -772,6 +772,8 @@ fn context(firmware_update: Option<FirmwareProgress>) -> StateContext {
         commissioned: true,
         warnings: config::Warnings::default(),
         firmware_update,
+        limits_rev: 0,
+        system_rev: 0,
     }
 }
 

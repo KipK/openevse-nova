@@ -270,6 +270,8 @@ fn scenario_response_matches_the_contract_for_every_route() {
         commissioned: true,
         firmware_update: None,
         warnings: Warnings::default(),
+        limits_rev: 0,
+        system_rev: 0,
     };
     let ex = exchange(|b| {
         render::json(

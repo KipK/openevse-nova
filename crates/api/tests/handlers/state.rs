@@ -9,7 +9,7 @@ use evse_core::charger::{
     Value, MIN_OFF_MS,
 };
 use evse_core::charger::{ChargerConfig, TemporarySetting};
-use evse_core::constraints::{CapSource, ControllerTarget, Gate, Gates};
+use evse_core::constraints::{CapSource, CapState, CapStatus, ControllerTarget, Gate, Gates};
 
 use crate::charger_support::{config, normal, ChargerHarness};
 use crate::link_support::{FakeController, Override};
@@ -27,6 +27,8 @@ pub fn context() -> StateContext {
         commissioned: true,
         firmware_update: None,
         warnings: Warnings::default(),
+        limits_rev: 0,
+        system_rev: 0,
     }
 }
 
@@ -63,7 +65,7 @@ fn scenario_requested_effective_and_measured_current() {
 
     let ex = get_state(&h, h.now, &context(), "charging_user_limit");
     assert_eq!(ex.status, 200);
-    let limits = r#""limits":{"permanent_ma":16000,"temporary":null,"user_limit_ma":16000,"installer_max_ma":32000,"controller_max_ma":32000,"permitted_ma":16000,"binding":"user"}"#;
+    let limits = r#""limits":{"permanent_ma":16000,"temporary":null,"user_limit_ma":16000,"installer_max_ma":32000,"controller_max_ma":32000,"permitted_ma":16000,"binding":"user","caps":{"comms_loss":null,"cable":20000,"controller_max":32000,"installer":32000,"user":16000}}"#;
     assert!(ex.body.contains(limits), "{}", ex.body);
     assert!(
         ex.body
@@ -118,7 +120,7 @@ fn scenario_version_reported() {
     write("Info", "version_reported", &ex);
     assert_eq!(
         ex.body,
-        r#"{"api_version":"1.0","firmware_version":"0.1.0","build":"2026-12-08.g1a2b3c4","device_id":"24a1b2a1b2c3","hostname":"nova-a1b2c3","flash_erases":{"nvs":12,"otadata":1,"app":0,"other":0}}"#
+        r#"{"api_version":"1.1","firmware_version":"0.1.0","build":"2026-12-08.g1a2b3c4","device_id":"24a1b2a1b2c3","hostname":"nova-a1b2c3","flash_erases":{"nvs":12,"otadata":1,"app":0,"other":0}}"#
     );
     assert!(api::state::API_VERSION.starts_with("1."));
 }
@@ -184,6 +186,10 @@ pub fn full_state() -> ChargerState {
         user_limit_ma: u32::MAX,
         permitted_ma: u32::MAX,
         binding: CapSource::ControllerMax,
+        caps: CapSource::ALL.map(|source| CapStatus {
+            source,
+            state: CapState::Stale { value_ma: u32::MAX },
+        }),
         closed,
         requested: ControllerTarget::Run { current_a: 255 },
         controller_capacity_ma: Some(value(u32::MAX, 0)),
@@ -191,6 +197,9 @@ pub fn full_state() -> ChargerState {
         measured_current_ma: Some(value(i32::MIN, 0)),
         voltage_mv: Some(value(i32::MIN, 0)),
         session_energy_wh: Some(value(u32::MAX, 0)),
+        charge_time_s: Some(value(u32::MAX, 0)),
+        lifetime_energy_wh: Some(value(u32::MAX, 0)),
+        vehicle_connected: Some(true),
         temperature_dc: Some(value(i16::MIN, 0)),
         resume_at_ms: Some(u64::MAX),
         button_owned: true,
@@ -225,6 +234,8 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
             reset_stalled: true,
             ap_password_default: true,
         },
+        limits_rev: u32::MAX,
+        system_rev: u32::MAX,
     };
     let s = full_state();
     // Observations at 0 and a resume at u64::MAX: `now` near 10^19 makes every age and the
@@ -246,6 +257,8 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     )
     .expect("fits");
     assert!(reply.len <= STATE_BUF, "{} bytes", reply.len);
+    // The fixture is the true worst case (1,912 B measured): a shrinking one would hide growth.
+    assert!(reply.len >= 1900, "{} bytes", reply.len);
     let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
     for gate in ["mode_off", "below_minimum", "installer_config_invalid"] {
         assert!(body.contains(gate));
@@ -289,6 +302,8 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
         commissioned: false,
         firmware_update: None,
         warnings: Warnings::default(),
+        limits_rev: 0,
+        system_rev: 0,
     };
     let fresh = get_state(&h, 0, &ctx, "fresh_unit");
     assert!(fresh
@@ -296,7 +311,7 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
         .contains(r#""clock":{"state":"unset","last_sync_age_s":null}"#));
     assert!(fresh
         .body
-        .contains(r#""installer":{"pin_status":"unclaimed","commissioned":false}"#));
+        .contains(r#""installer":{"pin_status":"unclaimed","commissioned":false,"limits_rev":0,"system_rev":0}"#));
     assert!(
         fresh
             .body
@@ -337,5 +352,58 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
             .ends_with(r#""warnings":["storage_read_only"],"firmware_update":null}"#),
         "{}",
         ex.body
+    );
+}
+
+/// A snapshot read at `read_at_ms` that shows a charging vehicle on a fresh link.
+fn charging_snapshot(read_at_ms: u64) -> Snapshot {
+    let fresh = |v: u32| Value {
+        value: v,
+        observed_at_ms: read_at_ms,
+        stale: false,
+    };
+    let mut state = full_state();
+    state.link = LinkStatus::Up;
+    state.charge_time_s = Some(fresh(6120));
+    state.lifetime_energy_wh = Some(fresh(1_235_000));
+    state.vehicle_connected = Some(true);
+    Snapshot {
+        state,
+        read_at_ms,
+        installer_max_ma: 32_000,
+    }
+}
+
+#[test]
+fn scenario_nova_stalled() {
+    // F45, F-I5: core 1 stopped publishing while the last snapshot showed a vehicle and link up.
+    let snap = charging_snapshot(10_000);
+    let now_ms = 10_000 + api::state::SNAPSHOT_MAX_AGE_MS;
+    let mut buf = [0u8; STATE_BUF];
+    let doc = |now_ms: u64, buf: &mut [u8]| {
+        let reply = render::json(200, &state_doc(&snap, now_ms, &context()), buf).expect("fits");
+        std::string::String::from_utf8(buf[..reply.len].to_vec()).expect("UTF-8")
+    };
+    // At the maximum age the snapshot still counts as current.
+    let live = doc(now_ms, &mut buf);
+    assert!(live.contains(r#""vehicle_connected":true"#), "{live}");
+    assert!(
+        live.contains(r#""charge_time_s":{"value":6120,"age_ms":1000,"stale":false}"#),
+        "{live}"
+    );
+    // One millisecond later it does not.
+    let stalled = doc(now_ms + 1, &mut buf);
+    assert!(stalled.contains(r#""vehicle_connected":null"#), "{stalled}");
+    assert!(
+        stalled.contains(r#""charge_time_s":{"value":6120,"age_ms":1001,"stale":true}"#),
+        "{stalled}"
+    );
+    assert!(
+        stalled.contains(r#""lifetime_energy_wh":{"value":1235000,"age_ms":1001,"stale":true}"#),
+        "{stalled}"
+    );
+    assert!(
+        stalled.contains(r#""link":"up""#),
+        "link is as of the last snapshot: {stalled}"
     );
 }

@@ -26,9 +26,9 @@ pub struct Reply {
 pub const GATE_COUNT: usize = Gate::ALL.len();
 
 /// Buffer sizes of the documents (design D2). The state document's worst case (every warning,
-/// every age at 20 digits) is 1,553 B since `m1-ota` added `last_update_failed` (1,532 B before):
-/// 1536 B no longer held it.
-pub const STATE_BUF: usize = 1600;
+/// every age at 20 digits) is 1,553 B since `m1-ota` added `last_update_failed` (1,532 B before);
+/// `m1-web-ui` A1–A4 and A10 take it to the figure the worst-case test asserts (design D9).
+pub const STATE_BUF: usize = 2048;
 /// Enough for every error envelope (a test renders them all into it).
 pub const ERROR_BUF: usize = 192;
 

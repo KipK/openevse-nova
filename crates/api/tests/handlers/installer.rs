@@ -611,6 +611,8 @@ fn warnings_of(rig: &Rig) -> String {
         commissioned: rig.config.is_commissioned(),
         firmware_update: None,
         warnings: rig.config.warnings(),
+        limits_rev: 0,
+        system_rev: 0,
     };
     let snapshot = Snapshot::read(&rig.h.ch, rig.now());
     let ex = exchange(|b| api::render::json(200, &state_doc(&snapshot, rig.now(), &ctx), b));
