@@ -59,17 +59,18 @@ def _stats(port: int, host: str) -> dict:
     return doc
 
 
-def _heap(port: int, host: str, streams: int, running: socket.socket | None = None) -> dict:
+def _heap(port: int, host: str, clients: int, running: socket.socket | None = None) -> dict:
     """Free heap and low-water, read `SETTLE_S` after the last change (connections that just closed hold their request
-    buffer for a while, test_events.py `test_scenario_fifth_client`). The row is refused when the unit counts another
-    number of streams than `streams` (the figure would belong to another row), when `min_free` is under
+    buffer for a while, test_events.py `test_scenario_fifth_client`). `ws.clients` counts the long-lived slots in use
+    (open streams and a running upload, D19), measured here, never assumed. The row is refused when the unit counts
+    another number than `clients` (the figure would belong to another row), when `min_free` is under
     `MIN_FREE_FLOOR`, or, given the socket of a running upload, when the unit has answered it by the time the figures
     were read (the upload ended: they would be the idle figures, not the upload's). The stats read is bounded by
     `http_request_retry`."""
     time.sleep(SETTLE_S)
     doc = _stats(port, host)
-    row = {"free": doc["heap"]["free"], "min_free": doc["heap"]["min_free"], "streams": doc["ws"]["clients"]}
-    assert row["streams"] == streams, f"{streams} streams expected, the unit counts {row['streams']}: {row}"
+    row = {"free": doc["heap"]["free"], "min_free": doc["heap"]["min_free"], "long_lived": doc["ws"]["clients"]}
+    assert row["long_lived"] == clients, f"{clients} long-lived clients expected, the unit counts {row['long_lived']}: {row}"
     assert row["min_free"] >= MIN_FREE_FLOOR, f"min_free under {MIN_FREE_FLOOR} B: {row}"
     if running is not None:
         late = _answer(running, 0.3)
@@ -205,7 +206,8 @@ def _ladder(unit: Emu, host: str, token: str, own_image: bytes, max_streams: int
         _send_body(sock, own_image)
         # The 10 s stall ends the upload; the figures are read `SETTLE_S` after the body and the socket is checked
         # unanswered right after the read, so a row read after the end is refused, not recorded.
-        rows[f"{max_streams - 1}_streams_and_an_upload_running"] = _heap(port, host, max_streams - 1, running=sock)
+        running = _heap(port, host, max_streams, running=sock)  # the streams left and the upload: one slot each
+        rows[f"{max_streams - 1}_streams_and_an_upload_running"] = running
         for stream in streams:
             stream.ping()
         answer = _answer(sock, 30)  # the 10 s stall ends it: 400 `invalid_body`

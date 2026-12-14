@@ -39,9 +39,11 @@ MAX_CLIENTS = 4  # api::ws::MAX_CLIENTS (design D19)
 # api::ws::STATE_MAX_INTERVAL_MS, and the host's slack for the delivery of a message (gaps are in guest seconds).
 STATE_MAX_INTERVAL_S = 5.0
 HOST_SLACK_S = 1.0
-# The share of resets tolerated among the attempts of the concurrent GETs: RESET_BASIS.
+# The share of resets tolerated among the attempts of the concurrent GETs. Basis: four L2 runs of this test on the
+# esp32s3 `test` image (2026-12-14) gave 12.2 % (131 of 1,074), 11.7 % (122 of 1,047), 16.7 % (144 of 860) and 14.3 %
+# (135 of 945); 20 % is the worst run plus about 3 points. It is a regression tripwire for the residual of design D19
+# (F5), not a requirement: a real client has one request in flight.
 RESET_SHARE = 0.2
-RESET_BASIS = "to fill"
 
 
 @pytest.fixture(scope="module")
