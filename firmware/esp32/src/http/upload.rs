@@ -36,7 +36,7 @@ use api::firmware_update::{
 use api::installer_auth::PinCheckStep;
 use api::pin::STEP_ITERATIONS;
 use api::render::Reply;
-use nvs_map::{AppDescriptor, ChipTarget, ImageParser};
+use nvs_map::{AppDescriptor, ChipTarget, ImageParser, ImageRefusal};
 
 use super::{Api, UNUSABLE, Wanted, error_reply};
 use crate::assets::{self, Payload};
@@ -160,7 +160,7 @@ async fn receive<R: Read>(
         hub: api.shared.hub,
         latch: mailbox.latch(),
     };
-    let (check, held) =
+    let (check, admitted) =
         api.with_policy(|policy| with_auth(|a| fw::admit(policy, &request, &unit, a, now_ms())))??;
 
     // The step-up PIN (design D2): settle, then one step of hashing with no lock held, then yield.
@@ -175,14 +175,14 @@ async fn receive<R: Read>(
         }
         yield_now().await;
     };
-    let upload = held.matched(proof);
+    let upload = admitted.matched(proof);
     let total = upload.total_bytes();
     let target = upload.target();
     let block = Block::take().ok_or(ApiError::Busy)?;
     // Dropped with this future, however it ends: the `config` task then frees what is left.
     let live = mailbox.next_upload();
     let number = live.number();
-    let progress = ProgressShown::new(total);
+    let progress = ProgressShown::new(number, total);
 
     let revision = esp_hal::efuse::chip_revision();
     let mut parser = ImageParser::new(
@@ -194,7 +194,7 @@ async fn receive<R: Read>(
     );
     let mut reader = body.body().reader().with_different_timeout(TOTAL_TIMEOUT);
     let mut block = Some(block);
-    let mut descriptor: Option<AppDescriptor> = None;
+    let mut identified = false;
     let mut received = 0u32;
     let mut filled = 0usize;
     let mut offset = target.offset;
@@ -216,34 +216,25 @@ async fn receive<R: Read>(
             }
         };
         let fresh = room.get(..n).unwrap_or(&[]);
-        parser
-            .feed(fresh)
-            .map_err(|r| ApiError::InvalidImage { reason: r.as_str() })?;
+        parser.feed(fresh).map_err(invalid_image)?;
         filled += n;
         received = received.saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
         progress.received(received);
-        if descriptor.is_none()
-            && let Some(d) = parser.descriptor()
-        {
+        // The parser knows the descriptor by byte 112 or has refused the image (nvs-map
+        // proptest), so this runs before the first sector goes out at byte 4096 or at the end.
+        if !identified && let Some(d) = parser.descriptor() {
             identify(d, &upload)?;
-            descriptor = Some(*d);
+            identified = true;
         }
         if filled == SECTOR || received >= total {
             if received >= total {
                 // The image's verdict before its last sector is written.
-                parser
-                    .finish()
-                    .map_err(|r| ApiError::InvalidImage { reason: r.as_str() })?;
-            }
-            if descriptor.is_none() {
-                return Err(ApiError::InvalidImage {
-                    reason: nvs_map::ImageRefusal::NoAppDescriptor.as_str(),
-                });
+                parser.finish().map_err(invalid_image)?;
             }
             let Some(full) = block.take() else {
                 return Err(ApiError::StorageError);
             };
-            let len = filled as u32;
+            let len = u32::try_from(filled).unwrap_or(u32::MAX);
             let (back, result) = mailbox.sector(number, total, offset, len, full).await;
             block = back;
             result?;
@@ -253,9 +244,9 @@ async fn receive<R: Read>(
     }
     // The work block goes back to the heap before the switch.
     drop(block);
-    let Some(descriptor) = descriptor else {
-        return Err(ApiError::StorageError);
-    };
+    // The verdict again (`finish` only reads), for its descriptor; an empty body
+    // (`Content-Length: 0`) never entered the loop and gets its verdict here: `length`.
+    let descriptor = parser.finish().map_err(invalid_image)?.descriptor;
     let foreign = !descriptor.is_nova();
     let held = mailbox.switch(number, upload, foreign).await?;
     drop(progress);
@@ -264,6 +255,14 @@ async fn receive<R: Read>(
     info!("ota: upload {number} switched to {project} {version}");
     let reply = render_accepted(&project, &version, foreign, buf).map_err(|_| ApiError::Busy)?;
     Ok((reply, held))
+}
+
+/// One site for the refusal's text table: each inlined `as_str` copies it into `.data`.
+#[inline(never)]
+fn invalid_image(refusal: ImageRefusal) -> ApiError {
+    ApiError::InvalidImage {
+        reason: refusal.as_str(),
+    }
 }
 
 /// The first check of a foreign image, once its descriptor is read (design D5): it needs the

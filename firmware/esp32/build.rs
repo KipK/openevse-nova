@@ -247,8 +247,11 @@ fn fail_boot_ms(seconds: &str) -> Option<u32> {
     if whole.is_empty() || !digits(whole) || !digits(frac) || frac.len() > 3 {
         return None;
     }
-    let ms = whole.parse::<u32>().ok()?.checked_mul(1000)?
-        + format!("{frac:0<3}").parse::<u32>().ok()?;
+    let ms = whole
+        .parse::<u32>()
+        .ok()?
+        .checked_mul(1000)?
+        .checked_add(format!("{frac:0<3}").parse::<u32>().ok()?)?;
     (1..=3_600_000).contains(&ms).then_some(ms)
 }
 

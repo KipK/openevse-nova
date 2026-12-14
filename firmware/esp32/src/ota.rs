@@ -43,10 +43,11 @@
 //! - the stepper gives `RequestRestart` 3000 ms after the switch, unconditionally, from inside the
 //!   `config` task's loop, which keeps serving configuration `Op`s until the reset.
 //!
-//! Cancellation: an upload abandoned before its switch leaves the stepper waiting for a sector that
-//! never comes; the next upload replaces it (nothing is in flight then: a call always runs to its
-//! end in this task, and the block is back with the upload before it reads on). Reboot: nothing
-//! here is kept; a partly written slot is harmless while `otadata` is untouched (design D7).
+//! Cancellation: an upload abandoned before its switch drops its [`Live`] number, which wakes this
+//! task; `Updater::forget_ended` then drops its update (with the block, if a sector was in flight:
+//! a call always runs to its end first) and any untaken request or reply. After the switch began
+//! the update runs to its outcome instead. Reboot: nothing here is kept; a partly written slot is
+//! harmless while `otadata` is untouched (design D7).
 
 use core::cell::Cell;
 use core::ops::Range;
@@ -78,6 +79,9 @@ use crate::validity::Rewrite;
 
 const SECTOR: usize = nvs_map::FLASH_SECTOR;
 const CHUNK: usize = nvs_map::OTA_CHUNK as usize;
+/// The lengths of an `Op` (`u32`) that the range assertions compare with.
+const SECTOR_LEN: u32 = nvs_map::FLASH_SECTOR as u32;
+const ENTRY_LEN: u32 = OTA_ENTRY_LEN as u32;
 /// The work block of design D4: the sector buffer and the read-back buffer. The parser with its
 /// SHA-256 state lives in the boxed upload future (`http/upload.rs`), which the heap rule counts
 /// as already taken.
@@ -203,6 +207,8 @@ pub fn last_update_failed() -> bool {
 static RECEIVED: AtomicU32 = AtomicU32::new(0);
 /// 0: no update runs.
 static TOTAL: AtomicU32 = AtomicU32::new(0);
+/// The upload whose progress [`TOTAL`] shows.
+static SHOWN: AtomicU32 = AtomicU32::new(0);
 
 /// `firmware_update` of the state document.
 pub fn progress() -> Option<FirmwareProgress> {
@@ -214,13 +220,16 @@ pub fn progress() -> Option<FirmwareProgress> {
 }
 
 /// Shows an update's progress while it lives (every exit of the upload drops it).
-pub struct ProgressShown;
+pub struct ProgressShown {
+    upload: u32,
+}
 
 impl ProgressShown {
-    pub fn new(total_bytes: u32) -> Self {
+    pub fn new(upload: u32, total_bytes: u32) -> Self {
+        SHOWN.store(upload, Ordering::Release);
         RECEIVED.store(0, Ordering::Release);
         TOTAL.store(total_bytes, Ordering::Release);
-        ProgressShown
+        ProgressShown { upload }
     }
 
     pub fn received(&self, bytes: u32) {
@@ -230,7 +239,11 @@ impl ProgressShown {
 
 impl Drop for ProgressShown {
     fn drop(&mut self) {
-        TOTAL.store(0, Ordering::Release);
+        // Only its own: a restored switch frees the latch before its upload reads the reply, so
+        // a newer upload may already show its progress.
+        if SHOWN.load(Ordering::Acquire) == self.upload {
+            TOTAL.store(0, Ordering::Release);
+        }
     }
 }
 
@@ -382,16 +395,14 @@ impl Mailbox {
         len: u32,
         block: Block,
     ) -> (Option<Block>, Result<(), ApiError>) {
-        self.to_config
-            .send(ToConfig::Sector {
-                upload,
-                total_bytes,
-                offset,
-                len,
-                block,
-            })
-            .await;
-        match self.reply_for(upload).await {
+        let request = ToConfig::Sector {
+            upload,
+            total_bytes,
+            offset,
+            len,
+            block,
+        };
+        match self.ask(request).await {
             ToHttp::Sector { block, result, .. } => (block, result),
             ToHttp::Switch { .. } => (None, Err(ApiError::StorageError)),
         }
@@ -404,20 +415,21 @@ impl Mailbox {
         admitted: Upload<'static>,
         foreign: bool,
     ) -> Result<Held, ApiError> {
-        self.to_config
-            .send(ToConfig::Switch {
-                upload,
-                admitted,
-                foreign,
-            })
-            .await;
-        match self.reply_for(upload).await {
+        let request = ToConfig::Switch {
+            upload,
+            admitted,
+            foreign,
+        };
+        match self.ask(request).await {
             ToHttp::Switch { result, .. } => result,
             ToHttp::Sector { .. } => Err(ApiError::StorageError),
         }
     }
 
-    async fn reply_for(&self, upload: u32) -> ToHttp {
+    /// Sends `request` and waits for the reply to its upload.
+    async fn ask(&self, request: ToConfig) -> ToHttp {
+        let upload = request.upload();
+        self.to_config.send(request).await;
         loop {
             let reply = self.to_http.receive().await;
             if reply.upload() == upload {
@@ -688,7 +700,7 @@ impl Updater {
         let refused = match admitted.switch(&SLOTS, storage::read_only()) {
             Err(e) => Some(e),
             Ok(switching) => {
-                let ops = switch_ops(&u.layout, entry.sector, OTA_ENTRY_LEN as u32);
+                let ops = switch_ops(&u.layout, entry.sector, ENTRY_LEN);
                 if u.stepper.begin_switch(ops).is_err() {
                     // Nothing was erased: `otadata` is as before.
                     switching.restored();
@@ -1005,9 +1017,9 @@ impl Update {
                     .checked_add(op.len)
                     .is_some_and(|end| self.range.start <= op.offset && end <= self.range.end);
                 let span = match op.kind {
-                    OpKind::Erase => (op.offset == self.sector_at
-                        && usize::try_from(op.len) == Ok(SECTOR))
-                    .then_some(0..0),
+                    OpKind::Erase => {
+                        (op.offset == self.sector_at && op.len == SECTOR_LEN).then_some(0..0)
+                    }
                     _ => self.block_range(op),
                 };
                 // Test images: the "Read-back mismatch" hook flips a byte of the buffer after its write.
@@ -1040,9 +1052,9 @@ impl Update {
                 };
                 let on_entry = op.offset == self.layout.entry_offset(entry.sector)
                     && match op.kind {
-                        OpKind::Erase => op.len as usize == SECTOR,
-                        OpKind::Write => !restore && op.len as usize == OTA_ENTRY_LEN,
-                        OpKind::ReadBack => op.len as usize == OTA_ENTRY_LEN,
+                        OpKind::Erase => op.len == SECTOR_LEN,
+                        OpKind::Write => !restore && op.len == ENTRY_LEN,
+                        OpKind::ReadBack => op.len == ENTRY_LEN,
                     };
                 if !on_entry {
                     warn!("ota: switch call {op:?} not on the inactive otadata entry, refused");
