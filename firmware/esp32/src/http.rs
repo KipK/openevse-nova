@@ -68,7 +68,10 @@ use api::error::ApiError;
 use api::guard::{HostPolicy, MAX_BODY, check_host_origin};
 use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
 use api::route::{Call, Request as ApiRequest, dispatch};
-use api::state::{InfoDoc, NetworkView, StateContext, info_doc, state_doc};
+use api::state::{
+    AccessPointLink, ControllerVersion, InfoDoc, NetworkView, StateContext, StationLink, info_doc,
+    state_doc,
+};
 use api::ws::{self, Hub, Interface};
 use config::clock::ClockStatus;
 use embassy_net::{Stack, tcp::TcpSocket};
@@ -84,6 +87,7 @@ use static_cell::StaticCell;
 
 use crate::assets::Payload;
 use crate::config_task::with_config;
+use crate::controller_info::{self, ControllerStrings};
 use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
 use crate::net::{AP_ADDRESS, AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
 use crate::reset_path::{self, Held};
@@ -119,6 +123,8 @@ static CONFIG: Config = Config::new(Timeouts {
 /// the extra host names, m1-api-v1 D9).
 struct HostNames {
     hostname: String<32>,
+    /// The stored network's name, as the `wifi` task read it at start (`info.network.station`).
+    station_ssid: String<32>,
     extra: Vec<String<64>, { config::EXTRA_HOST_NAMES_MAX }>,
 }
 
@@ -135,6 +141,7 @@ impl HostNames {
             }
             HostNames {
                 hostname: String::try_from(system.hostname.as_str()).unwrap_or_default(),
+                station_ssid: String::try_from(system.wifi_ssid.as_str()).unwrap_or_default(),
                 extra,
             }
         });
@@ -146,6 +153,7 @@ impl HostNames {
                     .as_str(),
             )
             .unwrap_or_default(),
+            station_ssid: String::new(),
             extra: Vec::new(),
         })
     }
@@ -158,6 +166,8 @@ static EXTRA_NAMES: StaticCell<Vec<&'static str, { config::EXTRA_HOST_NAMES_MAX 
 /// What every connection task shares, built once at boot.
 pub struct Shared {
     hostname: &'static str,
+    /// The stored network's name (empty when none), read at boot like the `wifi` task's copy.
+    station_ssid: &'static str,
     extra_host_names: &'static [&'static str],
     mac: [u8; 6],
     sta: Stack<'static>,
@@ -173,21 +183,46 @@ impl Shared {
         self.hub
     }
 
-    /// `GET /api/v1/info` and the stream's `info` message (`m1-web-ui` A5, A6). Both fields that
-    /// need data nobody publishes yet are honest about it: `controller` is `None` (the `$GV`
-    /// reading, task 3.1) and the network view is empty (no station or access point link is
-    /// published, task 3.1), which the contract shows as `null`.
-    pub fn info(&'static self) -> InfoDoc<'static> {
+    /// `GET /api/v1/info` and the stream's `info` message (`m1-web-ui` A5, A6). `controller` is the
+    /// caller's scratch for the controller's version strings (copied out of the critical section
+    /// that core 1 publishes them under); the document borrows from it.
+    pub fn info<'i>(&'static self, controller: &'i mut Option<ControllerStrings>) -> InfoDoc<'i> {
         let (version, build) = split_version(crate::NOVA_VERSION);
+        *controller = controller_info::read();
         info_doc(
             version,
             build,
             self.mac,
             self.hostname,
             crate::flash::erases(),
-            None,
-            NetworkView::default(),
+            controller.as_ref().map(|c| ControllerVersion {
+                firmware: c.firmware.as_str(),
+                rapi: c.rapi.as_str(),
+            }),
+            self.network(),
         )
+    }
+
+    /// What the `wifi` task publishes: the station while it is up, has an address and a signal
+    /// reading; the access point while it is up. The generated SSID of the access point is the
+    /// hostname (`wifi::Credentials`); no password is reachable from here.
+    fn network(&'static self) -> NetworkView<'static> {
+        let station = wifi::station_rssi_dbm()
+            .zip(station_address(self.sta))
+            .filter(|_| !self.station_ssid.is_empty())
+            .map(|(rssi_dbm, address)| StationLink {
+                ssid: self.station_ssid,
+                ipv4: address.octets(),
+                rssi_dbm,
+            });
+        let access_point = wifi::ap_running().then(|| AccessPointLink {
+            ssid: self.hostname,
+            clients: wifi::ap_clients(),
+        });
+        NetworkView {
+            station,
+            access_point,
+        }
     }
 }
 
@@ -234,6 +269,7 @@ pub fn init(sta: Stack<'static>, ota: &'static ota::Mailbox) -> &'static Shared 
     };
     SHARED.init(Shared {
         hostname: names.hostname.as_str(),
+        station_ssid: names.station_ssid.as_str(),
         extra_host_names: extra.as_slice(),
         mac,
         sta,
@@ -757,7 +793,9 @@ impl Api {
                     .map_err(|_| ApiError::Busy)
             }
             Call::GetInfo => {
-                render::json(200, &self.shared.info(), buf).map_err(|_| ApiError::Busy)
+                let mut controller = None;
+                render::json(200, &self.shared.info(&mut controller), buf)
+                    .map_err(|_| ApiError::Busy)
             }
             // Commands, the installer resources, the auth routes, restart and factory reset never
             // come here (`answer`), nor does the events route (its upgrade is taken before).

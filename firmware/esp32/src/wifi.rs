@@ -38,7 +38,7 @@
 //!
 //! Not here: the station's DHCP hostname (`net.rs`, 4.2), mDNS (`mdns.rs`, 4.3), SNTP (4.4).
 
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI8, AtomicU8, Ordering};
 
 use config::wifi::{Action, Radio, WifiPolicy};
 use config::{DEFAULT_AP_PSK, Secret, SystemConfig};
@@ -79,6 +79,33 @@ static AP_CLIENTS: AtomicU8 = AtomicU8::new(0);
 /// host on the LAN's own 192.168.4.0/24 (task 5.1 safety review).
 static AP_RUNNING: AtomicBool = AtomicBool::new(false);
 
+/// True while the station is associated and has its network (`WifiPolicy::station_up`), written
+/// only by the `wifi` task at the top of its loop and when it loses the station (`m1-web-ui`
+/// task 3.1: the `info` document's `network.station`).
+static STATION_UP: AtomicBool = AtomicBool::new(false);
+
+/// The station's RSSI in dBm as of the last read, `RSSI_UNKNOWN` before the first read of a
+/// connection and while the station is down. Written only by the `wifi` task.
+static STATION_RSSI: AtomicI8 = AtomicI8::new(RSSI_UNKNOWN);
+
+/// No RSSI: below the contract's -127 bound (`api::wifi_scan::RSSI_MIN_DBM`), so no reading can
+/// be mistaken for it.
+const RSSI_UNKNOWN: i8 = i8::MIN;
+
+/// The station's RSSI is read at most this often while it is connected (design D9 A6, F33).
+const RSSI_PERIOD: Duration = Duration::from_secs(10);
+
+/// The station's signal in dBm (`-127..=0`) while it is up and has been read, else `None`.
+pub fn station_rssi_dbm() -> Option<i8> {
+    if !STATION_UP.load(Ordering::Relaxed) {
+        return None;
+    }
+    match STATION_RSSI.load(Ordering::Relaxed) {
+        RSSI_UNKNOWN => None,
+        dbm => Some(dbm),
+    }
+}
+
 /// Whether the access point is up as of the last radio mode the `wifi` task applied.
 pub fn ap_running() -> bool {
     AP_RUNNING.load(Ordering::Relaxed)
@@ -108,6 +135,32 @@ fn publish_ap_clients(policy: &WifiPolicy) {
 
 fn now_ms() -> u64 {
     Instant::now().as_millis()
+}
+
+/// Publish whether the station is up. A station that is not up has no signal to show.
+fn publish_station(policy: &WifiPolicy) {
+    let up = policy.station_up();
+    STATION_UP.store(up, Ordering::Relaxed);
+    if !up {
+        STATION_RSSI.store(RSSI_UNKNOWN, Ordering::Relaxed);
+    }
+}
+
+/// Read the station's RSSI (`WifiController::rssi` takes `&self`, so it needs no `&mut` and can sit
+/// between the task's own operations). A failed read keeps the last value; it is retried at the
+/// next period, never in a loop.
+fn read_rssi(controller: &WifiController<'static>) {
+    match controller.rssi() {
+        Ok(dbm) => {
+            let dbm = dbm.clamp(
+                i32::from(api::wifi_scan::RSSI_MIN_DBM),
+                i32::from(api::wifi_scan::RSSI_MAX_DBM),
+            );
+            // Cannot fail: clamped to the i8 range above.
+            STATION_RSSI.store(i8::try_from(dbm).unwrap_or(RSSI_UNKNOWN), Ordering::Relaxed);
+        }
+        Err(e) => warn!("wifi: rssi read failed: {:?}", e),
+    }
 }
 
 /// What the task needs from the configuration, taken once at start.
@@ -225,7 +278,11 @@ async fn attempt(controller: &mut WifiController<'static>) -> bool {
 /// Wait for the policy's next deadline, feeding it the events that change its inputs: a lost
 /// station, an access-point client joining or leaving. Returns when a deadline passed or the
 /// policy needs the radio (a connection lost).
-async fn wait(controller: &WifiController<'static>, policy: &mut WifiPolicy) {
+async fn wait(
+    controller: &WifiController<'static>,
+    policy: &mut WifiPolicy,
+    rssi_due_ms: &mut u64,
+) {
     // The subscription borrows the controller, so it lives only here, between the `&mut` uses
     // (attempts and radio changes); events during those are not seen (known blind spot, module doc).
     let Ok(mut events) = controller.subscribe() else {
@@ -243,11 +300,25 @@ async fn wait(controller: &WifiController<'static>, policy: &mut WifiPolicy) {
             policy.station_failed(now_ms());
             return;
         }
-        let deadline = policy
-            .next_deadline_ms()
+        // The signal of a connected station, at once after it connects and every 10 s after.
+        if policy.station_up() && now_ms() >= *rssi_due_ms {
+            read_rssi(controller);
+            *rssi_due_ms = now_ms().saturating_add(RSSI_PERIOD.as_millis());
+        }
+        let policy_due = policy.next_deadline_ms();
+        let rssi_due = policy.station_up().then_some(*rssi_due_ms);
+        let deadline = policy_due
+            .into_iter()
+            .chain(rssi_due)
+            .min()
             .map_or(Instant::MAX, Instant::from_millis);
         match select(Timer::at(deadline), events.next_event_pure()).await {
-            Either::First(()) => return,
+            // The policy's deadline ends the wait; the signal read's does not.
+            Either::First(()) => {
+                if policy_due.is_some_and(|due| now_ms() >= due) {
+                    return;
+                }
+            }
             Either::Second(EventInfo::StationDisconnected { reason, .. }) => {
                 if policy.station_up() {
                     info!("wifi: station lost, reason {}", reason);
@@ -282,9 +353,15 @@ pub async fn wifi_task(mut controller: WifiController<'static>) -> ! {
         creds.ap_password_is_default
     );
     let mut policy = WifiPolicy::new(now_ms(), creds.station.is_some());
+    let mut rssi_due_ms = 0;
     loop {
         // The count also drops to 0 when the station connects and the access point stops.
         publish_ap_clients(&policy);
+        publish_station(&policy);
+        if !policy.station_up() {
+            // The next connection reads its signal at once.
+            rssi_due_ms = 0;
+        }
         match policy.poll(now_ms()) {
             Action::ApplyRadio(radio) => match apply_radio(&mut controller, radio, &creds) {
                 Ok(()) => {
@@ -319,7 +396,7 @@ pub async fn wifi_task(mut controller: WifiController<'static>) -> ! {
                     policy.station_failed(now_ms());
                 }
             }
-            Action::Wait => wait(&controller, &mut policy).await,
+            Action::Wait => wait(&controller, &mut policy, &mut rssi_due_ms).await,
         }
     }
 }

@@ -18,6 +18,7 @@ mod board;
 mod command_path;
 mod config_task;
 mod control;
+mod controller_info;
 mod cores;
 mod events;
 // `emu-console-uart0` is classic ESP32 only (build.rs).
@@ -199,6 +200,8 @@ async fn main(spawner: Spawner) -> ! {
     heap::log("storage-loaded");
     let charger = control::build(&config);
     config_task::install(config);
+    // Boxed before core 1 starts: core 1 publishes the controller's version strings into it.
+    controller_info::init();
 
     // Core layout (design D2; errata CPU-3.10, `cores`): the control turn runs on core 1 with its own
     // executor so a Wi-Fi reconnect on core 0 cannot delay it, or, on ESP32 chips older than v3.0,

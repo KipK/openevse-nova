@@ -251,6 +251,16 @@ impl Turn {
 
     fn publish(&mut self, now: u64) {
         self.note_status();
+        // The controller's `$GV` strings for `GET /info` (`m1-web-ui` A5): a comparison, and a
+        // copy of 40 B only when they changed; no RAPI traffic of its own.
+        crate::controller_info::publish(
+            self.charger
+                .link()
+                .snapshot()
+                .version
+                .as_ref()
+                .map(|v| &v.value),
+        );
         let snapshot = Snapshot::read(self.charger, now);
         SNAPSHOT.lock(|s| s.set(Some(snapshot)));
         SNAPSHOT_TO_CONFIG.signal(());

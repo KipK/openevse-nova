@@ -206,9 +206,14 @@ def test_scenario_info_and_state_answer_on_the_station_address(station_unit):
         assert headers["Content-Type"] == "application/json"
         assert headers["Cache-Control"] == "no-store"
         assert info["api_version"] == "1.1" and info["hostname"] == HOSTNAME
-        # Nothing publishes the `$GV` strings or the network view yet (m1-web-ui task 3.1): null, not a guess.
+        # No controller answers here, so no `$GV` strings (m1-web-ui task 3.1); the station is joined to esp-emu's
+        # network (SSID, address, signal), the access point is down.
         assert info["controller"] is None, info
-        assert info["network"] == {"station": None, "access_point": None}, info
+        station = info["network"]["station"]
+        assert info["network"]["access_point"] is None, info
+        assert station["ssid"] == "myssid" and station["ipv4"] == STATION, info
+        assert -127 <= station["rssi_dbm"] <= 0, info
+        assert set(info["network"]) == {"station", "access_point"}, info
         assert re.fullmatch(r"[0-9a-f]{12}", info["device_id"]), info
         assert info["firmware_version"] and info["build"], info
 

@@ -289,9 +289,17 @@ fn render_next(client: &Client<'_>, shared: &'static Shared, out: &mut [u8]) -> 
     let snapshot = SNAPSHOT.lock(|s| s.get())?;
     let ctx = state_context().ok()?;
     let now_ms = Instant::now().as_millis();
-    // Built by the session only when it renders its `info` (the first, then one per 5 s).
+    // Built by the session only when it renders its `info` (the first, then one per 5 s); the
+    // controller strings are read into `controller` then, and only then.
+    let mut controller = None;
     let len = client
-        .poll(now_ms, &snapshot, &ctx, || shared.info(), out)
+        .poll(
+            now_ms,
+            &snapshot,
+            &ctx,
+            || shared.info(&mut controller),
+            out,
+        )
         .ok()
         .flatten()?;
     #[cfg(feature = "test-hooks")]
