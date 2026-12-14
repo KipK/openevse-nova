@@ -13,7 +13,7 @@ use api::state::{
 use api::ws::{
     client_frame, render_event, Client, ClientAction, Hub, Interface, Session, FRAME_BUF,
     INFO_MIN_INTERVAL_MS, MAX_AP_CLIENTS, MAX_CLIENTS, MAX_CLIENT_FRAME, POLL_PERIOD_MS, QUEUE_LEN,
-    STATE_MAX_INTERVAL_MS, STATE_MIN_INTERVAL_MS,
+    SLOT_BYTES, STATE_MAX_INTERVAL_MS, STATE_MIN_INTERVAL_MS,
 };
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
@@ -275,9 +275,9 @@ fn scenario_charger_queue_overflow_shows_a_gap_then_a_state_within_1000_ms() {
 }
 
 #[test]
-fn scenario_fourth_client_is_refused_and_the_others_are_unaffected() {
+fn scenario_fifth_client() {
     let hub = Hub::new();
-    let clients: Vec<Client<'_>> = (0..3)
+    let clients: Vec<Client<'_>> = (0..MAX_CLIENTS)
         .map(|_| hub.admit(Interface::Station).expect("admitted"))
         .collect();
     let snap = snapshot(0, 16_000, 0);
@@ -287,12 +287,13 @@ fn scenario_fourth_client_is_refused_and_the_others_are_unaffected() {
     let refused = hub
         .admit(Interface::Station)
         .err()
-        .expect("a fourth client is refused");
+        .expect("a fifth client is refused");
     assert_eq!(refused, ApiError::TooManyClients);
     let e = error_exchange(refused);
     assert_eq!(e.status, 503);
     assert!(e.body.contains("too_many_clients"));
-    assert_eq!(hub.clients(), 3);
+    assert_eq!(hub.clients(), 4);
+    assert_eq!(MAX_CLIENTS, 4);
 
     hub.push_event(event(1, 5));
     for c in &clients {
@@ -1125,4 +1126,14 @@ fn no_info_document_holds_a_stored_password() {
     for secret in [STATION_PSK, AP_PSK, "psk", "password"] {
         assert!(!body.contains(secret), "{secret} in {body}");
     }
+}
+
+#[test]
+fn a_hub_slot_stays_within_its_budget() {
+    // F41: the hub's slot array is one heap box of `MAX_CLIENTS` slots, allocated at boot. The
+    // bound keeps the fourth slot's cost visible (design D19: expected under 1 KB).
+    let bytes = std::hint::black_box(SLOT_BYTES);
+    println!("size_of Option<(Interface, Occupant)> = {bytes} B");
+    println!("slot array = {} B", bytes * MAX_CLIENTS);
+    assert!(bytes <= 1024, "{bytes} B per slot");
 }

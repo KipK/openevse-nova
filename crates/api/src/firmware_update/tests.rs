@@ -352,11 +352,12 @@ fn scenario_upload_with_the_long_lived_slots_full() {
     let _a = st.hub.admit(Interface::Station).unwrap();
     let _b = st.hub.admit(Interface::Station).unwrap();
     let _c = st.hub.admit(Interface::Station).unwrap();
+    let _d = st.hub.admit(Interface::Station).unwrap();
     assert_eq!(
         s.refused(&c.request(935_312), &unit),
         ApiError::TooManyClients
     );
-    assert_eq!(st.hub.clients(), 3, "the other connections are unchanged");
+    assert_eq!(st.hub.clients(), 4, "the other connections are unchanged");
     assert!(st.latch.take().is_ok(), "the latch was released");
 }
 
@@ -366,14 +367,15 @@ fn an_upload_counts_in_the_hub_totals_and_the_ap_cap() {
     let st = Statics::new();
     let unit = st.unit();
     let upload = s.upload(&c.request(935_312), &unit).unwrap();
-    // 1 upload + 2 clients fill the three slots: a WebSocket client is refused.
+    // 1 upload + 3 clients fill the four slots: a WebSocket client is refused.
     let _a = st.hub.admit(Interface::Station).unwrap();
     let _b = st.hub.admit(Interface::Station).unwrap();
+    let _c = st.hub.admit(Interface::Station).unwrap();
     assert_eq!(
         st.hub.admit(Interface::Station).err(),
         Some(ApiError::TooManyClients)
     );
-    drop((upload, _a, _b));
+    drop((upload, _a, _b, _c));
     // One AP client leaves no AP room for an upload through the AP, but room through the station.
     let _ap = st.hub.admit(Interface::AccessPoint).unwrap();
     let mut ap_unit = st.unit();
@@ -481,7 +483,7 @@ fn the_admission_checks_run_in_the_order_of_the_design() {
     // Everything wrong at once; fix one cause at a time, in the documented order.
     let (mut s, c) = Session::new();
     let st = Statics::new();
-    let _ws: Vec<_> = (0..3)
+    let _ws: Vec<_> = (0..crate::ws::MAX_CLIENTS)
         .map(|_| st.hub.admit(Interface::Station).unwrap())
         .collect();
     let hold = st

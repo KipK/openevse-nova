@@ -48,8 +48,9 @@ const _: () = assert!(
     POLL_PERIOD_MS <= 500,
     "design D7: a stalled core is shown within 2500 ms"
 );
-/// At most this many clients at once (design D7).
-pub const MAX_CLIENTS: usize = 3;
+/// At most this many long-lived clients at once (design D7; `m1-web-ui` D19: Home Assistant and
+/// three viewers).
+pub const MAX_CLIENTS: usize = 4;
 /// At most this many of them through the access point, which has few connections (2 on the
 /// device): one always stays free for commands (spec `http-server` "Commands always find a
 /// connection"). The glue checks this against its own connection count.
@@ -318,10 +319,14 @@ pub struct Hub {
 /// the same long-lived connection slots and has no session.
 // No allocator to box the session into; the hub holds a fixed array of these.
 #[allow(clippy::large_enum_variant)]
-enum Occupant {
+pub enum Occupant {
     Client(Session),
     Upload,
 }
+
+/// Bytes of one hub slot, an `Option<(Interface, Occupant)>`: the hub allocates `MAX_CLIENTS` of
+/// them at once, at boot (`m1-web-ui` F41, D19). A test asserts its upper bound.
+pub const SLOT_BYTES: usize = core::mem::size_of::<Option<(Interface, Occupant)>>();
 
 /// An admitted client. Dropping it frees its slot.
 pub struct Client<'a> {
@@ -332,7 +337,7 @@ pub struct Client<'a> {
 impl Hub {
     pub const fn new() -> Hub {
         Hub {
-            slots: RefCell::new([None, None, None]),
+            slots: RefCell::new([const { None }; MAX_CLIENTS]),
         }
     }
 

@@ -1303,7 +1303,7 @@ fn scenario_claim_login_commission_limit_flood_off_reset_restart() {
         u.ws_connect();
     }
     u.ws_connect();
-    assert_eq!(u.last("ws").status, 503, "the fourth client");
+    assert_eq!(u.last("ws").status, 503, "the fifth client");
     assert_eq!(u.clients.len(), MAX_CLIENTS);
     u.advance(5000);
 
@@ -1796,7 +1796,7 @@ fn no_sequence_exceeds_the_permitted_current_or_closes_the_relay_early() {
     // `$SC` 227, pause of a charge 191, `$FE` 162, temporary limits 52, stalled cores 100, resets
     // 128, restarts 183, events 118, decrease while charging 14, under the latch 25, full channel
     // 197, reset while charging 23, abandoned 87, dropped flow 10). A temporary limit ending
-    // while charging and the fourth WebSocket client are covered by scenarios, not counted.
+    // while charging and the fifth WebSocket client are covered by scenarios, not counted.
     assert!(c.claimed >= 110, "claims");
     assert!(c.commissioned >= 85, "commissionings");
     assert!(c.sc_frames >= 70, "`$SC` frames");

@@ -186,6 +186,14 @@ const _: () = assert!(
     "one access point connection stays free for commands"
 );
 
+// The long-lived clients never take more than the station's connections minus the 3 that commands
+// and the UI's own requests need (`m1-web-ui` D19, spec `http-server` "Commands always find a
+// connection").
+const _: () = assert!(
+    ws::MAX_CLIENTS + 3 <= STA_HTTP_TASKS,
+    "at least 3 station connections stay free beside the long-lived clients"
+);
+
 /// The router state of one connection task: the shared part and the task's own `Conn`, which is how
 /// a handler asks for the connection to be closed after its answer.
 #[derive(Clone, Copy)]
