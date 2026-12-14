@@ -164,6 +164,7 @@ proptest! {
         let len = render::json(200, &reply, &mut buf).expect("fits SCAN_BUF").len;
         prop_assert!(len <= SCAN_BUF);
         prop_assert!(reply.networks.len() <= MAX_NETWORKS);
+        prop_assert!(reply.networks.iter().all(|n| (-127..=0).contains(&n.rssi_dbm)));
         let body = std::str::from_utf8(&buf[..len]).expect("UTF-8");
         prop_assert!(!body.bytes().any(|b| b < 0x20 || b == 0x7f));
 
@@ -174,9 +175,10 @@ proptest! {
             if s.is_empty() || r.ssid.len() > 32 || s.chars().any(char::is_control) {
                 continue;
             }
-            let e = best.entry(s).or_insert((r.rssi_dbm, r.open));
-            if r.rssi_dbm > e.0 {
-                *e = (r.rssi_dbm, r.open);
+            let rssi = r.rssi_dbm.clamp(-127, 0);
+            let e = best.entry(s).or_insert((rssi, r.open));
+            if rssi > e.0 {
+                *e = (rssi, r.open);
             }
         }
         let mut model: Vec<(&str, i8, bool)> = best.into_iter().map(|(s, (r, o))| (s, r, o)).collect();

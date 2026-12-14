@@ -325,7 +325,7 @@ pub struct Hub {
 /// the same long-lived connection slots and has no session.
 // No allocator to box the session into; the hub holds a fixed array of these.
 #[allow(clippy::large_enum_variant)]
-pub enum Occupant {
+enum Occupant {
     Client(Session),
     Upload,
 }

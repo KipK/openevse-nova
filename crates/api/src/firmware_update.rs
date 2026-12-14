@@ -35,6 +35,7 @@
 
 use core::cell::Cell;
 
+use evse_core::charger::vehicle_presence;
 use heapless::Vec;
 use rapi::link::{Health, Snapshot as LinkSnapshot};
 use serde::Serialize;
@@ -435,14 +436,6 @@ fn sextet(b: u8) -> Option<u8> {
 
 // ---- the foreign-image rule (design D5) ----------------------------------------------------
 
-/// `ECVF_EV_CONNECTED`, vflags bit 0x0100 (controller `J1772EvseController.h`). Valid only with
-/// the pilot not at N12, which the sleeping state keeps.
-const VFLAG_EV_CONNECTED: u16 = 0x0100;
-const STATE_A: u8 = 0x01;
-const STATE_B: u8 = 0x02;
-const STATE_C: u8 = 0x03;
-const STATE_SLEEPING: u8 = 0xFE;
-
 /// May a foreign image be switched to, from the link's latest readings (design D5)? Allowed:
 /// state 0x01 or 0xFE, each with the EV-connected flag clear, on a link that is up and a reading no
 /// older than `max_age_ms`. 409 `vehicle_connected` for 0x02, 0x03, or the flag set in 0x01 or 0xFE;
@@ -454,28 +447,11 @@ pub fn vehicle_check(
     now_ms: u64,
     max_age_ms: u64,
 ) -> Result<(), ApiError> {
-    if health != Health::Up {
-        return Err(ApiError::ControllerStateUnknown);
-    }
-    let (Some(state), Some(vflags)) = (link.state, link.vflags) else {
-        return Err(ApiError::ControllerStateUnknown);
-    };
-    let fresh = |at_ms: u64| {
-        now_ms
-            .checked_sub(at_ms)
-            .is_some_and(|age| age <= max_age_ms)
-    };
-    if !fresh(state.observed_at_ms) || !fresh(vflags.observed_at_ms) {
-        return Err(ApiError::ControllerStateUnknown);
-    }
-    match state.value {
-        STATE_B | STATE_C => Err(ApiError::VehicleConnected),
-        // Any sign of a vehicle refuses, so the flag counts in state A too (owner rule).
-        STATE_A | STATE_SLEEPING if vflags.value & VFLAG_EV_CONNECTED != 0 => {
-            Err(ApiError::VehicleConnected)
-        }
-        STATE_A | STATE_SLEEPING => Ok(()),
-        _ => Err(ApiError::ControllerStateUnknown),
+    // The one F14 rule lives in evse-core (`vehicle_presence`), shared with the state API.
+    match vehicle_presence(link, health, now_ms, max_age_ms) {
+        Some(true) => Err(ApiError::VehicleConnected),
+        Some(false) => Ok(()),
+        None => Err(ApiError::ControllerStateUnknown),
     }
 }
 

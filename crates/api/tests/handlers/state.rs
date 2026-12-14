@@ -246,7 +246,8 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
         storage_read_only: true,
         last_update_failed: true,
         pin_status: PinStatus::RecoveryRequired,
-        commissioned: true,
+        // `false` is one byte wider than `true` in every boolean below.
+        commissioned: false,
         // An update under way, every field at its widest (`m1-ota` D2).
         firmware_update: Some(api::state::FirmwareProgress {
             received_bytes: u32::MAX,
@@ -265,7 +266,17 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
         limits_rev: u32::MAX,
         system_rev: u32::MAX,
     };
-    let s = full_state();
+    let mut s = full_state();
+    s.vehicle_connected = Some(false);
+    s.button_owned = false;
+    s.measured_current_ma.as_mut().unwrap().stale = false;
+    s.voltage_mv.as_mut().unwrap().stale = false;
+    s.temperature_dc.as_mut().unwrap().stale = false;
+    s.controller_capacity_ma.as_mut().unwrap().stale = false;
+    s.controller_max_ma.as_mut().unwrap().stale = false;
+    s.session_energy_wh.as_mut().unwrap().stale = false;
+    s.charge_time_s.as_mut().unwrap().stale = false;
+    s.lifetime_energy_wh.as_mut().unwrap().stale = false;
     // Observations at 0 and a resume at u64::MAX: `now` near 10^19 makes every age and the
     // countdown 19 or 20 digits wide.
     let now_ms = 10_000_000_000_000_000_000;
@@ -285,8 +296,8 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     )
     .expect("fits");
     assert!(reply.len <= STATE_BUF, "{} bytes", reply.len);
-    // The fixture is the true worst case (1,912 B measured): a shrinking one would hide growth.
-    assert!(reply.len >= 1900, "{} bytes", reply.len);
+    // The fixture is the true worst case (1,922 B measured): a shrinking one would hide growth.
+    assert!(reply.len >= 1922, "{} bytes", reply.len);
     let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
     for gate in ["mode_off", "below_minimum", "installer_config_invalid"] {
         assert!(body.contains(gate));

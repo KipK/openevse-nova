@@ -14,6 +14,11 @@ use crate::installer_auth::InstallerAuth;
 use crate::route::Gated;
 
 /// The reply lists at most this many networks.
+/// Bounds of `rssi_dbm` in `api/openapi.yaml` (`WifiNetwork`, `StationInfo`).
+pub const RSSI_MIN_DBM: i8 = -127;
+/// See [`RSSI_MIN_DBM`].
+pub const RSSI_MAX_DBM: i8 = 0;
+
 pub const MAX_NETWORKS: usize = 12;
 /// An SSID is at most 32 bytes (IEEE 802.11); a longer one is not a valid record.
 pub const SSID_MAX_BYTES: usize = 32;
@@ -86,7 +91,8 @@ pub fn build_reply<'a>(records: &[ScanRecord<'a>]) -> ScanReply<'a> {
         };
         let candidate = Network {
             ssid,
-            rssi_dbm: record.rssi_dbm,
+            // The contract says -127..=0 (`WifiNetwork.rssi_dbm`); the driver may report more.
+            rssi_dbm: record.rssi_dbm.clamp(RSSI_MIN_DBM, RSSI_MAX_DBM),
             open: record.open,
         };
         if let Some(known) = networks.iter_mut().find(|n| n.ssid == ssid) {

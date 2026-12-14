@@ -497,7 +497,10 @@ pub fn info_doc<'a>(
             station: network.station.map(|s| StationDoc {
                 ssid: s.ssid,
                 ipv4: ipv4_text(s.ipv4),
-                rssi_dbm: s.rssi_dbm,
+                rssi_dbm: s.rssi_dbm.clamp(
+                    crate::wifi_scan::RSSI_MIN_DBM,
+                    crate::wifi_scan::RSSI_MAX_DBM,
+                ),
             }),
             access_point: network.access_point,
         },

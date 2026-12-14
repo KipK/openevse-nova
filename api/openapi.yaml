@@ -3285,7 +3285,7 @@ components:
       description: |
         The `GET /api/v1/info` document. Sent right after the first state of every connection,
         then when the document changed, at most once per 5000 ms per client (Nova renders it
-        at most every 5000 ms and compares; nothing signals a change). Serialised size ≤ 700 bytes.
+        at most every 5000 ms and compares; nothing signals a change). Serialised size ≤ 900 bytes.
       properties:
         type:
           const: info

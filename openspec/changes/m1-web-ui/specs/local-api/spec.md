@@ -112,7 +112,7 @@ A scan request SHALL never wait for the radio owner: it SHALL be refused at once
 - **THEN** the answer is 503 `scan_failed`, not an empty list
 
 ### Requirement: State carries the installer resource revisions
-The state SHALL include `installer.limits_rev` and `installer.system_rev`, counters that start at 0 at boot and increase whenever the document of `GET /api/v1/installer/limits` or `GET /api/v1/installer/system` would change. A change of either SHALL count as a state change for the event stream. The state and every other stream message SHALL NOT include any field of those documents.
+The state SHALL include `installer.limits_rev` and `installer.system_rev`, counters that start at 0 at boot and increase whenever the `GET /api/v1/installer/limits` or `.../system` document would change; a change counts as a state change for the stream. No stream message SHALL carry the fields of those documents named in the scenario below.
 
 #### Scenario: Limits stored by another client
 - **WHEN** an installer stores a new installer maximum
@@ -120,7 +120,7 @@ The state SHALL include `installer.limits_rev` and `installer.system_rev`, count
 
 #### Scenario: Installer data stays off the stream
 - **WHEN** every kind of stream message is rendered with the installer resources at their widest
-- **THEN** none contains `max_current_ma`, `saved`, `apply_pending`, `nominal_voltage_mv`, `extra_host_names`, `wifi_psk_set` or `sntp_server`
+- **THEN** none contains the field `max_current_ma`, `saved`, `apply_pending`, `nominal_voltage_mv`, `extra_host_names`, `wifi_psk_set` or `sntp_server` (the `info` message keeps its own `hostname` and station SSID)
 
 ### Requirement: The event stream carries the unit information
 The event stream SHALL send each client a message `{"type":"info","info":…}` holding the `GET /api/v1/info` document, right after the first state of every connection, and again when that document changes, at most once per 5000 ms per client.

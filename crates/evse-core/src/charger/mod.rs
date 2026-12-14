@@ -29,8 +29,8 @@ pub use types::{
 
 use rapi::link::{
     is_fault_state, variant, ConsoleLimits, ConsoleOutcome, ConsoleRequest, Fault, FeatureOutcome,
-    Health, Link, LinkEvent, Observed, RequestId, RunCommand, RunOp, RunOutcome, Start, Target,
-    TargetKind,
+    Health, Link, LinkEvent, Observed, RequestId, RunCommand, RunOp, RunOutcome, Snapshot, Start,
+    Target, TargetKind,
 };
 use rapi::{Feature, Frame};
 
@@ -50,6 +50,37 @@ const VFLAG_EV_CONNECTED: u16 = 0x0100;
 const STATE_A: u8 = 0x01;
 const STATE_B: u8 = 0x02;
 const STATE_C: u8 = 0x03;
+
+/// F14, the one vehicle-presence rule (state API `vehicle_connected` and the foreign-image check
+/// of `m1-ota` D5): `Some(true)` for state B or C, or the EV-connected flag in state A or
+/// sleeping; `Some(false)` for state A or sleeping without it; `None` (unknown) when the link is
+/// not up, either reading is missing or older than `max_age_ms`, or the state is anything else
+/// (0x00, 0xFF, a fault). Both the state and the vflags must be fresh.
+pub fn vehicle_presence(
+    snapshot: &Snapshot,
+    health: Health,
+    now_ms: u64,
+    max_age_ms: u64,
+) -> Option<bool> {
+    if health != Health::Up {
+        return None;
+    }
+    let (state, vflags) = (snapshot.state?, snapshot.vflags?);
+    let fresh = |at_ms: u64| {
+        now_ms
+            .checked_sub(at_ms)
+            .is_some_and(|age| age <= max_age_ms)
+    };
+    if !fresh(state.observed_at_ms) || !fresh(vflags.observed_at_ms) {
+        return None;
+    }
+    let flag = vflags.value & VFLAG_EV_CONNECTED != 0;
+    match state.value {
+        STATE_B | STATE_C => Some(true),
+        STATE_A | STATE_SLEEPING => Some(flag),
+        _ => None,
+    }
+}
 
 /// The target is refreshed at least this often without input (spec "Target follows every
 /// input").
@@ -540,28 +571,13 @@ impl Charger {
         }
     }
 
-    /// F14: the vehicle rule of the foreign-image check, on readings no older than the state
-    /// maximum age. `None` unless the link is up and both readings are fresh.
     fn vehicle_connected(&self, now_ms: u64) -> Option<bool> {
-        if self.link.health() != Health::Up {
-            return None;
-        }
-        let snap = self.link.snapshot();
-        let fresh = |at_ms: u64| {
-            now_ms
-                .checked_sub(at_ms)
-                .is_some_and(|age| age <= u64::from(self.ages.state_ms))
-        };
-        let (state, vflags) = (snap.state?, snap.vflags?);
-        if !fresh(state.observed_at_ms) || !fresh(vflags.observed_at_ms) {
-            return None;
-        }
-        let flag = vflags.value & VFLAG_EV_CONNECTED != 0;
-        match state.value {
-            STATE_B | STATE_C => Some(true),
-            STATE_A | STATE_SLEEPING => Some(flag),
-            _ => None,
-        }
+        vehicle_presence(
+            self.link.snapshot(),
+            self.link.health(),
+            now_ms,
+            u64::from(self.ages.state_ms),
+        )
     }
 
     // ---- input path -------------------------------------------------------------------

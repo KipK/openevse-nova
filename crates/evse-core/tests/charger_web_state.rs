@@ -77,6 +77,9 @@ fn scenario_paused_with_a_vehicle_plugged() {
     // Sleeping (0xFE) with the EV-connected flag, on a fresh `$GS` reading.
     h.ctl.override_next("GS", Override::Ok("fe 100 01 0100"));
     h.advance_until(10_000, |h| h.ctl.pending_overrides() == 0);
+    // The override took: the snapshot holds the sleeping state, so the `Some(true)` below comes
+    // from the flag and not from the charging fixture's state C.
+    assert_eq!(h.ch.link().snapshot().state.map(|o| o.value), Some(0xFE));
     assert_eq!(h.ch.state(h.now).vehicle_connected, Some(true));
     // The same state without the flag: no vehicle.
     h.ctl.override_next("GS", Override::Ok("fe 100 01 0000"));

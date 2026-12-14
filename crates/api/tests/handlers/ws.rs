@@ -840,13 +840,14 @@ fn a_change_of_either_installer_revision_is_a_state_change() {
 
 /// Names of the fields of the installer documents (`installer/limits`, `installer/system`) that
 /// must never reach the open stream (I14).
-const INSTALLER_FIELDS: [&str; 6] = [
+const INSTALLER_FIELDS: [&str; 7] = [
     "max_current_ma",
     "saved",
     "apply_pending",
     "nominal_voltage_mv",
     "extra_host_names",
     "wifi_psk_set",
+    "sntp_server",
 ];
 
 #[test]
@@ -856,6 +857,17 @@ fn scenario_installer_data_stays_off_the_stream() {
     let mut ctx = context();
     ctx.limits_rev = u32::MAX;
     ctx.system_rev = u32::MAX;
+    // Every warning set, so the frame is at its widest (`saved` is a substring of two names).
+    ctx.warnings = Warnings {
+        installer_unreadable: true,
+        user_settings_lost: true,
+        system_unreadable: true,
+        extra_host_names_dropped: true,
+        settings_not_saved: true,
+        installer_not_saved: true,
+        reset_stalled: true,
+        ap_password_default: true,
+    };
     let snap = Snapshot {
         state: full_state(),
         read_at_ms: u64::MAX,
@@ -906,7 +918,10 @@ fn scenario_installer_data_stays_off_the_stream() {
     assert!(frames.len() > 10);
     for frame in &frames {
         for field in INSTALLER_FIELDS {
-            assert!(!frame.contains(field), "{field} in {frame}");
+            // A JSON key, not a substring: warning names such as `settings_not_saved` contain
+            // field names.
+            let key = format!("\"{field}\":");
+            assert!(!frame.contains(&key), "{field} in {frame}");
         }
     }
 }
