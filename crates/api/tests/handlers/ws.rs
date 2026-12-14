@@ -107,13 +107,13 @@ fn without_info(frames: Vec<String>) -> Vec<String> {
 /// Everything the session has to send at `now_ms`, in order, `info` messages left out.
 fn drain(s: &mut Session, now_ms: u64, snap: &Snapshot) -> Vec<String> {
     let ctx = context();
-    without_info(collect(|buf| s.poll(now_ms, snap, &ctx, &info(), buf)))
+    without_info(collect(|buf| s.poll(now_ms, snap, &ctx, info, buf)))
 }
 
 /// The same for a client of a hub.
 fn drain_client(c: &Client<'_>, now_ms: u64, snap: &Snapshot) -> Vec<String> {
     let ctx = context();
-    without_info(collect(|buf| c.poll(now_ms, snap, &ctx, &info(), buf)))
+    without_info(collect(|buf| c.poll(now_ms, snap, &ctx, info, buf)))
 }
 
 fn event_seq(f: &str) -> u32 {
@@ -405,7 +405,7 @@ fn an_event_that_does_not_fit_the_buffer_is_not_lost_silently() {
     let ctx = context();
     let mut tiny = [0u8; 8];
     assert_eq!(
-        s.poll(1, &snapshot(1, 16_000, 1), &ctx, &info(), &mut tiny),
+        s.poll(1, &snapshot(1, 16_000, 1), &ctx, info, &mut tiny),
         Err(BufferFull)
     );
     let frames = drain(&mut s, 2, &snapshot(1, 16_000, 2));
@@ -538,7 +538,7 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
     let mut s = Session::new();
     let mut buf = [0u8; FRAME_BUF];
     let len = s
-        .poll(u64::MAX, &snap, &ctx, &info(), &mut buf)
+        .poll(u64::MAX, &snap, &ctx, info, &mut buf)
         .expect("fits")
         .expect("a state");
     assert!(len <= FRAME_BUF);
@@ -821,7 +821,7 @@ fn a_change_of_either_installer_revision_is_a_state_change() {
     drain(&mut s, 0, &snap);
     let mut ctx = context();
     ctx.limits_rev = 1;
-    let frames = without_info(collect(|buf| s.poll(1_500, &snap, &ctx, &info(), buf)));
+    let frames = without_info(collect(|buf| s.poll(1_500, &snap, &ctx, info, buf)));
     assert_eq!(frames.len(), 1, "{frames:?}");
     assert!(
         frames[0].contains(r#""limits_rev":1,"system_rev":0"#),
@@ -829,7 +829,7 @@ fn a_change_of_either_installer_revision_is_a_state_change() {
         frames[0]
     );
     ctx.system_rev = 7;
-    let frames = without_info(collect(|buf| s.poll(3_000, &snap, &ctx, &info(), buf)));
+    let frames = without_info(collect(|buf| s.poll(3_000, &snap, &ctx, info, buf)));
     assert_eq!(frames.len(), 1, "{frames:?}");
     assert!(
         frames[0].contains(r#""limits_rev":1,"system_rev":7"#),
@@ -864,30 +864,32 @@ fn scenario_installer_data_stays_off_the_stream() {
     let mut s = Session::new();
     let mut buf = [0u8; FRAME_BUF];
     let len = s
-        .poll(u64::MAX, &snap, &ctx, &info(), &mut buf)
+        .poll(u64::MAX, &snap, &ctx, info, &mut buf)
         .expect("fits")
         .expect("a state");
     let mut frames = Vec::from([String::from_utf8(buf[..len].to_vec()).expect("UTF-8")]);
     // The `info` message, with the host name and the stored station SSID at their widest.
     let (host, ssid) = ("h".repeat(32), "s".repeat(32));
-    let info = info_doc(
-        "0.1.0",
-        "build",
-        [0xff; 6],
-        &host,
-        FlashErases::default(),
-        None,
-        NetworkView {
-            station: Some(StationLink {
-                ssid: &ssid,
-                ipv4: [10, 0, 0, 1],
-                rssi_dbm: -40,
-            }),
-            access_point: None,
-        },
-    );
+    let info = || {
+        info_doc(
+            "0.1.0",
+            "build",
+            [0xff; 6],
+            &host,
+            FlashErases::default(),
+            None,
+            NetworkView {
+                station: Some(StationLink {
+                    ssid: &ssid,
+                    ipv4: [10, 0, 0, 1],
+                    rssi_dbm: -40,
+                }),
+                access_point: None,
+            },
+        )
+    };
     let len = s
-        .poll(u64::MAX, &snap, &ctx, &info, &mut buf)
+        .poll(u64::MAX, &snap, &ctx, info, &mut buf)
         .expect("fits")
         .expect("an info");
     frames.push(String::from_utf8(buf[..len].to_vec()).expect("UTF-8"));
@@ -929,16 +931,21 @@ fn info_with(rssi_dbm: i8) -> InfoDoc<'static> {
 }
 
 /// Every frame the session has at `now_ms`, `info` included.
-fn drain_all(s: &mut Session, now_ms: u64, snap: &Snapshot, info: &InfoDoc<'_>) -> Vec<String> {
+fn drain_all(
+    s: &mut Session,
+    now_ms: u64,
+    snap: &Snapshot,
+    info: impl Fn() -> InfoDoc<'static>,
+) -> Vec<String> {
     let ctx = context();
-    collect(|buf| s.poll(now_ms, snap, &ctx, info, buf))
+    collect(|buf| s.poll(now_ms, snap, &ctx, &info, buf))
 }
 
 #[test]
 fn scenario_information_after_connecting() {
     let mut s = Session::new();
     let snap = snapshot(0, 16_000, 0);
-    let frames = drain_all(&mut s, 0, &snap, &info_with(-61));
+    let frames = drain_all(&mut s, 0, &snap, || info_with(-61));
     assert_eq!(frames.len(), 2, "{frames:?}");
     assert!(is_state(&frames[0]), "{}", frames[0]);
     assert!(
@@ -954,9 +961,9 @@ fn scenario_information_after_connecting() {
 fn the_first_info_follows_a_resync_state_only_once() {
     let mut s = Session::new();
     let snap = snapshot(0, 16_000, 0);
-    assert_eq!(drain_all(&mut s, 0, &snap, &info_with(-61)).len(), 2);
+    assert_eq!(drain_all(&mut s, 0, &snap, || info_with(-61)).len(), 2);
     s.lagged();
-    let frames = drain_all(&mut s, 100, &snap, &info_with(-61));
+    let frames = drain_all(&mut s, 100, &snap, || info_with(-61));
     assert_eq!(
         frames.len(),
         1,
@@ -973,7 +980,7 @@ fn scenario_station_signal_changes() {
     for t in (0..=20_000u64).step_by(500) {
         let rssi = -90 + (t / 1000) as i8;
         let snap = snapshot(0, 16_000, t);
-        for f in drain_all(&mut s, t, &snap, &info_with(rssi)) {
+        for f in drain_all(&mut s, t, &snap, || info_with(rssi)) {
             if is_info(&f) {
                 infos.push((t, f));
             }
@@ -990,14 +997,73 @@ fn scenario_station_signal_changes() {
 }
 
 #[test]
+fn the_info_document_is_built_only_when_the_session_renders_it() {
+    use std::cell::Cell;
+    let built = Cell::new(0u32);
+    let info = || {
+        built.set(built.get() + 1);
+        info_with(-61)
+    };
+    let mut s = Session::new();
+    let ctx = context();
+    // Polled twice a second for a minute: built for the first `info` and then once per 5 s.
+    for t in (0..=60_000u64).step_by(500) {
+        collect(|buf| s.poll(t, &snapshot(0, 16_000, t), &ctx, info, buf));
+    }
+    assert_eq!(built.get(), 1 + 60_000 / INFO_MIN_INTERVAL_MS as u32);
+}
+
+#[test]
+fn a_first_info_that_does_not_fit_is_skipped_not_retried_forever() {
+    let mut s = Session::new();
+    let ctx = context();
+    let mut buf = [0u8; FRAME_BUF];
+    s.poll(
+        0,
+        &snapshot(0, 16_000, 0),
+        &ctx,
+        || info_with(-61),
+        &mut buf,
+    )
+    .expect("fits")
+    .expect("a state");
+    let mut tiny = [0u8; 16];
+    assert_eq!(
+        s.poll(
+            0,
+            &snapshot(0, 16_000, 0),
+            &ctx,
+            || info_with(-61),
+            &mut tiny
+        ),
+        Err(BufferFull)
+    );
+    // The next poll is not an error again: the info is checked again one interval later.
+    assert_eq!(
+        s.poll(
+            1,
+            &snapshot(0, 16_000, 1),
+            &ctx,
+            || info_with(-61),
+            &mut buf
+        ),
+        Ok(None)
+    );
+    // One interval later the info is rendered again and, being unsent, goes out.
+    let at = INFO_MIN_INTERVAL_MS;
+    let frames = drain_all(&mut s, at, &snapshot(0, 16_000, at), || info_with(-61));
+    assert!(frames.iter().any(|f| is_info(f)), "{frames:?}");
+}
+
+#[test]
 fn an_info_that_did_not_change_is_not_sent_again() {
     let mut s = Session::new();
     let snap = snapshot(0, 16_000, 0);
-    let info = info_with(-61);
-    drain_all(&mut s, 0, &snap, &info);
+    let info = || info_with(-61);
+    drain_all(&mut s, 0, &snap, info);
     let mut infos = 0;
     for t in (500..=60_000u64).step_by(500) {
-        infos += drain_all(&mut s, t, &snapshot(0, 16_000, t), &info)
+        infos += drain_all(&mut s, t, &snapshot(0, 16_000, t), info)
             .iter()
             .filter(|f| is_info(f))
             .count();
@@ -1010,15 +1076,17 @@ fn the_poll_order_puts_the_state_before_the_info() {
     // D16: first state, first info, queued events, due state, due info.
     let mut s = Session::new();
     let snap = snapshot(0, 16_000, 0);
-    let frames = drain_all(&mut s, 0, &snap, &info_with(-61));
+    let frames = drain_all(&mut s, 0, &snap, || info_with(-61));
     assert!(is_state(&frames[0]) && is_info(&frames[1]));
     // An event queued while the first info was still pending goes after it, before a state.
     let mut s = Session::new();
     s.push_event(event(1, 0));
-    let first = collect(|buf| s.poll(0, &snap, &context(), &info_with(-61), buf));
+    let first = collect(|buf| s.poll(0, &snap, &context(), || info_with(-61), buf));
     assert!(is_state(&first[0]) && is_info(&first[1]) && first[2].contains("\"type\":\"event\""));
     // At 5000 ms a state (keepalive) and a changed info are both due: state first.
-    let frames = drain_all(&mut s, 5_000, &snapshot(0, 16_000, 5_000), &info_with(-70));
+    let frames = drain_all(&mut s, 5_000, &snapshot(0, 16_000, 5_000), || {
+        info_with(-70)
+    });
     assert_eq!(frames.len(), 2, "{frames:?}");
     assert!(is_state(&frames[0]) && is_info(&frames[1]), "{frames:?}");
 }
@@ -1029,40 +1097,42 @@ fn the_worst_case_info_frame_fits_the_frame_buffer() {
     let quotes = "\"".repeat(32);
     let ctrl = "\u{1}".repeat(24);
     let (version, build, host) = ("v".repeat(32), "b".repeat(48), "h".repeat(32));
-    let info = info_doc(
-        &version,
-        &build,
-        [0xff; 6],
-        &host,
-        FlashErases {
-            nvs: u32::MAX,
-            otadata: u32::MAX,
-            app: u32::MAX,
-            other: u32::MAX,
-        },
-        Some(ControllerVersion {
-            firmware: &ctrl,
-            rapi: &ctrl[..16],
-        }),
-        NetworkView {
-            station: Some(StationLink {
-                ssid: &quotes,
-                ipv4: [255, 255, 255, 255],
-                rssi_dbm: i8::MIN,
+    let info = || {
+        info_doc(
+            &version,
+            &build,
+            [0xff; 6],
+            &host,
+            FlashErases {
+                nvs: u32::MAX,
+                otadata: u32::MAX,
+                app: u32::MAX,
+                other: u32::MAX,
+            },
+            Some(ControllerVersion {
+                firmware: &ctrl,
+                rapi: &ctrl[..16],
             }),
-            access_point: Some(AccessPointLink {
-                ssid: &quotes,
-                clients: u8::MAX,
-            }),
-        },
-    );
+            NetworkView {
+                station: Some(StationLink {
+                    ssid: &quotes,
+                    ipv4: [255, 255, 255, 255],
+                    rssi_dbm: i8::MIN,
+                }),
+                access_point: Some(AccessPointLink {
+                    ssid: &quotes,
+                    clients: u8::MAX,
+                }),
+            },
+        )
+    };
     let mut s = Session::new();
     let mut buf = [0u8; FRAME_BUF];
-    s.poll(0, &snapshot(0, 16_000, 0), &context(), &info, &mut buf)
+    s.poll(0, &snapshot(0, 16_000, 0), &context(), info, &mut buf)
         .expect("state")
         .expect("a state");
     let len = s
-        .poll(0, &snapshot(0, 16_000, 0), &context(), &info, &mut buf)
+        .poll(0, &snapshot(0, 16_000, 0), &context(), info, &mut buf)
         .expect("fits")
         .expect("an info");
     // Control characters are `\u0001` (6 B) in the controller strings: still within the design's

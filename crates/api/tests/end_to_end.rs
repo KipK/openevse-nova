@@ -1025,21 +1025,23 @@ impl Unit {
         let ctx = self.context();
         let now = self.now();
         let snapshot = self.snapshot;
-        let info = info_doc(
-            "0.1.0",
-            "2026-12-08.g1a2b3c4",
-            [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
-            "nova-a1b2c3",
-            FlashErases::default(),
-            None,
-            NetworkView::default(),
-        );
+        let info = || {
+            info_doc(
+                "0.1.0",
+                "2026-12-08.g1a2b3c4",
+                [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
+                "nova-a1b2c3",
+                FlashErases::default(),
+                None,
+                NetworkView::default(),
+            )
+        };
         let mut seen = Vec::new();
         for ws in &mut self.clients {
             let mut buf = [0u8; api::ws::FRAME_BUF];
             while let Some(n) = ws
                 .client
-                .poll(now, &snapshot, &ctx, &info, &mut buf)
+                .poll(now, &snapshot, &ctx, info, &mut buf)
                 .expect("a frame fits its buffer")
             {
                 let frame = String::from_utf8(buf[..n].to_vec()).expect("JSON is UTF-8");

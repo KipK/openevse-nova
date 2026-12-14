@@ -224,12 +224,16 @@ impl Session {
     /// an `info` that changed (checked at most once per [`INFO_MIN_INTERVAL_MS`]). A state
     /// therefore never waits behind an `info`, and an `info` never goes out before the state it
     /// follows.
-    pub fn poll(
+    ///
+    /// `info` builds the information document and is called only when the session renders it
+    /// (the first one of the connection, then at most once per [`INFO_MIN_INTERVAL_MS`]), so a
+    /// caller that polls twice a second pays for it once per 5 s per client.
+    pub fn poll<'i>(
         &mut self,
         now_ms: u64,
         snapshot: &Snapshot,
         ctx: &StateContext,
-        info: &InfoDoc<'_>,
+        info: impl FnOnce() -> InfoDoc<'i>,
         buf: &mut [u8],
     ) -> Result<Option<usize>, BufferFull> {
         if self.state_first {
@@ -239,9 +243,11 @@ impl Session {
                 .map(Some);
         }
         if self.info_first {
-            let len = self.render_info(info, buf)?;
+            // Cleared before the render: an `info` that does not fit is skipped (the next check is
+            // one interval away) instead of failing every later poll and silencing the stream.
             self.info_first = false;
             self.last_info_ms = now_ms;
+            let len = self.render_info(&info(), buf)?;
             self.last_info_hash = Digest::of(&buf[..len]);
             return Ok(Some(len));
         }
@@ -266,7 +272,7 @@ impl Session {
         if now_ms.saturating_sub(self.last_info_ms) >= INFO_MIN_INTERVAL_MS {
             // Checked now, changed or not: the next check is one interval away.
             self.last_info_ms = now_ms;
-            let len = self.render_info(info, buf)?;
+            let len = self.render_info(&info(), buf)?;
             let hash = Digest::of(&buf[..len]);
             if hash != self.last_info_hash {
                 self.last_info_hash = hash;
@@ -401,12 +407,12 @@ impl Client<'_> {
     }
 
     /// [`Session::poll`] of this client.
-    pub fn poll(
+    pub fn poll<'i>(
         &self,
         now_ms: u64,
         snapshot: &Snapshot,
         ctx: &StateContext,
-        info: &InfoDoc<'_>,
+        info: impl FnOnce() -> InfoDoc<'i>,
         buf: &mut [u8],
     ) -> Result<Option<usize>, BufferFull> {
         match self.hub.slots.borrow_mut()[self.slot].as_mut() {
