@@ -4,8 +4,8 @@ Agent routing:
 - `web-ui-dev`: 0.1 and groups 4 to 8, except 5.2 and 5.5;
 - `senior-dev`: 5.2 (connection store) and 5.5 (command runner). These are the UI's safety-relevant state machines;
 - `rust-dev`: groups 1 and 2;
-- `esp-firmware-dev`: 0.2, 0.4 and group 3;
-- `architect`: 0.5, plus a fresh `architect` for 0.6;
+- `esp-firmware-dev`: 0.2, 0.4, 0.9 and group 3;
+- `architect`: 0.5 and 11.1, plus a fresh `architect` for 0.6;
 - `safety-reviewer`: 0.7 and 9.3;
 - the owner: 0.3 and group 10.
 
@@ -13,7 +13,7 @@ Every implemented group gets a read-only code review (`senior-dev` for groups 2,
 
 Checks:
 - Host tasks end with `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` green.
-- Firmware tasks end with `firmware/esp32/build.sh release esp32` and `build.sh test esp32s3` green under the gate in force after Q1.
+- Firmware tasks end with `firmware/esp32/build.sh release esp32` (gate 1,074,560 B) and `build.sh test esp32s3` (gate 1,474,560 B after task 3.4, owner Q1) green.
 - UI tasks end with `cd web-ui && npm ci && npm run check && npm test && npm run build` green, the size line printed, and the built files identical to the committed `firmware/esp32/ui/`.
 
 Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut_during_a_charge`. Levels:
@@ -40,38 +40,40 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - the heap low-water mark around a scan (`/debug/stats`).
 
   Verify the results table is in the design [L2] **Done 2026-12-14 at L2 (6e9e9e2, design F18, F19): AP-only scan refused; AP+STA with an idle station returns the emulator AP; refused during a connect; a dropped scan leaks no heap but a new scan within 400 ms returns 0 networks (no public stop in esp-radio 1.0.0-rc.0); switching AP-only to AP+STA drops the AP client (`set_config` stops the radio); heap min_free 77,024 B. Contradicts D10 (stop, mode switch): for 0.5**
-- [ ] 0.3 Probe, owner, 4 MB board with a phone associated to the AP, then again with the station connected to the home network. Run the 0.2 branch image and record:
-  - whether the switch from AP-only to AP+STA disassociates the phone;
-  - the scan duration;
+- [ ] 0.3 Probe, owner, 4 MB board, with an image that runs **AP+STA from boot** (idle station, no SSID stored; the probe image being prepared for this), a phone associated to the AP, then again with the station connected to the home network. Record, for design D10 ("What probe 0.3 must confirm"):
+  - that the phone stays associated from boot on with the idle station, and the AP stays on channel 6;
+  - that the phone stays associated during a scan, and an open HTTP keep-alive and a WebSocket survive it;
+  - the scan duration, minimum and maximum over 5 runs (sets the 100 ms floor, the 5 s bound and the 10 s cool-down);
   - ping loss to the phone during a scan;
-  - whether an open HTTP keep-alive and a WebSocket survive;
-  - whether the station link drops;
-  - the heap low-water mark.
+  - with the station connected: whether the station link and its TCP sessions survive a scan;
+  - the heap low-water mark with AP+STA idle, one AP client and the stream open.
 
-  Verify the results are in design D10 and F19; they decide task 3.3 [L3]
+  Verify the results are in design D10 and F19, and that D10 says which column applies (option A kept, or a named fallback with its tasks rewritten) [L3]
 - [x] 0.4 Probe, image size: build `release esp32` and `test esp32s3` with a 100 KB incompressible dummy file in `firmware/esp32/ui/` (scratch tree, not committed) and record both sizes against 1,074,560 B in design D13. Verify the figures answer Q1 with numbers [L1] **Done 2026-12-14 (6e9e9e2, design D13): 100 KB incompressible dummy: `release esp32` 1,051,472 B (23,088 B headroom, passes); `test esp32s3` 1,103,104 B, refused 28,544 B over the gate**
 - [ ] 0.5 Fold the results of 0.1–0.4 into design (F-table, D10, D13, D15). Where a probe contradicts a decision, rewrite the decision and its tasks. Verify `openspec validate m1-web-ui --strict` passes [review]
 - [ ] 0.6 Design review by a fresh `architect`:
-  - coherence with `m1-api-v1` D4/D7/D9/D11, `m1-firmware-integration` D10/D12/D14, `m1-ota` D2 and `m1-debug-console` 6.1;
+  - coherence with `m1-api-v1` D4/D7/D9/D11, `m1-firmware-integration` D10/D12/D14, `m1-ota` D2 and `m1-debug-console` D2–D4 and 6.1 (the D16/D18 transport move);
   - feasibility (flash, heap, the AP connection budget);
   - YAGNI;
   - the failure-mode table.
 
   Verify a recorded verdict, with FIX items folded in [review]
 - [ ] 0.7 `safety-reviewer` gate on the design and the deltas. The UI sends current, mode, pause/resume, commissioning, restart, factory-reset and firmware commands. Check:
-  - invariants I1–I12 and F-I1–F-I5;
+  - invariants I1–I16 and F-I1–F-I9;
   - the no-fallback-current rule;
   - the no-auto-retry rule;
   - the commissioning warning;
-  - that the A1–A4 fields add no RAPI traffic and no control change.
+  - that the A1–A4 fields add no RAPI traffic and no control change;
+  - that no installer data reaches the open stream (A10, D17, I14), and the dropped queued command (I16).
 
   Verify a recorded verdict OK, or FIX items resolved [review]
-- [ ] 0.8 Record the owner answers to Q1–Q6 in design and in the plan (M1 item 8). Verify that specs and tasks match every answer that differs from the default [review]
+- [ ] 0.8 Record the owner answers to Q1–Q6 in design and in the plan (M1 item 8). Verify that specs and tasks match every answer that differs from the default [review] (Design "Owner answers (2026-12-14)", specs and tasks done in 0.5; the plan line is left.)
+- [ ] 0.9 Probe, zopfli in `build.rs` (scratch branch, not merged): compress the probe 0.1 slice output (or any 50–60 KB minified ES module) with the `zopfli` crate 0.8.4 (`Format::Gzip`, default options) inside `firmware/esp32/build.rs` and with the current `flate2` `Compression::best()`. Record in design F29 and D13: both sizes and the gain in %, the build-script time in the profile `build.sh` uses, with and without `[profile.release.build-override]` (and `dev`) `opt-level = 3` for `zopfli`, that two runs give identical bytes, and that `gzip -t` and a browser accept the output. Verify D13 names the chosen compressor (zopfli if the gain is ≥ 2 % and the time ≤ 10 s per firmware build, else `flate2`) [L1]
 
 ## 1. API contract first (`api/openapi.yaml`)
 
-- [ ] 1.1 State additions A1–A4. Add `measurements.charge_time_s` and `measurements.lifetime_energy_wh` (`NullableMeasurement`), `vehicle_connected` (`boolean | null`) and `limits.caps` (5 members, `integer | null`) to `State`, with descriptions from design D9 and specs `local-api`. Update every state example (`StateCharging`, `StateFresh`, `StateModeOff`, `StateClaimed`, `StateUnsavedDecrease`, `WsMessage`), including a cable-binding example. Set `info.version` to `1.1`. Verify `api/check.sh` passes [L1]
-- [ ] 1.2 Info additions A5–A6 (`controller`, `network`, no password field). Scan route A8, with the installer access precedence, the codes 401/409/429, 503 `busy` and the new `ErrorScanFailed`, and examples (a fresh unit; a hostile SSID filtered out). The events description gets A7 ("at least every 5 s"). Verify `api/check.sh` passes and Redocly lint is clean [L1]
+- [ ] 1.1 State additions A1–A4. Add `measurements.charge_time_s` and `measurements.lifetime_energy_wh` (`NullableMeasurement`), `vehicle_connected` (`boolean | null`), `limits.caps` (5 members, `integer | null`) and `installer.limits_rev`, `installer.system_rev` (A10, `integer`) to `State`, with descriptions from design D9 and specs `local-api`. Update every state example (`StateCharging`, `StateFresh`, `StateModeOff`, `StateClaimed`, `StateUnsavedDecrease`, `WsMessage`), including a cable-binding example. Set `info.version` to `1.1`. Verify `api/check.sh` passes [L1]
+- [ ] 1.2 Info additions A5–A6 (`controller`, `network`, no password field). Scan route A8, with the installer access precedence, the codes 401/409/429, 503 `busy` (also during the 10 s cool-down after a timed-out scan) and the new `ErrorScanFailed` (driver error, timeout, an answer under 100 ms), and examples (a fresh unit; a hostile SSID filtered out). The events description gets A7 ("at least every 5 s") and the `info` message A11 (a `WsInfo` variant of `WsMessage`, second message of every connection, then on change at most once per 5 s). Verify `api/check.sh` passes and Redocly lint is clean [L1]
 
 ## 2. Domain and API crates
 
@@ -85,32 +87,29 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - the tests `scenario_charging_for_1_h_42`, `scenario_link_down` (`charge_time_s` keeps its value, stale), `scenario_paused_with_a_vehicle_plugged`, `scenario_unknown`, `scenario_cable_below_the_user_limit`;
   - a proptest `scenario_caps_agree_with_the_permitted_current` (F-I1) over arbitrary inputs;
   - a test that no new RAPI command is queued [L1]
-- [ ] 2.2 `crates/api` state DTO: render A1–A4, `STATE_BUF` → 1920 B, `FRAME_BUF` follows, and `Shown` compares the new values without their observation times. Verify:
+- [ ] 2.2 `crates/api` state DTO: render A1–A4 and A10, `STATE_BUF` → 2048 B, `FRAME_BUF` follows (2128 B), and `Shown` compares the new values (the two revisions included) without their observation times. Verify:
   - the worst-case state test (every new field at its widest) fits and a one-byte-short buffer errors;
-  - the contract samples validate with `api/check.sh --require-samples` [L1]
-- [ ] 2.3 `crates/api::ws`: `STATE_MAX_INTERVAL_MS` = 5000. Verify `scenario_idle_charger` (virtual clock: 20 s idle → at least 4 states per client) and that the existing rate-limit tests still pass [L1]
+  - the contract samples validate with `api/check.sh --require-samples`;
+  - `scenario_installer_data_stays_off_the_stream` (I14): every message kind rendered with the installer resources at their widest contains none of their fields [L1]
+- [ ] 2.3 `crates/api::ws`: `STATE_MAX_INTERVAL_MS` = 5000, and the `info` message (A11): second message of every connection, then when the `INFO_REV` input differs from the last one the session sent, at most once per 5000 ms, rendered at send time into the session buffer with the `GET /info` renderer. Verify `scenario_idle_charger` (virtual clock: 20 s idle → at least 4 states per client), `scenario_information_after_connecting`, `scenario_station_signal_changes` (F-I9) and that the existing rate-limit tests still pass [L1]
 - [ ] 2.4 `crates/api` info DTO A5–A6 with a worst-case buffer test (a 32-byte SSID with JSON escapes, the longest controller strings). Verify `scenario_station_connected_access_point_down` and a test asserting that no info document contains a stored password [L1]
 - [ ] 2.5 `crates/api` scan route and pure reply builder. The builder is total over arbitrary SSID bytes: it drops hidden, non-UTF-8 and control-character SSIDs, removes duplicates keeping the strongest, sorts by RSSI and keeps 12. Add `scan_failed`, with the installer access precedence. Verify:
   - `scenario_hostile_ssid`, `scenario_no_session`;
   - a proptest that the reply fits its buffer and holds no filtered SSID (F-I3) for any input of up to 64 records [L1]
-- [ ] 2.6 `crates/api::ui`: CSP constant A9. Verify `scenario_ui_shell_policy` at L1 (the header value) and that `scenario_ui_shell` of `http-server` still passes [L1]
+- [ ] 2.6 `crates/api::ui`: CSP constant A9. Verify `scenario_ui_shell_policy` at L1 (the header value, and a test that fails if it contains `default-src`, `connect-src` or `style-src`) and that `scenario_ui_shell` of `http-server` still passes [L1]
+- [ ] 2.7 Installer revisions (A10): two `u32` counters owned by the task that owns `config`, incremented whenever the `installer/limits` document (stored or staged maximum, `saved`, `apply_pending`) or the `installer/system` document would change, read into `StateContext`. Host side in `crates/api` (`installer.rs`, `state.rs`); the firmware glue reads them in `state_context()`. Verify `scenario_limits_stored_by_another_client` (a PUT, then the staged and the saved steps, each raise `limits_rev`; a system PUT raises `system_rev`; a refused PUT raises nothing) [L1]
 
 ## 3. Firmware (`firmware/esp32`)
 
-- [ ] 3.1 Core 1 publishes the controller version (`$GV` strings) next to the snapshot. The network task exposes the station SSID, IPv4 and RSSI and the AP SSID and client count to the info handler. Nothing is logged with a secret. Verify that both images build under the gate in force, and the L2 test of 3.5 [L2]
-- [ ] 3.2 `wifi` task: a depth-1 scan request channel with a one-shot reply. Behaviour:
-  - refuses at once (503 `busy`) during a scan or a connect attempt;
-  - in AP-only mode, applies AP+STA with an idle station, scans (`max(24)`, 5 s bound, scan stopped on timeout), then restores the policy's mode;
-  - never touches the policy's timers;
-  - takes one event subscriber slot only for the scan's duration.
-
-  Verify `scenario_scan_on_an_access_point_only_unit`, `scenario_scan_with_a_stored_network`, `scenario_scan_during_a_connection_attempt` and `scenario_two_scans` on esp-emu [L2]
-- [ ] 3.3 Only if probe 0.3 shows that the mode switch disassociates AP clients: the policy starts fresh units in AP+STA with an idle station, so a scan needs no mode switch (host test in `crates/config::wifi` plus L2 boot test). Otherwise tick with "not needed: 0.3 result". Verify accordingly [L1/L2]
-- [ ] 3.4 `build.rs`: fail the build when the embedded UI gzip total exceeds 102,400 B, printing the size. Add the case to `check-guard.sh`. Apply the Q1 gate answer in `build.sh` and `AGENTS.md`. Verify:
-  - `scenario_oversized_ui` (the guard refuses a 110 KB dummy UI);
-  - `check-guard.sh` exits 0 [L1]
+- [ ] 3.1 Core 1 publishes the controller version (`$GV` strings) next to the snapshot. The network task exposes the station SSID, IPv4 and RSSI (read with `WifiController::rssi` every 10 s while connected, F33) and the AP SSID and client count to the info handler. Every producer increments `INFO_REV` when its part of `info` changes (A11). Nothing is logged with a secret. Verify that both images build under the gate in force, and the L2 test of 3.5 [L2]
+- [ ] 3.2 Scan (design D10). A sans-IO `ScanGate` in `crates/config::wifi` decides: `busy` during a scan, a connect attempt or the 10 s cool-down after a timeout; `scan_failed` for a driver error, the 5 s timeout or a result under 100 ms; and holds a due connect attempt until a scan or the cool-down ends. The `wifi` task: a depth-1 scan request channel with a one-shot reply; never calls `scan_async` while a connect runs; scans in the mode in force (`max(24)`, 5 s bound, the future dropped on timeout); never changes the mode or the policy's timers; takes one event subscriber slot only for the scan's duration. Verify at L1 `scenario_scan_after_a_timed_out_scan`, `scenario_instant_empty_result`, `scenario_two_scans` and a retry falling due during a scan (it starts when the scan ends); at L2 on esp-emu `scenario_scan_on_a_unit_with_no_stored_ssid` (the emulator AP returned, the emulated AP client stays associated: no `AccessPointStationDisconnected` in the console), `scenario_scan_with_a_stored_network`, `scenario_scan_during_a_connection_attempt` [L1/L2]
+- [ ] 3.3 Radio policy (design D10 option A, F-I7): `config::wifi::WifiPolicy` asks for `ApAndStation` whenever the access point is up, including with no stored SSID (idle station, never `Connect`); `Radio::ApOnly` is no longer produced. `wifi.rs` `apply_radio` configures `StationConfig::default()` as the idle station when no SSID is stored (F18, F19 (2)). Update the module docs of `config::wifi` and `wifi.rs` ("no SSID: access point only") and add a cross-reference line in `m1-firmware-integration` design D10. Verify host tests `scenario_fresh_unit` (policy: AP+STA, no `Connect` ever) and that no transition applies `ApOnly`; the existing policy tests updated; an L2 boot test on a blank NVS: the emulated AP client associates and stays associated, and the radio log shows AP+STA. If probe 0.3 selects a fallback of D10, this task is rewritten first [L1/L2]
+- [ ] 3.4 Size gates (design D13, owner Q1): `build.rs` fails the build when the embedded UI gzip total exceeds 61,440 B, printing the size; the compressor chosen by probe 0.9 (`zopfli` build-dependency with its `build-override`, or `flate2` kept). `build.sh`: `test` and `emu` images gated at 1,474,560 B, `release` kept at 1,074,560 B, `NOVA_SIZE_GATE` still lowering either. Update `AGENTS.md` (commands row), `firmware/esp32/README.md` and the `build.sh` header comment. Verify:
+  - `scenario_oversized_ui` (the guard refuses a 70 KB incompressible dummy UI);
+  - `scenario_test_image_with_the_full_ui` (a `test esp32s3` image above 1,074,560 B builds and prints the 1,474,560 B gate);
+  - `check-guard.sh` exits 0, with an oversized image of each kind still refused [L1]
 - [ ] 3.5 L2 tests in `tests/l2`:
-  - the new state and info fields on the `test esp32s3` image;
+  - the new state and info fields on the `test esp32s3` image, the `info` message as the second stream message, and `installer.limits_rev` rising after an installer PUT;
   - `scenario_idle_charger` on the real stream;
   - the scan returning the emulator AP;
   - `busy` during a connect attempt;
@@ -124,11 +123,11 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
 - [ ] 4.1 Scaffold `web-ui/`:
   - Svelte 5, Vite, TypeScript;
   - one runtime dependency, `svelte`. Dev dependencies, each justified in `web-ui/README.md`: `vite`, `@sveltejs/vite-plugin-svelte`, `typescript`, `svelte-check`, `vitest`, `@testing-library/svelte`, `jsdom`, `axe-core`, `@playwright/test`, `yaml`;
-  - `npm run build` writes `index.html` and `app.js` into `firmware/esp32/ui/` (D1);
+  - `npm run build` writes exactly `index.html` and `app.js` into `firmware/esp32/ui/` (D1): Vite 8 `build.rollupOptions.output.codeSplitting: false`, `css: 'injected'`, `tokens.css` imported with `?inline` and injected once at start (fallback: a generated `:global` block in the root component, if Vite emits a CSS file, F35);
   - lockfile committed; README with commands.
 
-  Verify two clean builds are byte-identical and the size line is printed [L1]
-- [ ] 4.2 CI job `ui` in `.github/workflows/ci.yml`: `npm ci`, `npm run check` (svelte-check and the lints), `npm test`, build, `git diff --exit-code firmware/esp32/ui`, size gate (zlib 9 total ≤ 102,400 B). Add the commands row to `AGENTS.md`. Verify the job is green on the branch and the documented command runs as written [L1]
+  Verify two clean builds are byte-identical, `scenario_design_tokens_add_no_asset` (exactly two files, a token applied in a Playwright check) and the size line is printed [L1]
+- [ ] 4.2 CI job `ui` in `.github/workflows/ci.yml`: `npm ci`, `npm run check` (svelte-check and the lints), `npm test`, build, `git diff --exit-code firmware/esp32/ui`, exactly two files, size gate (zlib 9 total ≤ 61,440 B; conservative against the firmware's zopfli, the exact gate is `build.rs`). Add the commands row to `AGENTS.md`. Verify the job is green on the branch and the documented command runs as written [L1]
 - [ ] 4.3 Lints, run by `npm run check`:
   - no literal user-visible text in components, text nodes or text attributes (Svelte AST walk; `scenario_literal_text_in_a_component`);
   - no `{@html}` anywhere (I11);
@@ -142,27 +141,28 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - `en.json` and `fr.json` with `$meta.keys`;
   - a test that both files hold the same key set.
 
-  Verify `scenario_pack_with_a_wrong_schema`, an oversize pack (> 64 KB) refused, a non-string value refused, and missing-key fallback (fr → en → key) [L1]
+  Verify `scenario_pack_with_a_wrong_schema`, an oversize pack (> 64 KB) refused, a non-string value refused, missing-key fallback (fr → en → key), and every plural key rendered at 0, 1 and 2 in both locales (French puts 0 in `one`, F26) [L1]
 - [ ] 4.6 Fake API, as follows:
   - a script extracts the OpenAPI examples into fixtures;
   - derived variants cover link down, stalled, syncing, stale measurements, every `paused_by`, fault, every warning, `unclaimed` and `recovery_required`;
   - the variants are written as samples and validated by `api/check.sh`;
-  - the `fetch` and `WebSocket` fakes are scriptable (silence, close, 503 `too_many_clients`, 504, network error, delayed GET).
+  - the `fetch` and `WebSocket` fakes are scriptable (silence, close, 503 `too_many_clients`, 504, network error, delayed GET), send `info` messages and console messages, record the client's subscription frames, and fail a test on two overlapping HTTP requests (I13).
 
   Verify that `api/check.sh <samples>` passes on every fixture and that the fake's own tests pass [L1]
 
 ## 5. Data and connection layer (D2–D4)
 
-- [ ] 5.1 API client: JSON requests with the exact media type, error decoding to codes, and a bearer header for installer calls from an in-memory token only. Verify `scenario_token_never_persisted` (storage, cookie and URL inspected after a login flow) [L1]
+- [ ] 5.1 API client: JSON requests with the exact media type, error decoding to codes, a bearer header for installer calls from an in-memory token only, and one request in flight page-wide (a queue; re-reads coalesced and last; a queued command dropped when the health layer stops allowing commands, I13, I16). Verify `scenario_token_never_persisted` (storage, cookie and URL inspected after a login flow), `scenario_two_actions_through_the_access_point` and `scenario_queued_command_after_a_connection_loss` [L1]
 - [ ] 5.2 Connection store (`senior-dev`):
-  - boot sequence GET state → GET info → stream on the page scheme;
+  - boot sequence GET state → stream on the page scheme; `info` taken from the stream (no `GET /info`);
   - a stream state replaces the view, and a late GET is discarded (I6);
   - 12 s silence or close → lost; backoff ≤ 10 s with jitter; immediate retry on `visibilitychange` and `online`;
   - the stream closes after 60 s hidden;
-  - `too_many_clients` handling.
+  - `too_many_clients` handling;
+  - the console subscription API for the developer zone (D16): `subscribe(cursor | null)`, `unsubscribe()`, the subscription frame re-sent after every (re)connect with the last `next` and `boot`.
 
-  Verify the tests `scenario_normal_start`, `scenario_page_served_behind_a_tls_proxy`, `scenario_resync_state_after_a_slow_period`, `scenario_late_boot_response`, `scenario_nova_restarts_silently`, `scenario_live_after_a_keepalive`, `scenario_reconnect_after_a_nova_restart`, `scenario_forgotten_tab` and `scenario_fourth_viewer`, on a virtual clock [L1]
-- [ ] 5.3 Build check after reconnect: one `GET /info`, and a reload when `build` differs. Verify `scenario_firmware_changed_while_the_page_was_open`, and that an identical build does not reload [L1]
+  Verify the tests `scenario_normal_start`, `scenario_page_served_behind_a_tls_proxy`, `scenario_resync_state_after_a_slow_period`, `scenario_late_boot_response`, `scenario_nova_restarts_silently`, `scenario_live_after_a_keepalive`, `scenario_reconnect_after_a_nova_restart`, `scenario_forgotten_tab` and `scenario_fourth_viewer`, and `scenario_console_without_polling` (store side: the frame re-sent after a reconnect), on a virtual clock [L1]
+- [ ] 5.3 Build check: the first `info` message after the page load sets the reference `build`; a later `info` with another `build` reloads the page. Verify `scenario_firmware_changed_while_the_page_was_open`, that an identical build does not reload, and that no `GET /info` is sent [L1]
 - [ ] 5.4 Health derivation (D3) as a pure function of (connection, latest state), with the display rules. Verify:
   - one test per D3 row;
   - `scenario_rapi_link_cut_during_a_charge`, `scenario_core_stalled`, `scenario_stale_current`, `scenario_unplugged_with_a_16_a_user_limit` (I5);
@@ -200,7 +200,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
 ## 7. Settings, installer, Wi-Fi, update, developer zone (D6, D8, D10)
 
 - [ ] 7.1 Navigation (tab bar under 900 px, sidebar above), with History and the MQTT, Home Assistant, Load shedding and Solar placeholders. Verify `scenario_open_a_planned_section` and keyboard navigation [L1]
-- [ ] 7.2 Status section: live parts from the state, `info` read on open and on Refresh. Verify `scenario_open_status` (exactly one info request, none periodic) [L1]
+- [ ] 7.2 Status section: live parts from the state and from the latest `info` message; no request, no refresh control. Verify `scenario_open_status` (no request at all) and `scenario_network_changes_while_status_is_open` [L1]
 - [ ] 7.3 Installer access:
   - login with the host shown for extra names;
   - lockout countdown;
@@ -217,8 +217,10 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - restart;
   - factory reset with the PIN and a typed confirmation.
 
-  Verify `scenario_factory_reset`, a 422 `invalid_field` shown on its field, and that nothing is sent before confirmation (I10) [L1]
-- [ ] 7.5 Wi-Fi section: status from `info.network`, the scan list (signal, open/secured), manual SSID, password, `GET` + `PUT /installer/system` keeping the other fields, and the "applies at restart" note. Verify `scenario_scan_busy` and `scenario_hostile_ssid` (the SSID rendered as text, no script runs under the CSP in Playwright) [L1]
+  - live updates (D17): re-read on a revision change and once after every reconnect, never over a draft ("changed on the unit" notice); no refresh control.
+
+  Verify `scenario_factory_reset`, a 422 `invalid_field` shown on its field, that nothing is sent before confirmation (I10), `scenario_limits_changed_by_another_installer`, `scenario_value_edited_while_it_changes_on_the_unit` and `scenario_reconnect_with_an_installer_page_open` (I15) [L1]
+- [ ] 7.5 Wi-Fi section: status from the latest `info.network`, the scan list (signal, open/secured), manual SSID, password, `GET` + `PUT /installer/system` keeping the other fields, and the "applies at restart" note. Verify `scenario_scan_busy`, `scenario_scan_failed` (never "no network found") and `scenario_hostile_ssid` (the SSID rendered as text, no script runs under the CSP in Playwright) [L1]
 - [ ] 7.6 Firmware update page:
   - descriptor read from bytes 32–288;
   - PIN step-up;
@@ -227,7 +229,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - the version after reconnect, or the rollback message.
 
   Verify `scenario_update_through_the_access_point` (the fake asserts the stream was closed before the upload), `scenario_rolled_back` [L1]
-- [ ] 7.7 Developer zone shell: a slot for the console view of `m1-debug-console` 6.1 (built there, not here), `info.flash_erases` and the build. Verify `scenario_developer_zone_without_a_session` with a stub console component [L1]
+- [ ] 7.7 Developer zone shell: a slot for the console view of `m1-debug-console` 6.1 (built there, not here) that receives the store's console subscription (5.2), `info.flash_erases` and the build from the `info` message. Verify `scenario_developer_zone_without_a_session` and `scenario_console_without_polling` (no HTTP console request in 60 s; resubscription with the last cursor after a reconnect) with a stub console component [L1]
 - [ ] 7.8 Warning badges and their detail, with the `ap_password_default` action. Verify `scenario_default_access_point_password`, and that the Charge screen height is unchanged with every warning (shared with 6.5) [L1]
 
 ## 8. First run (D7)
@@ -251,7 +253,8 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   3. pause round trip;
   4. a Nova restart shows "no connection", then reconnect and resync;
   5. a RAPI link cut shows the controller fault with no current figure;
-  6. check that the two faults differ.
+  6. check that the two faults differ;
+  7. open the developer zone: console lines arrive over the stream, and no `/api/v1/console` request is made (after `m1-debug-console` group 4; skipped with a reason before).
 
   Document the extra L2 dependency in `tests/l2/README.md`. Verify the test is green on `ci-run.sh nova smoke` [L2]
 - [ ] 9.2 The final bundle is in `firmware/esp32/ui/`. `release esp32` and `test esp32s3` build under their gates. Record the UI gzip total, the image sizes and the headroom in design D13. Verify both builds and the CI `ui` job are green [L1]
@@ -262,18 +265,22 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
 - [ ] 10.1 First run on a phone over the AP of the 4 MB board:
   - page load with the stream open (2 connections, F5);
   - claim, AP password, installer maximum (vehicle plugged: warning, then charging after about 60 s);
-  - scan and pick, restart;
+  - scan and pick (the phone stays associated, D10), restart;
   - the new address answers.
 
   Verify every step on Safari iOS or Chrome Android [L3]
 - [ ] 10.2 Controller link loss with a real controller (RAPI cable cut during a charge): controller fault, no current figure, greyed values with their age, commands disabled; recovery when reconnected. Verify on the phone and on desktop [L3]
 - [ ] 10.3 OTA from the UI on the 4 MB board through the station, and once through the AP. Check progress, restart, the new version, and the page reloading itself. Verify every step [L3]
-- [ ] 10.4 Phone asleep for 5 min with the UI open, then woken: "no connection" then resync within 15 s; both themes readable in sunlight and at night. Verify on Safari iOS and Chrome Android [L3]
+- [ ] 10.4 Phone asleep for 5 min with the UI open, then woken: "no connection" then resync within 15 s; the tab hidden for 60 s closes its stream (a real `visibilitychange`, F26) and reopens it when shown; both themes readable in sunlight and at night. Verify on Safari iOS and Chrome Android [L3]
 - [ ] 10.5 Free heap 60 s after boot with station, AP, one AP client and the UI open (stream connected) ≥ 80 KB, and the release image size recorded. Verify the figures are in design D13 [L3]
 - [ ] 10.6 `charge_time_s` on a v8.x controller, if one is available on the bench: plug, charge, pause, resume, unplug. Record whether the counter holds while paused and resets on plug-in as on v9 (F11). Verify the result is in the F-table [L3]
 
+## 11. Cross-change follow-up
+
+- [ ] 11.1 After the branch `console-g2` is merged into main: apply design D18 to `openspec/changes/m1-debug-console/` (proposal, design D2–D4, D9, D10, failure modes, risks, open questions; the spec requirements and scenarios listed there; tasks 3.1, 3.2, 3.4, 4.1–4.4, 5.1, 5.4, 6.1, 6.2), without touching its groups 1–2 or any command, guard or safety text. Verify `openspec validate m1-debug-console --strict` and `openspec validate m1-web-ui --strict` pass, and that `grep -n "GET /api/v1/console\|polls\|polling" openspec/changes/m1-debug-console` finds only the rejected-option lines [review]
+
 ## Workflow follow-up
 
-- The console view itself is `m1-debug-console` task 6.1. It plugs into the developer zone of 7.7.
+- The console view itself is `m1-debug-console` task 6.1. It plugs into the developer zone of 7.7 and streams through the store of 5.2 (D16); its transport edits are task 11.1.
 - Archive after `m1-api-v1` and `m1-firmware-integration` are archived (ADDED-only deltas on `local-api`, `network`, `http-server`, design D9).
-- At M2: the deferred size decision (UI in the FS partition on 4 MB, or a raised bound; `m1-firmware-integration` D14). With this change the release image keeps about 15 KB under the gate.
+- Before M3: the deferred size decision (UI in the FS partition on 4 MB, or a raised bound; `m1-firmware-integration` D14), checked again at the end of M2. With this change the release image keeps about 54 KB under its gate (D13).

@@ -7,22 +7,26 @@ Defines the embedded web interface of Nova: how it loads and stays in sync with 
 ## ADDED Requirements
 
 ### Requirement: The UI is served from the firmware image within its size budget
-The UI SHALL consist of at most two assets served from the firmware image, whose gzip sizes total at most 102,400 B. It SHALL load no resource from any other origin (no CDN, font or image) and SHALL issue no request at load other than its two assets and the API calls of the data flow.
+The UI SHALL consist of at most two assets served from the firmware image, whose gzip sizes as embedded total at most 61,440 B. It SHALL load no resource from any other origin (no CDN, font or image) and SHALL issue no request at load other than its two assets and the API calls of the data flow.
 
 #### Scenario: UI over the size budget
-- **WHEN** a build produces UI assets totalling more than 102,400 B gzip
+- **WHEN** a build produces UI assets totalling more than 61,440 B gzip
 - **THEN** the UI check and the firmware build fail
+
+#### Scenario: Design tokens add no asset
+- **WHEN** the UI is built
+- **THEN** exactly two files are written, `index.html` and `app.js`, and the design tokens apply
 
 #### Scenario: Setup without internet
 - **WHEN** a phone joined to the provisioning access point opens `http://192.168.4.1/`
 - **THEN** the UI loads completely with no request to any other host
 
 ### Requirement: One read loads the state, then the event stream updates it
-At start the UI SHALL read `GET /api/v1/state` once, then `GET /api/v1/info` once, then open the event stream on the page's host with `ws:` or `wss:` matching the page scheme. After that it SHALL update the displayed state only from stream messages and SHALL NOT poll the state.
+At start the UI SHALL read `GET /api/v1/state` once, then open the event stream on the page's host with `ws:` or `wss:` matching the page scheme. After that it SHALL update the displayed state and the unit information only from stream messages and SHALL NOT poll any resource.
 
 #### Scenario: Normal start
 - **WHEN** the UI starts on a reachable unit
-- **THEN** it renders the GET state, opens the stream, and sends no further state request while the stream is open
+- **THEN** it renders the GET state, opens the stream, shows the unit information from the stream's `info` message, and sends no further state or info request while the stream is open
 
 #### Scenario: Page served behind a TLS proxy
 - **WHEN** the page is loaded over `https://`
@@ -51,14 +55,14 @@ The UI SHALL treat the browser ↔ Nova connection as lost when the stream close
 - **THEN** the UI never shows the connection as lost
 
 ### Requirement: The UI reconnects and resyncs without polling
-After a loss the UI SHALL try to reopen the stream at once, then with a backoff of at most 10 s between attempts, and at once when the page becomes visible or the device comes online. The first state of the new stream SHALL be the resync. After each reconnect the UI SHALL read `/api/v1/info` once and SHALL reload itself when the build differs from the one it loaded with.
+After a loss the UI SHALL try to reopen the stream at once, then with a backoff of at most 10 s between attempts, and at once when the page becomes visible or the device comes online. The first state of the new stream SHALL be the resync. The UI SHALL reload itself when the build of an `info` message differs from the build of the first `info` message the page received.
 
 #### Scenario: Reconnect after a Nova restart
 - **WHEN** the stream reopens after a Nova restart
 - **THEN** the view shows the new stream's first state and every pending command indication is cleared
 
 #### Scenario: Firmware changed while the page was open
-- **WHEN** after a reconnect `/api/v1/info` reports a build different from the page's
+- **WHEN** after a reconnect the stream's `info` message reports a build different from the page's
 - **THEN** the page reloads itself
 
 ### Requirement: A hidden page releases its stream
@@ -193,11 +197,15 @@ Settings SHALL offer the sections Wi-Fi, Status, Installer and Developer, plus M
 - **THEN** the page says it is planned for a later version and offers no control
 
 ### Requirement: Status shows live and static diagnostics
-The Status section SHALL show the controller link, clock, temperature, lifetime energy and warnings from the live state, and the Nova version and build, controller firmware, hostname, device id and network from `/api/v1/info`, read when the section opens and on an explicit refresh.
+The Status section SHALL show the controller link, clock, temperature, lifetime energy and warnings from the live state, and the Nova version and build, controller firmware, hostname, device id and network from the latest `info` message of the stream, with no request and no refresh control.
 
 #### Scenario: Open Status
 - **WHEN** the user opens Status
-- **THEN** one `/api/v1/info` read is made and no periodic request follows
+- **THEN** no request is made and the section shows the latest `info` message
+
+#### Scenario: Network changes while Status is open
+- **WHEN** an `info` message with another station RSSI arrives while Status is open
+- **THEN** the section shows the new value without any user action
 
 ### Requirement: Installer access uses a PIN session held in memory
 Installer pages SHALL require a PIN login, show a countdown while locked out, show the host on the login form when it is an extra host name, offer a Lock action that logs out, and return to the login on any installer 401. The token SHALL be kept in memory only, never in browser storage, a cookie or the URL.
@@ -246,6 +254,10 @@ The Wi-Fi section SHALL show the current network status, list scanned networks b
 - **WHEN** a scan answers 503 `busy`
 - **THEN** the UI offers "Scan again" and the manual entry, and retries nothing on its own
 
+#### Scenario: Scan failed
+- **WHEN** a scan answers 503 `scan_failed`
+- **THEN** the UI says the scan failed, never "no network found", and offers "Scan again" and the manual entry
+
 #### Scenario: Hostile SSID
 - **WHEN** a scanned SSID contains markup characters such as `<img src=x onerror=…>`
 - **THEN** it is shown as literal text and no script runs
@@ -258,7 +270,7 @@ The firmware update page SHALL read the image descriptor in the browser, require
 - **THEN** the UI's stream is closed first, so the upload is not refused with `too_many_clients`
 
 #### Scenario: Rolled back
-- **WHEN** after the restart `/api/v1/info` shows the old version and the state carries `last_update_failed`
+- **WHEN** after the restart the stream's `info` message shows the old version and the state carries `last_update_failed`
 - **THEN** the UI says the update failed and the previous version runs
 
 ### Requirement: Destructive installer actions need a strong confirmation
@@ -305,8 +317,39 @@ Every status, banner level and freshness state SHALL carry a symbol and words in
 - **THEN** no element of the UI animates
 
 ### Requirement: The developer zone hosts the console view
-The Developer section SHALL host the console view of the debug console, readable without a session, with its installer-only controls locked without a session, and SHALL show the flash erase counters and the build.
+The Developer section SHALL host the console view of the debug console, readable without a session, with its installer-only controls locked without a session, and SHALL show the flash erase counters and the build. The console view SHALL receive the console over the event stream by subscription, resubscribing with its last cursor after each reconnect and unsubscribing when it closes, and SHALL NOT poll.
 
 #### Scenario: Developer zone without a session
 - **WHEN** a user without an installer session opens the Developer section
 - **THEN** the console log is readable and the controller command controls are locked
+
+#### Scenario: Console without polling
+- **WHEN** the console view is open for 60 s and the stream reconnects once
+- **THEN** no HTTP request reads the console, and after the reconnect the view resubscribes with the cursor of its last console message
+
+### Requirement: Settings follow changes without a refresh control
+No page SHALL offer a refresh control. An open installer page SHALL re-read its resource with the installer session when the revision number of that resource in the latest state differs from the one in force when the page last sent its read, and once after every reconnect. A re-read SHALL NOT overwrite a value the user is editing; the field SHALL show that the value changed on the unit. Installer resources SHALL be read only with the installer session, never from the event stream.
+
+#### Scenario: Limits changed by another installer
+- **WHEN** the installer limits page is open and a state arrives with a higher `installer.limits_rev`
+- **THEN** the page reads `installer/limits` again and shows the new value without any user action
+
+#### Scenario: Value edited while it changes on the unit
+- **WHEN** the user is editing the installer maximum and the re-read returns another value
+- **THEN** the draft is kept and the field says the value changed on the unit, with the new value
+
+#### Scenario: Reconnect with an installer page open
+- **WHEN** the stream reconnects after a Nova restart while an installer page is open
+- **THEN** the page re-reads its resource once, gets 401 and shows the PIN form
+
+### Requirement: One HTTP request at a time
+The UI SHALL have at most one HTTP request in flight. Further requests SHALL wait in a queue, and a queued command SHALL be dropped, never sent, when commands are no longer allowed (connection lost, controller link down, Nova stalled).
+
+#### Scenario: Two actions through the access point
+- **WHEN** the user pauses while a re-read of an installer resource is in flight, with the stream open through the access point
+- **THEN** the pause is sent after the re-read has ended, and the page never has more than two connections open
+
+#### Scenario: Queued command after a connection loss
+- **WHEN** a command waits in the queue and the stream is declared lost
+- **THEN** the command is never sent and its control shows it was not sent
+

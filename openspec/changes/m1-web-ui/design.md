@@ -7,7 +7,7 @@ Each claim this design rests on, with its evidence. "unverified" claims that a d
 | # | Claim | Evidence | Status |
 |---|---|---|---|
 | F1 | The firmware serves every file of `firmware/esp32/ui/` gzip (flate2 best, miniz_oxide) from the image, with `Cache-Control: no-cache`, a content `ETag`, 304 on match and `Content-Security-Policy: frame-ancestors 'none'`. Lookup is exact path, `/` = `/index.html` | `crates/api/src/ui.rs:7-10,25-34`; `firmware/esp32/src/assets.rs:58-90`; `m1-firmware-integration` design D12 | verified (code) |
-| F2 | Size gate: every image kind ≤ 1,074,560 B. Measured on 2026-12-14: `release esp32` 948,800 B (headroom 125,760 B), `test esp32s3` 1,002,896 B (headroom 71,664 B) | `AGENTS.md` commands table; `m1-firmware-integration` tasks.md 10.2 | verified (build record) |
+| F2 | Size gate before this change: every image kind ≤ 1,074,560 B (`build.sh` default `NOVA_SIZE_GATE`). Measured on 2026-12-14: `release esp32` 948,800 B (headroom 125,760 B), `test esp32s3` 1,002,896 B (headroom 71,664 B). The spec bound is on the **release** image only (1,474,560 B with TLS, 1,074,560 B without); gating the other kinds at 1,074,560 B is a `build.sh` rule (`m1-firmware-integration` D14). The OTA slot is 0x1E0000 = 1,966,080 B, so a 1,474,560 B test image fits it | `AGENTS.md` commands table; `firmware/esp32/build.sh:18-19,66-69`; `m1-firmware-integration` spec `firmware-runtime` "The image fits the 4 MB OTA slot with headroom"; `partitions/min_spiffs.csv` app0/app1 | verified (build record, code, spec) |
 | F3 | Access point: 2 HTTP connection tasks; the station has 7. At most 3 long-lived slots (WebSocket or firmware upload), at most 1 of them through the AP. Keep-alive idle timeout 1 s | `crates/api/src/ws.rs:51-55,295-325`; `m1-firmware-integration` D12 | verified (code) |
 | F4 | A firmware upload takes one of the same long-lived slots: through the AP, an open UI WebSocket makes the upload fail with 503 `too_many_clients` | `crates/api/src/ws.rs:300-305` (`admit_upload`, same totals) | verified (code) |
 | F5 | smoltcp answers a SYN that no listening socket takes with a RST. A browser's third concurrent connection to the AP is therefore reset, not queued | `~/.cargo/registry/…/smoltcp-0.13.1/src/iface/interface/tcp.rs:31-57` (embassy-net 0.9.1 uses smoltcp 0.13, `m1-api-v1` D9) | verified (source) |
@@ -23,16 +23,24 @@ Each claim this design rests on, with its evidence. "unverified" claims that a d
 | F15 | User limits are accepted from 6000 mA to `installer_max_ma`, not to the controller maximum. A temporary limit needs the clock (`ClockNotSet`) | `crates/evse-core/src/charger/user.rs:151-160,189-196` | verified (code) |
 | F16 | While the link is down, `SetMode`, the limits and `Pause` are accepted and stored. `Resume` is refused: a stale controller fault counts as present, so a gate is closed | `charger/mod.rs:750-770`; `constraints.rs:224-230,391` | verified (code) |
 | F17 | esp-radio 1.0.0-rc.0 `WifiController::scan_async(&mut self, &ScanConfig) -> Result<Vec<AccessPointInfo>, WifiError>`. Facts: it needs the controller exclusively; it takes an event-channel subscriber with `.expect`; it is "not supported in AccessPoint-only mode"; a scan during a connect is aborted with an error; the default is active, 10–20 ms per channel, hidden networks off, `max` optional | `~/.cargo/registry/…/esp-radio-1.0.0-rc.0/src/wifi/mod.rs:3744-3790,3796-3800`; `src/wifi/scan.rs:62-69,85-109` | verified (source) |
-| F18 | The `wifi` task is the sole owner of `WifiController`. It holds one event subscriber slot at a time, out of 4. A fresh unit runs AP-only. A connect attempt is bounded by 20 s. Probe 0.2 adds: `apply_radio(ApAndStation)` returns `InvalidArguments` when no station is stored (`wifi.rs` match arm), so an idle station on a unit with no SSID needs its own configuration (the driver accepts the default one, F19). | `firmware/esp32/src/wifi.rs:1-37,59,186-197`; `crates/config/src/wifi.rs:26-30` | verified (code) |
+| F18 | The `wifi` task is the sole owner of `WifiController`. It holds one event subscriber slot at a time, out of 4. A fresh unit runs AP-only today (D10 changes it to AP+STA with an idle station). A connect attempt is bounded by 20 s. Probe 0.2 adds: `apply_radio(ApAndStation)` returns `InvalidArguments` when no station is stored (`wifi.rs` match arm), so an idle station on a unit with no SSID needs its own configuration (the driver accepts the default one, F19). | `firmware/esp32/src/wifi.rs:1-37,59,186-197`; `crates/config/src/wifi.rs:26-30` | verified (code) |
 | F19 | Probe 0.2, **L2 (esp-emu 1.5.0, `test esp32s3` image plus a throwaway scan probe, branch `ui-probe-fw` commit 10c7819 on ffde29e; blank NVS, esp-emu's station joined the AP, the probe ran 10 s later; two full runs agree)**. Emulated Wi-Fi: the 481 ms scan time is esp-emu's constant, not a radio figure. (1) `scan_async` in AP-only: `Err(WifiError::Other)` at 0 ms. (2) `set_config(AccessPointStation(StationConfig::default(), ap))`, an idle station with an empty SSID: accepted, 1 ms; the scan then returns `Ok` with the emulator AP (`myssid`, ch 1, -30 dBm, WPA2), 481 ms, twice in a row. (3) The switch AP-only to AP+STA **dropped the associated AP client**: `AccessPointStationDisconnected {reason 2}` then `AccessPointStop`, and the emulated station re-associated 505 ms later (a phone's behaviour is L3, probe 0.3). Source agrees: `set_config` calls `stop_impl` (`esp_wifi_stop`) whenever the mode changes (`esp-radio-1.0.0-rc.0/src/wifi/mod.rs:3421-3480`). Two `Lost event` warnings came with it (event channel capacity), and the `wifi` task saw none of these events (the blind spot of F18). (4) During a connect attempt (station set to an absent SSID, connect started by the first poll of `connect_async`, future dropped): two scans in a row returned `Err(WifiError::Other)` at 0 ms, a control scan with the same configuration and no connect returned `Ok`, a scan 3.5 s later returned `Ok`. The error is the same variant as in AP-only, so the two cannot be told apart by value. (5) Future dropped after 50 ms: no leak (free heap 80,772 B before and after 10 cycles of drop, 1.5 s, full scan; every full scan `Ok` with 1 network). But a scan started while the dropped one was still running **returns `Ok` with 0 networks at 0 ms**, not an error: gaps of 0, 100, 250 and 400 ms gave that empty result, gaps of 600, 1000, 1500 and 3000 ms gave a normal scan (the dropped scan lasts 481 ms). esp-radio 1.0.0-rc.0 has no public scan stop (`esp_wifi_scan_stop` exists in `esp-wifi-sys`, but `esp_radio::sys` is `pub(crate)`). (6) Heap (sampled every 5 ms, read back with `/debug/stats` over the AP): free 82,376 B in AP-only with one client, 80,772 B in AP+STA idle (-1,604 B), the scan itself -192 B (80,580 B); lowest `min_free` over the whole probe 77,024 to 77,124 B, against 78,728 B at boot before the probe (the dip is 1.7 KB under the boot low-water mark, 5.4 KB under the free heap at the start of the probe); free 78,712 B at the end, back in AP-only with the client. Still **unverified, L3 (0.3)**: real scan duration, the phone and station-link effect, ping loss, keep-alive and WebSocket survival, heap on silicon | `/tmp` probe logs (not kept); `firmware/esp32/src/probe.rs` on `ui-probe-fw`; `esp-radio-1.0.0-rc.0/src/wifi/mod.rs:3421-3480,3744-3790`, `scan.rs:206-222` | verified (L2) / L3 pending |
 | F20 | Scan results carry the SSID as bytes up to 32, the RSSI as `i8` and an `Option<AuthenticationMethod>`. SSIDs are untrusted: any bytes, any encoding | `scan.rs:115-140` | verified (source) |
 | F21 | The AP address is 192.168.4.1. The AP SSID is the hostname. Default password `openevse` | `firmware/esp32/src/net.rs:45`; `m1-firmware-integration` spec `network` | verified (code, spec) |
 | F22 | The installer token must live in memory only, never in Web Storage, IndexedDB or a cookie. The login shows the host when it is an extra name | `m1-api-v1` D9, D11; tasks.md follow-up "Web UI change" | decided |
-| F23 | The console view polls `GET /api/v1/console` every 1 s and holds no WebSocket slot. It is owned by `m1-debug-console` task 6.1 | `m1-debug-console` proposal and design (option A) | decided (owner Q3 below) |
+| F23 | `m1-debug-console` as written (main 087d130) reads the console by polling `GET /api/v1/console?after&boot` every 1 s, so it holds no WebSocket slot; its ring, cursor and writer (D3 there) are not built yet (groups 3–6 open; the branch `console-g2` changes only groups 1–2 and the D1/D5/D6 safety text). **Owner Q3 (2026-12-14): no polling; the console streams over the WebSocket too.** This design moves the transport (D16) and lists the edits that change needs | `openspec/changes/m1-debug-console/design.md` D2–D4, tasks 3.1–6.1; `git diff main...console-g2 --stat` | decided (owner Q3) |
 | F24 | Svelte 5 + Vite produce a deterministic, small bundle with no inline script; `css: 'injected'` puts the component CSS in the JS; the output runs under `script-src 'self'`. **Probe 0.1 (2026-12-14, node 24.22.1, svelte 5.61.0, vite 8.4.3, @sveltejs/vite-plugin-svelte 7.3.3):** hello world (one rune component, tokens.css, D11 loader with en/fr JSON, WebSocket) = `index.html` 311 B raw / **237 B** gzip -9, `app.js` 38,005 B raw / **15,027 B** gzip -9 (plus `style.css` 224 B / 194 B, see below); whole output 15,316 B gzip -9. Slice (hello + range slider + segmented control + bottom-sheet `<dialog>`): `app.js` 52.9 KB raw / **20,645 B** gzip -9, so about +5.6 KB gzip for three small components. Rebuilds byte-identical (sha256 of all outputs) after `rm -rf dist`, after touching sources, from another directory path, and under another `TZ`. `index.html` has one `<script type="module" crossorigin src="/app.js">`, no inline script, no `on*=` attribute; no `eval`/`new Function` in `app.js`. **Pass.** Two deviations: (1) `css: 'injected'` covers component `<style>` only; a plain `import './tokens.css'` is still emitted as a separate `style.css` (`<link>`), so the build has 3 assets unless the tokens go in a `:global` block or are injected another way. (2) Vite 8 wants `build.rollupOptions.output.codeSplitting: false` (`inlineDynamicImports` warns as deprecated); with it the two locale JSON files are inlined in `app.js` and the loader still works | probe 0.1 (scratch directory, not kept) | **verified (probe 0.1)** |
 | F25 | CSP: `connect-src` falls back to `default-src`. Leaving both unset does not restrict `ws:`. `script-src 'self'` blocks inline and injected scripts. Style injection (CSSOM, `<style>`) is governed by `style-src` only. **Probe 0.1** (playwright 1.66.0: Chromium 160.0.8195.19, Firefox 162.0, WebKit 27.2 = the WPE headless build, not Safari) served the hello page with exactly A9 and a same-port WebSocket echo server: **no `securitypolicyviolation` event and no console error in all three; WebSocket opened and echoed; the injected component CSS applied (`min-height: 44px`)**; a script node injected at runtime did not run. Controls: A9 + `connect-src 'none'` blocks the WebSocket (violation `connect-src`) in all three, so the WebSocket pass is not vacuous; A9 + `style-src 'self'` and A9 + `default-src 'self'` both block the injected `<style>` (violation `style-src-elem`, CSS lost) in all three. **Pass.** Consequence for A9: adding any `default-src` or `style-src` later breaks the injected CSS | none | **verified (probe 0.1)** |
 | F26 | `Intl.NumberFormat`, `Intl.DateTimeFormat`, `Intl.PluralRules`, `matchMedia('(prefers-color-scheme)')`, `prefers-reduced-motion` and `visibilitychange` are available in current Chrome, Firefox and Safari. **Probe 0.1**, same three engines: `Intl.NumberFormat('fr')` gives `1 234 567,5` (narrow no-break space), `en` gives `1,234,567.5`; `Intl.DateTimeFormat` UTC `fr` `1 janv. 1970, 00:00`, `en` `Jan 1, 1970, 12:00 AM`; `PluralRules` `en` 1 = one, 2 = other; **`fr` 0 = one, 1 = one, 2 = other** (so `fr` renders "0 fichier", the `<key>.one` text must read right for 0); the D11 `<key>.one`/`.other` lookup rendered `1 fichier / 1 234 fichiers`. `matchMedia('(prefers-color-scheme: dark)')` matched the emulated scheme at load and its `change` listener fired on `emulateMedia` in all three; `prefers-reduced-motion: reduce` read true when emulated. `visibilitychange`: the `<svelte:document onvisibilitychange>` handler ran and read `document.visibilityState` in all three, **but headless Playwright cannot truly hide a page** (`bringToFront` fired no event), so the test dispatched a synthetic event with an overridden `visibilityState`: the handler is proven, the browsers' real firing is not (L3 on a phone). **Pass, with that one limit** | MDN baseline | **verified (probe 0.1), visibilitychange firing on a real hide: L3** |
 | F27 | OpenAPI `components.examples` hold states, and `api/check.sh` validates samples against the schemas (Redocly + Python jsonschema) | `api/check.sh:1-20`; `api/openapi.yaml` examples `StateCharging`… | verified |
+| F28 | The UI assets are gzipped by `firmware/esp32/build.rs` in Rust (`flate2` 1.1.10, `rust_backend`, `Compression::best()`), with a zero mtime, sorted paths, and an ETag hashed from the gzip bytes. No Node in the firmware build | `firmware/esp32/build.rs:36-76`; `firmware/esp32/Cargo.toml:136-137` | verified (code) |
+| F29 | The `zopfli` crate 0.8.4 (pure Rust, Apache-2.0) writes standard gzip: `zopfli::compress(Options, Format::Gzip, …)` or `GzipEncoder`, header with MTIME 0, XFL 2; default 15 iterations; `rust-version` 1.88 (host toolchain 1.100.1, `esp` 1.100.0). The ~4–8 % gain over zlib -9 and the build-script time on a 60 KB bundle are **unverified** (probe 0.9). Build scripts run unoptimised unless a `build-override` profile says otherwise | `~/.cargo/registry/…/zopfli-0.8.4/Cargo.toml:14-56`, `src/gzip.rs:20-28`, `src/lib.rs:88-175`; `rust-toolchain.toml`; `spikes/TOOLCHAIN.md:6` | verified (source); gain and time: probe 0.9 |
+| F30 | Today the event stream reads client frames only for ping, close and the 125 B bound: text and binary frames are ignored. A message is sent with `tx.send_text(&str)`, rendered whole into the session buffer of `FRAME_BUF` bytes, allocated once at admission (`SESSION_BUFFER` = `FRAME_BUF` + 125) | `firmware/esp32/src/events.rs:66-79,113-118,214-247,262-275`; `crates/api/src/ws.rs:76-98`; `m1-api-v1` design D7 l.160 | verified (code) |
+| F31 | `Session::poll` order: a first or resync state, then queued events, then a state that changed (≥ 1000 ms after the last) or is `STATE_MAX_INTERVAL_MS` old. The glue calls it until `None` after every wake and every 500 ms | `crates/api/src/ws.rs:195-233`; `events.rs:214-262` | verified (code) |
+| F32 | `settings_rev` is the revision of the **user** settings (mode, limits), not of the installer resources. The state's `installer` object holds only `pin_status` and `commissioned`. Nothing counts changes of `installer/limits` (`max_current_ma`, `saved`, `apply_pending`) or `installer/system` (voltage, hostname, extra host names, SSID, `wifi_psk_set`, SNTP server) | `crates/evse-core/src/charger/types.rs:63-64`; `crates/api/src/state.rs:48-65,121-124`; `render.rs:168-184`; `installer.rs:108-115` | verified (code) |
+| F33 | `WifiController::rssi(&self) -> Result<i32, WifiError>`, station mode only (`ESP_FAIL` otherwise). It takes `&self`, so the `wifi` task can read it between its own operations | `~/.cargo/registry/…/esp-radio-1.0.0-rc.0/src/wifi/mod.rs:3329-3337` | verified (source); cost per call unverified (cheap FFI read, not on the control path) |
+| F34 | Installer limit PUTs answer within `APPLY_TIMEOUT_MS` = 1000 ms after the verdict (else 504); user commands are bounded the same way (`m1-api-v1` D4). The longest UI request is the scan (≤ 5 s, D10) or the firmware upload | `crates/api/src/installer.rs:75`; `m1-api-v1` D4 | verified (code) |
+| F35 | Vite inlines a CSS file imported with the `?inline` query as a string and emits no CSS asset for it | Vite docs "CSS: Disabling CSS injection into the page" (`?inline`) | unverified on Vite 8.4 (task 4.1 checks that the build writes exactly two files; fallback in D1) |
 
 ## Context
 
@@ -59,12 +67,13 @@ Each claim this design rests on, with its evidence. "unverified" claims that a d
 - The source is in `web-ui/`: Svelte 5 with runes, Vite and TypeScript. Runtime dependency: `svelte` only. No router, i18n, state or CSS library: a hash router (`#/charge`, `#/settings/wifi`, …), a small i18n module and component CSS on design tokens.
 - The build writes **two assets** into `firmware/esp32/ui/`:
   - `index.html`: the shell, with `<link rel="icon" href="data:,">` so the browser makes no favicon request;
-  - `app.js`: one ES module, with the CSS injected (`css: 'injected'`).
+  - `app.js`: one ES module, with the CSS injected (`css: 'injected'`), the locales inlined, and Vite 8's `build.rollupOptions.output.codeSplitting: false` (probe 0.1: `inlineDynamicImports` is deprecated there).
   - No hashed names, no long `max-age`: a reload costs two 304s. This rejects the D12 handoff: hashed names buy nothing at two assets.
   - **Why two:** the AP has 2 connection tasks and resets a third connection (F3, F5). Shell, then script, then GETs, then the WebSocket stay within 2 connections.
+  - **Design tokens (probe 0.1 deviation):** a plain `import './tokens.css'` emits a third asset, `style.css`, requested in parallel with `app.js` from the shell: with the shell's keep-alive connection still open, that can be a third concurrent connection on the AP (F5). **Chosen:** `tokens.css` stays a plain CSS file (the contrast script of D12 reads it), imported with `?inline` as a string and injected once at start as a `<style>` element (allowed: A9 sets no `style-src`, F25). If Vite 8 still emits a file for it (F35, task 4.1), the fallback is a `:global { … }` block in the root component that holds the same text, generated from `tokens.css` by the build. Rejected: accepting 3 assets (a parallel request on the AP, one more 304 per reload, for no gain).
 - The built assets are **committed**. `build.rs` stays Node-free, and the firmware build and OTA keep UI and firmware as one coherent pair. The CI job `ui` checks:
   - that a clean `npm ci && npm run build` reproduces the committed files byte for byte;
-  - the lint, the tests and the size gate (D13).
+  - the lint, the tests, that exactly two files are written, and the size gate (D13).
 - Rejected:
   - building the UI inside `firmware/esp32/build.sh`: it puts Node in every firmware build and in the L2 image;
   - a single inline-everything `index.html`: it needs `script-src 'unsafe-inline'` (D15);
@@ -73,19 +82,21 @@ Each claim this design rests on, with its evidence. "unverified" claims that a d
 ### D2. Data flow and resync (owner decision 1)
 - **Boot:**
   1. `GET /api/v1/state` loads the data tree and the first render happens;
-  2. `GET /api/v1/info` reads the identity once (versions, `build`, hostname);
-  3. the UI opens `ws(s)://<page host>/api/v1/events`.
-  The steps run in sequence, so the AP's 2 connections are enough.
+  2. the UI opens `ws(s)://<page host>/api/v1/events`. Its first message is a state, the second an `info` message (A11: versions, `build`, hostname, controller, network).
+  The steps run in sequence, so the AP's 2 connections are enough. `GET /api/v1/info` stays in the API (HA, scripts) but the UI does not call it: everything it shows of `info` comes from the stream (owner Q4).
+- **One HTTP request at a time, page-wide** (I13). Through the AP the open stream holds one of the 2 connections, so two concurrent requests would make a third connection, which smoltcp resets (F3, F5): a command would then end as a network error, "outcome unknown". The API client therefore queues its requests and sends the next only when the previous one has ended. Cost: a click waits behind a request in flight, at most about 1 s for a command (F34) and 5 s behind a scan. Re-reads (D17) are coalesced and go last in the queue. The upload (D8) runs alone after the stream is closed.
 - **View model:** the UI keeps one `latest` state (the last received) and its local receive time.
   - Every WebSocket state replaces it whole, with `resync` true or not. The GET result is applied only if no stream state has arrived yet, so a reordered GET never overwrites a newer state.
   - **Events are not used for display** (YAGNI). A state carries everything the screens need, and states are display snapshots (`m1-api-v1` D7). Seq gaps and dropped events therefore need no client handling: the next state (≤ 1000 ms, F6) repairs the view.
 - **Silence:** the server sends a state at least every **5 s** (API addition A7, was 30 s). The UI marks the browser ↔ Nova link **lost** after **12 s** without any message (2 keepalives plus margin), or at once on `close`/`error`. It then closes the socket.
-- **Reconnect:** at once, then 1, 2, 4, 8 s and every 10 s after that, with ±20 % jitter. An immediate attempt also follows `visibilitychange` → visible and the `online` event. There is no HTTP polling. The stream's first state is the resync, and nothing else is fetched except:
-  - one `GET /api/v1/info` after each reconnect. If `build` differs from the one the page loaded with, the page reloads itself (`location.reload()`), so the UI always matches the firmware after an OTA or a rollback.
-  - The installer token survives a reconnect in memory. A Nova restart invalidates it, and the next installer call gets 401 and returns to the PIN screen.
+- **Reconnect:** at once, then 1, 2, 4, 8 s and every 10 s after that, with ±20 % jitter. An immediate attempt also follows `visibilitychange` → visible and the `online` event. There is no HTTP polling. The stream's first state is the resync, and its first `info` message carries the build:
+  - the first `info` message received after the page loaded sets the page's reference `build`. On any later connection, an `info` with another `build` makes the page reload itself (`location.reload()`), so the UI matches the firmware after an OTA or a rollback. Residual: an OTA that restarts Nova between the asset load and the first `info` gives the old page the new build as its reference; it runs until a manual reload. The window is the time from the shell load to the first stream message (well under a second); accepted;
+  - the open section re-reads its installer resources once (D17);
+  - a console subscription is sent again with the last cursor (D16);
+  - the installer token survives a reconnect in memory. A Nova restart invalidates it, and the next installer call gets 401 and returns to the PIN screen.
 - **Hidden tab:** after 60 s hidden, the UI closes its stream to free a slot (3 slots shared with HA, F3) and reopens it when visible again. Mobile browsers freeze background tabs. Without this, a dead tab holds a slot until the server's write deadline cuts it.
 - **Refused stream** (503 `too_many_clients`): the view stays at the GET state, greyed. A message names the cause: too many open pages or devices, or, through the AP, another page. A retry follows on the backoff. The UI does not fall back to polling.
-- Section resources (installer `limits` and `system`, `info.network`) are read once when the section opens, with a manual "Refresh". They are configuration and diagnostics, not the live tree. Owner question Q4.
+- **No refresh control anywhere (owner Q4).** `info` (open data, network included) is pushed on the stream (A11). Installer resources are not: the state carries their revision numbers, and an open installer page re-reads its resource when its number changes (D17).
 - Rejected:
   - HTTP polling as a fallback (owner decision);
   - event-driven partial updates (more states to reconcile, no benefit over full states);
@@ -108,7 +119,7 @@ Derived in this order. The first match wins for the banner. Values follow the co
 - No "updated 1 s ago" text anywhere (Direction B rule 2). Ages appear only on greyed values.
 
 ### D4. Commands: pending, confirmation, errors
-- One request in flight per control. The control shows "in progress…" until confirmation, failure or timeout.
+- One request in flight per control, and one HTTP request in flight page-wide (D2, I13): a command clicked while another request runs waits in the queue and shows "in progress…" at once. The control shows "in progress…" until confirmation, failure or timeout.
 - **Confirmation** comes only from a later state:
 
   | Command | Confirmed when |
@@ -173,9 +184,9 @@ Derived in this order. The first match wins for the banner. Values follow the co
 - Phone: tab bar Charge · History · Settings. Desktop (≥ 900 px): sidebar. History is a "Planned" placeholder (owner decision 3).
 - Settings sections:
   - Wi-Fi (D10);
-  - Status: live parts from the state (link, clock, temperature, lifetime energy, warnings); static parts from `info` (Nova version and build, controller firmware, hostname, device id, network);
+  - Status: live parts from the state (link, clock, temperature, lifetime energy, warnings) and from the latest `info` message (Nova version and build, controller firmware, hostname, device id, network). No request, no refresh control;
   - Installer 🔒: limits, system with the extra host names editor, AP password, PIN change, restart, factory reset, firmware update;
-  - Developer: the console view from `m1-debug-console` 6.1, which this change hosts but does not build, plus `info.flash_erases` and the build. Reading is open; the installer controls are locked (owner Q6);
+  - Developer: the console view from `m1-debug-console` 6.1, which this change hosts but does not build, fed by the stream's console subscription (D16), plus `info.flash_erases` and the build from the `info` message. Reading is open; the installer controls are locked (owner Q6);
   - placeholders MQTT, Home Assistant, Load shedding, Solar: a title, one "Planned for a later version" line, no controls and no fake data.
 - Installer session:
   - PIN form with the host shown when it is an extra name (F22);
@@ -199,7 +210,7 @@ Derived in this order. The first match wins for the banner. Values follow the co
 ### D8. Firmware update page (`m1-ota` D2)
 - File picker. The descriptor (project, version) is read in the browser from bytes 32–288. The PIN field is the step-up.
 - A non-Nova image opens a dialog. It shows `controller_max_ma` next to `installer_max_ma` and says three things: the other firmware takes over, Nova's settings are not kept, and no vehicle may be connected. Confirming sends `?confirm=foreign-image`.
-- **The UI closes its own stream before the upload and reopens it after** (F4). Progress is the upload's own `XMLHttpRequest.upload` progress, not `firmware_update`. Then 202 → "Restarting" → the D2 reconnect. After reconnect, `info` shows the new version, or the old one plus the warning `last_update_failed` if a rollback happened. There is no polling loop.
+- **The UI closes its own stream before the upload and reopens it after** (F4). Progress is the upload's own `XMLHttpRequest.upload` progress, not `firmware_update`. Then 202 → "Restarting" → the D2 reconnect. After reconnect, the first `info` message shows a new `build` and the page reloads itself (D2), or the old version plus the warning `last_update_failed` if a rollback happened. There is no polling loop.
 
 ### D9. API additions and how they are specified
 | # | Addition | Source in the firmware | Size |
@@ -209,26 +220,51 @@ Derived in this order. The first match wins for the banner. Values follow the co
 | A3 | `vehicle_connected`: `boolean \| null` | F14 rule on the link's state and vflags, null when unknown | about 26 B |
 | A4 | `limits.caps`: `{comms_loss, cable, controller_max, installer, user}`, each `integer \| null` (the value that entered the minimum, null when absent) | `Resolution::caps` (F13), carried in `ChargerState` | about 122 B |
 | A5 | `info.controller`: `{firmware, rapi} \| null` | link `version` (`$GV`) | ≤ 90 B |
-| A6 | `info.network`: `{station: {ssid, ipv4, rssi_dbm} \| null, access_point: {ssid, clients} \| null}` | `wifi` task and stacks | ≤ 300 B |
+| A6 | `info.network`: `{station: {ssid, ipv4, rssi_dbm} \| null, access_point: {ssid, clients} \| null}` | `wifi` task and stacks; the `wifi` task reads the RSSI every 10 s while the station is connected (F33) and publishes it | ≤ 300 B |
 | A7 | WebSocket keepalive: a state at least every 5000 ms (`STATE_MAX_INTERVAL_MS` 30000 → 5000) | `crates/api/src/ws.rs` | — |
 | A8 | `POST /api/v1/installer/wifi-scan` `{}` → 200 `{networks: [{ssid, rssi_dbm, open}]}`; 503 `busy`, 503 `scan_failed` (new code) | D10 | ≤ 1,600 B reply |
 | A9 | UI `Content-Security-Policy`: `script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'` | `api::ui` constant | — |
+| A10 | State `installer.limits_rev` and `installer.system_rev`: `integer` (u32), counters in RAM from 0 at boot, incremented by the task that owns `config` whenever the `GET installer/limits` or `GET installer/system` document would change (a stored or staged value, `saved`, `apply_pending`). Values only, never the resources (D17) | `config` task, read into `StateContext` | about 44 B |
+| A11 | Stream message `{"type":"info","info":<the GET /api/v1/info document>}`: sent right after the first state of every connection, then when the document changed, at most once per 5000 ms. Change detection is an `INFO_REV` counter in RAM, incremented by every producer (core 1 for `controller`, the `wifi` task for `network`, the flash owner for `flash_erases`); each session remembers the last value it sent | `crates/api::ws` session, the `info` renderer of `GET /info` | ≤ about 700 B per message |
 
-- None adds RAPI traffic or changes a control decision. `STATE_BUF` grows to 1,920 B (worst case about 1,870 B, asserted by the existing worst-case test). The extra heap per concurrent reply is about 320 B; task 3.5 measures it against F9.
+- None adds RAPI traffic or changes a control decision. `STATE_BUF` grows from 1,600 B to **2,048 B** (A1–A4 and A10: worst case about 1,915 B, asserted by the existing worst-case test), and `FRAME_BUF` follows (2,128 B). The extra heap per concurrent reply or stream session is about 450 B; task 3.5 measures it against F9.
+- The `info` message rides the existing session buffer (F30): no new heap. Its rate bound keeps an RSSI change every 10 s from costing more than one ≤ 700 B message per 10 s per client.
 - A4 carries the resolver's values, stale-safe ones included. The UI therefore never recomputes caps. Invariant: the minimum of the non-null caps equals `permitted_ma`.
 - **How the deltas are written.** `local-api`, `network` and `http-server` are in flight (`m1-api-v1`, `m1-firmware-integration`), not in `openspec/specs/`.
   - **Chosen:** ADDED-only deltas on those capability paths, with requirement names that are new. They are additive by construction (`m1-api-v1` D5: v1 only grows). They archive cleanly in either order, and leave the API contract where HA (M3) will look for it. A7 does not contradict "at least every 30 s": it tightens it.
   - Rejected: editing `m1-api-v1`'s spec in place. That change is 29/30 done, and the new requirements would have no tasks there.
   - Rejected: putting the API requirements under `web-ui` as `m1-ota` did with `firmware-update`. The scan and the new state fields are API contract for every client, not UI behaviour.
 
-### D10. Wi-Fi scan
-- `POST /api/v1/installer/wifi-scan`, installer session, POST because it acts on the radio. The handler sends one request to the `wifi` task over a depth-1 channel with a one-shot reply (`m1-firmware-integration` D10 plan). The task, which owns the controller (F18), runs it as follows:
-  - **refuses at once** with 503 `busy` while a scan or a station connect attempt runs. Nothing waits, so the AP's only free connection is not held (F3);
-  - in AP-only mode, switches to AP+STA with the station idle, scans, then restores the mode the policy asks for. If probe 0.3 shows the switch drops AP clients, fresh units start in AP+STA with an idle station instead (policy change, task 3.3);
-  - scans with the default active scan, hidden networks off and `max(24)`, bounded at 5 s. On timeout or driver error the answer is 503 `scan_failed`, and the scan is stopped before the next one can start (probe 0.2);
-  - never stores anything, never starts a connect, never changes the policy's retry timers.
+### D10. Wi-Fi scan (rewritten after probe 0.2)
+Probe 0.2 contradicted the first version of this decision (F18, F19): esp-radio 1.0.0-rc.0 has no public scan stop; a scan started within about 400 ms of a dropped one returns `Ok` with 0 networks at 0 ms; switching the radio from AP-only to AP+STA restarts the Wi-Fi driver and drops the AP's clients (the setup phone); `apply_radio(ApAndStation)` refuses a unit with no stored station. So a scan must never switch the radio mode, and an empty instant answer is not a result.
+
+| Option | Cost | Risk | Blocks later |
+|---|---|---|---|
+| **A. AP+STA whenever the AP is up (idle station without an SSID); a scan never changes the mode (chosen)** | the policy maps "no SSID" to `ApAndStation`; `wifi.rs` configures `StationConfig::default()` as the idle station; +1,604 B heap while the AP is up (F19 (6)); a scan gate (busy, cool-down, minimum duration) | the idle station's effect on the AP and the phone on silicon (probe 0.3); the scan's off-channel time | nothing |
+| B. Switch to AP+STA only for a scan, then back | small | drops the setup phone at every scan (F19 (3)): the reply is lost on a dropped association | — |
+| C. Scan once at boot before the AP starts, serve the cached list | ~600 B RAM, no radio work while a client is on the AP | the list is as old as the boot; a network that appears later needs a restart or manual entry | kept as the fallback if probe 0.3 fails |
+
+- **Radio policy (A, task 3.3):** whenever the access point is up, the radio runs AP+STA. With a stored SSID this is already the case (the AP comes up beside the retrying station after 60 s, `config::wifi`). With no stored SSID, the station is configured idle (`StationConfig::default()`, empty SSID: accepted by the driver, F19 (2)) and never asked to connect. `Radio::ApOnly` is no longer produced. A mode change still happens on the policy's own transitions (the station connects, so the AP stops; the station is lost for 60 s, so the AP starts), never for a scan. F18's `InvalidArguments` arm is reached only by a real configuration error.
+- `POST /api/v1/installer/wifi-scan`, installer session, POST because it acts on the radio. The handler sends one request to the `wifi` task over a depth-1 channel with a one-shot reply (`m1-firmware-integration` D10 plan). The task, which owns the controller (F18), decides with a sans-IO **scan gate** (host-tested in `config::wifi`, task 3.2):
+  - **refuses at once** with 503 `busy` while a scan or a station connect attempt runs, or during the **cool-down** after a timed-out scan. Nothing waits, so the AP's only free connection is not held (F3). The task never calls `scan_async` while a connect runs: the driver answers both that case and AP-only with the same `WifiError::Other` (F19 (4)), so it cannot be told apart afterwards;
+  - scans in the mode in force (station-only or AP+STA) with the default active scan, hidden networks off and `max(24)`, bounded at **5 s**;
+  - **timeout:** the future is dropped (no leak, F19 (5)) but the driver keeps scanning, and no public call stops it. The answer is 503 `scan_failed`, and every scan request is refused `busy` for **10 s** after the timeout (twice the bound, far above the 481 ms the dropped scan lasted at L2). The policy's next connect attempt also waits for the end of the cool-down if it falls inside it (a delay of at most 10 s, availability only; the timers themselves are not changed);
+  - **instant answers:** a result received less than **100 ms** after the scan started, empty or not, is treated as a failure (503 `scan_failed`): an active scan over the channel list at the driver's 10–20 ms per channel cannot end that fast (F17), and the leftover of a dropped scan answers `Ok` with 0 networks at 0 ms (F19 (5)). An empty result after a normal duration is a valid answer (200, no networks);
+  - a driver error is 503 `scan_failed`;
+  - never stores anything, never starts a connect, never changes the radio mode or the policy's timers.
 - **Untrusted SSIDs:** the reply drops hidden networks and SSIDs that are not valid UTF-8 or contain a control character. It removes duplicates by SSID, keeping the strongest, sorts by RSSI and keeps at most 12. So the worst case fits 1,600 B without `\u` escapes. `open` = no authentication. The UI renders SSIDs as text only, never as HTML, and the manual SSID field covers the networks the list drops.
-- Failure behaviour: a scan can delay the station or AP traffic by the scan time (about 0.3–1 s, unverified). It never touches RAPI or control (core 1). Probe 0.3 records the effect on a phone associated to the AP, on an open WebSocket, and on a connected station.
+- **What probe 0.3 (owner, L3, 4 MB board, an image running AP+STA from boot) must confirm, and what changes if it fails:**
+
+  | Check | Pass | If it fails |
+  |---|---|---|
+  | A phone associated to the AP stays associated from boot on, with the idle station (no reconnect loop, AP still on channel 6) | yes | the idle station disturbs the AP: drop A, take C (boot scan cache, AP-only again) |
+  | A phone stays associated during a scan; HTTP keep-alive and the WebSocket survive | yes | the scan cannot be offered through the AP: take C for the AP (cached list with its age), keep A's live scan through the station only |
+  | Real scan duration, minimum and maximum over 5 runs | ≥ 200 ms and ≤ 3 s | adjust the 100 ms floor (keep it below half the measured minimum) and the 5 s bound (keep it above twice the maximum), and the cool-down to twice the bound |
+  | Ping loss to the phone during a scan | a few packets at most, recovered after the scan | document the pause in the UI ("the connection may pause for a second"); no design change |
+  | With the station connected to a home network: the station link and its TCP sessions survive a scan | yes | refuse scans while the station is connected (503 `busy` with a hint); the Wi-Fi section offers the manual SSID only then |
+  | Free heap low-water with AP+STA idle, one AP client and the UI stream open | ≥ the F9 floor | take C (AP-only, 1.6 KB back) |
+
+- Failure behaviour: a scan can delay station or AP traffic by its duration (481 ms at L2, emulated; silicon unverified). It never touches RAPI or control (core 1).
 
 ### D11. i18n
 - One file per locale: `web-ui/src/locales/en.json` and `fr.json`, UTF-8. The format:
@@ -244,7 +280,7 @@ Derived in this order. The first match wins for the banner. Values follow the co
 
   - flat dotted keys;
   - string values only, with `{name}` placeholders;
-  - plurals as `<key>.one` / `<key>.other`, chosen with `Intl.PluralRules`;
+  - plurals as `<key>.one` / `<key>.other`, chosen with `Intl.PluralRules`. French puts 0 in `one` (probe 0.1, F26), so a French `.one` text must read right for 0 and 1 ("0 réseau", "1 réseau"); a test renders every plural key at 0, 1 and 2 in both locales;
   - `$meta.keys` is the key-schema version.
 - Every user-visible text comes from a key: a lint walks the Svelte AST and fails on a literal text node or text attribute (`title`, `aria-label`, `placeholder`, `alt`). Units and numbers go through `Intl.NumberFormat`.
 - Language: an explicit choice stored in `localStorage` (`nova.lang`, not a secret), else `navigator.language` starting with `fr`, else `en`.
@@ -265,12 +301,16 @@ Derived in this order. The first match wins for the banner. Values follow the co
   - `prefers-reduced-motion`: no animation, a static energy-flow mark.
 - No web font, no bitmap, inline SVG icons.
 
-### D13. Size gates
-- UI: the sum of the gzip sizes of `firmware/esp32/ui/*`, measured with the firmware's own compressor, is **≤ 102,400 B (hard, owner)**. The target is ≤ 80 KB (plan estimate 60–80 KB). Checked in two places:
-  - the `ui` CI job (zlib level 9, early feedback);
-  - `build.rs` (exact, from the embedded table), which fails the firmware build above the gate.
-- Firmware: the 1,074,560 B gate for every kind is unchanged by this change.
-  - Release esp32 has 125,760 B of headroom (F2): a 100 KB UI and about 10 KB of code fit.
+### D13. Size gates (owner Q1, 2026-12-14)
+- **UI budget: ≤ 61,440 B (60 KB) gzip for all UI assets together, hard (owner).** Measured as the sum of the gzip sizes of `firmware/esp32/ui/*` as embedded. Checked in two places, both failing the build above it:
+  - the `ui` CI job, with zlib level 9 (conservative: zopfli output is smaller, F29), for early feedback;
+  - `build.rs`, exact, from the embedded table, which fails every firmware build above the budget.
+  Probe 0.1 puts a hello world at 15.3 KB and three small components at +5.6 KB: the budget holds the Charge screen, Settings, the installer pages and first run if the components stay plain (no library, D1).
+- **Compressor: zopfli in `build.rs`** (F28, F29). The `zopfli` crate writes standard gzip that every browser reads, about 4–8 % smaller than zlib -9 (owner figure, probe 0.9 measures it), with no Node in the firmware build: the committed-bundle approach of D1 is unchanged, only the build-dependency changes (`flate2` → `zopfli`, `default-features = false, features = ["gzip", "std"]`). Deterministic (zero mtime). Probe 0.9 decides with two numbers: the gain on the real bundle (or the probe 0.1 slice) and the build-script time in the profile `build.sh` uses (opt-level 0 for build scripts unless a `[profile.*.build-override]` raises it for `zopfli`). **Fallback** if the time stays over 10 s per firmware build with an override, or the gain is under 2 %: keep `flate2` `Compression::best()` (gzip -9 equivalent), recorded here.
+- **Firmware gates:**
+  - `release` images keep **1,074,560 B** (spec `firmware-runtime`, TLS reserve kept);
+  - `test` and `emu` images, which are never shipped and never carry TLS, are gated at **1,474,560 B** (owner Q1). This is a `build.sh` rule (F2) recorded as an ADDED `firmware-runtime` requirement here; `check-guard.sh` keeps refusing an oversized image of each kind;
+  - every kind embeds the same UI, so L2 tests the shipped UI. Rejected: a stub UI in test images.
   - **Probe 0.4 measured (L1, tree ffde29e, `build.sh`, one incompressible file `ui/dummy.txt` of 102,400 B, 102,448 B once gzipped by the firmware's own compressor; not committed):**
 
     | image | without | with the dummy | change | gate | headroom with |
@@ -278,11 +318,8 @@ Derived in this order. The first match wins for the banner. Values follow the co
     | `release esp32` | 949,056 B | 1,051,472 B | +102,416 B | 1,074,560 B | 23,088 B (passes) |
     | `test esp32s3` | 1,003,168 B | 1,103,104 B | +99,936 B | 1,074,560 B | -28,544 B (**`build.sh` refuses it**) |
 
-    - Q1 in numbers: a 100 KB UI fits `release esp32` with 23,088 B left, which is about 13 KB once the roughly 10 KB of UI code is added, a little under the 15 KB expected below. `test esp32s3` starts at 71,392 B of headroom (272 B below the 71,664 B above) and does not fit a UI over about 71 KB gzip (and no UI code at that size), so the "about 60 KB" estimate is confirmed as a safe bound. The two deltas differ by 2.5 KB for the same file; not investigated.
-  - **`test esp32s3` has 71,664 B and does not fit a UI over about 60 KB** (probe 0.4 measures it). Owner question Q1.
-  - Recommended answer: test and emu kinds, which are never shipped and never carry TLS, are gated at 1,474,560 B, and release kinds stay at 1,074,560 B.
-  - Rejected: a stub UI in test images, because then L2 would not test the shipped UI.
-- After this change the release image is expected at about 1,055,000–1,060,000 B, leaving about 15 KB for M2/M3. The M3 decision recorded in `m1-firmware-integration` D14 (move the UI to the FS on 4 MB, or raise the bound) becomes due at M2.
+    - Q1 in numbers (for the earlier 100 KB budget): a 100 KB UI fits `release esp32` with 23,088 B left, about 13 KB once the roughly 10 KB of UI code is added. `test esp32s3` starts at 71,392 B of headroom (272 B below the 71,664 B above) and does not fit a UI over about 71 KB gzip (and no UI code at that size), so the "about 60 KB" estimate is confirmed as a safe bound. The two deltas differ by 2.5 KB for the same file; not investigated.
+- **Expected after this change:** release esp32 about 949,000 + 61,500 (UI at the budget) + about 10,000 (this change's firmware code) ≈ 1,020,500 B, about 54,000 B under its gate. `test esp32s3` lands near 1,075,000 B, which the old gate would have refused by a few hundred bytes, hence Q1. The M3 size decision recorded in `m1-firmware-integration` D14 (the UI in the FS partition on 4 MB, or a raised bound) is due before the MQTT/HA client (M3), checked again at the end of M2.
 
 ### D14. Test levels
 - **L1, host:** Vitest with `@testing-library/svelte` (jsdom) against a **fake API**:
@@ -292,21 +329,81 @@ Derived in this order. The first match wins for the banner. Values follow the co
   
   Playwright, on the Vite preview against the same fake, runs the no-scroll matrix (D5) in Chromium, Firefox and WebKit, the CSP check and the theme/axe checks. Each spec scenario has one test named after it. Rust additions keep the host suite (`cargo test`) and the worst-case buffer tests.
 - **L2, esp-emu:**
-  - pytest on the `test esp32s3` image for A1–A9: the fields, the keepalive interval, the scan (it returns the emulator's AP), `busy` during a connect attempt, the CSP header, the asset sizes;
+  - pytest on the `test esp32s3` image for A1–A11: the fields, the keepalive interval, the `info` message, the revision numbers after an installer PUT, the scan (it returns the emulator's AP, and the AP client stays associated), `busy` during a connect attempt, the CSP header, the asset sizes;
   - a Playwright (Python) smoke against the emulated unit: load, live state, pause round trip, Nova restart → "No connection" → reconnect, RAPI link cut → controller fault, both distinct.
 - **L3, owner, 4 MB board:**
   - first run on a phone over the AP, including the scan and the AP-client effect;
   - page load and update through the AP;
   - link loss with a real controller;
-  - phone sleep and wake;
+  - phone sleep and wake, including a real `visibilitychange` on hide and show (headless browsers cannot hide a page, F26);
   - Safari iOS and Chrome Android in both themes;
   - free heap with the UI open (F9);
   - the image size.
 
 ### D15. Content Security Policy
 - A9 adds `script-src 'self'; object-src 'none'; base-uri 'none'` to `frame-ancestors 'none'`. It sets no `default-src` and no `connect-src`, so the event stream (`ws:`/`wss:`, any port behind a proxy) is never blocked (F25), and no `style-src`, so the injected CSS works.
+- **Rule (probe 0.1):** never add `default-src` or `style-src` to this policy. Either one blocks the component CSS and the tokens, which are injected at run time (`style-src-elem` violation in all three engines, F25). The spec states it, and the L1 header test fails on either directive.
 - Why: SSIDs from a scan, extra host names, console lines and future language packs are hostile strings. Svelte escapes text, and the CSP makes an escaping slip non-executable.
 - The cost is about 80 B per UI response. Probe 0.1 confirms that the build runs under it.
+
+### D16. Developer console over the event stream (owner Q3, 2026-12-14)
+The owner refused the console's 1 s polling (F23): the console streams over the WebSocket too. Constraints: the AP allows 1 stream and resets a third connection (F3, F5); 3 long-lived slots are shared with HA and uploads (F3, F4); free heap floor F9; the console must never delay a state message.
+
+| Option | Cost | Risk | Blocks later |
+|---|---|---|---|
+| **A. Console messages on `/api/v1/events`, per session, after a subscription frame from the client (chosen)** | a total parser of one client message and a pull from the ring in `api::ws`; about 16 B per session; no new slot, no new heap (the session buffer, F30) | console bytes share the client's TCP window with states: bounded below | nothing; TLS uses the same stream |
+| B. A second WebSocket `/api/v1/console` | a session kind and its buffer (about 2.2 KB heap per open console) | through the AP the page already holds the only stream slot: the console cannot open, or the state stream must close; on the station two consoles and a UI take all 3 slots and lock HA out | — |
+| C. Subscription by a query parameter at the upgrade (`?console=1`) | no client-frame parsing | opening or leaving the console means a reconnect: a full state, pending commands cleared (D4), and through the AP a refused upgrade (503) if the old session has not freed its slot yet | — |
+
+- **Client → server**, one text frame of ≤ 125 B (the existing bound), exactly one of:
+  - `{"console":{"after":<u32>,"boot":"<8 hex>"}}`: send the lines after that cursor (`m1-debug-console` D3 cursor rules: another boot or a cursor outside the ring reads as `restarted` from the oldest line; overwritten lines are counted in `dropped`);
+  - `{"console":{}}`: send from the oldest line held;
+  - `{"console":null}`: stop.
+  Any other client frame is still ignored (`m1-api-v1` D7). The parser is total over any bytes. A subscription is not a command: it changes only what this session is sent, needs no token (console reading is user level, `m1-debug-console` D4/Q4), and writes no log line. A new subscription replaces the previous cursor.
+- **Server → client:** `{"type":"console","boot":"<8 hex>","next":<u32>,"dropped":<u32>,"restarted":<bool>,"rapi_console":<bool>,"text":"<whole lines>"}`. `text` holds whole `\n`-terminated lines from the cursor, JSON-escaped. Each `rapi_console` change writes a `console:` line (`m1-debug-console` D4), so a message with the new value follows within one poll period.
+- **Never delays a state (F-I6).** `Session::poll` keeps its order (F31): first or resync state, queued events, a due state; a console message comes only after those, at most one per 500 ms per session, and only when the ring holds lines past the cursor. A state that falls due while a console message is being written waits for that one message only. Throughput: up to one message of ≤ 2 KB per 500 ms, against about 250 B/s written to the ring (`m1-debug-console` D3), so a subscriber catches up after the replay of the 4 KiB ring in about 1–1.5 s.
+- **Frame bound (F-I8).** A console message is rendered whole in the session buffer: ≤ `FRAME_BUF` = 2,128 B (D9). The envelope is ≤ 140 B, so the escaped text is ≤ 1,988 B. JSON escaping at most doubles a printable-ASCII line, so the ring caps each stored line at `CONSOLE_LINE_MAX` = 960 B including its `\n`, with a compile-time check `2 × CONSOLE_LINE_MAX + 140 ≤ FRAME_BUF`. Log records are ≤ 320 B before the ring's `\xhh` escaping, so only a record with more than about 210 non-ASCII bytes is cut.
+- **Reader:** the D3 reader of `m1-debug-console` with the session buffer as its sink: whole lines, one critical section per ≤ 256 B piece, the overtake check. Heap per subscriber 0; at most 3 subscribers (the stream cap), against up to 7 HTTP pollers before.
+- **`GET /api/v1/console` is removed** (one transport, one reader to test; about 2–4 KB of flash less; the picoserve chunked-response question of `m1-debug-console` D2 disappears). `GET /debug/log` stays in `test-hooks` images for L2 boot logs. Scripts and agents read the console over the stream (Python `websockets` in L2, `websocat` by hand).
+- **UI:** the console view asks the connection store (task 5.2) to subscribe when it mounts and after every (re)connect with its last `next` and `boot`, and to stop when it unmounts. A hidden tab's stream closure (D2) ends it.
+- Failure modes: a slow subscriber fills its TCP window and is cut by the stream's write deadline like any client (spec `http-server` "Slow peers are cut off"), then reconnects with `dropped`; a Nova restart gives a new `boot` and `restarted`; hostile log content is escaped in the ring (`m1-debug-console` D3); a client flooding subscription frames costs one parse each, read only between polls, and logs nothing; a log burst is dropped oldest-first and the control task never waits.
+
+### D17. Settings pages follow changes without a refresh control (owner Q4, 2026-12-14)
+Everything a page shows updates over the WebSocket while connected. Open data (state, `info`) is pushed (A11). The installer resources (`installer/limits`, `installer/system`) are installer-only and must never be put on the stream, which anyone on the LAN can open (`m1-api-v1` D10).
+
+| Option | Cost | Risk | Blocks later |
+|---|---|---|---|
+| **(a) Revision numbers in the state, then a re-read with the installer session (chosen)** | two `u32` counters bumped by the `config` task (A10); the UI re-reads on change | one extra GET per change; a missed change is repaired at the next state or reconnect | nothing |
+| (b) An authenticated stream | browsers cannot set `Authorization` on a WebSocket, and the token may not go in the URL (F22, I4): a token frame, its binding to session expiry, logout, revocation, PIN change and factory reset, and installer documents rendered per message by the network task | one binding mistake puts installer data on a LAN-readable channel; more code on the authorization path | — |
+| (c) Installer documents on the open stream | none | forbidden (owner): it publishes installer data to the LAN | — |
+
+- **Server:** `installer.limits_rev` and `installer.system_rev` in the state (A10), counters in RAM from 0 at boot, incremented by the `config` task whenever the matching `GET` document would change (a stored or staged value, `saved`, `apply_pending`). They are part of what makes a state "changed" (`Shown`), so a change reaches every client within 1000 ms. The numbers reveal only that something changed.
+- **UI:** an open installer page holds the document it read and `rev_seen`, the revision in the latest state **when the GET was sent**. When the latest state shows another revision and no read of that resource is in flight, it queues one re-read (last in the D2 queue). It also re-reads once after every (re)connect, because the counters restart at 0 with Nova. A change during a read therefore causes one more read and the view converges. A 401 returns to the PIN screen. A draft being edited is never overwritten: the field shows "changed on the unit" with the new value and an action to take it (same pattern as D4's clamp notice).
+- Not covered, on purpose: the AP password (write-only; its default status is the `ap_password_default` warning in the state) and the session's own expiry (not shown; the next 401 says it).
+
+### D18. Edits that `m1-debug-console` needs (task 11.1, after the branch `console-g2` merges)
+Not edited here, because `console-g2` is changing that change's files. Task 11.1 applies these edits to `openspec/changes/m1-debug-console/` (proposal, design, spec delta, tasks), then runs `openspec validate m1-debug-console --strict`. Groups 1–2 (done or in `console-g2`) and every command, guard and safety requirement are unchanged.
+
+- **proposal.md:** the "Reading is open on the local network" bullet: the transport is the event stream subscription (m1-web-ui D16), no `GET /api/v1/console`, no polling; "No WebSocket" removed; Impact: two routes, not three.
+- **design.md:**
+  - Goals/Non-Goals: drop "push streaming" from the non-goals;
+  - D2 rewritten as m1-web-ui D16 option A (polling rejected by the owner 2026-12-14; a second WebSocket rejected for the AP slot and HA lockout; the old option C objection, the queue of 8, does not apply because console text is pulled from the ring per session, not queued);
+  - D3: the reader's sink is the stream session buffer; text per message bounded by the frame (≤ 1,988 B escaped), not 2048/4288 B; `more` removed; stored lines capped at `CONSOLE_LINE_MAX` = 960 B instead of `N − 1`; cursor, `dropped`, `restarted`, boot identifier and escaping unchanged;
+  - D4: route list without `GET /api/v1/console`; reading = the subscription frame on `/api/v1/events` (Host and Origin checked at the upgrade); `rapi_console` carried in each console message;
+  - D9: heap per reader 0 (session buffer), CPU per message instead of per read, one route fewer;
+  - D10: `m1-api-v1` D7 gains one accepted client message (the subscription); `m1-web-ui` D16 hosts the transport and the view;
+  - Failure modes: "Reader slow, stalled or gone" → the stream's write deadline cuts it, `dropped` on reconnect; "Many LAN readers" → at most 3 stream clients;
+  - Risks and Open Questions: the picoserve chunked-response item removed.
+- **specs/debug-console/spec.md:**
+  - "Console content", scenario "Polls are visible": "a client reads the console" → "a client subscribed to the console";
+  - "Console reading is open on the local network": reading is a console subscription on the event stream, without a credential, after the stream's Host and Origin checks; subscribing writes nothing to the console. Scenarios "Read without a token" (subscription on a stream opened without `Authorization`) and "Foreign origin" (the upgrade is refused with 403 `origin_rejected`);
+  - "Reading the console by cursor" → "Console messages follow a cursor": a subscription may give a cursor and boot identifier; each console message holds whole lines after the cursor within the stream frame bound, with the next cursor and the boot identifier; the 2048/4288 B bounds and "whether more lines are waiting" removed. Scenario "Reading on from a cursor" reworded for a resubscription after a reconnect;
+  - "Console restarts and losses are reported": "a read without a cursor" → "a subscription without a cursor"; scenarios "Replay on first read" → "Replay on subscription", "Client too slow" kept (the session's cursor overtaken), "Nova restarted between two reads" → "… between two connections";
+  - "Console readers never slow control": a subscriber holds nothing beyond its stream slot; scenario "Many readers during a charge" → "Three subscribers during a charge";
+  - ADDED "Console messages never delay the charger state": a state due on the stream waits for at most one console message, and at most one console message is sent per 500 ms per client;
+  - "Console never reveals secrets", scenario "Secrets entered while the console is read": "any console answer" → "any console message".
+- **tasks.md:** 3.1 (sink, line cap, no `more`, frame bound; the body-bound test becomes the frame bound with a text of only `"` and `\`); 3.2 (no GET route; the subscription parser and the console step of `Session::poll` in `api::ws`; scenarios renamed as above; the end-to-end test uses the stream); 3.4 (OpenAPI: no GET operation; a `ConsoleMessage` variant of `WsMessage` and the subscription frame in the `/api/v1/events` description); 4.1 (compare `/debug/log` with a stream subscription); 4.2 (no streamed HTTP reader, no chunked question: the session's console source and the boot identifier); 4.3 (budgets: no reader heap); 4.4 (the recipe uses `websocat` or Python); 5.1 (reading at L2 over the stream; "many readers" = 3 subscribers); 5.4 (grep every console message); 6.1 (the view subscribes through the m1-web-ui connection store, no polling; developer zone of m1-web-ui 7.7); 6.2 (review item "streamed reader, route binding" → "the session's console source").
+- Order of work: `api::ws` is touched by both changes (m1-web-ui 2.3 keepalive and `info`; m1-debug-console 3.2 console). Whichever lands second rebases on the other; the poll order of D16 is the contract.
 
 ## Failure modes (command paths)
 
@@ -320,7 +417,11 @@ Steps that act, from the UI. The server-side guarantees are those of `m1-api-v1`
 | AP password, restart, factory reset | per code; reset 503 `pause_not_confirmed`: nothing erased | restart and reset are the intent; the reset is safe at every prefix (`m1-config` D8) | — | a reset latch refuses others (503 `busy`) | the held tokens are dropped by the server (restart and erase proceed) | strong confirmation; `current_pin` re-asked |
 | Firmware upload | refusal closes the connection; the UI shows the code or "connection reset"; the stream reopens | otadata never in doubt (`m1-ota`); a rollback shows `last_update_failed` | the restart cuts the upload; nothing is switched | one update at a time (409 `update_in_progress`) | the upload is aborted, the slot is left unswitched | foreign: explicit dialog; the vehicle check is server-side at switch time |
 | Claim and login | 409/401/429 per D6/D7; refused claim → possible-takeover message | claim serialised server-side; a lost reply → the state shows `claimed` → login | — | the second claimer gets 409 → takeover message | the server counts the attempt (lease) | the PIN is never stored |
-| Wi-Fi scan | 503 `busy`/`scan_failed` → "Scan again" (manual); manual entry always possible | no stored effect | — | one scan at a time | the scan completes in the `wifi` task; the reply is dropped | results are a snapshot; the user picks and types the password |
+| Wi-Fi scan (D10) | 503 `busy` (scan, connect attempt or the 10 s cool-down) or `scan_failed` (driver error, 5 s timeout, an answer under 100 ms) → "Scan again" (manual); manual entry always possible | no stored effect; the radio comes back in the policy's mode at boot | the scan is cut with the task; nothing stored | one scan at a time; a second is `busy` | the scan completes (or times out, then the cool-down) in the `wifi` task; the reply is dropped | the leftover of a dropped scan (0 networks at 0 ms) is refused as `scan_failed`, never shown as "no network"; results are a snapshot, the user picks and types the password |
+| Radio policy, AP up (D10) | a refused radio configuration is retried by the policy (`RADIO_RETRY`) | same configuration at boot; nothing stored | — | — | — | — |
+| Installer re-read (D17) | 401 → PIN screen; 503 → the page keeps its document, retried at the next revision change or reconnect | the counters restart at 0; the reconnect re-reads, 401 (the token died with Nova) → PIN screen | same | another installer's PUT bumps the revision → one re-read; a draft is kept with a "changed on the unit" notice | nothing held; the queue dies with the page | `rev_seen` is the revision before the GET was sent, so a change during the read triggers one more read (I15) |
+| Console subscription (D16) | a malformed frame is ignored (no console) | new `boot` → `restarted` from the oldest line | the stream closes; the view resubscribes after the reconnect | ≤ 3 subscribers, each with its own cursor, none delays another's states | the session ends with the connection; nothing else held | a cursor of another boot or outside the ring reads as `restarted`; overwritten lines are counted in `dropped` |
+| Queued request (D2, one in flight) | — | a queued command not yet sent is dropped when the stream is lost (I16) | same | — | the queue is page memory | a command is sent only if the health layer still allows it at send time (I16) |
 
 **Invariants** (each is a task with a test):
 - **I1** A value is shown as live only if the latest state arrived ≤ 12 s ago and its `stale` flag is false. Otherwise it is greyed with its age, or hidden.
@@ -336,30 +437,45 @@ Steps that act, from the UI. The server-side guarantees are those of `m1-api-v1`
 - **I11** Untrusted strings (SSIDs, host names, console lines, locale values) are rendered as text: no `{@html}` anywhere (lint).
 - **I12** The commissioning warning is visible before the confirmation control that sends the PUT.
 - **F-I1** The minimum of the non-null `limits.caps` equals `permitted_ma` (proptest, `crates/evse-core`).
-- **F-I2** A scan never stores a setting, never starts a connect, and leaves the radio in the mode the policy asks for.
+- **F-I2** A scan never stores a setting, never starts a connect, never changes the radio mode, and leaves the policy's timers unchanged; after a timed-out scan every scan request is refused `busy` for 10 s; a result received under 100 ms after the start is `scan_failed`.
 - **F-I3** A scan reply never holds a hidden, non-UTF-8 or control-character SSID, and holds at most 12 entries.
 - **F-I4** Every WebSocket client receives a message at least every 5000 ms.
 - **F-I5** `vehicle_connected` is `null` whenever the link is not up or the reading is stale.
+- **I13** At most one HTTP request of the page is in flight at any time (the fake API fails on an overlap).
+- **I14** No stream message (state, event, `info`, console) carries a field of an installer resource: `max_current_ma`, `saved`, `apply_pending`, `nominal_voltage_mv`, `extra_host_names`, `wifi_psk_set`, `sntp_server` (L1 test over every message kind, `crates/api`).
+- **I15** An open installer page re-reads its resource after its revision changes and after every reconnect, and a re-read never overwrites a draft.
+- **I16** A command that is queued but not yet sent is dropped, never sent, once the health layer no longer allows commands (connection lost, controller link down, stall).
+- **F-I6** A state that falls due on the stream waits for at most one console message, and a session sends at most one console message per 500 ms.
+- **F-I7** With the access point up, the radio mode is AP+STA; `ApOnly` is never applied (host test of the policy).
+- **F-I8** A console message always fits `FRAME_BUF` and holds whole lines only (property test over arbitrary ring contents, including lines of only `"` and `\`).
+- **F-I9** The second message of every connection is `info`, and later `info` messages are at least 5000 ms apart.
 
 ## Risks / Trade-offs
 
-- [Flash] A 100 KB UI leaves about 15 KB under the release gate, and the test esp32s3 image overflows → owner Q1 now; UI target 80 KB; the M3 size decision moves to M2.
-- [Radio] An unverified scan effect on AP clients → probes 0.2 and 0.3 before task 3.3; manual SSID entry always available.
-- [Slots] 3 long-lived slots shared by browsers, HA and uploads → the hidden-tab release (60 s), a "too many clients" message, the upload closes its own stream.
-- [Heap] `STATE_BUF` +320 B per concurrent reply and frame → measured at L2 (task 3.5) and L3 (F9).
-- [Browsers] iOS Safari background freeze, CSP and `Intl` support → probe 0.1, the L3 phone checks.
+- [Flash] The UI budget is 61,440 B; release esp32 is expected about 54 KB under its gate after this change (D13). The M3 size decision stays due before M3.
+- [UI budget] 60 KB is tight for every screen of v1 → plain components, no library; the CI and `build.rs` gates fail early; probe 0.1 slice figures (+5.6 KB for three components) are the yardstick.
+- [Radio] AP+STA from boot is verified at L2 only; the phone, the idle station and the scan on silicon are probe 0.3, with the fallback C of D10 ready; manual SSID entry always available.
+- [Slots] 3 long-lived slots shared by browsers, HA and uploads → the hidden-tab release (60 s), a "too many clients" message, the upload closes its own stream; the console rides the existing stream (D16).
+- [Heap] `STATE_BUF` 2,048 B: about +450 B per concurrent reply and stream session → measured at L2 (task 3.5) and L3 (F9). AP+STA idle: +1.6 KB while the AP is up (F19).
+- [Latency] One HTTP request at a time (D2): a click can wait up to about 1 s behind a command, 5 s behind a scan.
+- [Browsers] iOS Safari background freeze, CSP and `Intl` support → probe 0.1, the L3 phone checks (real `visibilitychange`).
 - [Poisoned UI over plain HTTP] (`m1-api-v1` D9 residual) is unchanged. The help text on clearing site data and the host on the login form are kept.
-- [Polling exception] The console view polls (`m1-debug-console`) → owner Q3.
+- [Cross-change] `m1-debug-console` must take the D18 edits before its group 3; until task 11.1 lands, its written design still says polling.
 
 ## Migration Plan
 
 No data migration. The first OTA carrying this change replaces the placeholder page. A rollback restores the previous image with its own UI: the pair stays coherent.
 
-## Owner questions
+## Owner answers (2026-12-14)
 
-- **Q1. Size gate for non-shipped images.** `test esp32s3` has 71,664 B of headroom; a 100 KB UI does not fit. Recommended: gate the `test`/`emu` kinds at 1,474,560 B and keep 1,074,560 B for `release`. Alternative: cap the UI at about 60 KB.
-- **Q2. Commands while the controller link is lost.** Applied as decided: all commands disabled. The API still accepts and stores Off, Pause and limits, applied when the link returns. Should "Off" stay enabled, labelled "applies when the controller answers"? Default: no.
-- **Q3. Console polling** (`m1-debug-console`, 1 s while the view is open, to keep WebSocket slots free): accept it as the one exception to "no polling"? Default: yes.
-- **Q4. Boot reads and section reads.** Boot does `GET state` (the data tree) and `GET info` (identity, needed to reload the UI after an OTA). Settings pages read their resources once on opening, with a manual Refresh. Is that OK? Default: yes.
-- **Q5. Liveness.** Keepalive state every 5 s, "No connection" after 12 s of silence. OK? Default: yes.
-- **Q6. Developer zone** visible to all (the console is readable on the LAN) with installer-only controls, or hidden without a session? Default: visible.
+- **Q1. Size gates.** `test` and `emu` images: 1,474,560 B; `release` keeps 1,074,560 B. UI: ≤ 60 KB (61,440 B) gzip for all assets, a CI check and `build.rs` fail above it; zopfli if the build allows it without Node (D13: yes, through the `zopfli` crate in `build.rs`, subject to probe 0.9; else gzip -9 via `flate2`).
+- **Q2. Commands while the controller link is lost:** every command disabled (default kept, D3, I2).
+- **Q3. Console:** no polling; the console streams over the WebSocket (D16, D18).
+- **Q4. No refresh button:** everything a page shows updates over the WebSocket while connected: `info` pushed (A11), installer resources by revision and re-read (A10, D17).
+- **Q5. Liveness:** a state at least every 5 s, "no connection" after 12 s of silence (default kept, D2).
+- **Q6. Developer zone:** visible to all, installer controls locked (default kept, D6).
+
+## Open questions
+
+- None blocks the design review. Probe 0.3 (owner, L3) decides between D10 option A and its fallback C; probe 0.9 decides zopfli or `flate2`.
+- Decided here, the owner may reverse it cheaply: `GET /api/v1/console` is removed rather than kept beside the stream for `curl` users (D16).

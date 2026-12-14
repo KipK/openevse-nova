@@ -72,7 +72,7 @@ Nova SHALL send each WebSocket client a state at least every 5000 ms, changed or
 - **THEN** the answer is 401 and no scan starts
 
 ### Requirement: A busy or failed scan is refused without waiting
-A scan request SHALL be refused at once with 503 `busy` while another scan or a station connection attempt runs, and SHALL answer 503 `scan_failed` when the radio reports an error or gives no result within 5000 ms.
+A scan request SHALL be refused at once with 503 `busy` while another scan or a station connection attempt runs, and for 10 s after a scan that timed out. It SHALL answer 503 `scan_failed` when the radio reports an error, gives no result within 5000 ms, or gives a result less than 100 ms after the scan started.
 
 #### Scenario: Scan during a connection attempt
 - **WHEN** a scan is requested while the station is trying to connect
@@ -81,3 +81,33 @@ A scan request SHALL be refused at once with 503 `busy` while another scan or a 
 #### Scenario: Two scans
 - **WHEN** a second scan is requested while one runs
 - **THEN** it answers 503 `busy` and the first completes
+
+#### Scenario: Scan after a timed-out scan
+- **WHEN** a scan timed out and another scan is requested 3 s later
+- **THEN** the answer is 503 `busy` without touching the radio, and a scan requested 10 s after the timeout runs
+
+#### Scenario: Instant empty result
+- **WHEN** the radio answers a scan with no network 0 ms after it started
+- **THEN** the answer is 503 `scan_failed`, not an empty list
+
+### Requirement: State carries the installer resource revisions
+The state SHALL include `installer.limits_rev` and `installer.system_rev`, counters that start at 0 at boot and increase whenever the document of `GET /api/v1/installer/limits` or `GET /api/v1/installer/system` would change. A change of either SHALL count as a state change for the event stream. The state and every other stream message SHALL NOT include any field of those documents.
+
+#### Scenario: Limits stored by another client
+- **WHEN** an installer stores a new installer maximum
+- **THEN** every stream client receives, within 1000 ms, a state whose `installer.limits_rev` is higher than before, and no stream message contains `max_current_ma`
+
+#### Scenario: Installer data stays off the stream
+- **WHEN** every kind of stream message is rendered with the installer resources at their widest
+- **THEN** none contains `max_current_ma`, `saved`, `apply_pending`, `nominal_voltage_mv`, `extra_host_names`, `wifi_psk_set` or `sntp_server`
+
+### Requirement: The event stream carries the unit information
+The event stream SHALL send each client a message `{"type":"info","info":…}` holding the `GET /api/v1/info` document, right after the first state of every connection, and again when that document changes, at most once per 5000 ms per client.
+
+#### Scenario: Information after connecting
+- **WHEN** a client opens the event stream
+- **THEN** its first message is a state and its second an `info` message
+
+#### Scenario: Station signal changes
+- **WHEN** the station RSSI changes every second for 20 s
+- **THEN** each client receives at most one `info` message per 5000 ms, and the last one received holds a value read in the last 15 s

@@ -2,15 +2,22 @@
 
 ## ADDED Requirements
 
-### Requirement: A Wi-Fi scan leaves the radio policy unchanged
-A Wi-Fi scan SHALL run only on an installer request, one at a time, in the task that owns the radio. It SHALL store nothing, start no station connection and change no retry timer. After it, the radio SHALL be in the mode the Wi-Fi policy asks for.
+### Requirement: The station interface runs whenever the access point is up
+While the provisioning access point is up, the radio SHALL run the station interface too: retrying the stored network, or idle when no SSID is stored. An idle station SHALL never attempt a connection.
 
-#### Scenario: Scan on an access-point-only unit
+#### Scenario: Fresh unit
+- **WHEN** a unit with no stored SSID starts
+- **THEN** the radio runs the access point and an idle station, and no station connection attempt is made
+
+### Requirement: A Wi-Fi scan leaves the radio policy unchanged
+A Wi-Fi scan SHALL run only on an installer request, one at a time, in the task that owns the radio. It SHALL store nothing, start no station connection, change no retry timer and never change the radio mode. A retry that falls due during a scan, or during the cool-down after a timed-out scan, SHALL start when it ends.
+
+#### Scenario: Scan on a unit with no stored SSID
 - **WHEN** a scan runs on a unit with no stored SSID
-- **THEN** the access point is up afterwards in the same mode as before, and no connection attempt starts
+- **THEN** the radio mode is the same before, during and after it, and no connection attempt starts
 
 #### Scenario: Scan with a stored network
-- **WHEN** a scan runs while the station waits for its next retry
+- **WHEN** a scan runs while the station waits for its next retry, due after the scan ends
 - **THEN** the next retry happens at the time it was due before the scan
 
 ### Requirement: A scan keeps the setup client associated
