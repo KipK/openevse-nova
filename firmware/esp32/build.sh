@@ -15,9 +15,11 @@
 # Needs:  source ~/.cargo/env && . ~/export-esp.sh
 # Output: dist/nova-<kind>-<chip>.bin (app image) and .merged.bin (bootloader + partition table
 #         [+ nvs image] + app, for esp-emu), plus the size report. Fails when the app image is larger
-#         than 1,074,560 B (no TLS: the 1,474,560 B bound, 75 % of the 1,966,080 B OTA slot, minus the
-#         400,000 B kept for TLS; spec firmware-runtime); NOVA_SIZE_GATE lowers it for the
-#         "Oversized image" check.
+#         than its gate: 1,074,560 B for `release` (no TLS: the 1,474,560 B bound, 75 % of the 1,966,080 B OTA
+#         slot, minus the 400,000 B kept for TLS; spec firmware-runtime), 1,474,560 B for `test` and `emu`, which
+#         never ship and never carry TLS (`m1-web-ui` design D13). NOVA_SIZE_GATE overrides the gate of any kind
+#         (to lower it, for the "Oversized image" check). build.rs also fails when the embedded UI exceeds
+#         61,440 B gzipped.
 # NOVA_SIZE_REPORT=<file> appends one line per build (kind, chip, size, gate, headroom, extra cargo args) to <file>.
 # NOVA_LINT=1 runs `cargo clippy -D warnings` for the same kind and chip instead of building images.
 # Only this script sets NOVA_IMAGE; build.rs refuses every other combination (design D13).
@@ -63,10 +65,15 @@ else
   unset NOVA_FAIL_BOOT_EARLY
 fi
 cd "$(dirname "$0")"
-# Design D14 budget rule (owner Q3): every image kind is gated at 1,074,560 B, i.e. 1,474,560 B minus the
-# 400,000 B kept free for TLS. There is no TLS image kind yet; the M6 one is gated at 1,474,560 B, for
-# that kind only.
-gate=${NOVA_SIZE_GATE:-1074560}
+# Size gates (`m1-web-ui` design D13, owner Q1, 2026-12-14). `release` keeps 1,074,560 B: 1,474,560 B
+# minus the 400,000 B kept free for TLS (`m1-firmware-integration` D14, owner Q3). `test` and `emu`
+# images are never shipped and never carry TLS, so they are gated at 1,474,560 B, which leaves room
+# for the 60 KB UI that every kind embeds. There is no TLS image kind yet; the M6 one is gated at
+# 1,474,560 B, for that kind only. NOVA_SIZE_GATE overrides the gate of any kind (to lower it).
+case "$kind" in
+  release) gate=${NOVA_SIZE_GATE:-1074560} ;;
+  *) gate=${NOVA_SIZE_GATE:-1474560} ;;
+esac
 target=xtensa-$chip-none-elf
 part=../../partitions/min_spiffs.csv
 

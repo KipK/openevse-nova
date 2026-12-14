@@ -14,6 +14,11 @@
 
 use std::process::Command;
 
+/// The UI's compressor and size budget, shared with the host test that gates CI (design D13).
+mod ui_pack {
+    include!("ui_pack.rs");
+}
+
 /// 2026-01-01T00:00:00Z: a build time below this means "no clock", never a real date.
 const BUILD_UNIX_S_FLOOR: u64 = 1_767_225_600;
 
@@ -38,12 +43,11 @@ fn main() {
 /// name, and an ETag that is a hash of the served bytes, so one source tree gives one image.
 fn generate_assets() -> Result<(), String> {
     use std::fmt::Write as _;
-    use std::io::Write as _;
 
     let root = std::path::Path::new("ui");
     println!("cargo:rerun-if-changed=ui");
     let mut files = Vec::new();
-    collect_files(root, &mut files).map_err(|e| format!("reading ui/: {e}"))?;
+    ui_pack::collect_files(root, &mut files).map_err(|e| format!("reading ui/: {e}"))?;
     files.sort();
     if !files.contains(&root.join("index.html")) {
         return Err("ui/index.html is missing (the shell the `/` route serves)".into());
@@ -51,18 +55,18 @@ fn generate_assets() -> Result<(), String> {
 
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").map_err(|e| e.to_string())?);
     let mut table = String::from("&[\n");
+    let mut sizes = Vec::new();
     for (n, file) in files.iter().enumerate() {
         println!("cargo:rerun-if-changed={}", file.display());
         let raw = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
-        let mut encoder = flate2::GzBuilder::new().write(Vec::new(), flate2::Compression::best());
-        encoder.write_all(&raw).map_err(|e| e.to_string())?;
-        let gzip = encoder.finish().map_err(|e| e.to_string())?;
+        let gzip = ui_pack::gzip(&raw).map_err(|e| format!("{}: {e}", file.display()))?;
         let rel = file.strip_prefix(root).map_err(|e| e.to_string())?;
         let rel = rel
             .components()
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect::<Vec<_>>()
             .join("/");
+        sizes.push((rel.clone(), gzip.len()));
         let gz_path = out.join(format!("asset{n}.gz"));
         std::fs::write(&gz_path, &gzip).map_err(|e| e.to_string())?;
         let content_type = content_type_of(&rel)
@@ -81,28 +85,14 @@ fn generate_assets() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     }
     table.push_str("]\n");
+    // The budget (design D13): the build fails above it, and says how far and where.
+    let total = ui_pack::check_budget(&sizes)?;
+    println!(
+        "cargo:warning=embedded UI: {total} B gzipped in {} files (budget {} B)",
+        sizes.len(),
+        ui_pack::UI_BUDGET_BYTES
+    );
     std::fs::write(out.join("ui_assets.rs"), table).map_err(|e| e.to_string())
-}
-
-fn collect_files(
-    dir: &std::path::Path,
-    files: &mut Vec<std::path::PathBuf>,
-) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        let hidden = path
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().starts_with('.'));
-        if hidden {
-            continue;
-        }
-        if path.is_dir() {
-            collect_files(&path, files)?;
-        } else {
-            files.push(path);
-        }
-    }
-    Ok(())
 }
 
 fn content_type_of(path: &str) -> Option<&'static str> {

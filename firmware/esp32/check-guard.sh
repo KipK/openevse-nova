@@ -61,6 +61,12 @@ expect_refused 'for the test image kind only' \
 expect_refused 'exceeds the gate of 500000 B' \
   "oversized image with a lowered bound (spec: Oversized image)" NOVA_SIZE_GATE=500000 \
   ./build.sh release esp32
+expect_refused 'exceeds the gate of 500000 B' \
+  "oversized test image with a lowered bound (test kind has its own gate, m1-web-ui D13)" NOVA_SIZE_GATE=500000 \
+  ./build.sh test esp32s3
+expect_refused 'exceeds the gate of 500000 B' \
+  "oversized emulator image with a lowered bound (emu kind has its own gate, m1-web-ui D13)" NOVA_SIZE_GATE=500000 \
+  ./build.sh emu esp32
 # Source invariants (task 1.9 safety review, design D7): since esp-sync 0.4.0 a critical section on
 # the classic ESP32 masks levels 1 to 3 only (`rsil 3`, for esp-hal's PSRAM cache live-lock
 # workaround on level 4), so the ROM flash calls of `flash.rs` run with levels 4 and 5 enabled on

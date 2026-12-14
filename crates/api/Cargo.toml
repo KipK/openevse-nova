@@ -40,3 +40,6 @@ subtle = { version = "2", default-features = false }
 proptest = "1"
 # The std lock that the `critical_section` mutex of `queue::Slots` needs on the host.
 critical-section = { version = "1", features = ["std"] }
+# The UI size budget's host gate (`tests/ui_budget.rs`, `m1-web-ui` task 3.4) includes the firmware's
+# `ui_pack.rs`, which compresses with the same crate and options as `build.rs`.
+zopfli = { version = "=0.8.4", default-features = false, features = ["gzip", "std"] }
