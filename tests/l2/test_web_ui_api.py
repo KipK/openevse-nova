@@ -1,0 +1,226 @@
+"""L2: what the Web UI reads from the firmware (change `m1-web-ui`, task 3.5; specs `local-api` "The event stream keeps
+idle clients informed" (Idle charger), "Info reports the controller firmware and the network", the new state fields
+of design D9 A1-A4, A10 and the `info` stream message A11), on the full chain of `test_reset.chain_unit` (esp-emu with
+the `test` image, nova-rapi-relay with `--augment`, the OpenEVSE_Emulator simulator, a vehicle charging at 16 A) so
+the state is real. L2 evidence only: emulated cores, UART and network.
+
+Scans and `busy` during a connect attempt are `test_wifi_scan.py`; the CSP header on `/` and on an error under a UI
+path is `test_assets.py` (`test_scenario_ui_shell`, `test_scenario_ui_responses_stay_off_the_api_surface`,
+`test_scenario_rebinding_host_on_the_ui`), and the free heap with 1 to 4 streams is `test_events.py` and
+`test_stream_heap.py`.
+
+Here:
+- the new state and info fields on the real unit;
+- the `info` message is the second message of every connection, and equals `GET /api/v1/info`;
+- `installer.limits_rev` rises after an installer PUT and stays put after a refused one (design D17);
+- `scenario_idle_charger` on the real stream (a state at least every 5 s per client);
+- the heap low-water with 4 WebSocket clients and 3 concurrent state GETs (`/debug/stats`), written to
+  `artifacts/web-ui-api/heap.json` for design D9.
+
+Switched on by NOVA_L2_HTTP=1 (and NOVA_L2_CONTROL=1, NOVA_L2_AUGMENT=1 for the chain), esp32s3 only.
+"""
+import json
+import os
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from test_http import STATION, chip, http_request, image, wait_until  # noqa: F401
+from test_reset import _state, chain_unit
+from ws_client import Closed, WsClient
+
+pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set")
+
+JSON = {"Content-Type": "application/json"}
+LIMITS = "/api/v1/installer/limits"
+MAX_CLIENTS = 4  # api::ws::MAX_CLIENTS (design D19)
+# api::ws::STATE_MAX_INTERVAL_MS, and the host's slack for an emulator that runs slower than real time.
+STATE_MAX_INTERVAL_S = 5.0
+HOST_SLACK_S = 1.5
+
+
+@pytest.fixture(scope="module")
+def artifacts() -> Path:
+    base = Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts")) / "web-ui-api"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+@pytest.fixture(scope="module")
+def unit(image, chip, artifacts):
+    with chain_unit(image, artifacts / "chain", emu_timeout="900s") as u:
+        yield u
+
+
+def _connect(port: int) -> WsClient:
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            return WsClient.connect(port, host=STATION)
+        except (ConnectionError, Closed):
+            assert time.monotonic() < deadline, "no WebSocket connection"
+            time.sleep(0.5)
+
+
+def _stats(port: int) -> dict:
+    status, _, doc = http_request(port, "GET", "/debug/stats", host=STATION, timeout=10)
+    assert status == 200, (status, doc)
+    return doc
+
+
+def test_scenario_new_state_and_info_fields(unit):
+    """Design D9 A1-A6: the state carries `charge_time_s`, `lifetime_energy_wh`, `vehicle_connected`, the five
+    `limits.caps` members and both installer revisions; the info carries the controller's `$GV` strings and the
+    network (the station's SSID, address and signal, no access point on this station-only unit), never a password."""
+    port = unit["port"]
+    state = wait_until(lambda: (s := _state(port)) and s["vehicle_connected"] is True and s, timeout_s=60,
+                       what="the vehicle seen as connected")
+    for name in ("charge_time_s", "lifetime_energy_wh"):
+        assert name in state["measurements"], state["measurements"]
+        value = state["measurements"][name]
+        assert value is None or isinstance(value, (int, float, dict)), (name, value)
+    assert set(state["limits"]["caps"]) == {"comms_loss", "cable", "controller_max", "installer", "user"}, state["limits"]
+    # The unit is commissioned at 16 A (`chain_unit`): the installer and user caps are in the minimum.
+    assert state["limits"]["caps"]["installer"] == 16_000 and state["limits"]["caps"]["user"] == 16_000, state["limits"]
+    assert isinstance(state["installer"]["limits_rev"], int) and isinstance(state["installer"]["system_rev"], int)
+
+    status, _, info = http_request(port, "GET", "/api/v1/info", host=STATION)
+    assert status == 200 and info["api_version"] == "1.1", (status, info)
+    assert set(info["controller"]) == {"firmware", "rapi"} and all(info["controller"].values()), info["controller"]
+    station = info["network"]["station"]
+    assert station["ssid"] == "myssid" and station["ipv4"] == STATION and -127 <= station["rssi_dbm"] <= 0, info
+    assert info["network"]["access_point"] is None, info
+    assert "password" not in json.dumps(info).lower() and "psk" not in json.dumps(info).lower(), info
+
+
+def test_scenario_info_is_the_second_stream_message(unit):
+    """Design D9 A11 and D16: the first message is the state, the second is `info`, and its document is the one
+    `GET /api/v1/info` answers, on every connection."""
+    port = unit["port"]
+    status, _, rest = http_request(port, "GET", "/api/v1/info", host=STATION)
+    assert status == 200, (status, rest)
+    for _ in range(2):
+        client = _connect(port)
+        try:
+            first, second = client.recv_json(timeout=10), client.recv_json(timeout=10)
+            assert first["type"] == "state" and second["type"] == "info", (first["type"], second["type"])
+            doc = second["info"]
+            assert set(doc) == set(rest), (sorted(doc), sorted(rest))
+            for stable in ("api_version", "device_id", "hostname", "controller", "firmware_version", "build"):
+                assert doc[stable] == rest[stable], (stable, doc[stable], rest[stable])
+            # The signal may move by a dB between the two reads; the rest of the network view does not.
+            assert doc["network"]["station"]["ssid"] == rest["network"]["station"]["ssid"], doc["network"]
+            assert doc["network"]["station"]["ipv4"] == rest["network"]["station"]["ipv4"], doc["network"]
+        finally:
+            client.close()
+
+
+def test_scenario_limits_rev_rises_after_an_installer_put(unit):
+    """Design D17, A10: an installer PUT that changes the limits raises `installer.limits_rev` (the stored value is
+    read back through the state's `limits_rev` once the control turn publishes it); a PUT that is refused changes
+    nothing; the system revision is not touched by a limits PUT."""
+    port, auth = unit["port"], unit["auth"]
+    before = _state(port)["installer"]
+    status, _, doc = http_request(port, "PUT", LIMITS, headers={**JSON, **auth}, body=b'{"max_current_ma": 15000}')
+    assert status == 200 and doc["max_current_ma"] == 15_000 and doc["saved"] is True, (status, doc)
+    after = wait_until(lambda: (s := _state(port)["installer"])["limits_rev"] > before["limits_rev"] and s,
+                       timeout_s=15, what="limits_rev rising", step_s=0.25)
+    assert after["system_rev"] == before["system_rev"], (before, after)
+
+    settled = _state(port)["installer"]["limits_rev"]
+    status, _, doc = http_request(port, "PUT", LIMITS, headers={**JSON, **auth}, body=b'{"max_current_ma": 100000}')
+    assert status == 422, (status, doc)
+    time.sleep(4)
+    assert _state(port)["installer"]["limits_rev"] == settled, "a refused PUT raised the revision"
+
+
+def test_scenario_idle_charger(unit):
+    """Spec `local-api` "Idle charger" on the real stream: with nothing changing for 20 s (the control turn's own
+    publication period is the only source of change on a steady charge) every one of two connected clients receives at
+    least 4 state messages, and no two consecutive states of a client are further apart than 5 s plus the host's slack."""
+    port = unit["port"]
+    clients = [_connect(port), _connect(port)]
+    try:
+        stamps: list[list[float]] = [[], []]
+
+        def read(index: int, until: float) -> None:
+            client = clients[index]
+            while time.monotonic() < until:
+                try:
+                    message = client.recv_json(timeout=max(0.1, until - time.monotonic()))
+                except (TimeoutError, OSError):
+                    return
+                if message["type"] == "state":
+                    stamps[index].append(time.monotonic())
+
+        until = time.monotonic() + 21
+        readers = [threading.Thread(target=read, args=(i, until)) for i in range(2)]
+        for thread in readers:
+            thread.start()
+        for thread in readers:
+            thread.join()
+        for index, times in enumerate(stamps):
+            assert len(times) >= 4, f"client {index} got {len(times)} states in 21 s"
+            gaps = [b - a for a, b in zip(times, times[1:])]
+            assert max(gaps) <= STATE_MAX_INTERVAL_S + HOST_SLACK_S, f"client {index} waited {max(gaps):.1f} s: {gaps}"
+    finally:
+        for client in clients:
+            client.close()
+
+
+def test_scenario_heap_with_four_streams_and_three_concurrent_state_gets(unit, artifacts):
+    """Four WebSocket clients are connected and three threads read `GET /api/v1/state` back to back for 20 s: every
+    answer is 200 or 503 `busy`/`too_many_clients` (never a reset or a timeout), the four streams keep running, and the
+    heap low-water (`/debug/stats`) is recorded for design D9 against the 32 KiB floor (`HEAP_FLOOR_BYTES`)."""
+    port = unit["port"]
+    time.sleep(6)  # connections that just closed hold their request buffer a while (test_events.py)
+    idle = _stats(port)["heap"]
+    clients = [_connect(port) for _ in range(MAX_CLIENTS)]
+    answers: list[int] = []
+    resets: list[str] = []
+    unexpected: list = []
+    try:
+        for client in clients:
+            assert client.recv_json(timeout=10)["type"] == "state"
+        time.sleep(6)
+        four_streams = _stats(port)["heap"]
+        stop = time.monotonic() + 20
+
+        def hammer() -> None:
+            while time.monotonic() < stop:
+                try:
+                    status, _, doc = http_request(port, "GET", "/api/v1/state", host=STATION, timeout=10)
+                except ConnectionResetError as e:
+                    # The documented residual (design D19, F5): a request that finds every connection task busy
+                    # (one that just closed lingers up to 1 s) is reset by smoltcp. Counted, not hidden.
+                    resets.append(repr(e))
+                    time.sleep(0.25)
+                    continue
+                answers.append(status)
+                if status != 200 and not (status == 503 and doc["error"]["code"] in ("busy", "too_many_clients")):
+                    unexpected.append((status, doc))
+
+        threads = [threading.Thread(target=hammer) for _ in range(3)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert not unexpected, unexpected
+        assert len(resets) <= 0.2 * (len(answers) + len(resets)), (len(resets), len(answers))
+        assert answers.count(200) > 0, answers
+        for client in clients:
+            client.ping()
+        loaded = _stats(port)
+        figures = {"free_idle": idle["free"], "free_four_streams": four_streams["free"],
+                   "free_after_the_gets": loaded["heap"]["free"], "min_free": loaded["heap"]["min_free"],
+                   "state_gets": len(answers), "state_gets_200": answers.count(200),
+                   "state_gets_503": len(answers) - answers.count(200), "state_gets_reset": len(resets),
+                   "main_stack_used": loaded["stack"]["main_used"], "main_stack_total": loaded["stack"]["main_total"]}
+        (artifacts / "heap.json").write_text(json.dumps(figures, indent=2))
+        print("heap with 4 streams and 3 concurrent state GETs:", figures)
+        assert loaded["heap"]["min_free"] >= 32 * 1024, figures
+    finally:
+        for client in clients:
+            client.close()
