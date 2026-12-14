@@ -15,7 +15,7 @@ Node >= 22.12. Run from `web-ui/`.
 | Unit and component tests | `npm test` |
 | Build into `firmware/esp32/ui/` and print the zlib-9 size line | `npm run build` |
 | Fixtures as contract samples, validated by `api/check.sh` (needs Python 3.10+ and network the first time) | `npm run fixtures:check` |
-| Browser checks (Chromium, against the built files, with the A9 policy) | `npm run build && npx playwright test` |
+| Browser check (Chromium, against the built files, with the A9 policy: two assets, tokens applied, no CSP violation). Local only, not in CI until group 11 | `npm run build && npx playwright test` |
 
 The size line is early feedback. The gate is the firmware host test, which uses the firmware's own compressor (D13).
 

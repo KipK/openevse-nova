@@ -15,6 +15,11 @@ describe('locale files', () => {
     expect(Object.keys(fr).sort()).toEqual(Object.keys(en).sort());
   });
 
+  it('use the same {placeholder} set for each key', () => {
+    const placeholders = (text: string): string[] => [...new Set([...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]!))].sort();
+    for (const [key, text] of Object.entries(en)) expect(placeholders((fr as Record<string, string>)[key] ?? ''), key).toEqual(placeholders(text));
+  });
+
   it('hold only string values', () => {
     for (const messages of [en, fr]) for (const v of Object.values(messages)) expect(typeof v).toBe('string');
   });
