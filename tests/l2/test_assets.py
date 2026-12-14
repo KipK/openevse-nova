@@ -37,7 +37,7 @@ from test_http import (  # noqa: F401  (fixtures are used by name)
 pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set")
 
 UI_DIR = Path(__file__).resolve().parents[2] / "firmware" / "esp32" / "ui"
-CSP = "frame-ancestors 'none'"
+CSP = "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 
 
 @pytest.fixture(scope="module")
@@ -95,7 +95,7 @@ def _etag_of(body: bytes) -> str:
 # --- "UI shell" -------------------------------------------------------------------------------------------------
 
 def test_scenario_ui_shell(unit):
-    """`/` under an allowed host name answers 200, gzip, `frame-ancestors 'none'`, `no-cache` and an ETag, and the
+    """`/` under an allowed host name answers 200, gzip, the UI's CSP (`m1-web-ui` A9), `no-cache` and an ETag, and the
     body is the gzip of ui/index.html. The same bytes under `/index.html` and with a query string, under each
     name the unit answers to; the ETag is the content hash of what was sent."""
     port = unit.port

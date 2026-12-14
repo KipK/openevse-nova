@@ -4,8 +4,12 @@
 //! none of this knows where the bytes live, so a table kept in flash instead of the image only has
 //! to hand out the same `Asset` values.
 
-/// Spec `http-server` "UI shell": every UI response carries it.
-pub const CONTENT_SECURITY_POLICY: &str = "frame-ancestors 'none'";
+/// Spec `http-server` "UI responses forbid foreign and inline scripts" (`m1-web-ui` A9, D15):
+/// every UI response carries it. It sets no `default-src`, `connect-src` or `style-src`: the first
+/// two would block the event stream (`ws:`, `wss:`, any port behind a proxy) and the third the
+/// styles the UI injects at run time (probe 0.1, all three engines). Never add them.
+pub const CONTENT_SECURITY_POLICY: &str =
+    "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 /// Spec `http-server`: every asset is revalidated, never reused blindly.
 pub const CACHE_CONTROL: &str = "no-cache";
 
@@ -61,6 +65,29 @@ mod tests {
             etag: "\"def\"",
         },
     ];
+
+    #[test]
+    fn scenario_ui_shell_policy() {
+        assert_eq!(
+            CONTENT_SECURITY_POLICY,
+            "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        );
+        // Each directive the policy must carry, and none it must never carry.
+        for wanted in [
+            "script-src 'self'",
+            "object-src 'none'",
+            "base-uri 'none'",
+            "frame-ancestors 'none'",
+        ] {
+            assert!(
+                CONTENT_SECURITY_POLICY.split("; ").any(|d| d == wanted),
+                "{wanted}"
+            );
+        }
+        for forbidden in ["default-src", "connect-src", "style-src"] {
+            assert!(!CONTENT_SECURITY_POLICY.contains(forbidden), "{forbidden}");
+        }
+    }
 
     #[test]
     fn root_is_index_and_query_is_ignored() {
