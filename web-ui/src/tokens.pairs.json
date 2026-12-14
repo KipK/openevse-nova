@@ -1,0 +1,20 @@
+{
+  "text": [
+    ["ink", "bg"],
+    ["ink", "paper"],
+    ["muted", "bg"],
+    ["muted", "paper"],
+    ["limeink", "lime"],
+    ["blueink", "blue"],
+    ["greenink", "green"],
+    ["amberink", "amber"],
+    ["redink", "red"]
+  ],
+  "large": [],
+  "graphic": [
+    ["linestrong", "bg"],
+    ["linestrong", "paper"],
+    ["focus", "bg"],
+    ["focus", "paper"]
+  ]
+}

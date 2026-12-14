@@ -1,0 +1,10 @@
+:root {
+  --bg: #ffffff;
+  --ink: #1d2529;
+  --muted: #8a9396;
+}
+:root[data-theme='dark'] {
+  --bg: #101719;
+  --ink: #f0f3ef;
+  --muted: #3a4547;
+}
