@@ -75,8 +75,8 @@ The UI SHALL close its event stream after the page has been hidden for 60 s, and
 ### Requirement: A refused stream is explained
 A stream that fails before opening SHALL be shown as refused by a reachable Nova when an HTTP response from Nova arrived less than 5 s before the attempt, else as no connection. A refused stream SHALL show the last state greyed, commands disabled, and a message that Nova answers but refused the live connection (too many pages or devices, or Nova busy) until the stream opens or an HTTP request fails, with retries on the backoff and no polling.
 
-#### Scenario: Fourth viewer
-- **WHEN** three stream clients are connected, a fourth page loads its state, and its upgrade fails with only an error and a close code 1006
+#### Scenario: Fifth viewer
+- **WHEN** four stream clients are connected, a fifth page loads its state, and its upgrade fails with only an error and a close code 1006
 - **THEN** that page shows its loaded state greyed, commands disabled, and the refused-connection message, not "no connection"
 
 #### Scenario: Unit down at reconnect

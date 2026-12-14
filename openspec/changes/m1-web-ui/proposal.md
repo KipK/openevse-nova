@@ -21,7 +21,8 @@ Nova serves only a placeholder page. Plan M1 item 8 asks for the Web UI v1. The 
   - info `controller`, `network`;
   - `POST /api/v1/installer/wifi-scan`;
   - a WebSocket state at least every 5 s, and an `info` message after the first state and on change;
-  - a stricter UI CSP.
+  - a stricter UI CSP;
+  - 4 long-lived slots instead of 3 (Home Assistant + 3 viewers, owner 2026-12-14; design D19).
 
 ## Capabilities
 

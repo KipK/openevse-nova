@@ -4,7 +4,7 @@ Agent routing:
 - `web-ui-dev`: 0.1 and groups 4 to 8, except 5.2 and 5.5;
 - `senior-dev`: 5.2 (connection store) and 5.5 (command runner). These are the UI's safety-relevant state machines;
 - `rust-dev`: groups 1 and 2;
-- `esp-firmware-dev`: 0.2, 0.4, 0.9, 2.8 and group 3;
+- `esp-firmware-dev`: 0.2, 0.4, 0.9, 2.8 and group 3; `rust-dev` 2.9 with `esp-firmware-dev` for its L2 part;
 - `architect`: 0.5 and 11.1, plus a fresh `architect` for 0.6;
 - `safety-reviewer`: 0.7 and 9.3;
 - the owner: 0.3 and group 10.
@@ -73,7 +73,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
 ## 1. API contract first (`api/openapi.yaml`)
 
 - [ ] 1.1 State additions A1–A4. Add `measurements.charge_time_s` and `measurements.lifetime_energy_wh` (`NullableMeasurement`), `vehicle_connected` (`boolean | null`), `limits.caps` (5 members, `integer | null`) and `installer.limits_rev`, `installer.system_rev` (A10, `integer`) to `State`, with descriptions from design D9 and specs `local-api`. Update every state example (`StateCharging`, `StateFresh`, `StateModeOff`, `StateClaimed`, `StateUnsavedDecrease`, `WsMessage`), including a cable-binding example. Set `info.version` to `1.1`. Verify `api/check.sh` passes [L1]
-- [ ] 1.2 Info additions A5–A6 (`controller`, `network`, no password field). Scan route A8, with the installer access precedence, the codes 401/409/429, 503 `busy` (also during the 10 s cool-down after a timed-out scan) and the new `ErrorScanFailed` (driver error, timeout, an answer under 100 ms), and examples (a fresh unit; a hostile SSID filtered out). The events description gets A7 ("at least every 5 s") and the `info` message A11 (a `WsInfo` variant of `WsMessage`, second message of every connection, then on change at most once per 5 s). The `/api/v1/events` client-frame line (`api/openapi.yaml` about l.503, "text and binary frames are ignored") follows the MODIFIED "Bounded clients": text frames other than the console subscription messages are ignored. Verify `api/check.sh` passes and Redocly lint is clean [L1]
+- [ ] 1.2 Info additions A5–A6 (`controller`, `network`, no password field). Scan route A8, with the installer access precedence, the codes 401/409/429, 503 `busy` (also during the 10 s cool-down after a timed-out scan) and the new `ErrorScanFailed` (driver error, timeout, an answer under 100 ms), and examples (a fresh unit; a hostile SSID filtered out). The events description gets A7 ("at least every 5 s") and the `info` message A11 (a `WsInfo` variant of `WsMessage`, second message of every connection, then on change at most once per 5 s). The `/api/v1/events` client-frame line (`api/openapi.yaml` about l.503, "text and binary frames are ignored") follows the MODIFIED "Bounded clients": text frames other than the console subscription messages are ignored. The slot count follows D19: l.99 ("At most 4 concurrent HTTP connections and 3 WebSocket clients" → at least 3 HTTP connections beside at most 4 long-lived clients, WebSocket or upload), l.506 ("At most 4 clients; a fifth upgrade gets 503"), and the `fourth_client` example (l.537) renamed `fifth_client`. Verify `api/check.sh` passes and Redocly lint is clean [L1]
 
 ## 2. Domain and API crates
 
@@ -99,6 +99,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
 - [ ] 2.6 `crates/api::ui`: CSP constant A9. Verify `scenario_ui_shell_policy` at L1 (the header value, and a test that fails if it contains `default-src`, `connect-src` or `style-src`) and that `scenario_ui_shell` of `http-server` still passes [L1]
 - [ ] 2.7 Installer revisions (A10, D17): a pure `api` revision observer (last digest, `u32` counter; increments when a new digest differs), one per resource, held on core 0. The firmware feeds it from `state_context()` (digest of `LimitsView` and of the system document, locks taken config → applier) and from the `GET installer/limits` and `GET installer/system` handlers; nothing else bumps it (`apply_pending` moves on core 1, F38). Verify the property `scenario_revision_follows_every_change` (F-I11, arbitrary digest sequences), `scenario_limits_stored_by_another_client` at L1 through the handlers (a PUT, then the staged, applied and saved steps each seen by a later `state_context` raise `limits_rev`; a system PUT raises `system_rev`; a refused PUT raises nothing), and the A → B (read by a GET) → A excursion raising the counter [L1]
 - [ ] 2.8 Read-cache reserve after `STATE_BUF` 2048 (F39): `UPGRADE_PEAK_BYTES`, `CACHE_HOT_RESERVE` and `ota::HEAP_RESERVE_BYTES` grow by about 900 B. Re-run the storage and read-cache tests (`tests/l2/test_config_storage.py`, `tests/l2/test_flash_churn.py`, the host tests of `nvs-map` and the `storage.rs` const assertions) and the OTA heap-reserve tests; record the new constants and any changed figure in design D9. Verify all green, or the failing figure explained and the reserve rule adjusted with a review [L1/L2]
+- [ ] 2.9 Four long-lived slots (D19, owner 2026-12-14): `api::ws::MAX_CLIENTS` 3 → 4 (`MAX_AP_CLIENTS` stays 1; the hub's slot array, `Hub::new` and the firmware `WAKE` signals follow the constant); update every test that encodes 3: `crates/api/tests/handlers/ws.rs`, `crates/api/tests/end_to_end.rs`, `crates/api/tests/handlers/contract.rs`, the hub and upload-admission tests in `ws.rs` and `firmware_update.rs`, and in `tests/l2` `test_scenario_fourth_client` → `test_scenario_fifth_client` and `test_scenario_three_websocket_clients_and_a_pause` → `four…` with 2 idle HTTP holders (`test_events.py`), plus the slots-full upload test. Print `size_of::<Option<(Interface, Occupant)>>()` once (a host test asserting an upper bound) and record it in design F41. Verify `scenario_fifth_client`, `scenario_four_websocket_clients_and_a_pause`, `scenario_upload_with_the_long_lived_slots_full` (4 streams) and the AP cap tests unchanged [L1/L2]
 
 ## 3. Firmware (`firmware/esp32`)
 
@@ -115,9 +116,10 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - the scan returning the emulator AP;
   - `busy` during a connect attempt;
   - the CSP header on `/` and on an error under a UI path;
-  - heap low-water with 3 WebSocket clients and 4 concurrent state GETs (`/debug/stats`), recorded against the F9 floor.
+  - heap low-water with 4 WebSocket clients and 3 concurrent state GETs (`/debug/stats`), recorded against the F9 floor (task 3.6 does the full D19 measurement).
 
   Verify `tests/l2/ci-run.sh nova smoke` is green and the heap figure is recorded in design D9 [L2]
+- [ ] 3.6 Heap with four long-lived slots (D19), L2 on the `test esp32s3` image, station only, then AP + 1 AP client: `/debug/stats` free heap and `min_free` idle, with 1, 2, 3 and 4 open streams (each figure 6 s after the last change), then with 4 streams and an installer upload refused 503 `too_many_clients`, then with 3 streams and an upload running (one slot each); also the `firmware-runtime` flood scenario re-run with 4 WebSocket sessions (worst RAPI gap and heartbeat). Record the table in design D19 against the arithmetic there, `HEAP_FLOOR_BYTES` and `CACHE_HOT_RESERVE`; classic ESP32 at L3 is task 10.5. Verify the figures are recorded and every refusal was a 503, never a reset or a panic [L2]
 
 ## 4. UI foundation (`web-ui/`)
 
@@ -162,7 +164,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - the refused-stream inference (D2, F37): an upgrade failure within 5 s of an HTTP response reads as refused by a reachable Nova, else as no connection; one failure within 3 s of the page's own close retried at once without a message;
   - the console subscription API for the developer zone (D16): `subscribe(cursor | null)`, `unsubscribe()`, the subscription frame re-sent after every (re)connect with the last `next` and `boot`.
 
-  Verify the tests `scenario_normal_start`, `scenario_page_served_behind_a_tls_proxy`, `scenario_resync_state_after_a_slow_period`, `scenario_late_boot_response`, `scenario_nova_restarts_silently`, `scenario_live_after_a_keepalive`, `scenario_reconnect_after_a_nova_restart`, `scenario_forgotten_tab` (with a `freeze` variant), `scenario_fourth_viewer`, `scenario_unit_down_at_reconnect`, `scenario_reopen_after_an_upload_refusal`, and `scenario_console_without_polling` (store side: the frame re-sent after a reconnect), on a virtual clock [L1]
+  Verify the tests `scenario_normal_start`, `scenario_page_served_behind_a_tls_proxy`, `scenario_resync_state_after_a_slow_period`, `scenario_late_boot_response`, `scenario_nova_restarts_silently`, `scenario_live_after_a_keepalive`, `scenario_reconnect_after_a_nova_restart`, `scenario_forgotten_tab` (with a `freeze` variant), `scenario_fifth_viewer`, `scenario_unit_down_at_reconnect`, `scenario_reopen_after_an_upload_refusal`, and `scenario_console_without_polling` (store side: the frame re-sent after a reconnect), on a virtual clock [L1]
 - [ ] 5.3 Build check: the first `info` message after the page load sets the reference `build`; a later `info` with another `build` reloads the page. Verify `scenario_firmware_changed_while_the_page_was_open`, that an identical build does not reload, and that no `GET /info` is sent [L1]
 - [ ] 5.4 Health derivation (D3) as a pure function of (connection, latest state), with the display rules. Verify:
   - one test per D3 row;
@@ -275,7 +277,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
 - [ ] 10.2 Controller link loss with a real controller (RAPI cable cut during a charge): controller fault, no current figure, greyed values with their age, charge commands disabled while the installer pages stay usable; recovery when reconnected. Verify on the phone and on desktop [L3]
 - [ ] 10.3 OTA from the UI on the 4 MB board through the station, and once through the AP. Check progress, restart, the new version, and the page reloading itself. Verify every step [L3]
 - [ ] 10.4 Phone asleep for 5 min with the UI open, then woken: "no connection" then resync within 15 s; the tab hidden for 60 s closes its stream (a real `visibilitychange`, F26), a frozen or back-forward-cached tab closes it at once (`freeze`, `pagehide`), and both reopen when shown; both themes readable in sunlight and at night. Verify on Safari iOS and Chrome Android [L3]
-- [ ] 10.5 Free heap 60 s after boot with station, AP, one AP client and the UI open (stream connected) ≥ 80 KB, and the release image size recorded. Verify the figures are in design D13 [L3]
+- [ ] 10.5 Free heap 60 s after boot with station, AP, one AP client and the UI open (stream connected) ≥ 80 KB; then with 4 open streams (D19), free heap and `min_free` recorded; and the release image size recorded. Verify the figures are in design D13 and D19 [L3]
 - [ ] 10.6 `charge_time_s` on a v8.x controller, if one is available on the bench: plug, charge, pause, resume, unplug. Record whether the counter holds while paused and resets on plug-in as on v9 (F11). Verify the result is in the F-table [L3]
 
 ## 11. Cross-change follow-up
@@ -285,5 +287,5 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
 ## Workflow follow-up
 
 - The console view itself is `m1-debug-console` task 6.1. It plugs into the developer zone of 7.7 and streams through the store of 5.2 (D16); its transport edits are task 11.1.
-- Archive after `m1-api-v1` (required: the MODIFIED `local-api` "Bounded clients" needs its base spec) and after `m1-firmware-integration` (ADDED deltas on `network`, `http-server`, `firmware-runtime`); design D9.
+- Archive after `m1-api-v1` and `m1-firmware-integration` (required: the MODIFIED `local-api` "Bounded clients" and `http-server` "Commands always find a connection" need their base specs; the MODIFIED `firmware-update` requirement is already in `openspec/specs/`); design D9 and D19.
 - Before M3: the deferred size decision (UI in the FS partition on 4 MB, or a raised bound; `m1-firmware-integration` D14), checked again at the end of M2. With this change the release image keeps about 54 KB under its gate (D13).
