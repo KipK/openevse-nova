@@ -40,7 +40,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - the heap low-water mark around a scan (`/debug/stats`).
 
   Verify the results table is in the design [L2] **Done 2026-12-14 at L2 (6e9e9e2, design F18, F19): AP-only scan refused; AP+STA with an idle station returns the emulator AP; refused during a connect; a dropped scan leaks no heap but a new scan within 400 ms returns 0 networks (no public stop in esp-radio 1.0.0-rc.0); switching AP-only to AP+STA drops the AP client (`set_config` stops the radio); heap min_free 77,024 B. Contradicts D10 (stop, mode switch): for 0.5**
-- [ ] 0.3 Probe, owner, 4 MB board, with an image that runs **AP+STA from boot** (idle station, no SSID stored; the probe image being prepared for this), a phone associated to the AP, then again with the station connected to the home network. Record, for design D10 ("What probe 0.3 must confirm"):
+- [x] 0.3 Probe, owner, 4 MB board, with an image that runs **AP+STA from boot** (idle station, no SSID stored; the probe image being prepared for this), a phone associated to the AP, then again with the station connected to the home network. Record, for design D10 ("What probe 0.3 must confirm"):
   - that the phone stays associated from boot on with the idle station, and the AP stays on channel 6;
   - that the phone stays associated during a scan, and an open HTTP keep-alive and a WebSocket survive it;
   - the scan duration, minimum and maximum over 5 runs (sets the 100 ms floor, the 5 s bound and the 10 s cool-down);
