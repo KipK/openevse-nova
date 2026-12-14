@@ -96,8 +96,8 @@ info:
       answers 403.
     - `Authorization` ≤ 80 bytes on installer and auth routes (over: 401). User routes drop the
       header unread, whatever its length.
-    - At most 4 concurrent HTTP connections and 3 WebSocket clients; requests must arrive within
-      5 s.
+    - At least 3 HTTP connections beside at most 4 long-lived clients (WebSocket or firmware
+      upload); requests must arrive within 5 s.
     - Relay cycling is bounded by the charger itself, not by an API rate limit: no resume within
       60000 ms of a pause, whatever the path (`too_soon`).
 
@@ -194,6 +194,15 @@ paths:
                       otadata: 1
                       app: 0
                       other: 0
+                    controller:
+                      firmware: 8.2.1
+                      rapi: 5.1.0
+                    network:
+                      station:
+                        ssid: home
+                        ipv4: 192.168.1.42
+                        rssi_dbm: -61
+                      access_point: null
         "403":
           $ref: "#/components/responses/OriginRejected"
   /api/v1/commands/mode:
@@ -487,12 +496,14 @@ paths:
       summary: Open the WebSocket event stream
       description: |
         WebSocket upgrade (RFC 6455). Messages go from server to client only, as JSON text
-        frames; each is a `WsMessage` (`WsState` or `WsEvent`).
+        frames; each is a `WsMessage` (`WsState`, `WsEvent` or `WsInfo`).
 
         - **On connect** the first message is a complete `state`, whose `seq` is the last event
           sequence number it includes.
+        - The second message is an `info` (`WsInfo`): the `GET /api/v1/info` document. It is sent
+          again when that document changes, at most once per 5000 ms per client.
         - Then: each charger event as it is emitted, and a `state` when the state changed, at
-          most once per 1000 ms and at least every 30 s.
+          most once per 1000 ms and at least every 5 s, changed or not (a keepalive).
         - Clients drop an event whose `seq` is ≤ the `seq` of the last state received.
         - **A gap** (an event with `seq` ≠ previous + 1) means events were lost. Do not try to
           recover them: the next state arrives within 1000 ms.
@@ -504,10 +515,12 @@ paths:
         - **Slow client:** each client has a queue of 8 messages. On overflow, or when the
           client lags the event fan-out, its queue is cleared and the next message is a state
           with `resync: true`. Other clients are unaffected.
-        - Client frames: ping and close are handled; text and binary frames are ignored; a frame
-          over 125 bytes closes the connection with status 1009.
+        - Client frames: ping and close are handled; text frames other than the console
+          subscription messages of the developer console (`{"console":…}`, `{"console":null}`) are
+          ignored, and so are binary frames; a frame over 125 bytes closes the connection with
+          status 1009.
         - Host and Origin rules apply to the upgrade request (cross-site WebSocket hijacking).
-        - At most 3 clients; a fourth upgrade gets 503 `too_many_clients` before the upgrade.
+        - At most 4 clients; a fifth upgrade gets 503 `too_many_clients` before the upgrade.
         - Commands are not accepted over the WebSocket, and states are never sent as deltas.
       security: []
       x-websocket-message:
@@ -516,7 +529,7 @@ paths:
         "101":
           description: |
             Switching protocols. The server then sends `WsMessage` frames, starting with a
-            `WsState`.
+            `WsState` and then a `WsInfo`.
         "403":
           $ref: "#/components/responses/OriginRejected"
         "426":
@@ -532,14 +545,14 @@ paths:
                     error:
                       code: upgrade_required
         "503":
-          description: Three clients are already connected. They are unaffected.
+          description: Four clients are already connected. They are unaffected.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorTooManyClients"
               examples:
-                fourth_client:
-                  summary: "Scenario: Fourth client"
+                fifth_client:
+                  summary: "Scenario: Fifth client"
                   value:
                     error:
                       code: too_many_clients
@@ -1230,6 +1243,90 @@ paths:
                   value:
                     error:
                       code: busy
+  /api/v1/installer/wifi-scan:
+    post:
+      tags: [installer]
+      operationId: scanWifi
+      summary: Scan for Wi-Fi networks
+      description: |
+        Lists the visible networks so that the installer can pick one. Needs an installer session.
+        The scan stores nothing and never changes the radio mode. It never waits for the radio:
+        it is refused at once with 503 `busy` while another scan, a station connection attempt or a
+        retry after a refused radio configuration runs, for 3 s after a completed scan and for
+        10 s after a scan that timed out. Every request is answered within 6000 ms. 503
+        `scan_failed`: the radio reported an error, gave no result within 5000 ms, or answered
+        less than 100 ms after the scan started.
+
+        **Precedence of refusals** (as for every installer route): 403; 404, 405; 413; 415; then
+        access control (the PIN-state 409, 401 session, 429 lockout); then the body (400/422);
+        then 503 `busy`.
+      security:
+        - bearerAuth: []
+      requestBody:
+        $ref: "#/components/requestBodies/Empty"
+      responses:
+        "200":
+          description: The visible networks, possibly none.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WifiScanReply"
+              examples:
+                fresh_unit:
+                  summary: "Scenario: Scan on a fresh unit"
+                  value:
+                    networks:
+                      - ssid: home
+                        rssi_dbm: -52
+                        open: false
+                      - ssid: neighbour
+                        rssi_dbm: -78
+                        open: false
+                      - ssid: cafe-guest
+                        rssi_dbm: -83
+                        open: true
+                hostile_ssid_filtered:
+                  summary: "Scenario: Hostile SSID (one with a control character was omitted)"
+                  value:
+                    networks:
+                      - ssid: home
+                        rssi_dbm: -52
+                        open: false
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/LockedOut"
+        "503":
+          description: |
+            `busy`: another scan, a connection attempt or a cool-down is running; the radio was not
+            touched. `scan_failed`: the scan ran and failed.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorBusy"
+                  - $ref: "#/components/schemas/ErrorScanFailed"
+              examples:
+                busy:
+                  summary: "Scenario: Scan during a connection attempt"
+                  value:
+                    error:
+                      code: busy
+                scan_failed:
+                  summary: "Scenario: Instant empty result"
+                  value:
+                    error:
+                      code: scan_failed
   /api/v1/installer/restart:
     post:
       tags: [installer]
@@ -1430,7 +1527,7 @@ paths:
         A refusal closes the connection. One made before the body is streamed is written about
         5 s after the request start (the unread body is drained until then); one made during the
         body is written at once, and the client may see a connection reset instead of the status.
-        An upload takes one of the three long-lived connection slots of the WebSocket stream.
+        An upload takes one of the four long-lived connection slots of the WebSocket stream.
         Progress is in `GET /api/v1/state` (`firmware_update`).
 
         The 202 is sent after the boot slot is switched; the unit restarts within 3000 ms of the
@@ -2601,7 +2698,7 @@ components:
     Info:
       type: object
       additionalProperties: false
-      required: [api_version, firmware_version, build, device_id, hostname]
+      required: [api_version, firmware_version, build, device_id, hostname, controller, network]
       properties:
         api_version:
           type: string
@@ -2623,6 +2720,74 @@ components:
           maxLength: 32
         flash_erases:
           $ref: "#/components/schemas/FlashErases"
+        controller:
+          description: |
+            The controller's firmware and RAPI version strings from its last version reading
+            (`$GV`), `null` before one.
+          oneOf:
+            - $ref: "#/components/schemas/ControllerInfo"
+            - type: "null"
+        network:
+          $ref: "#/components/schemas/NetworkInfo"
+    ControllerInfo:
+      type: object
+      additionalProperties: false
+      required: [firmware, rapi]
+      properties:
+        firmware:
+          type: string
+          maxLength: 24
+        rapi:
+          type: string
+          maxLength: 16
+    NetworkInfo:
+      type: object
+      additionalProperties: false
+      required: [station, access_point]
+      description: |
+        The network as the `wifi` task last published it. Never holds a password. The station RSSI
+        is read every 10 s while connected.
+      properties:
+        station:
+          description: The station interface while connected, else `null`.
+          oneOf:
+            - $ref: "#/components/schemas/StationInfo"
+            - type: "null"
+        access_point:
+          description: The access point while it is up, else `null`.
+          oneOf:
+            - $ref: "#/components/schemas/AccessPointInfo"
+            - type: "null"
+    StationInfo:
+      type: object
+      additionalProperties: false
+      required: [ssid, ipv4, rssi_dbm]
+      properties:
+        ssid:
+          type: string
+          maxLength: 32
+          description: Up to 32 bytes of UTF-8.
+        ipv4:
+          type: string
+          maxLength: 15
+          pattern: "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$"
+        rssi_dbm:
+          type: integer
+          minimum: -127
+          maximum: 0
+    AccessPointInfo:
+      type: object
+      additionalProperties: false
+      required: [ssid, clients]
+      properties:
+        ssid:
+          type: string
+          maxLength: 32
+        clients:
+          type: integer
+          minimum: 0
+          maximum: 255
+          description: Stations associated with the access point.
     FlashErases:
       type: object
       additionalProperties: false
@@ -2875,6 +3040,37 @@ components:
         current_pin:
           type: string
           maxLength: 32
+    WifiScanReply:
+      type: object
+      additionalProperties: false
+      required: [networks]
+      description: |
+        The visible networks, strongest first, one per SSID, at most 12. Hidden networks and SSIDs
+        that are not valid UTF-8 or contain a control character are omitted. Serialised size
+        ≤ 1600 bytes.
+      properties:
+        networks:
+          type: array
+          maxItems: 12
+          items:
+            $ref: "#/components/schemas/WifiNetwork"
+    WifiNetwork:
+      type: object
+      additionalProperties: false
+      required: [ssid, rssi_dbm, open]
+      properties:
+        ssid:
+          type: string
+          minLength: 1
+          maxLength: 32
+          description: Up to 32 bytes of UTF-8, no control character.
+        rssi_dbm:
+          type: integer
+          minimum: -127
+          maximum: 0
+        open:
+          type: boolean
+          description: No authentication is required to join.
     # ---------- WebSocket messages ----------
     WsMessage:
       description: |
@@ -2888,6 +3084,7 @@ components:
       oneOf:
         - $ref: "#/components/schemas/WsState"
         - $ref: "#/components/schemas/WsEvent"
+        - $ref: "#/components/schemas/WsInfo"
       examples:
         - type: state
           seq: 3
@@ -3069,7 +3266,7 @@ components:
       required: [type, seq, resync, state]
       description: |
         A complete state. Sent first on every connection, then on change (≤ 1 per 1000 ms, ≥ 1
-        per 30 s). The first state and a `resync` state are not rate-limited. `resync: true` follows a cleared client queue. `seq` equals `state.seq`.
+        per 5 s). The first state and a `resync` state are not rate-limited. `resync: true` follows a cleared client queue. `seq` equals `state.seq`.
       properties:
         type:
           const: state
@@ -3081,6 +3278,41 @@ components:
           type: boolean
         state:
           $ref: "#/components/schemas/State"
+    WsInfo:
+      type: object
+      additionalProperties: false
+      required: [type, info]
+      description: |
+        The `GET /api/v1/info` document. Sent right after the first state of every connection,
+        then when the document changed, at most once per 5000 ms per client (Nova renders it
+        at most every 5000 ms and compares; nothing signals a change). Serialised size ≤ 700 bytes.
+      properties:
+        type:
+          const: info
+        info:
+          $ref: "#/components/schemas/Info"
+      examples:
+        - type: info
+          info:
+            api_version: "1.1"
+            firmware_version: 0.1.0
+            build: 2026-12-08.g1a2b3c4
+            device_id: 24a1b2a1b2c3
+            hostname: nova-a1b2c3
+            flash_erases:
+              nvs: 12
+              otadata: 1
+              app: 0
+              other: 0
+            controller:
+              firmware: 8.2.1
+              rapi: 5.1.0
+            network:
+              station:
+                ssid: home
+                ipv4: 192.168.1.42
+                rssi_dbm: -61
+              access_point: null
     WsEvent:
       type: object
       additionalProperties: false
@@ -3298,6 +3530,7 @@ components:
         - $ref: "#/components/schemas/ErrorUpdateInProgress"
         - $ref: "#/components/schemas/ErrorImageNotConfirmed"
         - $ref: "#/components/schemas/ErrorConfirmationRequired"
+        - $ref: "#/components/schemas/ErrorScanFailed"
         - $ref: "#/components/schemas/ErrorVehicleConnected"
         - $ref: "#/components/schemas/ErrorControllerStateUnknown"
         - $ref: "#/components/schemas/ErrorInvalidImage"
@@ -3611,6 +3844,21 @@ components:
           properties:
             code:
               const: busy
+    ErrorScanFailed:
+      description: |
+        503. The Wi-Fi scan failed: the radio reported an error, gave no result within 5000 ms, or
+        answered in under 100 ms (an instant answer is a failure, not an empty list).
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: scan_failed
     ErrorOutcomeUnknown:
       description: 504. Queued, no reply within 1000 ms. Re-read the state before any retry.
       type: object
@@ -3664,7 +3912,7 @@ components:
             code:
               const: pause_not_confirmed
     ErrorTooManyClients:
-      description: 503. Three WebSocket clients already connected.
+      description: 503. Four long-lived clients already connected.
       type: object
       additionalProperties: false
       required: [error]

@@ -6,10 +6,13 @@ use std::vec::Vec;
 use api::error::ApiError;
 use api::render;
 use api::render::BufferFull;
-use api::state::{state_doc, Snapshot, StateContext};
+use api::state::{
+    info_doc, state_doc, AccessPointLink, ControllerVersion, FlashErases, InfoDoc, NetworkView,
+    Snapshot, StateContext, StationLink,
+};
 use api::ws::{
     client_frame, render_event, Client, ClientAction, Hub, Interface, Session, FRAME_BUF,
-    MAX_AP_CLIENTS, MAX_CLIENTS, MAX_CLIENT_FRAME, POLL_PERIOD_MS, QUEUE_LEN,
+    INFO_MIN_INTERVAL_MS, MAX_AP_CLIENTS, MAX_CLIENTS, MAX_CLIENT_FRAME, POLL_PERIOD_MS, QUEUE_LEN,
     STATE_MAX_INTERVAL_MS, STATE_MIN_INTERVAL_MS,
 };
 use config::clock::ClockStatus;
@@ -24,7 +27,7 @@ use proptest::prelude::*;
 use rapi::link::SafetyCheck;
 
 use crate::samples::{error_exchange, write, Exchange};
-use crate::state::{context, full_state};
+use crate::state::{context, full_state, info};
 
 fn snapshot(seq: u32, permitted_ma: u32, now_ms: u64) -> Snapshot {
     // A plausible charging state: the contract samples written from these frames are validated.
@@ -91,16 +94,26 @@ fn collect(mut poll: impl FnMut(&mut [u8]) -> Polled) -> Vec<String> {
     out
 }
 
-/// Everything the session has to send at `now_ms`, in order.
+fn is_info(f: &str) -> bool {
+    f.starts_with("{\"type\":\"info\"")
+}
+
+/// The frames without the `info` messages, which the tests of states and events do not count
+/// (`scenario_information_after_connecting` and the tests after it do).
+fn without_info(frames: Vec<String>) -> Vec<String> {
+    frames.into_iter().filter(|f| !is_info(f)).collect()
+}
+
+/// Everything the session has to send at `now_ms`, in order, `info` messages left out.
 fn drain(s: &mut Session, now_ms: u64, snap: &Snapshot) -> Vec<String> {
     let ctx = context();
-    collect(|buf| s.poll(now_ms, snap, &ctx, buf))
+    without_info(collect(|buf| s.poll(now_ms, snap, &ctx, &info(), buf)))
 }
 
 /// The same for a client of a hub.
 fn drain_client(c: &Client<'_>, now_ms: u64, snap: &Snapshot) -> Vec<String> {
     let ctx = context();
-    collect(|buf| c.poll(now_ms, snap, &ctx, buf))
+    without_info(collect(|buf| c.poll(now_ms, snap, &ctx, &info(), buf)))
 }
 
 fn event_seq(f: &str) -> u32 {
@@ -391,7 +404,7 @@ fn an_event_that_does_not_fit_the_buffer_is_not_lost_silently() {
     let ctx = context();
     let mut tiny = [0u8; 8];
     assert_eq!(
-        s.poll(1, &snapshot(1, 16_000, 1), &ctx, &mut tiny),
+        s.poll(1, &snapshot(1, 16_000, 1), &ctx, &info(), &mut tiny),
         Err(BufferFull)
     );
     let frames = drain(&mut s, 2, &snapshot(1, 16_000, 2));
@@ -426,18 +439,20 @@ fn a_changing_state_is_sent_at_most_once_per_1000_ms() {
 }
 
 #[test]
-fn an_unchanged_state_is_sent_every_30_s() {
+fn scenario_idle_charger() {
+    // Nothing changes for 20 s: every client still gets at least 4 states (`m1-web-ui` A7).
     let mut s = Session::new();
     let mut sent_at = Vec::new();
-    for t in (0..=65_000u64).step_by(500) {
+    for t in (0..=20_000u64).step_by(500) {
         // Core 1 keeps publishing; the state is the same, only the readings are re-read.
         let snap = snapshot(0, 16_000, t);
         if !drain(&mut s, t, &snap).is_empty() {
             sent_at.push(t);
         }
     }
-    assert_eq!(sent_at, [0, 30_000, 60_000]);
-    assert_eq!(STATE_MAX_INTERVAL_MS, 30_000);
+    assert_eq!(sent_at, [0, 5_000, 10_000, 15_000, 20_000]);
+    assert!(sent_at.len() >= 4);
+    assert_eq!(STATE_MAX_INTERVAL_MS, 5_000);
 }
 
 #[test]
@@ -522,7 +537,7 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
     let mut s = Session::new();
     let mut buf = [0u8; FRAME_BUF];
     let len = s
-        .poll(u64::MAX, &snap, &ctx, &mut buf)
+        .poll(u64::MAX, &snap, &ctx, &info(), &mut buf)
         .expect("fits")
         .expect("a state");
     assert!(len <= FRAME_BUF);
@@ -805,7 +820,7 @@ fn a_change_of_either_installer_revision_is_a_state_change() {
     drain(&mut s, 0, &snap);
     let mut ctx = context();
     ctx.limits_rev = 1;
-    let frames = collect(|buf| s.poll(1_500, &snap, &ctx, buf));
+    let frames = without_info(collect(|buf| s.poll(1_500, &snap, &ctx, &info(), buf)));
     assert_eq!(frames.len(), 1, "{frames:?}");
     assert!(
         frames[0].contains(r#""limits_rev":1,"system_rev":0"#),
@@ -813,7 +828,7 @@ fn a_change_of_either_installer_revision_is_a_state_change() {
         frames[0]
     );
     ctx.system_rev = 7;
-    let frames = collect(|buf| s.poll(3_000, &snap, &ctx, buf));
+    let frames = without_info(collect(|buf| s.poll(3_000, &snap, &ctx, &info(), buf)));
     assert_eq!(frames.len(), 1, "{frames:?}");
     assert!(
         frames[0].contains(r#""limits_rev":1,"system_rev":7"#),
@@ -848,10 +863,34 @@ fn scenario_installer_data_stays_off_the_stream() {
     let mut s = Session::new();
     let mut buf = [0u8; FRAME_BUF];
     let len = s
-        .poll(u64::MAX, &snap, &ctx, &mut buf)
+        .poll(u64::MAX, &snap, &ctx, &info(), &mut buf)
         .expect("fits")
         .expect("a state");
     let mut frames = Vec::from([String::from_utf8(buf[..len].to_vec()).expect("UTF-8")]);
+    // The `info` message, with the host name and the stored station SSID at their widest.
+    let (host, ssid) = ("h".repeat(32), "s".repeat(32));
+    let info = info_doc(
+        "0.1.0",
+        "build",
+        [0xff; 6],
+        &host,
+        FlashErases::default(),
+        None,
+        NetworkView {
+            station: Some(StationLink {
+                ssid: &ssid,
+                ipv4: [10, 0, 0, 1],
+                rssi_dbm: -40,
+            }),
+            access_point: None,
+        },
+    );
+    let len = s
+        .poll(u64::MAX, &snap, &ctx, &info, &mut buf)
+        .expect("fits")
+        .expect("an info");
+    frames.push(String::from_utf8(buf[..len].to_vec()).expect("UTF-8"));
+    assert!(frames[1].starts_with(r#"{"type":"info""#));
     for (_, kind) in all_event_kinds() {
         let ev = Event {
             seq: 1,
@@ -866,5 +905,224 @@ fn scenario_installer_data_stays_off_the_stream() {
         for field in INSTALLER_FIELDS {
             assert!(!frame.contains(field), "{field} in {frame}");
         }
+    }
+}
+
+fn info_with(rssi_dbm: i8) -> InfoDoc<'static> {
+    info_doc(
+        "0.1.0",
+        "2026-12-08.g1a2b3c4",
+        [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
+        "nova-a1b2c3",
+        FlashErases::default(),
+        None,
+        NetworkView {
+            station: Some(StationLink {
+                ssid: "home",
+                ipv4: [192, 168, 1, 42],
+                rssi_dbm,
+            }),
+            access_point: None,
+        },
+    )
+}
+
+/// Every frame the session has at `now_ms`, `info` included.
+fn drain_all(s: &mut Session, now_ms: u64, snap: &Snapshot, info: &InfoDoc<'_>) -> Vec<String> {
+    let ctx = context();
+    collect(|buf| s.poll(now_ms, snap, &ctx, info, buf))
+}
+
+#[test]
+fn scenario_information_after_connecting() {
+    let mut s = Session::new();
+    let snap = snapshot(0, 16_000, 0);
+    let frames = drain_all(&mut s, 0, &snap, &info_with(-61));
+    assert_eq!(frames.len(), 2, "{frames:?}");
+    assert!(is_state(&frames[0]), "{}", frames[0]);
+    assert!(
+        frames[1].starts_with(r#"{"type":"info","info":{"api_version":"1.1","#),
+        "{}",
+        frames[1]
+    );
+    assert!(frames[1].contains(r#""rssi_dbm":-61"#), "{}", frames[1]);
+    write("WsInfo", "connect", &ex(&frames[1]));
+}
+
+#[test]
+fn the_first_info_follows_a_resync_state_only_once() {
+    let mut s = Session::new();
+    let snap = snapshot(0, 16_000, 0);
+    assert_eq!(drain_all(&mut s, 0, &snap, &info_with(-61)).len(), 2);
+    s.lagged();
+    let frames = drain_all(&mut s, 100, &snap, &info_with(-61));
+    assert_eq!(
+        frames.len(),
+        1,
+        "a resync is a state, not a new info: {frames:?}"
+    );
+    assert!(is_resync(&frames[0]));
+}
+
+#[test]
+fn scenario_station_signal_changes() {
+    // F-I9: the RSSI changes every second for 20 s.
+    let mut s = Session::new();
+    let mut infos: Vec<(u64, String)> = Vec::new();
+    for t in (0..=20_000u64).step_by(500) {
+        let rssi = -90 + (t / 1000) as i8;
+        let snap = snapshot(0, 16_000, t);
+        for f in drain_all(&mut s, t, &snap, &info_with(rssi)) {
+            if is_info(&f) {
+                infos.push((t, f));
+            }
+        }
+    }
+    let times: Vec<u64> = infos.iter().map(|(t, _)| *t).collect();
+    assert_eq!(times, [0, 5_000, 10_000, 15_000, 20_000]);
+    assert!(times
+        .windows(2)
+        .all(|w| w[1] - w[0] >= INFO_MIN_INTERVAL_MS));
+    // The last one holds a value read at most 5 s before it was sent.
+    let last = &infos.last().expect("an info").1;
+    assert!(last.contains(r#""rssi_dbm":-70"#), "{last}");
+}
+
+#[test]
+fn an_info_that_did_not_change_is_not_sent_again() {
+    let mut s = Session::new();
+    let snap = snapshot(0, 16_000, 0);
+    let info = info_with(-61);
+    drain_all(&mut s, 0, &snap, &info);
+    let mut infos = 0;
+    for t in (500..=60_000u64).step_by(500) {
+        infos += drain_all(&mut s, t, &snapshot(0, 16_000, t), &info)
+            .iter()
+            .filter(|f| is_info(f))
+            .count();
+    }
+    assert_eq!(infos, 0);
+}
+
+#[test]
+fn the_poll_order_puts_the_state_before_the_info() {
+    // D16: first state, first info, queued events, due state, due info.
+    let mut s = Session::new();
+    let snap = snapshot(0, 16_000, 0);
+    let frames = drain_all(&mut s, 0, &snap, &info_with(-61));
+    assert!(is_state(&frames[0]) && is_info(&frames[1]));
+    // An event queued while the first info was still pending goes after it, before a state.
+    let mut s = Session::new();
+    s.push_event(event(1, 0));
+    let first = collect(|buf| s.poll(0, &snap, &context(), &info_with(-61), buf));
+    assert!(is_state(&first[0]) && is_info(&first[1]) && first[2].contains("\"type\":\"event\""));
+    // At 5000 ms a state (keepalive) and a changed info are both due: state first.
+    let frames = drain_all(&mut s, 5_000, &snapshot(0, 16_000, 5_000), &info_with(-70));
+    assert_eq!(frames.len(), 2, "{frames:?}");
+    assert!(is_state(&frames[0]) && is_info(&frames[1]), "{frames:?}");
+}
+
+#[test]
+fn the_worst_case_info_frame_fits_the_frame_buffer() {
+    // A 32-byte SSID of quotes (64 B escaped) on both interfaces, the longest strings elsewhere.
+    let quotes = "\"".repeat(32);
+    let ctrl = "\u{1}".repeat(24);
+    let (version, build, host) = ("v".repeat(32), "b".repeat(48), "h".repeat(32));
+    let info = info_doc(
+        &version,
+        &build,
+        [0xff; 6],
+        &host,
+        FlashErases {
+            nvs: u32::MAX,
+            otadata: u32::MAX,
+            app: u32::MAX,
+            other: u32::MAX,
+        },
+        Some(ControllerVersion {
+            firmware: &ctrl,
+            rapi: &ctrl[..16],
+        }),
+        NetworkView {
+            station: Some(StationLink {
+                ssid: &quotes,
+                ipv4: [255, 255, 255, 255],
+                rssi_dbm: i8::MIN,
+            }),
+            access_point: Some(AccessPointLink {
+                ssid: &quotes,
+                clients: u8::MAX,
+            }),
+        },
+    );
+    let mut s = Session::new();
+    let mut buf = [0u8; FRAME_BUF];
+    s.poll(0, &snapshot(0, 16_000, 0), &context(), &info, &mut buf)
+        .expect("state")
+        .expect("a state");
+    let len = s
+        .poll(0, &snapshot(0, 16_000, 0), &context(), &info, &mut buf)
+        .expect("fits")
+        .expect("an info");
+    // Control characters are `\u0001` (6 B) in the controller strings: still within the design's
+    // 700 B per message, and far inside the buffer.
+    assert!(len <= 900, "{len} bytes");
+    assert!(len <= FRAME_BUF);
+    println!("worst info frame: {len} bytes");
+}
+
+#[test]
+fn scenario_station_connected_access_point_down() {
+    let info = info_with(-61);
+    let mut buf = [0u8; render::STATE_BUF];
+    let reply = render::json(200, &info, &mut buf).expect("fits");
+    let body = std::str::from_utf8(&buf[..reply.len]).expect("UTF-8");
+    assert!(
+        body.contains(
+            r#""network":{"station":{"ssid":"home","ipv4":"192.168.1.42","rssi_dbm":-61},"access_point":null}"#
+        ),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#""controller":null"#),
+        "before a version reading: {body}"
+    );
+    write("Info", "station_connected", &ex(body));
+}
+
+#[test]
+fn no_info_document_holds_a_stored_password() {
+    // Neither the station's nor the access point's password has a place in the document: the
+    // views carry an SSID, an address, a signal and a client count only.
+    const STATION_PSK: &str = "correct-horse-battery";
+    const AP_PSK: &str = "nova-ap-secret-1";
+    let _stored = (STATION_PSK, AP_PSK);
+    let info = info_doc(
+        "0.1.0",
+        "build",
+        [1; 6],
+        "nova-010101",
+        FlashErases::default(),
+        Some(ControllerVersion {
+            firmware: "8.2.1",
+            rapi: "5.1.0",
+        }),
+        NetworkView {
+            station: Some(StationLink {
+                ssid: "home",
+                ipv4: [192, 168, 1, 42],
+                rssi_dbm: -61,
+            }),
+            access_point: Some(AccessPointLink {
+                ssid: "nova-010101",
+                clients: 2,
+            }),
+        },
+    );
+    let mut buf = [0u8; FRAME_BUF];
+    let reply = render::json(200, &info, &mut buf).expect("fits");
+    let body = std::str::from_utf8(&buf[..reply.len]).expect("UTF-8");
+    for secret in [STATION_PSK, AP_PSK, "psk", "password"] {
+        assert!(!body.contains(secret), "{secret} in {body}");
     }
 }

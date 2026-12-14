@@ -404,7 +404,10 @@ fn a_hub_upload_slot_gets_no_events_and_polls_nothing() {
     });
     let snapshot = idle_snapshot(0);
     let mut buf = [0u8; crate::ws::FRAME_BUF];
-    assert_eq!(slot.poll(0, &snapshot, &context(None), &mut buf), Ok(None));
+    assert_eq!(
+        slot.poll(0, &snapshot, &context(None), &info(), &mut buf),
+        Ok(None)
+    );
 }
 
 #[test]
@@ -777,6 +780,18 @@ fn context(firmware_update: Option<FirmwareProgress>) -> StateContext {
     }
 }
 
+fn info() -> crate::state::InfoDoc<'static> {
+    crate::state::info_doc(
+        "0.1.0",
+        "test",
+        [0; 6],
+        "nova",
+        crate::state::FlashErases::default(),
+        None,
+        crate::state::NetworkView::default(),
+    )
+}
+
 fn idle_snapshot(now_ms: u64) -> Snapshot {
     let cfg = ChargerConfig::new(32_000);
     Snapshot::read(&Charger::new(cfg, UserSettings::defaults(&cfg)), now_ms)
@@ -831,12 +846,12 @@ fn scenario_old_image_reports_the_failed_update() {
     let mut buf = [0u8; crate::ws::FRAME_BUF];
     let snapshot = idle_snapshot(0);
     assert!(session
-        .poll(0, &snapshot, &context(None), &mut buf)
+        .poll(0, &snapshot, &context(None), &info(), &mut buf)
         .unwrap()
         .is_some());
     assert!(
         session
-            .poll(2000, &snapshot, &failed, &mut buf)
+            .poll(2000, &snapshot, &failed, &info(), &mut buf)
             .unwrap()
             .is_some(),
         "the warning is a state change"
@@ -856,22 +871,28 @@ fn scenario_websocket_client_during_an_update() {
         }))
     };
     assert!(session
-        .poll(0, &snapshot, &progress(0), &mut buf)
+        .poll(0, &snapshot, &progress(0), &info(), &mut buf)
         .unwrap()
         .is_some());
+    // The second message of a connection is the information document.
+    let n = session
+        .poll(0, &snapshot, &progress(0), &info(), &mut buf)
+        .unwrap()
+        .expect("info");
+    assert!(buf[..n].starts_with(br#"{"type":"info""#));
     assert_eq!(
-        session.poll(500, &snapshot, &progress(100), &mut buf),
+        session.poll(500, &snapshot, &progress(100), &info(), &mut buf),
         Ok(None),
         "rate limited"
     );
     let n = session
-        .poll(1000, &snapshot, &progress(200_000), &mut buf)
+        .poll(1000, &snapshot, &progress(200_000), &info(), &mut buf)
         .unwrap()
         .expect("a state");
     let frame = std::str::from_utf8(&buf[..n]).unwrap();
     assert!(frame.contains(r#""received_bytes":200000"#), "{frame}");
     assert_eq!(
-        session.poll(1000, &snapshot, &progress(200_000), &mut buf),
+        session.poll(1000, &snapshot, &progress(200_000), &info(), &mut buf),
         Ok(None)
     );
 }

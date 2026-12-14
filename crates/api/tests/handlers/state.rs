@@ -1,7 +1,10 @@
 //! Task 3.2: the state and info documents (D5, D6), from a real `Charger`.
 use api::render::{self, STATE_BUF};
 use api::route::Call;
-use api::state::{info_doc, state_doc, FlashErases, Snapshot, StateContext};
+use api::state::{
+    info_doc, state_doc, ControllerVersion, FlashErases, InfoDoc, NetworkView, Snapshot,
+    StateContext, StationLink,
+};
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::{
@@ -14,6 +17,19 @@ use evse_core::constraints::{CapSource, CapState, CapStatus, ControllerTarget, G
 use crate::charger_support::{config, normal, ChargerHarness};
 use crate::link_support::{FakeController, Override};
 use crate::samples::{exchange, request, route, sample, write, Exchange};
+
+/// The information document of a unit with nothing known about its controller or network.
+pub fn info() -> InfoDoc<'static> {
+    info_doc(
+        "0.1.0",
+        "2026-12-08.g1a2b3c4",
+        [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
+        "nova-a1b2c3",
+        FlashErases::default(),
+        None,
+        NetworkView::default(),
+    )
+}
 
 pub fn context() -> StateContext {
     StateContext {
@@ -113,6 +129,18 @@ fn scenario_version_reported() {
             app: 0,
             other: 0,
         },
+        Some(ControllerVersion {
+            firmware: "8.2.1",
+            rapi: "5.1.0",
+        }),
+        NetworkView {
+            station: Some(StationLink {
+                ssid: "home",
+                ipv4: [192, 168, 1, 42],
+                rssi_dbm: -61,
+            }),
+            access_point: None,
+        },
     );
     let call = route(&request("GET", "/api/v1/info", "")).expect("routed");
     assert!(matches!(call, Call::GetInfo));
@@ -120,7 +148,7 @@ fn scenario_version_reported() {
     write("Info", "version_reported", &ex);
     assert_eq!(
         ex.body,
-        r#"{"api_version":"1.1","firmware_version":"0.1.0","build":"2026-12-08.g1a2b3c4","device_id":"24a1b2a1b2c3","hostname":"nova-a1b2c3","flash_erases":{"nvs":12,"otadata":1,"app":0,"other":0}}"#
+        r#"{"api_version":"1.1","firmware_version":"0.1.0","build":"2026-12-08.g1a2b3c4","device_id":"24a1b2a1b2c3","hostname":"nova-a1b2c3","flash_erases":{"nvs":12,"otadata":1,"app":0,"other":0},"controller":{"firmware":"8.2.1","rapi":"5.1.0"},"network":{"station":{"ssid":"home","ipv4":"192.168.1.42","rssi_dbm":-61},"access_point":null}}"#
     );
     assert!(api::state::API_VERSION.starts_with("1."));
 }

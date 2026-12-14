@@ -51,7 +51,9 @@ use api::render::{self, EmptyDoc, LoginResult};
 use api::reset::{self, Progress, ResetFlow};
 use api::route::{dispatch, Call, Request};
 use api::session::{ABSOLUTE_TIMEOUT_S, IDLE_TIMEOUT_S};
-use api::state::{state_doc, Snapshot, StateContext, PUBLISH_PERIOD_MS};
+use api::state::{
+    info_doc, state_doc, FlashErases, NetworkView, Snapshot, StateContext, PUBLISH_PERIOD_MS,
+};
 use api::ws::{Client, Hub, Interface, MAX_CLIENTS};
 use config::clock::ClockStatus;
 use config::{Completion, ConfigManager, InstallerTicket, Op as FlashOp, RecordKey, Step};
@@ -1023,12 +1025,21 @@ impl Unit {
         let ctx = self.context();
         let now = self.now();
         let snapshot = self.snapshot;
+        let info = info_doc(
+            "0.1.0",
+            "2026-12-08.g1a2b3c4",
+            [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
+            "nova-a1b2c3",
+            FlashErases::default(),
+            None,
+            NetworkView::default(),
+        );
         let mut seen = Vec::new();
         for ws in &mut self.clients {
             let mut buf = [0u8; api::ws::FRAME_BUF];
             while let Some(n) = ws
                 .client
-                .poll(now, &snapshot, &ctx, &mut buf)
+                .poll(now, &snapshot, &ctx, &info, &mut buf)
                 .expect("a frame fits its buffer")
             {
                 let frame = String::from_utf8(buf[..n].to_vec()).expect("JSON is UTF-8");
@@ -1040,7 +1051,7 @@ impl Unit {
                         ws.last_event_seq
                     );
                     ws.last_event_seq = Some(seq);
-                } else {
+                } else if !frame.starts_with(r#"{"type":"info","info":"#) {
                     assert!(frame.starts_with(r#"{"type":"state","seq":"#), "{frame}");
                 }
                 seen.push(frame.clone());
@@ -1048,7 +1059,9 @@ impl Unit {
             }
         }
         for frame in seen {
-            let (schema, case) = if frame.starts_with(r#"{"type":"event""#) {
+            let (schema, case) = if frame.starts_with(r#"{"type":"info""#) {
+                ("WsInfo", "info".to_owned())
+            } else if frame.starts_with(r#"{"type":"event""#) {
                 (
                     "WsEvent",
                     between(&frame, r#""event":{"kind":""#, "\"").to_owned(),

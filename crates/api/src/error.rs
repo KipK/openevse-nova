@@ -66,8 +66,10 @@ pub enum ApiError {
     StoredApplyPending,
     /// 503: factory-reset pause not confirmed; nothing erased.
     PauseNotConfirmed,
-    /// 503: three WebSocket clients already connected.
+    /// 503: four long-lived clients already connected.
     TooManyClients,
+    /// 503: the Wi-Fi scan failed (radio error, no result within 5 s, or an instant answer).
+    ScanFailed,
     /// 411: the firmware upload has no `Content-Length`.
     LengthRequired,
     /// 413: the image is larger than the target slot (`m1-ota` D2).
@@ -123,7 +125,11 @@ impl ApiError {
             Self::OutcomeUnknown | Self::StoredApplyPending => 504,
             Self::UpgradeRequired => 426,
             Self::LockedOut { .. } => 429,
-            Self::Busy | Self::StorageError | Self::PauseNotConfirmed | Self::TooManyClients => 503,
+            Self::Busy
+            | Self::StorageError
+            | Self::PauseNotConfirmed
+            | Self::TooManyClients
+            | Self::ScanFailed => 503,
         }
     }
 
@@ -156,6 +162,7 @@ impl ApiError {
             Self::StoredApplyPending => "stored_apply_pending",
             Self::PauseNotConfirmed => "pause_not_confirmed",
             Self::TooManyClients => "too_many_clients",
+            Self::ScanFailed => "scan_failed",
             Self::LengthRequired => "length_required",
             Self::ImageTooLarge { .. } => "image_too_large",
             Self::PinRequired => "pin_required",

@@ -399,6 +399,49 @@ pub struct FlashErases {
     pub other: u32,
 }
 
+/// The controller's version strings from its last `$GV` reading (`m1-web-ui` A5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ControllerVersion<'a> {
+    pub firmware: &'a str,
+    pub rapi: &'a str,
+}
+
+/// The station link as the `wifi` task last published it (`m1-web-ui` A6). `ssid` is what the
+/// installer stored (valid UTF-8, at most 32 bytes by `config`'s validation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StationLink<'a> {
+    pub ssid: &'a str,
+    pub ipv4: [u8; 4],
+    pub rssi_dbm: i8,
+}
+
+/// The access point while it is up: its generated SSID and the stations associated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct AccessPointLink<'a> {
+    pub ssid: &'a str,
+    pub clients: u8,
+}
+
+/// What `info.network` shows. There is no field for a password, by construction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NetworkView<'a> {
+    pub station: Option<StationLink<'a>>,
+    pub access_point: Option<AccessPointLink<'a>>,
+}
+
+#[derive(Serialize)]
+struct StationDoc<'a> {
+    ssid: &'a str,
+    ipv4: String<15>,
+    rssi_dbm: i8,
+}
+
+#[derive(Serialize)]
+struct NetworkDoc<'a> {
+    station: Option<StationDoc<'a>>,
+    access_point: Option<AccessPointLink<'a>>,
+}
+
 /// `GET /api/v1/info`.
 #[derive(Serialize)]
 pub struct InfoDoc<'a> {
@@ -408,6 +451,20 @@ pub struct InfoDoc<'a> {
     device_id: String<12>,
     hostname: &'a str,
     flash_erases: FlashErases,
+    controller: Option<ControllerVersion<'a>>,
+    network: NetworkDoc<'a>,
+}
+
+fn ipv4_text(octets: [u8; 4]) -> String<15> {
+    use core::fmt::Write;
+    let mut out = String::new();
+    // Cannot fail: four numbers of at most three digits and three dots are 15 bytes.
+    let _ = write!(
+        out,
+        "{}.{}.{}.{}",
+        octets[0], octets[1], octets[2], octets[3]
+    );
+    out
 }
 
 /// `mac` is the factory MAC, shown as 12 lowercase hex digits (design D3).
@@ -417,6 +474,8 @@ pub fn info_doc<'a>(
     mac: [u8; 6],
     hostname: &'a str,
     flash_erases: FlashErases,
+    controller: Option<ControllerVersion<'a>>,
+    network: NetworkView<'a>,
 ) -> InfoDoc<'a> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut device_id = String::new();
@@ -433,5 +492,14 @@ pub fn info_doc<'a>(
         device_id,
         hostname,
         flash_erases,
+        controller,
+        network: NetworkDoc {
+            station: network.station.map(|s| StationDoc {
+                ssid: s.ssid,
+                ipv4: ipv4_text(s.ipv4),
+                rssi_dbm: s.rssi_dbm,
+            }),
+            access_point: network.access_point,
+        },
     }
 }

@@ -1,0 +1,189 @@
+//! `m1-web-ui` task 2.5: the scan route's access check and the pure reply builder (A8, D10), L1.
+use api::error::ApiError;
+use api::render;
+use api::route::{dispatch, Call};
+use api::wifi_scan::{admit, build_reply, ScanRecord, MAX_NETWORKS, SCAN_BUF};
+use proptest::prelude::*;
+
+use crate::installer::Rig;
+use crate::samples::{exchange, request, write, POLICY};
+
+const PATH: &str = "/api/v1/installer/wifi-scan";
+
+fn rec(ssid: &[u8], rssi_dbm: i8) -> ScanRecord<'_> {
+    ScanRecord {
+        ssid,
+        rssi_dbm,
+        open: false,
+    }
+}
+
+fn names<'a>(records: &[ScanRecord<'a>]) -> Vec<&'a str> {
+    build_reply(records)
+        .networks
+        .iter()
+        .map(|n| n.ssid)
+        .collect()
+}
+
+#[test]
+fn scenario_hostile_ssid() {
+    let records = [
+        rec(b"home", -50),
+        rec(b"bad\x07bell", -40),
+        rec(b"nul\x00byte", -41),
+        rec(b"\xff\xfe", -42),
+        rec(b"\xc2\x85c1", -43),
+        rec(b"", -44),
+        rec(&[b'x'; 33], -45),
+        rec(b"tab\there", -46),
+        rec(b"del\x7f", -47),
+        rec("caf\u{e9} \u{1f4f6}".as_bytes(), -60),
+    ];
+    assert_eq!(names(&records), ["home", "caf\u{e9} \u{1f4f6}"]);
+    let ex = exchange(|b| render::json(200, &build_reply(&records), b));
+    assert_eq!(
+        ex.body,
+        r#"{"networks":[{"ssid":"home","rssi_dbm":-50,"open":false},{"ssid":"café 📶","rssi_dbm":-60,"open":false}]}"#
+    );
+    write("WifiScanReply", "hostile_ssid_filtered", &ex);
+}
+
+#[test]
+fn duplicates_keep_the_strongest_and_the_list_is_sorted_and_cut_at_12() {
+    let owned: Vec<(String, i8)> = (0..30).map(|i| (format!("net{i:02}"), -90 + i)).collect();
+    let mut records: Vec<ScanRecord<'_>> =
+        owned.iter().map(|(s, r)| rec(s.as_bytes(), *r)).collect();
+    // A weaker and a stronger duplicate of two entries.
+    records.push(rec(b"net29", -100));
+    records.push(rec(b"net00", -10));
+    let reply = build_reply(&records);
+    assert_eq!(reply.networks.len(), MAX_NETWORKS);
+    assert_eq!(reply.networks[0].ssid, "net00");
+    assert_eq!(reply.networks[0].rssi_dbm, -10);
+    assert_eq!(reply.networks[1].ssid, "net29");
+    assert_eq!(reply.networks[1].rssi_dbm, -61);
+    assert!(reply
+        .networks
+        .windows(2)
+        .all(|w| w[0].rssi_dbm >= w[1].rssi_dbm));
+    // The weakest kept is the 12th strongest of the 30 distinct SSIDs.
+    assert_eq!(reply.networks[MAX_NETWORKS - 1].ssid, "net19");
+}
+
+#[test]
+fn the_open_flag_is_the_strongest_entrys() {
+    let records = [
+        ScanRecord {
+            ssid: b"x",
+            rssi_dbm: -80,
+            open: true,
+        },
+        ScanRecord {
+            ssid: b"x",
+            rssi_dbm: -50,
+            open: false,
+        },
+    ];
+    let reply = build_reply(&records);
+    assert_eq!(reply.networks.len(), 1);
+    assert!(!reply.networks[0].open);
+}
+
+#[test]
+fn scenario_no_session() {
+    let mut rig = Rig::new(Some(32_000), None);
+    let now = rig.now();
+    // No Authorization header, then a token that was never issued.
+    for header in [None, Some(&b"Bearer 00000000000000000000000000000000"[..])] {
+        let req = api::route::Request {
+            authorization: header,
+            ..request("POST", PATH, "{}")
+        };
+        let Ok(Call::WifiScan(gated)) = dispatch(&POLICY, &req) else {
+            panic!("not the scan route")
+        };
+        assert_eq!(
+            admit(&mut rig.auth, gated, header, now).map(|_| ()),
+            Err(ApiError::Unauthorized)
+        );
+    }
+    // With a session the same request is admitted.
+    let header = rig.authorization();
+    let req = api::route::Request {
+        authorization: Some(&header),
+        ..request("POST", PATH, "{}")
+    };
+    let Ok(Call::WifiScan(gated)) = dispatch(&POLICY, &req) else {
+        panic!("not the scan route")
+    };
+    assert!(admit(&mut rig.auth, gated, Some(&header), now).is_ok());
+    // The body is read only after access control: a bad body with a session is 400.
+    let req = api::route::Request {
+        authorization: Some(&header),
+        ..request("POST", PATH, r#"{"x":1}"#)
+    };
+    let Ok(Call::WifiScan(gated)) = dispatch(&POLICY, &req) else {
+        panic!("not the scan route")
+    };
+    assert_eq!(
+        admit(&mut rig.auth, gated, Some(&header), now).map(|_| ()),
+        Err(ApiError::InvalidBody)
+    );
+}
+
+fn record_bytes() -> impl Strategy<Value = (Vec<u8>, i8, bool)> {
+    let ssid = prop_oneof![
+        // Mostly short names from a small alphabet, so that duplicates are common.
+        proptest::collection::vec(
+            prop_oneof![Just(b'a'), Just(b'b'), Just(b'"'), Just(b'\\')],
+            0..4
+        ),
+        proptest::collection::vec(any::<u8>(), 0..40),
+        proptest::collection::vec(prop_oneof![Just(b'"'), Just(b'\\')], 32..=32),
+    ];
+    (ssid, any::<i8>(), any::<bool>())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2000))]
+
+    /// F-I3: for any input of up to 64 records the reply fits its buffer, holds at most 12
+    /// entries, none of them a filtered SSID, one per SSID, and matches the straightforward
+    /// "filter, keep the strongest per SSID, sort, take 12" model.
+    #[test]
+    fn scenario_hostile_scan_results_never_reach_the_reply(
+        raw in proptest::collection::vec(record_bytes(), 0..=64)
+    ) {
+        let records: Vec<ScanRecord<'_>> = raw
+            .iter()
+            .map(|(s, r, o)| ScanRecord { ssid: s, rssi_dbm: *r, open: *o })
+            .collect();
+        let reply = build_reply(&records);
+        let mut buf = [0u8; SCAN_BUF];
+        let len = render::json(200, &reply, &mut buf).expect("fits SCAN_BUF").len;
+        prop_assert!(len <= SCAN_BUF);
+        prop_assert!(reply.networks.len() <= MAX_NETWORKS);
+        let body = std::str::from_utf8(&buf[..len]).expect("UTF-8");
+        prop_assert!(!body.bytes().any(|b| b < 0x20 || b == 0x7f));
+
+        // The model.
+        let mut best: std::collections::BTreeMap<&str, (i8, bool)> = Default::default();
+        for r in &records {
+            let Ok(s) = std::str::from_utf8(r.ssid) else { continue };
+            if s.is_empty() || r.ssid.len() > 32 || s.chars().any(char::is_control) {
+                continue;
+            }
+            let e = best.entry(s).or_insert((r.rssi_dbm, r.open));
+            if r.rssi_dbm > e.0 {
+                *e = (r.rssi_dbm, r.open);
+            }
+        }
+        let mut model: Vec<(&str, i8, bool)> = best.into_iter().map(|(s, (r, o))| (s, r, o)).collect();
+        model.sort_by_key(|(s, r, _)| (std::cmp::Reverse(*r), *s));
+        model.truncate(MAX_NETWORKS);
+        let got: Vec<(&str, i8, bool)> =
+            reply.networks.iter().map(|n| (n.ssid, n.rssi_dbm, n.open)).collect();
+        prop_assert_eq!(got, model);
+    }
+}

@@ -1,0 +1,109 @@
+//! `POST /api/v1/installer/wifi-scan` (`m1-web-ui` A8, design D10): the access check and the
+//! pure reply builder. The radio side (the scan gate, the 5 s bound, the cool-downs) lives in the
+//! `wifi` task; nothing here waits for it or touches it.
+//!
+//! The SSIDs come from the air, so they are hostile input: [`build_reply`] is total over any
+//! bytes and drops what the UI must not render.
+
+use heapless::Vec;
+use serde::Serialize;
+
+use crate::auth::Authorized;
+use crate::error::ApiError;
+use crate::installer_auth::InstallerAuth;
+use crate::route::Gated;
+
+/// The reply lists at most this many networks.
+pub const MAX_NETWORKS: usize = 12;
+/// An SSID is at most 32 bytes (IEEE 802.11); a longer one is not a valid record.
+pub const SSID_MAX_BYTES: usize = 32;
+/// Buffer for the reply. Worst case: 12 entries whose 32-byte SSIDs are all `"` or `\` (64 bytes
+/// escaped) is 1,274 B, so no `\u` escape is ever needed either (control characters are dropped).
+pub const SCAN_BUF: usize = 1600;
+
+/// Proof that a scan request passed access control and its body check: the glue may ask the
+/// `wifi` task for a scan. It does not say the radio is free (503 `busy` is the task's answer).
+#[derive(Debug)]
+#[must_use = "an admitted scan request is answered"]
+pub struct ScanRequest(());
+
+/// Access control for the scan route: PIN state 409, session 401, lockout 429, then the body
+/// (400). Without a session no scan starts.
+pub fn admit(
+    auth: &mut InstallerAuth,
+    call: Gated<'_, (), Authorized>,
+    authorization: Option<&[u8]>,
+    now_ms: u64,
+) -> Result<ScanRequest, ApiError> {
+    let authorized = auth.authorize(authorization, now_ms)?;
+    call.open(&authorized)?;
+    Ok(ScanRequest(()))
+}
+
+/// One record of the radio's scan result, as the driver reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanRecord<'a> {
+    pub ssid: &'a [u8],
+    pub rssi_dbm: i8,
+    pub open: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Network<'a> {
+    pub ssid: &'a str,
+    pub rssi_dbm: i8,
+    pub open: bool,
+}
+
+/// `WifiScanReply` of the contract.
+#[derive(Debug, Serialize)]
+pub struct ScanReply<'a> {
+    pub networks: Vec<Network<'a>, MAX_NETWORKS>,
+}
+
+/// An SSID the reply may show: 1 to 32 bytes of UTF-8 without a control character. An empty SSID
+/// is a hidden network.
+fn visible_ssid(raw: &[u8]) -> Option<&str> {
+    if raw.is_empty() || raw.len() > SSID_MAX_BYTES {
+        return None;
+    }
+    let ssid = core::str::from_utf8(raw).ok()?;
+    (!ssid.chars().any(char::is_control)).then_some(ssid)
+}
+
+/// Strongest first; equal signals by SSID, so the order never depends on the radio's.
+fn rank<'n>(n: &'n Network<'_>) -> (core::cmp::Reverse<i8>, &'n str) {
+    (core::cmp::Reverse(n.rssi_dbm), n.ssid)
+}
+
+/// The visible networks, one per SSID (the strongest), sorted by signal, at most
+/// [`MAX_NETWORKS`]. Total: any number of records of any bytes.
+pub fn build_reply<'a>(records: &[ScanRecord<'a>]) -> ScanReply<'a> {
+    let mut networks: Vec<Network<'a>, MAX_NETWORKS> = Vec::new();
+    for record in records {
+        let Some(ssid) = visible_ssid(record.ssid) else {
+            continue;
+        };
+        let candidate = Network {
+            ssid,
+            rssi_dbm: record.rssi_dbm,
+            open: record.open,
+        };
+        if let Some(known) = networks.iter_mut().find(|n| n.ssid == ssid) {
+            if candidate.rssi_dbm > known.rssi_dbm {
+                *known = candidate;
+            }
+        } else if networks.is_full() {
+            // Replace the weakest when the newcomer ranks above it.
+            let weakest = networks.iter_mut().max_by(|a, b| rank(a).cmp(&rank(b)));
+            if let Some(weakest) = weakest.filter(|w| rank(&candidate) < rank(w)) {
+                *weakest = candidate;
+            }
+        } else {
+            // Cannot fail: not full.
+            let _ = networks.push(candidate);
+        }
+    }
+    networks.sort_unstable_by(|a, b| rank(a).cmp(&rank(b)));
+    ScanReply { networks }
+}

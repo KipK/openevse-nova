@@ -37,8 +37,8 @@ use serde::Serialize;
 use crate::error::ApiError;
 use crate::render::{gate_name, BufferFull, GATE_COUNT, STATE_BUF};
 use crate::state::{
-    cap_name, link_name, mode_name, state_doc, status, FirmwareProgress, Snapshot, StateContext,
-    StateDoc, StatusDoc, TemporaryDoc, SNAPSHOT_MAX_AGE_MS,
+    cap_name, link_name, mode_name, state_doc, status, FirmwareProgress, InfoDoc, Snapshot,
+    StateContext, StateDoc, StatusDoc, TemporaryDoc, SNAPSHOT_MAX_AGE_MS,
 };
 
 /// The glue polls each session at least this often (see the module documentation).
@@ -66,14 +66,19 @@ pub const QUEUE_LEN: usize = 8;
 /// A state follows a change no sooner than this after the previous state (the first state and
 /// a resync are exempt: they answer a connection or an overflow).
 pub const STATE_MIN_INTERVAL_MS: u64 = 1000;
-/// A state is sent at least this often, changed or not.
-pub const STATE_MAX_INTERVAL_MS: u64 = 30_000;
+/// A state is sent at least this often, changed or not (`m1-web-ui` A7: the UI treats a longer
+/// silence as a lost connection).
+pub const STATE_MAX_INTERVAL_MS: u64 = 5_000;
+/// The session renders the information document, and sends it if it changed, no more often
+/// than this (`m1-web-ui` A11). Nothing signals a change: the session finds it by comparing.
+pub const INFO_MIN_INTERVAL_MS: u64 = 5_000;
 /// A client frame with a longer payload closes the connection.
 pub const MAX_CLIENT_FRAME: usize = 125;
 /// Close status of that closure (RFC 6455 "message too big").
 pub const CLOSE_TOO_BIG: u16 = 1009;
 /// Buffer for any frame: the worst-case state document plus the envelope
-/// `{"type":"state","seq":4294967295,"resync":false,"state":}`.
+/// `{"type":"state","seq":4294967295,"resync":false,"state":}`. The `info` frame is far smaller
+/// (a test renders its worst case).
 pub const FRAME_BUF: usize = STATE_BUF + 80;
 
 /// What to do with a frame received from a client.
@@ -161,6 +166,19 @@ pub struct Session {
     last_event_seq: Option<u32>,
     last_state_ms: u64,
     last_shown: Option<Shown>,
+    /// The first `info` of the connection is still to be sent (right after the first state).
+    info_first: bool,
+    /// When the information document was last rendered and compared, and its hash then.
+    last_info_ms: u64,
+    last_info_hash: u64,
+}
+
+/// FNV-1a over the rendered `info` frame. Only equality with the previous frame matters: a
+/// collision would hold one change back until the next one, never send anything wrong.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 impl Session {
@@ -173,6 +191,9 @@ impl Session {
             last_event_seq: None,
             last_state_ms: 0,
             last_shown: None,
+            info_first: true,
+            last_info_ms: 0,
+            last_info_hash: 0,
         }
     }
 
@@ -202,14 +223,18 @@ impl Session {
     /// Renders the next message into `buf` and returns its length, or `None` when there is
     /// nothing to send at `now_ms`. Call again until `None`, after each event and on a timer of
     /// at most [`POLL_PERIOD_MS`] that does not depend on core 1 publishing: a stalled core
-    /// is shown as unknown only by polling its old snapshot. Order: a pending first or resync
-    /// state, then queued events, then a state that changed (at most one per
-    /// [`STATE_MIN_INTERVAL_MS`]) or is [`STATE_MAX_INTERVAL_MS`] old.
+    /// is shown as unknown only by polling its old snapshot. Order (`m1-web-ui` D16): a pending
+    /// first or resync state; the first `info` of the connection; queued events; a state that
+    /// changed (at most one per [`STATE_MIN_INTERVAL_MS`]) or is [`STATE_MAX_INTERVAL_MS`] old;
+    /// an `info` that changed (checked at most once per [`INFO_MIN_INTERVAL_MS`]). A state
+    /// therefore never waits behind an `info`, and an `info` never goes out before the state it
+    /// follows.
     pub fn poll(
         &mut self,
         now_ms: u64,
         snapshot: &Snapshot,
         ctx: &StateContext,
+        info: &InfoDoc<'_>,
         buf: &mut [u8],
     ) -> Result<Option<usize>, BufferFull> {
         if self.state_first {
@@ -217,6 +242,13 @@ impl Session {
             return self
                 .send_state(now_ms, snapshot, ctx, resync, buf)
                 .map(Some);
+        }
+        if self.info_first {
+            let len = self.render_info(info, buf)?;
+            self.info_first = false;
+            self.last_info_ms = now_ms;
+            self.last_info_hash = fnv1a(&buf[..len]);
+            return Ok(Some(len));
         }
         if let Some(event) = self.queue.front() {
             return match render_event(event, now_ms, buf) {
@@ -236,7 +268,21 @@ impl Session {
         if (changed && since >= STATE_MIN_INTERVAL_MS) || since >= STATE_MAX_INTERVAL_MS {
             return self.send_state(now_ms, snapshot, ctx, false, buf).map(Some);
         }
+        if now_ms.saturating_sub(self.last_info_ms) >= INFO_MIN_INTERVAL_MS {
+            // Checked now, changed or not: the next check is one interval away.
+            self.last_info_ms = now_ms;
+            let len = self.render_info(info, buf)?;
+            let hash = fnv1a(&buf[..len]);
+            if hash != self.last_info_hash {
+                self.last_info_hash = hash;
+                return Ok(Some(len));
+            }
+        }
         Ok(None)
+    }
+
+    fn render_info(&self, info: &InfoDoc<'_>, buf: &mut [u8]) -> Result<usize, BufferFull> {
+        serde_json_core::to_slice(&InfoFrame { kind: "info", info }, buf).map_err(|_| BufferFull)
     }
 
     fn send_state(
@@ -361,10 +407,11 @@ impl Client<'_> {
         now_ms: u64,
         snapshot: &Snapshot,
         ctx: &StateContext,
+        info: &InfoDoc<'_>,
         buf: &mut [u8],
     ) -> Result<Option<usize>, BufferFull> {
         match self.hub.slots.borrow_mut()[self.slot].as_mut() {
-            Some((_, Occupant::Client(s))) => s.poll(now_ms, snapshot, ctx, buf),
+            Some((_, Occupant::Client(s))) => s.poll(now_ms, snapshot, ctx, info, buf),
             _ => Ok(None),
         }
     }
@@ -384,6 +431,14 @@ struct StateFrame {
     seq: u32,
     resync: bool,
     state: StateDoc,
+}
+
+/// `WsInfo` of the contract.
+#[derive(Serialize)]
+struct InfoFrame<'a, 'b> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    info: &'b InfoDoc<'a>,
 }
 
 /// `WsEvent` of the contract.

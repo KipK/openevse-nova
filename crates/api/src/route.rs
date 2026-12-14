@@ -174,6 +174,8 @@ pub enum Call<'a> {
     /// The validated access-point password (`config::validate_ap_psk`).
     PutApPassword(Gated<'a, Secret<63>, Authorized>),
     Restart(Gated<'a, (), Authorized>),
+    /// `POST installer/wifi-scan`: answered by `wifi_scan::admit` and the `wifi` task.
+    WifiScan(Gated<'a, (), Authorized>),
     FactoryReset(Gated<'a, FactoryReset, Authorized>),
 }
 
@@ -198,6 +200,7 @@ impl Call<'_> {
             | Self::PutInstallerSystem(_)
             | Self::PutApPassword(_)
             | Self::Restart(_)
+            | Self::WifiScan(_)
             | Self::FactoryReset(_) => Access::Installer,
         }
     }
@@ -221,6 +224,7 @@ enum Route {
     InstallerSystem,
     ApPassword,
     Restart,
+    WifiScan,
     FactoryReset,
     /// Served outside `dispatch` (it streams its body); listed so that a wrong method is 405.
     Firmware,
@@ -245,6 +249,7 @@ impl Route {
             | Self::InstallerSystem
             | Self::ApPassword
             | Self::Restart
+            | Self::WifiScan
             | Self::FactoryReset
             | Self::Firmware => Access::Installer,
         }
@@ -286,6 +291,7 @@ const ROUTES: &[(&[u8], Route, &[Method])] = &[
     (b"/api/v1/installer/system", Route::InstallerSystem, GET_PUT),
     (b"/api/v1/installer/ap-password", Route::ApPassword, PUT),
     (b"/api/v1/installer/restart", Route::Restart, POST),
+    (b"/api/v1/installer/wifi-scan", Route::WifiScan, POST),
     (
         b"/api/v1/installer/factory-reset",
         Route::FactoryReset,
@@ -371,6 +377,7 @@ fn build<'a>(route: Route, method: Method, req: &Request<'a>) -> Result<Call<'a>
         },
         Route::ApPassword => Ok(Call::PutApPassword(gated(req, parse_ap_password))),
         Route::Restart => Ok(Call::Restart(gated(req, parse_empty))),
+        Route::WifiScan => Ok(Call::WifiScan(gated(req, parse_empty))),
         Route::FactoryReset => Ok(Call::FactoryReset(gated(req, parse_factory_reset))),
         // The upload never goes through `dispatch`: `firmware_update::admit` answers it.
         Route::Firmware => Err(ApiError::NotFound),

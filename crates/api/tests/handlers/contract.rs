@@ -11,7 +11,11 @@ use api::error::ApiError;
 use api::render::{
     self, EmptyDoc, InstallerLimitsDoc, InstallerSystemDoc, LoginResult, RestartRequired, ERROR_BUF,
 };
-use api::state::{info_doc, state_doc, FlashErases, Snapshot, StateContext};
+use api::state::{
+    info_doc, state_doc, AccessPointLink, ControllerVersion, FlashErases, NetworkView, Snapshot,
+    StateContext, StationLink,
+};
+use api::wifi_scan::ScanRecord;
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::Rejected;
@@ -84,6 +88,7 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
         ("storage_error", ApiError::StorageError),
         ("pause_not_confirmed", ApiError::PauseNotConfirmed),
         ("too_many_clients", ApiError::TooManyClients),
+        ("scan_failed", ApiError::ScanFailed),
         ("upgrade_required", ApiError::UpgradeRequired),
         ("length_required", ApiError::LengthRequired),
         (
@@ -291,6 +296,21 @@ fn scenario_response_matches_the_contract_for_every_route() {
                 mac,
                 "nova-a1b2c3",
                 FlashErases::default(),
+                Some(ControllerVersion {
+                    firmware: "8.2.1",
+                    rapi: "5.1.0",
+                }),
+                NetworkView {
+                    station: Some(StationLink {
+                        ssid: "home",
+                        ipv4: [192, 168, 1, 42],
+                        rssi_dbm: -61,
+                    }),
+                    access_point: Some(AccessPointLink {
+                        ssid: "nova-a1b2c3",
+                        clients: 1,
+                    }),
+                },
             ),
             b,
         )
@@ -423,6 +443,28 @@ fn scenario_response_matches_the_contract_for_every_route() {
         "Empty",
         "route_restart",
         &accepted,
+    );
+    let scan = exchange(|b| {
+        let reply = api::wifi_scan::build_reply(&[
+            ScanRecord {
+                ssid: b"home",
+                rssi_dbm: -52,
+                open: false,
+            },
+            ScanRecord {
+                ssid: b"cafe-guest",
+                rssi_dbm: -83,
+                open: true,
+            },
+        ]);
+        render::json(200, &reply, b)
+    });
+    done(
+        "POST",
+        "/api/v1/installer/wifi-scan",
+        "WifiScanReply",
+        "route_wifi_scan",
+        &scan,
     );
     let firmware = exchange(|b| {
         api::firmware_update::render_accepted("openevse-nova", "0.2.0+1a2b3c4", false, b)

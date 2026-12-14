@@ -17,4 +17,5 @@ mod reset;
 mod samples;
 mod state;
 mod status;
+mod wifi_scan;
 mod ws;
