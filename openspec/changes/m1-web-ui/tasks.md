@@ -58,7 +58,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - the failure-mode table.
 
   Verify a recorded verdict, with FIX items folded in [review] **Done 2026-12-14: first pass FIX (B1–B5, S1–S9, nits) folded in 66828db; owner S1 in ddd11e0; 4 slots in f5e5875; re-review OK on f5e5875, its should-fixes folded in d36c577**
-- [ ] 0.7 `safety-reviewer` gate on the design and the deltas. The UI sends current, mode, pause/resume, commissioning, restart, factory-reset and firmware commands. Check:
+- [x] 0.7 `safety-reviewer` gate on the design and the deltas. The UI sends current, mode, pause/resume, commissioning, restart, factory-reset and firmware commands. Check:
   - invariants I1–I20 and F-I1–F-I12;
   - the no-fallback-current rule;
   - the no-auto-retry rule;
@@ -66,7 +66,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - that the A1–A4 fields add no RAPI traffic and no control change;
   - that no installer data reaches the open stream (A10, D17, I14), and the dropped queued command (I16).
 
-  Verify a recorded verdict OK, or FIX items resolved [review]
+  Verify a recorded verdict OK, or FIX items resolved [review] **Done 2026-12-14: first pass FIX (11 findings) folded in c7aa35a; re-pass PASS on 6873b55; its low items A (stall fault named in I2) and B (PIN-change row: the user types each login) folded with this tick; C (the ping requirement is binding before the owner confirmed task 3.7) waits for the owner**
 - [ ] 0.8 Record the owner answers to Q1–Q6 in design and in the plan (M1 item 8). Verify that specs and tasks match every answer that differs from the default [review] (Design "Owner answers (2026-12-14)", specs and tasks done in 0.5; the plan line is left.)
 - [ ] 0.9 Probe, zopfli in `build.rs` (scratch branch, not merged): compress the probe 0.1 slice output (or any 50–60 KB minified ES module) with the `zopfli` crate 0.8.4 (`Format::Gzip`, default options) inside `firmware/esp32/build.rs` and with the current `flate2` `Compression::best()`. Record in design F29 and D13: both sizes and the gain in %, the build-script time in the profile `build.sh` uses, with and without `[profile.release.build-override]` (and `dev`) `opt-level = 3` for `zopfli`, that two runs give identical bytes, and that `gzip -t` and a browser accept the output. Verify D13 names the chosen compressor (zopfli if the gain is ≥ 2 % and the time ≤ 10 s per firmware build, else `flate2`) [L1]
 
@@ -216,7 +216,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - `recovery_required` text;
   - Lock (logout);
   - 401 → login with "Session ended";
-  - PIN change: a lost answer says the PIN in force is unknown, offers login with either PIN and warns about the lockout count; fields cleared after sending;
+  - PIN change: a lost answer says the PIN in force is unknown, asks the user to log in with either PIN, typed by the user (no stored PIN, no automatic login), and warns about the lockout count; fields cleared after sending;
   - Lock: the token is dropped even when logout fails, with "the session ends within 10 min at the latest".
 
   Verify `scenario_lockout`, `scenario_recovery_required`, `scenario_token_never_persisted` (installer pages), and the two lost-answer cases above (failure-mode rows "PIN change" and "Lock") [L1]
