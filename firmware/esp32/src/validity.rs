@@ -41,12 +41,13 @@
 //! gate's verdict, makes one read-only scan (the table, the two entries, the running slot, the
 //! flash capacity; retried a second apart, at most five times in all, while it fails) and
 //! publishes it ([`crate::ota::publish`]): the upload route reads only that.
-//! When the running image is already confirmed (`Standing::confirmed`, design D7 "Gates": `Valid`,
-//! `Undefined` with no previous image, no live entry) it also calls
-//! `ConfigManager::image_confirmed` and wakes the `config` task; otherwise the mark does, and
-//! flips the published `confirmed` (a mark that finds the image already confirmed by the same
-//! `Standing::confirmed` also calls it, for a boot whose five scans all failed). Until then the
-//! manager writes only rollback-safe records (`config::formats`).
+//! When the running image is already confirmed (`OtaLayout::image_confirmed`, design D7 "Gates":
+//! `Valid`, `Undefined` with no previous image, no live entry; or a unit nothing can roll back, with
+//! no OTA layout or running from no OTA slot, which takes no upload either: safety review 4.6 S3)
+//! it also calls `ConfigManager::image_confirmed` and wakes the `config` task; otherwise the mark
+//! does, and flips the published `confirmed` (a mark that finds the image needing no mark by the
+//! same rule also calls it, for a boot whose five scans all failed). Until then the manager writes
+//! only rollback-safe records (`config::formats`).
 //!
 //! At most one mark per boot. Each is a normal flash operation of design D7 (spacing, one core-1
 //! turn, core 1 parked inside the critical section), so a user write that arrives meanwhile waits
@@ -80,7 +81,7 @@ use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
 use esp_storage::FlashStorage;
 use log::{info, warn};
 use nvs_map::{
-    ImageState, OTA_ENTRY_LEN, OtaLayoutError, OtaScan, OutsideFlash, OutsideFlashError,
+    ImageState, OTA_ENTRY_LEN, OtaLayout, OtaLayoutError, OtaScan, OutsideFlash, OutsideFlashError,
     PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET, active_entry, confirmed, parse_entry,
 };
 
@@ -227,10 +228,11 @@ impl Marker {
                             if marked {
                                 ota::mark_confirmed();
                             }
-                            // Also when every scan of the OTA state failed: an image that was
-                            // confirmed at boot (`Valid`, `Undefined` with no previous image,
-                            // blank `otadata`) still releases the record formats here, whatever
-                            // the outcome's name (`Settled(Undefined)`, `NoOtaSlot`).
+                            // Also for an image that needed no mark, in case every scan of the
+                            // OTA state failed: one confirmed as the mark read it
+                            // (`Standing::confirmed`) or one nothing can roll back (no OTA
+                            // layout, no OTA slot running: safety review 4.6 S3), whatever the
+                            // outcome's name (`Settled`, `NoOtaSlot`, `Unusable`).
                             if marked || confirmed_at_boot {
                                 image_confirmed();
                             }
@@ -251,8 +253,8 @@ fn image_confirmed() {
 }
 
 /// The scan of the module doc, published on the heap for good. `false` when it could not be
-/// read (the `Marker` tries again); without a publication every upload is refused 409
-/// `ota_unavailable`.
+/// read or published (the `Marker` tries again, within its five scans); without a publication
+/// every upload is refused 409 `ota_unavailable`.
 async fn publish_ota_state(map: &mut Records) -> bool {
     let scanned = match crate::http::try_box_with(map.outside(), scan) {
         Ok(call) => Box::into_pin(call).await,
@@ -270,57 +272,89 @@ async fn publish_ota_state(map: &mut Records) -> bool {
         }
     };
     let confirmed = published.state().confirmed;
-    match crate::http::try_box_with(published, |p| p) {
-        Ok(published) => ota::publish(Box::leak(published)),
-        Err(_) => warn!("ota: no memory to publish the OTA state, updates unavailable"),
-    }
+    let Ok(published) = crate::http::try_box_with(published, |p| p) else {
+        warn!("ota: no memory to publish the OTA state, updates unavailable");
+        return false;
+    };
+    ota::publish(Box::leak(published));
     if confirmed {
         image_confirmed();
     }
     true
 }
 
-/// The read-only scan behind the published OTA state (design D4 of `m1-ota`).
-async fn scan(mut flash: Flash<'_>) -> Result<Published, Outcome> {
+/// What the scan and the mark both read (module doc).
+struct OtaView {
+    layout: OtaLayout,
+    entries: [[u8; ENTRY]; 2],
+    /// Flash offset of the running image (`booted_offset`).
+    booted: u32,
+}
+
+impl OtaView {
+    /// The running image's `ota_N` index; `None` when it runs from no OTA slot.
+    fn running(&self) -> Option<usize> {
+        self.layout.slot_index_at(self.booted)
+    }
+}
+
+/// The partition table one 32-byte entry at a time to its end marker, then the two `otadata`
+/// entries. `Ok(Err(_))`: the table has no usable OTA layout.
+async fn read_ota(flash: &mut Flash<'_>) -> Result<Result<OtaView, OtaLayoutError>, Outcome> {
     let mut raw = [0u8; ENTRY];
     let mut table = OtaScan::new();
     for i in 0..(PARTITION_TABLE_LEN / ENTRY) as u32 {
         let at = PARTITION_TABLE_OFFSET + i * ENTRY as u32;
-        read(&mut flash, at, &mut raw, "table read").await?;
+        read(flash, at, &mut raw, "table read").await?;
         if !table.add(&raw) {
             break;
         }
     }
-    let capacity = u32::try_from(flash.capacity()).unwrap_or(u32::MAX);
     let layout = match table.layout() {
         Ok(layout) => layout,
-        Err(e) => {
-            info!("ota: not an OTA layout ({e:?}): updates unavailable");
-            return Ok(Published::new(None, None, capacity, false, false));
-        }
+        Err(e) => return Ok(Err(e)),
     };
     let mut entries = [[0u8; ENTRY]; 2];
     for (sector, entry) in entries.iter_mut().enumerate() {
-        read(
-            &mut flash,
-            layout.entry_offset(sector),
-            entry,
-            "otadata read",
-        )
-        .await?;
+        read(flash, layout.entry_offset(sector), entry, "otadata read").await?;
     }
-    let running = layout.slot_index_at(booted_offset());
-    let standing = running.map(|r| layout.standing(&entries, r));
-    let confirmed = standing.as_ref().is_some_and(|s| s.confirmed());
-    let failed = standing.as_ref().is_some_and(|s| s.last_update_failed);
-    let published = Published::new(Some(layout), running, capacity, confirmed, failed);
+    Ok(Ok(OtaView {
+        layout,
+        entries,
+        booted: booted_offset(),
+    }))
+}
+
+/// The read-only scan behind the published OTA state (design D4 of `m1-ota`).
+async fn scan(mut flash: Flash<'_>) -> Result<Published, Outcome> {
+    let capacity = u32::try_from(flash.capacity()).unwrap_or(u32::MAX);
+    let view = match read_ota(&mut flash).await? {
+        Ok(view) => view,
+        Err(e) => {
+            info!("ota: not an OTA layout ({e:?}): updates unavailable");
+            // Nothing can roll back a unit with no OTA layout: its image counts as confirmed for
+            // the record formats (design D7 "Gates", safety review 4.6 S3). Not an unusable one.
+            let confirmed = e == OtaLayoutError::NotOta;
+            return Ok(Published::new(None, None, capacity, confirmed, false));
+        }
+    };
+    let running = view.running();
+    let confirmed = view.layout.image_confirmed(&view.entries, running);
+    let failed = running.is_some_and(|r| view.layout.standing(&view.entries, r).last_update_failed);
+    let published = Published::new(
+        Some(view.layout),
+        running.map(|_| view.booted),
+        capacity,
+        confirmed,
+        failed,
+    );
     // Plain numbers, no `Debug` of an `Option` or a tuple: those cost more code than the line is worth.
     let target = published.state().target.map_or(0, |t| t.offset);
     info!(
         "ota: {} OTA slots, running ota_{}, target at {target:#x}, otadata {}, image {}, flash {capacity} B",
-        layout.slot_count(),
+        view.layout.slot_count(),
         running.map_or(-1, |r| r as i32),
-        if entries.iter().flatten().all(|&b| b == 0xFF) {
+        if view.entries.iter().flatten().all(|&b| b == 0xFF) {
             "blank"
         } else {
             "written"
@@ -403,37 +437,28 @@ async fn mark(mut flash: Flash<'_>) -> (Outcome, bool) {
 
 async fn try_mark(flash: &mut Flash<'_>, confirmed_at_boot: &mut bool) -> Result<Outcome, Outcome> {
     let mut raw = [0u8; ENTRY];
-    // The partition table, one entry at a time, to the end marker.
-    let mut scan = OtaScan::new();
-    for i in 0..(PARTITION_TABLE_LEN / ENTRY) as u32 {
-        read(
-            flash,
-            PARTITION_TABLE_OFFSET + i * ENTRY as u32,
-            &mut raw,
-            "table read",
-        )
-        .await?;
-        if !scan.add(&raw) {
-            break;
+    // A unit that cannot roll back needs no mark and counts as confirmed (safety review 4.6 S3).
+    let view = match read_ota(flash).await? {
+        Ok(view) => view,
+        Err(OtaLayoutError::NotOta) => {
+            *confirmed_at_boot = true;
+            return Ok(Outcome::NoOtaSlot);
         }
-    }
-    let layout = match scan.layout() {
-        Ok(layout) => layout,
-        Err(OtaLayoutError::NotOta) => return Ok(Outcome::NoOtaSlot),
         Err(OtaLayoutError::Unusable { .. }) => {
             return Ok(Outcome::Unusable("the otadata partition is unusable"));
         }
     };
-    // The two entries, and the one that selects the running slot (`standing`): the bootloader's
-    // active entry, or one this image invalidated at boot, which the bootloader ignores.
-    let mut entries = [[0u8; ENTRY]; 2];
-    for (sector, entry) in entries.iter_mut().enumerate() {
-        read(flash, layout.entry_offset(sector), entry, "otadata read").await?;
-    }
-    let booted = booted_offset();
-    let Some(running) = layout.slot_index_at(booted) else {
+    let Some(running) = view.running() else {
+        *confirmed_at_boot = true;
         return Ok(Outcome::Unusable("the running image is in no OTA slot"));
     };
+    let OtaView {
+        layout,
+        entries,
+        booted,
+    } = view;
+    // The entry that selects the running slot (`standing`): the bootloader's active entry, or one
+    // this image invalidated at boot, which the bootloader ignores.
     let standing = layout.standing(&entries, running);
     *confirmed_at_boot = standing.confirmed();
     if let Some(write) = standing.validate() {
@@ -559,16 +584,13 @@ pub fn self_mark_at_boot(flash: &mut FlashStorage<'static>, table: &[u8]) {
         // `New` left by a bootloader without rollback: one erase and one write (the mark is then in
         // place). A cut leaves the old entry or one the bootloader ignores (nvs_map::otadata).
         let at = rewrite.at;
-        let mut new = Entry(rewrite.bytes);
+        let new = Entry(rewrite.bytes);
         let mut back = Entry([0; ENTRY]);
-        let mut written =
-            flash.erase(at, at + SECTOR).is_ok() && flash.write_nor(at, &new.0).is_ok();
-        if !written {
-            // The sector is blank until this succeeds: do not leave it.
-            written = flash.write_nor(at, &new.0).is_ok();
-        }
+        // A write that fails after the erase is tried once more (the sector is blank until one
+        // succeeds); after a failed erase the sector's content is unknown, so no write at all.
+        let written = flash.erase(at, at + SECTOR).is_ok()
+            && (flash.write_nor(at, &new.0).is_ok() || flash.write_nor(at, &new.0).is_ok());
         let done = written && flash.read_nor(at, &mut back.0).is_ok() && back.0 == new.0;
-        new.0.fill(0);
         report_invalidation(done, "by rewriting the entry");
     }
 }

@@ -127,54 +127,48 @@ fn note_refused(upload: u32, text: &str, e: &ApiError) {
 
 /// What the `Marker` found at its first sample. On the heap for the life of the firmware.
 pub struct Published {
-    /// The slot an update writes, when the table has exactly two OTA slots and one runs.
-    target: Option<Slot>,
     flash_capacity: u32,
     confirmed: AtomicBool,
     /// `Standing::last_update_failed`: the state warning `last_update_failed`.
     last_update_failed: bool,
-    /// The layout, the running slot (index and offset) and the target slot's index, for the
-    /// `config` task's plan and switch; `None` on a unit that is not an OTA unit.
+    /// The layout and the running slot's flash offset, for the `config` task's plan and switch;
+    /// `None` on a unit that is not an OTA unit, or (`running`) that runs from no OTA slot.
     layout: Option<OtaLayout>,
-    running: Option<(usize, u32)>,
-    target_index: Option<usize>,
+    running: Option<u32>,
 }
 
 impl Published {
+    /// `running`: the flash offset of the running image, when it is one of `layout`'s slots.
     pub fn new(
         layout: Option<OtaLayout>,
-        running: Option<usize>,
+        running: Option<u32>,
         flash_capacity: u32,
         confirmed: bool,
         last_update_failed: bool,
     ) -> Self {
-        let running = layout
-            .zip(running)
-            .and_then(|(l, i)| l.slot(i).map(|(at, _)| (i, at)));
-        // Exactly two OTA slots, both present, one of them running: the other is the target.
-        let target_index = layout
-            .filter(|l| l.slot_count() == 2 && l.slot(0).is_some() && l.slot(1).is_some())
-            .zip(running)
-            .map(|(_, (i, _))| 1 - i.min(1));
-        let target = layout
-            .zip(target_index)
-            .and_then(|(l, i)| l.slot(i))
-            .map(|(offset, size)| Slot { offset, size });
         Published {
-            target,
             flash_capacity,
             confirmed: AtomicBool::new(confirmed),
             last_update_failed,
             layout,
             running,
-            target_index,
         }
+    }
+
+    /// The slot an update writes, with its index: exactly two OTA slots, one of them running, the
+    /// other one.
+    fn target(&self) -> Option<(usize, Slot)> {
+        let layout = self.layout.filter(|l| l.slot_count() == 2)?;
+        let running = layout.slot_index_at(self.running?)?;
+        let index = 1 - running.min(1);
+        let (offset, size) = layout.slot(index)?;
+        Some((index, Slot { offset, size }))
     }
 
     /// The admission's view (`api::firmware_update::admit`).
     pub fn state(&self) -> OtaState {
         OtaState {
-            target: self.target,
+            target: self.target().map(|(_, slot)| slot),
             flash_capacity: self.flash_capacity,
             confirmed: self.confirmed.load(Ordering::Acquire),
         }
@@ -901,8 +895,8 @@ fn call_class(action: &OtaAction) -> &'static str {
 /// A new update's plan, from the published layout.
 fn start(upload: u32, total_bytes: u32) -> Result<Box<Update>, ApiError> {
     let p = published().ok_or(ApiError::OtaUnavailable)?;
-    let (Some(layout), Some((_, running_at)), Some(target_index)) =
-        (p.layout, p.running, p.target_index)
+    let (Some(layout), Some(running_at), Some((target_index, _))) =
+        (p.layout, p.running, p.target())
     else {
         return Err(ApiError::OtaUnavailable);
     };
