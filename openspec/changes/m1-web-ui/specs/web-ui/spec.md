@@ -66,25 +66,40 @@ After a loss the UI SHALL try to reopen the stream at once, then with a backoff 
 - **THEN** the page reloads itself
 
 ### Requirement: A hidden page releases its stream
-The UI SHALL close its event stream after the page has been hidden for 60 s and SHALL reopen it when the page becomes visible.
+The UI SHALL close its event stream after the page has been hidden for 60 s, and at once when the page is frozen or hidden for the back-forward cache (`freeze`, `pagehide`), and SHALL reopen it when the page becomes visible or is resumed.
 
 #### Scenario: Forgotten tab
 - **WHEN** a tab with the UI stays in the background for 60 s
 - **THEN** its stream is closed and the unit has one more free stream slot
 
 ### Requirement: A refused stream is explained
-When the stream upgrade is refused with 503 `too_many_clients`, the UI SHALL show the last read state greyed, a message saying that too many pages or devices are connected, and SHALL retry on its backoff without polling the state.
+A stream that fails before opening SHALL be shown as refused by a reachable Nova when an HTTP response from Nova arrived less than 5 s before the attempt, else as no connection. A refused stream SHALL show the last state greyed, commands disabled, and a message that Nova answers but refused the live connection (too many pages or devices, or Nova busy) until the stream opens or an HTTP request fails, with retries on the backoff and no polling.
 
 #### Scenario: Fourth viewer
-- **WHEN** three stream clients are connected and a fourth page opens
-- **THEN** that page shows its loaded state greyed with the too-many-clients message
+- **WHEN** three stream clients are connected, a fourth page loads its state, and its upgrade fails with only an error and a close code 1006
+- **THEN** that page shows its loaded state greyed, commands disabled, and the refused-connection message, not "no connection"
+
+#### Scenario: Unit down at reconnect
+- **WHEN** the stream closes, no HTTP response has arrived for more than 5 s, and the next upgrade fails
+- **THEN** the page shows "no connection to the charger"
+
+### Requirement: A stream reopened right after the page closed it is retried once
+One upgrade failure within 3 s after the page closed its own stream (before a firmware upload, or before reloading for a new build) SHALL be retried at once without any message.
+
+#### Scenario: Reopen after an upload refusal
+- **WHEN** the page closed its stream for an upload, the upload was refused, and the first upgrade to reopen the stream fails 1 s later
+- **THEN** the page retries the upgrade at once and shows no refused or lost message for that failure
 
 ### Requirement: A lost controller link is a major fault
-While the state reports the link `down` or `unsupported`, the UI SHALL show a fault naming the charging controller, SHALL NOT show any current figure from the limits (no fallback current), SHALL show the last measurements greyed with their age or "—" when never observed, and SHALL disable every command. This message SHALL read differently from the browser connection loss.
+While the state reports the link `down` or `unsupported`, the UI SHALL show a fault naming the charging controller, SHALL NOT show any current figure from the limits anywhere (no fallback current: no allowed maximum, no cap value in the details, no allowed-maximum mark on the limit track), SHALL show the last measurements greyed with their age or "—" when never observed, and SHALL disable every command. This message SHALL read differently from the browser connection loss.
 
 #### Scenario: RAPI link cut during a charge
 - **WHEN** a fresh state reports `link: down` with `binding: comms_loss`
 - **THEN** the UI shows the controller fault, no ampere value for the allowed maximum, greyed measurements with their age, and disabled commands
+
+#### Scenario: Details during a link loss
+- **WHEN** the details are opened while the state reports `link: down` and `limits.caps.comms_loss: 6000`
+- **THEN** the caps are listed by name without any value, the allowed maximum reads "—", and no ampere value from the limits appears on the screen
 
 #### Scenario: Both faults are distinguishable
 - **WHEN** the screen with the controller fault and the screen with the browser connection lost are compared
@@ -183,7 +198,7 @@ Every duration SHALL be shown as `m:ss` below one hour and `h:mm:ss` from one ho
 - **THEN** the charging time reads `1:42:00`
 
 ### Requirement: The Charge screen never scrolls
-The Charge screen SHALL fit without vertical scrolling on viewports from 360×640 to 430×932 and from 1280×720 upwards, in French and English, in every status, with every warning active at once.
+The Charge screen SHALL fit without vertical scrolling on portrait viewports from 360×640 to 430×932 and from 1280×720 upwards, in French and English, in every status, with every warning active at once.
 
 #### Scenario: Smallest phone, French, all warnings
 - **WHEN** the Charge screen is shown at 360×640 in French with a fault and every warning
@@ -223,15 +238,18 @@ Installer pages SHALL require a PIN login, show a countdown while locked out, sh
 - **THEN** the UI explains that a USB erase is the only recovery and offers no PIN form
 
 ### Requirement: First run sets up the unit over the access point
-On an unclaimed unit the UI SHALL run setup in this order: create the PIN and log in, optionally change the access-point password, set the installer maximum, choose the Wi-Fi network, then a confirmation that shows the new address before an explicit restart. Each step SHALL resume from the state after a reload.
+On an unclaimed unit the UI SHALL run setup in this order: create the PIN and log in, optionally change the access-point password, set the installer maximum, choose the Wi-Fi network, then a confirmation that shows the new address before an explicit restart.
 
 #### Scenario: Fresh unit
 - **WHEN** a phone opens the UI of an unclaimed unit over its access point
 - **THEN** the setup starts at PIN creation, and after Wi-Fi the confirmation shows `http://<hostname>.local` before any restart is sent
 
+### Requirement: Setup resumes on a claimed unit that is not set up
+On a claimed unit that is not commissioned, or has no stored Wi-Fi network as read with the installer session from `installer/system`, the UI SHALL offer to continue setup after an installer login: at the installer maximum step when not commissioned, else at the Wi-Fi step.
+
 #### Scenario: Reload mid-setup
-- **WHEN** the page reloads after the installer maximum was set
-- **THEN** setup resumes at the Wi-Fi step after login
+- **WHEN** the page reloads after the installer maximum was set and before any Wi-Fi network was stored
+- **THEN** after login, `installer/system` shows no SSID and setup resumes at the Wi-Fi step
 
 ### Requirement: A refused first claim is treated as a possible takeover
 When creating the first PIN answers 409 `pin_already_set`, or 401 while the state reports `pin_status: claimed` on a unit the user is setting up, the UI SHALL warn that someone else may have claimed the unit and SHALL give the USB erase instructions.
@@ -263,7 +281,7 @@ The Wi-Fi section SHALL show the current network status, list scanned networks b
 - **THEN** it is shown as literal text and no script runs
 
 ### Requirement: Firmware update closes the stream and shows its own progress
-The firmware update page SHALL read the image descriptor in the browser, require the PIN again, show a confirmation with the controller and installer maximums for a non-Nova image, close the UI's event stream before uploading, show the upload progress, then show the restart and the version found after reconnecting.
+The firmware update page SHALL read the image descriptor in the browser, require the PIN again, show a confirmation with the controller and installer maximums for a non-Nova image, close the UI's event stream and wait for its close before uploading, retry the upload once after a `too_many_clients` refusal, show the upload progress, then show the restart and the version found after reconnecting.
 
 #### Scenario: Update through the access point
 - **WHEN** an installer uploads an image through the access point
@@ -288,15 +306,15 @@ Warnings SHALL appear as discrete badges that open their detail and SHALL NOT en
 - **THEN** a badge opens a detail with the access-point password action
 
 ### Requirement: Every text comes from a locale file
-Every user-visible text, including accessible names and placeholders, SHALL come from the French or English locale file. A missing key SHALL fall back to English, then to the key. A language pack SHALL be accepted only if it is a JSON object of strings of at most 64 KB with the bundled key-schema version, and SHALL be rendered as text.
+Every user-visible text, including accessible names and placeholders, SHALL come from the French or English locale file. A missing key SHALL fall back to English, then to the key.
 
 #### Scenario: Literal text in a component
 - **WHEN** a component contains a literal user-visible text
 - **THEN** the UI lint fails
 
-#### Scenario: Pack with a wrong schema
-- **WHEN** a language pack declares another key-schema version
-- **THEN** it is refused and the bundled language stays in use
+#### Scenario: Missing French key
+- **WHEN** a key exists in the English file only and the UI runs in French
+- **THEN** the English text is shown
 
 ### Requirement: Light and dark themes meet WCAG AA
 The UI SHALL offer automatic, light and dark themes. Every text-on-colour pair SHALL have a token per theme, with a contrast of at least 4.5:1 for text and 3:1 for large text and interface graphics in both themes.

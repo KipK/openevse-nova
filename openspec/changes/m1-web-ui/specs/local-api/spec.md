@@ -1,5 +1,18 @@
 # Spec Delta
 
+## MODIFIED Requirements
+
+### Requirement: Bounded clients
+Nova SHALL serve at most 3 WebSocket clients and SHALL refuse a further upgrade with 503 "too_many_clients". Client text frames SHALL be ignored, except the console subscription messages `{"console":{…}}` and `{"console":null}` defined by the debug console, which change only what that connection is sent; a client frame over 125 bytes SHALL close that connection.
+
+#### Scenario: Fourth client
+- **WHEN** 3 clients are connected and a fourth requests an upgrade
+- **THEN** it receives 503 and the three others are unaffected
+
+#### Scenario: Other text frames
+- **WHEN** a client sends a text frame that is not a console subscription message
+- **THEN** it is ignored and the connection stays open
+
 ## ADDED Requirements
 
 ### Requirement: State reports the session charging time
@@ -72,10 +85,10 @@ Nova SHALL send each WebSocket client a state at least every 5000 ms, changed or
 - **THEN** the answer is 401 and no scan starts
 
 ### Requirement: A busy or failed scan is refused without waiting
-A scan request SHALL be refused at once with 503 `busy` while another scan or a station connection attempt runs, and for 10 s after a scan that timed out. It SHALL answer 503 `scan_failed` when the radio reports an error, gives no result within 5000 ms, or gives a result less than 100 ms after the scan started.
+A scan request SHALL never wait for the radio owner: it SHALL be refused at once with 503 `busy` while another scan, a station connection attempt or a retry after a refused radio configuration runs, and for 10 s after a scan that timed out, and SHALL be answered within 6000 ms in every case. It SHALL answer 503 `scan_failed` when the radio reports an error, gives no result within 5000 ms, or gives a result less than 100 ms after the scan started.
 
 #### Scenario: Scan during a connection attempt
-- **WHEN** a scan is requested while the station is trying to connect
+- **WHEN** a scan is requested while the station is trying to connect, including an attempt that lasts its full 20 s
 - **THEN** the answer is 503 `busy` without waiting for the attempt
 
 #### Scenario: Two scans

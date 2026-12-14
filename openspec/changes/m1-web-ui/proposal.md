@@ -34,7 +34,7 @@ None in `openspec/specs/`. ADDED-only deltas on in-flight capabilities: `local-a
 ## Out of scope
 
 - M2+ features behind the placeholders.
-- Run-time language packs (the loader allows them).
+- Run-time language packs and their validation (design D11).
 - A UI copy in the FS partition.
 - Hashed asset names.
 - A captive portal.

@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: UI responses forbid foreign and inline scripts
-Every UI response SHALL carry `Content-Security-Policy: script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`. The policy SHALL NOT contain `default-src`, `connect-src` or `style-src`, so the event stream works with `ws:` and `wss:` and the styles the UI injects at run time apply.
+The `Content-Security-Policy` of every UI response SHALL include `script-src 'self'`, `object-src 'none'` and `base-uri 'none'` in addition to the `frame-ancestors 'none'` the embedded UI already carries; the value sent is `script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`. The policy SHALL NOT contain `default-src`, `connect-src` or `style-src`, so the event stream works with `ws:` and `wss:` and the styles the UI injects at run time apply.
 
 #### Scenario: UI shell policy
 - **WHEN** a browser requests `/` under an allowed host name
