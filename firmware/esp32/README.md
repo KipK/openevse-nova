@@ -67,6 +67,38 @@ boots loop (m1-ota design D5/D7 residual, scenario 13). Their images are named `
 `/debug/ota-flip` (`src/hooks.rs`) cut an update between two flash calls, hold its switch between the `otadata` erase and write, and
 flip a byte before a read-back (m1-ota task 3.5).
 
+## Over-the-air update (change m1-ota)
+
+`POST /api/v1/installer/firmware` takes the raw app image (`dist/nova-<kind>-<chip>.bin`, not the `.merged.bin`) with an
+installer session and the step-up PIN (design D2). The token comes from `POST /api/v1/auth/login`; the PIN header is the
+base64 of the PIN bytes. A Nova image is accepted; an image that is not Nova's (for example upstream's) is refused
+unless the query says `?confirm=foreign-image`. The answer is `202 {"project","version","foreign"}` after the switch, then
+the unit restarts by itself:
+
+```sh
+T=$(curl -s -H 'Content-Type: application/json' -d "{\"pin\":\"$PIN\"}" http://<unit>/api/v1/auth/login | jq -r .token)
+curl -H "Authorization: Bearer $T" -H "Nova-Installer-Pin: $(printf %s "$PIN" | base64)" \
+     -H "Content-Type: application/octet-stream" --data-binary @firmware/esp32/dist/nova-release-esp32.bin \
+     "http://<unit>/api/v1/installer/firmware"
+```
+
+A new image confirms itself 30 s after it starts (the self-mark, design D7). Until then its `otadata` entry says "not
+confirmed": an image that panics, resets or loses power in those 30 s is replaced by the previous image at the next
+restart, and the old image reports `last_update_failed`.
+
+Two test images that differ (for the L2 OTA tests; the suffix changes the app descriptor version, `build` in `/api/v1/info`):
+
+```sh
+firmware/esp32/build.sh test esp32s3 --version-suffix a    # A: merged image for esp-emu, runs first
+firmware/esp32/build.sh test esp32s3 --version-suffix b    # B: the image uploaded over A
+```
+
+Rollback test images, `test` kind only (`build.rs` and `check-guard.sh` refuse them in release and emu images):
+`--fail-boot <s>` panics `<s>` seconds after start (`--fail-boot 10 --version-suffix f`); with `--fail-boot-early` the
+panic comes before the self-mark's first write, so the entry stays bootable and the unit loops (`--fail-boot 0.5
+--fail-boot-early --version-suffix e`). Never put one on a board you cannot reflash over USB. How to run the L2 tests:
+`tests/l2/README.md` ("OTA tests").
+
 Flashing a real board (L3, owner only): on `openevse_wifi_v1` the USB-serial bridge shares GPIO1/3 with the controller's
 RAPI line, so power the controller off or disconnect it while `espflash flash --monitor` runs.
 
@@ -81,8 +113,8 @@ the top of `main` (so `start_second_core` and the boot-time format never see a r
 accepts chip v1.0, and the linker keeps the core-0 stack at 32 KB or more. Board: `openevse_wifi_v1`, 4 MB,
 ESP32 v1.0, running another firmware (upstream or the `fw-std` spike) under its own bootloader.
 
-1. Build and check the image (the `test` kind starts the radio without credentials: there is no network and no
-   OTA back, the way back is USB):
+1. Build and check the image (the `test` kind starts the radio without credentials: there is no network, so no
+   OTA from this image; the way back is the self-mark rollback of the update that installed it, or USB):
    ```sh
    source ~/.cargo/env && . ~/export-esp.sh
    firmware/esp32/build.sh test esp32        # fails above 1,074,560 B; prints the size
@@ -108,8 +140,11 @@ ESP32 v1.0, running another firmware (upstream or the `fw-std` spike) under its 
 6. Not covered yet: a run-time write through `ParkedFlash` with core 1 running ("one write stored and read back")
    needs the `config` task (task 2.4); the only flash write at boot is the format of step 4. The D7 reasoning that
    `OtherCoreRunning` is never reached is in `src/flash.rs` and design D7.
-7. Way back: flash the previous image over USB (the board's USB-serial shares GPIO1/3 with the controller, so power the
-   controller off while `espflash` runs).
+7. Way back: with the self-mark (m1-ota), an image that never marks itself is replaced by the previous image at its next
+   restart (a panic, a reset or a power cut after its first write of `otadata`), so a bad
+   bench image installed by OTA needs no cable. USB is still needed if the image panics before the self-mark, or on a board
+   whose previous image is not usable: flash the previous image over USB (the board's USB-serial shares GPIO1/3 with the
+   controller, so power the controller off while `espflash` runs).
 
 ## Console and panics
 

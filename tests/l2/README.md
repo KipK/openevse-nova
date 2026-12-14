@@ -130,6 +130,20 @@ against a `build.sh --nvs` image (design `m1-firmware-integration`, Open Questio
 `_FAIL_10`, `_FAIL_0_5`, `_FAIL_EARLY` and `NOVA_L2_FOREIGN` (defaults under `dist/`). Run one file at a time (they time the guest). Logs in
 `artifacts/ota*/`.
 
+Run (from `tests/l2`, with the relay's venv for `pytest`, `esp-emu` and `curl` on `PATH`; build the images first, see
+`firmware/esp32/README.md` "Over-the-air update"): `NOVA_L2_HTTP=1 pytest test_ota.py` (route, update; the slow-client
+test alone takes about 2 min), then the same for `test_ota_timing.py`, `test_ota_refusals.py` and `test_ota_hooks.py`;
+scenario 13 (`test_ota_rollback.py`) also needs the chain:
+`NOVA_L2_HTTP=1 NOVA_L2_CONTROL=1 NOVA_L2_AUGMENT=1 pytest test_ota_rollback.py`. Without the images, the tests skip
+(`NOVA_L2_STRICT=1` fails instead). Scenario 13 is emulation addendum §4 "OTA plus rollback": `test_ota.py` covers the
+Nova-to-Nova update and the client going away, `test_ota_rollback.py` the crash, the power cut and the early-reset
+shapes of the new image, `test_image_validity.py` the self-mark itself (below).
+
+The documented `curl` (design D2, `AGENTS.md`) was run as written against an esp-emu esp32s3 `test` image A on 2026-12-14
+(station address 10.0.2.2 through `hostfwd`; curl's `connect-to` option points that name at the forwarded port, because the
+unit refuses any other `Host`): login, then the upload of image B gave `202 {"project":"nova-esp32","version":"...b","foreign":false}`
+and `/api/v1/info` `build` ended in `.b` after the restart.
+
 ## CI
 
 Layout since `m1-firmware-integration` 8.6 (L2 evidence only, never hardware). Every job runs `tests/l2/ci-run.sh`, so
