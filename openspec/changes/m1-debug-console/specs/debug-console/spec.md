@@ -216,6 +216,13 @@ A console `$FE` SHALL be refused with reason `too_soon` and the remaining second
 - **WHEN** a vehicle is charging and an installer sends `$FD`
 - **THEN** the answer is 409 `command_refused` with reason `charging` and no `$FD` is written
 
+### Requirement: Console resume under a pause is read back
+After a console `$FE` ends while Nova's target is a pause, Off or a closed gate, Nova SHALL read the controller state as its next frame, without waiting for the controller to report it. Under such a target, a console `$SC` SHALL be written only after a state reading received since the last console `$FE` shows the controller not active; until then it waits, and it ends expired at its send deadline.
+
+#### Scenario: Raise after a console resume under a pause
+- **WHEN** the charge is paused with 16 A last applied, an installer sends `$FE` and, 1 s after it was answered, `$SC 24 V`, and the controller reports no state change by itself
+- **THEN** Nova reads the controller state right after the `$FE` and pauses it again, no `$SC` from the console is written before a reading since the `$FE` shows the controller not active, and the relay never closes at more than 16 A
+
 ### Requirement: Controller restart only without a charge
 A console `$FR` SHALL be refused with reason `charging` when the latest controller state reading, refreshed first if it is older than the status poll period plus the reply timeout, shows state C or D or a closed relay. An accepted `$FR` SHALL be followed by Nova's controller-reboot handling: the target in force re-sent, a resync, and the boot lock released last. Its outcome SHALL be `ok` when the controller's boot line arrives within 10 s, `unconfirmed` otherwise.
 
