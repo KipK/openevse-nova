@@ -327,10 +327,8 @@ def test_scenario_twelve_scans_during_a_charge(charging_unit):
 def single_core_unit(workdir):
     """The same chain unit on the single-core layout of chips older than v3.0 (`force-single-core`, design D16): the
     scan runs on the core that also runs the control thread."""
+    # `chain_unit` skips on the esp32 emu image before it looks for this esp32s3-only image.
     image = Path(os.environ.get("NOVA_L2_SINGLE_IMAGE", ""))
-    if not image.is_file():
-        message = f"single-core image not found: {image}"
-        pytest.fail(message) if os.environ.get("NOVA_L2_STRICT") == "1" else pytest.skip(message)
     with chain_unit(image, workdir / "chain-single", emu_timeout="900s") as unit:
         wait_until(lambda: _state(unit["port"])["status"]["kind"] == "charging", timeout_s=CHARGE_WAIT_S,
                    what="the charge to start", step_s=2)
