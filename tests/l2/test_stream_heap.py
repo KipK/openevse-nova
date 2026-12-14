@@ -37,6 +37,7 @@ pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="N
 ROUTE = "/api/v1/installer/firmware"
 JSON = {"Content-Type": "application/json"}
 SETTLE_S = 6
+MIN_FREE_FLOOR = 32768  # the free heap's low-water mark must stay above this on every row (D19, `CACHE_HOT_RESERVE`)
 UPLOAD_BYTES = 100_000
 OTA_0 = 0x10000  # the first app slot of partitions/min_spiffs.csv in a merged image
 PANIC = re.compile(r"panicked at|PANIC|Guru Meditation|abort\(\)")
@@ -58,22 +59,37 @@ def _stats(port: int, host: str) -> dict:
     return doc
 
 
-def _heap(port: int, host: str) -> dict:
+def _heap(port: int, host: str, streams: int, running: socket.socket | None = None) -> dict:
     """Free heap and low-water, read `SETTLE_S` after the last change (connections that just closed hold their request
-    buffer for a while, test_events.py `test_scenario_fifth_client`)."""
+    buffer for a while, test_events.py `test_scenario_fifth_client`). The row is refused when the unit counts another
+    number of streams than `streams` (the figure would belong to another row), when `min_free` is under
+    `MIN_FREE_FLOOR`, or, given the socket of a running upload, when the unit has answered it by the time the figures
+    were read (the upload ended: they would be the idle figures, not the upload's). The stats read is bounded by
+    `http_request_retry`."""
     time.sleep(SETTLE_S)
     doc = _stats(port, host)
-    return {"free": doc["heap"]["free"], "min_free": doc["heap"]["min_free"], "streams": doc["ws"]["clients"]}
+    row = {"free": doc["heap"]["free"], "min_free": doc["heap"]["min_free"], "streams": doc["ws"]["clients"]}
+    assert row["streams"] == streams, f"{streams} streams expected, the unit counts {row['streams']}: {row}"
+    assert row["min_free"] >= MIN_FREE_FLOOR, f"min_free under {MIN_FREE_FLOOR} B: {row}"
+    if running is not None:
+        late = _answer(running, 0.3)
+        assert late is None, f"the upload ended before its figures were read: {late[:120]!r}"
+    return row
 
 
 def _connect(port: int, host: str) -> WsClient:
+    """A stream, retried for 10 s while the unit's connection tasks are busy: a connection that was opened and then
+    closed or refused is closed here, so a retry never leaves a slot held by a client that no one reads."""
     deadline = time.monotonic() + 10
     while True:
+        client = None
         try:
             client = WsClient.connect(port, host=host)
             assert client.recv_json(timeout=10)["type"] == "state"
             return client
-        except (ConnectionError, Closed):
+        except (ConnectionError, Closed, HandshakeRefused):
+            if client is not None:
+                client.close()
             assert time.monotonic() < deadline, "no WebSocket connection"
             time.sleep(0.5)
 
@@ -122,12 +138,25 @@ def _app_image(merged: Path) -> bytes:
 
 
 def _answer(sock: socket.socket, timeout_s: float) -> bytes | None:
-    """What the unit answered, or None when it is still waiting for more of the body."""
-    sock.settimeout(timeout_s)
-    try:
-        return sock.recv(4096) or b""
-    except socket.timeout:
-        return None
+    """What the unit answered, whole (the headers, then `Content-Length` bytes of body; the end of the connection also
+    ends it), or None when it has said nothing yet (it is still waiting for more of the body). An answer that stops
+    within `timeout_s` is returned as far as it came, and the caller's parse fails on it."""
+    deadline = time.monotonic() + timeout_s
+    raw = b""
+    while True:
+        head, sep, body = raw.partition(b"\r\n\r\n")
+        if sep:
+            match = re.search(rb"(?i)^content-length:\s*(\d+)", head, re.M)
+            if len(body) >= (int(match.group(1)) if match else 0):
+                return raw
+        sock.settimeout(max(deadline - time.monotonic(), 0.01))
+        try:
+            chunk = sock.recv(4096)
+        except socket.timeout:
+            return raw or None
+        if not chunk:
+            return raw
+        raw += chunk
 
 
 def _refused_503(raw: bytes) -> dict:
@@ -144,12 +173,12 @@ def _record(workdir: Path, layout: str, unit: Emu, rows: dict) -> None:
 def _ladder(unit: Emu, host: str, token: str, own_image: bytes, max_streams: int, rows: dict) -> None:
     port = unit.port
     time.sleep(SETTLE_S)
-    rows["idle"] = _heap(port, host)
+    rows["idle"] = _heap(port, host, 0)
     streams: list[WsClient] = []
     try:
         for n in range(1, max_streams + 1):
             streams.append(_connect(port, host))
-            rows[f"{n}_stream" + ("s" if n > 1 else "")] = _heap(port, host)
+            rows[f"{n}_stream" + ("s" if n > 1 else "")] = _heap(port, host, n)
         # One more stream than the unit admits is refused 503, and the others keep answering.
         refused = _refused_upgrade(port, host)
         assert (refused.status, refused.body["error"]["code"]) == (503, "too_many_clients")
@@ -165,7 +194,8 @@ def _ladder(unit: Emu, host: str, token: str, own_image: bytes, max_streams: int
         assert raw, "no answer to an upload with every long-lived slot taken"
         error = _refused_503(raw)
         assert error["code"] == "too_many_clients", error
-        rows[f"{max_streams}_streams_and_an_upload_refused"] = {**_heap(port, host), "answer": "503 too_many_clients"}
+        refused_row = _heap(port, host, max_streams)
+        rows[f"{max_streams}_streams_and_an_upload_refused"] = {**refused_row, "answer": "503 too_many_clients"}
         # One slot freed: the upload runs (it takes the slot the stream gave up).
         streams.pop().close()
         time.sleep(1)
@@ -173,11 +203,9 @@ def _ladder(unit: Emu, host: str, token: str, own_image: bytes, max_streams: int
         first = _answer(sock, 3)
         assert first is None, f"the upload was answered before its body: {first[:120] if first else first!r}"
         _send_body(sock, own_image)
-        first = _answer(sock, 3)
-        assert first is None, f"the upload was answered while it was running: {first[:120] if first else first!r}"
-        running = _heap(port, host)
-        running["streams"] = max_streams - 1
-        rows[f"{max_streams - 1}_streams_and_an_upload_running"] = running
+        # The 10 s stall ends the upload; the figures are read `SETTLE_S` after the body and the socket is checked
+        # unanswered right after the read, so a row read after the end is refused, not recorded.
+        rows[f"{max_streams - 1}_streams_and_an_upload_running"] = _heap(port, host, max_streams - 1, running=sock)
         for stream in streams:
             stream.ping()
         answer = _answer(sock, 30)  # the 10 s stall ends it: 400 `invalid_body`
@@ -201,7 +229,7 @@ def test_scenario_four_long_lived_slots_on_the_station(image, chip, workdir):
                    timeout_s=30, what="the first state snapshot")
         rows: dict = {}
         _ladder(emu, STATION, _login(emu.port, STATION), own_image, 4, rows)
-        rows["after"] = _heap(emu.port, STATION)
+        rows["after"] = _heap(emu.port, STATION, 0)
         _record(workdir, "station", emu, rows)
     finally:
         time.sleep(2)
@@ -219,7 +247,7 @@ def test_scenario_one_long_lived_slot_on_the_access_point(image, chip, workdir):
                    timeout_s=30, what="the first state snapshot")
         rows: dict = {}
         _ladder(emu, AP_ADDRESS, _login(emu.port, AP_ADDRESS), own_image, 1, rows)
-        rows["after"] = _heap(emu.port, AP_ADDRESS)
+        rows["after"] = _heap(emu.port, AP_ADDRESS, 0)
         _record(workdir, "access-point", emu, rows)
     finally:
         time.sleep(2)

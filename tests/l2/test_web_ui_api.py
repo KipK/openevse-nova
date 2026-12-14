@@ -13,7 +13,7 @@ Here:
 - the new state and info fields on the real unit;
 - the `info` message is the second message of every connection, and equals `GET /api/v1/info`;
 - `installer.limits_rev` rises after an installer PUT and stays put after a refused one (design D17);
-- `scenario_idle_charger` on the real stream (a state at least every 5 s per client);
+- `scenario_idle_charger` on the real stream (a state at least every 5 s per client, measured on the guest's clock);
 - the heap low-water with 4 WebSocket clients and 3 concurrent state GETs (`/debug/stats`), written to
   `artifacts/web-ui-api/heap.json` for design D9.
 
@@ -29,16 +29,19 @@ import pytest
 
 from test_http import STATION, chip, http_request, image, wait_until  # noqa: F401
 from test_reset import _state, chain_unit
-from ws_client import Closed, WsClient
+from ws_client import Closed, HandshakeRefused, WsClient
 
 pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set")
 
 JSON = {"Content-Type": "application/json"}
 LIMITS = "/api/v1/installer/limits"
 MAX_CLIENTS = 4  # api::ws::MAX_CLIENTS (design D19)
-# api::ws::STATE_MAX_INTERVAL_MS, and the host's slack for an emulator that runs slower than real time.
+# api::ws::STATE_MAX_INTERVAL_MS, and the host's slack for the delivery of a message (gaps are in guest seconds).
 STATE_MAX_INTERVAL_S = 5.0
-HOST_SLACK_S = 1.5
+HOST_SLACK_S = 1.0
+# The share of resets tolerated among the attempts of the concurrent GETs: RESET_BASIS.
+RESET_SHARE = 0.2
+RESET_BASIS = "to fill"
 
 
 @pytest.fixture(scope="module")
@@ -59,9 +62,18 @@ def _connect(port: int) -> WsClient:
     while True:
         try:
             return WsClient.connect(port, host=STATION)
-        except (ConnectionError, Closed):
+        except (ConnectionError, Closed, HandshakeRefused):
             assert time.monotonic() < deadline, "no WebSocket connection"
             time.sleep(0.5)
+
+
+def _next_state(client: WsClient, timeout_s: float = 15) -> dict:
+    """The next `state` message of a stream (`info` and other messages on the way are skipped)."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        message = client.recv_json(timeout=max(0.1, deadline - time.monotonic()))
+        if message["type"] == "state":
+            return message["state"]
 
 
 def _stats(port: int) -> dict:
@@ -77,13 +89,26 @@ def test_scenario_new_state_and_info_fields(unit):
     port = unit["port"]
     state = wait_until(lambda: (s := _state(port)) and s["vehicle_connected"] is True and s, timeout_s=60,
                        what="the vehicle seen as connected")
-    for name in ("charge_time_s", "lifetime_energy_wh"):
-        assert name in state["measurements"], state["measurements"]
-        value = state["measurements"][name]
-        assert value is None or isinstance(value, (int, float, dict)), (name, value)
+    assert "lifetime_energy_wh" in state["measurements"], state["measurements"]
+
+    def charge_time() -> int | None:
+        doc = _state(port)["measurements"]["charge_time_s"]
+        if doc is None:
+            return None
+        assert isinstance(doc["value"], int) and not isinstance(doc["value"], bool), doc
+        return doc["value"]
+
+    # A charge is running (`chain_unit`): the charge time is a whole number of seconds and rises with it.
+    first = wait_until(lambda: (v := charge_time()) is not None and v + 1, timeout_s=60, what="a charge time") - 1
+    wait_until(lambda: (now := charge_time()) is not None and now > first, timeout_s=60,
+               what=f"the charge time rising above {first} s")
     assert set(state["limits"]["caps"]) == {"comms_loss", "cable", "controller_max", "installer", "user"}, state["limits"]
-    # The unit is commissioned at 16 A (`chain_unit`): the installer and user caps are in the minimum.
-    assert state["limits"]["caps"]["installer"] == 16_000 and state["limits"]["caps"]["user"] == 16_000, state["limits"]
+    # The installer cap is the stored maximum, whatever test ran before (the unit is commissioned at 16 A).
+    status, _, stored = http_request(port, "GET", LIMITS, headers=unit["auth"])
+    assert status == 200, (status, stored)
+    caps = _state(port)["limits"]["caps"]
+    assert caps["installer"] == stored["max_current_ma"], (caps, stored)
+    assert isinstance(caps["user"], int), caps
     assert isinstance(state["installer"]["limits_rev"], int) and isinstance(state["installer"]["system_rev"], int)
 
     status, _, info = http_request(port, "GET", "/api/v1/info", host=STATION)
@@ -123,48 +148,74 @@ def test_scenario_limits_rev_rises_after_an_installer_put(unit):
     nothing; the system revision is not touched by a limits PUT."""
     port, auth = unit["port"], unit["auth"]
     before = _state(port)["installer"]
-    status, _, doc = http_request(port, "PUT", LIMITS, headers={**JSON, **auth}, body=b'{"max_current_ma": 15000}')
-    assert status == 200 and doc["max_current_ma"] == 15_000 and doc["saved"] is True, (status, doc)
-    after = wait_until(lambda: (s := _state(port)["installer"])["limits_rev"] > before["limits_rev"] and s,
-                       timeout_s=15, what="limits_rev rising", step_s=0.25)
-    assert after["system_rev"] == before["system_rev"], (before, after)
+    try:
+        status, _, doc = http_request(port, "PUT", LIMITS, headers={**JSON, **auth}, body=b'{"max_current_ma": 15000}')
+        assert status == 200 and doc["max_current_ma"] == 15_000 and doc["saved"] is True, (status, doc)
+        after = wait_until(lambda: (s := _state(port)["installer"])["limits_rev"] > before["limits_rev"] and s,
+                           timeout_s=15, what="limits_rev rising", step_s=0.25)
+        assert after["system_rev"] == before["system_rev"], (before, after)
 
-    settled = _state(port)["installer"]["limits_rev"]
-    status, _, doc = http_request(port, "PUT", LIMITS, headers={**JSON, **auth}, body=b'{"max_current_ma": 100000}')
-    assert status == 422, (status, doc)
-    time.sleep(4)
-    assert _state(port)["installer"]["limits_rev"] == settled, "a refused PUT raised the revision"
+        settled = _state(port)["installer"]["limits_rev"]
+        status, _, doc = http_request(port, "PUT", LIMITS, headers={**JSON, **auth}, body=b'{"max_current_ma": 100000}')
+        assert status == 422, (status, doc)
+        # A state published after the refusal (a stream opened now: its first state is the snapshot, the next one a
+        # publication of the control turn that follows the refused PUT) still carries the settled revision.
+        client = _connect(port)
+        try:
+            _next_state(client)
+            later = _next_state(client)
+        finally:
+            client.close()
+        assert later["installer"]["limits_rev"] == settled, "a refused PUT raised the revision"
+        assert _state(port)["installer"]["limits_rev"] == settled, "a refused PUT raised the revision"
+    finally:
+        # The other tests of this module run on the unit as commissioned (16 A).
+        status, _, doc = http_request(port, "PUT", LIMITS, headers={**JSON, **auth}, body=b'{"max_current_ma": 16000}')
+        assert status == 200 and doc["max_current_ma"] == 16_000, (status, doc)
 
 
 def test_scenario_idle_charger(unit):
-    """Spec `local-api` "Idle charger" on the real stream: with nothing changing for 20 s (the control turn's own
+    """Spec `local-api` "Idle charger" on the real stream: with nothing changing for 21 s (the control turn's own
     publication period is the only source of change on a steady charge) every one of two connected clients receives at
-    least 4 state messages, and no two consecutive states of a client are further apart than 5 s plus the host's slack."""
+    least 4 state messages, and no two consecutive states of a client are further apart than 5 s of the guest's clock
+    plus `HOST_SLACK_S` for the delivery. The gaps are read on the host clock and converted: the guest's uptime
+    (`/debug/stats`, as `test_isolation.py`) is read at both ends of the window and a host gap is scaled by guest
+    seconds per host second, since esp-emu does not run at real time. A client thread that dies fails the test."""
     port = unit["port"]
     clients = [_connect(port), _connect(port)]
     try:
         stamps: list[list[float]] = [[], []]
+        died: list[str] = []
 
         def read(index: int, until: float) -> None:
             client = clients[index]
-            while time.monotonic() < until:
-                try:
-                    message = client.recv_json(timeout=max(0.1, until - time.monotonic()))
-                except (TimeoutError, OSError):
-                    return
-                if message["type"] == "state":
-                    stamps[index].append(time.monotonic())
+            try:
+                while time.monotonic() < until:
+                    try:
+                        message = client.recv_json(timeout=max(0.1, until - time.monotonic()))
+                    except TimeoutError:
+                        return  # the window is over
+                    if message["type"] == "state":
+                        stamps[index].append(time.monotonic())
+            except Exception as e:  # noqa: BLE001 - whatever ends the reader is the test's failure
+                died.append(f"client {index}: {e!r}")
 
-        until = time.monotonic() + 21
+        uptime_from, host_from = _stats(port)["uptime_ms"], time.monotonic()
+        until = host_from + 21
         readers = [threading.Thread(target=read, args=(i, until)) for i in range(2)]
         for thread in readers:
             thread.start()
         for thread in readers:
             thread.join()
+        uptime_to, host_to = _stats(port)["uptime_ms"], time.monotonic()
+        assert not died, died
+        guest_per_host = (uptime_to - uptime_from) / 1000 / (host_to - host_from)
+        assert guest_per_host > 0, (uptime_from, uptime_to)
         for index, times in enumerate(stamps):
             assert len(times) >= 4, f"client {index} got {len(times)} states in 21 s"
-            gaps = [b - a for a, b in zip(times, times[1:])]
-            assert max(gaps) <= STATE_MAX_INTERVAL_S + HOST_SLACK_S, f"client {index} waited {max(gaps):.1f} s: {gaps}"
+            gaps = [(b - a) * guest_per_host for a, b in zip(times, times[1:])]
+            assert max(gaps) <= STATE_MAX_INTERVAL_S + HOST_SLACK_S, (
+                f"client {index} waited {max(gaps):.1f} guest s (x{guest_per_host:.2f} guest per host s): {gaps}")
     finally:
         for client in clients:
             client.close()
@@ -172,8 +223,10 @@ def test_scenario_idle_charger(unit):
 
 def test_scenario_heap_with_four_streams_and_three_concurrent_state_gets(unit, artifacts):
     """Four WebSocket clients are connected and three threads read `GET /api/v1/state` back to back for 20 s: every
-    answer is 200 or 503 `busy`/`too_many_clients` (never a reset or a timeout), the four streams keep running, and the
-    heap low-water (`/debug/stats`) is recorded for design D9 against the 32 KiB floor (`HEAP_FLOOR_BYTES`)."""
+    answer is 200 or a JSON 503 `busy`/`too_many_clients`; a connection reset is tolerated up to `RESET_SHARE` of the
+    attempts (the documented residual of design D19, F5, counted and recorded); anything else (a timeout, another
+    exception, a plain-text answer such as picoserve's own 503, another status) fails. The four streams keep running,
+    and the heap low-water (`/debug/stats`) is recorded for design D9 against the 32 KiB floor (`HEAP_FLOOR_BYTES`)."""
     port = unit["port"]
     time.sleep(6)  # connections that just closed hold their request buffer a while (test_events.py)
     idle = _stats(port)["heap"]
@@ -192,14 +245,22 @@ def test_scenario_heap_with_four_streams_and_three_concurrent_state_gets(unit, a
             while time.monotonic() < stop:
                 try:
                     status, _, doc = http_request(port, "GET", "/api/v1/state", host=STATION, timeout=10)
-                except ConnectionResetError as e:
+                except ConnectionResetError as e:  # includes `http.client.RemoteDisconnected`
                     # The documented residual (design D19, F5): a request that finds every connection task busy
                     # (one that just closed lingers up to 1 s) is reset by smoltcp. Counted, not hidden.
                     resets.append(repr(e))
                     time.sleep(0.25)
                     continue
-                answers.append(status)
-                if status != 200 and not (status == 503 and doc["error"]["code"] in ("busy", "too_many_clients")):
+                except Exception as e:  # noqa: BLE001 - a timeout, a protocol error, a bad body: all are failures
+                    unexpected.append(repr(e))
+                    time.sleep(0.25)
+                    continue
+                # `doc` is None for a plain-text body (picoserve's own refusals): not the unit's JSON error.
+                if status == 200 and doc is not None:
+                    answers.append(status)
+                elif status == 503 and doc is not None and doc.get("error", {}).get("code") in ("busy", "too_many_clients"):
+                    answers.append(status)
+                else:
                     unexpected.append((status, doc))
 
         threads = [threading.Thread(target=hammer) for _ in range(3)]
@@ -207,16 +268,18 @@ def test_scenario_heap_with_four_streams_and_three_concurrent_state_gets(unit, a
             thread.start()
         for thread in threads:
             thread.join()
-        assert not unexpected, unexpected
-        assert len(resets) <= 0.2 * (len(answers) + len(resets)), (len(resets), len(answers))
+        assert not unexpected, unexpected[:10]
+        attempted = len(answers) + len(resets)
+        assert len(resets) <= RESET_SHARE * attempted, (len(resets), attempted)
         assert answers.count(200) > 0, answers
         for client in clients:
             client.ping()
         loaded = _stats(port)
         figures = {"free_idle": idle["free"], "free_four_streams": four_streams["free"],
                    "free_after_the_gets": loaded["heap"]["free"], "min_free": loaded["heap"]["min_free"],
-                   "state_gets": len(answers), "state_gets_200": answers.count(200),
-                   "state_gets_503": len(answers) - answers.count(200), "state_gets_reset": len(resets),
+                   "state_gets_attempted": attempted, "state_gets_answered": len(answers),
+                   "state_gets_200": answers.count(200), "state_gets_503": len(answers) - answers.count(200),
+                   "state_gets_reset": len(resets),
                    "main_stack_used": loaded["stack"]["main_used"], "main_stack_total": loaded["stack"]["main_total"]}
         (artifacts / "heap.json").write_text(json.dumps(figures, indent=2))
         print("heap with 4 streams and 3 concurrent state GETs:", figures)

@@ -40,7 +40,8 @@ SCAN = "/api/v1/installer/wifi-scan"
 SPACING_S = 3.0
 # esp-emu's own access point.
 EMU_AP = "myssid"
-LOG_SCAN = re.compile(r"wifi: scan found (\d+) networks in (\d+) ms")
+# One line per scan (`wifi.rs` `serve_scan`): `ok`, `too soon`, `driver error` or `timed out`.
+LOG_SCAN = re.compile(r"wifi: scan ok in (\d+) ms, (\d+) networks")
 FIGURES: dict = {}
 
 
@@ -134,7 +135,7 @@ def test_scenario_scan_on_a_unit_with_no_stored_ssid(nossid_unit):
     mine = wait_until(lambda: LOG_SCAN.findall(emu.log.read_text(errors="replace")[len(before):]), timeout_s=10,
                       what="the wifi task's scan line")
     text = emu.log.read_text(errors="replace")
-    FIGURES["scan_no_ssid_ms"] = int(mine[-1][1])
+    FIGURES["scan_no_ssid_ms"] = int(mine[-1][0])
     FIGURES["scan_no_ssid_http_s"] = round(took, 2)
     assert "station connecting" not in text and "AP client left" not in text and "AccessPointStationDisconnected" not in text
     assert "wifi: station only" not in text and text.count("access point '") == 1
@@ -291,19 +292,16 @@ def _window(unit, seconds: float, scans: int):
             "stuck_turns": stats["control"]["stuck_turns"], "heap_min_free": stats["heap"].get("min_free")}
 
 
-def test_scenario_twelve_scans_during_a_charge(charging_unit):
-    """12 consecutive scans, each as soon as the 3 s spacing allows, during a charge: the worst RAPI gap
-    (`/debug/stats`) and the worst gap between Nova's frames and between its heartbeat pulses (the relay's frame log,
-    host clock) are within the figures of the same window without scans plus 100 ms; no stuck control turn, no
-    `$FS`/`$FE`/`$AB`, the charge goes on. L2: the emulated radio makes a scan a 481 ms stall of the Wi-Fi task, never a
-    measurement of the real radio's effect on core 0 (L3, task 10.7)."""
-    port = charging_unit["port"]
+def _twelve_scans(unit, key: str):
+    """The measurement of `test_scenario_twelve_scans_during_a_charge`, on any layout."""
+
+    port = unit["port"]
     time.sleep(SPACING_S + 0.5)
-    relay_state = dict(kv.split("=", 1) for kv in _control(charging_unit["relay_ctl"], "state")[3:].split())
-    quiet = _window(charging_unit, 48.0, 0)
-    scanned = _window(charging_unit, 48.0, 12)
-    FIGURES["twelve_scans"] = {"quiet": quiet, "scanned": scanned, "hb_interval_s": relay_state["hb_interval"]}
-    print(f"twelve scans: {json.dumps(FIGURES['twelve_scans'])}")
+    relay_state = dict(kv.split("=", 1) for kv in _control(unit["relay_ctl"], "state")[3:].split())
+    quiet = _window(unit, 48.0, 0)
+    scanned = _window(unit, 48.0, 12)
+    FIGURES[key] = {"quiet": quiet, "scanned": scanned, "hb_interval_s": relay_state["hb_interval"]}
+    print(f"{key}: {json.dumps(FIGURES[key])}")
     assert len(scanned["scans_s"]) == 12
     margin = 100
     assert scanned["rapi_gap_worst_ms"] <= quiet["rapi_gap_worst_ms"] + margin, (quiet, scanned)
@@ -312,8 +310,39 @@ def test_scenario_twelve_scans_during_a_charge(charging_unit):
         assert scanned["pulse_gap_worst_ms"] <= quiet["pulse_gap_worst_ms"] + margin, (quiet, scanned)
     assert scanned["stuck_turns"] == 0
     assert _state(port)["status"]["kind"] == "charging"
-    relay_text = charging_unit["relay_log"].read_text(errors="replace")
+    relay_text = unit["relay_log"].read_text(errors="replace")
     assert "EVENT heartbeat expired" not in relay_text
+
+
+def test_scenario_twelve_scans_during_a_charge(charging_unit):
+    """12 consecutive scans, each as soon as the 3 s spacing allows, during a charge: the worst RAPI gap
+    (`/debug/stats`) and the worst gap between Nova's frames and between its heartbeat pulses (the relay's frame log,
+    host clock) are within the figures of the same window without scans plus 100 ms; no stuck control turn, no
+    `$FS`/`$FE`/`$AB`, the charge goes on. L2: the emulated radio makes a scan a 481 ms stall of the Wi-Fi task, never a
+    measurement of the real radio's effect on core 0 (L3, task 10.7)."""
+    _twelve_scans(charging_unit, "twelve_scans")
+
+
+@pytest.fixture(scope="module")
+def single_core_unit(workdir):
+    """The same chain unit on the single-core layout of chips older than v3.0 (`force-single-core`, design D16): the
+    scan runs on the core that also runs the control thread."""
+    image = Path(os.environ.get("NOVA_L2_SINGLE_IMAGE", ""))
+    if not image.is_file():
+        message = f"single-core image not found: {image}"
+        pytest.fail(message) if os.environ.get("NOVA_L2_STRICT") == "1" else pytest.skip(message)
+    with chain_unit(image, workdir / "chain-single", emu_timeout="900s") as unit:
+        wait_until(lambda: _state(unit["port"])["status"]["kind"] == "charging", timeout_s=CHARGE_WAIT_S,
+                   what="the charge to start", step_s=2)
+        yield unit
+
+
+def test_scenario_twelve_scans_during_a_charge_on_one_core(single_core_unit):
+    """The same twelve scans on the single-core layout (safety review of 3.2): there the scan shares core 0 with the
+    control thread, so this is the layout where a scan could delay the RAPI link or the heartbeat. Same bounds as the
+    dual-core test: the worst RAPI gap, frame gap and heartbeat pulse gap within the no-scan figures plus 100 ms.
+    L2 only: an emulated radio, the real one's effect on core 0 is L3 (task 10.7)."""
+    _twelve_scans(single_core_unit, "twelve_scans_single_core")
 
 
 @pytest.fixture(scope="module", autouse=True)
