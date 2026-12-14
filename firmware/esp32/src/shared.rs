@@ -91,6 +91,8 @@ pub struct StatusReading {
 
 impl StatusReading {
     /// The fields the rule reads, in the link's own snapshot type (every other field empty).
+    // Not inlined: it builds a whole `Snapshot` and has three callers (m1-ota task 4.1).
+    #[inline(never)]
     pub fn link_snapshot(&self) -> LinkSnapshot {
         LinkSnapshot {
             state: self.state,

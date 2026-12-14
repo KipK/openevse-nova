@@ -182,10 +182,6 @@ async fn receive<R: Read>(
     // Dropped with this future, however it ends: the `config` task then frees what is left.
     let live = mailbox.next_upload();
     let number = live.number();
-    info!(
-        "ota: upload {number} admitted: {total} B for the slot at {:#x}",
-        target.offset
-    );
     let progress = ProgressShown::new(total);
 
     let revision = esp_hal::efuse::chip_revision();

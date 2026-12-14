@@ -314,12 +314,12 @@ async fn scan(mut flash: Flash<'_>) -> Result<Published, Outcome> {
     let confirmed = standing.as_ref().is_some_and(|s| s.confirmed());
     let failed = standing.as_ref().is_some_and(|s| s.last_update_failed);
     let published = Published::new(Some(layout), running, capacity, confirmed, failed);
-    let target = published.state().target;
+    // Plain numbers, no `Debug` of an `Option` or a tuple: those cost more code than the line is worth.
+    let target = published.state().target.map_or(0, |t| t.offset);
     info!(
-        "ota: {} OTA slots, running ota_{:?}, target {:?}, otadata {}, image {}, flash {} B",
+        "ota: {} OTA slots, running ota_{}, target at {target:#x}, otadata {}, image {}, flash {capacity} B",
         layout.slot_count(),
-        running,
-        target.map(|t| (t.offset, t.size)),
+        running.map_or(-1, |r| r as i32),
         if boot_state(&entries) == OtaBoot::Blank {
             "blank"
         } else {
@@ -330,7 +330,6 @@ async fn scan(mut flash: Flash<'_>) -> Result<Published, Outcome> {
         } else {
             "not confirmed until the mark"
         },
-        capacity
     );
     Ok(published)
 }

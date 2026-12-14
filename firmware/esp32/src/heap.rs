@@ -133,6 +133,8 @@ pub fn reclaim_rom_ram(layout: crate::cores::Layout, control_running: bool) {
     );
 }
 
+// Not inlined: seven callers, each would carry the region walk and the minimum update (m1-ota task 4.1).
+#[inline(never)]
 pub fn free() -> usize {
     let free = esp_alloc::HEAP.free();
     MIN_FREE.fetch_min(free, Ordering::Relaxed);

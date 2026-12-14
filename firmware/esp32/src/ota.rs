@@ -101,6 +101,28 @@ fn now_ms() -> u64 {
     Instant::now().as_millis()
 }
 
+// The log lines of an update go through these three functions: a `log` site costs about 130 B of
+// code at opt-level "s" (the level check, the argument array, the call), so the many lines that
+// differ only by a fixed text share one site each (m1-ota task 4.1). Not inlined on purpose.
+
+/// `ota: upload <upload>: <text>` at info level.
+#[inline(never)]
+fn note(upload: u32, text: &str) {
+    info!("ota: upload {upload}: {text}");
+}
+
+/// `ota: upload <upload>: <text>` at warn level: a refusal or a failure.
+#[inline(never)]
+fn note_warn(upload: u32, text: &str) {
+    warn!("ota: upload {upload}: {text}");
+}
+
+/// `ota: upload <upload>: <text> (<code>)` at info level: a refusal with its error code.
+#[inline(never)]
+fn note_refused(upload: u32, text: &str, e: &ApiError) {
+    info!("ota: upload {upload}: {text} ({})", e.code());
+}
+
 // ---- published OTA state (design D4) ------------------------------------------------------
 
 /// What the `Marker` found at its first sample. On the heap for the life of the firmware.
@@ -409,7 +431,7 @@ impl Mailbox {
             }
             // Dropped here: a block goes back to the heap, a restart token requests its restart
             // (it can only be that of a switch whose upload went away: the restart is due).
-            info!("ota: a late reply of upload {} dropped", reply.upload());
+            note(reply.upload(), "a late reply dropped");
         }
     }
 
@@ -422,7 +444,7 @@ impl Mailbox {
     /// dropped first, so this never waits.
     fn reply(&self, reply: ToHttp) {
         while let Ok(stale) = self.to_http.try_receive() {
-            info!("ota: an untaken reply of upload {} dropped", stale.upload());
+            note(stale.upload(), "an untaken reply dropped");
         }
         // Cannot fail: the slot was just emptied, and only this task sends.
         let _ = self.to_http.try_send(reply);
@@ -517,17 +539,14 @@ impl Updater {
             .update
             .take_if(|u| !u.switch_begun() && !mailbox.live(u.upload))
         {
-            info!("ota: upload {} went away, its update dropped", u.upload);
+            note(u.upload, "went away, its update dropped");
         }
         if let Ok(reply) = mailbox.to_http.try_receive() {
             if mailbox.live(reply.upload()) {
                 // Cannot fail: the slot was just emptied, and only this task sends.
                 let _ = mailbox.to_http.try_send(reply);
             } else {
-                info!(
-                    "ota: a reply of upload {} that went away dropped",
-                    reply.upload()
-                );
+                note(reply.upload(), "a reply that went away dropped");
             }
         }
     }
@@ -536,10 +555,7 @@ impl Updater {
     pub async fn take(&mut self, request: ToConfig, map: &mut Option<Records>) {
         if !self.mailbox.live(request.upload()) {
             // Dropped here: a block goes back to the heap, an `Upload` releases the latch.
-            info!(
-                "ota: a request of upload {} that went away dropped",
-                request.upload()
-            );
+            note(request.upload(), "a request that went away dropped");
             return;
         }
         match request {
@@ -693,7 +709,7 @@ impl Updater {
             }
         };
         if let Some(e) = refused {
-            info!("ota: upload {upload}: switch refused ({})", e.code());
+            note_refused(upload, "switch refused", &e);
             self.update = None;
             self.mailbox.reply(ToHttp::Switch {
                 upload,
@@ -715,10 +731,7 @@ impl Updater {
                 Check::Wait(at) => return Next::Idle(Some(at)),
                 Check::Refused(e) => {
                     let upload = u.upload;
-                    info!(
-                        "ota: upload {upload}: final vehicle check refused ({})",
-                        e.code()
-                    );
+                    note_refused(upload, "final vehicle check refused", &e);
                     // Drops the `Upload`: the latch and the hub slot are released.
                     self.update = None;
                     self.mailbox.reply(ToHttp::Switch {
@@ -734,7 +747,7 @@ impl Updater {
                     else {
                         return Next::Idle(None);
                     };
-                    info!("ota: final vehicle check clear, switching");
+                    note(u.upload, "final vehicle check clear, switching");
                     self.begin_switch(admitted, entry);
                 }
             }
@@ -747,10 +760,7 @@ impl Updater {
                 // Not given: no configuration `Op` is ever reported due (see above).
                 OtaAction::Config => return Next::Idle(None),
                 OtaAction::RequestRestart => {
-                    info!(
-                        "ota: {} ms after the switch, restart requested",
-                        RESTART_AFTER_SWITCH_MS
-                    );
+                    info!("ota: {RESTART_AFTER_SWITCH_MS} ms after the switch, restart requested");
                     crate::restart::request();
                 }
                 OtaAction::Idle { wake_at_ms } => return Next::Idle(wake_at_ms),
@@ -791,78 +801,77 @@ impl Updater {
             return;
         };
         let upload = u.upload;
-        match progress {
-            Ok(OtaProgress::Continue | OtaProgress::Restoring) => {}
-            Ok(OtaProgress::SectorDone) => self.mailbox.reply(ToHttp::Sector {
+        let storage_error = |upload| ToHttp::Switch {
+            upload,
+            result: Err(ApiError::StorageError),
+        };
+        // One reply, sent below: a reply site per arm would cost a copy of the `ToHttp` each.
+        let reply = match progress {
+            Ok(OtaProgress::Continue | OtaProgress::Restoring) => return,
+            Ok(OtaProgress::SectorDone) => ToHttp::Sector {
                 upload,
                 block: u.block.take(),
                 result: Ok(()),
-            }),
+            },
             Ok(OtaProgress::Switched) => {
                 u.hold = None;
-                if let Some(switching) = u.take_switching() {
-                    info!(
-                        "ota: upload {upload}: switched, otadata read back; restart within {} ms",
-                        RESTART_AFTER_SWITCH_MS
-                    );
-                    self.mailbox.reply(ToHttp::Switch {
-                        upload,
-                        result: Ok(Held::restart(switching.switched())),
-                    });
+                let Some(switching) = u.take_switching() else {
+                    return;
+                };
+                info!(
+                    "ota: upload {upload}: switched, otadata read back; restart within {RESTART_AFTER_SWITCH_MS} ms"
+                );
+                ToHttp::Switch {
+                    upload,
+                    result: Ok(Held::restart(switching.switched())),
                 }
             }
             Ok(OtaProgress::Restored) => {
-                warn!(
-                    "ota: upload {upload}: a switch call failed, otadata restored, nothing switched"
+                note_warn(
+                    upload,
+                    "a switch call failed, otadata restored, nothing switched",
                 );
                 if let Some(switching) = u.take_switching() {
                     switching.restored();
                 }
                 self.update = None;
-                self.mailbox.reply(ToHttp::Switch {
-                    upload,
-                    result: Err(ApiError::StorageError),
-                });
+                storage_error(upload)
             }
             Ok(OtaProgress::Unrestored) => {
-                warn!(
-                    "ota: upload {upload}: a switch call and its restore failed, treated as switched: restart now"
+                note_warn(
+                    upload,
+                    "a switch call and its restore failed, treated as switched: restart now",
                 );
                 u.hold = None;
                 if let Some(switching) = u.take_switching() {
                     // Dropped at once: the restart is requested now (design D7).
                     drop(Held::restart(switching.switched()));
                 }
-                self.mailbox.reply(ToHttp::Switch {
-                    upload,
-                    result: Err(ApiError::StorageError),
-                });
+                storage_error(upload)
             }
             // Not reachable during a switch (a failed switch call restores); if it were, the state
             // of `otadata` would be unknown: handled as `Unrestored`, the restart at once.
             Ok(OtaProgress::Failed) | Err(_) if u.switch_begun() => {
-                warn!("ota: upload {upload}: the switch lost its stepper, restart now");
+                note_warn(upload, "the switch lost its stepper, restart now");
                 u.hold = None;
                 match u.take_switching() {
                     Some(switching) => drop(Held::restart(switching.switched())),
                     None => crate::restart::request(),
                 }
-                self.mailbox.reply(ToHttp::Switch {
-                    upload,
-                    result: Err(ApiError::StorageError),
-                });
+                storage_error(upload)
             }
             Ok(OtaProgress::Failed) | Err(_) => {
-                warn!("ota: upload {upload}: a slot call failed, update ended, nothing switched");
+                note_warn(upload, "a slot call failed, update ended, nothing switched");
                 let block = u.block.take();
                 self.update = None;
-                self.mailbox.reply(ToHttp::Sector {
+                ToHttp::Sector {
                     upload,
                     block,
                     result: Err(ApiError::StorageError),
-                });
+                }
             }
-        }
+        };
+        self.mailbox.reply(reply);
     }
 }
 
@@ -908,7 +917,7 @@ fn start(upload: u32, total_bytes: u32) -> Result<Box<Update>, ApiError> {
     );
     // The D4 rule again for the `Update` itself (the block is already out of the heap).
     if crate::heap::free().saturating_sub(core::mem::size_of::<Update>()) < HEAP_RESERVE_BYTES {
-        warn!("ota: upload {upload}: the update would cut into the heap reserve");
+        note_warn(upload, "the update would cut into the heap reserve");
         return Err(ApiError::Busy);
     }
     crate::http::try_box_with((), |()| Update {
