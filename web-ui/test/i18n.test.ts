@@ -1,0 +1,107 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { getLang, locales, setLang, startLang, t, translate } from '../src/lib/i18n.svelte';
+import en from '../src/locales/en.json';
+import fr from '../src/locales/fr.json';
+
+const LANGS = ['en', 'fr'] as const;
+const PLURAL = /\.(one|other)$/;
+
+afterEach(() => {
+  localStorage.clear();
+});
+
+describe('locale files', () => {
+  it('hold the same key set', () => {
+    expect(Object.keys(fr).sort()).toEqual(Object.keys(en).sort());
+  });
+
+  it('hold only string values', () => {
+    for (const messages of [en, fr]) for (const v of Object.values(messages)) expect(typeof v).toBe('string');
+  });
+
+  it('give every plural key both forms', () => {
+    for (const messages of [en, fr]) {
+      for (const key of Object.keys(messages).filter((k) => PLURAL.test(k))) {
+        const base = key.replace(PLURAL, '');
+        expect(messages, base).toHaveProperty([`${base}.one`]);
+        expect(messages, base).toHaveProperty([`${base}.other`]);
+      }
+    }
+  });
+});
+
+describe('t', () => {
+  it('substitutes placeholders and leaves unknown ones visible', () => {
+    locales.en['test.greet'] = 'Hello {name} {missing}';
+    expect(translate('en', 'test.greet', { name: 'Ana' })).toBe('Hello Ana {missing}');
+    delete locales.en['test.greet'];
+  });
+
+  // scenario_missing_french_key: fr -> en -> key
+  it('falls back from French to English to the key', () => {
+    locales.en['test.only_en'] = 'English only';
+    expect(translate('fr', 'test.only_en')).toBe('English only');
+    expect(translate('fr', 'test.nowhere')).toBe('test.nowhere');
+    expect(translate('en', 'test.nowhere')).toBe('test.nowhere');
+    delete locales.en['test.only_en'];
+  });
+
+  it('falls back to the English plural form for a plural key missing in French', () => {
+    locales.en['test.files.one'] = '{count} file';
+    locales.en['test.files.other'] = '{count} files';
+    expect(translate('fr', 'test.files', { count: 2 })).toBe('2 files');
+    delete locales.en['test.files.one'];
+    delete locales.en['test.files.other'];
+  });
+
+  // Every plural key at 0, 1 and 2 in both locales; French puts 0 in `one` (F26).
+  const bases = [...new Set(Object.keys(en).filter((k) => PLURAL.test(k)).map((k) => k.replace(PLURAL, '')))];
+  it('has plural keys to test', () => {
+    expect(bases.length).toBeGreaterThan(0);
+  });
+  describe.each(bases)('plural key %s', (base) => {
+    it.each(LANGS)('renders at 0, 1 and 2 in %s', (lang) => {
+      const [zero, one, two] = [0, 1, 2].map((count) => translate(lang, base, { count }));
+      expect(zero).toBe(lang === 'fr' ? locales.fr[`${base}.one`]!.replace('{count}', '0') : locales.en[`${base}.other`]!.replace('{count}', '0'));
+      expect(one).toBe(locales[lang][`${base}.one`]!.replace('{count}', '1'));
+      expect(two).toBe(locales[lang][`${base}.other`]!.replace('{count}', '2'));
+      for (const text of [zero, one, two]) expect(text).not.toMatch(/[{}]|\.one|\.other/);
+    });
+  });
+
+  it('reads like French for 0, 1 and 2 networks', () => {
+    expect([0, 1, 2].map((count) => translate('fr', 'scan.networks', { count }))).toEqual(['0 réseau', '1 réseau', '2 réseaux']);
+    expect([0, 1, 2].map((count) => translate('en', 'scan.networks', { count }))).toEqual(['0 networks', '1 network', '2 networks']);
+  });
+});
+
+describe('language choice', () => {
+  it('uses the stored choice first', () => {
+    localStorage.setItem('nova.lang', 'fr');
+    startLang();
+    expect(getLang()).toBe('fr');
+    expect(document.documentElement.lang).toBe('fr');
+  });
+
+  it('follows the browser language when nothing is stored, English otherwise', () => {
+    setNavigatorLanguage('fr-CA');
+    startLang();
+    expect(getLang()).toBe('fr');
+    setNavigatorLanguage('de');
+    startLang();
+    expect(getLang()).toBe('en');
+  });
+
+  it('switches t() and stores nova.lang', () => {
+    setLang('en');
+    expect(t('app.loading')).toBe('Loading…');
+    setLang('fr');
+    expect(t('app.loading')).toBe('Chargement…');
+    expect(localStorage.getItem('nova.lang')).toBe('fr');
+    setLang('en');
+  });
+});
+
+function setNavigatorLanguage(language: string): void {
+  Object.defineProperty(navigator, 'language', { value: language, configurable: true });
+}
