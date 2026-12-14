@@ -27,8 +27,8 @@
   - **Heap and stack.**
     - About 105 KB is free at rest on the classic chip (L3, task 9.3).
     - The map's read cache leaves `CACHE_HOT_RESERVE` free (the 32 KB HTTP floor plus `CACHE_HTTP_HEADROOM`) and needs 24 hot lines of 512 B for a collecting store to stay fast (`storage.rs`; D7 measurements: an Off behind a collecting store at 589 ms with 24 lines, 1,041 ms with none).
-    - The core-0 stack link margin is 1,888 B in the `test` image and 2,208 B in `release` (D14 row "Measured, task 1.9").
-    - The 9 HTTP connection tasks have static futures of 3,960 B each.
+    - The core-0 stack link margin was 1,888 B in the `test` image and 2,208 B in `release` before this change (D14 row "Measured, task 1.9"; 1,760 B and 2,048 B at `306e36f`). With this change it is **960 B** (`test`) and **1,328 B** (`release`), both above the 32 KB floor (task 4.1: +288 B `.bss` and +440 B `.data` of statics).
+    - The 9 HTTP connection tasks have static futures of 3,856 B each at `306e36f` (the 3,960 B of the first brief was an earlier tree) and 3,872 B with this change.
   - **picoserve 0.21.0** (source read, L1):
     - One `read_request` deadline runs from the start of the request (`lib.rs` ≈ l.399–404). `RequestBody::reader()` inherits it, and `RequestBodyReader::with_different_timeout` replaces it (`request.rs` l.483).
     - `finalize` drains an unread body until that deadline before the response is written (`request.rs` l.646 ff.).
@@ -74,7 +74,7 @@ As published, no crate can be driven through Nova's flash owner. A is the smalle
 - **Glue path** (architecture review 3).
   - `http.rs` branches on this method and path **before `read_body`**, so neither the 1024 B bound nor `read_body` applies.
   - `api::firmware_update::admit` takes the headers, the query and `Content-Length`, but no body.
-  - The upload's future is boxed with `http::try_box_with`, so the 3,960 B static future of each connection task does not grow.
+  - The upload's future is boxed with `http::try_box_with`, so the static future of each connection task (3,872 B) does not carry it; it grew 16 B per task, not 2,408 B.
 - **Precedence**, extending m1-api-v1 D4:
   1. 403 (Host, Origin);
   2. 404, 405;
@@ -193,9 +193,9 @@ As published, no crate can be driven through Nova's flash owner. A is the smalle
   - An upload takes a hub slot of a new session-less kind (`Upload`), under the same totals. So at most 3 long-lived connections exist in total and at most 1 through the AP. The `http-server` requirement "Commands always find a connection" is unchanged.
   - Cost: an upload is refused while 3 WebSocket clients are connected (or 1 through the AP when the upload comes through the AP).
 - **Heap** (safety review 5; architecture review 7).
-  - One work block of about 5.5 KB: the 4 KiB sector buffer, a word-aligned 1 KiB read-back buffer and the parser with its SHA-256 state. The update's heap cost is that block plus the boxed upload future (D2), both freed at the end. Task 4.1 measures the sum, and the heap rule below uses that measured figure (architecture re-pass A3).
+  - One work block of about 5.5 KB: the 4 KiB sector buffer, a word-aligned 1 KiB read-back buffer and the parser with its SHA-256 state. The update's heap cost is that block plus the `Update` (424 B) plus the boxed upload future (D2, **2,408 B**), all freed at the end: **7,952 B** (task 4.1, L2: `free()` fell by exactly that). The heap rule below subtracts `UPDATE_HEAP_BYTES` = block + `Update` = 5,544 B and does not need the future in it: `try_box_with` takes the future before `admit` reads `free()`, and `Block::take` and `start` read `free()` again after it, so the future is already out of the figure they compare (architecture re-pass A3).
   - It is taken only if, after it, free heap ≥ `CACHE_HOT_RESERVE` + the 24 hot cache lines (12 KiB) + the cache slot table. An Off's collecting store during the update then still gets its hot lines (D6).
-  - Otherwise the answer is 503 `busy`. At rest (≈ 105 KB free) the rule leaves about 45 KB of slack (estimate; task 4.1 measures).
+  - Otherwise the answer is 503 `busy`. The reserve is `HEAP_RESERVE_BYTES` = 55,329 B. Measured at L2 (esp32s3 `test` image, 81.9 KB free at rest): 18,603 B of slack at admission and during the update, and the lowest free heap seen while polling 15,275 B above the reserve. On the classic chip at ≈ 105 KB free at rest (L3, not re-measured) the same rule leaves about 41.7 KB.
   - The block's ownership moves into each flash request and back in its reply, tagged with an upload number, so a late reply from an aborted upload is dropped, not taken by the next one. No `unsafe` code is needed in the glue; the workspace `unsafe_code` policy holds.
 
 ### D5. Charging safety during an update (safety-relevant: `safety-reviewer`; owner answers Q1 and B)
@@ -361,6 +361,7 @@ As published, no crate can be driven through Nova's flash owner. A is the smalle
 - Measured:
   - Nova (935,312 B) and upstream 4 MB (1,848,192 B) fit both layouts;
   - upstream 16 MB (2,026,720 B) fits only the 16 MB layout.
+- Image size of this change (task 4.1): release esp32 913,280 → 949,248 B (+35,968 B), `test` esp32 942,000 → 981,328 B (+39,328 B), `test` esp32s3 958,800 → 1,002,144 B. All are under the 1,074,560 B gate (headroom 125,312, 93,232 and 72,416 B). The glue first added 39,136 B to release esp32; the trim of task 4.1 gave 3,168 B back. About 15 KB of the growth is the `config` task's update code, 5.7 KB the upload route, 7 KB the host crates' parser, plan and admission (not touched), the rest generic helpers and log sites.
 
 ### D9. QB: importing upstream's Wi-Fi settings (owner Q2: not in this change)
 
