@@ -66,6 +66,7 @@ The next command is picked in this order:
 
 - A failed attempt is not re-sent automatically. The scheduler picks again, so a target change pre-empts a retry (review item 5).
 - When `$SC`, `$FS` or `$FE` is picked again, its arguments are rebuilt from the target in force, never copied from the failed frame.
+- **A failed `$SC` leaves the current unknown** (safety re-pass of `m1-debug-console`, 2026-12-14). A timed-out or bare-`$NK` `$SC` may have run with only its reply lost, so `attempt_failed` (`crates/rapi/src/link/mod.rs`) clears `current_applied_for` and the capacity the link counts on, and the next pick sends `$SC <target> V` as a decrease (an unknown capacity, so before a due pulse) even when the target equals the value applied before the failed frame. Without this rule, a target of 10 A → 32 A (reply lost) → 10 A sent nothing, and the controller stayed at 32 A until the next `$GC`/`$AT` (≤ 5 s in B/C, 30 s otherwise), possibly above a cap just lowered. The same arm covers a run re-send after `$AB`, which today already starts from a cleared value (the reboot resets it). The console counterpart is decision E of `m1-debug-console` (`console_current_unknown`).
 - A decrease is safety-relevant and goes first. The pulse period (interval/3) leaves two spare pulse windows, so the heartbeat cannot starve.
 
 ### D5. Failure and rejection semantics

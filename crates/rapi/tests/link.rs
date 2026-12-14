@@ -137,6 +137,61 @@ fn scenario_decrease_during_a_retry_window() {
     assert_eq!(count(&h, first + 1, "SC 16 V"), 0);
 }
 
+/// Safety re-pass of `m1-debug-console` (2026-12-14): the controller ran `$SC 32 V` but its
+/// reply was lost, and the target returns to the 10 A applied before. Nova's own current
+/// and the controller's capacity count as unknown after the failed attempt, so `$SC 10 V`
+/// goes out at once as a decrease, before the pulse that fell due meanwhile, instead of
+/// matching the old applied value and leaving the controller at 32 A until the next
+/// capacity reading.
+#[test]
+fn scenario_decrease_during_a_retry_window_back_to_the_applied_value() {
+    let mut h = Harness::started(FakeController::charging_v9(), None);
+    h.set_target(run(10));
+    h.advance(1000);
+    assert_eq!(h.ctl.capacity_a, 10);
+    let exchange_ms = u64::from(h.link.config().reply_timeout_ms);
+    let pulse_ms = u64::from(h.link.config().heartbeat_interval_s) * 1000 / 3;
+    let last_pulse = h
+        .sent
+        .iter()
+        .rev()
+        .find(|s| s.body == "SY")
+        .expect("pulsing");
+    let pulse_due = last_pulse.at_ms + pulse_ms;
+    h.advance((pulse_due - 1500).saturating_sub(h.now));
+    h.ctl.override_next("SC", Override::ReplyLost);
+    h.set_target(run(32));
+    let first = h.sent.len() - 1;
+    assert_eq!(h.sent[first].body, "SC 32 V");
+    assert_eq!(h.ctl.capacity_a, 32, "the controller ran it");
+    assert!(
+        h.sent[first].at_ms + exchange_ms > pulse_due,
+        "a pulse falls due before it times out"
+    );
+    h.advance(1000);
+    let lowered_ms = h.now;
+    h.set_target(run(10));
+    let mut above_until = lowered_ms;
+    for _ in 0..60 {
+        h.advance(50);
+        if h.ctl.capacity_a > 10 {
+            above_until = h.now;
+        }
+    }
+    let next = &h.sent[first + 1];
+    assert_eq!(next.body, "SC 10 V", "the next frame, before the pulse");
+    assert!(
+        next.at_ms <= lowered_ms + exchange_ms,
+        "$SC 10 V at {}",
+        next.at_ms
+    );
+    assert!(
+        above_until <= lowered_ms + exchange_ms,
+        "above the lowered 10 A until {above_until}, lowered at {lowered_ms}"
+    );
+    assert_eq!(h.ctl.capacity_a, 10);
+}
+
 // ---------------------------------------------------------------- 3.3 link down
 
 fn down_harness() -> (Harness, u64) {

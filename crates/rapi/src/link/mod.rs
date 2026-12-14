@@ -462,6 +462,14 @@ impl Link {
             Op::Sleep | Op::Enable | Op::RebootResend(TargetKind::Pause) => {
                 self.run_command_outcome(RunOutcome::Unconfirmed);
             }
+            Op::SetCurrent(_) | Op::RebootResend(TargetKind::Run { .. }) => {
+                // The controller may have run it (only the reply was lost): the current it
+                // holds is unknown, so no target, even the value applied before, matches
+                // it until a `$SC` is answered, and `reconcile_current` sends that one as a
+                // decrease (an unknown capacity), before a due pulse.
+                self.boot.current_applied_for = None;
+                self.boot.capacity_a = None;
+            }
             Op::Poll(Poll::Status) => self.state_read_failed(),
             Op::Console => {
                 // An `$FR` past its reply timeout waits for `$AB` and is not a failure.
