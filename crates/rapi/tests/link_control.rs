@@ -178,6 +178,55 @@ fn scenario_over_temperature_refusal_does_not_loop() {
     assert_eq!(h.ctl.capacity_a, 10);
 }
 
+/// Safety re-pass of `m1-debug-console` (2026-12-14, low item 1): paused at 10 A, a wake
+/// target of 32 A whose `$SC` the controller ran with its reply lost, then the target back
+/// to 10 A whose `$SC` is answered `$NK` without a value. Nova's current stays unknown, so
+/// `$FE` waits for an `$SC 10 V` answered with a value (re-sent under the 1000 ms rate
+/// limit): the controller never wakes at 32 A.
+#[test]
+fn refused_current_without_a_value_holds_the_resume() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(wake(10)));
+    h.advance(3000);
+    h.core = Some(TargetKind::Pause);
+    h.set_target(TargetKind::Pause);
+    h.advance(3000);
+    assert_eq!((h.ctl.state, h.ctl.capacity_a), (0xFE, 10));
+    let from = h.sent.len();
+    h.ctl.override_next("SC", Override::ReplyLost);
+    h.core = Some(wake(32));
+    h.set_target(wake(32));
+    assert_eq!(h.bodies_from(from), ["SC 32 V"]);
+    assert_eq!(h.ctl.capacity_a, 32, "the controller ran it");
+    h.advance(100);
+    h.ctl.override_next("SC", Override::Nk(""));
+    h.core = Some(wake(10));
+    h.set_target(wake(10));
+    let mut woke_above = None;
+    for _ in 0..200 {
+        h.advance(50);
+        if matches!(h.ctl.state, 0x01..=0x03) && h.ctl.capacity_a > 10 {
+            woke_above.get_or_insert(h.now);
+        }
+    }
+    assert_eq!(woke_above, None, "{:?}", h.bodies_from(from));
+    let sc10 = times(&h, from, "SC 10 V");
+    assert!(sc10.len() >= 2, "re-sent after the refusal: {sc10:?}");
+    assert!(sc10[1] >= sc10[0] + 1000, "rate-limited: {sc10:?}");
+    let fe = index_of(&h, from, "FE").expect("resumed once the current is known");
+    let second_sc10 = h.sent[from..]
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.body == "SC 10 V")
+        .nth(1)
+        .map(|(i, _)| i + from);
+    assert!(
+        second_sc10.is_some_and(|i| i < fe),
+        "{:?}",
+        h.bodies_from(from)
+    );
+    assert_eq!((h.ctl.state, h.ctl.capacity_a), (0x03, 10));
+}
+
 #[test]
 fn scenario_voltage_check_is_blind_at_the_controller_default() {
     let cfg = LinkConfig {

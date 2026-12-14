@@ -583,7 +583,7 @@ impl Link {
     }
 
     /// A `$GC` as the next poll: due before any other (time 0 sorts first).
-    fn capacity_read_next(&mut self) {
+    pub(super) fn capacity_read_next(&mut self) {
         self.poll_due_ms[Poll::CurrentRange.index()] = 0;
     }
 

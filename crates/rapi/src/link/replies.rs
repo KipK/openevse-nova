@@ -114,7 +114,9 @@ impl Link {
             Op::RebootResend(kind) => {
                 self.reboot_resend = None;
                 match kind {
-                    TargetKind::Run { current_a, .. } => self.current_reply(current_a, reply),
+                    TargetKind::Run { current_a, .. } => {
+                        let _ = self.current_reply(current_a, reply);
+                    }
                     TargetKind::Pause => {
                         self.run_command_outcome(run_outcome(ok));
                         // The reboot reset the current to the EEPROM maximum and a pause
@@ -127,8 +129,19 @@ impl Link {
             }
             Op::Resync(step) => return self.resync_reply(step, f, reply),
             Op::SetCurrent(current_a) => {
-                self.current_reply(current_a, reply);
-                self.boot.current_applied_for = Some(current_a);
+                let printed = self.current_reply(current_a, reply);
+                if ok || printed {
+                    self.boot.current_applied_for = Some(current_a);
+                    self.boot.current_refused_a = None;
+                } else {
+                    // Refused without the current in force: the controller may still run
+                    // an older, higher one (a `$SC` whose reply was lost). Nova's current
+                    // stays unknown, which holds `$FE` and `$SB` (safety re-pass of
+                    // `m1-debug-console`), and the capacity is read at once.
+                    self.boot.current_applied_for = None;
+                    self.boot.current_refused_a = Some(current_a);
+                    self.capacity_read_next();
+                }
             }
             Op::Sleep | Op::Enable => {
                 // Final answer either way (`$NK` with seq is never retried, D5); only a
@@ -197,7 +210,8 @@ impl Link {
         Ok(())
     }
 
-    fn current_reply(&mut self, requested_a: u8, reply: &Reply) {
+    /// Reports a `$SC` reply; `true` when it printed the current in force.
+    fn current_reply(&mut self, requested_a: u8, reply: &Reply) -> bool {
         let applied_a = match typed::current_result(reply) {
             Ok(CurrentResult::Applied(a) | CurrentResult::Clamped(a)) => Some(a),
             Ok(CurrentResult::Rejected) | Err(_) => None,
@@ -210,6 +224,7 @@ impl Link {
             requested_a,
             applied_a,
         });
+        applied_a.is_some()
     }
 
     fn boot_lock_reply(&mut self, reply: &Reply) {

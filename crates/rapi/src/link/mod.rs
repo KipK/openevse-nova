@@ -134,8 +134,12 @@ struct BootState {
     /// Last time the controller heartbeat timer was reset by Nova.
     last_pulse_ms: Option<u64>,
     voltage: VoltageCheck,
-    /// Target current for which `$SC n V` got a final answer in this generation.
+    /// Target current for which `$SC n V` got a final answer in this generation: `$OK`, or
+    /// `$NK` with the current in force.
     current_applied_for: Option<u8>,
+    /// The last `$SC` of this value was answered without a usable value (`$NK` alone, or
+    /// unreadable): Nova's current stays unknown and its re-send waits for the rate limit.
+    current_refused_a: Option<u8>,
     /// Run state for which `$FS`/`$FE` got a final answer in this generation.
     run_applied: Option<RunState>,
     /// Latest capacity seen in this boot; decides whether `$SC` is a decrease.
@@ -466,8 +470,9 @@ impl Link {
                 // The controller may have run it (only the reply was lost): the current it
                 // holds is unknown, so no target, even the value applied before, matches
                 // it until a `$SC` is answered, and `reconcile_current` sends that one as a
-                // decrease (an unknown capacity), before a due pulse.
+                // decrease (an unknown capacity), before a due pulse, at once.
                 self.boot.current_applied_for = None;
+                self.boot.current_refused_a = None;
                 self.boot.capacity_a = None;
             }
             Op::Poll(Poll::Status) => self.state_read_failed(),

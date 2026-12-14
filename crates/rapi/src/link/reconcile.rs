@@ -103,8 +103,16 @@ impl Link {
         // to its EEPROM value, a raise just before the core stalled) is lowered at once
         // instead of waiting up to one heartbeat interval for the controller's fallback.
         if applied != Some(target_a) && applied != Some(send_a) {
+            // A value the controller refused without printing its current is re-sent under
+            // the rate limit, so a controller that keeps refusing it gets no loop.
+            let ready = match (b.current_refused_a, self.last_current_cmd) {
+                (Some(refused_a), Some((a, sent_ms))) if refused_a == send_a && a == send_a => {
+                    after(sent_ms, self.resend_interval_ms())
+                }
+                _ => 0,
+            };
             // An unknown capacity counts as a decrease (safety first).
-            return set(b.capacity_a.is_none_or(|c| send_a < c), 0);
+            return set(b.capacity_a.is_none_or(|c| send_a < c), ready);
         }
         let capacity = b.capacity_a?;
         if capacity > send_a {
@@ -122,8 +130,9 @@ impl Link {
 
     /// Under a pause the controller keeps its current, and a wake by itself (button, delay
     /// timer) or a console `$FE` closes the relay at it: a cap lowered during the pause is
-    /// applied as a decrease, `$SC max(cap, 6) V` while the capacity is above it or unknown,
-    /// never as an increase (round 5 decision; design D3). A stale target caps it at the
+    /// applied as a decrease, `$SC max(cap, 6) V` while the capacity is above it or unknown.
+    /// It never raises a known capacity; an unknown one is set to the cap (round 5
+    /// decision; design D3). A stale target caps it at the
     /// comms-loss value, as a run target's (D7).
     fn reconcile_pause_cap(&self) -> Option<Action> {
         let cap_a = self.effective_cap_a()?.max(HEARTBEAT_FALLBACK_A);
