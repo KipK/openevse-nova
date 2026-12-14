@@ -38,16 +38,23 @@ fn run_failing(
 }
 
 #[test]
-fn scenario_fresh_unit_brings_the_access_point_up_at_once() {
+fn scenario_fresh_unit() {
+    // Spec `network` "Fresh unit": the access point and an idle station from the start, and no
+    // station attempt, ever (design D10 option A, F-I7).
     let mut p = WifiPolicy::new(0, false);
     assert!(!p.ap_up());
-    apply_radio(&mut p, 0, Radio::ApOnly);
+    apply_radio(&mut p, 0, Radio::ApAndStation);
     assert!(p.ap_up());
-    // Never a station attempt, however long it runs.
-    for t in [0, 1_000, 61_000, 3_600_000] {
-        assert_eq!(p.poll(t), Action::Wait);
+    for t in [0, 1_000, 61_000, 3_600_000, u64::MAX / 2] {
+        assert_eq!(p.poll(t), Action::Wait, "no Connect at {t}");
     }
     assert_eq!(p.next_deadline_ms(), None);
+    // The setup phone comes and goes: still no attempt, no mode change.
+    p.ap_client_joined();
+    assert_eq!(p.poll(120_000), Action::Wait);
+    p.ap_client_left();
+    assert_eq!(p.poll(240_000), Action::Wait);
+    assert_eq!(p.radio(), Radio::ApAndStation);
 }
 
 #[test]
@@ -197,9 +204,9 @@ fn scenario_access_point_reboots_while_connected() {
 #[test]
 fn scenario_radio_refusal_is_asked_again() {
     let mut p = WifiPolicy::new(0, false);
-    assert_eq!(p.poll(0), Action::ApplyRadio(Radio::ApOnly));
+    assert_eq!(p.poll(0), Action::ApplyRadio(Radio::ApAndStation));
     // The owner could not apply it and does not call `radio_applied`.
-    assert_eq!(p.poll(5_000), Action::ApplyRadio(Radio::ApOnly));
+    assert_eq!(p.poll(5_000), Action::ApplyRadio(Radio::ApAndStation));
     assert!(!p.ap_up());
     assert_eq!(p.next_deadline_ms(), Some(0));
 }
@@ -214,4 +221,87 @@ fn scenario_an_attempt_in_flight_is_never_doubled() {
     // The owner timed it out: the policy moves on, and the outage is already over a minute old.
     p.station_failed(70_000);
     assert_eq!(p.poll(70_000), Action::ApplyRadio(Radio::ApAndStation));
+}
+
+/// One step of the owner's loop, driven by arbitrary inputs.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Advance(u16),
+    AttemptFails,
+    AttemptSucceeds,
+    ClientJoins,
+    ClientLeaves,
+    Loss,
+    RadioRefused,
+}
+
+mod invariants {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn step() -> impl Strategy<Value = Step> {
+        prop_oneof![
+            (0u16..30_000).prop_map(Step::Advance),
+            Just(Step::AttemptFails),
+            Just(Step::AttemptSucceeds),
+            Just(Step::ClientJoins),
+            Just(Step::ClientLeaves),
+            Just(Step::Loss),
+            Just(Step::RadioRefused),
+        ]
+    }
+
+    proptest! {
+        /// F-I7 and spec `network` "Fresh unit": with the access point up the radio is
+        /// AP+STA (`Radio` has no access-point-only value); with no stored SSID the policy
+        /// never asks for a connection and never leaves AP+STA, whatever happens to it.
+        #[test]
+        fn the_radio_is_never_ap_only_and_an_idle_station_never_connects(
+            has_ssid in any::<bool>(),
+            steps in proptest::collection::vec(step(), 0..120),
+        ) {
+            let mut p = WifiPolicy::new(0, has_ssid);
+            let mut now = 0u64;
+            let mut connecting = false;
+            for s in steps {
+                match s {
+                    Step::Advance(ms) => now += u64::from(ms),
+                    Step::AttemptFails if connecting => {
+                        connecting = false;
+                        p.station_failed(now);
+                    }
+                    Step::AttemptSucceeds if connecting => {
+                        connecting = false;
+                        p.station_connected(now);
+                    }
+                    Step::ClientJoins => p.ap_client_joined(),
+                    Step::ClientLeaves => p.ap_client_left(),
+                    Step::Loss => p.station_failed(now),
+                    _ => {}
+                }
+                let radio_refused = matches!(s, Step::RadioRefused);
+                match p.poll(now) {
+                    Action::Connect => {
+                        prop_assert!(has_ssid, "a Connect without a stored SSID");
+                        connecting = true;
+                    }
+                    Action::ApplyRadio(r) => {
+                        if !has_ssid {
+                            prop_assert_eq!(r, Radio::ApAndStation);
+                        }
+                        if !radio_refused {
+                            p.radio_applied();
+                        }
+                    }
+                    Action::Wait => {}
+                }
+                if p.ap_up() {
+                    prop_assert_eq!(p.radio(), Radio::ApAndStation);
+                }
+                if !has_ssid {
+                    prop_assert_eq!(p.radio(), Radio::ApAndStation);
+                }
+            }
+        }
+    }
 }

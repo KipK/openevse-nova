@@ -1,8 +1,13 @@
 //! The `wifi` task (change `m1-firmware-integration`, design D10, task 4.1): sole owner of the
 //! `WifiController`. The decisions (station backoff, the 60 s access-point fallback, the
-//! once-a-minute retry while a setup client is associated, "no SSID: access point only") are
-//! `config::wifi::WifiPolicy`, a host-tested sans-IO machine; this task feeds it radio events
-//! and performs its `Action`s.
+//! once-a-minute retry while a setup client is associated, "no SSID: access point and an idle
+//! station") are `config::wifi::WifiPolicy`, a host-tested sans-IO machine; this task feeds it
+//! radio events and performs its `Action`s.
+//!
+//! Radio mode (`m1-web-ui` task 3.3, design D10 option A, F-I7): whenever the access point is up
+//! the radio runs the access point **and** the station interface; with no stored SSID the station
+//! is idle (`StationConfig::default()`, never asked to connect), so a scan can run without
+//! switching the mode, which would drop the setup phone. There is no access-point-only mode.
 //!
 //! Credentials: the station's SSID and passphrase come from the stored `system` record, the
 //! access-point password from `ConfigManager::ap_password_in_force()` (the `provisioning` record
@@ -73,7 +78,7 @@ const AP_MAX_CLIENTS: u16 = 4;
 /// consumers (the state document's setup hint, the AP-aware retry of the UI) without a lock.
 static AP_CLIENTS: AtomicU8 = AtomicU8::new(0);
 
-/// True while the radio is configured with the access point (`ApOnly` or `ApAndStation`), written
+/// True while the radio is configured with the access point (`ApAndStation`: there is no access-point-only mode, `m1-web-ui` F-I7), written
 /// only by the `wifi` task when it applies a radio mode. The HTTP guard accepts the access point's
 /// own address as a Host only while this is set: with a station-only radio, 192.168.4.1 may be any
 /// host on the LAN's own 192.168.4.0/24 (task 5.1 safety review).
@@ -165,7 +170,7 @@ fn read_rssi(controller: &WifiController<'static>) {
 
 /// What the task needs from the configuration, taken once at start.
 struct Credentials {
-    /// `None`: no stored SSID, the access point only.
+    /// `None`: no stored SSID, the station is idle (never connects).
     station: Option<StationConfig>,
     /// The hostname, which is the access point's SSID.
     ap_ssid: Ssid,
@@ -185,7 +190,7 @@ impl Credentials {
         })
         .unwrap_or_else(|| {
             // Not reachable (`main` installs the manager before spawning this task); if it ever
-            // were, a unit that cannot read its configuration is the D4 fail-safe: AP only,
+            // were, a unit that cannot read its configuration is the D4 fail-safe: AP and an idle station,
             // default password.
             warn!("wifi: configuration not installed, fail-safe");
             (
@@ -243,7 +248,11 @@ fn apply_radio(
 ) -> Result<(), WifiError> {
     let config = match (radio, &creds.station, creds.access_point()) {
         (Radio::StationOnly, Some(sta), _) => Config::Station(sta.clone()),
-        (Radio::ApOnly, _, Some(ap)) => Config::AccessPoint(ap),
+        // No stored SSID: the station is idle, the driver's default configuration with an empty
+        // SSID (accepted, F19 (2)); the policy never asks it to connect.
+        (Radio::ApAndStation, None, Some(ap)) => {
+            Config::AccessPointStation(StationConfig::default(), ap)
+        }
         (Radio::ApAndStation, Some(sta), Some(ap)) => Config::AccessPointStation(sta.clone(), ap),
         _ => return Err(WifiError::InvalidArguments),
     };
@@ -366,16 +375,16 @@ pub async fn wifi_task(mut controller: WifiController<'static>) -> ! {
             Action::ApplyRadio(radio) => match apply_radio(&mut controller, radio, &creds) {
                 Ok(()) => {
                     policy.radio_applied();
-                    AP_RUNNING.store(radio != Radio::StationOnly, Ordering::Relaxed);
+                    AP_RUNNING.store(radio == Radio::ApAndStation, Ordering::Relaxed);
                     match radio {
                         Radio::StationOnly => info!("wifi: station only"),
-                        Radio::ApOnly | Radio::ApAndStation => info!(
-                            "wifi: access point '{}' up (WPA2){}",
+                        Radio::ApAndStation => info!(
+                            "wifi: access point '{}' up (WPA2), station {}",
                             creds.ap_ssid.as_str(),
-                            if radio == Radio::ApAndStation {
-                                ", station retries go on"
+                            if creds.station.is_some() {
+                                "retries go on"
                             } else {
-                                ""
+                                "idle"
                             }
                         ),
                     }

@@ -6,11 +6,16 @@
 //! - a stored SSID: station only; retries back off 1, 2, 4, 8, 10, 10 ... s; while a client is
 //!   associated to the access point they slow to one attempt per 60 s (an attempt can move the
 //!   radio channel and drop the setup client);
-//! - no stored SSID: access point only, from the start, and no station attempt ever;
+//! - no stored SSID: access point **and** an idle station, from the start (`m1-web-ui` design
+//!   D10 option A, task 3.3: a scan needs the station side, and switching the mode later would
+//!   drop the setup phone), and no station attempt ever;
 //! - a stored SSID and no station connection for 60 s: access point **and** station, retries
-//!   go on; the access point stops when the station connects.
+//!   go on; the access point stops when the station connects;
+//! - whenever the access point is up the radio mode is access point and station: there is no
+//!   access-point-only mode (invariant F-I7, so [`Radio`] has no such variant).
 //!
 //! Time is injected (`now_ms`, monotonic). No password passes through here.
+
 
 /// First delay after a failed attempt, doubled up to [`STA_BACKOFF_MAX_MS`].
 pub const STA_BACKOFF_FIRST_MS: u64 = 1_000;
@@ -25,7 +30,8 @@ pub const AP_FALLBACK_MS: u64 = 60_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Radio {
     StationOnly,
-    ApOnly,
+    /// The access point and the station interface. The station is the stored network, retrying,
+    /// or idle (never asked to connect) when no SSID is stored.
     ApAndStation,
 }
 
@@ -75,7 +81,7 @@ impl WifiPolicy {
             want: if has_ssid {
                 Radio::StationOnly
             } else {
-                Radio::ApOnly
+                Radio::ApAndStation
             },
             applied: None,
             link: Link::Down,
@@ -101,7 +107,7 @@ impl WifiPolicy {
 
     /// True when the access point is wanted and the radio has it.
     pub fn ap_up(&self) -> bool {
-        self.applied == Some(self.want) && self.want != Radio::StationOnly
+        self.applied == Some(self.want) && self.want == Radio::ApAndStation
     }
 
     /// The radio has the wanted configuration.
