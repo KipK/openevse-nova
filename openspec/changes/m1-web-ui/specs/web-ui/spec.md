@@ -1,0 +1,312 @@
+# Spec Delta
+
+## Purpose
+
+Defines the embedded web interface of Nova: how it loads and stays in sync with the charger, how it reports the browser, Nova and controller health layers, how it sends commands and reports their outcome, and the Charge, Settings, installer and first-run behaviour, with its i18n, theme, accessibility and size rules.
+
+## ADDED Requirements
+
+### Requirement: The UI is served from the firmware image within its size budget
+The UI SHALL consist of at most two assets served from the firmware image, whose gzip sizes total at most 102,400 B. It SHALL load no resource from any other origin (no CDN, font or image) and SHALL issue no request at load other than its two assets and the API calls of the data flow.
+
+#### Scenario: UI over the size budget
+- **WHEN** a build produces UI assets totalling more than 102,400 B gzip
+- **THEN** the UI check and the firmware build fail
+
+#### Scenario: Setup without internet
+- **WHEN** a phone joined to the provisioning access point opens `http://192.168.4.1/`
+- **THEN** the UI loads completely with no request to any other host
+
+### Requirement: One read loads the state, then the event stream updates it
+At start the UI SHALL read `GET /api/v1/state` once, then `GET /api/v1/info` once, then open the event stream on the page's host with `ws:` or `wss:` matching the page scheme. After that it SHALL update the displayed state only from stream messages and SHALL NOT poll the state.
+
+#### Scenario: Normal start
+- **WHEN** the UI starts on a reachable unit
+- **THEN** it renders the GET state, opens the stream, and sends no further state request while the stream is open
+
+#### Scenario: Page served behind a TLS proxy
+- **WHEN** the page is loaded over `https://`
+- **THEN** the stream is opened with `wss://` on the same host
+
+### Requirement: Each received state replaces the whole view
+The UI SHALL replace its view with each state received on the stream, resync or not, and SHALL NOT derive display from event messages. A state read by the boot GET SHALL NOT replace a state already received on the stream.
+
+#### Scenario: Resync state after a slow period
+- **WHEN** a state marked resync arrives
+- **THEN** the view equals that state and no older value remains on screen
+
+#### Scenario: Late boot response
+- **WHEN** the stream's first state arrives before the boot GET response
+- **THEN** the GET response is discarded
+
+### Requirement: Loss of the browser connection is detected and shown
+The UI SHALL treat the browser ↔ Nova connection as lost when the stream closes or errors, or when no message arrives for 12 s. It SHALL then grey every value with the time it was received, disable every command and show a message naming the connection between this device and the charger.
+
+#### Scenario: Nova restarts silently
+- **WHEN** Nova restarts and the stream receives nothing for 12 s
+- **THEN** the UI shows "no connection to the charger" with greyed values and disabled commands
+
+#### Scenario: Live after a keepalive
+- **WHEN** a state arrives every 5 s with nothing changed
+- **THEN** the UI never shows the connection as lost
+
+### Requirement: The UI reconnects and resyncs without polling
+After a loss the UI SHALL try to reopen the stream at once, then with a backoff of at most 10 s between attempts, and at once when the page becomes visible or the device comes online. The first state of the new stream SHALL be the resync. After each reconnect the UI SHALL read `/api/v1/info` once and SHALL reload itself when the build differs from the one it loaded with.
+
+#### Scenario: Reconnect after a Nova restart
+- **WHEN** the stream reopens after a Nova restart
+- **THEN** the view shows the new stream's first state and every pending command indication is cleared
+
+#### Scenario: Firmware changed while the page was open
+- **WHEN** after a reconnect `/api/v1/info` reports a build different from the page's
+- **THEN** the page reloads itself
+
+### Requirement: A hidden page releases its stream
+The UI SHALL close its event stream after the page has been hidden for 60 s and SHALL reopen it when the page becomes visible.
+
+#### Scenario: Forgotten tab
+- **WHEN** a tab with the UI stays in the background for 60 s
+- **THEN** its stream is closed and the unit has one more free stream slot
+
+### Requirement: A refused stream is explained
+When the stream upgrade is refused with 503 `too_many_clients`, the UI SHALL show the last read state greyed, a message saying that too many pages or devices are connected, and SHALL retry on its backoff without polling the state.
+
+#### Scenario: Fourth viewer
+- **WHEN** three stream clients are connected and a fourth page opens
+- **THEN** that page shows its loaded state greyed with the too-many-clients message
+
+### Requirement: A lost controller link is a major fault
+While the state reports the link `down` or `unsupported`, the UI SHALL show a fault naming the charging controller, SHALL NOT show any current figure from the limits (no fallback current), SHALL show the last measurements greyed with their age or "—" when never observed, and SHALL disable every command. This message SHALL read differently from the browser connection loss.
+
+#### Scenario: RAPI link cut during a charge
+- **WHEN** a fresh state reports `link: down` with `binding: comms_loss`
+- **THEN** the UI shows the controller fault, no ampere value for the allowed maximum, greyed measurements with their age, and disabled commands
+
+#### Scenario: Both faults are distinguishable
+- **WHEN** the screen with the controller fault and the screen with the browser connection lost are compared
+- **THEN** their wording, symbol and position differ
+
+### Requirement: Nova's own stall is shown apart from the controller
+While a fresh state reports status `unknown` with link `up`, the UI SHALL show that Nova is not updating charger data, hide the measurements and disable commands. While the link is `syncing` it SHALL show an informational "connecting to the controller" state.
+
+#### Scenario: Core stalled
+- **WHEN** a state arrives with `status.kind: unknown`, `link: up` and every measurement stale
+- **THEN** the UI shows the Nova data fault, not the controller fault
+
+### Requirement: Stale measurements are never shown as live
+A measurement whose `stale` flag is true SHALL be shown greyed with its age and SHALL NOT enter any figure shown as live, such as the power estimate. The UI SHALL NOT show "updated N s ago" text for live values.
+
+#### Scenario: Stale current
+- **WHEN** `measurements.current_ma.stale` is true
+- **THEN** the current is greyed with its age and no power estimate is shown as live
+
+### Requirement: The allowed maximum is the permitted current in every state
+Every allowed-maximum figure SHALL equal `limits.permitted_ma` of the latest state, including with no vehicle connected. Its block SHALL be accent-coloured only when nominal, neutral in mode Off and in a fault, and amber while the controller link is lost.
+
+#### Scenario: Unplugged with a 16 A user limit
+- **WHEN** no vehicle is connected, the user limit is 16000 mA and the installer maximum is 32000 mA
+- **THEN** the allowed maximum shows 16 A
+
+### Requirement: Mode and state are shown apart
+The UI SHALL always show the persistent mode separately from the charger status. A fault SHALL be shown as a status, never as a mode. The mode selector SHALL accept up to four modes without a layout change.
+
+#### Scenario: Fault in mode Normal
+- **WHEN** the status is `fault` and the mode is `normal`
+- **THEN** the mode selector shows Normal and the status shows the fault with its code
+
+### Requirement: The binding constraint leads, the details list every cap
+The banner SHALL show the binding constraint first and at most one item plus a count of others. The details view SHALL list every cap of `limits.caps` with its value, the closed gates, the chosen limit, the allowed maximum, the measured current, voltage, session energy, charging time and vehicle presence, each with its age when stale.
+
+#### Scenario: Cable limit below the user limit
+- **WHEN** `binding` is `cable` at 13000 mA and the user limit is 16000 mA
+- **THEN** the banner names the cable and the details list cable 13 A and user 16 A
+
+### Requirement: Session energy and charging time stay visible
+The UI SHALL keep showing the session energy and the charging time from the state after a pause, a mode Off or a fault, greyed when stale.
+
+#### Scenario: Fault after a session
+- **WHEN** a fault occurs after 12.4 kWh were delivered
+- **THEN** the session energy still shows 12.4 kWh
+
+### Requirement: Commands are pending until a state confirms them
+After a command is accepted the UI SHALL show it in progress until a later state confirms it, and SHALL show "not confirmed" after 5 s without confirmation. It SHALL allow one request in flight per control and SHALL NOT show success before confirmation.
+
+#### Scenario: Pause confirmed
+- **WHEN** a pause returns 200 and the next state has `requested.kind: pause`
+- **THEN** the button leaves its in-progress state and shows the paused situation
+
+#### Scenario: Change made by another client
+- **WHEN** a limit change is accepted but the next states show another value set by another client
+- **THEN** after 5 s the UI says the change is not confirmed and shows the state's value
+
+### Requirement: Unknown outcomes are never retried automatically
+After a 504 `outcome_unknown` or a network error once a command was sent, the UI SHALL NOT send that command again on its own, SHALL say the outcome is unknown and SHALL keep the retry control disabled until a state received after the error.
+
+#### Scenario: Pause times out
+- **WHEN** a pause answers 504
+- **THEN** no second pause is sent, and the control is enabled again only after the next state
+
+### Requirement: Refusals are explained from their code
+The UI SHALL localise every refusal from its error code: a countdown for `too_soon` and `locked_out`, the named gates for `gate_closed`, the bounds for 422 with the draft reset to the state, a manual retry for 503 `busy`, the extra-host-name hint for `origin_rejected`, and the PIN form for an installer 401.
+
+#### Scenario: Resume too soon
+- **WHEN** a resume answers 409 `too_soon` with `retry_after_s: 42`
+- **THEN** the UI shows a countdown from 0:42 and sends nothing on its own
+
+### Requirement: The limit control edits a draft within the installer maximum
+The limit control SHALL edit a draft in whole amperes from 6 A to the installer maximum, marking the allowed maximum and the installer maximum on its track. Incoming states SHALL NOT change the draft. It SHALL offer permanent or temporary, and SHALL disable temporary with an explanation while the clock is unset.
+
+#### Scenario: Lower the limit during a charge
+- **WHEN** the user sets 10 A permanent while charging at 16 A
+- **THEN** the UI sends `limit_ma: 10000` and shows the change pending until a state confirms it
+
+#### Scenario: Clock not set
+- **WHEN** `clock.state` is `unset`
+- **THEN** the temporary option is disabled with an explanation
+
+### Requirement: The main action matches the situation
+The main button SHALL offer "Switch back to Normal" in mode Off, "Pause" while Nova requests charging with a vehicle connected, "Resume" when paused by the user or externally, a countdown with "Stay paused" during an automatic resume, and SHALL be hidden when no action applies. It SHALL never be a clickable placeholder.
+
+#### Scenario: Automatic resume pending
+- **WHEN** `paused_by` is `min_off_time` with `resume_in_ms: 42000`
+- **THEN** the screen shows "Resumes in 0:42" and the action "Stay paused"
+
+### Requirement: Durations use one format
+Every duration SHALL be shown as `m:ss` below one hour and `h:mm:ss` from one hour, in every screen and language.
+
+#### Scenario: Long session
+- **WHEN** `charge_time_s` is 6120
+- **THEN** the charging time reads `1:42:00`
+
+### Requirement: The Charge screen never scrolls
+The Charge screen SHALL fit without vertical scrolling on viewports from 360×640 to 430×932 and from 1280×720 upwards, in French and English, in every status, with every warning active at once.
+
+#### Scenario: Smallest phone, French, all warnings
+- **WHEN** the Charge screen is shown at 360×640 in French with a fault and every warning
+- **THEN** its document height does not exceed the viewport
+
+### Requirement: Settings are split into sections with planned placeholders
+Settings SHALL offer the sections Wi-Fi, Status, Installer and Developer, plus MQTT, Home Assistant, Load shedding and Solar as placeholders, and the History tab as a placeholder. A placeholder SHALL show only that it is planned, with no control and no sample data.
+
+#### Scenario: Open a planned section
+- **WHEN** the user opens Solar
+- **THEN** the page says it is planned for a later version and offers no control
+
+### Requirement: Status shows live and static diagnostics
+The Status section SHALL show the controller link, clock, temperature, lifetime energy and warnings from the live state, and the Nova version and build, controller firmware, hostname, device id and network from `/api/v1/info`, read when the section opens and on an explicit refresh.
+
+#### Scenario: Open Status
+- **WHEN** the user opens Status
+- **THEN** one `/api/v1/info` read is made and no periodic request follows
+
+### Requirement: Installer access uses a PIN session held in memory
+Installer pages SHALL require a PIN login, show a countdown while locked out, show the host on the login form when it is an extra host name, offer a Lock action that logs out, and return to the login on any installer 401. The token SHALL be kept in memory only, never in browser storage, a cookie or the URL.
+
+#### Scenario: Token never persisted
+- **WHEN** the installer logs in and uses installer pages
+- **THEN** no storage area, cookie or URL contains the token
+
+#### Scenario: Lockout
+- **WHEN** a login answers 429 with `retry_after_s: 30`
+- **THEN** the form is disabled with a 0:30 countdown
+
+#### Scenario: Recovery required
+- **WHEN** the state reports `pin_status: recovery_required`
+- **THEN** the UI explains that a USB erase is the only recovery and offers no PIN form
+
+### Requirement: First run sets up the unit over the access point
+On an unclaimed unit the UI SHALL run setup in this order: create the PIN and log in, optionally change the access-point password, set the installer maximum, choose the Wi-Fi network, then a confirmation that shows the new address before an explicit restart. Each step SHALL resume from the state after a reload.
+
+#### Scenario: Fresh unit
+- **WHEN** a phone opens the UI of an unclaimed unit over its access point
+- **THEN** the setup starts at PIN creation, and after Wi-Fi the confirmation shows `http://<hostname>.local` before any restart is sent
+
+#### Scenario: Reload mid-setup
+- **WHEN** the page reloads after the installer maximum was set
+- **THEN** setup resumes at the Wi-Fi step after login
+
+### Requirement: A refused first claim is treated as a possible takeover
+When creating the first PIN answers 409 `pin_already_set`, or 401 while the state reports `pin_status: claimed` on a unit the user is setting up, the UI SHALL warn that someone else may have claimed the unit and SHALL give the USB erase instructions.
+
+#### Scenario: Someone claimed first
+- **WHEN** the first-PIN request answers 409 `pin_already_set`
+- **THEN** the UI shows the possible-takeover warning with the erase instructions
+
+### Requirement: Commissioning warns before charging can start
+Before sending the first installer maximum, the UI SHALL show that a plugged-in vehicle starts charging about 60 s after it is set, emphasised when `vehicle_connected` is true, and SHALL send it only after an explicit confirmation on that screen.
+
+#### Scenario: Vehicle plugged during setup
+- **WHEN** the installer maximum step is shown with `vehicle_connected: true`
+- **THEN** the emphasised warning is visible and nothing is sent before the user confirms
+
+### Requirement: The Wi-Fi section scans and accepts a hidden network
+The Wi-Fi section SHALL show the current network status, list scanned networks by signal with their open or secured mark, allow a manual SSID for a hidden network, and store the choice with the installer session, saying that it applies at the next restart. SSIDs SHALL be rendered as plain text.
+
+#### Scenario: Scan busy
+- **WHEN** a scan answers 503 `busy`
+- **THEN** the UI offers "Scan again" and the manual entry, and retries nothing on its own
+
+#### Scenario: Hostile SSID
+- **WHEN** a scanned SSID contains markup characters such as `<img src=x onerror=…>`
+- **THEN** it is shown as literal text and no script runs
+
+### Requirement: Firmware update closes the stream and shows its own progress
+The firmware update page SHALL read the image descriptor in the browser, require the PIN again, show a confirmation with the controller and installer maximums for a non-Nova image, close the UI's event stream before uploading, show the upload progress, then show the restart and the version found after reconnecting.
+
+#### Scenario: Update through the access point
+- **WHEN** an installer uploads an image through the access point
+- **THEN** the UI's stream is closed first, so the upload is not refused with `too_many_clients`
+
+#### Scenario: Rolled back
+- **WHEN** after the restart `/api/v1/info` shows the old version and the state carries `last_update_failed`
+- **THEN** the UI says the update failed and the previous version runs
+
+### Requirement: Destructive installer actions need a strong confirmation
+Restart, factory reset and access-point password changes SHALL be sent only after an explicit confirmation. Factory reset SHALL also require the current PIN and a typed confirmation.
+
+#### Scenario: Factory reset
+- **WHEN** the installer starts a factory reset
+- **THEN** nothing is sent until the PIN and the typed confirmation are given
+
+### Requirement: Warnings are discrete and lead to their detail
+Warnings SHALL appear as discrete badges that open their detail and SHALL NOT enlarge the Charge screen. `ap_password_default` SHALL offer the access-point password change.
+
+#### Scenario: Default access-point password
+- **WHEN** the state carries `ap_password_default`
+- **THEN** a badge opens a detail with the access-point password action
+
+### Requirement: Every text comes from a locale file
+Every user-visible text, including accessible names and placeholders, SHALL come from the French or English locale file. A missing key SHALL fall back to English, then to the key. A language pack SHALL be accepted only if it is a JSON object of strings of at most 64 KB with the bundled key-schema version, and SHALL be rendered as text.
+
+#### Scenario: Literal text in a component
+- **WHEN** a component contains a literal user-visible text
+- **THEN** the UI lint fails
+
+#### Scenario: Pack with a wrong schema
+- **WHEN** a language pack declares another key-schema version
+- **THEN** it is refused and the bundled language stays in use
+
+### Requirement: Light and dark themes meet WCAG AA
+The UI SHALL offer automatic, light and dark themes. Every text-on-colour pair SHALL have a token per theme, with a contrast of at least 4.5:1 for text and 3:1 for large text and interface graphics in both themes.
+
+#### Scenario: Token pair under AA
+- **WHEN** a declared text and background token pair has a contrast below its threshold in either theme
+- **THEN** the contrast check fails
+
+### Requirement: Status never relies on colour alone
+Every status, banner level and freshness state SHALL carry a symbol and words in addition to colour. Interactive targets SHALL be at least 44 px, keyboard operable with a visible focus, and animations SHALL stop under `prefers-reduced-motion`.
+
+#### Scenario: Greyscale reading
+- **WHEN** the Charge screen is viewed without colour
+- **THEN** each banner level and the fault state are still identifiable by symbol and text
+
+#### Scenario: Reduced motion
+- **WHEN** the system asks for reduced motion
+- **THEN** no element of the UI animates
+
+### Requirement: The developer zone hosts the console view
+The Developer section SHALL host the console view of the debug console, readable without a session, with its installer-only controls locked without a session, and SHALL show the flash erase counters and the build.
+
+#### Scenario: Developer zone without a session
+- **WHEN** a user without an installer session opens the Developer section
+- **THEN** the console log is readable and the controller command controls are locked

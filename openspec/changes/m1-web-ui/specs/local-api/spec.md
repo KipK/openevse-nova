@@ -1,0 +1,83 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: State reports the session charging time
+The state SHALL include `measurements.charge_time_s`, the controller's accumulated time with the relay closed in the current plug-in session from its last status reading, as a measurement with its age and stale flag, or null when never observed. It SHALL add no controller request.
+
+#### Scenario: Charging for 1 h 42
+- **WHEN** the controller's last status reading reports 6120 s of elapsed charge time
+- **THEN** `measurements.charge_time_s.value` is 6120 with the age of that reading
+
+#### Scenario: Link down
+- **WHEN** the link goes down
+- **THEN** `charge_time_s` keeps its last value and becomes stale like the status reading
+
+### Requirement: State reports the lifetime energy
+The state SHALL include `measurements.lifetime_energy_wh`, the controller's lifetime energy total in Wh from its last energy reading, as a measurement with its age and stale flag, or null when never observed.
+
+#### Scenario: Energy reading received
+- **WHEN** the controller's energy reading reports a lifetime total of 1235000 Wh
+- **THEN** `measurements.lifetime_energy_wh.value` is 1235000
+
+### Requirement: State reports vehicle presence
+The state SHALL include `vehicle_connected`: true when a fresh controller reading shows state B or C, or the EV-connected flag in state A or sleeping; false when a fresh reading shows state A or sleeping without that flag; null otherwise, including while the link is not up or the reading is stale.
+
+#### Scenario: Paused with a vehicle plugged
+- **WHEN** the controller sleeps with the EV-connected flag set on a fresh reading
+- **THEN** `vehicle_connected` is true
+
+#### Scenario: Unknown
+- **WHEN** the link is down
+- **THEN** `vehicle_connected` is null
+
+### Requirement: State lists every current cap
+The state SHALL include `limits.caps` with one member per cap source (`comms_loss`, `cable`, `controller_max`, `installer`, `user`), each the value in mA that entered the minimum, stale-safe values included, or null when that cap is not active. The minimum of the non-null members SHALL equal `permitted_ma`.
+
+#### Scenario: Cable below the user limit
+- **WHEN** the cable rating is 13000 mA, the user limit 16000 mA and the installer maximum 32000 mA, link up
+- **THEN** `caps` has cable 13000, user 16000, installer 32000, `comms_loss` null, and `permitted_ma` is 13000
+
+#### Scenario: Caps agree with the permitted current
+- **WHEN** any combination of cap inputs is resolved
+- **THEN** the minimum of the non-null caps equals `permitted_ma`
+
+### Requirement: The event stream keeps idle clients informed
+Nova SHALL send each WebSocket client a state at least every 5000 ms, changed or not, in addition to the existing rules.
+
+#### Scenario: Idle charger
+- **WHEN** nothing changes for 20 s
+- **THEN** every connected client receives at least 4 state messages
+
+### Requirement: Info reports the controller firmware and the network
+`GET /api/v1/info` SHALL include `controller` with the controller firmware and RAPI version strings from its last version reading, or null before one; and `network` with the station's SSID, IPv4 address and RSSI in dBm when connected, else null, and the access point's SSID and client count while it is up, else null. It SHALL never include a password.
+
+#### Scenario: Station connected, access point down
+- **WHEN** the station is connected and the access point is down
+- **THEN** `network.station` has the SSID, address and RSSI and `network.access_point` is null
+
+### Requirement: Installer Wi-Fi scan
+`POST /api/v1/installer/wifi-scan` with `{}` SHALL require an installer session and SHALL answer 200 with `networks`: at most 12 entries `{ssid, rssi_dbm, open}`, strongest first, one per SSID. It SHALL omit hidden networks and SSIDs that are not valid UTF-8 or contain a control character.
+
+#### Scenario: Scan on a fresh unit
+- **WHEN** an installer scans on a unit whose access point is up and no SSID is stored
+- **THEN** the answer is 200 with the visible networks and nothing is stored
+
+#### Scenario: Hostile SSID
+- **WHEN** a nearby network broadcasts an SSID with a control character or invalid UTF-8
+- **THEN** it is absent from the answer
+
+#### Scenario: No session
+- **WHEN** a scan is requested without an installer session
+- **THEN** the answer is 401 and no scan starts
+
+### Requirement: A busy or failed scan is refused without waiting
+A scan request SHALL be refused at once with 503 `busy` while another scan or a station connection attempt runs, and SHALL answer 503 `scan_failed` when the radio reports an error or gives no result within 5000 ms.
+
+#### Scenario: Scan during a connection attempt
+- **WHEN** a scan is requested while the station is trying to connect
+- **THEN** the answer is 503 `busy` without waiting for the attempt
+
+#### Scenario: Two scans
+- **WHEN** a second scan is requested while one runs
+- **THEN** it answers 503 `busy` and the first completes
