@@ -18,6 +18,7 @@
 //! | `POST /debug/config-delay {"ms":0..=120000}` | the `config` task waits that long before it observes each new snapshot (design D5 restart tests; above 60 s it wedges the task past the cap on a restart held by a factory reset), and the `otadata` mark waits that long between its erase and its write (task 10.1) |
 //! | `POST /debug/ota-reset {"calls":0..=100000}` | reset the chip right after the Nth flash call of an update (counted from this request; `0` switches it off), logging the call class (`slot-erase`, `slot-write`, `slot-readback`, `otadata-erase`, `otadata-write`, `otadata-readback`, `restore-*`): a power cut between two calls (m1-ota task 3.5; a cut inside a call is not reproducible) |
 //! | `POST /debug/ota-hold {"ms":0..=120000}` | the update's switch waits that long between the `otadata` erase and its write (a restart requested then must wait for the read-back; it does not slow the `config` task's other passes as `config-delay` does) |
+//! | `POST /debug/ota-fail {"fail":["<class>",...]}` | each listed class of switch or restore call (`otadata-erase`, `otadata-write`, `otadata-readback`, `restore-erase`, `restore-readback`) fails once, at its next call, without running (`[]` disarms): the failed switch and the failed restore of m1-ota safety review 4.6 S1 |
 //! | `POST /debug/ota-flip {"armed":0\|1}` | the next slot read-back of an update finds one byte of its sector buffer flipped after the write: the "Read-back mismatch" |
 //! | `POST /debug/cache-lines {"lines":0..=255}` | the record map's read cache gets at most that many 512 B lines per map call (design D7; 255, the default, is no cap): a store under heap pressure, for the Off latency tests |
 //! | `POST /debug/heap-leave {"bytes":0\|16384..=262144}` | hold heap in 1 KiB pieces until at most that many bytes (plus one piece) are free, or release it all (`0`): a store and requests at low heap, for the Off latency tests (design D7, D14) |
@@ -82,6 +83,16 @@ static OTA_RESET_AFTER: AtomicU32 = AtomicU32::new(0);
 static OTA_CALLS: AtomicU32 = AtomicU32::new(0);
 static OTA_HOLD_MS: AtomicU32 = AtomicU32::new(0);
 static OTA_FLIP: AtomicBool = AtomicBool::new(false);
+/// One bit per entry of [`OTA_FAIL_CLASSES`]: that call fails once.
+static OTA_FAIL: AtomicU8 = AtomicU8::new(0);
+/// The calls the `ota-fail` hook can fail, as `ota::call_class` names them.
+const OTA_FAIL_CLASSES: [&str; 5] = [
+    "otadata-erase",
+    "otadata-write",
+    "otadata-readback",
+    "restore-erase",
+    "restore-readback",
+];
 static CHURN_PERIOD_MS: AtomicU32 = AtomicU32::new(0);
 static CHURN_NEXT_MS: AtomicU32 = AtomicU32::new(0);
 static CHURN_ERASES: AtomicU32 = AtomicU32::new(0);
@@ -873,6 +884,20 @@ pub async fn after_ota_call(label: &str, ok: bool) {
     }
 }
 
+/// `true` once per arming of `class` by the `ota-fail` hook: the caller fails that call without
+/// running it.
+pub fn take_ota_fail(class: &str) -> bool {
+    let Some(bit) = OTA_FAIL_CLASSES.iter().position(|c| *c == class) else {
+        return false;
+    };
+    let mask = 1u8 << bit;
+    let armed = OTA_FAIL.fetch_and(!mask, Relaxed) & mask != 0;
+    if armed {
+        warn!("hooks: OTA call {class} failed as asked, not run");
+    }
+    armed
+}
+
 /// `true` once after the `ota-flip` hook was armed: the caller flips a byte of the sector buffer.
 pub fn take_ota_flip() -> bool {
     OTA_FLIP.swap(false, Relaxed)
@@ -1065,6 +1090,7 @@ pub fn serve(
         | b"/debug/ota-reset"
         | b"/debug/ota-hold"
         | b"/debug/ota-flip"
+        | b"/debug/ota-fail"
         | b"/debug/flash-hold"
         | b"/debug/cache-lines"
         | b"/debug/heap-leave"
@@ -1166,6 +1192,20 @@ pub fn serve(
             OTA_FLIP.store(armed, Relaxed);
             info!("hooks: OTA read-back flip armed {armed}");
             json(200, buf, |o| write!(o, "{{\"ota_flip_armed\":{armed}}}"))
+        }
+        b"/debug/ota-fail" => {
+            if !contains(body, b"\"fail\"") {
+                return Err(ApiError::InvalidBody);
+            }
+            let mask = OTA_FAIL_CLASSES
+                .iter()
+                .enumerate()
+                // No class name is part of another, so a plain search finds each.
+                .filter(|(_, c)| contains(body, c.as_bytes()))
+                .fold(0u8, |m, (i, _)| m | 1 << i);
+            OTA_FAIL.store(mask, Relaxed);
+            info!("hooks: OTA calls to fail once: mask {mask:#04x}");
+            json(200, buf, |o| write!(o, "{{\"ota_fail_mask\":{mask}}}"))
         }
         b"/debug/flash-hold" => {
             let mode = if contains(body, b"\"ipc\"") {

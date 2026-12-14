@@ -792,10 +792,16 @@ impl Updater {
         }
         #[cfg(feature = "test-hooks")]
         let label = call_class(&action);
-        let ok = match map.as_mut() {
-            None => false,
-            Some(map) => u.run(&mut map.outside(), action).await,
-        };
+        // Test images: the `ota-fail` hook fails this call without running it.
+        #[cfg(feature = "test-hooks")]
+        let failed_by_hook = crate::hooks::take_ota_fail(label);
+        #[cfg(not(feature = "test-hooks"))]
+        let failed_by_hook = false;
+        let ok = !failed_by_hook
+            && match map.as_mut() {
+                None => false,
+                Some(map) => u.run(&mut map.outside(), action).await,
+            };
         #[cfg(feature = "test-hooks")]
         crate::hooks::after_ota_call(label, ok).await;
         let progress = u.stepper.done(now_ms(), ok);

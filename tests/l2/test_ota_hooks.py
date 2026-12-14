@@ -4,11 +4,14 @@ unit with no controller (a Nova image needs no vehicle check), the `test-hooks` 
 
 - `POST /debug/ota-reset {"calls":N}` resets the chip once N flash calls of an update have completed;
 - `POST /debug/ota-hold {"ms":M}` makes the switch wait M ms between its `otadata` erase and its write;
-- `POST /debug/ota-flip {"armed":1}` flips one byte of a sector buffer after its write, before its read-back.
+- `POST /debug/ota-flip {"armed":1}` flips one byte of a sector buffer after its write, before its read-back;
+- `POST /debug/ota-fail {"fail":[...]}` fails the next switch or restore call of each listed class without running it
+  (safety review 4.6 S1: the restore path).
 
 Tests, in file order on one unit (A in `ota_0`, blank `otadata` that the bundled bootloader completes at its first
 boot): "Read-back mismatch", "Power cut ..." at each call class (a reset between two calls: a cut inside a call is
-not reproducible in the emulator), and "Restart request during the switch". Every run that must not switch compares
+not reproducible in the emulator), "Restart request during the switch", "Switch write fails after the otadata erase"
+and "Restore of otadata fails". Every run that must not switch compares
 `otadata` byte for byte before and after, and the previous image must be the one that boots.
 
 Flash calls of one update of the image: one erase, four writes of 1 KiB and four read-backs per 4 KiB sector (the last
@@ -30,11 +33,17 @@ from nvs_support import copy_with_nvs, nova_nvs_image
 from test_http import HOSTNAME, STATION, Emu, http_request, wait_until
 from test_ota import (BANNER, MARKED, OTADATA, SECTOR, SWITCHED, _auth, _erases, _image, _image_len, _info, _log,
                       _login, _otadata, curl_upload, OTA_0)
-from test_reset import JSON
+from test_reset import CONFIRMED, JSON, RESET
 
 pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set")
 WORKDIR = Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts")) / "ota-hooks"
 RESET_LINE = re.compile(r"hooks: OTA call (\d+) done \(([\w-]+), ok (\w+)\): resetting the chip")
+BLANK = b"\xff" * SECTOR
+RESTORED = "a switch call failed, otadata restored, nothing switched"
+UNRESTORED = re.compile(r"^\s*(\d+) WARN\s+[\w:]+: ota: upload \d+: a switch call and its restore failed, treated as "
+                        r"switched: restart now", re.M)
+RESTART_REQUESTED = re.compile(r"^\s*(\d+) INFO\s+[\w:]+: restart: answer written or abandoned, restart requested",
+                               re.M)
 
 
 def _post(emu: Emu, path: str, body: str, headers: dict | None = None):
@@ -190,3 +199,86 @@ def test_scenario_power_cut_after_the_otadata_write(unit, images):
         assert (int(hit[0]), hit[1]) == (n, expected), hit
         print(f"3.5 cut after call {n} ({hit[1]}): the new image {want} boots")
         wait_until(lambda: MARKED.search(_log(unit)[_log(unit).rfind(BANNER):]), timeout_s=90, what="the new image's mark")
+
+
+def _confirmed(emu: Emu) -> None:
+    """The running image takes an upload: the unit's first boot (blank `otadata`) or an image that logged its mark."""
+    wait_until(lambda: _banners(emu) == 1 or MARKED.search(_log(emu)[_log(emu).rfind(BANNER):]), timeout_s=90,
+               what="the running image confirmed")
+
+
+def _other(emu: Emu, images) -> Path:
+    return images["a"] if _suffix(emu) == "b" else images["b"]
+
+
+def _nothing_switched(before: bytes, after: bytes) -> None:
+    """`otadata` after a failed switch: at most the sector the switch erased changed, and it reads blank (the active
+    entry, in the other sector, is byte-identical)."""
+    changed = [i for i in (0, 1) if after[i * SECTOR:(i + 1) * SECTOR] != before[i * SECTOR:(i + 1) * SECTOR]]
+    assert len(changed) <= 1, "both otadata sectors changed"
+    assert all(after[i * SECTOR:(i + 1) * SECTOR] == BLANK for i in changed), "the erased sector is not blank"
+
+
+@pytest.mark.parametrize("failed", ["otadata-write", "otadata-readback"])
+def test_scenario_switch_write_fails_after_the_otadata_erase(unit, images, failed):
+    """The switch's `otadata` write, or its read-back, fails after the erase (`ota-fail`): the firmware erases that
+    sector again and reads it back blank, the response is 503 `storage_error`, nothing is switched (the active entry
+    byte-identical), no restart follows, and the update latch is released (the next upload gets its own answer, 422,
+    not 409 `update_in_progress` or 503 `busy`)."""
+    _confirmed(unit)
+    suffix, count, start = _suffix(unit), _banners(unit), len(_log(unit))
+    otadata = _otadata(unit, WORKDIR)
+    reply = _post(unit, "/debug/ota-fail", f'{{"fail":["{failed}"]}}')
+    assert reply[0] == 200 and reply[2]["ota_fail_mask"] != 0, reply
+    r = curl_upload(unit, _other(unit, images), WORKDIR, token=_login(unit))
+    assert (r["status"], r["code"]) == (503, "storage_error"), r
+    text = _log(unit)[start:]
+    assert f"hooks: OTA call {failed} failed as asked, not run" in text
+    assert RESTORED in text
+    for restore in ("restore-erase", "restore-readback"):
+        assert f"OTA call {restore} failed" not in text
+    _nothing_switched(otadata, _otadata(unit, WORKDIR))
+    time.sleep(5)  # past the 3000 ms a switched update would wait before its restart
+    assert _banners(unit) == count and _suffix(unit) == suffix, "a restored switch restarted the unit"
+    bad = WORKDIR / "bad-magic.bin"
+    bad.write_bytes(b"\x00" + images["b"].read_bytes()[1:])
+    again = curl_upload(unit, bad, WORKDIR, token=_login(unit))
+    assert (again["status"], again["code"]) == (422, "invalid_image"), again
+    print(f"4.6 S1 {failed} failed: 503 storage_error after {r['total_s']:.1f} s, otadata restored, no restart, "
+          f"the next upload answered {again['status']}")
+
+
+def test_scenario_restore_of_otadata_fails(unit, images):
+    """The switch's write fails and so does the restore's erase (`ota-fail`): the response is 503 `storage_error`, the
+    update counts as switched, and the restart is requested at once. A factory reset while the switch runs (held 8 s
+    between its erase and its write by `ota-hold`: the latch is `Switched` from before the erase and stays so on this
+    outcome) is refused 503 `busy`. The erased sector is left blank, so the previous image boots again."""
+    _confirmed(unit)
+    suffix, count, start = _suffix(unit), _banners(unit), len(_log(unit))
+    otadata = _otadata(unit, WORKDIR)
+    assert _post(unit, "/debug/ota-hold", '{"ms":8000}')[0] == 200
+    assert _post(unit, "/debug/ota-fail", '{"fail":["otadata-write","restore-erase"]}')[0] == 200
+    result: dict = {}
+    t = threading.Thread(target=lambda: result.update(curl_upload(unit, _other(unit, images), WORKDIR,
+                                                                  token=_login(unit))))
+    t.start()
+    wait_until(lambda: "otadata erased by the switch, waiting 8000 ms" in _log(unit)[start:], timeout_s=200,
+               what="the switch's hold", step_s=0.1)
+    status, _, doc = http_request(unit.port, "POST", RESET, headers={**JSON, "Authorization": f"Bearer {_login(unit)}"},
+                                  body=CONFIRMED,
+                                  timeout=40)
+    t.join(timeout=120)
+    assert (status, (doc or {}).get("error", {}).get("code")) == (503, "busy"), (status, doc)
+    assert (result.get("status"), result.get("code")) == (503, "storage_error"), result
+    _back_up(unit, count, suffix)
+    text = _log(unit)[start:]
+    for call in ("otadata-write", "restore-erase"):
+        assert f"hooks: OTA call {call} failed as asked, not run" in text
+    unrestored = UNRESTORED.search(text)
+    assert unrestored, "no unrestored outcome"
+    asked = RESTART_REQUESTED.search(text, unrestored.start())
+    assert asked and int(asked.group(1)) - int(unrestored.group(1)) < 1000, "the restart was not requested at once"
+    assert "config: factory reset complete" not in text
+    _nothing_switched(otadata, _otadata(unit, WORKDIR))
+    print(f"4.6 S1 restore failed: upload 503 storage_error, factory reset 503 busy during the switch, restart "
+          f"requested {int(asked.group(1)) - int(unrestored.group(1))} ms after the outcome, {suffix} boots again")
