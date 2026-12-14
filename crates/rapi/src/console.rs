@@ -6,7 +6,7 @@
 //! time with its own sequence id and checksum; the console never supplies bytes.
 
 use crate::command::Command;
-use crate::frame::EncodeError;
+use crate::frame::{frame_with, EncodeError, Frame, SeqId};
 use core::fmt::Write;
 
 /// Longest console input, after trimming (spec "Console commands are typed").
@@ -119,9 +119,10 @@ impl ConsoleCommand {
             tokens.push(token).map_err(|_| ConsoleRefusal::Invalid)?;
         }
         let cmd = classify(text, &tokens)?;
-        // An accepted command always encodes: refuse here what the writer would refuse.
-        let mut probe = heapless::String::new();
-        cmd.write_body(&mut probe)
+        // An accepted command always encodes: refuse here what the link's encoder would
+        // refuse, the frame length with its sequence id included (every id is two hex
+        // digits, so `FIRST` stands for any).
+        cmd.encode(SeqId::FIRST)
             .map_err(|_| ConsoleRefusal::Invalid)?;
         Ok(cmd)
     }
@@ -135,6 +136,11 @@ impl ConsoleCommand {
         out.push('$').ok()?;
         out.push_str(&body).ok()?;
         Some(out)
+    }
+
+    /// The whole frame with the link's sequence id and checksum.
+    pub(crate) fn encode(&self, seq: SeqId) -> Result<Frame, EncodeError> {
+        frame_with(seq, |out| self.write_body(out))
     }
 
     /// Writes `CMD args` (no `$`, no seq id, no checksum), reusing [`Command::write_body`]

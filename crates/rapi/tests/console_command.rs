@@ -232,6 +232,25 @@ fn scenario_smuggled_frame_refused() {
     );
 }
 
+/// Group 2 finding: a parsed `$FP` whose frame (with ` :SS^XK`) exceeds the controller's 31
+/// bytes was accepted by the parser and refused by the link's encoder. Every accepted command
+/// now encodes as a whole frame.
+#[test]
+fn accepted_lcd_print_fits_the_frame() {
+    // 16-byte text at `10 1`: body 24 bytes, frame 32 bytes.
+    assert_eq!(
+        refusal("$FP 10 1 abcdefghijklmnop"),
+        ConsoleRefusal::Invalid
+    );
+    let cmd = accepted("$FP 0 1 abcdefghijklmnop");
+    assert!(rapi::encode(
+        &rapi::Command::lcd_print(0, 1, "abcdefghijklmnop").unwrap(),
+        rapi::SeqId::FIRST
+    )
+    .is_ok());
+    assert_eq!(body(&cmd).as_str(), "FP 0 1 abcdefghijklmnop");
+}
+
 /// The controller refuses a frame of more than 10 tokens: `FP x y`, the words and ` :SS`.
 #[test]
 fn lcd_text_is_limited_to_six_words() {
