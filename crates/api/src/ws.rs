@@ -36,6 +36,7 @@ use serde::Serialize;
 
 use crate::error::ApiError;
 use crate::render::{gate_name, BufferFull, GATE_COUNT, STATE_BUF};
+use crate::revision::Digest;
 use crate::state::{
     cap_name, link_name, mode_name, state_doc, status, FirmwareProgress, InfoDoc, Snapshot,
     StateContext, StateDoc, StatusDoc, TemporaryDoc, SNAPSHOT_MAX_AGE_MS,
@@ -168,17 +169,10 @@ pub struct Session {
     last_shown: Option<Shown>,
     /// The first `info` of the connection is still to be sent (right after the first state).
     info_first: bool,
-    /// When the information document was last rendered and compared, and its hash then.
+    /// When the information document was last rendered and compared, and its digest then (a
+    /// collision would hold one change back until the next, never send a wrong document).
     last_info_ms: u64,
     last_info_hash: u64,
-}
-
-/// FNV-1a over the rendered `info` frame. Only equality with the previous frame matters: a
-/// collision would hold one change back until the next one, never send anything wrong.
-fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
 }
 
 impl Session {
@@ -247,7 +241,7 @@ impl Session {
             let len = self.render_info(info, buf)?;
             self.info_first = false;
             self.last_info_ms = now_ms;
-            self.last_info_hash = fnv1a(&buf[..len]);
+            self.last_info_hash = Digest::of(&buf[..len]);
             return Ok(Some(len));
         }
         if let Some(event) = self.queue.front() {
@@ -272,7 +266,7 @@ impl Session {
             // Checked now, changed or not: the next check is one interval away.
             self.last_info_ms = now_ms;
             let len = self.render_info(info, buf)?;
-            let hash = fnv1a(&buf[..len]);
+            let hash = Digest::of(&buf[..len]);
             if hash != self.last_info_hash {
                 self.last_info_hash = hash;
                 return Ok(Some(len));

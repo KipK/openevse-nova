@@ -1,0 +1,163 @@
+//! `m1-web-ui` task 2.7: the installer resource revisions (A10, D17), L1. The observer is fed the
+//! digests of the documents the way the firmware's `state_context()` and the two GET handlers
+//! feed it: from the manager and the applier, after each step.
+use api::installer::LimitsView;
+use api::revision::{limits_digest, system_digest, RevisionObserver};
+use proptest::prelude::*;
+
+use crate::installer::Rig;
+use crate::installer_system::{put_system, rig as system_rig};
+
+fn feed_limits(rig: &Rig, observer: &mut RevisionObserver) -> (LimitsView, u32) {
+    let view = rig.applier.view(&rig.config);
+    (view, observer.observe(limits_digest(&view)))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2000))]
+
+    /// F-I11: the revision moves exactly when two successive observations differ, by one each
+    /// time, from 0 at boot, whatever the sequence (an A, B, A excursion included).
+    #[test]
+    fn scenario_revision_follows_every_change(digests in proptest::collection::vec(0u64..4, 0..64)) {
+        let mut observer = RevisionObserver::new();
+        let mut expected = 0u32;
+        let mut previous: Option<u64> = None;
+        for d in digests {
+            if previous.is_some_and(|p| p != d) {
+                expected += 1;
+            }
+            previous = Some(d);
+            prop_assert_eq!(observer.observe(d), expected);
+            prop_assert_eq!(observer.revision(), expected);
+        }
+    }
+}
+
+#[test]
+fn an_excursion_a_b_a_read_by_a_get_raises_the_counter_twice() {
+    let mut observer = RevisionObserver::new();
+    assert_eq!(observer.observe(1), 0, "the first observation only records");
+    assert_eq!(observer.observe(1), 0);
+    // B is seen only by a GET handler, then A is back for the next state.
+    assert_eq!(observer.observe(2), 1);
+    assert_eq!(observer.observe(1), 2);
+}
+
+#[test]
+fn scenario_limits_stored_by_another_client() {
+    let mut rig = Rig::new(Some(32_000), None);
+    let mut observer = RevisionObserver::new();
+    let (before, rev) = feed_limits(&rig, &mut observer);
+    assert_eq!(rev, 0);
+
+    // Another client stores a lower maximum. Each step a later `state_context` sees (staged,
+    // stored, applied) that changes the document raises the counter by exactly one.
+    let ticket = rig
+        .put_limits(r#"{"max_current_ma":16000}"#)
+        .expect("staged");
+    let mut seen = (before, rev);
+    step(&rig, &mut observer, &mut seen);
+    rig.flash_all(true);
+    step(&rig, &mut observer, &mut seen);
+    rig.apply_all();
+    step(&rig, &mut observer, &mut seen);
+    assert!(rig.poll(ticket).is_some());
+    step(&rig, &mut observer, &mut seen);
+    assert!(seen.1 >= 1, "the store was seen at least once");
+    // Reading again changes nothing.
+    let settled = seen.1;
+    step(&rig, &mut observer, &mut seen);
+    assert_eq!(seen.1, settled);
+    assert_eq!(seen.0.max_current_ma, Some(16_000));
+}
+
+/// Feeds the observer and checks it moved once if and only if the document did.
+fn step(rig: &Rig, observer: &mut RevisionObserver, seen: &mut (LimitsView, u32)) {
+    let (view, rev) = feed_limits(rig, observer);
+    assert_eq!(
+        rev,
+        seen.1 + u32::from(view != seen.0),
+        "{:?} -> {view:?}",
+        seen.0
+    );
+    *seen = (view, rev);
+}
+
+#[test]
+fn a_refused_limits_put_raises_nothing() {
+    let mut rig = Rig::new(Some(32_000), None);
+    let mut observer = RevisionObserver::new();
+    feed_limits(&rig, &mut observer);
+    // Out of range: refused with 422 before anything is staged.
+    assert!(rig.put_limits(r#"{"max_current_ma":1000}"#).is_err());
+    let (_, rev) = feed_limits(&rig, &mut observer);
+    assert_eq!(rev, 0);
+}
+
+#[test]
+fn scenario_system_stored_by_another_client() {
+    let mut rig = system_rig();
+    let mut observer = RevisionObserver::new();
+    assert_eq!(observer.observe(system_digest(rig.config.system())), 0);
+    let body = r#"{"nominal_voltage_mv":230000,"hostname":"nova-garage","wifi_ssid":"home2","sntp_server":"pool.ntp.org"}"#;
+    let ex = put_system(&mut rig, body, true, &mut Vec::new());
+    assert_eq!(ex.status, 200);
+    assert_eq!(observer.observe(system_digest(rig.config.system())), 1);
+    // The same PUT again changes nothing: the document is the same.
+    put_system(&mut rig, body, true, &mut Vec::new());
+    assert_eq!(observer.observe(system_digest(rig.config.system())), 1);
+    // A refused PUT (an unknown field) changes nothing either.
+    let bad = r#"{"hostname":"nova-garage"}"#;
+    assert_eq!(put_system(&mut rig, bad, true, &mut Vec::new()).status, 400);
+    assert_eq!(observer.observe(system_digest(rig.config.system())), 1);
+}
+
+#[test]
+fn the_digests_tell_every_field_apart() {
+    let rig = system_rig();
+    let base = rig.config.system().clone();
+    let d0 = system_digest(&base);
+    let mut variants = Vec::new();
+    let mut v = base.clone();
+    v.nominal_voltage_mv += 1;
+    variants.push(v);
+    let mut v = base.clone();
+    v.hostname.clear();
+    let _ = v.hostname.push_str("nova-other");
+    variants.push(v);
+    let mut v = base.clone();
+    v.wifi_ssid.clear();
+    variants.push(v);
+    let mut v = base.clone();
+    v.sntp_server.clear();
+    variants.push(v);
+    let mut v = base.clone();
+    v.extra_host_names.clear();
+    variants.push(v);
+    for v in variants {
+        assert_ne!(system_digest(&v), d0);
+    }
+    let a = LimitsView {
+        max_current_ma: Some(1),
+        saved: true,
+        apply_pending: false,
+    };
+    for b in [
+        LimitsView {
+            max_current_ma: Some(2),
+            ..a
+        },
+        LimitsView {
+            max_current_ma: None,
+            ..a
+        },
+        LimitsView { saved: false, ..a },
+        LimitsView {
+            apply_pending: true,
+            ..a
+        },
+    ] {
+        assert_ne!(limits_digest(&a), limits_digest(&b));
+    }
+}

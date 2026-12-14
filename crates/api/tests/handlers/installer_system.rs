@@ -24,7 +24,7 @@ fn stored_system() -> SystemConfig {
     .expect("a valid system record")
 }
 
-fn rig() -> Rig {
+pub fn rig() -> Rig {
     Rig::bare(Some(32_000), Some(&stored_system()))
 }
 
@@ -34,7 +34,7 @@ fn stored(rig: &Rig) -> SystemConfig {
 
 /// `PUT installer/system` as the glue runs it: router, session, stage, flash writer, verdict.
 /// Pushes the `Debug` of the opened update to `debug`.
-fn put_system(rig: &mut Rig, body: &str, flash_ok: bool, debug: &mut Vec<String>) -> Exchange {
+pub fn put_system(rig: &mut Rig, body: &str, flash_ok: bool, debug: &mut Vec<String>) -> Exchange {
     let staged = rig.installer_call("PUT", SYSTEM, body, |rig, call, authorized| {
         debug.push(format!("{call:?}"));
         let Call::PutInstallerSystem(gated) = call else {

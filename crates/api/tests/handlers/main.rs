@@ -14,6 +14,7 @@ mod installer_ap_password;
 mod installer_system;
 mod queue;
 mod reset;
+mod revision;
 mod samples;
 mod state;
 mod status;

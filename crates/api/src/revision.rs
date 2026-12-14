@@ -1,0 +1,126 @@
+//! Revision numbers of the installer resources (`m1-web-ui` A10, design D17). The documents of
+//! `GET installer/limits` and `GET installer/system` must never go on the open event stream, so
+//! the state carries only a counter per document: it moves whenever the document changes, and an
+//! installer client that holds the document re-reads it.
+//!
+//! **One owner.** The documents change on two cores (`apply_pending` on core 1, `saved` in the
+//! `config` task), so no task can bump a counter at the change. Instead one [`RevisionObserver`]
+//! per resource lives on core 0 and is fed the digest of the current document by every
+//! `state_context()` and every `GET` of that document; nothing else bumps it. Because the GET
+//! handlers feed it too, a document read during a short excursion (A, then B read by the UI,
+//! then A again) still counts the change back.
+//!
+//! **No hash under a lock.** The digest functions take the document by reference and lock
+//! nothing. The glue copies the document out of its critical section (the config lock, then the
+//! applier's, in that order) and hashes the copy after the lock is released, so a lock is held
+//! for a copy and never for a hash.
+//!
+//! The digest is 64-bit FNV-1a over a length-delimited encoding of the fields. A collision would
+//! hold one change back until the next one; it can never show a change that did not happen.
+
+use config::SystemConfig;
+
+use crate::installer::LimitsView;
+
+/// FNV-1a, 64 bits. Not a security primitive: it only tells two documents apart.
+#[derive(Debug, Clone, Copy)]
+pub struct Digest(u64);
+
+impl Digest {
+    pub const fn new() -> Digest {
+        Digest(0xcbf2_9ce4_8422_2325)
+    }
+
+    /// The digest of `bytes` alone.
+    pub fn of(bytes: &[u8]) -> u64 {
+        let mut d = Digest::new();
+        d.write(bytes);
+        d.finish()
+    }
+
+    pub fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    pub fn write_u32(&mut self, value: u32) {
+        self.write(&value.to_be_bytes());
+    }
+
+    pub fn write_bool(&mut self, value: bool) {
+        self.write(&[u8::from(value)]);
+    }
+
+    /// A length-prefixed string, so that `("ab", "c")` and `("a", "bc")` differ.
+    pub fn write_str(&mut self, value: &str) {
+        self.write_u32(u32::try_from(value.len()).unwrap_or(u32::MAX));
+        self.write(value.as_bytes());
+    }
+
+    pub const fn finish(self) -> u64 {
+        self.0
+    }
+}
+
+impl Default for Digest {
+    fn default() -> Self {
+        Digest::new()
+    }
+}
+
+/// The digest of the `installer/limits` document.
+pub fn limits_digest(view: &LimitsView) -> u64 {
+    let mut d = Digest::new();
+    d.write_bool(view.max_current_ma.is_some());
+    d.write_u32(view.max_current_ma.unwrap_or(0));
+    d.write_bool(view.saved);
+    d.write_bool(view.apply_pending);
+    d.finish()
+}
+
+/// The digest of the `installer/system` document: what that document shows, so the password
+/// counts as set or not, like in the document.
+pub fn system_digest(system: &SystemConfig) -> u64 {
+    let mut d = Digest::new();
+    d.write_u32(system.nominal_voltage_mv);
+    d.write_str(&system.hostname);
+    d.write_str(&system.wifi_ssid);
+    d.write_bool(system.wifi_psk.is_set());
+    d.write_str(&system.sntp_server);
+    d.write_u32(u32::try_from(system.extra_host_names.len()).unwrap_or(u32::MAX));
+    for name in &system.extra_host_names {
+        d.write_str(name);
+    }
+    d.finish()
+}
+
+/// The counter of one resource: starts at 0 at boot and increases whenever an observed digest
+/// differs from the one observed before it. The first observation only records.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RevisionObserver {
+    last: Option<u64>,
+    counter: u32,
+}
+
+impl RevisionObserver {
+    pub const fn new() -> RevisionObserver {
+        RevisionObserver {
+            last: None,
+            counter: 0,
+        }
+    }
+
+    /// Records `digest` and returns the revision after it.
+    pub fn observe(&mut self, digest: u64) -> u32 {
+        if self.last.is_some_and(|last| last != digest) {
+            self.counter = self.counter.wrapping_add(1);
+        }
+        self.last = Some(digest);
+        self.counter
+    }
+
+    pub const fn revision(&self) -> u32 {
+        self.counter
+    }
+}
