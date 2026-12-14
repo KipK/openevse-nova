@@ -51,7 +51,7 @@
 | `Disable` | `$FD` | as `Sleep`, plus not charging (`charging`): `Disable()` opens the relay under load |
 | `Enable` | `$FE` | as `Sleep`, plus the charger's minimum off time (`too_soon`), installer maximum ≥ 6 A (`above_installer_max`), and observed capacity known, read within 5 s, and ≤ min(current Nova last applied, the charger's effective cap in force) (`capacity_mismatch`) |
 | `Restart` | `$FR` | not charging (`charging`), not faulted, 60 s spacing, latch (owner decision 2026-12-10, Q3) |
-| `LcdPrint { x, y, text }` | `$FP x y text` | the `Command::LcdPrint` text check (text sent as typed) |
+| `LcdPrint { x, y, text }` | `$FP x y text` | the `Command::LcdPrint` text check (text sent as typed), at most 6 words: the controller's tokenizer refuses a frame of more than 10 tokens (`rapi_proc.cpp` l.209–213, `ESRAPI_MAX_ARGS`) and the link appends the sequence id (code review of 1.1, 2026-12-14) |
 | `LcdBacklight(c)` | `$FB c`, 0..=7 | none |
 
 - **`V` is required, never forced.** `$SC 16` without `V` is the persistent EEPROM write (an `InstallerCommand`): refused `forbidden` with the hint "volatile only: `$SC 16 V`".

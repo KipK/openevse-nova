@@ -128,7 +128,7 @@ The console SHALL accept only the allowed commands, written with or without the 
 - **THEN** the answer is 422 `command_refused` with reason `invalid`
 
 ### Requirement: Allowed console commands
-The allowed console commands SHALL be exactly: the controller reads `$G0 $G3 $G4 $G5 $GA $GC $GD $GE $GF $GG $GH $GI $GM $GO $GP $GR $GS $GT $GU $GV $GY $GZ` without arguments, `$SC <amps> V`, `$FS`, `$FE`, `$FD`, `$FR`, `$FP <x> <y> <text>` and `$FB <colour>`.
+The allowed console commands SHALL be exactly: the controller reads `$G0 $G3 $G4 $G5 $GA $GC $GD $GE $GF $GG $GH $GI $GM $GO $GP $GR $GS $GT $GU $GV $GY $GZ` without arguments, `$SC <amps> V`, `$FS`, `$FE`, `$FD`, `$FR`, `$FP <x> <y> <text>` (a text of at most 6 words) and `$FB <colour>`.
 
 #### Scenario: Volatile current only
 - **WHEN** an installer sends `$SC 16 V` with `rapi_console` on and every guard met
