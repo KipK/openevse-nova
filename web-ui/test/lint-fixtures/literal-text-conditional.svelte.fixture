@@ -1,0 +1,5 @@
+<script lang="ts">
+  let { on }: { on: boolean } = $props();
+</script>
+
+<button title={on ? 'Stop' : 'Start'}>{'·'}</button>

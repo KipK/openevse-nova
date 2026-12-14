@@ -1,0 +1,5 @@
+<script lang="ts">
+  import Banner from './Banner.svelte';
+</script>
+
+<Banner label="Charging is limited" />

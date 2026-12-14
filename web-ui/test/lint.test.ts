@@ -22,6 +22,25 @@ const failing: [file: string, path: string, rule: string][] = [
   ['session-storage.ts.fixture', 'src/lib/fixture.ts', 'storage-api'],
   ['indexeddb.ts.fixture', 'src/lib/fixture.ts', 'storage-api'],
   ['cookie.ts.fixture', 'src/lib/fixture.ts', 'storage-api'],
+  // forms the old text scan missed or got wrong
+  ['string-hides-comment.ts.fixture', 'src/lib/fixture.ts', 'local-storage'],
+  ['bracket-local-storage.ts.fixture', 'src/lib/fixture.ts', 'local-storage'],
+  ['bracket-local-storage.ts.fixture', PREFS_PATH, 'local-storage'],
+  ['globalthis-local-storage.ts.fixture', 'src/lib/fixture.ts', 'local-storage'],
+  ['bracket-cookie.ts.fixture', 'src/lib/fixture.ts', 'storage-api'],
+  ['bracket-indexeddb.ts.fixture', 'src/lib/fixture.ts', 'storage-api'],
+  ['computed-global.ts.fixture', 'src/lib/fixture.ts', 'global-access'],
+  ['computed-globalthis.ts.fixture', 'src/lib/fixture.ts', 'global-access'],
+  ['script-bracket.svelte.fixture', 'src/Fixture.svelte', 'local-storage'],
+  ['script-computed.svelte.fixture', 'src/Fixture.svelte', 'global-access'],
+  // literal text in expressions and component props
+  ['literal-text-expression.svelte.fixture', 'src/Fixture.svelte', 'literal-text'],
+  ['literal-text-template.svelte.fixture', 'src/Fixture.svelte', 'literal-text'],
+  ['literal-text-conditional.svelte.fixture', 'src/Fixture.svelte', 'literal-text'],
+  ['literal-text-component.svelte.fixture', 'src/Fixture.svelte', 'literal-text'],
+  // colours come from tokens
+  ['hex-style-block.svelte.fixture', 'src/Fixture.svelte', 'hex-colour'],
+  ['hex-style-attr.svelte.fixture', 'src/Fixture.svelte', 'hex-colour'],
 ];
 
 describe('lints', () => {
@@ -37,6 +56,26 @@ describe('lints', () => {
 
   it('passes a component that uses keys, symbols and numbers only', () => {
     expect(lintSource('src/Fixture.svelte', fixture('ok.svelte.fixture'))).toEqual([]);
+  });
+
+  it('passes comments and strings that only mention a banned name', () => {
+    expect(lintSource('src/lib/fixture.ts', fixture('comments-and-strings.ts.fixture'))).toEqual([]);
+  });
+
+  it('passes components with key-based text, allowed props, id selectors and token colours', () => {
+    expect(lintSource('src/Fixture.svelte', fixture('ok-component.svelte.fixture'))).toEqual([]);
+  });
+
+  it('does not allow the computed-global exemption outside prefs, but lets prefs through', () => {
+    expect(lintSource(PREFS_PATH, fixture('computed-global.ts.fixture')).map((f) => f.rule)).not.toContain('global-access');
+  });
+
+  it('names the branch of a conditional attribute and the line of a string-hidden use', () => {
+    expect(lintSource('src/Fixture.svelte', fixture('literal-text-conditional.svelte.fixture'))).toEqual([
+      expect.objectContaining({ rule: 'literal-text', message: expect.stringContaining('Stop') }),
+      expect.objectContaining({ rule: 'literal-text', message: expect.stringContaining('Start') }),
+    ]);
+    expect(lintSource('src/lib/fixture.ts', fixture('string-hides-comment.ts.fixture'))).toEqual([expect.objectContaining({ line: 2 })]);
   });
 
   it('passes the real preferences module', () => {

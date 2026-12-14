@@ -1,0 +1,14 @@
+<script lang="ts">
+  import Banner from './Banner.svelte';
+  import { t } from '../lib/i18n.svelte';
+  let { on }: { on: boolean } = $props();
+</script>
+
+<Banner label={t('app.name')} variant="warning" class="wide" id="b1" />
+<button title={on ? t('app.name') : t('app.loading')}>{on ? t('app.name') : '·'}</button>
+<p style="color: var(--ink)" id="add">{`${on ? 1 : 2}`}</p>
+
+<style>
+  #add { background: var(--paper); }
+  a:hover #fade { color: var(--ink); }
+</style>

@@ -1,0 +1,3 @@
+// window.localStorage in a comment
+export const note = 'document.cookie in a string';
+export const ok = 1;

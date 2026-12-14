@@ -1,0 +1,2 @@
+const key = 'local';
+export const v = globalThis[key + 'Storage'];
