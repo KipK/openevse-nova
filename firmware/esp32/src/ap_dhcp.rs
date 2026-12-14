@@ -4,7 +4,7 @@
 //! `edge-mdns` responder) runs over `edge-nal-embassy`'s UDP socket on the access point's stack.
 //!
 //! Leases: 4 addresses (`.2` to `.5`), the same number as the radio's cap of 4 associated clients
-//! (`wifi::AP_MAX_CLIENTS`), so a client that is associated can always get one; the table is 4
+//! (`config::wifi::AP_MAX_CLIENTS`), so a client that is associated can always get one; the table is 4
 //! entries and a lease lasts 10 minutes, so a client that left frees its address soon (the server
 //! hands out an expired lease's address once the range is used up). The gateway is the access
 //! point itself, there is no DNS server (the answer would have to come from the internet, which
@@ -29,7 +29,7 @@ use static_cell::StaticCell;
 
 use crate::net::AP_ADDRESS;
 
-/// At most this many leases: the radio's client cap (`wifi::AP_MAX_CLIENTS`).
+/// At most this many leases: the radio's client cap (`config::wifi::AP_MAX_CLIENTS`).
 const LEASES: usize = 4;
 const LEASE_SECS: u32 = 600;
 const BUF_BYTES: usize = 768;

@@ -305,3 +305,15 @@ mod invariants {
         }
     }
 }
+
+#[test]
+fn missed_leaves_cannot_grow_the_client_count_past_the_radio_cap() {
+    // A leave missed during a scan, then the rejoin seen, repeated: the count stays at the cap.
+    let mut p = WifiPolicy::new(0, false);
+    for _ in 0..10 {
+        p.ap_client_joined();
+    }
+    assert_eq!(p.ap_clients(), config::wifi::AP_MAX_CLIENTS);
+    p.ap_client_left();
+    assert_eq!(p.ap_clients(), config::wifi::AP_MAX_CLIENTS - 1);
+}

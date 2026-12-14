@@ -43,7 +43,7 @@
 //! The scan window is a third such window (`m1-web-ui` task 3.2): `scan_async` takes `&mut` and
 //! holds an event subscriber slot, so for its 0.5 to 5 s (at most one per 3 s) the same events are
 //! missed, and `ap_clients` can drift by the joins and leaves in that window until the next
-//! one is seen (a count too low or too high, never above the driver's own 4). Nothing safety-related
+//! one is seen (a count too low or too high, capped at `AP_MAX_CLIENTS` by the policy). Nothing safety-related
 //! reads it: it shows in `info.network.access_point.clients` and slows the station retries while
 //! it is above 0. No direct driver call reads the true count here (no `unsafe`, no new
 //! dependency); whether it drifts on silicon is checked at L3 (task 10.7, design D10 residual).
@@ -65,7 +65,7 @@ use core::pin::pin;
 use core::sync::atomic::{AtomicBool, AtomicI8, AtomicU8, Ordering};
 
 use config::wifi::{
-    Action, Admission, Radio, SCAN_BOUND_MS, SCAN_DRIVER_MAX_ENTRIES, ScanAnswer, ScanEnd,
+    AP_MAX_CLIENTS, Action, Admission, Radio, SCAN_BOUND_MS, SCAN_DRIVER_MAX_ENTRIES, ScanAnswer, ScanEnd,
     ScanEntry, ScanGate, ScanVerdict, WifiPolicy,
 };
 use config::{DEFAULT_AP_PSK, Secret, SystemConfig};
@@ -95,10 +95,6 @@ const SCAN_HEAP_MIN_BYTES: usize = crate::http::HEAP_FLOOR_BYTES + 12 * 1024;
 const RADIO_RETRY: Duration = Duration::from_secs(5);
 /// "channel 6 unless the station dictates" (design D10); the driver follows the station's channel.
 const AP_CHANNEL: u8 = 6;
-/// At most this many AP clients: setup is one phone, and a bystander who knows the default
-/// password cannot take every slot or grow the driver's per-client heap without bound. It matches
-/// the 4 leases of the AP's DHCP server (task 5.1).
-const AP_MAX_CLIENTS: u16 = 4;
 
 /// Stations associated to the access point, written only by the `wifi` task from the events it
 /// already receives (task 5.1). Shared through a static rather than a second event subscription:

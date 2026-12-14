@@ -36,6 +36,11 @@ pub const STA_BACKOFF_MAX_MS: u64 = 10_000;
 pub const STA_AP_CLIENT_RETRY_MS: u64 = 60_000;
 /// Station outage after which the access point starts (a stored SSID).
 pub const AP_FALLBACK_MS: u64 = 60_000;
+/// At most this many AP clients: setup is one phone, and a bystander who knows the default
+/// password cannot take every slot or grow the driver's per-client heap without bound. It matches
+/// the 4 leases of the AP's DHCP server. The client count is capped at it too, so a leave missed
+/// during a scan or a connect attempt cannot grow it past what the radio admits.
+pub const AP_MAX_CLIENTS: u16 = 4;
 
 /// What the radio must be configured as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +132,7 @@ impl WifiPolicy {
     }
 
     pub fn ap_client_joined(&mut self) {
-        self.ap_clients = self.ap_clients.saturating_add(1);
+        self.ap_clients = self.ap_clients.saturating_add(1).min(AP_MAX_CLIENTS);
     }
 
     pub fn ap_client_left(&mut self) {
