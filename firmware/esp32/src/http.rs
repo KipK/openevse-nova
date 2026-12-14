@@ -780,23 +780,23 @@ fn is_websocket_handshake(parts: &RequestParts<'_>) -> bool {
 
 /// What `state_doc` takes from the configuration layer and the clock.
 pub(crate) fn state_context() -> Result<StateContext, ApiError> {
-    // One config critical section: the installer documents are copied out under it, the applier's
-    // lock nested inside in the one order (config -> applier, `installer_path`); the digests are
-    // computed and observed after both are released (design D17).
-    let (pin_status, commissioned, warnings, limits, system) = with_config(|c| {
+    // One config critical section: the limits view is copied out under it, the applier's lock
+    // nested inside in the one order (config -> applier, `installer_path`), and hashed after
+    // both are released (design D17). The system record is not copied: its digest is kept by
+    // `revision` (it holds the station password, which no render path touches).
+    let (pin_status, commissioned, warnings, limits) = with_config(|c| {
         (
             c.pin_status(),
             c.is_commissioned(),
             c.warnings(),
             APPLIER.lock(|a| a.borrow().view(c)),
-            c.system().clone(),
         )
     })
     .ok_or(ApiError::Busy)?;
     // No `.await` between the copy above and these observations: on the one core-0 executor no
     // other task observes in between, so the digests are seen in the order the documents were read.
     let limits_rev = revision::observe_limits(&limits);
-    let system_rev = revision::observe_system(&system);
+    let system_rev = revision::observe_system();
     // A pending first claim already counts as claimed (m1-api-v1 D12); taken after the config lock
     // is released, never inside it (design D3).
     let pin_status = auth::pin_status().unwrap_or(pin_status);

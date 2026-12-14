@@ -13,12 +13,12 @@ use crate::error::ApiError;
 use crate::installer_auth::InstallerAuth;
 use crate::route::Gated;
 
-/// The reply lists at most this many networks.
 /// Bounds of `rssi_dbm` in `api/openapi.yaml` (`WifiNetwork`, `StationInfo`).
 pub const RSSI_MIN_DBM: i8 = -127;
 /// See [`RSSI_MIN_DBM`].
 pub const RSSI_MAX_DBM: i8 = 0;
 
+/// The reply lists at most this many networks.
 pub const MAX_NETWORKS: usize = 12;
 /// An SSID is at most 32 bytes (IEEE 802.11); a longer one is not a valid record.
 pub const SSID_MAX_BYTES: usize = 32;
@@ -66,14 +66,33 @@ pub struct ScanReply<'a> {
     pub networks: Vec<Network<'a>, MAX_NETWORKS>,
 }
 
-/// An SSID the reply may show: 1 to 32 bytes of UTF-8 without a control character. An empty SSID
-/// is a hidden network.
+/// The format characters (Unicode category Cf) that change how text is laid out or hide in it:
+/// zero-width and directional marks, the bidi embeddings, overrides and isolates (a hostile SSID
+/// could reorder the text around it), the word joiner and invisible operators, the BOM. The list
+/// is explicit so that no Unicode table is needed.
+fn is_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+    )
+}
+
+/// An SSID the reply may show: 1 to 32 bytes of UTF-8 without a control or a format (bidi,
+/// zero-width) character. An empty SSID is a hidden network.
 fn visible_ssid(raw: &[u8]) -> Option<&str> {
     if raw.is_empty() || raw.len() > SSID_MAX_BYTES {
         return None;
     }
     let ssid = core::str::from_utf8(raw).ok()?;
-    (!ssid.chars().any(char::is_control)).then_some(ssid)
+    (!ssid.chars().any(|c| c.is_control() || is_format_char(c))).then_some(ssid)
 }
 
 /// Strongest first; equal signals by SSID, so the order never depends on the radio's.

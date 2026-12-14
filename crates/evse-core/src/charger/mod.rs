@@ -503,6 +503,7 @@ impl Charger {
             !up || now_ms.checked_sub(at).is_none_or(|age| age > max_age)
         };
         let r = &self.resolution;
+        let vehicle = self.vehicle_connected(now_ms);
         ChargerState {
             seq: self.events.seq(),
             link: self.link_status(),
@@ -550,7 +551,8 @@ impl Charger {
                 observed_at_ms: o.observed_at_ms,
                 stale: value(o.observed_at_ms, polls.energy_ms),
             }),
-            vehicle_connected: self.vehicle_connected(now_ms),
+            vehicle_connected: vehicle,
+            vehicle_fresh_until_ms: vehicle.and(self.vehicle_fresh_until_ms()),
             temperature_dc: snap.temperatures.and_then(|o| {
                 let t = o.value;
                 // The hottest sensor reported.
@@ -578,6 +580,15 @@ impl Charger {
             now_ms,
             u64::from(self.ages.state_ms),
         )
+    }
+
+    /// The last time `vehicle_presence` can still hold on the readings it now uses (inclusive),
+    /// by the same age rule.
+    fn vehicle_fresh_until_ms(&self) -> Option<u64> {
+        let snapshot = self.link.snapshot();
+        let max_age_ms = u64::from(self.ages.state_ms);
+        let (state, vflags) = (snapshot.state?, snapshot.vflags?);
+        Some(after(state.observed_at_ms, max_age_ms).min(after(vflags.observed_at_ms, max_age_ms)))
     }
 
     // ---- input path -------------------------------------------------------------------

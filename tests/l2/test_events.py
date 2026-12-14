@@ -254,9 +254,14 @@ def test_scenario_fifth_client(unit, no_clients, workdir):
         figures = {"free_idle": idle["free"], "free_one_client": with_one["free"],
                    "free_all_clients": with_all["heap"]["free"],
                    "per_client": (idle["free"] - with_all["heap"]["free"]) // MAX_CLIENTS,
-                   "min_free": with_all["heap"]["min_free"]}
+                   "min_free": with_all["heap"]["min_free"],
+                   # Core-0 (executor) stack high-water since boot, with 4 streams polled twice a second.
+                   "main_stack_used": with_all["stack"]["main_used"],
+                   "main_stack_total": with_all["stack"]["main_total"]}
         (workdir / "heap.json").write_text(json.dumps(figures, indent=2))
         print("heap with the event stream:", figures)
+        # Room for a transient frame of the render paths (the state context, the info document).
+        assert figures["main_stack_total"] - figures["main_stack_used"] >= 4096, figures
 
         clients.pop().close()
         wait_until(lambda: stats(port)["ws"]["clients"] == MAX_CLIENTS - 1, timeout_s=10, what="a slot freed")

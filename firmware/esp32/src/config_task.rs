@@ -111,6 +111,11 @@ pub fn with_config<R>(f: impl FnOnce(&mut ConfigManager) -> R) -> Option<R> {
 /// it, so every completion goes to all three.
 fn deliver(completion: Completion) {
     info!("config: {:?}", completion);
+    // Before the PUT is answered: a state or a GET after that sees the stored record's digest
+    // (`m1-web-ui` D17). Taken here, not in a render path, so the record is copied only on a store.
+    if matches!(completion, Completion::SystemStored) {
+        crate::revision::refresh_system_digest();
+    }
     INSTALLER_AUTH.lock(|a| {
         if let Some(auth) = a.borrow_mut().as_mut() {
             auth.completed(completion);

@@ -8,35 +8,48 @@
 //! handlers; nothing else bumps them, because the documents change on both cores (`apply_pending`
 //! on core 1, `saved` in the `config` task).
 //!
-//! Locks: the callers copy the document out of the config and applier locks (taken in that order,
-//! released) and pass the copy here; the digest is computed before the observer's own short
-//! critical section, so no hash runs under a lock. No `.await` lies between a caller's copy and
-//! its observation, so on the single core-0 executor two observations are never reordered: an
-//! older copy cannot be observed after a newer one and count a change that did not happen.
+//! Limits: the callers copy the `LimitsView` (12 bytes, no secret) out of the config and applier
+//! locks (taken in that order, released) and pass the copy here; the digest is computed before
+//! the observer's own short critical section, so no hash runs under a lock.
+//!
+//! System: the record holds the station password, so no render path copies it. The digest of the
+//! record is kept here instead (`SYSTEM_DIGEST`), computed from one copy of the record taken
+//! outside the render paths: at boot (`init`) and when the `config` task has adopted a stored
+//! record (`refresh_system_digest`, from `deliver`, before the PUT is answered); the hash runs
+//! after the config lock is released. `state_context()` and `GET installer/system` both read that
+//! one digest, so the two feeds always agree: a change shows from the refresh on, in the state
+//! and in a later GET alike, and never as a spurious A, B, A. No `.await` lies between reading a
+//! digest and observing it, so on the single core-0 executor observations are never reordered.
 
 use alloc::boxed::Box;
 use core::cell::{Cell, RefCell};
 
 use api::installer::LimitsView;
 use api::revision::{RevisionObserver, limits_digest, system_digest};
-use config::SystemConfig;
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+
+use crate::config_task::with_config;
 
 struct Revisions {
     limits: Mutex<CS, RefCell<RevisionObserver>>,
     system: Mutex<CS, RefCell<RevisionObserver>>,
+    /// `system_digest` of the record the manager holds (as of the last refresh).
+    system_digest: Mutex<CS, Cell<u64>>,
 }
 
 /// The boxed observers: set once at boot, before the first HTTP task runs.
 static REVISIONS: Mutex<CS, Cell<Option<&'static Revisions>>> = Mutex::new(Cell::new(None));
 
-/// Box the observers on the heap. Call once, at boot, before the network tasks start.
+/// Box the observers on the heap and take the digest of the stored system record. Call once, at
+/// boot, after the configuration manager is installed and before the network tasks start.
 pub fn init() {
     let revisions: &'static Revisions = Box::leak(Box::new(Revisions {
         limits: Mutex::new(RefCell::new(RevisionObserver::new())),
         system: Mutex::new(RefCell::new(RevisionObserver::new())),
+        system_digest: Mutex::new(Cell::new(0)),
     }));
     REVISIONS.lock(|r| r.set(Some(revisions)));
+    refresh_system_digest();
 }
 
 fn revisions() -> Option<&'static Revisions> {
@@ -54,8 +67,23 @@ pub fn observe_limits(view: &LimitsView) -> u32 {
     revisions().map_or(0, |r| observe(&r.limits, digest))
 }
 
-/// Record the system document just copied out of the config lock; the revision after it.
-pub fn observe_system(system: &SystemConfig) -> u32 {
-    let digest = system_digest(system);
-    revisions().map_or(0, |r| observe(&r.system, digest))
+/// Take the digest of the record the manager holds now. One copy of the record, taken under the
+/// config lock and hashed after it; it lives on this call's stack only. Call from the `config`
+/// task when it adopts a stored record, and at boot.
+pub fn refresh_system_digest() {
+    let Some(revisions) = revisions() else { return };
+    let Some(system) = with_config(|c| c.system().clone()) else {
+        return;
+    };
+    let digest = system_digest(&system);
+    revisions.system_digest.lock(|d| d.set(digest));
+}
+
+/// Record the system document's digest as of the last refresh; the revision after it. Fed by
+/// `state_context()` and by the `GET installer/system` handler, which read the same digest.
+pub fn observe_system() -> u32 {
+    revisions().map_or(0, |r| {
+        let digest = r.system_digest.lock(|d| d.get());
+        observe(&r.system, digest)
+    })
 }

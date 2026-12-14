@@ -26,8 +26,27 @@ fn names<'a>(records: &[ScanRecord<'a>]) -> Vec<&'a str> {
         .collect()
 }
 
+/// Characters of Unicode category Cf that an SSID must not carry: the zero-width and directional
+/// marks, the bidi embeddings, overrides and isolates, the invisible operators and the BOM.
+const FORMAT_CHARS: [char; 20] = [
+    '\u{00AD}', '\u{061C}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{202A}',
+    '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2060}', '\u{2061}', '\u{2064}', '\u{2066}',
+    '\u{2067}', '\u{2068}', '\u{2069}', '\u{FEFF}',
+];
+
+fn has_format_char(s: &str) -> bool {
+    s.chars().any(|c| FORMAT_CHARS.contains(&c))
+}
+
 #[test]
 fn scenario_hostile_ssid() {
+    // Bidi and format characters hide or reorder text around them: none of these is listed.
+    let mut with_format: Vec<String> = FORMAT_CHARS.iter().map(|c| format!("ho{c}me")).collect();
+    with_format.push("\u{202E}evil".to_string());
+    with_format.push("evil\u{2066}".to_string());
+    let format_records: Vec<ScanRecord<'_>> =
+        with_format.iter().map(|s| rec(s.as_bytes(), -20)).collect();
+    assert!(names(&format_records).is_empty());
     let records = [
         rec(b"home", -50),
         rec(b"bad\x07bell", -40),
@@ -141,6 +160,12 @@ fn record_bytes() -> impl Strategy<Value = (Vec<u8>, i8, bool)> {
         ),
         proptest::collection::vec(any::<u8>(), 0..40),
         proptest::collection::vec(prop_oneof![Just(b'"'), Just(b'\\')], 32..=32),
+        // A name with one format character in it.
+        (0..FORMAT_CHARS.len(), 0..3usize).prop_map(|(i, at)| {
+            let mut name = String::from("ab");
+            name.insert(at.min(name.len()), FORMAT_CHARS[i]);
+            name.into_bytes()
+        }),
     ];
     (ssid, any::<i8>(), any::<bool>())
 }
@@ -172,7 +197,11 @@ proptest! {
         let mut best: std::collections::BTreeMap<&str, (i8, bool)> = Default::default();
         for r in &records {
             let Ok(s) = std::str::from_utf8(r.ssid) else { continue };
-            if s.is_empty() || r.ssid.len() > 32 || s.chars().any(char::is_control) {
+            if s.is_empty()
+                || r.ssid.len() > 32
+                || s.chars().any(char::is_control)
+                || has_format_char(s)
+            {
                 continue;
             }
             let rssi = r.rssi_dbm.clamp(-127, 0);

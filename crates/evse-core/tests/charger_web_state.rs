@@ -126,6 +126,28 @@ fn scenario_stale_readings_are_not_a_vehicle() {
 }
 
 #[test]
+fn scenario_the_vehicle_flag_carries_the_bound_of_its_readings() {
+    // A reader that serves a state later re-checks the bound: it is the older of the state and
+    // vflags readings plus the state maximum age, present exactly with a known flag.
+    let mut h = ChargerHarness::started(FakeController::charging_v9(), 16_000);
+    let snap = h.ch.link().snapshot().clone();
+    let oldest = snap
+        .state
+        .expect("state")
+        .observed_at_ms
+        .min(snap.vflags.expect("vflags").observed_at_ms);
+    let s = h.ch.state(h.now);
+    assert_eq!(s.vehicle_connected, Some(true));
+    assert_eq!(s.vehicle_fresh_until_ms, Some(oldest + 15_000));
+    // The bound is the last instant at which the charger itself still says `Some`.
+    assert_eq!(h.ch.state(oldest + 15_000).vehicle_connected, Some(true));
+    assert_eq!(h.ch.state(oldest + 15_001).vehicle_connected, None);
+    assert_eq!(h.ch.state(oldest + 15_001).vehicle_fresh_until_ms, None);
+    cut_the_link(&mut h);
+    assert_eq!(h.ch.state(h.now).vehicle_fresh_until_ms, None);
+}
+
+#[test]
 fn scenario_cable_below_the_user_limit() {
     let mut ctl = FakeController::idle_v9();
     ctl.pp_cable_a = Some(13);

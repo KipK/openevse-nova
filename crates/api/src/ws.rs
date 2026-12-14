@@ -406,7 +406,8 @@ impl Client<'_> {
         self.slot
     }
 
-    /// [`Session::poll`] of this client.
+    /// [`Session::poll`] of this client. `info` runs while the hub slot is borrowed: it must not
+    /// touch the hub.
     pub fn poll<'i>(
         &self,
         now_ms: u64,

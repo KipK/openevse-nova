@@ -81,6 +81,7 @@ pub fn is_installer_resource(call: &Call<'_>) -> bool {
             | Call::GetInstallerSystem(_)
             | Call::PutInstallerSystem(_)
             | Call::PutApPassword(_)
+            | Call::WifiScan(_)
     )
 }
 
@@ -121,7 +122,7 @@ pub async fn answer(
             gated.open(&authorized)?;
             // A copy, so the document is rendered outside the config lock (design D3).
             let system = with_config(|c| c.system().clone()).ok_or(ApiError::Busy)?;
-            revision::observe_system(&system);
+            revision::observe_system();
             render_system(&system, buf)
         }
         Call::PutInstallerSystem(gated) => {
@@ -143,6 +144,12 @@ pub async fn answer(
                 .unwrap_or(Err(ApiError::Busy))?;
             CONFIG_WAKE.signal(());
             render_restart_required(AP_PASSWORD_RESULT.wait().await, buf)
+        }
+        // Until task 3.2 registers the scan with the radio (`m1-web-ui` D10): the access check and
+        // the body check run as for every installer route, then 404.
+        Call::WifiScan(gated) => {
+            gated.open(&authorized)?;
+            return Err(ApiError::NotFound);
         }
         _ => return Err(ApiError::NotFound),
     };

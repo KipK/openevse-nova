@@ -228,6 +228,7 @@ pub fn full_state() -> ChargerState {
         charge_time_s: Some(value(u32::MAX, 0)),
         lifetime_energy_wh: Some(value(u32::MAX, 0)),
         vehicle_connected: Some(true),
+        vehicle_fresh_until_ms: Some(u64::MAX),
         temperature_dc: Some(value(i16::MIN, 0)),
         resume_at_ms: Some(u64::MAX),
         button_owned: true,
@@ -411,6 +412,31 @@ fn charging_snapshot(read_at_ms: u64) -> Snapshot {
         read_at_ms,
         installer_max_ma: 32_000,
     }
+}
+
+#[test]
+fn scenario_vehicle_reading_ages_out_between_snapshot_and_serve() {
+    // F45 at serve time: the snapshot is fresh, but the reading behind `vehicle_connected` is
+    // not, once the doc is served up to `SNAPSHOT_MAX_AGE_MS` after the snapshot.
+    let mut snap = charging_snapshot(10_000);
+    snap.state.vehicle_fresh_until_ms = Some(10_400);
+    let mut buf = [0u8; STATE_BUF];
+    let mut vehicle = |now_ms: u64| {
+        let reply =
+            render::json(200, &state_doc(&snap, now_ms, &context()), &mut buf).expect("fits");
+        let doc = std::string::String::from_utf8(buf[..reply.len].to_vec()).expect("UTF-8");
+        assert!(doc.contains(r#""status":{"#), "{doc}");
+        if doc.contains(r#""vehicle_connected":true"#) {
+            Some(true)
+        } else {
+            assert!(doc.contains(r#""vehicle_connected":null"#), "{doc}");
+            None
+        }
+    };
+    assert_eq!(vehicle(10_000), Some(true));
+    assert_eq!(vehicle(10_400), Some(true), "the last instant of the bound");
+    assert_eq!(vehicle(10_401), None, "one millisecond past it");
+    assert_eq!(vehicle(10_000 + api::state::SNAPSHOT_MAX_AGE_MS), None);
 }
 
 #[test]

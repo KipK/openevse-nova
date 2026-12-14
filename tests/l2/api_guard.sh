@@ -103,7 +103,14 @@ update=$(jq -c --arg name "$extra" '{hostname, wifi_ssid, sntp_server, nominal_v
 req 200 - "extra host name stored by an installer session (restart required)" -X PUT -H "Host: $unit" \
   -H 'Content-Type: application/json' "${auth[@]}" --data "$update" "$base/api/v1/installer/system"
 [ "$(jq -r .restart_required "$out/case-$n.body")" = true ] || { fail=$((fail + 1)); echo "FAIL the PUT did not ask for a restart"; }
+# The stored record's digest changed with the PUT: the state's revision counter moved (m1-web-ui D17).
+rev=$(curl -s --max-time 20 -H "Host: $unit" "$base/api/v1/state" | jq -r .installer.system_rev)
+[ "$rev" = 1 ] && echo "ok   system_rev 1 after the system PUT" || { fail=$((fail + 1)); echo "FAIL system_rev is $rev after the system PUT, expected 1"; }
 req 403 origin_rejected "extra host name stored but not yet applied"           -H "Host: $extra" "$base/api/v1/state"
+# The scan route has no radio behind it until m1-web-ui task 3.2: access control first, then 404.
+req 401 - "wifi-scan without a session" -X POST -H "Host: $unit" -H 'Content-Type: application/json' --data '{}' "$base/api/v1/installer/wifi-scan"
+req 404 - "wifi-scan with a session (no scan until task 3.2)" -X POST -H "Host: $unit" -H 'Content-Type: application/json' \
+  "${auth[@]}" --data '{}' "$base/api/v1/installer/wifi-scan"
 req 202 - "installer restart"                                                   -X POST -H "Host: $unit" -H 'Content-Type: application/json' \
   "${auth[@]}" --data '{}' "$base/api/v1/installer/restart"
 sleep 3   # the old instance may still answer for a moment: wait for it to go, then for the new one

@@ -223,6 +223,11 @@ pub struct ChargerState {
     /// state A or sleeping, on fresh state and vflags readings with the link up. `None` when
     /// unknown, never a guess.
     pub vehicle_connected: Option<bool>,
+    /// The last time (inclusive, the charger's clock) at which `vehicle_connected` is still
+    /// backed by fresh state and vflags readings: the older of the two, plus the state maximum
+    /// age. `Some` exactly when `vehicle_connected` is. A snapshot is served up to its own age
+    /// later, so a reader re-checks it at serve time (`m1-web-ui` F45).
+    pub vehicle_fresh_until_ms: Option<u64>,
     /// When a pending resume is due (dwell end or end of the minimum off time).
     pub resume_at_ms: Option<u64>,
     /// `$GE` shows the controller button disabled (`$FF B 0`): presses arrive as `$AN`.
