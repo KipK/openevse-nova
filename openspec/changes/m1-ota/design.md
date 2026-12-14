@@ -215,6 +215,7 @@ As published, no crate can be driven through Nova's flash owner. A is the smalle
 **Rule for foreign images** (owner answer B, tightening Q1: no vehicle connected, unknown means refused).
 - **Accepted only with a fresh state reading** that shows state 0x01 (A) or state 0xFE (sleeping), in both cases with `ECVF_EV_CONNECTED` clear (any sign of a vehicle refuses).
 - **Refused 409 `vehicle_connected`** for states 0x02 or 0x03, or the EV flag set in any accepted state.
+- **Open (L3 task 6.6, 2026-12-14):** whether controller 8.2.3.EU keeps `ECVF_EV_CONNECTED` set while sleeping with a vehicle connected was not checked: no vehicle or J1772 simulator was available for the test EVSE (owner). The 0xFE acceptance rests on the source read above (L1) until it is; if a later check finds the bit clear while a vehicle is connected, 0xFE must be refused as unknown.
 - **Refused 409 `controller_state_unknown`** for anything else:
   - the link down, or the reading older than the link's staleness bound;
   - 0x00 (boot lock), 0xFF (disabled, where the flag is invalid), or a fault state.
