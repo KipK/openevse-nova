@@ -71,12 +71,7 @@ fn nova_applied_a(h: &Harness) -> Option<u8> {
 }
 
 /// What a run reached: (a capacity above the run target, a closure under a pause).
-/// `skip_gap` leaves out the unguarded case of the reported design gap.
-fn run_restore(
-    at_events: bool,
-    steps: Vec<(u64, Action)>,
-    skip_gap: bool,
-) -> Result<(bool, bool), TestCaseError> {
+fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool), TestCaseError> {
     let mut ctl = FakeController::charging_v9();
     ctl.eeprom_max_a = 40;
     ctl.at_events = at_events;
@@ -96,7 +91,6 @@ fn run_restore(
     h.set_console_limits(limits);
     h.advance(100);
     let mut reached = (false, false);
-    let mut resumed_under_pause_at: Option<u64> = None;
     let mut above_since: Option<u64> = None;
     let mut closed_under_pause_since: Option<u64> = None;
     let mut seen_active_since: Option<u64> = None;
@@ -186,27 +180,12 @@ fn run_restore(
                 }
             }
             Action::Console(text) => {
-                // Design gap reported with task 2.3 (see
-                // `console_raise_after_a_console_resume_under_a_pause`): a console `$SC`
-                // while a console `$FE` closed the relay under a pause and the link has not
-                // seen it yet is not guarded; left out of the generated runs.
-                let unguarded = skip_gap
-                    && text.starts_with("$SC")
-                    && h.core == Some(TargetKind::Pause)
-                    && resumed_under_pause_at
-                        .is_some_and(|t| h.now - t <= u64::from(STATUS_MS) + RESTORE_BOUND_MS);
-                if unguarded {
-                    continue;
-                }
                 let sent = h.console_sent.len();
                 let _ = h.console(text);
                 // A console raise above the run target, or a resume under a pause, reached
                 // the controller (the link may restore it in the same instant).
                 let resumed = h.console_sent[sent..].iter().any(|c| c.body == "FE");
-                if h.core == Some(TargetKind::Pause) && resumed {
-                    reached.1 = true;
-                    resumed_under_pause_at = Some(h.now);
-                }
+                reached.1 |= h.core == Some(TargetKind::Pause) && resumed;
                 if let Some(TargetKind::Run { current_a, .. }) = h.core {
                     reached.0 |= h.console_sent[sent..].iter().any(|c| {
                         c.body
@@ -230,7 +209,7 @@ proptest! {
         at_events in any::<bool>(),
         steps in prop::collection::vec((0u64..70_000, action()), 1..14),
     ) {
-        let _ = run_restore(at_events, steps, true)?;
+        let _ = run_restore(at_events, steps)?;
     }
 }
 
@@ -247,21 +226,18 @@ fn restore_property_reaches_r1_and_r2() {
                 (61_000, Action::Console("$FE")),
                 (8000, Action::Run(10)),
             ],
-            true,
         )
         .unwrap();
         assert_eq!(reached, (true, true), "$AT {at_events}");
     }
 }
 
-/// Design gap (reported, not fixed here): a console `$FE` under a pause closes the relay;
-/// without the controller's `$AT` the link sees it only at its next `$GS` (≤ 5 s), and a
-/// console `$SC 24 V` 1000 ms later passes every D5 guard (D6 row "`$SC` under a pause:
-/// kept, the controller does not charge"), so the relay stays closed under the pause at
-/// 24 A, above the 16 A effective cap, beyond R2. Ignored until the design decides the
-/// guard.
+/// Design D5 `$SC` rule (b), D6 R2 (gap found by the R2 property): a console `$FE` under a
+/// pause closes the relay and the controller sends no `$AT`; a console `$SC 24 V` 1000 ms
+/// later must not land on that closed relay above the 16 A cap. The link reads the state
+/// right after the `$FE` (rule (a)) and the `$SC` waits for a reading since that shows the
+/// controller not active.
 #[test]
-#[ignore = "design gap: console $SC under a pause after a console $FE (reported)"]
 fn console_raise_after_a_console_resume_under_a_pause() {
     let reached = run_restore(
         false,
@@ -271,9 +247,8 @@ fn console_raise_after_a_console_resume_under_a_pause() {
             (0, Action::Console("$SC 24 V")),
             (1000, Action::Run(6)),
         ],
-        false,
     );
-    assert!(reached.is_ok(), "{reached:?}");
+    assert_eq!(reached.unwrap(), (false, true));
 }
 
 // ---- 2.4 starvation ---------------------------------------------------------------------

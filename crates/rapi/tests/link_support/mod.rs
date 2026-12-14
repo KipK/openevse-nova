@@ -1444,6 +1444,15 @@ impl Harness {
                     "console {body} above the installer maximum {} mA",
                     limits.installer_max_ma
                 );
+                // Ground truth (design D5, D6 R2): never on a relay closed under a target
+                // other than run.
+                let run_target =
+                    matches!(current_gen.map(|t| t.kind), Some(TargetKind::Run { .. }));
+                assert!(
+                    run_target || self.ctl.state != 0x03,
+                    "console {body} at {} on a closed relay under {current_gen:?}",
+                    self.now
+                );
             }
             ["FS"] => run_state(),
             ["FE"] => {

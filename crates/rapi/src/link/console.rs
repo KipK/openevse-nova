@@ -25,7 +25,7 @@
 //! handed out by `poll_transmit` but not written by the runtime before `send_by_ms` is taken
 //! back with [`Link::console_not_sent`]: it ends `expired` and its sequence id is reused.
 use super::ops::{Op, Poll};
-use super::reconcile::is_fault_state;
+use super::reconcile::{is_active, is_fault_state};
 use super::{after, Link, Phase, TargetKind, STATE_CHARGING};
 use crate::console::ConsoleCommand;
 use crate::decode::{Reply, ReplyKind};
@@ -186,6 +186,11 @@ pub(crate) struct ConsoleState {
     /// Capacity observations so far (`$AT`, `$GC`, `$GE`, `$SC` replies): a reading newer
     /// than a console frame wins over its reply, whatever the clock says.
     capacity_readings: u32,
+    /// State observations so far (`$GS`, `$AT`), counted like `capacity_readings`.
+    state_readings: u32,
+    /// `state_readings` when the last console `$FE` that was sent ended: a reading counted
+    /// after it shows what that `$FE` did.
+    enable_end_readings: Option<u32>,
 }
 
 /// Result of the guards.
@@ -325,6 +330,10 @@ impl Link {
         self.console.capacity_readings = self.console.capacity_readings.wrapping_add(1);
     }
 
+    pub(super) fn console_note_state(&mut self) {
+        self.console.state_readings = self.console.state_readings.wrapping_add(1);
+    }
+
     /// Timers: a command not sent by its deadline expires, an `$FR` without `$AB` in time
     /// is unconfirmed.
     pub(super) fn console_timers(&mut self) {
@@ -430,7 +439,7 @@ impl Link {
     /// A read sent from any slot while the console's reading was too old counts as its
     /// refresh, so a failed refresh is not repeated.
     pub(super) fn console_read_sent(&mut self, poll: Poll) {
-        let status_old = self.console_state_reading().is_none();
+        let status_old = self.console_state_reading().is_none() || self.console_enable_unread();
         let capacity_old = self.console_capacity_reading().is_none();
         let Some(a) = self.console.active.as_mut().filter(|a| a.sent.is_none()) else {
             return;
@@ -568,6 +577,15 @@ impl Link {
                 self.console.reapply_watch =
                     Some((a.request.id, after(self.now_ms, REAPPLY_WINDOW_MS)));
             }
+            if a.request.command == ConsoleCommand::Enable {
+                self.console.enable_end_readings = Some(self.console.state_readings);
+                // Design D6 R2: the relay may have closed under a pause, Off or a closed
+                // gate. Read the state at once rather than wait for an `$AT` (lost, or none
+                // on v8.2) or the next `$GS`, so Nova's `$FS` follows within one exchange.
+                if !self.run_target() {
+                    self.status_now = true;
+                }
+            }
         }
         self.console.outcome = Some(ConsoleOutcome {
             id: a.request.id,
@@ -615,11 +633,28 @@ impl Link {
         }
         if let ConsoleCommand::SetCurrentVolatile(a) = cmd {
             // `a > max / 1000` (amps rounded down) is `a × 1000 > max`.
-            return if u32::from(*a) * 1000 > limits.installer_max_ma {
-                Check::Refuse(AboveInstallerMax)
-            } else {
-                Check::Pass
-            };
+            if u32::from(*a) * 1000 > limits.installer_max_ma {
+                return Check::Refuse(AboveInstallerMax);
+            }
+            // Under a target other than run, after a console `$FE`: only once a reading
+            // since shows the controller not active, so a raise cannot land on a relay
+            // that `$FE` closed before Nova's `$FS` (design D5, D6 R2).
+            if self.console_enable_unread() {
+                return refresh(
+                    active,
+                    Poll::Status,
+                    self.now_ms < self.state_read_retry_at_ms,
+                );
+            }
+            if self.console_enable_left_active() {
+                // Nova's `$FS` follows (D6); judged again on the next reading.
+                return if active.is_some() {
+                    Check::Wait
+                } else {
+                    Check::Pass
+                };
+            }
+            return Check::Pass;
         }
         // `$FS $FE $FD $FR`.
         let state = self.console_state_reading();
@@ -672,6 +707,27 @@ impl Link {
             }
         }
         Check::Pass
+    }
+
+    /// Nova's target is a run target (not a pause, Off or a closed gate).
+    fn run_target(&self) -> bool {
+        matches!(self.current_target(), Some(TargetKind::Run { .. }))
+    }
+
+    /// Under a target other than run, no state was read since the last console `$FE` ended.
+    fn console_enable_unread(&self) -> bool {
+        !self.run_target() && self.console.enable_end_readings == Some(self.console.state_readings)
+    }
+
+    /// Under a target other than run, the latest reading since the last console `$FE`
+    /// shows the controller active.
+    fn console_enable_left_active(&self) -> bool {
+        !self.run_target()
+            && self
+                .console
+                .enable_end_readings
+                .is_some_and(|n| n != self.console.state_readings)
+            && self.snapshot.state.is_some_and(|s| is_active(s.value))
     }
 
     /// The latest state and vflags if read less than `status_ms + reply_timeout_ms` ago

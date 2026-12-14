@@ -367,6 +367,7 @@ impl Link {
     fn observe_state(&mut self, state: u8) {
         let now = self.now_ms;
         let prev = self.observed_state();
+        self.console_note_state();
         self.snapshot.state = observed(state, now);
         self.boot.state_since_run_cmd = Some(state);
         if let Some(rc) = self.snapshot.run_command.as_mut() {

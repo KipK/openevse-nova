@@ -962,3 +962,123 @@ fn console_effect_per_restore_row() {
     assert_eq!(effect(&mut h, "$FE"), ConsoleEffect::Kept, "boot lock held");
     assert!(h.ctl.boot_locked);
 }
+
+/// A paused unit, right after a regular `$GS` (the next one is about 5 s away), with no
+/// console frame for the last 60 s.
+fn paused_after_a_gs(at_events: bool) -> Harness {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = at_events;
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    h.set_console_limits(LIMITS);
+    h.core = Some(TargetKind::Pause);
+    h.advance(62_000);
+    assert_eq!(h.ctl.state, 0xFE);
+    let from = h.sent.len();
+    h.advance_until(10_000, |h| h.sent[from..].iter().any(|s| s.body == "GS"));
+    h
+}
+
+/// Design D6 R2, rule (a): after a console `$FE` under a pause the link reads the state at
+/// once, so its `$FS` lands within one exchange plus 1000 ms of the `$FE` even when the
+/// controller sends no `$AT` (v8.2, or a lost line).
+#[test]
+fn resume_against_a_pause_without_at_is_read_back_at_once() {
+    let mut h = paused_after_a_gs(false);
+    let from = h.sent.len();
+    let id = h.console("$FE").unwrap();
+    let fe = h.console_sent.last().expect("the console $FE").at_ms;
+    h.advance(6000);
+    assert!(matches!(outcome(&h, id).result, ConsoleResult::Ok(_)));
+    assert_eq!(
+        h.sent[from].body,
+        "GS",
+        "first frame after the $FE: {:?}",
+        h.bodies_from(from)
+    );
+    assert_eq!(h.sent[from].at_ms, fe);
+    let fs = h.sent[from..]
+        .iter()
+        .find(|s| s.body == "FS")
+        .expect("Nova pauses again");
+    assert!(
+        fs.at_ms <= fe + u64::from(h.link.config().reply_timeout_ms) + 1000,
+        "$FS at {} after the $FE at {fe}",
+        fs.at_ms
+    );
+    assert_eq!(h.ctl.state, 0xFE);
+}
+
+/// Spec "Raise after a console resume under a pause" (design D5 `$SC`, rule (b)): a console
+/// `$SC 24 V` 1000 ms after a console `$FE` under a pause is not written before a state
+/// reading since the `$FE` shows the controller not active, and the controller never
+/// charges at 24 A under the pause. Without `$AT` no such reading comes before the send
+/// deadline (Nova's `$FS` is not read back until the next `$GS`): it expires. With `$AT`
+/// the sleep after Nova's `$FS` is read and the raise is written to a sleeping controller.
+#[test]
+fn scenario_raise_after_a_console_resume_under_a_pause() {
+    for at_events in [false, true] {
+        let mut h = paused_after_a_gs(at_events);
+        let from = h.sent.len();
+        let fe_id = h.console("$FE").unwrap();
+        assert_eq!(h.sent[from].body, "GS", "read back at once");
+        h.advance(1000);
+        assert!(
+            h.sent[from..].iter().any(|s| s.body == "FS"),
+            "paused again"
+        );
+        assert!(matches!(outcome(&h, fe_id).result, ConsoleResult::Ok(_)));
+        let id = h.console("$SC 24 V").unwrap();
+        let mut closed_at_24 = false;
+        for _ in 0..200 {
+            h.advance(50);
+            closed_at_24 |= h.ctl.state == 0x03 && h.ctl.capacity_a > 16;
+        }
+        assert!(
+            !closed_at_24,
+            "$AT {at_events}: closed at 24 A under the pause"
+        );
+        let o = outcome(&h, id);
+        let sc = h.console_sent.iter().find(|c| c.id == id);
+        if at_events {
+            assert!(matches!(o.result, ConsoleResult::Ok(_)), "{o:?}");
+            assert_eq!(o.effect, ConsoleEffect::Kept);
+            assert!(sc.is_some());
+            assert_eq!(h.ctl.state, 0xFE);
+        } else {
+            assert_eq!(o.result, ConsoleResult::Expired);
+            assert!(sc.is_none());
+        }
+    }
+}
+
+/// Rule (b) without rule (a)'s reading: the `$GS` read right after the console `$FE` gets
+/// no answer, so a console `$SC 24 V` 1000 ms later has no reading since the `$FE`. It
+/// reads the state first (after the `$GS` retry spacing) and is not written while the
+/// relay is closed under the pause.
+#[test]
+fn console_raise_waits_for_a_reading_after_the_resume() {
+    let mut h = paused_after_a_gs(false);
+    h.ctl.override_next("GS", Override::Mute);
+    let fe_id = h.console("$FE").unwrap();
+    assert!(matches!(outcome(&h, fe_id).result, ConsoleResult::Ok(_)));
+    assert_eq!(h.ctl.state, 0x03, "the console woke it");
+    h.advance(1000);
+    let from = h.sent.len();
+    let id = h.console("$SC 24 V").unwrap();
+    for _ in 0..100 {
+        h.advance(50);
+        assert!(
+            !(h.ctl.state == 0x03 && h.ctl.capacity_a > 16),
+            "closed at {} A under the pause at {}",
+            h.ctl.capacity_a,
+            h.now
+        );
+    }
+    assert!(
+        h.sent[from..].iter().any(|s| s.body == "GS"),
+        "read first: {:?}",
+        h.bodies_from(from)
+    );
+    assert!(h.console_sent.iter().all(|c| c.id != id), "never written");
+    assert_eq!(outcome(&h, id).result, ConsoleResult::Expired);
+}
