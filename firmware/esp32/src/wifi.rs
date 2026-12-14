@@ -65,8 +65,8 @@ use core::pin::pin;
 use core::sync::atomic::{AtomicBool, AtomicI8, AtomicU8, Ordering};
 
 use config::wifi::{
-    AP_MAX_CLIENTS, Action, Admission, Radio, SCAN_BOUND_MS, SCAN_DRIVER_MAX_ENTRIES, ScanAnswer, ScanEnd,
-    ScanEntry, ScanGate, ScanVerdict, WifiPolicy,
+    AP_MAX_CLIENTS, Action, Admission, Radio, SCAN_BOUND_MS, SCAN_DRIVER_MAX_ENTRIES, ScanAnswer,
+    ScanEnd, ScanEntry, ScanGate, ScanVerdict, WifiPolicy,
 };
 use config::{DEFAULT_AP_PSK, Secret, SystemConfig};
 use embassy_futures::select::{Either3, select3};
