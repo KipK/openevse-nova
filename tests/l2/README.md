@@ -119,6 +119,17 @@ shares the main thread's priority.
 `esp-emu --control-tcp <host:port>` answers `read-region <offset> <length> <file>`: it dumps flash bytes, checked
 against a `build.sh --nvs` image (design `m1-firmware-integration`, Open Questions).
 
+## OTA tests (change m1-ota, tasks 3.1 to 3.6)
+
+`test_ota.py` (route and Nova-to-Nova update, no controller), `test_ota_timing.py` (task 3.3), `test_ota_refusals.py` (3.4), `test_ota_hooks.py`
+(3.5) and `test_ota_rollback.py` (3.6, scenario 13) are manual local runs, switched on by `NOVA_L2_HTTP=1` and, for the chain ones,
+`NOVA_L2_CONTROL=1` and `NOVA_L2_AUGMENT=1` (docker and `nova-rapi-relay`); `ota_chain.py` holds their shared helpers. None runs in
+`ci-run.sh` yet (task 5.1). Images, built with `firmware/esp32/build.sh` (`test esp32s3`): A (`--version-suffix a`, merged), B
+(`--version-suffix b`), `--fail-boot 10 --version-suffix f`, `--fail-boot 0.5 --version-suffix g`, `--fail-boot 0.5 --fail-boot-early
+--version-suffix e`, plus `spikes/fw-nostd` (`build.sh esp32s3 tls`) as the foreign image. Paths come from `NOVA_L2_OTA_A`, `_B`,
+`_FAIL_10`, `_FAIL_0_5`, `_FAIL_EARLY` and `NOVA_L2_FOREIGN` (defaults under `dist/`). Run one file at a time (they time the guest). Logs in
+`artifacts/ota*/`.
+
 ## CI
 
 Layout since `m1-firmware-integration` 8.6 (L2 evidence only, never hardware). Every job runs `tests/l2/ci-run.sh`, so

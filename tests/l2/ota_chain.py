@@ -1,0 +1,268 @@
+"""Support of the chain-level OTA tests (change m1-ota, tasks 3.3 to 3.6): test_ota_timing.py, test_ota_refusals.py,
+test_ota_hooks.py and test_ota_rollback.py. L2 evidence only (esp-emu, the simulator container, the relay).
+
+The module-level tests of test_ota.py run on one esp-emu unit without a controller. These need the chain of
+`test_reset.chain_unit` (simulator behind nova-rapi-relay `--augment`, a vehicle plugged in and charging at 16 A),
+so they wrap that unit in `ChainEmu`, an object with the three attributes the helpers of test_ota.py use (`port`,
+`log`, `read_region`), and reuse those helpers (`curl_upload`, `_otadata`, `_erases`, the image crafting) as they are.
+
+Images (built by `firmware/esp32/build.sh test esp32s3 ...`, see tests/l2/README.md "OTA tests"):
+  NOVA_L2_OTA_A   merged image A (`--version-suffix a`), the unit boots it from `ota_0`
+  NOVA_L2_OTA_B   app image B (`--version-suffix b`), the other Nova image
+  NOVA_L2_OTA_FAIL_10, _FAIL_0_5, _FAIL_EARLY   app images that panic 10 s, 0.5 s and 0.5 s before the self-mark
+  NOVA_L2_FOREIGN the `spikes/fw-nostd` esp32s3 app image (its `project_name` is not Nova's)
+Defaults are `firmware/esp32/dist/nova-test-esp32s3-{a.merged,b,fail-boot-f,fail-boot-g,fail-boot-e}.bin` and
+`spikes/fw-nostd/dist/fw-nostd-esp32s3-tls.bin` (the last one is not built by this repository's CI).
+"""
+import json
+import os
+import re
+import shutil
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+import nvs_support as nv
+from test_http import Emu, http_request, wait_until
+from test_ota import (BANNER, MARKED, OTA_0, SWITCHED, _image, _image_len, _info, _log, _login, _otadata,
+                      curl_upload)
+from test_reset import CHARGE_WAIT_S, _sim, _state, chain_unit
+from test_scenarios import _RX_OK, _TX, _wait_state
+from test_smoke_chain import _control, _relay_events  # noqa: F401  (re-exported)
+
+REPO = nv.REPO
+DIST = REPO / "firmware" / "esp32" / "dist"
+ARTIFACTS = Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts"))
+ROUTE_STATS = "/debug/stats"
+JSON = {"Content-Type": "application/json"}
+# `ota: upload N: <bytes> B into ota_X, <sectors> sectors at ...`: the start of an update on the console.
+UPLOAD_STARTED = re.compile(r"^\s*(\d+) INFO\s+nova_esp32::ota: ota: upload (\d+): \d+ B into ota_\d", re.M)
+VERIFIED = re.compile(r"^\s*(\d+) INFO\s+nova_esp32::ota: ota: upload (\d+) written and verified", re.M)
+USER_STORED = re.compile(r"^\s*(\d+) +INFO +\S+: config: UserStored$", re.M)
+
+
+class ChainEmu:
+    """The chain unit as test_ota.py's helpers see an `Emu`: `port`, `log`, `read_region`."""
+
+    read_region = Emu.read_region
+
+    def __init__(self, unit: dict):
+        self.unit = unit
+        self.port = unit["port"]
+        self.log = unit["emu_log"]
+        self.control_port = unit["emu_ctl"]
+        self.workdir: Path = unit["workdir"]
+
+
+def ota_images(workdir: Path) -> dict:
+    """Image A (merged, the unit boots it), B and A's app image (uploads)."""
+    if os.environ.get("NOVA_L2_CHIP", "esp32s3") != "esp32s3":
+        pytest.skip("esp32 emu image: esp-emu never returns from WifiController::new, no network task runs")
+    for tool in ("esp-emu", "cargo", "curl", "docker"):
+        if shutil.which(tool) is None:
+            _missing(f"{tool} not on PATH")
+    if os.environ.get("NOVA_L2_AUGMENT") != "1" or os.environ.get("NOVA_L2_CONTROL") != "1":
+        _missing("the chain needs NOVA_L2_AUGMENT=1 and NOVA_L2_CONTROL=1")
+    a_merged = _image("NOVA_L2_OTA_A", "nova-test-esp32s3-a.merged.bin")
+    b = _image("NOVA_L2_OTA_B", "nova-test-esp32s3-b.bin")
+    workdir.mkdir(parents=True, exist_ok=True)
+    a_app = workdir / "a.bin"
+    raw = a_merged.read_bytes()[OTA_0:]
+    a_app.write_bytes(raw[:_image_len(raw)])
+    return {"a_merged": a_merged, "b": b, "a": a_app}
+
+
+def optional_image(env: str, default: Path) -> Path:
+    path = Path(os.environ.get(env, default))
+    if not path.is_file():
+        _missing(f"{path} not found (set {env})")
+    return path
+
+
+def _missing(reason: str) -> None:
+    if os.environ.get("NOVA_L2_STRICT") == "1":
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
+def chain_ota_unit(images: dict, workdir: Path, emu_timeout: str = "7200s"):
+    """The chain unit running image A, charging at 16 A, as a context manager yielding a `ChainEmu`."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def run():
+        with chain_unit(images["a_merged"], workdir, emu_timeout=emu_timeout) as unit:
+            _wait_state(unit, lambda s: s["status"]["kind"] == "charging" and s["link"] == "up",
+                        "the charge to start", CHARGE_WAIT_S)
+            wait_until(lambda: "OTA slots, running ota_" in _log_of(unit), timeout_s=30, what="the published OTA state")
+            yield ChainEmu(unit)
+    return run()
+
+
+def _log_of(unit: dict) -> str:
+    return unit["emu_log"].read_text(errors="replace")
+
+
+# ---- the unit's state -------------------------------------------------------------------------------------------
+
+def build_suffix(emu: ChainEmu) -> str:
+    """The last character of `/api/v1/info` `build`: `a`, `b`, ... the version suffix of the running image."""
+    return _info(emu)["build"].rsplit(".", 1)[-1]
+
+
+def banners(emu: ChainEmu) -> int:
+    return _log(emu).count(BANNER)
+
+
+def after_last_banner(emu: ChainEmu) -> str:
+    text = _log(emu)
+    return text[text.rfind(BANNER):]
+
+
+def wait_confirmed_boot(emu: ChainEmu, count: int, suffix: str | None = None, timeout_s: float = 150) -> int:
+    """After an update's restart: the banner count went above `count`, the API answers (with `suffix` as the
+    image's version suffix), and the image marked itself valid (about 31 s after the boot). Returns the mark's
+    guest time after the boot."""
+    wait_until(lambda: banners(emu) > count, timeout_s=timeout_s, what="the restart")
+    if suffix:
+        wait_until(lambda: build_suffix(emu) == suffix, timeout_s=timeout_s, what=f"image {suffix} on the API")
+    marked = wait_until(lambda: MARKED.search(after_last_banner(emu)), timeout_s=90, what="the image mark")
+    return int(marked.group(1))
+
+
+def wait_confirmed(emu: ChainEmu, timeout_s: float = 90) -> None:
+    """The running image accepts an upload: the first boot of the unit (blank `otadata`, confirmed from the start) or
+    an image that logged its mark."""
+    wait_until(lambda: banners(emu) == 1 or MARKED.search(after_last_banner(emu)), timeout_s=timeout_s,
+               what="the running image confirmed")
+
+
+def wait_charging(emu: ChainEmu, timeout_s: float = 240) -> dict:
+    return _wait_state(emu.unit, lambda s: s["status"]["kind"] == "charging" and s["link"] == "up",
+                       "charging with the link up", timeout_s)
+
+
+def stats(emu: ChainEmu) -> dict:
+    status, _, doc = http_request(emu.port, "GET", ROUTE_STATS, timeout=10)
+    assert status == 200, (status, doc)
+    return doc
+
+
+def uptime_ms(emu: ChainEmu) -> int:
+    return stats(emu)["uptime_ms"]
+
+
+def post_json(emu: ChainEmu, path: str, body: dict, timeout: float = 20, headers: dict | None = None):
+    return http_request(emu.port, "POST", path, headers={**JSON, **(headers or {})},
+                        body=json.dumps(body).encode(), timeout=timeout)
+
+
+def sim_status(emu: ChainEmu) -> dict:
+    return json.loads(_sim(emu.unit["sim_http"], "GET", "/api/evse/status"))
+
+
+def relay_state(emu: ChainEmu) -> dict[str, str]:
+    reply = _control(emu.unit["relay_ctl"], "state")
+    assert reply.startswith("ok "), reply
+    return dict(kv.split("=", 1) for kv in reply[3:].split())
+
+
+def relay_text(emu: ChainEmu, start: int = 0) -> str:
+    return emu.unit["relay_log"].read_text(errors="replace")[start:]
+
+
+# ---- the console's figures --------------------------------------------------------------------------------------
+
+def tx_stamps(console: str) -> list[tuple[int, str]]:
+    """(guest ms, body) of every command Nova wrote, in order."""
+    return [(int(m.group(1)), m.group(2)) for m in _TX.finditer(console)]
+
+
+def rx_stamps(console: str) -> list[int]:
+    return [int(m.group(1)) for m in _RX_OK.finditer(console)]
+
+
+def worst_gap(stamps: list[int]) -> int:
+    return max((b - a for a, b in zip(stamps, stamps[1:])), default=0)
+
+
+def window(console: str, start_ms: int, end_ms: int) -> str:
+    """The console lines whose guest stamp is in [start_ms, end_ms]."""
+    out = []
+    for line in console.splitlines():
+        m = re.match(r"^\s*(\d+) ", line)
+        if m and start_ms <= int(m.group(1)) <= end_ms:
+            out.append(line)
+    return "\n".join(out)
+
+
+def pulses(console: str) -> list[int]:
+    """Guest stamps of the heartbeat pulses: a bare `$SY :<seq>`, not the configuration `$SY <i> <a>`."""
+    return [int(m.group(1)) for m in re.finditer(r"^\s*(\d+) INFO +rapi: \d+ TX \$SY :", console, re.M)]
+
+
+def ratio(start: tuple[int, float], end: tuple[int, float]) -> float:
+    """Guest ms per host ms between two (guest uptime, host monotonic) samples."""
+    return (end[0] - start[0]) / max(1e-3, (end[1] - start[1]) * 1000)
+
+
+def sample_clock(emu: ChainEmu) -> tuple[int, float]:
+    return uptime_ms(emu), time.monotonic()
+
+
+class Sampler(threading.Thread):
+    """Samples the simulator and the state resource every `period_s` host seconds until stopped."""
+
+    def __init__(self, emu: ChainEmu, period_s: float = 1.0, state: bool = True):
+        super().__init__(daemon=True)
+        self.emu, self.period_s, self.state = emu, period_s, state
+        self.stop_flag = threading.Event()
+        self.rows: list[dict] = []
+
+    def run(self) -> None:
+        while not self.stop_flag.is_set():
+            row: dict = {"t": time.monotonic()}
+            try:
+                s = sim_status(self.emu)
+                row.update(amps=s["actual_current"], capacity=s["current_capacity"])
+            except Exception as e:  # the simulator is local and does not fail; a hiccup is a gap in the rows
+                row["sim_error"] = repr(e)
+            if self.state:
+                try:
+                    status, _, doc = http_request(self.emu.port, "GET", "/api/v1/state", timeout=5)
+                    if status == 200:
+                        row.update(link=doc["link"], kind=doc["status"]["kind"], update=doc.get("firmware_update"),
+                                   mode=doc.get("mode"))
+                except Exception as e:  # the unit restarts during an update: no answer is expected then
+                    row["state_error"] = type(e).__name__
+            self.rows.append(row)
+            self.stop_flag.wait(self.period_s)
+
+    def finish(self) -> list[dict]:
+        self.stop_flag.set()
+        self.join(timeout=30)
+        return self.rows
+
+
+def run_upload(emu: ChainEmu, body: Path, token: str, **kw) -> dict:
+    """`curl_upload` in a thread; the result dict fills in when the upload ends."""
+    result: dict = {}
+    t = threading.Thread(target=lambda: result.update(curl_upload(emu, body, emu.workdir, token=token, **kw)))
+    t.start()
+    result["_thread"] = t
+    return result
+
+
+def login_token(emu: ChainEmu) -> str:
+    return _login(emu)
+
+
+def otadata_now(emu: ChainEmu) -> bytes:
+    return _otadata(emu, emu.workdir)
+
+
+def flash_now(emu: ChainEmu, name: str) -> bytes:
+    """The whole flash as the running machine sees it."""
+    return emu.read_region(0, 4 * 1024 * 1024, emu.workdir / name)

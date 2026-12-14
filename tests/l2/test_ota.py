@@ -192,7 +192,7 @@ def _otadata(emu: Emu, workdir: Path) -> bytes:
 
 def curl_upload(emu: Emu, body: Path, workdir: Path, *, token: str | None, pin: bool = True,
                 content_type: str = "application/octet-stream", extra: tuple[str, ...] = (),
-                timeout_s: int = 400) -> dict:
+                timeout_s: int = 400, query: str = "") -> dict:
     """POST `body` with curl, as an installer would. Returns curl's exit code, the status, when the first response
     byte came and when it ended (s), whether curl kept the connection, its error line, and the parsed body."""
     out = workdir / "curl-body.json"
@@ -208,7 +208,7 @@ def curl_upload(emu: Emu, body: Path, workdir: Path, *, token: str | None, pin: 
     cmd += [*extra]
     if "-F" not in extra:
         cmd += ["--data-binary", f"@{body}"]
-    cmd.append(f"http://127.0.0.1:{emu.port}{ROUTE}")
+    cmd.append(f"http://127.0.0.1:{emu.port}{ROUTE}{query}")
     started = time.monotonic()
     run = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s + 30)
     code, first, total = (run.stdout.split() + ["0", "0", "0"])[:3]
