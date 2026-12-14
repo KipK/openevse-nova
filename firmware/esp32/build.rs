@@ -223,20 +223,33 @@ fn check_image_kind() -> Result<(), String> {
         }
     }
     println!("cargo:rerun-if-env-changed=NOVA_FAIL_BOOT_S");
+    println!("cargo:rerun-if-env-changed=NOVA_FAIL_BOOT_EARLY");
     if feature("fail-boot") {
         let seconds = std::env::var("NOVA_FAIL_BOOT_S").unwrap_or_else(|_| "10".to_owned());
-        match seconds.parse::<u32>() {
-            Ok(n) if (1..=3600).contains(&n) => {
-                println!("cargo:rustc-env=NOVA_FAIL_BOOT_S={n}");
-            }
-            _ => {
+        match fail_boot_ms(&seconds) {
+            Some(ms) => println!("cargo:rustc-env=NOVA_FAIL_BOOT_MS={ms}"),
+            None => {
                 return Err(format!(
-                    "NOVA_FAIL_BOOT_S={seconds:?} is not 1..=3600 seconds"
+                    "NOVA_FAIL_BOOT_S={seconds:?} is not 0.001..=3600 seconds (at most 3 decimals)"
                 ));
             }
         }
+        let early = std::env::var("NOVA_FAIL_BOOT_EARLY").is_ok_and(|v| v == "1");
+        println!("cargo:rustc-env=NOVA_FAIL_BOOT_EARLY={}", u8::from(early));
     }
     Ok(())
+}
+
+/// `NOVA_FAIL_BOOT_S` as milliseconds: whole seconds or a decimal with at most 3 digits, 1 ms to 3600 s.
+fn fail_boot_ms(seconds: &str) -> Option<u32> {
+    let (whole, frac) = seconds.split_once('.').unwrap_or((seconds, ""));
+    let digits = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty() || !digits(whole) || !digits(frac) || frac.len() > 3 {
+        return None;
+    }
+    let ms = whole.parse::<u32>().ok()?.checked_mul(1000)?
+        + format!("{frac:0<3}").parse::<u32>().ok()?;
+    (1..=3_600_000).contains(&ms).then_some(ms)
 }
 
 /// `NOVA_VERSION=<crate version>+<git describe>` and `BUILD_UNIX_S`. Both are a function of the

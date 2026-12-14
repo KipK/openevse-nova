@@ -59,9 +59,13 @@ wall clock; `build.sh` exports `SOURCE_DATE_EPOCH` (the bootloader crate's build
 the home, checkout, target and toolchain paths, so a clean build of one commit is byte-identical anywhere.
 
 `test` images only: `--version-suffix <s>` (<= 8 chars of `[A-Za-z0-9.-]`) makes `NOVA_VERSION` and the app descriptor version
-`<crate>+<describe>.<s>`, and `--fail-boot <seconds>` adds the `fail-boot` feature (a panic that many seconds after start, `src/fail_boot.rs`;
-the OTA rollback probe, `tests/l2/README.md`). Their images are named `nova-test-<chip>[-fail-boot][-<s>]`; `build.rs` and `check-guard.sh`
-refuse both in release and emu images.
+`<crate>+<describe>.<s>`, and `--fail-boot <seconds>` adds the `fail-boot` feature (a panic that many seconds after start, decimals
+allowed such as `0.5`, `src/fail_boot.rs`; the OTA rollback probe, `tests/l2/README.md`). `--fail-boot-early` (with `--fail-boot`)
+moves the panic into `storage::boot`, before the self-mark's invalidating write and before any target: the entry stays bootable and the
+boots loop (m1-ota design D5/D7 residual, scenario 13). Their images are named `nova-test-<chip>[-fail-boot][-<s>]`; `build.rs` and
+`check-guard.sh` refuse all three in release and emu images. The `test-hooks` routes `/debug/ota-reset`, `/debug/ota-hold` and
+`/debug/ota-flip` (`src/hooks.rs`) cut an update between two flash calls, hold its switch between the `otadata` erase and write, and
+flip a byte before a read-back (m1-ota task 3.5).
 
 Flashing a real board (L3, owner only): on `openevse_wifi_v1` the USB-serial bridge shares GPIO1/3 with the controller's
 RAPI line, so power the controller off or disconnect it while `espflash flash --monitor` runs.

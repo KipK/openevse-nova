@@ -55,6 +55,9 @@ expect_refused 'image kind guard: NOVA_VERSION_SUFFIX needs NOVA_IMAGE=test' \
 expect_refused 'for the test image kind only' \
   "build.sh release with --fail-boot" - \
   ./build.sh release esp32 --fail-boot 10
+expect_refused 'for the test image kind only' \
+  "build.sh release with --fail-boot-early" - \
+  ./build.sh release esp32 --fail-boot 1 --fail-boot-early
 expect_refused 'exceeds the gate of 500000 B' \
   "oversized image with a lowered bound (spec: Oversized image)" NOVA_SIZE_GATE=500000 \
   ./build.sh release esp32

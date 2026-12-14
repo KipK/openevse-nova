@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ./build.sh <release|test|emu> <esp32|esp32s3> [--nvs <image>] [--version-suffix <s>] [--fail-boot <s>] [-- extra cargo args]
+# Usage: ./build.sh <release|test|emu> <esp32|esp32s3> [--nvs <image>] [--version-suffix <s>] [--fail-boot <s>] [--fail-boot-early] [-- extra cargo args]
 #   release  no hooks, hardware image (the one that ships)
 #   test     `test-hooks`: esp32s3 for L2, esp32 for bench hardware
 #   emu      `test-hooks` + `emu-poll-rx` + `emu-console-uart0`: esp32 only, esp-emu only, NEVER flashed
@@ -8,7 +8,10 @@
 #            `<crate>+<describe>.<s>` (<= 8 chars of [A-Za-z0-9.-]), so two builds of one commit differ (m1-ota 3.0).
 #            The images are named `nova-test-<chip>-<s>`.
 #   --fail-boot <seconds>  `test` only: the `fail-boot` feature, the image panics that many seconds after start
-#            (rollback probe). The images are named `nova-test-<chip>-fail-boot`, with `-<s>` after it when a suffix is given.
+#            (rollback probe); <seconds> may be a decimal such as 0.5 (1 ms to 3600 s). The images are named
+#            `nova-test-<chip>-fail-boot`, with `-<s>` after it when a suffix is given.
+#   --fail-boot-early  with --fail-boot: the panic comes before the self-mark's invalidating write (spin in `storage::boot`),
+#            so the entry stays bootable and the boots loop (m1-ota design D5/D7 residual, task 3.6).
 # Needs:  source ~/.cargo/env && . ~/export-esp.sh
 # Output: dist/nova-<kind>-<chip>.bin (app image) and .merged.bin (bootloader + partition table
 #         [+ nvs image] + app, for esp-emu), plus the size report. Fails when the app image is larger
@@ -21,12 +24,13 @@
 # Reproducible: SOURCE_DATE_EPOCH defaults to the commit time, and build-machine paths are remapped.
 set -euo pipefail
 kind=${1:?kind release|test|emu}; chip=${2:?chip esp32|esp32s3}; shift 2
-nvs=; suffix=; fail_boot=
+nvs=; suffix=; fail_boot=; early=
 while [ $# -gt 0 ]; do
   case "$1" in
     --nvs) nvs=${2:?--nvs needs an image}; shift 2 ;;
     --version-suffix) suffix=${2:?--version-suffix needs a value}; shift 2 ;;
     --fail-boot) fail_boot=${2:?--fail-boot needs seconds}; shift 2 ;;
+    --fail-boot-early) early=1; shift ;;
     --) shift; break ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -42,16 +46,22 @@ case "$kind" in
   *) echo "unknown image kind: $kind" >&2; exit 2 ;;
 esac
 # Both are test-image knobs (build.rs refuses them elsewhere; the check here gives the shorter message).
-if [ -n "$suffix$fail_boot" ] && [ "$kind" != test ]; then
-  echo "--version-suffix and --fail-boot are for the test image kind only" >&2; exit 2
+if [ -n "$suffix$fail_boot$early" ] && [ "$kind" != test ]; then
+  echo "--version-suffix, --fail-boot and --fail-boot-early are for the test image kind only" >&2; exit 2
 fi
 tag=
 if [ -n "$fail_boot" ]; then
-  case "$fail_boot" in ''|*[!0-9]*) echo "--fail-boot needs a whole number of seconds" >&2; exit 2 ;; esac
+  case "$fail_boot" in ''|*[!0-9.]*|.*|*.*.*|*.) echo "--fail-boot needs seconds (a number, 3 decimals at most)" >&2; exit 2 ;; esac
   features="$features,fail-boot"; export NOVA_FAIL_BOOT_S=$fail_boot; tag=-fail-boot
 fi
 if [ -n "$suffix" ]; then export NOVA_VERSION_SUFFIX=$suffix; tag=$tag-$suffix; else unset NOVA_VERSION_SUFFIX; fi
 [ -n "$fail_boot" ] || unset NOVA_FAIL_BOOT_S
+if [ -n "$early" ]; then
+  [ -n "$fail_boot" ] || { echo "--fail-boot-early needs --fail-boot <seconds>" >&2; exit 2; }
+  export NOVA_FAIL_BOOT_EARLY=1
+else
+  unset NOVA_FAIL_BOOT_EARLY
+fi
 cd "$(dirname "$0")"
 # Design D14 budget rule (owner Q3): every image kind is gated at 1,074,560 B, i.e. 1,474,560 B minus the
 # 400,000 B kept free for TLS. There is no TLS image kind yet; the M6 one is gated at 1,474,560 B, for
