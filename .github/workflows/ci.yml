@@ -59,3 +59,29 @@ jobs:
           python-version: "3.12"
       - run: pip install pytest
       - run: python -m pytest -q
+
+  # The embedded web UI (m1-web-ui group 4): lints, tests, and a clean build that must reproduce the committed
+  # firmware/esp32/ui byte for byte (D1). The size line is early feedback; the gate is the firmware host test (D13).
+  ui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web-ui
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web-ui/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - name: Build and print the zlib-9 size line
+        run: npm run build
+      - name: The build reproduces the committed assets, and they are exactly two files
+        working-directory: .
+        run: |
+          git diff --exit-code firmware/esp32/ui
+          test -z "$(git status --porcelain firmware/esp32/ui)"
+          test "$(ls firmware/esp32/ui | sort | tr '\n' ' ')" = "app.js index.html "
