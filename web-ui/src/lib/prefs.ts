@@ -1,42 +1,33 @@
 // The only module that touches browser storage (lint, I4): language and theme, neither a secret.
+// Every call names its key as a literal so the lint can check it.
 export type Lang = 'en' | 'fr';
 export type ThemeChoice = 'auto' | 'light' | 'dark';
 
-const LANG_KEY = 'nova.lang';
-const THEME_KEY = 'nova.theme';
-
-function read(key: string): string | null {
+/** A blocked or full storage just means the choice does not persist. */
+function safe<T>(action: () => T, fallback: T): T {
   try {
-    return localStorage.getItem(key);
+    return action();
   } catch {
-    return null; // storage blocked: the choice just does not persist
-  }
-}
-
-function write(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // storage blocked or full: keep the choice for this page only
+    return fallback;
   }
 }
 
 /** Stored choice, else the browser language when French, else English (D11). */
 export function initialLang(): Lang {
-  const stored = read('nova.lang');
+  const stored = safe(() => localStorage.getItem('nova.lang'), null);
   if (stored === 'en' || stored === 'fr') return stored;
   return (navigator.language ?? '').toLowerCase().startsWith('fr') ? 'fr' : 'en';
 }
 
 export function storeLang(lang: Lang): void {
-  write(LANG_KEY, lang);
+  safe(() => localStorage.setItem('nova.lang', lang), undefined);
 }
 
 export function initialTheme(): ThemeChoice {
-  const stored = read('nova.theme');
+  const stored = safe(() => localStorage.getItem('nova.theme'), null);
   return stored === 'light' || stored === 'dark' ? stored : 'auto';
 }
 
 export function storeTheme(choice: ThemeChoice): void {
-  write(THEME_KEY, choice);
+  safe(() => localStorage.setItem('nova.theme', choice), undefined);
 }

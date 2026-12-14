@@ -1,0 +1,13 @@
+<script lang="ts">
+  import { t } from '../lib/i18n.svelte';
+  // localStorage in a comment is not a use; neither is a sessionStorage mention here.
+  let { n }: { n: number } = $props();
+</script>
+
+<!-- A comment with words is not user-visible text. -->
+<button aria-label={t('app.name')} title={t('app.loading')}>
+  <span aria-hidden="true">⚠</span> {t('scan.networks.other', { count: n })} · {n} / 3 — 12:30
+</button>
+<style>
+  button { color: var(--ink); }
+</style>

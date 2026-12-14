@@ -8,7 +8,7 @@
   },
   "scripts": {
     "build": "vite build && node scripts/size.mjs",
-    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "check": "svelte-check --tsconfig ./tsconfig.json && node scripts/lint.mjs",
     "test": "vitest run --passWithNoTests",
     "test:e2e": "playwright test"
   },

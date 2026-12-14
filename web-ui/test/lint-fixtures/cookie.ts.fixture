@@ -1,0 +1,3 @@
+export function remember(v: string): void {
+  document.cookie = `pin=${v}`;
+}
