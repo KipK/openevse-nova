@@ -1,7 +1,8 @@
 # Nightly L2 (m1-firmware-integration 8.6): the whole suite on the esp32s3 test image, and the whole radio-free
 # suite on the classic-chip emu image (esp32), both through tests/l2/ci-run.sh like the push job (firmware.yml).
-# Builds the three extra images that test_hooks.py and test_auth.py need (single-core, hook-gated, release)
-# exactly as `ci-run.sh nova build` does. Runs on the default branch only (schedule) or by manual dispatch.
+# Builds the extra esp32s3 images the suite needs (single-core, hook-gated, release, fail-boot; images A, B and the
+# fail-boot variants f, g, e of the five test_ota*.py files; the foreign fw-nostd spike image) by calling
+# `ci-run.sh nova build`, the single place that lists them. Runs on the default branch only (schedule) or by manual dispatch.
 # The long soaks (NOVA_L2_SOAK: test_isolation, test_pause_flood, the 600 s churn and the erase storm;
 # NOVA_L2_WEAR) are NOT run here, nor in any workflow (owner decision 2026-12-11); they skip as the flags are unset.
 # tests/l2/check-no-soak.sh, run by ci.yml, fails if this file ever sets them.
@@ -39,8 +40,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The full suite took about 34 min locally; allow for a slower runner and a cold build cache.
-          - { kind: test, chip: esp32s3, timeout: 150 }
+          # The full suite took 87 min locally with the OTA files (about 34 min without them) plus a 6.5 min cold build;
+          # allow for a slower runner.
+          - { kind: test, chip: esp32s3, timeout: 180 }
           - { kind: emu, chip: esp32, timeout: 60 }
     steps:
       - uses: actions/checkout@v5
@@ -101,9 +103,21 @@ jobs:
           key: fw-${{ runner.os }}-${{ matrix.kind }}-${{ matrix.chip }}-${{ hashFiles('firmware/esp32/Cargo.lock', 'firmware/esp32/Cargo.toml', 'firmware/esp32/build.sh', 'firmware/esp32/.cargo/*', 'firmware/esp32/rust-toolchain.toml', 'spikes/TOOLCHAIN.md') }}
           restore-keys: fw-${{ runner.os }}-${{ matrix.kind }}-${{ matrix.chip }}-
 
-      # `ci-run.sh nova build`: the image under test (test esp32s3, or emu esp32) built last, after the single-core,
-      # hook-gated and release esp32s3 images the hook and auth tests boot. Same size gate in every build.sh call.
-      - name: Build ${{ matrix.kind }} ${{ matrix.chip }} and the images of the hook tests (size gate 1,074,560 B)
+      # The foreign image of test_ota_refusals.py is the frozen spikes/fw-nostd esp32s3 build (`ci-run.sh nova build`
+      # makes it, test image only). Same key as l2.yml, so the two share a build dir.
+      - name: Cache the fw-nostd spike build dir (foreign OTA image)
+        if: matrix.kind == 'test'
+        uses: actions/cache@v5
+        with:
+          path: |
+            spikes/fw-nostd/target
+            spikes/fw-nostd/.embuild
+          key: l2-build-${{ runner.os }}-fw-nostd-${{ hashFiles('spikes/fw-nostd/Cargo.lock', 'spikes/fw-nostd/Cargo.toml', 'spikes/fw-nostd/build.sh', 'spikes/fw-nostd/sdkconfig.defaults*', 'spikes/rust-toolchain.toml', 'spikes/TOOLCHAIN.md', 'partitions/min_spiffs.csv') }}
+          restore-keys: l2-build-${{ runner.os }}-fw-nostd-
+
+      # `ci-run.sh nova build`: the image under test (test esp32s3, or emu esp32) built last, after the images the hook,
+      # auth, image-validity and OTA tests boot or upload (esp32s3 test only). Same size gate in every build.sh call.
+      - name: Build ${{ matrix.kind }} ${{ matrix.chip }} and the images of the hook, auth and OTA tests (size gate 1,074,560 B)
         env:
           NOVA_SIZE_REPORT: ${{ github.workspace }}/ci-out/size-report.txt # one line per build, uploaded
         run: |

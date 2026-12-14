@@ -7,6 +7,8 @@
 # Never sets NOVA_L2_SOAK or NOVA_L2_WEAR: the long soaks are manual (owner decision 2026-12-11, enforced by
 # tests/l2/check-no-soak.sh in ci.yml).
 #   nova = firmware/esp32 (`build.sh <L2_KIND> <L2_CHIP>`); the other two are the frozen M0 spikes.
+# `nova build` on the esp32s3 `test` image also builds the set-aside images of test_hooks, test_auth,
+# test_image_validity and the five test_ota*.py files (10 builds plus the foreign spike, see build()).
 # Needs (build): the pinned Xtensa toolchain, ldproxy and espflash (spikes/TOOLCHAIN.md), ~/export-esp.sh.
 # Needs (smoke): esp-emu 1.5.0 and docker on PATH, python3 >= 3.11.
 set -euo pipefail
@@ -39,7 +41,8 @@ build() {
     # chips older than v3.0, design D16) and the release image (every hook route must answer 404). They are
     # built first and set aside; the image under test is built last so `dist/` ends with it. test_auth.py (task 5.6)
     # also needs the `test` image with the hook routes' installer-session gate forced on (`force-hook-gate`);
-    # test_image_validity.py (m1-ota 3.0) the one that panics 10 s after start (`--fail-boot 10`).
+    # test_image_validity.py (m1-ota 3.0) the one that panics 10 s after start (`--fail-boot 10`);
+    # the OTA tests (m1-ota 3.1 to 3.6) the images built right after them.
     if [ "$chip" = esp32s3 ] && [ "$kind" = test ]; then
       (cd "$root/firmware/esp32" && ./build.sh test esp32s3 ${L2_NVS:+--nvs "$L2_NVS"} -- --features force-single-core \
         && cp dist/nova-test-esp32s3.merged.bin dist/nova-test-single-esp32s3.merged.bin \
@@ -47,6 +50,18 @@ build() {
         && cp dist/nova-test-esp32s3.merged.bin dist/nova-test-gated-esp32s3.merged.bin \
         && ./build.sh test esp32s3 ${L2_NVS:+--nvs "$L2_NVS"} --fail-boot 10 \
         && ./build.sh release esp32s3)
+      # The five test_ota*.py files (m1-ota 3.1 to 3.6) boot image A and upload B and the fail-boot variants f, g and
+      # e (names `nova-test-esp32s3-<suffix>`, see tests/l2/README.md "OTA tests"); the foreign image is the frozen
+      # fw-nostd spike. ci-run.sh sets NOVA_L2_STRICT=1, so a missing one is a setup error, not a skip.
+      (cd "$root/firmware/esp32" \
+        && ./build.sh test esp32s3 --version-suffix a \
+        && ./build.sh test esp32s3 --version-suffix b \
+        && ./build.sh test esp32s3 --fail-boot 10 --version-suffix f \
+        && ./build.sh test esp32s3 --fail-boot 0.5 --version-suffix g \
+        && ./build.sh test esp32s3 --fail-boot 0.5 --fail-boot-early --version-suffix e)
+      (cd "$root/spikes/fw-nostd" \
+        && NOVA_WIFI_SSID=${NOVA_WIFI_SSID:-myssid} NOVA_WIFI_PSK=${NOVA_WIFI_PSK:-mypassword} \
+           NOVA_MQTT_HOST=${NOVA_MQTT_HOST:-10.0.2.1} ./build.sh esp32s3 tls)
     fi
     (cd "$root/firmware/esp32" && ./build.sh "$kind" "$chip" ${L2_NVS:+--nvs "$L2_NVS"} ${L2_BUILD_ARGS:+-- $L2_BUILD_ARGS})
     return
@@ -108,6 +123,13 @@ smoke() {
                        NOVA_L2_RELEASE_IMAGE=$root/firmware/esp32/dist/nova-release-esp32s3.merged.bin \
                        NOVA_L2_GATED_IMAGE=$root/firmware/esp32/dist/nova-test-gated-esp32s3.merged.bin \
                        NOVA_L2_FAIL_BOOT_IMAGE=$root/firmware/esp32/dist/nova-test-esp32s3-fail-boot.merged.bin
+                # test_ota*.py: images A and B, the three fail-boot variants and the foreign spike image.
+                export NOVA_L2_OTA_A=$root/firmware/esp32/dist/nova-test-esp32s3-a.merged.bin \
+                       NOVA_L2_OTA_B=$root/firmware/esp32/dist/nova-test-esp32s3-b.bin \
+                       NOVA_L2_OTA_FAIL_10=$root/firmware/esp32/dist/nova-test-esp32s3-fail-boot-f.bin \
+                       NOVA_L2_OTA_FAIL_0_5=$root/firmware/esp32/dist/nova-test-esp32s3-fail-boot-g.bin \
+                       NOVA_L2_OTA_FAIL_EARLY=$root/firmware/esp32/dist/nova-test-esp32s3-fail-boot-e.bin \
+                       NOVA_L2_FOREIGN=$root/spikes/fw-nostd/dist/fw-nostd-esp32s3-tls.bin
               fi
               if [ "$chip" = esp32s3 ]; then export NOVA_L2_STA_JOIN='net: station address 10\.0\.2\.[0-9]+'; fi
               if [ "$kind" = emu ]; then export NOVA_L2_NO_DOLLAR=1; fi ;;
