@@ -409,11 +409,12 @@ def _warm(port: int) -> http.client.HTTPConnection:
     return conn
 
 
-def test_scenario_restart_right_after_mode_off(unit):
-    """Mode Off, then an installer restart sent the moment the Off is answered (well within the scenario's 100 ms),
-    each on a connection already open, flash writes succeeding: the Off is still being stored or due when the
-    restart is requested (its `settled` line says so), `config: UserStored` comes after the request and before the
-    restart, and the unit restarts in mode Off."""
+RACE_ATTEMPTS = 4  # the race is timing: under esp-emu 10 ms is not always shorter than a flash store
+
+
+def _off_then_restart_at_once(unit) -> str:
+    """One attempt: Off and the installer restart back to back on warm connections; the console from the Off to the
+    restarted unit's link up."""
     port = unit["port"]
     off_conn, restart_conn = _warm(port), _warm(port)
     banners = _log(unit).count(BANNER)
@@ -432,13 +433,48 @@ def test_scenario_restart_right_after_mode_off(unit):
     _wait_reboot(unit, banners)
     wait_until(lambda: "Link(Up)" in _log(unit)[console_from:].rsplit(BANNER, 1)[-1], timeout_s=60,
                what="the link up after the restart", step_s=0.5)
-    console = _log(unit)[console_from:]
-    waited = _settled(console)
-    assert waited["store"] or waited["user_write"], "the Off was stored before the restart was requested: no race"
-    requested = _offset_of(console, "restart: answer written or abandoned, restart requested")
-    stored = _offset_of(console, "config: UserStored", requested)
-    assert stored < console.find(BANNER, requested), "the restart came before the Off was stored"
-    _assert_restarted_off(unit, console)
+    return _log(unit)[console_from:]
+
+
+def _back_to_normal(unit) -> None:
+    """Between attempts: a new session (the restart dropped the old one) and mode Normal, stored, so the next Off is a
+    change that has to be stored again."""
+    unit["auth"] = _login(unit["port"])
+    console_from = len(_log(unit))
+    _post(unit, MODE, b'{"mode": "normal"}')
+    wait_until(lambda: "config: UserStored" in _log(unit)[console_from:], timeout_s=30,
+               what="mode Normal stored", step_s=0.1)
+    assert _state(unit["port"])["mode"] == "normal"
+
+
+def test_scenario_restart_right_after_mode_off(unit):
+    """Mode Off, then an installer restart sent the moment the Off is answered (well within the scenario's 100 ms),
+    each on a connection already open, flash writes succeeding: the Off is still being stored or due when the
+    restart is requested (its `settled` line says so), `config: UserStored` comes after the request and before the
+    restart, and the unit restarts in mode Off.
+
+    Whether the 10 ms gap beats the store is timing, and under esp-emu it sometimes does not (the Off is already
+    stored when the restart arrives). The scenario is repeated, mode Normal restored between attempts, up to
+    RACE_ATTEMPTS times until one attempt is the race; the safety assertions (the Off stored before the restart, the
+    unit restarts in mode Off) hold on every attempt. No attempt hitting the race fails the test: it proved nothing."""
+    for attempt in range(1, RACE_ATTEMPTS + 1):
+        console = _off_then_restart_at_once(unit)
+        waited = _settled(console)
+        reboot = console.find(BANNER)
+        raced = waited["store"] or waited["user_write"]
+        if raced:
+            requested = _offset_of(console, "restart: answer written or abandoned, restart requested")
+            stored = _offset_of(console, "config: UserStored", requested)
+            assert stored < console.find(BANNER, requested), "the restart came before the Off was stored"
+        else:  # the store won the race: it must still have happened before the restart
+            assert 0 <= console.find("config: UserStored") < reboot, "the restart came before the Off was stored"
+        _assert_restarted_off(unit, console)
+        print(f"restart right after mode Off: attempt {attempt} of {RACE_ATTEMPTS}, race {'hit' if raced else 'missed'}")
+        if raced:
+            return
+        if attempt < RACE_ATTEMPTS:
+            _back_to_normal(unit)
+    pytest.fail(f"the Off was already stored when the restart was requested on all {RACE_ATTEMPTS} attempts: no race")
 
 
 def test_scenario_restart_with_a_slow_configuration_task(unit):
