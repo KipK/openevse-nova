@@ -448,7 +448,7 @@ impl Standing {
     }
 
     /// Early at boot: the entry is `Undefined`, the unconfirmed state a switch leaves (or a torn
-    /// invalidation of it, see [`unmarked`]), and a previous image would boot if it were invalid.
+    /// invalidation of it, see `unmarked`), and a previous image would boot if it were invalid.
     /// Write `Invalid` over it, so a crash or a power cut before the healthy mark boots the
     /// previous image. `fallback_bootable` is asked about the
     /// slot that would boot (the firmware checks its image header); a `false` answer means no write.
@@ -487,7 +487,7 @@ impl Standing {
     }
 
     /// At the healthy mark: `Valid` over `Invalid` (the entry invalidated at boot; one bit moves)
-    /// or over an `Undefined` (or torn, [`unmarked`]) one that has a fallback (the invalidation
+    /// or over an `Undefined` (or torn, `unmarked`) one that has a fallback (the invalidation
     /// was refused or failed). Such an entry with no fallback cannot be rolled back and is left as
     /// it is.
     pub fn validate(&self) -> Option<StateWrite> {
@@ -508,7 +508,7 @@ impl Standing {
 
     /// The running image is confirmed, or cannot be rolled back: `Valid`, an unknown state value
     /// that is not a torn invalidation (as the bootloader boots it), no live entry at all, or an
-    /// `Undefined` (or torn, [`unmarked`]) entry with no previous image to fall back to. Those with
+    /// `Undefined` (or torn, `unmarked`) entry with no previous image to fall back to. Those with
     /// a fallback, `Invalid` (self), `New`, `PendingVerify` and an entry for another slot are not.
     pub fn confirmed(&self) -> bool {
         match &self.own {
