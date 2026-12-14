@@ -51,13 +51,13 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   Verify the results are in design D10 and F19, and that D10 says which column applies (option A kept, or a named fallback with its tasks rewritten) [L3]
 - [x] 0.4 Probe, image size: build `release esp32` and `test esp32s3` with a 100 KB incompressible dummy file in `firmware/esp32/ui/` (scratch tree, not committed) and record both sizes against 1,074,560 B in design D13. Verify the figures answer Q1 with numbers [L1] **Done 2026-12-14 (6e9e9e2, design D13): 100 KB incompressible dummy: `release esp32` 1,051,472 B (23,088 B headroom, passes); `test esp32s3` 1,103,104 B, refused 28,544 B over the gate**
 - [x] 0.5 Fold the results of 0.1–0.4 into design (F-table, D10, D13, D15). Where a probe contradicts a decision, rewrite the decision and its tasks. Verify `openspec validate m1-web-ui --strict` passes [review] **Done 2026-12-14 (9c693b5): probes 0.1, 0.2, 0.4 and owner answers Q1–Q6 folded (D10 rewritten: AP+STA whenever the AP is up; D16 console on the events stream; D18 changes for m1-debug-console via task 11.1)**
-- [ ] 0.6 Design review by a fresh `architect`:
+- [x] 0.6 Design review by a fresh `architect`:
   - coherence with `m1-api-v1` D4/D7/D9/D11, `m1-firmware-integration` D10/D12/D14, `m1-ota` D2 and `m1-debug-console` D2–D4 and 6.1 (the D16/D18 transport move);
   - feasibility (flash, heap, the AP connection budget);
   - YAGNI;
   - the failure-mode table.
 
-  Verify a recorded verdict, with FIX items folded in [review]
+  Verify a recorded verdict, with FIX items folded in [review] **Done 2026-12-14: first pass FIX (B1–B5, S1–S9, nits) folded in 66828db; owner S1 in ddd11e0; 4 slots in f5e5875; re-review OK on f5e5875, its should-fixes folded in d36c577**
 - [ ] 0.7 `safety-reviewer` gate on the design and the deltas. The UI sends current, mode, pause/resume, commissioning, restart, factory-reset and firmware commands. Check:
   - invariants I1–I16 and F-I1–F-I9;
   - the no-fallback-current rule;
