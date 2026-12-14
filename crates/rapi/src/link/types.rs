@@ -112,6 +112,8 @@ pub enum CommandKind {
     ClearBootLock,
     /// `$FF <letter> <0|1>`.
     SetFeature,
+    /// A debug-console command (change `m1-debug-console`), not the link's own.
+    Console,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

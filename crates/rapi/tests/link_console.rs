@@ -1,0 +1,964 @@
+//! Change `m1-debug-console`, tasks 2.1–2.3: the console exchange on the link, its guards
+//! at submit and at the pick, and what Nova does after a console set (design D5, D6). Every
+//! frame is checked by the harness: the link's own against the `rapi-link` invariants, the
+//! console's against the allowed commands and their guards. L1.
+mod link_support;
+
+use link_support::{line, parse_frame, FakeController, Harness, Override};
+use rapi::link::{
+    ConsoleEffect, ConsoleLimits, ConsoleOutcome, ConsoleRefused, ConsoleRequest, ConsoleResult,
+    Health, LinkConfig, PollPeriods, Start, TargetKind, CONSOLE_RESTART_WAIT_MS,
+};
+use rapi::ConsoleCommand;
+
+const RUN_16: TargetKind = TargetKind::Run {
+    current_a: 16,
+    start: Start::Unlock,
+};
+
+/// Guard inputs of a commissioned unit: installer maximum 32 A, effective cap 16 A, no
+/// reset, no off window.
+const LIMITS: ConsoleLimits = ConsoleLimits {
+    installer_max_ma: 32_000,
+    permitted_ma: 16_000,
+    reset_latch: false,
+    enable_not_before_ms: 0,
+};
+
+fn cmd(text: &str) -> ConsoleCommand {
+    ConsoleCommand::parse(text.as_bytes()).expect("an allowed command")
+}
+
+fn refused(reason: ConsoleRefused) -> ConsoleResult {
+    ConsoleResult::Refused(reason)
+}
+
+fn ok(text: &str) -> ConsoleResult {
+    ConsoleResult::Ok(heapless::String::try_from(text).unwrap())
+}
+
+/// Charging at 16 A, synced and settled, console limits handed in.
+fn charging() -> Harness {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.set_console_limits(LIMITS);
+    h.advance(100);
+    h
+}
+
+/// Idle (state A), run target 16 A that may release the boot lock.
+fn idle() -> Harness {
+    let mut h = Harness::started(FakeController::idle_v9(), Some(RUN_16));
+    h.set_console_limits(LIMITS);
+    h.advance(100);
+    h
+}
+
+/// Nova applied 16 A, then paused: the controller sleeps by Nova's `$FS`.
+fn paused() -> Harness {
+    let mut h = charging();
+    h.core = Some(TargetKind::Pause);
+    h.advance(2000);
+    assert_eq!(h.ctl.state, 0xFE, "{:?}", h.bodies());
+    h
+}
+
+/// The refusal of a submit that ended at once.
+fn refusal(r: Result<u32, ConsoleOutcome>) -> ConsoleResult {
+    r.expect_err("ended at submit").result
+}
+
+fn outcome(h: &Harness, id: u32) -> ConsoleOutcome {
+    h.console_outcome(id).cloned().expect("an outcome")
+}
+
+/// Takes the next frame without delivering its answer; the caller delivers the chunks.
+fn take_frame(h: &mut Harness) -> Vec<Vec<u8>> {
+    h.send_one().expect("a frame")
+}
+
+fn deliver(h: &mut Harness, chunks: Vec<Vec<u8>>) {
+    for chunk in chunks {
+        h.receive(&chunk);
+    }
+}
+
+/// A link frame is in flight with its answer held back (the caller delivers it).
+fn link_frame_in_flight(h: &mut Harness) -> Vec<Vec<u8>> {
+    h.link.request_status_now(h.now);
+    let chunks = take_frame(h);
+    assert_eq!(h.sent.last().unwrap().body, "GS");
+    chunks
+}
+
+// ---- 2.1 exchange ---------------------------------------------------------------------
+
+#[test]
+fn scenario_read_answered() {
+    let mut h = charging();
+    let snapshot = h.link.snapshot().clone();
+    let target = h.link.target_in_force();
+    let events = h.events.len();
+    let sent = h.sent.len();
+    let id = h.console("$GE").expect("accepted");
+    assert_eq!(h.console_bodies(), ["GE"]);
+    assert_eq!(h.console_sent[0].id, id);
+    assert_eq!(outcome(&h, id).result, ok("16 0000"));
+    assert_eq!(outcome(&h, id).effect, ConsoleEffect::None);
+    // The console exchange is invisible to the link's bookkeeping.
+    assert_eq!(h.link.snapshot(), &snapshot);
+    assert_eq!(h.link.target_in_force(), target);
+    assert_eq!(h.events.len(), events, "{:?}", &h.events[events..]);
+    assert_eq!(h.sent.len(), sent, "no link frame at the same time");
+}
+
+#[test]
+fn scenario_link_down() {
+    let mut h = charging();
+    h.ctl.mute = true;
+    h.advance_until(10_000, |h| h.link.health() == Health::Down);
+    let from = h.sent.len();
+    assert_eq!(
+        refusal(h.console("$GV")),
+        refused(ConsoleRefused::LinkNotReady)
+    );
+    h.advance(12_000);
+    assert!(h.console_sent.is_empty());
+    assert!(h.bodies_from(from).iter().all(|b| *b == "GV"));
+    assert!(h.bodies_from(from).len() >= 2, "probes went on");
+}
+
+#[test]
+fn scenario_controller_reboots_during_a_console_read() {
+    // In flight: the console `$GE` is on the wire when `$AB` arrives.
+    let mut h = charging();
+    let id = h.console_only(cmd("$GE")).unwrap();
+    let _lost = take_frame(&mut h);
+    assert_eq!(h.console_bodies(), ["GE"]);
+    let from = h.sent.len();
+    let ab = h.ctl.reboot(h.now, 0x03);
+    h.inject(&ab);
+    assert_eq!(outcome(&h, id).result, ConsoleResult::LinkLost);
+    assert_eq!(h.bodies_from(from)[..2], ["SC 16 V", "GV"]);
+    h.advance(5000);
+    assert_eq!(h.link.health(), Health::Up);
+    assert_eq!(h.console_sent.len(), 1, "never re-sent");
+
+    // Not sent yet: `$AB` before the link had a free slot.
+    let mut h = charging();
+    let held = link_frame_in_flight(&mut h);
+    let id = h.console_only(cmd("$GE")).unwrap();
+    drop(held);
+    let from = h.sent.len();
+    let ab = h.ctl.reboot(h.now, 0x03);
+    h.inject(&ab);
+    assert_eq!(outcome(&h, id).result, ConsoleResult::LinkLost);
+    assert_eq!(h.bodies_from(from)[..2], ["SC 16 V", "GV"]);
+    h.advance(5000);
+    assert!(h.console_sent.is_empty());
+}
+
+/// Never picked at or after `send_by_ms`: a request whose deadline is the very end of the
+/// console gap expires; one ms later it is sent at the end of the gap.
+#[test]
+fn console_command_expires_at_its_send_deadline() {
+    for (margin_ms, sent) in [(0, false), (1, true)] {
+        let mut h = charging();
+        h.console("$GE").unwrap();
+        let ended = h.now;
+        h.advance(1);
+        let request = ConsoleRequest {
+            id: 99,
+            command: cmd("$GV"),
+            send_by_ms: ended + 1000 + margin_ms,
+        };
+        h.link.submit_console(h.now, request).expect("accepted");
+        h.advance(3000);
+        let o = outcome(&h, 99);
+        assert_eq!(
+            h.console_sent.len(),
+            1 + usize::from(sent),
+            "margin {margin_ms}"
+        );
+        if sent {
+            assert_eq!(h.console_sent[1].at_ms, ended + 1000);
+            assert!(matches!(o.result, ConsoleResult::Ok(_)));
+        } else {
+            assert_eq!(o.result, ConsoleResult::Expired);
+        }
+    }
+}
+
+/// The firmware's check before the UART write: a frame picked before its deadline but not
+/// written ends `expired`, its sequence id is reused, and it does not count as sent for the
+/// run-state spacing.
+#[test]
+fn console_frame_not_written_ends_expired() {
+    let mut h = charging();
+    let id = h.console_only(cmd("$FS")).unwrap();
+    let frame = h.link.poll_transmit(h.now).expect("the console frame");
+    let (body, seq) = parse_frame(frame.as_bytes());
+    assert_eq!(body, "FS");
+    let send_by = h.link.console_send_by().expect("a console frame");
+    h.now = send_by;
+    h.link.console_not_sent(h.now);
+    assert_eq!(h.link.console_send_by(), None);
+    let from = h.sent.len();
+    h.pump();
+    assert_eq!(outcome(&h, id).result, ConsoleResult::Expired);
+    assert_eq!(outcome(&h, id).effect, ConsoleEffect::None);
+    assert_eq!(h.ctl.state, 0x03, "never written");
+    assert_eq!(h.sent[from].seq, seq, "sequence id unused, so reused");
+    // Not sent, so no 60 s spacing from it.
+    h.advance(1000);
+    let id = h.console("$FS").expect("accepted");
+    assert_eq!(h.console_bodies(), ["FS"]);
+    assert!(matches!(outcome(&h, id).result, ConsoleResult::Ok(_)));
+    // A frame of the link's own is not affected.
+    h.link.request_status_now(h.now);
+    let _ = take_frame(&mut h);
+    h.link.console_not_sent(h.now);
+    assert!(h.link.in_flight_sent_at_ms().is_some());
+}
+
+#[test]
+fn console_current_reply_ignored_after_a_newer_capacity_reading() {
+    let mut h = charging();
+    let id = h.console_only(cmd("$SC 24 V")).unwrap();
+    let reply = take_frame(&mut h);
+    assert_eq!(h.ctl.capacity_a, 24);
+    // An `$AT` that left the controller before it ran the console `$SC` (v9 sends its own
+    // after the reply): newer than the frame for the link, older than its effect.
+    h.receive(&line("AT 03 03 16 0040"));
+    let from = h.sent.len();
+    deliver(&mut h, reply);
+    assert_eq!(h.link.snapshot().capacity_a.unwrap().value, 16);
+    h.pump();
+    assert_eq!(outcome(&h, id).result, ok("24"));
+    h.advance(1000);
+    // Neither value is trusted: the capacity is read again at once, then corrected.
+    assert_eq!(h.bodies_from(from)[..2], ["GC", "SC 16 V"]);
+    assert_eq!(h.ctl.capacity_a, 16);
+}
+
+#[test]
+fn console_current_reply_value_is_used_not_the_typed_one() {
+    let mut h = charging();
+    // The controller clamps the console's 24 A to 16 A.
+    h.ctl.override_next("SC", Override::Ok("16"));
+    let from = h.sent.len();
+    let id = h.console("$SC 24 V").unwrap();
+    assert_eq!(outcome(&h, id).result, ok("16"));
+    assert_eq!(h.link.snapshot().capacity_a.unwrap().value, 16);
+    h.advance(2000);
+    assert!(
+        !h.bodies_from(from).contains(&"SC 16 V"),
+        "corrected from the typed value: {:?}",
+        h.bodies_from(from)
+    );
+    // Without a value the capacity is read at once.
+    h.ctl.override_next("SC", Override::Nk(""));
+    h.advance(1000);
+    let from = h.sent.len();
+    let id = h.console("$SC 20 V").unwrap();
+    assert_eq!(
+        outcome(&h, id).result,
+        ConsoleResult::Nk(Default::default())
+    );
+    assert_eq!(h.bodies_from(from).first(), Some(&"GC"));
+}
+
+#[test]
+fn console_exchanges_keep_their_gap() {
+    let mut h = charging();
+    let first = h.console("$GE").unwrap();
+    let ended = h.now;
+    assert!(h.console_outcome(first).is_some());
+    let second = h.console("$GV").unwrap();
+    h.advance(999);
+    assert_eq!(h.console_sent.len(), 1, "within the gap");
+    assert!(h.console_outcome(second).is_none());
+    h.advance(1);
+    assert_eq!(h.console_sent.len(), 2);
+    assert_eq!(h.console_sent[1].at_ms, ended + 1000);
+}
+
+#[test]
+fn malformed_console_reply_leaves_the_snapshot_unchanged() {
+    let mut h = charging();
+    let snapshot = h.link.snapshot().clone();
+    let counters = h.link.counters();
+    h.ctl.override_next("GS", Override::Ok("zz"));
+    let id = h.console("$GS").unwrap();
+    assert_eq!(outcome(&h, id).result, ok("zz"));
+    h.ctl.override_next("GE", Override::Ok("6 ffff"));
+    let id = h.console("$GE");
+    // Within the gap: pending until the next second.
+    h.advance(1000);
+    assert_eq!(outcome(&h, id.unwrap()).result, ok("6 ffff"));
+    let after = h.link.snapshot();
+    assert_eq!(after.state, snapshot.state);
+    assert_eq!(after.settings, snapshot.settings);
+    assert_eq!(after.capacity_a.unwrap().value, 16);
+    assert_eq!(h.link.counters().bad_payloads, counters.bad_payloads);
+}
+
+// ---- 2.2 guards -------------------------------------------------------------------------
+
+#[test]
+fn scenario_charge_starts_while_a_restart_waits() {
+    let mut h = idle();
+    let held = link_frame_in_flight(&mut h);
+    let id = h.console_only(cmd("$FR")).expect("accepted while idle");
+    deliver(&mut h, held);
+    // The vehicle starts charging before the link has a free slot for the `$FR`.
+    h.ctl.state = 0x03;
+    let at = h.ctl.at_line();
+    h.inject(&at);
+    assert_eq!(outcome(&h, id).result, refused(ConsoleRefused::Charging));
+    assert!(h.console_sent.is_empty());
+    assert!(h.ctl.restarts_requested.is_empty());
+}
+
+#[test]
+fn scenario_stale_target() {
+    let mut h = charging();
+    h.core = None;
+    h.advance(10_500);
+    assert_eq!(
+        refusal(h.console("$SC 32 V")),
+        refused(ConsoleRefused::Stale)
+    );
+    for set in ["$FS", "$FE", "$FD", "$FR"] {
+        assert_eq!(refusal(h.console(set)), refused(ConsoleRefused::Stale));
+    }
+    // Reads stay allowed.
+    assert!(h.console("$GE").is_ok());
+    assert_eq!(h.console_bodies(), ["GE"]);
+
+    // Fresh at submit, stale when the link picks it.
+    let mut h = charging();
+    h.core = None;
+    h.advance(9_000);
+    let id = h.console_only(cmd("$SC 32 V")).expect("fresh at submit");
+    // The link is busy until the target is stale.
+    let held = link_frame_in_flight(&mut h);
+    h.now += 1_500;
+    deliver(&mut h, held);
+    h.pump();
+    assert_eq!(outcome(&h, id).result, refused(ConsoleRefused::Stale));
+    assert!(h.console_sent.is_empty());
+}
+
+#[test]
+fn scenario_current_above_the_installer_maximum() {
+    let mut h = charging();
+    h.set_console_limits(ConsoleLimits {
+        installer_max_ma: 16_000,
+        ..LIMITS
+    });
+    assert_eq!(
+        refusal(h.console("$SC 32 V")),
+        refused(ConsoleRefused::AboveInstallerMax)
+    );
+    assert_eq!(
+        refusal(h.console("$SC 17 V")),
+        refused(ConsoleRefused::AboveInstallerMax)
+    );
+    assert!(h.console_sent.is_empty());
+    // Amps rounded down: 16.9 A allows 16 A, not 17 A.
+    h.set_console_limits(ConsoleLimits {
+        installer_max_ma: 16_900,
+        ..LIMITS
+    });
+    assert_eq!(
+        refusal(h.console("$SC 17 V")),
+        refused(ConsoleRefused::AboveInstallerMax)
+    );
+    assert!(h.console("$SC 16 V").is_ok());
+
+    // Lowered between submit and pick.
+    let mut h = charging();
+    let held = link_frame_in_flight(&mut h);
+    let id = h.console_only(cmd("$SC 20 V")).unwrap();
+    h.set_console_limits(ConsoleLimits {
+        installer_max_ma: 16_000,
+        ..LIMITS
+    });
+    deliver(&mut h, held);
+    h.pump();
+    assert_eq!(
+        outcome(&h, id).result,
+        refused(ConsoleRefused::AboveInstallerMax)
+    );
+    assert!(h.console_sent.is_empty());
+}
+
+#[test]
+fn scenario_unit_not_commissioned() {
+    let mut h = paused();
+    h.set_console_limits(ConsoleLimits {
+        installer_max_ma: 0,
+        permitted_ma: 0,
+        ..LIMITS
+    });
+    h.advance(60_000);
+    for text in ["$FE", "$SC 6 V"] {
+        assert_eq!(
+            refusal(h.console(text)),
+            refused(ConsoleRefused::AboveInstallerMax),
+            "{text}"
+        );
+    }
+    assert!(h.console_sent.is_empty());
+}
+
+#[test]
+fn scenario_relay_cycling_from_the_console() {
+    let mut h = paused();
+    h.advance(60_000);
+    let id = h.console("$FE").expect("accepted");
+    h.advance(100);
+    assert!(matches!(outcome(&h, id).result, ConsoleResult::Ok(_)));
+    let fe_at = h.console_sent.last().unwrap().at_ms;
+    h.advance(fe_at + 10_000 - h.now);
+    assert_eq!(
+        refusal(h.console("$FS")),
+        refused(ConsoleRefused::TooSoon { retry_after_s: 50 })
+    );
+    h.advance(49_000);
+    assert_eq!(
+        refusal(h.console("$FD")),
+        refused(ConsoleRefused::TooSoon { retry_after_s: 1 })
+    );
+    let run_state_frames = h
+        .console_sent
+        .iter()
+        .filter(|c| c.at_ms < fe_at + 60_000 && matches!(c.body.as_str(), "FS" | "FE" | "FD"))
+        .count();
+    assert_eq!(run_state_frames, 1);
+    h.advance(1000);
+    assert!(h.console("$FS").is_ok(), "60 s after the send");
+}
+
+#[test]
+fn scenario_minimum_off_time_kept() {
+    let mut h = paused();
+    h.advance(60_000);
+    h.set_console_limits(ConsoleLimits {
+        enable_not_before_ms: h.now + 50_000,
+        ..LIMITS
+    });
+    assert_eq!(
+        refusal(h.console("$FE")),
+        refused(ConsoleRefused::TooSoon { retry_after_s: 50 })
+    );
+    assert!(h.console_sent.is_empty());
+
+    // The window restarts between submit and pick.
+    let mut h = paused();
+    h.advance(60_000);
+    let held = link_frame_in_flight(&mut h);
+    let id = h.console_only(cmd("$FE")).expect("outside the window");
+    h.set_console_limits(ConsoleLimits {
+        enable_not_before_ms: h.now + 60_000,
+        ..LIMITS
+    });
+    deliver(&mut h, held);
+    h.pump();
+    assert_eq!(
+        outcome(&h, id).result,
+        refused(ConsoleRefused::TooSoon { retry_after_s: 60 })
+    );
+    assert!(h.console_sent.is_empty());
+    assert_eq!(h.ctl.state, 0xFE);
+}
+
+#[test]
+fn scenario_fault_not_cleared_from_the_console() {
+    let mut h = charging();
+    let at = h.ctl.enter_fault(h.now, 0x06);
+    h.inject(&at);
+    for text in ["$FS", "$FD", "$FE", "$FR"] {
+        assert_eq!(
+            refusal(h.console(text)),
+            refused(ConsoleRefused::Fault),
+            "{text}"
+        );
+    }
+    assert!(h.console_sent.is_empty());
+    assert_eq!(h.ctl.state, 0x06);
+
+    // The fault arrives between submit and pick.
+    let mut h = charging();
+    let held = link_frame_in_flight(&mut h);
+    let id = h.console_only(cmd("$FS")).unwrap();
+    deliver(&mut h, held);
+    let at = h.ctl.enter_fault(h.now, 0x06);
+    h.inject(&at);
+    assert_eq!(outcome(&h, id).result, refused(ConsoleRefused::Fault));
+    assert!(h.console_sent.is_empty());
+}
+
+/// Nova applied `applied_a`, the user paused, the console may have raised the controller
+/// to `console_a`, a cap went to `permitted_ma`; 60 s later a console `$FE`.
+fn resume_under_a_pause(applied_a: u8, console_a: Option<u8>, permitted_ma: u32) -> ConsoleResult {
+    let mut ctl = FakeController::charging_v9();
+    ctl.eeprom_max_a = 40;
+    let target = TargetKind::Run {
+        current_a: applied_a,
+        start: Start::Unlock,
+    };
+    let mut h = Harness::started(ctl, Some(target));
+    h.set_console_limits(ConsoleLimits {
+        installer_max_ma: 32_000,
+        permitted_ma: u32::from(applied_a) * 1000,
+        ..LIMITS
+    });
+    h.advance(100);
+    assert_eq!(h.ctl.capacity_a, applied_a);
+    h.core = Some(TargetKind::Pause);
+    h.advance(2000);
+    if let Some(a) = console_a {
+        let id = h.console(&format!("$SC {a} V")).unwrap();
+        assert_eq!(
+            outcome(&h, id).effect,
+            ConsoleEffect::Kept,
+            "no current under a pause"
+        );
+        assert_eq!(h.ctl.capacity_a, a);
+    }
+    h.console_limits.permitted_ma = permitted_ma;
+    h.advance(60_000);
+    let result = match h.console("$FE") {
+        Ok(id) => {
+            h.advance(100);
+            outcome(&h, id).result
+        }
+        Err(o) => o.result,
+    };
+    if result == refused(ConsoleRefused::CapacityMismatch) {
+        assert_eq!(h.ctl.state, 0xFE, "the relay stays open");
+        assert!(!h.console_bodies().contains(&"FE"));
+    }
+    result
+}
+
+#[test]
+fn scenario_raised_current_then_resume_under_a_pause() {
+    assert_eq!(
+        resume_under_a_pause(16, Some(32), 32_000),
+        refused(ConsoleRefused::CapacityMismatch)
+    );
+    // Control: without the console raise the same `$FE` goes out.
+    assert!(matches!(
+        resume_under_a_pause(16, None, 32_000),
+        ConsoleResult::Ok(_)
+    ));
+}
+
+#[test]
+fn scenario_installer_maximum_lowered_during_a_pause() {
+    // The charger's effective cap follows the installer maximum (min of every cap).
+    assert_eq!(
+        resume_under_a_pause(32, None, 16_000),
+        refused(ConsoleRefused::CapacityMismatch)
+    );
+    assert!(matches!(
+        resume_under_a_pause(32, None, 32_000),
+        ConsoleResult::Ok(_)
+    ));
+}
+
+#[test]
+fn scenario_other_cap_lowered_during_a_pause() {
+    assert_eq!(
+        resume_under_a_pause(32, None, 10_000),
+        refused(ConsoleRefused::CapacityMismatch)
+    );
+}
+
+/// Units (safety pass f741e9e): whole amps against mA, the cap never rounded up.
+#[test]
+fn capacity_check_compares_amps_against_milliamps() {
+    assert_eq!(
+        resume_under_a_pause(16, None, 15_500),
+        refused(ConsoleRefused::CapacityMismatch)
+    );
+    assert!(matches!(
+        resume_under_a_pause(16, None, 16_000),
+        ConsoleResult::Ok(_)
+    ));
+}
+
+/// A capacity reading older than 5 s is refreshed with `$GC` before the `$FE` is judged.
+#[test]
+fn stale_capacity_is_read_again_before_a_console_resume() {
+    for raised_silently in [false, true] {
+        let mut h = paused();
+        h.advance(60_000);
+        let age = h.now - h.link.snapshot().capacity_a.unwrap().observed_at_ms;
+        assert!(age > 5000, "idle `$GC` poll: the reading is {age} ms old");
+        if raised_silently {
+            // Changed without an `$AT` (e.g. under the controller's own suppression).
+            h.ctl.capacity_a = 32;
+        }
+        let from = h.sent.len();
+        let id = h.console_only(cmd("$FE")).expect("judged at the pick");
+        h.pump();
+        h.advance(100);
+        assert_eq!(h.bodies_from(from).first(), Some(&"GC"));
+        let result = outcome(&h, id).result;
+        if raised_silently {
+            assert_eq!(result, refused(ConsoleRefused::CapacityMismatch));
+            assert!(h.console_sent.is_empty());
+        } else {
+            assert!(matches!(result, ConsoleResult::Ok(_)), "{result:?}");
+            assert_eq!(h.console_bodies(), ["FE"]);
+        }
+    }
+}
+
+#[test]
+fn scenario_disable_refused_while_charging() {
+    let mut h = charging();
+    assert_eq!(refusal(h.console("$FD")), refused(ConsoleRefused::Charging));
+    // The relay flag alone (state B with the relay closed).
+    let mut h = idle();
+    h.inject(&line("AT 02 02 16 0040"));
+    assert_eq!(refusal(h.console("$FD")), refused(ConsoleRefused::Charging));
+    // State D is a fault state as well: refused for it first.
+    let mut h = idle();
+    h.inject(&line("AT 04 02 16 0000"));
+    assert_eq!(refusal(h.console("$FD")), refused(ConsoleRefused::Fault));
+    assert!(h.console_sent.is_empty());
+}
+
+/// A state reading older than `status_ms + reply_timeout_ms` is refreshed with `$GS`
+/// before `$FD`/`$FR` is judged.
+#[test]
+fn stale_state_is_read_again_before_a_console_restart() {
+    let cfg = LinkConfig {
+        polls: PollPeriods {
+            status_ms: 60_000,
+            ..PollPeriods::default()
+        },
+        ..LinkConfig::default()
+    };
+    for charging_silently in [false, true] {
+        let mut h = Harness::new(cfg, FakeController::idle_v9());
+        h.core = Some(RUN_16);
+        h.start();
+        h.set_console_limits(LIMITS);
+        // The 60 s `$GS` poll gets no answer: the resync reading is 62 s old when it
+        // times out, and the retry waits 1 s.
+        h.ctl.override_next("GS", Override::Mute);
+        h.advance(62_100);
+        let age = h.now - h.link.snapshot().state.unwrap().observed_at_ms;
+        assert!(age >= 62_000, "{age}");
+        if charging_silently {
+            h.ctl.state = 0x03;
+        }
+        let from = h.sent.len();
+        let id = h.console_only(cmd("$FR")).expect("judged at the pick");
+        h.pump();
+        h.advance(2000);
+        let gs = h.sent[from..]
+            .iter()
+            .find(|s| s.body == "GS")
+            .expect("state read again");
+        if charging_silently {
+            assert_eq!(outcome(&h, id).result, refused(ConsoleRefused::Charging));
+            assert!(h.ctl.restarts_requested.is_empty());
+        } else {
+            assert_eq!(h.console_bodies(), ["FR"]);
+            assert!(gs.at_ms <= h.console_sent[0].at_ms);
+        }
+    }
+}
+
+#[test]
+fn scenario_set_during_a_factory_reset() {
+    let mut h = paused();
+    h.advance(60_000);
+    h.set_console_limits(ConsoleLimits {
+        reset_latch: true,
+        ..LIMITS
+    });
+    for set in ["$FE", "$FS", "$SC 10 V", "$FD", "$FR"] {
+        assert_eq!(
+            refusal(h.console(set)),
+            refused(ConsoleRefused::Busy),
+            "{set}"
+        );
+    }
+    assert!(h.console("$GE").is_ok(), "reads stay allowed");
+    assert_eq!(h.console_bodies(), ["GE"]);
+
+    // The latch is taken between submit and pick.
+    let mut h = paused();
+    h.advance(60_000);
+    let held = link_frame_in_flight(&mut h);
+    let id = h.console_only(cmd("$FE")).unwrap();
+    h.set_console_limits(ConsoleLimits {
+        reset_latch: true,
+        ..LIMITS
+    });
+    deliver(&mut h, held);
+    h.pump();
+    assert_eq!(outcome(&h, id).result, refused(ConsoleRefused::Busy));
+    assert!(h.console_sent.is_empty());
+    assert_eq!(h.ctl.state, 0xFE);
+}
+
+#[test]
+fn second_console_command_is_busy() {
+    let mut h = charging();
+    let held = link_frame_in_flight(&mut h);
+    let first = h.console_only(cmd("$GE")).unwrap();
+    assert_eq!(
+        refusal(h.console_only(cmd("$GV"))),
+        refused(ConsoleRefused::Busy)
+    );
+    deliver(&mut h, held);
+    h.pump();
+    assert!(matches!(outcome(&h, first).result, ConsoleResult::Ok(_)));
+}
+
+#[test]
+fn capacity_rise_between_submit_and_pick_refuses_the_resume() {
+    let mut h = paused();
+    h.advance(60_000);
+    // A fresh capacity reading, so the `$FE` is judged at submit.
+    h.link.request_status_now(h.now);
+    h.inject(&line("AT fe 03 16 0000"));
+    let held = link_frame_in_flight(&mut h);
+    let id = h.console_only(cmd("$FE")).expect("16 A ≤ 16 A");
+    deliver(&mut h, held);
+    h.inject(&line("AT fe 03 20 0000"));
+    assert_eq!(
+        outcome(&h, id).result,
+        refused(ConsoleRefused::CapacityMismatch)
+    );
+    assert!(h.console_sent.is_empty());
+}
+
+#[test]
+fn link_lost_between_submit_and_pick() {
+    let cfg = LinkConfig {
+        failures_for_down: 1,
+        ..LinkConfig::default()
+    };
+    let mut h = Harness::new(cfg, FakeController::charging_v9());
+    h.core = Some(RUN_16);
+    h.start();
+    h.set_console_limits(LIMITS);
+    h.advance(100);
+    let held = link_frame_in_flight(&mut h);
+    let id = h.console_only(cmd("$SC 20 V")).unwrap();
+    drop(held);
+    h.ctl.mute = true;
+    h.advance_until(10_000, |h| h.link.health() == Health::Down);
+    assert_eq!(outcome(&h, id).result, ConsoleResult::LinkLost);
+    assert!(h.console_sent.is_empty());
+}
+
+#[test]
+fn scenario_restart_refused_while_charging() {
+    let mut h = charging();
+    assert_eq!(refusal(h.console("$FR")), refused(ConsoleRefused::Charging));
+    h.advance(1000);
+    assert!(h.ctl.restarts_requested.is_empty());
+    assert!(h.console_sent.is_empty());
+}
+
+#[test]
+fn scenario_restart_while_idle() {
+    for boot_after_ms in [5000, CONSOLE_RESTART_WAIT_MS + 1000] {
+        let mut h = idle();
+        let id = h.console("$FR").expect("accepted while idle");
+        assert_eq!(h.console_bodies(), ["FR"]);
+        let fr_at = h.console_sent[0].at_ms;
+        assert_eq!(h.ctl.restarts_requested, [fr_at]);
+        // The controller reboots: silent until its boot line.
+        h.ctl.mute = true;
+        h.advance(boot_after_ms - 1);
+        if boot_after_ms > CONSOLE_RESTART_WAIT_MS {
+            let o = outcome(&h, id);
+            assert_eq!(o.result, ConsoleResult::Unconfirmed);
+            assert_eq!(o.effect, ConsoleEffect::Restored);
+            let ended = h
+                .console_outcomes
+                .iter()
+                .find(|(_, o)| o.id == id)
+                .unwrap()
+                .0;
+            assert_eq!(ended, fr_at + CONSOLE_RESTART_WAIT_MS);
+        } else {
+            assert!(h.console_outcome(id).is_none(), "waiting for `$AB`");
+        }
+        h.advance(1);
+        h.ctl.mute = false;
+        let from = h.sent.len();
+        let boot = h.ctl.boot(h.now, false);
+        h.inject(&boot);
+        if boot_after_ms <= CONSOLE_RESTART_WAIT_MS {
+            assert_eq!(outcome(&h, id).result, ok(""));
+        }
+        h.advance(3000);
+        let after = h.bodies_from(from);
+        // The target in force first, then the resync, the boot lock released last.
+        assert!(after[0].starts_with("SC "), "{after:?}");
+        let gs = after.iter().position(|b| *b == "GS").expect("resync");
+        let sb = after
+            .iter()
+            .position(|b| *b == "SB")
+            .expect("lock released");
+        assert!(sb > gs, "{after:?}");
+        for step in ["GV", "GY", "GE", "GC"] {
+            let i = after.iter().position(|b| *b == step).expect(step);
+            assert!(i < gs, "{after:?}");
+        }
+        assert_eq!(h.link.health(), Health::Up);
+        assert_eq!(h.console_sent.len(), 1);
+    }
+}
+
+// ---- 2.3 restore matrix -----------------------------------------------------------------
+
+#[test]
+fn scenario_current_restored() {
+    for at_events in [false, true] {
+        let mut ctl = FakeController::charging_v9();
+        ctl.at_events = at_events;
+        let mut h = Harness::started(ctl, Some(RUN_16));
+        h.set_console_limits(LIMITS);
+        h.advance(100);
+        let from = h.sent.len();
+        let id = h.console("$SC 24 V").unwrap();
+        let o = outcome(&h, id);
+        assert_eq!(o.result, ok("24"));
+        assert_eq!(o.effect, ConsoleEffect::Restored);
+        let reply_at = h.now;
+        h.advance(2000);
+        let i = h.sent[from..]
+            .iter()
+            .position(|s| s.body == "SC 16 V")
+            .map(|i| i + from)
+            .expect("Nova restores 16 A");
+        assert!(h.sent[i].at_ms <= reply_at + 2000);
+        assert_eq!(
+            h.reapplied,
+            [(i, id)],
+            "tagged as the re-apply, $AT {at_events}"
+        );
+        assert_eq!(h.ctl.capacity_a, 16);
+    }
+}
+
+#[test]
+fn scenario_resume_against_a_pause() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    h.set_console_limits(LIMITS);
+    h.core = Some(TargetKind::Pause);
+    h.advance(62_000);
+    assert_eq!(h.ctl.state, 0xFE);
+    let from = h.sent.len();
+    let id = h.console("$FE").unwrap();
+    h.advance(2000);
+    let o = outcome(&h, id);
+    assert!(matches!(o.result, ConsoleResult::Ok(_)));
+    assert_eq!(o.effect, ConsoleEffect::Restored);
+    let woke = h
+        .ctl
+        .transitions
+        .iter()
+        .rev()
+        .find(|t| t.from == 0xFE)
+        .expect("woken by the console");
+    assert_eq!(woke.cause, link_support::Cause::Console);
+    let fs = h.sent[from..]
+        .iter()
+        .position(|s| s.body == "FS")
+        .map(|i| i + from)
+        .expect("Nova pauses again");
+    assert!(h.sent[fs].at_ms <= woke.at_ms + 2000);
+    assert_eq!(h.reapplied, [(fs, id)]);
+    assert_eq!(h.ctl.state, 0xFE);
+}
+
+#[test]
+fn scenario_disable_is_not_undone() {
+    let mut h = idle();
+    let from = h.sent.len();
+    let id = h.console("$FD").unwrap();
+    let o = outcome(&h, id);
+    assert!(matches!(o.result, ConsoleResult::Ok(_)));
+    assert_eq!(o.effect, ConsoleEffect::NotUndone);
+    h.advance(60_000);
+    assert_eq!(h.ctl.state, 0xFF);
+    assert!(
+        !h.bodies_from(from)
+            .iter()
+            .any(|b| matches!(*b, "FS" | "FE")),
+        "nothing to a disabled controller"
+    );
+    // A console `$FE` 60 s later enables it again.
+    let id = h.console("$FE").expect("accepted");
+    h.advance(100);
+    assert!(matches!(outcome(&h, id).result, ConsoleResult::Ok(_)));
+    assert_eq!(h.ctl.state, 0x01);
+}
+
+/// The remaining rows of the design D6 matrix: what `effect` each console command gets
+/// from the target in force.
+#[test]
+fn console_effect_per_restore_row() {
+    let effect = |h: &mut Harness, text: &str| {
+        h.advance(61_000);
+        let id = h.console(text).unwrap_or_else(|o| panic!("{text}: {o:?}"));
+        h.advance(100);
+        h.console_outcome(id)
+            .unwrap_or_else(|| panic!("{text}: {:?} {:?}", h.console_bodies(), h.link))
+            .effect
+    };
+    let mut h = charging();
+    assert_eq!(
+        effect(&mut h, "$SC 10 V"),
+        ConsoleEffect::Kept,
+        "below the target"
+    );
+    assert_eq!(effect(&mut h, "$GE"), ConsoleEffect::None);
+    assert_eq!(effect(&mut h, "$FP 0 0 hi"), ConsoleEffect::None);
+    assert_eq!(effect(&mut h, "$FB 3"), ConsoleEffect::None);
+    assert_eq!(effect(&mut h, "$FS"), ConsoleEffect::Kept, "run, no wake");
+    // The controller sleeps; a console `$FE` on a run target keeps it running.
+    assert_eq!(effect(&mut h, "$FE"), ConsoleEffect::Kept, "run");
+    let mut h = paused();
+    assert_eq!(effect(&mut h, "$SC 10 V"), ConsoleEffect::Kept, "pause");
+    // `$FR` ends with its `$AB`: its effect is known from the send.
+    let mut h = idle();
+    h.advance(61_000);
+    h.console("$FR").unwrap();
+    assert_eq!(
+        h.link.console_sending().map(|c| c.effect),
+        Some(ConsoleEffect::Restored)
+    );
+
+    // Boot lock still held: `$FE` only arms a start.
+    let mut ctl = FakeController::idle_v9();
+    ctl.state = 0xFE;
+    ctl.awake_state = 0x01;
+    ctl.boot_locked = true;
+    let mut h = Harness::started(
+        ctl,
+        Some(TargetKind::Run {
+            current_a: 16,
+            start: Start::Hold,
+        }),
+    );
+    h.set_console_limits(LIMITS);
+    assert_eq!(effect(&mut h, "$FE"), ConsoleEffect::Kept, "boot lock held");
+    assert!(h.ctl.boot_locked);
+}

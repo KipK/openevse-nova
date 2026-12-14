@@ -172,7 +172,7 @@ impl Link {
 
     /// The latest vflags show the boot lock and `$SB` was not accepted in this generation,
     /// or a reading after the accepted `$SB` showed it again: `$FE` waits.
-    fn boot_locked(&self) -> bool {
+    pub(super) fn boot_locked(&self) -> bool {
         let shown = self
             .snapshot
             .vflags

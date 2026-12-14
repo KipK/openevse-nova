@@ -20,10 +20,11 @@
 #![allow(dead_code)]
 
 use rapi::link::{
-    Health, Link, LinkConfig, LinkEvent, Rejected, RequestId, Start, Target, TargetKind,
+    ConsoleLimits, ConsoleOutcome, ConsoleRequest, Health, Link, LinkConfig, LinkEvent, Rejected,
+    RequestId, Start, Target, TargetKind, CONSOLE_SEND_WINDOW_MS,
 };
-use rapi::Feature;
 use rapi::{checksum, decode, Event, Inbound, LineReader, ReplyKind};
+use rapi::{ConsoleCommand, Feature};
 
 /// `$FF` letter → (`$GE` bit, bit set means disabled, safety check), from the ECF defines
 /// of the controller headers (see `rapi::link::variant`). Independent copy for the fake
@@ -61,6 +62,8 @@ pub enum Cause {
     Own,
     /// A power cycle.
     Boot,
+    /// A debug-console command (change `m1-debug-console`).
+    Console,
 }
 
 /// One state change of the fake controller.
@@ -144,6 +147,12 @@ pub struct FakeController {
     /// Frames received during the POST, in order: the boot-lock loop (or `loop()`) runs
     /// them after `$AB` (v9 `main.cpp` l.2507).
     post_rx: Vec<Vec<u8>>,
+    /// The frame being answered came from the debug console (set by the harness): state
+    /// changes it causes are recorded as [`Cause::Console`].
+    pub from_console: bool,
+    /// Times of the `$FR` frames run: the controller answers nothing and reboots; the test
+    /// delivers the boot (`boot`/`reboot`) when it wants.
+    pub restarts_requested: Vec<u64>,
 }
 
 impl FakeController {
@@ -184,6 +193,8 @@ impl FakeController {
             in_post: false,
             reported: false,
             post_rx: Vec::new(),
+            from_console: false,
+            restarts_requested: Vec::new(),
         }
     }
 
@@ -544,8 +555,22 @@ impl FakeController {
         if self.absent.contains(&name) {
             return reply(false, "", seq);
         }
+        if tokens == ["FR"] {
+            // `Reboot()`: no reply, `$AB` after the POST (the test delivers the boot).
+            self.restarts_requested.push(now_ms);
+            return Vec::new();
+        }
         let (ok, data) = self.execute(now_ms, tokens);
         reply(ok, &data, seq)
+    }
+
+    /// Who causes a state change made by the command being executed.
+    fn command_cause(&self) -> Cause {
+        if self.from_console {
+            Cause::Console
+        } else {
+            Cause::Nova
+        }
     }
 
     fn execute(&mut self, now_ms: u64, tokens: &[&str]) -> (bool, String) {
@@ -608,11 +633,17 @@ impl FakeController {
                 }
             }
             ["FS"] => {
-                self.set_state(now_ms, 0xFE, Cause::Nova);
+                self.set_state(now_ms, 0xFE, self.command_cause());
+                (true, String::new())
+            }
+            // `Disable()` (`rapi_proc.cpp` l.304): state 0xFF, relay open.
+            ["FD"] => {
+                self.set_state(now_ms, 0xFF, self.command_cause());
                 (true, String::new())
             }
             ["FE"] => {
-                if self.state == 0xFE {
+                // `Enable()` acts from sleeping and from disabled (l.308).
+                if matches!(self.state, 0xFE | 0xFF) {
                     // `Enable()` leaves 0x00 for `Update()` to leave, which a boot-locked
                     // controller does not run before `$SB` (`rapi_proc.cpp` l.309): its
                     // relay stays open.
@@ -621,7 +652,7 @@ impl FakeController {
                     } else {
                         self.awake_state
                     };
-                    self.set_state(now_ms, woken, Cause::Nova);
+                    self.set_state(now_ms, woken, self.command_cause());
                 }
                 (true, String::new())
             }
@@ -795,6 +826,39 @@ pub struct Harness {
     /// A `$SB` was sent and got no final answer (a reply with its sequence id), and no
     /// `$GS` was answered since, nor a reboot handled.
     sb_unanswered: bool,
+    /// Last frame sent, link or console, and whether it was the console's: replies are
+    /// matched against it.
+    last_frame: Option<(Sent, bool)>,
+    /// Console frames sent (change `m1-debug-console`), apart from `sent`.
+    pub console_sent: Vec<ConsoleSent>,
+    /// Console outcomes in the order they ended, with their time.
+    pub console_outcomes: Vec<(u64, ConsoleOutcome)>,
+    /// The guard inputs handed to the link (the charger's role in these tests).
+    pub console_limits: ConsoleLimits,
+    next_console_id: u32,
+    /// Index in `console_sent` of the first frame of the current Nova run: the console
+    /// spacing checks start again with a new link.
+    console_floor: usize,
+    /// Re-apply tags: (index in `sent`, console request id).
+    pub reapplied: Vec<(usize, u32)>,
+    /// Task 2.4: a console read is kept pending throughout (see [`Harness::flood`]).
+    pub console_flood: bool,
+    flood_pending: Option<u32>,
+}
+
+/// A console frame as sent.
+#[derive(Clone, Debug)]
+pub struct ConsoleSent {
+    pub at_ms: u64,
+    pub body: String,
+    pub seq: u8,
+    pub id: u32,
+}
+
+/// Change `m1-debug-console` task 2.4: the scenario tests of this crate re-run with a
+/// console read pending throughout when compiled into the `console_flood` test binary.
+pub fn flood_binary() -> bool {
+    module_path!().starts_with("console_flood")
 }
 
 impl Harness {
@@ -828,6 +892,15 @@ impl Harness {
             synced_at_ms: None,
             boot_reported: false,
             sb_unanswered: false,
+            last_frame: None,
+            console_sent: Vec::new(),
+            console_outcomes: Vec::new(),
+            console_limits: ConsoleLimits::default(),
+            next_console_id: 0,
+            console_floor: 0,
+            reapplied: Vec::new(),
+            console_flood: flood_binary(),
+            flood_pending: None,
         }
     }
 
@@ -858,6 +931,9 @@ impl Harness {
         self.synced_at_ms = None;
         self.boot_reported = false;
         self.sb_unanswered = false;
+        self.last_frame = None;
+        self.flood_pending = None;
+        self.console_floor = self.console_sent.len();
         self.start();
     }
 
@@ -874,6 +950,68 @@ impl Harness {
         let r = self.link.request_feature(self.now, feature, enabled);
         self.pump();
         r
+    }
+
+    /// Hand the console guard inputs to the link (the charger does it on every turn).
+    pub fn set_console_limits(&mut self, limits: ConsoleLimits) {
+        self.console_limits = limits;
+        self.link.set_console_limits(limits);
+    }
+
+    /// Submit a typed console command (parsed, so it is an allowed one) with the design's
+    /// 3000 ms send window, then exchange frames. Returns its request id, or the outcome it
+    /// ended with at once.
+    pub fn console(&mut self, text: &str) -> Result<u32, ConsoleOutcome> {
+        let command = ConsoleCommand::parse(text.as_bytes()).expect("an allowed command");
+        let r = self.console_only(command);
+        self.pump();
+        r
+    }
+
+    /// Submit without taking any frame.
+    pub fn console_only(&mut self, command: ConsoleCommand) -> Result<u32, ConsoleOutcome> {
+        self.next_console_id += 1;
+        let id = self.next_console_id;
+        let request = ConsoleRequest {
+            id,
+            command,
+            send_by_ms: self.now + CONSOLE_SEND_WINDOW_MS,
+        };
+        self.link.set_console_limits(self.console_limits);
+        match self.link.submit_console(self.now, request) {
+            Ok(()) => Ok(id),
+            Err(outcome) => {
+                self.console_outcomes.push((self.now, outcome.clone()));
+                Err(outcome)
+            }
+        }
+    }
+
+    /// The outcome of console request `id`, if it ended.
+    pub fn console_outcome(&self, id: u32) -> Option<&ConsoleOutcome> {
+        self.console_outcomes
+            .iter()
+            .map(|(_, o)| o)
+            .find(|o| o.id == id)
+    }
+
+    /// Bodies of the console frames sent.
+    pub fn console_bodies(&self) -> Vec<&str> {
+        self.console_sent.iter().map(|s| s.body.as_str()).collect()
+    }
+
+    /// Flood mode: keep one console read pending, re-submitted as soon as one ends.
+    fn flood(&mut self) {
+        if !self.console_flood {
+            return;
+        }
+        if let Some(id) = self.flood_pending {
+            if self.console_outcome(id).is_none() {
+                return;
+            }
+        }
+        let read = ConsoleCommand::parse(b"$G3").expect("an allowed read");
+        self.flood_pending = self.console_only(read).ok();
     }
 
     pub fn set_target_gen(&mut self, generation: u32, kind: TargetKind) {
@@ -973,8 +1111,10 @@ impl Harness {
                 }
                 _ => continue,
             };
-            let last = self.sent.last();
-            let last_seq = last.map(|s| s.seq);
+            let last_any = self.last_frame.as_ref();
+            let last_seq = last_any.map(|(s, _)| s.seq);
+            // A console reply is not the link's reading: only link frames feed the mirror.
+            let last = last_any.filter(|(_, console)| !console).map(|(s, _)| s);
             // Only the first answer closes the frame: a duplicate with the same seq is
             // stale for the link (nothing in flight any more).
             let matched = self.outstanding_since_ms.is_some()
@@ -1050,7 +1190,12 @@ impl Harness {
             if self.drain_events() {
                 self.refresh_core();
             }
+            self.flood();
             if !self.step() {
+                // A console command ended by its guard at the pick sends nothing.
+                while let Some(outcome) = self.link.take_console_outcome() {
+                    self.console_outcomes.push((self.now, outcome));
+                }
                 return;
             }
         }
@@ -1061,36 +1206,67 @@ impl Harness {
     /// as rx chunks, not delivered yet.
     pub fn send_one(&mut self) -> Option<Vec<Vec<u8>>> {
         let frame = self.link.poll_transmit(self.now)?;
+        let console = self.link.console_sending();
         {
             let (body, seq) = parse_frame(frame.as_bytes());
-            self.check_invariants(&body);
+            if console.is_some() {
+                self.check_console_frame(&body);
+            } else {
+                self.check_invariants(&body);
+            }
             self.outstanding_since_ms = Some(self.now);
-            if !matches!(body.split(' ').next(), Some("SC" | "FS")) {
-                self.resend_window = false;
-                self.no_fs_resend = false;
-            }
-            if body != "GY" && !(body.starts_with("SY ") && body.split(' ').count() == 3) {
-                self.gy_mismatch = false;
-            }
-            let index = self.sent.len();
-            let synced = self.link.health() == Health::Up;
-            if body.starts_with("FF") {
-                self.last_ff = Some(index);
-            }
-            self.sb_unanswered |= body == "SB";
-            self.pending_ge =
-                (synced && body == "GE").then(|| (self.link.snapshot().sync_generation, index));
-            self.sent.push(Sent {
+            let sent = Sent {
                 at_ms: self.now,
-                body,
+                body: body.clone(),
                 seq,
-            });
+            };
+            self.last_frame = Some((sent, console.is_some()));
+            if let Some(c) = console {
+                assert_eq!(c.seq.get(), seq, "console_sending names the frame sent");
+                self.pending_ge = None;
+                self.console_sent.push(ConsoleSent {
+                    at_ms: self.now,
+                    body,
+                    seq,
+                    id: c.id,
+                });
+            } else {
+                if !matches!(body.split(' ').next(), Some("SC" | "FS")) {
+                    self.resend_window = false;
+                    self.no_fs_resend = false;
+                }
+                if body != "GY" && !(body.starts_with("SY ") && body.split(' ').count() == 3) {
+                    self.gy_mismatch = false;
+                }
+                let index = self.sent.len();
+                let synced = self.link.health() == Health::Up;
+                if body.starts_with("FF") {
+                    self.last_ff = Some(index);
+                }
+                self.sb_unanswered |= body == "SB";
+                self.pending_ge =
+                    (synced && body == "GE").then(|| (self.link.snapshot().sync_generation, index));
+                if let Some(id) = self.link.console_reapplied() {
+                    self.reapplied.push((index, id));
+                }
+                self.sent.push(Sent {
+                    at_ms: self.now,
+                    body,
+                    seq,
+                });
+            }
         }
-        Some(self.ctl.on_frame_chunks(self.now, frame.as_bytes()))
+        self.ctl.from_console = console.is_some();
+        let chunks = self.ctl.on_frame_chunks(self.now, frame.as_bytes());
+        self.ctl.from_console = false;
+        Some(chunks)
     }
 
     /// Returns true if a `Synced` event was drained.
     fn drain_events(&mut self) -> bool {
+        while let Some(outcome) = self.link.take_console_outcome() {
+            self.console_outcomes.push((self.now, outcome));
+        }
         let mut synced = false;
         // `vouched_at_delivery` is judged once per chunk. An event that ends the sync
         // (a reboot, `Down`, `Unsupported`) holds for the rest of the chunk, as no frame
@@ -1191,18 +1367,115 @@ impl Harness {
     /// Safety invariants of spec `rapi-link` checked on every emitted frame, against the
     /// link state at the moment the frame was produced and the target the harness handed
     /// in (never the link's own idea of its target).
-    fn check_invariants(&self, body: &str) {
-        let tokens: Vec<&str> = body.split(' ').collect();
-        let link = &self.link;
+    fn check_in_flight(&self, body: &str) {
         // One command in flight: a new frame only after a matching reply, a bare `$NK`,
         // `$AB` or the timeout.
         if let Some(since) = self.outstanding_since_ms {
             assert!(
-                self.now >= since + u64::from(link.config().reply_timeout_ms),
+                self.now >= since + u64::from(self.link.config().reply_timeout_ms),
                 "{body} at {} while the frame sent at {since} is still in flight",
                 self.now
             );
         }
+    }
+
+    /// Change `m1-debug-console` (spec "Allowed console commands", design D5): a console
+    /// frame is an allowed command, sent synced, one at a time, its sets only under the
+    /// guards, judged here from the harness's own mirrors where it has them.
+    fn check_console_frame(&self, body: &str) {
+        self.check_in_flight(body);
+        let link = &self.link;
+        let tokens: Vec<&str> = body.split(' ').collect();
+        assert_eq!(link.health(), Health::Up, "console {body} while not synced");
+        let limits = self.console_limits;
+        let generation = link.snapshot().sync_generation;
+        let current_gen = self.accepted.filter(|t| t.generation == generation);
+        let set_guards = || {
+            assert!(!limits.reset_latch, "console {body} under the reset latch");
+            assert!(
+                current_gen.is_some() && self.target_fresh(),
+                "console {body} with a stale target at {}",
+                self.now
+            );
+        };
+        let state = link.snapshot().state.map(|s| s.value);
+        let seen = self.seen_state.map(|(s, _)| s);
+        let in_fault = [state, seen]
+            .into_iter()
+            .flatten()
+            .any(|s| matches!(s, 0x04..=0x11));
+        let run_state = || {
+            set_guards();
+            assert!(
+                !in_fault,
+                "console {body} in a fault state {state:?}/{seen:?}"
+            );
+            if let Some(prev) = self.console_sent[self.console_floor..]
+                .iter()
+                .rev()
+                .find(|c| matches!(c.body.as_str(), "FS" | "FE" | "FD" | "FR"))
+            {
+                assert!(
+                    self.now >= prev.at_ms + 60_000,
+                    "console {body} at {} after {} at {}",
+                    self.now,
+                    prev.body,
+                    prev.at_ms
+                );
+            }
+        };
+        if let Some(prev) = self.console_sent[self.console_floor..].last() {
+            assert!(
+                self.now >= prev.at_ms + 1000,
+                "console {body} at {} after a console frame at {}",
+                self.now,
+                prev.at_ms
+            );
+        }
+        match tokens.as_slice() {
+            [read] if read.len() == 2 && read.starts_with('G') => {
+                assert!("0345ACDEFGHIMOPRSTUVYZ".contains(&read[1..]), "read {body}");
+            }
+            ["SC", n, "V"] => {
+                set_guards();
+                let n: u32 = n.parse().expect("SC amps");
+                assert!(
+                    n * 1000 <= limits.installer_max_ma,
+                    "console {body} above the installer maximum {} mA",
+                    limits.installer_max_ma
+                );
+            }
+            ["FS"] => run_state(),
+            ["FE"] => {
+                run_state();
+                assert!(
+                    self.now >= limits.enable_not_before_ms,
+                    "console FE in the off time"
+                );
+                let capacity = link.snapshot().capacity_a.expect("a capacity reading");
+                assert!(
+                    self.now <= capacity.observed_at_ms + 5000
+                        && u32::from(capacity.value) * 1000 <= limits.permitted_ma,
+                    "console FE at {} with capacity {capacity:?}, cap {} mA",
+                    self.now,
+                    limits.permitted_ma
+                );
+            }
+            ["FD"] | ["FR"] => {
+                run_state();
+                for s in [state, seen].into_iter().flatten() {
+                    assert!(s != 0x03, "console {body} while charging");
+                }
+            }
+            ["FP", _, _, ..] | ["FB", _] => {}
+            _ => panic!("console frame {body} is not an allowed command"),
+        }
+    }
+
+    fn check_invariants(&self, body: &str) {
+        let tokens: Vec<&str> = body.split(' ').collect();
+        let link = &self.link;
+        self.check_in_flight(body);
         let health = link.health();
         let up = health == Health::Up;
         let generation = link.snapshot().sync_generation;

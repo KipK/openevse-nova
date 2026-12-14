@@ -176,6 +176,7 @@ impl Link {
                 }
             }
             Op::ClearBootLock => self.boot_lock_reply(reply),
+            Op::Console => self.console_replied(reply),
             Op::Poll(poll) => {
                 self.poll_due_ms[poll.index()] = after(self.now_ms, self.poll_period_ms(poll));
                 let parsed = ok && self.poll_reply(poll, &reply.data, f.sent_at_ms).is_ok();
@@ -338,10 +339,12 @@ impl Link {
     pub(super) fn unsupported(&mut self) {
         self.phase = Phase::Unsupported;
         self.finish_feature(FeatureOutcome::Failed);
+        self.console_link_lost();
         self.emit(LinkEvent::Unsupported);
     }
 
-    fn observe_capacity(&mut self, current_a: u8) {
+    pub(super) fn observe_capacity(&mut self, current_a: u8) {
+        self.console_note_capacity();
         self.boot.capacity_a = Some(current_a);
         self.snapshot.capacity_a = observed(current_a, self.now_ms);
     }

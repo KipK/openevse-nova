@@ -32,6 +32,7 @@
 //!   as the re-send after a POST-failure `$AB`; no `$FS` on a state reading older than
 //!   `status_ms + reply_timeout_ms` (a `$GS` is read first).
 mod config;
+mod console;
 mod events;
 mod feature;
 mod ops;
@@ -42,6 +43,11 @@ mod types;
 pub mod variant;
 
 pub use config::{LinkConfig, PollPeriods, MAX_VOLTAGE_MV, MIN_VOLTAGE_MV};
+pub use console::{
+    ConsoleEffect, ConsoleLimits, ConsoleOutcome, ConsoleRefused, ConsoleRequest, ConsoleResult,
+    ConsoleSending, CONSOLE_GAP_MS, CONSOLE_RESTART_WAIT_MS, CONSOLE_RUN_SPACING_MS,
+    CONSOLE_SEND_WINDOW_MS,
+};
 pub use events::EVENT_QUEUE_CAP;
 pub use reconcile::is_fault_state;
 pub use snapshot::{Observed, Snapshot};
@@ -51,7 +57,7 @@ pub use types::{
 };
 pub use variant::{Family, SafetyCheck};
 
-use crate::frame::{encode, Frame, SeqId};
+use crate::frame::{encode, EncodeError, Frame, SeqId};
 use crate::reader::LineReader;
 use events::EventQueue;
 use feature::FeatureRequest;
@@ -213,6 +219,8 @@ pub struct Link {
     /// A target not marked wake was accepted since the last `$FE` was sent: a later wake
     /// target is a new resume decision, so a final `$FE` answer no longer blocks it.
     wake_rearmed: bool,
+    /// The debug-console command and its bookkeeping (change `m1-debug-console`).
+    console: console::ConsoleState,
 }
 
 impl Link {
@@ -248,6 +256,7 @@ impl Link {
             status_now: false,
             status_sends: 0,
             wake_rearmed: false,
+            console: console::ConsoleState::default(),
         }
     }
 
@@ -350,6 +359,7 @@ impl Link {
         if self.phase == Phase::Synced && !self.target_stale_reported {
             consider(after(self.target_ref_ms, self.cfg.target_ttl_ms));
         }
+        self.console_deadlines(&mut consider);
         if let Some(f) = self.in_flight {
             consider(after(f.sent_at_ms, self.cfg.reply_timeout_ms));
             return deadline;
@@ -432,6 +442,7 @@ impl Link {
                 self.attempt_failed(f, FailReason::Timeout);
             }
         }
+        self.console_timers();
         if self.phase == Phase::Synced && !self.target_stale_reported && !self.target_fresh() {
             self.target_stale_reported = true;
             self.emit(LinkEvent::TargetStale);
@@ -447,6 +458,12 @@ impl Link {
                 self.run_command_outcome(RunOutcome::Unconfirmed);
             }
             Op::Poll(Poll::Status) => self.state_read_failed(),
+            Op::Console => {
+                // An `$FR` past its reply timeout waits for `$AB` and is not a failure.
+                if self.console_attempt_failed(reason == FailReason::Timeout) {
+                    return;
+                }
+            }
             Op::ClearBootLock => {
                 self.boot.lock_release_unanswered = true;
                 self.boot.lock_release_failures = self.boot.lock_release_failures.saturating_add(1);
@@ -496,6 +513,7 @@ impl Link {
         self.boot.lock_released_seen = lock_released_seen;
         self.boot.boot_reported = boot_reported;
         self.finish_feature(FeatureOutcome::Failed);
+        self.console_link_lost();
         self.emit(LinkEvent::Down);
     }
 
@@ -508,6 +526,7 @@ impl Link {
                 reason: FailReason::ControllerRebooted,
             });
         }
+        self.console_rebooted(lost_notice);
         self.emit(LinkEvent::ControllerRebooted { lost_notice });
         // Re-send the target in force at once (D8). Unless it is a fresh target of the
         // current generation while synced, Nova cannot vouch for it (link down or
@@ -634,14 +653,34 @@ impl Link {
     #[must_use]
     fn schedule(&mut self) -> Option<Frame> {
         if self.in_flight.is_some() {
+            self.console_no_frame();
             return None;
         }
-        let op = self.pick()?;
+        let Some(op) = self.pick() else {
+            self.console_no_frame();
+            return None;
+        };
         let seq = self.next_seq;
-        self.next_seq = seq.next();
-        match encode(&op.command(&self.cfg), seq) {
+        let encoded = match op {
+            // The console guards are checked once more here, at the moment of sending.
+            Op::Console => match self.console_take(seq) {
+                Ok(frame) => Ok(frame),
+                // Ended by a guard: the next operation, if any, takes the slot.
+                Err(()) if self.console_pending() => return None,
+                Err(()) => return self.schedule(),
+            },
+            _ => op
+                .command(&self.cfg)
+                .map_or(Err(EncodeError::InvalidArgument), |c| encode(&c, seq)),
+        };
+        match encoded {
             Ok(frame) => {
+                self.next_seq = seq.next();
                 self.control_sent(op);
+                self.console_frame_picked(op);
+                if let Op::Poll(poll) = op {
+                    self.console_read_sent(poll);
+                }
                 self.in_flight = Some(InFlight {
                     op,
                     seq,
@@ -651,7 +690,9 @@ impl Link {
             }
             Err(_) => {
                 debug_assert!(false, "link op {op:?} failed to encode");
+                self.next_seq = seq.next();
                 self.encode_failed(op, seq);
+                self.console_no_frame();
                 None
             }
         }
@@ -728,7 +769,11 @@ impl Link {
         if let Some(op) = self.feature_op() {
             return Some(op);
         }
-        self.due_poll().map(Op::Poll)
+        if let Some(poll) = self.due_poll() {
+            return Some(Op::Poll(poll));
+        }
+        // Last: only when no link work is due (design D5 "Scheduling").
+        self.console_pick()
     }
 
     /// Spec "Boot lock is released last": never for a held run target (design D4), since

@@ -56,14 +56,19 @@ pub(crate) enum Op {
     /// `$FF <letter> <0|1>`, only after a `$GE` read showed the other state.
     FeatureWrite(Feature, bool),
     Poll(Poll),
+    /// The pending console command (change `m1-debug-console`, design D5). Its
+    /// `ConsoleCommand` lives in the link's console state; it has no `Command`.
+    Console,
 }
 
 impl Op {
-    pub(crate) fn command(self, cfg: &LinkConfig) -> Command {
+    /// The codec command of a link operation; `None` for [`Op::Console`], which the link
+    /// encodes from its `ConsoleCommand`.
+    pub(crate) fn command(self, cfg: &LinkConfig) -> Option<Command> {
         let heartbeat = Command::Heartbeat {
             interval_s: cfg.heartbeat_interval_s,
         };
-        match self {
+        Some(match self {
             Op::RebootResend(TargetKind::Run { current_a, .. }) | Op::SetCurrent(current_a) => {
                 Command::SetCurrentVolatile(current_a)
             }
@@ -82,7 +87,8 @@ impl Op {
             Op::Poll(Poll::Meter) => Command::GetMeter,
             Op::Poll(Poll::Energy) => Command::GetEnergy,
             Op::Poll(Poll::Temperatures) => Command::GetTemperatures,
-        }
+            Op::Console => return None,
+        })
     }
 
     pub(crate) fn kind(self) -> CommandKind {
@@ -105,6 +111,7 @@ impl Op {
             Op::Poll(Poll::Meter) => CommandKind::GetMeter,
             Op::Poll(Poll::Energy) => CommandKind::GetEnergy,
             Op::Poll(Poll::Temperatures) => CommandKind::GetTemperatures,
+            Op::Console => CommandKind::Console,
         }
     }
 }
