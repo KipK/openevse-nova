@@ -24,14 +24,14 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
 
 ## 0. Probes and gates before implementation
 
-- [ ] 0.1 Probe, Svelte 5 + Vite hello world in a scratch directory (not committed). Build one component with a rune, a token CSS file, `css: 'injected'`, the D11 loader with two JSON locales, and a WebSocket to the page host. Record in design F24–F26:
+- [x] 0.1 Probe, Svelte 5 + Vite hello world in a scratch directory (not committed). Build one component with a rune, a token CSS file, `css: 'injected'`, the D11 loader with two JSON locales, and a WebSocket to the page host. Record in design F24–F26:
   - the gzip sizes of `index.html` and `app.js` at zlib level 9;
   - that two clean builds are byte-identical;
   - that the output has no inline script;
   - that it runs under the A9 policy in Chromium, Firefox and WebKit (Playwright) with no CSP violation, the WebSocket included;
   - that `Intl.PluralRules`, `Intl.NumberFormat`, `matchMedia` and `visibilitychange` behave as used.
 
-  Verify the numbers and pass/fail lines are in the design [L1]
+  Verify the numbers and pass/fail lines are in the design [L1] **Done 2026-12-14 (e57359a, design F24–F26): svelte 5.61.0 + vite 8.4.3; hello world 15,316 B gz in all (app.js 15,027 B), + slider, segmented control and sheet 20,645 B gz; rebuilds byte-identical; no inline script; A9 passes in Chromium, Firefox, WebKit (WPE) with negative controls. Deviations for 0.5: a plain CSS import emits a third asset (`style.css`); any later `default-src`/`style-src` breaks injected CSS; fr plural `one` covers 0; Vite 8 `output.codeSplitting: false`; real `visibilitychange` on a phone is L3**
 - [ ] 0.2 Probe, scan on esp-emu with the `test esp32s3` image and a throwaway branch (not merged). Record in F17–F19:
   - `scan_async` in `AccessPointStation` with an idle station on a unit with no SSID (expected: returns the emulator AP);
   - the error in AP-only mode;
