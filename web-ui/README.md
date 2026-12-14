@@ -14,6 +14,7 @@ Node >= 22.12. Run from `web-ui/`.
 | Type check and lints | `npm run check` |
 | Unit and component tests | `npm test` |
 | Build into `firmware/esp32/ui/` and print the zlib-9 size line | `npm run build` |
+| Fixtures as contract samples, validated by `api/check.sh` (needs Python 3.10+ and network the first time) | `npm run fixtures:check` |
 | Browser checks (Chromium, against the built files, with the A9 policy) | `npm run build && npx playwright test` |
 
 The size line is early feedback. The gate is the firmware host test, which uses the firmware's own compressor (D13).
@@ -40,3 +41,11 @@ One runtime dependency: `svelte`. Everything else is a dev dependency and never 
 
 - `src/tokens.css`: design tokens, a light set and a dark set. It is imported with `?inline` and injected once at
   start, so the build emits no CSS file (D1).
+- `src/lib/i18n.svelte.ts`, `src/locales/{en,fr}.json`: `t(key, params)`, plurals as `<key>.one` / `<key>.other`, fallback fr, en, key.
+- `src/lib/prefs.ts`: the only module that uses browser storage (`nova.lang`, `nova.theme`).
+- `src/tokens.pairs.json`: the text/background token pairs `npm run check` holds to WCAG AA (4.5:1 text, 3:1 large text and graphics).
+- `scripts/lint.mjs`: no literal text in templates, no `{@html}`, storage only through `prefs.ts`. Fixtures that break each lint are in `test/lint-fixtures/`.
+- `scripts/fixtures-lib.mjs`: the OpenAPI examples and the variants derived from them (link down, stalled, every `paused_by`, every warning, ...).
+- `test/fake/`: the fake API for tests, `installFakeApi()`. Scriptable `fetch` (silence, 503, 504, network error, delay) that fails a test on
+  two requests in flight (I13), and a `WebSocket` that sends state, info and console messages and records the client's frames. A refused
+  upgrade is an `error` event then `close` 1006 with no status, as a browser shows it (F37).

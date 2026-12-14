@@ -77,6 +77,11 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
+      # The fake API's fixtures are contract samples (task 4.6); api/check.sh needs Python, locked with 3.13.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: npm run fixtures:check
       - name: Build and print the zlib-9 size line
         run: npm run build
       - name: The build reproduces the committed assets, and they are exactly two files

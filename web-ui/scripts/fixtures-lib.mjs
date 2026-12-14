@@ -1,0 +1,198 @@
+// Fixtures of the fake API (task 4.6): the OpenAPI examples, plus variants derived from them.
+// Pure: takes the text of api/openapi.yaml. Used by scripts/fixtures.mjs (writes samples for api/check.sh)
+// and by the tests (test/fake/fixtures.ts), so a fixture cannot drift from the contract.
+import { parse } from 'yaml';
+
+const clone = (x) => structuredClone(x);
+
+/** Every measurement older than its maximum age, as when core 1 stopped refreshing or the link is down. */
+function staleAll(s) {
+  for (const [k, m] of Object.entries(s.measurements)) {
+    if (m) s.measurements[k] = { ...m, age_ms: Math.max(m.age_ms, 20000), stale: true };
+  }
+}
+
+function unknownStatus(s) {
+  s.status = { kind: 'unknown', paused_by: null, fault_state: null };
+  s.vehicle_connected = null;
+  s.resume_in_ms = null;
+}
+
+function pause(s, closedGates = []) {
+  s.closed_gates = closedGates;
+  s.requested = { kind: 'pause', current_ma: null };
+  s.resume_in_ms = null;
+  if (s.measurements.current_ma) s.measurements.current_ma = { ...s.measurements.current_ma, value: 0 };
+}
+
+const PAUSED_BY = {
+  external: (s) => {
+    s.requested = { kind: 'run', current_ma: s.limits.permitted_ma };
+    s.measurements.current_ma.value = 0;
+  },
+  mode_off: (s) => {
+    s.mode = 'off';
+    pause(s, ['mode_off']);
+  },
+  user_pause: (s) => pause(s),
+  gate: (s) => pause(s, ['below_minimum']),
+  min_off_time: (s) => {
+    s.requested = { kind: 'run', current_ma: s.limits.permitted_ma };
+    s.measurements.current_ma.value = 0;
+    s.resume_in_ms = 42000;
+  },
+  resuming: (s) => {
+    s.requested = { kind: 'run', current_ma: s.limits.permitted_ma };
+    s.measurements.current_ma.value = 0;
+  },
+};
+
+/** Side effects of a warning on the rest of the state; the others only add the warning. */
+const WARNING_EXTRAS = {
+  installer_config_unreadable: (s) => {
+    s.limits.installer_max_ma = 0;
+    s.limits.caps.installer = null;
+    s.status = { kind: 'paused', paused_by: 'gate', fault_state: null };
+    pause(s, ['installer_config_invalid']);
+  },
+  user_settings_lost: (s) => {
+    s.mode = 'off';
+    Object.assign(s.limits, { permanent_ma: 6000, user_limit_ma: 6000, permitted_ma: 6000, binding: 'user' });
+    s.limits.caps.user = 6000;
+    s.status = { kind: 'paused', paused_by: 'mode_off', fault_state: null };
+    pause(s, ['mode_off']);
+  },
+};
+
+/** Variants of the State document, derived from the charging example. Every enum member the UI must render has one. */
+function stateVariants(schemas, base) {
+  const out = {};
+  const add = (name, mutate) => {
+    const s = clone(base);
+    mutate(s);
+    out[name] = s;
+  };
+
+  add('link_syncing', (s) => {
+    s.link = 'syncing';
+    unknownStatus(s);
+    for (const k of Object.keys(s.measurements)) s.measurements[k] = null;
+    pause(s, ['controller_fault']);
+    s.button_owned = false;
+  });
+  add('link_down', (s) => {
+    s.link = 'down';
+    unknownStatus(s);
+    staleAll(s);
+    s.limits.caps.comms_loss = 6000;
+    Object.assign(s.limits, { permitted_ma: 6000, binding: 'comms_loss' });
+    pause(s, ['heartbeat_unavailable']);
+  });
+  add('link_unsupported', (s) => {
+    s.link = 'unsupported';
+    unknownStatus(s);
+    for (const k of Object.keys(s.measurements)) s.measurements[k] = null;
+    pause(s, ['unsupported_controller']);
+  });
+  // core 1 stopped publishing: `link` is as of its last snapshot, `status` overrides it
+  add('stalled', (s) => {
+    unknownStatus(s);
+    staleAll(s);
+  });
+  add('stale_measurements', (s) => {
+    staleAll(s);
+    s.vehicle_connected = null;
+  });
+  add('status_disconnected', (s) => {
+    s.status = { kind: 'disconnected', paused_by: null, fault_state: null };
+    s.vehicle_connected = false;
+    pause(s);
+    s.requested = { kind: 'run', current_ma: s.limits.permitted_ma };
+  });
+  add('status_connected', (s) => {
+    s.status = { kind: 'connected', paused_by: null, fault_state: null };
+    s.measurements.current_ma.value = 0;
+  });
+  add('status_disabled', (s) => {
+    s.status = { kind: 'disabled', paused_by: null, fault_state: null };
+    s.measurements.current_ma.value = 0;
+  });
+  add('fault', (s) => {
+    s.status = { kind: 'fault', paused_by: null, fault_state: 5 };
+    pause(s, ['controller_fault']);
+  });
+  add('temporary_limit', (s) => {
+    s.limits.temporary = { limit_ma: 10000, until_unix_s: 1790000000 };
+    Object.assign(s.limits, { user_limit_ma: 10000, permitted_ma: 10000 });
+    s.limits.caps.user = 10000;
+    s.requested.current_ma = 10000;
+  });
+  add('firmware_update', (s) => {
+    s.firmware_update = { received_bytes: 524288, total_bytes: 1310720 };
+  });
+
+  for (const reason of schemas.Status.properties.paused_by.enum.filter((v) => v !== null)) {
+    const apply = PAUSED_BY[reason];
+    if (!apply) throw new Error(`fixtures: no variant for paused_by '${reason}'; add it to PAUSED_BY`);
+    add(`paused_${reason}`, (s) => {
+      s.status = { kind: 'paused', paused_by: reason, fault_state: null };
+      apply(s);
+    });
+  }
+  add('paused_gate_dwell', (s) => {
+    PAUSED_BY.min_off_time(s);
+    s.status = { kind: 'paused', paused_by: 'gate', fault_state: null };
+    s.resume_in_ms = 30000;
+  });
+
+  for (const warning of schemas.StateWarning.enum) {
+    add(`warning_${warning}`, (s) => {
+      WARNING_EXTRAS[warning]?.(s);
+      s.warnings = [warning];
+    });
+  }
+
+  add('unclaimed', (s) => {
+    s.installer = { ...s.installer, pin_status: 'unclaimed', commissioned: false };
+    s.limits.installer_max_ma = 0;
+    s.limits.caps.installer = null;
+    s.status = { kind: 'paused', paused_by: 'gate', fault_state: null };
+    pause(s, ['installer_config_invalid']);
+  });
+  add('recovery_required', (s) => {
+    s.installer = { ...s.installer, pin_status: 'recovery_required' };
+  });
+  return out;
+}
+
+const SCHEMA_OF_EXAMPLE = (schemas, name) =>
+  [name, `Error${name}`, name.replace(/^State.+/, 'State')].find((candidate) => candidate in schemas);
+
+/**
+ * @param {string} yamlText the text of api/openapi.yaml
+ * @returns {{ samples: {schema: string, name: string, value: unknown}[], states: Record<string, any>, ws: any[], info: any }}
+ *   `states`: the State examples and variants by name. `ws`: the WsMessage examples. `samples`: everything, ready for check.sh.
+ */
+export function extractFixtures(yamlText) {
+  const doc = parse(yamlText);
+  const schemas = doc.components.schemas;
+  const samples = [];
+  const states = {};
+
+  for (const [name, example] of Object.entries(doc.components.examples)) {
+    const schema = SCHEMA_OF_EXAMPLE(schemas, name);
+    if (!schema) throw new Error(`fixtures: example ${name} matches no schema`);
+    samples.push({ schema, name: `example_${name}`, value: clone(example.value) });
+    if (schema === 'State') states[name.replace(/^State/, '').replace(/^./, (c) => c.toLowerCase())] = clone(example.value);
+  }
+  for (const [name, value] of Object.entries(stateVariants(schemas, doc.components.examples.StateCharging.value))) {
+    states[name] = value;
+    samples.push({ schema: 'State', name, value });
+  }
+
+  const ws = clone(schemas.WsMessage.examples);
+  ws.forEach((message, i) => samples.push({ schema: 'WsMessage', name: `example_${i + 1}_${message.type}`, value: clone(message) }));
+  const info = clone(schemas.WsInfo.examples[0].info);
+  samples.push({ schema: 'Info', name: 'example', value: clone(info) });
+  return { samples, states, ws, info };
+}

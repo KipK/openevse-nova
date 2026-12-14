@@ -1,0 +1,20 @@
+// The contract's examples and their derived variants (scripts/fixtures-lib.mjs), parsed from api/openapi.yaml at test time.
+import openapi from '../../../api/openapi.yaml?raw';
+import { extractFixtures } from '../../scripts/fixtures-lib.mjs';
+
+/* eslint-disable @typescript-eslint/no-explicit-any -- fixtures are untyped JSON until the API types land (group 5) */
+export type Json = any;
+
+export const fixtures: { states: Record<string, Json>; ws: Json[]; info: Json; samples: { schema: string; name: string; value: Json }[] } =
+  extractFixtures(openapi);
+
+/** A fresh copy of a State example or variant: `charging`, `link_down`, `paused_gate`, `warning_clock_jump`, … */
+export function stateFixture(name: string): Json {
+  const found = fixtures.states[name];
+  if (!found) throw new Error(`no state fixture '${name}'; have ${Object.keys(fixtures.states).join(', ')}`);
+  return structuredClone(found);
+}
+
+export function infoFixture(): Json {
+  return structuredClone(fixtures.info);
+}
