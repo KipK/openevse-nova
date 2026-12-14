@@ -33,7 +33,9 @@ mod link_support;
 use std::cell::RefCell;
 
 use charger_support::{by_nova, config, normal, ChargerHarness, CLOCK_END_MS};
-use evse_core::charger::{Command, Mode, PauseCause, UserSettings, MIN_LIMIT_MA, PLAUSIBLE_UNIX_S};
+use evse_core::charger::{
+    Command, Mode, PauseCause, UserSettings, MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S,
+};
 use evse_core::constraints::ControllerTarget;
 use link_support::{Cause, FakeController};
 use proptest::prelude::*;
@@ -635,6 +637,60 @@ fn regression_reboot_after_boot_lock_release_from_pressed_0x00_starts_the_window
     ];
     let counts = RefCell::new(Counts::default());
     run_case(ctl, false, 0, ops, &counts).unwrap();
+}
+
+/// Regression (L1 run of round 5, "SB at 120000 within the minimum off time from 60250"):
+/// Nova's `$FE` wakes the controller and Nova restarts at once; its first reading is the
+/// 0x00 of `Enable()`. The relay closes 250 ms later and the controller reboots in the
+/// same instant, both unseen during a cut. The detected reboot, last known in 0x00, did not
+/// start the minimum off time, so `$SB` came 60 s after Nova's start, 250 ms short of 60 s
+/// after the relay opened. Design D11 (`m1-charge-control`).
+#[test]
+fn regression_unseen_reboot_from_the_enable_0x00_phase_starts_the_window() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = false;
+    let ops = vec![
+        Op::Cmd(Command::Pause),
+        Op::Advance(60_000),
+        Op::Cmd(Command::Resume),
+        Op::RestartNova,
+        Op::Cut(250),
+        Op::Reboot {
+            asleep: false,
+            notice: false,
+            boot_lock: false,
+        },
+        Op::Advance(60_000),
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_case(ctl.clone(), false, 0, ops.clone(), &counts).unwrap();
+    // The same run, read directly: the relay opened at the reboot, and the lock is released
+    // once the minimum off time from it has passed, not before.
+    let mut h = ChargerHarness::new(config(), normal(32_000), ctl);
+    h.start();
+    for op in ops {
+        apply(&mut h, op);
+    }
+    let reboot_ms = h
+        .ctl
+        .transitions
+        .iter()
+        .rfind(|t| t.cause == Cause::Boot && matches!(t.from, 0x02 | 0x03))
+        .map(|t| t.at_ms)
+        .expect("the reboot opened the relay");
+    let sb: Vec<u64> = h
+        .sent
+        .iter()
+        .filter(|s| s.body == "SB" && s.at_ms > reboot_ms)
+        .map(|s| s.at_ms)
+        .collect();
+    assert!(!sb.is_empty(), "the lock is released after the window");
+    assert!(
+        sb.iter().all(|at| *at >= reboot_ms + MIN_OFF_MS),
+        "$SB at {sb:?}, reboot at {reboot_ms}"
+    );
 }
 
 /// Regression (CI 48844887270, "FE at 65000 ends an external stop of 5000 without a

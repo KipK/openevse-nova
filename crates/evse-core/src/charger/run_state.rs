@@ -132,10 +132,15 @@ impl RunLatches {
     /// `$AB` or a lost reboot detected by the link, at `now_ms`. A reboot of a controller
     /// last known in B or C opened its relay: the minimum off time starts (D11, owner
     /// decision Q5), so a supply that dips at every relay closure cannot cycle the
-    /// contactor faster than once a minute.
+    /// contactor faster than once a minute. So does one last known in 0x00: that may be
+    /// `Enable()`'s 0x00 phase, 250 ms before the relay closes (e.g. a `$FE` of a previous
+    /// Nova run), and the closure can go unseen before the reboot (D11).
     pub(crate) fn controller_rebooted(&mut self, now_ms: u64) {
         if !self.boot_marker {
-            if self.prev_state.is_some_and(relay_may_close) || self.wake_unconfirmed {
+            let relay_may_have_closed = self
+                .prev_state
+                .is_some_and(|s| relay_may_close(s) || s == STATE_BOOT);
+            if relay_may_have_closed || self.wake_unconfirmed {
                 self.start_off_window(now_ms);
             }
             self.prev_state = None;
@@ -521,6 +526,18 @@ mod tests {
         r.on_state(70_000, STATE_BOOT, None, true);
         r.controller_rebooted(70_010);
         assert_eq!(r.min_off_end_ms(), 60_000);
+    }
+
+    /// D11: 0x00 may be `Enable()`'s phase before the relay closes. Repeated 0x00 readings
+    /// do not restart the window; a reboot detected from 0x00 does.
+    #[test]
+    fn reboot_detected_from_0x00_starts_the_window() {
+        let mut r = RunLatches::new(0);
+        r.on_state(0, STATE_BOOT, None, true);
+        r.on_state(5000, STATE_BOOT, None, true);
+        assert_eq!(r.min_off_end_ms(), 60_000);
+        r.controller_rebooted(1000);
+        assert_eq!(r.min_off_end_ms(), 61_000);
     }
 
     /// Proptest seeds of the 6.6 verification: `$SB` taken from 0x00, the `$AT 03` not
