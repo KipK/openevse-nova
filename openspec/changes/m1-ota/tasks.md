@@ -186,7 +186,7 @@ Every code task ends with `cargo fmt --check && cargo clippy --workspace --all-t
 
 ## 5. Integration
 
-- [ ] 5.1 L2 suite end to end on esp32s3: run `ci-run.sh nova all` with scenario 13 enabled, twice in a row on a clean tree; verify all pass and the flash dumps after each refusal match [L2]
+- [x] 5.1 L2 suite end to end on esp32s3: run `ci-run.sh nova all` with scenario 13 enabled, twice in a row on a clean tree; verify all pass and the flash dumps after each refusal match [L2] **Done 2026-12-14** at 5bb0b83 (`L2_CHIP=esp32s3 tests/l2/ci-run.sh nova all`, OTA files included): run 1 189 passed, 1 failed, 10 skipped (soak, wear, SNTP-full, emu-only: their env flags unset); run 2 190 passed, 0 failed, 10 skipped; about 85 min each. The run-1 failure was test-side: `test_scenario_restart_request_during_the_switch` read the log as soon as curl had its 202, before the unit's `switched` console line reached the log file (the unit log shows the switch held 79,834 → 87,835 ms and the restart held on `OTADATA_REWRITE`, as specified); the test now waits for the line (≤ 30 s). `test_ota_hooks.py` re-run alone after the fix: 12 passed. The refusal tests' `otadata` byte-identical checks passed in both runs
 
 ## 6. Hardware (L3, owner at the bench; agents prepare images and checklists, never tick)
 

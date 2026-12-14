@@ -167,6 +167,9 @@ def test_scenario_restart_request_during_the_switch(unit, images):
     assert _banners(unit) == count, "the unit restarted inside the switch's hold"
     t.join(timeout=120)
     assert result.get("status") == 202, result
+    # The 202 can reach curl before the unit's console line reaches the log file: wait for the line.
+    wait_until(lambda: SWITCHED.search(_log(unit)[start:]) is not None, timeout_s=30, what="the switched line",
+               step_s=0.1)
     text = _log(unit)[start:]
     switched = SWITCHED.search(text)
     assert switched and int(switched.group(1)) - held_at >= 7500, "the switch did not wait for the hold"
