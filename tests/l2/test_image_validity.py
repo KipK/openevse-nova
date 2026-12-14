@@ -285,7 +285,8 @@ def test_scenario_restart_during_the_image_mark(image, chip, workdir):
 
     with chain_unit(image, workdir / "restart-mid-mark", prepare=pending) as unit:
         console_from = len(_log(unit))
-        assert "nova_esp32::validity" not in _log(unit), "the mark ran before the hook was set: nothing tested"
+        # The module's first line is now the published OTA state (m1-ota 3.2); the mark's lines start "image:".
+        assert "nova_esp32::validity: image:" not in _log(unit), "the mark ran before the hook was set: nothing tested"
         _post(unit, "/debug/config-delay", f'{{"ms": {MARK_PAUSE_MS}}}'.encode())
         wait_until(lambda: ERASED in _log(unit)[console_from:], timeout_s=120, what="the mark's erase", step_s=0.02)
         banners = _log(unit).count(BANNER)
