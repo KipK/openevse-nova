@@ -5,13 +5,15 @@ Nova firmware for the classic ESP32 (`openevse_wifi_v1`, default) and the ESP32-
 (change `m1-firmware-integration`, design D1); the spike stays frozen for reference. Toolchain pins:
 `spikes/TOOLCHAIN.md`. Own Cargo workspace, excluded from the host workspace.
 
-Status (task groups 1 and 3.1, 4.1): boots, logs, starts both cores and runs the `wifi` task. Core 1 runs
-the control turn (design D4, `src/control.rs`): the `uart_rx` task feeds a same-core pipe, the `control` task
-owns the `evse_core::Charger` and the RAPI TX, and the cross-core statics of design D3 live in
-`src/shared.rs`. Before core 1 starts it reads the partition table, classifies `nvs` (formats only blank or
-upstream ESP-IDF data, or an upstream format cut short), loads the records through the `nvs-map` crate on
-`ParkedFlash` (design D7, task 2.3) and logs the configuration state; the `config` task owns the flash after
-that (task 2.4). No MQTT, TLS, OTA, status page or build-time credentials.
+Status (change `m1-firmware-integration`, groups 1 to 8 built and checked at L1/L2; the L3 bench checks are the owner's,
+see the change's tasks 9.x): boots, logs and starts both cores. Core 1 runs the control turn (design D4, `src/control.rs`):
+the `uart_rx` task feeds a same-core pipe, the `control` task owns the `evse_core::Charger` and the RAPI TX, and the
+cross-core statics of design D3 live in `src/shared.rs`. Before core 1 starts it reads the partition table, classifies `nvs`
+(formats only blank or upstream ESP-IDF data, or an upstream format cut short), loads the records through the `nvs-map` crate on
+`ParkedFlash` (design D7) and logs the configuration state; the `config` task owns the flash after that. Core 0 runs the `wifi`,
+`sntp`, `mdns`, HTTP (`src/http.rs`: the v1 API, the embedded UI shell `ui/index.html`, the event stream, installer routes, OTA) and
+supervision tasks (`src/watchdog.rs`, `src/validity.rs`, `src/restart.rs`). No MQTT, TLS or build-time credentials. `test` and `emu`
+images add the `/debug/...` hook routes (`src/hooks.rs`, design D13); a release image answers 404 there.
 
 Wi-Fi (`src/wifi.rs`, task 4.1, design D10): the station joins the network of the stored `system` record
 (retries back off 1 to 10 s, one per 60 s while a client is associated to the access point); with no stored
@@ -19,9 +21,8 @@ SSID, or after 60 s without a station, a WPA2 access point named after the hostn
 `provisioning` record, else `openevse`, read once at start and never logged) and stops when the station
 connects. The decisions are `config::wifi::WifiPolicy` (host-tested); the task feeds it radio events. There is
 no build-time or hard-coded network any more: L2 images get esp-emu's `myssid`/`mypassword` from
-`nova-nvs provision --fixture l2` merged into the image (`tests/l2/ci-run.sh`). The access point's network stack
-and DHCP server arrive with the HTTP server (task 5.1): until then a station associates to the access point but
-gets no address. The station's DHCP client sends the stored hostname in option 12 (`src/net.rs`, task 4.2);
+`nova-nvs provision --fixture l2` merged into the image (`tests/l2/ci-run.sh`). The access point has its own network stack
+and DHCP server (`src/ap_dhcp.rs`), and the HTTP server answers on it (192.168.4.1). The station's DHCP client sends the stored hostname in option 12 (`src/net.rs`, task 4.2);
 Nova takes no name from the lease.
 
 Core layout (`src/cores.rs`, spike 2026-12-10): ESP32 chips older than v3.0 have errata CPU-3.10 (a DPORT read
@@ -36,7 +37,7 @@ the single-core path on any chip with `-- --features force-single-core` (implies
 ```sh
 source ~/.cargo/env && . ~/export-esp.sh
 firmware/esp32/build.sh <release|test|emu> <esp32|esp32s3> [--nvs <image>]
-firmware/esp32/check-guard.sh        # the guard and size-gate refusals, each build must fail
+firmware/esp32/check-guard.sh        # the guard and size-gate refusals: every command must fail, exit 0 when all do
 NOVA_LINT=1 firmware/esp32/build.sh <kind> <chip>   # clippy -D warnings for that kind (CI also runs cargo fmt --check)
 ```
 
@@ -53,6 +54,11 @@ bound minus the 400,000 B kept for TLS, design D14; the TLS images of M6 get 1,4
 `NOVA_SIZE_GATE` lowers the gate). On esp32 `build.sh` sets `ESP_HAL_CONFIG_MIN_CHIP_REVISION=100` so the image
 header accepts first-generation boards (ESP32 v1.0, esp-hal defaults to v3.0); not on esp32s3 (task 1.6).
 `.cargo/esp-config.toml` makes the linker refuse a core-0 stack below 32 KB.
+`--nvs <image>` writes an `nvs` image (`cargo run -p nova-nvs -- provision --out nvs.bin --partition-table partitions/min_spiffs.csv
+[--fixture l2 | --installer-max-ma N ...]`, `tools/nova-nvs/README.md`) into the `.merged.bin` at the `nvs` row of the partition table; the
+app image is unchanged. `NOVA_SIZE_REPORT=<file>` appends one size line per build (CI uploads it). `test` images also take
+`-- --features force-single-core` (the single-core layout on any chip) and `-- --features force-hook-gate` (the installer-session gate of
+the hook routes on any chip); `NOVA_SNTP_PORT=<port>` (test and emu images only) moves the SNTP port for L2, a release image always uses 123.
 `NOVA_VERSION` (crate version + git describe, also in the app descriptor) and `BUILD_UNIX_S`
 (`SOURCE_DATE_EPOCH`, else the commit time, never below 2026-01-01) are functions of the commit, not of the
 wall clock; `build.sh` exports `SOURCE_DATE_EPOCH` (the bootloader crate's build time follows it) and remaps

@@ -29,6 +29,7 @@ Options (all optional, each adds one record):
 | `ap_psk` in secrets | `provisioning`: AP password, 8..=63 printable ASCII. Without it the unit uses `openevse` |
 | `--installer-max-ma N` | `installer`: commissions the unit |
 | `--user-off`, `--user-limit-ma N` | `user`: mode Off and/or permanent limit (default: the installer maximum) |
+| `--aged-for-installer-ma N` | stores the `user` record again until the next store of an installer maximum of N mA collects garbage (L2 Off-latency tests, `tests/l2/test_flash_churn.py`) |
 | `installer_pin` in secrets | `credentials`: PBKDF2 hash (5000 iterations, random salt) of the PIN: the unit boots claimed |
 
 `--partition-table` takes the build's CSV or a binary table read from flash; the `nvs` row gives

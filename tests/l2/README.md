@@ -7,7 +7,23 @@
 `$GV`/`$GS` replies, cross-checks the relay frame log, then stops everything (also on failure).
 All ports are free ephemeral ones, so it can run next to other emulator sessions.
 
-## Run
+## Quick start: the firmware suite (`nova`)
+
+```sh
+source ~/.cargo/env && . ~/export-esp.sh             # Rust and the pinned Xtensa toolchain (builds only)
+export PATH=$HOME/.local/bin:$PATH                   # esp-emu 1.5.0; Docker must run (simulator image)
+L2_CHIP=esp32s3 tests/l2/ci-run.sh nova all          # build, pull the pinned simulator image, run the whole suite
+L2_CHIP=esp32   tests/l2/ci-run.sh nova all          # classic chip: `emu` image, the 13 radio-free tests
+tests/l2/ci-run.sh nova smoke-pr                     # scenarios 1, 2, 3 and 6 only (needs the images `build` made)
+tests/l2/api_guard.sh                                # the API guard checks on firmware/esp32/dist/nova-test-esp32s3.merged.bin
+```
+
+`ci-run.sh nova <build|pull|smoke|smoke-pr|all>` is what every CI job runs (section "CI"). It creates `tests/l2/.venv` and
+`tests/l2/artifacts/` (both gitignored), sets the switches below and never sets `NOVA_L2_SOAK` or `NOVA_L2_WEAR`, so the long
+soaks skip. Python at least 3.11, `cargo` on `PATH` (`nova-nvs` images are built with `cargo run -p nova-nvs`), `curl` and `jq`
+for `api_guard.sh`. Measured on 2026-12-14 (tree be6658f plus these docs): `L2_CHIP=esp32s3 ... all` 41 min including the builds; `L2_CHIP=esp32 ... all` 13 passed, 187 skipped (the radio tests skip there); `api_guard.sh` 35 checks, exit 0. On esp32s3, `all` and `smoke` end with 43 setup errors (the OTA files) until their images are built, see "OTA tests". Everything here is L2 (emulated chip and network, a simulated controller); none of it is hardware evidence.
+
+## Run (the frozen M0 spikes and any other image)
 
 ```sh
 cd tests/l2
@@ -39,6 +55,9 @@ The test is skipped when the image, `esp-emu` or `docker` is missing.
 | `NOVA_L2_AUGMENT` | unset | `1`: the relay runs with `--augment` (emulated heartbeat, `$SV`, `$SB` boot lock, `$FF`; relay README) |
 | `NOVA_L2_CONTROL` | unset | `1`: also run the control-core checks of firmware/esp32 (task 3.1, below) |
 | `NOVA_L2_CONFIG` | unset | `1`: also run `test_config_storage.py` (nova-nvs images, task 2.4, below) |
+| `NOVA_L2_HTTP`, `NOVA_L2_NETWORK`, `NOVA_L2_SNTP` | unset | `1`: run the HTTP/API tests (`test_http.py`, `test_commands.py`, `test_installer.py`, `test_reset.py`, `test_scenarios.py`, `test_auth.py`, `test_events*.py`, `test_ota*.py` ...), `test_network.py`, `test_sntp.py`; set by `ci-run.sh nova`, esp32s3 only |
+| `NOVA_L2_SOAK`, `NOVA_L2_WEAR` | unset | `1`: the manual long soaks (below, "Long soaks"). Never set by `ci-run.sh` or a workflow; `check-no-soak.sh` fails CI if one does |
+| `NOVA_L2_SINGLE_IMAGE`, `NOVA_L2_RELEASE_IMAGE`, `NOVA_L2_GATED_IMAGE`, `NOVA_L2_FAIL_BOOT_IMAGE` | set by `ci-run.sh nova` | the other `test`/`release` images `ci-run.sh nova build` sets aside (single-core, hook-gated, `--fail-boot 10`, release) for `test_hooks.py`, `test_auth.py` and `test_image_validity.py` |
 
 The classic ESP32 image works the same way: `NOVA_L2_IMAGE=.../fw-std-esp32-tls.merged.bin`.
 
@@ -60,7 +79,7 @@ Not run in CI.
 
 ## firmware/esp32 images (`nova`)
 
-`tests/l2/ci-run.sh nova <build|pull|smoke|all>` builds `firmware/esp32` with `build.sh` and runs the same
+`tests/l2/ci-run.sh nova <build|pull|smoke|smoke-pr|all>` builds `firmware/esp32` with `build.sh` and runs the same
 smoke on it: `L2_CHIP=esp32s3` (default) uses the `test` image, `L2_CHIP=esp32` the `emu` image (esp-emu only,
 never flashed; its console prints `~` for every `$`). `L2_KIND` overrides the kind, `L2_NVS=<image>` merges an
 `nvs` image. Extra checks switched on by the script: `test_scenario_station_joins_the_emulated_access_point`
@@ -97,6 +116,17 @@ Flash churn and wear (task 7.2): `test_flash_churn.py` (esp32s3 only; logs and `
 
 `test_ap_password.py` (task 5.11, `NOVA_L2_HTTP=1`, esp32s3 only, logs in `artifacts/ap-password/`) runs spec "Custom AP password" through the route: on a claimed unit with no stored network, over its access point (esp-emu's station joined with `openevse`), 401 without a session, 422 for 7 characters, then `PUT /api/v1/installer/ap-password` 200 with the `provisioning` record already in flash (`read-region`, compared by `nova-nvs inspect --secrets -` without printing it), the warning `ap_password_default` until the restart; after `POST /api/v1/installer/restart` the station that knows only the default no longer joins, and the dumped `nvs` booted with a station that knows the new password joins and reports no warning.
 
+Files of the suite that the paragraphs above do not describe (each has a docstring with its spec scenarios, oracles and limits; all esp32s3 only, `NOVA_L2_HTTP=1`, logs in `artifacts/<name>/`):
+
+| File | What it checks |
+|---|---|
+| `test_commands.py` | the user command path: prompt reply, a stalled control loop (504, nothing applied after the stall), cancelled requests, the 1000-command wake latency, commands on corrupted storage |
+| `test_installer.py` | the installer limits and system resources through a login: commissioning, a decrease applied within a control cycle, `GET` agreeing with the applied current, the busy case |
+| `test_reset.py` | factory reset and restart, one unit per test: reset during a charge (`$FS`, erase, no `$FE`), a client that goes away during the 202, a restart accepted mid-reset |
+| `test_scenarios.py` | scenarios 2 to 7 of addendum section 4 (plug, charge, unplug; limit down then up; controller reboot; Nova reboot with the records surviving; link cut 10 s and 90 s; garbage frames) and the two-installer-PUTs-with-a-stalled-core check (`m1-api-v1` 8.5) |
+| `test_pause_flood.py` | pause and resume at 10 Hz for 300 s during a charge, `$FE` counted at the relay (`m1-api-v1` 8.4); manual soak, `NOVA_L2_SOAK=1` |
+| `api_guard.sh` | not pytest: curl against the `test` image for `m1-api-v1` 8.3 (foreign Origin, rebinding and trailing-dot Host, an extra host name stored then accepted after a restart, look-alike media types, oversized body, foreign-Origin WebSocket upgrade, 4th WebSocket client, 6 wrong PINs with `Retry-After`). `tests/l2/api_guard.sh [merged-image]`, exit 0 when every case answers as designed; not run by `ci-run.sh` |
+
 For `nova` the script also starts the relay with `--augment` and sets `NOVA_L2_CONTROL=1`: the `Charger` drives
 the link on core 1 (change `m1-firmware-integration`, task 3.1), so "decoded" means the charger's `Link(Up)` and a
 `Status(...)` other than the boot-time `Unknown`, and three checks read Nova's commands from the relay's frame
@@ -122,19 +152,22 @@ against a `build.sh --nvs` image (design `m1-firmware-integration`, Open Questio
 ## OTA tests (change m1-ota, tasks 3.1 to 3.6)
 
 `test_ota.py` (route and Nova-to-Nova update, no controller), `test_ota_timing.py` (task 3.3), `test_ota_refusals.py` (3.4), `test_ota_hooks.py`
-(3.5) and `test_ota_rollback.py` (3.6, scenario 13) are manual local runs, switched on by `NOVA_L2_HTTP=1` and, for the chain ones,
-`NOVA_L2_CONTROL=1` and `NOVA_L2_AUGMENT=1` (docker and `nova-rapi-relay`); `ota_chain.py` holds their shared helpers. `ci-run.sh nova all`
-runs them too (it collects every `test_*.py` with these flags set; task 5.1). Images, built with `firmware/esp32/build.sh` (`test esp32s3`): A (`--version-suffix a`, merged), B
+(3.5) and `test_ota_rollback.py` (3.6, scenario 13) are manual local runs, switched on by `NOVA_L2_HTTP=1`; `test_ota_timing.py`,
+`test_ota_refusals.py` and `test_ota_rollback.py` also need the chain (`NOVA_L2_CONTROL=1`, `NOVA_L2_AUGMENT=1`, docker and `nova-rapi-relay`) and skip
+without it (`test_ota.py` and `test_ota_hooks.py` need neither); `ota_chain.py` holds their shared helpers. `ci-run.sh nova all` and `smoke` collect them too
+(every `test_*.py`, flags set), **but `ci-run.sh nova build` does not build their images**: with the images absent and `NOVA_L2_STRICT=1` (which `ci-run.sh`
+sets) the 43 tests of these five files fail at setup (run of 2026-12-14: 147 passed, 10 skipped, 43 errors, all of them these), so build the images below first
+or run the other files by name. Images, built with `firmware/esp32/build.sh` (`test esp32s3`): A (`--version-suffix a`, merged), B
 (`--version-suffix b`), `--fail-boot 10 --version-suffix f`, `--fail-boot 0.5 --version-suffix g`, `--fail-boot 0.5 --fail-boot-early
---version-suffix e`, plus `spikes/fw-nostd` (`build.sh esp32s3 tls`) as the foreign image. Paths come from `NOVA_L2_OTA_A`, `_B`,
+--version-suffix e`, plus `spikes/fw-nostd` (`NOVA_WIFI_SSID=myssid NOVA_WIFI_PSK=mypassword NOVA_MQTT_HOST=10.0.2.1 ./build.sh esp32s3 tls`) as the foreign image. Paths come from `NOVA_L2_OTA_A`, `_B`,
 `_FAIL_10`, `_FAIL_0_5`, `_FAIL_EARLY` and `NOVA_L2_FOREIGN` (defaults under `dist/`). Run one file at a time (they time the guest). Logs in
 `artifacts/ota*/`.
 
-Run (from `tests/l2`, with the relay's venv for `pytest`, `esp-emu` and `curl` on `PATH`; build the images first, see
-`firmware/esp32/README.md` "Over-the-air update"): `NOVA_L2_HTTP=1 pytest test_ota.py` (route, update; the slow-client
-test alone takes about 2 min), then the same for `test_ota_timing.py`, `test_ota_refusals.py` and `test_ota_hooks.py`;
-scenario 13 (`test_ota_rollback.py`) also needs the chain:
-`NOVA_L2_HTTP=1 NOVA_L2_CONTROL=1 NOVA_L2_AUGMENT=1 pytest test_ota_rollback.py`. Without the images, the tests skip
+Run (from `tests/l2`, with `.venv/bin/pytest` (`ci-run.sh nova smoke` creates the venv), `esp-emu` and `curl` on `PATH`; build the images first, see
+`firmware/esp32/README.md` "Over-the-air update"; `export NOVA_L2_CHIP=esp32s3 NOVA_L2_SIM_IMAGE=<the digest in ci-run.sh>`): `NOVA_L2_HTTP=1 .venv/bin/pytest test_ota.py`
+(route, update; 11 tests, about 4 min) and the same for `test_ota_hooks.py` (12 tests, about 9 min); `test_ota_timing.py` (5 tests),
+`test_ota_refusals.py` (11) and scenario 13, `test_ota_rollback.py` (4 tests, about 6 min), also need the chain:
+`NOVA_L2_HTTP=1 NOVA_L2_CONTROL=1 NOVA_L2_AUGMENT=1 .venv/bin/pytest test_ota_rollback.py`. Without the images, the tests skip
 (`NOVA_L2_STRICT=1` fails instead). Scenario 13 is emulation addendum §4 "OTA plus rollback": `test_ota.py` covers the
 Nova-to-Nova update and the client going away, `test_ota_rollback.py` the crash, the power cut and the early-reset
 shapes of the new image, `test_image_validity.py` the self-mark itself (below).
@@ -163,7 +196,7 @@ scenario 1 `test_smoke_chain.py::test_scenario_cold_boot_resync_order`,
 scenario 3 `::test_scenario_user_limit_down_then_up`; scenario 6 `::test_scenario_link_cut_10s` and `::test_scenario_link_cut_90s`
 (design D15 "As built" has the full map). The whole radio-free smoke of the classic chip stays in the push job because it takes seconds.
 
-**Long soaks never run in CI, nightly included** (owner decision 2026-12-11): `test_isolation.py`, `test_pause_flood.py`, the 600 s churn
+**Long soaks** (the `NOVA_L2_SOAK` and `NOVA_L2_WEAR` tests) **never run in CI, nightly included** (owner decision 2026-12-11): `test_isolation.py`, `test_pause_flood.py`, the 600 s churn
 and the erase storm of `test_flash_churn.py` (`NOVA_L2_SOAK=1`) and the wear run (`NOVA_L2_WEAR=1`) are manual local runs. No workflow and not
 `ci-run.sh` sets either flag, so those tests skip there; `check-no-soak.sh` fails CI if one ever does.
 
