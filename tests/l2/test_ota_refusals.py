@@ -1,0 +1,241 @@
+"""L2: refusals and foreign switches of the update route on the chain (change m1-ota, task 3.4; spec `firmware-update`
+"The image is validated before the boot slot is switched", "Updates start only from a confirmed image", "Foreign
+images need an explicit confirmation", "Foreign images are switched to only with no vehicle connected"). esp-emu
+esp32s3, `test` image A on the chain of `test_reset.chain_unit` (the simulator behind nova-rapi-relay `--augment`;
+its REST API plugs the vehicle, the relay's `cut` drops the link). One unit, tests in file order, the last one
+switches it to the foreign image.
+
+After every refusal `otadata` is read back through esp-emu's `read-region` and compared byte for byte with what it was
+before; the refusals that must come before any erase also compare the partition erase counters of `/api/v1/info`. For
+each refusal, what `curl` reports (status or reset, the time of the first answer byte) is printed (architecture re-pass
+A6). The foreign image is the `spikes/fw-nostd` esp32s3 build (NOVA_L2_FOREIGN, default
+`spikes/fw-nostd/dist/fw-nostd-esp32s3-tls.bin`; its `project_name` is not Nova's).
+
+L2 evidence only. Switched on by NOVA_L2_HTTP=1, NOVA_L2_CONTROL=1, NOVA_L2_AUGMENT=1. Logs in `artifacts/ota-refusals/`.
+"""
+import os
+import struct
+import time
+
+import pytest
+
+from ota_chain import (ARTIFACTS, REPO, ChainEmu, banners, chain_ota_unit, login_token, optional_image, ota_images,
+                       post_json, relay_state, run_upload, wait_charging, wait_confirmed_boot, build_suffix, _log)
+from test_http import http_request, wait_until
+from test_ota import (BANNER, OTA_0, OTA_1, _erases, _otadata, _raw_upload,
+                      _read_answer, _seal, _segments, curl_upload)
+from test_reset import _sim, _state
+from test_scenarios import _wait_state
+from test_smoke_chain import _control
+
+pytestmark = [
+    pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set"),
+    pytest.mark.skipif(os.environ.get("NOVA_L2_CONTROL") != "1", reason="NOVA_L2_CONTROL not set"),
+]
+WORKDIR = ARTIFACTS / "ota-refusals"
+CONFIRM = "?confirm=foreign-image"
+
+
+@pytest.fixture(scope="module")
+def images():
+    return ota_images(WORKDIR)
+
+
+@pytest.fixture(scope="module")
+def foreign():
+    return optional_image("NOVA_L2_FOREIGN", REPO / "spikes" / "fw-nostd" / "dist" / "fw-nostd-esp32s3-tls.bin")
+
+
+@pytest.fixture(scope="module")
+def unit(images):
+    with chain_ota_unit(images, WORKDIR / "unit") as emu:
+        yield emu
+
+
+def _snapshot(emu: ChainEmu) -> tuple[bytes, dict, int]:
+    return _otadata(emu, WORKDIR), _erases(emu), banners(emu)
+
+
+def _refused(emu: ChainEmu, before: tuple[bytes, dict, int], r: dict, status: int, code: str, *,
+             erased: bool = False) -> None:
+    """The refusal's answer, `otadata` byte-identical, no restart; and no flash erase when `erased` is False."""
+    assert (r["status"], r["code"]) == (status, code), r
+    otadata, erases, count = before
+    assert _otadata(emu, WORKDIR) == otadata, "otadata changed by a refused upload"
+    assert banners(emu) == count, "the unit restarted"
+    if not erased:
+        assert _erases(emu) == erases, f"a refusal that must come first erased flash: {erases} -> {_erases(emu)}"
+
+
+def _plug(emu: ChainEmu, what: str) -> None:
+    """`disconnect` (state A), `connect` (B) or `charge` (C) on the simulator, then wait for Nova to show it."""
+    kinds = {"disconnect": "disconnected", "connect": "connected", "charge": "charging"}
+    paths = {"disconnect": ["/api/ev/disconnect"], "connect": ["/api/ev/connect"],
+             "charge": ["/api/ev/connect", "/api/ev/request_charge"]}
+    for path in paths[what]:
+        _sim(emu.unit["sim_http"], "POST", path)
+    _wait_state(emu.unit, lambda s: s["status"]["kind"] == kinds[what] and s["link"] == "up",
+                f"the vehicle {what}", 120)
+    time.sleep(2)  # a poll or two more: the reading the checks use is the latest one
+
+
+def _other(emu: ChainEmu, images: dict):
+    return images["b"] if build_suffix(emu) == "a" else images["a"]
+
+
+def test_scenario_upload_right_after_an_ota_boot(unit, images):
+    """An update A -> B, then a new upload within 30 s of B's boot: 409 `image_not_confirmed`, `otadata` unchanged
+    (still the entry B invalidated early in its boot); after the mark a new upload is admitted again (the later tests
+    of this file rely on it)."""
+    count = banners(unit)
+    r = curl_upload(unit, images["b"], WORKDIR, token=login_token(unit))
+    assert r["status"] == 202, r
+    wait_until(lambda: banners(unit) > count and build_suffix(unit) == "b", timeout_s=120, what="B's API")
+    before = _snapshot(unit)
+    boot = _log(unit).rfind(BANNER)
+    r = curl_upload(unit, images["a"], WORKDIR, token=login_token(unit))
+    refused_at = len(_log(unit)) > boot
+    _refused(unit, before, r, 409, "image_not_confirmed")
+    assert "image: running slot marked valid" not in _log(unit)[boot:], "the refusal came after the mark: not within 30 s"
+    assert refused_at
+    wait_confirmed_boot(unit, count, "b")
+    wait_charging(unit)
+
+
+def test_scenario_one_corrupted_byte(unit, images):
+    """A valid image with one byte flipped inside a segment: 422 `invalid_image` (`checksum` or `sha256`, found at the
+    end of the body), `otadata` unchanged, the running image keeps running."""
+    data = bytearray(_other(unit, images).read_bytes())
+    segment = _segments(bytes(data))[0]
+    data[segment[0] + 8 + segment[2] // 2] ^= 0x01
+    path = WORKDIR / "corrupted.bin"
+    path.write_bytes(bytes(data))
+    before = _snapshot(unit)
+    r = curl_upload(unit, path, WORKDIR, token=login_token(unit))
+    _refused(unit, before, r, 422, "invalid_image", erased=True)
+    assert r["doc"]["error"]["reason"] in ("checksum", "sha256"), r["doc"]
+
+
+def test_scenario_truncated_image(unit, images):
+    """A valid image cut at 600,000 B and sent with its own Content-Length: 422 `invalid_image`; and a client that
+    promises the whole image, sends half and closes: no answer is possible, `otadata` unchanged, the update latch is
+    released (a new upload gets its own refusal, not 409 `update_in_progress`)."""
+    data = _other(unit, images).read_bytes()
+    path = WORKDIR / "truncated.bin"
+    path.write_bytes(data[:600_000])
+    before = _snapshot(unit)
+    r = curl_upload(unit, path, WORKDIR, token=login_token(unit))
+    _refused(unit, before, r, 422, "invalid_image", erased=True)
+    print(f"3.4 truncated image: reason {r['doc']['error'].get('reason')}")
+    start = len(_log(unit))
+    s = _raw_upload(unit, login_token(unit), len(data))
+    s.sendall(data[:len(data) // 2])
+    s.close()
+    # esp-emu's network hands the guest the bytes already accepted at its own pace (about 40 KB/s), then the FIN: the
+    # body ends for the firmware when the guest has read them (not an idle timeout).
+    wait_until(lambda: "the body stopped at" in _log(unit)[start:], timeout_s=90, what="the body to stop")
+    bad = WORKDIR / "bad-magic.bin"
+    bad.write_bytes(b"\x00" + data[1:])
+    again = curl_upload(unit, bad, WORKDIR, token=login_token(unit))
+    assert (again["status"], again["code"]) == (422, "invalid_image"), again
+    assert _otadata(unit, WORKDIR) == before[0] and banners(unit) == before[2]
+
+
+def test_scenario_image_for_another_chip(unit, images):
+    """The same image with the chip id of the ESP32 in its header (resealed so the checksum and the digest hold): 422
+    `invalid_image` with reason `chip`, sent before any flash erase."""
+    data = _other(unit, images).read_bytes()
+    last = _segments(data)[-1]
+    body = bytearray(data[:last[0] + 8 + last[2]])
+    body[12:14] = struct.pack("<H", 0)
+    path = WORKDIR / "other-chip.bin"
+    path.write_bytes(_seal(body))
+    before = _snapshot(unit)
+    r = curl_upload(unit, path, WORKDIR, token=login_token(unit))
+    _refused(unit, before, r, 422, "invalid_image")
+    assert r["doc"]["error"]["reason"] == "chip", r["doc"]
+
+
+def test_scenario_upstream_image_without_confirmation(unit, foreign):
+    """The foreign image without `confirm=foreign-image`: 409 `confirmation_required`, no sector erased."""
+    before = _snapshot(unit)
+    r = curl_upload(unit, foreign, WORKDIR, token=login_token(unit))
+    _refused(unit, before, r, 409, "confirmation_required")
+
+
+def test_scenario_foreign_image_during_a_charge(unit, foreign):
+    """A vehicle charges (state C): the confirmed foreign image gets 409 `vehicle_connected`, nothing erased, the
+    charge continues."""
+    wait_charging(unit)
+    before = _snapshot(unit)
+    r = curl_upload(unit, foreign, WORKDIR, token=login_token(unit), query=CONFIRM)
+    _refused(unit, before, r, 409, "vehicle_connected")
+    assert _state(unit.port)["status"]["kind"] == "charging"
+
+
+def test_scenario_vehicle_connected_but_not_charging(unit, foreign):
+    """State B: 409 `vehicle_connected`, nothing erased."""
+    _sim(unit.unit["sim_http"], "POST", "/api/ev/disconnect")
+    _plug(unit, "connect")
+    before = _snapshot(unit)
+    r = curl_upload(unit, foreign, WORKDIR, token=login_token(unit), query=CONFIRM)
+    _refused(unit, before, r, 409, "vehicle_connected")
+
+
+def test_scenario_link_down_before_a_foreign_upload(unit, foreign):
+    """The relay cuts the link while no vehicle is plugged (state A): the confirmed foreign image gets 409
+    `controller_state_unknown` (a stale or missing reading is never "no vehicle"), nothing erased."""
+    _plug(unit, "disconnect")
+    assert _control(unit.unit["relay_ctl"], "cut 40") == "ok"
+    _wait_state(unit.unit, lambda s: s["link"] == "down", "the link down", 30)
+    before = _snapshot(unit)
+    r = curl_upload(unit, foreign, WORKDIR, token=login_token(unit), query=CONFIRM)
+    _refused(unit, before, r, 409, "controller_state_unknown")
+    _wait_state(unit.unit, lambda s: s["link"] == "up", "the link back", 120)
+
+
+def test_scenario_vehicle_plugged_in_during_a_foreign_upload(unit, foreign):
+    """State A at the start; the confirmed foreign upload (rate limited to about 25 s) is joined by a plugged vehicle
+    10 s in: when the last byte arrives the final check refuses, 409 `vehicle_connected`, `otadata` unchanged, no
+    restart."""
+    _plug(unit, "disconnect")
+    before = _snapshot(unit)
+    result = run_upload(unit, foreign, login_token(unit), query=CONFIRM, extra=("--limit-rate", "48k"))
+    time.sleep(10)
+    _sim(unit.unit["sim_http"], "POST", "/api/ev/connect")
+    result["_thread"].join(timeout=300)
+    _refused(unit, before, result, 409, "vehicle_connected", erased=True)
+    print(f"3.4 vehicle plugged mid-upload: curl total {result['total_s']:.1f} s")
+    _plug(unit, "disconnect")
+
+
+def test_scenario_link_down_during_a_foreign_upload(unit, foreign):
+    """State A; the relay cuts the link 8 s into the upload and keeps it cut past the last byte: the final check has no
+    reading, 409 `controller_state_unknown`, nothing switched, no restart."""
+    wait_until(lambda: _state(unit.port)["link"] == "up", timeout_s=60, what="the link")
+    before = _snapshot(unit)
+    result = run_upload(unit, foreign, login_token(unit), query=CONFIRM, extra=("--limit-rate", "48k"))
+    time.sleep(8)
+    assert _control(unit.unit["relay_ctl"], "cut 60") == "ok"
+    result["_thread"].join(timeout=300)
+    _refused(unit, before, result, 409, "controller_state_unknown", erased=True)
+    _wait_state(unit.unit, lambda s: s["link"] == "up", "the link back", 150)
+
+
+def test_scenario_upstream_image_with_confirmation(unit, foreign):
+    """No vehicle (state A), link up: the confirmed foreign image is written, validated and switched: 202 with
+    `foreign: true`, the unit restarts and the foreign image boots (its banner on the console); `otadata` now holds a
+    new entry for the other slot, and the image range holds the foreign image."""
+    _plug(unit, "disconnect")
+    before_otadata = _otadata(unit, WORKDIR)
+    slot = OTA_1 if build_suffix(unit) == "a" else OTA_0
+    count = banners(unit)
+    start = len(_log(unit))
+    r = curl_upload(unit, foreign, WORKDIR, token=login_token(unit), query=CONFIRM)
+    assert r["status"] == 202 and r["doc"]["foreign"] is True, r
+    print(f"3.4 foreign switch: {r['doc']}, curl total {r['total_s']:.1f} s")
+    wait_until(lambda: "fw-nostd" in _log(unit)[start:], timeout_s=180, what="the foreign image's banner")
+    image = foreign.read_bytes()
+    flash = unit.read_region(slot, len(image), WORKDIR / "slot.bin")
+    assert flash == image, "the target slot does not hold the foreign image"
+    assert _otadata(unit, WORKDIR) != before_otadata
