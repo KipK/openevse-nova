@@ -16,6 +16,9 @@
 //! | `POST /debug/deadline {"mode":"fixed"\|"moving"\|"off"}` | inject a link deadline into the control turn: `fixed` is one the tick never consumes (the `stuck` branch), `moving` one that follows the clock (the zero-wait cap) |
 //! | `POST /debug/flash-churn {"period_ms":0\|20..=60000}` | the `config` task erases the last sector of the `spiffs` partition every period (the unused FS partition; through the one flash owner; the sector comes from `nvs_map::find_scratch_sector`, which refuses a malformed or overlapping entry) |
 //! | `POST /debug/config-delay {"ms":0..=120000}` | the `config` task waits that long before it observes each new snapshot (design D5 restart tests; above 60 s it wedges the task past the cap on a restart held by a factory reset), and the `otadata` mark waits that long between its erase and its write (task 10.1) |
+//! | `POST /debug/ota-reset {"calls":0..=100000}` | reset the chip right after the Nth flash call of an update (counted from this request; `0` switches it off), logging the call class (`slot-erase`, `slot-write`, `slot-readback`, `otadata-erase`, `otadata-write`, `otadata-readback`, `restore-*`): a power cut between two calls (m1-ota task 3.5; a cut inside a call is not reproducible) |
+//! | `POST /debug/ota-hold {"ms":0..=120000}` | the update's switch waits that long between the `otadata` erase and its write (a restart requested then must wait for the read-back; it does not slow the `config` task's other passes as `config-delay` does) |
+//! | `POST /debug/ota-flip {"armed":0\|1}` | the next slot read-back of an update finds one byte of its sector buffer flipped after the write: the "Read-back mismatch" |
 //! | `POST /debug/cache-lines {"lines":0..=255}` | the record map's read cache gets at most that many 512 B lines per map call (design D7; 255, the default, is no cap): a store under heap pressure, for the Off latency tests |
 //! | `POST /debug/heap-leave {"bytes":0\|16384..=262144}` | hold heap in 1 KiB pieces until at most that many bytes (plus one piece) are free, or release it all (`0`): a store and requests at low heap, for the Off latency tests (design D7, D14) |
 //! | `POST /debug/flash-hold {"mode":"ipc"\|"rtc"\|"unheld"}` | how core 1 is kept off the flash (`flash.rs` module doc, bench diagnostics): `ipc` the built-in hold (default), `rtc` the first design's RTC stall (reproduces the 2026-12-12 hang), `unheld` reads with core 1 running |
@@ -75,6 +78,10 @@ static MOVING_LOOKS: AtomicU32 = AtomicU32::new(0);
 // Config-side requests (read by `config_task.rs`).
 static CONFIG_DELAY_MS: AtomicU32 = AtomicU32::new(0);
 static CONFIG_OBSERVATIONS: AtomicU32 = AtomicU32::new(0);
+static OTA_RESET_AFTER: AtomicU32 = AtomicU32::new(0);
+static OTA_CALLS: AtomicU32 = AtomicU32::new(0);
+static OTA_HOLD_MS: AtomicU32 = AtomicU32::new(0);
+static OTA_FLIP: AtomicBool = AtomicBool::new(false);
 static CHURN_PERIOD_MS: AtomicU32 = AtomicU32::new(0);
 static CHURN_NEXT_MS: AtomicU32 = AtomicU32::new(0);
 static CHURN_ERASES: AtomicU32 = AtomicU32::new(0);
@@ -844,6 +851,33 @@ pub async fn after_otadata_erase() {
     }
 }
 
+/// The update's switch, right after its `otadata` erase: waits the `ota-hold` time, so a restart can be
+/// requested while the entry is blank (the log line is the L2 test's trigger).
+pub async fn after_switch_erase() {
+    let ms = OTA_HOLD_MS.load(Relaxed);
+    if ms != 0 {
+        info!("hooks: otadata erased by the switch, waiting {ms} ms before its write");
+        Timer::after(Duration::from_millis(u64::from(ms))).await;
+    }
+}
+
+/// The `config` task calls this after each flash call of an update: the `ota-reset` hook resets the
+/// chip once the set number of calls has run (the console gets a moment to drain first).
+pub async fn after_ota_call(label: &str, ok: bool) {
+    let n = OTA_CALLS.fetch_add(1, Relaxed).saturating_add(1);
+    let at = OTA_RESET_AFTER.load(Relaxed);
+    if at != 0 && n >= at {
+        warn!("hooks: OTA call {n} done ({label}, ok {ok}): resetting the chip as asked");
+        Timer::after(Duration::from_millis(100)).await;
+        esp_hal::system::software_reset();
+    }
+}
+
+/// `true` once after the `ota-flip` hook was armed: the caller flips a byte of the sector buffer.
+pub fn take_ota_flip() -> bool {
+    OTA_FLIP.swap(false, Relaxed)
+}
+
 /// When the `config` task must wake to churn the flash, if a period is set.
 pub fn churn_deadline() -> Option<Instant> {
     (CHURN_PERIOD_MS.load(Relaxed) != 0)
@@ -1028,6 +1062,9 @@ pub fn serve(
         | b"/debug/deadline"
         | b"/debug/flash-churn"
         | b"/debug/config-delay"
+        | b"/debug/ota-reset"
+        | b"/debug/ota-hold"
+        | b"/debug/ota-flip"
         | b"/debug/flash-hold"
         | b"/debug/cache-lines"
         | b"/debug/heap-leave"
@@ -1110,6 +1147,25 @@ pub fn serve(
             CONFIG_DELAY_MS.store(ms, Relaxed);
             info!("hooks: config snapshot delay {} ms", ms);
             json(200, buf, |o| write!(o, "{{\"config_delay_ms\":{ms}}}"))
+        }
+        b"/debug/ota-reset" => {
+            let calls = required(body, "calls", 0, 100_000)?;
+            OTA_CALLS.store(0, Relaxed);
+            OTA_RESET_AFTER.store(calls, Relaxed);
+            info!("hooks: reset after {calls} OTA calls");
+            json(200, buf, |o| write!(o, "{{\"ota_reset_after\":{calls}}}"))
+        }
+        b"/debug/ota-hold" => {
+            let ms = required(body, "ms", 0, CONFIG_DELAY_MAX_MS)?;
+            OTA_HOLD_MS.store(ms, Relaxed);
+            info!("hooks: switch hold {ms} ms");
+            json(200, buf, |o| write!(o, "{{\"ota_hold_ms\":{ms}}}"))
+        }
+        b"/debug/ota-flip" => {
+            let armed = required(body, "armed", 0, 1)? == 1;
+            OTA_FLIP.store(armed, Relaxed);
+            info!("hooks: OTA read-back flip armed {armed}");
+            json(200, buf, |o| write!(o, "{{\"ota_flip_armed\":{armed}}}"))
         }
         b"/debug/flash-hold" => {
             let mode = if contains(body, b"\"ipc\"") {

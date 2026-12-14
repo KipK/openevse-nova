@@ -774,10 +774,14 @@ impl Updater {
             // Held from the first `otadata` erase to the outcome (module doc).
             u.hold = Some(Rewrite::begin());
         }
+        #[cfg(feature = "test-hooks")]
+        let label = call_class(&action);
         let ok = match map.as_mut() {
             None => false,
             Some(map) => u.run(&mut map.outside(), action).await,
         };
+        #[cfg(feature = "test-hooks")]
+        crate::hooks::after_ota_call(label, ok).await;
         let progress = u.stepper.done(now_ms(), ok);
         self.report(progress);
     }
@@ -859,6 +863,29 @@ impl Updater {
                 });
             }
         }
+    }
+}
+
+/// Test images: the class of a flash call, for the `ota-reset` hook's log line.
+#[cfg(feature = "test-hooks")]
+fn call_class(action: &OtaAction) -> &'static str {
+    match action {
+        OtaAction::Slot(op) => match op.kind {
+            OpKind::Erase => "slot-erase",
+            OpKind::Write => "slot-write",
+            OpKind::ReadBack => "slot-readback",
+        },
+        OtaAction::Switch(op) => match op.kind {
+            OpKind::Erase => "otadata-erase",
+            OpKind::Write => "otadata-write",
+            OpKind::ReadBack => "otadata-readback",
+        },
+        OtaAction::Restore(op) => match op.kind {
+            OpKind::Erase => "restore-erase",
+            OpKind::Write => "restore-write",
+            OpKind::ReadBack => "restore-readback",
+        },
+        _ => "other",
     }
 }
 
@@ -980,6 +1007,17 @@ impl Update {
                     .then_some(0..0),
                     _ => self.block_range(op),
                 };
+                // Test images: the "Read-back mismatch" hook flips a byte of the buffer after its write.
+                #[cfg(feature = "test-hooks")]
+                if op.kind == OpKind::ReadBack && crate::hooks::take_ota_flip() {
+                    let flipped = span
+                        .as_ref()
+                        .and_then(|s| self.block.as_mut()?.sector.get_mut(s.start));
+                    if let Some(byte) = flipped {
+                        *byte ^= 0xFF;
+                        warn!("hooks: a byte of the sector buffer flipped before its read-back");
+                    }
+                }
                 let (Some(span), Some(block), true) = (span, self.block.as_mut(), inside) else {
                     warn!("ota: slot call {op:?} outside the plan or its sector, refused");
                     return false;
@@ -1012,7 +1050,12 @@ impl Update {
             }
             _ => return false,
         };
-        flash_call(flash, op, data, back).await
+        let ok = flash_call(flash, op, data, back).await;
+        #[cfg(feature = "test-hooks")]
+        if ok && matches!(action, OtaAction::Switch(_)) && op.kind == OpKind::Erase {
+            crate::hooks::after_switch_erase().await;
+        }
+        ok
     }
 }
 
