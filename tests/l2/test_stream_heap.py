@@ -1,0 +1,226 @@
+"""L2: heap with up to four long-lived slots (change `m1-web-ui`, task 3.6, design D19): the free heap and its low-water
+mark (`/debug/stats`) idle and with 1, 2, 3 and 4 open event streams, each figure 6 s after the last change; then
+with 4 streams and an installer upload (refused 503 `too_many_clients`, the slot count is the long-lived total), then
+with 3 streams and an upload running (one slot each). The access point admits 1 long-lived client (`MAX_AP_CLIENTS`),
+so there the same ladder is 0 and 1 stream, and an upload with the stream open (refused) and alone (running).
+
+Two units on esp-emu, L2 evidence only (emulated Wi-Fi and cores; the classic chip's heap is L3, task 10.5):
+- station only: the `l2` fixture, reached on the station address;
+- AP + 1 AP client: no stored SSID, so the access point is up and esp-emu's station joined it with the default
+  password; reached on the access point's address.
+
+Every refusal must be a 503 with a JSON error body, never a reset, a timeout or a panic: the unit still answers
+`/debug/stats` afterwards and its log holds no panic. The figures go to `artifacts/stream-heap/heap-<layout>.json`
+and are copied into design D19 by hand.
+
+The upload is the unit's own `test` image, cut after 100,000 B with its full `Content-Length`: the update is
+accepted, writes the inactive slot, and ends 400 `invalid_body` after the 10 s stall; `otadata` is never switched.
+Switched on by NOVA_L2_HTTP=1, esp32s3 only.
+"""
+import base64
+import json
+import os
+import re
+import socket
+import time
+from pathlib import Path
+
+import pytest
+
+from nvs_support import TEST_PIN, copy_with_nvs, nova_nvs_image
+from test_ota import _image_len
+from test_http import AP_ADDRESS, DEFAULT_AP_PSK, STATION, Emu, _info_ok, chip, http_request_retry, image, wait_until  # noqa: F401
+from ws_client import Closed, HandshakeRefused, WsClient
+
+pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set")
+
+ROUTE = "/api/v1/installer/firmware"
+JSON = {"Content-Type": "application/json"}
+SETTLE_S = 6
+UPLOAD_BYTES = 100_000
+OTA_0 = 0x10000  # the first app slot of partitions/min_spiffs.csv in a merged image
+PANIC = re.compile(r"panicked at|PANIC|Guru Meditation|abort\(\)")
+
+
+@pytest.fixture(scope="module")
+def workdir() -> Path:
+    base = Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts")) / "stream-heap"
+    base.mkdir(parents=True, exist_ok=True)
+    for old in base.iterdir():
+        if old.is_file():
+            old.unlink()
+    return base
+
+
+def _stats(port: int, host: str) -> dict:
+    status, _, doc = http_request_retry(port, "GET", "/debug/stats", host=host)
+    assert status == 200, (status, doc)
+    return doc
+
+
+def _heap(port: int, host: str) -> dict:
+    """Free heap and low-water, read `SETTLE_S` after the last change (connections that just closed hold their request
+    buffer for a while, test_events.py `test_scenario_fifth_client`)."""
+    time.sleep(SETTLE_S)
+    doc = _stats(port, host)
+    return {"free": doc["heap"]["free"], "min_free": doc["heap"]["min_free"], "streams": doc["ws"]["clients"]}
+
+
+def _connect(port: int, host: str) -> WsClient:
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            client = WsClient.connect(port, host=host)
+            assert client.recv_json(timeout=10)["type"] == "state"
+            return client
+        except (ConnectionError, Closed):
+            assert time.monotonic() < deadline, "no WebSocket connection"
+            time.sleep(0.5)
+
+
+def _refused_upgrade(port: int, host: str) -> HandshakeRefused:
+    """The refusal of an upgrade past the limit, retried while hostfwd's connection finds no free connection task (the
+    access point has 2 of them: one is the open stream, the other may still hold the request before)."""
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            WsClient.connect(port, host=host)
+            pytest.fail("an upgrade past the limit was accepted")
+        except HandshakeRefused as refused:
+            return refused
+        except (ConnectionError, Closed):
+            assert time.monotonic() < deadline, "no answer to an upgrade past the limit"
+            time.sleep(0.5)
+
+
+def _login(port: int, host: str) -> str:
+    status, _, doc = http_request_retry(port, "POST", "/api/v1/auth/login", host=host, headers=JSON,
+                                        body=json.dumps({"pin": TEST_PIN}).encode(), timeout=60)
+    assert status == 200, (status, doc)
+    return doc["token"]
+
+
+def _upload(port: int, host: str, token: str, body: bytes) -> socket.socket:
+    """An upload that declares the whole image; the body follows with `send_body`, after the unit had its say on the
+    headers (a refusal closes the connection with the body unread, and the reset would discard its answer)."""
+    sock = socket.create_connection(("127.0.0.1", port), timeout=60)
+    pin = base64.b64encode(TEST_PIN.encode()).decode()
+    head = (f"POST {ROUTE} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nNova-Installer-Pin: {pin}\r\n"
+            f"Content-Type: application/octet-stream\r\nContent-Length: {len(body)}\r\n\r\n")
+    sock.sendall(head.encode())
+    return sock
+
+
+def _send_body(sock: socket.socket, body: bytes) -> None:
+    sock.sendall(body[:UPLOAD_BYTES])
+
+
+def _app_image(merged: Path) -> bytes:
+    """The unit's own app image out of the merged one: a valid image to start an update with."""
+    raw = merged.read_bytes()[OTA_0:]
+    return raw[:_image_len(raw)]
+
+
+def _answer(sock: socket.socket, timeout_s: float) -> bytes | None:
+    """What the unit answered, or None when it is still waiting for more of the body."""
+    sock.settimeout(timeout_s)
+    try:
+        return sock.recv(4096) or b""
+    except socket.timeout:
+        return None
+
+
+def _refused_503(raw: bytes) -> dict:
+    assert raw.startswith(b"HTTP/1.1 503"), raw[:200]
+    return json.loads(raw.split(b"\r\n\r\n", 1)[1])["error"]
+
+
+def _record(workdir: Path, layout: str, unit: Emu, rows: dict) -> None:
+    (workdir / f"heap-{layout}.json").write_text(json.dumps(rows, indent=2))
+    print(f"heap table ({layout}):", json.dumps(rows))
+    assert not PANIC.search(unit.log.read_text(errors="replace")), "the unit panicked"
+
+
+def _ladder(unit: Emu, host: str, token: str, own_image: bytes, max_streams: int, rows: dict) -> None:
+    port = unit.port
+    time.sleep(SETTLE_S)
+    rows["idle"] = _heap(port, host)
+    streams: list[WsClient] = []
+    try:
+        for n in range(1, max_streams + 1):
+            streams.append(_connect(port, host))
+            rows[f"{n}_stream" + ("s" if n > 1 else "")] = _heap(port, host)
+        # One more stream than the unit admits is refused 503, and the others keep answering.
+        refused = _refused_upgrade(port, host)
+        assert (refused.status, refused.body["error"]["code"]) == (503, "too_many_clients")
+        for stream in streams:
+            stream.ping()
+        # All slots taken: an upload is refused 503 `too_many_clients` (one long-lived client each). A moment for the
+        # connection of the refused upgrade and the pings to be given back (a request that finds every connection
+        # task busy is reset by smoltcp, design D19 residual F5).
+        time.sleep(3)
+        sock = _upload(port, host, token, own_image)
+        raw = _answer(sock, 20)
+        sock.close()
+        assert raw, "no answer to an upload with every long-lived slot taken"
+        error = _refused_503(raw)
+        assert error["code"] == "too_many_clients", error
+        rows[f"{max_streams}_streams_and_an_upload_refused"] = {**_heap(port, host), "answer": "503 too_many_clients"}
+        # One slot freed: the upload runs (it takes the slot the stream gave up).
+        streams.pop().close()
+        time.sleep(1)
+        sock = _upload(port, host, token, own_image)
+        first = _answer(sock, 3)
+        assert first is None, f"the upload was answered before its body: {first[:120] if first else first!r}"
+        _send_body(sock, own_image)
+        first = _answer(sock, 3)
+        assert first is None, f"the upload was answered while it was running: {first[:120] if first else first!r}"
+        running = _heap(port, host)
+        running["streams"] = max_streams - 1
+        rows[f"{max_streams - 1}_streams_and_an_upload_running"] = running
+        for stream in streams:
+            stream.ping()
+        answer = _answer(sock, 30)  # the 10 s stall ends it: 400 `invalid_body`
+        sock.close()
+        assert answer and answer.startswith(b"HTTP/1.1 400"), answer[:200] if answer else answer
+        rows["upload_ended"] = "400 invalid_body"
+    finally:
+        for stream in streams:
+            stream.close()
+    wait_until(lambda: _stats(port, host)["ws"]["clients"] == 0, timeout_s=15, what="every slot freed")
+
+
+def test_scenario_four_long_lived_slots_on_the_station(image, chip, workdir):
+    own_image = _app_image(image)
+    nvs = nova_nvs_image(workdir, "station", ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", ""])
+    flash = copy_with_nvs(image, workdir, "station", nvs)
+    emu = Emu(chip, flash, workdir / "station.log", timeout_s=900)
+    try:
+        wait_until(lambda: _info_ok(emu.port, STATION), timeout_s=90, what="HTTP on the station address")
+        wait_until(lambda: http_request_retry(emu.port, "GET", "/api/v1/state", host=STATION)[0] == 200,
+                   timeout_s=30, what="the first state snapshot")
+        rows: dict = {}
+        _ladder(emu, STATION, _login(emu.port, STATION), own_image, 4, rows)
+        rows["after"] = _heap(emu.port, STATION)
+        _record(workdir, "station", emu, rows)
+    finally:
+        time.sleep(2)
+        emu.stop()
+
+
+def test_scenario_one_long_lived_slot_on_the_access_point(image, chip, workdir):
+    own_image = _app_image(image)
+    nvs = nova_nvs_image(workdir, "ap", [])
+    flash = copy_with_nvs(image, workdir, "ap", nvs)
+    emu = Emu(chip, flash, workdir / "ap.log", ap_password=DEFAULT_AP_PSK, timeout_s=900)
+    try:
+        wait_until(lambda: _info_ok(emu.port, AP_ADDRESS), timeout_s=120, what="HTTP over the access point")
+        wait_until(lambda: http_request_retry(emu.port, "GET", "/api/v1/state", host=AP_ADDRESS)[0] == 200,
+                   timeout_s=30, what="the first state snapshot")
+        rows: dict = {}
+        _ladder(emu, AP_ADDRESS, _login(emu.port, AP_ADDRESS), own_image, 1, rows)
+        rows["after"] = _heap(emu.port, AP_ADDRESS)
+        _record(workdir, "access-point", emu, rows)
+    finally:
+        time.sleep(2)
+        emu.stop()

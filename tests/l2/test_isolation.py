@@ -6,7 +6,7 @@ Chain: `test_reset.chain_unit` (simulator behind nova-rapi-relay `--augment`, es
 Normal unit with a vehicle asking for charge), once per core layout: the `test` image (dual) and the same image built
 `force-single-core` (single, design D16). Once the charge runs, `/debug/stats-reset`, then for 300 s of the guest's
 own clock: 20 HTTP requests per second (12 `GET /api/v1/state`, 3 `GET /api/v1/info` and 5 command posts in every
-20, each on a connection of its own, started on a 20 Hz clock whatever the answers' pace) and 3 WebSocket sessions
+20, each on a connection of its own, started on a 20 Hz clock whatever the answers' pace) and 4 WebSocket sessions
 on `/api/v1/events`, read to the end.
 
 Oracles, none of them timed by the host clock except where said:
@@ -17,7 +17,7 @@ Oracles, none of them timed by the host clock except where said:
   relay's `state` reports, its `hb_expired` unchanged and no `EVENT heartbeat expired`), no gap between two of Nova's
   frames of 2000 ms or more, and no `$FS`, `$FE` or `$AB` (the charge was never paused, resumed or reset);
 - the API: every state document the flood received said `charging`, most requests were answered, each of the
-  three WebSocket sessions received states (a session Nova ends under overload is reopened and counted, the figures
+  four WebSocket sessions received states (a session Nova ends under overload is reopened and counted, the figures
   say how many ended; one that cannot be reopened fails), and the guest's uptime rose strictly across every
   `/debug/stats` read (a restart would zero the worst-case figures unnoticed).
 The command path is exercised too (a quarter of the requests are `POST /api/v1/commands/clear-temporary-limit`, which
@@ -67,7 +67,7 @@ RATE_HZ = 20
 MAX_IN_FLIGHT = 40
 STATS_UNANSWERED_MAX_S = 30  # `/debug/stats` retried once a second: the server sheds it like any other request
 WS_RECONNECT_TRIES = 10
-WS_CLIENTS = 3
+WS_CLIENTS = 4  # api::ws::MAX_CLIENTS (m1-web-ui D19, task 3.6; 3 before)
 SAMPLE_EVERY_S = 15
 REPLY_TIMEOUT_MS = 2000  # rapi::link reply timeout
 SLOTS_RUN_BOUND_US = 1000  # m1-api-v1 command-path obligation
@@ -246,7 +246,7 @@ def _gaps_ms(stamps: list[int]) -> list[int]:
 
 def test_scenario_http_flood_during_a_charge(charging):
     """Spec "HTTP flood during a charge" (dual) and "Single-core layout on a chip with the errata" (single, the same
-    bounds): 20 requests per second and 3 WebSocket sessions for 5 minutes of guest time during a charge."""
+    bounds): 20 requests per second and 4 WebSocket sessions for 5 minutes of guest time during a charge."""
     if FLOOD_S < SPEC_FLOOD_S and not TRIAL:
         pytest.fail(f"NOVA_L2_FLOOD_S={FLOOD_S} is shorter than the scenario's {SPEC_FLOOD_S} s: "
                     "set NOVA_L2_TRIAL=1 for a trial of the code path")
