@@ -174,12 +174,13 @@ impl Parser {
         }
     }
 
-    /// Bytes consumed so far.
+    /// Bytes consumed so far. For tests: the firmware counts the body itself.
     pub fn bytes_seen(&self) -> u64 {
         self.pos
     }
 
-    /// The refusal, once one was found. It is sticky: later bytes are ignored.
+    /// The refusal, once one was found. It is sticky: later bytes are ignored. For tests: the
+    /// firmware takes the refusal from [`Parser::feed`] and [`Parser::finish`].
     pub fn refusal(&self) -> Option<Refusal> {
         self.refused
     }
@@ -343,11 +344,12 @@ impl Parser {
         // The part of the first segment that is the descriptor, copied as it goes by.
         let desc_end = DESC_START + DESC_KEPT as u64;
         if self.first_segment && self.pos < desc_end {
-            for (i, &byte) in data.iter().enumerate() {
-                let at = self.pos + i as u64;
-                if (DESC_START..desc_end).contains(&at) {
-                    self.desc[(at - DESC_START) as usize] = byte;
-                }
+            // `data` covers file offsets `pos..pos + len`; its overlap with the kept bytes.
+            let from = DESC_START.max(self.pos);
+            let to = desc_end.min(self.pos + data.len() as u64);
+            if from < to {
+                self.desc[(from - DESC_START) as usize..(to - DESC_START) as usize]
+                    .copy_from_slice(&data[(from - self.pos) as usize..(to - self.pos) as usize]);
             }
         }
         self.pos += data.len() as u64;

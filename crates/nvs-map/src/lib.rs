@@ -50,9 +50,9 @@ pub use ota_plan::{
     RESTART_AFTER_SWITCH_MS,
 };
 pub use otadata::{
-    active_entry, boot_state, confirmed, parse_entry, seq_crc, switch_entry, EntryRewrite,
-    ImageState, OtaBoot, OtaEntry, OtaLayout, OtaLayoutError, OtaScan, OwnEntry, Standing,
-    StateWrite, SwitchEntry, MAX_OTA_SLOTS, OTADATA_SIZE, OTA_ENTRY_LEN, STATE_OFFSET,
+    active_entry, confirmed, parse_entry, seq_crc, switch_entry, EntryRewrite, ImageState,
+    OtaEntry, OtaLayout, OtaLayoutError, OtaScan, OwnEntry, Standing, StateWrite, SwitchEntry,
+    MAX_OTA_SLOTS, OTADATA_SIZE, OTA_ENTRY_LEN, STATE_OFFSET,
 };
 #[cfg(feature = "test-util")]
 pub use partition::find_scratch_sector;

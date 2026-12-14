@@ -207,6 +207,38 @@ fn scenario_undefined_entry_without_a_fallback_is_left_alone() {
     );
 }
 
+/// Spec scenario "Unconfirmed entry states": the entry that selects the running slot is
+/// undefined with a previous image, new, pending verification, or invalidated by this image. The
+/// admission refuses on `confirmed: false` (`api`, `scenario_upload_right_after_an_ota_boot`).
+#[test]
+fn scenario_unconfirmed_entry_states() {
+    let l = two_slots();
+    for state in [UNDEFINED, NEW, PENDING, INVALID] {
+        let raw: Raw = [raw_of(1, VALID), raw_of(2, state)];
+        assert!(
+            !l.standing(&raw, 1).confirmed() && !l.image_confirmed(&raw, Some(1)),
+            "state {state:#x} with a previous image is unconfirmed"
+        );
+    }
+    let raw: Raw = [raw_of(1, VALID), raw_of(2, VALID)];
+    assert!(l.image_confirmed(&raw, Some(1)));
+}
+
+/// Safety review 4.6 item S3: a unit that cannot roll back never runs the mark's write, so it
+/// counts as confirmed for the record formats. Here the image running from no OTA slot (a factory
+/// app, `running` None) under any entries; a table with no OTA layout is the glue's case.
+#[test]
+fn an_image_in_no_ota_slot_counts_as_confirmed() {
+    let l = layout(2, true);
+    for raw in [
+        [BLANK, BLANK],
+        [raw_of(1, VALID), raw_of(2, UNDEFINED)],
+        [raw_of(1, INVALID), raw_of(2, NEW)],
+    ] {
+        assert!(l.image_confirmed(&raw, None));
+    }
+}
+
 #[test]
 fn scenario_previous_image_reports_the_failed_update() {
     let l = two_slots();

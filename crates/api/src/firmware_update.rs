@@ -30,9 +30,8 @@
 //!   while a factory reset holds its latch, and moves to `Switched` in the same step. Report the
 //!   stepper's outcome on the returned [`Switching`]: `Switched` or `Unrestored` →
 //!   [`Switching::switched`], which returns the only [`Restart`] a switch can mint; `Restored` →
-//!   [`Switching::restored`], which releases the latch. The firmware's `reset_path::Held` must
-//!   gain `Held::restart(Restart)` (architecture re-pass A5), so that no other path can produce a
-//!   restart token.
+//!   [`Switching::restored`], which releases the latch. The firmware's `reset_path::Held::restart`
+//!   takes that [`Restart`] (architecture re-pass A5), so no other path produces a restart token.
 
 use core::cell::Cell;
 
@@ -47,7 +46,6 @@ use crate::lockout::PinMatched;
 use crate::queue::Slots;
 use crate::render::{self, BufferFull, Reply};
 use crate::reset::Restart;
-use crate::state::FirmwareProgress;
 use crate::ws::{Client, Hub, Interface};
 
 /// The one route of this module.
@@ -242,14 +240,6 @@ impl<'a> Upload<'a> {
         self.foreign_confirmed
     }
 
-    /// Progress for the state document.
-    pub fn progress(&self, received_bytes: u32) -> FirmwareProgress {
-        FirmwareProgress {
-            received_bytes,
-            total_bytes: self.total_bytes,
-        }
-    }
-
     /// The `otadata` entry is about to be erased, written, then read back. Refused with 409
     /// `ota_unavailable` if the storage has become read-only (checked again at the switch,
     /// design D4), and 503 `busy` if a factory reset holds its latch (nothing switched; its own
@@ -333,11 +323,11 @@ pub fn admit<'a>(
     }
     check_octet_stream(req.content_type)?;
     guard::check_authorization_len(req.authorization)?;
-    let (check, held) =
+    let (check, admitted) =
         auth.begin_firmware_update(req.authorization, req.installer_pin, now_ms, || {
             admission(unit, &ota, length, foreign_confirmed)
         })?;
-    Ok((check, Held(held)))
+    Ok((check, Held(admitted)))
 }
 
 /// Step 7: the cheap checks, in the order of design D2. The latch and the hub slot taken here

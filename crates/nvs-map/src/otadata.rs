@@ -143,12 +143,14 @@ pub fn confirmed(raw: &[u8; OTA_ENTRY_LEN]) -> Option<[u8; OTA_ENTRY_LEN]> {
     Some(out)
 }
 
-/// Why the table has no usable OTA layout. Nothing is then confirmed.
+/// Why the table has no usable OTA layout. Either way the unit takes no upload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OtaLayoutError {
-    /// No `otadata` partition, or fewer than two `ota_N` app partitions: not an OTA unit.
+    /// No `otadata` partition, or fewer than two `ota_N` app partitions: not an OTA unit. Nothing
+    /// can roll its image back, so the image counts as confirmed (design D7 "Gates").
     NotOta,
-    /// The `otadata` entry is not two sector-aligned sectors clear of the table.
+    /// The `otadata` entry is not two sector-aligned sectors clear of the table. Not confirmed:
+    /// what the bootloader makes of it is unknown.
     Unusable { offset: u32, size: u32 },
 }
 
@@ -272,31 +274,7 @@ impl OtaLayout {
             .iter()
             .position(|slot| slot.is_some_and(|(at, _)| at == offset))
     }
-}
 
-/// What the two `otadata` sectors say as a whole. A blank `otadata` is a unit flashed without an
-/// entry yet (the bootloader then runs `ota_0`): an OTA layout all the same, unlike
-/// [`OtaLayoutError::NotOta`], which is a table without one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OtaBoot {
-    /// Both entries are erased (all 0xFF).
-    Blank,
-    /// The entry the bootloader boots by, and its sector.
-    Active(usize, OtaEntry),
-    /// Written, but no entry is valid (torn or corrupt): never treated as blank.
-    Unusable,
-}
-
-/// Reads the two raw entries, as found at the start of each `otadata` sector.
-pub fn boot_state(raw: &[[u8; OTA_ENTRY_LEN]; 2]) -> OtaBoot {
-    match active_entry(raw.each_ref().map(parse_entry)) {
-        Some((sector, entry)) => OtaBoot::Active(sector, entry),
-        None if raw.iter().all(|e| e.iter().all(|&b| b == 0xFF)) => OtaBoot::Blank,
-        None => OtaBoot::Unusable,
-    }
-}
-
-impl OtaLayout {
     /// The slot index a sequence selects: `(seq - 1) mod n`; `None` when the table has no such slot.
     fn selected_slot(&self, seq: u32) -> Option<usize> {
         let index = (seq.wrapping_sub(1) % self.count as u32) as usize;
@@ -316,6 +294,16 @@ impl OtaLayout {
             Some((_, entry)) => self.selected_slot(entry.seq),
             None => self.default_slot(),
         }
+    }
+
+    /// Whether the running image counts as confirmed (design D7 "Gates": the record-format gate
+    /// and the upload admission). `running` is its `ota_N` index, `None` when it runs from no OTA
+    /// slot (a factory app): no rollback can bring an older image back to read its records, so it
+    /// counts as confirmed, as a table with no OTA layout does ([`OtaLayoutError::NotOta`], decided
+    /// by the caller). Such a unit has no target slot, so it still takes no upload. Otherwise
+    /// [`Standing::confirmed`] of the entry that selects the running slot.
+    pub fn image_confirmed(&self, raw: &[[u8; OTA_ENTRY_LEN]; 2], running: Option<usize>) -> bool {
+        running.is_none_or(|r| self.standing(raw, r).confirmed())
     }
 
     /// What the running image finds in `otadata` (the self-mark scheme of design D7).

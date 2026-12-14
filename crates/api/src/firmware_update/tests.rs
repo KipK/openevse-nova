@@ -14,7 +14,7 @@ use crate::guard::HostPolicy;
 use crate::installer_auth::tests::{b64, Rig};
 use crate::installer_auth::PinCheckStep;
 use crate::pin::STEP_ITERATIONS;
-use crate::state::{state_doc, Snapshot, StateContext};
+use crate::state::{state_doc, FirmwareProgress, Snapshot, StateContext};
 
 const POLICY: HostPolicy = HostPolicy {
     hostname: "nova-a1b2c3",
@@ -425,6 +425,27 @@ fn scenario_heap_too_low_for_an_update() {
     assert!(s.admit(&c.request(935_312), &unit).is_ok());
 }
 
+/// Spec scenario "Image larger than free RAM": the admission of an image several times the free
+/// heap (the upstream 16 MB build into a 16 MB slot, about 105 KB free) asks only for the work
+/// block and the reserve; the body streams through that block (firmware `http/upload.rs`, L2 heap
+/// figures in task 4.1).
+#[test]
+fn scenario_image_larger_than_free_ram() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let mut unit = st.unit();
+    unit.ota = Some(ota(SLOT_16MB, 16 * 1024 * 1024));
+    // The firmware's figures: `ota::UPDATE_HEAP_BYTES` and `ota::HEAP_RESERVE_BYTES` (task 4.1).
+    unit.heap = Heap {
+        free_bytes: 105_000,
+        work_block_bytes: 5_544,
+        reserve_bytes: 55_329,
+    };
+    let upload = s.upload(&c.request(1_848_192), &unit).unwrap();
+    assert_eq!(upload.total_bytes(), 1_848_192);
+    assert!(u64::from(upload.total_bytes()) > u64::from(unit.heap.free_bytes));
+}
+
 #[test]
 fn the_heap_rule_does_not_overflow() {
     let h = Heap {
@@ -770,7 +791,11 @@ fn scenario_second_client_watches_an_update() {
     let (mut s, c) = Session::new();
     let st = Statics::new();
     let upload = s.upload(&c.request(935_312), &st.unit()).unwrap();
-    let progress = upload.progress(400_000);
+    // What the firmware's progress statics give the renderer (`ota::progress`).
+    let progress = FirmwareProgress {
+        received_bytes: 400_000,
+        total_bytes: upload.total_bytes(),
+    };
     let json = state_json(&idle_snapshot(0), &context(Some(progress)));
     assert!(
         json.contains(r#""firmware_update":{"received_bytes":400000,"total_bytes":935312}"#),

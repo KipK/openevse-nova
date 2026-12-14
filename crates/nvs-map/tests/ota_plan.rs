@@ -1,8 +1,8 @@
-//! `OtaLayout` slot sizes, `boot_state` and `ota_plan` (change `m1-ota`, task 2.2, design D6, D7).
+//! `OtaLayout` slot sizes and `ota_plan` (change `m1-ota`, task 2.2, design D6, D7).
 
 use nvs_map::{
-    active_entry, boot_state, parse_entry, seq_crc, switch_entry, switch_ops, Op, OpKind, OtaBoot,
-    OtaLayout, OtaLayoutError, OtaPlan, OtaScan, PlanError, OTA_CHUNK, OTA_ENTRY_LEN,
+    active_entry, parse_entry, seq_crc, switch_entry, switch_ops, Op, OpKind, OtaLayout,
+    OtaLayoutError, OtaPlan, OtaScan, PlanError, OTA_CHUNK, OTA_ENTRY_LEN,
 };
 use proptest::prelude::*;
 
@@ -55,16 +55,21 @@ fn a_table_without_otadata_is_not_an_ota_unit() {
 }
 
 #[test]
-fn blank_otadata_is_told_from_a_corrupt_one() {
+fn a_switch_over_blank_otadata_selects_ota_0_with_sequence_1() {
     let blank = [0xFF; OTA_ENTRY_LEN];
-    assert_eq!(boot_state(&[blank, blank]), OtaBoot::Blank);
     let mut torn = blank;
     torn[0] = 3;
-    assert_eq!(boot_state(&[torn, blank]), OtaBoot::Unusable);
-    let w = switch_entry(&[[0xFF; OTA_ENTRY_LEN]; 2], 2, 0).unwrap();
+    assert_eq!(
+        active_entry([parse_entry(&blank), parse_entry(&torn)]),
+        None,
+        "neither a blank nor a torn entry is live"
+    );
+    let w = switch_entry(&[blank; 2], 2, 0).unwrap();
     let mut raws = [blank, blank];
     raws[w.sector] = w.bytes;
-    assert!(matches!(boot_state(&raws), OtaBoot::Active(0, e) if e.seq == 1));
+    assert!(
+        matches!(active_entry(raws.each_ref().map(parse_entry)), Some((s, e)) if s == w.sector && e.seq == 1)
+    );
 }
 
 fn flash_sim(image: &[u8], plan: &OtaPlan, flash: &mut [u8], upto: u32) {
@@ -108,7 +113,7 @@ fn scenario_flash_outside_the_image_range() {
     flash[running as usize..(running + slots[0].1) as usize].fill(0xA5);
     let before = flash.clone();
     let image: Vec<u8> = (0..n).map(|i| (i * 31 % 251) as u8).collect();
-    flash_sim(&image, &plan, &mut flash, plan.len());
+    flash_sim(&image, &plan, &mut flash, plan.op_count());
 
     // The switch: one more erase, in the sector not holding the active entry.
     let entry = switch_entry(&[[0xFF; OTA_ENTRY_LEN]; 2], 2, 1).unwrap();
@@ -153,7 +158,7 @@ fn scenario_power_cut_during_the_slot_write() {
         |f: &[u8]| [0, 1].map(|s| <[u8; 32]>::try_from(&f[entry_at(&layout, s)..][..32]).unwrap());
     let before = active_entry(raws(&base).each_ref().map(parse_entry));
     assert_eq!(before.map(|(s, e)| (s, e.seq)), Some((0, 1)));
-    for cut in 0..=plan.len() {
+    for cut in 0..=plan.op_count() {
         let mut flash = base.clone();
         flash_sim(&image, &plan, &mut flash, cut);
         assert_eq!(&flash[0xe000..0x10000], &base[0xe000..0x10000], "cut {cut}");
@@ -192,7 +197,7 @@ fn ops_of_a_short_last_sector() {
     // One full sector plus 1,030 bytes: the last sector has two chunks (1,024 + 8 rounded).
     let plan = OtaPlan::new(&layout, 1, slots[0].0, SECTOR + 1030).unwrap();
     let ops: Vec<Op> = plan.ops().collect();
-    assert_eq!(ops.len() as u32, plan.len());
+    assert_eq!(ops.len() as u32, plan.op_count());
     assert_eq!(ops.len(), 9 + 1 + 4);
     assert_eq!(ops[9].kind, OpKind::Erase);
     assert_eq!(
@@ -212,7 +217,7 @@ fn ops_of_a_short_last_sector() {
         }
     );
     assert_eq!(ops[12].kind, OpKind::ReadBack);
-    assert_eq!(plan.op(plan.len()), None);
+    assert_eq!(plan.op(plan.op_count()), None);
 }
 
 proptest! {
@@ -267,7 +272,7 @@ proptest! {
             }
             if op.kind == OpKind::Erase { erased.push(op.offset); }
         }
-        prop_assert_eq!(count, plan.len() + 3);
+        prop_assert_eq!(count, plan.op_count() + 3);
         // One erase per covered sector, the otadata one aside, none twice.
         let mut want: Vec<u32> = (range.start..range.end).step_by(SECTOR as usize).collect();
         want.push(inactive.start);

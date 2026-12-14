@@ -80,8 +80,8 @@ use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
 use esp_storage::FlashStorage;
 use log::{info, warn};
 use nvs_map::{
-    ImageState, OTA_ENTRY_LEN, OtaBoot, OtaLayoutError, OtaScan, OutsideFlash, OutsideFlashError,
-    PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET, active_entry, boot_state, confirmed, parse_entry,
+    ImageState, OTA_ENTRY_LEN, OtaLayoutError, OtaScan, OutsideFlash, OutsideFlashError,
+    PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET, active_entry, confirmed, parse_entry,
 };
 
 use crate::config_task::{CONFIG_WAKE, with_config};
@@ -320,7 +320,7 @@ async fn scan(mut flash: Flash<'_>) -> Result<Published, Outcome> {
         "ota: {} OTA slots, running ota_{}, target at {target:#x}, otadata {}, image {}, flash {capacity} B",
         layout.slot_count(),
         running.map_or(-1, |r| r as i32),
-        if boot_state(&entries) == OtaBoot::Blank {
+        if entries.iter().flatten().all(|&b| b == 0xFF) {
             "blank"
         } else {
             "written"

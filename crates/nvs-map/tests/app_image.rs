@@ -370,6 +370,30 @@ proptest! {
         prop_assert!(parse_split(&image[..n], n, &[]).is_err());
     }
 
+    /// The upload sends its first sector (at byte 4096, or at the end once `finish` passed) only
+    /// after the foreign-image check, which needs the descriptor: it relies on this. Whatever the
+    /// first 112 bytes and their split, once they are fed the image is refused or its descriptor
+    /// is known.
+    #[test]
+    fn the_descriptor_is_known_by_byte_112_unless_refused(
+        spec in arb_spec(),
+        flips in prop::collection::vec((0usize..112, 1..=255u8), 0..3),
+        cuts in prop::collection::vec(1usize..40, 0..8),
+    ) {
+        let mut image = spec.build();
+        for (at, x) in flips {
+            image[at] ^= x;
+        }
+        let mut p = ImageParser::new(ESP32_REV_3_0, image.len() as u32);
+        let mut at = 0;
+        for cut in cuts.into_iter().chain([112]) {
+            let to = (at + cut).min(112);
+            let _ = p.feed(&image[at..to]);
+            at = to;
+        }
+        prop_assert!(p.refusal().is_some() || p.descriptor().is_some());
+    }
+
     #[test]
     fn early_refusals_come_before_byte_4096(
         defect in 0..4usize,

@@ -86,18 +86,14 @@ impl OtaPlan {
         left.min(SECTOR).div_ceil(CHUNK)
     }
 
-    /// Number of ops in all.
-    pub fn len(&self) -> u32 {
+    /// Number of ops in all (never zero: a plan holds at least one byte of image).
+    pub fn op_count(&self) -> u32 {
         (self.sectors() - 1) * OPS_PER_SECTOR + 1 + 2 * self.chunks_in(self.sectors() - 1)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        false
     }
 
     /// The `index`-th op, `None` past the end.
     pub fn op(&self, index: u32) -> Option<Op> {
-        if index >= self.len() {
+        if index >= self.op_count() {
             return None;
         }
         let sector = index / OPS_PER_SECTOR;
@@ -122,8 +118,9 @@ impl OtaPlan {
         Some(Op { kind, offset, len })
     }
 
+    /// Every op in order. For tests: the stepper takes them one at a time ([`OtaPlan::op`]).
     pub fn ops(&self) -> impl Iterator<Item = Op> + '_ {
-        (0..self.len()).filter_map(|i| self.op(i))
+        (0..self.op_count()).filter_map(|i| self.op(i))
     }
 }
 
@@ -296,7 +293,9 @@ impl Stepper {
         if sector >= self.plan.sectors() || offset != self.plan.target + first || len != expected {
             return Err(StepError::Mismatch);
         }
-        let ready = next.saturating_add(OPS_PER_SECTOR).min(self.plan.len());
+        let ready = next
+            .saturating_add(OPS_PER_SECTOR)
+            .min(self.plan.op_count());
         self.phase = Phase::Slot { next, ready };
         Ok(())
     }
@@ -370,7 +369,7 @@ impl Stepper {
         Ok(match self.phase {
             Phase::Slot { next, ready } => {
                 let next = next + 1;
-                self.phase = if next >= self.plan.len() {
+                self.phase = if next >= self.plan.op_count() {
                     Phase::Written
                 } else {
                     Phase::Slot { next, ready }
