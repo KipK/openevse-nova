@@ -15,6 +15,7 @@
 #![no_std]
 
 mod command;
+mod console;
 mod decode;
 mod frame;
 mod gate;
@@ -24,6 +25,7 @@ mod reader;
 pub mod typed;
 
 pub use command::{Command, Feature};
+pub use console::{ConsoleCommand, ConsoleHint, ConsoleRead, ConsoleRefusal};
 pub use decode::{
     correlate, decode, BootEvent, Correlation, DecodeError, Event, Inbound, Reply, ReplyKind,
     StateEvent,
