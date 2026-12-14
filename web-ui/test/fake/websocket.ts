@@ -56,8 +56,8 @@ export class FakeWebSocket extends EventTarget {
   // --- what the page calls
 
   send(data: string): void {
-    if (this.readyState !== FakeWebSocket.OPEN) throw new DOMException('The WebSocket is not open.', 'InvalidStateError');
-    this.sent.push(data);
+    if (this.readyState === FakeWebSocket.CONNECTING) throw new DOMException('The WebSocket is not open.', 'InvalidStateError');
+    if (this.readyState === FakeWebSocket.OPEN) this.sent.push(data); // CLOSING and CLOSED: discarded, as a browser does
   }
 
   close(code?: number, reason?: string): void {
@@ -65,8 +65,8 @@ export class FakeWebSocket extends EventTarget {
     this.closedByClient = { code, reason };
     const wasOpen = this.readyState === FakeWebSocket.OPEN;
     this.readyState = FakeWebSocket.CLOSING;
-    // A browser closing during CONNECTING fails the connection (1006); an open one completes the handshake.
-    queueMicrotask(() => this.finish(wasOpen ? (code ?? 1005) : 1006, wasOpen ? (reason ?? '') : '', wasOpen));
+    // A browser closing during CONNECTING fails the connection: `error`, then `close` 1006. An open one completes the handshake.
+    queueMicrotask(() => (wasOpen ? this.finish(code ?? 1005, reason ?? '', true) : this.fail()));
   }
 
   /** The frames the client sent that parse as JSON: subscriptions such as `{"console":{}}` and `{"console":null}`. */
@@ -86,14 +86,12 @@ export class FakeWebSocket extends EventTarget {
   /** The upgrade was refused, or the host is unreachable: a 503, a reset and a dead host all look like this. */
   refuse(): void {
     if (this.readyState !== FakeWebSocket.CONNECTING) throw new Error('fake WebSocket: not connecting');
-    this.fire(new Event('error'));
-    this.finish(1006, '', false);
+    this.fail();
   }
 
   /** An open connection is lost without a close frame (Wi-Fi gone, Nova rebooted). */
   drop(): void {
-    this.fire(new Event('error'));
-    this.finish(1006, '', false);
+    this.fail();
   }
 
   /** The server closes cleanly with a status, as for a frame over 125 bytes (1009). */
@@ -127,6 +125,14 @@ export class FakeWebSocket extends EventTarget {
   /** A developer-console message (m1-web-ui D9 "Server to client"). */
   sendConsole(text: string, fields: { boot?: string; next?: number; dropped?: number; restarted?: boolean; rapi_console?: boolean } = {}): void {
     this.sendJson({ type: 'console', boot: '0a1b2c3d', next: 0, dropped: 0, restarted: false, rapi_console: false, ...fields, text });
+  }
+
+  /** A failed or lost connection: CLOSED first, then `error`, then `close` 1006, as a browser orders them. */
+  private fail(): void {
+    if (this.readyState === FakeWebSocket.CLOSED) return;
+    this.readyState = FakeWebSocket.CLOSED;
+    this.fire(new Event('error'));
+    this.fire(new FakeCloseEvent(1006, '', false));
   }
 
   private finish(code: number, reason: string, wasClean: boolean): void {

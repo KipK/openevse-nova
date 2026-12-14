@@ -187,6 +187,8 @@ describe('fake WebSocket', () => {
     api.ws.mode = mode;
     const socket = new WebSocket('ws://nova.local/api/v1/events');
     const log = record(socket);
+    const stateAtError: number[] = [];
+    socket.addEventListener('error', () => stateAtError.push(socket.readyState));
     let closeEvent: CloseEvent | undefined;
     socket.addEventListener('close', (e) => (closeEvent = e as CloseEvent));
     if (mode === 'manual') api.ws.last.refuse();
@@ -194,8 +196,8 @@ describe('fake WebSocket', () => {
     expect(log).toEqual(['error', 'close 1006']);
     expect(closeEvent).toMatchObject({ code: 1006, reason: '', wasClean: false });
     expect('status' in closeEvent!).toBe(false);
+    expect(stateAtError).toEqual([WebSocket.CLOSED]); // already CLOSED when `error` fires
     expect(socket.readyState).toBe(WebSocket.CLOSED);
-    expect(api.ws.last.refuse.length).toBe(0); // the fake cannot hand a status to the page
   });
 
   it('exposes a lost connection and a clean server close', () => {
@@ -204,6 +206,7 @@ describe('fake WebSocket', () => {
     api.ws.sockets[0]!.accept();
     api.ws.sockets[0]!.drop();
     expect(lostLog).toEqual(['open', 'error', 'close 1006']);
+    expect(lost.readyState).toBe(WebSocket.CLOSED);
 
     const closed = new WebSocket('ws://nova.local/api/v1/events');
     const closedLog = record(closed);
@@ -214,7 +217,7 @@ describe('fake WebSocket', () => {
 
   it('closes on the client side and refuses to send when not open', async () => {
     const socket = new WebSocket('ws://nova.local/api/v1/events');
-    expect(() => socket.send('x')).toThrow(/not open/);
+    expect(() => socket.send('x')).toThrow(expect.objectContaining({ name: 'InvalidStateError' }));
     api.ws.last.accept();
     const log = record(socket);
     socket.close(1000, 'bye');
@@ -223,5 +226,28 @@ describe('fake WebSocket', () => {
     expect(log).toEqual(['close 1000']);
     expect(api.ws.last.closedByClient).toEqual({ code: 1000, reason: 'bye' });
     expect(api.ws.live).toHaveLength(0);
+  });
+
+  it('discards a send while closing or closed, without throwing', async () => {
+    const socket = new WebSocket('ws://nova.local/api/v1/events');
+    api.ws.last.accept();
+    socket.send('before');
+    socket.close();
+    expect(socket.readyState).toBe(WebSocket.CLOSING);
+    expect(() => socket.send('closing')).not.toThrow();
+    await Promise.resolve();
+    expect(socket.readyState).toBe(WebSocket.CLOSED);
+    expect(() => socket.send('closed')).not.toThrow();
+    expect(api.ws.last.sent).toEqual(['before']);
+  });
+
+  it('fails the connection when the client closes while connecting: error, then close 1006', async () => {
+    const socket = new WebSocket('ws://nova.local/api/v1/events');
+    const log = record(socket);
+    socket.close(1000, 'bye');
+    expect(socket.readyState).toBe(WebSocket.CLOSING);
+    await Promise.resolve();
+    expect(log).toEqual(['error', 'close 1006']);
+    expect(socket.readyState).toBe(WebSocket.CLOSED);
   });
 });
