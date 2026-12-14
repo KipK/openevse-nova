@@ -126,35 +126,35 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
 
 ## 4. UI foundation (`web-ui/`)
 
-- [ ] 4.1 Scaffold `web-ui/`:
+- [x] 4.1 Scaffold `web-ui/`:
   - Svelte 5, Vite, TypeScript;
   - one runtime dependency, `svelte`. Dev dependencies, each justified in `web-ui/README.md`: `vite`, `@sveltejs/vite-plugin-svelte`, `typescript`, `svelte-check`, `vitest`, `@testing-library/svelte`, `jsdom`, `axe-core`, `@playwright/test`, `yaml`;
   - `npm run build` writes exactly `index.html` and `app.js` into `firmware/esp32/ui/` (D1): Vite 8 `build.rollupOptions.output.codeSplitting: false`, `css: 'injected'`, `tokens.css` imported with `?inline` and injected once at start (fallback: a generated `:global` block in the root component, if Vite emits a CSS file, F35);
   - lockfile committed; README with commands.
 
   Verify two clean builds are byte-identical, `scenario_design_tokens_add_no_asset` (exactly two files, a token applied in a Playwright check) and the size line is printed [L1]
-- [ ] 4.2 CI job `ui` in `.github/workflows/ci.yml`: `npm ci`, `npm run check` (svelte-check and the lints), `npm test`, build, `git diff --exit-code firmware/esp32/ui`, exactly two files, and a zlib-9 size line for early feedback (not the gate: the gate is the host test of 3.4, which uses the firmware's compressor, D13). Add the commands row to `AGENTS.md`. Verify the job is green on the branch and the documented command runs as written [L1]
-- [ ] 4.3 Lints, run by `npm run check`:
+- [x] 4.2 CI job `ui` in `.github/workflows/ci.yml`: `npm ci`, `npm run check` (svelte-check and the lints), `npm test`, build, `git diff --exit-code firmware/esp32/ui`, exactly two files, and a zlib-9 size line for early feedback (not the gate: the gate is the host test of 3.4, which uses the firmware's compressor, D13). Add the commands row to `AGENTS.md`. Verify the job is green on the branch and the documented command runs as written [L1]
+- [x] 4.3 Lints, run by `npm run check`:
   - no literal user-visible text in components, text nodes or text attributes (Svelte AST walk; `scenario_literal_text_in_a_component`);
   - no `{@html}` anywhere (I11);
   - `localStorage` used only by the preferences module, with the keys `nova.lang` and `nova.theme`;
   - no `sessionStorage`, IndexedDB or `document.cookie` (I4).
 
   Verify each lint fails on a fixture that breaks it [L1]
-- [ ] 4.4 `tokens.css` with light and dark sets, an ink token per text-on-colour pair, and a contrast script over the declared pairs (4.5:1 text, 3:1 large text and graphics). Verify `scenario_token_pair_under_aa` fails on a fixture pair and passes on the real tokens in both themes [L1]
-- [ ] 4.5 i18n (D11):
+- [x] 4.4 `tokens.css` with light and dark sets, an ink token per text-on-colour pair, and a contrast script over the declared pairs (4.5:1 text, 3:1 large text and graphics). Verify `scenario_token_pair_under_aa` fails on a fixture pair and passes on the real tokens in both themes [L1]
+- [x] 4.5 i18n (D11):
   - the `t(key, params)` module, plural keys through `Intl.PluralRules`, missing-key fallback;
   - `en.json` and `fr.json` (no `$meta`, no language-pack loader or validation in v1);
   - a test that both files hold the same key set.
 
   Verify `scenario_missing_french_key` (fr → en → key) and every plural key rendered at 0, 1 and 2 in both locales (French puts 0 in `one`, F26) [L1]
-- [ ] 4.6 Fake API, as follows:
+- [x] 4.6 Fake API, as follows:
   - a script extracts the OpenAPI examples into fixtures;
   - derived variants cover link down, stalled, syncing, stale measurements, every `paused_by`, fault, every warning, `unclaimed` and `recovery_required`;
   - the variants are written as samples and validated by `api/check.sh`;
   - the `fetch` and `WebSocket` fakes are scriptable (silence, close, 503 `too_many_clients`, 504, network error, delayed GET), send `info` messages and console messages, record the client's subscription frames, and fail a test on two overlapping HTTP requests (I13). A refused or failed upgrade is exposed exactly as a browser exposes it (F37): an `error` event then `close` 1006, no status; the fake has no way to pass a 503 to the page.
 
-  Verify that `api/check.sh <samples>` passes on every fixture and that the fake's own tests pass [L1]
+  Verify that `api/check.sh <samples>` passes on every fixture and that the fake's own tests pass [L1] **Group 4 done 2026-12-14: code review (web-ui-dev, sonnet) FIX → OK after two passes (lints on syntax trees, browser-faithful WebSocket fake, hex and placeholder checks, `<noscript>`); `npm ci`, check, 77 tests, two byte-identical builds, `fixtures:check` 43 samples and local Playwright green; UI 14,171 B gzip [L1]**
 
 ## 5. Data and connection layer (D2–D4)
 
