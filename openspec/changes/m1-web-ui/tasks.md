@@ -32,14 +32,14 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - that `Intl.PluralRules`, `Intl.NumberFormat`, `matchMedia` and `visibilitychange` behave as used.
 
   Verify the numbers and pass/fail lines are in the design [L1] **Done 2026-12-14 (e57359a, design F24–F26): svelte 5.61.0 + vite 8.4.3; hello world 15,316 B gz in all (app.js 15,027 B), + slider, segmented control and sheet 20,645 B gz; rebuilds byte-identical; no inline script; A9 passes in Chromium, Firefox, WebKit (WPE) with negative controls. Deviations for 0.5: a plain CSS import emits a third asset (`style.css`); any later `default-src`/`style-src` breaks injected CSS; fr plural `one` covers 0; Vite 8 `output.codeSplitting: false`; real `visibilitychange` on a phone is L3**
-- [ ] 0.2 Probe, scan on esp-emu with the `test esp32s3` image and a throwaway branch (not merged). Record in F17–F19:
+- [x] 0.2 Probe, scan on esp-emu with the `test esp32s3` image and a throwaway branch (not merged). Record in F17–F19:
   - `scan_async` in `AccessPointStation` with an idle station on a unit with no SSID (expected: returns the emulator AP);
   - the error in AP-only mode;
   - the error when called during a connect attempt;
   - whether dropping the future after 50 ms leaves the next scan working;
   - the heap low-water mark around a scan (`/debug/stats`).
 
-  Verify the results table is in the design [L2]
+  Verify the results table is in the design [L2] **Done 2026-12-14 at L2 (6e9e9e2, design F18, F19): AP-only scan refused; AP+STA with an idle station returns the emulator AP; refused during a connect; a dropped scan leaks no heap but a new scan within 400 ms returns 0 networks (no public stop in esp-radio 1.0.0-rc.0); switching AP-only to AP+STA drops the AP client (`set_config` stops the radio); heap min_free 77,024 B. Contradicts D10 (stop, mode switch): for 0.5**
 - [ ] 0.3 Probe, owner, 4 MB board with a phone associated to the AP, then again with the station connected to the home network. Run the 0.2 branch image and record:
   - whether the switch from AP-only to AP+STA disassociates the phone;
   - the scan duration;
@@ -49,7 +49,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - the heap low-water mark.
 
   Verify the results are in design D10 and F19; they decide task 3.3 [L3]
-- [ ] 0.4 Probe, image size: build `release esp32` and `test esp32s3` with a 100 KB incompressible dummy file in `firmware/esp32/ui/` (scratch tree, not committed) and record both sizes against 1,074,560 B in design D13. Verify the figures answer Q1 with numbers [L1]
+- [x] 0.4 Probe, image size: build `release esp32` and `test esp32s3` with a 100 KB incompressible dummy file in `firmware/esp32/ui/` (scratch tree, not committed) and record both sizes against 1,074,560 B in design D13. Verify the figures answer Q1 with numbers [L1] **Done 2026-12-14 (6e9e9e2, design D13): 100 KB incompressible dummy: `release esp32` 1,051,472 B (23,088 B headroom, passes); `test esp32s3` 1,103,104 B, refused 28,544 B over the gate**
 - [ ] 0.5 Fold the results of 0.1–0.4 into design (F-table, D10, D13, D15). Where a probe contradicts a decision, rewrite the decision and its tasks. Verify `openspec validate m1-web-ui --strict` passes [review]
 - [ ] 0.6 Design review by a fresh `architect`:
   - coherence with `m1-api-v1` D4/D7/D9/D11, `m1-firmware-integration` D10/D12/D14, `m1-ota` D2 and `m1-debug-console` 6.1;
