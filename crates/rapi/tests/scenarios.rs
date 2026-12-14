@@ -70,7 +70,8 @@ fn scenario_too_many_tokens_is_rejected() {
     let ten = Command::lcd_print(0, 0, "a b c d e f").unwrap();
     assert!(encode(&ten, seq(1)).is_ok());
     let eleven = Command::lcd_print(0, 0, "a b c d e f g").unwrap();
-    assert_eq!(encode(&eleven, seq(1)), Err(EncodeError::TooManyTokens));
+    // The word limit is part of the text check, so it is refused before the token count.
+    assert_eq!(encode(&eleven, seq(1)), Err(EncodeError::InvalidArgument));
 }
 
 #[test]

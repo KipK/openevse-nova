@@ -16,8 +16,14 @@ const MAX_INPUT_LEN: usize = 32;
 const READ_CODES: &[u8] = b"0345ACDEFGHIMOPRSTUVYZ";
 
 /// One of the 22 controller reads, no argument.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ConsoleRead(u8);
+
+impl core::fmt::Debug for ConsoleRead {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "G{}", self.code())
+    }
+}
 
 impl ConsoleRead {
     /// The letter after `$G`, upper case.
@@ -112,18 +118,23 @@ impl ConsoleCommand {
             }
             tokens.push(token).map_err(|_| ConsoleRefusal::Invalid)?;
         }
-        classify(text, &tokens)
+        let cmd = classify(text, &tokens)?;
+        // An accepted command always encodes: refuse here what the writer would refuse.
+        let mut probe = heapless::String::new();
+        cmd.write_body(&mut probe)
+            .map_err(|_| ConsoleRefusal::Invalid)?;
+        Ok(cmd)
     }
 
     /// The text a client would have typed, in canonical form: `$` and the wire body.
-    pub fn canonical(&self) -> heapless::String<65> {
-        let mut out = heapless::String::new();
+    /// `None` for a hand-built command that does not encode (a parsed one always does).
+    pub fn canonical(&self) -> Option<heapless::String<65>> {
         let mut body: heapless::String<64> = heapless::String::new();
-        // A parsed command always encodes; a hand-built invalid one yields just `$`.
-        let _ = self.write_body(&mut body);
-        let _ = out.push('$');
-        let _ = out.push_str(&body);
-        out
+        self.write_body(&mut body).ok()?;
+        let mut out = heapless::String::new();
+        out.push('$').ok()?;
+        out.push_str(&body).ok()?;
+        Some(out)
     }
 
     /// Writes `CMD args` (no `$`, no seq id, no checksum), reusing [`Command::write_body`]
@@ -183,21 +194,17 @@ fn number(token: &str) -> Option<u8> {
 /// for what it is gets its class whatever its arguments; only allowed commands check them.
 fn classify(text: &str, tokens: &[&str]) -> Result<ConsoleCommand, ConsoleRefusal> {
     use ConsoleRefusal::{Forbidden, Invalid, Managed, Unmanaged, Unsupported};
-    let cmd = tokens[0];
-    let args = &tokens[1..];
+    let [cmd, args @ ..] = tokens else {
+        return Err(Invalid);
+    };
+    let cmd = *cmd;
     let forbidden = Forbidden { hint: None };
 
-    if cmd.len() == 2 && cmd.as_bytes()[0].eq_ignore_ascii_case(&b'G') {
-        let code = cmd.as_bytes()[1].to_ascii_uppercase();
-        if !READ_CODES.contains(&code) {
-            return Err(Unsupported);
-        }
-        return if args.is_empty() {
-            Ok(ConsoleCommand::Read(ConsoleRead(code)))
-        } else {
-            Err(Invalid)
-        };
-    }
+    // Every command code is two letters (or a letter and a digit): anything else is unknown.
+    let [c0, c1] = cmd.as_bytes() else {
+        return Err(Unsupported);
+    };
+    let code = [c0.to_ascii_uppercase(), c1.to_ascii_uppercase()];
 
     let no_args = |cmd: ConsoleCommand| {
         if args.is_empty() {
@@ -206,43 +213,36 @@ fn classify(text: &str, tokens: &[&str]) -> Result<ConsoleCommand, ConsoleRefusa
             Err(Invalid)
         }
     };
-    match () {
-        _ if is(cmd, "FS") => no_args(ConsoleCommand::Sleep),
-        _ if is(cmd, "FD") => no_args(ConsoleCommand::Disable),
-        _ if is(cmd, "FE") => no_args(ConsoleCommand::Enable),
-        _ if is(cmd, "FR") => no_args(ConsoleCommand::Restart),
-        _ if is(cmd, "SC") => classify_set_current(args),
-        _ if is(cmd, "FB") => match args {
+    match &code {
+        [b'G', letter] if READ_CODES.contains(letter) => {
+            no_args(ConsoleCommand::Read(ConsoleRead(*letter)))
+        }
+        b"FS" => no_args(ConsoleCommand::Sleep),
+        b"FD" => no_args(ConsoleCommand::Disable),
+        b"FE" => no_args(ConsoleCommand::Enable),
+        b"FR" => no_args(ConsoleCommand::Restart),
+        b"SC" => classify_set_current(args),
+        b"FB" => match args {
             [c] => match number(c) {
                 Some(c @ 0..=7) => Ok(ConsoleCommand::LcdBacklight(c)),
                 _ => Err(Invalid),
             },
             _ => Err(Invalid),
         },
-        _ if is(cmd, "FP") => classify_lcd_print(text, args),
-        _ if is(cmd, "FF") => classify_feature(args),
-        _ if is(cmd, "SY") => match args {
-            [a] if *a == "165" => Err(forbidden),
+        b"FP" => classify_lcd_print(text, args),
+        b"FF" => classify_feature(args),
+        b"SY" => match args {
+            ["165"] => Err(forbidden),
             _ => Err(Managed),
         },
-        _ if is(cmd, "SV") || is(cmd, "SB") || is(cmd, "F1") => Err(Managed),
-        _ if is(cmd, "SK") => Err(if args.is_empty() {
+        b"SV" | b"SB" | b"F1" => Err(Managed),
+        b"SK" => Err(if args.is_empty() {
             forbidden
         } else {
             Unmanaged
         }),
-        _ if ["FC", "Z0", "FO", "SA", "S2", "SL", "SR"]
-            .iter()
-            .any(|c| is(cmd, c)) =>
-        {
-            Err(forbidden)
-        }
-        _ if ["S0", "S1", "S3", "S4", "S5", "SH", "SM", "ST"]
-            .iter()
-            .any(|c| is(cmd, c)) =>
-        {
-            Err(Unmanaged)
-        }
+        b"FC" | b"Z0" | b"FO" | b"SA" | b"S2" | b"SL" | b"SR" => Err(forbidden),
+        b"S0" | b"S1" | b"S3" | b"S4" | b"S5" | b"SH" | b"SM" | b"ST" => Err(Unmanaged),
         _ => Err(Unsupported),
     }
 }
@@ -278,6 +278,7 @@ fn classify_lcd_print(text: &str, args: &[&str]) -> Result<ConsoleCommand, Conso
     };
     // The text is everything after "FP x y ", spaces included (already single).
     let rest = text.splitn(4, ' ').nth(3).ok_or(Invalid)?;
+    crate::command::check_lcd_text(rest).map_err(|_| Invalid)?;
     match Command::lcd_print(x, y, rest) {
         Ok(Command::LcdPrint { x, y, text }) => Ok(ConsoleCommand::LcdPrint { x, y, text }),
         _ => Err(Invalid),
@@ -291,7 +292,10 @@ fn classify_feature(args: &[&str]) -> Result<ConsoleCommand, ConsoleRefusal> {
     let Some(letter) = args.first().filter(|l| l.len() == 1) else {
         return Err(Invalid);
     };
-    let letter = letter.as_bytes()[0].to_ascii_uppercase();
+    let [letter] = letter.as_bytes() else {
+        return Err(Invalid);
+    };
+    let letter = letter.to_ascii_uppercase();
     if letter == b'E' {
         return Err(Forbidden { hint: None });
     }

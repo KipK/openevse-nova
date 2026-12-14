@@ -6,7 +6,7 @@
 //! info! debug! trace!`, also as `log::info!`) or of `log_raw` names a secret-carrying
 //! identifier, either as an expression or as an inline capture in the format string
 //! (`"{pin}"`). An identifier is secret-carrying when one of its `_`-separated words, in
-//! lower case, is in [`SECRET_WORDS`]; that covers `pin`, `new_pin`, `current_pin`, `token`,
+//! lower case (CamelCase split too, a plural `s` allowed), is in [`SECRET_WORDS`]; that covers `pin`, `new_pin`, `current_pin`, `token`,
 //! `authorization`, `body`, `psk`, `wifi_psk`, `ap_psk`, `password`, `secret` as a path
 //! segment or a field. A tripwire, not a proof: a raw buffer under an unrelated name is
 //! caught only by review. A reviewed exception goes into [`ALLOWED`] with the reason; a
@@ -213,10 +213,28 @@ fn lex(source: &str) -> Vec<(Tok, usize)> {
     lx.out
 }
 
+/// Words of an identifier: split on `_` and on lower-to-upper changes (`PinRecord`).
+fn words(name: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut prev_lower = false;
+    for c in name.chars() {
+        if c == '_' || (c.is_uppercase() && prev_lower) {
+            out.push(String::new());
+        }
+        if c != '_' {
+            out.last_mut().unwrap().push(c.to_ascii_lowercase());
+        }
+        prev_lower = c.is_lowercase() || c.is_ascii_digit();
+    }
+    out
+}
+
+/// A word counts when it is a secret word or its plural (`tokens`, `pins`, `secrets`).
 fn is_secret_name(name: &str) -> bool {
-    name.to_ascii_lowercase()
-        .split('_')
-        .any(|word| SECRET_WORDS.contains(&word))
+    words(name).iter().any(|word| {
+        let singular = word.strip_suffix('s').unwrap_or(word);
+        SECRET_WORDS.contains(&word.as_str()) || SECRET_WORDS.contains(&singular)
+    })
 }
 
 /// Names captured inline in a format string: `{pin}`, `{pin:?}`, `{pin:>8}`; `{{` is a brace.
@@ -303,7 +321,9 @@ fn scan(source: &str) -> Vec<Finding> {
 }
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    // Read at run time so a moved build tree still finds the sources.
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("run by cargo");
+    Path::new(&manifest_dir)
         .join("../..")
         .canonicalize()
         .unwrap()
@@ -336,6 +356,11 @@ fn scenario_no_log_call_names_a_secret() {
     }
     files.sort();
     assert!(files.len() > 20, "scan found only {} files", files.len());
+    // read_dir errors are skipped, so check the scan really reached the firmware.
+    assert!(
+        files.contains(&root.join("firmware/esp32/src/main.rs")),
+        "firmware/esp32/src/main.rs not scanned"
+    );
 
     let mut violations = Vec::new();
     let mut used = vec![false; ALLOWED.len()];
@@ -403,6 +428,12 @@ fn planted_secret_arguments_are_found() {
     assert_eq!(names(r#"fn f() { info!("{}", secret); }"#), ["secret"]);
     assert_eq!(names(r#"fn f() { log_raw(body); }"#), ["body"]);
     assert_eq!(names(r#"fn f() { info!["{}", pin]; }"#), ["pin"]);
+    assert_eq!(
+        names(r#"fn f() { info!("{:?}", PinRecord::default()); }"#),
+        ["PinRecord"]
+    );
+    assert_eq!(names(r#"fn f() { info!("{:?}", s.tokens); }"#), ["tokens"]);
+    assert_eq!(names(r#"fn f() { info!("{secrets:?}"); }"#), ["secrets"]);
     // Nested in an argument, and over several lines.
     assert_eq!(
         names("fn f() {\n info!(\n  \"{}\",\n  hex(&pin[..2])\n );\n}"),

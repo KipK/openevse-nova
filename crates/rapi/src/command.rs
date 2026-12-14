@@ -115,7 +115,8 @@ pub enum Command {
 
 impl Command {
     /// Build an LCD print; fails with `InvalidArgument` if the text is longer than the
-    /// 16-character LCD line or has illegal characters.
+    /// 16-character LCD line. Characters, spacing and word count are checked when the
+    /// command is encoded (and by the console parser through `check_lcd_text`).
     pub fn lcd_print(x: u8, y: u8, text: &str) -> Result<Command, EncodeError> {
         let mut s = heapless::String::new();
         s.push_str(text).map_err(|_| EncodeError::InvalidArgument)?;
@@ -167,10 +168,14 @@ impl Command {
     }
 }
 
+const MAX_LCD_SPACES: usize = 5;
+
 /// The controller tokenizes on single spaces and restores them for `$FP`, so doubled,
 /// leading or trailing spaces would be lost or shift tokens. `*` is the controller's
-/// additive-checksum marker and makes it answer a bare `$NK`.
-fn check_lcd_text(text: &str) -> Result<(), EncodeError> {
+/// additive-checksum marker and makes it answer a bare `$NK`. The controller also refuses a
+/// frame of more than 10 tokens (`ESRAPI_MAX_ARGS`) with a bare `$NK`: `FP x y`, the words
+/// and the link's ` :SS` leave room for 6 words, so at most 5 spaces.
+pub(crate) fn check_lcd_text(text: &str) -> Result<(), EncodeError> {
     let bytes = text.as_bytes();
     let printable = bytes
         .iter()
@@ -178,7 +183,8 @@ fn check_lcd_text(text: &str) -> Result<(), EncodeError> {
     let spacing_ok = !bytes.is_empty()
         && bytes.first() != Some(&b' ')
         && bytes.last() != Some(&b' ')
-        && !text.contains("  ");
+        && !text.contains("  ")
+        && bytes.iter().filter(|b| **b == b' ').count() <= MAX_LCD_SPACES;
     if printable && spacing_ok {
         Ok(())
     } else {

@@ -3,7 +3,11 @@
 use proptest::prelude::*;
 use rapi::{ConsoleCommand, ConsoleHint, ConsoleRefusal};
 
-const READ_CODES: &[u8] = b"0345ACDEFGHIMOPRSTUVYZ";
+/// The 22 reads of spec "Allowed console commands", written out (independent of the code).
+const ALLOWED_READS: [&str; 22] = [
+    "G0", "G3", "G4", "G5", "GA", "GC", "GD", "GE", "GF", "GG", "GH", "GI", "GM", "GO", "GP", "GR",
+    "GS", "GT", "GU", "GV", "GY", "GZ",
+];
 
 fn trim_spaces(mut bytes: &[u8]) -> &[u8] {
     while let [b' ', rest @ ..] = bytes {
@@ -24,7 +28,11 @@ fn refusal(input: &str) -> ConsoleRefusal {
 
 /// The encoded body: the canonical text without its `$`.
 fn body(cmd: &ConsoleCommand) -> String {
-    cmd.canonical().strip_prefix('$').unwrap().to_owned()
+    cmd.canonical()
+        .unwrap()
+        .strip_prefix('$')
+        .unwrap()
+        .to_owned()
 }
 
 fn accepted(input: &str) -> ConsoleCommand {
@@ -38,20 +46,24 @@ fn scenario_allow_listed_read_accepted() {
     let cmd = accepted("ge");
     assert!(matches!(&cmd, ConsoleCommand::Read(r) if r.code() == 'E'));
     assert_eq!(body(&cmd).as_str(), "GE");
-    assert_eq!(cmd.canonical().as_str(), "$GE");
+    assert_eq!(cmd.canonical().unwrap().as_str(), "$GE");
     // Every one of the 22 reads, with and without `$`, either case.
-    for code in READ_CODES {
-        let upper = char::from(*code);
+    for code in ALLOWED_READS {
         for text in [
-            format!("${upper}").replace('$', "$G"),
-            format!("G{}", upper.to_ascii_lowercase()),
-            format!(" $G{upper} "),
+            format!("${code}"),
+            code.to_ascii_lowercase(),
+            format!(" ${} ", code.to_ascii_lowercase()),
         ] {
-            let cmd = accepted(&text);
-            assert_eq!(body(&cmd).as_str(), format!("G{upper}"));
+            assert_eq!(body(&accepted(&text)), code);
         }
     }
-    assert_eq!(READ_CODES.len(), 22);
+    // No other `$G?` is accepted.
+    for c in ('0'..='9').chain('A'..='Z') {
+        let code = format!("G{c}");
+        if !ALLOWED_READS.contains(&code.as_str()) {
+            assert_eq!(refusal(&code), ConsoleRefusal::Unsupported, "{code}");
+        }
+    }
     // Reads take no argument and `$G1` is not in the list.
     assert_eq!(refusal("$GE 1"), ConsoleRefusal::Invalid);
     assert_eq!(refusal("$G1"), ConsoleRefusal::Unsupported);
@@ -220,6 +232,21 @@ fn scenario_smuggled_frame_refused() {
     );
 }
 
+/// The controller refuses a frame of more than 10 tokens: `FP x y`, the words and ` :SS`.
+#[test]
+fn lcd_text_is_limited_to_six_words() {
+    let six = accepted("$FP 0 0 a b c d e f");
+    assert_eq!(body(&six), "FP 0 0 a b c d e f");
+    assert_eq!(refusal("$FP 0 0 a b c d e f g"), ConsoleRefusal::Invalid);
+    // The same limit holds for the normal command set.
+    let encodes = |text: &str| {
+        let cmd = rapi::Command::lcd_print(0, 0, text).unwrap();
+        rapi::encode(&cmd, rapi::SeqId::FIRST).is_ok()
+    };
+    assert!(encodes("a b c d e f"));
+    assert!(!encodes("a b c d e f g"));
+}
+
 #[test]
 fn scenario_run_state_and_backlight_wire_forms() {
     for (input, wire) in [
@@ -272,7 +299,11 @@ fn exhaustive_match_over_console_command() {
         assert_eq!(body(cmd).as_str(), *wire);
         let wire_body: &str = wire;
         // Round trip: the canonical text parses back to the same command.
-        assert_eq!(accepted(cmd.canonical().as_str()), *cmd, "{wire_body}");
+        assert_eq!(
+            accepted(cmd.canonical().unwrap().as_str()),
+            *cmd,
+            "{wire_body}"
+        );
         // No persistent `$SC` among the encodings.
         assert!(!wire.starts_with("SC") || wire.ends_with(" V"), "{wire}");
     }
@@ -286,15 +317,141 @@ proptest! {
         check_input(&bytes);
     }
 
-    /// The same over text built from the command alphabet, so accepted inputs are hit.
+    /// The same over structured text, so every accepted variant is reached.
     #[test]
-    fn scenario_any_input_is_safe_near_valid(
-        head in proptest::sample::select(vec![
-            "", "$", "$G", "$SC ", "sc ", "$FP ", "$FB ", "$FF ", "$FS", "$FR", "$GE",
+    fn scenario_any_input_is_safe_structured(bytes in structured_input()) {
+        check_input(&bytes);
+    }
+}
+
+const CATALOGUE: &[&str] = &[
+    "GE", "GS", "GC", "G1", "FS", "FD", "FE", "FR", "SC", "FB", "FP", "FF", "SY", "SV", "SB", "F1",
+    "SK", "FC", "Z0", "FO", "SA", "S2", "SL", "SR", "S0", "S1", "S3", "S4", "S5", "SH", "SM", "ST",
+    "F0", "T0", "XX",
+];
+
+fn arg() -> impl Strategy<Value = String> {
+    prop_oneof![
+        (0u16..=300).prop_map(|n| n.to_string()),
+        (0u16..=300).prop_map(|n| format!("0{n}")),
+        proptest::sample::select(vec!["V", "v", "M", "X", "E", "165", "hello", "Hi"])
+            .prop_map(str::to_owned),
+    ]
+}
+
+fn flip_case(text: String, mask: u8) -> String {
+    text.chars()
+        .enumerate()
+        .map(|(i, c)| {
+            if mask >> (i % 8) & 1 == 1 {
+                c.to_ascii_lowercase()
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// A command word from the whole catalogue or a template aimed at one variant, in random
+/// case, with optional `$`, one or two spaces between tokens and an injected bad byte.
+fn structured_input() -> impl Strategy<Value = Vec<u8>> {
+    let tokens = prop_oneof![
+        // Any catalogue command with random arguments.
+        (
+            proptest::sample::select(CATALOGUE),
+            proptest::collection::vec(arg(), 0..4)
+        )
+            .prop_map(|(c, args)| std::iter::once(c.to_owned())
+                .chain(args)
+                .collect::<Vec<_>>()),
+        // A command that takes no argument: a read or a run-state command.
+        proptest::sample::select(vec!["GE", "GS", "GC", "GV", "GZ", "FS", "FD", "FE", "FR"])
+            .prop_map(|c| vec![c.to_owned()]),
+        // `$SC n V`
+        (0u16..=300, proptest::sample::select(vec!["V", "v", "M"])).prop_map(|(n, f)| vec![
+            "SC".to_owned(),
+            n.to_string(),
+            f.to_owned()
         ]),
-        tail in "[ $A-Za-z0-9]{0,28}",
-    ) {
-        check_input(format!("{head}{tail}").as_bytes());
+        // `$FB n`
+        (0u16..=9).prop_map(|n| vec!["FB".to_owned(), n.to_string()]),
+        // `$FP x y words`
+        (
+            0u16..=3,
+            0u16..=3,
+            proptest::collection::vec("[A-Za-z0-9]{1,5}", 1..9)
+        )
+            .prop_map(|(x, y, words)| {
+                let mut t = vec!["FP".to_owned(), x.to_string(), y.to_string()];
+                t.extend(words);
+                t
+            }),
+    ];
+    (
+        tokens,
+        any::<u8>(),
+        any::<bool>(),
+        proptest::collection::vec(
+            proptest::sample::select(vec![" ", " ", " ", " ", "  "]),
+            4..5,
+        ),
+        proptest::option::weighted(
+            0.15,
+            (
+                any::<u8>(),
+                proptest::sample::select(vec![b':', b'^', b'*', b'\r', b'\n', b'$']),
+            ),
+        ),
+    )
+        .prop_map(|(tokens, mask, dollar, seps, inject)| {
+            let mut text = String::from(if dollar { "$" } else { "" });
+            for (i, token) in tokens.into_iter().enumerate() {
+                if i > 0 {
+                    text.push_str(seps[(i - 1) % seps.len()]);
+                }
+                text.push_str(&if i == 0 {
+                    flip_case(token, mask)
+                } else {
+                    token
+                });
+            }
+            let mut bytes = text.into_bytes();
+            if let Some((at, byte)) = inject {
+                let at = at as usize % (bytes.len() + 1);
+                bytes.insert(at, byte);
+            }
+            bytes
+        })
+}
+
+/// The structured generator must reach every allowed variant, or the oracles prove little.
+#[test]
+fn structured_generator_reaches_every_variant() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+    let mut runner = TestRunner::deterministic();
+    let strategy = structured_input();
+    let mut counts = [0usize; 8];
+    for _ in 0..4000 {
+        let bytes = strategy.new_tree(&mut runner).unwrap().current();
+        let slot = match ConsoleCommand::parse(&bytes) {
+            Ok(ConsoleCommand::Read(_)) => 0,
+            Ok(ConsoleCommand::SetCurrentVolatile(_)) => 1,
+            Ok(ConsoleCommand::Sleep) => 2,
+            Ok(ConsoleCommand::Disable) => 3,
+            Ok(ConsoleCommand::Enable) => 4,
+            Ok(ConsoleCommand::Restart) => 5,
+            Ok(ConsoleCommand::LcdPrint { .. }) => 6,
+            Ok(ConsoleCommand::LcdBacklight(_)) => 7,
+            Err(_) => continue,
+        };
+        counts[slot] += 1;
+    }
+    for (variant, n) in counts.iter().enumerate() {
+        assert!(
+            *n >= 40,
+            "variant {variant} accepted only {n} times: {counts:?}"
+        );
     }
 }
 
@@ -313,12 +470,35 @@ fn check_input(bytes: &[u8]) {
     let w = wire.as_str();
     assert!(
         matches!(w, "FS" | "FD" | "FE" | "FR")
-            || (w.len() == 2 && w.starts_with('G') && READ_CODES.contains(&w.as_bytes()[1]))
+            || ALLOWED_READS.contains(&w)
             || (w.starts_with("SC ") && w.ends_with(" V"))
-            || w.starts_with("FP ")
-            || w.starts_with("FB "),
+            || fb_shape(w)
+            || fp_shape(w),
         "{w}"
     );
     // Re-parsing the canonical text is the identity.
-    assert_eq!(ConsoleCommand::parse(cmd.canonical().as_bytes()), Ok(cmd));
+    assert_eq!(
+        ConsoleCommand::parse(cmd.canonical().unwrap().as_bytes()),
+        Ok(cmd)
+    );
+}
+
+/// `FB ` and one digit 0..=7.
+fn fb_shape(w: &str) -> bool {
+    matches!(w.strip_prefix("FB "), Some(c) if c.len() == 1 && matches!(c.as_bytes()[0], b'0'..=b'7'))
+}
+
+/// `FP x y text`: byte-sized x and y, text of 1..=16 printable bytes in at most 6 words.
+fn fp_shape(w: &str) -> bool {
+    let mut parts = w.splitn(4, ' ');
+    let (Some("FP"), Some(x), Some(y), Some(text)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    x.parse::<u8>().is_ok()
+        && y.parse::<u8>().is_ok()
+        && (1..=16).contains(&text.len())
+        && text.split(' ').count() <= 6
+        && text.split(' ').all(|word| !word.is_empty())
 }
