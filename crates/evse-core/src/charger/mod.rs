@@ -28,8 +28,9 @@ pub use types::{
 };
 
 use rapi::link::{
-    is_fault_state, variant, Fault, FeatureOutcome, Health, Link, LinkEvent, Observed, RequestId,
-    RunCommand, RunOp, RunOutcome, Start, Target, TargetKind,
+    is_fault_state, variant, ConsoleLimits, ConsoleOutcome, ConsoleRequest, Fault, FeatureOutcome,
+    Health, Link, LinkEvent, Observed, RequestId, RunCommand, RunOp, RunOutcome, Start, Target,
+    TargetKind,
 };
 use rapi::{Feature, Frame};
 
@@ -316,13 +317,83 @@ impl Charger {
         }
     }
 
+    // ---- debug console (change `m1-debug-console`, design D5, D6) ----------------------
+
+    /// Hand the link a debug-console command, checked against the charger's limits as of
+    /// this call (`Link::submit_console`). `Err` carries the outcome of a command ended at
+    /// once: expired (`now_ms` ≥ `send_by_ms`) or refused; after `Ok` the outcome comes
+    /// from [`Charger::take_console_outcome`]. A command still pending past its own
+    /// deadline is expired by the link before this one is judged.
+    pub fn console_submit(
+        &mut self,
+        now_ms: u64,
+        request: ConsoleRequest,
+    ) -> Result<(), ConsoleOutcome> {
+        self.begin(now_ms);
+        self.observe();
+        self.update();
+        let submitted = self.link.submit_console(self.now_ms, request);
+        self.observe();
+        self.emit_changes();
+        submitted
+    }
+
+    /// The outcome of the last accepted console command, once.
+    pub fn take_console_outcome(&mut self) -> Option<ConsoleOutcome> {
+        self.link.take_console_outcome()
+    }
+
+    /// `send_by_ms` of the frame just returned by [`Charger::poll_transmit`] if it is a
+    /// console frame: the runtime writes it only before that time, else calls
+    /// [`Charger::console_not_sent`].
+    pub fn console_send_by(&self) -> Option<u64> {
+        self.link.console_send_by()
+    }
+
+    /// The console frame just returned by [`Charger::poll_transmit`] was not written: it
+    /// ends `expired` (`Link::console_not_sent`). What `poll_transmit` noted for a console
+    /// `$FS` or `$FE` stays: an earlier off window, or a wake taken as unconfirmed until the
+    /// next state reading, both on the side of a longer off time.
+    pub fn console_not_sent(&mut self, now_ms: u64) {
+        self.begin(now_ms);
+        self.link.console_not_sent(self.now_ms);
+    }
+
+    /// The request whose restored set the frame just returned re-applies (design D6).
+    pub fn console_reapplied(&self) -> Option<u32> {
+        self.link.console_reapplied()
+    }
+
+    /// The charger's inputs to the console guards, on every turn (design D5).
+    fn console_limits(&self) -> ConsoleLimits {
+        ConsoleLimits {
+            installer_max_ma: self.cfg.installer_max_ma,
+            // Computed whatever the target, a pause included (D5 `capacity_mismatch`).
+            permitted_ma: self.resolution.permitted_ma,
+            reset_latch: self.local_resume_held,
+            enable_not_before_ms: self.run.min_off_end_ms(),
+        }
+    }
+
     /// The next frame to write to the UART, chosen now (link design D3).
     pub fn poll_transmit(&mut self, now_ms: u64) -> Option<Frame> {
         self.begin(now_ms);
         self.observe();
         self.update();
         let frame = self.link.poll_transmit(self.now_ms)?;
-        if is_sleep_frame(&frame) {
+        if self.link.console_send_by().is_some() {
+            // A console frame is not Nova's decision: the latches learn its effect from the
+            // readings (a sleep seen without Nova's `$FS` is an external stop). Only the
+            // minimum off time is taken at once, as for any frame that may open or close
+            // the relay; Nova's own wake bookkeeping (button undo, resume decision) stays.
+            if is_sleep_frame(&frame) {
+                let last = self.obs.last_state.map(|o| o.value);
+                self.run.pause_sent(self.now_ms, last);
+            } else if is_enable_frame(&frame) {
+                self.run.wake_sent(false);
+            }
+            self.update();
+        } else if is_sleep_frame(&frame) {
             // Every `$FS`, the post-`$AB` re-send included: with the `$AT 00` boot marker
             // lost the last known state is the previous boot's, and it may be active (D11,
             // coordinator decision after the code review). A `$FS` to a controller last
@@ -631,6 +702,7 @@ impl Charger {
         let generation = self.link.snapshot().sync_generation;
         self.link
             .set_target(self.now_ms, Target { generation, kind });
+        self.link.set_console_limits(self.console_limits());
         self.next_refresh_ms = after(self.now_ms, REFRESH_MS);
         // `set_target` may report a stale target; take it now.
         self.observe();

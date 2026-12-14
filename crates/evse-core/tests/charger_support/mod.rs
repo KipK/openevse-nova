@@ -25,6 +25,11 @@
 //!   restart;
 //! - no `$FD`, `$FC`, `$Z0`, and event sequence numbers strictly +1, a gap being exactly
 //!   the events counted as dropped since the last drain.
+//!
+//! Change `m1-debug-console` (task 2.5): debug-console frames are recorded apart
+//! (`console_sent`), not in `sent`, and the state changes they cause are
+//! [`Cause::Console`], so a console `$FS` is an external stop in the oracles. They are
+//! checked for their shape and the installer maximum only; the guards are the link tests'.
 #![allow(dead_code)]
 
 use crate::link_support::{parse_frame, Cause, FakeController};
@@ -34,7 +39,10 @@ use evse_core::charger::{
     TEMPORARY_MAX_S,
 };
 use evse_core::constraints::ControllerTarget;
-use rapi::link::{Health, Start, TargetKind};
+use rapi::link::{
+    ConsoleOutcome, ConsoleRequest, Health, Start, TargetKind, CONSOLE_SEND_WINDOW_MS,
+};
+use rapi::ConsoleCommand;
 
 pub const INSTALLER_MAX_MA: u32 = 32_000;
 /// The harness clock never reaches `u64::MAX`: there every saturated deadline is due at
@@ -162,6 +170,11 @@ pub struct ChargerHarness {
     /// Ground truth: the controller's answers that carried an active state back to Nova.
     pub active_reads: Vec<ActiveRead>,
     pub cov: Coverage,
+    /// Debug-console frames written, apart from Nova's own `sent`.
+    pub console_sent: Vec<Sent>,
+    /// (time taken, outcome) of every console command, in order.
+    pub console_outcomes: Vec<(u64, ConsoleOutcome)>,
+    next_console_id: u32,
 }
 
 pub fn config() -> ChargerConfig {
@@ -215,6 +228,9 @@ impl ChargerHarness {
             temporary: restored_temporary(settings),
             wall_clock: None,
             cov: Coverage::default(),
+            console_sent: Vec::new(),
+            console_outcomes: Vec::new(),
+            next_console_id: 0,
         }
     }
 
@@ -380,10 +396,52 @@ impl ChargerHarness {
         self.drain_events();
     }
 
+    /// Submit a console command typed as `text`, sent within the 3000 ms window, then
+    /// exchange frames until quiet. `Ok(id)`: accepted; its outcome lands in
+    /// `console_outcomes`.
+    pub fn console(&mut self, text: &str) -> Result<u32, ConsoleOutcome> {
+        let command = ConsoleCommand::parse(text.as_bytes()).expect("a console command");
+        self.next_console_id += 1;
+        let id = self.next_console_id;
+        let request = ConsoleRequest {
+            id,
+            command,
+            send_by_ms: self.now + CONSOLE_SEND_WINDOW_MS,
+        };
+        let r = self.ch.console_submit(self.now, request);
+        self.pump();
+        r.map(|()| id)
+    }
+
+    /// The outcome of console request `id`, once it ended.
+    pub fn console_outcome(&self, id: u32) -> Option<ConsoleOutcome> {
+        self.console_outcomes
+            .iter()
+            .find(|(_, o)| o.id == id)
+            .map(|(_, o)| o.clone())
+    }
+
+    /// Bodies of the console frames written.
+    pub fn console_bodies(&self) -> Vec<&str> {
+        self.console_sent.iter().map(|s| s.body.as_str()).collect()
+    }
+
     /// Take one frame and return the controller's answer as rx chunks, not delivered.
     pub fn send_one(&mut self) -> Option<Vec<Vec<u8>>> {
         let frame = self.ch.poll_transmit(self.now)?;
         let (body, _) = parse_frame(frame.as_bytes());
+        if self.ch.console_send_by().is_some() {
+            self.check_console_frame(&body);
+            self.console_sent.push(Sent {
+                at_ms: self.now,
+                body,
+            });
+            self.ctl.from_console = true;
+            let chunks = self.ctl.on_frame_chunks(self.now, frame.as_bytes());
+            self.ctl.from_console = false;
+            self.drain_events();
+            return Some(chunks);
+        }
         self.check_frame(&body);
         let sent_idx = self.sent.len();
         if matches!(body.as_str(), "FS" | "FE") {
@@ -488,6 +546,9 @@ impl ChargerHarness {
     }
 
     pub fn drain_events(&mut self) {
+        while let Some(outcome) = self.ch.take_console_outcome() {
+            self.console_outcomes.push((self.now, outcome));
+        }
         if self.first_seen_state.is_none() && self.ch.link().snapshot().state.is_some() {
             self.first_seen_state = Some(self.ctl.state);
             self.first_seen_transition = self.ctl.transitions.len();
@@ -771,6 +832,25 @@ impl ChargerHarness {
         self.ctl.silent_presses.contains(&stop_ms)
             && unread
             && self.now < stop_ms.saturating_add(gs_period_ms)
+    }
+
+    /// A console frame: a typed `ConsoleCommand` shape (design D1), `$SC` volatile and
+    /// within the installer maximum.
+    fn check_console_frame(&self, body: &str) {
+        let tokens: Vec<&str> = body.split(' ').collect();
+        let name = tokens[0];
+        let allowed = name.starts_with('G')
+            || matches!(name, "FS" | "FE" | "FD" | "FR" | "FP" | "FB")
+            || (name == "SC" && tokens.len() == 3 && tokens[2] == "V");
+        assert!(allowed, "console frame {body} outside the typed commands");
+        if name == "SC" {
+            let n: u32 = tokens[1].parse().unwrap();
+            assert!(
+                n * 1000 <= self.installer_max_ma,
+                "console {body} above the installer maximum at {}",
+                self.now
+            );
+        }
     }
 
     fn check_frame(&mut self, body: &str) {
