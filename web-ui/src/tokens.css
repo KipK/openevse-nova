@@ -1,0 +1,75 @@
+/*
+ * Design tokens (D12). Two sets: light (default) and dark. Every text-on-colour pair has an ink token per
+ * theme, never a fixed hex in a component. The pairs checked by `npm run check` are declared in
+ * tokens.pairs.json; add a pair there when a component starts using a new combination.
+ * Only #rrggbb values: the contrast script reads them as written.
+ * The theme module always sets data-theme on <html> (auto resolves through prefers-color-scheme),
+ * so the dark set exists once, below.
+ */
+:root,
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f5f4f0;
+  --paper: #fffefa;
+  --ink: #1d2529;
+  --muted: #566267;
+  --line: #d9deda;
+  --linestrong: #727d80;
+  --focus: #0a58d6;
+  --lime: #c9f36a;
+  --limeink: #26350c;
+  --blue: #dce9f2;
+  --blueink: #17384d;
+  --green: #d6efd8;
+  --greenink: #164a20;
+  --amber: #f5e3bf;
+  --amberink: #59451d;
+  --red: #f6d7d2;
+  --redink: #6b2821;
+
+  --radius: 10px;
+  --target: 44px;
+  --gap: 12px;
+  --font: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #101719;
+  --paper: #192326;
+  --ink: #f0f3ef;
+  --muted: #a5b1b2;
+  --line: #344347;
+  --linestrong: #7e9094;
+  --focus: #7db4ff;
+  --lime: #b8e75a;
+  --limeink: #1d2b0d;
+  --blue: #263d49;
+  --blueink: #c4e3f6;
+  --green: #213d27;
+  --greenink: #bdeec6;
+  --amber: #493b25;
+  --amberink: #f5dca8;
+  --red: #4a2d2b;
+  --redink: #f8c6be;
+}
+
+html {
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.45 var(--font);
+}
+body {
+  margin: 0;
+}
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

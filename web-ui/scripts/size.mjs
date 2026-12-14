@@ -1,0 +1,19 @@
+// Early size feedback (not the gate: the gate is the firmware host test, D13). zlib level 9 per file and total.
+import { readdirSync, readFileSync } from 'node:fs';
+import { gzipSync, constants } from 'node:zlib';
+import { fileURLToPath } from 'node:url';
+
+const dir = fileURLToPath(new URL('../../firmware/esp32/ui/', import.meta.url));
+const files = readdirSync(dir).sort();
+if (files.join() !== 'app.js,index.html') {
+  console.error(`size: expected exactly index.html and app.js in firmware/esp32/ui, found: ${files.join(', ')}`);
+  process.exit(1);
+}
+let total = 0;
+const parts = files.map((f) => {
+  const raw = readFileSync(dir + f);
+  const gz = gzipSync(raw, { level: 9, memLevel: 9, windowBits: 15, strategy: constants.Z_DEFAULT_STRATEGY }).length;
+  total += gz;
+  return `${f} ${raw.length} B -> ${gz} B`;
+});
+console.log(`ui size (zlib-9): ${parts.join(', ')}; total ${total} B gzip (budget 61440 B)`);

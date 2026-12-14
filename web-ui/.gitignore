@@ -1,0 +1,7 @@
+node_modules/
+.samples/
+test/fixtures/generated/
+test-results/
+playwright-report/
+.svelte-kit/
+dist/

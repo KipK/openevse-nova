@@ -1,0 +1,8 @@
+{
+  "app.name": "OpenEVSE Nova",
+  "app.loading": "Chargement…",
+  "scan.networks.one": "{count} réseau",
+  "scan.networks.other": "{count} réseaux",
+  "history.sessions.one": "{count} session",
+  "history.sessions.other": "{count} sessions"
+}
