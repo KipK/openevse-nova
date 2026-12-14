@@ -541,7 +541,7 @@ No data migration. The first OTA carrying this change replaces the placeholder p
 - **Q5. Liveness:** a state at least every 5 s, "no connection" after 12 s of silence (default kept, D2).
 - **Q6. Developer zone:** visible to all, installer controls locked (default kept, D6).
 - **Long-lived slots (2026-12-14):** 4 in total (Home Assistant + 3 viewers), `MAX_AP_CLIENTS` 1, 7 station and 2 AP HTTP tasks unchanged (D19).
-- **ICMP echo (2026-12-14):** answer pings on both interfaces (`auto-icmp-echo-reply` of embassy-net, +496 B measured in probe 0.3) as a diagnostic. **Proposed by the coordinator, pending owner confirmation** (task 3.7).
+- **ICMP echo (2026-12-14):** answer pings on both interfaces (`auto-icmp-echo-reply` of embassy-net, +496 B measured in probe 0.3) as a diagnostic. **Confirmed by the owner on 2026-12-14** (task 3.7).
 - **Console route (2026-12-14):** `GET /api/v1/console` is removed; the console is only on the events stream (D16, D18).
 
 ## Open questions
