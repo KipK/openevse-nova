@@ -10,7 +10,7 @@
 //! (a closed or reset socket, a missed write deadline, a dropped connection future) frees its slot.
 //! Nothing survives a reboot: a reconnecting client starts with a complete state.
 //!
-//! A session: `Hub::admit` before the upgrade (503 `too_many_clients` with three clients, or with
+//! A session: `Hub::admit` before the upgrade (503 `too_many_clients` with four clients, or with
 //! one through the access point, whose second connection stays free for commands; 503 `busy`
 //! without memory), then a loop that sends everything `Client::poll` renders, flushing each
 //! message, and polls again at the first of its 500 ms timer (independent of core 1: a stalled
@@ -57,7 +57,7 @@ use picoserve::response::ws::{
 };
 use picoserve::response::{IntoResponse, ResponseWriter};
 
-use crate::http::{state_context, try_box_with, try_buffer};
+use crate::http::{Shared, state_context, try_box_with, try_buffer};
 use crate::shared::{EVENTS, SNAPSHOT};
 
 /// One per hub slot, raised by the `events` task after each fan-out. Latest wins; a stale one only
@@ -104,16 +104,26 @@ pub async fn events_task(hub: &'static Hub) -> ! {
 pub struct Session {
     client: Client<'static>,
     buffer: HeapVec<u8>,
+    /// For the `info` document of each poll (`Shared::info`).
+    shared: &'static Shared,
 }
 
-/// Take a hub slot and the session buffer, before the upgrade: 503 `too_many_clients` with three
+/// Take a hub slot and the session buffer, before the upgrade: 503 `too_many_clients` with four
 /// clients (or the access point's one, `api::ws::MAX_AP_CLIENTS`), 503 `busy` when the memory
 /// would take the heap under the HTTP floor. Boxed: the connection task's static future holds it
 /// across the request handling, nine times over.
-pub fn admit(hub: &'static Hub, interface: Interface) -> Result<Box<Session>, ApiError> {
-    let client = hub.admit(interface)?;
+pub fn admit(shared: &'static Shared, interface: Interface) -> Result<Box<Session>, ApiError> {
+    let client = shared.hub().admit(interface)?;
     let buffer = try_buffer(SESSION_BUFFER).ok_or(ApiError::Busy)?;
-    try_box_with(Session { client, buffer }, |session| session).map_err(|_| ApiError::Busy)
+    try_box_with(
+        Session {
+            client,
+            buffer,
+            shared,
+        },
+        |session| session,
+    )
+    .map_err(|_| ApiError::Busy)
 }
 
 /// What `upgrade` takes, and gives back when there is no memory for the session's state.
@@ -186,7 +196,7 @@ impl WebSocketCallback for Session {
     ) -> Result<(), W::Error> {
         let slot = self.client.slot();
         info!("ws {}: connected", slot);
-        let ended = serve(&self.client, &mut self.buffer, rx, tx).await;
+        let ended = serve(&self.client, self.shared, &mut self.buffer, rx, tx).await;
         match &ended {
             Ok(why) => info!("ws {}: closed, {}", slot, why),
             // A missed write deadline is logged by `http_socket` first.
@@ -200,6 +210,7 @@ impl WebSocketCallback for Session {
 /// connection is then reset).
 async fn serve<R: Read, W: Write<Error = R::Error>>(
     client: &Client<'_>,
+    shared: &'static Shared,
     buffer: &mut [u8],
     mut rx: SocketRx<R>,
     mut tx: SocketTx<W>,
@@ -213,7 +224,7 @@ async fn serve<R: Read, W: Write<Error = R::Error>>(
     };
     wake.reset();
     loop {
-        send_due(client, out, &mut tx).await?;
+        send_due(client, shared, out, &mut tx).await?;
         // Client frames are handled until the next poll is due (the timer or a wake-up): they never
         // make the session poll, so a chatty client costs no snapshot copy or config read.
         let next_poll = Instant::now() + POLL_PERIOD;
@@ -256,10 +267,11 @@ async fn serve<R: Read, W: Write<Error = R::Error>>(
 /// Send every message the session has due now, each flushed (which is what bounds it, module doc).
 async fn send_due<W: Write>(
     client: &Client<'_>,
+    shared: &'static Shared,
     out: &mut [u8],
     tx: &mut SocketTx<W>,
 ) -> Result<(), W::Error> {
-    while let Some(len) = render_next(client, out) {
+    while let Some(len) = render_next(client, shared, out) {
         // serde-json-core writes UTF-8; a failed check sends nothing rather than a broken frame.
         let Some(text) = out.get(..len).and_then(|b| core::str::from_utf8(b).ok()) else {
             return Ok(());
@@ -273,11 +285,15 @@ async fn send_due<W: Write>(
 /// The next message of this client rendered into `out`, at serve time, from the latest snapshot
 /// (none before core 1 publishes its first). A render that does not fit sends nothing now: the
 /// session turns a lost event into a resync state (`api::ws`).
-fn render_next(client: &Client<'_>, out: &mut [u8]) -> Option<usize> {
+fn render_next(client: &Client<'_>, shared: &'static Shared, out: &mut [u8]) -> Option<usize> {
     let snapshot = SNAPSHOT.lock(|s| s.get())?;
     let ctx = state_context().ok()?;
     let now_ms = Instant::now().as_millis();
-    let len = client.poll(now_ms, &snapshot, &ctx, out).ok().flatten()?;
+    // Built by the session only when it renders its `info` (the first, then one per 5 s).
+    let len = client
+        .poll(now_ms, &snapshot, &ctx, || shared.info(), out)
+        .ok()
+        .flatten()?;
     #[cfg(feature = "test-hooks")]
     note_outdated_state(client.slot(), now_ms, snapshot.read_at_ms, out.get(..len));
     Some(len)

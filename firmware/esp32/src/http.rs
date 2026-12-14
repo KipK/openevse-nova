@@ -10,9 +10,9 @@
 //! 429, `Retry-After`.
 //!
 //! Memory (design D14): a task's static part is its two socket buffers (1 KB each way). The request
-//! buffer (2048 B: request line, headers and body, design D12) and the reply buffer (the 1600 B
-//! state document) come from the heap while a connection or a request needs them, so nine idle
-//! tasks cost 9 x 4.3 KB of DRAM and nine busy ones add at most 9 x 3.6 KB of heap for as long as
+//! buffer (2048 B: request line, headers and body, design D12) and the reply buffer (the 2048 B
+//! `STATE_BUF`, `m1-web-ui` D9) come from the heap while a connection or a request needs them, so nine idle
+//! tasks cost 9 x 4.3 KB of DRAM and nine busy ones add at most 9 x 4 KB of heap for as long as
 //! their requests last. Without memory, or when a buffer would leave less than 32 KB of free heap
 //! (task 5.12), the connection is dropped (request buffer) or answered 503 `busy` (reply buffer);
 //! nothing panics.
@@ -68,7 +68,7 @@ use api::error::ApiError;
 use api::guard::{HostPolicy, MAX_BODY, check_host_origin};
 use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
 use api::route::{Call, Request as ApiRequest, dispatch};
-use api::state::{StateContext, info_doc, state_doc};
+use api::state::{InfoDoc, NetworkView, StateContext, info_doc, state_doc};
 use api::ws::{self, Hub, Interface};
 use config::clock::ClockStatus;
 use embassy_net::{Stack, tcp::TcpSocket};
@@ -87,8 +87,8 @@ use crate::config_task::with_config;
 use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
 use crate::net::{AP_ADDRESS, AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
 use crate::reset_path::{self, Held};
-use crate::shared::SNAPSHOT;
-use crate::{assets, auth, command_path, events, installer_path};
+use crate::shared::{APPLIER, SNAPSHOT};
+use crate::{assets, auth, command_path, events, installer_path, revision};
 use crate::{ota, sntp, storage, wifi};
 
 mod upload;
@@ -172,6 +172,23 @@ impl Shared {
     pub fn hub(&self) -> &'static Hub {
         self.hub
     }
+
+    /// `GET /api/v1/info` and the stream's `info` message (`m1-web-ui` A5, A6). Both fields that
+    /// need data nobody publishes yet are honest about it: `controller` is `None` (the `$GV`
+    /// reading, task 3.1) and the network view is empty (no station or access point link is
+    /// published, task 3.1), which the contract shows as `null`.
+    pub fn info(&'static self) -> InfoDoc<'static> {
+        let (version, build) = split_version(crate::NOVA_VERSION);
+        info_doc(
+            version,
+            build,
+            self.mac,
+            self.hostname,
+            crate::flash::erases(),
+            None,
+            NetworkView::default(),
+        )
+    }
 }
 
 static SHARED: StaticCell<Shared> = StaticCell::new();
@@ -206,6 +223,8 @@ pub type App = Router<ServicePathRouter<Api>>;
 
 /// Build the shared state once, before the tasks start. Call after the configuration is installed.
 pub fn init(sta: Stack<'static>, ota: &'static ota::Mailbox) -> &'static Shared {
+    // The revision observers of the installer resources, boxed on the heap (design D17, D19).
+    revision::init();
     let names: &'static HostNames = NAMES.init(HostNames::load());
     let extra: &'static Vec<&'static str, { config::EXTRA_HOST_NAMES_MAX }> =
         EXTRA_NAMES.init(names.extra.iter().map(String::as_str).collect());
@@ -511,7 +530,7 @@ impl PathRouterService for Api {
                         Ok(Call::Events)
                     );
                 if events {
-                    match events::admit(self.shared.hub, self.interface()) {
+                    match events::admit(self.shared, self.interface()) {
                         // Upgraded below, once `request` is out of scope (a value in scope at two
                         // awaits is kept apart in the connection task's static future); the 503
                         // placeholder is never written.
@@ -738,20 +757,7 @@ impl Api {
                     .map_err(|_| ApiError::Busy)
             }
             Call::GetInfo => {
-                let shared = self.shared;
-                let (version, build) = split_version(crate::NOVA_VERSION);
-                render::json(
-                    200,
-                    &info_doc(
-                        version,
-                        build,
-                        shared.mac,
-                        shared.hostname,
-                        crate::flash::erases(),
-                    ),
-                    buf,
-                )
-                .map_err(|_| ApiError::Busy)
+                render::json(200, &self.shared.info(), buf).map_err(|_| ApiError::Busy)
             }
             // Commands, the installer resources, the auth routes, restart and factory reset never
             // come here (`answer`), nor does the events route (its upgrade is taken before).
@@ -774,9 +780,23 @@ fn is_websocket_handshake(parts: &RequestParts<'_>) -> bool {
 
 /// What `state_doc` takes from the configuration layer and the clock.
 pub(crate) fn state_context() -> Result<StateContext, ApiError> {
-    let (pin_status, commissioned, warnings) =
-        with_config(|c| (c.pin_status(), c.is_commissioned(), c.warnings()))
-            .ok_or(ApiError::Busy)?;
+    // One config critical section: the installer documents are copied out under it, the applier's
+    // lock nested inside in the one order (config -> applier, `installer_path`); the digests are
+    // computed and observed after both are released (design D17).
+    let (pin_status, commissioned, warnings, limits, system) = with_config(|c| {
+        (
+            c.pin_status(),
+            c.is_commissioned(),
+            c.warnings(),
+            APPLIER.lock(|a| a.borrow().view(c)),
+            c.system().clone(),
+        )
+    })
+    .ok_or(ApiError::Busy)?;
+    // No `.await` between the copy above and these observations: on the one core-0 executor no
+    // other task observes in between, so the digests are seen in the order the documents were read.
+    let limits_rev = revision::observe_limits(&limits);
+    let system_rev = revision::observe_system(&system);
     // A pending first claim already counts as claimed (m1-api-v1 D12); taken after the config lock
     // is released, never inside it (design D3).
     let pin_status = auth::pin_status().unwrap_or(pin_status);
@@ -789,6 +809,8 @@ pub(crate) fn state_context() -> Result<StateContext, ApiError> {
         warnings,
         firmware_update: ota::progress(),
         last_update_failed: ota::last_update_failed(),
+        limits_rev,
+        system_rev,
     })
 }
 

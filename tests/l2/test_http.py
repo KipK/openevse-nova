@@ -19,7 +19,7 @@ Not covered here, by design: the write bound (`http_socket.rs`, `api::write_boun
 kilobyte, 4 s for each further one, 30 s in all): esp-emu's user network buffers hundreds of KB a client has not read, so a reader that stops never
 blocks the guest's writes here; the WebSocket tests make Nova write fast enough to fill those buffers
 (test_events.py), the largest asset shows the per-kilobyte re-arm on esp-emu's slow link (test_assets.py), the
-rest is L1 and L3 (a real zero-window peer). The three WebSocket clients are in test_events.py.
+rest is L1 and L3 (a real zero-window peer). The four WebSocket clients are in test_events.py.
 
 Switched on by NOVA_L2_HTTP=1 (ci-run.sh sets it for `nova` images), esp32s3 only (on the classic chip esp-emu
 1.5.0 never returns from `WifiController::new`). Logs in `artifacts/http/`.
@@ -205,7 +205,10 @@ def test_scenario_info_and_state_answer_on_the_station_address(station_unit):
         assert status == 200, (host, status, info)
         assert headers["Content-Type"] == "application/json"
         assert headers["Cache-Control"] == "no-store"
-        assert info["api_version"] == "1.0" and info["hostname"] == HOSTNAME
+        assert info["api_version"] == "1.1" and info["hostname"] == HOSTNAME
+        # Nothing publishes the `$GV` strings or the network view yet (m1-web-ui task 3.1): null, not a guess.
+        assert info["controller"] is None, info
+        assert info["network"] == {"station": None, "access_point": None}, info
         assert re.fullmatch(r"[0-9a-f]{12}", info["device_id"]), info
         assert info["firmware_version"] and info["build"], info
 
@@ -221,6 +224,8 @@ def test_scenario_info_and_state_answer_on_the_station_address(station_unit):
     assert doc["installer"]["pin_status"] == "claimed" and doc["installer"]["commissioned"] is False, doc
     assert doc["clock"]["state"] == "unset", doc
     assert "ap_password_default" in doc["warnings"], doc
+    # The revisions of the installer resources (m1-web-ui A10): counters from 0 at boot, nothing changed since.
+    assert doc["installer"]["limits_rev"] == 0 and doc["installer"]["system_rev"] == 0, doc
 
 
 def test_scenario_unknown_route_404_and_wrong_method_405(station_unit):

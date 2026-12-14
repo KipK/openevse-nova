@@ -40,6 +40,7 @@ mod ota;
 mod rapi_link;
 mod reset_path;
 mod restart;
+mod revision;
 mod rng;
 mod shared;
 mod sntp;

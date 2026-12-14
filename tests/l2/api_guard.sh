@@ -14,7 +14,7 @@
 # The cases, in order (the lockout comes last because it blocks every login for 30 s):
 #   foreign Origin, rebinding Host, trailing-dot Host (403 origin_rejected); an extra host name 403 before it is
 #   stored, still 403 after the PUT (applied at restart) and 200 after the restart; look-alike media types 415; an
-#   oversized body 413; a WebSocket upgrade with a foreign Origin 403 and a 4th WebSocket client 503; six wrong PINs,
+#   oversized body 413; a WebSocket upgrade with a foreign Origin 403 and a 5th WebSocket client 503; six wrong PINs,
 #   the sixth 429 with Retry-After.
 set -euo pipefail
 
@@ -124,21 +124,21 @@ req 413 body_too_large "body of 1025 bytes" -X POST -H "Host: $unit" -H 'Content
 big=$(head -c 20000 /dev/zero | tr '\0' ' ')
 req 413 body_too_large "body of 20000 bytes" -X POST -H "Host: $unit" -H 'Content-Type: application/json' --data "$big" "$base/api/v1/commands/pause"
 
-# --- WebSocket upgrade: Origin and the 4th client ----------------------------------------------------------------
+# --- WebSocket upgrade: Origin and the 5th client ----------------------------------------------------------------
 ws_headers=(-H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==')
 req 403 origin_rejected "WebSocket upgrade with a foreign Origin" -H "Host: $extra" "${ws_headers[@]}" -H "Origin: http://evil.example" "$base/api/v1/events"
 req 426 upgrade_required "events without an upgrade" -H "Host: $extra" "$base/api/v1/events"
-for i in 1 2 3; do   # three clients that stay connected; curl prints the 101 and keeps reading until killed
+for i in 1 2 3 4; do   # four clients that stay connected; curl prints the 101 and keeps reading until killed
   curl -s -N --max-time 120 -o "$out/ws-$i.out" -H "Host: $extra" "${ws_headers[@]}" "$base/api/v1/events" &
   holders+=($!)
   sleep 1
 done
-wait_for 30 "three WebSocket clients" -H "Host: $extra" "$base/api/v1/state"
+wait_for 30 "four WebSocket clients" -H "Host: $extra" "$base/api/v1/state"
 sleep 3
-for i in 1 2 3; do
+for i in 1 2 3 4; do
   grep -q '"type":"state"' "$out/ws-$i.out" 2>/dev/null || { fail=$((fail + 1)); echo "FAIL WebSocket client $i never received a state"; }
 done
-req 503 too_many_clients "4th WebSocket client" -H "Host: $extra" "${ws_headers[@]}" "$base/api/v1/events"
+req 503 too_many_clients "5th WebSocket client" -H "Host: $extra" "${ws_headers[@]}" "$base/api/v1/events"
 for p in "${holders[@]}"; do kill "$p" 2>/dev/null || true; done
 holders=()
 

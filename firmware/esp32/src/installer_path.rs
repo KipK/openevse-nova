@@ -53,6 +53,7 @@ use embassy_time::{Duration, Instant, Timer};
 use crate::config_task::{
     AP_PASSWORD_RESULT, CONFIG_WAKE, INSTALLER_AUTH, SYSTEM_RESULT, with_config,
 };
+use crate::revision;
 use crate::shared::{APPLIER, CORE1_WAKE, DOORBELL, SLOTS, SUBMIT_WAKE};
 
 /// Serialises installer and system writes from staging to verdict (design D3, D5). Only ever
@@ -107,7 +108,10 @@ pub async fn answer(
     let rendered = match call {
         Call::GetInstallerLimits(gated) => {
             gated.open(&authorized)?;
-            render_limits(view()?, buf)
+            let view = view()?;
+            // Fed with the document the client is about to read (design D17).
+            revision::observe_limits(&view);
+            render_limits(view, buf)
         }
         Call::PutInstallerLimits(gated) => {
             let result = put_limits(gated.open(&authorized)?).await;
@@ -117,6 +121,7 @@ pub async fn answer(
             gated.open(&authorized)?;
             // A copy, so the document is rendered outside the config lock (design D3).
             let system = with_config(|c| c.system().clone()).ok_or(ApiError::Busy)?;
+            revision::observe_system(&system);
             render_system(&system, buf)
         }
         Call::PutInstallerSystem(gated) => {

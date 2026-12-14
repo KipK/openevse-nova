@@ -38,7 +38,7 @@ from ws_client import OP_CLOSE, OP_TEXT, Closed, HandshakeRefused, WsClient
 
 pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set")
 
-MAX_CLIENTS = 3  # api::ws::MAX_CLIENTS
+MAX_CLIENTS = 4  # api::ws::MAX_CLIENTS (m1-web-ui D19)
 MAX_AP_CLIENTS = 1  # api::ws::MAX_AP_CLIENTS
 # api::write_bound: FIRST_CHUNK_BOUND_MS for a message's first kilobyte, CHUNK_BOUND_MS for each further one.
 WRITE_BOUNDS_MS = (2000, 4000)
@@ -225,10 +225,10 @@ def test_scenario_events_route_refusals(unit, no_clients):
     assert stats(unit.port)["ws"]["clients"] == 0
 
 
-def test_scenario_fourth_client(unit, no_clients, workdir):
-    """m1-api-v1 "Fourth client": with 3 clients connected a fourth upgrade gets 503 `too_many_clients` and the
-    three others are unaffected (each still answers a ping, none was closed). Once one leaves, a new client is
-    admitted. Also records the free heap with 0, 1 and 3 clients (design D14; `artifacts/events/heap.json`)."""
+def test_scenario_fifth_client(unit, no_clients, workdir):
+    """m1-api-v1 "Fifth client" (m1-web-ui D19): with 4 clients connected a fifth upgrade gets 503 `too_many_clients`
+    and the four others are unaffected (each still answers a ping, none was closed). Once one leaves, a new client is
+    admitted. Also records the free heap with 0, 1 and 4 clients (design D14; `artifacts/events/heap.json`)."""
     port = unit.port
     # A connection that just closed keeps its 2 KB request buffer while picoserve shuts it down (up to the 5 s
     # read timeout): wait for those to go before the idle figure.
@@ -243,8 +243,8 @@ def test_scenario_fourth_client(unit, no_clients, workdir):
         for c in clients[1:]:
             assert c.recv_json()["type"] == "state"
         time.sleep(6)
-        with_three = stats(port)
-        assert with_three["ws"]["clients"] == MAX_CLIENTS, with_three
+        with_all = stats(port)
+        assert with_all["ws"]["clients"] == MAX_CLIENTS, with_all
         with pytest.raises(HandshakeRefused) as refused:
             WsClient.connect(port, host=STATION)
         assert (refused.value.status, refused.value.body["error"]["code"]) == (503, "too_many_clients")
@@ -252,9 +252,9 @@ def test_scenario_fourth_client(unit, no_clients, workdir):
             c.ping()
         assert stats(port)["ws"]["clients"] == MAX_CLIENTS
         figures = {"free_idle": idle["free"], "free_one_client": with_one["free"],
-                   "free_three_clients": with_three["heap"]["free"],
-                   "per_client": (idle["free"] - with_three["heap"]["free"]) // MAX_CLIENTS,
-                   "min_free": with_three["heap"]["min_free"]}
+                   "free_all_clients": with_all["heap"]["free"],
+                   "per_client": (idle["free"] - with_all["heap"]["free"]) // MAX_CLIENTS,
+                   "min_free": with_all["heap"]["min_free"]}
         (workdir / "heap.json").write_text(json.dumps(figures, indent=2))
         print("heap with the event stream:", figures)
 
@@ -283,10 +283,10 @@ def _closed_by_guest(sock: socket.socket, limit_s: float) -> float:
     raise AssertionError(f"still open after {limit_s} s")
 
 
-def test_scenario_three_websocket_clients_and_a_pause(unit, no_clients):
-    """Spec `http-server` "Three WebSocket clients and a pause" (task 5.10): with 3 WebSocket clients connected and 3
-    more connections held by slow clients, a pause from a fourth HTTP client is answered 200 while all six are still
-    open, on the 7th and last station connection. The WebSocket sessions are unaffected (each still answers a ping).
+def test_scenario_four_websocket_clients_and_a_pause(unit, no_clients):
+    """Spec `http-server` "Four WebSocket clients and a pause" (task 5.10, m1-web-ui D19): with 4 WebSocket clients
+    connected and 2 more connections held by slow clients, a pause from a third HTTP client is answered 200 while all
+    six are still open, on the 7th and last station connection. The WebSocket sessions are unaffected (each still answers a ping).
     Each held connection is answered one keep-alive request before the pause is sent, so a guest task holds it
     (esp-emu's forwarder accepts a host connection before the guest does, and may forward its SYN 1 s or 3 s late:
     a connection merely opened might not reach the guest until after the pause, safety review 2 of 5.10), then sent
@@ -301,7 +301,7 @@ def test_scenario_three_websocket_clients_and_a_pause(unit, no_clients):
             clients.append(connect(port))
             assert clients[-1].recv_json()["type"] == "state"
         held_at = []
-        for _ in range(3):
+        for _ in range(2):
             idle.append(_held_connection(port))
             held_at.append(time.monotonic())
         status, _, doc = http_request_retry(port, "POST", "/api/v1/commands/pause",
@@ -403,7 +403,7 @@ def test_scenario_websocket_clients_over_the_access_point_and_a_pause(image, chi
         wait_until(lambda: _info_ok(emu.port, AP_ADDRESS), timeout_s=120, what="HTTP over the access point")
         wait_until(lambda: http_request_retry(emu.port, "GET", "/api/v1/state", host=AP_ADDRESS)[0] == 200,
                    timeout_s=30, what="the first state snapshot")
-        time.sleep(6)  # the connections above give their request buffers back (test_scenario_fourth_client)
+        time.sleep(6)  # the connections above give their request buffers back (test_scenario_fifth_client)
         idle = stats(emu.port, AP_ADDRESS)["heap"]
         first = connect(emu.port, host=AP_ADDRESS)
         try:
