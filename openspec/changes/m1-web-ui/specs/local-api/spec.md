@@ -34,7 +34,7 @@ The state SHALL include `measurements.lifetime_energy_wh`, the controller's life
 - **THEN** `measurements.lifetime_energy_wh.value` is 1235000
 
 ### Requirement: State reports vehicle presence
-The state SHALL include `vehicle_connected`: true when a fresh controller reading shows state B or C, or the EV-connected flag in state A or sleeping; false when a fresh reading shows state A or sleeping without that flag; null otherwise, including while the link is not up or the reading is stale.
+The state SHALL include `vehicle_connected`: true when a fresh controller reading shows state B or C, or the EV-connected flag in state A or sleeping; false when a fresh reading shows state A or sleeping without that flag; null otherwise, including while the link is not up, the reading is stale, or Nova's charger snapshot is older than its maximum age.
 
 #### Scenario: Paused with a vehicle plugged
 - **WHEN** the controller sleeps with the EV-connected flag set on a fresh reading
@@ -43,6 +43,10 @@ The state SHALL include `vehicle_connected`: true when a fresh controller readin
 #### Scenario: Unknown
 - **WHEN** the link is down
 - **THEN** `vehicle_connected` is null
+
+#### Scenario: Nova stalled
+- **WHEN** the charger snapshot is older than its maximum age while the last snapshot showed a vehicle and `link: up`
+- **THEN** `vehicle_connected` is null and `charge_time_s` and `lifetime_energy_wh` are marked stale
 
 ### Requirement: State lists every current cap
 The state SHALL include `limits.caps` with one member per cap source (`comms_loss`, `cable`, `controller_max`, `installer`, `user`), each the value in mA that entered the minimum, stale-safe values included, or null when that cap is not active. The minimum of the non-null members SHALL equal `permitted_ma`.
@@ -85,7 +89,7 @@ Nova SHALL send each WebSocket client a state at least every 5000 ms, changed or
 - **THEN** the answer is 401 and no scan starts
 
 ### Requirement: A busy or failed scan is refused without waiting
-A scan request SHALL never wait for the radio owner: it SHALL be refused at once with 503 `busy` while another scan, a station connection attempt or a retry after a refused radio configuration runs, and for 10 s after a scan that timed out, and SHALL be answered within 6000 ms in every case. It SHALL answer 503 `scan_failed` when the radio reports an error, gives no result within 5000 ms, or gives a result less than 100 ms after the scan started.
+A scan request SHALL never wait for the radio owner: it SHALL be refused at once with 503 `busy` while another scan, a station connection attempt or a retry after a refused radio configuration runs, for 3 s after a completed scan, and for 10 s after a scan that timed out, and SHALL be answered within 6000 ms in every case. It SHALL answer 503 `scan_failed` when the radio reports an error, gives no result within 5000 ms, or gives a result less than 100 ms after the scan started.
 
 #### Scenario: Scan during a connection attempt
 - **WHEN** a scan is requested while the station is trying to connect, including an attempt that lasts its full 20 s
@@ -94,6 +98,10 @@ A scan request SHALL never wait for the radio owner: it SHALL be refused at once
 #### Scenario: Two scans
 - **WHEN** a second scan is requested while one runs
 - **THEN** it answers 503 `busy` and the first completes
+
+#### Scenario: Scans back to back
+- **WHEN** a scan completes and another is requested 1 s later
+- **THEN** the answer is 503 `busy`, and a scan requested 3 s after the first completed runs
 
 #### Scenario: Scan after a timed-out scan
 - **WHEN** a scan timed out and another scan is requested 3 s later

@@ -26,3 +26,11 @@ A scan SHALL NOT disassociate a client of the provisioning access point. The cli
 #### Scenario: Phone on the access point scans
 - **WHEN** a phone associated to the access point requests a scan
 - **THEN** it stays associated and receives the scan answer on the same connection
+
+### Requirement: Nova answers ping
+Nova SHALL answer ICMP echo requests on the station and access-point interfaces, as a diagnostic that needs no credential and reveals nothing beyond reachability.
+
+#### Scenario: Ping through the access point
+- **WHEN** a phone associated to the access point pings 192.168.4.1
+- **THEN** it receives echo replies
+

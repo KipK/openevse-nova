@@ -24,6 +24,10 @@ The UI SHALL consist of at most two assets served from the firmware image, whose
 ### Requirement: One read loads the state, then the event stream updates it
 At start the UI SHALL read `GET /api/v1/state` once, then open the event stream on the page's host with `ws:` or `wss:` matching the page scheme. After that it SHALL update the displayed state and the unit information only from stream messages and SHALL NOT poll any resource.
 
+#### Scenario: Before the first stream state
+- **WHEN** the boot GET state is rendered and no stream state has arrived yet
+- **THEN** its values are greyed and every control is disabled
+
 #### Scenario: Normal start
 - **WHEN** the UI starts on a reachable unit
 - **THEN** it renders the GET state, opens the stream, shows the unit information from the stream's `info` message, and sends no further state or info request while the stream is open
@@ -117,11 +121,11 @@ The charge commands are the mode, pause and resume, the permanent and temporary 
 - **THEN** the UI says the value is saved and will be used when the controller answers again, and the Charge screen still shows no current figure
 
 ### Requirement: Nova's own stall is shown apart from the controller
-While a fresh state reports status `unknown` with link `up`, the UI SHALL show that Nova is not updating charger data, hide the measurements and disable the charge commands, keeping the installer actions available. While the link is `syncing` it SHALL show an informational "connecting to the controller" state.
+While a fresh state reports status `unknown` with link `up`, the UI SHALL show that Nova is not updating charger data, hide the measurements, show no current figure from the limits (allowed maximum "—", caps without values, no allowed-maximum mark), and disable the charge commands, keeping the installer actions available. While the link is `syncing` it SHALL show an informational "connecting to the controller" state.
 
 #### Scenario: Core stalled
-- **WHEN** a state arrives with `status.kind: unknown`, `link: up` and every measurement stale
-- **THEN** the UI shows the Nova data fault, not the controller fault
+- **WHEN** a state arrives with `status.kind: unknown`, `link: up`, every measurement stale and `limits.permitted_ma: 32000`
+- **THEN** the UI shows the Nova data fault, not the controller fault, and no ampere value from the limits
 
 #### Scenario: Installer maximum stored during a stall
 - **WHEN** an installer sets the installer maximum while Nova is stalled and the request answers 504 `stored_apply_pending`
@@ -166,7 +170,7 @@ The UI SHALL keep showing the session energy and the charging time from the stat
 After a command is accepted the UI SHALL show it in progress until a later state confirms it, and SHALL show "not confirmed" after 5 s without confirmation. It SHALL allow one request in flight per control and SHALL NOT show success before confirmation.
 
 #### Scenario: Pause confirmed
-- **WHEN** a pause returns 200 and the next state has `requested.kind: pause`
+- **WHEN** a pause returns 200 and the next state has `requested.kind: pause` and `paused_by: user_pause`
 - **THEN** the button leaves its in-progress state and shows the paused situation
 
 #### Scenario: Change made by another client
@@ -267,7 +271,7 @@ On a claimed unit that is not commissioned, or has no stored Wi-Fi network as re
 - **THEN** after login, `installer/system` shows no SSID and setup resumes at the Wi-Fi step
 
 ### Requirement: A refused first claim is treated as a possible takeover
-When creating the first PIN answers 409 `pin_already_set`, or 401 while the state reports `pin_status: claimed` on a unit the user is setting up, the UI SHALL warn that someone else may have claimed the unit and SHALL give the USB erase instructions.
+When creating the first PIN answers 409 `pin_already_set`, the UI SHALL first log in with the same PIN and continue setup if that succeeds. When that login fails, or a login answers 401 while the state reports `pin_status: claimed` on a unit the user is setting up, the UI SHALL warn that someone else may have claimed the unit and SHALL give the USB erase instructions.
 
 #### Scenario: Someone claimed first
 - **WHEN** the first-PIN request answers 409 `pin_already_set`
@@ -297,6 +301,10 @@ The Wi-Fi section SHALL show the current network status, list scanned networks b
 
 ### Requirement: Firmware update closes the stream and shows its own progress
 The firmware update page SHALL read the image descriptor in the browser, require the PIN again, show a confirmation with the controller and installer maximums for a non-Nova image, close the UI's event stream and wait for its close before uploading, retry the upload once after a `too_many_clients` refusal, show the upload progress, then show the restart and the version found after reconnecting.
+
+#### Scenario: Phone back online during an upload
+- **WHEN** the page closed its stream for an upload and the device fires `online` and becomes visible while the upload runs
+- **THEN** no stream upgrade is attempted until the upload has ended
 
 #### Scenario: Update through the access point
 - **WHEN** an installer uploads an image through the access point
@@ -385,4 +393,26 @@ The UI SHALL have at most one HTTP request in flight. Further requests SHALL wai
 #### Scenario: Queued command after a connection loss
 - **WHEN** a command waits in the queue and the stream is declared lost
 - **THEN** the command is never sent and its control shows it was not sent
+
+### Requirement: Stop and stay-paused are confirmed by the state that proves them
+A mode Off SHALL be shown as confirmed only when a state shows mode `off` with the returned settings revision and `requested.kind: pause`, and while mode is `off` and the status is still charging the main action SHALL read "Stopping…" without being clickable. "Stay paused" SHALL be shown as confirmed only when a state shows `paused_by: user_pause`.
+
+#### Scenario: Off while charging
+- **WHEN** mode Off answers 200 and the next state shows mode `off` but `requested.kind: run` and status charging
+- **THEN** the command stays in progress and the main action reads "Stopping…" until a state shows `requested.kind: pause`
+
+#### Scenario: Stay paused during the minimum off time
+- **WHEN** "Stay paused" answers 200 while `paused_by` is `min_off_time`, and the next state still shows `min_off_time`
+- **THEN** the command is not shown as confirmed until a state shows `paused_by: user_pause`
+
+### Requirement: Credentials do not linger in the browser
+A PIN, a new or current PIN, a Wi-Fi password or an access-point password SHALL never appear in a URL, in browser storage or in the browser console, and its field SHALL be cleared once its request is sent. Credential forms SHALL be posted by script only (`method="post"`, default submission prevented). The Wi-Fi password SHALL be sent only when the user typed a new one.
+
+#### Scenario: Wi-Fi network changed without a new password
+- **WHEN** the installer picks another network and leaves the password field empty
+- **THEN** the system PUT carries no `wifi_psk` member
+
+#### Scenario: Login fields after sending
+- **WHEN** a login request has been sent, whatever its answer
+- **THEN** the PIN field is empty and no URL, storage area or console line holds the PIN
 
