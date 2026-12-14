@@ -301,6 +301,13 @@ Nova SHALL send `$SC <target> V` when the target changes, after a reboot or miss
 - **WHEN** the target is 20 A, the controller throttled to 10 A, and `$SC 20 V` is answered `$NK 10`
 - **THEN** `$SC` is not re-sent until the target, the controller maximum or the state changes
 
+### Requirement: A pause applies a lowered cap
+While the target is a pause (pause, Off or a closed gate), Nova SHALL send `$SC <cap> V`, with the effective cap in force rounded down to whole amps and at least 6 A, whenever the controller's capacity is known to be above it or is unknown, as a current decrease, at most once per 1000 ms for an unchanged value. Under a pause Nova SHALL NOT send a `$SC` that raises a known capacity.
+
+#### Scenario: Cap lowered during a pause is applied
+- **WHEN** the charge is paused with the controller at 16 A and the effective cap drops to 10 A
+- **THEN** `$SC 10 V` is the next command sent, ahead of polls and a due pulse; a cap of 0 A gives `$SC 6 V`, and a cap raised back to 16 A sends nothing while paused
+
 ### Requirement: Run state reconciliation
 Nova SHALL pause with `$FS` and resume with `$FE` to match the run/pause target, using the controller state from `$GS`/`$AT`, at most once per 1000 ms for an unchanged target. Nova SHALL NOT send `$FD` in normal operation and SHALL NOT attempt to clear a controller fault.
 

@@ -890,6 +890,9 @@ pub struct Harness {
     pub console_outcomes: Vec<(u64, ConsoleOutcome)>,
     /// The guard inputs handed to the link (the charger's role in these tests).
     pub console_limits: ConsoleLimits,
+    /// A test handed limits in: from then on they go with every console submit. Until
+    /// then the link has none (no effective cap, as a link driven without a charger).
+    limits_handed: bool,
     next_console_id: u32,
     /// Index in `console_sent` of the first frame of the current Nova run: the console
     /// spacing checks start again with a new link.
@@ -956,6 +959,7 @@ impl Harness {
             console_sent: Vec::new(),
             console_outcomes: Vec::new(),
             console_limits: ConsoleLimits::default(),
+            limits_handed: false,
             next_console_id: 0,
             console_floor: 0,
             reapplied: Vec::new(),
@@ -983,6 +987,10 @@ impl Harness {
     pub fn restart_nova(&mut self) {
         let cfg = *self.link.config();
         self.link = Link::new(cfg);
+        // The charger hands its limits in on every turn, a new link included.
+        if self.limits_handed {
+            self.link.set_console_limits(self.console_limits);
+        }
         self.last_accepted_ms = None;
         self.accepted = None;
         self.accepted_ceiling_ma = None;
@@ -1017,6 +1025,7 @@ impl Harness {
     /// Hand the console guard inputs to the link (the charger does it on every turn).
     pub fn set_console_limits(&mut self, limits: ConsoleLimits) {
         self.console_limits = limits;
+        self.limits_handed = true;
         self.link.set_console_limits(limits);
     }
 
@@ -1039,7 +1048,9 @@ impl Harness {
             command,
             send_by_ms: self.now + CONSOLE_SEND_WINDOW_MS,
         };
-        self.link.set_console_limits(self.console_limits);
+        if self.limits_handed {
+            self.link.set_console_limits(self.console_limits);
+        }
         match self.link.submit_console(self.now, request) {
             Ok(()) => Ok(id),
             Err(outcome) => {
@@ -1549,6 +1560,12 @@ impl Harness {
                         matches!(t.cause, Cause::Own | Cause::Button | Cause::DelayTimer)
                             && last_gs.is_some_and(|gs| t.at_ms >= gs.at_ms)
                     });
+                // Round 5 decision 2: and never above the effective cap handed in.
+                assert!(
+                    run_target || !self.limits_handed || n * 1000 <= limits.permitted_ma,
+                    "console {body} under {current_gen:?} above the cap {} mA",
+                    limits.permitted_ma
+                );
                 assert!(
                     run_target || woke_after_reading || matches!(self.ctl.state, 0xFE | 0xFF),
                     "console {body} at {} in state {:#04x} under {current_gen:?}",
@@ -1693,6 +1710,20 @@ impl Harness {
                         "{body} at {} without a target, synced at {synced_at}",
                         self.now
                     );
+                } else if up && run_a.is_none() && current_gen.is_some() {
+                    // A pause keeps the controller's current: Nova lowers it to the
+                    // effective cap handed in (6 A at least), never more, and only to a
+                    // controller not known at or below it (`m1-rapi-link-and-constraints`
+                    // D3).
+                    assert!(self.limits_handed, "{body} under {target:?} without a cap");
+                    let cap_a = (self.console_limits.permitted_ma / 1000).max(6);
+                    assert!(
+                        u32::from(n) <= cap_a,
+                        "{body} under a pause above the {cap_a} A cap"
+                    );
+                    if !fresh {
+                        assert!(n <= 6, "{body} under a stale pause");
+                    }
                 } else if up {
                     if let Some(ceiling_ma) = self.core_ceiling_ma {
                         assert!(

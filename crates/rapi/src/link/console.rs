@@ -181,6 +181,9 @@ struct Active {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ConsoleState {
     limits: ConsoleLimits,
+    /// The charger handed its limits in at least once (a link driven without a charger,
+    /// as in the link's own tests, has no effective cap).
+    limits_set: bool,
     active: Option<Active>,
     outcome: Option<ConsoleOutcome>,
     last_end_ms: Option<u64>,
@@ -239,6 +242,15 @@ impl Link {
     /// pick a frame.
     pub fn set_console_limits(&mut self, limits: ConsoleLimits) {
         self.console.limits = limits;
+        self.console.limits_set = true;
+    }
+
+    /// The charger's effective cap in force, whole amps rounded down, once handed in. The
+    /// link also applies it under a pause (`m1-rapi-link-and-constraints` D3).
+    pub(super) fn effective_cap_a(&self) -> Option<u8> {
+        self.console
+            .limits_set
+            .then(|| u8::try_from(self.console.limits.permitted_ma / 1000).unwrap_or(u8::MAX))
     }
 
     /// Accept a console command, or end it at once. `Err` carries its outcome (refused,
@@ -673,6 +685,16 @@ impl Link {
             // `a > ceiling / 1000` (amps rounded down) is `a × 1000 > ceiling`.
             if u32::from(*a) * 1000 > limits.ceiling_ma {
                 return Check::Refuse(AboveInstallerMax);
+            }
+            // Under a target other than run the controller keeps this current, and a wake by
+            // itself would charge at it: not above Nova's own current (or, unknown, the
+            // capacity read) nor the effective cap in force (round 5 decision, design D5).
+            if !self.run_target() {
+                let nova_a = self.boot.current_applied_for.or(self.boot.capacity_a);
+                let cap_a = self.effective_cap_a();
+                if nova_a.into_iter().chain(cap_a).any(|bound_a| *a > bound_a) {
+                    return Check::Refuse(AboveInstallerMax);
+                }
             }
             // Under a target other than run (pause, Off, a closed gate) the relay must be
             // open: only on a reading received after the pick that shows the controller

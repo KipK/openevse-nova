@@ -504,9 +504,15 @@ fn scenario_fault_not_cleared_from_the_console() {
     assert!(h.console_sent.is_empty());
 }
 
-/// Nova applied `applied_a`, the user paused, the console may have raised the controller
-/// to `console_a`, a cap went to `permitted_ma`; 60 s later a console `$FE`.
-fn resume_under_a_pause(applied_a: u8, console_a: Option<u8>, permitted_ma: u32) -> ConsoleResult {
+/// Nova applied `applied_a`, the user paused, a console `$SC console_a V` may follow, then a
+/// cap goes to `permitted_ma` (handed in, as the charger does on every turn); 60 s later a
+/// console `$FE`. Returns the `$SC` result, the `$FE` result and the controller's current
+/// once the `$FE` closed the relay (or not).
+fn resume_under_a_pause(
+    applied_a: u8,
+    console_a: Option<u8>,
+    permitted_ma: u32,
+) -> (Option<ConsoleResult>, ConsoleResult, u8) {
     let mut ctl = FakeController::charging_v9();
     ctl.eeprom_max_a = 40;
     let target = TargetKind::Run {
@@ -523,16 +529,19 @@ fn resume_under_a_pause(applied_a: u8, console_a: Option<u8>, permitted_ma: u32)
     assert_eq!(h.ctl.capacity_a, applied_a);
     h.core = Some(TargetKind::Pause);
     h.advance(2000);
-    if let Some(a) = console_a {
-        let id = h.console(&format!("$SC {a} V")).unwrap();
-        assert_eq!(
-            outcome(&h, id).effect,
-            ConsoleEffect::Kept,
-            "no current under a pause"
-        );
-        assert_eq!(h.ctl.capacity_a, a);
-    }
-    h.console_limits.permitted_ma = permitted_ma;
+    let set = console_a.map(|a| match h.console(&format!("$SC {a} V")) {
+        Ok(id) => {
+            h.advance_until(5000, |h| h.console_outcome(id).is_some());
+            let o = outcome(&h, id);
+            assert_eq!(o.effect, ConsoleEffect::Kept, "no current under a pause");
+            o.result
+        }
+        Err(o) => o.result,
+    });
+    h.set_console_limits(ConsoleLimits {
+        permitted_ma,
+        ..h.console_limits
+    });
     h.advance(60_000);
     let result = match h.console("$FE") {
         Ok(id) => {
@@ -542,57 +551,172 @@ fn resume_under_a_pause(applied_a: u8, console_a: Option<u8>, permitted_ma: u32)
         Err(o) => o.result,
     };
     if result == refused(ConsoleRefused::CapacityMismatch) {
-        assert_eq!(h.ctl.state, 0xFE, "the relay stays open");
         assert!(!h.console_bodies().contains(&"FE"));
     }
-    result
+    // Past the 0x00 phase of the `$FE`: the relay closed, if it does.
+    h.advance(300);
+    (set, result, h.ctl.capacity_a)
 }
 
+/// Round 5 decision 2: under a pause a console `$SC` above the current Nova applied is
+/// refused, so the `$FE` closes the relay at Nova's 16 A.
 #[test]
 fn scenario_raised_current_then_resume_under_a_pause() {
-    assert_eq!(
-        resume_under_a_pause(16, Some(32), 32_000),
-        refused(ConsoleRefused::CapacityMismatch)
-    );
-    // Control: without the console raise the same `$FE` goes out.
-    assert!(matches!(
-        resume_under_a_pause(16, None, 32_000),
-        ConsoleResult::Ok(_)
-    ));
+    let (set, result, capacity_a) = resume_under_a_pause(16, Some(32), 16_000);
+    assert_eq!(set, Some(refused(ConsoleRefused::AboveInstallerMax)));
+    assert!(matches!(result, ConsoleResult::Ok(_)), "{result:?}");
+    assert_eq!(capacity_a, 16);
+    // A lower one is written (on a confirmed sleep) and kept.
+    let (set, result, capacity_a) = resume_under_a_pause(16, Some(10), 16_000);
+    assert!(matches!(set, Some(ConsoleResult::Ok(_))), "{set:?}");
+    assert!(matches!(result, ConsoleResult::Ok(_)), "{result:?}");
+    assert_eq!(capacity_a, 10);
 }
 
+/// Round 5 decision 1: Nova applies the lowered cap during the pause, so the `$FE` closes the
+/// relay at it.
 #[test]
 fn scenario_installer_maximum_lowered_during_a_pause() {
     // The charger's effective cap follows the installer maximum (min of every cap).
-    assert_eq!(
-        resume_under_a_pause(32, None, 16_000),
-        refused(ConsoleRefused::CapacityMismatch)
-    );
-    assert!(matches!(
-        resume_under_a_pause(32, None, 32_000),
-        ConsoleResult::Ok(_)
-    ));
+    let (_, result, capacity_a) = resume_under_a_pause(32, None, 16_000);
+    assert!(matches!(result, ConsoleResult::Ok(_)), "{result:?}");
+    assert_eq!(capacity_a, 16);
 }
 
 #[test]
 fn scenario_other_cap_lowered_during_a_pause() {
-    assert_eq!(
-        resume_under_a_pause(32, None, 10_000),
-        refused(ConsoleRefused::CapacityMismatch)
-    );
+    let (_, result, capacity_a) = resume_under_a_pause(32, None, 10_000);
+    assert!(matches!(result, ConsoleResult::Ok(_)), "{result:?}");
+    assert_eq!(capacity_a, 10);
 }
 
 /// Units (safety pass f741e9e): whole amps against mA, the cap never rounded up.
 #[test]
 fn capacity_check_compares_amps_against_milliamps() {
-    assert_eq!(
-        resume_under_a_pause(16, None, 15_500),
-        refused(ConsoleRefused::CapacityMismatch)
+    let (_, result, capacity_a) = resume_under_a_pause(16, None, 15_500);
+    assert!(matches!(result, ConsoleResult::Ok(_)), "{result:?}");
+    assert_eq!(capacity_a, 15);
+    let (_, _, capacity_a) = resume_under_a_pause(16, None, 16_000);
+    assert_eq!(capacity_a, 16);
+    // The console bound too: 16 A against a 15.5 A cap.
+    let (set, _, _) = resume_under_a_pause(16, Some(16), 15_500);
+    assert!(
+        matches!(set, Some(ConsoleResult::Ok(_))),
+        "before the cap: {set:?}"
     );
-    assert!(matches!(
-        resume_under_a_pause(16, None, 16_000),
-        ConsoleResult::Ok(_)
-    ));
+}
+
+/// Spec "Console current above Nova's under a pause" (round 5 decision 2): under a pause a
+/// console `$SC` is bounded by the current Nova applied and by the effective cap in force.
+#[test]
+fn scenario_console_current_above_novas_under_a_pause() {
+    let mut h = paused();
+    h.advance(1000);
+    for text in ["$SC 17 V", "$SC 24 V"] {
+        assert_eq!(
+            refusal(h.console(text)),
+            refused(ConsoleRefused::AboveInstallerMax),
+            "{text}"
+        );
+    }
+    // A cap above Nova's 16 A does not lift Nova's bound.
+    h.set_console_limits(ConsoleLimits {
+        permitted_ma: 32_000,
+        ..LIMITS
+    });
+    assert_eq!(
+        refusal(h.console("$SC 24 V")),
+        refused(ConsoleRefused::AboveInstallerMax)
+    );
+    // The cap drops while a link frame is in flight: refused at once, before Nova lowers.
+    let held = link_frame_in_flight(&mut h);
+    h.set_console_limits(ConsoleLimits {
+        permitted_ma: 12_000,
+        ..LIMITS
+    });
+    assert_eq!(h.ctl.capacity_a, 16, "not lowered yet");
+    assert_eq!(
+        refusal(h.console_only(cmd("$SC 16 V"))),
+        refused(ConsoleRefused::AboveInstallerMax)
+    );
+    deliver(&mut h, held);
+    h.pump();
+    // The cap drops to 10 A: Nova lowers the controller to it, and 16 A is now refused.
+    h.set_console_limits(ConsoleLimits {
+        permitted_ma: 10_000,
+        ..LIMITS
+    });
+    h.advance(2000);
+    assert_eq!(h.ctl.capacity_a, 10);
+    assert_eq!(
+        refusal(h.console("$SC 16 V")),
+        refused(ConsoleRefused::AboveInstallerMax)
+    );
+    assert!(h.console_sent.is_empty());
+    let id = h.console("$SC 8 V").expect("within both");
+    h.advance_until(3000, |h| h.console_outcome(id).is_some());
+    assert!(matches!(outcome(&h, id).result, ConsoleResult::Ok(_)));
+    assert_eq!(h.ctl.capacity_a, 8);
+}
+
+/// Spec "Cap lowered during a pause is applied" (`m1-rapi-link-and-constraints` D3): no
+/// console involved. Nova lowers a paused controller to a lowered cap (6 A at least), and
+/// never raises it under the pause.
+#[test]
+fn scenario_cap_lowered_during_a_pause_is_applied() {
+    let mut h = paused();
+    h.advance(1000);
+    assert_eq!(h.ctl.capacity_a, 16);
+    // A `$GG` poll holds the line past a pulse's due time; the cap drops meanwhile.
+    let exchange_ms = u64::from(h.link.config().reply_timeout_ms);
+    let pulse_ms = u64::from(h.link.config().heartbeat_interval_s) * 1000 / 3;
+    let last_pulse = h
+        .sent
+        .iter()
+        .rev()
+        .find(|s| s.body == "SY")
+        .expect("pulsing");
+    let pulse_due = last_pulse.at_ms + pulse_ms;
+    h.advance((pulse_due - 1200).saturating_sub(h.now));
+    h.ctl.override_next("GG", Override::Mute);
+    let from = h.sent.len();
+    h.advance_until(1500, |h| h.sent[from..].iter().any(|s| s.body == "GG"));
+    let gg = h.sent.len() - 1;
+    assert_eq!(h.sent[gg].body, "GG");
+    assert!(
+        h.sent[gg].at_ms + exchange_ms > pulse_due,
+        "a pulse falls due meanwhile"
+    );
+    h.set_console_limits(ConsoleLimits {
+        permitted_ma: 10_000,
+        ..LIMITS
+    });
+    h.advance(exchange_ms + 100);
+    let bodies = h.bodies_from(gg + 1);
+    assert_eq!(
+        bodies.first(),
+        Some(&"SC 10 V"),
+        "ahead of polls and the pulse"
+    );
+    assert!(bodies.contains(&"SY"), "{bodies:?}");
+    assert_eq!(h.ctl.capacity_a, 10);
+    // Below the minimum: the minimum.
+    h.set_console_limits(ConsoleLimits {
+        permitted_ma: 0,
+        ..LIMITS
+    });
+    h.pump();
+    assert_eq!(h.ctl.capacity_a, 6);
+    // Raised again: nothing under the pause.
+    let from = h.sent.len();
+    h.set_console_limits(LIMITS);
+    h.advance(10_000);
+    assert!(
+        !h.bodies_from(from).iter().any(|b| b.starts_with("SC ")),
+        "{:?}",
+        h.bodies_from(from)
+    );
+    assert_eq!((h.ctl.state, h.ctl.capacity_a), (0xFE, 6));
 }
 
 /// A capacity reading older than 5 s is refreshed with `$GC` before the `$FE` is judged.
@@ -600,12 +724,17 @@ fn capacity_check_compares_amps_against_milliamps() {
 fn stale_capacity_is_read_again_before_a_console_resume() {
     for raised_silently in [false, true] {
         let mut h = paused();
+        // A cap above Nova's 16 A: a raise within it is the controller's own, not lowered.
+        h.set_console_limits(ConsoleLimits {
+            permitted_ma: 32_000,
+            ..LIMITS
+        });
         h.advance(60_000);
         let age = h.now - h.link.snapshot().capacity_a.unwrap().observed_at_ms;
         assert!(age > 5000, "idle `$GC` poll: the reading is {age} ms old");
         if raised_silently {
             // Changed without an `$AT` (e.g. under the controller's own suppression).
-            h.ctl.capacity_a = 32;
+            h.ctl.capacity_a = 20;
         }
         let from = h.sent.len();
         let id = h.console_only(cmd("$FE")).expect("judged at the pick");
@@ -733,6 +862,11 @@ fn second_console_command_is_busy() {
 #[test]
 fn capacity_rise_between_submit_and_pick_refuses_the_resume() {
     let mut h = paused();
+    // A cap above Nova's 16 A: the controller's own 20 A is not lowered under the pause.
+    h.set_console_limits(ConsoleLimits {
+        permitted_ma: 32_000,
+        ..LIMITS
+    });
     h.advance(60_000);
     // A fresh capacity reading, so the `$FE` is judged at submit.
     h.link.request_status_now(h.now);
@@ -1085,13 +1219,13 @@ fn scenario_pause_read_as_unknown_is_enforced() {
     assert_eq!(h.ctl.state, 0xFE);
 }
 
-/// Spec "Raise after a console resume under a pause" (design D5 `$SC` under a target other
-/// than run): a console `$SC 24 V` 1000 ms after a console `$FE` under a pause is written
-/// only after a state reading received after its pick shows the controller sleeping. The
-/// `$FE` leaves 0x00 first (passed by the old rule), then closes the relay; Nova's `$FS`
-/// follows, and the controller never charges at 24 A under the pause.
+/// Spec "Console current after a console resume under a pause" (design D5 `$SC` under a
+/// target other than run): a console `$SC 10 V` 1000 ms after a console `$FE` under a pause
+/// is written only after a state reading received after its pick shows the controller
+/// sleeping. The `$FE` leaves 0x00 first (passed by the old rule), then closes the relay;
+/// Nova's `$FS` follows, and the console current never reaches the closed relay.
 #[test]
-fn scenario_raise_after_a_console_resume_under_a_pause() {
+fn scenario_console_current_after_a_console_resume_under_a_pause() {
     for at_events in [false, true] {
         let mut h = paused_after_a_gs(at_events);
         let from = h.sent.len();
@@ -1100,7 +1234,7 @@ fn scenario_raise_after_a_console_resume_under_a_pause() {
         assert!(matches!(outcome(&h, fe_id).result, ConsoleResult::Ok(_)));
         assert_eq!(h.link.snapshot().state.map(|o| o.value), Some(0x00));
         h.advance(1000);
-        let id = h.console("$SC 24 V").unwrap();
+        let id = h.console("$SC 10 V").unwrap();
         never_above_16_a(&mut h, 10_000);
         assert!(
             h.sent[from..].iter().any(|s| s.body == "FS"),
@@ -1121,13 +1255,14 @@ fn scenario_raise_after_a_console_resume_under_a_pause() {
     }
 }
 
-/// Code review of round 2 (decision A): charging at 16 A, the target turns to a pause and
-/// Nova's `$FS` is lost (its re-send waits for the rate limit), or the `$GS` the pause
-/// needs first fails (its retry spacing runs). A console `$SC 24 V` then reads the state
-/// at its pick, finds the controller active and waits; it is never written to the closed
-/// relay, and goes out once Nova's pause is read.
+/// Spec "Console current while a pause is not applied yet" (code review of round 2,
+/// decision A): charging at 16 A, the target turns to a pause and Nova's `$FS` is lost (its
+/// re-send waits for the rate limit), or the `$GS` the pause needs first fails (its retry
+/// spacing runs). A console `$SC 10 V` then reads the state at its pick, finds the
+/// controller active and waits; it is never written to the closed relay, and goes out once
+/// Nova's pause is read. A raise above 16 A is refused outright (decision 2).
 #[test]
-fn scenario_raise_while_a_pause_is_not_applied_yet() {
+fn scenario_console_current_while_a_pause_is_not_applied_yet() {
     for lost in ["FS", "GS"] {
         let mut h = charging();
         if lost == "GS" {
@@ -1144,7 +1279,11 @@ fn scenario_raise_while_a_pause_is_not_applied_yet() {
         h.refresh_core();
         h.pump();
         assert_eq!(h.ctl.state, 0x03, "{lost} lost: still charging");
-        let id = h.console("$SC 24 V").expect("judged at the pick");
+        assert_eq!(
+            refusal(h.console("$SC 24 V")),
+            refused(ConsoleRefused::AboveInstallerMax)
+        );
+        let id = h.console("$SC 10 V").expect("judged at the pick");
         never_above_16_a(&mut h, 4000);
         assert_eq!(h.ctl.state, 0xFE, "{lost}: paused in the end");
         if let Some(sc) = h.console_sent.iter().find(|c| c.id == id) {
@@ -1161,18 +1300,19 @@ fn scenario_raise_while_a_pause_is_not_applied_yet() {
     }
 }
 
-/// Decision A, unknown state: under a pause a console `$SC` read as 0x00 at its pick (a
+/// Spec "Console current on an unknown state waits" (decision A): under a pause a console
+/// `$SC` read as 0x00 at its pick (a
 /// controller in `Init()` after a reboot, or held by its boot lock, whose relay may close
 /// once it goes on) waits. Nova reads the 0x00 again and pauses it. That sleep repeats the
 /// last `$AT` sent, so none comes, and no reading shows it before the send deadline: the
 /// `$SC` expires, never written.
 #[test]
-fn scenario_raise_on_an_unknown_state_waits() {
+fn scenario_console_current_on_an_unknown_state_waits() {
     let mut h = paused();
     h.ctl.at_events = true;
     h.advance(1000);
     h.ctl.state = 0x00;
-    let id = h.console("$SC 24 V").expect("judged at the pick");
+    let id = h.console("$SC 10 V").expect("judged at the pick");
     assert_eq!(h.link.snapshot().state.map(|o| o.value), Some(0x00));
     h.advance(3000);
     assert!(
@@ -1209,21 +1349,24 @@ fn scenario_run_state_command_reads_the_state_when_picked() {
     assert!(h.console_sent.is_empty());
 }
 
-/// Decision E: a console `$SC 24 V` under a pause whose reply is lost (and whose capacity
-/// read fails too) leaves the controller's capacity unknown. When the core then sets a wake
-/// target at 16 A, Nova's own `$SC 16 V` goes out before its `$FE`.
+/// Decision E: a console `$SC 10 V` under a pause whose reply is lost (and whose capacity
+/// read fails too) leaves the controller's capacity unknown. Nova's own `$SC 16 V` goes out
+/// before any `$FE`: at once under the pause (round 5 decision 1), and in any case before
+/// the wake target's `$FE`.
 #[test]
 fn scenario_lost_current_reply_before_a_resume() {
     let mut h = paused();
     h.advance(1000);
     h.ctl.override_next("SC", Override::ReplyLost);
     h.ctl.override_next("GC", Override::Mute);
-    let id = h.console("$SC 24 V").expect("accepted");
+    let id = h.console("$SC 10 V").expect("accepted");
     let from = h.sent.len();
     h.advance_until(3000, |h| h.console_outcome(id).is_some());
     assert_eq!(outcome(&h, id).result, ConsoleResult::Unconfirmed);
-    assert_eq!(h.ctl.capacity_a, 24, "the controller applied it");
-    assert_eq!(h.bodies_from(from), ["GC"], "read at once");
+    assert!(h.ctl.capacity_a <= 16, "applied, then Nova's");
+    // The capacity is unknown under a pause: Nova's cap goes out at once as a decrease
+    // (round 5 decision 1), ahead of the capacity read.
+    assert_eq!(h.bodies_from(from).first(), Some(&"SC 16 V"));
     // The wake target arrives while that read is in flight; it gets no answer.
     h.core = Some(TargetKind::Run {
         current_a: 16,

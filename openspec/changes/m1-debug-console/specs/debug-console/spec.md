@@ -213,15 +213,19 @@ A console `$FE` SHALL be refused with reason `too_soon` and the remaining second
 
 #### Scenario: Raised current then resume under a pause
 - **WHEN** the charge is paused with 16 A last applied, and an installer sends `$SC 32 V`, then `$FE` 60 s later
+- **THEN** the `$SC` is refused with reason `above_installer_max` and nothing is written, and the `$FE` closes the relay at 16 A
+
+#### Scenario: Controller raised its own current during a pause
+- **WHEN** the charge is paused with 10 A last applied under a 32 A cap, the controller raises its own current to 20 A, and 60 s later an installer sends `$FE`
 - **THEN** the `$FE` is refused with reason `capacity_mismatch` and the relay stays open
 
 #### Scenario: Installer maximum lowered during a pause
 - **WHEN** Nova applied 32 A, the user pauses, the installer lowers the maximum to 16 A, and 60 s later an installer sends `$FE`
-- **THEN** the `$FE` is refused with reason `capacity_mismatch` and the relay stays open
+- **THEN** Nova lowers the controller to 16 A during the pause (rapi-link "A pause applies a lowered cap"), and the `$FE` closes the relay at 16 A at most
 
 #### Scenario: Other cap lowered during a pause
 - **WHEN** Nova applied 32 A, the user pauses, another cap (the user's permanent limit; load shedding once it exists) drops to 10 A, and 60 s later an installer sends `$FE`
-- **THEN** the `$FE` is refused with reason `capacity_mismatch` and the relay stays open
+- **THEN** Nova lowers the controller to 10 A during the pause, and the `$FE` closes the relay at 10 A at most
 
 #### Scenario: Disable refused while charging
 - **WHEN** a vehicle is charging and an installer sends `$FD`
@@ -235,18 +239,22 @@ After a console `$FE` ends while Nova's target is a pause, Off or a closed gate,
 - **THEN** Nova reads the state again 1000 ms later and sends `$FS`, and the controller sleeps again
 
 ### Requirement: Console current under a pause needs a confirmed sleep
-Under a pause, Off or a closed gate, a console `$SC` SHALL be written only on a state reading received after the link picked it that shows the controller sleeping or disabled; unknown, any other state and older readings keep it waiting, and it ends expired at its send deadline.
+Under a pause, Off or a closed gate, a console `$SC` SHALL be refused with reason `above_installer_max` above the lowest of the console ceiling, the current Nova last applied (the capacity read when Nova's is unknown) and the effective cap in force, and SHALL be written only on a state reading received after the link picked it that shows the controller sleeping or disabled; unknown, any other state and older readings keep it waiting, and it ends expired at its send deadline.
 
-#### Scenario: Raise after a console resume under a pause
-- **WHEN** the charge is paused with 16 A last applied, an installer sends `$FE` and, 1 s after it was answered, `$SC 24 V`, whether or not the controller reports its state changes by itself
+#### Scenario: Console current above Nova's under a pause
+- **WHEN** the charge is paused with 16 A last applied under a 16 A cap and an installer sends `$SC 24 V`, again after the cap rises to 32 A, then the cap drops to 12 A and, before Nova has lowered the controller, the installer sends `$SC 16 V`
+- **THEN** all three are refused with reason `above_installer_max` (Nova's 16 A bounds the first two, the 12 A cap the third) and nothing is written, while `$SC 8 V` is written on a confirmed sleep
+
+#### Scenario: Console current after a console resume under a pause
+- **WHEN** the charge is paused with 16 A last applied, an installer sends `$FE` and, 1 s after it was answered, `$SC 10 V`, whether or not the controller reports its state changes by itself
 - **THEN** Nova reads the controller state right after the `$FE` (unknown), reads it again and pauses it, the console `$SC` is written only after a reading taken after its pick shows the controller sleeping, and the relay never closes at more than 16 A
 
-#### Scenario: Raise while a pause is not applied yet
-- **WHEN** the vehicle charges at 16 A, the target turns to a pause whose `$FS` gets no answer or whose state read fails, and an installer sends `$SC 24 V`
-- **THEN** the console `$SC` is not written while the controller charges, and the controller never charges above 16 A
+#### Scenario: Console current while a pause is not applied yet
+- **WHEN** the vehicle charges at 16 A, the target turns to a pause whose `$FS` gets no answer or whose state read fails, and an installer sends `$SC 24 V`, then `$SC 10 V`
+- **THEN** the `$SC 24 V` is refused with reason `above_installer_max`, the `$SC 10 V` is not written while the controller charges, and the controller never charges above 16 A
 
-#### Scenario: Raise on an unknown state waits
-- **WHEN** the charge is paused, the controller then shows the unknown state, and an installer sends `$SC 24 V`
+#### Scenario: Console current on an unknown state waits
+- **WHEN** the charge is paused, the controller then shows the unknown state, and an installer sends `$SC 10 V`
 - **THEN** no console `$SC` is written while the controller shows the unknown state, Nova pauses the controller again, and the request ends expired if no reading shows the sleep before its send deadline
 
 ### Requirement: Console current of unknown outcome

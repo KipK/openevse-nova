@@ -903,8 +903,14 @@ impl ChargerHarness {
             let n: u32 = tokens[1].parse().unwrap();
             let bound = self.current_bound_ma();
             if bound < MIN_LIMIT_MA {
+                // Only the minimum: the reboot re-send, or the cap of a pause applied to a
+                // controller above it (`m1-rapi-link-and-constraints` D3), never a run.
+                let paused = matches!(
+                    self.ch.link().target_in_force().map(|t| t.kind),
+                    Some(TargetKind::Pause)
+                );
                 assert!(
-                    n == 6 && self.ch.link().health() != Health::Up,
+                    n == 6 && (self.ch.link().health() != Health::Up || paused),
                     "{body} at {} with a bound of {bound} mA: Nova must pause",
                     self.now
                 );

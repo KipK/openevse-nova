@@ -61,7 +61,15 @@ pub(crate) fn is_active(state: u8) -> bool {
 impl Link {
     pub(super) fn reconcile(&self, kind: TargetKind) -> Option<Action> {
         match kind {
-            TargetKind::Pause => self.reconcile_pause(),
+            // Both are decreases: the one ready first, `$FS` on a tie (it stops a charge).
+            TargetKind::Pause => match (self.reconcile_pause(), self.reconcile_pause_cap()) {
+                (Some(sleep), Some(cap))
+                    if cap.ready_at_ms.max(self.now_ms) < sleep.ready_at_ms.max(self.now_ms) =>
+                {
+                    Some(cap)
+                }
+                (sleep, cap) => sleep.or(cap),
+            },
             // A current command pending or rate-limited holds `$FE` back: never resume
             // with the capacity above the target.
             TargetKind::Run { current_a, start } => self
@@ -110,6 +118,32 @@ impl Link {
             return set(false, 0);
         }
         None
+    }
+
+    /// Under a pause the controller keeps its current, and a wake by itself (button, delay
+    /// timer) or a console `$FE` closes the relay at it: a cap lowered during the pause is
+    /// applied as a decrease, `$SC max(cap, 6) V` while the capacity is above it or unknown,
+    /// never as an increase (round 5 decision; design D3). A stale target caps it at the
+    /// comms-loss value, as a run target's (D7).
+    fn reconcile_pause_cap(&self) -> Option<Action> {
+        let cap_a = self.effective_cap_a()?.max(HEARTBEAT_FALLBACK_A);
+        let send_a = if self.target_fresh() {
+            cap_a
+        } else {
+            cap_a.min(HEARTBEAT_FALLBACK_A)
+        };
+        if self.boot.capacity_a.is_some_and(|c| c <= send_a) {
+            return None;
+        }
+        let ready_at_ms = match self.last_current_cmd {
+            Some((a, sent_ms)) if a == send_a => after(sent_ms, self.resend_interval_ms()),
+            _ => 0,
+        };
+        Some(Action {
+            op: Op::SetCurrent(send_a),
+            decrease: true,
+            ready_at_ms,
+        })
     }
 
     fn reconcile_pause(&self) -> Option<Action> {

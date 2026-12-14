@@ -130,50 +130,81 @@ fn scenario_minimum_off_time_kept() {
 
 /// Spec "Other cap lowered during a pause" and "Installer maximum lowered during a pause",
 /// for every cap the charger knows (the match is exhaustive: a new source must be added
-/// here). Nova applied 32 A, the user pauses, the cap drops, and 60 s later a console
-/// `$FE` is refused and the relay stays open.
+/// here). Nova applied 32 A, the user pauses, the cap drops: Nova applies it during the
+/// pause (`m1-rapi-link-and-constraints` D3), so a console `$FE` 60 s later closes the relay
+/// at the lowered cap at most.
 #[test]
-fn every_cap_lowered_during_a_pause_refuses_a_console_resume() {
+fn every_cap_lowered_during_a_pause_is_applied_before_a_console_resume() {
     for source in CapSource::ALL {
         let mut h = charging();
         assert_eq!(h.ctl.capacity_a, 32);
         h.command(Command::Pause).unwrap();
-        let expected = match source {
+        let from = h.sent.len();
+        let cap_a = match source {
             // The link is down: no console command at all.
             CapSource::CommsLoss => {
                 h.ctl.mute = true;
                 h.advance_until(60_000, |h| h.health() == Health::Down);
-                ConsoleRefused::LinkNotReady
+                let result = console_result(&mut h, "$FE");
+                assert_eq!(result, ConsoleResult::Refused(ConsoleRefused::LinkNotReady));
+                continue;
             }
             // The PP rating is read only in B or C: it cannot drop unseen while paused.
             CapSource::Cable => continue,
             CapSource::ControllerMax => {
                 h.ctl.eeprom_max_a = 10;
-                ConsoleRefused::CapacityMismatch
+                10
             }
             CapSource::Installer => {
                 h.set_installer_max(16_000);
-                ConsoleRefused::CapacityMismatch
+                16
             }
             CapSource::User => {
                 h.command(Command::SetPermanentLimit { limit_ma: 10_000 })
                     .unwrap();
-                ConsoleRefused::CapacityMismatch
+                10
             }
         };
         h.advance(2 * MIN_OFF_MS);
+        let lowered = format!("SC {cap_a} V");
+        assert!(
+            h.bodies_from(from).contains(&lowered.as_str()),
+            "{source:?}"
+        );
+        assert_eq!(h.ctl.capacity_a, cap_a, "{source:?}");
         let result = console_result(&mut h, "$FE");
-        assert_eq!(result, ConsoleResult::Refused(expected), "{source:?}");
-        assert!(!h.console_bodies().contains(&"FE"), "{source:?}");
-        assert_eq!(h.ctl.state, 0xFE, "{source:?}");
+        assert!(
+            matches!(result, ConsoleResult::Ok(_)),
+            "{source:?}: {result:?}"
+        );
+        h.advance(300);
+        assert!(h.ctl.capacity_a <= cap_a, "{source:?}");
     }
-    // Not vacuous: with no cap lowered the same `$FE` is sent.
+}
+
+/// Design D6 R2 `capacity_mismatch`, after decision 1: the controller raises its own current
+/// during a pause (a temperature restore) above the 10 A Nova applied but within the cap:
+/// Nova leaves it (no increase or decrease to make under the pause), and a console `$FE`
+/// is refused.
+#[test]
+fn scenario_controller_raised_its_own_current_during_a_pause() {
     let mut h = charging();
+    h.command(Command::SetPermanentLimit { limit_ma: 10_000 })
+        .unwrap();
+    h.advance(2000);
+    assert_eq!(h.ctl.capacity_a, 10);
     h.command(Command::Pause).unwrap();
+    h.command(Command::SetPermanentLimit { limit_ma: 32_000 })
+        .unwrap();
     h.advance(2 * MIN_OFF_MS);
+    h.ctl.capacity_a = 20;
     let result = console_result(&mut h, "$FE");
-    assert!(matches!(result, ConsoleResult::Ok(_)), "{result:?}");
-    assert!(h.console_bodies().contains(&"FE"));
+    assert_eq!(
+        result,
+        ConsoleResult::Refused(ConsoleRefused::CapacityMismatch)
+    );
+    assert!(!h.console_bodies().contains(&"FE"));
+    assert_eq!(h.ctl.state, 0xFE);
 }
 
 /// The reset latch the charger gets each turn reaches the console guards (`busy`).

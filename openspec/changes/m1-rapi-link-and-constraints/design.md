@@ -51,13 +51,14 @@ impl Link {
 - `$GC` is polled every 5000 ms in states B/C (every 30000 ms otherwise), so a self-raise not announced by `$AT` is corrected within ≈ 6 s.
 - Only `$FF` is a one-shot request with a completion, because it writes EEPROM.
 - `CurrentApplied` reports the `$SC` reply. The resolver never uses it as a cap; that would latch a low value. The controller maximum comes from `$GC`.
+- **A pause applies a lowered cap** (round 5 decision, 2026-12-14, from the `m1-debug-console` safety review). Under a pause, Off or a closed gate (`Pause` for the link) the controller keeps its last current, and a wake by itself (button, delay timer) or a console `$FE` closes the relay at it. So the link also reconciles the charger's effective cap in force (handed in on every turn with the console limits, `Resolution::permitted_ma`, whatever the target): while the controller's capacity is above `max(cap, 6 A)`, or unknown (a lost `$SC` reply), it sends `$SC max(cap, 6) V` (6 A while the target is stale, D7). It is a decrease (D4 class 3), rate-limited like the above-target correction (one re-send per 1000 ms for an unchanged value), and never an increase: a capacity at or below the cap gets nothing, a raised cap gets nothing until a run target. Against `$FS` the one ready first goes; on a tie `$FS` (it stops a charge). Run targets are unchanged (the core's run target is already ≤ the cap). Boot lock: `$SB` stays run-only and last, and `$SC V` is accepted in the boot-lock loop (D8). Pulses: one more class-3 frame per cap drop, at most one per second while refused, as the above-target correction. Without a charger (no limits handed in) the link applies no cap.
 - **Not added: a minimum dwell before an automatic pause → run.** With generations, the link sees no pre-sync transient. The remaining pause → run causes are real gate changes, such as a fault cleared or the heartbeat verified after a reboot. Hysteresis for energy-driven pause/resume belongs to the mode/energy logic, which knows the cause (follow-up change). The link cannot tell a user resume from an automatic one.
 
 ### D4. Scheduler (one in flight, re-evaluated after every completion or failed attempt)
 The next command is picked in this order:
 1. immediate post-`$AB` re-send of the target in force;
 2. resync step;
-3. current decrease, or run → pause;
+3. current decrease (below a run target, or to a cap lowered under a pause, D3), or run → pause;
 4. heartbeat (reconfig after a miss, or pulse due);
 5. current increase, or pause → run;
 6. boot-lock release;
