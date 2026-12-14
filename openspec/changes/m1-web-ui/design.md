@@ -104,7 +104,7 @@ Each claim this design rests on, with its evidence. "unverified" claims that a d
   - the upgrade failed before `open`, and the last HTTP response from Nova (the boot GET, or any request) arrived less than 5 s before the attempt: **"Nova answers, but refused the live connection: too many pages or devices are open (through the access point: another page), or Nova is busy."** This wording stays on later failed attempts until the stream opens or an HTTP request fails;
   - otherwise: **"No connection to the charger. Reconnecting…"** (D3 first row).
   - **Transient case:** right after the page's own close (a firmware upload, D8) or a reload after a build change, the server may not have freed the slot yet. One failed upgrade within 3 s of that is retried at once without a message.
-  Either way the behaviour is the same and safe: the view stays at the last state, greyed, every command disabled (I1, I2), retries on the backoff, no polling. Only the wording differs, and it never claims a cause the UI cannot know as certain. The L1 fake (task 4.6) exposes only what a browser exposes: `error` then `close` 1006.
+  Either way the behaviour is the same and safe: the view stays at the last state, greyed, every control disabled (I1), retries on the backoff, no polling. Only the wording differs, and it never claims a cause the UI cannot know as certain. The L1 fake (task 4.6) exposes only what a browser exposes: `error` then `close` 1006.
 - **No refresh control anywhere (owner Q4).** `info` (open data, network included) is pushed on the stream (A11). Installer resources are not: the state carries their revision numbers, and an open installer page re-reads its resource when its number changes (D17).
 - Rejected:
   - HTTP polling as a fallback (owner decision);
@@ -118,11 +118,16 @@ Derived in this order. The first match wins for the banner. Values follow the co
 | Layer | Condition | Banner (level, symbol) | Values | Commands |
 |---|---|---|---|---|
 | Browser ↔ Nova | no stream and no state received ≤ 12 s ago (D2) | fault "No connection to the charger. Reconnecting…" + attempt countdown | greyed, with "as of hh:mm:ss" (local receive time) | all disabled |
-| Nova internal | `status.kind == unknown` while `link == up` (core 1 stalled, `m1-api-v1` D1) | fault "Nova is not updating charger data" | measurements hidden ("—"), settings shown | all disabled |
-| Nova ↔ controller | `link` ∈ {`down`, `unsupported`} | fault "Charging controller not responding" / "Controller not supported". Says that Nova can neither measure nor control charging. **No current figure** | measurements greyed with their age (`age_ms`), or "—" if never observed. Allowed maximum shown as "—" (amber block) | all disabled (owner Q2) |
-| Starting | `link == syncing` | info "Connecting to the controller…" | hidden | disabled |
+| Nova internal | `status.kind == unknown` while `link == up` (core 1 stalled, `m1-api-v1` D1) | fault "Nova is not updating charger data" | measurements hidden ("—"), settings shown | charge commands disabled; installer actions available (owner S1) |
+| Nova ↔ controller | `link` ∈ {`down`, `unsupported`} | fault "Charging controller not responding" / "Controller not supported". Says that Nova can neither measure nor control charging. **No current figure** | measurements greyed with their age (`age_ms`), or "—" if never observed. Allowed maximum shown as "—" (amber block) | charge commands disabled (owner Q2, S1); installer actions available |
+| Starting | `link == syncing` | info "Connecting to the controller…" | hidden | charge commands disabled; installer actions available |
 | Charger | otherwise | per `status`, `closed_gates`, `binding`, `warnings` (D5) | live unless a measurement is `stale` (then greyed with its age) | per D5 |
 
+- **Which commands (owner S1, 2026-12-14).** The *charge commands* are mode, pause/resume, the permanent and temporary limits and the clear of the temporary limit. On a lost controller link, a Nova stall or while syncing, only they are disabled. The *installer actions* stay available, each under its own server-side guards and refusals: installer login and PIN change, commissioning and the installer limits, Wi-Fi and system settings, AP password, restart, factory reset and firmware update (whose vehicle check is the server's, `m1-ota`). Without a stream (first row, and the refused stream of D2) every control is disabled: no state could confirm anything.
+- **Commissioning or a new installer maximum while the link is down or Nova stalls** (available, owner S1). What the UI shows comes from the existing applier (F38, `installer.rs:375-388`):
+  - link `down`/`unsupported`, core 1 running: the charger takes the value at once (`apply_pending` turns false), the PUT answers 200, and the page says "Saved. The charging controller is not responding: the charger will use this maximum when it answers again." No current figure is shown on the Charge screen meanwhile (I2); the installer page shows the value as a setting, never as an allowed current;
+  - Nova stalled (core 1 not running): the PUT answers 504 `stored_apply_pending` after 1 s, and the page says "Stored. Nova will apply it when it resumes updating"; `apply_pending` stays true in the re-read (D17) until then;
+  - the commissioning warning (D7 step 3) is shown as usual; with `vehicle_connected` null it says that vehicle presence is unknown, and charging can start about 60 s after the controller answers again.
 - The two link failures read differently in wording, symbol and placement. Browser ↔ Nova is a full-width strip that names the browser connection. Nova ↔ controller is a fault card in the status area that names the controller.
 - A `stale` measurement is greyed and dashed with its age, and never enters a "live" figure such as the kW estimate.
 - No "updated 1 s ago" text anywhere (Direction B rule 2). Ages appear only on greyed values.
@@ -436,11 +441,11 @@ Steps that act, from the UI. The server-side guarantees are those of `m1-api-v1`
 | Radio policy, AP up (D10) | a refused radio configuration is retried by the policy (`RADIO_RETRY`) | same configuration at boot; nothing stored | — | — | — | — |
 | Installer re-read (D17) | 401 → PIN screen; 503 → the page keeps its document, retried at the next revision change or reconnect | the counters restart at 0; the reconnect re-reads, 401 (the token died with Nova) → PIN screen | same | another installer's PUT bumps the revision → one re-read; a draft is kept with a "changed on the unit" notice | nothing held; the queue dies with the page | `rev_seen` is the revision before the GET was sent, so a change during the read triggers one more read (I15) |
 | Console subscription (D16) | a malformed frame is ignored (no console) | new `boot` → `restarted` from the oldest line | the stream closes; the view resubscribes after the reconnect | ≤ 3 subscribers, each with its own cursor, none delays another's states | the session ends with the connection; nothing else held | a cursor of another boot or outside the ring reads as `restarted`; overwritten lines are counted in `dropped` |
-| Queued request (D2, one in flight) | — | a queued command not yet sent is dropped when the stream is lost (I16) | same | — | the queue is page memory | a command is sent only if the health layer still allows it at send time (I16) |
+| Queued request (D2, one in flight) | — | a queued request not yet sent is dropped when the stream is lost; a queued charge command also on a controller link loss or a stall (I16) | same | — | the queue is page memory | a command is sent only if the health layer still allows it at send time (I16) |
 
 **Invariants** (each is a task with a test):
 - **I1** A value is shown as live only if the latest state arrived ≤ 12 s ago and its `stale` flag is false. Otherwise it is greyed with its age, or hidden.
-- **I2** While `link ≠ up`, no current figure from `limits` is shown (no `permitted_ma`, no `caps` value, no fallback), the controller fault is shown, and every command control is disabled.
+- **I2** While `link ≠ up`, no current figure from the state's `limits` is shown (no `permitted_ma`, no `caps` value, no fallback), the controller fault is shown, and every charge command control is disabled, while the installer actions stay enabled (owner S1). The same holds for charge commands during a Nova stall.
 - **I3** After a 504 or a network error, the UI never re-sends that command, and its control stays disabled until a state received after the error.
 - **I4** The installer token never reaches `localStorage`, `sessionStorage`, IndexedDB, a cookie or the URL.
 - **I5** Every "allowed maximum" figure equals `limits.permitted_ma` of the latest state.
@@ -459,7 +464,7 @@ Steps that act, from the UI. The server-side guarantees are those of `m1-api-v1`
 - **I13** At most one HTTP request of the page is in flight at any time (the fake API fails on an overlap).
 - **I14** No stream message (state, event, `info`, console) carries a field of an installer resource: `max_current_ma`, `saved`, `apply_pending`, `nominal_voltage_mv`, `extra_host_names`, `wifi_psk_set`, `sntp_server` (L1 test over every message kind, `crates/api`).
 - **I15** An open installer page re-reads its resource after its revision changes and after every reconnect, and a re-read never overwrites a draft.
-- **I16** A command that is queued but not yet sent is dropped, never sent, once the health layer no longer allows commands (connection lost, controller link down, stall).
+- **I16** A request that is queued but not yet sent is dropped, never sent, once the health layer no longer allows it: every request when the connection is lost; a charge command when the controller link is down, Nova stalls or the link syncs. A queued installer action survives a controller link loss or a stall.
 - **F-I6** A state that falls due on the stream waits for at most one console message, and a session sends at most one console message per 500 ms.
 - **F-I7** With the access point up, the radio mode is AP+STA; `ApOnly` is never applied (host test of the policy).
 - **F-I8** A console message always fits `FRAME_BUF` and holds whole lines only (property test over arbitrary ring contents, including lines of only `"` and `\`).
@@ -487,7 +492,8 @@ No data migration. The first OTA carrying this change replaces the placeholder p
 ## Owner answers (2026-12-14)
 
 - **Q1. Size gates.** `test` and `emu` images: 1,474,560 B; `release` keeps 1,074,560 B. UI: ≤ 60 KB (61,440 B) gzip for all assets, a CI check and `build.rs` fail above it; zopfli if the build allows it without Node (D13: yes, through the `zopfli` crate in `build.rs`, subject to probe 0.9; else gzip -9 via `flate2`).
-- **Q2. Commands while the controller link is lost:** every command disabled (default kept, D3, I2).
+- **Q2. Commands while the controller link is lost:** disabled (default kept, D3, I2); scope narrowed by S1.
+- **S1 (2026-12-14):** on a controller link loss (`down`/`unsupported`) or a Nova stall, only the charge commands are disabled (mode, pause/resume, permanent/temporary limit and its clear). Restart, firmware update, factory reset, Wi-Fi/system settings, installer login/PIN and commissioning stay available, each under its own guards (D3).
 - **Q3. Console:** no polling; the console streams over the WebSocket (D16, D18).
 - **Q4. No refresh button:** everything a page shows updates over the WebSocket while connected: `info` pushed (A11), installer resources by revision and re-read (A10, D17).
 - **Q5. Liveness:** a state at least every 5 s, "no connection" after 12 s of silence (default kept, D2).
@@ -496,5 +502,4 @@ No data migration. The first OTA carrying this change replaces the placeholder p
 
 ## Open questions
 
-- **S1 (owner, pending):** does "every command disabled while the controller link is lost or Nova is stalled" (Q2, D3, I2) cover the installer actions too (restart, firmware update, factory reset, Wi-Fi and installer settings), or only the charge commands (mode, pause/resume, limits)? Not decided here. The answer changes D3's "Commands" column, I2, I16, the web-ui requirement "A lost controller link is a major fault" and tasks 5.4 and 7.4–7.6.
 - Probe 0.3 (owner, L3) decides between D10 option A and its fallback C; probe 0.9 decides zopfli or `flate2`. Neither blocks the safety review.

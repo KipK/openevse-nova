@@ -91,11 +91,11 @@ One upgrade failure within 3 s after the page closed its own stream (before a fi
 - **THEN** the page retries the upgrade at once and shows no refused or lost message for that failure
 
 ### Requirement: A lost controller link is a major fault
-While the state reports the link `down` or `unsupported`, the UI SHALL show a fault naming the charging controller, SHALL NOT show any current figure from the limits anywhere (no fallback current: no allowed maximum, no cap value in the details, no allowed-maximum mark on the limit track), SHALL show the last measurements greyed with their age or "—" when never observed, and SHALL disable every command. This message SHALL read differently from the browser connection loss.
+While the state reports the link `down` or `unsupported`, the UI SHALL show a fault naming the charging controller, SHALL NOT show any current figure from the limits anywhere (no fallback current: no allowed maximum, no cap value in the details, no allowed-maximum mark on the limit track), SHALL show the last measurements greyed with their age or "—" when never observed, and SHALL disable the charge commands. This message SHALL read differently from the browser connection loss.
 
 #### Scenario: RAPI link cut during a charge
 - **WHEN** a fresh state reports `link: down` with `binding: comms_loss`
-- **THEN** the UI shows the controller fault, no ampere value for the allowed maximum, greyed measurements with their age, and disabled commands
+- **THEN** the UI shows the controller fault, no ampere value for the allowed maximum, greyed measurements with their age, and disabled charge commands
 
 #### Scenario: Details during a link loss
 - **WHEN** the details are opened while the state reports `link: down` and `limits.caps.comms_loss: 6000`
@@ -105,12 +105,27 @@ While the state reports the link `down` or `unsupported`, the UI SHALL show a fa
 - **WHEN** the screen with the controller fault and the screen with the browser connection lost are compared
 - **THEN** their wording, symbol and position differ
 
+### Requirement: Only charge commands stop while the controller cannot be reached
+The charge commands are the mode, pause and resume, the permanent and temporary limits and the clear of the temporary limit. While the controller link is not up or Nova is stalled, the UI SHALL disable only them and SHALL keep the installer actions available (login and PIN, installer limits and commissioning, Wi-Fi and system settings, access-point password, restart, factory reset, firmware update), each under its server-side guards.
+
+#### Scenario: Installer actions during a link loss
+- **WHEN** the state reports `link: down` and an installer is logged in
+- **THEN** restart, firmware update, factory reset, Wi-Fi and system settings and the installer limits stay enabled, while mode, pause, resume and the limit controls are disabled
+
+#### Scenario: Commissioning during a link loss
+- **WHEN** an installer sets the installer maximum while the state reports `link: down` and the request answers 200
+- **THEN** the UI says the value is saved and will be used when the controller answers again, and the Charge screen still shows no current figure
+
 ### Requirement: Nova's own stall is shown apart from the controller
-While a fresh state reports status `unknown` with link `up`, the UI SHALL show that Nova is not updating charger data, hide the measurements and disable commands. While the link is `syncing` it SHALL show an informational "connecting to the controller" state.
+While a fresh state reports status `unknown` with link `up`, the UI SHALL show that Nova is not updating charger data, hide the measurements and disable the charge commands, keeping the installer actions available. While the link is `syncing` it SHALL show an informational "connecting to the controller" state.
 
 #### Scenario: Core stalled
 - **WHEN** a state arrives with `status.kind: unknown`, `link: up` and every measurement stale
 - **THEN** the UI shows the Nova data fault, not the controller fault
+
+#### Scenario: Installer maximum stored during a stall
+- **WHEN** an installer sets the installer maximum while Nova is stalled and the request answers 504 `stored_apply_pending`
+- **THEN** the UI says the value is stored and will apply when Nova resumes, and sends nothing again on its own
 
 ### Requirement: Stale measurements are never shown as live
 A measurement whose `stale` flag is true SHALL be shown greyed with its age and SHALL NOT enter any figure shown as live, such as the power estimate. The UI SHALL NOT show "updated N s ago" text for live values.

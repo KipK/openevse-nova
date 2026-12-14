@@ -10,7 +10,7 @@ Nova serves only a placeholder page. Plan M1 item 8 asks for the Web UI v1. The 
   - mobile first, light and dark themes, FR and EN locale files;
   - built into `firmware/esp32/ui/` as two assets, ≤ 61,440 B (60 KB) gzip in total (owner Q1), compressed with zopfli in `build.rs` (no Node in the firmware build), served from the image.
 - Data flow: one `GET /api/v1/state`, then the `/api/v1/events` WebSocket, which also carries `info`, the installer revision numbers and, on subscription, the developer console. No polling and no refresh control (owner Q3, Q4). One HTTP request at a time, for the access point's 2 connections. The UI resyncs on reconnect, after silence and after a firmware change.
-- Three distinct health layers: browser ↔ Nova, Nova, Nova ↔ controller. A lost controller link is a major fault: no fallback current, values greyed, commands disabled.
+- Three distinct health layers: browser ↔ Nova, Nova, Nova ↔ controller. A lost controller link is a major fault: no fallback current, values greyed, charge commands disabled; installer actions stay available (owner S1).
 - Screens:
   - the fixed Charge screen (Normal/Off, pause/resume, permanent and temporary limit) with its details;
   - Settings: Wi-Fi with scan, Status, Installer (PIN, lockout, first PIN, limits, system, AP password, restart, factory reset, firmware update), and the developer zone hosting the `m1-debug-console` view, streamed over the WebSocket (this change moves that console's transport from polling to the stream, design D16 and D18);
@@ -49,7 +49,7 @@ The UI sends current, mode, pause/resume, commissioning, restart, factory-reset 
 - Every limit stays server-side.
 - The UI never re-sends a command whose outcome is unknown.
 - It never shows a stale value as live, nor a fallback current.
-- It disables commands while the controller link is down.
+- It disables the charge commands while the controller link is down or Nova stalls; installer actions keep their own server-side guards.
 - It warns before commissioning with a vehicle plugged in.
 
 The API additions reuse existing `$GS`, `$GU` and `$GV` readings and add no RAPI traffic. The scan touches the radio, not control, and never changes the radio mode (probes 0.2 and 0.3). Installer data never goes on the open WebSocket. Flagged for `safety-reviewer` (0.7, 9.3).

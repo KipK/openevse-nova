@@ -167,7 +167,8 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
 - [ ] 5.4 Health derivation (D3) as a pure function of (connection, latest state), with the display rules. Verify:
   - one test per D3 row;
   - `scenario_rapi_link_cut_during_a_charge`, `scenario_core_stalled`, `scenario_stale_current`, `scenario_unplugged_with_a_16_a_user_limit` (I5);
-  - a property test that `link ≠ up` never yields a limits current figure or an enabled command (I2) [L1]
+  - a property test that `link ≠ up`, a stall or `syncing` never yields a limits current figure or an enabled charge command, and always leaves the installer actions enabled when connected (I2, owner S1);
+  - `scenario_installer_actions_during_a_link_loss` [L1]
 - [ ] 5.5 Command runner (`senior-dev`):
   - one request in flight per control;
   - confirmation predicates (D4 table) and the 5 s timeout;
@@ -221,8 +222,8 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
 
   - live updates (D17): re-read on a revision change and once after every reconnect, never over a draft ("changed on the unit" notice); no refresh control.
 
-  Verify `scenario_factory_reset`, a 422 `invalid_field` shown on its field, that nothing is sent before confirmation (I10), `scenario_limits_changed_by_another_installer`, `scenario_value_edited_while_it_changes_on_the_unit` and `scenario_reconnect_with_an_installer_page_open` (I15) [L1]
-- [ ] 7.5 Wi-Fi section: status from the latest `info.network`, the scan list (signal, open/secured), manual SSID, password, `GET` + `PUT /installer/system` keeping the other fields, and the "applies at restart" note. Verify `scenario_scan_busy`, `scenario_scan_failed` (never "no network found") and `scenario_hostile_ssid` (the SSID rendered as text, no script runs under the CSP in Playwright) [L1]
+  Verify `scenario_factory_reset`, a 422 `invalid_field` shown on its field, that nothing is sent before confirmation (I10), `scenario_limits_changed_by_another_installer`, `scenario_value_edited_while_it_changes_on_the_unit` and `scenario_reconnect_with_an_installer_page_open` (I15), `scenario_commissioning_during_a_link_loss` and `scenario_installer_maximum_stored_during_a_stall` (D3 texts; the actions stay enabled with `link: down` and during a stall, owner S1) [L1]
+- [ ] 7.5 Wi-Fi section: status from the latest `info.network`, the scan list (signal, open/secured), manual SSID, password, `GET` + `PUT /installer/system` keeping the other fields, and the "applies at restart" note. Verify `scenario_scan_busy`, `scenario_scan_failed` (never "no network found") `scenario_hostile_ssid` (the SSID rendered as text, no script runs under the CSP in Playwright), and the section usable with `link: down` (owner S1) [L1]
 - [ ] 7.6 Firmware update page:
   - descriptor read from bytes 32–288;
   - PIN step-up;
@@ -230,7 +231,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - stream closed and its `close` event awaited before the upload, one retry after 1 s on 503 `too_many_clients`, upload progress, "Restarting";
   - the version after reconnect, or the rollback message.
 
-  Verify `scenario_update_through_the_access_point` (the fake asserts the stream was closed before the upload), `scenario_rolled_back` [L1]
+  Verify `scenario_update_through_the_access_point` (the fake asserts the stream was closed before the upload), `scenario_rolled_back`; the page stays enabled with `link: down` and during a stall, and a server refusal (e.g. the vehicle check) is shown from its code (owner S1) [L1]
 - [ ] 7.7 Developer zone shell: a slot for the console view of `m1-debug-console` 6.1 (built there, not here) that receives the store's console subscription (5.2), `info.flash_erases` and the build from the `info` message. Verify `scenario_developer_zone_without_a_session` and `scenario_console_without_polling` (no HTTP console request in 60 s; resubscription with the last cursor after a reconnect) with a stub console component [L1]
 - [ ] 7.8 Warning badges and their detail, with the `ap_password_default` action. Verify `scenario_default_access_point_password`, and that the Charge screen height is unchanged with every warning (shared with 6.5) [L1]
 
@@ -245,7 +246,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - confirmation with the address before "Restart now".
 
   It resumes after a reload: on a claimed unit, not commissioned → the installer maximum step, commissioned without a stored SSID (`GET /installer/system` after login) → the Wi-Fi step (D7). Verify `scenario_fresh_unit`, `scenario_reload_mid_setup`, a claimed and commissioned unit with an SSID showing the normal UI and `scenario_setup_without_internet` (no request to another host in Playwright) [L1]
-- [ ] 8.2 Refused-claim warning and the commissioning warning (I10, I12). Verify `scenario_someone_claimed_first`, `scenario_vehicle_plugged_during_setup` (warning visible, nothing sent before confirmation) [L1]
+- [ ] 8.2 Refused-claim warning and the commissioning warning (I10, I12). Verify `scenario_someone_claimed_first`, `scenario_vehicle_plugged_during_setup` (warning visible, nothing sent before confirmation), and the commissioning step with `link: down` (vehicle presence unknown in the warning, the D3 "saved, used when the controller answers" text) [L1]
 
 ## 9. Integration
 
@@ -271,7 +272,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - the new address answers.
 
   Verify every step on Safari iOS or Chrome Android [L3]
-- [ ] 10.2 Controller link loss with a real controller (RAPI cable cut during a charge): controller fault, no current figure, greyed values with their age, commands disabled; recovery when reconnected. Verify on the phone and on desktop [L3]
+- [ ] 10.2 Controller link loss with a real controller (RAPI cable cut during a charge): controller fault, no current figure, greyed values with their age, charge commands disabled while the installer pages stay usable; recovery when reconnected. Verify on the phone and on desktop [L3]
 - [ ] 10.3 OTA from the UI on the 4 MB board through the station, and once through the AP. Check progress, restart, the new version, and the page reloading itself. Verify every step [L3]
 - [ ] 10.4 Phone asleep for 5 min with the UI open, then woken: "no connection" then resync within 15 s; the tab hidden for 60 s closes its stream (a real `visibilitychange`, F26), a frozen or back-forward-cached tab closes it at once (`freeze`, `pagehide`), and both reopen when shown; both themes readable in sunlight and at night. Verify on Safari iOS and Chrome Android [L3]
 - [ ] 10.5 Free heap 60 s after boot with station, AP, one AP client and the UI open (stream connected) ≥ 80 KB, and the release image size recorded. Verify the figures are in design D13 [L3]
