@@ -22,7 +22,7 @@ const TEXT_ATTRIBUTES = new Set(['title', 'aria-label', 'aria-description', 'ari
 const COMPONENT_NON_TEXT = new Set([
   'class', 'id', 'type', 'name', 'href', 'src', 'for', 'role', 'lang', 'dir', 'key', 'style', 'rel', 'target', 'method', 'action',
   'autocomplete', 'inputmode', 'pattern', 'min', 'max', 'step', 'tabindex', 'variant', 'tone', 'level', 'kind', 'size', 'align',
-  'color', 'icon', 'mode', 'state', 'status', 'orientation', 'value',
+  'color', 'icon', 'orientation',
 ]);
 const BANNED_NAMES = {
   localStorage: 'local-storage',

@@ -38,6 +38,7 @@ const failing: [file: string, path: string, rule: string][] = [
   ['literal-text-template.svelte.fixture', 'src/Fixture.svelte', 'literal-text'],
   ['literal-text-conditional.svelte.fixture', 'src/Fixture.svelte', 'literal-text'],
   ['literal-text-component.svelte.fixture', 'src/Fixture.svelte', 'literal-text'],
+  ['literal-text-component-value.svelte.fixture', 'src/Fixture.svelte', 'literal-text'],
   // colours come from tokens
   ['hex-style-block.svelte.fixture', 'src/Fixture.svelte', 'hex-colour'],
   ['hex-style-attr.svelte.fixture', 'src/Fixture.svelte', 'hex-colour'],
