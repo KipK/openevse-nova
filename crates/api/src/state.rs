@@ -320,8 +320,8 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
         s.controller_capacity_ma = outdated(s.controller_capacity_ma);
     }
     // The same rule at serve time: the reading behind the flag may age out between the snapshot
-    // and now, within the snapshot's own age bound.
-    if s.vehicle_fresh_until_ms.is_some_and(|until| now_ms > until) {
+    // and now, within the snapshot's own age bound. A flag without a bound is not shown.
+    if s.vehicle_fresh_until_ms.is_none_or(|until| now_ms > until) {
         s.vehicle_connected = None;
     }
     let mut closed_gates = Vec::new();

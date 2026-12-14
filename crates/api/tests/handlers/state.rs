@@ -437,6 +437,11 @@ fn scenario_vehicle_reading_ages_out_between_snapshot_and_serve() {
     assert_eq!(vehicle(10_400), Some(true), "the last instant of the bound");
     assert_eq!(vehicle(10_401), None, "one millisecond past it");
     assert_eq!(vehicle(10_000 + api::state::SNAPSHOT_MAX_AGE_MS), None);
+    // A flag with no age bound fails closed.
+    snap.state.vehicle_fresh_until_ms = None;
+    let reply = render::json(200, &state_doc(&snap, 10_000, &context()), &mut buf).expect("fits");
+    let doc = std::string::String::from_utf8(buf[..reply.len].to_vec()).expect("UTF-8");
+    assert!(doc.contains(r#""vehicle_connected":null"#), "{doc}");
 }
 
 #[test]
