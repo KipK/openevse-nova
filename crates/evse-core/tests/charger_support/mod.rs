@@ -502,7 +502,11 @@ impl ChargerHarness {
                 return;
             }
         }
-        panic!("more than 1000 frames at t = {} ms", self.now);
+        let tail = &self.sent[self.sent.len().saturating_sub(6)..];
+        panic!(
+            "more than 1000 frames at t = {} ms, last: {tail:?}",
+            self.now
+        );
     }
 
     /// Advance the virtual clock by `ms` (not past [`CLOCK_END_MS`]), waking at every
@@ -517,10 +521,15 @@ impl ChargerHarness {
                 .ch
                 .next_deadline_ms()
                 .unwrap_or(end)
+                .min(self.ctl.next_event_ms().unwrap_or(end))
                 .max(self.now.saturating_add(1))
                 .min(end);
             self.now = next;
             self.ctl.tick(self.now);
+            let at = self.ctl.take_wake_at();
+            if !at.is_empty() {
+                self.receive(&at);
+            }
             self.ch.handle_tick(self.now);
             self.pump();
             if self.now >= end {
@@ -543,6 +552,10 @@ impl ChargerHarness {
     pub fn jump(&mut self, ms: u64) {
         self.now = self.now.saturating_add(ms).min(CLOCK_END_MS);
         self.ctl.tick(self.now);
+        let at = self.ctl.take_wake_at();
+        if !at.is_empty() {
+            self.receive(&at);
+        }
     }
 
     pub fn drain_events(&mut self) {
@@ -850,6 +863,14 @@ impl ChargerHarness {
                 "console {body} above the installer maximum at {}",
                 self.now
             );
+            // Ground truth: the cable plugged in (design D5 ceiling).
+            if let Some(cable_a) = self.ctl.pp_cable_a {
+                assert!(
+                    n <= u32::from(cable_a),
+                    "console {body} above the {cable_a} A cable at {}",
+                    self.now
+                );
+            }
         }
     }
 

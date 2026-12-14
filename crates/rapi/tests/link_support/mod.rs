@@ -153,6 +153,16 @@ pub struct FakeController {
     /// Times of the `$FR` frames run: the controller answers nothing and reboots; the test
     /// delivers the boot (`boot`/`reboot`) when it wants.
     pub restarts_requested: Vec<u64>,
+    /// An `Enable()` left the controller in 0x00 (unknown): `Update()` moves it to the
+    /// awake state once it has stayed there `DELAY_STATE_TRANSITION` (250 ms, v9
+    /// `open_evse.h` l.548, `J1772EvseController.cpp` l.711-727), with the cause of the
+    /// `$FE`. Applied by [`FakeController::tick`].
+    waking: Option<(u64, Cause)>,
+    /// The tick that ended a `waking` changed the state: its `$AT` is due
+    /// ([`FakeController::take_wake_at`]).
+    woke: bool,
+    /// Drop the next trailing `$AT` (failure injection: a line lost on the wire).
+    pub drop_next_at: bool,
 }
 
 impl FakeController {
@@ -195,6 +205,9 @@ impl FakeController {
             post_rx: Vec::new(),
             from_console: false,
             restarts_requested: Vec::new(),
+            waking: None,
+            woke: false,
+            drop_next_at: false,
         }
     }
 
@@ -247,10 +260,40 @@ impl FakeController {
         v
     }
 
+    /// When the pending `Enable()` reaches its awake state (see [`FakeController::tick`]).
+    pub fn next_event_ms(&self) -> Option<u64> {
+        self.waking.map(|(at_ms, _)| at_ms.saturating_add(250))
+    }
+
+    /// The `$AT` the controller sends when `Update()` leaves 0x00 after an `Enable()`
+    /// (empty when none is due, when `$AT` events are off or the line is cut).
+    pub fn take_wake_at(&mut self) -> Vec<u8> {
+        if !core::mem::take(&mut self.woke) || !self.at_events || self.mute {
+            return Vec::new();
+        }
+        match self.at_if_changed() {
+            Some(at) if !core::mem::take(&mut self.drop_next_at) => {
+                let mut bytes = core::mem::take(&mut self.deferred_at);
+                bytes.extend(at);
+                bytes
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Heartbeat supervision timer, as `HsExpirationCheck()` (v9 `J1772EvseController.cpp`
     /// ~l.2407): on every expiry the current drops to the fallback, if lower, and the timer
     /// restarts, so a capacity raised after a fallback is lowered again one interval later.
     pub fn tick(&mut self, now_ms: u64) {
+        if let Some((at_ms, cause)) = self.waking {
+            if self.state != 0x00 {
+                self.waking = None;
+            } else if now_ms >= at_ms.saturating_add(250) {
+                self.waking = None;
+                self.woke = true;
+                self.set_state(now_ms, self.awake_state, cause);
+            }
+        }
         let interval_ms = u64::from(self.hb_interval_s) * 1000;
         if self.heartbeat_supported
             && self.hb_interval_s > 0
@@ -524,6 +567,7 @@ impl FakeController {
         } else {
             None
         };
+        let trailing = trailing.filter(|_| !core::mem::take(&mut self.drop_next_at));
         match trailing {
             Some(at) if self.at_before_reply => chunks.extend([at, answer]),
             Some(at) if self.late_at => {
@@ -644,15 +688,14 @@ impl FakeController {
             ["FE"] => {
                 // `Enable()` acts from sleeping and from disabled (l.308).
                 if matches!(self.state, 0xFE | 0xFF) {
-                    // `Enable()` leaves 0x00 for `Update()` to leave, which a boot-locked
-                    // controller does not run before `$SB` (`rapi_proc.cpp` l.309): its
-                    // relay stays open.
-                    let woken = if self.boot_locked {
-                        0x00
-                    } else {
-                        self.awake_state
-                    };
-                    self.set_state(now_ms, woken, self.command_cause());
+                    // `Enable()` leaves 0x00 for `Update()` to leave after 250 ms, which a
+                    // boot-locked controller does not run before `$SB` (`rapi_proc.cpp`
+                    // l.309): its relay stays open.
+                    let cause = self.command_cause();
+                    self.set_state(now_ms, 0x00, cause);
+                    if !self.boot_locked {
+                        self.waking = Some((now_ms, cause));
+                    }
                 }
                 (true, String::new())
             }
@@ -844,6 +887,11 @@ pub struct Harness {
     /// Task 2.4: a console read is kept pending throughout (see [`Harness::flood`]).
     pub console_flood: bool,
     flood_pending: Option<u32>,
+    /// Failure injection: the answer to the next frame reaches the link this much later
+    /// (past the reply timeout it is stale).
+    pub delay_next_reply_ms: Option<u64>,
+    /// A delayed answer and its delivery time.
+    pending_rx: Option<(u64, Vec<Vec<u8>>)>,
 }
 
 /// A console frame as sent.
@@ -901,6 +949,8 @@ impl Harness {
             reapplied: Vec::new(),
             console_flood: flood_binary(),
             flood_pending: None,
+            delay_next_reply_ms: None,
+            pending_rx: None,
         }
     }
 
@@ -1043,7 +1093,7 @@ impl Harness {
         self.core.is_some() || self.core_fn.is_some()
     }
 
-    fn refresh_core(&mut self) {
+    pub fn refresh_core(&mut self) {
         let kind = match self.core_fn.as_mut() {
             Some(f) => {
                 let (kind, ceiling_ma) = f(&self.link, self.now);
@@ -1073,6 +1123,11 @@ impl Harness {
     /// when the link had nothing to send.
     pub fn step(&mut self) -> bool {
         match self.send_one() {
+            Some(chunks) if self.delay_next_reply_ms.is_some() => {
+                let delay_ms = self.delay_next_reply_ms.take().unwrap_or(0);
+                self.pending_rx = Some((self.now + delay_ms, chunks));
+                true
+            }
             Some(chunks) => {
                 for chunk in chunks {
                     self.deliver(&chunk);
@@ -1324,9 +1379,24 @@ impl Harness {
             if self.has_core() {
                 next = next.min(self.next_core_ms);
             }
+            if let Some(e) = self.ctl.next_event_ms() {
+                next = next.min(e);
+            }
+            if let Some((at, _)) = self.pending_rx {
+                next = next.min(at);
+            }
             next = next.max(self.now + 1).min(end);
             self.now = next;
             self.ctl.tick(self.now);
+            if let Some((_, chunks)) = self.pending_rx.take_if(|(at, _)| *at <= self.now) {
+                for chunk in chunks {
+                    self.deliver(&chunk);
+                }
+            }
+            let at = self.ctl.take_wake_at();
+            if !at.is_empty() {
+                self.receive(&at);
+            }
             self.link.handle_tick(self.now);
             self.pump();
             if self.has_core() && self.now >= self.next_core_ms {
@@ -1440,18 +1510,20 @@ impl Harness {
                 set_guards();
                 let n: u32 = n.parse().expect("SC amps");
                 assert!(
-                    n * 1000 <= limits.installer_max_ma,
+                    n * 1000 <= limits.ceiling_ma,
                     "console {body} above the installer maximum {} mA",
-                    limits.installer_max_ma
+                    limits.ceiling_ma
                 );
-                // Ground truth (design D5, D6 R2): never on a relay closed under a target
-                // other than run.
+                // Ground truth (design D5, D6 R2): under a target other than run, only to a
+                // controller sleeping or disabled (not 0x00, the 250 ms way out of sleep
+                // that ends with the relay closed).
                 let run_target =
                     matches!(current_gen.map(|t| t.kind), Some(TargetKind::Run { .. }));
                 assert!(
-                    run_target || self.ctl.state != 0x03,
-                    "console {body} at {} on a closed relay under {current_gen:?}",
-                    self.now
+                    run_target || matches!(self.ctl.state, 0xFE | 0xFF),
+                    "console {body} at {} in state {:#04x} under {current_gen:?}",
+                    self.now,
+                    self.ctl.state
                 );
             }
             ["FS"] => run_state(),

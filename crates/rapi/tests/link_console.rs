@@ -19,7 +19,7 @@ const RUN_16: TargetKind = TargetKind::Run {
 /// Guard inputs of a commissioned unit: installer maximum 32 A, effective cap 16 A, no
 /// reset, no off window.
 const LIMITS: ConsoleLimits = ConsoleLimits {
-    installer_max_ma: 32_000,
+    ceiling_ma: 32_000,
     permitted_ma: 16_000,
     reset_latch: false,
     enable_not_before_ms: 0,
@@ -195,6 +195,10 @@ fn console_command_expires_at_its_send_deadline() {
 fn console_frame_not_written_ends_expired() {
     let mut h = charging();
     let id = h.console_only(cmd("$FS")).unwrap();
+    // The state read at the pick first.
+    let read = take_frame(&mut h);
+    assert_eq!(h.sent.last().unwrap().body, "GS");
+    deliver(&mut h, read);
     let frame = h.link.poll_transmit(h.now).expect("the console frame");
     let (body, seq) = parse_frame(frame.as_bytes());
     assert_eq!(body, "FS");
@@ -235,8 +239,9 @@ fn console_current_reply_ignored_after_a_newer_capacity_reading() {
     h.pump();
     assert_eq!(outcome(&h, id).result, ok("24"));
     h.advance(1000);
-    // Neither value is trusted: the capacity is read again at once, then corrected.
-    assert_eq!(h.bodies_from(from)[..2], ["GC", "SC 16 V"]);
+    // Neither value is trusted: Nova's current counts as not applied, so its `$SC` goes
+    // out again, and the capacity is read again at once.
+    assert_eq!(h.bodies_from(from)[..2], ["SC 16 V", "GC"]);
     assert_eq!(h.ctl.capacity_a, 16);
 }
 
@@ -264,7 +269,7 @@ fn console_current_reply_value_is_used_not_the_typed_one() {
         outcome(&h, id).result,
         ConsoleResult::Nk(Default::default())
     );
-    assert_eq!(h.bodies_from(from).first(), Some(&"GC"));
+    assert_eq!(h.bodies_from(from)[..2], ["SC 16 V", "GC"]);
 }
 
 #[test]
@@ -353,7 +358,7 @@ fn scenario_stale_target() {
 fn scenario_current_above_the_installer_maximum() {
     let mut h = charging();
     h.set_console_limits(ConsoleLimits {
-        installer_max_ma: 16_000,
+        ceiling_ma: 16_000,
         ..LIMITS
     });
     assert_eq!(
@@ -367,7 +372,7 @@ fn scenario_current_above_the_installer_maximum() {
     assert!(h.console_sent.is_empty());
     // Amps rounded down: 16.9 A allows 16 A, not 17 A.
     h.set_console_limits(ConsoleLimits {
-        installer_max_ma: 16_900,
+        ceiling_ma: 16_900,
         ..LIMITS
     });
     assert_eq!(
@@ -381,7 +386,7 @@ fn scenario_current_above_the_installer_maximum() {
     let held = link_frame_in_flight(&mut h);
     let id = h.console_only(cmd("$SC 20 V")).unwrap();
     h.set_console_limits(ConsoleLimits {
-        installer_max_ma: 16_000,
+        ceiling_ma: 16_000,
         ..LIMITS
     });
     deliver(&mut h, held);
@@ -397,7 +402,7 @@ fn scenario_current_above_the_installer_maximum() {
 fn scenario_unit_not_commissioned() {
     let mut h = paused();
     h.set_console_limits(ConsoleLimits {
-        installer_max_ma: 0,
+        ceiling_ma: 0,
         permitted_ma: 0,
         ..LIMITS
     });
@@ -510,7 +515,7 @@ fn resume_under_a_pause(applied_a: u8, console_a: Option<u8>, permitted_ma: u32)
     };
     let mut h = Harness::started(ctl, Some(target));
     h.set_console_limits(ConsoleLimits {
-        installer_max_ma: 32_000,
+        ceiling_ma: 32_000,
         permitted_ma: u32::from(applied_a) * 1000,
         ..LIMITS
     });
@@ -606,7 +611,8 @@ fn stale_capacity_is_read_again_before_a_console_resume() {
         let id = h.console_only(cmd("$FE")).expect("judged at the pick");
         h.pump();
         h.advance(100);
-        assert_eq!(h.bodies_from(from).first(), Some(&"GC"));
+        // The state read of the pick, then the capacity read of the `$FE` guard.
+        assert_eq!(h.bodies_from(from)[..2], ["GS", "GC"]);
         let result = outcome(&h, id).result;
         if raised_silently {
             assert_eq!(result, refused(ConsoleRefused::CapacityMismatch));
@@ -855,6 +861,26 @@ fn scenario_current_restored() {
     }
 }
 
+/// Code review item 3: a console raise that the controller clamped to the target leaves
+/// nothing to restore, so no later reconcile frame is tagged as its re-apply.
+#[test]
+fn console_raise_clamped_to_the_target_arms_no_reapply() {
+    let mut h = charging();
+    h.ctl.override_next("SC", Override::Ok("16"));
+    let id = h.console("$SC 24 V").unwrap();
+    assert_eq!(outcome(&h, id).result, ok("16"));
+    assert_eq!(outcome(&h, id).effect, ConsoleEffect::Restored);
+    // Nova lowers its own target within the 10 s window: not a re-apply.
+    let from = h.sent.len();
+    h.core = Some(TargetKind::Run {
+        current_a: 10,
+        start: Start::Unlock,
+    });
+    h.advance(2000);
+    assert!(h.bodies_from(from).contains(&"SC 10 V"));
+    assert!(h.reapplied.is_empty(), "{:?}", h.reapplied);
+}
+
 #[test]
 fn scenario_resume_against_a_pause() {
     let mut ctl = FakeController::charging_v9();
@@ -904,9 +930,9 @@ fn scenario_disable_is_not_undone() {
             .any(|b| matches!(*b, "FS" | "FE")),
         "nothing to a disabled controller"
     );
-    // A console `$FE` 60 s later enables it again.
+    // A console `$FE` 60 s later enables it again (through 0x00 for 250 ms).
     let id = h.console("$FE").expect("accepted");
-    h.advance(100);
+    h.advance(400);
     assert!(matches!(outcome(&h, id).result, ConsoleResult::Ok(_)));
     assert_eq!(h.ctl.state, 0x01);
 }
@@ -978,27 +1004,50 @@ fn paused_after_a_gs(at_events: bool) -> Harness {
     h
 }
 
-/// Design D6 R2, rule (a): after a console `$FE` under a pause the link reads the state at
-/// once, so its `$FS` lands within one exchange plus 1000 ms of the `$FE` even when the
-/// controller sends no `$AT` (v8.2, or a lost line).
+/// The frames the controller received from `from_ms` on (link and console), in order.
+fn received_from(h: &Harness, from_ms: u64) -> Vec<&str> {
+    h.ctl
+        .log
+        .iter()
+        .filter(|(at, _)| *at >= from_ms)
+        .map(|(_, body)| body.as_str())
+        .collect()
+}
+
+/// Asserts the controller never charges above 16 A while the test advances `ms`.
+fn never_above_16_a(h: &mut Harness, ms: u64) {
+    for _ in 0..ms / 50 {
+        h.advance(50);
+        assert!(
+            !(h.ctl.state == 0x03 && h.ctl.capacity_a > 16),
+            "closed at {} A under the pause at {}",
+            h.ctl.capacity_a,
+            h.now
+        );
+    }
+}
+
+/// Design D6 R2, rule (a) and decision B: after a console `$FE` under a pause the link
+/// reads the state at once. The real `Enable()` passes through 0x00 for 250 ms, so that
+/// reading shows 0x00: not asleep, the link reads it again after the 1000 ms retry spacing
+/// and pauses it. Nova's `$FS` lands within one exchange plus 1000 ms of the `$FE`, even
+/// when the controller sends no `$AT` (v8.2, or a lost line).
 #[test]
 fn resume_against_a_pause_without_at_is_read_back_at_once() {
     let mut h = paused_after_a_gs(false);
-    let from = h.sent.len();
     let id = h.console("$FE").unwrap();
     let fe = h.console_sent.last().expect("the console $FE").at_ms;
     h.advance(6000);
     assert!(matches!(outcome(&h, id).result, ConsoleResult::Ok(_)));
-    assert_eq!(
-        h.sent[from].body,
-        "GS",
-        "first frame after the $FE: {:?}",
-        h.bodies_from(from)
-    );
-    assert_eq!(h.sent[from].at_ms, fe);
-    let fs = h.sent[from..]
+    let received = received_from(&h, fe);
+    let at = received.iter().position(|b| *b == "FE").expect("the $FE");
+    assert_eq!(received.get(at + 1), Some(&"GS"), "read back: {received:?}");
+    let zero = h.ctl.transitions.iter().rev().find(|t| t.to == 0x00);
+    assert_eq!(zero.map(|t| (t.from, t.at_ms)), Some((0xFE, fe)));
+    let fs = h
+        .sent
         .iter()
-        .find(|s| s.body == "FS")
+        .find(|s| s.body == "FS" && s.at_ms >= fe)
         .expect("Nova pauses again");
     assert!(
         fs.at_ms <= fe + u64::from(h.link.config().reply_timeout_ms) + 1000,
@@ -1008,77 +1057,221 @@ fn resume_against_a_pause_without_at_is_read_back_at_once() {
     assert_eq!(h.ctl.state, 0xFE);
 }
 
-/// Spec "Raise after a console resume under a pause" (design D5 `$SC`, rule (b)): a console
-/// `$SC 24 V` 1000 ms after a console `$FE` under a pause is not written before a state
-/// reading since the `$FE` shows the controller not active, and the controller never
-/// charges at 24 A under the pause. Without `$AT` no such reading comes before the send
-/// deadline (Nova's `$FS` is not read back until the next `$GS`): it expires. With `$AT`
-/// the sleep after Nova's `$FS` is read and the raise is written to a sleeping controller.
+/// Decision B on its own: a pause whose read-back shows 0x00 (the controller woken by
+/// anything) is enforced: one more `$GS` after the retry spacing, then `$FS` if it still
+/// is not asleep. Without `$AT`, the 0x00 would otherwise stand until the next `$GS` poll.
+#[test]
+fn scenario_pause_read_as_unknown_is_enforced() {
+    let mut h = paused_after_a_gs(false);
+    // Woken outside Nova (as by a console `$FE`), read before `Update()` leaves 0x00.
+    let fe = h.ctl.on_frame_chunks(h.now, &line("FE :7F"));
+    assert!(!fe.is_empty());
+    assert_eq!(h.ctl.state, 0x00);
+    let from = h.sent.len();
+    h.link.request_status_now(h.now);
+    h.pump();
+    assert_eq!(h.link.snapshot().state.map(|o| o.value), Some(0x00));
+    let read_ms = h.now;
+    h.advance(999);
+    assert_eq!(h.bodies_from(from), ["GS"], "not before the retry spacing");
+    h.advance(1 + u64::from(h.link.config().reply_timeout_ms));
+    let control: Vec<&str> = h
+        .bodies_from(from)
+        .into_iter()
+        .filter(|b| matches!(*b, "GS" | "FS"))
+        .collect();
+    assert_eq!(control, ["GS", "GS", "FS"]);
+    assert!(h.sent[from + 2].at_ms <= read_ms + 1000 + 100);
+    assert_eq!(h.ctl.state, 0xFE);
+}
+
+/// Spec "Raise after a console resume under a pause" (design D5 `$SC` under a target other
+/// than run): a console `$SC 24 V` 1000 ms after a console `$FE` under a pause is written
+/// only after a state reading received after its pick shows the controller sleeping. The
+/// `$FE` leaves 0x00 first (passed by the old rule), then closes the relay; Nova's `$FS`
+/// follows, and the controller never charges at 24 A under the pause.
 #[test]
 fn scenario_raise_after_a_console_resume_under_a_pause() {
     for at_events in [false, true] {
         let mut h = paused_after_a_gs(at_events);
         let from = h.sent.len();
         let fe_id = h.console("$FE").unwrap();
-        assert_eq!(h.sent[from].body, "GS", "read back at once");
+        assert_eq!(h.sent[from].body, "GS", "the state read of the pick");
+        assert!(matches!(outcome(&h, fe_id).result, ConsoleResult::Ok(_)));
+        assert_eq!(h.link.snapshot().state.map(|o| o.value), Some(0x00));
         h.advance(1000);
+        let id = h.console("$SC 24 V").unwrap();
+        never_above_16_a(&mut h, 10_000);
         assert!(
             h.sent[from..].iter().any(|s| s.body == "FS"),
-            "paused again"
-        );
-        assert!(matches!(outcome(&h, fe_id).result, ConsoleResult::Ok(_)));
-        let id = h.console("$SC 24 V").unwrap();
-        let mut closed_at_24 = false;
-        for _ in 0..200 {
-            h.advance(50);
-            closed_at_24 |= h.ctl.state == 0x03 && h.ctl.capacity_a > 16;
-        }
-        assert!(
-            !closed_at_24,
-            "$AT {at_events}: closed at 24 A under the pause"
+            "paused again: {:?}",
+            h.bodies_from(from)
         );
         let o = outcome(&h, id);
-        let sc = h.console_sent.iter().find(|c| c.id == id);
-        if at_events {
-            assert!(matches!(o.result, ConsoleResult::Ok(_)), "{o:?}");
-            assert_eq!(o.effect, ConsoleEffect::Kept);
-            assert!(sc.is_some());
-            assert_eq!(h.ctl.state, 0xFE);
+        let sc = h
+            .console_sent
+            .iter()
+            .find(|c| c.id == id)
+            .expect("written once the sleep is read");
+        assert!(matches!(o.result, ConsoleResult::Ok(_)), "{o:?}");
+        assert_eq!(o.effect, ConsoleEffect::Kept);
+        let fs = h.sent[from..].iter().find(|s| s.body == "FS").unwrap();
+        assert!(sc.at_ms >= fs.at_ms, "after Nova's $FS");
+        assert_eq!(h.ctl.state, 0xFE);
+    }
+}
+
+/// Code review of round 2 (decision A): charging at 16 A, the target turns to a pause and
+/// Nova's `$FS` is lost (its re-send waits for the rate limit), or the `$GS` the pause
+/// needs first fails (its retry spacing runs). A console `$SC 24 V` then reads the state
+/// at its pick, finds the controller active and waits; it is never written to the closed
+/// relay, and goes out once Nova's pause is read.
+#[test]
+fn scenario_raise_while_a_pause_is_not_applied_yet() {
+    for lost in ["FS", "GS"] {
+        let mut h = charging();
+        if lost == "GS" {
+            // The reading ages past `status_ms + reply_timeout_ms`: the pause reads first.
+            h.ctl.override_next("GS", Override::Mute);
+            let from = h.sent.len();
+            h.advance_until(20_000, |h| h.sent[from..].iter().any(|s| s.body == "GS"));
+            h.advance(u64::from(h.link.config().reply_timeout_ms));
+            h.ctl.override_next("GS", Override::Mute);
         } else {
-            assert_eq!(o.result, ConsoleResult::Expired);
-            assert!(sc.is_none());
+            h.ctl.override_next("FS", Override::Mute);
+        }
+        h.core = Some(TargetKind::Pause);
+        h.refresh_core();
+        h.pump();
+        assert_eq!(h.ctl.state, 0x03, "{lost} lost: still charging");
+        let id = h.console("$SC 24 V").expect("judged at the pick");
+        never_above_16_a(&mut h, 4000);
+        assert_eq!(h.ctl.state, 0xFE, "{lost}: paused in the end");
+        if let Some(sc) = h.console_sent.iter().find(|c| c.id == id) {
+            let fs_ok = h
+                .ctl
+                .transitions
+                .iter()
+                .find(|t| t.to == 0xFE)
+                .expect("the pause");
+            assert!(sc.at_ms >= fs_ok.at_ms, "{lost}: written before the pause");
+        } else {
+            assert_eq!(outcome(&h, id).result, ConsoleResult::Expired, "{lost}");
         }
     }
 }
 
-/// Rule (b) without rule (a)'s reading: the `$GS` read right after the console `$FE` gets
-/// no answer, so a console `$SC 24 V` 1000 ms later has no reading since the `$FE`. It
-/// reads the state first (after the `$GS` retry spacing) and is not written while the
-/// relay is closed under the pause.
+/// Decision A, unknown state: under a pause a console `$SC` read as 0x00 at its pick (a
+/// controller in `Init()` after a reboot, or held by its boot lock, whose relay may close
+/// once it goes on) waits. Nova reads the 0x00 again and pauses it. That sleep repeats the
+/// last `$AT` sent, so none comes, and no reading shows it before the send deadline: the
+/// `$SC` expires, never written.
 #[test]
-fn console_raise_waits_for_a_reading_after_the_resume() {
-    let mut h = paused_after_a_gs(false);
-    h.ctl.override_next("GS", Override::Mute);
-    let fe_id = h.console("$FE").unwrap();
-    assert!(matches!(outcome(&h, fe_id).result, ConsoleResult::Ok(_)));
-    assert_eq!(h.ctl.state, 0x03, "the console woke it");
+fn scenario_raise_on_an_unknown_state_waits() {
+    let mut h = paused();
+    h.ctl.at_events = true;
     h.advance(1000);
-    let from = h.sent.len();
-    let id = h.console("$SC 24 V").unwrap();
-    for _ in 0..100 {
-        h.advance(50);
-        assert!(
-            !(h.ctl.state == 0x03 && h.ctl.capacity_a > 16),
-            "closed at {} A under the pause at {}",
-            h.ctl.capacity_a,
-            h.now
-        );
-    }
+    h.ctl.state = 0x00;
+    let id = h.console("$SC 24 V").expect("judged at the pick");
+    assert_eq!(h.link.snapshot().state.map(|o| o.value), Some(0x00));
+    h.advance(3000);
     assert!(
-        h.sent[from..].iter().any(|s| s.body == "GS"),
-        "read first: {:?}",
-        h.bodies_from(from)
+        h.sent.iter().any(|s| s.body == "FS"),
+        "Nova pauses the 0x00"
     );
-    assert!(h.console_sent.iter().all(|c| c.id != id), "never written");
+    assert_eq!(h.ctl.state, 0xFE);
+    assert!(h.console_sent.is_empty(), "never written");
     assert_eq!(outcome(&h, id).result, ConsoleResult::Expired);
+    assert_eq!(h.ctl.capacity_a, 16);
+}
+
+/// Decision C: a console run-state command reads the state at its pick, even with a
+/// reading that is still fresh by the link's own bound. Here the car closed the relay
+/// without an `$AT` since that reading: `$FD` is refused, never written while charging.
+#[test]
+fn scenario_run_state_command_reads_the_state_when_picked() {
+    let mut ctl = FakeController::idle_v9();
+    ctl.at_events = false;
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    h.set_console_limits(LIMITS);
+    h.advance(100);
+    let from = h.sent.len();
+    h.advance_until(10_000, |h| h.sent[from..].iter().any(|s| s.body == "GS"));
+    assert_eq!(h.link.snapshot().state.map(|o| o.value), Some(0x01));
+    h.ctl.state = 0x03;
+    let from = h.sent.len();
+    let id = h
+        .console_only(cmd("$FD"))
+        .expect("the fresh reading shows state A");
+    h.pump();
+    assert_eq!(h.bodies_from(from).first(), Some(&"GS"));
+    assert_eq!(outcome(&h, id).result, refused(ConsoleRefused::Charging));
+    assert!(h.console_sent.is_empty());
+}
+
+/// Decision E: a console `$SC 24 V` under a pause whose reply is lost (and whose capacity
+/// read fails too) leaves the controller's capacity unknown. When the core then sets a wake
+/// target at 16 A, Nova's own `$SC 16 V` goes out before its `$FE`.
+#[test]
+fn scenario_lost_current_reply_before_a_resume() {
+    let mut h = paused();
+    h.advance(1000);
+    h.ctl.override_next("SC", Override::ReplyLost);
+    h.ctl.override_next("GC", Override::Mute);
+    let id = h.console("$SC 24 V").expect("accepted");
+    let from = h.sent.len();
+    h.advance_until(3000, |h| h.console_outcome(id).is_some());
+    assert_eq!(outcome(&h, id).result, ConsoleResult::Unconfirmed);
+    assert_eq!(h.ctl.capacity_a, 24, "the controller applied it");
+    assert_eq!(h.bodies_from(from), ["GC"], "read at once");
+    // The wake target arrives while that read is in flight; it gets no answer.
+    h.core = Some(TargetKind::Run {
+        current_a: 16,
+        start: Start::Wake,
+    });
+    h.refresh_core();
+    h.advance(u64::from(h.link.config().reply_timeout_ms) + 10);
+    let bodies = h.bodies_from(from);
+    let sc = bodies
+        .iter()
+        .position(|b| *b == "SC 16 V")
+        .expect("$SC 16 V");
+    let fe = bodies.iter().position(|b| *b == "FE").expect("$FE");
+    assert!(sc < fe, "{bodies:?}");
+    h.advance(1000);
+    assert_eq!((h.ctl.state, h.ctl.capacity_a), (0x03, 16));
+    let closed = h
+        .ctl
+        .transitions
+        .iter()
+        .rev()
+        .find(|t| t.to == 0x03)
+        .unwrap();
+    assert_eq!(closed.cause, link_support::Cause::Nova);
+}
+
+/// Code review item 6: no capacity reading can land between a console `$SC` and its reply
+/// (one frame in flight); a link `$GC` that timed out and answers late, in that window, is
+/// stale and ignored, so the printed value is used.
+#[test]
+fn console_current_reply_used_after_a_late_capacity_reply() {
+    let mut h = charging();
+    h.ctl.override_next("GC", Override::Mute);
+    let from = h.sent.len();
+    h.advance_until(20_000, |h| h.sent[from..].iter().any(|s| s.body == "GC"));
+    let gc_seq = h.sent[from..].iter().find(|s| s.body == "GC").unwrap().seq;
+    h.advance(u64::from(h.link.config().reply_timeout_ms));
+    let id = h.console_only(cmd("$SC 24 V")).unwrap();
+    let reply = take_frame(&mut h);
+    assert_eq!(h.console_sent.last().map(|c| c.id), Some(id));
+    let readings = h.link.snapshot().capacity_a;
+    h.receive(&line(&format!("OK 6 80 16 32 :{gc_seq:02X}")));
+    assert_eq!(h.link.snapshot().capacity_a, readings, "late reply ignored");
+    let from = h.sent.len();
+    deliver(&mut h, reply);
+    assert_eq!(h.link.snapshot().capacity_a.unwrap().value, 24);
+    h.pump();
+    assert_eq!(outcome(&h, id).result, ok("24"));
+    // Printed value used: lowered back at once, no capacity read first.
+    assert_eq!(h.bodies_from(from).first(), Some(&"SC 16 V"));
 }

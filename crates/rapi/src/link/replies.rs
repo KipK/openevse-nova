@@ -370,6 +370,10 @@ impl Link {
         self.console_note_state();
         self.snapshot.state = observed(state, now);
         self.boot.state_since_run_cmd = Some(state);
+        self.zero_since_ms = match self.zero_since_ms {
+            Some(since) if state == STATE_BOOT && prev == Some(STATE_BOOT) => Some(since),
+            _ => (state == STATE_BOOT).then_some(now),
+        };
         if let Some(rc) = self.snapshot.run_command.as_mut() {
             if rc.outcome != RunOutcome::Pending {
                 rc.active_after_outcome |= is_active(state);

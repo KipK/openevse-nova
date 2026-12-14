@@ -205,6 +205,71 @@ fn console_current_capped_at_the_installer_maximum_in_force() {
     assert!(matches!(result, ConsoleResult::Ok(_)), "{result:?}");
 }
 
+/// Charging through a 20 A cable (PP auto-ampacity), installer maximum 32 A.
+fn charging_on_a_20_a_cable() -> ChargerHarness {
+    let mut ctl = FakeController::idle_v9();
+    ctl.pp_cable_a = Some(20);
+    ctl.ge_flags |= 0x0040; // PP auto-ampacity active
+    ctl.at_events = true;
+    let mut h = ChargerHarness::started(ctl, 32_000);
+    // The idle `$GC` poll records the maximum seen unplugged (link design D11).
+    h.advance(31_000);
+    h.ctl.awake_state = 0x03;
+    h.ctl.state = 0x03;
+    let at = h.ctl.at_line();
+    h.inject(&at);
+    h.advance(10_000);
+    assert_eq!(h.ch.state(h.now).binding, CapSource::Cable);
+    h
+}
+
+/// Spec "Current above the cable rating" (decision D): the cable (PP) cap is a hard
+/// ceiling of a console current, like the installer maximum.
+#[test]
+fn scenario_current_above_the_cable_rating() {
+    let mut h = charging_on_a_20_a_cable();
+    let result = console_result(&mut h, "$SC 24 V");
+    assert_eq!(
+        result,
+        ConsoleResult::Refused(ConsoleRefused::AboveInstallerMax)
+    );
+    assert!(h.console_sent.is_empty());
+    h.advance(1000);
+    let result = console_result(&mut h, "$SC 20 V");
+    assert!(matches!(result, ConsoleResult::Ok(_)), "{result:?}");
+    assert!(h.ctl.capacity_a <= 20);
+}
+
+/// A cable cap known but no longer fresh is not ignored: it counts at its safe value
+/// (the charger's own resolution does the same), so a console current above it is refused.
+#[test]
+fn stale_cable_rating_still_caps_a_console_current() {
+    let mut h = charging_on_a_20_a_cable();
+    // The `$GC` polls are refused until the cable reading is stale.
+    for _ in 0..1200 {
+        if h.ch.state(h.now).permitted_ma == 6000 {
+            break;
+        }
+        if h.ctl.pending_overrides() == 0 {
+            h.ctl.override_next("GC", link_support::Override::Nk(""));
+        }
+        h.advance(100);
+    }
+    assert_eq!(
+        h.ch.state(h.now).permitted_ma,
+        6000,
+        "the cable reading is stale"
+    );
+    assert_eq!(h.ch.state(h.now).binding, CapSource::Cable);
+    assert_eq!(h.health(), Health::Up);
+    let result = console_result(&mut h, "$SC 10 V");
+    assert_eq!(
+        result,
+        ConsoleResult::Refused(ConsoleRefused::AboveInstallerMax)
+    );
+    assert!(h.console_sent.is_empty());
+}
+
 /// A request already past its send deadline is expired and changes nothing.
 #[test]
 fn console_request_past_its_deadline_is_expired() {

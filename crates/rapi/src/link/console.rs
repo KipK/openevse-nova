@@ -9,9 +9,12 @@
 //! Scheduling: the command is picked last in `poll_transmit` (synced, no link work due,
 //! [`CONSOLE_GAP_MS`] after the previous console exchange ended, before `send_by_ms`), sent
 //! once with the link's own sequence id and checksum. Every guard is checked at submit and
-//! again at that pick, from the link's freshest state; a guard that needs a controller
-//! reading older than its bound asks for one read first (`$GS`, or `$GC` for `$FE`), at most
-//! once per request, and is judged only on the refreshed reading.
+//! again at that pick, from the link's freshest state. A guard on the controller state
+//! (`$FS $FE $FD $FR`, and `$SC a V` under a target other than run) is judged at the pick
+//! only on a state reading received after one `$GS` sent at the pick; the capacity guard of
+//! `$FE` asks for one `$GC` when its reading is older than its bound. Each read is asked for
+//! at most once per request; until its answer, the command waits (and expires at
+//! `send_by_ms`).
 //!
 //! A console exchange never changes the target, the run command, the snapshot or the
 //! feature state. One observation: the reply to a console `$SC a V` sets the observed
@@ -25,8 +28,8 @@
 //! handed out by `poll_transmit` but not written by the runtime before `send_by_ms` is taken
 //! back with [`Link::console_not_sent`]: it ends `expired` and its sequence id is reused.
 use super::ops::{Op, Poll};
-use super::reconcile::{is_active, is_fault_state};
-use super::{after, Link, Phase, TargetKind, STATE_CHARGING};
+use super::reconcile::is_fault_state;
+use super::{after, Link, Phase, TargetKind, STATE_CHARGING, STATE_DISABLED, STATE_SLEEPING};
 use crate::console::ConsoleCommand;
 use crate::decode::{Reply, ReplyKind};
 use crate::frame::{Frame, SeqId};
@@ -62,11 +65,13 @@ pub struct ConsoleRequest {
 }
 
 /// What the charger knows and the link needs to judge a console set, refreshed on every
-/// turn (design D5). The default refuses every current and resume: no installer maximum.
+/// turn (design D5). The default refuses every current and resume: no ceiling.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ConsoleLimits {
-    /// Installer maximum in force (mA).
-    pub installer_max_ma: u32,
+    /// The hard ceiling of a console current (mA): the installer maximum in force, lowered
+    /// to the cable (PP) cap when the charger has one, fresh or stale (a stale cable cap
+    /// counts at its safe value, as in the charger's own resolution).
+    pub ceiling_ma: u32,
     /// The charger's effective cap in force (the minimum of every active cap, mA), whether
     /// its target runs or pauses; 0 when there is none.
     pub permitted_ma: u32,
@@ -85,8 +90,8 @@ pub enum ConsoleRefused {
     Busy,
     /// The target is not fresh or heartbeat pulses are not allowed (comms-loss path).
     Stale,
-    /// `$SC a V` above the installer maximum (amps rounded down), or `$FE` without an
-    /// installer maximum of at least 6 A.
+    /// `$SC a V` above the ceiling (installer maximum, or the cable (PP) cap when lower;
+    /// amps rounded down), or `$FE` without a ceiling of at least 6 A.
     AboveInstallerMax,
     /// The controller reports a fault state.
     Fault,
@@ -164,8 +169,9 @@ struct Sent {
 struct Active {
     request: ConsoleRequest,
     effect: ConsoleEffect,
-    /// A `$GS` was sent for this request while its state reading was too old.
-    status_refreshed: bool,
+    /// [`ConsoleState::state_readings`] when the `$GS` of the pick was sent: a reading
+    /// counted after it was received after the pick (design D5).
+    status_read_from: Option<u32>,
     /// A `$GC` was sent for this request while its capacity reading was too old.
     capacity_refreshed: bool,
     sent: Option<Sent>,
@@ -188,9 +194,6 @@ pub(crate) struct ConsoleState {
     capacity_readings: u32,
     /// State observations so far (`$GS`, `$AT`), counted like `capacity_readings`.
     state_readings: u32,
-    /// `state_readings` when the last console `$FE` that was sent ended: a reading counted
-    /// after it shows what that `$FE` did.
-    enable_end_readings: Option<u32>,
 }
 
 /// Result of the guards.
@@ -268,7 +271,7 @@ impl Link {
         self.console.active = Some(Active {
             request,
             effect: ConsoleEffect::None,
-            status_refreshed: false,
+            status_read_from: None,
             capacity_refreshed: false,
             sent: None,
         });
@@ -344,7 +347,11 @@ impl Link {
             None if self.now_ms >= a.request.send_by_ms => {
                 self.console_end(ConsoleResult::Expired);
             }
-            Some(s) if !s.in_flight && self.now_ms >= after(s.at_ms, CONSOLE_RESTART_WAIT_MS) => {
+            Some(s)
+                if a.request.command == ConsoleCommand::Restart
+                    && !s.in_flight
+                    && self.now_ms >= after(s.at_ms, CONSOLE_RESTART_WAIT_MS) =>
+            {
                 self.console_end(ConsoleResult::Unconfirmed);
             }
             _ => {}
@@ -369,7 +376,12 @@ impl Link {
                     consider(after(end, CONSOLE_GAP_MS));
                 }
             }
-            Some(s) => consider(after(s.at_ms, CONSOLE_RESTART_WAIT_MS)),
+            // Only an `$FR` past its reply waits for a time of its own (its `$AB`); any
+            // other frame sent ends with its reply or the link's reply timeout.
+            Some(s) if a.request.command == ConsoleCommand::Restart => {
+                consider(after(s.at_ms, CONSOLE_RESTART_WAIT_MS));
+            }
+            Some(_) => {}
         }
     }
 
@@ -395,26 +407,33 @@ impl Link {
         }
     }
 
-    /// `schedule` picked [`Op::Console`]: the guards once more, at the moment of sending.
-    /// `Err` when the command ended (refused); `Ok(frame)` to send.
-    pub(super) fn console_take(&mut self, seq: SeqId) -> Result<Frame, ()> {
+    /// `schedule` picked [`Op::Console`]: the guards once more, at the moment of sending
+    /// (the same synchronous call as the pick, so the same verdict). `Some(frame)` to send;
+    /// `None` when the command ended without a frame.
+    pub(super) fn console_take(&mut self, seq: SeqId) -> Option<Frame> {
         let Some(a) = self.console.active.as_ref() else {
-            return Err(());
+            debug_assert!(false, "console picked without a pending command");
+            return None;
         };
         let cmd = &a.request.command;
-        match self.console_check(cmd, Some(a)) {
-            Check::Pass => {}
-            Check::Refuse(reason) => {
-                self.console_end(ConsoleResult::Refused(reason));
-                return Err(());
-            }
+        let checked = match self.console_check(cmd, Some(a)) {
+            Check::Pass => cmd.encode(seq).map_err(|_| {
+                debug_assert!(false, "console command checked at submit failed to encode");
+                ConsoleResult::Refused(ConsoleRefused::Invalid)
+            }),
+            Check::Refuse(reason) => Err(ConsoleResult::Refused(reason)),
             // `console_pick` returns these as a read or nothing, never as the command.
-            Check::Refresh(_) | Check::Wait => return Err(()),
-        }
-        let Ok(frame) = cmd.encode(seq) else {
-            // Checked at submit; unreachable.
-            self.console_end(ConsoleResult::Refused(ConsoleRefused::Invalid));
-            return Err(());
+            Check::Refresh(_) | Check::Wait => {
+                debug_assert!(false, "console picked while it waits for a reading");
+                Err(ConsoleResult::Expired)
+            }
+        };
+        let frame = match checked {
+            Ok(frame) => frame,
+            Err(result) => {
+                self.console_end(result);
+                return None;
+            }
         };
         let effect = self.console_effect(cmd);
         let run_state = is_run_state(cmd);
@@ -433,21 +452,20 @@ impl Link {
             a.effect = effect;
             a.sent = Some(sent);
         }
-        Ok(frame)
+        Some(frame)
     }
 
-    /// A read sent from any slot while the console's reading was too old counts as its
-    /// refresh, so a failed refresh is not repeated.
+    /// A read sent from any slot while the console's pick asks for it (`schedule` checks
+    /// with `console_pick`) is its refresh: a failed one is not repeated, and for `$GS` the
+    /// readings counted from now on were received after the pick.
     pub(super) fn console_read_sent(&mut self, poll: Poll) {
-        let status_old = self.console_state_reading().is_none() || self.console_enable_unread();
-        let capacity_old = self.console_capacity_reading().is_none();
+        let state_readings = self.console.state_readings;
         let Some(a) = self.console.active.as_mut().filter(|a| a.sent.is_none()) else {
             return;
         };
         match poll {
-            Poll::Status if status_old => a.status_refreshed = true,
-            Poll::CurrentRange if capacity_old => a.capacity_refreshed = true,
-            _ => {}
+            Poll::Status => a.status_read_from = Some(state_readings),
+            _ => a.capacity_refreshed = true,
         }
     }
 
@@ -465,11 +483,6 @@ impl Link {
                 self.console.reapplied = Some(id);
             }
         }
-    }
-
-    /// A console command is accepted and not ended.
-    pub(super) fn console_pending(&self) -> bool {
-        self.console.active.is_some()
     }
 
     /// Clears the re-apply tag when `poll_transmit` returns no frame.
@@ -519,8 +532,8 @@ impl Link {
             return true;
         }
         if current {
-            // The controller may have applied it: read the capacity next.
-            self.capacity_read_next();
+            // The controller may have applied it.
+            self.console_current_unknown();
         }
         self.console_end(ConsoleResult::Unconfirmed);
         false
@@ -573,12 +586,11 @@ impl Link {
                 result,
                 ConsoleResult::Ok(_) | ConsoleResult::Nk(_) | ConsoleResult::Unconfirmed
             );
-            if answered && a.effect == ConsoleEffect::Restored {
+            if answered && a.effect == ConsoleEffect::Restored && self.reapply_due(&a) {
                 self.console.reapply_watch =
                     Some((a.request.id, after(self.now_ms, REAPPLY_WINDOW_MS)));
             }
             if a.request.command == ConsoleCommand::Enable {
-                self.console.enable_end_readings = Some(self.console.state_readings);
                 // Design D6 R2: the relay may have closed under a pause, Off or a closed
                 // gate. Read the state at once rather than wait for an `$AT` (lost, or none
                 // on v8.2) or the next `$GS`, so Nova's `$FS` follows within one exchange.
@@ -594,6 +606,21 @@ impl Link {
         });
     }
 
+    /// A restored console command leaves something for Nova to re-apply: always, except a
+    /// console `$SC` whose observed capacity ends at or below the run target (nothing to
+    /// lower, so no later reconcile frame is tagged as its re-apply). An unknown capacity,
+    /// or an applied current cleared by an unconfirmed reply, counts as above.
+    fn reapply_due(&self, a: &Active) -> bool {
+        if !matches!(a.request.command, ConsoleCommand::SetCurrentVolatile(_)) {
+            return true;
+        }
+        let Some(TargetKind::Run { current_a, .. }) = self.current_target() else {
+            return false;
+        };
+        self.boot.current_applied_for.is_none()
+            || self.boot.capacity_a.is_none_or(|c| c > current_a)
+    }
+
     /// Design D5 observation: the capacity the controller printed in its reply (never the
     /// typed value), unless a newer reading arrived; otherwise a `$GC` at once.
     fn console_current_observed(&mut self, reply: &Reply, sent: Sent) {
@@ -606,9 +633,18 @@ impl Link {
             Some(a) if !newer_reading => self.observe_capacity(a),
             // No value, or a reading arrived while the frame was in flight: the controller
             // sends its `$AT` after the reply (task 1.2), so that reading may predate the
-            // console command. Read the capacity again rather than trust either.
-            _ => self.capacity_read_next(),
+            // console command. Read the capacity again rather than trust either, and forget
+            // the current Nova applied so its own `$SC` goes out before any `$FE` or `$SB`.
+            _ => self.console_current_unknown(),
         }
+    }
+
+    /// A console `$SC` the controller may have applied, at an unknown value: read the
+    /// capacity next, and count Nova's own current as not applied, so `reconcile_current`
+    /// re-sends it before a resume or a boot-lock release (decision E).
+    fn console_current_unknown(&mut self) {
+        self.capacity_read_next();
+        self.boot.current_applied_for = None;
     }
 
     /// The guards of design D5, from the link's freshest state. `active`: `None` at
@@ -632,33 +668,30 @@ impl Link {
             return Check::Refuse(Stale);
         }
         if let ConsoleCommand::SetCurrentVolatile(a) = cmd {
-            // `a > max / 1000` (amps rounded down) is `a × 1000 > max`.
-            if u32::from(*a) * 1000 > limits.installer_max_ma {
+            // `a > ceiling / 1000` (amps rounded down) is `a × 1000 > ceiling`.
+            if u32::from(*a) * 1000 > limits.ceiling_ma {
                 return Check::Refuse(AboveInstallerMax);
             }
-            // Under a target other than run, after a console `$FE`: only once a reading
-            // since shows the controller not active, so a raise cannot land on a relay
-            // that `$FE` closed before Nova's `$FS` (design D5, D6 R2).
-            if self.console_enable_unread() {
-                return refresh(
-                    active,
-                    Poll::Status,
-                    self.now_ms < self.state_read_retry_at_ms,
-                );
+            // Under a target other than run (pause, Off, a closed gate) the relay must be
+            // open: only on a reading received after the pick that shows the controller
+            // sleeping or disabled. Unknown (0x00, the way out of sleep), A to D and an
+            // old reading keep it waiting; Nova's `$FS` follows any of them (design D5, D6).
+            // At submit it passes, to be judged at the pick.
+            if active.is_none() || self.run_target() {
+                return Check::Pass;
             }
-            if self.console_enable_left_active() {
-                // Nova's `$FS` follows (D6); judged again on the next reading.
-                return if active.is_some() {
-                    Check::Wait
-                } else {
-                    Check::Pass
-                };
-            }
-            return Check::Pass;
+            return match self.console_judged_state(active) {
+                Ok((STATE_SLEEPING | STATE_DISABLED, _)) => Check::Pass,
+                Ok(_) => Check::Wait,
+                Err(check) => check,
+            };
         }
-        // `$FS $FE $FD $FR`.
-        let state = self.console_state_reading();
-        if state.is_some_and(|(s, _)| is_fault_state(s)) {
+        // `$FS $FE $FD $FR`. At submit a fault already read refuses at once.
+        if active.is_none()
+            && self
+                .console_state_reading()
+                .is_some_and(|(s, _)| is_fault_state(s))
+        {
             return Check::Refuse(Fault);
         }
         if let Some(sent_ms) = self.console.last_run_sent_ms {
@@ -676,17 +709,17 @@ impl Link {
                     retry_after_s: seconds_until(self.now_ms, limits.enable_not_before_ms),
                 });
             }
-            if limits.installer_max_ma < MIN_CURRENT_MA {
+            if limits.ceiling_ma < MIN_CURRENT_MA {
                 return Check::Refuse(AboveInstallerMax);
             }
         }
-        let Some((state, vflags)) = state else {
-            return refresh(
-                active,
-                Poll::Status,
-                self.now_ms < self.state_read_retry_at_ms,
-            );
+        let (state, vflags) = match self.console_judged_state(active) {
+            Ok(reading) => reading,
+            Err(check) => return check,
         };
+        if is_fault_state(state) {
+            return Check::Refuse(Fault);
+        }
         let charging = state == STATE_CHARGING
             || state == STATE_VENT_REQUIRED
             || vflags & VFLAG_RELAY_CLOSED != 0;
@@ -714,25 +747,38 @@ impl Link {
         matches!(self.current_target(), Some(TargetKind::Run { .. }))
     }
 
-    /// Under a target other than run, no state was read since the last console `$FE` ended.
-    fn console_enable_unread(&self) -> bool {
-        !self.run_target() && self.console.enable_end_readings == Some(self.console.state_readings)
+    /// The state reading a guard judges on (design D5). At submit (`active` `None`): the
+    /// latest one if fresh, else `Err(Pass)` (judged at the pick). At the pick: the latest
+    /// one received after the pick's `$GS` was sent; before that `$GS`, `Err(Refresh)` (or
+    /// `Err(Wait)` while the `$GS` retry spacing runs); after it, `Err(Wait)` until a
+    /// reading arrives, so a failed `$GS` leaves the command to expire at `send_by_ms`.
+    fn console_judged_state(&self, active: Option<&Active>) -> Result<(u8, u16), Check> {
+        let Some(a) = active else {
+            return self.console_state_reading().ok_or(Check::Pass);
+        };
+        match a.status_read_from {
+            None => Err(refresh(
+                active,
+                Poll::Status,
+                self.now_ms < self.state_read_retry_at_ms,
+            )),
+            Some(n) if n == self.console.state_readings => Err(Check::Wait),
+            Some(_) => self
+                .snapshot
+                .state
+                .map(|s| (s.value, self.vflags_or_closed()))
+                .ok_or(Check::Wait),
+        }
     }
 
-    /// Under a target other than run, the latest reading since the last console `$FE`
-    /// shows the controller active.
-    fn console_enable_left_active(&self) -> bool {
-        !self.run_target()
-            && self
-                .console
-                .enable_end_readings
-                .is_some_and(|n| n != self.console.state_readings)
-            && self.snapshot.state.is_some_and(|s| is_active(s.value))
+    /// The latest vflags; unknown ones count as a closed relay.
+    fn vflags_or_closed(&self) -> u16 {
+        self.snapshot.vflags.map_or(VFLAG_RELAY_CLOSED, |v| v.value)
     }
 
-    /// The latest state and vflags if read less than `status_ms + reply_timeout_ms` ago
-    /// (the bound the link applies before its own `$FS`). Unknown vflags count as a
-    /// closed relay.
+    /// At submit: the latest state and vflags if read less than `status_ms +
+    /// reply_timeout_ms` ago (the bound the link applies before its own `$FS`), for an early
+    /// refusal. Unknown vflags count as a closed relay.
     fn console_state_reading(&self) -> Option<(u8, u16)> {
         let max_age_ms = after(
             u64::from(self.cfg.polls.status_ms),
@@ -742,8 +788,7 @@ impl Link {
             .snapshot
             .state
             .filter(|s| self.now_ms.saturating_sub(s.observed_at_ms) < max_age_ms)?;
-        let vflags = self.snapshot.vflags.map_or(VFLAG_RELAY_CLOSED, |v| v.value);
-        Some((state.value, vflags))
+        Some((state.value, self.vflags_or_closed()))
     }
 
     /// The controller capacity of this boot if read within `current_range_active_ms`.
@@ -788,7 +833,7 @@ fn refresh(active: Option<&Active>, poll: Poll, spaced: bool) -> Check {
         return Check::Pass;
     };
     let done = match poll {
-        Poll::Status => a.status_refreshed,
+        Poll::Status => a.status_read_from.is_some(),
         _ => a.capacity_refreshed,
     };
     if done || spaced {

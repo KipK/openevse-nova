@@ -4,18 +4,22 @@
 //!   exchange plus 1000 ms and never exceeds the installer maximum; the relay never closes
 //!   under a pause target at a capacity above min(the current Nova last applied, the
 //!   effective cap in force), and not for longer than one exchange plus 1000 ms.
-//! - Task 2.4 (design D5 "Starvation bound"): with a console read re-submitted as soon as
-//!   each ends, random reply delays below the timeout and random target changes, no console
-//!   frame starts while a pulse, a poll or a control frame is due, console exchanges are
-//!   1000 ms apart, a target decrease is written within one exchange of its arrival, and
-//!   pulses keep their interval/3 spacing plus at most one exchange in flight and one control
-//!   frame before them.
+//! - Task 2.4 (design D5 "Starvation bound"): with a console command (reads and sets, with
+//!   the reads their guards ask for) re-submitted as soon as each ends, random reply delays
+//!   (some past the timeout) and random target changes, no console frame starts while a
+//!   pulse, a poll or a control frame is due, console exchanges are 1000 ms apart, a target
+//!   decrease is written within one exchange of its arrival, and pulses keep their
+//!   interval/3 spacing plus at most one exchange in flight and one control frame before
+//!   them (and one exchange per frame that timed out).
+//! - R1/R2 under failures: the generator also mutes, delays or refuses frames, drops an
+//!   `$AT`, reboots, faults and stalls the core; ground-truth current bounds hold
+//!   throughout, time bounds outside the recovery window of a failure.
 //!
 //! Ground truth is the fake controller and the harness's own records, never the link's
 //! state. L1.
 mod link_support;
 
-use link_support::{parse_frame, FakeController, Harness};
+use link_support::{parse_frame, Cause, FakeController, Harness, Override};
 use proptest::prelude::*;
 use rapi::link::{
     ConsoleLimits, ConsoleRequest, Health, Link, LinkConfig, Start, Target, TargetKind,
@@ -29,22 +33,69 @@ const INSTALLER_MAX_A: u8 = 32;
 const RESTORE_BOUND_MS: u64 = 2000 + 1000 + 50;
 /// `$GS` poll period (default link config).
 const STATUS_MS: u32 = 5000;
+/// After an injected failure the link's own recovery (retries, rate limits, the next poll,
+/// a reboot re-send) may take this long: the time bounds of R1 and R2 are not judged then.
+/// Ground-truth bounds on the current are judged throughout.
+const DISTURBED_MS: u64 = 20_000;
+
+/// A failure the generator injects (design D6 R1/R2 under failures).
+#[derive(Clone, Copy, Debug)]
+enum Failure {
+    /// The controller does not see the next frame with this name (no answer).
+    Mute(&'static str),
+    /// The controller runs the next `$SC` and its reply is lost.
+    ScReplyLost,
+    /// The next trailing `$AT` is lost on the wire.
+    DropAt,
+    /// The answer to the next frame comes this much later (past 2000 ms: a timeout).
+    Delay(u64),
+    /// The next frame with this name gets a bare `$NK`.
+    BareNak(&'static str),
+    /// The next `$FS` is answered `$OK` and has no effect (the controller undid it at once,
+    /// as a local wake right after it would).
+    Ignored(&'static str),
+    /// Power cycle, reported by `$AB` (only while asleep: an awake reboot is the link's
+    /// own re-send path, not the console's).
+    Reboot,
+    /// A fault (GFI) while active, recovered by the controller 3 s later.
+    Fault,
+    /// The core stops refreshing its target for this long (the target goes stale).
+    Stall(u64),
+}
 
 #[derive(Clone, Debug)]
 enum Action {
     Run(u8),
+    /// A run target that wakes a paused controller (`Start::Wake`).
+    Wake(u8),
     Pause,
     /// The effective cap in force drops or rises (another cap, `permitted_ma`).
     Cap(u32),
     Console(&'static str),
+    Fail(Failure),
+}
+
+fn failure() -> impl Strategy<Value = Failure> {
+    prop_oneof![
+        prop_oneof![Just("GS"), Just("FS"), Just("SC"), Just("GC")].prop_map(Failure::Mute),
+        Just(Failure::ScReplyLost),
+        Just(Failure::DropAt),
+        (0u64..3000).prop_map(Failure::Delay),
+        prop_oneof![Just("GS"), Just("FS"), Just("SC")].prop_map(Failure::BareNak),
+        Just(Failure::Ignored("FS")),
+        Just(Failure::Reboot),
+        Just(Failure::Fault),
+        (1000u64..60_000).prop_map(Failure::Stall),
+    ]
 }
 
 fn action() -> impl Strategy<Value = Action> {
     prop_oneof![
-        (6u8..=INSTALLER_MAX_A).prop_map(Action::Run),
-        Just(Action::Pause),
-        (6u32..=32).prop_map(|a| Action::Cap(a * 1000)),
-        prop_oneof![
+        3 => (6u8..=INSTALLER_MAX_A).prop_map(Action::Run),
+        2 => (6u8..=INSTALLER_MAX_A).prop_map(Action::Wake),
+        3 => Just(Action::Pause),
+        2 => (6u32..=32).prop_map(|a| Action::Cap(a * 1000)),
+        6 => prop_oneof![
             Just("$SC 6 V"),
             Just("$SC 10 V"),
             Just("$SC 16 V"),
@@ -57,6 +108,7 @@ fn action() -> impl Strategy<Value = Action> {
             Just("$GC"),
         ]
         .prop_map(Action::Console),
+        4 => failure().prop_map(Action::Fail),
     ]
 }
 
@@ -75,15 +127,13 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
     let mut ctl = FakeController::charging_v9();
     ctl.eeprom_max_a = 40;
     ctl.at_events = at_events;
-    let mut h = Harness::started(
-        ctl,
-        Some(TargetKind::Run {
-            current_a: 16,
-            start: Start::Unlock,
-        }),
-    );
+    let mut want = TargetKind::Run {
+        current_a: 16,
+        start: Start::Unlock,
+    };
+    let mut h = Harness::started(ctl, Some(want));
     let mut limits = ConsoleLimits {
-        installer_max_ma: u32::from(INSTALLER_MAX_A) * 1000,
+        ceiling_ma: u32::from(INSTALLER_MAX_A) * 1000,
         permitted_ma: 16_000,
         reset_latch: false,
         enable_not_before_ms: 0,
@@ -96,19 +146,74 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
     let mut seen_active_since: Option<u64> = None;
     // The bound in force when the relay closed under a pause.
     let mut closure_bound_a: Option<u8> = None;
+    let mut disturbed_until = 0u64;
+    let mut stalled_until = 0u64;
+    let mut recover_at: Option<u64> = None;
+    let mut closures_checked = h.ctl.transitions.len();
     for (wait_ms, action) in steps {
         let end = h.now + wait_ms;
         while h.now < end {
+            h.core = (h.now >= stalled_until).then_some(want);
+            if let Some(at) = recover_at.filter(|at| h.now >= *at) {
+                recover_at = None;
+                if matches!(h.ctl.state, 0x04..=0x11) {
+                    let at_line = h.ctl.recover(at);
+                    h.inject(&at_line);
+                }
+            }
             h.advance(50.min(end - h.now));
+            // A failure armed and not hit yet (an override waits for its frame) disturbs
+            // from the moment it is hit.
+            let armed = h.ctl.pending_overrides() > 0
+                || h.ctl.drop_next_at
+                || h.delay_next_reply_ms.is_some();
+            if armed {
+                disturbed_until = disturbed_until.max(h.now + DISTURBED_MS);
+            }
             let cap = h.ctl.capacity_a;
-            prop_assert!(cap <= INSTALLER_MAX_A, "capacity {cap} A at {}", h.now);
+            let disturbed = h.now < disturbed_until;
+            // Never charging above the installer maximum (a reboot sets the controller's
+            // EEPROM 40 A on a sleeping controller, which Nova's next `$SC` lowers; the
+            // console's own frames are held to the ceiling by the harness).
+            prop_assert!(
+                disturbed || h.ctl.state != 0x03 || cap <= INSTALLER_MAX_A,
+                "charging at {cap} A at {}",
+                h.now
+            );
             let target = h.link.target_in_force().map(|t| t.kind);
+            // Decision E: Nova's own resume never closes the relay above its run target
+            // (a console `$SC` written after Nova's `$FE` is R1's case, bounded below).
+            let closures = &h.ctl.transitions[closures_checked..];
+            closures_checked = h.ctl.transitions.len();
+            if let Some(t) = closures
+                .iter()
+                .rev()
+                .find(|t| t.to == 0x03 && t.cause == Cause::Nova)
+            {
+                let fe_ms = h
+                    .sent
+                    .iter()
+                    .rev()
+                    .find(|s| s.body == "FE" && s.at_ms <= t.at_ms)
+                    .map_or(0, |s| s.at_ms);
+                let console_set = h
+                    .console_sent
+                    .iter()
+                    .any(|c| c.at_ms >= fe_ms && c.body.starts_with("SC "));
+                if let (Some(TargetKind::Run { current_a, .. }), false) = (target, console_set) {
+                    prop_assert!(
+                        cap <= current_a,
+                        "Nova's $FE closed the relay at {cap} A, target {current_a} A, at {}",
+                        t.at_ms
+                    );
+                }
+            }
             match target {
                 Some(TargetKind::Run { current_a, .. }) if cap > current_a => {
                     reached.0 = true;
                     let since = *above_since.get_or_insert(h.now);
                     prop_assert!(
-                        h.now - since <= RESTORE_BOUND_MS,
+                        disturbed || h.now - since <= RESTORE_BOUND_MS,
                         "{cap} A above the {current_a} A target since {since}, now {}",
                         h.now
                     );
@@ -117,16 +222,25 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
             }
             // Nova acts once it sees the controller active: at once with the `$AT` of the
             // wake (v9 sends one on the transition, task 1.2), else at its next `$GS`. A
-            // reading from before the closure does not count.
+            // reading from before the closure does not count. The time bounds are those of
+            // a closure by the console (R2); any closure is held to the current bound.
             let closed = h.ctl.state == 0x03;
             if target == Some(TargetKind::Pause) && closed {
+                let by_console = h
+                    .ctl
+                    .transitions
+                    .iter()
+                    .rev()
+                    .find(|t| t.to == 0x03)
+                    .is_some_and(|t| t.cause == Cause::Console);
+                let timed = by_console && !disturbed;
                 let closed_at = *closed_under_pause_since.get_or_insert(h.now);
                 let seen_active = h.link.snapshot().state.is_some_and(|s| {
                     matches!(s.value, 0x01..=0x03) && s.observed_at_ms >= closed_at
                 });
                 if !seen_active {
                     prop_assert!(
-                        h.now - closed_at <= u64::from(STATUS_MS) + RESTORE_BOUND_MS,
+                        !timed || h.now - closed_at <= u64::from(STATUS_MS) + RESTORE_BOUND_MS,
                         "closure under a pause at {closed_at} unseen at {}",
                         h.now
                     );
@@ -144,7 +258,7 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
                 if seen_active {
                     let since = *seen_active_since.get_or_insert(h.now);
                     prop_assert!(
-                        h.now - since <= RESTORE_BOUND_MS,
+                        !timed || h.now - since <= RESTORE_BOUND_MS,
                         "relay closed under a pause, seen since {since}, now {}",
                         h.now
                     );
@@ -158,25 +272,30 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
             }
         }
         match action {
-            Action::Run(a) => {
+            Action::Run(a) | Action::Wake(a) => {
                 // The charger's target never exceeds its effective cap.
                 limits.permitted_ma = limits.permitted_ma.max(u32::from(a) * 1000);
                 h.set_console_limits(limits);
-                h.core = Some(TargetKind::Run {
+                let start = if matches!(action, Action::Wake(_)) {
+                    Start::Wake
+                } else {
+                    Start::Unlock
+                };
+                want = TargetKind::Run {
                     current_a: a,
-                    start: Start::Unlock,
-                });
+                    start,
+                };
             }
-            Action::Pause => h.core = Some(TargetKind::Pause),
+            Action::Pause => want = TargetKind::Pause,
             Action::Cap(ma) => {
                 limits.permitted_ma = ma;
                 h.set_console_limits(limits);
-                if let Some(TargetKind::Run { current_a, .. }) = h.core {
+                if let TargetKind::Run { current_a, start } = want {
                     let a = u8::try_from(ma / 1000).unwrap_or(u8::MAX).min(current_a);
-                    h.core = Some(TargetKind::Run {
+                    want = TargetKind::Run {
                         current_a: a,
-                        start: Start::Unlock,
-                    });
+                        start,
+                    };
                 }
             }
             Action::Console(text) => {
@@ -185,8 +304,8 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
                 // A console raise above the run target, or a resume under a pause, reached
                 // the controller (the link may restore it in the same instant).
                 let resumed = h.console_sent[sent..].iter().any(|c| c.body == "FE");
-                reached.1 |= h.core == Some(TargetKind::Pause) && resumed;
-                if let Some(TargetKind::Run { current_a, .. }) = h.core {
+                reached.1 |= want == TargetKind::Pause && resumed;
+                if let TargetKind::Run { current_a, .. } = want {
                     reached.0 |= h.console_sent[sent..].iter().any(|c| {
                         c.body
                             .strip_prefix("SC ")
@@ -196,6 +315,37 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
                     });
                 }
             }
+            Action::Fail(f) => {
+                disturbed_until = h.now + DISTURBED_MS;
+                match f {
+                    Failure::Mute(name) => h.ctl.override_next(name, Override::Mute),
+                    Failure::ScReplyLost => h.ctl.override_next("SC", Override::ReplyLost),
+                    Failure::DropAt => h.ctl.drop_next_at = true,
+                    Failure::Delay(ms) => h.delay_next_reply_ms = Some(ms),
+                    Failure::BareNak(name) => h.ctl.override_next(name, Override::BareNak),
+                    Failure::Ignored(name) => h.ctl.override_next(name, Override::Ok("")),
+                    Failure::Reboot if h.ctl.state == 0xFE => {
+                        let ab = h.ctl.reboot(h.now, 0xFE);
+                        h.inject(&ab);
+                    }
+                    Failure::Fault if matches!(h.ctl.state, 0x01..=0x03) => {
+                        let at = h.ctl.enter_fault(h.now, 0x06);
+                        h.inject(&at);
+                        recover_at = Some(h.now + 3000);
+                    }
+                    Failure::Stall(ms) => {
+                        stalled_until = h.now + ms;
+                        disturbed_until = disturbed_until.max(stalled_until + DISTURBED_MS);
+                    }
+                    Failure::Reboot | Failure::Fault => {}
+                }
+            }
+        }
+        // The core hands its target in at once (the link may act in this instant).
+        h.core = (h.now >= stalled_until).then_some(want);
+        if h.core.is_some() {
+            h.refresh_core();
+            h.pump();
         }
     }
     Ok(reached)
@@ -232,11 +382,10 @@ fn restore_property_reaches_r1_and_r2() {
     }
 }
 
-/// Design D5 `$SC` rule (b), D6 R2 (gap found by the R2 property): a console `$FE` under a
-/// pause closes the relay and the controller sends no `$AT`; a console `$SC 24 V` 1000 ms
-/// later must not land on that closed relay above the 16 A cap. The link reads the state
-/// right after the `$FE` (rule (a)) and the `$SC` waits for a reading since that shows the
-/// controller not active.
+/// Design D5 `$SC` under a target other than run, D6 R2 (gap found by the R2 property): a
+/// console `$FE` under a pause closes the relay 250 ms after 0x00, and the controller
+/// sends no `$AT`; a console `$SC 24 V` 1000 ms later must not land on that relay above
+/// the 16 A cap. Reach test of decision A (safety review): the generator's actions find it.
 #[test]
 fn console_raise_after_a_console_resume_under_a_pause() {
     let reached = run_restore(
@@ -249,6 +398,55 @@ fn console_raise_after_a_console_resume_under_a_pause() {
         ],
     );
     assert_eq!(reached.unwrap(), (false, true));
+}
+
+/// Reach test of decision A (code review): charging at 16 A, the pause's `$FS` has no
+/// effect (its re-send waits for the rate limit), is lost or refused, or its `$GS` re-read
+/// fails, and a console `$SC 24 V` follows at once.
+#[test]
+fn console_raise_while_a_pause_is_not_applied_yet() {
+    for lost in [
+        Failure::Ignored("FS"),
+        Failure::Mute("FS"),
+        Failure::BareNak("FS"),
+        Failure::Mute("GS"),
+    ] {
+        for at_events in [false, true] {
+            let reached = run_restore(
+                at_events,
+                vec![
+                    (1000, Action::Fail(lost)),
+                    (0, Action::Pause),
+                    (0, Action::Console("$SC 24 V")),
+                    (6000, Action::Run(16)),
+                ],
+            );
+            assert!(reached.is_ok(), "{lost:?} $AT {at_events}: {reached:?}");
+        }
+    }
+}
+
+/// Reach test of decision E: a console `$SC 24 V` under a pause whose reply is lost and
+/// whose capacity reads fail (the one at once, and the one after Nova's `$FE` that would
+/// otherwise correct it within `Enable()`'s 250 ms), then a wake target at 16 A: Nova's
+/// `$SC 16 V` goes before its `$FE`, so its resume never closes the relay at 24 A.
+#[test]
+fn lost_console_current_reply_then_a_wake() {
+    for at_events in [false, true] {
+        let reached = run_restore(
+            at_events,
+            vec![
+                (1000, Action::Pause),
+                (3000, Action::Fail(Failure::ScReplyLost)),
+                (0, Action::Fail(Failure::Mute("GC"))),
+                (0, Action::Fail(Failure::Mute("GC"))),
+                (0, Action::Console("$SC 24 V")),
+                (2100, Action::Wake(16)),
+                (5000, Action::Run(16)),
+            ],
+        );
+        assert!(reached.is_ok(), "$AT {at_events}: {reached:?}");
+    }
 }
 
 // ---- 2.4 starvation ---------------------------------------------------------------------
@@ -264,8 +462,15 @@ struct Frame {
     kind: Kind,
     body: String,
     sent_ms: u64,
-    /// When its answer reached the link.
+    /// When its answer reached the link, if within the reply timeout.
     answered_ms: Option<u64>,
+}
+
+impl Frame {
+    /// When the link closed the exchange: its answer, or the reply timeout.
+    fn ended_ms(&self, timeout_ms: u64) -> u64 {
+        self.answered_ms.unwrap_or(self.sent_ms + timeout_ms)
+    }
 }
 
 /// Link + fake controller with delayed answers, a core refreshing its target every second
@@ -275,9 +480,13 @@ struct Sim {
     ctl: FakeController,
     now: u64,
     frames: Vec<Frame>,
-    /// Answer bytes and their delivery time, for the frame in flight.
-    answer: Option<(u64, Vec<u8>)>,
+    /// Answer bytes, their delivery time and the frame they answer, in order (a late one
+    /// may still be on its way when the next frame goes out).
+    answers: Vec<(u64, Vec<u8>, usize)>,
     delays: Vec<u64>,
+    /// Console commands submitted in turn.
+    commands: Vec<&'static str>,
+    next_command: usize,
     next_delay: usize,
     target_a: u8,
     /// (time handed in, amps), every change the link accepted.
@@ -288,14 +497,23 @@ struct Sim {
 }
 
 impl Sim {
-    fn new(delays: Vec<u64>) -> Sim {
+    fn new(delays: Vec<u64>, commands: Vec<&'static str>) -> Sim {
+        let mut link = Link::new(LinkConfig::default());
+        link.set_console_limits(ConsoleLimits {
+            ceiling_ma: u32::from(INSTALLER_MAX_A) * 1000,
+            permitted_ma: u32::from(INSTALLER_MAX_A) * 1000,
+            reset_latch: false,
+            enable_not_before_ms: 0,
+        });
         Sim {
-            link: Link::new(LinkConfig::default()),
+            link,
             ctl: FakeController::charging_v9(),
             now: 0,
             frames: Vec::new(),
-            answer: None,
+            answers: Vec::new(),
             delays,
+            commands,
+            next_command: 0,
             next_delay: 0,
             target_a: 16,
             target_changes: Vec::new(),
@@ -322,9 +540,11 @@ impl Sim {
             return;
         }
         self.next_id += 1;
+        let text = self.commands[self.next_command % self.commands.len()];
+        self.next_command += 1;
         let request = ConsoleRequest {
             id: self.next_id,
-            command: ConsoleCommand::parse(b"$GE").unwrap(),
+            command: ConsoleCommand::parse(text.as_bytes()).unwrap(),
             send_by_ms: self.now + CONSOLE_SEND_WINDOW_MS,
         };
         self.console_pending = self.link.submit_console(self.now, request).is_ok();
@@ -333,15 +553,23 @@ impl Sim {
     /// One instant: answer due, core refresh, console, then frames.
     fn step(&mut self, changes: &mut Vec<(u64, u8)>) {
         self.ctl.tick(self.now);
-        if let Some((at, bytes)) = self.answer.take() {
-            if at <= self.now {
-                self.link.handle_bytes(self.now, &bytes);
-                if let Some(f) = self.frames.last_mut() {
+        let timeout_ms = u64::from(self.link.config().reply_timeout_ms);
+        while self
+            .answers
+            .first()
+            .is_some_and(|(at, _, _)| *at <= self.now)
+        {
+            let (_, bytes, i) = self.answers.remove(0);
+            self.link.handle_bytes(self.now, &bytes);
+            if let Some(f) = self.frames.get_mut(i) {
+                if self.now < f.sent_ms + timeout_ms {
                     f.answered_ms = Some(self.now);
                 }
-            } else {
-                self.answer = Some((at, bytes));
             }
+        }
+        let wake_at = self.ctl.take_wake_at();
+        if !wake_at.is_empty() {
+            self.link.handle_bytes(self.now, &wake_at);
         }
         while changes.first().is_some_and(|(t, _)| *t <= self.now) {
             let (_, a) = changes.remove(0);
@@ -358,27 +586,32 @@ impl Sim {
         }
         self.console();
         self.link.handle_tick(self.now);
-        if self.answer.is_none() {
-            if let Some(frame) = self.link.poll_transmit(self.now) {
-                let kind = if self.link.console_send_by().is_some() {
-                    Kind::Console
-                } else {
-                    Kind::Link
-                };
-                let (body, _) = parse_frame(frame.as_bytes());
-                let bytes = self.ctl.on_frame(self.now, frame.as_bytes());
-                let delay = self.delays[self.next_delay % self.delays.len()];
-                self.next_delay += 1;
-                self.answer = Some((self.now + delay, bytes));
-                self.frames.push(Frame {
-                    kind,
-                    body,
-                    sent_ms: self.now,
-                    answered_ms: None,
+        if let Some(frame) = self.link.poll_transmit(self.now) {
+            let kind = if self.link.console_send_by().is_some() {
+                Kind::Console
+            } else {
+                Kind::Link
+            };
+            let (body, _) = parse_frame(frame.as_bytes());
+            let bytes = self.ctl.on_frame(self.now, frame.as_bytes());
+            let delay = self.delays[self.next_delay % self.delays.len()];
+            self.next_delay += 1;
+            // Answers keep their order on the wire.
+            let at = self
+                .answers
+                .last()
+                .map_or(self.now + delay, |(last, _, _)| {
+                    (*last).max(self.now + delay)
                 });
-                // A new frame may be due at once after this one is answered: no time
-                // passes here, the next step delivers.
-            }
+            self.answers.push((at, bytes, self.frames.len()));
+            self.frames.push(Frame {
+                kind,
+                body,
+                sent_ms: self.now,
+                answered_ms: None,
+            });
+            // A new frame may be due at once after this one is answered: no time passes
+            // here, the next step delivers.
         }
     }
 
@@ -389,8 +622,11 @@ impl Sim {
             if let Some(d) = self.link.next_deadline_ms() {
                 next = next.min(d.max(self.now + 1));
             }
-            if let Some((at, _)) = self.answer {
-                next = next.min(at.max(self.now + 1));
+            if let Some((at, _, _)) = self.answers.first() {
+                next = next.min((*at).max(self.now + 1));
+            }
+            if let Some(e) = self.ctl.next_event_ms() {
+                next = next.min(e.max(self.now + 1));
             }
             if let Some((t, _)) = changes.first() {
                 next = next.min((*t).max(self.now + 1));
@@ -401,11 +637,15 @@ impl Sim {
 }
 
 /// Returns the number of console frames sent.
-fn starvation(delays: Vec<u64>, changes: Vec<(u64, u8)>) -> Result<usize, TestCaseError> {
+fn starvation(
+    delays: Vec<u64>,
+    commands: Vec<&'static str>,
+    changes: Vec<(u64, u8)>,
+) -> Result<usize, TestCaseError> {
     let cfg = LinkConfig::default();
     let timeout = u64::from(cfg.reply_timeout_ms);
     let pulse_ms = u64::from(cfg.heartbeat_interval_s) * 1000 / 3;
-    let mut sim = Sim::new(delays);
+    let mut sim = Sim::new(delays, commands);
     sim.run(60_000, changes);
     let frames = &sim.frames;
     let synced_at = frames
@@ -416,7 +656,7 @@ fn starvation(delays: Vec<u64>, changes: Vec<(u64, u8)>) -> Result<usize, TestCa
     let console: Vec<&Frame> = frames.iter().filter(|f| f.kind == Kind::Console).collect();
     // Console exchanges 1000 ms apart, end to start.
     for pair in console.windows(2) {
-        let end = pair[0].answered_ms.expect("answered");
+        let end = pair[0].ended_ms(timeout);
         prop_assert!(
             pair[1].sent_ms >= end + CONSOLE_GAP_MS,
             "console at {} after one ended at {end}",
@@ -432,42 +672,100 @@ fn starvation(delays: Vec<u64>, changes: Vec<(u64, u8)>) -> Result<usize, TestCa
         // State C: the active `$GC` period.
         ("GC", 5000),
     ];
-    let last_before = |body: &str, t: u64| {
+    // The last link frame `body` sent before frame `index` (same ms included).
+    let last_before = |body: &str, index: usize| {
+        frames[..index]
+            .iter()
+            .rev()
+            .find(|f| f.kind == Kind::Link && f.body == body)
+    };
+    // Mirror of a poll's due time before frame `index`. A resync read sets no poll due time
+    // (the sync does): mirrored from the first poll after it. An answered poll is due one
+    // period after its answer; a failed one leaves that due time as it was, but a failed
+    // `$GS` waits for its 1000 ms retry spacing (a `$GS` sent as a console refresh fails the
+    // same way). A console `$SC` that timed out makes `$GC` due at once.
+    let poll_due = |body: &str, period: u64, index: usize| -> Option<u64> {
+        let polls: Vec<&Frame> = frames[..index]
+            .iter()
+            .filter(|f| f.kind == Kind::Link && f.body == body && f.sent_ms >= synced_at)
+            .collect();
+        let answered = polls.iter().rposition(|p| p.answered_ms.is_some());
+        let mut due = answered
+            .and_then(|i| polls[i].answered_ms)
+            .map(|a| a + period);
+        for p in &polls[answered.map_or(0, |i| i + 1)..] {
+            let retry = p.ended_ms(timeout) + if body == "GS" { 1000 } else { 0 };
+            due = Some(due.map_or(retry, |d| d.max(retry)));
+        }
+        if body == "GC" {
+            let since = polls.last().map_or(synced_at, |p| p.sent_ms);
+            let lost_console_sc = frames[..index].iter().find(|f| {
+                f.kind == Kind::Console
+                    && f.body.starts_with("SC ")
+                    && f.answered_ms.is_none()
+                    && f.sent_ms > since
+            });
+            if let Some(f) = lost_console_sc {
+                due = Some(due.map_or(f.ended_ms(timeout), |d| d.min(f.ended_ms(timeout))));
+            }
+        }
+        due
+    };
+    // The current of the last `$SC n V` written before `t`, by anyone (the controller's
+    // capacity) or by the link itself (a console `$SC` below the target is kept, design
+    // D6: it leaves nothing due for the link).
+    let written_by_before = |link_only: bool, t: u64| {
         frames
             .iter()
             .rev()
-            .find(|f| f.kind == Kind::Link && f.body == body && f.sent_ms < t)
+            .filter(|f| f.sent_ms < t && (!link_only || f.kind == Kind::Link))
+            .find_map(|f| {
+                f.body
+                    .strip_prefix("SC ")
+                    .and_then(|r| r.strip_suffix(" V"))
+                    .and_then(|n| n.parse::<u8>().ok())
+            })
     };
-    // The current of the last `$SC n V` the link sent before `t`.
-    let written_before = |t: u64| {
-        frames.iter().rev().filter(|f| f.sent_ms < t).find_map(|f| {
-            f.body
-                .strip_prefix("SC ")
-                .and_then(|r| r.strip_suffix(" V"))
-                .and_then(|n| n.parse::<u8>().ok())
+    let written_before = |t: u64| written_by_before(false, t);
+    // A `$SC` of the link timed out between one exchange before `from` and `to`.
+    let lost_current = |from: u64, to: u64| {
+        frames.iter().any(|f| {
+            f.kind == Kind::Link
+                && f.body.starts_with("SC ")
+                && f.answered_ms.is_none()
+                && f.sent_ms + timeout >= from
+                && f.sent_ms <= to
         })
     };
-    for c in &console {
+    for (index, c) in frames
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.kind == Kind::Console)
+    {
         let t = c.sent_ms;
         if t < synced_at + 1000 {
             continue;
         }
         for (body, period) in polls {
-            // A resync read sets no poll due time (the sync does): mirrored from the first
-            // poll after it.
-            if let Some(p) = last_before(body, t).filter(|p| p.sent_ms >= synced_at) {
-                let due = p.answered_ms.expect("answered") + period;
+            if let Some(due) = poll_due(body, period, index) {
                 prop_assert!(t < due, "console at {t} while {body} was due at {due}");
             }
         }
-        if let Some(p) = last_before("SY", t) {
+        if let Some(p) = last_before("SY", index) {
             let due = p.sent_ms + pulse_ms;
             prop_assert!(t < due, "console at {t} while a pulse was due at {due}");
         }
         let changes = &sim.target_changes;
         for (i, (changed, a)) in changes.iter().enumerate().filter(|(_, (c, _))| *c <= t) {
-            if written_before(*changed) == Some(*a) {
-                // The controller is at that value already: nothing to write.
+            if written_by_before(true, *changed) == Some(*a) {
+                // Nova applied that value already: nothing to write.
+                continue;
+            }
+            if lost_current(*changed, t) {
+                // A `$SC` of the link timed out around the change: the controller may have
+                // run it, and a capacity read below the applied value is a clamp to the
+                // link (`m1-charge-control` D3), so it may rightly have nothing due. The
+                // link's own invariants cover that path.
                 continue;
             }
             let applied = frames
@@ -480,10 +778,15 @@ fn starvation(delays: Vec<u64>, changes: Vec<(u64, u8)>) -> Result<usize, TestCa
             );
         }
     }
-    // A target decrease is written within one exchange of its arrival.
+    // A target decrease is written within one exchange of its arrival (unless a `$SC` of
+    // the link timed out around it, as above: the link learns the capacity at its next
+    // `$GC`, an `m1-charge-control` path outside the console's).
     let mut previous = 16;
     for (i, (changed, a)) in sim.target_changes.iter().enumerate() {
-        if *a < previous && written_before(*changed).is_none_or(|w| w > *a) {
+        if *a < previous
+            && written_before(*changed).is_none_or(|w| w > *a)
+            && !lost_current(*changed, changed + timeout)
+        {
             // Written for this change, not for a later one back to the same value.
             let replaced_at = sim.target_changes.get(i + 1).map(|(c2, _)| *c2);
             let written = frames
@@ -521,7 +824,12 @@ fn starvation(delays: Vec<u64>, changes: Vec<(u64, u8)>) -> Result<usize, TestCa
             .filter(|f| f.sent_ms >= due && f.sent_ms < pair[1])
             .filter(|f| ["SC ", "FS", "FE"].iter().any(|p| f.body.starts_with(p)))
             .count();
-        let bound = pulse_ms + timeout * (1 + controls.max(1) as u64);
+        // Each frame that timed out since the previous pulse held the line for a timeout.
+        let failed = frames
+            .iter()
+            .filter(|f| f.sent_ms >= pair[0] && f.sent_ms < pair[1] && f.answered_ms.is_none())
+            .count();
+        let bound = pulse_ms + timeout * (1 + controls.max(1) as u64 + failed as u64);
         prop_assert!(
             pair[1] - pair[0] <= bound,
             "pulses at {} and {}",
@@ -537,18 +845,63 @@ proptest! {
 
     #[test]
     fn scenario_console_flood_does_not_starve_the_link(
-        delays in prop::collection::vec(0u64..2000, 1..40),
+        delays in prop::collection::vec((0u64..2000, prop::bool::weighted(0.2)), 1..40),
+        commands in prop::collection::vec(console_command(), 1..6),
         changes in prop::collection::vec((2000u64..58_000, 6u8..=32), 0..12),
     ) {
         let mut changes = changes;
         changes.sort_by_key(|(t, _)| *t);
-        starvation(delays, changes)?;
+        starvation(timeouts_apart(delays), commands, changes)?;
     }
+}
+
+/// Reads and sets. `$FE` on the charging controller is a run-state set that reads the state
+/// at its pick and changes nothing (v9 `Enable()` acts only from sleeping or disabled), so
+/// the poll mirrors keep the periods of state C.
+fn console_command() -> impl Strategy<Value = &'static str> {
+    prop_oneof![
+        Just("$GE"),
+        Just("$GS"),
+        Just("$SC 10 V"),
+        Just("$SC 20 V"),
+        Just("$SC 32 V"),
+        Just("$FE"),
+    ]
+}
+
+/// Reply delays, the flagged ones past the 2000 ms timeout, but only at odd positions: no
+/// two timeouts in a row (the delays repeat), so the link stays up (3 failures take it
+/// down) and the bounds stay those of a synced link.
+fn timeouts_apart(delays: Vec<(u64, bool)>) -> Vec<u64> {
+    delays
+        .into_iter()
+        .enumerate()
+        .map(|(i, (d, late))| {
+            if late && i % 2 == 1 {
+                2100 + d % 500
+            } else {
+                d
+            }
+        })
+        .collect()
 }
 
 /// Not vacuous: with a quick controller the console gets about one exchange per second.
 #[test]
 fn console_flood_is_sent_when_the_link_is_idle() {
-    let sent = starvation(vec![30, 40, 25], vec![(20_000, 10), (40_000, 20)]).unwrap();
+    let sent = starvation(
+        vec![30, 40, 25],
+        vec!["$GE"],
+        vec![(20_000, 10), (40_000, 20)],
+    )
+    .unwrap();
     assert!(sent >= 40, "{sent} console frames in 60 s");
+    // With sets (each run-state command reading the state at its pick) and timeouts.
+    let sent = starvation(
+        vec![30, 2200, 25, 40],
+        vec!["$SC 20 V", "$FE", "$GE"],
+        vec![(20_000, 10), (40_000, 20)],
+    )
+    .unwrap();
+    assert!(sent >= 10, "{sent} console frames in 60 s");
 }

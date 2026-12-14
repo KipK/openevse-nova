@@ -299,6 +299,8 @@ fn scenario_wake_target_resumes_a_paused_controller() {
     let sc = index_of(&h, from, "SC 16 V").expect("SC");
     let fe = index_of(&h, from, "FE").expect("FE");
     assert!(sc < fe, "{:?}", h.bodies_from(from));
+    // `Enable()` passes 0x00 for 250 ms before the awake state.
+    h.advance(300);
     assert_eq!(h.ctl.state, 0x03);
 }
 
@@ -553,11 +555,22 @@ fn boot_state_after_the_reply_is_recorded_as_not_asleep() {
     assert!(!run_command(&h).unwrap().not_asleep_after_outcome);
     // Read by `$GS` (an `$AT 00` is a boot marker and clears the run command).
     h.ctl.state = 0x00;
-    h.advance(6000);
-    assert_eq!(h.link.snapshot().state.map(|o| o.value), Some(0x00));
+    h.advance_until(6000, |h| {
+        h.link.snapshot().state.map(|o| o.value) == Some(0x00)
+    });
     let rc = run_command(&h).unwrap();
     assert!(!rc.active_after_outcome);
     assert!(rc.not_asleep_after_outcome);
+    // Not asleep under a pause: read again after the retry spacing, then `$FS`.
+    let from = h.sent.len();
+    h.advance(1500);
+    let bodies: Vec<&str> = h.sent[from..]
+        .iter()
+        .map(|s| s.body.as_str())
+        .filter(|b| matches!(*b, "GS" | "FS"))
+        .collect();
+    assert_eq!(bodies, ["GS", "FS"]);
+    assert_eq!(h.ctl.state, 0xFE);
 }
 
 /// Why `enable_spent` may keep `active_after_outcome` (design D4, task 6.7, safety review
@@ -809,14 +822,21 @@ fn fake_enable_leaves_a_boot_locked_controller_in_0x00() {
     // Unlocked: `$FE` wakes it into its pilot state.
     let _ = ctl.sleep_by_itself(4000, Cause::Own);
     let _ = ctl.on_frame(5000, &line("FE :03"));
-    assert_eq!(ctl.state, 0x03);
+    assert_eq!(ctl.state, 0x00, "`Enable()` sets the unknown state first");
+    ctl.tick(5249);
+    assert_eq!(ctl.state, 0x00);
+    ctl.tick(5250);
+    assert_eq!(ctl.state, 0x03, "250 ms later `Update()` reads the pilot");
     let woken_by_nova: Vec<(u8, u8)> = ctl
         .transitions
         .iter()
         .filter(|t| t.cause == Cause::Nova)
         .map(|t| (t.from, t.to))
         .collect();
-    assert_eq!(woken_by_nova, [(0xFE, 0x00), (0x00, 0x03), (0xFE, 0x03)]);
+    assert_eq!(
+        woken_by_nova,
+        [(0xFE, 0x00), (0x00, 0x03), (0xFE, 0x00), (0x00, 0x03)]
+    );
 }
 
 #[test]

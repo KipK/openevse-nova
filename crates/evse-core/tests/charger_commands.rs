@@ -489,6 +489,8 @@ fn scenario_short_press_while_paused_by_the_button() {
         "{:?}",
         h.control_frames_from(from)
     );
+    // `Enable()` passes 0x00 for 250 ms before the awake state.
+    h.jump(250);
     assert_eq!(h.ctl.state, 0x03);
 }
 

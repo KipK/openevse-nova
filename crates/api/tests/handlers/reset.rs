@@ -496,7 +496,8 @@ fn a_wake_in_flight_is_not_a_proof_of_pause() {
     assert_eq!(h.ctl.state, 0xFE);
     let from = h.sent.len();
     let fe_answer = take_until(&mut h, "FE", 70_000);
-    assert_eq!(h.ctl.state, 0x03, "woken: the relay is closing");
+    // `Enable()` leaves 0x00 for 250 ms, then the relay closes.
+    assert_eq!(h.ctl.state, 0x00, "woken: the relay is closing");
     let mut flow = reset_until_off(&mut rig, &slots, &mut h);
     // The trap: fresh snapshot, mode Off, status paused, all from a reading before the `$FE`.
     let s = snapshot(&h);

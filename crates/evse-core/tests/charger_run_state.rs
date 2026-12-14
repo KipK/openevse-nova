@@ -94,6 +94,8 @@ fn scenario_trailing_state_report_during_a_pause() {
         "{:?}",
         h.control_frames_from(from)
     );
+    // `Enable()` passes 0x00 for 250 ms before the awake state.
+    h.jump(250);
     assert_eq!(h.ctl.state, 0x03);
 }
 
@@ -363,6 +365,8 @@ fn scenario_user_resumes_an_external_stop() {
         h.ch.state(h.now),
         h.target()
     );
+    // `Enable()` passes 0x00 for 250 ms before the awake state.
+    h.jump(250);
     assert_eq!(h.ctl.state, 0x03);
     assert_eq!(h.status(), ChargeStatus::Charging);
 }
@@ -419,6 +423,8 @@ fn scenario_resume_after_off() {
         "{:?}",
         h.control_frames_from(from)
     );
+    // `Enable()` passes 0x00 for 250 ms before the awake state.
+    h.jump(250);
     assert_eq!(h.ctl.state, 0x03);
 }
 
@@ -703,6 +709,8 @@ fn scenario_nova_pause_survives_a_link_flap() {
         "{:?}",
         h.control_frames_from(from)
     );
+    // `Enable()` passes 0x00 for 250 ms before the awake state.
+    h.jump(250);
     assert_eq!(h.ctl.state, 0x03);
 }
 
@@ -804,6 +812,8 @@ fn scenario_one_resume_per_decision() {
         let from = h.sent.len();
         h.command(Command::Resume).unwrap();
         assert_eq!(h.count(from, "FE"), 1, "{:?}", h.control_frames_from(from));
+        // `Enable()` passes 0x00 for 250 ms before the awake state.
+        h.jump(250);
         assert_eq!(h.ctl.state, 0x03);
     }
 }
@@ -937,6 +947,8 @@ fn scenario_reboot_right_after_a_resume_starts_the_off_time() {
     let from = h.sent.len();
     h.command(Command::SetMode(Mode::Normal)).unwrap();
     assert_eq!(h.count(from, "FE"), 1);
+    // `Enable()` passes 0x00 for 250 ms before the awake state.
+    h.jump(250);
     assert_eq!(h.ctl.state, 0x03, "the relay closed");
     let rebooted_at = h.now;
     let _lost = h.ctl.boot(h.now, false);
@@ -1071,6 +1083,8 @@ fn scenario_sleep_after_an_answered_resume_needs_a_resume() {
     let from = h.sent.len();
     h.command(Command::Resume).unwrap();
     assert_eq!(h.count(from, "FE"), 1);
+    // `Enable()` passes 0x00 for 250 ms before the awake state.
+    h.jump(250);
     assert_eq!(h.ctl.state, 0x03, "woke, its `$AT 03` deferred");
     h.ctl.mute = true;
     h.advance(1000);
@@ -1103,6 +1117,8 @@ fn scenario_sleep_after_lost_fs_sent_with_a_delivered_fe_in_the_same_ms() {
     h.inject(&bytes);
     h.advance(60_000);
     h.command(Command::Resume).unwrap();
+    // `Enable()` passes 0x00 for 250 ms before the awake state.
+    h.jump(250);
     assert_eq!(h.ctl.state, 3);
     let from = h.sent.len();
     h.ctl.mute = true;
@@ -1191,8 +1207,8 @@ fn a_wake_in_flight_voids_the_pause_confirmation() {
     let fe_answer = take_until(&mut h, "FE", 70_000);
     assert_eq!(pause_confirmed_at(&h), None, "`$FE` in flight");
     assert_eq!(
-        h.ctl.state, 0x03,
-        "the controller woke: the relay is closing"
+        h.ctl.state, 0x00,
+        "the controller woke: `Enable()` left 0x00, the relay closes 250 ms later"
     );
     // Off now: the last reading is still the 0xFE from before the `$FE`.
     h.ch.command(h.now, Command::SetMode(Mode::Off)).unwrap();
@@ -1294,11 +1310,13 @@ fn scenario_button_sleep_after_a_seen_button_wake_under_the_boot_lock() {
     assert_eq!(h.ctl.sleep_cause(), Some(Cause::Nova));
     assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
     // A press wakes the locked controller into 0x00 (relay open), Nova reads it, and a
-    // second press sleeps it again.
+    // second press sleeps it again before Nova's re-read of the 0x00 (which would re-pause
+    // it, see `a_button_wake_under_the_boot_lock_is_paused_again`).
     let _nothing_sent = h.ctl.press_button(h.now, false);
     assert_eq!(h.ctl.state, 0x00);
-    h.advance(10_000);
-    assert_eq!(h.ch.link().snapshot().state.map(|o| o.value), Some(0x00));
+    h.advance_until(10_000, |h| {
+        h.ch.link().snapshot().state.map(|o| o.value) == Some(0x00)
+    });
     let at = h.ctl.press_button(h.now, false);
     h.inject(&at);
     h.advance(10_000);
@@ -1313,6 +1331,30 @@ fn scenario_button_sleep_after_a_seen_button_wake_under_the_boot_lock() {
     assert!(h.index_of(from, "SB").is_some());
     assert_eq!(h.count(from, "FE"), 1);
     assert_eq!(h.ctl.state, 0x03);
+}
+
+/// A press waking a boot-locked controller into 0x00 under an Off pause is not taken as
+/// asleep: Nova reads the 0x00 again after the retry spacing and pauses it again
+/// (m1-debug-console decision B, the same rule as a console `$FE`).
+#[test]
+fn a_button_wake_under_the_boot_lock_is_paused_again() {
+    let mut h = charging_local_button();
+    h.ctl.boot_lock_enabled = true;
+    let boot = h.ctl.boot(h.now, false);
+    h.inject(&boot);
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(10_000);
+    assert_eq!(h.ctl.sleep_cause(), Some(Cause::Nova));
+    let _nothing_sent = h.ctl.press_button(h.now, false);
+    assert_eq!(h.ctl.state, 0x00);
+    h.advance_until(10_000, |h| {
+        h.ch.link().snapshot().state.map(|o| o.value) == Some(0x00)
+    });
+    let from = h.sent.len();
+    h.advance(1500);
+    assert_eq!(h.control_frames_from(from), ["FS"]);
+    assert_eq!(h.ctl.sleep_cause(), Some(Cause::Nova));
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
 }
 
 /// The accepted race of the design's failure modes (task 6.7, safety review item 2): as
@@ -1330,8 +1372,10 @@ fn sb_crossing_a_silent_button_sleep_is_followed_by_no_fe() {
     h.advance(70_000);
     let _nothing_sent = h.ctl.press_button(h.now, false);
     assert_eq!(h.ctl.state, 0x00);
-    h.advance(10_000);
-    assert_eq!(h.ch.link().snapshot().state.map(|o| o.value), Some(0x00));
+    // The press comes before Nova's re-read of the 0x00.
+    h.advance_until(10_000, |h| {
+        h.ch.link().snapshot().state.map(|o| o.value) == Some(0x00)
+    });
     let press_ms = h.now;
     let at = h.ctl.press_button(h.now, false);
     assert!(

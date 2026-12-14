@@ -33,7 +33,7 @@ use super::ops::{Op, Poll};
 use super::types::{RunOp, RunOutcome};
 use super::{
     after, Link, RunState, Start, TargetKind, HEARTBEAT_FALLBACK_A, STATE_BOOT, STATE_DISABLED,
-    STATE_SLEEPING, VFLAG_BOOT_LOCK,
+    STATE_READ_RETRY_MS, STATE_SLEEPING, VFLAG_BOOT_LOCK,
 };
 
 /// The next control command a target needs.
@@ -126,10 +126,37 @@ impl Link {
         if self.boot.run_applied != Some(RunState::Pause) {
             return sleep(0);
         }
-        if self.boot.state_since_run_cmd.is_some_and(is_active) {
-            return sleep(self.run_resend_ready_at());
+        match self.boot.state_since_run_cmd {
+            Some(state) if is_active(state) => sleep(self.run_resend_ready_at()),
+            // Not asleep: 0x00 is the way out of sleep (`Enable()`, e.g. a console `$FE`),
+            // so read again once it has lasted the retry spacing, then `$FS` if it still
+            // shows 0x00 (or an active state, above).
+            Some(STATE_BOOT) => {
+                let ready_at_ms = self.run_resend_ready_at().max(self.zero_settled_at_ms());
+                if !self.zero_unsettled() {
+                    return sleep(ready_at_ms);
+                }
+                Some(Action {
+                    op: Op::Poll(Poll::Status),
+                    decrease: true,
+                    ready_at_ms: ready_at_ms.max(self.state_read_retry_at_ms),
+                })
+            }
+            _ => None,
         }
-        None
+    }
+
+    /// When a run of 0x00 readings has lasted long enough to be taken as such.
+    fn zero_settled_at_ms(&self) -> u64 {
+        self.zero_since_ms
+            .map_or(0, |since| after(since, STATE_READ_RETRY_MS))
+    }
+
+    /// The latest reading is a 0x00 taken before the run of 0x00 settled: re-read it.
+    fn zero_unsettled(&self) -> bool {
+        self.snapshot
+            .state
+            .is_some_and(|s| s.value == STATE_BOOT && s.observed_at_ms < self.zero_settled_at_ms())
     }
 
     fn reconcile_enable(&self, start: Start) -> Option<Action> {

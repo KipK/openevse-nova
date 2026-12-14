@@ -366,8 +366,13 @@ impl Charger {
 
     /// The charger's inputs to the console guards, on every turn (design D5).
     fn console_limits(&self) -> ConsoleLimits {
+        // The cable (PP) cap is a hard ceiling too: fresh at its value, stale at its safe
+        // value (refused above it rather than ignored), absent when no cable limit shows.
+        let cable_ma = self.resolution.cap(CapSource::Cable).state.value_ma();
         ConsoleLimits {
-            installer_max_ma: self.cfg.installer_max_ma,
+            ceiling_ma: cable_ma.map_or(self.cfg.installer_max_ma, |c| {
+                c.min(self.cfg.installer_max_ma)
+            }),
             // Computed whatever the target, a pause included (D5 `capacity_mismatch`).
             permitted_ma: self.resolution.permitted_ma,
             reset_latch: self.local_resume_held,

@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc 11ec64a59ce0da86848347c0ff06d0d22b8066e8a721309507b9bf5b56f588e3 # shrinks to external = false, presses = 1, between = 2, inputs = [LocalWake]
 cc fdb480ec6efc42e980a8a734793f60cf26359a4aea224083a9a361113a3f9684 # shrinks to external = true, presses = 0, between = 2, inputs = [LocalWake]
+cc 85d6552d9454057c7b84ac9bd23ec2de6aac60f6c2d5c563406891d777839763 # shrinks to external = false, presses = 0, between = 4, inputs = [Advance(1000)]

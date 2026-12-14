@@ -210,6 +210,10 @@ pub struct Link {
     next_request_id: u32,
     /// No `$GS` before this time: the last one failed or was refused (design D3).
     state_read_retry_at_ms: u64,
+    /// Since when the state readings show 0x00 without a break: `Enable()` passes through
+    /// 0x00 for 250 ms before the awake state (v9 `J1772EvseController.cpp` l.711-727,
+    /// `open_evse.h` l.548), so a pause re-reads it before taking it as asleep or not.
+    zero_since_ms: Option<u64>,
     /// Consecutive `$GS` polls answered `$NK` with sequence id.
     state_read_refusals: u8,
     /// An immediate `$GS` was asked for ([`Link::request_status_now`]) and not sent yet.
@@ -252,6 +256,7 @@ impl Link {
             feature: None,
             next_request_id: 0,
             state_read_retry_at_ms: 0,
+            zero_since_ms: None,
             state_read_refusals: 0,
             status_now: false,
             status_sends: 0,
@@ -661,13 +666,14 @@ impl Link {
             return None;
         };
         let seq = self.next_seq;
+        // A read the console's pick asks for, whichever slot picked it (design D5).
+        let console_read = matches!(op, Op::Poll(_)) && self.console_pick() == Some(op);
         let encoded = match op {
             // The console guards are checked once more here, at the moment of sending.
             Op::Console => match self.console_take(seq) {
-                Ok(frame) => Ok(frame),
-                // Ended by a guard: the next operation, if any, takes the slot.
-                Err(()) if self.console_pending() => return None,
-                Err(()) => return self.schedule(),
+                Some(frame) => Ok(frame),
+                // Ended without a frame: the next operation, if any, takes the slot.
+                None => return self.schedule(),
             },
             _ => op
                 .command(&self.cfg)
@@ -678,7 +684,7 @@ impl Link {
                 self.next_seq = seq.next();
                 self.control_sent(op);
                 self.console_frame_picked(op);
-                if let Op::Poll(poll) = op {
+                if let (true, Op::Poll(poll)) = (console_read, op) {
                     self.console_read_sent(poll);
                 }
                 self.in_flight = Some(InFlight {

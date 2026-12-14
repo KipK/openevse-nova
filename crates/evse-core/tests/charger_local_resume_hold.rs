@@ -112,6 +112,8 @@ fn the_press_resumes_again_once_released() {
     let an = h.ctl.press_button(h.now, false);
     h.inject(&an);
     assert_eq!(h.count(from, "FE"), 1);
+    // `Enable()` passes 0x00 for 250 ms before the awake state.
+    h.jump(250);
     assert_eq!(h.ctl.state, 0x03);
 }
 
@@ -122,6 +124,8 @@ fn scenario_button_press_racing_the_latch() {
     let from = h.sent.len();
     let an = h.ctl.press_button(h.now, false);
     h.inject(&an);
+    // `Enable()` passes 0x00 for 250 ms before the awake state.
+    h.jump(250);
     assert_eq!(h.ctl.state, 0x03, "resume accepted just before the hold");
     h.hold_local_resume(true);
     // Then the reset's mode Off.
@@ -403,6 +407,8 @@ fn a_resume_whose_frame_was_sent_is_not_cancelled() {
     h.inject(&an);
     h.hold_local_resume(true);
     assert_eq!(h.count(from, "FE"), 1);
+    // `Enable()` passes 0x00 for 250 ms before the awake state.
+    h.jump(250);
     assert_eq!(h.ctl.state, 0x03);
     assert_eq!(button_events(&h, events), vec![ButtonAction::Resumed]);
 }

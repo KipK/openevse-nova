@@ -7,6 +7,11 @@
 //! `CONSOLE_DONE` is latest-wins. The firmware implements this in group 4; this model fixes
 //! its rules. L1.
 //!
+//! The asserts on when a 504 comes (`t504` against `send_by_ms` and the reply bound) repeat
+//! the model's own handler rule, so they only guard the model against edits. The oracle
+//! that checks the rule the firmware must keep is [`Model::check_no_write_after_504`]: no
+//! console frame of a request is written at or after its 504, whatever the stalls.
+//!
 //! [`Charger`]: evse_core::charger::Charger
 mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
