@@ -289,6 +289,18 @@ def test_scenario_valid_session_without_the_pin(unit, workdir):
     assert _erases(unit) == before
 
 
+def test_scenario_empty_body(unit, workdir):
+    """`Content-Length: 0` (code review 4.2 B1): 422 `invalid_image`, reason `length` (the parser's verdict on no
+    bytes; it was 503 `storage_error`), no flash operation, and the latch released (a second one gets the same)."""
+    empty = workdir / "empty.bin"
+    empty.write_bytes(b"")
+    before, otadata = _erases(unit), _otadata(unit, workdir)
+    for _ in range(2):
+        r = curl_upload(unit, empty, workdir, token=_login(unit))
+        assert (r["status"], r["code"]) == (422, "invalid_image") and r["doc"]["error"]["reason"] == "length", r
+    _refused_without_flash(unit, workdir, before, otadata)
+
+
 def test_scenario_refusal_of_a_large_body(unit, images, workdir):
     """No PIN header, a 1,848,192 B body: the 401 is written about 5 s after the request start (picoserve drains
     the unread body until its request deadline), the connection is closed, no flash operation."""
