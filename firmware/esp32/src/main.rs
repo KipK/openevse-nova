@@ -43,6 +43,7 @@ mod reset_path;
 mod restart;
 mod revision;
 mod rng;
+mod scan;
 mod shared;
 mod sntp;
 mod stack;
@@ -202,6 +203,8 @@ async fn main(spawner: Spawner) -> ! {
     config_task::install(config);
     // Boxed before core 1 starts: core 1 publishes the controller's version strings into it.
     controller_info::init();
+    // The scan's hand-off between the HTTP handler and the `wifi` task, boxed on the heap too.
+    scan::init();
 
     // Core layout (design D2; errata CPU-3.10, `cores`): the control turn runs on core 1 with its own
     // executor so a Wi-Fi reconnect on core 0 cannot delay it, or, on ESP32 chips older than v3.0,

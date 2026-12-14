@@ -1,7 +1,8 @@
 //! The installer path on core 0 (change `m1-firmware-integration`, task 5.5, design D5 "Installer
 //! PUT limits" and "System PUT", D3): `GET`/`PUT /api/v1/installer/limits`,
-//! `GET`/`PUT /api/v1/installer/system`, `PUT /api/v1/installer/ap-password` (task 5.11), and the
-//! `installer_submit` task.
+//! `GET`/`PUT /api/v1/installer/system`, `PUT /api/v1/installer/ap-password` (task 5.11),
+//! `POST /api/v1/installer/wifi-scan` (`m1-web-ui` task 3.2, answered by `scan.rs`: it holds no lock
+//! and never waits on the radio), and the `installer_submit` task.
 //!
 //! Limits PUT: access control (`InstallerAuth::authorize`: 409, 401) before the body, then the PUT
 //! lock, taken with `try_lock`: a PUT that finds it held is 503 `busy` at once, never queued (a
@@ -54,6 +55,7 @@ use crate::config_task::{
     AP_PASSWORD_RESULT, CONFIG_WAKE, INSTALLER_AUTH, SYSTEM_RESULT, with_config,
 };
 use crate::revision;
+use crate::scan;
 use crate::shared::{APPLIER, CORE1_WAKE, DOORBELL, SLOTS, SUBMIT_WAKE};
 
 /// Serialises installer and system writes from staging to verdict (design D3, D5). Only ever
@@ -145,11 +147,12 @@ pub async fn answer(
             CONFIG_WAKE.signal(());
             render_restart_required(AP_PASSWORD_RESULT.wait().await, buf)
         }
-        // Until task 3.2 registers the scan with the radio (`m1-web-ui` D10): the access check and
-        // the body check run as for every installer route, then 404.
+        // The scan (`m1-web-ui` D10, task 3.2): the access check and the body check as for every
+        // installer route, then the hand-off to the `wifi` task, which answers `busy` at once or
+        // within 6 s. The reply is rendered into `buf` by `scan::handle`.
         Call::WifiScan(gated) => {
             gated.open(&authorized)?;
-            return Err(ApiError::NotFound);
+            return scan::handle(buf).await;
         }
         _ => return Err(ApiError::NotFound),
     };

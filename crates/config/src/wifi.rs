@@ -14,8 +14,19 @@
 //! - whenever the access point is up the radio mode is access point and station: there is no
 //!   access-point-only mode (invariant F-I7, so [`Radio`] has no such variant).
 //!
+//! The Wi-Fi scan's gate and mailbox ([`ScanGate`], [`ScanMailbox`]) are in [`scan`]: they decide
+//! when the radio owner may scan and when a due station attempt waits, and never change the
+//! policy's timers or the radio mode.
+//!
 //! Time is injected (`now_ms`, monotonic). No password passes through here.
 
+pub mod scan;
+
+pub use scan::{
+    Activity, Admission, Refused, ScanAnswer, ScanEnd, ScanEntry, ScanGate, ScanMailbox,
+    ScanVerdict, SCAN_BOUND_MS, SCAN_COOLDOWN_MS, SCAN_MAX_ENTRIES, SCAN_MIN_MS,
+    SCAN_REPLY_BOUND_MS, SCAN_SPACING_MS,
+};
 
 /// First delay after a failed attempt, doubled up to [`STA_BACKOFF_MAX_MS`].
 pub const STA_BACKOFF_FIRST_MS: u64 = 1_000;
