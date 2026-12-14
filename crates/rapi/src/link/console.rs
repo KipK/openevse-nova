@@ -640,11 +640,13 @@ impl Link {
     }
 
     /// A console `$SC` the controller may have applied, at an unknown value: read the
-    /// capacity next, and count Nova's own current as not applied, so `reconcile_current`
-    /// re-sends it before a resume or a boot-lock release (decision E).
+    /// capacity next, and count Nova's own current as not applied and the capacity as
+    /// unknown, so `reconcile_current` re-sends it as a decrease (before a due pulse, a
+    /// resume or a boot-lock release; decision E).
     fn console_current_unknown(&mut self) {
         self.capacity_read_next();
         self.boot.current_applied_for = None;
+        self.boot.capacity_a = None;
     }
 
     /// The guards of design D5, from the link's freshest state. `active`: `None` at

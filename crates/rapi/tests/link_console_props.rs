@@ -12,8 +12,19 @@
 //!   interval/3 spacing plus at most one exchange in flight and one control frame before
 //!   them (and one exchange per frame that timed out).
 //! - R1/R2 under failures: the generator also mutes, delays or refuses frames, drops an
-//!   `$AT`, reboots, faults and stalls the core; ground-truth current bounds hold
-//!   throughout, time bounds outside the recovery window of a failure.
+//!   `$AT`, reboots, faults, wakes the controller locally (`Enable()`: 0x00 for 250 ms) and
+//!   stalls the core; waits are biased short so a console frame can land in a 0x00 phase.
+//!   The installer maximum holds throughout, failures included, except right after an
+//!   injected reboot (the controller's EEPROM 40 A, sleeping and boot-locked, never while
+//!   charging) until Nova's `$SC` lowers it. The other current bounds hold throughout, the
+//!   time bounds outside the recovery window of a failure.
+//! - Bounds the oracle does not claim (reported, owner's decision pending): a relay closed
+//!   by a local wake under a pause is held only to the installer maximum (the controller
+//!   keeps the current it last had: Nova's, older than a cap lowered during the pause, or a
+//!   console `$SC` written while it slept), and a console `$FE`'s closure only to the cap
+//!   in force when the `$FE` went out (a cap lowered during its 0x00 phase is not applied
+//!   under a pause). The harness also allows a console `$SC` under a pause that lands just
+//!   after a local wake following the `$GS` its guard judged (design D6 R2 residual).
 //!
 //! Ground truth is the fake controller and the harness's own records, never the link's
 //! state. L1.
@@ -59,6 +70,9 @@ enum Failure {
     Reboot,
     /// A fault (GFI) while active, recovered by the controller 3 s later.
     Fault,
+    /// A local `Enable()` from sleeping or disabled (delay timer start, button): 0x00 for
+    /// 250 ms, then the relay closes, with its `$AT` or with that `$AT` lost.
+    LocalWake { at: bool },
     /// The core stops refreshing its target for this long (the target goes stale).
     Stall(u64),
 }
@@ -77,15 +91,16 @@ enum Action {
 
 fn failure() -> impl Strategy<Value = Failure> {
     prop_oneof![
-        prop_oneof![Just("GS"), Just("FS"), Just("SC"), Just("GC")].prop_map(Failure::Mute),
-        Just(Failure::ScReplyLost),
-        Just(Failure::DropAt),
-        (0u64..3000).prop_map(Failure::Delay),
-        prop_oneof![Just("GS"), Just("FS"), Just("SC")].prop_map(Failure::BareNak),
-        Just(Failure::Ignored("FS")),
-        Just(Failure::Reboot),
-        Just(Failure::Fault),
-        (1000u64..60_000).prop_map(Failure::Stall),
+        1 => prop_oneof![Just("GS"), Just("FS"), Just("SC"), Just("GC")].prop_map(Failure::Mute),
+        1 => Just(Failure::ScReplyLost),
+        1 => Just(Failure::DropAt),
+        1 => (0u64..3000).prop_map(Failure::Delay),
+        1 => prop_oneof![Just("GS"), Just("FS"), Just("SC")].prop_map(Failure::BareNak),
+        1 => Just(Failure::Ignored("FS")),
+        1 => Just(Failure::Reboot),
+        1 => Just(Failure::Fault),
+        3 => any::<bool>().prop_map(|at| Failure::LocalWake { at }),
+        1 => (1000u64..60_000).prop_map(Failure::Stall),
     ]
 }
 
@@ -122,6 +137,21 @@ fn nova_applied_a(h: &Harness) -> Option<u8> {
     })
 }
 
+/// After new link frames: the run target in force when Nova's latest `$FE` went out (the
+/// core's target can change while the controller is in its 0x00 phase).
+fn note_nova_fe(h: &Harness, seen: &mut usize, fe_target_a: &mut Option<u8>) {
+    if h.sent
+        .get(*seen..)
+        .is_some_and(|new| new.iter().any(|s| s.body == "FE"))
+    {
+        *fe_target_a = match h.link.target_in_force().map(|t| t.kind) {
+            Some(TargetKind::Run { current_a, .. }) => Some(current_a),
+            _ => None,
+        };
+    }
+    *seen = h.sent.len();
+}
+
 /// What a run reached: (a capacity above the run target, a closure under a pause).
 fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool), TestCaseError> {
     let mut ctl = FakeController::charging_v9();
@@ -149,6 +179,15 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
     let mut disturbed_until = 0u64;
     let mut stalled_until = 0u64;
     let mut recover_at: Option<u64> = None;
+    // Since an injected reboot, until the capacity is back within the installer maximum.
+    let mut rebooted = false;
+    // The effective cap from each console frame on: (index into `console_sent`, mA).
+    let mut permitted_log = vec![(0usize, limits.permitted_ma)];
+    // When the link's target in force last turned to pause.
+    let mut paused_at = 0u64;
+    let mut was_pause = false;
+    let mut fe_seen = h.sent.len();
+    let mut fe_target_a: Option<u8> = None;
     let mut closures_checked = h.ctl.transitions.len();
     for (wait_ms, action) in steps {
         let end = h.now + wait_ms;
@@ -162,6 +201,7 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
                 }
             }
             h.advance(50.min(end - h.now));
+            note_nova_fe(&h, &mut fe_seen, &mut fe_target_a);
             // A failure armed and not hit yet (an override waits for its frame) disturbs
             // from the moment it is hit.
             let armed = h.ctl.pending_overrides() > 0
@@ -172,17 +212,26 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
             }
             let cap = h.ctl.capacity_a;
             let disturbed = h.now < disturbed_until;
-            // Never charging above the installer maximum (a reboot sets the controller's
-            // EEPROM 40 A on a sleeping controller, which Nova's next `$SC` lowers; the
-            // console's own frames are held to the ceiling by the harness).
+            // Never above the installer maximum, failures included. Only an injected reboot
+            // sets the controller's EEPROM 40 A, on a sleeping and boot-locked controller,
+            // until Nova's `$SC` lowers it; never while charging.
+            rebooted &= cap > INSTALLER_MAX_A;
             prop_assert!(
-                disturbed || h.ctl.state != 0x03 || cap <= INSTALLER_MAX_A,
-                "charging at {cap} A at {}",
+                cap <= INSTALLER_MAX_A || (rebooted && h.ctl.state != 0x03),
+                "{cap} A above the installer maximum in state {:02x} at {}",
+                h.ctl.state,
                 h.now
             );
             let target = h.link.target_in_force().map(|t| t.kind);
-            // Decision E: Nova's own resume never closes the relay above its run target
-            // (a console `$SC` written after Nova's `$FE` is R1's case, bounded below).
+            let is_pause = target == Some(TargetKind::Pause);
+            if is_pause && !was_pause {
+                paused_at = h.now;
+            }
+            was_pause = is_pause;
+            // Decision E: Nova's own resume never closes the relay above what Nova allowed,
+            // the run target it was sent for or Nova's own later `$SC` (a console `$SC`
+            // written after Nova's `$FE` is R1's case, and a target lowered during the 0x00
+            // phase is a decrease, both bounded below).
             let closures = &h.ctl.transitions[closures_checked..];
             closures_checked = h.ctl.transitions.len();
             if let Some(t) = closures
@@ -200,10 +249,11 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
                     .console_sent
                     .iter()
                     .any(|c| c.at_ms >= fe_ms && c.body.starts_with("SC "));
-                if let (Some(TargetKind::Run { current_a, .. }), false) = (target, console_set) {
+                if let (Some(fe_a), false) = (fe_target_a, console_set) {
+                    let allowed = fe_a.max(nova_applied_a(&h).unwrap_or(0));
                     prop_assert!(
-                        cap <= current_a,
-                        "Nova's $FE closed the relay at {cap} A, target {current_a} A, at {}",
+                        cap <= allowed,
+                        "Nova's $FE closed the relay at {cap} A, allowed {allowed} A, at {}",
                         t.at_ms
                     );
                 }
@@ -223,16 +273,18 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
             // Nova acts once it sees the controller active: at once with the `$AT` of the
             // wake (v9 sends one on the transition, task 1.2), else at its next `$GS`. A
             // reading from before the closure does not count. The time bounds are those of
-            // a closure by the console (R2); any closure is held to the current bound.
-            let closed = h.ctl.state == 0x03;
-            if target == Some(TargetKind::Pause) && closed {
-                let by_console = h
-                    .ctl
-                    .transitions
-                    .iter()
-                    .rev()
-                    .find(|t| t.to == 0x03)
-                    .is_some_and(|t| t.cause == Cause::Console);
+            // a closure by the console (R2). A closure by Nova or the console is held to
+            // the current bound; a local one (`LocalWake`) only to the installer maximum
+            // above: under a pause the controller keeps the current it last had, Nova's
+            // older than a cap lowered during the pause, or a console `$SC` written while
+            // it slept (reported residual, see the module doc).
+            // A relay closed before the pause (under a run target) is R1's case.
+            let closure = h.ctl.transitions.iter().rev().find(|t| t.to == 0x03);
+            let closed = h.ctl.state == 0x03 && closure.is_some_and(|t| t.at_ms > paused_at);
+            if is_pause && closed {
+                let closed_by = closure.map(|t| t.cause);
+                let by_console = closed_by == Some(Cause::Console);
+                let local = matches!(closed_by, Some(Cause::Own | Cause::Button));
                 let timed = by_console && !disturbed;
                 let closed_at = *closed_under_pause_since.get_or_insert(h.now);
                 let seen_active = h.link.snapshot().state.is_some_and(|s| {
@@ -245,13 +297,28 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
                         h.now
                     );
                 }
+                // A console closure is held to the cap in force when its `$FE` was sent (the
+                // `capacity_mismatch` guard's view) or a higher one since: a cap lowered in
+                // the 0x00 phase after it is not applied under a pause (reported residual,
+                // see the module doc).
+                let permitted_ma = if by_console {
+                    let fe = h.console_sent.iter().rposition(|c| c.body == "FE");
+                    permitted_log
+                        .iter()
+                        .rev()
+                        .find(|(from, _)| fe.is_none_or(|i| *from <= i))
+                        .map_or(limits.permitted_ma, |(_, ma)| *ma)
+                        .max(limits.permitted_ma)
+                } else {
+                    limits.permitted_ma
+                };
                 let bound = *closure_bound_a.get_or_insert_with(|| {
                     let applied = nova_applied_a(&h).unwrap_or(0);
-                    let permitted = u8::try_from(limits.permitted_ma / 1000).unwrap_or(u8::MAX);
+                    let permitted = u8::try_from(permitted_ma / 1000).unwrap_or(u8::MAX);
                     applied.min(permitted)
                 });
                 prop_assert!(
-                    cap <= bound,
+                    local || cap <= bound,
                     "relay closed under a pause at {cap} A, bound {bound} A, at {}",
                     h.now
                 );
@@ -276,6 +343,7 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
                 // The charger's target never exceeds its effective cap.
                 limits.permitted_ma = limits.permitted_ma.max(u32::from(a) * 1000);
                 h.set_console_limits(limits);
+                permitted_log.push((h.console_sent.len(), limits.permitted_ma));
                 let start = if matches!(action, Action::Wake(_)) {
                     Start::Wake
                 } else {
@@ -290,6 +358,7 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
             Action::Cap(ma) => {
                 limits.permitted_ma = ma;
                 h.set_console_limits(limits);
+                permitted_log.push((h.console_sent.len(), ma));
                 if let TargetKind::Run { current_a, start } = want {
                     let a = u8::try_from(ma / 1000).unwrap_or(u8::MAX).min(current_a);
                     want = TargetKind::Run {
@@ -327,6 +396,7 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
                     Failure::Reboot if h.ctl.state == 0xFE => {
                         let ab = h.ctl.reboot(h.now, 0xFE);
                         h.inject(&ab);
+                        rebooted = true;
                     }
                     Failure::Fault if matches!(h.ctl.state, 0x01..=0x03) => {
                         let at = h.ctl.enter_fault(h.now, 0x06);
@@ -336,6 +406,12 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
                     Failure::Stall(ms) => {
                         stalled_until = h.now + ms;
                         disturbed_until = disturbed_until.max(stalled_until + DISTURBED_MS);
+                    }
+                    Failure::LocalWake { at } => {
+                        // A lost `$AT` is armed only where one will be sent to drop.
+                        if h.ctl.wake_locally(h.now, Cause::Own) && !at && h.ctl.at_events {
+                            h.ctl.drop_next_at = true;
+                        }
                     }
                     Failure::Reboot | Failure::Fault => {}
                 }
@@ -347,6 +423,7 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
             h.refresh_core();
             h.pump();
         }
+        note_nova_fe(&h, &mut fe_seen, &mut fe_target_a);
     }
     Ok(reached)
 }
@@ -354,10 +431,16 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
+    /// Reach at the CI case count (measured on mutants, 2026-12-14): a console `$SC` let
+    /// through under a pause in any state (A) fails ≈ 1 run in 4 of 64 cases (9/10 at
+    /// 640), 0x00 taken for asleep (A2) ≈ 1 in 5 (9/10 at 640). A lost console `$SC` reply
+    /// that leaves Nova's applied current (E) needs a lost reply, a failed capacity read
+    /// and a wake target in a row: not found in 10 runs of 2000 cases. E is held by
+    /// `lost_console_current_reply_then_a_wake` below and the `link_console` scenarios.
     #[test]
     fn console_sets_never_leave_more_current_than_nova_allows(
         at_events in any::<bool>(),
-        steps in prop::collection::vec((0u64..70_000, action()), 1..14),
+        steps in prop::collection::vec((prop_oneof![0u64..300, 0u64..70_000], action()), 1..14),
     ) {
         let _ = run_restore(at_events, steps)?;
     }
@@ -814,8 +897,12 @@ fn starvation(
         .filter(|f| f.body == "SY")
         .map(|f| f.sent_ms)
         .collect();
-    prop_assert!(pulses.len() >= 4, "{pulses:?}");
-    for pair in pulses.windows(2) {
+    // Not vacuous even with a slow controller (a resync of ≈ 2 s exchanges ends ≈ 20 s
+    // in): two pulses at least, and none overdue at the end of the run.
+    prop_assert!(pulses.len() >= 2, "{pulses:?}");
+    let mut spans = pulses.clone();
+    spans.push(60_000);
+    for pair in spans.windows(2) {
         // Control frames go before a due pulse (link design); a target changed while one is
         // in flight adds another. The console adds none: checked above.
         let due = pair[0] + pulse_ms;

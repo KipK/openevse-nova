@@ -469,6 +469,18 @@ impl FakeController {
         self.spontaneous_at()
     }
 
+    /// A local `Enable()` (button, delay timer start) from sleeping or disabled: as `$FE`,
+    /// 0x00 with no `$AT` for 250 ms, then the awake state and its `$AT` (delivered by
+    /// [`FakeController::take_wake_at`]). Returns whether it acted (not boot-locked).
+    pub fn wake_locally(&mut self, now_ms: u64, cause: Cause) -> bool {
+        if !matches!(self.state, 0xFE | 0xFF) || self.boot_locked {
+            return false;
+        }
+        self.set_state(now_ms, 0x00, cause);
+        self.waking = Some((now_ms, cause));
+        true
+    }
+
     /// Enter a fault state (0x04..=0x11); returns the `$AT`.
     pub fn enter_fault(&mut self, now_ms: u64, fault: u8) -> Vec<u8> {
         self.set_state(now_ms, fault, Cause::Own);
@@ -1122,20 +1134,26 @@ impl Harness {
     /// Take one frame and deliver the controller's answer, chunk by chunk. Returns false
     /// when the link had nothing to send.
     pub fn step(&mut self) -> bool {
-        match self.send_one() {
-            Some(chunks) if self.delay_next_reply_ms.is_some() => {
-                let delay_ms = self.delay_next_reply_ms.take().unwrap_or(0);
-                self.pending_rx = Some((self.now + delay_ms, chunks));
-                true
+        let Some(chunks) = self.send_one() else {
+            return false;
+        };
+        let delay_ms = self.delay_next_reply_ms.take();
+        match (self.pending_rx.as_mut(), delay_ms) {
+            // The controller answers in order: a frame sent while a reply is held is
+            // answered after it, with the `$AT` it causes (a stale `$AT` must not arrive
+            // after a newer one).
+            (Some((at, held)), delay_ms) => {
+                *at = (*at).max(self.now + delay_ms.unwrap_or(0));
+                held.extend(chunks);
             }
-            Some(chunks) => {
+            (None, Some(delay_ms)) => self.pending_rx = Some((self.now + delay_ms, chunks)),
+            (None, None) => {
                 for chunk in chunks {
                     self.deliver(&chunk);
                 }
-                true
             }
-            None => false,
         }
+        true
     }
 
     /// Hand received bytes to the link. Only a reply with the sequence id of the last
@@ -1516,11 +1534,23 @@ impl Harness {
                 );
                 // Ground truth (design D5, D6 R2): under a target other than run, only to a
                 // controller sleeping or disabled (not 0x00, the 250 ms way out of sleep
-                // that ends with the relay closed).
+                // that ends with the relay closed). Residual of the design: a local wake
+                // after the controller answered the `$GS` the guard judged.
                 let run_target =
                     matches!(current_gen.map(|t| t.kind), Some(TargetKind::Run { .. }));
+                let last_gs = self.sent.iter().rev().find(|s| s.body == "GS");
+                let woke_after_reading = self
+                    .ctl
+                    .transitions
+                    .iter()
+                    .rev()
+                    .find(|t| matches!(t.from, 0xFE | 0xFF))
+                    .is_some_and(|t| {
+                        matches!(t.cause, Cause::Own | Cause::Button | Cause::DelayTimer)
+                            && last_gs.is_some_and(|gs| t.at_ms >= gs.at_ms)
+                    });
                 assert!(
-                    run_target || matches!(self.ctl.state, 0xFE | 0xFF),
+                    run_target || woke_after_reading || matches!(self.ctl.state, 0xFE | 0xFF),
                     "console {body} at {} in state {:#04x} under {current_gen:?}",
                     self.now,
                     self.ctl.state

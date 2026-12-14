@@ -1250,6 +1250,54 @@ fn scenario_lost_current_reply_before_a_resume() {
     assert_eq!(closed.cause, link_support::Cause::Nova);
 }
 
+/// Decision E (found by the starvation property): a console `$SC 32 V` above the 16 A run
+/// target whose reply is lost leaves the controller's capacity unknown, so Nova's
+/// `$SC 16 V` goes out as a decrease, before the pulse that fell due during that exchange.
+#[test]
+fn lost_console_current_reply_restored_before_a_due_pulse() {
+    let mut h = charging();
+    let exchange_ms = u64::from(h.link.config().reply_timeout_ms);
+    let pulse_ms = u64::from(h.link.config().heartbeat_interval_s) * 1000 / 3;
+    let last_pulse = h
+        .sent
+        .iter()
+        .rev()
+        .find(|s| s.body == "SY")
+        .expect("pulsing");
+    let pulse_due = last_pulse.at_ms + pulse_ms;
+    h.advance((pulse_due - 1500).saturating_sub(h.now));
+    h.ctl.override_next("SC", Override::ReplyLost);
+    let from = h.sent.len();
+    let id = h.console("$SC 32 V").expect("accepted");
+    let sent_ms = h.console_sent.last().expect("written").at_ms;
+    assert_eq!(h.ctl.capacity_a, 32, "the controller ran it");
+    assert!(
+        sent_ms + exchange_ms > pulse_due,
+        "a pulse falls due before it times out"
+    );
+    h.advance_until(3000, |h| h.console_outcome(id).is_some());
+    assert_eq!(outcome(&h, id).result, ConsoleResult::Unconfirmed);
+    let failed_ms = h.now;
+    let mut above_until = failed_ms;
+    for _ in 0..60 {
+        h.advance(50);
+        if h.ctl.capacity_a > 16 {
+            above_until = h.now;
+        }
+    }
+    assert_eq!(
+        h.bodies_from(from).first(),
+        Some(&"SC 16 V"),
+        "{:?}",
+        h.bodies_from(from)
+    );
+    assert!(
+        above_until <= failed_ms + exchange_ms,
+        "above 16 A until {above_until}, unknown from {failed_ms}"
+    );
+    assert_eq!(h.ctl.capacity_a, 16);
+}
+
 /// Code review item 6: no capacity reading can land between a console `$SC` and its reply
 /// (one frame in flight); a link `$GC` that timed out and answers late, in that window, is
 /// stale and ignored, so the printed value is used.
