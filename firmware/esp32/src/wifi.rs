@@ -40,6 +40,14 @@
 //! leave keeps the slow retry until the next join/leave. Bounded, availability only; the
 //! channel-move effect itself is L3 (task 9.2).
 //!
+//! The scan window is a third such window (`m1-web-ui` task 3.2): `scan_async` takes `&mut` and
+//! holds an event subscriber slot, so for its 0.5 to 5 s (at most one per 3 s) the same events are
+//! missed, and `ap_clients` can drift by the joins and leaves in that window until the next
+//! one is seen (a count too low or too high, never above the driver's own 4). Nothing safety-related
+//! reads it: it shows in `info.network.access_point.clients` and slows the station retries while
+//! it is above 0. No direct driver call reads the true count here (no `unsafe`, no new
+//! dependency); whether it drifts on silicon is checked at L3 (task 10.7, design D10 residual).
+//!
 //! Event subscriber slots: esp-radio's event channel has `ESP_RADIO_CONFIG_EVENT_CHANNEL_SUBSCRIBERS`
 //! slots (raised from 2 to 4 in `.cargo/esp-config.toml`). `connect_async`, `disconnect_async` and
 //! `wait_for_*` take a slot for their duration with `.expect`, so a slot taken for good by another
@@ -53,11 +61,12 @@
 //!
 //! Not here: the station's DHCP hostname (`net.rs`, 4.2), mDNS (`mdns.rs`, 4.3), SNTP (4.4).
 
+use core::pin::pin;
 use core::sync::atomic::{AtomicBool, AtomicI8, AtomicU8, Ordering};
 
 use config::wifi::{
-    Action, Admission, Radio, SCAN_BOUND_MS, SCAN_MAX_ENTRIES, ScanAnswer, ScanEnd, ScanEntry,
-    ScanGate, ScanVerdict, WifiPolicy,
+    Action, Admission, Radio, SCAN_BOUND_MS, SCAN_DRIVER_MAX_ENTRIES, ScanAnswer, ScanEnd,
+    ScanEntry, ScanGate, ScanVerdict, WifiPolicy,
 };
 use config::{DEFAULT_AP_PSK, Secret, SystemConfig};
 use embassy_futures::select::{Either3, select3};
@@ -73,6 +82,7 @@ use log::{info, warn};
 use crate::config_task::with_config;
 use crate::scan::Port;
 use crate::storage;
+use api::wifi_scan::ScanRecord;
 
 /// A connect attempt that has not ended by itself after this long is abandoned (the driver
 /// reports a failure within a few seconds, so this is only a guard against a hang).
@@ -398,15 +408,14 @@ async fn connect(
 ) -> bool {
     gate.connect_started();
     scan.publish_idle(false);
-    let associated = scan
-        .refusing_meanwhile(async {
-            if let Some(until) = gate.connect_hold_until_ms(now_ms()) {
-                info!("wifi: station attempt waits for the scan cool-down");
-                Timer::at(Instant::from_millis(until)).await;
-            }
-            attempt(controller).await
-        })
-        .await;
+    let work = async {
+        if let Some(until) = gate.connect_hold_until_ms(now_ms()) {
+            info!("wifi: station attempt waits for the scan cool-down");
+            Timer::at(Instant::from_millis(until)).await;
+        }
+        attempt(controller).await
+    };
+    let associated = scan.refusing_meanwhile(pin!(work)).await;
     gate.connect_ended();
     associated
 }
@@ -426,6 +435,8 @@ async fn serve_scan(
     // (which resets the unit). Checked here, with no await before the scan starts.
     if crate::heap::free() < SCAN_HEAP_MIN_BYTES {
         warn!("wifi: scan refused, low heap");
+        // The spacing starts, so the handlers are answered `busy` at once from the published flag.
+        gate.heap_refused(now_ms());
         scan.answer(n, ScanAnswer::Busy);
         return;
     }
@@ -436,7 +447,7 @@ async fn serve_scan(
     }
     // No await since the request was taken: another handler cannot have slipped in.
     scan.publish_idle(false);
-    let config = ScanConfig::default().with_max(SCAN_MAX_ENTRIES);
+    let config = ScanConfig::default().with_max(SCAN_DRIVER_MAX_ENTRIES);
     let outcome = with_timeout(
         Duration::from_millis(SCAN_BOUND_MS),
         controller.scan_async(&config),
@@ -448,42 +459,44 @@ async fn serve_scan(
         Ok(Err(_)) => ScanEnd::DriverError,
         Err(_) => ScanEnd::TimedOut,
     };
-    let took_ms = ended.saturating_sub(started);
-    match (gate.scan_ended(ended, end), outcome) {
-        (ScanVerdict::Reply, Ok(Ok(found))) => {
-            info!(
-                "wifi: scan found {} networks in {} ms",
-                found.len(),
-                took_ms
-            );
-            scan.answer_done(n, found.iter().filter_map(scan_entry));
+    let verdict = gate.scan_ended(ended, end);
+    // One line per scan: the kind of end and the counts, never a network's name.
+    let (what, count) = match (&outcome, verdict) {
+        (Ok(Ok(found)), ScanVerdict::Reply) => {
+            answer_found(scan, n, found);
+            ("ok", found.len())
         }
-        (_, outcome) => {
-            // The reason is a kind, never a network's name.
-            match outcome {
-                Ok(Ok(found)) => warn!(
-                    "wifi: scan answered {} networks in {} ms, too soon to be a result",
-                    found.len(),
-                    took_ms
-                ),
-                Ok(Err(e)) => warn!("wifi: scan failed after {} ms: {:?}", took_ms, e),
-                Err(_) => warn!(
-                    "wifi: scan timed out after {} ms, cool-down starts",
-                    took_ms
-                ),
-            }
-            scan.answer(n, ScanAnswer::Failed);
-        }
+        (Ok(Ok(found)), ScanVerdict::Failed) => ("too soon", found.len()),
+        (Ok(Err(_)), _) => ("driver error", 0),
+        (Err(_), _) => ("timed out", 0),
+    };
+    if what != "ok" {
+        scan.answer(n, ScanAnswer::Failed);
     }
+    info!(
+        "wifi: scan {} in {} ms, {} networks",
+        what,
+        ended.saturating_sub(started),
+        count
+    );
 }
 
-/// The driver's record as the mailbox stores it (any SSID bytes; filtering is the reply's).
-fn scan_entry(ap: &AccessPointInfo) -> Option<ScanEntry> {
-    ScanEntry::new(
-        ap.ssid.as_bytes(),
-        ap.signal_strength,
-        ap.auth_method == Some(AuthenticationMethod::None),
-    )
+/// Select the visible, deduplicated, strongest networks of the driver's list once
+/// (`api::wifi_scan::select`) and store them in the mailbox. A sync function of its own, so the
+/// 12-entry working list lives on the executor's stack for the call, not in the task's future.
+#[inline(never)]
+fn answer_found(scan: Port, n: u32, found: &[AccessPointInfo]) {
+    let networks = api::wifi_scan::select(found.iter().map(|ap| ScanRecord {
+        ssid: ap.ssid.as_bytes(),
+        rssi_dbm: ap.signal_strength,
+        open: ap.auth_method == Some(AuthenticationMethod::None),
+    }));
+    scan.answer_done(
+        n,
+        networks
+            .iter()
+            .filter_map(|net| ScanEntry::new(net.ssid.as_bytes(), net.rssi_dbm, net.open)),
+    );
 }
 
 #[embassy_executor::task]
@@ -538,7 +551,11 @@ pub async fn wifi_task(mut controller: WifiController<'static>) -> ! {
                     warn!("wifi: radio configuration {:?} refused: {:?}", radio, e);
                     gate.radio_retry_started();
                     scan.publish_idle(false);
-                    scan.refusing_meanwhile(Timer::after(RADIO_RETRY)).await;
+                    let retry = async {
+                        Timer::after(RADIO_RETRY).await;
+                        true
+                    };
+                    scan.refusing_meanwhile(pin!(retry)).await;
                     gate.radio_retry_ended();
                 }
             },

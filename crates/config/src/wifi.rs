@@ -24,8 +24,8 @@ pub mod scan;
 
 pub use scan::{
     Activity, Admission, Refused, ScanAnswer, ScanEnd, ScanEntry, ScanGate, ScanMailbox,
-    ScanVerdict, SCAN_BOUND_MS, SCAN_COOLDOWN_MS, SCAN_MAX_ENTRIES, SCAN_MIN_MS,
-    SCAN_REPLY_BOUND_MS, SCAN_SPACING_MS,
+    ScanVerdict, SCAN_BOUND_MS, SCAN_COOLDOWN_MS, SCAN_DRIVER_MAX_ENTRIES, SCAN_MAX_ENTRIES,
+    SCAN_MIN_MS, SCAN_REPLY_BOUND_MS, SCAN_SPACING_MS,
 };
 
 /// First delay after a failed attempt, doubled up to [`STA_BACKOFF_MAX_MS`].

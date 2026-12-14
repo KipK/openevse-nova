@@ -84,11 +84,32 @@ fn scenario_instant_empty_result() {
         scan(&mut g, 0, SCAN_MIN_MS, ScanEnd::Result),
         ScanVerdict::Reply
     );
-    // A failure still counts as an ended scan: the spacing applies.
+    // The leftover of a dropped scan means a real scan probably still runs in the driver (probe
+    // 0.3: 0 networks at 5-6 ms): the 10 s cool-down applies, not only the 3 s spacing, and a
+    // due station attempt waits for it.
     let mut g = ScanGate::new();
     scan(&mut g, 0, 0, ScanEnd::Result);
-    assert_eq!(g.admit(2_999), Admission::Busy);
-    assert_eq!(g.admit(3_000), Admission::Run);
+    assert_eq!(g.connect_hold_until_ms(1), Some(SCAN_COOLDOWN_MS));
+    assert_eq!(g.admit(3_000), Admission::Busy);
+    assert_eq!(g.admit(SCAN_COOLDOWN_MS - 1), Admission::Busy);
+    assert_eq!(g.admit(SCAN_COOLDOWN_MS), Admission::Run);
+    // A result at the floor is a normal one: the spacing only, no hold.
+    let mut g = ScanGate::new();
+    scan(&mut g, 0, SCAN_MIN_MS, ScanEnd::Result);
+    assert_eq!(g.connect_hold_until_ms(SCAN_MIN_MS + 1), None);
+    assert_eq!(g.admit(SCAN_MIN_MS + SCAN_SPACING_MS), Admission::Run);
+}
+
+#[test]
+fn a_request_refused_for_want_of_heap_starts_the_spacing() {
+    // The handlers are then answered `busy` at once from the published flag, so the task is not
+    // woken for each retry; no cool-down, no hold on a station attempt.
+    let mut g = ScanGate::new();
+    g.heap_refused(1_000);
+    assert!(!g.is_idle(1_000 + SCAN_SPACING_MS - 1));
+    assert!(g.is_idle(1_000 + SCAN_SPACING_MS));
+    assert_eq!(g.next_deadline_ms(1_001), Some(1_000 + SCAN_SPACING_MS));
+    assert_eq!(g.connect_hold_until_ms(1_001), None);
 }
 
 #[test]
@@ -372,8 +393,11 @@ fn the_request_slot_has_depth_one() {
     assert!(mb.submit().is_ok());
     // The first is not taken yet: the second finds the slot full (still published idle).
     assert_eq!(mb.submit(), Err(Refused));
-    assert!(mb.take_request().is_some());
+    let n = mb.take_request().unwrap();
     assert!(mb.take_request().is_none());
+    // Taken, but its handler has not released it: still one outstanding request.
+    assert_eq!(mb.submit(), Err(Refused));
+    mb.release(n);
     assert!(mb.submit().is_ok());
 }
 
@@ -395,11 +419,13 @@ fn exchange(mb: &mut ScanMailbox, now: u64, reply_ms: Option<u64>, entries: usiz
             mb.answer_done(n, (0..entries).map(|i| entry(&[b'a' + i as u8], -50)));
             let (a, list) = mb.reply_for(n).expect("own number");
             assert_eq!(a, ScanAnswer::Done);
-            Handled::Done(list.len(), now + ms)
+            let done = Handled::Done(list.len(), now + ms);
+            mb.release(n);
+            done
         }
         _ => {
             // The handler gives up at 6 s; the task's answer, if any, comes later.
-            mb.abandon(n);
+            mb.release(n);
             let gave_up = now + SCAN_REPLY_BOUND_MS;
             if let Some(ms) = reply_ms {
                 mb.answer_done(n, [entry(b"late", -50)]);
@@ -418,8 +444,8 @@ fn scenario_a_reply_later_than_six_seconds_is_dropped_after_scan_failed() {
         exchange(&mut mb, 0, Some(6_500), 1),
         Handled::ScanFailed(6_000)
     );
-    // The late answer is in the slot under the old number. The next request (the task is idle
-    // and past its spacing) gets another number and never reads it.
+    // The handler released its number, the late answer is ignored. The next request (the task is
+    // idle and past its spacing) gets another number and never reads it.
     mb.publish_idle(true);
     let n2 = mb.submit().unwrap();
     assert_eq!(
@@ -430,6 +456,7 @@ fn scenario_a_reply_later_than_six_seconds_is_dropped_after_scan_failed() {
     let _ = mb.take_request();
     mb.answer(n2, ScanAnswer::Failed);
     assert_eq!(mb.reply_for(n2), Some((ScanAnswer::Failed, &[][..])));
+    mb.release(n2);
     // And a normal exchange afterwards is the whole list of its own.
     mb.publish_idle(true);
     assert_eq!(
@@ -443,11 +470,11 @@ fn a_request_nobody_took_is_withdrawn_when_its_handler_gives_up() {
     let mut mb = ScanMailbox::new();
     mb.publish_idle(true);
     let n = mb.submit().unwrap();
-    mb.abandon(n);
+    mb.release(n);
     assert!(mb.take_request().is_none(), "no scan runs for nobody");
-    // Withdrawing a number that is not pending does nothing.
+    // Releasing a number that is not the outstanding one does nothing.
     let m = mb.submit().unwrap();
-    mb.abandon(n);
+    mb.release(n);
     assert_eq!(mb.take_request(), Some(m));
 }
 
@@ -457,7 +484,7 @@ fn an_answer_to_a_superseded_number_is_ignored() {
     mb.publish_idle(true);
     let old = mb.submit().unwrap();
     let _ = mb.take_request();
-    mb.abandon(old);
+    mb.release(old);
     mb.publish_idle(true);
     let new = mb.submit().unwrap();
     assert_ne!(old, new);
@@ -468,24 +495,57 @@ fn an_answer_to_a_superseded_number_is_ignored() {
 }
 
 #[test]
-fn request_numbers_wrap_without_a_collision() {
+fn request_numbers_wrap_through_the_mailbox() {
+    // The counter starts three below the wrap: the requests that cross it are numbered u32::MAX,
+    // 0, 1 and each reads only its own answer; a late answer under the number before the wrap is
+    // ignored after it.
+    let mut mb = ScanMailbox::starting_at(u32::MAX - 2);
+    let mut numbers = Vec::new();
+    for round in 0..6u32 {
+        mb.publish_idle(true);
+        let n = mb.submit().unwrap();
+        numbers.push(n);
+        assert_eq!(mb.take_request(), Some(n));
+        for stale in numbers.iter().filter(|s| **s != n) {
+            mb.answer_done(*stale, [entry(b"stale", -1)]);
+        }
+        assert_eq!(mb.reply_for(n), None, "round {round}: nobody answered yet");
+        mb.answer_done(n, [entry(&[b'a' + round as u8], -40)]);
+        let (a, list) = mb.reply_for(n).unwrap();
+        assert_eq!(
+            (a, list.len(), list[0].ssid()),
+            (ScanAnswer::Done, 1, &[b'a' + round as u8][..])
+        );
+        mb.release(n);
+        assert_eq!(mb.reply_for(n), None, "released");
+    }
+    assert_eq!(numbers, [u32::MAX - 2, u32::MAX - 1, u32::MAX, 0, 1, 2]);
+}
+
+/// The scenario of the low-heap refusal (review of 3.2): the task answers handler A `busy` while
+/// its published flag is still `idle`; handler B submits before A has read its answer. B must be
+/// refused: before the fix B's submit wiped A's answer, both handlers waited on the one reply
+/// signal and passed it back and forth for up to 6 s, and A ended `scan_failed` instead of `busy`.
+#[test]
+fn scenario_two_handlers_under_low_heap() {
     let mut mb = ScanMailbox::new();
     mb.publish_idle(true);
-    let mut seen = Vec::new();
-    // Drive the counter through the wrap by submitting and taking; a few hundred is enough to
-    // check neighbours, the wrap itself is checked on the counter's type below.
-    for _ in 0..300 {
-        let n = mb.submit().unwrap();
-        let _ = mb.take_request();
-        mb.answer(n, ScanAnswer::Failed);
-        seen.push(n);
-    }
-    assert!(seen.windows(2).all(|w| w[0] != w[1]));
-    assert_eq!(u32::MAX.wrapping_add(1), 0);
+    let a = mb.submit().unwrap();
+    assert_eq!(mb.take_request(), Some(a));
+    mb.answer(a, ScanAnswer::Busy);
+    // B arrives, the flag still says idle: refused at once, A's answer is untouched.
+    assert_eq!(mb.submit(), Err(Refused));
+    assert_eq!(mb.reply_for(a), Some((ScanAnswer::Busy, &[][..])));
+    // A reads it and releases; only then may another request be sent.
+    mb.release(a);
+    assert_eq!(mb.reply_for(a), None);
+    let b = mb.submit().unwrap();
+    assert_ne!(a, b);
 }
 
 #[test]
-fn the_list_is_bounded_at_the_driver_maximum() {
+fn the_list_is_bounded_at_the_replys_maximum() {
+    assert_eq!(SCAN_MAX_ENTRIES, 12);
     let mut mb = ScanMailbox::new();
     mb.publish_idle(true);
     let n = mb.submit().unwrap();
@@ -550,10 +610,11 @@ mod invariants {
                             if end != ScanEnd::Result {
                                 prop_assert_eq!(verdict, ScanVerdict::Failed);
                             }
-                            if end == ScanEnd::Result && ms < SCAN_MIN_MS {
+                            let instant = end == ScanEnd::Result && ms < SCAN_MIN_MS;
+                            if instant {
                                 prop_assert_eq!(verdict, ScanVerdict::Failed);
                             }
-                            last_end = Some((now, end == ScanEnd::TimedOut));
+                            last_end = Some((now, end == ScanEnd::TimedOut || instant));
                         } else {
                             prop_assert_eq!(g.activity(), before, "a refusal changes nothing");
                         }
@@ -577,6 +638,124 @@ mod invariants {
                         g.radio_retry_ended();
                     }
                 }
+            }
+        }
+
+        /// Liveness: whatever happened, once nothing runs and the gate's own deadline is reached
+        /// a request is admitted, and a deadline is always announced while a refusal is due to
+        /// end (so the task wakes to publish `idle`); no time elapses without one.
+        #[test]
+        fn an_idle_gate_past_its_deadlines_admits(
+            ops in proptest::collection::vec(op(), 0..150),
+        ) {
+            let mut g = ScanGate::new();
+            let mut now = 0u64;
+            for o in ops {
+                match o {
+                    Op::Advance(ms) => now += u64::from(ms),
+                    Op::Request(ms, e) => {
+                        if g.admit(now) == Admission::Run {
+                            let end = match e {
+                                0 => ScanEnd::Result,
+                                1 => ScanEnd::DriverError,
+                                _ => ScanEnd::TimedOut,
+                            };
+                            now += if end == ScanEnd::TimedOut { SCAN_BOUND_MS } else { u64::from(ms) };
+                            g.scan_ended(now, end);
+                        }
+                    }
+                    Op::Connect(ms) => {
+                        g.connect_started();
+                        now += u64::from(ms);
+                        g.connect_ended();
+                    }
+                    Op::Retry(ms) => {
+                        g.radio_retry_started();
+                        now += u64::from(ms);
+                        g.radio_retry_ended();
+                    }
+                }
+                prop_assert_eq!(g.activity(), Activity::Idle);
+                match g.next_deadline_ms(now) {
+                    // Refused now, with the moment it ends announced; admitted from then on.
+                    Some(due) => {
+                        prop_assert!(due > now && !g.is_idle(now));
+                        prop_assert!(g.is_idle(due));
+                        let mut later = g.clone();
+                        prop_assert_eq!(later.admit(due), Admission::Run);
+                    }
+                    // No deadline: nothing but an activity could refuse, and nothing runs.
+                    None => {
+                        prop_assert!(g.is_idle(now));
+                        let mut later = g.clone();
+                        prop_assert_eq!(later.admit(now), Admission::Run);
+                    }
+                }
+            }
+        }
+
+        /// Two handlers interleaved with the task, in any order (the review's scenario and every
+        /// variant): at most one request is outstanding; a handler that holds a number finds the
+        /// answer the task gave to that number, unchanged until it releases, whatever the other
+        /// handler does meanwhile; and a handler never reads the other's answer.
+        #[test]
+        fn two_interleaved_handlers_keep_their_own_answers(
+            steps in proptest::collection::vec((0u8..7, 0u8..2), 1..120),
+        ) {
+            let mut mb = ScanMailbox::new();
+            let mut held: [Option<u32>; 2] = [None, None];
+            let mut taken: Option<u32> = None;
+            let mut given: [Option<ScanAnswer>; 2] = [None, None];
+            for (op, who) in steps {
+                let h = usize::from(who);
+                match op {
+                    0 => mb.publish_idle(true),
+                    1 => mb.publish_idle(false),
+                    2 => {
+                        // A handler submits (only when it holds nothing).
+                        if held[h].is_none() {
+                            if let Ok(n) = mb.submit() {
+                                prop_assert!(held[1 - h].is_none(), "two requests outstanding");
+                                held[h] = Some(n);
+                                given[h] = None;
+                            }
+                        }
+                    }
+                    3 => taken = taken.or_else(|| mb.take_request()),
+                    4 | 5 => {
+                        // The task answers the request it took (busy, as for a low heap, or a list).
+                        if let Some(n) = taken.take() {
+                            let mine = held.iter().position(|x| *x == Some(n));
+                            if op == 4 {
+                                mb.answer(n, ScanAnswer::Busy);
+                                if let Some(i) = mine { given[i] = Some(ScanAnswer::Busy); }
+                            } else {
+                                mb.answer_done(n, [entry(b"net", -50)]);
+                                if let Some(i) = mine { given[i] = Some(ScanAnswer::Done); }
+                            }
+                        }
+                    }
+                    _ => {
+                        // The handler reads and releases, or is dropped (the same release).
+                        if let Some(n) = held[h].take() {
+                            if let (Some(want), Some((got, _))) = (given[h], mb.reply_for(n)) {
+                                prop_assert_eq!(got, want);
+                            }
+                            mb.release(n);
+                            given[h] = None;
+                        }
+                    }
+                }
+                // The invariant, after every step.
+                for i in 0..2 {
+                    if let (Some(n), Some(want)) = (held[i], given[i]) {
+                        let (got, list) = mb.reply_for(n).expect("an answer given is kept until released");
+                        prop_assert_eq!(got, want);
+                        prop_assert_eq!(list.len(), usize::from(want == ScanAnswer::Done));
+                        prop_assert_eq!(mb.reply_for(n.wrapping_add(1)), None);
+                    }
+                }
+                prop_assert!(held.iter().flatten().count() <= 1);
             }
         }
 
@@ -605,11 +784,12 @@ mod invariants {
                     prop_assert_eq!(a, ScanAnswer::Done);
                     prop_assert_eq!(list.len(), entries.min(SCAN_MAX_ENTRIES));
                     prop_assert!(list.iter().all(|e| e.ssid() != b"stale"));
+                    mb.release(n);
                 } else {
                     for s in &stale {
                         prop_assert_ne!(*s, n);
                     }
-                    mb.abandon(n);
+                    mb.release(n);
                     stale.push(n);
                 }
             }

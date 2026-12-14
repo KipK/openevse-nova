@@ -11,6 +11,7 @@ use serde::Serialize;
 use crate::auth::Authorized;
 use crate::error::ApiError;
 use crate::installer_auth::InstallerAuth;
+use crate::render::{BufferFull, Reply};
 use crate::route::Gated;
 
 /// Bounds of `rssi_dbm` in `api/openapi.yaml` (`WifiNetwork`, `StationInfo`).
@@ -100,9 +101,13 @@ fn rank<'n>(n: &'n Network<'_>) -> (core::cmp::Reverse<i8>, &'n str) {
     (core::cmp::Reverse(n.rssi_dbm), n.ssid)
 }
 
-/// The visible networks, one per SSID (the strongest), sorted by signal, at most
-/// [`MAX_NETWORKS`]. Total: any number of records of any bytes.
-pub fn build_reply<'a>(records: &[ScanRecord<'a>]) -> ScanReply<'a> {
+/// The visible networks, one per SSID (the strongest), strongest first, at most [`MAX_NETWORKS`]:
+/// what the `wifi` task keeps once, when it stores a scan result. Total: any number of records of
+/// any bytes. The list is kept sorted as it grows (an insertion at the first weaker entry, the
+/// weakest dropped when it is full), so no sort is needed and the working set is the 12 entries.
+pub fn select<'a>(
+    records: impl IntoIterator<Item = ScanRecord<'a>>,
+) -> Vec<Network<'a>, MAX_NETWORKS> {
     let mut networks: Vec<Network<'a>, MAX_NETWORKS> = Vec::new();
     for record in records {
         let Some(ssid) = visible_ssid(record.ssid) else {
@@ -114,21 +119,97 @@ pub fn build_reply<'a>(records: &[ScanRecord<'a>]) -> ScanReply<'a> {
             rssi_dbm: record.rssi_dbm.clamp(RSSI_MIN_DBM, RSSI_MAX_DBM),
             open: record.open,
         };
-        if let Some(known) = networks.iter_mut().find(|n| n.ssid == ssid) {
-            if candidate.rssi_dbm > known.rssi_dbm {
-                *known = candidate;
+        if let Some(known) = networks.iter().position(|n| n.ssid == ssid) {
+            if candidate.rssi_dbm <= networks[known].rssi_dbm {
+                continue;
             }
-        } else if networks.is_full() {
-            // Replace the weakest when the newcomer ranks above it.
-            let weakest = networks.iter_mut().max_by(|a, b| rank(a).cmp(&rank(b)));
-            if let Some(weakest) = weakest.filter(|w| rank(&candidate) < rank(w)) {
-                *weakest = candidate;
-            }
-        } else {
-            // Cannot fail: not full.
-            let _ = networks.push(candidate);
+            // The stronger entry takes the old one's place in the ranking.
+            networks.remove(known);
         }
+        let at = networks
+            .iter()
+            .position(|n| rank(&candidate) < rank(n))
+            .unwrap_or(networks.len());
+        if networks.is_full() {
+            if at == networks.len() {
+                // Weaker than all twelve kept.
+                continue;
+            }
+            networks.pop();
+        }
+        // Cannot fail: not full here, and `at <= len`.
+        let _ = networks.insert(at, candidate);
     }
-    networks.sort_unstable_by(|a, b| rank(a).cmp(&rank(b)));
-    ScanReply { networks }
+    networks
+}
+
+/// [`select`] over a slice, as the contract's `WifiScanReply` value.
+pub fn build_reply<'a>(records: &[ScanRecord<'a>]) -> ScanReply<'a> {
+    ScanReply {
+        networks: select(records.iter().copied()),
+    }
+}
+
+/// Write `WifiScanReply` straight into `buf` (200): the same bytes `render::json` writes for
+/// [`build_reply`] (a test compares them), without a `serde_json_core` instantiation for it. The
+/// SSIDs are already visible text (no control character), so only `"` and `\` need an escape.
+pub fn render_reply<'a>(
+    networks: impl IntoIterator<Item = Network<'a>>,
+    buf: &mut [u8],
+) -> Result<Reply, BufferFull> {
+    let mut out = Cursor { buf, len: 0 };
+    out.put(br#"{"networks":["#)?;
+    for (i, network) in networks.into_iter().take(MAX_NETWORKS).enumerate() {
+        if i > 0 {
+            out.put(b",")?;
+        }
+        out.put(br#"{"ssid":""#)?;
+        for &byte in network.ssid.as_bytes() {
+            if byte == b'"' || byte == b'\\' {
+                out.put(b"\\")?;
+            }
+            out.put(&[byte])?;
+        }
+        out.put(br#"","rssi_dbm":"#)?;
+        let dbm = network.rssi_dbm;
+        if dbm < 0 {
+            out.put(b"-")?;
+        }
+        let magnitude = dbm.unsigned_abs();
+        if magnitude >= 100 {
+            out.put(&[b'0' + magnitude / 100])?;
+        }
+        if magnitude >= 10 {
+            out.put(&[b'0' + magnitude / 10 % 10])?;
+        }
+        out.put(&[b'0' + magnitude % 10])?;
+        out.put(if network.open {
+            br#","open":true}"#.as_slice()
+        } else {
+            br#","open":false}"#.as_slice()
+        })?;
+    }
+    out.put(b"]}")?;
+    Ok(Reply {
+        status: 200,
+        len: out.len,
+        retry_after_s: None,
+    })
+}
+
+struct Cursor<'b> {
+    buf: &'b mut [u8],
+    len: usize,
+}
+
+impl Cursor<'_> {
+    fn put(&mut self, bytes: &[u8]) -> Result<(), BufferFull> {
+        let end = self.len.checked_add(bytes.len()).ok_or(BufferFull)?;
+        self.buf
+            .get_mut(self.len..end)
+            .ok_or(BufferFull)?
+            .copy_from_slice(bytes);
+        self.len = end;
+        Ok(())
+    }
 }

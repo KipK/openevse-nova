@@ -22,10 +22,12 @@
 
 use alloc::boxed::Box;
 use core::cell::{Cell, RefCell};
+use core::future::Future;
+use core::pin::Pin;
 
 use api::error::ApiError;
-use api::render::{self, Reply};
-use api::wifi_scan::{ScanRecord, build_reply};
+use api::render::Reply;
+use api::wifi_scan::{Network, render_reply};
 use config::wifi::{SCAN_MAX_ENTRIES, SCAN_REPLY_BOUND_MS, ScanAnswer, ScanEntry, ScanMailbox};
 use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
@@ -114,8 +116,9 @@ impl Port {
     }
 
     /// Run `work` and refuse every request that arrives meanwhile. A request in the slot when
-    /// this starts is refused first: its wake may have been spent already.
-    pub async fn refusing_meanwhile<T>(&self, work: impl core::future::Future<Output = T>) -> T {
+    /// this starts is refused first: its wake may have been spent already. Not generic, so the
+    /// `select` and its loop are compiled once for the connect attempt and the radio retry.
+    pub async fn refusing_meanwhile(&self, work: Pin<&mut dyn Future<Output = bool>>) -> bool {
         self.refuse_waiting();
         match select(work, self.refuse_requests()).await {
             Either::First(done) => done,
@@ -133,7 +136,7 @@ struct Withdraw {
 
 impl Drop for Withdraw {
     fn drop(&mut self) {
-        self.scan.mailbox.lock(|m| m.borrow_mut().abandon(self.n));
+        self.scan.mailbox.lock(|m| m.borrow_mut().release(self.n));
     }
 }
 
@@ -170,7 +173,8 @@ async fn await_answer(scan: &'static Scan, n: u32) {
 }
 
 /// The answer to request `n` as a reply: copies the entries out of the critical section, then
-/// builds and renders outside it. Not an `async fn`: nothing here lives across an `.await`.
+/// renders outside it, straight into `buf` (`api::wifi_scan::render_reply`). Not an `async fn`:
+/// nothing here lives across an `.await`.
 #[inline(never)]
 fn render_answer(scan: &'static Scan, n: u32, buf: &mut [u8]) -> Result<Reply, ApiError> {
     let mut entries: Vec<ScanEntry, SCAN_MAX_ENTRIES> = Vec::new();
@@ -182,17 +186,18 @@ fn render_answer(scan: &'static Scan, n: u32, buf: &mut [u8]) -> Result<Reply, A
         Some(answer)
     });
     match answer {
-        Some(ScanAnswer::Done) => {
-            let records: Vec<ScanRecord<'_>, SCAN_MAX_ENTRIES> = entries
-                .iter()
-                .map(|e| ScanRecord {
-                    ssid: e.ssid(),
+        Some(ScanAnswer::Done) => render_reply(
+            entries.iter().filter_map(|e| {
+                // The task stored visible text only; a record that is not is skipped, not shown.
+                Some(Network {
+                    ssid: core::str::from_utf8(e.ssid()).ok()?,
                     rssi_dbm: e.rssi_dbm,
                     open: e.open,
                 })
-                .collect();
-            render::json(200, &build_reply(&records), buf).map_err(|_| ApiError::Busy)
-        }
+            }),
+            buf,
+        )
+        .map_err(|_| ApiError::Busy),
         Some(ScanAnswer::Busy) => Err(ApiError::Busy),
         Some(ScanAnswer::Failed) | None => Err(ApiError::ScanFailed),
     }

@@ -2,7 +2,7 @@
 use api::error::ApiError;
 use api::render;
 use api::route::{dispatch, Call};
-use api::wifi_scan::{admit, build_reply, ScanRecord, MAX_NETWORKS, SCAN_BUF};
+use api::wifi_scan::{admit, build_reply, render_reply, ScanRecord, MAX_NETWORKS, SCAN_BUF};
 use proptest::prelude::*;
 
 use crate::installer::Rig;
@@ -192,6 +192,11 @@ proptest! {
         prop_assert!(reply.networks.iter().all(|n| (-127..=0).contains(&n.rssi_dbm)));
         let body = std::str::from_utf8(&buf[..len]).expect("UTF-8");
         prop_assert!(!body.bytes().any(|b| b < 0x20 || b == 0x7f));
+        // The hand-written renderer the firmware uses writes the same bytes as serde does.
+        let mut direct = [0u8; SCAN_BUF];
+        let written = render_reply(reply.networks.iter().copied(), &mut direct).expect("fits SCAN_BUF");
+        prop_assert_eq!(written.status, 200);
+        prop_assert_eq!(&direct[..written.len], &buf[..len]);
 
         // The model.
         let mut best: std::collections::BTreeMap<&str, (i8, bool)> = Default::default();
@@ -216,5 +221,27 @@ proptest! {
         let got: Vec<(&str, i8, bool)> =
             reply.networks.iter().map(|n| (n.ssid, n.rssi_dbm, n.open)).collect();
         prop_assert_eq!(got, model);
+    }
+}
+
+#[test]
+fn the_hand_written_renderer_refuses_a_small_buffer_and_never_panics() {
+    let records = [rec(b"home", -50), rec(b"say \"hi\\", 0), rec(b"x", -127)];
+    let reply = build_reply(&records);
+    let mut full = [0u8; SCAN_BUF];
+    let len = render_reply(reply.networks.iter().copied(), &mut full)
+        .unwrap()
+        .len;
+    assert_eq!(
+        std::str::from_utf8(&full[..len]).unwrap(),
+        r#"{"networks":[{"ssid":"say \"hi\\","rssi_dbm":0,"open":false},{"ssid":"home","rssi_dbm":-50,"open":false},{"ssid":"x","rssi_dbm":-127,"open":false}]}"#
+    );
+    for size in 0..len {
+        let mut small = vec![0u8; size];
+        assert_eq!(
+            render_reply(reply.networks.iter().copied(), &mut small).map(|r| r.len),
+            Err(api::render::BufferFull),
+            "{size} B"
+        );
     }
 }

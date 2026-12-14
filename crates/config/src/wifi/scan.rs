@@ -15,7 +15,12 @@
 //! - a scan is bounded at [`SCAN_BOUND_MS`] by its owner, which drops the future on timeout;
 //! - an answer less than [`SCAN_MIN_MS`] after the start, empty or not, is a failure: an active
 //!   scan cannot end that fast, and the leftover of a dropped scan answers `Ok` with no network
-//!   at 0 ms;
+//!   at 0 ms (probe 0.3: 5-6 ms). A real scan is then probably still running in the driver, so it
+//!   is treated like a timeout: the cool-down, not only the spacing;
+//! - a request refused for want of heap starts the spacing too, so the handlers are answered
+//!   `busy` at once and the task is not woken for each retry;
+//! - one request is outstanding at a time ([`ScanMailbox::submit`] refuses while the previous
+//!   one is not released): one handler waits for the answer, which is its own;
 //! - a station attempt that falls due inside the cool-down waits for its end; the policy's own
 //!   timers are not touched, and a scan never stores anything or changes the radio mode.
 
@@ -35,7 +40,10 @@ pub const SCAN_MIN_MS: u64 = 100;
 /// plus 1 s).
 pub const SCAN_REPLY_BOUND_MS: u64 = SCAN_BOUND_MS + 1_000;
 /// The driver is asked for at most this many networks (`ScanConfig::with_max`).
-pub const SCAN_MAX_ENTRIES: usize = 24;
+pub const SCAN_DRIVER_MAX_ENTRIES: usize = 24;
+/// The mailbox keeps at most this many entries, the filtered, deduplicated and strongest ones
+/// (`api::wifi_scan::MAX_NETWORKS`, the reply's bound; the task selects them once).
+pub const SCAN_MAX_ENTRIES: usize = 12;
 /// An SSID is at most 32 bytes (IEEE 802.11).
 pub const SSID_BYTES: usize = 32;
 
@@ -136,8 +144,7 @@ impl ScanGate {
         self.activity = Activity::Idle;
         match end {
             ScanEnd::TimedOut => {
-                self.cooldown_until_ms = now_ms.saturating_add(SCAN_COOLDOWN_MS);
-                self.refuse_until_ms = self.refuse_until_ms.max(self.cooldown_until_ms);
+                self.start_cooldown(now_ms);
                 ScanVerdict::Failed
             }
             ScanEnd::DriverError => {
@@ -145,14 +152,27 @@ impl ScanGate {
                 ScanVerdict::Failed
             }
             ScanEnd::Result => {
-                self.start_spacing(now_ms);
                 if now_ms.saturating_sub(self.scan_started_ms) < SCAN_MIN_MS {
+                    // The leftover of a dropped scan: the real one is probably still running.
+                    self.start_cooldown(now_ms);
                     ScanVerdict::Failed
                 } else {
+                    self.start_spacing(now_ms);
                     ScanVerdict::Reply
                 }
             }
         }
+    }
+
+    /// The task refused a request for want of heap: handlers are answered `busy` at once for the
+    /// spacing instead of waking the task each time.
+    pub fn heap_refused(&mut self, now_ms: u64) {
+        self.start_spacing(now_ms);
+    }
+
+    fn start_cooldown(&mut self, now_ms: u64) {
+        self.cooldown_until_ms = now_ms.saturating_add(SCAN_COOLDOWN_MS);
+        self.refuse_until_ms = self.refuse_until_ms.max(self.cooldown_until_ms);
     }
 
     fn start_spacing(&mut self, now_ms: u64) {
@@ -198,8 +218,9 @@ impl ScanGate {
 }
 
 /// One scan result, as stored for the reply: the SSID as the driver gave it (any bytes), the
-/// signal and whether the network is open. Filtering (hidden, non-UTF-8, control characters,
-/// duplicates, the top 12) is the reply builder's (`api::wifi_scan::build_reply`).
+/// signal and whether the network is open. The task stores only what `api::wifi_scan::select`
+/// kept (visible, one per SSID, the 12 strongest), so the reply is rendered without a second
+/// pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScanEntry {
     ssid: [u8; SSID_BYTES],
@@ -248,9 +269,12 @@ pub struct Refused;
 /// boxes it on the heap at boot and wraps it in a critical-section mutex, so every method is one
 /// short, await-free step.
 ///
-/// Requests are numbered. A handler reads only the answer that carries its own number, so an
-/// answer that arrives after its handler gave up (6 s) is never taken by the next request: that
-/// one has another number, and its `submit` clears the old answer.
+/// Requests are numbered, and one is outstanding at a time: [`ScanMailbox::submit`] refuses while
+/// the previous request is not released, so the one waiting handler is the one that submitted,
+/// and the answer to it cannot be wiped by another (two waiters on one wake signal would pass it
+/// back and forth and spin core 0). A handler reads only the answer that carries its own number
+/// and releases its request when it ends, however it ends; an answer that arrives after its
+/// handler gave up (6 s) carries a released number and is ignored.
 #[derive(Debug)]
 pub struct ScanMailbox {
     /// Published by the task: a request would be admitted.
@@ -283,6 +307,13 @@ impl ScanMailbox {
         }
     }
 
+    /// A mailbox whose counter starts at `first` (tests of the counter's wrap).
+    pub const fn starting_at(first: u32) -> Self {
+        let mut mailbox = Self::new();
+        mailbox.next = first;
+        mailbox
+    }
+
     // Task side.
 
     /// Publish the gate state (call whenever it may have changed).
@@ -303,8 +334,8 @@ impl ScanMailbox {
         }
     }
 
-    /// Answer request `n` with a list (at most [`SCAN_MAX_ENTRIES`] taken). Ignored unless `n` is
-    /// the latest submitted request.
+    /// Answer request `n` with a list (at most [`SCAN_MAX_ENTRIES`] taken, the task having
+    /// selected them). Ignored unless `n` is the latest submitted request.
     pub fn answer_done(&mut self, n: u32, entries: impl IntoIterator<Item = ScanEntry>) {
         if self.submitted == Some(n) {
             self.entries.clear();
@@ -316,10 +347,11 @@ impl ScanMailbox {
 
     // Handler side.
 
-    /// Send a request: refused (503 `busy`) at once when the task has not published `idle` or its
-    /// slot is full; otherwise the new request's number.
+    /// Send a request: refused (503 `busy`) at once when the task has not published `idle`, when
+    /// its slot is full or when the previous request is not released yet (its handler has not
+    /// read its answer); otherwise the new request's number.
     pub fn submit(&mut self) -> Result<u32, Refused> {
-        if !self.idle || self.pending.is_some() {
+        if !self.idle || self.pending.is_some() || self.submitted.is_some() {
             return Err(Refused);
         }
         let n = self.next;
@@ -339,11 +371,15 @@ impl ScanMailbox {
         }
     }
 
-    /// The handler gives up on request `n` (its 6 s passed, or it was dropped): a request the
-    /// task has not taken is withdrawn so that no scan runs for nobody.
-    pub fn abandon(&mut self, n: u32) {
-        if self.pending == Some(n) {
+    /// The handler is done with request `n` (it read the answer, its 6 s passed, or it was
+    /// dropped): a request the task has not taken is withdrawn so that no scan runs for nobody,
+    /// the answer is cleared and the next request may be submitted. Ignored for another number.
+    pub fn release(&mut self, n: u32) {
+        if self.submitted == Some(n) {
+            self.submitted = None;
             self.pending = None;
+            self.answer = None;
+            self.entries.clear();
         }
     }
 }
