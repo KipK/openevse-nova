@@ -177,6 +177,7 @@ Derived in this order. The first match wins for the banner. Values follow the co
 - **Drafts:** the limit slider and the forms edit a local draft. Incoming states update the displayed values and the track marks, never the draft. If the range shrinks below the draft (a new installer maximum), the draft is clamped and a notice says so. The server validates anyway.
 
 ### D5. Charge screen rules (Direction B)
+- **Visual direction (owner decision, 2026-12-15):** use option 01, “Power”. During charging, make the estimated kW figure the focal point when both readings are live. Keep the allowed maximum and the chosen limit together. The fixed-screen layout must accommodate the D6 navigation. Include the phone tab bar or desktop sidebar in the no-scroll checks when 7.1 lands.
 - **Allowed maximum** = `limits.permitted_ma` in every state, including unplugged (rule 1). It is never `installer_max_ma`. Block colour:
   - lime only when nominal;
   - neutral in mode Off and in a fault;
