@@ -186,7 +186,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
 
 ## 6. Charge screen (D5)
 
-- [ ] 6.1 Layout:
+- [x] 6.1 Layout: **Done 2026-12-15 (3e9d9ed, implemented by Sol and reviewed by Astra). The Charge screen shows health, binding constraint, permitted current, estimated power and session facts with a local charging clock. The five named scenarios across 6.1 and 6.2 pass [L1].**
   - status card;
   - banner (levels with symbol and words, binding first, "+N");
   - allowed-maximum block (`permitted_ma`, colour rule);
@@ -194,7 +194,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - the duration formatter.
 
   Verify `scenario_cable_limit_below_the_user_limit`, `scenario_fault_after_a_session`, `scenario_long_session`, `scenario_fault_in_mode_normal` [L1]
-- [ ] 6.2 Main button (D5 table) and the mode selector (sized for 4 modes). Verify `scenario_automatic_resume_pending`, one test per table row, and that no state renders a clickable placeholder; the "Stopping…" row (mode `off`, status charging) is not clickable [L1]
+- [x] 6.2 Main button (D5 table) and the mode selector (sized for 4 modes). Verify `scenario_automatic_resume_pending`, one test per table row, and that no state renders a clickable placeholder; the "Stopping…" row (mode `off`, status charging) is not clickable [L1] **Done 2026-12-15 (3e9d9ed, implemented by Sol and reviewed by Astra). All D5 rows use the command runner or show no action. The four-mode layout and noninteractive stopping state pass review. 210 UI tests pass and two builds match at 32,534 B gzip (zlib-9) [L1].**
 - [ ] 6.3 Limit control:
   - draft, − / +, slider from 6 A to the installer maximum with the allowed-maximum and installer-maximum marks;
   - permanent or temporary, temporary disabled without the clock;
