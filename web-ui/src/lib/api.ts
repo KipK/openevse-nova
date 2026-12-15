@@ -1,0 +1,233 @@
+// API client (design D2-D4). One HTTP request in flight page-wide (I13): requests wait in a queue and the next is sent
+// when the previous has ended. Re-reads are coalesced and go last; a queued request is dropped, never sent, once the
+// health layer no longer allows it (I16). The installer token lives in this closure only (I4, never storage, cookie
+// or URL), credentials are never logged (I19). Only Nova v1 routes (`/api/v1/...`) are called.
+
+/** Codes of `api/openapi.yaml` error bodies, plus the three the client itself produces. */
+export type ApiCode =
+  | 'body_too_large' | 'busy' | 'clock_not_set' | 'confirmation_required' | 'controller_disabled'
+  | 'controller_state_unknown' | 'duration_out_of_range' | 'gate_closed' | 'image_not_confirmed' | 'image_too_large'
+  | 'invalid_body' | 'invalid_field' | 'invalid_image' | 'length_required' | 'limit_out_of_range' | 'locked_out'
+  | 'method_not_allowed' | 'mode_off' | 'not_found' | 'origin_rejected' | 'ota_unavailable' | 'outcome_unknown'
+  | 'pause_not_confirmed' | 'pin_already_set' | 'pin_not_set' | 'pin_required' | 'recovery_required' | 'scan_failed'
+  | 'storage_error' | 'stored_apply_pending' | 'too_many_clients' | 'too_soon' | 'unauthorized'
+  | 'unsupported_media_type' | 'update_in_progress' | 'upgrade_required' | 'vehicle_connected' | 'wrong_pin'
+  /** fetch rejected: the request may or may not have reached Nova (outcome unknown, never re-sent). */
+  | 'network_error'
+  /** An answer that is not the documented JSON error body (or a success body that is not JSON). */
+  | 'bad_response'
+  /** Dropped from the queue before it was sent (I16). Nothing reached Nova. */
+  | 'not_sent';
+
+export class ApiError extends Error {
+  constructor(
+    readonly code: ApiCode,
+    /** HTTP status, 0 when no answer arrived. */
+    readonly status: number,
+    /** Other members of `error`, e.g. `retry_after_s`, `field`. */
+    readonly details: Readonly<Record<string, unknown>> = {},
+  ) {
+    super(code);
+    this.name = 'ApiError';
+  }
+}
+
+/** What a request is, for the health layer: `read` (state and re-reads), `command` (charge commands), `installer`. */
+export type RequestKind = 'read' | 'command' | 'installer';
+
+export interface ApiOptions {
+  /** Asked at send time and on `revalidate()`: false drops the queued request of that kind (I16). */
+  allows: (kind: RequestKind) => boolean;
+  fetch?: typeof fetch;
+}
+
+export interface Req {
+  method: 'GET' | 'POST' | 'PUT';
+  /** `/api/v1/...` */
+  path: string;
+  kind: RequestKind;
+  body?: unknown;
+  /** Send the in-memory token as a bearer header. */
+  bearer?: boolean;
+  /** Step-up installer PIN: sent as `Nova-Installer-Pin`, base64 of its bytes (firmware upload). */
+  pin?: string;
+}
+
+interface Entry {
+  req: Req;
+  key: string | null;
+  promise: Promise<unknown>;
+  resolve: (v: unknown) => void;
+  reject: (e: ApiError) => void;
+}
+
+const JSON_TYPE = 'application/json';
+
+/** Standard base64 with padding of the PIN's UTF-8 bytes (a PIN may start or end with a space, headers strip those). */
+function base64(text: string): string {
+  let bin = '';
+  for (const b of new TextEncoder().encode(text)) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+async function decode(res: Response): Promise<unknown> {
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    throw new ApiError('bad_response', res.status);
+  }
+  if (res.ok) return body;
+  const err = (body as { error?: { code?: unknown } } | null)?.error;
+  if (!err || typeof err !== 'object' || typeof err.code !== 'string') throw new ApiError('bad_response', res.status);
+  const { code, ...details } = err as { code: string } & Record<string, unknown>;
+  throw new ApiError(code as ApiCode, res.status, details);
+}
+
+export class ApiClient {
+  private token: string | null = null;
+  private queue: Entry[] = [];
+  private busy = false;
+  private readonly allows: ApiOptions['allows'];
+  private readonly doFetch: typeof fetch;
+
+  constructor(options: ApiOptions) {
+    this.allows = options.allows;
+    this.doFetch = options.fetch ?? ((...a) => fetch(...a));
+  }
+
+  get hasToken(): boolean {
+    return this.token !== null;
+  }
+
+  /**
+   * Send a request through the queue. `coalesceKey` marks a re-read: a queued entry with the same key is reused
+   * (same promise) and moved last. Commands and installer requests go before the queued re-reads.
+   */
+  request<T = unknown>(req: Req, coalesceKey?: string): Promise<T> {
+    const key = coalesceKey ?? null;
+    if (key !== null) {
+      const queued = this.queue.find((e) => e.key === key);
+      if (queued) {
+        this.queue = [...this.queue.filter((e) => e !== queued), queued];
+        return queued.promise as Promise<T>;
+      }
+    }
+    if (!this.allows(req.kind)) return Promise.reject(new ApiError('not_sent', 0));
+    let resolve!: Entry['resolve'];
+    let reject!: Entry['reject'];
+    const promise = new Promise<unknown>((res, rej) => ((resolve = res), (reject = rej)));
+    const entry: Entry = { req, key, promise, resolve, reject };
+    if (key !== null) this.queue.push(entry);
+    else {
+      const firstReread = this.queue.findIndex((e) => e.key !== null);
+      this.queue.splice(firstReread < 0 ? this.queue.length : firstReread, 0, entry);
+    }
+    void this.pump();
+    return promise as Promise<T>;
+  }
+
+  /** The health layer calls this when it changed: queued requests no longer allowed are dropped now (I16). */
+  revalidate(): void {
+    const kept: Entry[] = [];
+    for (const e of this.queue) {
+      if (this.allows(e.req.kind)) kept.push(e);
+      else e.reject(new ApiError('not_sent', 0));
+    }
+    this.queue = kept;
+  }
+
+  /** Drop everything not yet sent (page teardown, upload window). The request in flight is not touched. */
+  clearQueue(): void {
+    const dropped = this.queue;
+    this.queue = [];
+    for (const e of dropped) e.reject(new ApiError('not_sent', 0));
+  }
+
+  get<T = unknown>(path: string, reread = false): Promise<T> {
+    return this.request<T>({ method: 'GET', path, kind: 'read' }, reread ? `GET ${path}` : undefined);
+  }
+
+  /** A user charge command (`/api/v1/commands/...`). */
+  command<T = unknown>(path: string, body: unknown = {}): Promise<T> {
+    return this.request<T>({ method: 'POST', path, kind: 'command', body });
+  }
+
+  /** An installer resource: bearer token, kept alive across a controller link loss. */
+  installer<T = unknown>(method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown, reread = false): Promise<T> {
+    return this.request<T>({ method, path, kind: 'installer', body, bearer: true }, reread ? `${method} ${path}` : undefined);
+  }
+
+  /** `POST /api/v1/auth/login`. The PIN is not kept: only the token it returns, in memory. */
+  async login(pin: string): Promise<{ idle_timeout_s: number; expires_in_s: number }> {
+    const { token, ...rest } = await this.request<{ token: string; idle_timeout_s: number; expires_in_s: number }>({
+      method: 'POST', path: '/api/v1/auth/login', kind: 'installer', body: { pin },
+    });
+    this.token = token;
+    return rest;
+  }
+
+  /** `POST /api/v1/auth/logout`. The token is dropped whatever the answer. */
+  async logout(): Promise<void> {
+    try {
+      if (this.token !== null) await this.request({ method: 'POST', path: '/api/v1/auth/logout', kind: 'installer', body: {}, bearer: true });
+    } finally {
+      this.token = null;
+    }
+  }
+
+  private async pump(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      for (;;) {
+        this.revalidate();
+        const entry = this.queue.shift();
+        if (!entry) return;
+        try {
+          entry.resolve(await this.send(entry.req));
+        } catch (e) {
+          entry.reject(e instanceof ApiError ? e : new ApiError('network_error', 0));
+        }
+      }
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async send(req: Req): Promise<unknown> {
+    const headers: Record<string, string> = {};
+    if (req.body !== undefined) headers['Content-Type'] = JSON_TYPE;
+    if (req.bearer && this.token !== null) headers['Authorization'] = `Bearer ${this.token}`;
+    if (req.pin !== undefined) headers['Nova-Installer-Pin'] = base64(req.pin);
+    let res: Response;
+    try {
+      res = await this.doFetch(req.path, {
+        method: req.method,
+        headers,
+        body: req.body === undefined ? undefined : JSON.stringify(req.body),
+        cache: 'no-store',
+        credentials: 'omit',
+      });
+    } catch {
+      throw new ApiError('network_error', 0);
+    }
+    try {
+      return await decode(res);
+    } catch (e) {
+      // An installer 401 ends the session: back to the login form (D9).
+      if (e instanceof ApiError && req.bearer && e.status === 401 && e.code === 'unauthorized') this.token = null;
+      throw e;
+    }
+  }
+}
+
+/**
+ * Read a credential field, clear it at once, then send (I19): the value is in the DOM only until the request starts,
+ * whatever its answer. Credential forms are posted by script only.
+ */
+export function sendCredential<T>(field: { value: string }, send: (value: string) => Promise<T>): Promise<T> {
+  const value = field.value;
+  field.value = '';
+  return send(value);
+}
