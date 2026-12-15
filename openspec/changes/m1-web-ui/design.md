@@ -209,7 +209,9 @@ Derived in this order. The first match wins for the banner. Values follow the co
 - **Fixed screen**: the Charge screen never scrolls in portrait on phones from 360×640 to 430×932, nor on desktop from 1280×720, in FR and EN, in every status, with every warning active. Between 900 and 1279 px wide it may scroll (mockup v3 measurement). Under pressure the layout drops lines in a fixed order (the explanation line, then the requested/allowed pair). The banner collapses to one line plus "+N". Phones in landscape are outside the matrix: the screen may scroll there.
 
 ### D6. Navigation, Settings, installer session
-- Phone: tab bar Charge · History · Settings. Desktop (≥ 900 px): sidebar. History is a "Planned" placeholder (owner decision 3).
+- **Navigation layout (owner approved, 2026-12-15).** Keep Charge, History and Settings in that order, with an icon and a visible label for each. History is a "Planned" placeholder (owner decision 3).
+  - Below 900 px, keep the tab bar at the bottom, clear of the charge controls and the device safe area. Highlight the active icon in lime. Place Details beside the Charge title.
+  - From 900 px, put the Nova wordmark and navigation in a left sidebar. Highlight the active row in lime. Keep the page title and connection indicator above the two-column Charge card.
 - Settings sections:
   - Wi-Fi (D10);
   - Status: live parts from the state (link, clock, temperature, lifetime energy, warnings) and from the latest `info` message (Nova version and build, controller firmware, hostname, device id, network). No request, no refresh control;
