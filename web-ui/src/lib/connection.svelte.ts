@@ -1,0 +1,434 @@
+// One boot read and one live stream (D2). Transport callbacks update the shared view and API gate together.
+import { ApiClient } from './api';
+import { createBuildCheck } from './build-check';
+import { allowsRequest, deriveHealth, SILENCE_MS } from './health';
+import type { Connection, HealthState } from './health';
+
+const STATE_PATH = '/api/v1/state';
+const EVENTS_PATH = '/api/v1/events';
+const HIDDEN_MS = 60_000;
+const RECENT_HTTP_MS = 5_000;
+const CLOSE_GRACE_MS = 3_000;
+const RETRY_MS = [0, 1_000, 2_000, 4_000, 8_000, 10_000];
+
+export interface State extends HealthState {
+  seq: number;
+}
+
+export interface Info {
+  build: string;
+  hostname: string;
+}
+
+export interface ConsoleCursor {
+  after: number;
+  boot: string;
+}
+
+export interface ConsoleMessage {
+  type: 'console';
+  boot: string;
+  next: number;
+  dropped: number;
+  restarted: boolean;
+  rapi_console: boolean;
+  text: string;
+}
+
+type StreamMessage =
+  | { type: 'state'; state: State }
+  | { type: 'info'; info: Info }
+  | ConsoleMessage;
+
+type Status = 'waiting' | 'live' | 'lost' | 'suspended' | 'upload';
+type Stream = Pick<EventTarget, 'addEventListener' | 'removeEventListener'>
+  & Pick<WebSocket, 'send' | 'close'> & { readonly readyState: number };
+type Timer = ReturnType<typeof setTimeout>;
+type HttpOutcome = 'response' | 'network_error';
+
+export interface ConnectionOptions {
+  fetch?: typeof fetch;
+  WebSocket?: new (url: string) => Stream;
+  reload?: () => void;
+  random?: () => number;
+  onConsole?: (message: ConsoleMessage) => void;
+}
+
+export function createConnection(options: ConnectionOptions = {}) {
+  let latest = $state.raw<State | null>(null);
+  let latestAtMs = $state<number | null>(null);
+  let info = $state.raw<Info | null>(null);
+  let connection = $state.raw<Connection>({ open: false, lastMessageAtMs: null });
+  let status = $state<Status>('waiting');
+  let refused = $state(false);
+  let reason = $derived(status === 'lost' && refused ? 'refused' : status);
+  let retryAtMs = $state<number | null>(null);
+  let reconnectCount = $state(0);
+
+  let running = false;
+  let disposed = false;
+  let suspended = false;
+  let reloadPending = false;
+  let bootPending = false;
+  let admittingBoot = false;
+  let lastHttpAt: number | null = null;
+  let httpFailures = 0;
+  let transientCloseAt: number | null = null;
+  let failedAttempts = 0;
+  let socket: Stream | null = null;
+  let silenceTimer: Timer | undefined;
+  let retryTimer: Timer | undefined;
+  let hiddenTimer: Timer | undefined;
+  let upload: {
+    ready: Promise<void>;
+    resolve: () => void;
+    reject: (error: Error) => void;
+    httpIdle: boolean;
+    ended: boolean;
+  } | null = null;
+  const detachListeners = new Map<Stream, () => void>();
+  // undefined means unsubscribed; null means replay from the oldest held line.
+  let cursor: ConsoleCursor | null | undefined;
+
+  function viewHealth(now: number) {
+    const current = deriveHealth(connection, latest, now);
+    if (current.layer !== 'browser') return current;
+    const banner = reason === 'refused' ? { level: 'fault' as const, key: 'health.stream_refused' }
+      : reason === 'lost' || reason === 'live' ? current.banner : null;
+    return { ...current, banner, greyedAsOfMs: latestAtMs };
+  }
+
+  let health = $derived(viewHealth(Date.now()));
+
+  function noteHttp(outcome: HttpOutcome) {
+    if (!running) return;
+    if (outcome === 'response') {
+      lastHttpAt = Date.now();
+    } else {
+      lastHttpAt = null;
+      httpFailures++;
+      if (refused) {
+        refused = false;
+        api.revalidate();
+      }
+    }
+  }
+
+  const doFetch = options.fetch ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
+  const api = new ApiClient({
+    allows: (kind) => running && (admittingBoot && kind === 'read'
+      || (!upload && allowsRequest(viewHealth(Date.now()), kind))),
+    async fetch(input, init) {
+      try {
+        const response = await doFetch(input, init);
+        noteHttp('response');
+        return response;
+      } catch (error) {
+        noteHttp('network_error');
+        throw error;
+      }
+    },
+  });
+  const buildCheck = createBuildCheck(() => {
+    reloadPending = true;
+    pauseTransport('waiting');
+    (options.reload ?? (() => location.reload()))();
+  });
+
+  function setConnection(open: boolean, lastMessageAtMs: number | null) {
+    connection = { open, lastMessageAtMs };
+    api.revalidate();
+  }
+
+  function cancelRetry() {
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+    retryAtMs = null;
+  }
+
+  function canConnect() {
+    return running && !suspended && !upload && !reloadPending && !bootPending && !socket;
+  }
+
+  function settleUpload() {
+    const active = upload;
+    if (!active?.httpIdle || detachListeners.size) return;
+    active.resolve();
+    if (active.ended) {
+      upload = null;
+      status = suspended ? 'suspended' : 'waiting';
+      connect();
+    }
+  }
+
+  function closeSocket(grantGrace = false) {
+    const old = socket;
+    socket = null;
+    clearTimeout(silenceTimer);
+    setConnection(false, connection.lastMessageAtMs);
+    if (old && old.readyState < 3) {
+      if (grantGrace) transientCloseAt = Date.now();
+      old.close();
+    } else if (old) {
+      detachListeners.get(old)?.();
+    }
+  }
+
+  function pauseTransport(why: Status, grantGrace = false) {
+    cancelRetry();
+    status = why;
+    closeSocket(grantGrace);
+  }
+
+  function sendSubscription() {
+    if (socket?.readyState === 1) socket.send(JSON.stringify({ console: cursor === null ? {} : cursor ?? null }));
+  }
+
+  function retry() {
+    if (!canConnect() || retryTimer !== undefined) return;
+    const base = RETRY_MS[Math.min(failedAttempts++, RETRY_MS.length - 1)];
+    if (base === 0) {
+      connect();
+      return;
+    }
+    const jitter = 0.8 + (options.random ?? Math.random)() * 0.4;
+    const delay = Math.min(10_000, Math.round(base * jitter));
+    retryAtMs = Date.now() + delay;
+    retryTimer = setTimeout(connect, delay);
+  }
+
+  function connect() {
+    if (!canConnect()) return;
+    cancelRetry();
+    const attemptAt = Date.now();
+    const recentHttp = lastHttpAt !== null && attemptAt - lastHttpAt < RECENT_HTTP_MS;
+    const failuresAtAttempt = httpFailures;
+    let opened = false;
+
+    function fail() {
+      const now = Date.now();
+      const sinceClose = transientCloseAt === null ? Infinity : now - transientCloseAt;
+      if (!opened && sinceClose >= 0 && sinceClose < CLOSE_GRACE_MS) {
+        transientCloseAt = null;
+        failedAttempts = Math.max(1, failedAttempts);
+        closeSocket();
+        // Yield for a close event, and keep the retry cancellable by the page lifecycle.
+        retryTimer = setTimeout(connect, 0);
+        return;
+      }
+      if (!opened && recentHttp && failuresAtAttempt === httpFailures) refused = true;
+      status = 'lost';
+      closeSocket();
+      retry();
+    }
+
+    const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const Socket = options.WebSocket ?? WebSocket;
+    let stream: Stream;
+    try {
+      stream = new Socket(`${scheme}//${location.host}${EVENTS_PATH}`);
+    } catch {
+      fail();
+      return;
+    }
+    socket = stream;
+
+    function watchSilence() {
+      clearTimeout(silenceTimer);
+      silenceTimer = setTimeout(() => {
+        if (socket === stream) fail();
+      }, SILENCE_MS);
+    }
+
+    function onOpen() {
+      if (socket !== stream) return;
+      opened = true;
+      transientCloseAt = null;
+      failedAttempts = 0;
+      refused = false;
+      status = 'waiting';
+      setConnection(true, null);
+      watchSilence();
+      if (cursor !== undefined) sendSubscription();
+    }
+
+    function onMessage(event: Event) {
+      if (socket !== stream || !opened) return;
+      const now = Date.now();
+      watchSilence();
+      let hasState = connection.lastMessageAtMs !== null;
+      let message: StreamMessage | null = null;
+      try {
+        message = JSON.parse((event as MessageEvent<string>).data);
+      } catch {
+        // Even a message the view cannot use proves the stream is still receiving data.
+      }
+      if (message?.type === 'state' && message.state?.status && message.state.limits) {
+        if (!hasState) reconnectCount++;
+        latest = message.state;
+        latestAtMs = now;
+        hasState = true;
+        status = 'live';
+      }
+      setConnection(true, hasState ? now : null);
+      if (message?.type === 'info' && typeof message.info?.build === 'string') {
+        info = message.info;
+        buildCheck.onInfo(message.info);
+      } else if (message?.type === 'console' && cursor !== undefined) {
+        cursor = { after: message.next, boot: message.boot };
+        options.onConsole?.(message);
+      }
+    }
+
+    function onError() {
+      if (socket === stream) fail();
+    }
+
+    function detach() {
+      stream.removeEventListener('open', onOpen);
+      stream.removeEventListener('message', onMessage);
+      stream.removeEventListener('error', onError);
+      stream.removeEventListener('close', onClose);
+      detachListeners.delete(stream);
+    }
+
+    function onClose() {
+      detach();
+      if (socket === stream) fail();
+      settleUpload();
+    }
+
+    stream.addEventListener('open', onOpen);
+    stream.addEventListener('message', onMessage);
+    stream.addEventListener('error', onError);
+    stream.addEventListener('close', onClose);
+    detachListeners.set(stream, detach);
+    watchSilence();
+  }
+
+  function suspend() {
+    suspended = true;
+    bootPending = false;
+    clearTimeout(hiddenTimer);
+    pauseTransport(upload ? 'upload' : 'suspended', true);
+  }
+
+  function armHiddenTimer() {
+    clearTimeout(hiddenTimer);
+    if (document.visibilityState === 'hidden') hiddenTimer = setTimeout(suspend, HIDDEN_MS);
+  }
+
+  function resume() {
+    if (suspended) {
+      suspended = false;
+      if (!upload) status = refused ? 'lost' : 'waiting';
+      armHiddenTimer();
+    }
+    connect();
+  }
+
+  function onVisibility() {
+    if (document.visibilityState === 'visible') {
+      clearTimeout(hiddenTimer);
+      resume();
+    } else if (!suspended) {
+      armHiddenTimer();
+    }
+  }
+
+  const pageListeners = () => [
+    [document, 'visibilitychange', onVisibility],
+    [document, 'freeze', suspend],
+    [document, 'resume', resume],
+    [window, 'pagehide', suspend],
+    [window, 'pageshow', resume],
+    [window, 'online', connect],
+  ] as const;
+
+  async function start() {
+    if (running || disposed) return;
+    running = true;
+    bootPending = true;
+    const navigation = performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined;
+    // A build-triggered reload creates a new store before Nova may have freed the previous page's slot.
+    if (navigation?.type === 'reload') transientCloseAt = performance.timeOrigin;
+    for (const [target, event, listener] of pageListeners()) target.addEventListener(event, listener);
+    armHiddenTimer();
+
+    admittingBoot = true;
+    const boot = api.get<State>(STATE_PATH);
+    admittingBoot = false;
+    try {
+      const state = await boot;
+      if (running && reconnectCount === 0) {
+        latest = state;
+        latestAtMs = lastHttpAt;
+        api.revalidate();
+      }
+    } catch {
+      // The stream still has its own chance to connect after a failed boot read.
+    } finally {
+      if (bootPending) {
+        bootPending = false;
+        connect();
+      }
+    }
+  }
+
+  function beginUpload(): Promise<void> {
+    if (!running || reloadPending) return Promise.reject(new Error('Connection is inactive'));
+    if (upload) return upload.ready;
+    let resolve!: () => void;
+    let reject!: (error: Error) => void;
+    const ready = new Promise<void>((res, rej) => { resolve = res; reject = rej; });
+    const active = { ready, resolve, reject, httpIdle: false, ended: false };
+    upload = active;
+    pauseTransport('upload', true);
+    void api.whenIdle().then(() => {
+      if (upload !== active) return;
+      active.httpIdle = true;
+      settleUpload();
+    });
+    return ready;
+  }
+
+  function endUpload(outcome?: HttpOutcome) {
+    if (!upload || upload.ended) return;
+    if (outcome) noteHttp(outcome);
+    upload.ended = true;
+    settleUpload();
+  }
+
+  function teardown() {
+    if (!running) return;
+    running = false;
+    disposed = true;
+    for (const [target, event, listener] of pageListeners()) target.removeEventListener(event, listener);
+    clearTimeout(hiddenTimer);
+    upload?.reject(new DOMException('Connection stopped', 'AbortError'));
+    upload = null;
+    pauseTransport('waiting');
+    for (const detach of detachListeners.values()) detach();
+  }
+
+  return {
+    api, start, teardown, beginUpload, endUpload,
+    get latest() { return latest; },
+    get latestAtMs() { return latestAtMs; },
+    get info() { return info; },
+    get connection() { return connection; },
+    get health() { return health; },
+    get reason() { return reason; },
+    get retryAtMs() { return retryAtMs; },
+    /** Advances on the first state of every socket, so controls can clear pending indications. */
+    get streamGeneration() { return reconnectCount; },
+    subscribe(from: ConsoleCursor | null) {
+      cursor = from === null ? null : { after: from.after, boot: from.boot };
+      sendSubscription();
+    },
+    unsubscribe() {
+      cursor = undefined;
+      sendSubscription();
+    },
+  };
+}

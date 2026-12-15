@@ -88,6 +88,7 @@ export class ApiClient {
   private token: string | null = null;
   private queue: Entry[] = [];
   private busy = false;
+  private readonly idleWaiters: (() => void)[] = [];
   private readonly allows: ApiOptions['allows'];
   private readonly doFetch: typeof fetch;
 
@@ -144,6 +145,12 @@ export class ApiClient {
     for (const e of dropped) e.reject(new ApiError('not_sent', 0));
   }
 
+  /** Wait for a request already sent to finish decoding before an exclusive upload starts. */
+  whenIdle(): Promise<void> {
+    if (!this.busy) return Promise.resolve();
+    return new Promise((resolve) => this.idleWaiters.push(resolve));
+  }
+
   get<T = unknown>(path: string, reread = false): Promise<T> {
     return this.request<T>({ method: 'GET', path, kind: 'read' }, reread ? `GET ${path}` : undefined);
   }
@@ -196,6 +203,7 @@ export class ApiClient {
       }
     } finally {
       this.busy = false;
+      for (const resolve of this.idleWaiters.splice(0)) resolve();
     }
   }
 
