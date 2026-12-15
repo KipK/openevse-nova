@@ -1,0 +1,239 @@
+// D4: the HTTP response accepts an intent, and a later stream state confirms it.
+import { ApiError } from './api';
+import type { ApiCode } from './api';
+import type { createConnection, State } from './connection.svelte';
+
+const CONFIRM_MS = 5000;
+
+export type Control = 'mode' | 'main' | 'limit';
+
+export type Command =
+  | { kind: 'mode'; mode: State['mode'] }
+  | { kind: 'permanent-limit'; limitMa: number }
+  | { kind: 'temporary-limit'; limitMa: number; durationS: number }
+  | { kind: 'clear-temporary-limit' | 'pause' | 'stay-paused' | 'resume' };
+
+export interface CommandFailure {
+  code: ApiCode;
+  status: number;
+  key: `command.error.${ApiCode}`;
+  retryAfterState: boolean;
+  retrySeconds: number | null;
+  gates: readonly string[];
+  bounds: { min: number; max: number; unit: 'mA' | 's' } | null;
+  resetDraft: boolean;
+  draftMa: number | null;
+  needsPin: boolean;
+}
+
+export type ControlState =
+  | { phase: 'idle' }
+  | { phase: 'pending'; command: Command; accepted: boolean }
+  | { phase: 'confirmed'; command: Command }
+  | { phase: 'failed'; failure: CommandFailure }
+  | { phase: 'not_confirmed'; key: 'command.not_confirmed' };
+
+type Timer = ReturnType<typeof setTimeout>;
+interface Attempt {
+  command: Command;
+  accepted?: { revision: number; deadline: number };
+}
+
+const controls: readonly Control[] = ['mode', 'main', 'limit'];
+const idle: ControlState = { phase: 'idle' };
+
+function controlFor(command: Command): Control {
+  switch (command.kind) {
+    case 'mode': return 'mode';
+    case 'pause':
+    case 'stay-paused':
+    case 'resume': return 'main';
+    default: return 'limit';
+  }
+}
+
+function bodyFor(command: Command) {
+  switch (command.kind) {
+    case 'mode': return { mode: command.mode };
+    case 'permanent-limit': return { limit_ma: command.limitMa };
+    case 'temporary-limit': return { limit_ma: command.limitMa, duration_s: command.durationS };
+    default: return {};
+  }
+}
+
+function confirms(state: State, command: Command, revision: number): boolean {
+  const hasRevision = state.settings_rev >= revision;
+  const pausedBy = state.status.paused_by;
+  switch (command.kind) {
+    case 'mode':
+      return hasRevision && state.mode === command.mode
+        && (command.mode === 'normal' || state.requested.kind === 'pause');
+    case 'permanent-limit':
+      return hasRevision && state.limits.permanent_ma === command.limitMa;
+    case 'temporary-limit':
+      return hasRevision && state.limits.temporary?.limit_ma === command.limitMa;
+    case 'clear-temporary-limit':
+      return hasRevision && state.limits.temporary === null;
+    case 'pause':
+      return state.requested.kind === 'pause' && pausedBy === 'user_pause';
+    case 'stay-paused':
+      return pausedBy === 'user_pause';
+    case 'resume':
+      return state.requested.kind === 'run' || pausedBy === 'resuming';
+  }
+}
+
+function nonnegativeInteger(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+export function mapCommandError(error: ApiError, draftMa: number | null = null): CommandFailure {
+  const { code, status, details } = error;
+  const retryAfterState = status === 504 || code === 'outcome_unknown' || code === 'network_error'
+    || (code === 'bad_response' && status >= 200 && status < 300);
+  const resetDraft = status === 422;
+  const needsPin = status === 401;
+  const retrySeconds = code === 'too_soon' || code === 'locked_out' ? nonnegativeInteger(details.retry_after_s) : null;
+  const gates = code === 'gate_closed' && Array.isArray(details.gates)
+    ? details.gates.filter((gate): gate is string => typeof gate === 'string') : [];
+  const unit = code === 'duration_out_of_range' ? 's' : 'mA';
+  const min = nonnegativeInteger(unit === 's' ? details.min_s : details.min_ma);
+  const max = nonnegativeInteger(unit === 's' ? details.max_s : details.max_ma);
+  const bounds: CommandFailure['bounds'] = resetDraft && min !== null && max !== null ? { min, max, unit } : null;
+  const displayCode = retryAfterState ? 'outcome_unknown' : needsPin ? 'unauthorized' : code;
+  return {
+    code, status, key: `command.error.${displayCode}`, retryAfterState, retrySeconds, gates, bounds,
+    resetDraft, draftMa: resetDraft ? draftMa : null, needsPin,
+  };
+}
+
+export function createCommandRunner(connection: ReturnType<typeof createConnection>) {
+  let states = $state.raw<Record<Control, ControlState>>({ mode: idle, main: idle, limit: idle });
+  let active = $state(true);
+  let generation = connection.streamGeneration;
+  const attempts = new Map<Control, Attempt>();
+  const timers = new Map<Control, Timer>();
+
+  const stopping = $derived(connection.latest?.mode === 'off' && connection.latest.status.kind === 'charging');
+
+  function update(control: Control, state: ControlState) {
+    states = { ...states, [control]: state };
+  }
+
+  function cancelTimer(control: Control) {
+    clearTimeout(timers.get(control));
+    timers.delete(control);
+  }
+
+  function reset() {
+    for (const control of controls) cancelTimer(control);
+    attempts.clear();
+    states = { mode: idle, main: idle, limit: idle };
+  }
+
+  function expire(control: Control) {
+    attempts.delete(control);
+    cancelTimer(control);
+    update(control, { phase: 'not_confirmed', key: 'command.not_confirmed' });
+  }
+
+  const detach = connection.onStreamState((state) => {
+    if (state === null) {
+      active = false;
+      reset();
+      return;
+    }
+    if (generation !== connection.streamGeneration) {
+      generation = connection.streamGeneration;
+      reset();
+      return;
+    }
+    for (const control of controls) {
+      const current = states[control];
+      if (current.phase === 'failed' && current.failure.retryAfterState) {
+        update(control, { phase: 'failed', failure: { ...current.failure, retryAfterState: false } });
+      }
+      const attempt = attempts.get(control);
+      if (!attempt?.accepted) continue;
+      if (Date.now() >= attempt.accepted.deadline) {
+        expire(control);
+      } else if (confirms(state, attempt.command, attempt.accepted.revision)) {
+        attempts.delete(control);
+        cancelTimer(control);
+        update(control, { phase: 'confirmed', command: attempt.command });
+      }
+    }
+  });
+
+  function enabled(target: Control | Command): boolean {
+    const control = typeof target === 'string' ? target : controlFor(target);
+    const current = states[control];
+    if (!active || !connection.health.chargeCommands || (control === 'main' && stopping) || current.phase === 'pending') {
+      return false;
+    }
+    if (current.phase !== 'failed') return true;
+    const { retryAfterState, retrySeconds, code } = current.failure;
+    const changesAction = code === 'too_soon' && typeof target !== 'string' && target.kind !== 'resume';
+    return !retryAfterState && ((retrySeconds ?? 0) === 0 || changesAction);
+  }
+
+  function fail(control: Control, attempt: Attempt, error: ApiError) {
+    attempts.delete(control);
+    const limits = connection.latest?.limits;
+    const draftMa = attempt.command.kind === 'temporary-limit' && limits?.temporary
+      ? limits.temporary.limit_ma : limits?.permanent_ma ?? null;
+    const failure = mapCommandError(error, control === 'limit' ? draftMa : null);
+    update(control, { phase: 'failed', failure });
+    if (!failure.retrySeconds) return;
+
+    const deadline = Date.now() + failure.retrySeconds * 1000;
+    function tick() {
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      update(control, { phase: 'failed', failure: { ...failure, retrySeconds: remaining } });
+      if (remaining > 0) timers.set(control, setTimeout(tick, 1000));
+      else timers.delete(control);
+    }
+    timers.set(control, setTimeout(tick, 1000));
+  }
+
+  async function run(input: Command): Promise<void> {
+    const command = { ...input };
+    const control = controlFor(command);
+    if (!enabled(command)) return;
+
+    const attempt: Attempt = { command };
+    cancelTimer(control);
+    attempts.set(control, attempt);
+    update(control, { phase: 'pending', command, accepted: false });
+    const path = command.kind === 'stay-paused' ? 'pause' : command.kind;
+    try {
+      const answer = await connection.api.command<{ settings_rev?: unknown } | null>(
+        `/api/v1/commands/${path}`, bodyFor(command),
+      );
+      if (attempts.get(control) !== attempt) return;
+      const revision = nonnegativeInteger(answer?.settings_rev);
+      if (revision === null || revision > 0xffff_ffff) {
+        fail(control, attempt, new ApiError('bad_response', 200));
+        return;
+      }
+      attempt.accepted = { revision, deadline: Date.now() + CONFIRM_MS };
+      update(control, { phase: 'pending', command, accepted: true });
+      timers.set(control, setTimeout(() => expire(control), CONFIRM_MS));
+    } catch (error) {
+      if (attempts.get(control) !== attempt) return;
+      fail(control, attempt, error instanceof ApiError ? error : new ApiError('network_error', 0));
+    }
+  }
+
+  function teardown() {
+    active = false;
+    detach();
+    reset();
+  }
+
+  return {
+    get states() { return states; },
+    get stopping() { return stopping; },
+    enabled, run, teardown,
+  };
+}

@@ -176,7 +176,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - `scenario_rapi_link_cut_during_a_charge`, `scenario_core_stalled` (no ampere value from the limits, F45), `scenario_stale_current`, `scenario_unplugged_with_a_16_a_user_limit` (I5);
   - a property test that `link ≠ up`, a stall or `syncing` never yields a limits current figure or an enabled charge command, and always leaves the installer actions enabled when connected (I2, owner S1);
   - `scenario_installer_actions_during_a_link_loss` [L1]
-- [ ] 5.5 Command runner (`senior-dev`):
+- [x] 5.5 Command runner (`senior-dev`): **Done 2026-12-15 (GPT agents, implemented by Sol and reviewed by Astra). `createCommandRunner(connection)` in `web-ui/src/lib/commands.svelte.ts` tracks one command per control, confirms from later stream states within 5 s, clears pending work on reconnect and gates manual retries after uncertain outcomes. All 38 command tests and 179 UI tests pass, bundle unchanged (not imported yet) [L1]**
   - one request in flight per control;
   - confirmation predicates (D4 table) and the 5 s timeout;
   - pending commands cleared on reconnect;

@@ -13,7 +13,18 @@ const RETRY_MS = [0, 1_000, 2_000, 4_000, 8_000, 10_000];
 
 export interface State extends HealthState {
   seq: number;
+  settings_rev: number;
+  status: HealthState['status'] & {
+    paused_by: 'external' | 'mode_off' | 'user_pause' | 'gate' | 'min_off_time' | 'resuming' | null;
+  };
+  requested: { kind: 'run' | 'pause'; current_ma: number | null };
+  limits: HealthState['limits'] & {
+    permanent_ma: number;
+    temporary: { limit_ma: number; until_unix_s: number } | null;
+  };
 }
+
+type StreamStateListener = (state: State | null) => void;
 
 export interface Info {
   build: string;
@@ -87,6 +98,7 @@ export function createConnection(options: ConnectionOptions = {}) {
     ended: boolean;
   } | null = null;
   const detachListeners = new Map<Stream, () => void>();
+  const stateListeners = new Set<StreamStateListener>();
   // undefined means unsubscribed; null means replay from the oldest held line.
   let cursor: ConsoleCursor | null | undefined;
 
@@ -132,8 +144,14 @@ export function createConnection(options: ConnectionOptions = {}) {
   const buildCheck = createBuildCheck(() => {
     reloadPending = true;
     pauseTransport('waiting');
+    stopStateDelivery();
     (options.reload ?? (() => location.reload()))();
   });
+
+  function stopStateDelivery() {
+    for (const listener of stateListeners) listener(null);
+    stateListeners.clear();
+  }
 
   function setConnection(open: boolean, lastMessageAtMs: number | null) {
     connection = { open, lastMessageAtMs };
@@ -263,14 +281,18 @@ export function createConnection(options: ConnectionOptions = {}) {
       } catch {
         // Even a message the view cannot use proves the stream is still receiving data.
       }
-      if (message?.type === 'state' && message.state?.status && message.state.limits) {
+      const state = message?.type === 'state' && message.state?.status && message.state.limits ? message.state : null;
+      if (state) {
         if (!hasState) reconnectCount++;
-        latest = message.state;
+        latest = state;
         latestAtMs = now;
         hasState = true;
         status = 'live';
       }
       setConnection(true, hasState ? now : null);
+      if (state) {
+        for (const listener of stateListeners) listener(state);
+      }
       if (message?.type === 'info' && typeof message.info?.build === 'string') {
         info = message.info;
         buildCheck.onInfo(message.info);
@@ -408,6 +430,7 @@ export function createConnection(options: ConnectionOptions = {}) {
     upload?.reject(new DOMException('Connection stopped', 'AbortError'));
     upload = null;
     pauseTransport('waiting');
+    stopStateDelivery();
     for (const detach of detachListeners.values()) detach();
   }
 
@@ -422,6 +445,11 @@ export function createConnection(options: ConnectionOptions = {}) {
     get retryAtMs() { return retryAtMs; },
     /** Advances on the first state of every socket, so controls can clear pending indications. */
     get streamGeneration() { return reconnectCount; },
+    /** Delivers each stream state synchronously, then null on reload or teardown. */
+    onStreamState(listener: StreamStateListener) {
+      stateListeners.add(listener);
+      return () => { stateListeners.delete(listener); };
+    },
     subscribe(from: ConsoleCursor | null) {
       cursor = from === null ? null : { after: from.after, boot: from.boot };
       sendSubscription();
