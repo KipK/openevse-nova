@@ -31,10 +31,12 @@ const RECLAIMED_BYTES: usize = 65_552;
 // Test images give 256 B more for the store timing statics of `hooks` (task 9.4 on silicon), and
 // 512 B more for the crate's key cache and the collection guard of design D17 (the `config`
 // task's future, which took the `test` image's margin below the floor; release kept its heap).
+// 4 KB less since `m1-web-ui` task 3.8: the third access point HTTP task (its socket buffers and
+// future, about 3.8–4.0 KB of core-0 statics).
 #[cfg(all(feature = "esp32", not(feature = "test-hooks")))]
-const MAIN_BYTES: usize = 52 * 1024 - 256;
+const MAIN_BYTES: usize = 48 * 1024 - 256;
 #[cfg(all(feature = "esp32", feature = "test-hooks"))]
-const MAIN_BYTES: usize = 52 * 1024 - 1024;
+const MAIN_BYTES: usize = 48 * 1024 - 1024;
 #[cfg(feature = "esp32s3")]
 const MAIN_BYTES: usize = 80 * 1024;
 
