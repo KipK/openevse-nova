@@ -1,0 +1,115 @@
+// Health derivation (design D3, task 5.4): a pure function of (connection, latest state) that says which layer is at
+// fault, what the banner is, how values are shown and which controls are enabled. Layers are checked in D3's order
+// and the first match wins. "Current hidden" (I2, I5, I17): no figure from the limits while the controller link is not
+// up or Nova is stalled, because the state's limits then no longer describe what the controller does.
+
+import type { RequestKind } from './api';
+
+/** The browser <-> Nova stream as the connection store (5.2) sees it. */
+export interface Connection {
+  /** The stream is open. */
+  open: boolean;
+  /** Local receive time of the last stream message (ms, same clock as `nowMs`), null before the first state. */
+  lastMessageAtMs: number | null;
+}
+
+/** The fields of a State (`api/openapi.yaml`) that the health layers read. */
+export interface Measurement {
+  value: number;
+  age_ms: number;
+  stale: boolean;
+}
+export interface HealthState {
+  link: 'syncing' | 'up' | 'down' | 'unsupported';
+  status: { kind: 'unknown' | 'disconnected' | 'connected' | 'charging' | 'paused' | 'disabled' | 'fault' };
+  mode: 'normal' | 'off';
+  limits: { permitted_ma: number };
+  measurements: Record<string, Measurement | null>;
+}
+
+export type Layer = 'browser' | 'nova' | 'controller' | 'syncing' | 'charger';
+
+/** D2: the link is lost after 12 s without any message. */
+export const SILENCE_MS = 12_000;
+
+export interface Health {
+  layer: Layer;
+  /** The D3 banner; null in the charger layer (D5 decides there). Keys are i18n keys. */
+  banner: { level: 'fault' | 'info'; key: string } | null;
+  /** No figure from the limits anywhere: allowed maximum, cap values, slider mark (I2, I5, I17). */
+  currentHidden: boolean;
+  /** The allowed maximum to show (`limits.permitted_ma`), null when hidden or no state. */
+  allowedMaxMa: number | null;
+  /** Colour of the allowed-maximum block: accent when nominal, neutral in mode Off and in a fault, amber on a lost
+   *  controller link or a Nova stall. */
+  allowedMaxTone: 'accent' | 'neutral' | 'amber';
+  /** The whole page's values are as of the last message (browser layer): greyed with "as of hh:mm:ss". */
+  greyedAsOfMs: number | null;
+  /** Mode, pause/resume, permanent and temporary limits, clear of the temporary limit. */
+  chargeCommands: boolean;
+  /** Installer login and PIN, commissioning and limits, Wi-Fi and system, AP password, restart, reset, update. */
+  installerActions: boolean;
+}
+
+export type MeasurementView =
+  | { show: 'live'; value: number }
+  | { show: 'greyed'; value: number; ageMs: number }
+  | { show: 'none' };
+
+export function deriveHealth(conn: Connection, state: HealthState | null, nowMs: number): Health {
+  const silent = conn.lastMessageAtMs === null || nowMs - conn.lastMessageAtMs > SILENCE_MS;
+  if (!conn.open || silent || state === null) {
+    return {
+      layer: 'browser', banner: { level: 'fault', key: 'health.no_connection' },
+      currentHidden: state === null || hiddenByState(state),
+      allowedMaxMa: state === null || hiddenByState(state) ? null : state.limits.permitted_ma,
+      allowedMaxTone: state !== null && hiddenByState(state) ? 'amber' : 'neutral',
+      greyedAsOfMs: conn.lastMessageAtMs, chargeCommands: false, installerActions: false,
+    };
+  }
+  const base = { greyedAsOfMs: null, installerActions: true };
+  if (state.status.kind === 'unknown' && state.link === 'up') {
+    return { ...base, layer: 'nova', banner: { level: 'fault', key: 'health.nova_stalled' }, currentHidden: true,
+      allowedMaxMa: null, allowedMaxTone: 'amber', chargeCommands: false };
+  }
+  if (state.link === 'down' || state.link === 'unsupported') {
+    return { ...base, layer: 'controller',
+      banner: { level: 'fault', key: state.link === 'down' ? 'health.controller_down' : 'health.controller_unsupported' },
+      currentHidden: true, allowedMaxMa: null, allowedMaxTone: 'amber', chargeCommands: false };
+  }
+  if (state.link === 'syncing') {
+    return { ...base, layer: 'syncing', banner: { level: 'info', key: 'health.syncing' }, currentHidden: true,
+      allowedMaxMa: null, allowedMaxTone: 'neutral', chargeCommands: false };
+  }
+  const neutral = state.mode === 'off' || state.status.kind === 'fault';
+  return { ...base, layer: 'charger', banner: null, currentHidden: false, allowedMaxMa: state.limits.permitted_ma,
+    allowedMaxTone: neutral ? 'neutral' : 'accent', chargeCommands: true };
+}
+
+function hiddenByState(state: HealthState): boolean {
+  return state.link !== 'up' || state.status.kind === 'unknown';
+}
+
+/** How one measurement is shown in the given health (D3 "Values" column). */
+export function measurementView(health: Health, m: Measurement | null): MeasurementView {
+  if (m === null) return { show: 'none' };
+  switch (health.layer) {
+    case 'nova':
+    case 'syncing':
+      return { show: 'none' };
+    case 'browser':
+      // Greyed as of the last message: the page shows the receive time (`greyedAsOfMs`), not per-value ages.
+      return { show: 'greyed', value: m.value, ageMs: m.age_ms };
+    case 'controller':
+      return { show: 'greyed', value: m.value, ageMs: m.age_ms };
+    case 'charger':
+      return m.stale ? { show: 'greyed', value: m.value, ageMs: m.age_ms } : { show: 'live', value: m.value };
+  }
+}
+
+/** The API client's hook (5.1): no request without the stream; installer actions survive a link loss or a stall. */
+export function allowsRequest(health: Health, kind: RequestKind): boolean {
+  if (health.layer === 'browser') return false;
+  if (kind === 'command') return health.chargeCommands;
+  return true;
+}
