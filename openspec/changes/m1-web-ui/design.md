@@ -370,6 +370,80 @@ Probe 0.2 contradicted the first version of this decision (F18, F19): esp-radio 
 - **Measured, size work of the review fixes (2026-12-14, `build.sh`, no per-item split, S1-S5 together: insertion-kept list of 12 instead of sort and max_by, hand-written scan reply JSON, one selection into a 12-entry mailbox, one `refusing_meanwhile`, one log line per scan):** `release esp32` 987,968 B -> **982,896 B (-5,072 B**, headroom 91,664 B), `test esp32` 1,021,728 -> 1,016,464 B, `emu esp32` 1,015,360 -> 1,010,000 B, `test esp32s3` 1,041,248 -> **1,035,856 B (-5,392 B)**.
 - **Measured, task 10.5 / 3.8 (2026-12-15, `build.sh`, commit 93b3ac9):** `release esp32` 996,096 B (headroom 78,464 B under its gate), `test esp32` 1,029,744 B, `test esp32s3` 1,049,280 B.
 
+#### Early checkpoint 6.6 after 6.1–6.2 (2026-12-16)
+
+**Decision requested.** Keep the 61,440 B gate and the approved Power design while building 6.3–6.4. Recalculate from the complete Charge screen before group 7. The full v1 estimate including the console is **65,257–84,419 B zlib-9**. At the compression gains seen in F29, that would be **about 62,386–81,633 B embedded**, over by **946–20,193 B**. The first two D13 fallbacks together would increase today's embedded bytes. Escalate to the owner under step 3. Prefer a conditional deferral of the developer console UI if the lean estimate holds, keeping installer, setup, status and update flows. A larger overrun needs a wider scope decision or a measured increase to the budget. No deferral, gate change or language-pack contract is approved here. **6.6 remains open.** This forecast supersedes the earlier D13 assumption that plain components alone will fit and the old 54 KB release headroom estimate.
+
+**Baseline [L1 host].** On `d4ad117`, `npm ci && npm run check && npm test && npm run build` passed (210 tests, 13 contrast pairs in both themes). The build reproduced both committed assets byte for byte. `app.js` is 92,010 B raw, 32,230 B zlib-9 and 30,978 B Zopfli. `index.html` is 495, 304 and 301 B respectively. Total **32,534 B zlib-9** (28,906 B left) and **31,279 B embedded** (30,161 B left). A temporary host program included `firmware/esp32/ui_pack.rs` with the locked Zopfli 0.8.4 options and ran `gzip` and `check_budget` on the two assets. No firmware or L2 build was needed.
+
+**Where the bytes went [L1 host].** A throwaway Vite 8.4.3 production build with hidden source maps reproduced `app.js` exactly. Split the minified text at module boundaries using the mappings and the emitted declarations for unmapped templates, scoped CSS, tokens and JSON. For each span, subtract gzip(prefix before) from gzip(prefix through span), starting at zero, using `web-ui/scripts/size.mjs` settings (Node 24.22.3). Sum both Svelte spans around tokens. The middle column adds up to the actual bundle. It depends on order and shared compression. The right column compresses each module's emitted text alone, without adding chunk imports. Use it for comparison only. To reproduce the middle column from the committed JS, cut at these UTF-16 indices in table order, with the runtime split around tokens. The offsets are `0, 44376, 45542, 45616, 46397, 50814, 55550, 55867, 56312, 57996, 79496, 82360, 82517, 87370, 91294, 91454, 91699, 91838`.
+
+| Emitted part | zlib-9 contribution (B) | zlib-9 alone (B) |
+|---|---:|---:|
+| Svelte runtime and generated support | 17,105 | 17,104 |
+| tokens.css | 643 | 633 |
+| charge.ts | 328 | 405 |
+| en.json | 1,469 | 1,471 |
+| fr.json | 1,200 | 1,707 |
+| prefs.ts | 116 | 203 |
+| i18n.svelte.ts | 206 | 301 |
+| health.ts | 474 | 611 |
+| Charge.svelte, including markup and CSS | 5,982 | 6,274 |
+| api.ts | 1,118 | 1,244 |
+| build-check.ts | 75 | 139 |
+| connection.svelte.ts | 1,953 | 2,242 |
+| commands.svelte.ts | 1,321 | 1,675 |
+| App.svelte | 54 | 135 |
+| theme.ts | 117 | 190 |
+| main.ts | 69 | 132 |
+| **app.js** | **32,230** | **34,466** |
+| index.html | 304 | 304 |
+| **Total** | **32,534** | **34,770** |
+
+The earlier shell (`93b3ac9`, same assets as before 6.1) was 14,171 B zlib-9 and 13,722 B embedded. The **+18,363 B** zlib-9 delta comprises Charge and its helper +6,310 B, the five newly imported group 5 modules +4,941 B, additional Svelte code +4,633 B, dictionaries +2,527 B and the rest −48 B. The next screens share this runtime, API, stream and command machinery.
+
+**Remaining work [estimate].** F24's JS increment was (20,645 − 15,027) / 3 = 1,873 B per small component, rounded to 1,900 B. Fractions below represent the incremental logic, markup, CSS and bindings relative to that probe. The low case shares dialogs, fields, forms and feedback across screens. The high case allows more validation, state transitions and responsive variants. Count only new dictionary entries per language, including plural forms, after sharing labels. The 94 existing keys in each language are already paid for. In temporary Vite builds replacing both dictionaries with empty objects saved 2,555 B (27 B per pair). Removing just the 24 command and health keys in both languages saved 917 B (38 B per pair). Allow **27–40 B per new EN/FR pair** for the mix of labels and longer guidance. Each row is 1,900 × component count + 27 × keys at the low end or 40 × keys at the high end. These are planning scenarios, not bounds on compiled code.
+
+| Task and incremental content | Small components, low–high | New keys per locale | Added zlib-9 B |
+|---|---:|---:|---:|
+| 6.3 Limit draft, track, duration choices, clock and clamp feedback | 1–1.5 | 10–15 | 2,170–3,450 |
+| 6.4 Shared dialog, caps, sources and ages, keyboard handling | 0.75–1.25 | 8–14 | 1,641–2,935 |
+| 7.1 Navigation, shared planned view, language and theme choices | 1.25–1.75 | 14–20 | 2,753–4,125 |
+| 7.2 Status lists for device, controller, clock, network and readings | 0.75–1 | 16–25 | 1,857–2,900 |
+| 7.3 Login, PIN change, lockout, logout and uncertain outcomes | 1.5–2 | 14–20 | 3,228–4,600 |
+| 7.4 Limits, system, host validation, AP password, reset, restart and revision-aware drafts | 2.5–3.5 | 30–42 | 5,560–8,330 |
+| 7.5 Scan, manual SSID, credentials and save, sharing the system resource | 1.25–2 | 12–19 | 2,699–4,560 |
+| 7.6 Descriptor, foreign-image dialog, PIN, upload progress, retry and rollback | 1.75–2.5 | 16–24 | 3,757–5,710 |
+| 7.7 Developer shell, erase counters and console slot | 0.25–0.5 | 4–7 | 583–1,230 |
+| 7.8 Eleven warning descriptions, badges, detail and AP action | 0.5–0.75 | 12–18 | 1,274–2,145 |
+| 8.1 Setup steps and resume, reusing installer and Wi-Fi forms | 1.5–2.25 | 13–22 | 3,201–5,155 |
+| 8.2 Refused claim and commissioning variants, shared confirmation | 0.5–0.75 | 5–8 | 1,085–1,745 |
+| **Remaining m1-web-ui** | **13.5–19.75** | **154–234** | **29,808–46,885** |
+| Separate m1-debug-console 6.1 view, filter, commands and feedback using D16 | 1.25–2 | 20–30 | 2,915–5,000 |
+| **Remaining v1 including console** | **14.75–21.75** | **174–264** | **32,723–51,885** |
+
+- Charge after 6.3–6.4 projects to **36,345–38,919 B** zlib-9. The biggest individual additions are installer resources and update. The two setup tasks together add 4,286–6,900 B. Group 9 and test-only tasks add no planned UI bytes.
+- **This change alone** adds 25,650–37,525 B of code and 4,158–9,360 B of locales. Total **62,342–79,419 B** zlib-9, 902–17,979 B over the reference line. With 4.4% compression gain at the low end and 3.3% at the high end (F29 sensitivity only), Zopfli would give **59,599–76,798 B**, from 1,841 B spare to 15,358 B over.
+- **Full v1** adds 28,025–41,325 B of code and 4,698–10,560 B of locales (268–358 total keys per language). The console row revisits the historical 2–4 KB estimate in `m1-debug-console` D9. It counts its strings once and assumes reuse of D16 transport, installer controls and command feedback. The 7.7 shell is counted separately. Total zlib-9 exceeds 61,440 B by **3,817–22,979 B**. Only the final packed files decide the gate.
+
+**Savings in increasing implementation cost [L1 experiments and estimates].** Figures use zlib-9 unless marked otherwise. Temporary Vite variants were compared against the baseline, including a combined run of the first two fallbacks. Do not add independent deltas. No product edits were kept.
+
+| Choice | Size effect and recommendation |
+|---|---|
+| Remove duplicate computation | Sharing the hidden-state predicate added **1 B** zlib-9. Sharing filtered gates and rendered feedback added **8 B**. Keep the existing code. |
+| CSS | Charge's emitted CSS alone gzips to **2,300 B**. Compacting whitespace before compilation saved **34 B**. Removing all Charge styling and scoping saved 2,511 B but loses the design. Keep the tokens and scoped styling. |
+| Intl and helpers | Native Intl adds no locale database to the bundle. Inline locale formatting instead of the three cached formatters saved **47 B** in a sizing variant, with repeated work and different time defaults. Stubbing command feedback or duration formatting saved only **117 B** or **64 B** respectively and breaks requirements. Keep both. |
+| Share upcoming components | Each half component avoided is **about 950 B**. Reusing the dialog, installer fields and Wi-Fi form instead of rebuilding three half components avoids about **2,850 B**. Already assumed in the lean case. |
+| D13 step 1, fetch the active locale | Removing both inline dictionaries leaves 29,979 B zlib-9 including HTML. Compact JSON files cost 1,459 B EN and 1,697 B FR. Cold page transfer falls by **1,096 B EN** or **858 B FR** before loader code. Keeping both on the device totals **33,135 B zlib-9** or **31,973 B Zopfli**, **601 B / 694 B larger** than today. No flash saving. D1, the two-asset web-ui requirement, CI and the boot request gate would need changes. D11's English fallback still needs a source. |
+| D13 step 2, remove decorative graphics | Flow alone saves **207 B zlib-9 / 171 B Zopfli**. Removing the flow and replacing the bolt SVG with the existing text symbol saves **482 / 456 B**. After step 1 the combined result is **32,641 / 31,502 B**, still **107 / 223 B larger** than baseline before a loader. Keep the approved graphics. |
+| D13 step 3, owner decision | Deferring only the console view saves **2,915–5,000 B** zlib-9, enough in the lean Zopfli scenario only. Deferring the update UI as well would save another **3,757–5,710 B** and still miss the high case. Raising the gate saves **0 B**. Covering the full upper estimate would require roughly **20,200 B** extra embedded allowance and a separate release-image check. |
+
+**Additional owner option, evaluation only.** Keep English in the image. Accept optional packs for any other language through Settings or Update and store them in the FS partition. Removing only French in the current build saves **1,222 B zlib-9 / 1,138 B Zopfli** before adding any support. At 13–20 B per additional French value (1,222 / 94 today and 451 / 24 for the longer command and health subset), the full v1 gross saving is **3,484–6,502 B zlib-9**. Future languages then add no bundled dictionary. A rough allowance of 0.75–1.5 small components plus 8–15 English keys at 14–20 B each for discovery, selection, validation and upload costs **1,537–3,150 B**. Net saving ranges from **334 to 4,965 B** across cost combinations, before any firmware code. Even the best net saving leaves the upper case well over budget. Choose FS packs for language extensibility only if that benefit justifies the work.
+
+The 4 MB and 16 MB layouts provide 128 KiB and 3,456 KiB of FS respectively (`partitions/README.md`). Today's compact French file is 1,697 B gzip. Capacity alone does not provide a pack service. The English UI can remain in the image. Making French optional changes D11 and requires reconciling D1 and firmware-integration D14 with separately provisioned languages. Without a preinstalled pack, a French browser sees English on first run. Installed packs must work offline. It requires a versioned, bounded text-only pack format, locale and plural handling, fallback to English during first run and after missing, invalid or incompatible packs, installer-authorized upload, atomic replacement and rollback across OTA. Budget FS space separately, including staging. The current static asset path in `firmware/esp32/src/assets.rs` has no such storage or streaming implementation. Its added firmware flash, RAM and write costs remain unmeasured.
+
+**Release constraint [estimate].** At `93b3ac9`, 996,096 B already included the 13,722 B packed shell. Replacing it with 62,386–81,633 B and allowing the separate 8,000–16,000 B console firmware estimate gives about **1,052,760–1,080,007 B** before alignment or other changes. The high case exceeds the **1,074,560 B** release gate by about **5,447 B**. Raising only the UI ceiling cannot guarantee a release build. Recheck actual UI bytes after Charge and each large screen, then use 9.2 for the real image measurements.
+
 ### D14. Test levels
 - **L1, host:** Vitest with `@testing-library/svelte` (jsdom) against a **fake API**:
   - its fixtures are the OpenAPI examples, extracted by a script, plus derived variants;
