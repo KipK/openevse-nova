@@ -1,0 +1,347 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import App from '../src/App.svelte';
+import { formatDuration } from '../src/lib/charge';
+import { setLang } from '../src/lib/i18n.svelte';
+import { apiError, fixtures, installFakeApi, json, stateFixture, type FakeApi } from './fake';
+
+const STATE = '/api/v1/state';
+const path = (kind: string) => `/api/v1/commands/${kind}`;
+const accepted = () => json(200, { settings_rev: 9 });
+const advance = vi.advanceTimersByTimeAsync;
+let fake: FakeApi;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_800_000_000_000);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  setLang('en');
+  fake = installFakeApi();
+});
+
+afterEach(async () => {
+  cleanup();
+  await advance(0);
+  fake.uninstall();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+async function start(name: string, boot = name) {
+  fake.http.on('GET', STATE, json(200, stateFixture(boot)));
+  render(App);
+  await advance(0);
+  fake.ws.last.accept();
+  await send(name);
+}
+
+async function send(name: string, change?: (snapshot: ReturnType<typeof stateFixture>) => void) {
+  const snapshot = stateFixture(name);
+  change?.(snapshot);
+  fake.ws.last.sendState(snapshot);
+  await tick();
+  return snapshot;
+}
+
+function fact(label: string) {
+  return screen.getByText(label).closest('.tile')!;
+}
+
+function allowed() { return screen.getByText('Allowed maximum').closest('.allowed')!; }
+function main() { return document.querySelector<HTMLButtonElement>('.main-action'); }
+function button(name: string) { return screen.getByRole<HTMLButtonElement>('button', { name }); }
+
+describe('6.1 Charge layout', () => {
+  it('scenario_cable_limit_below_the_user_limit', async () => {
+    await start('cableLimited');
+    expect(document.querySelector('.banner')?.textContent).toContain('The cable limits charging to 13 A.');
+    expect(allowed().textContent).toContain('13 A');
+    expect(allowed().classList.contains('accent')).toBe(true);
+    expect(allowed().querySelector('.gauge > div')?.getAttribute('style')).toContain('81.25%');
+    expect(screen.getByText('Chosen limit').parentElement?.textContent).toContain('16 A');
+    expect(screen.queryByRole('button', { name: 'Details' })).toBeNull();
+  });
+
+  it('scenario_fault_after_a_session', async () => {
+    await start('charging');
+    for (const name of ['charging', 'paused_user_pause', 'modeOff', 'fault']) {
+      await send(name, snapshot => {
+        snapshot.measurements.session_energy_wh = { value: 12400, stale: false, age_ms: 10 };
+        snapshot.measurements.charge_time_s = { value: 6120, stale: false, age_ms: 10 };
+      });
+      expect(fact('Session energy').textContent).toContain('12.4 kWh');
+      expect(fact('Charging time').querySelector('dd')?.textContent).toBe('1:42:00');
+      expect(fact('Charging time').querySelector('.age')).toBeNull();
+    }
+  });
+
+  it('scenario_long_session', async () => {
+    await start('charging');
+    await send('charging', snapshot => { snapshot.measurements.charge_time_s.value = 6120; });
+    expect(fact('Charging time').textContent).toContain('1:42:00');
+    await advance(2000);
+    expect(fact('Charging time').textContent).toContain('1:42:02');
+    await send('charging', snapshot => { snapshot.measurements.charge_time_s.value = 67; });
+    expect(fact('Charging time').textContent).toContain('1:07');
+    expect([0, 3599, 3600].map(formatDuration)).toEqual(['0:00', '59:59', '1:00:00']);
+  });
+
+  it('scenario_fault_in_mode_normal', async () => {
+    await start('fault');
+    expect(button('Normal').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('heading', { name: 'Charger fault' })).toBeTruthy();
+    expect(screen.getByText(/Controller fault code/).textContent).toContain('5');
+    expect(allowed().classList.contains('neutral')).toBe(true);
+    expect(document.querySelector('.banner')?.classList.contains('fault')).toBe(true);
+  });
+
+  it('scenario_unplugged_with_a_16_a_user_limit', async () => {
+    await start('status_disconnected');
+    await send('status_disconnected', snapshot => {
+      Object.assign(snapshot.limits, { user_limit_ma: 16000, permitted_ma: 16000, installer_max_ma: 32000, binding: 'user' });
+    });
+    expect(allowed().textContent).toContain('16 A');
+    expect(document.body.textContent).not.toContain('32 A');
+    expect(document.querySelector('.banner')?.classList.contains('success')).toBe(true);
+  });
+
+  it('keeps the binding reason first and counts the remaining notices', async () => {
+    await start('cableLimited');
+    await send('cableLimited', snapshot => { snapshot.warnings = ['clock_jump', 'last_update_failed']; });
+    const banner = document.querySelector('.banner')!;
+    expect(banner.textContent).toContain('The cable limits charging to 13 A.');
+    expect(banner.textContent).toContain('+2');
+    expect(banner.classList.contains('warning')).toBe(true);
+  });
+});
+
+describe('6.2 D5 main action rows', () => {
+  it('mode Off while charging shows noninteractive Stopping…', async () => {
+    await start('charging');
+    await send('charging', snapshot => { snapshot.mode = 'off'; });
+    expect(screen.getByText('Stopping…').closest('button, a, [role=button]')).toBeNull();
+    expect(main()).toBeNull();
+    expect(button('Off').getAttribute('aria-pressed')).toBe('true');
+    expect(allowed().classList.contains('neutral')).toBe(true);
+  });
+
+  it('the Off segment waits for stream selection and clears after stopping is confirmed', async () => {
+    await start('charging');
+    fake.http.on('POST', path('mode'), accepted());
+    await fireEvent.click(button('Off'));
+    await advance(0);
+    const requests = fake.http.sent('POST', path('mode'));
+    expect(requests).toHaveLength(1);
+    expect(JSON.parse(requests[0]!.body!)).toEqual({ mode: 'off' });
+    expect(button('Normal').getAttribute('aria-pressed')).toBe('true');
+    expect(button('Off').getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByText('In progress…')).toBeTruthy();
+
+    await send('charging', snapshot => {
+      snapshot.mode = 'off';
+      snapshot.settings_rev = 9;
+    });
+    expect(button('Off').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('Stopping…').closest('button')).toBeNull();
+    expect(screen.getByText('In progress…')).toBeTruthy();
+
+    await send('modeOff', snapshot => { snapshot.settings_rev = 9; });
+    expect(screen.queryByText('Stopping…')).toBeNull();
+    expect(screen.queryByText('In progress…')).toBeNull();
+    expect(button('Switch back to Normal').disabled).toBe(false);
+  });
+
+  it('mode Off sends Normal through the mode control', async () => {
+    await start('modeOff');
+    fake.http.on('POST', path('mode'), accepted());
+    await fireEvent.click(button('Switch back to Normal'));
+    await advance(0);
+    const requests = fake.http.sent('POST', path('mode'));
+    expect(requests).toHaveLength(1);
+    expect(JSON.parse(requests[0]!.body!)).toEqual({ mode: 'normal' });
+    expect(button('Normal').disabled).toBe(true);
+    expect(screen.getByText('In progress…')).toBeTruthy();
+    await send('charging', snapshot => { snapshot.settings_rev = 9; });
+    expect(button('Normal').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByText('In progress…')).toBeNull();
+  });
+
+  it('requested run with a vehicle sends Pause and awaits confirmation', async () => {
+    await start('charging');
+    fake.http.on('POST', path('pause'), accepted());
+    await fireEvent.click(button('Pause'));
+    expect(button('Pause').disabled).toBe(true);
+    expect(screen.getByText('In progress…')).toBeTruthy();
+    await advance(0);
+    await send('paused_user_pause');
+    expect(button('Resume').disabled).toBe(false);
+    expect(screen.queryByText('In progress…')).toBeNull();
+    expect(fake.http.sent('POST', path('pause'))).toHaveLength(1);
+  });
+
+  it.each(['paused_user_pause', 'paused_external'])('%s sends Resume', async name => {
+    await start(name);
+    fake.http.on('POST', path('resume'), accepted());
+    await fireEvent.click(button('Resume'));
+    await advance(0);
+    expect(fake.http.sent('POST', path('resume'))).toHaveLength(1);
+  });
+
+  it('scenario_automatic_resume_pending', async () => {
+    await start('paused_min_off_time');
+    expect(screen.getByText('Resumes in 0:42')).toBeTruthy();
+    expect(fact('Charging time').querySelector('dd')?.textContent).toMatch(/\d+:\d\d/);
+    fake.http.on('POST', path('pause'), accepted());
+    await fireEvent.click(button('Stay paused'));
+    await advance(0);
+    expect(fake.http.sent('POST', path('pause'))).toHaveLength(1);
+    expect(button('Stay paused').disabled).toBe(true);
+    await send('paused_user_pause');
+    expect(button('Resume').disabled).toBe(false);
+  });
+
+  it('gate dwell counts down and Stay paused sends Pause', async () => {
+    await start('paused_gate_dwell');
+    await advance(2000);
+    expect(screen.getByText('Resumes in 0:28')).toBeTruthy();
+    fake.http.on('POST', path('pause'), accepted());
+    await fireEvent.click(button('Stay paused'));
+    await advance(0);
+    expect(fake.http.sent('POST', path('pause'))).toHaveLength(1);
+  });
+
+  it.each([
+    ['paused_gate', 'Below the minimum charging current'],
+    ['status_disabled', 'Charger disabled'],
+    ['fault', 'Charger fault'],
+    ['status_disconnected', 'No vehicle connected'],
+  ])('%s hides the main action and shows its reason', async (name, reason) => {
+    await start(name);
+    expect(main()).toBeNull();
+    expect(document.querySelector('.status-card')?.textContent).toContain(reason);
+  });
+
+  it('no state renders a clickable placeholder', async () => {
+    await start('charging');
+    const actions = ['Normal', 'Off', 'Pause', 'Resume', 'Stay paused', 'Switch back to Normal'];
+    for (const name of Object.keys(fixtures.states)) {
+      await send(name);
+      expect(screen.queryByRole('button', { name: /^(—|Details|Stopping…)$/ })).toBeNull();
+      expect(screen.queryByRole('link')).toBeNull();
+      for (const enabled of screen.getAllByRole<HTMLButtonElement>('button').filter(button => !button.disabled)) {
+        expect(actions).toContain(enabled.textContent?.trim());
+      }
+    }
+  });
+
+  it('reports the resume retry countdown through the runner', async () => {
+    await start('paused_user_pause');
+    fake.http.on('POST', path('resume'), apiError(409, 'too_soon', { retry_after_s: 42 }));
+    await fireEvent.click(button('Resume'));
+    await advance(0);
+    expect(button('Resume').disabled).toBe(true);
+    expect(screen.getByText('Try again in 0:42.')).toBeTruthy();
+    await advance(1000);
+    expect(screen.getByText('Try again in 0:41.')).toBeTruthy();
+    expect(fake.http.sent('POST', path('resume'))).toHaveLength(1);
+  });
+});
+
+describe('D3 Charge health layers', () => {
+  it.each([
+    ['link_down', 'Charging controller not responding', 'amber'],
+    ['link_unsupported', 'Charging controller not supported', 'amber'],
+    ['stalled', 'Nova is not updating charger data', 'amber'],
+    ['link_syncing', 'Connecting to the controller…', 'neutral'],
+  ])('%s hides every current figure and disables commands', async (name, title, tone) => {
+    await start(name);
+    expect(screen.getByRole('heading', { name: title })).toBeTruthy();
+    expect(allowed().classList.contains(tone)).toBe(true);
+    expect(allowed().querySelector('.gauge')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/\d\s*(?:A|kW)(?!h)\b/);
+    expect(button('Off').disabled).toBe(true);
+    expect(document.querySelector('.browser-strip')).toBeNull();
+    if (name === 'link_down') {
+      expect(screen.getByText('Nova can neither measure nor control charging.')).toBeTruthy();
+      expect(fact('Charging time').classList.contains('old')).toBe(true);
+      expect(fact('Session energy').textContent).toContain('0:20 old');
+    } else {
+      expect(fact('Charging time').querySelector('dd')?.textContent).toBe('—');
+    }
+  });
+
+  it('scenario_stale_current never estimates power and marks stale values', async () => {
+    await start('charging');
+    await send('charging', snapshot => {
+      Object.assign(snapshot.measurements.current_ma, { stale: true, age_ms: 20000 });
+      snapshot.measurements.charge_time_s.stale = true;
+    });
+    expect(fact('Measured current').classList.contains('old')).toBe(true);
+    expect(fact('Measured current').textContent).toContain('0:20 old');
+    expect(fact('Estimated power').querySelector('dd')?.textContent).toBe('—');
+    const duration = fact('Charging time').textContent;
+    await advance(1500);
+    expect(fact('Charging time').textContent).toBe(duration);
+    await send('charging', snapshot => { snapshot.measurements.voltage_mv.stale = true; });
+    expect(fact('Measured current').classList.contains('old')).toBe(false);
+    expect(fact('Estimated power').querySelector('dd')?.textContent).toBe('—');
+  });
+
+  it('holds a greyscale boot snapshot until the first stream state', async () => {
+    fake.http.on('GET', STATE, json(200, stateFixture('charging')));
+    render(App);
+    await advance(0);
+    expect(main()?.disabled).toBe(true);
+    expect(fact('Charging time').classList.contains('old')).toBe(true);
+    expect(screen.getByText(/As of/)).toBeTruthy();
+    fake.ws.last.accept();
+    await send('charging');
+    expect(main()?.disabled).toBe(false);
+    expect(fact('Charging time').classList.contains('old')).toBe(false);
+    expect(fact('Estimated power').querySelector('dd')?.textContent).toMatch(/≈\s*.*\s*kW/);
+  });
+
+  it('shows browser loss, retry time and last data, then resyncs', async () => {
+    await start('charging');
+    await advance(5001);
+    fake.ws.last.serverClose();
+    await advance(0);
+    expect(document.querySelector('.browser-strip')?.textContent).toContain('No connection to the charger.');
+    expect(document.querySelector('.browser-strip')?.textContent).toContain('As of');
+    expect(screen.getByRole('heading', { name: 'Charging now' })).toBeTruthy();
+    expect(main()?.disabled).toBe(true);
+    expect(allowed().classList.contains('old')).toBe(true);
+    expect(allowed().querySelector('.gauge')).toBeNull();
+    // The first immediate attempt fails after the recent HTTP window, so it remains a browser loss.
+    fake.ws.last.refuse();
+    await tick();
+    expect(document.querySelector('.browser-strip')?.textContent).toContain('Next attempt in');
+    const duration = fact('Charging time').textContent;
+    await advance(2000);
+    expect(fact('Charging time').textContent).toBe(duration);
+    fake.ws.last.accept();
+    await send('paused_user_pause');
+    expect(document.querySelector('.browser-strip')).toBeNull();
+    expect(button('Resume').disabled).toBe(false);
+  });
+
+  it('disables the main command on a controller-link failure with an actionable snapshot', async () => {
+    await start('charging');
+    await send('charging', snapshot => { snapshot.link = 'down'; });
+    expect(button('Pause').disabled).toBe(true);
+    expect(screen.queryByText(/\d\s*A$/)).toBeNull();
+    await fireEvent.click(button('Pause'));
+    expect(fake.http.sent('POST', path('pause'))).toHaveLength(0);
+  });
+
+  it('identifies a refused stream even though Nova answered the boot request', async () => {
+    fake.http.on('GET', STATE, json(200, stateFixture('charging')));
+    render(App);
+    await advance(0);
+    fake.ws.last.refuse();
+    await tick();
+    expect(document.querySelector('.browser-strip')?.textContent).toContain('The charger refused the live connection.');
+    expect(main()?.disabled).toBe(true);
+  });
+});

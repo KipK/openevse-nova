@@ -1,15 +1,19 @@
 <script lang="ts">
-  import { t } from './lib/i18n.svelte';
+  import { onMount } from 'svelte';
+  import Charge from './Charge.svelte';
+  import { createConnection } from './lib/connection.svelte';
+  import { createCommandRunner } from './lib/commands.svelte';
+
+  const connection = createConnection();
+  const runner = createCommandRunner(connection);
+
+  onMount(() => {
+    connection.start();
+    return () => {
+      runner.teardown();
+      connection.teardown();
+    };
+  });
 </script>
 
-<main>
-  <h1>{t('app.name')}</h1>
-</main>
-
-<style>
-  main {
-    padding: var(--gap);
-    background: var(--paper);
-    color: var(--ink);
-  }
-</style>
+<Charge {connection} {runner} />

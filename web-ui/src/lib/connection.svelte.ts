@@ -14,12 +14,19 @@ const RETRY_MS = [0, 1_000, 2_000, 4_000, 8_000, 10_000];
 export interface State extends HealthState {
   seq: number;
   settings_rev: number;
+  vehicle_connected: boolean | null;
+  resume_in_ms: number | null;
+  closed_gates: string[];
+  warnings: string[];
   status: HealthState['status'] & {
+    fault_state: number | null;
     paused_by: 'external' | 'mode_off' | 'user_pause' | 'gate' | 'min_off_time' | 'resuming' | null;
   };
   requested: { kind: 'run' | 'pause'; current_ma: number | null };
   limits: HealthState['limits'] & {
     permanent_ma: number;
+    user_limit_ma: number;
+    binding: 'comms_loss' | 'cable' | 'controller_max' | 'installer' | 'user';
     temporary: { limit_ma: number; until_unix_s: number } | null;
   };
 }
