@@ -444,6 +444,17 @@ The 4 MB and 16 MB layouts provide 128 KiB and 3,456 KiB of FS respectively (`pa
 
 **Release constraint [estimate].** At `93b3ac9`, 996,096 B already included the 13,722 B packed shell. Replacing it with 62,386–81,633 B and allowing the separate 8,000–16,000 B console firmware estimate gives about **1,052,760–1,080,007 B** before alignment or other changes. The high case exceeds the **1,074,560 B** release gate by about **5,447 B**. Raising only the UI ceiling cannot guarantee a release build. Recheck actual UI bytes after Charge and each large screen, then use 9.2 for the real image measurements.
 
+**Whole UI and translations in the FS partition (owner suggestion, 2026-12-16, evaluation only).** Revisit the fallback in `m1-firmware-integration` D14 before cutting screens. Move the compressed HTML and JS, including English and French, into one versioned asset set. This preserves first-run languages and the two-request asset layout. The application image would shed **31,279 B today** or **62,386–81,633 B projected** in gross payload. The preceding release estimate becomes 990,374–998,374 B **before** the FS reader, update support, recovery page and linker effects. The UI still occupies flash. This requires an owner decision on the in-image requirement and UI gate, plus a separate asset capacity check in CI.
+
+| Layout (`partitions/*.csv`) | Raw FS bytes | Spare after one high estimate | Spare after two low estimates | Spare after two high estimates |
+|---|---:|---:|---:|---:|
+| 4 MB | 131,072 | 49,439 | 6,300 | −32,194 |
+| 16 MB | 3,538,944 | 3,457,311 | 3,414,172 | 3,375,678 |
+
+These are raw capacity calculations before metadata, alignment, staging and other languages. The partition label `spiffs` leaves the storage format open. Compare a compact read-only asset table with a filesystem in a separate probe. On 4 MB a single set looks plausible, but two complete generations cannot be assumed. The test-only flash churn hook also erases the last 4,096 B of this partition (`firmware/esp32/src/hooks.rs`). Reserve or relocate that sector before testing.
+
+**Decision criterion.** Demonstrate one offline update and a recoverable firmware/UI pair on 4 MB before adopting the move. The existing OTA endpoint accepts a raw application image and switches app slots. It cannot replace or roll back shared FS bytes. Prototype build-bound assets with integrity checks, a small self-contained recovery/upload page in the application, and a way to restore a compatible UI after interruption or rollback. Cover first installation with an empty FS, an update from an embedded-UI release, missing or corrupt assets, power loss during replacement and rollback to the old firmware. Measure net release bytes, RAM and flash contention. Keep 6.6 open until the owner selects the approach and the relevant budgets are verified.
+
 ### D14. Test levels
 - **L1, host:** Vitest with `@testing-library/svelte` (jsdom) against a **fake API**:
   - its fixtures are the OpenAPI examples, extracted by a script, plus derived variants;
