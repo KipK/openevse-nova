@@ -153,8 +153,12 @@ export class ApiClient {
     return this.request<T>({ method: 'POST', path, kind: 'command', body });
   }
 
-  /** An installer resource: bearer token, kept alive across a controller link loss. */
+  /**
+   * An installer resource: bearer token, kept alive across a controller link loss. A POST or PUT always carries a JSON
+   * body (`{}` by default): Nova answers 415 to one without the media type (L3, `POST /installer/wifi-scan`).
+   */
   installer<T = unknown>(method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown, reread = false): Promise<T> {
+    if (method !== 'GET') body ??= {};
     return this.request<T>({ method, path, kind: 'installer', body, bearer: true }, reread ? `${method} ${path}` : undefined);
   }
 
