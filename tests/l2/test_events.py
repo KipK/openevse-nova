@@ -400,9 +400,9 @@ def test_scenario_websocket_clients_over_the_access_point_and_a_pause(image, chi
     """spec `http-server` "Commands always find a connection", over the access point (task 5.8 safety review): it
     has 3 connections, so a unit with no stored network (access point only, esp-emu's station joined it with the
     default password) admits 1 WebSocket client through it; a second upgrade gets 503 `too_many_clients` before any
-    101, a pause over the access point is answered while the first session is open, and so are 10 short requests 0.3 s apart in a
-    row, each on its own connection and without a retry (`m1-web-ui` task 3.8: with 2 connections a socket that had
-    just closed was not listening again in time, and L3 saw most of them refused). Also records the free heap
+    101, a pause over the access point is answered while the first session is open, and so are 10 short requests in
+    a row (0.3 s apart), each on its own connection, no retry (`m1-web-ui` task 3.8: with 2 connections a socket that
+    had just closed was not listening again in time, and L3 saw most of them refused). Also records the free heap
     with 1 access point client and 1 WebSocket client (design D14, `artifacts/events/heap-ap.json`)."""
     flash = copy_with_nvs(image, workdir, "ap", b"\xFF" * nv.nvs_row()[1])
     emu = Emu(chip, flash, workdir / "ap.log", ap_password=DEFAULT_AP_PSK, timeout_s=300)
