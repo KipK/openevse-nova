@@ -5,7 +5,7 @@
 // spelled out). Needs `zopfli` (`gzip`, `std`) on both sides.
 
 /// All UI assets together, gzipped, at most this many bytes (owner, 60 KB).
-pub const UI_BUDGET_BYTES: usize = 61_440;
+pub const UI_BUDGET_BYTES: usize = 92_160;
 
 /// Standard gzip, zopfli, default options: deterministic (the header carries no mtime and no file
 /// name), readable by every browser.

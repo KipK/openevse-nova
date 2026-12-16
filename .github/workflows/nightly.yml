@@ -117,7 +117,7 @@ jobs:
 
       # `ci-run.sh nova build`: the image under test (test esp32s3, or emu esp32) built last, after the images the hook,
       # auth, image-validity and OTA tests boot or upload (esp32s3 test only). Same size gate in every build.sh call.
-      - name: Build ${{ matrix.kind }} ${{ matrix.chip }} and the images of the hook, auth and OTA tests (size gate 1,074,560 B)
+      - name: Build ${{ matrix.kind }} ${{ matrix.chip }} and the images of the hook, auth and OTA tests (size gate 1,172,864 B)
         env:
           NOVA_SIZE_REPORT: ${{ github.workspace }}/ci-out/size-report.txt # one line per build, uploaded
         run: |

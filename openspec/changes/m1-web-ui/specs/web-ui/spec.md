@@ -7,10 +7,10 @@ Defines the embedded web interface of Nova: how it loads and stays in sync with 
 ## ADDED Requirements
 
 ### Requirement: The UI is served from the firmware image within its size budget
-The UI SHALL consist of at most two assets served from the firmware image, whose gzip sizes as embedded total at most 61,440 B. It SHALL load no resource from any other origin (no CDN, font or image) and SHALL issue no request at load other than its two assets and the API calls of the data flow.
+The UI SHALL consist of at most two assets served from the firmware image, whose gzip sizes as embedded total at most 92,160 B. It SHALL load no resource from any other origin (no CDN, font or image) and SHALL issue no request at load other than its two assets and the API calls of the data flow.
 
 #### Scenario: UI over the size budget
-- **WHEN** a build produces UI assets totalling more than 61,440 B gzip
+- **WHEN** a build produces UI assets totalling more than 92,160 B gzip
 - **THEN** the UI check and the firmware build fail
 
 #### Scenario: Design tokens add no asset

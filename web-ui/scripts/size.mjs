@@ -16,4 +16,4 @@ const parts = files.map((f) => {
   total += gz;
   return `${f} ${raw.length} B -> ${gz} B`;
 });
-console.log(`ui size (zlib-9): ${parts.join(', ')}; total ${total} B gzip (budget 61440 B)`);
+console.log(`ui size (zlib-9): ${parts.join(', ')}; total ${total} B gzip (budget 92160 B)`);

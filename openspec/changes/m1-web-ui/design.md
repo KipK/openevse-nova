@@ -344,6 +344,11 @@ Probe 0.2 contradicted the first version of this decision (F18, F19): esp-radio 
 - No web font, no bitmap, inline SVG icons.
 
 ### D13. Size gates (owner Q1, 2026-12-14)
+- **Owner decision, 2026-12-16 (task 6.6, option A): the UI stays in the image and the gates are raised.** Measured after 7.3: **49,904 B** zlib-9, at the top of the 6.6 projection (44,183–50,544 B at that point). The rest of the v1 UI (7.4–8.2) projects to 67–79 KB, 70–84 KB with the console view. None of the D13 fallbacks closes that gap (the "Savings" table of the 6.6 checkpoint below), and moving the whole UI to the FS partition (`m1-ui-fs`) is a large change. So:
+  - UI budget **92,160 B** (90 KB) gzip as embedded, in `ui_pack.rs`, `build.rs`, the host test and both spec deltas;
+  - image bound with TLS **1,572,864 B** (80 % of the 1,966,080 B OTA slot instead of 75 %), so `release` without TLS **1,172,864 B** (the 400,000 B TLS reserve unchanged), and `test` and `emu` **1,572,864 B** (`build.sh`; `m1-firmware-integration` spec and Q3a);
+  - the FS partition keeps only small data (language packs, history), so it needs little room; `m1-ui-fs` stays a proposal, to revisit if M2–M3 run short of image space.
+  The figures below (61,440 B, 1,074,560 B, 1,474,560 B) are the earlier gates, kept as the record of how the decision was reached.
 - **UI budget: ≤ 61,440 B (60 KB) gzip for all UI assets together, hard (owner).** Measured as the sum of the gzip sizes of `firmware/esp32/ui/*` as embedded. Checked in two places, both failing the build above it:
   - a host test in the workspace (`cargo test`, the `host` CI job), which compresses `firmware/esp32/ui/*` with **the same function as `build.rs`**: one source file holding the compressor and its options, `include!`d by both, so the CI gate and the firmware cannot disagree;
   - `build.rs`, exact, from the embedded table, which fails every firmware build above the budget.

@@ -27,8 +27,8 @@ The `Content-Security-Policy` of every UI response SHALL include `script-src 'se
 - **THEN** the browser does not execute it
 
 ### Requirement: The embedded UI fits its gzip budget
-The firmware build SHALL fail when the embedded UI assets total more than 61,440 B gzip as embedded.
+The firmware build SHALL fail when the embedded UI assets total more than 92,160 B gzip as embedded.
 
 #### Scenario: Oversized UI
-- **WHEN** the UI directory compresses to more than 61,440 B
+- **WHEN** the UI directory compresses to more than 92,160 B
 - **THEN** the firmware build fails with the measured size
