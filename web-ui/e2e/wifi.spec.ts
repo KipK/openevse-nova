@@ -57,7 +57,7 @@ for (const [width, height] of [[390, 844], [1280, 720]] as const) {
             page.getByRole('button', { name: /Café invité/ }) :
             page.getByRole('button', { name: 'Relancer la recherche' })).toBeVisible();
           await expect(page.locator('#wifi-ssid')).toHaveValue('Maison');
-          await page.screenshot({ path: `test-results/screens/wifi-${outcome}-fr-${width}x${height}-${colorScheme}.png`, fullPage: true });
+          await page.screenshot({ path: `test-results/screens/wifi-${outcome}-fr-${width}x${height}-${colorScheme}.png` });
         } finally {
           await page.close();
         }

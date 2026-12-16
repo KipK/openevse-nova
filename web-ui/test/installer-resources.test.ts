@@ -48,9 +48,9 @@ function snapshot(revision = 0, name = 'charging') {
 const set = (input: HTMLInputElement, value: string) => fireEvent.input(input, { target: { value } });
 const writes = (method: string, path: string) => fake.http.sent(method, path);
 
-async function start({ name = 'charging', reads = [json(200, limit)] }: { name?: string; reads?: Reply[] } = {}) {
+async function start({ name = 'charging', reads = [json(200, limit)], stateReads = [] }: { name?: string; reads?: Reply[]; stateReads?: Reply[] } = {}) {
   const state = snapshot(0, name);
-  fake.http.on('GET', '/api/v1/state', json(200, state))
+  fake.http.on('GET', '/api/v1/state', json(200, state), ...stateReads)
     .on('POST', '/api/v1/auth/login', json(200, { token: '0123456789abcdef0123456789abcdef' }))
     .on('GET', limits, ...reads);
   render(App);
@@ -288,4 +288,87 @@ it('returns to login with a specific notice if the factory reset password is ref
   await open('Erase settings and restart');
   expect(screen.getByText('Incorrect current password. Session ended. Log in again.')).toBeTruthy();
   expect(button('Unlock').disabled).toBe(false);
+});
+
+it('requires a successful queued state read after a 504 before a factory reset can be explicitly retried', async () => {
+  fake.http.on('POST', reset, apiError(504, 'outcome_unknown'), json(202, {}));
+  await start({ stateReads: [apiError(503, 'busy'), json(200, snapshot(0, 'link_down'), 200)] });
+  await open('Access point and restart');
+  await open('Factory reset');
+  let phrase = screen.getByLabelText<HTMLInputElement>(/Type factory-reset/);
+  let secret = section('actions').getByLabelText<HTMLInputElement>('Installer password', { exact: true });
+  await set(phrase, 'factory-reset');
+  await set(secret, 'ResetPass42');
+  await open('Erase settings and restart');
+  const written = () => writes('POST', reset).length;
+  const read = () => writes('GET', '/api/v1/state').length;
+  expect(written()).toBe(1);
+  expect(read()).toBe(2);
+  expect(screen.getByText(/Could not check charger state/)).toBeTruthy();
+  await fireEvent.submit(phrase.form!);
+  expect(written()).toBe(1);
+
+  await open('Access point and restart');
+  await open('Access point and restart');
+  await open('Factory reset');
+  phrase = screen.getByLabelText<HTMLInputElement>(/Type factory-reset/);
+  secret = section('actions').getByLabelText<HTMLInputElement>('Installer password', { exact: true });
+  expect(read()).toBe(3);
+  expect(phrase.disabled).toBe(true);
+  await advance(200);
+  expect(phrase.disabled).toBe(false);
+  expect(written()).toBe(1);
+  history.replaceState(null, '', '#charge');
+  await fireEvent(window, new HashChangeEvent('hashchange'));
+  expect(screen.getByText('Allowed maximum').closest('.allowed')!.textContent).toMatch(/\d+\s*A/);
+  history.replaceState(null, '', '#installer');
+  await fireEvent(window, new HashChangeEvent('hashchange'));
+  await open('Access point and restart');
+  await open('Factory reset');
+  phrase = screen.getByLabelText<HTMLInputElement>(/Type factory-reset/);
+  secret = section('actions').getByLabelText<HTMLInputElement>('Installer password', { exact: true });
+  await set(phrase, 'factory-reset');
+  await set(secret, 'ResetPass42');
+  await open('Erase settings and restart');
+  expect(written()).toBe(2);
+  expect(read()).toBe(3);
+});
+
+it('limits a factory-reset lockout to that action and keeps the AP password field usable', async () => {
+  fake.http.on('POST', reset, apiError(429, 'locked_out', { retry_after_s: 30 }));
+  fake.http.on('PUT', ap, json(200, { restart_required: true }));
+  await start();
+  await open('Access point and restart');
+  await open('Factory reset');
+  await set(screen.getByLabelText<HTMLInputElement>(/Type factory-reset/), 'factory-reset');
+  await set(section('actions').getByLabelText<HTMLInputElement>('Installer password', { exact: true }), 'ResetPass42');
+  await open('Erase settings and restart');
+  expect(screen.getByRole('timer').textContent).toContain('0:30');
+  await open('Cancel');
+  await open('Change access-point password');
+  const input = screen.getByLabelText<HTMLInputElement>('New access-point password');
+  expect(input.disabled).toBe(false);
+  expect(screen.queryByRole('timer')).toBeNull();
+  await set(input, 'APnewPassword42');
+  await open('Confirm password change');
+  expect(writes('PUT', ap)).toHaveLength(1);
+});
+
+it('keeps the stored maximum and pending state when its follow-up GET fails', async () => {
+  const pending = { ...limit, max_current_ma: 20000, apply_pending: true };
+  fake.http.on('PUT', limits, apiError(504, 'stored_apply_pending'));
+  await start({ name: 'stalled', reads: [
+    json(200, { ...limit, saved: false }), apiError(503, 'busy'), json(200, { ...pending, apply_pending: false }),
+  ] });
+  await open('Installer maximum');
+  await set(maximum(), '20');
+  await open('Save');
+  expect(maximum().value).toBe('20');
+  expect(screen.getByText('Stored. Nova will apply it when it resumes updating.')).toBeTruthy();
+  expect(screen.getByText('Could not read the settings.')).toBeTruthy();
+  expect(screen.queryByText('Applied, not saved yet.')).toBeNull();
+  fake.ws.last.sendState(snapshot(1));
+  await advance(0);
+  expect(screen.queryByText(/will apply it when/)).toBeNull();
+  expect(writes('PUT', limits)).toHaveLength(1);
 });

@@ -284,5 +284,7 @@
   "installer.restarting": "Restarting…",
   "installer.pause_not_confirmed": "Stopping the charge was not confirmed. No settings were erased. Mode Off remains active.",
   "installer.reset_stalled": "Nova did not answer the request to stop charging. No settings were erased.",
-  "installer.action_unknown": "The reply was lost. The action may have taken effect."
+  "installer.action_unknown": "The reply was lost. The action may have taken effect.",
+  "installer.reset_checking": "Checking charger state before another reset can be sent…",
+  "installer.reset_check_failed": "Could not check charger state. Close and reopen the reset confirmation to try the check again."
 }

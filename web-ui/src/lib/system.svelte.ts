@@ -98,7 +98,7 @@ function createResource<Document extends object, Draft extends object>(
       return field in draft && JSON.stringify(original[field]) !== JSON.stringify(fieldValue(field));
     },
     useStored,
-    async write(send: (document: Document, edits: Partial<Draft>) => Promise<Document>) {
+    async write(send: (document: Document, edits: Partial<Draft>) => Promise<Document>, pending?: Document) {
       if (!stored || reading || saving || !connection.health.installerActions) return;
       saving = true;
       saved = false;
@@ -110,7 +110,8 @@ function createResource<Document extends object, Draft extends object>(
         saved = true;
       } catch (error) {
         saveError = installerError(error);
-        if (saveError.code === 'stored_apply_pending') {
+        if (saveError.code === 'stored_apply_pending' && pending) {
+          stored = pending;
           draft = {};
           original = {};
         }
@@ -139,7 +140,10 @@ export function createLimits(connection: Connection) {
   const limits = createResource<LimitsDocument, Pick<LimitsDocument, 'max_current_ma'>>(connection, 'limits', document => document);
   return Object.assign(limits, {
     save(max_current_ma: number) {
-      return limits.write(() => connection.api.installer<LimitsDocument>('PUT', limits.path, { max_current_ma }));
+      return limits.write(
+        () => connection.api.installer<LimitsDocument>('PUT', limits.path, { max_current_ma }),
+        { max_current_ma, saved: true, apply_pending: true },
+      );
     },
   });
 }

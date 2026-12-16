@@ -284,5 +284,7 @@
   "installer.restarting": "Redémarrage en cours…",
   "installer.pause_not_confirmed": "L’arrêt de la charge n’a pas été confirmé. Les réglages sont conservés. Le mode Arrêt reste actif.",
   "installer.reset_stalled": "Nova n’a pas répondu à la demande d’arrêt de la charge. Les réglages sont conservés.",
-  "installer.action_unknown": "La réponse a été perdue. L’action a pu être exécutée."
+  "installer.action_unknown": "La réponse a été perdue. L’action a pu être exécutée.",
+  "installer.reset_checking": "Vérification de l’état de la borne avant une nouvelle réinitialisation…",
+  "installer.reset_check_failed": "Impossible de vérifier l’état de la borne. Fermez puis rouvrez la confirmation de réinitialisation pour relancer la vérification."
 }

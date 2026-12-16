@@ -54,7 +54,7 @@
   {#if limits.readError}<p role="status">{t('system.read_failed')}</p>{/if}
   {#if limits.stored?.saved === false}
     <p role="status">{t('installer.unsaved')}</p>
-  {:else if limits.stored?.apply_pending || limits.saveError?.code === 'stored_apply_pending' && (limits.reading || limits.readError)}
+  {:else if limits.stored?.apply_pending}
     <p role="status">{t('installer.apply_pending')}</p>
   {:else if limits.saved}
     <p role="status">{t(down ? 'installer.saved_link' : 'installer.saved')}</p>

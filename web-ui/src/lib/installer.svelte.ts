@@ -15,6 +15,17 @@ export function createInstaller(api: ApiClient) {
   let notice = $state('');
   let invalidField = $state('');
   let generation = 0;
+  let resetReadRequired = $state(false);
+  let resetRead: Promise<void> | undefined;
+  let factoryResetBusy = $state(false);
+
+  function checkResetState() {
+    if (!resetReadRequired) return;
+    resetRead ??= api.get('/api/v1/state', true)
+      .then(() => { resetReadRequired = false; })
+      .finally(() => { resetRead = undefined; });
+    return resetRead;
+  }
 
   function reset() {
     generation++;
@@ -87,7 +98,21 @@ export function createInstaller(api: ApiClient) {
   }
 
   return {
-    observe, reset, expired,
+    observe, reset, expired, checkResetState,
+    get resetReadRequired() { return resetReadRequired; },
+    get factoryResetBusy() { return factoryResetBusy; },
+    async factoryReset(current_pin: string) {
+      if (factoryResetBusy || resetReadRequired) throw new ApiError('not_sent', 0);
+      factoryResetBusy = true;
+      try {
+        await api.installer('POST', '/api/v1/installer/factory-reset', { current_pin, confirm: 'factory-reset' });
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 504) resetReadRequired = true;
+        throw error;
+      } finally {
+        factoryResetBusy = false;
+      }
+    },
     get status() { return status; },
     get unlocked() { return unlocked; },
     get busy() { return busy; },
