@@ -209,8 +209,8 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
 
 ## 7. Settings, installer, Wi-Fi, update, developer zone (D6, D8, D10)
 
-- [ ] 7.1 Navigation (tab bar under 900 px, sidebar above), with History and the MQTT, Home Assistant, Load shedding and Solar placeholders. Verify `scenario_open_a_planned_section` and keyboard navigation [L1]
-- [ ] 7.2 Status section: live parts from the state and from the latest `info` message; no request, no refresh control. Verify `scenario_open_status` (no request at all) and `scenario_network_changes_while_status_is_open` [L1]
+- [x] 7.1 Navigation (tab bar under 900 px, sidebar above), with History and the MQTT, Home Assistant, Load shedding and Solar placeholders. Verify `scenario_open_a_planned_section` and keyboard navigation [L1] **Done 2026-12-16 (e26a59a, owner-approved preview). The bottom bar becomes a sidebar at 900 px. Keyboard navigation, planned pages, preferences and the Charge fit matrix with navigation pass across eight sizes and three browser engines. [L1].**
+- [x] 7.2 Status section: live parts from the state and from the latest `info` message; no request, no refresh control. Verify `scenario_open_status` (no request at all) and `scenario_network_changes_while_status_is_open` [L1] **Done 2026-12-16 (e26a59a, owner-approved preview). Status uses the existing stream, including live RSSI changes, without another request. Stale values, missing data and warnings are covered. 227 UI tests and 123 browser tests pass. Two builds match at 45,765 B zlib-9 and the host gate reports 43,890 B of 61,440 B. [L1].**
 - [ ] 7.3 Installer access:
   - login with the host shown for extra names;
   - lockout countdown;
