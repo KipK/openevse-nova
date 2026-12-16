@@ -19,17 +19,12 @@
   });
 </script>
 
-<div>
-  <h3>{t('developer.console')}</h3>
-  <pre>{text || t('charge.missing')}</pre>
-  {#if !unlocked}
-    <p>{t('developer.locked')}</p>
-  {/if}
-</div>
+<pre>{text || t('charge.missing')}</pre>
+{#if !unlocked}
+  <p>{t('developer.locked')}</p>
+{/if}
 
 <style>
-  div { padding: 16px; }
-  h3, p { margin: 0; font-size: .9rem; }
-  pre { margin: 8px 0; padding: 8px; border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
-  p { color: var(--muted); }
+  pre { flex: 1; overflow: auto; margin: 0; padding: 16px; font: 1rem/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  p { margin: 0; padding: 12px 16px max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); color: var(--muted); font-size: .9rem; }
 </style>

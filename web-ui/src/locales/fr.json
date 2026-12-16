@@ -5,6 +5,7 @@
   "developer.otadata": "État OTA",
   "developer.app": "Emplacements de firmware",
   "developer.other_sectors": "Autres",
+  "developer.open": "Ouvrir la console",
   "developer.console": "Console",
   "developer.locked": "Les commandes du contrôleur sont verrouillées sans session installateur.",
   "app.name": "OpenEVSE Nova",

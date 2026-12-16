@@ -5,6 +5,7 @@
   "developer.otadata": "OTA state",
   "developer.app": "App slots",
   "developer.other_sectors": "Other",
+  "developer.open": "Open console",
   "developer.console": "Console",
   "developer.locked": "Controller commands are locked without an installer session.",
   "app.name": "OpenEVSE Nova",

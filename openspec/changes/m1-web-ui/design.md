@@ -216,7 +216,7 @@ Derived in this order. The first match wins for the banner. Values follow the co
   - Wi-Fi (D10);
   - Status: live parts from the state (link, clock, temperature, lifetime energy, warnings) and from the latest `info` message (Nova version and build, controller firmware, hostname, device id, network). No request, no refresh control;
   - Installer 🔒: limits, system with the extra host names editor, AP password, PIN change, restart, factory reset, firmware update;
-  - Developer: the console view from `m1-debug-console` 6.1, which this change hosts but does not build, fed by the stream's console subscription (D16), plus `info.flash_erases` and the build from the `info` message. Reading is open; the installer controls are locked (owner Q6);
+  - Developer: the console view from `m1-debug-console` 6.1, which this change hosts but does not build, fed by the stream's console subscription (D16), plus `info.flash_erases` and the build from the `info` message. The build and counters stay in Settings. A button opens the console in a full-screen dialog on phones and desktops. Only the log scrolls. Reading is open and the installer controls are locked (owner Q6);
   - placeholders MQTT, Home Assistant, Load shedding, Solar: a title, one "Planned for a later version" line, no controls and no fake data.
 - Installer session:
   - Owner decision (2026-12-16). The user-facing term is “installer password” (“mot de passe installateur” in French). The contract term remains “PIN”.
