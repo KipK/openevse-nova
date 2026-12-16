@@ -221,7 +221,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - Lock: the token is dropped even when logout fails, with "the session ends within 10 min at the latest".
 
   Verify `scenario_lockout`, `scenario_recovery_required`, `scenario_token_never_persisted` (installer pages), and the two lost-answer cases above (failure-mode rows "PIN change" and "Lock") [L1]
-- [ ] 7.4 Installer resources:
+- [x] 7.4 Installer resources: **Done 2026-12-16 (7a0d17a, c2078a4). Sol implemented installer resources and confirmations, reviewed by Astra. 280 UI tests and 4 installer Chromium checks pass. Two builds match at 59,767 B zlib-9 [L1].**
   - limits, with `saved: false` shown as "applied, not saved yet";
   - system, with the extra host names editor (client check of the `m1-api-v1` D9 rules, the warning about names the owner does not control, the router-name hint, the reverse-proxy note);
   - AP password;
