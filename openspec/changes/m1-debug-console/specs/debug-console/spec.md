@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the debug console: an HTTP view, open on the local network, of Nova's firmware log and of every RAPI frame exchanged with the controller, with bounded history and explicit loss reporting, plus opt-in installer commands to the controller that can never express a forbidden command, never exceed the installer maximum, never defeat the comms-loss fallback, the minimum off time or a fault, and never take the link away from Nova's own control traffic.
+Defines the debug console: a view over the event stream, open on the local network, of Nova's firmware log and of every RAPI frame exchanged with the controller, with bounded history and explicit loss reporting, plus opt-in installer commands to the controller that can never express a forbidden command, never exceed the installer maximum, never defeat the comms-loss fallback, the minimum off time or a fault, and never take the link away from Nova's own control traffic.
 
 ## ADDED Requirements
 
@@ -10,7 +10,7 @@ Defines the debug console: an HTTP view, open on the local network, of Nova's fi
 Nova SHALL keep, in every image kind, an in-RAM history of at least 4 KiB of recent console lines: Nova's own log records at the configured level, records of other software components at warning level and above, every RAPI frame Nova writes to the controller and every line it receives from it (replies, `$AT`, `$AB`, junk), each line with its monotonic time in milliseconds and, for RAPI lines, its direction. The history SHALL NOT survive a restart.
 
 #### Scenario: Polls are visible
-- **WHEN** a client reads the console while the link is synced
+- **WHEN** a client subscribed to the console receives lines while the link is synced
 - **THEN** the lines include Nova's periodic `$GG` frames marked TX and the controller's replies marked RX, each with a time
 
 #### Scenario: Asynchronous controller lines are visible
@@ -25,55 +25,66 @@ Each console line SHALL be printable ASCII; any other byte inside a record, line
 - **THEN** the console shows one line with the control bytes escaped, and no line that a golden-capture tool would read as a TX frame
 
 ### Requirement: Console reading is open on the local network
-Reading the console SHALL need no credential, like the other user-level routes, and SHALL pass the same Host and Origin checks. Reading SHALL write nothing to the console.
+Reading the console SHALL be a console subscription on the event stream, SHALL need no credential, like the other user-level routes, and SHALL pass the stream's Host and Origin checks at the upgrade. Subscribing SHALL write nothing to the console.
 
 #### Scenario: Read without a token
-- **WHEN** a client on the local network reads the console without an `Authorization` header
-- **THEN** the answer is 200 with console lines
+- **WHEN** a client on the local network opens the event stream without an `Authorization` header and subscribes to the console
+- **THEN** it receives console messages with console lines
 
 #### Scenario: Foreign origin
-- **WHEN** a browser page under a host name that is not allowed reads the console
-- **THEN** the answer is 403 `origin_rejected`
+- **WHEN** a browser page under a host name that is not allowed opens the event stream to subscribe to the console
+- **THEN** the upgrade is refused with 403 `origin_rejected` and no console line is sent
 
-### Requirement: Reading the console by cursor
-A console read SHALL return the lines written after the client's cursor, at most 2048 bytes of text in an answer of at most 4288 bytes, starting and ending on line boundaries, with the cursor to use next, whether more lines are waiting, and the identifier of the current boot.
+### Requirement: Console messages follow a cursor
+A console subscription MAY give a cursor and the boot identifier of an earlier console message; a new subscription SHALL replace the session's cursor. Each console message SHALL hold whole lines written after the session's cursor, starting and ending on line boundaries, within the stream's frame bound (at most 1,988 bytes of escaped text), with the cursor to use next and the identifier of the current boot.
 
 #### Scenario: Reading on from a cursor
-- **WHEN** a client reads with the cursor and boot identifier of its previous answer
-- **THEN** the answer holds only lines written since that answer, at most 2048 bytes, and says whether more are waiting
+- **WHEN** a client subscribes again after a reconnect with the cursor and boot identifier of its last console message
+- **THEN** the first message holds only lines written since that message, within the frame bound
 
 ### Requirement: Console restarts and losses are reported
-A read without a cursor, or with a boot identifier other than the current one, SHALL start at the oldest line held and SHALL say that the history restarted. Lines overwritten before the client read them SHALL be reported as a dropped byte count, never silently skipped.
+A subscription without a cursor, or with a boot identifier other than the current one, SHALL start at the oldest line held and its first message SHALL say that the history restarted. Lines overwritten before the client was sent them SHALL be reported as a dropped byte count, never silently skipped.
 
-#### Scenario: Replay on first read
-- **WHEN** a client reads the console without a cursor
-- **THEN** the answer starts at the oldest line held, says the history restarted, and gives a cursor that returns only newer lines on the next read
+#### Scenario: Replay on subscription
+- **WHEN** a client subscribes to the console without a cursor
+- **THEN** the first message starts at the oldest line held, says the history restarted, and gives a cursor that returns only newer lines in the next message
 
 #### Scenario: Client too slow
-- **WHEN** more than the history size is logged between two reads of a client
-- **THEN** the next answer reports the number of dropped bytes and continues from the oldest line still held
+- **WHEN** more than the history size is logged between two console messages of a client
+- **THEN** the next message reports the number of dropped bytes and continues from the oldest line still held
 
-#### Scenario: Nova restarted between two reads
-- **WHEN** a client reads with the boot identifier of a previous boot
-- **THEN** the answer starts at the oldest line of the current boot and says the history restarted
+#### Scenario: Nova restarted between two connections
+- **WHEN** a client subscribes with the boot identifier of a previous boot
+- **THEN** the first message starts at the oldest line of the current boot and says the history restarted
 
 ### Requirement: Console readers never slow control
-Writing a line into the console history SHALL never wait for a reader. A reader that is slow, stalled or gone SHALL hold no resource between two reads, and concurrent readers SHALL not change the RAPI polling or heartbeat schedule. When the control and network tasks share one processor core, the control task SHALL run at a higher priority than the network tasks.
+Writing a line into the console history SHALL never wait for a subscriber. A subscriber that is slow, stalled or gone SHALL hold nothing beyond its stream slot, and concurrent subscribers SHALL not change the RAPI polling or heartbeat schedule. When the control and network tasks share one processor core, the control task SHALL run at a higher priority than the network tasks.
 
 #### Scenario: Reader stops reading
-- **WHEN** a client stops reading the console in the middle of a log burst
+- **WHEN** a subscribed client stops reading in the middle of a log burst
 - **THEN** RAPI polling and heartbeat pulses keep their schedule and the burst overwrites the oldest lines
 
-#### Scenario: Many readers during a charge
-- **WHEN** clients read the console on every free HTTP connection as fast as they can during a charge
+#### Scenario: Four subscribers during a charge
+- **WHEN** four clients are subscribed to the console, the stream's client limit, and read as fast as they can during a charge
 - **THEN** RAPI polling and heartbeat pulses keep their schedule
+
+### Requirement: Console messages never delay the charger state
+A state message due on the event stream SHALL wait for at most one console message. Nova SHALL send at most one console message per 500 ms to each client, and only when the console history holds lines past that client's cursor.
+
+#### Scenario: State due while a console message is sent
+- **WHEN** a state message falls due on a subscribed session while a console message is being written
+- **THEN** the state is written right after that one console message, before any further console message
+
+#### Scenario: Console message rate
+- **WHEN** a log burst fills the history while a client is subscribed
+- **THEN** the client is sent at most one console message per 500 ms
 
 ### Requirement: Console never reveals secrets
 The console SHALL never contain an installer PIN (first claim, login, change or confirmation), a session token or any part of one, any request body or `Authorization` header, a Wi-Fi passphrase or the access-point password, nor text typed into a refused console command other than its command code. Network names, MAC addresses, IP addresses, the hostname, versions, RAPI values and accepted LCD texts MAY appear.
 
 #### Scenario: Secrets entered while the console is read
 - **WHEN** an installer claims, logs in, changes the PIN, stores a Wi-Fi passphrase and an AP password, while the console is being read
-- **THEN** none of the PIN values, the token, the passphrase or the AP password appears in any console answer
+- **THEN** none of the PIN values, the token, the passphrase or the AP password appears in any console message
 
 #### Scenario: Text typed into the command box
 - **WHEN** an installer sends `123456 hello` as a console command
