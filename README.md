@@ -26,6 +26,21 @@ Nova replaces only the **WiFi module** firmware (today that is
 [`openevse_esp32_firmware`](https://github.com/OpenEVSE/openevse_esp32_firmware)).
 The controller and its firmware are used unchanged, and they keep the last word on safety.
 
+## Web UI
+
+The web UI is served by the module itself, works without internet access and follows the
+browser's light or dark theme. It is in English and French. Here is the charging screen on a phone,
+in light and dark themes, while a car charges:
+
+<p align="center">
+  <img src="docs/images/charge-light.png" alt="Charging screen, light theme: estimated power, allowed maximum, measured current, session energy, charging time, mode and pause button" width="300">
+  &nbsp;
+  <img src="docs/images/charge-dark.png" alt="Charging screen, dark theme" width="300">
+</p>
+
+The screenshots come from the UI driven by test data, not from a charger. The UI is still in
+development (change `m1-web-ui`).
+
 ## Why bare-metal async Rust
 
 Most ESP32 firmware, the current OpenEVSE WiFi firmware included, is C/C++ on top of
