@@ -3,7 +3,7 @@ import { ApiError } from '../src/lib/api';
 import { createCommandRunner, mapCommandError } from '../src/lib/commands.svelte';
 import type { Command, Control } from '../src/lib/commands.svelte';
 import { createConnection } from '../src/lib/connection.svelte';
-import { FakeFetch, apiError, json, networkError, outcomeUnknown } from './fake/fetch';
+import { FakeFetch, apiError, json, networkError, outcomeUnknown, silence } from './fake/fetch';
 import { infoFixture, stateFixture } from './fake/fixtures';
 import { FakeWebSocketServer } from './fake/websocket';
 
@@ -464,6 +464,66 @@ describe('queue, failures and lifecycle', () => {
     expect(runner.enabled('main')).toBe(false);
     await runner.run(pause);
     expect(fetcher.sent('POST', path('pause'))).toHaveLength(1);
+  });
+});
+
+describe('silent peer (review 9.3)', () => {
+  const off: Command = { kind: 'mode', mode: 'off' };
+
+  it('scenario_silent_command_ends_as_outcome_unknown_after_10_s', async () => {
+    fetcher.on('POST', path('pause'), silence());
+    await start();
+    const pending = runner.run(pause);
+    await advance(9_999);
+    expect(runner.states.main).toMatchObject({ phase: 'pending', accepted: false });
+    send('charging');
+    await advance(1);
+    await pending;
+    expect(runner.states.main).toMatchObject({
+      phase: 'failed', failure: { code: 'network_error', key: 'command.error.outcome_unknown', retryAfterState: true },
+    });
+    expect(runner.enabled('main')).toBe(false);
+    send('charging');
+    expect(runner.enabled('main')).toBe(true);
+    expect(fetcher.sent('POST', path('pause'))).toHaveLength(1);
+  });
+
+  it('scenario_off_after_a_reconnect_is_not_held_behind_a_silent_pause', async () => {
+    fetcher.on('POST', path('pause'), silence()).on('POST', path('mode'), accepted(10));
+    await start();
+    const dead = runner.run(pause);
+    server.last.drop();
+    server.last.accept();
+    send('charging');
+    expect(runner.states.main).toEqual({ phase: 'idle' });
+    const stop = runner.run(off);
+    expect(runner.states.mode).toMatchObject({ phase: 'pending', accepted: false });
+    await advance(9_999);
+    expect(fetcher.sent('POST', path('mode'))).toHaveLength(0);
+    await advance(1);
+    await Promise.all([dead, stop]);
+    expect(fetcher.sent('POST', path('mode'))).toHaveLength(1);
+    expect(runner.states.mode).toMatchObject({ phase: 'pending', accepted: true });
+    expect(runner.states.main).toEqual({ phase: 'idle' });
+    expect(fetcher.sent('POST', path('pause'))).toHaveLength(1);
+  });
+
+  it('scenario_command_queued_before_a_reconnect_is_never_sent', async () => {
+    fetcher.on('POST', path('pause'), silence());
+    await start();
+    const dead = runner.run(pause);
+    const queued = runner.run(off);
+    server.last.drop();
+    await queued;
+    expect(runner.states.mode).toMatchObject({ phase: 'failed', failure: { code: 'not_sent' } });
+    server.last.accept();
+    send('charging');
+    expect(runner.states.mode).toEqual({ phase: 'idle' });
+    await advance(10_000);
+    await dead;
+    send('charging');
+    expect(fetcher.sent('POST', path('mode'))).toHaveLength(0);
+    expect(runner.states).toEqual({ mode: { phase: 'idle' }, main: { phase: 'idle' }, limit: { phase: 'idle' } });
   });
 });
 

@@ -79,7 +79,7 @@
       }
     } catch (reason) {
       error = installerError(reason);
-      if (selected === 'factory-reset' && error.status === 504) await checkResetState();
+      if (selected === 'factory-reset') await checkResetState();
       if (selected === 'factory-reset' && error.status === 429 && typeof error.details.retry_after_s === 'number') {
         blockedUntil = Date.now() + error.details.retry_after_s * 1000;
       }

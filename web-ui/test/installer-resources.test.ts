@@ -334,6 +334,27 @@ it('requires a successful queued state read after a 504 before a factory reset c
   expect(read()).toBe(3);
 });
 
+it('scenario_factory_reset_without_an_answer_requires_a_state_read', async () => {
+  fake.http.on('POST', reset, { kind: 'silence' });
+  await start({ stateReads: [apiError(503, 'busy')] });
+  await open('Access point and restart');
+  await open('Factory reset');
+  const phrase = screen.getByLabelText<HTMLInputElement>(/Type factory-reset/);
+  await set(phrase, 'factory-reset');
+  await set(section('actions').getByLabelText<HTMLInputElement>('Installer password', { exact: true }), 'ResetPass42');
+  await open('Erase settings and restart');
+  await advance(10_000);
+  fake.ws.last.sendState(snapshot());
+  await advance(5_000);
+  expect(writes('POST', reset)).toHaveLength(1);
+  expect(writes('GET', '/api/v1/state')).toHaveLength(2);
+  expect(screen.getByText(/Could not check charger state/)).toBeTruthy();
+  expect(phrase.disabled).toBe(true);
+  expect(button('Erase settings and restart').disabled).toBe(true);
+  await fireEvent.submit(phrase.form!);
+  expect(writes('POST', reset)).toHaveLength(1);
+});
+
 it('limits a factory-reset lockout to that action and keeps the AP password field usable', async () => {
   fake.http.on('POST', reset, apiError(429, 'locked_out', { retry_after_s: 30 }));
   fake.http.on('PUT', ap, json(200, { restart_required: true }));

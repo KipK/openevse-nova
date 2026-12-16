@@ -7,6 +7,16 @@ type SetupAccess = 'claim' | 'login';
 // The contract includes ASCII space at either end. Reject excess input without truncation.
 export const pinFormat = /^[ -~]{6,32}$/;
 
+/**
+ * A 504, no answer at all (the client's abort, a dropped connection) or an unreadable success: the reset may be
+ * running, so the state is read before another attempt is offered.
+ */
+function resetMayBeRunning(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  if (error.status === 504 || error.code === 'network_error') return true;
+  return error.code === 'bad_response' && error.status >= 200 && error.status < 300;
+}
+
 /** Page-wide access survives navigation and stream reconnects. Only ApiClient holds the token. */
 export function createInstaller(api: ApiClient) {
   let status = $state<PinStatus>();
@@ -107,7 +117,9 @@ export function createInstaller(api: ApiClient) {
   async function run(action: Action, request: () => Promise<unknown>, setup = false) {
     const started = generation;
     busy = action;
-    if (setup) refused = undefined;
+    // A refused claim (D7) stays a possible takeover through later wrong PINs, lockouts and network errors: only a
+    // login that succeeds clears it (or a real change of `pin_status`, through reset()).
+    if (setup && refused !== 'conflict') refused = undefined;
     notice = '';
     invalidField = '';
     try {
@@ -121,6 +133,7 @@ export function createInstaller(api: ApiClient) {
         notice = 'changed';
       }
       unlocked = action === 'login' || action === 'claim';
+      if (unlocked) refused = undefined;
     } catch (error) {
       if (started === generation) failed(action, error, setup);
     } finally {
@@ -138,7 +151,7 @@ export function createInstaller(api: ApiClient) {
       try {
         await api.installer('POST', '/api/v1/installer/factory-reset', { current_pin, confirm: 'factory-reset' });
       } catch (error) {
-        if (error instanceof ApiError && error.status === 504) resetReadRequired = true;
+        if (resetMayBeRunning(error)) resetReadRequired = true;
         throw error;
       } finally {
         factoryResetBusy = false;

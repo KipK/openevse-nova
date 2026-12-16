@@ -230,6 +230,39 @@ it('warns when setup login answers 401 on a claimed unit', async () => {
   expect(sent('POST', login)).toHaveLength(1);
 });
 
+it('scenario_takeover_warning_survives_a_lockout_and_a_network_error', async () => {
+  fake.http.on('GET', '/api/v1/state', json(200, state('unclaimed')))
+    .on('POST', claim, apiError(409, 'pin_already_set'))
+    .on('POST', login, apiError(401, 'wrong_pin'), apiError(429, 'locked_out', { retry_after_s: 25 }), networkError(),
+      json(200, { token }))
+    .on('GET', system, json(200, setupSystemFixture('home')));
+  await start('unclaimed');
+  await beginClaim();
+  await advance(0);
+  expect(screen.getByRole('alert').textContent).toContain(takeover);
+  fake.ws.last.sendState(state('claimed_uncommissioned'));
+  await advance(0);
+  expect(heading('Continue setup')).toBeTruthy();
+  await logIn();
+  expect(sent('POST', login)).toHaveLength(2);
+  expect(screen.getByRole('alert').textContent).toContain(takeover);
+  for (let i = 0; i < 3; i++) {
+    await advance(10_000);
+    fake.ws.last.sendState(state('claimed_uncommissioned'));
+  }
+  await logIn();
+  expect(sent('POST', login)).toHaveLength(3);
+  expect(screen.getByRole('alert').textContent).toContain(takeover);
+  // The other party also commissioned: the warning must not give way to the normal UI.
+  expect(state('charging').installer).toMatchObject({ pin_status: 'claimed', commissioned: true });
+  fake.ws.last.sendState(state('charging'));
+  await advance(0);
+  expect(screen.getByRole('alert').textContent).toContain(takeover);
+  await logIn();
+  expect(sent('POST', login)).toHaveLength(4);
+  expect(screen.queryByText(takeover)).toBeNull();
+});
+
 it('shows a lost first-claim outcome without automatically retrying or attempting login', async () => {
   fake.http.on('GET', '/api/v1/state', json(200, state('unclaimed')))
     .on('POST', claim, networkError());
@@ -286,6 +319,32 @@ it('shows unknown vehicle presence and confirms storage during a controller link
   expect(heading('Installer maximum')).toBeTruthy();
   expect(maximum.readOnly).toBe(true);
   expect(button('Continue').disabled).toBe(false);
+  expect(sent('PUT', limits)).toHaveLength(1);
+});
+
+it('scenario_commissioning_warning_changes_after_confirmation', async () => {
+  fake.http.on('GET', system, json(200, setupSystemFixture()));
+  const maximum = await openCommissioning('claimed_uncommissioned', json(200, storedLimits));
+  const confirm = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'I confirm commissioning.' });
+  const unplugged = state('claimed_uncommissioned');
+  unplugged.vehicle_connected = false;
+  for (const [next, wording] of [
+    [state('claimed_uncommissioned_link_down'), /Vehicle presence is unknown/],
+    [unplugged, /^If a vehicle is plugged in/],
+    [state('claimed_uncommissioned'), /A vehicle is plugged in/],
+  ] as const) {
+    await fireEvent.click(confirm());
+    expect(confirm().checked).toBe(true);
+    fake.ws.last.sendState(next);
+    await advance(0);
+    expect(screen.getByText(wording)).toBeTruthy();
+    expect(confirm().checked).toBe(false);
+    expect(button('Save').disabled).toBe(true);
+    await fireEvent.submit(maximum.form!);
+    expect(sent('PUT', limits)).toHaveLength(0);
+  }
+  await fireEvent.click(confirm());
+  await click('Save');
   expect(sent('PUT', limits)).toHaveLength(1);
 });
 

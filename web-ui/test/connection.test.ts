@@ -679,6 +679,22 @@ describe('connection boundaries and races', () => {
   });
 });
 
+describe('silent peer (review 9.3)', () => {
+  it('scenario_silent_boot_read_does_not_hold_the_stream', async () => {
+    setup({ kind: 'silence' });
+    const started = store.start();
+    await advance(14_999);
+    expect(server.sockets).toHaveLength(0);
+    await advance(1);
+    await started;
+    expect(server.sockets).toHaveLength(1);
+    server.last.accept();
+    server.last.sendState(stateFixture('charging'));
+    expect(store.health.layer).toBe('charger');
+    expectOnlyBootRead();
+  });
+});
+
 describe('installer access across requests', () => {
   const credentials = { token: '0123456789abcdef0123456789abcdef', idle_timeout_s: 600, expires_in_s: 3600 };
   const login = '/api/v1/auth/login';

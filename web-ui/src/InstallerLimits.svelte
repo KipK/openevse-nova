@@ -16,7 +16,14 @@
   const value = $derived(limits.value('max_current_ma'));
   const invalid = $derived(limits.saveError?.details.field === 'max_current_ma');
   const number = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 3 }));
-  let confirmed = $state(false);
+  const warning = $derived(down ? 'installer.commission_link' : vehicle == null ? 'installer.commission_unknown' :
+    vehicle ? 'installer.commission_connected' : 'installer.commission_warning');
+  // I12: the tick confirms the warning shown when it was given. A new wording (vehicle plugged, link down) clears it,
+  // and the user must confirm the new warning.
+  let confirmed = $derived.by(() => {
+    void warning;
+    return false;
+  });
 
   function edit(next: number) {
     confirmed = false;
@@ -52,8 +59,7 @@
   {/if}
   {#if commissioning}
     <p id="commission-warning" data-warning={vehicle === true ? 'vehicle' : undefined}>
-      {t(down ? 'installer.commission_link' : vehicle == null ? 'installer.commission_unknown' :
-        vehicle ? 'installer.commission_connected' : 'installer.commission_warning')}
+      {t(warning)}
     </p>
     <label class="confirm"><input type="checkbox" required {disabled} bind:checked={confirmed} aria-describedby="commission-warning" />
       {t('installer.commission_confirm')}</label>

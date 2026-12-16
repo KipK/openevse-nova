@@ -65,6 +65,14 @@ interface Entry {
 
 const JSON_TYPE = 'application/json';
 
+/**
+ * Client-side bound of one request, by kind (ms). A silent peer (Wi-Fi drop, Nova power cut) must not hold the
+ * page-wide queue (I13): a command clicked after a reconnect would wait behind the dead request. Nova answers a command
+ * or 504s it within about 1 s (F34); an aborted command is a `network_error`, outcome unknown, never re-sent (I3). The
+ * firmware upload does not use this path: it has its own transport and timeout.
+ */
+const TIMEOUT_MS: Readonly<Record<RequestKind, number>> = { command: 10_000, read: 15_000, installer: 15_000 };
+
 /** Standard base64 with padding of the PIN's UTF-8 bytes (a PIN may start or end with a space, headers strip those). */
 function base64(text: string): string {
   let bin = '';
@@ -280,16 +288,16 @@ export class ApiClient {
     if (req.pin !== undefined) headers['Nova-Installer-Pin'] = base64(req.pin);
     // The logout request already has its header. Retire the token before pumping any later work.
     if (req.path === '/api/v1/auth/logout') this.forgetSession();
-    // A silent peer must not keep the installer UI and the shared request queue busy forever.
-    const abort = req.kind === 'installer' ? new AbortController() : null;
-    const timeout = abort && setTimeout(() => abort.abort(), 15_000);
+    // The bound covers the body too: a reply whose body stalls is cut as well.
+    const abort = new AbortController();
+    const timeout = setTimeout(() => abort.abort(), TIMEOUT_MS[req.kind]);
     try {
       req.onSend?.();
       const res = await this.doFetch(req.path, {
         method: req.method,
         headers,
         body: req.body === undefined ? undefined : JSON.stringify(req.body),
-        signal: abort?.signal,
+        signal: abort.signal,
         cache: 'no-store',
         credentials: 'omit',
       });
@@ -297,7 +305,7 @@ export class ApiClient {
     } catch (e) {
       throw e instanceof ApiError ? e : new ApiError('network_error', 0);
     } finally {
-      if (timeout !== null) clearTimeout(timeout);
+      clearTimeout(timeout);
     }
   }
 }
