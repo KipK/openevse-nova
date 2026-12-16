@@ -175,6 +175,9 @@ struct Active {
     /// A `$GC` was sent for this request while its capacity reading was too old.
     capacity_refreshed: bool,
     sent: Option<Sent>,
+    /// A state other than sleeping was received after the frame was sent: the link already
+    /// knows the controller is not asleep, so no read-back is due after a `$FE`.
+    awake_read: bool,
 }
 
 /// Console part of the link state.
@@ -197,6 +200,10 @@ pub(crate) struct ConsoleState {
     capacity_readings: u32,
     /// State observations so far (`$GS`, `$AT`), counted like `capacity_readings`.
     state_readings: u32,
+    /// The read-back `$GS` after a console `$FE` under a target other than run (design D6
+    /// R2): picked before any control frame, dropped when a `$GS` is sent or a state reading
+    /// arrives (that reading is what the read-back was for).
+    readback_due: bool,
 }
 
 /// Result of the guards.
@@ -286,6 +293,7 @@ impl Link {
             status_read_from: None,
             capacity_refreshed: false,
             sent: None,
+            awake_read: false,
         });
         Ok(())
     }
@@ -345,8 +353,25 @@ impl Link {
         self.console.capacity_readings = self.console.capacity_readings.wrapping_add(1);
     }
 
-    pub(super) fn console_note_state(&mut self) {
+    /// A state reading `state` was received (before the snapshot takes it).
+    pub(super) fn console_note_state(&mut self, state: u8) {
         self.console.state_readings = self.console.state_readings.wrapping_add(1);
+        self.console.readback_due = false;
+        if let Some(a) = self.console.active.as_mut().filter(|a| a.sent.is_some()) {
+            // The newest reading decides: active then sleeping (delay timer, button) re-arms the
+            // read-back, in case the wake's `$AT` is lost.
+            a.awake_read = state != STATE_SLEEPING;
+        }
+    }
+
+    /// The read-back `$GS` of a console `$FE` is due (see `ConsoleState::readback_due`).
+    pub(super) fn console_readback_due(&self) -> bool {
+        self.console.readback_due
+    }
+
+    /// A `$GS` was sent: it is the read-back, if one was due.
+    pub(super) fn console_status_sent(&mut self) {
+        self.console.readback_due = false;
     }
 
     /// Timers: a command not sent by its deadline expires, an `$FR` without `$AB` in time
@@ -604,10 +629,13 @@ impl Link {
             }
             if a.request.command == ConsoleCommand::Enable {
                 // Design D6 R2: the relay may have closed under a pause, Off or a closed
-                // gate. Read the state at once rather than wait for an `$AT` (lost, or none
-                // on v8.2) or the next `$GS`, so Nova's `$FS` follows within one exchange.
-                if !self.run_target() {
-                    self.status_now = true;
+                // gate. Read the state at once rather than wait for an `$AT` (lost) or the
+                // next `$GS`, so Nova's `$FS` follows within one exchange. Not when a state
+                // other than sleeping was read since the frame was sent (the wake's `$AT`
+                // during a lost reply): the link already acts on it, and a `$GS` first would
+                // hold the `$FS` back by one more exchange (safety re-pass of the L3 fix).
+                if !self.run_target() && !a.awake_read {
+                    self.console.readback_due = true;
                 }
             }
         }

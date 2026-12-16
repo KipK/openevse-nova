@@ -154,8 +154,9 @@ pub struct FakeController {
     /// delivers the boot (`boot`/`reboot`) when it wants.
     pub restarts_requested: Vec<u64>,
     /// An `Enable()` left the controller in 0x00 (unknown): `Update()` moves it to the
-    /// awake state once it has stayed there `DELAY_STATE_TRANSITION` (250 ms, v9
-    /// `open_evse.h` l.548, `J1772EvseController.cpp` l.711-727), with the cause of the
+    /// awake state once that pilot reading has lasted `DELAY_STATE_TRANSITION` (250 ms), or
+    /// `DELAY_STATE_TRANSITION_A` (25 ms) when it is A, no vehicle (v9 `open_evse.h`
+    /// l.548-551, `J1772EvseController.cpp` l.711-727, l.1797), with the cause of the
     /// `$FE`. Applied by [`FakeController::tick`].
     waking: Option<(u64, Cause)>,
     /// The tick that ended a `waking` changed the state: its `$AT` is due
@@ -163,6 +164,12 @@ pub struct FakeController {
     woke: bool,
     /// Drop the next trailing `$AT` (failure injection: a line lost on the wire).
     pub drop_next_at: bool,
+    /// `Enable()` reaches the awake state on the first `Update()` after it: while asleep
+    /// `Update()` returns early, so the transition filter keeps its pre-pause state and
+    /// start time, and a pilot equal to them passes the l.1797 time test at once. The
+    /// `$AT` of the wake then trails the `$FE` reply (same chunk). The 25 / 250 ms delay
+    /// is not a lower bound (safety re-pass of the L3 fix).
+    pub immediate_wake: bool,
 }
 
 impl FakeController {
@@ -208,6 +215,7 @@ impl FakeController {
             waking: None,
             woke: false,
             drop_next_at: false,
+            immediate_wake: false,
         }
     }
 
@@ -262,7 +270,18 @@ impl FakeController {
 
     /// When the pending `Enable()` reaches its awake state (see [`FakeController::tick`]).
     pub fn next_event_ms(&self) -> Option<u64> {
-        self.waking.map(|(at_ms, _)| at_ms.saturating_add(250))
+        self.waking
+            .map(|(at_ms, _)| at_ms.saturating_add(self.wake_delay_ms()))
+    }
+
+    /// How long `Update()` keeps 0x00 after an `Enable()`: the pilot reading must last
+    /// `DELAY_STATE_TRANSITION_A` (25 ms) for A, `DELAY_STATE_TRANSITION` (250 ms) otherwise.
+    fn wake_delay_ms(&self) -> u64 {
+        if self.awake_state == 0x01 {
+            25
+        } else {
+            250
+        }
     }
 
     /// The `$AT` the controller sends when `Update()` leaves 0x00 after an `Enable()`
@@ -288,7 +307,7 @@ impl FakeController {
         if let Some((at_ms, cause)) = self.waking {
             if self.state != 0x00 {
                 self.waking = None;
-            } else if now_ms >= at_ms.saturating_add(250) {
+            } else if now_ms >= at_ms.saturating_add(self.wake_delay_ms()) {
                 self.waking = None;
                 self.woke = true;
                 self.set_state(now_ms, self.awake_state, cause);
@@ -470,7 +489,7 @@ impl FakeController {
     }
 
     /// A local `Enable()` (button, delay timer start) from sleeping or disabled: as `$FE`,
-    /// 0x00 with no `$AT` for 250 ms, then the awake state and its `$AT` (delivered by
+    /// 0x00 with no `$AT` for 250 ms (25 ms in A), then the awake state and its `$AT` (delivered by
     /// [`FakeController::take_wake_at`]). Returns whether it acted (not boot-locked).
     pub fn wake_locally(&mut self, now_ms: u64, cause: Cause) -> bool {
         if !matches!(self.state, 0xFE | 0xFF) || self.boot_locked {
@@ -704,9 +723,14 @@ impl FakeController {
                     // boot-locked controller does not run before `$SB` (`rapi_proc.cpp`
                     // l.309): its relay stays open.
                     let cause = self.command_cause();
-                    self.set_state(now_ms, 0x00, cause);
-                    if !self.boot_locked {
-                        self.waking = Some((now_ms, cause));
+                    if self.immediate_wake && !self.boot_locked {
+                        self.set_state(now_ms, 0x00, cause);
+                        self.set_state(now_ms, self.awake_state, cause);
+                    } else {
+                        self.set_state(now_ms, 0x00, cause);
+                        if !self.boot_locked {
+                            self.waking = Some((now_ms, cause));
+                        }
                     }
                 }
                 (true, String::new())
