@@ -75,9 +75,11 @@
 use core::fmt;
 
 use config::{Completion, ConfigManager, Credentials, PinRecord, PinStatus, StageError};
+use rapi::ConsoleCommand;
 
 use crate::auth::{Authorized, LoginGate, PinGate};
-use crate::dto::{LoginRequest, PinRequest};
+use crate::console::{ConsoleCause, RapiConsole};
+use crate::dto::{ConsoleRapiRequest, ConsoleToggle, LoginRequest, PinRequest};
 use crate::error::ApiError;
 use crate::firmware_update::decode_pin;
 use crate::lockout::{Lockout, PinMatched, Step, Verification};
@@ -245,6 +247,9 @@ pub struct InstallerAuth {
     pin: Pin,
     write: Option<PinWrite>,
     next_ticket: u32,
+    /// The runtime-only `rapi_console` option (`m1-debug-console` D4). It lives here because it
+    /// ends with the installer's access: logout, expiry, revocation, a PIN change.
+    console: RapiConsole,
 }
 
 impl fmt::Debug for InstallerAuth {
@@ -301,6 +306,7 @@ impl InstallerAuth {
             pin,
             write: None,
             next_ticket: 0,
+            console: RapiConsole::new(),
         }
     }
 
@@ -330,7 +336,73 @@ impl InstallerAuth {
 
     /// `POST /auth/logout`: ends the session the header names (401 if none).
     pub fn logout(&mut self, authorization: Option<&[u8]>, now_ms: u64) -> Result<(), ApiError> {
-        self.sessions.logout(authorization, now_ms)
+        self.sessions.logout(authorization, now_ms)?;
+        self.console_supervise(now_ms);
+        Ok(())
+    }
+
+    /// The `rapi_console` option as of now. Expiry is not applied here: the supervisor tick
+    /// ([`Self::console_supervise`]) and every console request do that.
+    pub fn rapi_console(&self) -> bool {
+        self.console.is_on()
+    }
+
+    /// Clears `rapi_console` when no installer session is live any more (idle 600 s, absolute
+    /// 3600 s, judged by the expiry clock, not by presence in the session table, which may
+    /// still hold an expired entry). Called by the 1 s supervisor tick, and inside login,
+    /// logout and every console request, so a new session never finds the option left on by an
+    /// ended one.
+    pub fn console_supervise(&mut self, now_ms: u64) {
+        if self.console.is_on() && !self.sessions.has_live(now_ms) {
+            self.console.set(false, ConsoleCause::LastSessionEnded);
+        }
+    }
+
+    /// A factory reset was accepted: the option goes off at once (the reset ends in a restart).
+    pub fn factory_reset_accepted(&mut self) {
+        self.console.set(false, ConsoleCause::FactoryReset);
+    }
+
+    /// The next change of `rapi_console` not logged yet, oldest first; the firmware writes
+    /// `console: rapi_console on|off (<cause>)` for each.
+    pub fn take_console_change(&mut self) -> Option<crate::console::ConsoleChange> {
+        self.console.take_change()
+    }
+
+    /// `PUT installer/console`: 409/401 for access (as every installer route), then the body
+    /// (400), then the option is set. Returns its new value.
+    pub fn put_console(
+        &mut self,
+        call: Gated<'_, ConsoleToggle, Authorized>,
+        authorization: Option<&[u8]>,
+        now_ms: u64,
+    ) -> Result<bool, ApiError> {
+        self.console_supervise(now_ms);
+        let authorized = self.authorize(authorization, now_ms)?;
+        let request = call.open(&authorized)?;
+        self.console
+            .set(request.rapi_console, ConsoleCause::Installer);
+        Ok(self.console.is_on())
+    }
+
+    /// `POST installer/console/rapi` up to the typed command, in the order of design D4: access
+    /// (409, 401), the body (400), the option (409 `console_disabled`), then the parse (422
+    /// `command_refused`). The returned command is what the firmware hands to the control task;
+    /// the route never produces bytes.
+    pub fn begin_console_command(
+        &mut self,
+        call: Gated<'_, ConsoleRapiRequest, Authorized>,
+        authorization: Option<&[u8]>,
+        now_ms: u64,
+    ) -> Result<ConsoleCommand, ApiError> {
+        // First: an option left on by a session that has just ended is off before it is read.
+        self.console_supervise(now_ms);
+        let authorized = self.authorize(authorization, now_ms)?;
+        let request = call.open(&authorized)?;
+        if !self.console.is_on() {
+            return Err(ApiError::ConsoleDisabled);
+        }
+        ConsoleCommand::parse(request.command.as_bytes()).map_err(ApiError::from)
     }
 
     /// The PIN-state and lockout checks shared by every PIN check (design D4 order):
@@ -390,9 +462,15 @@ impl InstallerAuth {
     ) -> Result<LoginStep, ApiError> {
         match login.0.step(&mut self.lockout, max_iterations, now_ms) {
             Step::Pending(v) => Ok(LoginStep::Pending(Login(v))),
-            Step::Matched(m) => Ok(LoginStep::Session(self.sessions.login(m, random(), now_ms))),
+            Step::Matched(m) => Ok(LoginStep::Session(self.open_session(m, random(), now_ms))),
             Step::Wrong => Err(ApiError::WrongPin),
         }
+    }
+
+    /// Opens a session, after the option of an ended one is cleared.
+    fn open_session(&mut self, matched: PinMatched, random: [u8; 16], now_ms: u64) -> Token {
+        self.console_supervise(now_ms);
+        self.sessions.login(matched, random, now_ms)
     }
 
     /// [`Self::step_login`] for a hash run by [`Login::hash`]: hashes nothing. The verdict once
@@ -406,7 +484,7 @@ impl InstallerAuth {
     ) -> Result<LoginStep, ApiError> {
         match login.0.settle(&mut self.lockout, now_ms) {
             Step::Pending(v) => Ok(LoginStep::Pending(Login(v))),
-            Step::Matched(m) => Ok(LoginStep::Session(self.sessions.login(m, random(), now_ms))),
+            Step::Matched(m) => Ok(LoginStep::Session(self.open_session(m, random(), now_ms))),
             Step::Wrong => Err(ApiError::WrongPin),
         }
     }
@@ -694,6 +772,7 @@ impl InstallerAuth {
             self.pin = Pin::Claimed(record.clone());
             if write.change {
                 self.sessions.revoke_all();
+                self.console.set(false, ConsoleCause::PinChange);
             }
             write.phase = Phase::Done(Ok(()));
         } else {

@@ -36,7 +36,10 @@
 
 use core::fmt;
 
-use evse_core::charger::{ChargeStatus, Command, LinkStatus, Mode, PauseCause, PausedBy};
+use config::ConfigManager;
+use evse_core::charger::{
+    ChargeStatus, Command, LinkStatus, Mode, PauseCause, PausedBy, UserSettings,
+};
 
 use crate::auth::Authorized;
 use crate::error::ApiError;
@@ -98,6 +101,52 @@ pub fn restart_waits_for_reset(latch: Latch, complete: bool, stalled: bool) -> b
         Latch::Open => false,
         Latch::Pausing => true,
         Latch::EraseAccepted | Latch::Erasing => !complete && !stalled,
+    }
+}
+
+/// Whether a user-settings write still holds an accepted restart at `now_ms` (firmware
+/// `restart.rs`, `m1-firmware-integration` D5), given the settings of the latest published
+/// snapshot (`None` before the first publish). They are observed here first: a command that core 1
+/// ran after the snapshot the `config` task last observed may already be answered 200 (core 1
+/// publishes before it wakes the handler), and its change must reach flash before the reset. The
+/// `config` task observes the same snapshot again, which changes nothing. Then
+/// `ConfigManager::user_write_due`: a write in flight, or a change of mode due.
+pub fn restart_waits_for_user_write(
+    config: &mut ConfigManager,
+    latest: Option<&UserSettings>,
+    now_ms: u64,
+) -> bool {
+    if let Some(settings) = latest {
+        config.observe_settings(now_ms, settings);
+    }
+    config.user_write_due(now_ms)
+}
+
+/// What the restart does after its log flush (firmware `restart.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterFlush {
+    Reset,
+    /// A factory reset or the image mark holds the restart: wait again.
+    Held,
+    /// The configuration is no longer settled (a command answered during the flush): wait
+    /// again, within the same bound.
+    Unsettled,
+}
+
+/// The restart's last decision, made with no `.await` before the reset: the holds first, then,
+/// unless the wait before the flush gave up at its bound (a reset then, as on a power cut,
+/// without a check), the settle conditions again (`settled_now`, called only then).
+pub fn after_log_flush(
+    held: bool,
+    gave_up: bool,
+    settled_now: impl FnOnce() -> bool,
+) -> AfterFlush {
+    if held {
+        AfterFlush::Held
+    } else if gave_up || settled_now() {
+        AfterFlush::Reset
+    } else {
+        AfterFlush::Unsettled
     }
 }
 

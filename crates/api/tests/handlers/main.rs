@@ -7,6 +7,8 @@ mod charger_support;
 mod link_support;
 
 mod commands;
+mod console;
+mod console_stream;
 mod contract;
 mod contract_doc;
 mod installer;

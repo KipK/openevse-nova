@@ -1500,3 +1500,518 @@ fn an_admission_refusal_frees_the_lockout_slot_and_counts_nothing() {
         ApiError::PinNotSet
     );
 }
+
+// ---- the console option and the console command route (`m1-debug-console` 3.2) ------------
+
+use crate::console::{ConsoleCause, ConsoleChange, Refusal};
+use rapi::ConsoleCommand;
+
+fn put_request<'a>(
+    method: &'a str,
+    path: &'a str,
+    body: &'a str,
+    authorization: Option<&'a [u8]>,
+) -> Request<'a> {
+    Request {
+        method: method.as_bytes(),
+        ..request(path, body, authorization)
+    }
+}
+
+impl Rig {
+    fn put_console(&mut self, on: bool, authorization: Option<&[u8]>) -> Result<bool, ApiError> {
+        let body = format!(r#"{{"rapi_console":{on}}}"#);
+        let req = put_request("PUT", "/api/v1/installer/console", &body, authorization);
+        let Call::PutConsole(gated) = dispatch(&POLICY, &req)? else {
+            panic!("not the console route");
+        };
+        self.auth.put_console(gated, authorization, self.now_ms)
+    }
+
+    fn console_body(
+        &mut self,
+        body: &str,
+        authorization: Option<&[u8]>,
+    ) -> Result<ConsoleCommand, ApiError> {
+        let req = put_request(
+            "POST",
+            "/api/v1/installer/console/rapi",
+            body,
+            authorization,
+        );
+        let Call::ConsoleRapi(gated) = dispatch(&POLICY, &req)? else {
+            panic!("not the console command route");
+        };
+        self.auth
+            .begin_console_command(gated, authorization, self.now_ms)
+    }
+
+    fn console_command(
+        &mut self,
+        text: &str,
+        authorization: Option<&[u8]>,
+    ) -> Result<ConsoleCommand, ApiError> {
+        self.console_body(&format!(r#"{{"command":"{text}"}}"#), authorization)
+    }
+
+    fn changes(&mut self) -> Vec<(bool, ConsoleCause)> {
+        let mut out = Vec::new();
+        while let Some(ConsoleChange { on, cause }) = self.auth.take_console_change() {
+            out.push((on, cause));
+        }
+        out
+    }
+}
+
+#[test]
+fn scenario_option_needs_a_session() {
+    let mut rig = Rig::claimed("482916");
+    let forged = b"Bearer 0123456789abcdef0123456789abcdef".as_slice();
+    for header in [None, Some(forged)] {
+        let e = rig.put_console(true, header).unwrap_err();
+        assert_eq!((e.status(), e.code()), (401, "unauthorized"));
+        assert!(!rig.auth.rapi_console());
+    }
+    assert!(rig.changes().is_empty());
+    // An unclaimed unit answers 409 like every installer route.
+    let mut fresh = Rig::fresh();
+    assert_eq!(fresh.put_console(true, None), Err(ApiError::PinNotSet));
+}
+
+#[test]
+fn the_option_is_off_at_the_start_and_a_session_turns_it_on_and_off() {
+    let mut rig = Rig::claimed("482916");
+    assert!(!rig.auth.rapi_console());
+    let h = rig.login("482916").unwrap();
+    assert_eq!(rig.put_console(true, Some(&h)), Ok(true));
+    assert!(rig.auth.rapi_console());
+    // The same value again is not a change.
+    assert_eq!(rig.put_console(true, Some(&h)), Ok(true));
+    assert_eq!(rig.put_console(false, Some(&h)), Ok(false));
+    assert_eq!(
+        rig.changes(),
+        [
+            (true, ConsoleCause::Installer),
+            (false, ConsoleCause::Installer)
+        ]
+    );
+}
+
+#[test]
+fn scenario_command_refused_when_the_option_is_off() {
+    let mut rig = Rig::claimed("482916");
+    let h = rig.login("482916").unwrap();
+    let e = rig.console_command("$GE", Some(&h)).unwrap_err();
+    assert_eq!((e.status(), e.code()), (409, "console_disabled"));
+    // The option is judged before the text: a command that would not parse is the same 409.
+    let e = rig.console_command("123456 hello", Some(&h)).unwrap_err();
+    assert_eq!(e, ApiError::ConsoleDisabled);
+    // The body is checked before the option: a wrong shape is 400.
+    let e = rig.console_body(r#"{"cmd":"$GE"}"#, Some(&h)).unwrap_err();
+    assert_eq!((e.status(), e.code()), (400, "invalid_body"));
+}
+
+#[test]
+fn scenario_command_without_a_session() {
+    let mut rig = Rig::claimed("482916");
+    let h = rig.login("482916").unwrap();
+    rig.put_console(true, Some(&h)).unwrap();
+    let forged = b"Bearer 0123456789abcdef0123456789abcdef".as_slice();
+    for header in [None, Some(forged)] {
+        // Access control comes before the body and the option.
+        for body in [r#"{"command":"$GE"}"#, "not json"] {
+            let e = rig.console_body(body, header).unwrap_err();
+            assert_eq!((e.status(), e.code()), (401, "unauthorized"), "{body}");
+        }
+    }
+    assert_eq!(
+        rig.console_command("$GE", Some(&h)).unwrap(),
+        ConsoleCommand::parse(b"$GE").unwrap()
+    );
+}
+
+#[test]
+fn scenario_forbidden_command_refused_even_when_enabled() {
+    let mut rig = Rig::claimed("482916");
+    let h = rig.login("482916").unwrap();
+    rig.put_console(true, Some(&h)).unwrap();
+    let e = rig.console_command("$FF G 0", Some(&h)).unwrap_err();
+    assert_eq!(e, ApiError::CommandRefused(Refusal::Forbidden(None)));
+    assert_eq!((e.status(), e.code()), (422, "command_refused"));
+    // A refusal of each parse class, with its status.
+    for (text, reason) in [
+        ("$SV 230000", "managed"),
+        ("$S0 1", "unmanaged"),
+        ("$T0", "unsupported"),
+        ("$GE  x", "invalid"),
+        ("", "invalid"),
+    ] {
+        let e = rig.console_command(text, Some(&h)).unwrap_err();
+        let ApiError::CommandRefused(r) = e else {
+            panic!("{text}: {e:?}");
+        };
+        assert_eq!((e.status(), r.reason()), (422, reason), "{text}");
+    }
+    // The persistent `$SC` carries the hint to write the volatile one.
+    let e = rig.console_command("$SC 16", Some(&h)).unwrap_err();
+    assert!(matches!(
+        e,
+        ApiError::CommandRefused(Refusal::Forbidden(Some(_)))
+    ));
+}
+
+#[test]
+fn scenario_option_cleared_with_the_last_session() {
+    // Logout.
+    let mut rig = Rig::claimed("482916");
+    let h = rig.login("482916").unwrap();
+    rig.put_console(true, Some(&h)).unwrap();
+    rig.auth.logout(Some(&h), rig.now_ms).unwrap();
+    assert!(!rig.auth.rapi_console(), "off with the last session");
+    let h2 = rig.login("482916").unwrap();
+    assert!(!rig.auth.rapi_console(), "a new session finds it off");
+    assert_eq!(
+        rig.changes(),
+        [
+            (true, ConsoleCause::Installer),
+            (false, ConsoleCause::LastSessionEnded)
+        ],
+        "the log shows both changes"
+    );
+    let e = rig.console_command("$GE", Some(&h2)).unwrap_err();
+    assert_eq!(e, ApiError::ConsoleDisabled);
+
+    // Idle expiry: the entry is still in the table when the next login comes.
+    let mut rig = Rig::claimed("482916");
+    let h = rig.login("482916").unwrap();
+    rig.put_console(true, Some(&h)).unwrap();
+    rig.now_ms += 601_000;
+    rig.login("482916").unwrap();
+    assert!(!rig.auth.rapi_console(), "cleared before the new session");
+    assert_eq!(
+        rig.changes(),
+        [
+            (true, ConsoleCause::Installer),
+            (false, ConsoleCause::LastSessionEnded)
+        ]
+    );
+}
+
+#[test]
+fn a_session_that_expired_but_is_still_in_the_table_is_not_live() {
+    // By idle time: no request touched the table since, so the entry is still there.
+    let mut rig = Rig::claimed("482916");
+    let h = rig.login("482916").unwrap();
+    rig.put_console(true, Some(&h)).unwrap();
+    rig.now_ms += 600_000;
+    rig.auth.console_supervise(rig.now_ms);
+    assert!(
+        rig.auth.rapi_console(),
+        "idle for exactly 600 s is still live"
+    );
+    rig.now_ms += 1_000;
+    assert!(!rig.auth.sessions.is_empty(), "still in the table");
+    rig.auth.console_supervise(rig.now_ms);
+    assert!(!rig.auth.rapi_console(), "the supervisor tick clears it");
+
+    // By absolute time, with activity all along.
+    let mut rig = Rig::claimed("482916");
+    let h = rig.login("482916").unwrap();
+    rig.put_console(true, Some(&h)).unwrap();
+    for _ in 0..7 {
+        rig.now_ms += 500_000;
+        rig.auth
+            .authorize(Some(&h), rig.now_ms)
+            .unwrap_or_else(|_| panic!("live"));
+        if rig.now_ms > 3_600_000 {
+            break;
+        }
+    }
+    // The 7th lookup at 3 500 000 ms is the last that finds it; the table still holds the entry
+    // when the clock passes the absolute bound.
+    rig.now_ms = 3_601_000;
+    assert!(!rig.auth.sessions.is_empty());
+    assert!(rig.auth.rapi_console());
+    assert!(rig.console_command("$GE", Some(&h)).is_err());
+    assert!(
+        !rig.auth.rapi_console(),
+        "every console request checks liveness"
+    );
+
+    // Another live session keeps the option on.
+    let mut rig = Rig::claimed("482916");
+    let a = rig.login("482916").unwrap();
+    rig.now_ms += 400_000;
+    let b = rig.login("482916").unwrap();
+    rig.put_console(true, Some(&a)).unwrap();
+    rig.now_ms += 300_000;
+    rig.auth.console_supervise(rig.now_ms);
+    assert!(rig.auth.rapi_console(), "b is live although a expired");
+    assert!(rig.console_command("$GE", Some(&b)).is_ok());
+}
+
+#[test]
+fn scenario_option_cleared_by_a_pin_change() {
+    let mut rig = Rig::claimed("482916");
+    let h = rig.login("482916").unwrap();
+    rig.put_console(true, Some(&h)).unwrap();
+    rig.set_pin(&pin_body("739105", Some("482916")), Some(&h))
+        .unwrap();
+    // Accepted, not stored yet: nothing changed.
+    assert!(rig.auth.rapi_console());
+    assert_eq!(rig.finish(true), Ok(()));
+    assert!(!rig.auth.rapi_console());
+    assert_eq!(
+        rig.changes(),
+        [
+            (true, ConsoleCause::Installer),
+            (false, ConsoleCause::PinChange)
+        ]
+    );
+}
+
+#[test]
+fn a_failed_pin_change_leaves_the_option_alone() {
+    let mut rig = Rig::claimed("482916");
+    let h = rig.login("482916").unwrap();
+    rig.put_console(true, Some(&h)).unwrap();
+    rig.set_pin(&pin_body("739105", Some("482916")), Some(&h))
+        .unwrap();
+    assert_eq!(rig.finish(false), Err(ApiError::StorageError));
+    assert!(rig.auth.rapi_console(), "the session is still live");
+}
+
+#[test]
+fn a_factory_reset_clears_the_option() {
+    let mut rig = Rig::claimed("482916");
+    let h = rig.login("482916").unwrap();
+    rig.put_console(true, Some(&h)).unwrap();
+    rig.reset_check("482916", Some(&h), false).unwrap();
+    rig.auth.factory_reset_accepted();
+    assert!(!rig.auth.rapi_console());
+    assert_eq!(
+        rig.changes(),
+        [
+            (true, ConsoleCause::Installer),
+            (false, ConsoleCause::FactoryReset)
+        ]
+    );
+}
+
+// ---- redaction (`m1-debug-console` 3.3, design D7 (2)) --------------------------------------
+
+/// Every type that carries a secret, built with known secret bytes and formatted with `{:?}`:
+/// none of the bytes appears. Replacing any one `Debug` impl by a derive makes this fail (the
+/// check of the task: `Token`, `Secret`, `Text`, `PinRecord`, `SystemConfig`, `Request` and
+/// `SystemUpdate` were each tried).
+#[test]
+fn every_redacting_type_shows_none_of_its_secret_bytes() {
+    use crate::dto::{
+        ConsoleRapiRequest, FactoryResetRequest, InstallerApPasswordUpdate, InstallerSystemUpdate,
+        LoginRequest, PinRequest,
+    };
+    use crate::route::SystemUpdate;
+    use config::{Credentials, PinRecord, Provisioning, Secret, SystemInput};
+
+    const PIN: &str = "482916";
+    const NEW_PIN: &str = "739105";
+    const PSK: &str = "wifi-psk-9f3c2a71";
+    const AP_PSK: &str = "ap-psk-5d8e41b6";
+    const TYPED: &str = "hello-secret-text";
+
+    let mut rig = Rig::claimed(PIN);
+    let header = rig.login(PIN).unwrap();
+    let token = std::string::String::from_utf8(header[7..].to_vec()).unwrap();
+    let mut shown: Vec<std::string::String> = Vec::new();
+
+    // Bytes that would show as decimal numbers in a derived `Debug` of an array.
+    let record = PinRecord {
+        alg: 1,
+        iterations: 1000,
+        salt: [0xAB; 16],
+        hash: [0xCD; 32],
+    };
+    shown.push(format!("{record:?}"));
+    shown.push(format!(
+        "{:?}",
+        Credentials {
+            installer_pin: record.clone()
+        }
+    ));
+    let secret = Secret::<63>::from_bytes(PSK.as_bytes()).unwrap();
+    shown.push(format!("{secret:?}"));
+    shown.push(format!(
+        "{:?}",
+        Provisioning {
+            ap_psk: Secret::from_bytes(AP_PSK.as_bytes()).unwrap()
+        }
+    ));
+    let system = config::validate_system(&SystemInput {
+        nominal_voltage_mv: 230_000,
+        hostname: "nova-a1b2c3",
+        wifi_ssid: "home",
+        wifi_psk: PSK,
+        sntp_server: "pool.ntp.org",
+        extra_host_names: &[],
+    })
+    .unwrap();
+    shown.push(format!("{system:?}"));
+    shown.push(format!(
+        "{:?}",
+        SystemUpdate {
+            system,
+            keep_psk: false,
+            keep_extra_host_names: true
+        }
+    ));
+    // The session table, the whole authorizer and the token itself.
+    shown.push(format!("{:?}", rig.auth));
+    let mut sessions = Sessions::new();
+    let t = sessions.login(crate::lockout::PinMatched::for_tests(), [0x5A; 16], 0);
+    shown.push(format!("{t:?} {sessions:?}"));
+    let t_text = std::string::String::from(t.as_str());
+
+    // The request bodies, as parsed and as routed.
+    let bodies = [
+        (format!(r#"{{"pin":"{PIN}"}}"#)),
+        (format!(r#"{{"new_pin":"{NEW_PIN}","current_pin":"{PIN}"}}"#)),
+        (format!(r#"{{"confirm":"factory-reset","current_pin":"{PIN}"}}"#)),
+        (format!(r#"{{"ap_psk":"{AP_PSK}"}}"#)),
+        (format!(r#"{{"command":"{TYPED}"}}"#)),
+        (format!(
+            r#"{{"nominal_voltage_mv":230000,"hostname":"nova","wifi_ssid":"home","wifi_psk":"{PSK}","sntp_server":"pool.ntp.org"}}"#
+        )),
+    ];
+    shown.push(format!(
+        "{:?}",
+        serde_json_core::from_slice::<LoginRequest>(bodies[0].as_bytes())
+            .unwrap()
+            .0
+    ));
+    shown.push(format!(
+        "{:?}",
+        serde_json_core::from_slice::<PinRequest>(bodies[1].as_bytes())
+            .unwrap()
+            .0
+    ));
+    shown.push(format!(
+        "{:?}",
+        serde_json_core::from_slice::<FactoryResetRequest>(bodies[2].as_bytes())
+            .unwrap()
+            .0
+    ));
+    shown.push(format!(
+        "{:?}",
+        serde_json_core::from_slice::<InstallerApPasswordUpdate>(bodies[3].as_bytes())
+            .unwrap()
+            .0
+    ));
+    shown.push(format!(
+        "{:?}",
+        serde_json_core::from_slice::<ConsoleRapiRequest>(bodies[4].as_bytes())
+            .unwrap()
+            .0
+    ));
+    shown.push(format!(
+        "{:?}",
+        serde_json_core::from_slice::<InstallerSystemUpdate>(bodies[5].as_bytes())
+            .unwrap()
+            .0
+    ));
+    for (path, body) in [
+        ("/api/v1/auth/login", &bodies[0]),
+        ("/api/v1/auth/pin", &bodies[1]),
+        ("/api/v1/installer/factory-reset", &bodies[2]),
+        ("/api/v1/installer/ap-password", &bodies[3]),
+        ("/api/v1/installer/console/rapi", &bodies[4]),
+        ("/api/v1/installer/system", &bodies[5]),
+    ] {
+        let method = if path.ends_with("ap-password") || path.ends_with("system") {
+            "PUT"
+        } else {
+            "POST"
+        };
+        let req = put_request(method, path, body, Some(&header));
+        shown.push(format!("{req:?}"));
+        shown.push(format!("{:?}", dispatch(&POLICY, &req).unwrap()));
+    }
+
+    let secrets = [
+        PIN,
+        NEW_PIN,
+        PSK,
+        AP_PSK,
+        TYPED,
+        token.as_str(),
+        t_text.as_str(),
+        // Decimal renderings of the record's salt and hash bytes in a derived `Debug`.
+        "171, 171",
+        "205, 205",
+        "90, 90",
+    ];
+    for text in &shown {
+        for secret in secrets {
+            assert!(!text.contains(secret), "{secret} in {text}");
+            // A derived `Debug` of a byte buffer prints numbers: "119, 105, 102, ...".
+            let bytes = &secret.as_bytes()[..secret.len().min(6)];
+            if bytes.len() == 6 {
+                let numbers = format!("{bytes:?}");
+                let numbers = &numbers[1..numbers.len() - 1];
+                assert!(!text.contains(numbers), "{secret} as numbers in {text}");
+            }
+        }
+    }
+    assert!(shown.len() > 20);
+}
+
+#[test]
+fn scenario_text_typed_into_the_command_box() {
+    use crate::console::shown;
+    // A refused command shows only a command code, never the typed text.
+    assert_eq!(shown(b"123456 hello").as_str(), "");
+    assert_eq!(shown(b"hello world").as_str(), "");
+    assert_eq!(shown(b"$FF G 0").as_str(), "$FF");
+    assert_eq!(shown(b"$SC 16").as_str(), "$SC");
+    assert_eq!(shown(b"SC 16 secret").as_str(), "SC");
+    assert_eq!(shown(b"$XY my-pin-482916").as_str(), "$XY");
+    assert_eq!(shown(b"$FP 0 0 hi there").as_str(), "$FP 0 0 hi there");
+    assert_eq!(shown(b"$FP 0 0 hello-secret-text-too-long").as_str(), "$FP");
+    assert_eq!(
+        shown(b"  $fd  ").as_str(),
+        "$FD",
+        "canonical form of a parsed command"
+    );
+    assert_eq!(shown(b"$GE\x00\xff").as_str(), "");
+    assert_eq!(shown(b"").as_str(), "");
+    // The same input through the route: the refusal carries no text.
+    let mut rig = Rig::claimed("482916");
+    let h = rig.login("482916").unwrap();
+    rig.put_console(true, Some(&h)).unwrap();
+    let e = rig.console_command("123456 hello", Some(&h)).unwrap_err();
+    assert_eq!(e, ApiError::CommandRefused(Refusal::Unsupported));
+    let mut buf = [0u8; crate::render::ERROR_BUF];
+    let reply = crate::render::error(e, &mut buf).unwrap();
+    let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
+    assert_eq!(
+        body,
+        r#"{"error":{"code":"command_refused","reason":"unsupported"}}"#
+    );
+}
+
+proptest! {
+    /// Whatever is typed, what the open log may show is a canonical command or a command code,
+    /// never more than the three bytes of a code, and never a byte of the input that is not one.
+    #[test]
+    fn what_the_log_shows_of_a_typed_command_is_bounded(
+        input in proptest::collection::vec(any::<u8>(), 0..80)
+    ) {
+        let shown = crate::console::shown(&input);
+        match ConsoleCommand::parse(&input) {
+            Ok(command) => prop_assert_eq!(Some(shown.clone()), command.canonical()),
+            Err(_) => {
+                let s = shown.as_str();
+                prop_assert!(s.is_empty() || (s.len() <= 3 && s.bytes().all(|b| b == b'$' || b.is_ascii_uppercase() || b.is_ascii_digit())));
+            }
+        }
+    }
+}

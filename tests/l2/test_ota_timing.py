@@ -24,6 +24,7 @@ Logs in `artifacts/ota-timing/`.
 """
 import os
 import random
+import re
 import statistics
 import threading
 import time
@@ -261,13 +262,18 @@ def test_scenario_off_during_an_update(unit, images):
     assert max(latencies) < OFF_BOUND_MS, runs
 
 
+_SETTLED_AT = re.compile(r"(\d+) +INFO +\S+: restart: configuration settled after")
+_OFF_APPLIED = re.compile(r"(\d+) +INFO +\S+: charger: event \d+ Settings\(UserSettings \{ mode: Off")
+
+
 def test_scenario_off_just_before_the_switch(unit, images):
     """The whole image but its last 100 B is received and its full sectors written; then the tail is sent and an Off is
     sent `offset` ms later, for several offsets, each a real switch. The Off is stored within 1000 ms of its command,
     before the restart (the line precedes the new boot), and the new image boots with mode Off. Records where the Off
     fell against the last sector's flash calls (`written and verified`)."""
     results = []
-    for offset_ms in (0, 40, 80, 120):
+    # 100 to 160 ms: the Off lands in the restart's log flush (nightly 2026-12-16, offset 120 ms).
+    for offset_ms in (0, 40, 80, 100, 120, 160):
         body, suffix = _other(unit, images)
         data = body.read_bytes()
         wait_confirmed(unit)
@@ -303,19 +309,29 @@ def test_scenario_off_just_before_the_switch(unit, images):
         text = text[:text.find(BANNER)]
         verified = VERIFIED.search(text)
         switched = SWITCHED.search(text)
-        if "status" not in off:
-            print(f"3.3 off before the switch: offset {offset_ms} ms came after the restart ({off.get('late')}): skipped")
+        # Too late: refused by the restart, or (uptime below the tail's) read and answered by the new image.
+        if "status" not in off or off["before"] < sent_at:
+            print(f"3.3 off before the switch: offset {offset_ms} ms came after the restart "
+                  f"({off.get('late', off)}): skipped")
             wait_confirmed_boot(unit, count, suffix)
+            if "status" in off:
+                assert post_json(unit, "/api/v1/commands/mode", {"mode": "normal"})[0] == 200
             wait_charging(unit, timeout_s=300)
             continue
         stored = next((int(m.group(1)) for m in USER_STORED.finditer(text) if int(m.group(1)) >= off["before"]), None)
         assert off["status"] == 200 and stored is not None, (off, stored, text[-1800:])
         landed = ("inside the last sector's calls" if verified and off["before"] < int(verified.group(1))
                   else "after the verification")
+        # The restart's log flush: the Off applied by core 1 after the restart's first `settled` line, before the reset
+        # (the fix of the nightly of 2026-12-16 sends the restart back to waiting there).
+        settled = _SETTLED_AT.search(text)
+        applied = next((int(m.group(1)) for m in _OFF_APPLIED.finditer(text) if int(m.group(1)) >= off["before"]), None)
+        in_flush = bool(settled) and applied is not None and applied >= int(settled.group(1))
         row = {"offset_ms": offset_ms, "tail_sent_at": sent_at, "off_command_after": off["before"],
                "verified_at": int(verified.group(1)) if verified else None,
                "switched_at": int(switched.group(1)) if switched else None, "stored_at": stored,
-               "stored_ms_after_command": stored - off["before"], "landed": landed, "answer": answer[:12]}
+               "stored_ms_after_command": stored - off["before"], "landed": landed, "in_flush": in_flush,
+               "rewaited": "changed during the log flush" in text, "answer": answer[:12]}
         print(f"3.3 off before the switch: {row}")
         results.append(row)
         assert stored - off["before"] < OFF_BOUND_MS, row
@@ -325,6 +341,11 @@ def test_scenario_off_just_before_the_switch(unit, images):
         assert state["mode"] == "off", f"the new image did not boot with mode Off: {state['mode']}"
         assert post_json(unit, "/api/v1/commands/mode", {"mode": "normal"})[0] == 200
         wait_charging(unit, timeout_s=300)
+    # Not asserted: whether an offset hits the flush window depends on the guest's speed; a nightly that never
+    # hits it shows 0 here.
+    hits = sum(r["in_flush"] for r in results)
+    print(f"3.3 off before the switch: {hits} of {len(results)} Offs landed in the restart's log flush")
     with (WORKDIR / "figures.txt").open("a") as fh:
         fh.write(f"3.3 off before the switch: {results}\n")
+        fh.write(f"3.3 off before the switch: {hits} of {len(results)} Offs in the restart's log flush\n")
     assert len(results) >= 2 and any(r["landed"].startswith("inside") for r in results), results

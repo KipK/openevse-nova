@@ -147,6 +147,13 @@ impl Sessions {
         self.slots = [None; MAX_SESSIONS];
     }
 
+    /// A session that has not expired by idle or absolute time at `now_ms`, judged from the
+    /// expiry clock, not from presence in the table (an expired entry may still be there until
+    /// the next login or lookup removes it).
+    pub fn has_live(&self, now_ms: u64) -> bool {
+        self.slots.iter().flatten().any(|s| s.live(now_ms))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.slots.iter().all(Option::is_none)
     }

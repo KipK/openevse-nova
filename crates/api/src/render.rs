@@ -4,8 +4,10 @@
 
 use evse_core::constraints::Gate;
 use heapless::Vec;
+use rapi::ConsoleHint;
 use serde::Serialize;
 
+use crate::console::Refusal;
 use crate::error::ApiError;
 
 /// The buffer was too small for the document. Every document has a fixed worst case that a
@@ -84,6 +86,8 @@ struct Detail {
     max_bytes: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<heapless::String<40>>,
 }
 
 impl Detail {
@@ -101,6 +105,7 @@ impl Detail {
             gates: None,
             max_bytes: None,
             reason: None,
+            hint: None,
         }
     }
 }
@@ -126,6 +131,14 @@ fn detail(e: ApiError) -> Detail {
         }
         ApiError::ImageTooLarge { max_bytes } => d.max_bytes = Some(max_bytes),
         ApiError::InvalidImage { reason } => d.reason = Some(reason),
+        ApiError::CommandRefused(r) => {
+            d.reason = Some(r.reason());
+            match r {
+                Refusal::TooSoon { retry_after_s } => d.retry_after_s = Some(retry_after_s),
+                Refusal::Forbidden(hint) => d.hint = hint.map(ConsoleHint::text),
+                _ => {}
+            }
+        }
         ApiError::GateClosed(gates) => {
             let mut names = Vec::new();
             for gate in gates.iter() {

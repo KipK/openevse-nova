@@ -16,9 +16,9 @@ use serde::de::DeserializeOwned;
 
 use crate::auth::{Authorized, LoginGate, PinGate};
 use crate::dto::{
-    Empty, FactoryResetRequest, InstallerApPasswordUpdate, InstallerLimitsUpdate,
-    InstallerSystemUpdate, LoginRequest, Mode, ModeCommand, PermanentLimitCommand, PinRequest,
-    TemporaryLimitCommand, Text,
+    ConsoleRapiRequest, ConsoleToggle, Empty, FactoryResetRequest, InstallerApPasswordUpdate,
+    InstallerLimitsUpdate, InstallerSystemUpdate, LoginRequest, Mode, ModeCommand,
+    PermanentLimitCommand, PinRequest, TemporaryLimitCommand, Text,
 };
 use crate::error::ApiError;
 use crate::guard::{self, HostPolicy};
@@ -177,6 +177,11 @@ pub enum Call<'a> {
     /// `POST installer/wifi-scan`: answered by `wifi_scan::admit` and the `wifi` task.
     WifiScan(Gated<'a, (), Authorized>),
     FactoryReset(Gated<'a, FactoryReset, Authorized>),
+    /// `PUT installer/console`: answered by `InstallerAuth::put_console`.
+    PutConsole(Gated<'a, ConsoleToggle, Authorized>),
+    /// `POST installer/console/rapi`: answered by `InstallerAuth::begin_console_command`, then
+    /// the control task.
+    ConsoleRapi(Gated<'a, ConsoleRapiRequest, Authorized>),
 }
 
 impl Call<'_> {
@@ -201,7 +206,9 @@ impl Call<'_> {
             | Self::PutApPassword(_)
             | Self::Restart(_)
             | Self::WifiScan(_)
-            | Self::FactoryReset(_) => Access::Installer,
+            | Self::FactoryReset(_)
+            | Self::PutConsole(_)
+            | Self::ConsoleRapi(_) => Access::Installer,
         }
     }
 }
@@ -226,6 +233,8 @@ enum Route {
     Restart,
     WifiScan,
     FactoryReset,
+    InstallerConsole,
+    ConsoleRapi,
     /// Served outside `dispatch` (it streams its body); listed so that a wrong method is 405.
     Firmware,
 }
@@ -251,6 +260,8 @@ impl Route {
             | Self::Restart
             | Self::WifiScan
             | Self::FactoryReset
+            | Self::InstallerConsole
+            | Self::ConsoleRapi
             | Self::Firmware => Access::Installer,
         }
     }
@@ -297,6 +308,8 @@ const ROUTES: &[(&[u8], Route, &[Method])] = &[
         Route::FactoryReset,
         POST,
     ),
+    (b"/api/v1/installer/console", Route::InstallerConsole, PUT),
+    (b"/api/v1/installer/console/rapi", Route::ConsoleRapi, POST),
     (b"/api/v1/installer/firmware", Route::Firmware, POST),
 ];
 
@@ -379,6 +392,8 @@ fn build<'a>(route: Route, method: Method, req: &Request<'a>) -> Result<Call<'a>
         Route::Restart => Ok(Call::Restart(gated(req, parse_empty))),
         Route::WifiScan => Ok(Call::WifiScan(gated(req, parse_empty))),
         Route::FactoryReset => Ok(Call::FactoryReset(gated(req, parse_factory_reset))),
+        Route::InstallerConsole => Ok(Call::PutConsole(gated(req, parse::<ConsoleToggle>))),
+        Route::ConsoleRapi => Ok(Call::ConsoleRapi(gated(req, parse::<ConsoleRapiRequest>))),
         // The upload never goes through `dispatch`: `firmware_update::admit` answers it.
         Route::Firmware => Err(ApiError::NotFound),
     }

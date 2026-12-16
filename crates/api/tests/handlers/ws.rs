@@ -29,7 +29,7 @@ use rapi::link::SafetyCheck;
 use crate::samples::{error_exchange, write, Exchange};
 use crate::state::{context, full_state, info};
 
-fn snapshot(seq: u32, permitted_ma: u32, now_ms: u64) -> Snapshot {
+pub(crate) fn snapshot(seq: u32, permitted_ma: u32, now_ms: u64) -> Snapshot {
     // A plausible charging state: the contract samples written from these frames are validated.
     fn at<T>(value: T, now_ms: u64) -> Value<T> {
         Value {
@@ -71,7 +71,7 @@ fn snapshot(seq: u32, permitted_ma: u32, now_ms: u64) -> Snapshot {
     }
 }
 
-fn event(seq: u32, at_ms: u64) -> Event {
+pub(crate) fn event(seq: u32, at_ms: u64) -> Event {
     Event {
         seq,
         at_ms,

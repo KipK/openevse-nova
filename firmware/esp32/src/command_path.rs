@@ -22,6 +22,8 @@
 //! (core 1 ran it in the last instant, the publish still to come) is the wake awaited a little
 //! longer, bounded by `PUBLISH_GRACE`, before `finish` frees the slot. A run landing between that
 //! `is_done` and `finish` (microseconds) is answered without the wait (design D5, residual R2).
+//! A restart does not lose such an answer: it waits until every applied command is published
+//! (`Slots::runs_published`, `restart.rs`), so the change is stored before the reset.
 
 use api::command::Outcome;
 use api::queue::Ticket;

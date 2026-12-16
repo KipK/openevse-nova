@@ -4,6 +4,7 @@
 use evse_core::charger::Rejected;
 use evse_core::constraints::Gates;
 
+use crate::console::Refusal;
 use crate::lockout::Refused;
 
 /// A refused request: an HTTP status and a snake_case code, no human message.
@@ -90,6 +91,13 @@ pub enum ApiError {
     ControllerStateUnknown,
     /// 422: the image failed validation; `reason` is the parser's failing reason.
     InvalidImage { reason: &'static str },
+    /// 409: a console command while `rapi_console` is off.
+    ConsoleDisabled,
+    /// 409: a console command while the RAPI link is not synced.
+    LinkNotReady,
+    /// 422 for a parse class or `above_installer_max`, 409 for a state condition
+    /// (`m1-debug-console` D4): a console command that must not be sent.
+    CommandRefused(Refusal),
 }
 
 impl ApiError {
@@ -116,7 +124,10 @@ impl ApiError {
             | Self::ImageNotConfirmed
             | Self::ConfirmationRequired
             | Self::VehicleConnected
-            | Self::ControllerStateUnknown => 409,
+            | Self::ControllerStateUnknown
+            | Self::ConsoleDisabled
+            | Self::LinkNotReady => 409,
+            Self::CommandRefused(r) => r.status(),
             Self::LimitOutOfRange { .. }
             | Self::DurationOutOfRange { .. }
             | Self::InvalidImage { .. } => 422,
@@ -173,6 +184,9 @@ impl ApiError {
             Self::VehicleConnected => "vehicle_connected",
             Self::ControllerStateUnknown => "controller_state_unknown",
             Self::InvalidImage { .. } => "invalid_image",
+            Self::ConsoleDisabled => "console_disabled",
+            Self::LinkNotReady => "link_not_ready",
+            Self::CommandRefused(_) => "command_refused",
         }
     }
 
