@@ -80,7 +80,7 @@
   .installer { margin-top: 16px; }
   details { margin-top: 20px; }
   summary { cursor: pointer; font-weight: 650; padding: 14px 16px; }
-  dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0; padding: 0 16px; }
+  dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 8px 16px; margin: 0; padding: 0 16px; }
   dt { color: var(--muted); }
   dd { margin: 0; overflow-wrap: anywhere; }
   dd span { display: inline-block; margin-inline-end: 10px; }
