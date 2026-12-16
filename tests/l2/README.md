@@ -198,9 +198,18 @@ tail -1 /tmp/cursor.txt                                    # "# next=N boot=xxxx
 timeout 10 /tmp/wsv/bin/python /tmp/console_read.py $PORT N xxxxxxxx   # only lines after that cursor
 ```
 
-`websocat` (not run in this suite: it is not installed here): `(echo '{"console":{}}'; sleep 30) | websocat -t ws://<unit>/api/v1/events`,
-then `... | jq -r 'select(.type=="console") | .text'`; through esp-emu's `hostfwd` it needs `Host: 10.0.2.2`, so use
-the Python reader there. Reading is user level and open on the LAN: the ring holds no PIN, token, body or passphrase
+`websocat` 1.14.1 (run against `hold_unit.py` on 2026-12-16, tree fa4c750; needs `jq` for the second step). It sends a
+message per input line, so keep stdin open while you read: `(echo '{"console":{}}'; sleep 30) | websocat -t ws://<unit>/api/v1/events`,
+then `... | jq -r 'select(.type=="console") | .text'`. Through esp-emu's `hostfwd` the unit needs `Host: 10.0.2.2`, and
+`-H='Host: 10.0.2.2'` does **not** work (websocat keeps its own `Host: 127.0.0.1:<port>` and adds yours: two `Host`
+headers, 403). Set the URI the handshake uses and connect to the forwarded port by hand instead:
+
+```sh
+(echo '{"console":{}}'; sleep 30) | websocat -t --ws-c-uri=ws://10.0.2.2/api/v1/events - ws-c:tcp:127.0.0.1:$PORT \
+  | jq -r 'select(.type=="console") | .text'          # the lines; `jq -c 'select(.type=="console") | del(.text)'` shows the cursor
+```
+
+Reading is user level and open on the LAN: the ring holds no PIN, token, body or passphrase
 (design D7).
 
 **Send commands (installer session, option on).** The option `rapi_console` is runtime only: it is off after every restart and
@@ -246,6 +255,16 @@ Run by hand on the held unit (2026-12-16, tree 83d85c1): every row up to `chargi
 `capacity_mismatch`, `link_not_ready`, `busy` and 504 need injected faults (group 5 of `m1-debug-console`, `test_console.py`
 and its successors) and were not reproduced by hand. A second login (the `c` login above) is a second installer session: at
 most 2 exist at a time.
+
+**The scenarios of group 5** (L2, manual local runs, `NOVA_L2_HTTP=1 NOVA_L2_CONTROL=1 NOVA_L2_AUGMENT=1`, esp32s3 `test` image;
+`export` the paths of `ci-run.sh nova`, `NOVA_L2_SINGLE_IMAGE` for the single-core layout): `test_console.py` (reading and the first
+commands on a claimed unit), `test_console_chain.py` (one charging unit for the module: the reading scenarios of 5.1 and the
+commands of 5.2; about 25 min, tests depend on the order of the file because the minimum off time cannot be shortened),
+`test_console_load.py` (`$FR` and the 60 s console flood, once per core layout: dual then single) and `test_console_secrets.py`
+(5.4, an unclaimed unit). `console_support.py` holds their helpers (a stream reader that keeps every line, the relay-clock mapping,
+the relay-log parser). The simulator answers `$FR` with `$OK` and never sends `$AB`; the relay's `--augment` therefore reboots
+the simulated controller after `--fr-boot-delay` seconds (5 by default; `tools/nova-rapi-relay/README.md`), so the time to `$AB`
+those tests record is the relay's, not a controller's (L3, task 6.3).
 
 ## OTA tests (change m1-ota, tasks 3.1 to 3.6)
 

@@ -5,7 +5,7 @@ import argparse
 import asyncio
 import sys
 
-from .relay import Relay
+from .relay import FR_BOOT_DELAY_S, Relay
 
 
 def hostport(text: str) -> tuple[str, int]:
@@ -25,6 +25,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--strict", action="store_true", help="emulate real-controller framing")
     p.add_argument("--augment", action="store_true",
                    help="emulate controller features the simulator lacks ($SY $GY $SV $SB $FF); needs --strict")
+    p.add_argument("--fr-boot-delay", type=float, default=FR_BOOT_DELAY_S, metavar="S",
+                   help="--augment: seconds from a `$FR` to the simulated reboot's `$AB` (default %(default)s; the "
+                        "simulator emits none); a negative value turns it off")
     args = p.parse_args(argv)
     if args.augment and not args.strict:
         p.error("--augment needs --strict")
@@ -32,7 +35,8 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--control must bind 127.0.0.1 (no authentication on the control port)")
 
     async def run() -> None:
-        relay = Relay(args.esp, args.evse, args.control, args.log, args.strict, args.augment)
+        relay = Relay(args.esp, args.evse, args.control, args.log, args.strict, args.augment,
+                      fr_boot_delay_s=None if args.fr_boot_delay < 0 else args.fr_boot_delay)
         await relay.start()
         print(f"nova-rapi-relay: control on 127.0.0.1:{relay.control_port}, strict={'on' if args.strict else 'off'} augment={'on' if args.augment else 'off'}",
               flush=True)

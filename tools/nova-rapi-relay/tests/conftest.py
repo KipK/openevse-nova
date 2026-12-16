@@ -65,8 +65,8 @@ class Endpoint:
 
 class Rig:
     def __init__(self, strict: bool = False, log_path: str | None = None, augment: bool = False,
-                 clock=None) -> None:
-        self.augment, self.clock = augment, clock
+                 clock=None, **relay_kw) -> None:
+        self.augment, self.clock, self.relay_kw = augment, clock, relay_kw
         self.esp, self.evse = Endpoint(), Endpoint()
         self.strict, self.log_path = strict, log_path
 
@@ -75,7 +75,7 @@ class Rig:
         await self.evse.start()
         self.relay = Relay(("127.0.0.1", self.esp.port), ("127.0.0.1", self.evse.port),
                            ("127.0.0.1", 0), self.log_path, self.strict,
-                           augment=self.augment, **({"clock": self.clock} if self.clock else {}))
+                           augment=self.augment, **({"clock": self.clock} if self.clock else {}), **self.relay_kw)
         await self.relay.start()
         await asyncio.wait_for(asyncio.gather(self.esp.connected.wait(), self.evse.connected.wait()), 5)
         return self

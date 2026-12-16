@@ -307,6 +307,33 @@ async def test_reboot_control_command():
 
 
 @arun
+async def test_fr_reboots_the_controller_after_the_delay():
+    """The simulator answers `$FR` with `$OK` and never boots; with `--augment` the relay sends the `$AB` that the real
+    controller's reboot produces, and re-locks (the boot lock is back until `$SB`)."""
+    async with Rig(strict=True, augment=True, fr_boot_delay_s=0.3) as rig:
+        await ask(rig, "$SB", "01")
+        assert "locked=0" in await rig.ctl("state")
+        await rig.esp.send(Rig.frame("$FR :02"))
+        assert await rig.evse.wait_rx(Rig.frame("$FR"))  # still forwarded
+        await rig.evse.send(b"$OK\r")
+        assert await rig.esp.wait_rx(Rig.frame("$OK :02"))
+        assert b"$AB" not in bytes(rig.esp.rx)  # not before the delay
+        assert await rig.esp.wait_rx(Rig.frame("$AB 00 8.2.3")[:-1])
+        assert bytes(rig.esp.rx).index(b"$AT 00 00 16 4000") < bytes(rig.esp.rx).index(b"$AB")  # Init() order
+        assert "locked=1" in await rig.ctl("state")
+        assert any("reboot after $FR" in ln for ln in rig.relay.log_lines)
+
+
+@arun
+async def test_fr_boot_can_be_turned_off():
+    async with Rig(strict=True, augment=True, fr_boot_delay_s=None) as rig:
+        await rig.esp.send(Rig.frame("$FR :01"))
+        assert await rig.evse.wait_rx(Rig.frame("$FR"))
+        await asyncio.sleep(0.5)
+        assert b"$AB" not in bytes(rig.esp.rx)
+
+
+@arun
 async def test_augment_off_by_default_and_requires_strict():
     async with Rig(strict=True) as rig:
         assert (await rig.ctl("state")).startswith("err")

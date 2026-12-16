@@ -62,6 +62,7 @@ everything else is forwarded as before. Bad checksums still get `$NK^21`. Contro
 | `$GC` reply | the simulator's fourth field (its last `$SC`, the relay's heartbeat fallback included) is replaced by the controller's configured maximum (32), which only `$SC n M` changes: Nova would otherwise read each decrease as a lower controller maximum |
 | `$GU` reply | the simulator's `$OK <Wh> <Ws>` (second field exactly 3600 times the first) is swapped to the controller's `$OK <Ws> <Wh>` order, so Nova's session energy is not 0 |
 | `$SB` | `$OK 0`, clears the boot lock; `$OK 1` (refused) if the last state seen from the simulator (`$GS`/`$AT`) is a fault state 0x04-0x11. While locked (after start and after `reboot`) the vflags of the simulator's `$GS` reply and of async `$AT` carry 0x4000, which is what makes a link send `$SB` |
+| `$FR` | forwarded to the simulator (its `$OK`, no reboot, no `$AB`), then the controller's reboot after `--fr-boot-delay` seconds: `$AT 00 00 16 4000` (the boot state `Init()` forces, boot lock flag) and `$AB 00 8.2.3` (default 5; the controller source puts it at about 4.5 to 9 s, unmeasured), the boot lock back (`state`: `locked`) |
 | `$FF <letter> <0\|1>` | `$OK`, updates the flags word (letters B D F G L O P R T V Z, E accepted without a flag); anything else `$NK`. `$GE` flags field (`%04x`) is replaced by this word (initial 0001) |
 
 Differences from the real controller: the boot lock only changes the reported state (`state`: `locked`), the

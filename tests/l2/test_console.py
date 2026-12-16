@@ -53,10 +53,10 @@ def _missing(reason: str) -> None:
     pytest.skip(reason)
 
 
-@pytest.fixture(scope="module")
-def unit():
-    """A claimed unit on the full chain, answering HTTP, with the RAPI link up and one installer session open (its
-    `Authorization` header in `auth`). As `test_installer.py`'s fixture, in its own artifacts directory."""
+def _chain(name: str, claimed: bool):
+    """A not commissioned unit on the full chain, answering HTTP, with the RAPI link up; `claimed` adds the test PIN
+    and one installer session (its `Authorization` header in `auth`), otherwise the unit has no credentials record
+    (`test_console_secrets.py`). As `test_installer.py`'s fixture, in its own artifacts directory `name`."""
     image = Path(os.environ.get("NOVA_L2_IMAGE", ""))
     if not image.is_file():
         _missing(f"firmware image not found: {image} (set NOVA_L2_IMAGE)")
@@ -66,25 +66,26 @@ def unit():
     chip = os.environ.get("NOVA_L2_CHIP") or ("esp32s3" if "esp32s3" in image.name else "esp32")
     if chip != "esp32s3":
         pytest.skip("esp32 emu image: esp-emu never returns from WifiController::new, no network task runs")
-    workdir = Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts")) / "console"
+    workdir = Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts")) / name
     shutil.rmtree(workdir, ignore_errors=True)
     workdir.mkdir(parents=True)
-    nvs = nova_nvs_image(workdir, "claimed", ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", ""])
+    nvs = nova_nvs_image(workdir, "claimed" if claimed else "unclaimed",
+                         ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", ""], pin=claimed)
     flash = copy_with_nvs(image, workdir, "claimed", nvs)
 
     sim_port, uart_port, relay_ctl, emu_ctl, http_port = (_free_port() for _ in range(5))
-    name = f"nova-l2-sim-{uuid.uuid4().hex[:8]}"
+    container = f"nova-l2-sim-{uuid.uuid4().hex[:8]}"
     procs: list[subprocess.Popen] = []
     emu_log, relay_log = workdir / "emu.log", workdir / "relay.log"
     try:
-        subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "-p", f"127.0.0.1:{sim_port}:8023",
+        subprocess.run(["docker", "run", "-d", "--rm", "--name", container, "-p", f"127.0.0.1:{sim_port}:8023",
                         "-e", "SERIAL_MODE=tcp", SIM_IMAGE], check=True, capture_output=True, timeout=120)
         deadline = time.monotonic() + 30
         while not _sim_answers(sim_port):
             assert time.monotonic() < deadline, "simulator did not answer $GV within 30 s"
             time.sleep(0.5)
         emu = _spawn(["esp-emu", "--chip", chip, "--firmware", str(flash), "--uart1-tcp", f"127.0.0.1:{uart_port}",
-                      "--timeout", "400s", "--net", f"user,net=10.0.2.0/24,hostfwd=tcp:127.0.0.1:{http_port}-:80",
+                      "--timeout", "900s", "--net", f"user,net=10.0.2.0/24,hostfwd=tcp:127.0.0.1:{http_port}-:80",
                       "--control-tcp", f"127.0.0.1:{emu_ctl}", "--log-file", str(workdir / "emu-host.log")],
                      emu_log, env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
         procs.append(emu)
@@ -97,15 +98,23 @@ def unit():
         assert _control(emu_ctl, "en high") == "ok", "esp-emu refused `en high`"
         wait_until(lambda: _info_ok(http_port, STATION), timeout_s=120, what="HTTP on the station address")
         wait_until(lambda: "Link(Up)" in emu_log.read_text(errors="replace"), timeout_s=60, what="the RAPI link up")
-        status, _, doc = http_request(http_port, "POST", "/api/v1/auth/login", headers=JSON,
-                                      body=json.dumps({"pin": TEST_PIN}).encode())
-        assert status == 200, (status, doc)
-        auth = {"Authorization": f"Bearer {doc['token']}"}
-        yield {"port": http_port, "emu_log": emu_log, "relay_log": relay_log, "auth": auth}
+        unit = {"port": http_port, "emu_log": emu_log, "relay_log": relay_log, "workdir": workdir, "auth": {}}
+        if claimed:
+            status, _, doc = http_request(http_port, "POST", "/api/v1/auth/login", headers=JSON,
+                                          body=json.dumps({"pin": TEST_PIN}).encode())
+            assert status == 200, (status, doc)
+            unit["auth"] = {"Authorization": f"Bearer {doc['token']}"}
+        yield unit
     finally:
         for p in reversed(procs):
             _stop(p)
-        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+        subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=60)
+
+
+@pytest.fixture(scope="module")
+def unit():
+    """A claimed unit with one installer session."""
+    yield from _chain("console", True)
 
 
 def _log(unit) -> str:
@@ -189,10 +198,17 @@ def test_scenario_read_without_a_token(unit):
 
 
 def test_scenario_command_refused_when_the_option_is_off(unit):
-    """With an installer session and the option off, a command is 409 `console_disabled`, logged as refused without
-    any of the typed text, and never queued."""
+    """With an installer session and the option off, a command is 409 `console_disabled`, no `$GE` frame reaches the
+    relay (the unit's own resync read `$GE` before this test starts), and the refusal is logged without any of the
+    typed text and never queued."""
+    relay_before = len(_relay_events(unit["relay_log"].read_text()))
+    status, doc = _command(unit, "$GE")
+    assert (status, doc["error"]["code"]) == (409, "console_disabled"), (status, doc)
     status, doc = _command(unit, "$GE zqtyped")
     assert (status, doc["error"]["code"]) == (409, "console_disabled"), (status, doc)
+    time.sleep(2)
+    new = _relay_events(unit["relay_log"].read_text())[relay_before:]
+    assert not [b for k, _, b in new if k == "cmd" and b.startswith("GE")], f"a `$GE` reached the relay: {new}"
     log = wait_until(lambda: (lambda t: t if "installer refused console_disabled" in t else None)(_log(unit)),
                      timeout_s=5, what="the refusal line", step_s=0.2)
     assert "queued" not in log and "zqtyped" not in log, "refused, yet queued or shown"

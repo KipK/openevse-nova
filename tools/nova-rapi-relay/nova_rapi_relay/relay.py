@@ -14,6 +14,9 @@ ASYNC_PREFIXES = (b"$AT", b"$AB", b"$AN", b"$WF")
 MAX_CMD_LEN = 31
 SEQ_RE = re.compile(rb"^:[0-9A-Fa-f]{2}$")
 RECONNECT_S = 0.25
+# Seconds from a `$FR` to its `$AB` (--augment). The controller source puts the `$AB` about 4.5-9 s after a `$FR`
+# (m1-debug-console task 1.2); the simulator emits none, so the relay stands in. Unmeasured on a real controller (L3).
+FR_BOOT_DELAY_S = 5.0
 
 
 def checksum(data: bytes, marker: bytes = b"^") -> int:
@@ -97,7 +100,8 @@ class Relay:
     def __init__(self, esp: tuple[str, int], evse: tuple[str, int],
                  control: tuple[str, int] = ("127.0.0.1", 0),
                  log_path: str | None = None, strict: bool = False, augment: bool = False,
-                 clock: Callable[[], float] = time.monotonic, tick_s: float = 0.05) -> None:
+                 clock: Callable[[], float] = time.monotonic, tick_s: float = 0.05,
+                 fr_boot_delay_s: float | None = FR_BOOT_DELAY_S) -> None:
         if augment and not strict:
             raise ValueError("augment needs strict framing")
         if control[0] not in ("127.0.0.1", "localhost"):
@@ -109,6 +113,8 @@ class Relay:
         self.strict = strict
         self.ctl = ControllerState(clock) if augment else None
         self.tick_s = tick_s
+        # Augment only: seconds from a `$FR` to the `$AB` of the reboot it causes (None: the simulator's silence).
+        self.fr_boot_delay_s = fr_boot_delay_s
         # FIFO of in-flight commands toward the simulator: command name (from the ESP) or b'int' (ours)
         self.inflight: list[bytes] = []
         self.drop_n = 0
@@ -239,10 +245,23 @@ class Relay:
             return
         self.log_frame(ESP_TO_EVSE, "injected", data)
 
+    async def _fr_boot(self, delay_s: float) -> None:
+        """The controller's reboot after a `$FR`: volatile state lost, then `Init()`'s forced `$AT 00` (boot state,
+        boot lock flag) and the `$AB` boot line, in the order of the controller source."""
+        await asyncio.sleep(delay_s)
+        self.ctl.reboot(lock=None)
+        self.log_event(f"simulated controller reboot after $FR ({delay_s:g}s)")
+        await self._send(self.esp, EVSE_TO_ESP, with_checksum(b"$AT 00 00 16 4000") + b"\r", "injected")
+        await self._send(self.esp, EVSE_TO_ESP, with_checksum(b"$AB 00 " + AB_FW) + b"\r", "injected")
+
     async def _augment_esp(self, body: bytes, seq: bytes | None, with_chk: bool, raw: bytes) -> bool:
         """Answer an augmented command. True when handled (not forwarded); the command is logged
         `answered` before its reply, so the frame log keeps the ESP's commands in wire order."""
         name = body.split(b" ", 1)[0].upper()
+        if name == b"$FR" and self.fr_boot_delay_s is not None:
+            # The simulator answers `$OK` and never reboots (no `$AB`): the real controller does, and the link's
+            # reboot handling is what a console `$FR` is for. The `$FR` itself is still forwarded.
+            self._tasks.append(asyncio.create_task(self._fr_boot(self.fr_boot_delay_s)))
         if name == b"$SC":
             tokens = body.split()
             if len(tokens) >= 2 and tokens[1].isdigit() and (len(tokens) == 2 or tokens[2].upper() == b"V"):
