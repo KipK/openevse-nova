@@ -9,6 +9,10 @@ function apply(): void {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
 }
 
+export function getTheme(): ThemeChoice {
+  return choice;
+}
+
 export function setTheme(next: ThemeChoice): void {
   choice = next;
   storeTheme(next);

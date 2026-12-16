@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import ChargeDetails from './ChargeDetails.svelte';
   import ChargeDialog from './ChargeDialog.svelte';
   import ChargeLimit, { type LimitDraft } from './ChargeLimit.svelte';
@@ -9,9 +8,10 @@
   import { getLang, t } from './lib/i18n.svelte';
   import { measurementView, type MeasurementView } from './lib/health';
 
-  let { connection, runner }: {
+  let { connection, runner, now }: {
     connection: ReturnType<typeof createConnection>;
     runner: ReturnType<typeof createCommandRunner>;
+    now: number;
   } = $props();
 
   let width = $state<number | undefined>();
@@ -23,16 +23,10 @@
   const modes = ['normal', 'off'] as const;
   const feedbackControls = ['mode', 'main'] as const;
   const symbols = { info: 'ⓘ', success: '✓', warning: '▲', fault: '⨯' };
-  const browserSymbol = '⊘';
   const statusSymbols = {
     unknown: '○', disconnected: '○', connected: '●', charging: 'ϟ',
     paused: 'Ⅱ', disabled: '⊘', fault: symbols.fault,
   };
-  let now = $state(Date.now());
-  onMount(() => {
-    const timer = setInterval(() => { now = Date.now(); }, 1000);
-    return () => clearInterval(timer);
-  });
 
   const snapshot = $derived(connection.latest);
   const health = $derived(connection.health);
@@ -49,7 +43,6 @@
     ? snapshot.resume_in_ms : null);
   const number = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 2 }));
   const ampsNumber = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 3 }));
-  const timeOfDay = $derived(new Intl.DateTimeFormat(getLang(), { hour: 'numeric', minute: '2-digit', second: '2-digit' }));
   const missing = $derived(t('charge.missing'));
 
   const power = $derived(current.show === 'live' && voltage.show === 'live'
@@ -57,6 +50,10 @@
   const chosenMa = $derived(health.currentHidden ? null : snapshot?.limits.user_limit_ma ?? null);
   const gauge = $derived(health.layer === 'charger' && chosenMa && health.allowedMaxMa !== null
     ? Math.min(1, health.allowedMaxMa / chosenMa) : null);
+
+  export function showDetails(trigger: HTMLButtonElement) {
+    detailsDialog.show(trigger);
+  }
 
   function amps(value: number | null) {
     return value === null ? missing : t('unit.amps', { value: ampsNumber.format(value / 1000) });
@@ -118,32 +115,6 @@
 
 <svelte:window bind:innerWidth={width} />
 
-<main>
-  <header class="masthead">
-    <strong><span class="brand-mark" aria-hidden="true">{t('app.mark')}</span>{t('app.name')}</strong>
-    {#if health.layer !== 'browser'}
-      <span class="online">{t('charge.online')}</span>
-    {:else}
-      <span>{t('charge.local')}</span>
-    {/if}
-  </header>
-
-  {#if health.layer === 'browser' && (health.banner || health.greyedAsOfMs !== null)}
-    <div class="browser-strip" aria-live="polite">
-      <strong><span class="browser-symbol" aria-hidden="true">{browserSymbol}</span>{t(health.banner?.key ?? 'charge.status.waiting')}</strong>
-      {#if health.greyedAsOfMs !== null}
-        <small>{t('charge.as_of', { time: timeOfDay.format(health.greyedAsOfMs) })}</small>
-      {/if}
-      {#if connection.retryAtMs !== null}
-        <small aria-live="off">{t('charge.retry_in', { duration: formatDuration(Math.ceil((connection.retryAtMs - now) / 1000)) })}</small>
-      {/if}
-    </div>
-  {/if}
-
-  <div class="page-title">
-    <h1>{t('charge.title')}</h1>
-    <button class="panel-trigger" type="button" aria-haspopup="dialog" onclick={event => detailsDialog.show(event.currentTarget)}>{t('charge.details')}</button>
-  </div>
   <div class="charge-columns">
     <div class="summary">
   <section class="hero" aria-label={t('charge.status.label')}>
@@ -276,46 +247,15 @@
   <ChargeDialog bind:this={detailsDialog} title={t('charge.details')} id="charge-details-title">
     <ChargeDetails {connection} {amps} {chargingElapsed} />
   </ChargeDialog>
-</main>
 
 <style>
-  main {
-    box-sizing: border-box;
-    max-width: 1200px;
-    margin-inline: auto;
-    padding: 14px clamp(14px, 3.5vw, 42px) 18px;
-  }
-  .masthead {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--gap);
-    border-bottom: 1px solid var(--line);
-    padding-block: 4px 11px;
-  }
-  .masthead strong { display: flex; align-items: center; gap: 8px; font-weight: 850; letter-spacing: -.04em; }
-  .masthead .brand-mark {
-    display: grid;
-    place-items: center;
-    width: 30px;
-    height: 30px;
-    background: var(--lime);
-    color: var(--limeink);
-    border-radius: 7px;
-    font-size: 1.25rem;
-    font-weight: 900;
-    letter-spacing: -.08em;
-  }
-  .masthead span, dt, .allowed span, .mode-label, .chosen span {
+  dt, .allowed span, .mode-label, .chosen span {
     font-size: .73rem;
     font-weight: 750;
     letter-spacing: .075em;
     text-transform: uppercase;
   }
-  .masthead span, dt, .mode-label { color: var(--muted); }
-  .masthead .online { color: var(--greenink); background: var(--green); padding: 3px 8px; border-radius: var(--radius); }
-  .online::before { content: ''; display: inline-block; width: .43em; height: .43em; margin-inline-end: .48em; border-radius: 50%; background: currentColor; vertical-align: .13em; }
-  h1 { font-size: clamp(1.7rem, 3.5vw, 3rem); line-height: 1; letter-spacing: -.06em; margin: 15px 0 12px; }
+  dt, .mode-label { color: var(--muted); }
   .hero { display: grid; background: var(--line); gap: 1px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
   .status-card { padding: clamp(14px, 3vw, 36px); background: var(--paper); }
   .status-symbol { display: inline-block; font-size: .62em; vertical-align: .16em; margin-inline-end: .15em; }
@@ -349,12 +289,12 @@
   .chosen { display: flex; align-items: baseline; gap: 10px; }
   .accent { background: var(--lime); color: var(--limeink); }
   .amber, .warning { background: var(--amber); color: var(--amberink); }
-  .fault, .browser-strip { background: var(--red); color: var(--redink); }
+  .fault { background: var(--red); color: var(--redink); }
   .info { background: var(--blue); color: var(--blueink); }
   .success { background: var(--green); color: var(--greenink); }
   .old { color: var(--muted); }
   .resume { font-size: .9rem; font-weight: 700; font-variant-numeric: tabular-nums; }
-  .banner, .browser-strip {
+  .banner {
     display: flex;
     align-items: baseline;
     gap: 9px;
@@ -364,10 +304,8 @@
     border-radius: var(--radius);
   }
   .banner strong { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .banner-count, .browser-strip small { margin-inline-start: auto; white-space: nowrap; }
+  .banner-count { margin-inline-start: auto; white-space: nowrap; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .browser-symbol { margin-inline-end: .38em; }
-  .browser-strip { flex-wrap: wrap; row-gap: 2px; }
   .facts {
     margin: 9px 0;
     display: grid;
@@ -436,7 +374,6 @@
   .main-action, .stopping { max-width: 10em; }
   .stopping { align-content: center; }
   .feedback { grid-column: 1 / -1; margin: 0; font-size: .85rem; }
-  .page-title { display: flex; align-items: center; justify-content: space-between; gap: var(--gap); }
   .panel-trigger { border-radius: var(--radius); }
   .mobile-limit { margin-top: 6px; width: 100%; }
   .limit-column {
@@ -450,8 +387,6 @@
   .summary { min-width: 0; }
 
   @media (min-width: 700px) {
-    main { padding-top: 26px; }
-    h1 { margin-block: 24px 16px; }
     .hero { grid-template-columns: 1.12fr 1fr; min-height: 215px; }
     .allowed { gap: 12px; }
     .maximum { flex-direction: column; align-items: flex-start; gap: 8px; }
@@ -460,11 +395,16 @@
     .main-action, .stopping { max-width: none; min-width: 10rem; }
   }
   @media (min-width: 900px) {
-    .charge-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(19rem, 27%); gap: var(--gap); align-items: start; }
+    .charge-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(21.5rem, 30%); gap: var(--gap); align-items: start; }
+  }
+  @media (min-width: 900px) and (max-width: 1199px) {
+    .hero, .controls { grid-template-columns: minmax(0, 1fr); }
+    .maximum { flex-direction: row; align-items: baseline; }
+    .status-card, .allowed, .tile { padding-inline: 10px; }
+    .facts dd { font-size: 1.15rem; }
+    .live-charge .power dd { font-size: 2.75rem; }
   }
   @media (min-width: 900px) and (max-height: 840px) {
-    main { padding-block: 15px 10px; }
-    h1 { margin-block: 16px 12px; }
     .hero { min-height: 200px; }
     .status-card { padding-block: 20px; }
     .status-card:not(.live-charge) h2 { font-size: clamp(2rem, 3.5vw, 3.1rem); }
@@ -472,8 +412,6 @@
     .controls { padding-block: 7px; }
   }
   @media (max-width: 699px) and (min-height: 830px) {
-    main { padding-top: 21px; }
-    h1 { margin-block: 22px 15px; }
     .status-card { padding: 21px 17px; min-height: 104px; }
     .status-card:not(.live-charge) h2 { font-size: clamp(1.75rem, 7vw, 2.45rem); }
     .live-charge .power dd { font-size: clamp(3.8rem, 15vw, 4.35rem); }
@@ -488,9 +426,15 @@
     .main-action, .stopping { max-width: none; }
     .stopping { text-align: center; }
   }
+  @media (max-width: 699px) and (min-height: 830px) and (max-height: 870px) {
+    .status-card { padding-block: 14px; }
+    .allowed { padding-block: 10px; }
+    .tile { padding-block: 8px; }
+  }
   @media (max-width: 699px) and (max-height: 829px) {
-    main { padding-top: 8px; padding-bottom: 6px; }
-    h1 { margin-block: 9px; }
+    .allowed { padding-block: 6px; gap: 3px; }
+    .facts { margin-block: 6px; }
+    .controls { padding-block: 5px; }
     .status-card { padding-block: 9px; }
     .live-charge .power dd { font-size: 2.8rem; }
     .flow { height: 22px; margin-top: 5px; }

@@ -1,0 +1,125 @@
+<script lang="ts">
+  import Icon from './Icon.svelte';
+  import { t, getLang } from './lib/i18n.svelte';
+  import { formatDuration } from './lib/charge';
+  import { measurementView } from './lib/health';
+  import type { createConnection } from './lib/connection.svelte';
+
+  let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
+  const state = $derived(connection.latest);
+  const info = $derived(connection.info);
+  const station = $derived(info?.network?.station);
+  const ap = $derived(info?.network?.access_point);
+  const health = $derived(connection.health);
+  const offline = $derived(health.layer === 'browser');
+  const link = $derived(health.layer === 'nova' ? undefined : state?.link);
+  const missing = $derived(t('charge.missing'));
+  const number = $derived(new Intl.NumberFormat(getLang()));
+</script>
+
+{#snippet reading(kind: 'charge' | 'temperature', key: string, divisor: number)}
+  {@const view = measurementView(health, state?.measurements[key] ?? null)}
+  <div class:old={view.show === 'greyed'} class:accent={kind === 'charge' && view.show === 'live'}>
+    <dt><Icon name={kind} />{t(kind === 'charge' ? 'status.energy' : 'status.temperature')}</dt>
+    <dd>{view.show === 'none' ? missing : t(kind === 'charge' ? 'unit.energy' : 'status.temp', { value: number.format(view.value / divisor) })}</dd>
+    {#if view.show === 'greyed' && !offline}
+      <dd class="age">{t('charge.age', { duration: formatDuration(view.ageMs / 1000) })}</dd>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet row(label: string, value: string | undefined, good = false)}
+  <div><dt>{t('status.' + label)}</dt><dd><span class:good={good && !offline}>{value || missing}</span></dd></div>
+{/snippet}
+
+{#if !offline && health.banner}
+  <p role="status" class:fault={health.banner.level === 'fault'}>
+    <span aria-hidden="true">{health.banner.level === 'fault' ? '⨯' : 'ⓘ'}</span>
+    {t(health.banner.key)}
+    {#if health.layer === 'controller'}{t('health.controller_explanation')}{/if}
+  </p>
+{/if}
+<div class:old={offline}>
+  <dl class="readings">
+    {@render reading('temperature', 'temperature_ddegc', 10)}
+    {@render reading('charge', 'lifetime_energy_wh', 1000)}
+  </dl>
+  <dl class="rows summary">
+    {@render row('link', link ? t('status.' + link) : missing, link === 'up')}
+    {@render row('clock', state ? t('status.' + state.clock.state) : missing, state?.clock.state === 'synced')}
+    <div class:alert={!offline && state?.warnings.length}>
+      <dt>{t('status.alerts')}</dt>
+      <dd>
+        {#if !state}
+          {missing}
+        {:else if !state.warnings.length}
+          {t('status.none')}
+        {:else}
+          {#each state.warnings as warning (warning)}
+            <div>{t('warning.' + warning)}</div>
+          {/each}
+        {/if}
+      </dd>
+    </div>
+  </dl>
+  <div class="columns">
+    <section>
+      <h2><Icon name="network" />{t('status.network')}</h2>
+      <dl class="rows">
+        {@render row('ssid', station?.ssid ?? (info ? t('status.inactive') : missing))}
+        {#if station}
+          {@render row('ip', station.ipv4)}
+          {@render row('signal', t('status.dbm', { value: number.format(station.rssi_dbm) }))}
+        {/if}
+        {@render row('ap', ap?.ssid ?? (info ? t('status.inactive') : missing))}
+        {#if ap}
+          {@render row('clients', number.format(ap.clients))}
+        {/if}
+      </dl>
+    </section>
+    <section>
+      <h2><Icon name="device" />{t('status.device')}</h2>
+      <dl class="rows">
+        {@render row('hostname', info?.hostname)}
+        {@render row('id', info?.device_id)}
+        {@render row('version', info?.firmware_version)}
+        {@render row('build', info?.build)}
+        {@render row('controller', info?.controller?.firmware)}
+      </dl>
+    </section>
+  </div>
+</div>
+
+<style>
+  dl { margin: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); overflow: hidden; font-variant-numeric: tabular-nums; }
+  dd { margin: 0; font-weight: 720; overflow-wrap: anywhere; }
+  .readings { display: grid; grid-template-columns: 1fr 1.24fr; }
+  .readings div { padding: clamp(12px, 2.2vw, 28px); }
+  .readings div + div { border-left: 1px solid var(--line); }
+  .readings dt, h2 { display: flex; align-items: center; gap: 7px; }
+  .readings dt { text-transform: uppercase; font-size: .73rem; font-weight: 750; letter-spacing: .06em; }
+  .readings dd { font-size: clamp(1.33rem, 5.5vw, 3.1rem); line-height: 1.15; font-weight: 850; letter-spacing: -.05em; margin-top: 8px; }
+  .readings .age { font-size: .8rem; letter-spacing: normal; font-weight: 500; }
+  .accent { background: var(--lime); color: var(--limeink); }
+  .summary { margin-top: 12px; }
+  .rows > div { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 8px 14px; font-size: .91rem; }
+  .rows > div + div { border-top: 1px solid var(--line); }
+  .rows dt { color: var(--muted); }
+  .rows dd { text-align: right; min-width: 0; }
+  .good { color: var(--greenink); background: var(--green); padding: 3px 8px; border-radius: var(--radius); font-size: .87rem; }
+  .old { color: var(--muted); }
+  .readings .old dd:first-of-type { text-decoration: underline dashed; text-underline-offset: .15em; }
+  .fault { background: var(--red); color: var(--redink); }
+  p { padding: 10px 14px; border-radius: var(--radius); background: var(--blue); color: var(--blueink); }
+  .alert { background: var(--amber); color: var(--amberink); }
+  .rows .alert dt { color: inherit; }
+  h2 { font-size: 1.17rem; margin: 18px 0 8px; letter-spacing: -.025em; }
+  @media (min-width: 700px) {
+    .columns { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .rows > div { padding-inline: 20px; font-size: .98rem; }
+    .summary { display: grid; grid-template-columns: repeat(3, 1fr); }
+    .summary > div { display: block; padding-block: 15px; }
+    .summary > div + div { border-top: 0; border-left: 1px solid var(--line); }
+    .summary dd { text-align: left; margin-top: 6px; }
+  }
+</style>

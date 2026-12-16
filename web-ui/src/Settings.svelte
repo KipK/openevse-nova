@@ -1,0 +1,64 @@
+<script module lang="ts">
+  export const planned = ['solar', 'shedding', 'mqtt', 'home'] as const;
+</script>
+
+<script lang="ts">
+  import Icon from './Icon.svelte';
+  import { t, getLang, setLang } from './lib/i18n.svelte';
+  import type { Lang, ThemeChoice } from './lib/prefs';
+  import { getTheme, setTheme } from './lib/theme';
+
+  const themes = ['auto', 'light', 'dark'] as const;
+  const languages = ['en', 'fr'] as const;
+  let theme = $state(getTheme());
+</script>
+
+<a class="status" href="#status"><Icon name="status" />{t('nav.status')}<Icon name="next" /></a>
+<div class="groups">
+  <section>
+    <h2>{t('nav.preferences')}</h2>
+    <div>
+      <label>{t('nav.language')}
+        <select value={getLang()} onchange={event => setLang(event.currentTarget.value as Lang)}>
+          {#each languages as code (code)}
+            <option value={code} lang={code}>{t('nav.' + code)}</option>
+          {/each}
+        </select>
+      </label>
+      <label>{t('nav.theme')}
+        <select value={theme} onchange={event => { theme = event.currentTarget.value as ThemeChoice; setTheme(theme); }}>
+          {#each themes as choice (choice)}
+            <option value={choice}>{t('nav.' + choice)}</option>
+          {/each}
+        </select>
+      </label>
+    </div>
+  </section>
+  <section>
+    <h2>{t('nav.later')}</h2>
+    <div>
+      {#each planned as item (item)}
+        <a href={'#' + item}><Icon name={item} />{t('nav.' + item)}<Icon name="next" /></a>
+      {/each}
+    </div>
+  </section>
+</div>
+
+<style>
+  .groups { display: grid; gap: 20px; margin-top: 20px; }
+  h2 { font-size: .79rem; letter-spacing: .08em; text-transform: uppercase; margin: 0 0 8px; color: var(--muted); }
+  section div { border: 1px solid var(--line); background: var(--paper); border-radius: var(--radius); }
+  a, label { display: flex; padding: 3px 16px; align-items: center; gap: 12px; min-height: 46px; font-weight: 650; }
+  a { text-decoration: none; color: inherit; }
+  a :global(svg:last-child) { margin-left: auto; }
+  a + a, label + label { border-top: 1px solid var(--line); }
+  a:hover { text-decoration: underline; text-underline-offset: .2em; }
+  select { font: inherit; color: var(--ink); background: var(--paper); text-align: right; min-height: var(--target); margin-left: auto; border: 0; font-weight: 500; }
+  .status { background: var(--lime); color: var(--limeink); border-radius: var(--radius); min-height: 62px; font-weight: 800; font-size: 1.18rem; letter-spacing: -.025em; }
+  .status :global(svg:first-child) { width: 30px; height: 30px; }
+  @media (min-width: 700px) {
+    .groups { grid-template-columns: repeat(2, 1fr); margin-top: 28px; }
+    a, label { min-height: 53px; padding-inline: 20px; }
+    .status { min-height: 84px; font-size: 1.5rem; }
+  }
+</style>

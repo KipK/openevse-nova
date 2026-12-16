@@ -1,19 +1,154 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import Charge from './Charge.svelte';
+  import Settings, { planned } from './Settings.svelte';
+  import Status from './Status.svelte';
+  import Icon from './Icon.svelte';
   import { createConnection } from './lib/connection.svelte';
   import { createCommandRunner } from './lib/commands.svelte';
+  import { t, getLang } from './lib/i18n.svelte';
+  import { formatDuration } from './lib/charge';
+
+  const tabs = ['charge', 'history', 'settings'] as const;
+  const sections: readonly string[] = ['status', ...planned];
+  const pages = [...tabs, ...sections];
+
+  // Fragments allow Back and Forward without loading an asset or reopening the stream.
+  function route() {
+    const id = location.hash.slice(1);
+    return pages.includes(id) ? id : 'charge';
+  }
+
+  let page = $state(route());
+  const nested = $derived(sections.includes(page));
+  let charge = $state<ReturnType<typeof Charge>>();
+  let heading: HTMLHeadingElement;
+  let now = $state(Date.now());
+  const timeOfDay = $derived(new Intl.DateTimeFormat(getLang(), { hour: 'numeric', minute: '2-digit', second: '2-digit' }));
+  const browserSymbol = '⊘';
+
+  async function navigate() {
+    page = route();
+    await tick();
+    heading.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }
 
   const connection = createConnection();
   const runner = createCommandRunner(connection);
+  const health = $derived(connection.health);
 
   onMount(() => {
+    const timer = setInterval(() => { now = Date.now(); }, 1000);
     connection.start();
     return () => {
+      clearInterval(timer);
       runner.teardown();
       connection.teardown();
     };
   });
 </script>
 
-<Charge {connection} {runner} />
+<svelte:window onhashchange={navigate} />
+
+{#snippet brand()}
+  <strong class="brand"><span aria-hidden="true">{t('app.mark')}</span>{t('app.name')}</strong>
+{/snippet}
+
+<nav aria-label={t('nav.main')}>
+  {@render brand()}
+  {#each tabs as tab (tab)}
+    <a href={'#' + tab} aria-current={(nested ? 'settings' : page) === tab ? 'page' : undefined}>
+      <span><Icon name={tab} /></span>{t(tab === 'charge' ? 'charge.title' : 'nav.' + tab)}
+    </a>
+  {/each}
+</nav>
+<main>
+  <header>
+    {@render brand()}
+    <span class="connection" class:online={health.layer !== 'browser'}>{t(health.layer === 'browser' ? 'charge.local' : 'charge.online')}</span>
+  </header>
+  {#if health.layer === 'browser' && (health.banner || health.greyedAsOfMs !== null)}
+    <div class="browser-strip" aria-live="polite">
+      <strong><span class="browser-symbol" aria-hidden="true">{browserSymbol}</span>{t(health.banner?.key ?? 'charge.status.waiting')}</strong>
+      {#if health.greyedAsOfMs !== null}
+        <small>{t('charge.as_of', { time: timeOfDay.format(health.greyedAsOfMs) })}</small>
+      {/if}
+      {#if connection.retryAtMs !== null}
+        <small aria-live="off">{t('charge.retry_in', { duration: formatDuration(Math.ceil((connection.retryAtMs - now) / 1000)) })}</small>
+      {/if}
+    </div>
+  {/if}
+
+  <div class="title">
+    {#if nested}
+      <a href="#settings" aria-label={t('nav.settings')}><Icon name="back" /></a>
+    {/if}
+    <h1 tabindex="-1" bind:this={heading}>{t(page === 'charge' ? 'charge.title' : 'nav.' + page)}</h1>
+    {#if page === 'charge'}
+      <button class="panel-trigger" type="button" aria-haspopup="dialog" onclick={event => charge?.showDetails(event.currentTarget)}>{t('charge.details')}</button>
+    {/if}
+  </div>
+  {#if page === 'charge'}
+    <Charge {connection} {runner} {now} bind:this={charge} />
+  {:else if page === 'settings'}
+    <Settings />
+  {:else if page === 'status'}
+    <Status {connection} />
+  {:else}
+    <p>{t('nav.planned')}</p>
+  {/if}
+</main>
+
+<style>
+  :global(html) { scroll-padding-bottom: calc(66px + env(safe-area-inset-bottom)); }
+  nav, header, .title, a, .brand { display: flex; align-items: center; }
+  nav {
+    position: fixed; inset: auto 0 0; z-index: 2; background: var(--paper); border-top: 1px solid var(--line);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .brand { gap: 8px; font-size: 1rem; letter-spacing: -.04em; font-weight: 850; }
+  .brand span { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: 7px; background: var(--lime); color: var(--limeink); font-size: 1.25rem; }
+  nav .brand { display: none; }
+  a { text-decoration: none; color: var(--muted); justify-content: center; font-weight: 700; }
+  nav a { flex: 1; flex-direction: column; font-size: .79rem; gap: 3px; min-height: 60px; }
+  nav a:focus-visible { outline-offset: -3px; }
+  nav a:hover, a[aria-current] { color: var(--ink); }
+  nav a span { display: grid; place-items: center; width: 50px; height: 26px; border-radius: 20px; }
+  a[aria-current] span { background: var(--lime); color: var(--limeink); }
+  main {
+    box-sizing: border-box; max-width: 1200px; margin-inline: auto; padding: 12px clamp(14px, 3.5vw, 42px) calc(74px + env(safe-area-inset-bottom));
+  }
+  header { justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+  .connection { font-size: .73rem; font-weight: 750; letter-spacing: .075em; text-transform: uppercase; color: var(--muted); }
+  .online { color: var(--greenink); background: var(--green); padding: 3px 8px; border-radius: var(--radius); }
+  .online::before { content: ''; display: inline-block; width: .43em; height: .43em; margin-inline-end: .48em; border-radius: 50%; background: currentColor; vertical-align: .13em; }
+  .browser-strip { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 9px; margin-top: 8px; padding: 7px 12px; font-size: .88rem; border-radius: var(--radius); background: var(--red); color: var(--redink); }
+  .browser-strip small { margin-inline-start: auto; white-space: nowrap; }
+  .browser-symbol { margin-inline-end: .38em; }
+  .title { gap: 8px; margin-block: 6px; min-height: var(--target); }
+  h1 { margin: 0; font-size: clamp(1.7rem, 3.1vw, 2.7rem); line-height: 1; letter-spacing: -.06em; outline: none; }
+  .title a { border-radius: var(--radius); width: var(--target); height: var(--target); background: var(--paper); border: 1px solid var(--line); color: var(--ink); box-sizing: border-box; }
+  .panel-trigger { margin-left: auto; min-height: var(--target); font: inherit; background: transparent; border: 0; padding: 0 4px; color: var(--muted); font-weight: 750; text-transform: uppercase; letter-spacing: .06em; font-size: .75rem; cursor: pointer; }
+  .panel-trigger:hover { text-decoration: underline; }
+  @media (max-width: 699px) and (max-height: 829px) {
+    main { padding-block: 6px calc(66px + env(safe-area-inset-bottom)); }
+    header { padding-bottom: 5px; }
+    .title { margin-block: 2px; }
+  }
+  @media (min-width: 900px) {
+    :global(html) { scroll-padding-bottom: 0; }
+    :global(body) { --sidebar: clamp(184px, 17vw, 212px); padding-left: var(--sidebar); }
+    nav { inset: 0 auto 0 0; box-sizing: border-box; width: var(--sidebar); flex-direction: column; padding: 34px 15px; border: 0; border-right: 1px solid var(--line); gap: 6px; align-items: stretch; }
+    nav .brand { display: flex; margin: 0 6px 30px; font-size: 1.08rem; }
+    nav a { flex: none; flex-direction: row; justify-content: flex-start; font-size: .96rem; min-height: 50px; padding-inline: 14px; gap: 12px; border-radius: var(--radius); }
+    nav a span { width: auto; }
+    nav a[aria-current] { color: var(--limeink); background: var(--lime); }
+    main { position: relative; padding: 30px clamp(16px, 3vw, 38px) 18px; }
+    header { position: absolute; top: 41px; right: clamp(16px, 3vw, 38px); border: 0; padding: 0; }
+    header .brand { display: none; }
+    .title { margin: 0 148px 20px 0; gap: 14px; }
+    .panel-trigger { margin: 0; }
+    .browser-strip { margin: 0 150px 10px 0; }
+  }
+</style>

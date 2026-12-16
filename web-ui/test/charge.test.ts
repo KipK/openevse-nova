@@ -229,7 +229,7 @@ describe('6.2 D5 main action rows', () => {
     for (const name of Object.keys(fixtures.states)) {
       await send(name);
       expect(screen.queryByRole('button', { name: /^(—|Stopping…)$/ })).toBeNull();
-      expect(screen.queryByRole('link')).toBeNull();
+      expect(within(screen.getByRole('main')).queryByRole('link')).toBeNull();
       for (const enabled of screen.getAllByRole<HTMLButtonElement>('button').filter(button => !button.disabled)) {
         expect(actions).toContain(enabled.getAttribute('aria-label') ?? enabled.textContent?.trim());
       }

@@ -42,6 +42,13 @@ type StreamStateListener = (state: State | null) => void;
 export interface Info {
   build: string;
   hostname: string;
+  firmware_version: string;
+  device_id: string;
+  controller: { firmware: string; rapi: string } | null;
+  network: {
+    station: { ssid: string; ipv4: string; rssi_dbm: number } | null;
+    access_point: { ssid: string; clients: number } | null;
+  };
 }
 
 export interface ConsoleCursor {

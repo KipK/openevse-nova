@@ -13,7 +13,7 @@ const { states } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml'
 const warnings = [...new Set(Object.keys(states).filter(name => name.startsWith('warning_')).flatMap(name => states[name].warnings))];
 states.stopping = { ...states.charging, mode: 'off' };
 const situations = Object.keys(states).filter(name => !name.startsWith('warning_'));
-const screens = [[360, 640], [390, 844], [430, 932], [390, 740], [1280, 720], [1366, 768], [1920, 1080]] as const;
+const screens = [[360, 640], [390, 844], [430, 932], [390, 740], [430, 830], [1280, 720], [1366, 768], [1920, 1080]] as const;
 const languages = ['fr', 'en'] as const;
 const themes = ['light', 'dark'] as const;
 
@@ -73,6 +73,14 @@ async function fakeCharger(page: Page, initial = 'charging', allWarnings = false
   };
 }
 
+async function audit(page: Page) {
+  const violations = await page.evaluate(async () => {
+    const { violations } = await (window as unknown as { axe: typeof axe }).axe.run();
+    return violations.map(violation => ({ id: violation.id, nodes: violation.nodes.map(node => node.target) }));
+  });
+  expect(violations).toEqual([]);
+}
+
 async function expectViewportFit(page: Page, label: string) {
   const issues = await page.evaluate(() => {
     const problems: string[] = [];
@@ -80,14 +88,22 @@ async function expectViewportFit(page: Page, label: string) {
     if (scrollWidth > clientWidth || scrollHeight > clientHeight) {
       problems.push(`document ${scrollWidth}×${scrollHeight} exceeds viewport ${clientWidth}×${clientHeight}`);
     }
-    const targets = 'main button, main input, main select, main h1, .hero, .facts, .facts dd, .banner, .banner strong, .browser-strip, .limit-column';
+    const nav = document.querySelector('nav')!.getBoundingClientRect();
+    const mobile = innerWidth < 900;
+    if (mobile ? nav.bottom !== innerHeight : nav.left !== 0 || nav.height !== innerHeight) {
+      problems.push('navigation is not anchored to the viewport');
+    }
+    const targets = 'nav a, main button, main input, main select, main h1, .hero, .facts, .facts dd, .banner, .banner strong, .browser-strip, .limit-column';
     for (const element of document.querySelectorAll<HTMLElement>(targets)) {
       const rect = element.getBoundingClientRect();
       if (!rect.width || !rect.height) continue;
       if (rect.left < -1 || rect.top < -1 || rect.right > clientWidth + 1 || rect.bottom > clientHeight + 1) {
         problems.push(`outside viewport: ${element.className || element.textContent?.trim()}`);
       }
-      if (element.matches('button, input, select') && (rect.width < 44 || rect.height < 44)) {
+      if (element.closest('main') && (mobile ? rect.bottom > nav.top + 1 : rect.left < nav.right - 1)) {
+        problems.push('overlap with navigation: ' + element.className);
+      }
+      if (element.matches('a, button, input, select') && (rect.width < 44 || rect.height < 44)) {
         problems.push(`small target: ${element.tagName} ${element.textContent?.trim()}`);
       }
       // A glyph can extend beyond the line box without being clipped.
@@ -180,22 +196,15 @@ for (const colorScheme of themes) {
       await page.setViewportSize({ width: 390, height: 844 });
       const charger = await fakeCharger(page, 'cableLimited', true);
       await page.evaluate(axe.source);
-      async function audit() {
-        const violations = await page.evaluate(async () => {
-          const { violations } = await (window as unknown as { axe: typeof axe }).axe.run();
-          return violations.map(violation => ({ id: violation.id, nodes: violation.nodes.map(node => node.target) }));
-        });
-        expect(violations).toEqual([]);
-      }
-      await audit();
+      await audit(page);
       await page.getByRole('button', { name: 'Charging limit' }).click();
       await expect(page.getByRole('dialog')).toBeVisible();
-      await audit();
+      await audit(page);
       await page.keyboard.press('Escape');
       await charger.send('link_down');
       await page.getByRole('button', { name: 'Details' }).click();
       await expect(page.getByRole('dialog')).toBeVisible();
-      await audit();
+      await audit(page);
     });
   });
 }
@@ -225,4 +234,57 @@ test('Details and the limit sheet trap focus, close on Escape and restore focus'
   await expect(close).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(details).toBeFocused();
+});
+
+test('keyboard navigation preserves one stream and opens the live status without a request', async ({ page }) => {
+  const requests: string[] = [];
+  page.on('request', request => requests.push(new URL(request.url()).pathname));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fakeCharger(page);
+  const links = page.getByRole('navigation').getByRole('link');
+  await expect(links).toHaveText(['Charging', 'History', 'Settings']);
+  await links.first().focus();
+  for (const index of [1, 2]) {
+    await page.keyboard.press('Tab');
+    await expect(links.nth(index)).toBeFocused();
+  }
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('link', { name: 'Charger status' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Charger status' })).toBeFocused();
+  await expect(links.last()).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByText('31.2 °C')).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeFocused();
+  await page.getByLabel('Language').selectOption('fr');
+  await page.getByLabel('Thème').selectOption('dark');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.getByRole('link', { name: 'Solaire' }).click();
+  await expect(page.getByText('Prévu dans une prochaine version.')).toBeVisible();
+  await links.first().click();
+  await expect(page.locator('.live-charge')).toBeVisible();
+  expect(await page.evaluate(() => window.chargeTestSocket.sockets.length)).toBe(1);
+  expect(requests.sort()).toEqual(['/', '/api/v1/state', '/app.js']);
+});
+
+test('navigation changes sides at 900 px and Status remains accessible with warnings', async ({ page }) => {
+  await page.setViewportSize({ width: 899, height: 720 });
+  await fakeCharger(page, 'link_down', true);
+  const nav = page.getByRole('navigation');
+  await expect(nav).toHaveCSS('flex-direction', 'row');
+  await page.getByRole('link', { name: 'Settings' }).click();
+  await page.evaluate(axe.source);
+  await audit(page);
+  await page.setViewportSize({ width: 900, height: 720 });
+  await expect(nav).toHaveCSS('flex-direction', 'column');
+  await page.getByRole('link', { name: 'Charger status' }).click();
+  await expect(page.getByText('Storage is read-only')).toBeVisible();
+  await audit(page);
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await audit(page);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
 });
