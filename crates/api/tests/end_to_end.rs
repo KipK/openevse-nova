@@ -1431,6 +1431,152 @@ fn scenario_claim_login_commission_limit_flood_off_reset_restart() {
     u.settle();
 }
 
+/// The ring behind a [`ConsoleSource`], as the firmware's static one is: one short lock per call.
+struct E2eConsole {
+    ring: std::cell::RefCell<api::console::Ring>,
+}
+
+impl api::console::ConsoleSource for E2eConsole {
+    fn boot_id(&self) -> u32 {
+        0xfeed_0001
+    }
+
+    fn rapi_console(&self) -> bool {
+        false
+    }
+
+    fn with_ring<R>(&self, f: impl FnOnce(&api::console::Ring) -> R) -> R {
+        f(&self.ring.borrow())
+    }
+}
+
+/// `m1-debug-console` 3.2: a console subscription over the event stream of a charging unit,
+/// with the frames the link really wrote: subscribe, receive lines, then subscribe again with the
+/// cursor and boot identifier of the last message and receive only what came after.
+#[test]
+fn scenario_console_subscription_round_trip_over_the_event_stream() {
+    let mut u = charging_unit(24_000);
+    u.ws_connect();
+    let console = E2eConsole {
+        ring: std::cell::RefCell::new(api::console::Ring::new()),
+    };
+    let log_sent = |from: usize, u: &Unit| {
+        for frame in &u.h.sent[from..] {
+            let line = format!("{} rapi: TX {}", frame.at_ms, frame.body);
+            console.ring.borrow_mut().write_line(line.as_bytes());
+        }
+    };
+    log_sent(0, &u);
+    let mut logged = u.h.sent.len();
+    assert!(logged > 5, "the charge produced frames");
+
+    let ctx = u.context();
+    let snapshot = u.snapshot;
+    let info = || {
+        info_doc(
+            "0.1.0",
+            "2026-12-08.g1a2b3c4",
+            [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
+            "nova-a1b2c3",
+            FlashErases::default(),
+            None,
+            NetworkView::default(),
+        )
+    };
+    // Read every message the session holds, one console message per 500 ms.
+    let read = |u: &mut Unit, text: &mut String| -> (u32, String) {
+        let mut next = 0;
+        let mut boot = String::new();
+        for _ in 0..20 {
+            u.advance(500);
+            let now = u.now();
+            let mut buf = [0u8; api::ws::FRAME_BUF];
+            while let Some(n) = u.clients[0]
+                .client
+                .poll_with_console(now, &snapshot, &ctx, info, &console, &mut buf)
+                .expect("a frame fits its buffer")
+            {
+                let frame = String::from_utf8(buf[..n].to_vec()).expect("JSON is UTF-8");
+                if frame.starts_with(r#"{"type":"console""#) {
+                    assert!(frame.len() <= api::ws::FRAME_BUF);
+                    text.push_str(&decode_console(&frame));
+                    next = between(&frame, r#""next":"#, ",").parse().expect("next");
+                    boot = between(&frame, r#""boot":""#, "\"").to_owned();
+                    sample_once(
+                        "WsConsole",
+                        "e2e_console",
+                        &Exchange {
+                            status: 200,
+                            retry_after_s: None,
+                            body: frame,
+                        },
+                    );
+                }
+            }
+        }
+        (next, boot)
+    };
+
+    // 1. Subscribe without a cursor: the replay from the oldest line.
+    let c = &u.clients[0].client;
+    assert_eq!(
+        c.on_client_frame(true, br#"{"console":{}}"#),
+        api::ws::ClientAction::Ignore
+    );
+    let mut replay = String::new();
+    let (next, boot) = read(&mut u, &mut replay);
+    assert!(replay.contains(" rapi: TX "), "{replay}");
+    assert_eq!(next, console.ring.borrow().head(), "the replay caught up");
+    // The unit goes on for a while; its new frames are logged.
+    u.advance(5000);
+    log_sent(logged, &u);
+    logged = u.h.sent.len();
+    assert!(logged > 0);
+
+    // 2. Subscribe again with the cursor of the last message: only what came after it.
+    let sub = format!(r#"{{"console":{{"after":{next},"boot":"{boot}"}}}}"#);
+    assert_eq!(
+        u.clients[0].client.on_client_frame(true, sub.as_bytes()),
+        api::ws::ClientAction::Ignore
+    );
+    let mut later = String::new();
+    let (next2, boot2) = read(&mut u, &mut later);
+    assert_eq!(boot2, boot);
+    assert!(next2 > next);
+    assert!(!later.is_empty() && later.ends_with('\n'));
+    // The lines after `next` in the ring are exactly the later text.
+    let ring = console.ring.borrow();
+    let mut all = [0u8; api::console::RING_BYTES];
+    let api::console::Piece::Copied(n) = ring.copy_from(next, &mut all) else {
+        panic!("the cursor is still held");
+    };
+    assert_eq!(
+        later,
+        String::from_utf8_lossy(&all[..n]),
+        "the second subscription sees exactly the newer lines"
+    );
+    u.settle();
+}
+
+/// The text of a console frame with its JSON escapes undone.
+fn decode_console(frame: &str) -> String {
+    let at = frame.find(r#""text":""#).expect("text") + 8;
+    let raw = &frame[at..frame.len() - 2];
+    let mut out = String::new();
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next().expect("an escape") {
+                'n' => out.push('\n'),
+                e => out.push(e),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 #[test]
 fn scenario_factory_reset_during_a_charge() {
     let mut u = charging_unit(24_000);

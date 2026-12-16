@@ -34,6 +34,7 @@ use heapless::{Deque, Vec};
 use rapi::link::SafetyCheck;
 use serde::Serialize;
 
+use crate::console::{render_message, ConsoleSource, Cursor, CONSOLE_MIN_INTERVAL_MS};
 use crate::error::ApiError;
 use crate::render::{gate_name, BufferFull, GATE_COUNT, STATE_BUF};
 use crate::revision::Digest;
@@ -98,6 +99,142 @@ pub fn client_frame(payload_len: usize) -> ClientAction {
     } else {
         ClientAction::Ignore
     }
+}
+
+/// What a console subscription frame asks (`m1-web-ui` D16, `m1-debug-console` D2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subscription {
+    /// `{"console":null}`: stop.
+    Stop,
+    /// `{"console":{}}`: from the oldest line held.
+    Oldest,
+    /// `{"console":{"after":<u32>,"boot":"<8 hex>"}}`.
+    After { after: u32, boot: u32 },
+}
+
+/// A cursor over the bytes of one client frame.
+struct Scan<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Scan<'_> {
+    fn ws(&mut self) {
+        while self
+            .bytes
+            .get(self.at)
+            .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+        {
+            self.at += 1;
+        }
+    }
+
+    /// Skips white space, then takes `lit` if it comes next.
+    fn eat(&mut self, lit: &[u8]) -> bool {
+        self.ws();
+        let found = self.bytes[self.at..].starts_with(lit);
+        if found {
+            self.at += lit.len();
+        }
+        found
+    }
+
+    /// A JSON integer without sign, fraction, exponent or leading zero, at most `u32::MAX`.
+    fn u32(&mut self) -> Option<u32> {
+        self.ws();
+        let rest = &self.bytes[self.at..];
+        let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+        if digits == 0 || digits > 10 || (digits > 1 && rest[0] == b'0') {
+            return None;
+        }
+        let value = rest[..digits]
+            .iter()
+            .fold(0u64, |v, d| v * 10 + u64::from(d - b'0'));
+        self.at += digits;
+        u32::try_from(value).ok()
+    }
+
+    /// A string of exactly eight lower-case hex digits (as the server sends it), as a number.
+    fn boot(&mut self) -> Option<u32> {
+        if !self.eat(b"\"") {
+            return None;
+        }
+        let digits = self.bytes.get(self.at..self.at + 8)?;
+        let mut value = 0u32;
+        for d in digits {
+            let digit = match d {
+                b'0'..=b'9' => d - b'0',
+                b'a'..=b'f' => d - b'a' + 10,
+                _ => return None,
+            };
+            value = value << 4 | u32::from(digit);
+        }
+        self.at += 8;
+        self.bytes[self.at..].starts_with(b"\"").then(|| {
+            self.at += 1;
+            value
+        })
+    }
+
+    fn end(&mut self) -> bool {
+        self.ws();
+        self.at == self.bytes.len()
+    }
+}
+
+/// The members of `{"after":…,"boot":…}`, in either order, each exactly once.
+fn cursor_members(scan: &mut Scan<'_>) -> Option<(u32, u32)> {
+    let (mut after, mut boot) = (None, None);
+    for i in 0..2 {
+        if i == 1 && !scan.eat(b",") {
+            return None;
+        }
+        if scan.eat(b"\"after\"") && after.is_none() {
+            if !scan.eat(b":") {
+                return None;
+            }
+            after = Some(scan.u32()?);
+        } else if scan.eat(b"\"boot\"") && boot.is_none() {
+            if !scan.eat(b":") {
+                return None;
+            }
+            boot = Some(scan.boot()?);
+        } else {
+            return None;
+        }
+    }
+    after.zip(boot)
+}
+
+/// The console subscription a client frame holds, if it holds exactly one of the three forms
+/// (white space between tokens allowed, the two cursor members in either order). Total: any
+/// bytes give `Some` or `None`, never a panic. Everything else, including an `after` that is not
+/// a `u32` and a `boot` that is not eight hex digits, is `None`: the frame is ignored.
+pub fn parse_subscription(frame: &[u8]) -> Option<Subscription> {
+    let mut scan = Scan {
+        bytes: frame,
+        at: 0,
+    };
+    if !(scan.eat(b"{") && scan.eat(b"\"console\"") && scan.eat(b":")) {
+        return None;
+    }
+    let sub = if scan.eat(b"null") {
+        Subscription::Stop
+    } else if scan.eat(b"{") {
+        if scan.eat(b"}") {
+            // `{}` ends the inner object: the outer `}` follows below.
+            Subscription::Oldest
+        } else {
+            let (after, boot) = cursor_members(&mut scan)?;
+            if !scan.eat(b"}") {
+                return None;
+            }
+            Subscription::After { after, boot }
+        }
+    } else {
+        return None;
+    };
+    (scan.eat(b"}") && scan.end()).then_some(sub)
 }
 
 /// What a client sees of the state, minus the countdowns that change every millisecond: a
@@ -174,6 +311,10 @@ pub struct Session {
     /// collision would hold one change back until the next, never send a wrong document).
     last_info_ms: u64,
     last_info_hash: u64,
+    /// Where the console subscription reads next; `None` when the client is not subscribed.
+    console: Option<Cursor>,
+    /// When the last console message was sent (at most one per [`CONSOLE_MIN_INTERVAL_MS`]).
+    last_console_ms: Option<u64>,
 }
 
 impl Session {
@@ -189,7 +330,71 @@ impl Session {
             info_first: true,
             last_info_ms: 0,
             last_info_hash: 0,
+            console: None,
+            last_console_ms: None,
         }
+    }
+
+    /// A client frame of `payload` bytes arrived; `is_text` is true only for a complete (FIN)
+    /// text frame, so a binary, continuation or fragmented frame is never read as a
+    /// subscription. A payload over [`MAX_CLIENT_FRAME`] closes the connection (1009); a
+    /// subscription (see [`parse_subscription`]) sets or clears this session's console cursor,
+    /// replacing the previous one; any other frame is ignored and changes nothing. A
+    /// subscription is not a command and writes no log line.
+    pub fn on_client_frame(&mut self, is_text: bool, payload: &[u8]) -> ClientAction {
+        if client_frame(payload.len()) == ClientAction::Close {
+            return ClientAction::Close;
+        }
+        if is_text {
+            match parse_subscription(payload) {
+                Some(Subscription::Stop) => self.console = None,
+                Some(Subscription::Oldest) => self.console = Some(Cursor::Oldest),
+                Some(Subscription::After { after, boot }) => {
+                    self.console = Some(Cursor::After { after, boot });
+                }
+                None => {}
+            }
+        }
+        ClientAction::Ignore
+    }
+
+    /// The console cursor, for tests and the glue's diagnostics.
+    pub fn console_cursor(&self) -> Option<Cursor> {
+        self.console
+    }
+
+    /// [`Self::poll`], then the console step (`m1-web-ui` D16 order, step 6): a console message
+    /// when the session is subscribed, [`CONSOLE_MIN_INTERVAL_MS`] have passed since the last
+    /// one and the ring holds lines past the cursor. Every state, `info` and event due goes
+    /// first, so a state that falls due while a console message is written waits for that one
+    /// message only. Needs a buffer of [`FRAME_BUF`] bytes or more for the console message.
+    pub fn poll_with_console<'i, S: ConsoleSource>(
+        &mut self,
+        now_ms: u64,
+        snapshot: &Snapshot,
+        ctx: &StateContext,
+        info: impl FnOnce() -> InfoDoc<'i>,
+        console: &S,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, BufferFull> {
+        if let Some(len) = self.poll(now_ms, snapshot, ctx, info, buf)? {
+            return Ok(Some(len));
+        }
+        let Some(cursor) = self.console else {
+            return Ok(None);
+        };
+        if self
+            .last_console_ms
+            .is_some_and(|last| now_ms.saturating_sub(last) < CONSOLE_MIN_INTERVAL_MS)
+        {
+            return Ok(None);
+        }
+        let Some(message) = render_message(console, cursor, buf)? else {
+            return Ok(None);
+        };
+        self.console = Some(Cursor::Next(message.next));
+        self.last_console_ms = Some(now_ms);
+        Ok(Some(message.len))
     }
 
     /// The charger emitted `event`. A full queue is cleared instead of growing, and the next
@@ -418,6 +623,35 @@ impl Client<'_> {
     ) -> Result<Option<usize>, BufferFull> {
         match self.hub.slots.borrow_mut()[self.slot].as_mut() {
             Some((_, Occupant::Client(s))) => s.poll(now_ms, snapshot, ctx, info, buf),
+            _ => Ok(None),
+        }
+    }
+}
+
+impl Client<'_> {
+    /// [`Session::on_client_frame`] of this client.
+    pub fn on_client_frame(&self, is_text: bool, payload: &[u8]) -> ClientAction {
+        match self.hub.slots.borrow_mut()[self.slot].as_mut() {
+            Some((_, Occupant::Client(s))) => s.on_client_frame(is_text, payload),
+            _ => client_frame(payload.len()),
+        }
+    }
+
+    /// [`Session::poll_with_console`] of this client. `info` runs while the hub slot is
+    /// borrowed: it must not touch the hub.
+    pub fn poll_with_console<'i, S: ConsoleSource>(
+        &self,
+        now_ms: u64,
+        snapshot: &Snapshot,
+        ctx: &StateContext,
+        info: impl FnOnce() -> InfoDoc<'i>,
+        console: &S,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, BufferFull> {
+        match self.hub.slots.borrow_mut()[self.slot].as_mut() {
+            Some((_, Occupant::Client(s))) => {
+                s.poll_with_console(now_ms, snapshot, ctx, info, console, buf)
+            }
             _ => Ok(None),
         }
     }

@@ -664,3 +664,227 @@ proptest! {
         }
     }
 }
+
+// ---- the answers of the installer routes (3.2) ----------------------------------------------
+
+mod answers {
+    use api::console::{render_answer, render_toggle, Refusal};
+    use api::error::ApiError;
+    use api::render::{self, ERROR_BUF};
+    use rapi::link::{ConsoleEffect, ConsoleOutcome, ConsoleRefused, ConsoleResult};
+    use rapi::ConsoleCommand;
+
+    use crate::samples::{exchange, write, Exchange};
+
+    fn answer(text: &str, result: ConsoleResult, effect: ConsoleEffect) -> Exchange {
+        let command = ConsoleCommand::parse(text.as_bytes()).unwrap();
+        exchange(|b| {
+            render_answer(
+                &command,
+                &ConsoleOutcome {
+                    id: 7,
+                    result,
+                    effect,
+                },
+                b,
+            )
+        })
+    }
+
+    fn text(s: &str) -> heapless::String<64> {
+        let mut out = heapless::String::new();
+        out.push_str(s).unwrap();
+        out
+    }
+
+    #[test]
+    fn scenario_read_answered() {
+        let ex = answer("ge", ConsoleResult::Ok(text("16 0x2")), ConsoleEffect::None);
+        assert_eq!(ex.status, 200);
+        assert_eq!(
+            ex.body,
+            r#"{"id":7,"command":"$GE","outcome":"ok","reply":"16 0x2","effect":"none"}"#
+        );
+        write("ConsoleAnswer", "ok", &ex);
+        let ex = exchange(|b| render_toggle(true, b));
+        assert_eq!(
+            (ex.status, ex.body.as_str()),
+            (200, r#"{"rapi_console":true}"#)
+        );
+        write("ConsoleToggle", "on", &ex);
+    }
+
+    #[test]
+    fn every_outcome_and_effect_has_its_wire_name() {
+        for (result, name) in [
+            (ConsoleResult::Nk(text("")), "nk"),
+            (ConsoleResult::Unconfirmed, "unconfirmed"),
+            (ConsoleResult::LinkLost, "link_lost"),
+            (ConsoleResult::Expired, "expired"),
+        ] {
+            let ex = answer("$SC 24 V", result, ConsoleEffect::Restored);
+            assert_eq!(ex.status, 200);
+            assert!(
+                ex.body.contains(&format!(r#""outcome":"{name}""#)),
+                "{}",
+                ex.body
+            );
+            assert!(ex.body.contains(r#""command":"$SC 24 V""#));
+            write("ConsoleAnswer", &format!("outcome_{name}"), &ex);
+        }
+        for (effect, name) in [
+            (ConsoleEffect::None, "none"),
+            (ConsoleEffect::Restored, "restored"),
+            (ConsoleEffect::Kept, "kept"),
+            (ConsoleEffect::NotUndone, "not_undone"),
+        ] {
+            let ex = answer("$FS", ConsoleResult::Ok(text("")), effect);
+            assert!(
+                ex.body.contains(&format!(r#""effect":"{name}""#)),
+                "{}",
+                ex.body
+            );
+            write("ConsoleAnswer", &format!("effect_{name}"), &ex);
+        }
+    }
+
+    #[test]
+    fn a_gi_style_reply_with_raw_bytes_is_rendered_escaped() {
+        // `$GI` on an M328P prints six raw MCU-id bytes: controls, DEL and non-ASCII.
+        let ex = answer(
+            "$GI",
+            ConsoleResult::Ok(text("\u{1}\u{0}\u{7f}\u{e9}\"\\ ok")),
+            ConsoleEffect::None,
+        );
+        assert!(ex.body.is_ascii(), "{}", ex.body);
+        assert!(
+            ex.body
+                .contains(r#""reply":"\\x01\\x00\\x7f\\xc3\\xa9\"\\ ok""#),
+            "{}",
+            ex.body
+        );
+        // The reply is cut to 48 bytes before escaping.
+        let long = "a".repeat(60);
+        let ex = answer("$GI", ConsoleResult::Ok(text(&long)), ConsoleEffect::None);
+        assert!(
+            ex.body
+                .contains(&format!(r#""reply":"{}""#, "a".repeat(48))),
+            "{}",
+            ex.body
+        );
+        let worst = "\u{1}".repeat(48);
+        let ex = answer("$GI", ConsoleResult::Ok(text(&worst)), ConsoleEffect::None);
+        assert!(ex.body.len() < 400);
+        write("ConsoleAnswer", "escaped_reply", &ex);
+    }
+
+    #[test]
+    fn a_refusal_of_each_class_has_its_status_and_reason() {
+        let cases: &[(ConsoleRefused, u16, &str, &str)] = &[
+            (ConsoleRefused::LinkNotReady, 409, "link_not_ready", ""),
+            (ConsoleRefused::Busy, 503, "busy", ""),
+            (ConsoleRefused::Stale, 409, "command_refused", "stale"),
+            (
+                ConsoleRefused::AboveInstallerMax,
+                422,
+                "command_refused",
+                "above_installer_max",
+            ),
+            (ConsoleRefused::Fault, 409, "command_refused", "fault"),
+            (
+                ConsoleRefused::TooSoon { retry_after_s: 50 },
+                409,
+                "command_refused",
+                "too_soon",
+            ),
+            (
+                ConsoleRefused::CapacityMismatch,
+                409,
+                "command_refused",
+                "capacity_mismatch",
+            ),
+            (ConsoleRefused::Charging, 409, "command_refused", "charging"),
+            (ConsoleRefused::Invalid, 422, "command_refused", "invalid"),
+        ];
+        for (refused, status, code, reason) in cases {
+            // As the answer to a command that the link refused at the pick, and as the error
+            // the route returns at submit: the same.
+            let ex = answer("$FE", ConsoleResult::Refused(*refused), ConsoleEffect::None);
+            let e = ApiError::from(*refused);
+            let direct = crate::samples::error_exchange(e);
+            assert_eq!(ex, direct);
+            assert_eq!((ex.status, e.code()), (*status, *code), "{refused:?}");
+            if !reason.is_empty() {
+                assert!(
+                    ex.body.contains(&format!(r#""reason":"{reason}""#)),
+                    "{}",
+                    ex.body
+                );
+            }
+            assert!(ex.body.len() < ERROR_BUF);
+            write(
+                "Error",
+                &format!("console_{}", reason_or(code, reason)),
+                &ex,
+            );
+        }
+        let ex = crate::samples::error_exchange(ApiError::from(ConsoleRefused::TooSoon {
+            retry_after_s: 50,
+        }));
+        assert!(ex.body.contains(r#""retry_after_s":50"#), "{}", ex.body);
+        assert_eq!(ex.retry_after_s, None, "a header only for a 429");
+        let ex = crate::samples::error_exchange(ApiError::ConsoleDisabled);
+        assert_eq!(ex.status, 409);
+        write("Error", "console_disabled", &ex);
+    }
+
+    fn reason_or<'a>(code: &'a str, reason: &'a str) -> &'a str {
+        if reason.is_empty() {
+            code
+        } else {
+            reason
+        }
+    }
+
+    #[test]
+    fn a_parse_refusal_has_its_status_reason_and_hint() {
+        use rapi::ConsoleRefusal;
+        for (input, status, reason) in [
+            ("$FF G 0", 422, "forbidden"),
+            ("$SC 16", 422, "forbidden"),
+            ("$SV 230000", 422, "managed"),
+            ("$S0 1", 422, "unmanaged"),
+            ("$T0", 422, "unsupported"),
+            ("$GE  x", 422, "invalid"),
+        ] {
+            let refusal = ConsoleCommand::parse(input.as_bytes()).unwrap_err();
+            let e = ApiError::from(refusal);
+            let ex = crate::samples::error_exchange(e);
+            assert_eq!(ex.status, status, "{input}");
+            assert!(
+                ex.body.contains(&format!(r#""reason":"{reason}""#)),
+                "{}",
+                ex.body
+            );
+            write("Error", &format!("console_parse_{reason}"), &ex);
+        }
+        let refusal = ConsoleCommand::parse(b"$SC 16").unwrap_err();
+        assert!(matches!(
+            refusal,
+            ConsoleRefusal::Forbidden { hint: Some(_) }
+        ));
+        let ex = crate::samples::error_exchange(refusal.into());
+        assert!(
+            ex.body.contains(r#""hint":"volatile only: `$SC 16 V`""#),
+            "{}",
+            ex.body
+        );
+        write("Error", "console_hint", &ex);
+        // The widest error body fits.
+        let widest = ApiError::CommandRefused(Refusal::Forbidden(Some(
+            rapi::ConsoleHint::VolatileCurrent(255),
+        )));
+        let mut buf = [0u8; ERROR_BUF];
+        render::error(widest, &mut buf).expect("fits");
+    }
+}
