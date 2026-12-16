@@ -391,7 +391,8 @@ impl Charger {
     /// The console frame just returned by [`Charger::poll_transmit`] was not written: it
     /// ends `expired` (`Link::console_not_sent`). What `poll_transmit` noted for a console
     /// `$FS` or `$FE` stays: an earlier off window, or a wake taken as unconfirmed until the
-    /// next state reading, both on the side of a longer off time.
+    /// next state reading, both on the side of a longer off time; and, for `$FE`, the next
+    /// reading is not taken as a local resume (a user pause stays).
     pub fn console_not_sent(&mut self, now_ms: u64) {
         self.begin(now_ms);
         self.link.console_not_sent(self.now_ms);
@@ -429,11 +430,14 @@ impl Charger {
             // readings (a sleep seen without Nova's `$FS` is an external stop). Only the
             // minimum off time is taken at once, as for any frame that may open or close
             // the relay; Nova's own wake bookkeeping (button undo, resume decision) stays.
+            // A console `$FE` also marks the wake it may cause as not a local resume, so a
+            // user pause survives it (debug-console D6).
             if is_sleep_frame(&frame) {
                 let last = self.obs.last_state.map(|o| o.value);
                 self.run.pause_sent(self.now_ms, last);
             } else if is_enable_frame(&frame) {
                 self.run.wake_sent(false);
+                self.run.console_wake_sent();
             }
             self.update();
         } else if is_sleep_frame(&frame) {
@@ -627,6 +631,9 @@ impl Charger {
             .any(|e| matches!(e, LinkEvent::ControllerRebooted { .. }))
         {
             self.run.controller_rebooted(now);
+        }
+        if self.link.console_sending().is_none() {
+            self.run.console_exchange_ended();
         }
         let snap = self.link.snapshot();
         let rc = snap.run_command;
@@ -1094,11 +1101,12 @@ fn is_sleep_frame(frame: &Frame) -> bool {
     matches!(frame.as_bytes(), [b'$', b'F', b'S', b' ' | b'^', ..])
 }
 
-/// `$FE` or `$SB`: either may close the relay before Nova reads the new state.
+/// `$FE`, whatever its sequence id.
 fn is_enable_frame(frame: &Frame) -> bool {
     matches!(frame.as_bytes(), [b'$', b'F', b'E', b' ' | b'^', ..])
 }
 
+/// `$FE` or `$SB`: either may close the relay before Nova reads the new state.
 fn is_wake_frame(frame: &Frame) -> bool {
     matches!(
         frame.as_bytes(),

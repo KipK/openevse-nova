@@ -755,7 +755,8 @@ impl Link {
     }
 
     fn pick_synced(&self) -> Option<Op> {
-        if self.status_now && self.now_ms >= self.state_read_retry_at_ms {
+        let status_due = self.status_now || self.console_readback_due();
+        if status_due && self.now_ms >= self.state_read_retry_at_ms {
             return Some(Op::Poll(Poll::Status));
         }
         let target = self.control_target();

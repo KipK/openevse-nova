@@ -317,6 +317,7 @@ impl Link {
             }
             Op::Poll(Poll::Status) | Op::Resync(super::ops::Step::Gs) => {
                 self.status_now = false;
+                self.console_status_sent();
                 self.status_sends = self.status_sends.wrapping_add(1);
             }
             _ => {}

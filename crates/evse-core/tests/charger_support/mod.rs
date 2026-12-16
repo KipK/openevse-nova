@@ -174,6 +174,15 @@ pub struct ChargerHarness {
     pub console_sent: Vec<Sent>,
     /// (time taken, outcome) of every console command, in order.
     pub console_outcomes: Vec<(u64, ConsoleOutcome)>,
+    /// (index in `sent`, request id): Nova's frames tagged as the re-apply of a console
+    /// set (design D6).
+    pub reapplied: Vec<(usize, u32)>,
+    /// Time the controller takes to answer a `$GS` (the clock runs meanwhile; a wake due in
+    /// that time is sent first, as its `$AT`).
+    pub gs_latency_ms: u64,
+    /// Receive times of the active state readings Nova took (`$GS` replies and `$AT`), in
+    /// order, from the link snapshot.
+    pub active_read_ms: Vec<u64>,
     next_console_id: u32,
 }
 
@@ -230,6 +239,9 @@ impl ChargerHarness {
             cov: Coverage::default(),
             console_sent: Vec::new(),
             console_outcomes: Vec::new(),
+            reapplied: Vec::new(),
+            gs_latency_ms: 0,
+            active_read_ms: Vec::new(),
             next_console_id: 0,
         }
     }
@@ -393,6 +405,12 @@ impl ChargerHarness {
     /// Deliver controller bytes without taking any frame.
     pub fn receive(&mut self, bytes: &[u8]) {
         self.ch.handle_bytes(self.now, bytes);
+        if let Some(o) = self.ch.link().snapshot().state {
+            let new = self.active_read_ms.last() != Some(&o.observed_at_ms);
+            if matches!(o.value, 0x01..=0x03) && new {
+                self.active_read_ms.push(o.observed_at_ms);
+            }
+        }
         self.drain_events();
     }
 
@@ -444,6 +462,9 @@ impl ChargerHarness {
         }
         self.check_frame(&body);
         let sent_idx = self.sent.len();
+        if let Some(id) = self.ch.console_reapplied() {
+            self.reapplied.push((sent_idx, id));
+        }
         if matches!(body.as_str(), "FS" | "FE") {
             self.run_frames.push(RunFrame {
                 sent_idx,
@@ -463,6 +484,17 @@ impl ChargerHarness {
             at_ms: self.now,
             body,
         });
+        if is_gs && self.gs_latency_ms > 0 {
+            self.now = self
+                .now
+                .saturating_add(self.gs_latency_ms)
+                .min(CLOCK_END_MS);
+            self.ctl.tick(self.now);
+            let at = self.ctl.take_wake_at();
+            if !at.is_empty() {
+                self.receive(&at);
+            }
+        }
         let chunks = self.ctl.on_frame_chunks(self.now, frame.as_bytes());
         let at_active = chunks.iter().any(|c| {
             c.windows(7)

@@ -65,6 +65,18 @@ fn nova_stop(rc: Option<RunCommand>) -> bool {
     })
 }
 
+/// A console `$FE` and the readings that may show its wake (change `m1-debug-console`
+/// design D6, regression of the L3 run on a v8.2.3 controller, 2026-12-16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConsoleWake {
+    None,
+    /// The frame was taken and its exchange has not ended (no reply, timeout or take-back
+    /// yet).
+    InFlight,
+    /// The exchange ended and no state was read since.
+    Ended,
+}
+
 /// What an explicit resume replaces, kept to take the decision back before its `$FE` or
 /// `$SB` is sent (`Charger::hold_local_resume`).
 #[derive(Clone, Copy, Debug)]
@@ -108,6 +120,9 @@ pub(crate) struct RunLatches {
     /// Off → Normal change, 2026-12-13). Kept across `$SB`: a released lock is not a wake
     /// of a sleeping controller.
     resume_ends_stop: bool,
+    /// A console `$FE` was taken: a wake read from then until the first reading after its
+    /// exchange ended is the console's, not a local resume (see [`RunLatches::on_state`]).
+    console_wake: ConsoleWake,
 }
 
 impl RunLatches {
@@ -126,6 +141,7 @@ impl RunLatches {
             wake_unconfirmed: false,
             after_cut: false,
             resume_ends_stop: false,
+            console_wake: ConsoleWake::None,
         }
     }
 
@@ -185,6 +201,10 @@ impl RunLatches {
         self.wake_reply_pending = false;
         let wake_answered = core::mem::replace(&mut self.wake_answered, false);
         let after_cut = core::mem::replace(&mut self.after_cut, false);
+        let console_wake = self.console_wake != ConsoleWake::None;
+        if self.console_wake == ConsoleWake::Ended {
+            self.console_wake = ConsoleWake::None;
+        }
         // The relay may have been closed: last known in B or C, or a wake not confirmed.
         let relay_maybe_closed = prev.is_some_and(relay_may_close) || self.wake_unconfirmed;
         let wake_pending =
@@ -240,8 +260,15 @@ impl RunLatches {
             // wake itself counts, seen while the link was up: a pause taken after it (e.g.
             // during a link cut, when no new `$FS` replaces the run command) must survive
             // later active readings, and a wake first seen after a cut may be a reboot.
+            // Nor does a wake read while a console `$FE` may explain it: the installer's
+            // command is not the user's resume, so the pause stays and the link re-pauses
+            // (debug-console D6 `restored`). Without a vehicle `Enable()` leaves 0x00 after
+            // 25 ms (`DELAY_STATE_TRANSITION_A`), so the first reading after the `$FE` is
+            // already A (L3 on v8.2.3, 2026-12-16); a reading during its exchange counts
+            // too (safe side: a local press then is undone, the pause holds).
             let local_resume = prev == Some(STATE_SLEEPING)
                 && !after_cut
+                && !console_wake
                 && rc.is_some_and(|rc| {
                     rc.op == RunOp::Sleep
                         && rc.outcome == RunOutcome::Accepted
@@ -268,6 +295,20 @@ impl RunLatches {
         self.nova_paused = false;
         self.wake_reply_pending = accepted;
         self.wake_answered = true;
+    }
+
+    /// A console `$FE` was taken by the runtime (whether or not it is written: one not
+    /// written ends at the next reading, the safe side).
+    pub(crate) fn console_wake_sent(&mut self) {
+        self.console_wake = ConsoleWake::InFlight;
+    }
+
+    /// The link holds no console frame in flight: a console `$FE` exchange, if any, has
+    /// ended, so the next state reading is the last one that may show its wake.
+    pub(crate) fn console_exchange_ended(&mut self) {
+        if self.console_wake == ConsoleWake::InFlight {
+            self.console_wake = ConsoleWake::Ended;
+        }
     }
 
     /// `$FE` was accepted and no state was read since.
@@ -597,6 +638,35 @@ mod tests {
         assert!(!r.wake_reply_pending(), "refused: nothing pending");
         r.on_state(10, 0x03, None, true);
         assert!(!r.external_stop, "woke after all");
+    }
+
+    /// Debug-console D6: a wake read while a console `$FE` may explain it (during its
+    /// exchange, or as the first reading after it) is not a local resume; the reading after
+    /// that is judged as usual again.
+    #[test]
+    fn console_wake_is_not_a_local_resume() {
+        let accepted_then_active = fs(RunOutcome::Accepted, true);
+        for read_during_exchange in [false, true] {
+            let mut r = charging();
+            r.pause();
+            r.on_state(10, STATE_SLEEPING, fs(RunOutcome::Accepted, false), false);
+            r.console_wake_sent();
+            if !read_during_exchange {
+                r.console_exchange_ended();
+            }
+            r.on_state(20, 0x01, accepted_then_active, false);
+            assert!(r.user_pause(), "during: {read_during_exchange}");
+        }
+        // The claim ends with the first reading after the exchange: a later local wake
+        // ends the pause.
+        let mut r = charging();
+        r.pause();
+        r.on_state(10, STATE_SLEEPING, fs(RunOutcome::Accepted, false), false);
+        r.console_wake_sent();
+        r.console_exchange_ended();
+        r.on_state(20, STATE_SLEEPING, fs(RunOutcome::Accepted, false), false);
+        r.on_state(30, 0x01, accepted_then_active, false);
+        assert!(!r.user_pause());
     }
 
     #[test]
