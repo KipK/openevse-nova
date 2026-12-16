@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { flushSync } from 'svelte';
   import ChargeDialog from './ChargeDialog.svelte';
   import InstallerActions from './InstallerActions.svelte';
   import { warningSymbol } from './lib/charge';
@@ -20,7 +21,7 @@
   }
 
   function showWarning(code: string, trigger: HTMLElement) {
-    selected = code;
+    flushSync(() => { selected = code; });
     detail.show(trigger);
   }
 </script>

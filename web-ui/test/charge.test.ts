@@ -523,10 +523,17 @@ describe('6.4 Charge details', () => {
 });
 
 describe('7.8 Charge warnings', () => {
+  let openedTitles: (string | null | undefined)[];
+
   beforeEach(() => {
+    openedTitles = [];
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
     Object.defineProperties(HTMLDialogElement.prototype, {
-      showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+      showModal: { configurable: true, value(this: HTMLDialogElement) {
+        const label = this.getAttribute('aria-labelledby');
+        openedTitles.push(label ? document.getElementById(label)?.textContent : null);
+        this.open = true;
+      } },
       close: { configurable: true, value(this: HTMLDialogElement) {
         this.open = false;
         this.dispatchEvent(new Event('close'));
@@ -559,6 +566,7 @@ describe('7.8 Charge warnings', () => {
       const badge = list.getByRole('button', { name: title });
       expect(badge.textContent).toContain('▲');
       await fireEvent.click(badge);
+      expect(openedTitles.at(-1)).toBe(title);
       const detail = within(screen.getByRole('dialog', { name: title }));
       expect(detail.getByRole('heading', { name: title })).toBeTruthy();
       await fireEvent.click(detail.getByRole('button', { name: 'Close' }));
