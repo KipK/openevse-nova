@@ -23,3 +23,6 @@ Boot/resync, plug→charge→unplug, user limit down/up, controller reboot, Nova
 
 ## Waiting for a run
 Run `tests/l2/ci-run.sh` or `build.sh` with the Bash tool's `run_in_background` and wait for its notification. Never wait with `until ! pgrep -f "ci-run.sh ..."`: the loop matches itself and never ends. To poll, append `echo "exit=$?" >> log` to the command and wait for that line under a `timeout`. Stop every loop you started before reporting.
+
+## Debug console
+To read Nova's log and the RAPI frames of a unit (stream, no token) or to send it console commands (`$GE`, `$SC n V`), follow the "Debug console" recipe in `tests/l2/README.md`; `tests/l2/hold_unit.py` holds an L2 unit to try it on. It is L2 evidence only.

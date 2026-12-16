@@ -150,6 +150,103 @@ shares the main thread's priority.
 `esp-emu --control-tcp <host:port>` answers `read-region <offset> <length> <file>`: it dumps flash bytes, checked
 against a `build.sh --nvs` image (design `m1-firmware-integration`, Open Questions).
 
+## Debug console (change m1-debug-console, design D2 to D7; L2 only)
+
+Nova keeps the last 4 KiB of its own log (every `rapi: <ms> TX|RX ...` frame line and its `console:` lines included) in a ring
+and sends it on `/api/v1/events` to any client that asks, with no token. Commands go through two installer routes. Nothing
+here is hardware evidence; the contract is `api/openapi.yaml` (`/api/v1/events`, `/api/v1/installer/console`,
+`/api/v1/installer/console/rapi`).
+
+**A unit.** On a real unit use its address instead of `10.0.2.2` below and drop `--connect-to`/`host=`/`port=`. For L2,
+`hold_unit.py` boots the chain of `test_reset.chain_unit` (commissioned at 16 A, claimed with `nvs_support.TEST_PIN`,
+a vehicle charging) and holds it; esp-emu forwards the unit's port 80 to `127.0.0.1:<port>`, and the unit answers only
+`Host: 10.0.2.2`:
+
+```sh
+cd tests/l2 && export PATH=$HOME/.local/bin:$PATH
+.venv/bin/python hold_unit.py &            # build the image first: firmware/esp32/build.sh test esp32s3; wait for "READY <port>"
+PORT=<port from READY>                     # about 2 minutes: the charge starts after the 60 s minimum off time
+c() { curl -sS --connect-to 10.0.2.2:80:127.0.0.1:$PORT "$@"; }; U=http://10.0.2.2
+```
+
+**Read the log without a token.** Open `/api/v1/events`, send one text frame of at most 125 bytes, read `console` messages
+(`text` is whole lines; `next` and `boot` are the cursor). `{"console":{}}` starts at the oldest line held,
+`{"console":{"after":<next>,"boot":"<8 hex>"}}` resumes (a `boot` that is not the unit's current one, or an `after` the ring
+has not reached, reads as `restarted: true` from the oldest line; lines overwritten meanwhile show in `dropped`), and
+`{"console":null}` stops. The session advances its own cursor, so send the cursor only after a reconnect. At most one message
+per 500 ms per client; states and `info` messages come on the same stream and are skipped here. Python `websockets` (a
+scratch venv: `python3 -m venv /tmp/wsv && /tmp/wsv/bin/pip install websockets`; it is not a dependency of the suite):
+
+```sh
+cat > /tmp/console_read.py <<'EOF'
+import asyncio, json, sys, websockets
+port, cursor = int(sys.argv[1]), sys.argv[2:]          # [<next> <boot>] to resume
+sub = {"console": {"after": int(cursor[0]), "boot": cursor[1]} if cursor else {}}
+async def main():
+    async with websockets.connect("ws://10.0.2.2/api/v1/events", host="127.0.0.1", port=port) as ws:
+        await ws.send(json.dumps(sub))
+        async for raw in ws:
+            m = json.loads(raw)
+            if m["type"] == "console":
+                print(m["text"], end="", flush=True)
+                print(f"# next={m['next']} boot={m['boot']} dropped={m['dropped']} restarted={m['restarted']} "
+                      f"rapi_console={m['rapi_console']}", file=sys.stderr, flush=True)
+asyncio.run(main())
+EOF
+timeout 15 /tmp/wsv/bin/python /tmp/console_read.py $PORT 2> /tmp/cursor.txt | grep -c 'rapi: .* TX'   # frame lines of the first message(s)
+tail -1 /tmp/cursor.txt                                    # "# next=N boot=xxxxxxxx ..."
+timeout 10 /tmp/wsv/bin/python /tmp/console_read.py $PORT N xxxxxxxx   # only lines after that cursor
+```
+
+`websocat` (not run in this suite: it is not installed here): `(echo '{"console":{}}'; sleep 30) | websocat -t ws://<unit>/api/v1/events`,
+then `... | jq -r 'select(.type=="console") | .text'`; through esp-emu's `hostfwd` it needs `Host: 10.0.2.2`, so use
+the Python reader there. Reading is user level and open on the LAN: the ring holds no PIN, token, body or passphrase
+(design D7).
+
+**Send commands (installer session, option on).** The option `rapi_console` is runtime only: it is off after every restart and
+cleared when the last installer session ends.
+
+```sh
+TOKEN=$(c -H 'Content-Type: application/json' -d '{"pin":"482913"}' $U/api/v1/auth/login | jq -r .token)   # nvs_support.TEST_PIN
+H=(-H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json')
+rapi() { c "${H[@]}" -w ' [%{http_code}]\n' -d "$(jq -nc --arg command "$1" '{$command}')" $U/api/v1/installer/console/rapi; }
+rapi '$GE'                                                  # 409 console_disabled: the option is off
+c "${H[@]}" -X PUT -d '{"rapi_console":true}' $U/api/v1/installer/console    # {"rapi_console":true}
+rapi '$GE'                                                  # {"id":2,"command":"$GE","outcome":"ok","reply":"16 8001","effect":"none"} [200]
+c -H 'Content-Type: application/json' -d '{"limit_ma":10000}' $U/api/v1/commands/permanent-limit   # user limit 10 A (below the 16 A installer maximum)
+rapi '$SC 16 V'                                             # outcome ok, effect "restored": above the 10 A target, Nova lowers it back
+rapi '$SC 8 V'                                              # effect "kept": below the target, Nova never chases it
+```
+
+The answer is `{id, command, outcome, reply, effect}`: `outcome` `ok | nk | unconfirmed | link_lost | expired`, `reply` escaped
+as console lines, `effect` what Nova does next (`none`, `kept`, `restored`, `not_undone`). While the stream is open the
+request shows as lines with the same `#<id>`: `console: #<id> installer $SC 16 V queued`, `console: #<id> note: <effect>`,
+`console: #<id> sent seq <SS>` right before `rapi: <ms> TX $SC 16 V :<SS>^..`, `console: #<id> ok`, and, when Nova undoes a
+set within 10 s, `console: #<id> re-applied by Nova` right before its own `rapi: <ms> TX $SC 10 V ...` frame. To see them, read
+the stream (above) while sending, or `grep 'console:'` on the reader's output.
+
+**Refusals** (nothing is written to the controller; the body is `{"error":{"code":"command_refused","reason":"..."}}` unless noted):
+
+| Status | `code` / `reason` | Example |
+|---|---|---|
+| 401 | `unauthorized` (body `{"error":{"code":"unauthorized"}}`) | no or expired session |
+| 409 | `console_disabled` | the option is off |
+| 422 | `forbidden` (a `hint` for `$SC 16`) | `$FF G 0`, `$SC 16` (no `V`: `"volatile only: `$SC 16 V`"`), `$FC` |
+| 422 | `managed` | `$SY 30 6`, `$SV`, `$SB`, `$F1`: the link owns them |
+| 422 | `unmanaged` | `$S0 1`, `$SH`, `$ST`: persist something Nova does not manage |
+| 422 | `unsupported` | `$F0 1`, `$T0`, unknown codes |
+| 422 | `invalid` | empty, longer than 32 B, doubled space, `: ^ *`, wrong argument count or range |
+| 422 | `above_installer_max` | `$SC 17 V` with a 16 A installer maximum (or the cable cap) |
+| 409 | `fault`, `charging`, `stale`, `capacity_mismatch`, `too_soon` (with `retry_after_s`) | `$FD` or `$FR` while charging; `$FS` twice (the second is `too_soon`, `retry_after_s` 60, counted from the first send; the first one pauses the charge of the held unit); `$FE` before the charger's minimum off time is over |
+| 409 | `link_not_ready` | the RAPI link is not synced |
+| 503 | `busy` | a console command is pending, or a factory reset holds the path |
+| 504 | `outcome_unknown` | queued, no outcome within the bound; the command is never sent after this answer |
+
+Run by hand on the held unit (2026-12-16, tree 83d85c1): every row up to `charging` and `too_soon`. `fault`, `stale`,
+`capacity_mismatch`, `link_not_ready`, `busy` and 504 need injected faults (group 5 of `m1-debug-console`, `test_console.py`
+and its successors) and were not reproduced by hand. A second login (the `c` login above) is a second installer session: at
+most 2 exist at a time.
+
 ## OTA tests (change m1-ota, tasks 3.1 to 3.6)
 
 `test_ota.py` (route and Nova-to-Nova update, no controller), `test_ota_timing.py` (task 3.3), `test_ota_refusals.py` (3.4), `test_ota_hooks.py`
