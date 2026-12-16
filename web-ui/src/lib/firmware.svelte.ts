@@ -89,6 +89,7 @@ export function createFirmware({ api, beginUpload, endUpload, expireSession }: T
       outcome = error.status ? 'response' : 'network_error';
       if (error.status === 429) {
         const seconds = error.details.retry_after_s;
+        error = undefined;
         blockedUntil = Date.now() + (typeof seconds === 'number' && seconds > 0 ? seconds : 1) * 1000;
       }
       phase = 'idle';
@@ -105,6 +106,7 @@ export function createFirmware({ api, beginUpload, endUpload, expireSession }: T
     get active() { return phase !== 'idle' && phase !== 'finished'; },
     get foreign() { return foreign; },
     get error() { return error; },
+    clearError() { error = undefined; },
     get progress() { return progress; },
     remaining(now: number) { return Math.max(0, Math.ceil((blockedUntil - Math.max(now, Date.now())) / 1000)); },
     observe(info: { build: string; firmware_version: string }, rolledBack: boolean) {

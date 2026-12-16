@@ -287,6 +287,15 @@ it('requires a valid descriptor and a newly typed password, and keeps the passwo
   await advance(0);
   expect(screen.getByText(/Incorrect installer password.*lockout/)).toBeTruthy();
   expect(button('Unlock')).toBeTruthy();
+  fake.ws.last.accept();
+  fake.ws.last.sendState(state());
+  await advance(0);
+  fake.http.on('POST', '/api/v1/auth/login', json(200, { token: '0123456789abcdef0123456789abcdef' }));
+  password().value = 'login42';
+  await fireEvent.submit(password().form!);
+  await advance(0);
+  expect(screen.getByLabelText('Firmware image')).toBeTruthy();
+  expect(screen.queryByText(/Incorrect installer password.*lockout/)).toBeNull();
 });
 
 it('continues the same upload after leaving and returning to the update page', async () => {
@@ -305,4 +314,39 @@ it('continues the same upload after leaving and returning to the update page', a
   uploads[0]!.resetConnection();
   await advance(0);
   expect(fake.ws.sockets).toHaveLength(2);
+});
+
+it('ends a lockout without reporting a connection failure or retrying the upload', async () => {
+  await start();
+  await select(image());
+  await review();
+  await install();
+  uploads[0]!.respond(429, { error: { code: 'locked_out', retry_after_s: 2 } });
+  await advance(0);
+  fake.ws.last.accept();
+  fake.ws.last.sendState(state());
+  await advance(0);
+  expect(screen.getByRole('timer')).toBeTruthy();
+  expect(password().disabled).toBe(true);
+  await advance(3000);
+  expect(password().disabled).toBe(false);
+  expect(screen.queryByRole('timer')).toBeNull();
+  expect(screen.queryByText(/Connection reset or unexpected reply/)).toBeNull();
+  expect(uploads).toHaveLength(1);
+});
+
+it('clears a refusal when a different image is selected', async () => {
+  await start();
+  await select(image('upstream'));
+  await review();
+  await install();
+  uploads[0]!.respond(409, { error: { code: 'vehicle_connected' } });
+  await advance(0);
+  fake.ws.last.accept();
+  fake.ws.last.sendState(state());
+  await advance(0);
+  expect(screen.getByText(/Disconnect the vehicle before installing this image/)).toBeTruthy();
+  await select(image());
+  expect(screen.queryByText(/Disconnect the vehicle before installing this image/)).toBeNull();
+  expect(uploads).toHaveLength(1);
 });

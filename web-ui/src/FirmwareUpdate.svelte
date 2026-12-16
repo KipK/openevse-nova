@@ -23,7 +23,12 @@
   let pin = $state<HTMLInputElement>();
   let dialog: HTMLDialogElement;
 
+  $effect(() => {
+    if (connection.installer.unlocked && update.error?.status === 401) update.clearError();
+  });
+
   async function select(event: Event & { currentTarget: HTMLInputElement }) {
+    update.clearError();
     const file = event.currentTarget.files?.[0];
     const current = ++selection;
     chosen = undefined;
