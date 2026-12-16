@@ -258,7 +258,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
 
 ## 9. Integration
 
-- [ ] 9.1 Playwright (Python) smoke in `tests/l2` against the emulated unit. Steps:
+- [x] 9.1 Playwright (Python) smoke in `tests/l2` against the emulated unit. Steps: **Done 2026-12-16, 66c05ad: `tests/l2/test_ui_smoke.py` (Python Playwright 1.66.0, Chromium headless, host-resolver mapping so Host and Origin are a LAN client's; the 7 steps, no request to another host, no `/api/v1/console` request, `{"console":null}` on close); 4 of 4 runs green (≈ 115 s each), `ci-run.sh nova smoke-pr` 7 of 7; `ci-run.sh` installs Playwright and Chromium for the whole esp32s3 suite, so the nightly `nova smoke` runs it (first nightly to confirm); a step-4 flake fixed in the test (the strip shown for less than a poll) [L2]**
   1. load the UI from the image;
   2. check the live state;
   3. pause round trip;
@@ -268,7 +268,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   7. open the developer zone: console lines arrive over the stream, and no `/api/v1/console` request is made (after `m1-debug-console` group 4; skipped with a reason before).
 
   Document the extra L2 dependency in `tests/l2/README.md`. Verify the test is green on `ci-run.sh nova smoke` [L2]
-- [ ] 9.2 The final bundle is in `firmware/esp32/ui/`. `release esp32` and `test esp32s3` build under their gates. Record the UI gzip total, the image sizes and the headroom in design D13. Verify both builds and the CI `ui` job are green [L1]
+- [x] 9.2 The final bundle is in `firmware/esp32/ui/`. `release esp32` and `test esp32s3` build under their gates. Record the UI gzip total, the image sizes and the headroom in design D13. Verify both builds and the CI `ui` job are green [L1] **Done 2026-12-16, 273b521 (tree 446b80c): bundle stable; UI 74,813 B zlib-9 (71,694 B embedded) of 92,160 B; release esp32 1,076,304 B (headroom 96,560 B), test esp32s3 1,129,152 B (headroom 443,712 B); recorded in design D13 "Measured, task 9.2" [L1]**
 - [x] 9.3 `safety-reviewer` diff review of groups 2, 3 and 5, and of the command-sending screens of 6–8. Verify a recorded verdict OK, or FIX items resolved [review] **Done 2026-12-16: safety-reviewer FIX at a9f5330 (medium: no timeout on command and read requests, so a command clicked after a reconnect could go out minutes later behind a dead request; medium: the takeover warning cleared by a later 429 or network error; nits: commissioning tick kept after the warning changed, an unanswered factory reset re-enabled at once), fixed in a25be80 and 38ebc41 (abort per request kind, command 10 s, read and installer 15 s, factory reset 25 s; both claim refusals latched until a successful login or a real `pin_status` change); re-passes FIX (401 refusal not latched) then OK at 38ebc41; 342 UI tests green [review, L1]**
 
 ## 10. Hardware (owner, L3)
