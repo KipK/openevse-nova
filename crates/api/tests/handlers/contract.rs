@@ -7,6 +7,7 @@
 //! sample fails here.
 use std::collections::{BTreeMap, BTreeSet};
 
+use api::console::Refusal;
 use api::error::ApiError;
 use api::render::{
     self, EmptyDoc, InstallerLimitsDoc, InstallerSystemDoc, LoginResult, RestartRequired, ERROR_BUF,
@@ -105,13 +106,27 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
         ("vehicle_connected", ApiError::VehicleConnected),
         ("controller_state_unknown", ApiError::ControllerStateUnknown),
         ("invalid_image", ApiError::InvalidImage { reason: "chip" }),
+        ("console_disabled", ApiError::ConsoleDisabled),
+        ("link_not_ready", ApiError::LinkNotReady),
+        // One code under two statuses: 422 for a parse class, 409 for a state condition.
+        (
+            "command_refused",
+            ApiError::CommandRefused(Refusal::Forbidden(None)),
+        ),
+        (
+            "command_refused",
+            ApiError::CommandRefused(Refusal::TooSoon { retry_after_s: 50 }),
+        ),
     ]
 }
 
 #[test]
 fn scenario_response_matches_the_contract_for_every_error() {
     let contract = contract();
-    let errors: BTreeMap<_, _> = every_error().into_iter().collect();
+    let mut errors: BTreeMap<&str, Vec<ApiError>> = BTreeMap::new();
+    for (code, e) in every_error() {
+        errors.entry(code).or_default().push(e);
+    }
     assert_eq!(
         errors
             .keys()
@@ -134,14 +149,17 @@ fn scenario_response_matches_the_contract_for_every_error() {
     for ((method, path), statuses) in &contract.ops {
         for (status, codes) in statuses {
             for code in codes {
-                let e = errors
+                let variants = errors
                     .get(code.as_str())
                     .unwrap_or_else(|| panic!("{method} {path} {status}: no error for {code}"));
-                let ex = error_exchange(*e);
-                assert_eq!(
-                    ex.status, *status,
-                    "{method} {path} declares {code} under {status}"
-                );
+                // A code may have a variant for each status it is declared under.
+                let ex = variants
+                    .iter()
+                    .map(|e| error_exchange(*e))
+                    .find(|ex| ex.status == *status)
+                    .unwrap_or_else(|| {
+                        panic!("{method} {path} declares {code} under {status}: no such error")
+                    });
                 assert!(
                     ex.body
                         .starts_with(&format!(r#"{{"error":{{"code":"{code}""#)),
@@ -160,8 +178,15 @@ fn scenario_response_matches_the_contract_for_every_error() {
         covered, contract.error_codes,
         "codes declared by an operation"
     );
-    for (code, e) in &errors {
-        write("Error", code, &error_exchange(*e));
+    for (code, variants) in &errors {
+        for (i, e) in variants.iter().enumerate() {
+            let case = if i == 0 {
+                (*code).to_owned()
+            } else {
+                format!("{code}_{i}")
+            };
+            write("Error", &case, &error_exchange(*e));
+        }
     }
     // A format rule has no bounds: the optional fields are absent.
     let format_rule = error_exchange(ApiError::InvalidField {
@@ -436,6 +461,35 @@ fn scenario_response_matches_the_contract_for_every_route() {
         "RestartRequired",
         "route_put_ap_password",
         &restart_required,
+    );
+    let toggle = exchange(|b| api::console::render_toggle(true, b));
+    done(
+        "PUT",
+        "/api/v1/installer/console",
+        "ConsoleToggle",
+        "route_put_console",
+        &toggle,
+    );
+    let answer = exchange(|b| {
+        let command = rapi::ConsoleCommand::parse(b"$GE").unwrap();
+        let mut reply = heapless::String::new();
+        reply.push_str("16 0x2").unwrap();
+        api::console::render_answer(
+            &command,
+            &rapi::link::ConsoleOutcome {
+                id: 7,
+                result: rapi::link::ConsoleResult::Ok(reply),
+                effect: rapi::link::ConsoleEffect::None,
+            },
+            b,
+        )
+    });
+    done(
+        "POST",
+        "/api/v1/installer/console/rapi",
+        "ConsoleAnswer",
+        "route_console_rapi",
+        &answer,
     );
     done(
         "POST",
