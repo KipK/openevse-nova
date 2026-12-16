@@ -215,7 +215,7 @@
       <form method="post" onsubmit={send}>
         <label for="console-command">{t('developer.command')}</label>
         <div class="command">
-          <input id="console-command" maxlength={MAX_COMMAND_BYTES} bind:this={input} autocomplete="off" autocapitalize="off" spellcheck="false"
+          <input id="console-command" bind:this={input} autocomplete="off" autocapitalize="off" spellcheck="false"
             disabled={!canWrite} aria-invalid={overlong} aria-describedby={overlong ? 'console-lcd console-length' : 'console-lcd'}
             oninput={event => readCommand(event.currentTarget.value)} />
           <button type="submit" disabled={!canWrite || !hasText || overlong}>{t('developer.send')}</button>

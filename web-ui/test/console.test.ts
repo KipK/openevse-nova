@@ -306,6 +306,21 @@ it('scenario_current_restored renders the canonical answer literally and the tag
   expect(log().textContent).toContain('TX $SC 16 V');
 });
 
+it('preserves an overlong ASCII paste and refuses to send it', async () => {
+  await enable();
+  const field = command();
+  const pasted = '$GE'.padEnd(32) + 'X';
+  // Browsers enforce maxlength before firing input on paste, whereas jsdom does not.
+  expect(field.hasAttribute('maxlength')).toBe(false);
+  await fireEvent.input(field, { inputType: 'insertFromPaste', target: { value: pasted } });
+  expect(field.value).toBe(pasted);
+  expect(dialog().getByText('Use at most 32 bytes.')).toBeTruthy();
+  expect(send().disabled).toBe(true);
+  await fireEvent.submit(field.form!);
+  expect(field.value).toBe(pasted);
+  expect(requests()).toHaveLength(0);
+});
+
 it('checks the byte limit, refuses duplicate sends while pending and shows loss of a reply', async () => {
   fake.http.on('POST', commandPath, json(200, { id: 8, command: '$GE', outcome: 'nk', effect: 'none', reply: '' }, 200), networkError());
   await enable();
