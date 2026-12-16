@@ -445,8 +445,8 @@ fn cable_cap_not_attributed_when_plugged_at_nova_start() {
 fn scenario_bit_0x0040_on_each_generation() {
     let v8 = Variant::parse("8.2.3.T2");
     let v9 = Variant::parse("9.0.0.core");
-    assert_eq!(Family::of(&v8), Some(Family::V8));
-    assert_eq!(Family::of(&v9), Some(Family::V9));
+    assert_eq!(Family::of(&v8), Family::V8);
+    assert_eq!(Family::of(&v9), Family::V9);
     assert_eq!(auto_start_disabled(Family::V8, 0x0040), Some(true));
     assert_eq!(auto_start_disabled(Family::V8, 0x0000), Some(false));
     assert_eq!(auto_start_disabled(Family::V9, 0x0040), None);
@@ -461,7 +461,7 @@ fn scenario_bit_0x0040_on_each_generation() {
     ctl.version = "8.2.3";
     ctl.ge_flags = 0x0040;
     let h = Harness::started(ctl, None);
-    assert_eq!(h.link.snapshot().family(), Some(Family::V8));
+    assert_eq!(h.link.snapshot().family(), Family::V8);
     assert!(!h.link.snapshot().pp_auto_ampacity_active());
     assert!(h.link.snapshot().disabled_safety_checks().is_empty());
 }
@@ -509,10 +509,64 @@ fn untested_controller_keeps_current_control() {
     assert!(h.has_event(LinkEvent::UntestedController));
     assert_eq!(h.link.health(), Health::Up);
     assert_eq!(h.ctl.capacity_a, 16);
+    // D10: an old generation reads with the v8 table; GFI self test is a v8 letter.
+    assert!(h.request_feature(Feature::GfiSelfTest, true).is_ok());
+}
+
+#[test]
+fn scenario_untested_generation_accepts_feature_change() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.version = "10.0.0";
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    assert!(h.has_event(LinkEvent::UntestedController));
+    assert_eq!(Family::of(&Variant::parse("10.0.0")), Family::V9);
+    h.advance(2000);
+    let id = h.request_feature(Feature::ButtonEnable, false).unwrap();
+    h.advance(5000);
+    assert_eq!(feature_done(&h), vec![FeatureOutcome::Applied]);
+    let _ = id;
+    // Disabling a safety check stays installer-only whatever the version.
     assert_eq!(
-        h.request_feature(Feature::GfiSelfTest, true),
-        Err(Rejected::UnsupportedByController)
+        h.request_feature(Feature::GroundCheck, false),
+        Err(Rejected::Forbidden)
     );
+}
+
+#[test]
+fn unparseable_version_reads_with_the_v9_table_and_accepts_features() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.version = "banana";
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    assert!(h.has_event(LinkEvent::UntestedController));
+    assert_eq!(h.link.snapshot().variant(), Variant::Unknown);
+    assert_eq!(h.link.snapshot().family(), Family::V9);
+    h.advance(2000);
+    h.request_feature(Feature::ButtonEnable, false).unwrap();
+    h.advance(5000);
+    assert_eq!(feature_done(&h), vec![FeatureOutcome::Applied]);
+}
+
+#[test]
+fn untested_version_still_reports_disabled_safety_checks() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.version = "10.0.0";
+    ctl.ge_flags = 0x0008;
+    let h = Harness::started(ctl, Some(RUN_16));
+    assert!(h.has_event(LinkEvent::UntestedController));
+    assert!(h.has_event(LinkEvent::SafetyCheckDisabled(SafetyCheck::Ground)));
+    assert_eq!(
+        h.link.snapshot().disabled_safety_checks().as_slice(),
+        &[SafetyCheck::Ground]
+    );
+}
+
+#[test]
+fn scenario_unknown_suffix_keeps_generation() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.version = "9.0.0.weird";
+    let h = Harness::started(ctl, Some(RUN_16));
+    assert!(!h.has_event(LinkEvent::UntestedController));
+    assert_eq!(h.link.snapshot().family(), Family::V9);
 }
 
 // ---------------------------------------------------------------- 5.5 features
@@ -640,7 +694,7 @@ fn feature_write_gives_up_after_three_attempts() {
     h.request_feature(Feature::TempCheck, true).unwrap();
     assert_eq!(count(&h, from, "FF T 1"), 3);
     assert_eq!(count(&h, from, "GE"), 4, "a GE before and after each FF");
-    assert_eq!(feature_done(&h), [FeatureOutcome::Failed]);
+    assert_eq!(feature_done(&h), [FeatureOutcome::NotFollowed]);
 }
 
 #[test]

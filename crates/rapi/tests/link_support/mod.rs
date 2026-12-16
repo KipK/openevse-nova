@@ -130,6 +130,12 @@ pub struct FakeController {
     pub at_before_reply: bool,
     /// `$FF B` compiled in (`BTN_MENU`); without it `$FF B x` is answered `$NK`.
     pub btn_menu: bool,
+    /// `$FF B` answers `$OK` but bit 0x8000 never changes (a misread or odd build).
+    pub ff_b_ignored: bool,
+    /// Number of `$FF` frames the controller received (EEPROM write proxy).
+    pub ff_received: u32,
+    /// Go silent (`mute`) right after receiving an `$FF B`, before its verifying `$GE`.
+    pub mute_after_ff_b: bool,
     /// Last `$AT` content sent: (state, pilot, capacity, vflags).
     at_sent: Option<(u8, u8, u8, u16)>,
     deferred_at: Vec<u8>,
@@ -196,6 +202,9 @@ impl FakeController {
             late_at: false,
             at_before_reply: false,
             btn_menu: true,
+            ff_b_ignored: false,
+            ff_received: 0,
+            mute_after_ff_b: false,
             at_sent: None,
             deferred_at: Vec::new(),
             transitions: Vec::new(),
@@ -712,7 +721,13 @@ impl FakeController {
                 (true, String::new())
             }
             ["FF", "B", _] if !self.btn_menu => (false, String::new()),
+            ["FF", "B", _] if self.ff_b_ignored => {
+                self.ff_received += 1;
+                self.mute |= self.mute_after_ff_b;
+                (true, String::new())
+            }
             ["FF", letter, v] => {
+                self.ff_received += 1;
                 let v9_only = matches!(*letter, "L" | "O" | "P" | "Z");
                 match ff_letter(letter) {
                     Some((bit, inverted, _)) if !(self.v8() && v9_only) => {

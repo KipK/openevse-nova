@@ -326,7 +326,35 @@ fn scenario_unknown_version_string() {
         }
     );
     assert_eq!(Variant::parse("banana"), Variant::Unknown);
-    assert_eq!(Variant::parse("9.0.0.weird"), Variant::Unknown);
+    assert_eq!(Variant::parse("1.2"), Variant::Unknown);
+    // An unknown suffix keeps generation, minor and patch; extra parts fold into it.
+    for v in ["9.0.0.weird", "9.0.0.EU.x"] {
+        assert!(matches!(
+            Variant::parse(v),
+            Variant::Known {
+                generation: 9,
+                suffix: Suffix::Other,
+                tested: true,
+                ..
+            }
+        ));
+    }
+    // The test charger's v8.2 board (L3, 2026-12-16): a tested v8 controller.
+    let eu = Variant::parse("8.2.3.EU");
+    assert_eq!(
+        eu,
+        Variant::Known {
+            generation: 8,
+            minor: 2,
+            patch: 3,
+            suffix: Suffix::Eu,
+            tested: true
+        }
+    );
+    assert_eq!(
+        rapi::link::variant::Family::of(&eu),
+        rapi::link::variant::Family::V8
+    );
     assert!(matches!(
         Variant::parse("9.0.0.noWIFI"),
         Variant::Known {
