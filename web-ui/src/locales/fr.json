@@ -1,4 +1,12 @@
 {
+  "nav.developer": "Développeur",
+  "developer.erases": "Effacements flash depuis le démarrage",
+  "developer.nvs": "Paramètres",
+  "developer.otadata": "État OTA",
+  "developer.app": "Emplacements de firmware",
+  "developer.other_sectors": "Autres",
+  "developer.console": "Console",
+  "developer.locked": "Les commandes du contrôleur sont verrouillées sans session installateur.",
   "app.name": "OpenEVSE Nova",
   "app.loading": "Chargement…",
   "scan.networks.one": "{count} réseau",

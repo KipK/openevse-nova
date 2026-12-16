@@ -282,7 +282,7 @@ describe('OpenSpec 5.2 scenarios', () => {
 
   it('scenario_console_without_polling', async () => {
     const onConsole = vi.fn();
-    setup(undefined, { onConsole });
+    const removeListener = store.onConsole(onConsole);
     await live();
     const boot = 'abba1234';
     const original = server.last;
@@ -303,6 +303,10 @@ describe('OpenSpec 5.2 scenarios', () => {
     store.unsubscribe();
     expect(server.last.sentFrames.at(-1)).toEqual({ console: null });
     server.last.sendConsole('Unsubscribed\n');
+    expect(onConsole).toHaveBeenCalledTimes(1);
+    removeListener();
+    store.subscribe(null);
+    server.last.sendConsole('Listener removed\n');
     expect(onConsole).toHaveBeenCalledTimes(1);
     expectOnlyBootRead();
   });

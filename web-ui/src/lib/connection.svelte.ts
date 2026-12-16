@@ -45,6 +45,7 @@ type StreamStateListener = (state: State | null) => void;
 
 export interface Info {
   build: string;
+  flash_erases?: Record<'nvs' | 'otadata' | 'app' | 'other', number>;
   hostname: string;
   firmware_version: string;
   device_id: string;
@@ -86,7 +87,6 @@ export interface ConnectionOptions {
   WebSocket?: new (url: string) => Stream;
   reload?: () => void;
   random?: () => number;
-  onConsole?: (message: ConsoleMessage) => void;
 }
 
 export function createConnection(options: ConnectionOptions = {}) {
@@ -122,6 +122,7 @@ export function createConnection(options: ConnectionOptions = {}) {
     ended: boolean;
   } | null = null;
   const detachListeners = new Map<Stream, () => void>();
+  const consoleListeners = new Set<(message: ConsoleMessage) => void>();
   const stateListeners = new Set<StreamStateListener>();
   // undefined means unsubscribed; null means replay from the oldest held line.
   let cursor: ConsoleCursor | null | undefined;
@@ -336,7 +337,7 @@ export function createConnection(options: ConnectionOptions = {}) {
         buildCheck.onInfo(message.info);
       } else if (message?.type === 'console' && cursor !== undefined) {
         cursor = { after: message.next, boot: message.boot };
-        options.onConsole?.(message);
+        for (const listener of consoleListeners) listener(message);
       }
     }
 
@@ -490,6 +491,10 @@ export function createConnection(options: ConnectionOptions = {}) {
     onStreamState(listener: StreamStateListener) {
       stateListeners.add(listener);
       return () => { stateListeners.delete(listener); };
+    },
+    onConsole(listener: (message: ConsoleMessage) => void) {
+      consoleListeners.add(listener);
+      return () => { consoleListeners.delete(listener); };
     },
     subscribe(from: ConsoleCursor | null) {
       cursor = from === null ? null : { after: from.after, boot: from.boot };

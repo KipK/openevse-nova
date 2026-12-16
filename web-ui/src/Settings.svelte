@@ -3,10 +3,17 @@
 </script>
 
 <script lang="ts">
+  import ConsoleStub from './ConsoleStub.svelte';
+  import type { createConnection } from './lib/connection.svelte';
   import Icon from './Icon.svelte';
   import { t, getLang, setLang } from './lib/i18n.svelte';
   import type { Lang, ThemeChoice } from './lib/prefs';
   import { getTheme, setTheme } from './lib/theme';
+
+  let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
+  let developerOpen = $state(false);
+  const partitions = ['nvs', 'otadata', 'app', 'other'] as const;
+  const number = $derived(new Intl.NumberFormat(getLang()));
 
   const themes = ['auto', 'light', 'dark'] as const;
   const languages = ['en', 'fr'] as const;
@@ -46,11 +53,38 @@
   </section>
 </div>
 
+<details ontoggle={event => { developerOpen = event.currentTarget.open; }}>
+  <summary>{t('nav.developer')}</summary>
+  {#if developerOpen}
+    <dl>
+      <dt>{t('status.build')}</dt><dd>{connection.info?.build ?? t('charge.missing')}</dd>
+      <dt>{t('developer.erases')}</dt>
+      <dd>
+        {#if connection.info?.flash_erases}
+          {#each partitions as partition (partition)}
+            <span>{t('developer.' + (partition === 'other' ? 'other_sectors' : partition))} {number.format(connection.info.flash_erases[partition])}</span>
+          {/each}
+        {:else}
+          {t('charge.missing')}
+        {/if}
+      </dd>
+    </dl>
+    <!-- Debug console 6.1 replaces this stub using the store subscription and the current installer session flag. -->
+    <ConsoleStub consoleStream={connection} unlocked={connection.installer.unlocked} />
+  {/if}
+</details>
+
 <style>
   .groups { display: grid; gap: 20px; margin-top: 20px; }
   h2 { font-size: .79rem; letter-spacing: .08em; text-transform: uppercase; margin: 0 0 8px; color: var(--muted); }
   .installer { margin-top: 16px; }
-  .installer, section div { border: 1px solid var(--line); background: var(--paper); border-radius: var(--radius); }
+  details { margin-top: 20px; }
+  summary { cursor: pointer; font-weight: 650; padding: 14px 16px; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0; padding: 0 16px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  dd span { display: inline-block; margin-inline-end: 10px; }
+  details, .installer, section div { border: 1px solid var(--line); background: var(--paper); border-radius: var(--radius); }
   a, label { display: flex; padding: 3px 16px; align-items: center; gap: 12px; min-height: 46px; font-weight: 650; }
   a { text-decoration: none; color: inherit; }
   a :global(svg:last-child) { margin-left: auto; }

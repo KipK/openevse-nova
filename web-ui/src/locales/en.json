@@ -1,4 +1,12 @@
 {
+  "nav.developer": "Developer",
+  "developer.erases": "Flash erases since boot",
+  "developer.nvs": "Settings",
+  "developer.otadata": "OTA state",
+  "developer.app": "App slots",
+  "developer.other_sectors": "Other",
+  "developer.console": "Console",
+  "developer.locked": "Controller commands are locked without an installer session.",
   "app.name": "OpenEVSE Nova",
   "app.loading": "Loading…",
   "scan.networks.one": "{count} network",

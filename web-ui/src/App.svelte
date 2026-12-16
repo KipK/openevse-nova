@@ -95,7 +95,7 @@
   {#if page === 'charge'}
     <Charge {connection} {runner} {now} bind:this={charge} />
   {:else if page === 'settings'}
-    <Settings />
+    <Settings {connection} />
   {:else if page === 'installer'}
     <Installer {connection} {now} />
   {:else if page === 'update'}
