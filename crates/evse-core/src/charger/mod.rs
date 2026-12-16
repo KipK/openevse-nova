@@ -119,6 +119,10 @@ pub struct Charger {
     /// Sync generation whose `$GE` flags were checked for the button (0: none yet).
     button_checked_gen: u32,
     button_request: Option<RequestId>,
+    /// `$GV` firmware string on which a button takeover ended `NotFollowed`. No new request
+    /// until it changes or Nova restarts: each `$FF` is an EEPROM write on the controller,
+    /// so a controller that never shows the bit must not cost 3 writes per resync.
+    button_failed_on: Option<heapless::String<24>>,
     /// `Warning(ButtonNotOwned)` was emitted and the button has not been owned since: it is
     /// not repeated at every resync (warn on change only).
     button_warned: bool,
@@ -168,6 +172,7 @@ impl Charger {
             obs: Observer::default(),
             button_checked_gen: 0,
             button_request: None,
+            button_failed_on: None,
             button_warned: false,
             local_resume_held: false,
             button_resume_undo: None,
@@ -709,6 +714,9 @@ impl Charger {
             LinkEvent::BootLockRefused(_) => EventKind::Warning(Warning::BootLockRefused),
             LinkEvent::FeatureDone { id, outcome } if Some(id) == self.button_request => {
                 self.button_request = None;
+                if outcome == FeatureOutcome::NotFollowed {
+                    self.button_failed_on = self.firmware_string();
+                }
                 let owned = matches!(
                     outcome,
                     FeatureOutcome::AlreadySet | FeatureOutcome::Applied
@@ -796,9 +804,14 @@ impl Charger {
     /// `$GE` shows the button state: `Some(true)` enabled (presses act locally).
     fn button_enabled(&self) -> Option<bool> {
         let snap = self.link.snapshot();
-        let family = snap.family()?;
+        let family = snap.family();
         let flags = snap.settings.as_ref()?.value.flags;
         variant::feature_enabled(family, flags, Feature::ButtonEnable)
+    }
+
+    fn firmware_string(&self) -> Option<heapless::String<24>> {
+        let snap = self.link.snapshot();
+        Some(snap.version.as_ref()?.value.firmware.clone())
     }
 
     fn button_owned(&self) -> bool {
@@ -814,6 +827,12 @@ impl Charger {
         self.button_checked_gen = generation;
         let owned = match self.button_enabled() {
             Some(false) => true,
+            Some(true)
+                if self.button_failed_on.is_some()
+                    && self.button_failed_on == self.firmware_string() =>
+            {
+                false
+            }
             Some(true) => {
                 match self
                     .link

@@ -3,7 +3,7 @@ use super::ops::{Op, Poll, Step};
 use super::reconcile::{is_active, is_fault_state};
 use super::snapshot::observed;
 use super::types::RunOutcome;
-use super::variant::{self, Family};
+use super::variant;
 use super::{
     after, BootLockRefusal, FailReason, Fault, FeatureOutcome, InFlight, Link, LinkEvent, Phase,
     RunState, TargetKind, VoltageCheck, COMMS_LOSS, HEARTBEAT_FALLBACK_A, STATE_BOOT,
@@ -266,7 +266,7 @@ impl Link {
                     return Ok(());
                 }
                 let version = typed::version(data).map_err(|_| BadPayload)?;
-                if Family::of(&version.variant).is_none() {
+                if !version.variant.tested() {
                     self.emit(LinkEvent::UntestedController);
                 }
                 self.snapshot.version = observed(version, now);
@@ -371,10 +371,8 @@ impl Link {
 
     /// Spec "Disabled safety checks are reported": warn only (owner decision Q2).
     fn report_disabled_safety_checks(&mut self, flags: u16) {
-        if let Some(family) = self.snapshot.family() {
-            for check in variant::disabled_safety_checks(family, flags) {
-                self.emit(LinkEvent::SafetyCheckDisabled(check));
-            }
+        for check in variant::disabled_safety_checks(self.snapshot.family(), flags) {
+            self.emit(LinkEvent::SafetyCheckDisabled(check));
         }
     }
 

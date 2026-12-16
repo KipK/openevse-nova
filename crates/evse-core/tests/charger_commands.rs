@@ -831,3 +831,73 @@ fn button_warning_is_not_repeated_at_every_resync() {
         .count();
     assert_eq!(warnings, 1);
 }
+
+/// D10: an untested generation is read with the nearest table, so Nova still takes the
+/// button over.
+#[test]
+fn scenario_button_ownership_on_an_untested_controller() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.version = "10.0.0";
+    let h = ChargerHarness::started(ctl, 16_000);
+    assert!(h.has_event(EventKind::Warning(Warning::UntestedController)));
+    assert!(!h.has_event(EventKind::Warning(Warning::ButtonNotOwned)));
+    assert!(h.ch.state(h.now).button_owned);
+}
+
+/// A controller that answers `$OK` to `$FF B 0` but never shows the bit costs one takeover
+/// (3 `$FF`, each an EEPROM write), not 3 per resync, until its firmware string changes.
+#[test]
+fn button_takeover_is_not_retried_while_the_bit_never_follows() {
+    let mut ctl = at_events(FakeController::charging_v9());
+    ctl.ff_b_ignored = true;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.advance(20_000);
+    assert!(h.has_event(EventKind::Warning(Warning::ButtonNotOwned)));
+    let first = h.ctl.ff_received;
+    assert!(first >= 1);
+    for _ in 0..3 {
+        let generation = h.ch.link().snapshot().sync_generation;
+        h.ctl.mute = true;
+        h.advance_until(20_000, |h| h.health() == Health::Down);
+        h.ctl.mute = false;
+        h.advance_until(30_000, |h| {
+            h.health() == Health::Up && h.ch.link().snapshot().sync_generation > generation
+        });
+        h.advance(10_000);
+    }
+    assert_eq!(h.ctl.ff_received, first, "no further EEPROM write");
+    // A different firmware string earns a new attempt.
+    h.ctl.version = "9.0.1.core";
+    let generation = h.ch.link().snapshot().sync_generation;
+    h.ctl.mute = true;
+    h.advance_until(20_000, |h| h.health() == Health::Down);
+    h.ctl.mute = false;
+    h.advance_until(30_000, |h| {
+        h.health() == Health::Up && h.ch.link().snapshot().sync_generation > generation
+    });
+    h.advance(10_000);
+    assert!(h.ctl.ff_received > first);
+}
+
+/// A reboot between `$FF B 0` and its `$GE` cancels the request (`Failed`): that is not
+/// "the controller does not follow", so the next sync takes the button again.
+#[test]
+fn button_takeover_cancelled_by_a_reboot_is_retried_at_the_next_sync() {
+    let mut ctl = at_events(FakeController::charging_v9());
+    ctl.ff_b_ignored = true;
+    ctl.mute_after_ff_b = true;
+    let mut h = ChargerHarness::new(config(), normal(16_000), ctl);
+    h.start();
+    // `$FF B 0` received, its verifying `$GE` unanswered: reboot now.
+    h.advance_until(5_000, |h| h.ctl.ff_received >= 1);
+    assert_eq!(h.ctl.ff_received, 1);
+    let ab = h.ctl.reboot(h.now, 0x03);
+    h.ctl.mute = false;
+    h.ctl.mute_after_ff_b = false;
+    h.inject(&ab);
+    h.advance(20_000);
+    assert!(
+        h.ctl.ff_received > 1,
+        "the next sync asks again: the cancelled request is not a verdict"
+    );
+}

@@ -134,16 +134,16 @@ Rejection handling during resync (review item 4):
 - The auth change adds a separate `rapi::InstallerCommand` enum, `encode_installer(cmd, seq, &InstallerGrant)`, `Link::submit_installer`, and removes the cargo feature. The firmware build must not enable `installer` before then.
 
 ### D10. Controller variants
-| Item | v8.2 (`.T2` and others) | v9.0 | Unknown / untested |
+| Item | v8.2 (`.T2`, `.EU` and others) | v9.0 | Untested generation or unrecognised suffix |
 |---|---|---|---|
-| `$GE` 0x0040 | auto-start disabled | PP auto-ampacity enabled | not interpreted |
-| `$GE` 0x0800 / 0x2000 / 0x4000 | absent | ZC / boot lock / over-current disabled | not interpreted |
-| `$FF` letters | B (BTN_MENU), D, F, G, R, T, V | adds L, O, P (and Z: verify) | `$FF` refused |
-| PP active | `.T2` only (compiled in, no runtime flag) | bit 0x0040 | assume not active |
+| `$GE` 0x0040 | auto-start disabled | PP auto-ampacity enabled | read with the nearest known table (generation ≤ 8: v8, newer or unparseable: v9) + warning |
+| `$GE` 0x0800 / 0x2000 / 0x4000 | absent | ZC / boot lock / over-current disabled | nearest table |
+| `$FF` letters | B (BTN_MENU), D, F, G, R, T, V | adds L, O, P (and Z: verify) | nearest table; writes verified by `$GE` |
+| PP active | `.T2` only (compiled in, no runtime flag) | bit 0x0040 | unparseable version: not active; else per nearest table |
 | `$AN` button | forwarded | not emitted by WiFi builds | forwarded |
 
 - Sources: `J1772EvseController.h` ECF defines (v9 l.77–92, v8.2 l.74–88); `rapi_proc.cpp` `case 'F'`.
-- An unknown variant still gets reads, heartbeat and current control, plus an "untested controller" warning.
+- Owner decision 2026-12-16: Nova never blocks a controller feature on the firmware version. An unrecognised suffix keeps generation/minor/patch (`Suffix::Other`, everything after the third dot); only a string not starting with three numbers is `Unknown`. `Family::of` always answers: generation ≤ 8 → v8, generation ≥ 9 or `Unknown` → v9. The `UntestedController` warning (generation not 8 or 9, or `Unknown`) now means "flags read with the nearest known table". A misread table cannot cause a blind write: every `$FF` is verified by `$GE` and ends in `NotFollowed` if the bit does not follow after 3 attempts (cancellations by link loss, `$AB` or a new sync generation end `Failed` instead). To bound EEPROM wear, the core does not request the button takeover again after a `NotFollowed` until the `$GV` firmware string changes or Nova restarts. A feature the nearest table lacks (e.g. boot lock on v8) is still refused: the controller lacks the letter, not a version gate.
 
 ### D11. Cable cap attribution
 `$GC` field 4 is `GetMaxCurrentCapacity()`: the EEPROM maximum, lowered to the PP cable rating in states B/C when PP is active (v9 `J1772EvseController.cpp` ≈ l.799–815). The link remembers the value seen in state A (the configured maximum). In B/C with PP active, a lower value is reported as the cable cap. Otherwise everything is the controller maximum. A wrong attribution only changes the label: both values enter the same min.

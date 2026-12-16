@@ -33,6 +33,12 @@ pub enum Suffix {
     Legacy,
     Samd,
     NoWifi,
+    /// `.EU`: `[env:openevse_eu]` (open_evse 8.2.3 `platformio.ini` l.71-76): the base build
+    /// plus NO_AUTOSVCLEVEL and EU ratings, without PP_AUTO_AMPACITY. Same RAPI and `$GE`
+    /// flags as the plain build of its generation.
+    Eu,
+    /// Any other suffix: generation, minor and patch are still trusted (design D10).
+    Other,
 }
 
 /// Controller build, derived from the `$GV` version string.
@@ -44,16 +50,23 @@ pub enum Variant {
         minor: u8,
         patch: u8,
         suffix: Suffix,
-        /// False for generations other than 8 and 9: decoded but never validated.
+        /// False for generations other than 8 and 9: decoded, flags read with the nearest
+        /// known table (D10), never validated.
         tested: bool,
     },
     Unknown,
 }
 
 impl Variant {
-    /// Parse `M.m.p[.suffix]`. Anything else is `Unknown`, never an error.
+    /// True only for generations 8 and 9; drives the `UntestedController` warning.
+    pub fn tested(&self) -> bool {
+        matches!(self, Variant::Known { tested: true, .. })
+    }
+
+    /// Parse `M.m.p[.suffix]`. Only a string that does not start with three numbers is
+    /// `Unknown`; an unrecognised suffix (everything after the third dot) is `Suffix::Other`.
     pub fn parse(version: &str) -> Variant {
-        let mut parts = version.split('.');
+        let mut parts = version.splitn(4, '.');
         let mut num = || parts.next().and_then(|p| field::<u8>(Some(p), 10).ok());
         let (Some(generation), Some(minor), Some(patch)) = (num(), num(), num()) else {
             return Variant::Unknown;
@@ -65,11 +78,9 @@ impl Variant {
             Some(s) if s.eq_ignore_ascii_case("legacy") => Suffix::Legacy,
             Some(s) if s.eq_ignore_ascii_case("SAMD") => Suffix::Samd,
             Some(s) if s.eq_ignore_ascii_case("noWIFI") => Suffix::NoWifi,
-            Some(_) => return Variant::Unknown,
+            Some(s) if s.eq_ignore_ascii_case("EU") => Suffix::Eu,
+            Some(_) => Suffix::Other,
         };
-        if parts.next().is_some() {
-            return Variant::Unknown;
-        }
         Variant::Known {
             generation,
             minor,

@@ -32,8 +32,8 @@ pub(crate) struct FeatureRequest {
 
 impl Link {
     /// Ask the controller to enable or disable a feature (`$FF`). Refused without sending
-    /// anything when the link is not synced, the variant does not have the feature (or is
-    /// unknown), the change would persistently disable a safety check, or another request
+    /// anything when the link is not synced, the variant's table (nearest known one for
+    /// untested versions) does not have the feature, the change would persistently disable a safety check, or another request
     /// is in progress. Completion is reported by [`LinkEvent::FeatureDone`].
     pub fn request_feature(
         &mut self,
@@ -58,11 +58,7 @@ impl Link {
         if matches!(encode(&cmd, SeqId::FIRST), Err(EncodeError::Forbidden)) {
             return Err(Rejected::Forbidden);
         }
-        let family = self
-            .snapshot
-            .family()
-            .ok_or(Rejected::UnsupportedByController)?;
-        if !variant::supports(family, feature) {
+        if !variant::supports(self.snapshot.family(), feature) {
             return Err(Rejected::UnsupportedByController);
         }
         if self.feature.is_some() {
@@ -102,10 +98,7 @@ impl Link {
         let Some(mut r) = self.feature else {
             return;
         };
-        let shown = self
-            .snapshot
-            .family()
-            .and_then(|family| variant::feature_enabled(family, flags, r.feature));
+        let shown = variant::feature_enabled(self.snapshot.family(), flags, r.feature);
         match shown {
             Some(state) if state == r.enabled => self.finish_feature(if r.writes == 0 {
                 FeatureOutcome::AlreadySet
@@ -116,7 +109,7 @@ impl Link {
                 r.write_due = true;
                 self.feature = Some(r);
             }
-            _ => self.finish_feature(FeatureOutcome::Failed),
+            _ => self.finish_feature(FeatureOutcome::NotFollowed),
         }
     }
 

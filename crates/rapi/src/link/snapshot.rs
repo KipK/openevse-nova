@@ -59,17 +59,16 @@ impl Snapshot {
             .map_or(Variant::Unknown, |v| v.value.variant)
     }
 
-    /// Generation in the D10 table, `None` for unknown or untested controllers.
-    pub fn family(&self) -> Option<Family> {
+    /// Nearest known D10 table for the last `$GV` (v9 before the first one).
+    pub fn family(&self) -> Family {
         Family::of(&self.variant())
     }
 
-    /// Safety checks the last `$GE` shows disabled (empty for unknown variants, whose
-    /// flags are not interpreted).
+    /// Safety checks the last `$GE` shows disabled, read with the nearest known table.
     pub fn disabled_safety_checks(&self) -> heapless::Vec<SafetyCheck, 8> {
         let mut out = heapless::Vec::new();
-        if let (Some(family), Some(s)) = (self.family(), &self.settings) {
-            for check in variant::disabled_safety_checks(family, s.value.flags) {
+        if let Some(s) = &self.settings {
+            for check in variant::disabled_safety_checks(self.family(), s.value.flags) {
                 // Cannot fail: the table has exactly 8 safety rows.
                 let _ = out.push(check);
             }

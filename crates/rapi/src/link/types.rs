@@ -152,9 +152,13 @@ pub enum FeatureOutcome {
     /// `$FF` (or its `$GE` read) answered `$NK` with sequence id: the letter is not
     /// compiled in this build. Final, not retried.
     RejectedByController,
-    /// Not verified: 3 `$FF` attempts and the flag still differs, or the link went down,
-    /// the controller rebooted or was found unsupported first. The flag may or may not
-    /// have changed; read the snapshot settings after the next resync.
+    /// The attempts are used up (3 `$FF`) and `$GE` still shows the old state, or the
+    /// table cannot show the flag. The controller does not follow: do not ask again blindly
+    /// (each `$FF` is an EEPROM write).
+    NotFollowed,
+    /// Cancelled before it could be verified: the link went down, the controller rebooted,
+    /// the sync generation changed or the controller was found unsupported. The flag may or
+    /// may not have changed; a later request is fine.
     Failed,
 }
 
@@ -211,8 +215,8 @@ pub enum LinkEvent {
     /// resync, never acted upon (owner decision Q2). Also in
     /// [`Snapshot::disabled_safety_checks`](super::Snapshot::disabled_safety_checks).
     SafetyCheckDisabled(SafetyCheck),
-    /// `$GV` reports a version outside the D10 table: reads, heartbeat and current
-    /// control still run, feature requests are refused.
+    /// `$GV` reports a version outside the tested generations (8, 9) or none parseable:
+    /// everything still runs and `$GE` flags are read with the nearest known table (D10).
     UntestedController,
     /// Completion of a [`Link::request_feature`](super::Link::request_feature) call.
     FeatureDone {

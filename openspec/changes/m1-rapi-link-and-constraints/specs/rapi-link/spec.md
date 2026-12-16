@@ -77,11 +77,19 @@ Nova SHALL send `$FF <letter> <0|1>` only after a fresh `$GE` shows the feature 
 - **THEN** the request is rejected with reason "controller link down" and no frame is emitted
 
 ### Requirement: Feature changes respect the controller variant
-Nova SHALL map `$GE` flag bits and `$FF` letters per controller generation and SHALL reject, without sending, a feature the detected variant does not support or any feature change on an unknown variant.
+Nova SHALL map `$GE` flag bits and `$FF` letters per controller generation and SHALL reject, without sending, a feature the detected variant's table does not support. Nova SHALL NOT refuse a feature change because of the controller firmware version: an untested generation, an unrecognised suffix or an unparseable version is read with the nearest known table (generation 8 or lower: v8; otherwise v9), with an "untested controller" warning when the generation is not 8 or 9. Every `$FF` SHALL be verified by `$GE`.
 
 #### Scenario: Boot-lock feature on v8.2
 - **WHEN** the controller reports `8.2.3.T2` and the core requests the boot-lock feature
 - **THEN** the request is rejected with reason "unsupported by controller" and no frame is emitted
+
+#### Scenario: Untested generation accepts a button feature change
+- **WHEN** the controller reports `10.0.0` and the core requests the button feature change
+- **THEN** an "untested controller" warning is reported, the flags are read with the v9 table, the `$FF` is sent and verified by `$GE`
+
+#### Scenario: Unknown suffix keeps the generation
+- **WHEN** the controller reports `9.0.0.weird`
+- **THEN** it is read as generation 9 with an unrecognised suffix, without an "untested controller" warning
 
 #### Scenario: Bit 0x0040 on each generation
 - **WHEN** `$GE` reports flags `0040`

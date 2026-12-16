@@ -23,21 +23,13 @@ pub enum Family {
 }
 
 impl Family {
-    /// `None` for unknown or untested versions: flags are not interpreted and no `$FF`
-    /// is sent, but reads, heartbeat and current control still run (D10).
-    pub fn of(variant: &Variant) -> Option<Family> {
+    /// Nearest known table, never refuses (D10): generation 8 and below read as v8, newer
+    /// or unparseable versions as the newest table (v9). `tested` only drives the
+    /// `UntestedController` warning.
+    pub fn of(variant: &Variant) -> Family {
         match variant {
-            Variant::Known {
-                generation: 8,
-                tested: true,
-                ..
-            } => Some(Family::V8),
-            Variant::Known {
-                generation: 9,
-                tested: true,
-                ..
-            } => Some(Family::V9),
-            _ => None,
+            Variant::Known { generation, .. } if *generation <= 8 => Family::V8,
+            _ => Family::V9,
         }
     }
 }
@@ -56,16 +48,17 @@ pub fn auto_start_disabled(family: Family, flags: u16) -> Option<bool> {
 ///   l.101-106), without a runtime flag (`J1772EvseController.cpp` l.614-621).
 /// - v9: compiled in, runtime flag 0x0040 (`J1772EvseController.cpp` l.808-815,
 ///   `EnablePPAutoAmpacity` h l.381-388).
-/// - Unknown: assumed not active (D10); a wrong guess only changes a label (D11).
+/// - Unparseable version: assumed not active (D10); a wrong guess only changes a label (D11).
 pub fn pp_auto_ampacity_active(variant: &Variant, flags: u16) -> bool {
-    match (Family::of(variant), variant) {
+    match (variant, Family::of(variant)) {
+        (Variant::Unknown, _) => false,
         (
-            Some(Family::V8),
             Variant::Known {
                 suffix: Suffix::T2, ..
             },
+            Family::V8,
         ) => true,
-        (Some(Family::V9), _) => flags & FLAG_0040 != 0,
+        (_, Family::V9) => flags & FLAG_0040 != 0,
         _ => false,
     }
 }
