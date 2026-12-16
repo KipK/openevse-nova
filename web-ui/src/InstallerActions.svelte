@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import InstallerForm from './InstallerForm.svelte';
   import { t } from './lib/i18n.svelte';
   import { formatDuration } from './lib/charge';
@@ -6,11 +7,15 @@
   import type { ApiError } from './lib/api';
   import type { createConnection } from './lib/connection.svelte';
 
-  let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
+  let { connection, now, apPasswordOnly = false }: {
+    connection: ReturnType<typeof createConnection>;
+    now: number;
+    apPasswordOnly?: boolean;
+  } = $props();
   const actions = ['ap-password', 'restart', 'factory-reset'] as const;
   type Action = typeof actions[number];
   const phrase = 'factory-reset';
-  let action = $state<Action>();
+  let action = $state<Action | undefined>(untrack(() => apPasswordOnly ? 'ap-password' : undefined));
   let error = $state<ApiError>();
   let notice = $state('');
   let busy = $state(false);
@@ -90,7 +95,7 @@
 
 <InstallerForm onsubmit={submit}>
   {#if !action}
-    {#each actions as item (item)}
+    {#each (apPasswordOnly ? ['ap-password'] as const : actions) as item (item)}
       <button type="button" {disabled} onclick={() => choose(item)}>{t('installer.' + item)}</button>
     {/each}
   {:else}

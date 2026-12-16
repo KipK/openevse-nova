@@ -2,7 +2,7 @@
   import ChargeDetails from './ChargeDetails.svelte';
   import ChargeDialog from './ChargeDialog.svelte';
   import ChargeLimit, { type LimitDraft } from './ChargeLimit.svelte';
-  import { formatDuration, mainAction } from './lib/charge';
+  import { formatDuration, mainAction, warningSymbol } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import type { ControlState, createCommandRunner } from './lib/commands.svelte';
   import { getLang, t } from './lib/i18n.svelte';
@@ -22,7 +22,7 @@
 
   const modes = ['normal', 'off'] as const;
   const feedbackControls = ['mode', 'main'] as const;
-  const symbols = { info: 'ⓘ', success: '✓', warning: '▲', fault: '⨯' };
+  const symbols = { info: 'ⓘ', success: '✓', warning: warningSymbol, fault: '⨯' };
   const statusSymbols = {
     unknown: '○', disconnected: '○', connected: '●', charging: 'ϟ',
     paused: 'Ⅱ', disabled: '⊘', fault: symbols.fault,

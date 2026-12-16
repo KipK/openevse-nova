@@ -93,7 +93,7 @@ async function expectViewportFit(page: Page, label: string) {
     if (mobile ? nav.bottom !== innerHeight : nav.left !== 0 || nav.height !== innerHeight) {
       problems.push('navigation is not anchored to the viewport');
     }
-    const targets = 'nav a, main button, main input, main select, main h1, .hero, .facts, .facts dd, .banner, .banner strong, .browser-strip, .limit-column';
+    const targets = 'nav a, main button, main input, main select, main summary, main h1, .hero, .facts, .facts dd, .banner, .banner strong, .browser-strip, .limit-column';
     for (const element of document.querySelectorAll<HTMLElement>(targets)) {
       const rect = element.getBoundingClientRect();
       if (!rect.width || !rect.height) continue;
@@ -103,7 +103,7 @@ async function expectViewportFit(page: Page, label: string) {
       if (element.closest('main') && (mobile ? rect.bottom > nav.top + 1 : rect.left < nav.right - 1)) {
         problems.push('overlap with navigation: ' + element.className);
       }
-      if (element.matches('a, button, input, select') && (rect.width < 44 || rect.height < 44)) {
+      if (element.matches('a, button, input, select, summary') && (rect.width < 44 || rect.height < 44)) {
         problems.push(`small target: ${element.tagName} ${element.textContent?.trim()}`);
       }
       // A glyph can extend beyond the line box without being clipped.
@@ -128,15 +128,39 @@ for (const [width, height] of screens) for (const locale of languages) for (cons
       await expect(page.locator('html')).toHaveAttribute('lang', locale);
       await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
       expect(warnings).toHaveLength(11);
+      const heights = new Map<string, number>();
+      async function expectSameHeight(situation: string, allWarnings: boolean) {
+        const height = await page.locator('main').evaluate(main => main.getBoundingClientRect().height);
+        if (allWarnings) expect(height, situation).toBe(heights.get(situation));
+        else heights.set(situation, height);
+      }
       for (const allWarnings of [false, true]) {
         for (const situation of situations) {
           await charger.send(situation, allWarnings);
           await expectViewportFit(page, `${situation}, all warnings: ${allWarnings}`);
+          await expectSameHeight(situation, allWarnings);
+        }
+        if (allWarnings && width === 360 && locale === 'fr' && colorScheme === 'light') {
+          const disclosure = page.getByText('11 alertes', { exact: false });
+          await disclosure.press('Enter');
+          const badges = page.locator('.badge');
+          await expect(badges).toHaveCount(11);
+          await expectSameHeight(situations.at(-1)!, true);
+          const ap = page.getByRole('button', { name: /mot de passe du point d’accès par défaut/i });
+          await ap.press('Enter');
+          const detail = page.getByRole('dialog', { name: /mot de passe du point d’accès par défaut/i });
+          await expect(detail.getByRole('link', { name: /modifier le mot de passe/i })).toHaveAttribute('href', '#installer');
+          await page.keyboard.press('Escape');
+          await expect(ap).toBeFocused();
+          await ap.press('Escape');
+          await expect(disclosure).toBeFocused();
         }
         await charger.loseStream();
         await expectViewportFit(page, `browser stream lost, all warnings: ${allWarnings}`);
+        await expectSameHeight('browser stream lost', allWarnings);
         await charger.refusedAtBoot();
         await expectViewportFit(page, `browser stream refused, all warnings: ${allWarnings}`);
+        await expectSameHeight('browser stream refused', allWarnings);
         if (!allWarnings) await charger.reconnect();
       }
     });

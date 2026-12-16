@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import Charge from './Charge.svelte';
+  import ChargeWarnings from './ChargeWarnings.svelte';
   import Settings, { planned } from './Settings.svelte';
   import Installer from './Installer.svelte';
   import Status from './Status.svelte';
@@ -90,6 +91,7 @@
     <h1 tabindex="-1" bind:this={heading}>{t(page === 'charge' ? 'charge.title' : 'nav.' + page)}</h1>
     {#if page === 'charge'}
       <button class="panel-trigger" type="button" aria-haspopup="dialog" onclick={event => charge?.showDetails(event.currentTarget)}>{t('charge.details')}</button>
+      <ChargeWarnings {connection} {now} />
     {/if}
   </div>
   {#if page === 'charge'}

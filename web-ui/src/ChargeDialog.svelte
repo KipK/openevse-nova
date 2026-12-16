@@ -21,7 +21,7 @@
 
   function trapFocus(event: KeyboardEvent) {
     if (event.key !== 'Tab') return;
-    const controls = [...dialog.querySelectorAll<HTMLElement>('button:enabled, input:enabled, select:enabled')];
+    const controls = [...dialog.querySelectorAll<HTMLElement>('a[href], button:enabled, input:enabled, select:enabled')];
     const first = controls[0];
     const last = controls.at(-1);
     if (event.shiftKey && document.activeElement === first && last) {
