@@ -263,6 +263,9 @@ pub fn init(sta: Stack<'static>, ota: &'static ota::Mailbox) -> &'static Shared 
     let names: &'static HostNames = NAMES.init(HostNames::load());
     let extra: &'static Vec<&'static str, { config::EXTRA_HOST_NAMES_MAX }> =
         EXTRA_NAMES.init(names.extra.iter().map(String::as_str).collect());
+    // The console's boot identifier (`m1-debug-console` D3): here, after the radio, before any
+    // HTTP task can serve a console message.
+    crate::console_path::draw_boot_id();
     let mac = match esp_hal::efuse::base_mac_address().as_bytes() {
         &[a, b, c, d, e, f] => [a, b, c, d, e, f],
         _ => [0; 6],
@@ -739,6 +742,13 @@ impl Api {
                 .await
                 .unwrap_or_else(|e| error_reply(e, buf));
         }
+        // The debug console's routes (`m1-debug-console` task 4.2): a command waits for core 1.
+        let call = match crate::console_path::serve(call, request.authorization, buf).await {
+            crate::console_path::Served::Reply(reply) => {
+                return reply.unwrap_or_else(|e| error_reply(e, buf));
+            }
+            crate::console_path::Served::Other(call) => call,
+        };
         // Login, logout and PIN (task 5.6): the PBKDF2 steps yield, so they are awaited here.
         let call = match auth::serve(call, request.authorization, buf).await {
             auth::Served::Reply(reply) => return reply.unwrap_or_else(|e| error_reply(e, buf)),

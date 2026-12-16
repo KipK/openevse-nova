@@ -61,8 +61,6 @@ fn ring_takes(target: &str, level: Level) -> bool {
 /// Runs `f` on the console ring inside one critical section. `f` must be short (a few microseconds:
 /// the reader copies at most 256 B) and must not log, since the logger takes the same section to
 /// write the ring (a record logged from `f` would find the ring borrowed and skip its ring line).
-// Read by `GET /debug/log` on test images; the stream's console source (task 4.2) takes it next.
-#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
 pub fn with_ring<R>(f: impl FnOnce(&Ring) -> R) -> R {
     critical_section::with(|cs| f(&RING.borrow_ref(cs)))
 }

@@ -8,11 +8,14 @@
 //! Cancellation: the task never ends. A stalled turn publishes nothing (core 0 serves `unknown`
 //! once the snapshot is too old), applies no queued command past its deadline (`Slots::run`
 //! refuses it) and stops the heartbeat pulses once the target is older than its TTL (link D7).
+//! A stalled turn also takes no console request (`m1-debug-console` D5): one taken late is expired,
+//! and a console frame is never written once its send deadline has passed.
 //! Reboot: everything here is rebuilt from the stored configuration; the link resyncs from the
 //! controller without assuming that charging stopped.
 
 use core::sync::atomic::Ordering;
 
+use api::console::{effect_name, outcome_name};
 use api::installer::apply_to_charger;
 use api::queue::{SLOTS as SLOT_COUNT, Ticket};
 use api::state::{PUBLISH_PERIOD_MS, Snapshot};
@@ -22,13 +25,14 @@ use embassy_time::Instant;
 use esp_hal::{Async, uart::UartTx};
 use evse_core::charger::Charger;
 use log::{info, warn};
+use rapi::link::{ConsoleEffect, ConsoleOutcome, ConsoleResult};
 use static_cell::StaticCell;
 
 use crate::rapi_link::{RxPipe, write_frame};
 use crate::shared::{
-    APPLIER, CMD, CORE1_ALIVE, CORE1_WAKE, DOORBELL, EVENTS, PUBLISH_REQ, REPLY_WAKE, SLOTS,
-    SNAPSHOT, SNAPSHOT_TO_CONFIG, STATUS_READING, STATUS_REQ, STATUS_WATCH_MS, SUBMIT_WAKE,
-    StatusReading, WALL_CLOCK,
+    APPLIER, CMD, CONSOLE_DONE, CONSOLE_REQ, CORE1_ALIVE, CORE1_WAKE, DOORBELL, EVENTS,
+    PUBLISH_REQ, REPLY_WAKE, SLOTS, SNAPSHOT, SNAPSHOT_TO_CONFIG, STATUS_READING, STATUS_REQ,
+    STATUS_WATCH_MS, SUBMIT_WAKE, StatusReading, WALL_CLOCK,
 };
 
 static CHARGER: StaticCell<Charger> = StaticCell::new();
@@ -94,12 +98,68 @@ struct Turn {
 
 impl Turn {
     /// Design D4 step 5: write every frame the charger wants now, each at once, outside any lock.
+    /// A console frame is written only while its send deadline holds ([`Self::console_frame`]).
+    /// Then the console outcome this produced or an earlier input call left (`m1-debug-console`
+    /// D5: every `handle_bytes` and `handle_tick` is followed by this).
     async fn transmit(&mut self) {
         while let Some(frame) = self.charger.poll_transmit(now_ms()) {
+            if !self.console_frame() {
+                continue;
+            }
             #[cfg(feature = "test-hooks")]
             self.note_tx();
             write_frame(&mut self.tx, frame.as_bytes()).await;
         }
+        self.console_outcome();
+    }
+
+    /// For the frame `poll_transmit` just returned, right before its UART write (`m1-debug-console`
+    /// D5, D6, D7): the re-apply tag of a link frame, and for a console frame the send deadline
+    /// checked again, then its notice and `sent seq` lines. Past the deadline the frame is not
+    /// written: `console_not_sent` ends it `expired` with its sequence id unused, and this returns
+    /// false. From this check to the first byte handed to the UART there is no `.await` and no
+    /// lock, only the formatting of three log lines (`write_frame` logs the TX line first); an
+    /// interrupt, or core 0 holding this core for one flash operation (`hold.rs`), can stretch
+    /// that gap by far less than the margin. A write that starts just before the deadline ends
+    /// ≤ 3.5 ms after it (residual R9), ≥ 3000 ms before the 504 the network side may answer.
+    fn console_frame(&mut self) -> bool {
+        if let Some(id) = self.charger.console_reapplied() {
+            info!(target: "console", "#{} re-applied by Nova", id);
+        }
+        let Some(sending) = self.charger.link().console_sending() else {
+            return true;
+        };
+        let now = now_ms();
+        if now >= sending.send_by_ms {
+            self.charger.console_not_sent(now);
+            return false;
+        }
+        if sending.effect != ConsoleEffect::None {
+            info!(target: "console", "#{} note: {}", sending.id, effect_name(sending.effect));
+        }
+        info!(target: "console", "#{} sent seq {:02X}", sending.id, sending.seq.get());
+        true
+    }
+
+    /// The console outcome to core 0, once (`CONSOLE_DONE`, latest wins), and its log line.
+    fn console_outcome(&mut self) {
+        if let Some(outcome) = self.charger.take_console_outcome() {
+            console_done(outcome);
+        }
+    }
+
+    /// The console step (`m1-debug-console` D5), after the commands of step 3, so this turn's
+    /// tick has already expired a pending console command past its deadline and its outcome is
+    /// signalled first: one request from core 0, handed to the charger, which expires it when
+    /// `now ≥ send_by_ms` and else judges it against the link's freshest state. Copies only.
+    async fn console(&mut self) {
+        let Ok(request) = CONSOLE_REQ.try_receive() else {
+            return;
+        };
+        if let Err(outcome) = self.charger.console_submit(now_ms(), request) {
+            console_done(outcome);
+        }
+        self.transmit().await;
     }
 
     #[cfg(feature = "test-hooks")]
@@ -272,6 +332,18 @@ impl Turn {
     }
 }
 
+/// Logs the outcome of a console command (`console: #<id> <outcome>`, design D7) and hands it to
+/// the waiting handler on core 0.
+fn console_done(outcome: ConsoleOutcome) {
+    match &outcome.result {
+        ConsoleResult::Refused(reason) => {
+            info!(target: "console", "#{} refused {:?}", outcome.id, reason);
+        }
+        result => info!(target: "console", "#{} {}", outcome.id, outcome_name(result)),
+    }
+    CONSOLE_DONE.signal(outcome);
+}
+
 /// Task 5.4: the clock (microseconds, low 32 bits) at this point, for the slot of `ticket`.
 #[cfg(feature = "test-hooks")]
 fn stamp(stamps: &[core::sync::atomic::AtomicU32], ticket: api::queue::Ticket) {
@@ -350,8 +422,9 @@ pub async fn control_task(
         if now_ms() <= turn.status_watch_until_ms {
             turn.note_status();
         }
-        // 3-5.
+        // 3-5, with the console step after the commands (`m1-debug-console` D5).
         turn.commands().await;
+        turn.console().await;
         turn.doorbell().await;
         // 6.
         turn.events();

@@ -4,9 +4,9 @@
 //! a cross-core spinlock): hold it for a copy, a slot update or a channel push, never across an
 //! `.await` and never around a UART write.
 //!
-//! Who writes what: core 1 publishes `SNAPSHOT`, `EVENTS`, `CORE1_ALIVE` and the reply, config and
-//! submit wakes; core 0 pushes `CMD`, `DOORBELL`, `WALL_CLOCK` and `PUBLISH_REQ`, then raises
-//! `CORE1_WAKE`. Nothing here survives a reboot: a restart starts from the stored configuration.
+//! Who writes what: core 1 publishes `SNAPSHOT`, `EVENTS`, `CORE1_ALIVE`, `CONSOLE_DONE` and the
+//! reply, config and submit wakes; core 0 pushes `CMD`, `DOORBELL`, `WALL_CLOCK`, `CONSOLE_REQ` and
+//! `PUBLISH_REQ`, then raises `CORE1_WAKE`. Nothing here survives a reboot: a restart starts from the stored configuration.
 
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, AtomicU32};
@@ -18,7 +18,7 @@ use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use evse_core::charger::Event;
-use rapi::link::{Health, Observed, Snapshot as LinkSnapshot};
+use rapi::link::{ConsoleOutcome, ConsoleRequest, Health, Observed, Snapshot as LinkSnapshot};
 
 /// The command reply slots and the factory-reset latch (both cores; its own critical sections).
 /// Named as in design D3; the slot count is the `const api::queue::SLOTS`, imported elsewhere as
@@ -122,6 +122,18 @@ pub static CONFIG_OBSERVED_AT: AtomicU32 = AtomicU32::new(0);
 /// `Applier::run` happened on core 1 (applied or dropped), or the `config` task delivered a
 /// verdict that leaves an apply pending (core 0): the `installer_submit` task polls again.
 pub static SUBMIT_WAKE: Signal<CS, ()> = Signal::new();
+
+/// Debug-console commands, 0 -> 1 (`m1-debug-console` design D5): depth 1, full means one is
+/// waiting for core 1 (503 `busy`). Pushed only by the handler that holds the console busy slot
+/// (`console_path`), then `CORE1_WAKE`. Core 1 takes it in the console step of the turn and drops a
+/// request it takes at or after its `send_by_ms` (`expired`), so a request left here by a stalled
+/// core 1 is never sent late.
+pub static CONSOLE_REQ: Channel<CS, ConsoleRequest, 1> = Channel::new();
+
+/// The outcome of a console command, 1 -> 0, latest wins; it carries the request id. Outcomes
+/// come in request order (one pending in the link, depth-1 channel), so a newer one can only
+/// replace an outcome whose handler has already given up; a handler takes only its own id.
+pub static CONSOLE_DONE: Signal<CS, ConsoleOutcome> = Signal::new();
 
 /// Charger events, 1 -> 0. Full: the event is dropped (clients see a `seq` gap).
 pub static EVENTS: Channel<CS, Event, 16> = Channel::new();

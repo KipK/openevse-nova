@@ -84,6 +84,8 @@ pub async fn supervise(mut wdt: Wdt<TIMG0<'static>>) -> ! {
     loop {
         Timer::after(FEED_PERIOD).await;
         let now = now_ms();
+        // The 1 s supervisor tick of the console option (`m1-debug-console` D4).
+        crate::console_path::supervise(now);
         if progress.tick(now, CORE1_ALIVE.load(Ordering::Acquire)) {
             wdt.feed();
             last_fed_ms = now;

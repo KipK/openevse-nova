@@ -35,11 +35,14 @@ const RECLAIMED_BYTES: usize = 65_552;
 // future, about 3.8–4.0 KB of core-0 statics). 4 KB less again since `m1-debug-console` task 4.1:
 // the console ring (`logger.rs`, 4 KiB of `.bss` in every image kind) left the release image 3.5 KB
 // under the 32 KB floor (its margin was 576 B). The classic ESP32 free heap bar (design D14, 80 KB)
-// is re-checked at L3 (`m1-debug-console` task 4.3).
+// is re-checked at L3 (`m1-debug-console` task 4.3). Test images 1 KB less since `m1-debug-console`
+// task 4.2: the console mailbox and busy slot (about 190 B of statics) and 210 B more of `.data`
+// took 400 B of every image; the release image keeps 160 B over the floor, the test image was
+// 192 B under it.
 #[cfg(all(feature = "esp32", not(feature = "test-hooks")))]
 const MAIN_BYTES: usize = 44 * 1024 - 256;
 #[cfg(all(feature = "esp32", feature = "test-hooks"))]
-const MAIN_BYTES: usize = 44 * 1024 - 1024;
+const MAIN_BYTES: usize = 44 * 1024 - 2048;
 #[cfg(feature = "esp32s3")]
 const MAIN_BYTES: usize = 80 * 1024;
 

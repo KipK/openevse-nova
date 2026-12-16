@@ -187,6 +187,9 @@ async fn factory_reset(
                 Ok(Progress::Accepted(order)) => {
                     drop(flow);
                     info!("reset: pause proven, answering 202");
+                    // The console option goes off when the reset is accepted (`m1-debug-console`
+                    // D4); it is not automatic.
+                    crate::console_path::factory_reset_accepted();
                     return Ok((accepted(buf), Held(Some(Token::Erase(order)))));
                 }
                 Err(e) => {

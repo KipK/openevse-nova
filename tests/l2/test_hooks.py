@@ -243,7 +243,7 @@ def read_ring(emu: Emu, after: int | None = None) -> tuple[dict, list[str]]:
     """One page of `/debug/log` (the whole lines it holds from `after`, or from the oldest) and its lines."""
     status, headers, doc = call(emu, "GET", "/debug/log" + ("" if after is None else f"?after={after}"))
     assert status == 200 and headers["Content-Type"] == "application/json", (status, doc)
-    assert set(doc) == {"next", "dropped", "restarted", "text"}, doc
+    assert set(doc) == {"boot", "next", "dropped", "restarted", "text"}, doc
     assert doc["text"] == "" or doc["text"].endswith("\n"), "a page holds whole lines only"
     return doc, doc["text"].splitlines()
 

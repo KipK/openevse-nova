@@ -25,7 +25,7 @@
 //! | `POST /debug/flash-hold {"mode":"ipc"\|"rtc"\|"unheld"}` | how core 1 is kept off the flash (`flash.rs` module doc, bench diagnostics): `ipc` the built-in hold (default), `rtc` the first design's RTC stall (reproduces the 2026-12-12 hang), `unheld` reads with core 1 running |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
 //! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), the longest core-0 executor lag (`core0_lag_worst_us`, a 10 ms probe tick) and the longest time its thread was ready but off the CPU (`core0_wait_worst_us`, esp-rtos trace hooks), the longest store since the reset split into flash calls, D7 pacing, yields, the cache's own read service, preemption by other threads, failed attempts to hold core 1 and the rest, with its logical and flash reads and longest stretch without an await (`store_worst`, µs; every store's split is also logged), counters (`ops`, `reads`, `holds` and `hold_answer_sum_us` count since boot and are not reset: per-store figures are the differences of the `config: store` lines), WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
-//! | `GET /debug/log[?after=<next>]` | the console ring of `m1-debug-console` (`logger.rs`, design D3) as `{"next":<u32>,"dropped":<u32>,"restarted":<bool>,"text":"<lines>"}`: whole lines (`\n`-ended, JSON-escaped in `text`) from the oldest held, or from the cursor `after` (a `next` of an earlier answer; the ring's cursor rules: a cursor before the oldest line reads from it with `dropped`, one outside the ring or off a line start reads as `restarted`), as many as the reply buffer holds (about 1.9 KB escaped): read on with `after=<next>` until `text` is empty. The same lines a console subscription gets (Nova's targets, other crates at `Warn` and above), without its boot identifier |
+//! | `GET /debug/log[?after=<next>]` | the console ring of `m1-debug-console` (`logger.rs`, design D3) as `{"boot":"<8 hex>","next":<u32>,"dropped":<u32>,"restarted":<bool>,"text":"<lines>"}`: whole lines (`\n`-ended, JSON-escaped in `text`) from the oldest held, or from the cursor `after` (a `next` of an earlier answer; the ring's cursor rules: a cursor before the oldest line reads from it with `dropped`, one outside the ring or off a line start reads as `restarted`), as many as the reply buffer holds (about 1.9 KB escaped): read on with `after=<next>` until `text` is empty. The same lines a console subscription gets (Nova's targets, other crates at `Warn` and above), with the same boot identifier (the cursor's `boot` is not checked here) |
 //! | `GET /debug/rng?bytes=1..=1024` | raw TRNG output (`application/octet-stream`), for m1-api-v1 8.2 |
 //! | `GET /debug/noise?bytes=1..=98304` | that many pseudo-random bytes, written like an asset body (`write_all` of slices, so the per-kilobyte write bound of `http_socket.rs` applies): the size of a real UI bundle without one in the image (task 5.10) |
 //!
@@ -1256,8 +1256,8 @@ pub fn serve(
     }
 }
 
-/// Room kept in front of the text of a `/debug/log` answer for `{"next":..,"dropped":..,
-/// "restarted":false,"text":"` (at most 78 B); the closing `"}` takes 2 more.
+/// Room kept in front of the text of a `/debug/log` answer for `{"boot":"<8 hex>","next":..,
+/// "dropped":..,"restarted":false,"text":"` (at most 84 B); the closing `"}` takes 2 more.
 const LOG_PREFIX: usize = 96;
 
 /// `GET /debug/log[?after=<next>]`: whole lines of the console ring, read in pieces of 256 B (one
@@ -1336,7 +1336,9 @@ fn log_ring(query: &[u8], buf: &mut [u8]) -> Result<Served, ApiError> {
     };
     write!(
         head,
-        "{{\"next\":{committed_pos},\"dropped\":{dropped},\"restarted\":{restarted},\"text\":\""
+        "{{\"boot\":\"{:08x}\",\"next\":{committed_pos},\"dropped\":{dropped},\"restarted\":{restarted},\
+         \"text\":\"",
+        crate::console_path::boot_id()
     )
     .map_err(|_| ApiError::Busy)?;
     let head_len = head.len;

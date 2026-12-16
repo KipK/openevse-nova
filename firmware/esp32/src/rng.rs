@@ -20,7 +20,8 @@
 //!
 //! Each purpose logs its first draw, so the L2 log order shows that the radio started before the
 //! first seed, nonce, token or salt (`tests/l2/test_sntp.py`, `test_scenario_random_draws_wait_for_the_radio`).
-//! `Token` and `PinSalt` are drawn by the login and PIN routes (`auth.rs`, task 5.6).
+//! `Token` and `PinSalt` are drawn by the login and PIN routes (`auth.rs`, task 5.6), `BootId` once by
+//! `http::init` (`console_path.rs`).
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -48,6 +49,9 @@ pub enum Purpose {
     Token,
     /// The 16-byte salt of a new PIN record (task 5.6).
     PinSalt,
+    /// The 32-bit boot identifier of the console (`m1-debug-console` D3), drawn once when the
+    /// HTTP server starts. Not a secret: it only tells boots apart.
+    BootId,
     /// A draw made on purpose before the radio started (test images), which must be refused.
     #[cfg(feature = "test-hooks")]
     BeforeRadio,
@@ -56,7 +60,7 @@ pub enum Purpose {
     DebugRng,
 }
 
-static FIRST: [AtomicBool; 6] = [const { AtomicBool::new(true) }; 6];
+static FIRST: [AtomicBool; 7] = [const { AtomicBool::new(true) }; 7];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {

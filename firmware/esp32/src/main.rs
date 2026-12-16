@@ -17,6 +17,7 @@ mod auth;
 mod board;
 mod command_path;
 mod config_task;
+mod console_path;
 mod control;
 mod controller_info;
 mod cores;

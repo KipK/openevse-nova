@@ -189,6 +189,8 @@ fn logout(
         a.logout(authorization, now)
     })??;
     info!("auth: session closed");
+    // The console option ends with the last live session (`m1-debug-console` D4).
+    crate::console_path::log_changes();
     empty_200(buf)
 }
 

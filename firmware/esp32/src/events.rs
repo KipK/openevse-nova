@@ -16,7 +16,9 @@
 //! message, and polls again at the first of its 500 ms timer (independent of core 1: a stalled
 //! core is shown as unknown by polling its old snapshot) and its wake signal; client frames in
 //! between are handled without a poll. Client frames: close is answered and ends the session, ping
-//! is answered with a pong, every other frame is ignored, one over 125 B closes with 1009
+//! is answered with a pong, a complete text frame goes to `api::ws::Session::on_client_frame` (a
+//! console subscription sets the session's cursor, `m1-debug-console` D2; anything else is
+//! ignored), every other frame is ignored, one over 125 B closes with 1009
 //! (`api::ws::client_frame`), and a frame that has started must be complete within `FRAME_READ`.
 //!
 //! Write bounds (spec `http-server` "Slow peers are cut off"): picoserve hands the session the same
@@ -53,7 +55,7 @@ use picoserve::futures::Either;
 use picoserve::io::{Read, Write};
 use picoserve::request::{RequestBodyConnection, RequestParts};
 use picoserve::response::ws::{
-    Control, Opcode, ReadFrameError, SocketRx, SocketTx, WebSocketCallback, WebSocketUpgrade,
+    Control, Data, Opcode, ReadFrameError, SocketRx, SocketTx, WebSocketCallback, WebSocketUpgrade,
 };
 use picoserve::response::{IntoResponse, ResponseWriter};
 
@@ -245,8 +247,13 @@ async fn serve<R: Read, W: Write<Error = R::Error>>(
                             .await?;
                         continue;
                     }
-                    // Text, binary, continuation, pong: ignored (spec "Bounded clients").
-                    _ => ws::client_frame(f.length),
+                    // A complete text frame may be a console subscription (`m1-debug-console`
+                    // D2); binary, continuation, a fragment and pong change nothing (spec
+                    // "Bounded clients"). Over 125 B: 1009.
+                    opcode => {
+                        let is_text = f.is_final && matches!(opcode, Opcode::Data(Data::Text));
+                        client.on_client_frame(is_text, frame.get(..f.length).unwrap_or_default())
+                    }
                 },
                 // Longer than the 125 B buffer: picoserve read the header only.
                 Either::First(Err(
@@ -283,7 +290,9 @@ async fn send_due<W: Write>(
 }
 
 /// The next message of this client rendered into `out`, at serve time, from the latest snapshot
-/// (none before core 1 publishes its first). A render that does not fit sends nothing now: the
+/// (none before core 1 publishes its first), in the order of `m1-web-ui` D16 with the console
+/// message last (`m1-debug-console` D2: a subscribed client, at most one per 500 ms, read from the
+/// ring in 256 B pieces of one critical section each). A render that does not fit sends nothing now: the
 /// session turns a lost event into a resync state (`api::ws`).
 fn render_next(client: &Client<'_>, shared: &'static Shared, out: &mut [u8]) -> Option<usize> {
     let snapshot = SNAPSHOT.lock(|s| s.get())?;
@@ -293,11 +302,12 @@ fn render_next(client: &Client<'_>, shared: &'static Shared, out: &mut [u8]) -> 
     // controller strings are read into `controller` then, and only then.
     let mut controller = None;
     let len = client
-        .poll(
+        .poll_with_console(
             now_ms,
             &snapshot,
             &ctx,
             || shared.info(&mut controller),
+            &crate::console_path::Source,
             out,
         )
         .ok()
