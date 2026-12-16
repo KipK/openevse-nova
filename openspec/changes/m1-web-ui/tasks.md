@@ -245,7 +245,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
 
 ## 8. First run (D7)
 
-- [ ] 8.1 Setup flow, driven by the state:
+- [x] 8.1 Setup flow, driven by the state:
   - welcome;
   - PIN creation and login;
   - optional AP password;
@@ -253,7 +253,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - Wi-Fi;
   - confirmation with the address before "Restart now".
 
-  It resumes after a reload: on a claimed unit, not commissioned → the installer maximum step, commissioned without a stored SSID (`GET /installer/system` after login) → the Wi-Fi step (D7). Verify `scenario_fresh_unit`, `scenario_reload_mid_setup`, a claimed and commissioned unit with an SSID showing the normal UI and `scenario_setup_without_internet` (no request to another host in Playwright) [L1]
+  It resumes after a reload: on a claimed unit, not commissioned → the installer maximum step, commissioned without a stored SSID (`GET /installer/system` after login) → the Wi-Fi step (D7). Verify `scenario_fresh_unit`, `scenario_reload_mid_setup`, a claimed and commissioned unit with an SSID showing the normal UI and `scenario_setup_without_internet` (no request to another host in Playwright) [L1] **Done 2026-12-16 (c2599ff). Sol implemented first-run setup and server-driven resume, reviewed by Astra. 303 UI tests and 5 Chromium cases pass, including offline setup. Two builds match at 69,982 B zlib-9 [L1].**
 - [ ] 8.2 Refused-claim warning and the commissioning warning (I10, I12). Verify `scenario_someone_claimed_first`, `scenario_vehicle_plugged_during_setup` (warning visible, nothing sent before confirmation), and the commissioning step with `link: down` (vehicle presence unknown in the warning, the D3 "saved, used when the controller answers" text); a 409 `pin_already_set` followed by a successful login with the same PIN continues setup without the takeover warning (a lost answer or a browser re-send, F47) [L1]
 
 ## 9. Integration
