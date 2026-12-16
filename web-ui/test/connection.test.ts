@@ -674,3 +674,46 @@ describe('connection boundaries and races', () => {
     expectOnlyBootRead();
   });
 });
+
+describe('installer access across requests', () => {
+  const credentials = { token: '0123456789abcdef0123456789abcdef', idle_timeout_s: 600, expires_in_s: 3600 };
+  const login = '/api/v1/auth/login';
+
+  it('discards a late login success if the unit has since entered recovery', async () => {
+    await live();
+    fetcher.on('POST', login, json(200, credentials, 200));
+    const pending = store.installer.submit('sample');
+    server.last.sendState(stateFixture('recovery_required'));
+    await advance(200);
+    await pending;
+    expect(store.installer.status).toBe('recovery_required');
+    expect(store.installer.unlocked).toBe(false);
+    expect(store.api.hasToken).toBe(false);
+  });
+
+  it('revokes access on a resource 401 and never sends its queued authenticated write', async () => {
+    await live();
+    fetcher.on('POST', login, json(200, credentials)).on('GET', LIMITS, apiError(401, 'unauthorized'));
+    await store.installer.submit('sample');
+    expect(store.installer.unlocked).toBe(true);
+    const read = expect(store.api.installer('GET', LIMITS)).rejects.toMatchObject({ status: 401 });
+    const queued = expect(store.api.installer('PUT', LIMITS, {})).rejects.toMatchObject({ code: 'not_sent' });
+    await Promise.all([read, queued]);
+    expect(fetcher.sent('PUT', LIMITS)).toHaveLength(0);
+    expect(store.api.hasToken).toBe(false);
+    expect(store.installer.unlocked).toBe(false);
+    expect(store.installer.notice).toBe('ended');
+  });
+
+  it('forgets the token immediately on lock even when the answer is lost', async () => {
+    await live();
+    fetcher.on('POST', login, json(200, credentials)).on('POST', '/api/v1/auth/logout', networkError());
+    await store.installer.submit('sample');
+    const pending = store.installer.lock();
+    expect(store.api.hasToken).toBe(false);
+    await advance(1);
+    await pending;
+    expect(store.installer.notice).toBe('lock_failed');
+    expect(store.api.hasToken).toBe(false);
+  });
+});

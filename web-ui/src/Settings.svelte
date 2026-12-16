@@ -33,6 +33,7 @@
         </select>
       </label>
     </div>
+    <a class="installer" href="#installer"><Icon name="lock" />{t('nav.installer')}<Icon name="next" /></a>
   </section>
   <section>
     <h2>{t('nav.later')}</h2>
@@ -47,7 +48,8 @@
 <style>
   .groups { display: grid; gap: 20px; margin-top: 20px; }
   h2 { font-size: .79rem; letter-spacing: .08em; text-transform: uppercase; margin: 0 0 8px; color: var(--muted); }
-  section div { border: 1px solid var(--line); background: var(--paper); border-radius: var(--radius); }
+  .installer { margin-top: 16px; }
+  .installer, section div { border: 1px solid var(--line); background: var(--paper); border-radius: var(--radius); }
   a, label { display: flex; padding: 3px 16px; align-items: center; gap: 12px; min-height: 46px; font-weight: 650; }
   a { text-decoration: none; color: inherit; }
   a :global(svg:last-child) { margin-left: auto; }

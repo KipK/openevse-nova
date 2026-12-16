@@ -1,5 +1,6 @@
 // One boot read and one live stream (D2). Transport callbacks update the shared view and API gate together.
 import { ApiClient } from './api';
+import { createInstaller, type PinStatus } from './installer.svelte';
 import { createBuildCheck } from './build-check';
 import { allowsRequest, deriveHealth, SILENCE_MS } from './health';
 import type { Connection, HealthState } from './health';
@@ -16,6 +17,7 @@ type CapSource = typeof capSources[number];
 
 export interface State extends HealthState {
   seq: number;
+  installer: { pin_status: PinStatus; commissioned: boolean };
   settings_rev: number;
   vehicle_connected: boolean | null;
   resume_in_ms: number | null;
@@ -147,7 +149,8 @@ export function createConnection(options: ConnectionOptions = {}) {
   }
 
   const doFetch = options.fetch ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
-  const api = new ApiClient({
+  const api: ApiClient = new ApiClient({
+    onUnauthorized: () => installer.expired(),
     allows: (kind) => running && (admittingBoot && kind === 'read'
       || (!upload && allowsRequest(viewHealth(Date.now()), kind))),
     async fetch(input, init) {
@@ -161,6 +164,7 @@ export function createConnection(options: ConnectionOptions = {}) {
       }
     },
   });
+  const installer = createInstaller(api);
   const buildCheck = createBuildCheck(() => {
     reloadPending = true;
     pauseTransport('waiting');
@@ -305,6 +309,7 @@ export function createConnection(options: ConnectionOptions = {}) {
       if (state) {
         if (!hasState) reconnectCount++;
         latest = state;
+        installer.observe(state.installer?.pin_status);
         latestAtMs = now;
         hasState = true;
         status = 'live';
@@ -404,6 +409,7 @@ export function createConnection(options: ConnectionOptions = {}) {
       const state = await boot;
       if (running && reconnectCount === 0) {
         latest = state;
+        installer.observe(state.installer?.pin_status);
         latestAtMs = lastHttpAt;
         api.revalidate();
       }
@@ -445,6 +451,7 @@ export function createConnection(options: ConnectionOptions = {}) {
     if (!running) return;
     running = false;
     disposed = true;
+    installer.reset();
     for (const [target, event, listener] of pageListeners()) target.removeEventListener(event, listener);
     clearTimeout(hiddenTimer);
     upload?.reject(new DOMException('Connection stopped', 'AbortError'));
@@ -455,7 +462,7 @@ export function createConnection(options: ConnectionOptions = {}) {
   }
 
   return {
-    api, start, teardown, beginUpload, endUpload,
+    api, installer, start, teardown, beginUpload, endUpload,
     get latest() { return latest; },
     get latestAtMs() { return latestAtMs; },
     get info() { return info; },

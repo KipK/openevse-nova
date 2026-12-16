@@ -39,6 +39,7 @@ export interface ApiOptions {
   /** Asked at send time and on `revalidate()`: false drops the queued request of that kind (I16). */
   allows: (kind: RequestKind) => boolean;
   fetch?: typeof fetch;
+  onUnauthorized?: () => void;
 }
 
 export interface Req {
@@ -91,9 +92,11 @@ export class ApiClient {
   private readonly idleWaiters: (() => void)[] = [];
   private readonly allows: ApiOptions['allows'];
   private readonly doFetch: typeof fetch;
+  private readonly onUnauthorized?: () => void;
 
   constructor(options: ApiOptions) {
     this.allows = options.allows;
+    this.onUnauthorized = options.onUnauthorized;
     this.doFetch = options.fetch ?? ((...a) => fetch(...a));
   }
 
@@ -174,6 +177,7 @@ export class ApiClient {
     const { token, ...rest } = await this.request<{ token: string; idle_timeout_s: number; expires_in_s: number }>({
       method: 'POST', path: '/api/v1/auth/login', kind: 'installer', body: { pin },
     });
+    if (typeof token !== 'string' || !/^[0-9a-f]{32}$/.test(token)) throw new ApiError('bad_response', 200);
     this.token = token;
     return rest;
   }
@@ -183,8 +187,18 @@ export class ApiClient {
     try {
       if (this.token !== null) await this.request({ method: 'POST', path: '/api/v1/auth/logout', kind: 'installer', body: {}, bearer: true });
     } finally {
-      this.token = null;
+      this.forgetSession();
     }
+  }
+
+  /** No queued authenticated operation may run after its session ends. */
+  forgetSession(): void {
+    this.token = null;
+    this.queue = this.queue.filter(entry => {
+      if (!entry.req.bearer) return true;
+      entry.reject(new ApiError('not_sent', 0));
+      return false;
+    });
   }
 
   private async pump(): Promise<void> {
@@ -212,24 +226,29 @@ export class ApiClient {
     if (req.body !== undefined) headers['Content-Type'] = JSON_TYPE;
     if (req.bearer && this.token !== null) headers['Authorization'] = `Bearer ${this.token}`;
     if (req.pin !== undefined) headers['Nova-Installer-Pin'] = base64(req.pin);
-    let res: Response;
+    // The logout request already has its header. Retire the token before pumping any later work.
+    if (req.path === '/api/v1/auth/logout') this.forgetSession();
+    // A silent peer must not keep an auth form and the shared request queue busy forever.
+    const abort = req.path.startsWith('/api/v1/auth/') ? new AbortController() : null;
+    const timeout = abort && setTimeout(() => abort.abort(), 15_000);
     try {
-      res = await this.doFetch(req.path, {
+      const res = await this.doFetch(req.path, {
         method: req.method,
         headers,
         body: req.body === undefined ? undefined : JSON.stringify(req.body),
+        signal: abort?.signal,
         cache: 'no-store',
         credentials: 'omit',
       });
-    } catch {
-      throw new ApiError('network_error', 0);
-    }
-    try {
+      if (req.bearer && res.status === 401) {
+        this.forgetSession();
+        this.onUnauthorized?.();
+      }
       return await decode(res);
     } catch (e) {
-      // An installer 401 ends the session: back to the login form (D9).
-      if (e instanceof ApiError && req.bearer && e.status === 401 && e.code === 'unauthorized') this.token = null;
-      throw e;
+      throw e instanceof ApiError ? e : new ApiError('network_error', 0);
+    } finally {
+      if (timeout !== null) clearTimeout(timeout);
     }
   }
 }

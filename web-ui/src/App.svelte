@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import Charge from './Charge.svelte';
   import Settings, { planned } from './Settings.svelte';
+  import Installer from './Installer.svelte';
   import Status from './Status.svelte';
   import Icon from './Icon.svelte';
   import { createConnection } from './lib/connection.svelte';
@@ -10,7 +11,7 @@
   import { formatDuration } from './lib/charge';
 
   const tabs = ['charge', 'history', 'settings'] as const;
-  const sections: readonly string[] = ['status', ...planned];
+  const sections: readonly string[] = ['status', 'installer', ...planned];
   const pages = [...tabs, ...sections];
 
   // Fragments allow Back and Forward without loading an asset or reopening the stream.
@@ -93,6 +94,8 @@
     <Charge {connection} {runner} {now} bind:this={charge} />
   {:else if page === 'settings'}
     <Settings />
+  {:else if page === 'installer'}
+    <Installer {connection} {now} />
   {:else if page === 'status'}
     <Status {connection} />
   {:else}

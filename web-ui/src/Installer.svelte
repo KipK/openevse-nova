@@ -1,0 +1,97 @@
+<script lang="ts">
+  import Icon from './Icon.svelte';
+  import { t } from './lib/i18n.svelte';
+  import { formatDuration } from './lib/charge';
+  import type { createConnection } from './lib/connection.svelte';
+
+  let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
+  const access = $derived(connection.installer);
+  const remaining = $derived(access.remaining(now));
+  const disabled = $derived(!connection.health.installerActions || !!access.busy);
+  const host = location.hostname.toLowerCase();
+  const name = $derived(connection.info?.hostname?.toLowerCase());
+  // An extra host cannot be identified from the installer-only settings before login.
+  // Show any name we cannot positively identify as the unit's own.
+  const showHost = $derived(host && (!name || (host !== name && host !== name + '.local')) && !/^\d+(\.\d+){3}$/.test(host));
+
+  function submit(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
+    event.preventDefault();
+    if (disabled || remaining) return;
+    const form = event.currentTarget;
+    const [pin, next, repeat] = form.querySelectorAll('input');
+    const sent = access.submit(pin.value, next?.value, repeat?.value);
+    if (sent) form.reset();
+    else if (access.notice === 'mismatch') repeat?.focus();
+    else if (access.notice === 'invalid') next?.focus();
+  }
+</script>
+
+{#if access.status !== 'claimed'}
+  <p role="status">{t(access.status ? 'auth.' + access.status : 'app.loading')}</p>
+{:else}
+  <section>
+    <div class="intro">
+      <h2><span><Icon name={access.unlocked ? 'unlocked' : 'lock'} /></span>{t(access.unlocked ? 'auth.open' : 'auth.locked')}</h2>
+      <p>{t(access.unlocked ? 'auth.hint' : 'auth.intro')}</p>
+      {#if access.unlocked}
+        <button type="button" {disabled} onclick={() => access.lock()}>{t('auth.lock')}</button>
+      {:else if showHost}
+        <p class="host">{t('auth.host')}<strong>{location.host}</strong></p>
+      {/if}
+    </div>
+
+    <form method="post" autocomplete="off" onsubmit={submit}>
+      {#key access.unlocked}
+        <label>{t(access.unlocked ? 'auth.current' : 'auth.pin')}
+          <input type="password" maxlength="32" autocomplete="off" required disabled={disabled || !!remaining} />
+        </label>
+        {#if access.unlocked}
+          <label>{t('auth.new')}
+            <input type="password" maxlength="32" autocomplete="off" required disabled={disabled || !!remaining}
+              aria-describedby="pin-format" aria-invalid={access.notice === 'invalid'} />
+          </label>
+          <small id="pin-format">{t('auth.format')}</small>
+          <label>{t('auth.repeat')}
+            <input type="password" maxlength="32" autocomplete="off" required disabled={disabled || !!remaining}
+              aria-invalid={access.notice === 'mismatch'} />
+          </label>
+          <small>{t('auth.revoked')}</small>
+        {/if}
+      {/key}
+      {#if remaining}
+        <p class="notice" role="timer">{t('auth.wait', { duration: formatDuration(remaining) })}</p>
+      {/if}
+      {#if access.notice}
+        <p class="notice" class:success={access.notice === 'changed'} role="status">{t('auth.' + access.notice)}</p>
+      {/if}
+      <button class="primary" type="submit" disabled={disabled || !!remaining}>
+        {t(access.busy ? 'auth.busy' : access.unlocked ? 'auth.change' : 'auth.login')}
+      </button>
+    </form>
+  </section>
+{/if}
+
+<style>
+  section { display: grid; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .intro, form { min-width: 0; padding: clamp(16px, 3vw, 32px); background: var(--paper); }
+  h2 { display: flex; align-items: center; gap: 12px; font-size: 1.28rem; letter-spacing: -.04em; margin: 0; }
+  h2 span { display: grid; place-items: center; width: 40px; height: 40px; border-radius: var(--radius); color: var(--limeink); background: var(--lime); }
+  p { color: var(--muted); margin: 12px 0 0; }
+  .host, .notice { padding: 10px 12px; border-radius: var(--radius); font-size: .92rem; }
+  .host { background: var(--bg); }
+  .host strong { display: block; color: var(--ink); overflow-wrap: anywhere; }
+  form { display: grid; align-content: center; gap: 14px; }
+  label { display: grid; gap: 5px; font-weight: 700; font-size: .93rem; min-width: 0; }
+  input, button { box-sizing: border-box; border: 1px solid var(--linestrong); border-radius: var(--radius); background: var(--paper); color: var(--ink); min-height: var(--target); padding: 6px 12px; font: inherit; }
+  input { width: 100%; font-size: 16px; }
+  button { font-weight: 740; cursor: pointer; }
+  .intro button { margin-top: 16px; }
+  .primary { background: var(--lime); color: var(--limeink); }
+  button:disabled, input:disabled { background: var(--bg); color: var(--muted); cursor: default; }
+  small { color: var(--muted); margin-top: -9px; }
+  .notice { margin: 0; color: var(--amberink); background: var(--amber); font-variant-numeric: tabular-nums; }
+  .success { color: var(--greenink); background: var(--green); }
+  @media (min-width: 700px) {
+    section { grid-template-columns: 1fr 1.2fr; }
+  }
+</style>
