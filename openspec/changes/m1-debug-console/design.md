@@ -158,7 +158,7 @@ Each accepted set returns an `effect` and logs a notice before its frame (`conso
   - **R6.** A console `$FE` while the boot lock is held arms a start only; the controller starts when Nova sends `$SB`, under Nova's rules.
   - **R7** (owner: single PIN, no timeout). Overlapping installer logins (a new session before the previous one expires) keep the toggle on indefinitely; each session still expires on its own clock.
   - **R8.** Records of other crates at `Warn` and above (esp-radio, embassy-net, picoserve) reach the open log; their content is not under Nova's control, but none of those crates is given a secret (Wi-Fi credentials go to the radio driver, which is not known to log them at `Warn`: unverified, checked by the L2 grep of task 5.4).
-  - **R9** (F4). A console frame whose UART write started just before `send_by_ms` may finish ≤ 3.5 ms after it; the sender's 504 comes ≥ 3000 ms later, so it is never preceded by a later write.
+  - **R9** (F4). A console frame whose UART write started just before `send_by_ms` may finish ≤ 3.5 ms after it, plus the time of the `console:` log lines written between the check and the write (non-blocking on hardware images; about 10–15 ms on the `emu` image, whose log goes synchronously to UART0); the sender's 504 comes ≥ 3000 ms later, so it is never preceded by a later write.
 - **Heartbeat:** untouched. `$SY` is `managed`; no console command changes the interval, the fallback or the pulses; every set is refused while the target is stale (`stale`), so the 6 A fallback is never lifted from the console.
 
 ### D7. Traceability and secrets (hard requirement after Q4)
