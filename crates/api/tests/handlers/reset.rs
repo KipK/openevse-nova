@@ -1047,3 +1047,40 @@ fn a_restart_waits_only_for_a_due_user_write() {
     };
     assert!(!waits(&mut config, Some(&lower), 20));
 }
+
+/// Safety review of the restart fix: the decision after the log flush. Settled before the flush,
+/// then an Off answered during it: no reset until it is stored. A hold wins over everything. A
+/// wait that gave up at its bound resets without checking again.
+#[test]
+fn the_restart_after_its_log_flush_resets_only_when_still_settled() {
+    use api::reset::{after_log_flush, restart_waits_for_user_write as waits, AfterFlush};
+    let mut config = ConfigManager::load(&[], [1, 2, 3]);
+    let normal = config.boot_settings();
+    config.observe_settings(0, &normal);
+    store_due(&mut config, 0);
+    let off = UserSettings {
+        mode: Mode::Off,
+        ..normal
+    };
+    // Settled before the flush; core 1 published the Off during it.
+    assert_eq!(
+        after_log_flush(false, false, || !waits(&mut config, Some(&off), 60)),
+        AfterFlush::Unsettled
+    );
+    assert_eq!(
+        after_log_flush(false, false, || !waits(&mut config, Some(&off), 70)),
+        AfterFlush::Unsettled,
+        "still due"
+    );
+    store_due(&mut config, 80);
+    assert_eq!(
+        after_log_flush(false, false, || !waits(&mut config, Some(&off), 90)),
+        AfterFlush::Reset
+    );
+    assert_eq!(after_log_flush(true, false, || true), AfterFlush::Held);
+    assert_eq!(after_log_flush(true, true, || true), AfterFlush::Held);
+    assert_eq!(
+        after_log_flush(false, true, || unreachable!("no check past the bound")),
+        AfterFlush::Reset
+    );
+}

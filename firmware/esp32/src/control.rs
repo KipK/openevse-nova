@@ -261,8 +261,12 @@ impl Turn {
                 .as_ref()
                 .map(|v| &v.value),
         );
+        // Every command applied so far is in this snapshot (both on this core, in this order); the
+        // restart waits until the count is published (`restart.rs`).
+        let runs = SLOTS.runs();
         let snapshot = Snapshot::read(self.charger, now);
         SNAPSHOT.lock(|s| s.set(Some(snapshot)));
+        SLOTS.published(runs);
         SNAPSHOT_TO_CONFIG.signal(());
         self.next_publish_ms = now.saturating_add(PUBLISH_PERIOD_MS);
     }

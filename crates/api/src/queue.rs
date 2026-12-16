@@ -126,6 +126,10 @@ struct Table {
     /// `Switched`). Held until the restart; only a factory reset is refused for it, so an Off
     /// still reaches the store in that window.
     switched: bool,
+    /// Commands applied by [`Slots::run`] (wraps).
+    runs: u32,
+    /// [`Table::runs`] as of the last published snapshot ([`Slots::published`]).
+    published: u32,
 }
 
 #[derive(Debug)]
@@ -146,6 +150,8 @@ impl Slots {
                 slots: [FREE; SLOTS],
                 latch: Latch::Open,
                 switched: false,
+                runs: 0,
+                published: 0,
             })),
         }
     }
@@ -259,7 +265,8 @@ impl Slots {
 
     /// Charger loop: apply `queued` with `apply` (normally `Charger::command`) if its handler
     /// still waits, its deadline has not passed and no factory reset holds the latch (the
-    /// reset's own command excepted), and store the reply. Returns false, with `apply` not
+    /// reset's own command excepted), and store the reply. An applied command counts in
+    /// [`Slots::runs`]. Returns false, with `apply` not
     /// called, when the command is dropped; a slot found past its deadline or refused by the
     /// latch is freed. The whole call is one critical section: keep `apply` short and
     /// non-blocking.
@@ -286,8 +293,27 @@ impl Slots {
                 return false;
             }
             slot.state = State::Done(apply(queued.command));
+            t.runs = t.runs.wrapping_add(1);
             true
         })
+    }
+
+    /// Charger loop: the count of applied commands, read before it reads the snapshot it then
+    /// publishes ([`Slots::published`]).
+    pub fn runs(&self) -> u32 {
+        self.with_table(|t| t.runs)
+    }
+
+    /// Charger loop: the snapshot read after [`Slots::runs`] returned `runs` is published.
+    pub fn published(&self, runs: u32) {
+        self.with_table(|t| t.published = runs);
+    }
+
+    /// Every applied command is in a published snapshot. A handler may answer a command before
+    /// its snapshot is published (deadline path of the firmware's `command_path`), so the
+    /// restart waits for this as well (firmware `restart.rs`).
+    pub fn runs_published(&self) -> bool {
+        self.with_table(|t| t.published == t.runs)
     }
 
     /// Slots not in use (diagnostics and tests).

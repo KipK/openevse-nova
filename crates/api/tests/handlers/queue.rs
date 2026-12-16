@@ -371,3 +371,31 @@ proptest! {
         }
     }
 }
+
+/// Safety review of the restart fix: a command answered at its deadline before core 1 published
+/// its snapshot holds the restart until that publish (`Slots::runs_published`). Only applied
+/// commands count: an expired one changes nothing and is not waited for.
+#[test]
+fn a_command_answered_before_its_publish_is_counted_until_published() {
+    let mut h = charging(16_000);
+    let slots = Slots::new();
+    assert!(slots.runs_published(), "nothing applied yet");
+    let (pending, queued) = slots.submit(LOWER, h.now).expect("a free slot");
+    let runs_before = slots.runs();
+    assert!(slots.run(&queued, h.now, |c| h.ch.command(h.now, c)));
+    // The handler at its deadline finds it done and answers before the publish.
+    assert!(matches!(pending.finish(), Outcome::Replied(Ok(_))));
+    assert!(!slots.runs_published(), "answered, not published");
+    // A publish whose snapshot was read before the run does not count it.
+    slots.published(runs_before);
+    assert!(!slots.runs_published());
+    // The charger loop's publish: the count read before the snapshot it then publishes.
+    let runs = slots.runs();
+    slots.published(runs);
+    assert!(slots.runs_published());
+    // An expired command is dropped unapplied: nothing to publish.
+    let (_pending, late) = slots.submit(LOWER, h.now).expect("a free slot");
+    h.jump(REPLY_TIMEOUT_MS + 1);
+    assert!(!slots.run(&late, h.now, |_| unreachable!("expired")));
+    assert!(slots.runs_published());
+}

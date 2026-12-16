@@ -122,6 +122,34 @@ pub fn restart_waits_for_user_write(
     config.user_write_due(now_ms)
 }
 
+/// What the restart does after its log flush (firmware `restart.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterFlush {
+    Reset,
+    /// A factory reset or the image mark holds the restart: wait again.
+    Held,
+    /// The configuration is no longer settled (a command answered during the flush): wait
+    /// again, within the same bound.
+    Unsettled,
+}
+
+/// The restart's last decision, made with no `.await` before the reset: the holds first, then,
+/// unless the wait before the flush gave up at its bound (a reset then, as on a power cut,
+/// without a check), the settle conditions again (`settled_now`, called only then).
+pub fn after_log_flush(
+    held: bool,
+    gave_up: bool,
+    settled_now: impl FnOnce() -> bool,
+) -> AfterFlush {
+    if held {
+        AfterFlush::Held
+    } else if gave_up || settled_now() {
+        AfterFlush::Reset
+    } else {
+        AfterFlush::Unsettled
+    }
+}
+
 /// Longest a factory reset may hold an accepted restart, from the first moment it held it
 /// (safety review of tasks 6.1 and 6.2: a `config` task wedged in an `.await` keeps both cores
 /// running, so the watchdog never ends such a hold). Cutting the reset then is safe: every prefix

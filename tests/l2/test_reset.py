@@ -350,7 +350,7 @@ def test_scenario_reset_client_resets_before_the_202(unit):
 
 MODE = "/api/v1/commands/mode"
 _SETTLED = re.compile(r"(\d+) +INFO +\S+: restart: configuration settled after (\d+) ms "
-                      r"\(waited for observation (\w+), store (\w+), user write (\w+)\), restarting")
+                      r"\(waited for observation (\w+), store (\w+), user write (\w+), publish (\w+)\), restarting")
 
 
 def _post(unit, path: str, body: bytes, *, auth: bool = False, expect: int = 200):
@@ -368,7 +368,7 @@ def _settled(console: str) -> dict:
     m = next(reversed(list(_SETTLED.finditer(console))), None)
     assert m, "no `restart: configuration settled` line before the restart"
     waited = {"at_ms": int(m.group(1)), "after_ms": int(m.group(2)), "observation": m.group(3) == "true",
-              "store": m.group(4) == "true", "user_write": m.group(5) == "true"}
+              "store": m.group(4) == "true", "user_write": m.group(5) == "true", "publish": m.group(6) == "true"}
     print(f"restart: {waited}")
     return waited
 
