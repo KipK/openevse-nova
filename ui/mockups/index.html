@@ -316,7 +316,7 @@ main.fixed{overflow:hidden}
     </optgroup>
     <optgroup label="First run on the provisioning AP">
       <option value="prov-welcome">1. Welcome (AP)</option>
-      <option value="prov-pin">2. Claim PIN</option>
+      <option value="prov-pin">2. Set installer password</option>
       <option value="prov-limits">3. Limits (commissioning)</option>
       <option value="prov-scan">4. Wi-Fi: scan and pick</option>
       <option value="prov-pass">5. Wi-Fi: password</option>
@@ -332,7 +332,7 @@ main.fixed{overflow:hidden}
       <option value="set-ha">Home Assistant (M2+)</option>
       <option value="set-shed">Load shedding (M2+)</option>
       <option value="set-solar">Solar (M2+)</option>
-      <option value="set-installer">Installer (limits, PIN)</option>
+      <option value="set-installer">Installer (limits, password)</option>
       <option value="set-system">System</option>
       <option value="set-about">About</option>
       <option value="set-dev">Developer zone</option>
@@ -359,7 +359,7 @@ main.fixed{overflow:hidden}
   <label>Stop limit <select id="m-sl"><option value="auto">auto (per level)</option><option value="none">none</option><option value="duration">duration</option><option value="energy">energy</option><option value="soc">charge level (needs HA)</option></select></label>
   <label><input type="checkbox" id="m-ms" checked> milestone tags</label>
   <label>Fault code <select id="m-fault"></select></label>
-  <label>Installer <select id="m-auth"><option value="in">signed in</option><option value="out">signed out</option><option value="unclaimed">PIN not claimed</option></select></label>
+  <label>Installer <select id="m-auth"><option value="in">signed in</option><option value="out">signed out</option><option value="unclaimed">password not set</option></select></label>
   <label>Phone frame <select id="m-phone"><option value="">off</option><option value="390x844">390 x 844</option><option value="360x640">360 x 640</option></select></label>
   <span>Feedback:</span>
   <label><input type="checkbox" data-fb="offline"> offline</label>
@@ -368,7 +368,7 @@ main.fixed{overflow:hidden}
   <label><input type="checkbox" data-fb="busy"> 503 busy</label>
   <label><input type="checkbox" data-fb="pending"> 504 pending</label>
   <label><input type="checkbox" data-fb="unsaved"> unsaved</label>
-  <label><input type="checkbox" data-fb="lockout"> PIN lockout</label>
+  <label><input type="checkbox" data-fb="lockout"> Password lockout</label>
   <label><input type="checkbox" data-fb="refused"> claim refused</label>
   <label><input type="checkbox" data-fb="recovery"> recovery required</label>
   <label><input type="checkbox" data-fb="allwarn"> all warnings</label>
@@ -460,7 +460,7 @@ main.fixed{overflow:hidden}
  },
  "strings": {
   "app.language": "Langue",
-  "app.reveal": "Afficher ou masquer le code",
+  "app.reveal": "Afficher ou masquer le mot de passe",
   "app.cancel": "Annuler",
   "app.retry": "Réessayer",
   "app.dismiss": "Fermer",
@@ -569,23 +569,23 @@ main.fixed{overflow:hidden}
   "error.limit_out_of_range": "Limite hors plage ({min_ma} à {max_ma} mA).",
   "error.locked_out.title": "Trop d'essais",
   "error.locked_out.body": "Réessayez dans {time}.",
-  "error.pin_already_set.title": "Un code PIN existe déjà sur cette borne",
+  "error.pin_already_set.title": "Un mot de passe existe déjà sur cette borne",
   "error.pin_already_set.body": "Si vous veniez de l'installer, quelqu'un d'autre l'a configurée avant vous. Effacez la borne par USB et recommencez.",
   "error.recovery_required.title": "Récupération requise",
-  "error.recovery_required.body": "Le code PIN stocké est illisible. Il faut effacer la borne par USB pour la reconfigurer ; le Wi-Fi ne peut pas le faire.",
-  "claim.title": "Bienvenue : choisissez le code PIN installateur",
-  "claim.desc": "Ce code protège les réglages électriques et le Wi-Fi. Le premier qui le définit devient installateur : faites-le maintenant, depuis le réseau de la borne.",
-  "claim.pin": "Nouveau code PIN",
-  "claim.confirm": "Confirmer le code PIN",
+  "error.recovery_required.body": "Le mot de passe installateur stocké est illisible. Il faut effacer la borne par USB pour la reconfigurer ; le Wi-Fi ne peut pas le faire.",
+  "claim.title": "Choisissez le mot de passe installateur",
+  "claim.desc": "Ce mot de passe protège les réglages électriques et le Wi-Fi. Le premier qui le définit devient installateur : faites-le maintenant, depuis le réseau de la borne.",
+  "claim.pin": "Nouveau mot de passe",
+  "claim.confirm": "Confirmer le mot de passe",
   "claim.rules": "6 à 32 caractères ASCII imprimables (lettres, chiffres, symboles).",
-  "claim.mismatch": "Les deux codes sont différents.",
-  "claim.go": "Définir le code PIN",
-  "claim.warn": "Notez ce code : il n'y a pas de récupération à distance. En cas de perte, la borne doit être effacée par USB.",
+  "claim.mismatch": "Les mots de passe ne correspondent pas.",
+  "claim.go": "Définir le mot de passe",
+  "claim.warn": "Notez ce mot de passe : il n'y a pas de récupération à distance. En cas de perte, la borne doit être effacée par USB.",
   "login.title": "Accès installateur",
-  "login.desc": "Entrez le code PIN installateur pour modifier les limites et le système.",
-  "login.pin": "Code PIN",
+  "login.desc": "Entrez le mot de passe installateur pour modifier les limites et le système.",
+  "login.pin": "Mot de passe installateur",
   "login.go": "Se connecter",
-  "login.hint": "La session expire après 10 minutes d'inactivité. Le code n'est jamais enregistré dans le navigateur.",
+  "login.hint": "La session expire après 10 minutes d'inactivité. Nova ne conserve pas le mot de passe.",
   "pref.appearance": "Apparence",
   "pref.theme.auto": "Auto",
   "pref.theme.light": "Clair",
@@ -651,10 +651,10 @@ main.fixed{overflow:hidden}
   "inst.status.saved": "Enregistré et appliqué",
   "inst.status.unsaved": "Appliqué mais non enregistré, nouvelle tentative en cours",
   "inst.status.pending": "Enregistré, application en attente",
-  "inst.pin.title": "Changer le code PIN",
-  "inst.pin.current": "Code PIN actuel",
-  "inst.pin.new": "Nouveau code PIN",
-  "inst.pin.change": "Changer le code PIN",
+  "inst.pin.title": "Changer le mot de passe",
+  "inst.pin.current": "Mot de passe actuel",
+  "inst.pin.new": "Nouveau mot de passe",
+  "inst.pin.change": "Changer le mot de passe",
   "inst.sys.hostname": "Nom d'hôte",
   "inst.sys.extra": "Noms d'hôte supplémentaires",
   "inst.sys.extra.ph": "ex. borne.mondomaine.fr",
@@ -666,9 +666,9 @@ main.fixed{overflow:hidden}
   "inst.restart": "Redémarrer",
   "inst.danger.title": "Zone sensible",
   "inst.reset.open": "Réinitialisation d'usine",
-  "inst.reset.hint": "Efface tous les réglages, y compris le code PIN. La charge est d'abord mise en mode Off.",
+  "inst.reset.hint": "Efface tous les réglages, y compris le mot de passe. La charge est d'abord mise en mode Off.",
   "inst.reset.title": "Réinitialiser la borne ?",
-  "inst.reset.body": "Tous les réglages seront effacés, y compris Wi-Fi, limites et code PIN. La charge est arrêtée avant l'effacement, puis la borne redémarre.",
+  "inst.reset.body": "Tous les réglages seront effacés, y compris Wi-Fi, limites et mot de passe. La charge est arrêtée avant l'effacement, puis la borne redémarre.",
   "inst.reset.confirm": "Tapez factory-reset pour confirmer",
   "inst.reset.go": "Tout effacer",
   "conn.ap": "Point d'accès de configuration",
@@ -719,7 +719,7 @@ main.fixed{overflow:hidden}
   "sec.system": "Système",
   "sec.system.d": "Noms d'hôte, heure, redémarrage, effacement",
   "sec.installer": "Installateur",
-  "sec.installer.d": "Limites, mise en service, PIN",
+  "sec.installer.d": "Limites, mise en service, mot de passe",
   "sec.shed": "Délestage",
   "sec.shed.d": "Suivre la consommation totale du logement",
   "sec.solar": "Solaire",
@@ -730,8 +730,8 @@ main.fixed{overflow:hidden}
   "sec.ha.d": "Découverte automatique",
   "sec.dev": "Développeur",
   "sec.dev.d": "Debug, mémoire, journaux",
-  "lock.unclaimed.title": "Pas encore de PIN installateur",
-  "lock.unclaimed.body": "Cette borne n'est pas encore configurée. Lancez la configuration initiale pour choisir un PIN.",
+  "lock.unclaimed.title": "Pas encore de mot de passe installateur",
+  "lock.unclaimed.body": "Cette borne n'est pas encore configurée. Lancez la configuration initiale pour choisir un mot de passe.",
   "pref.browser": "Enregistrée dans ce navigateur uniquement.",
   "pref.dl.installer": "Réservé à l'installateur",
   "about.license": "OpenEVSE Nova est un logiciel libre. La licence et les sources sont dans le dépôt du projet.",
@@ -780,12 +780,12 @@ main.fixed{overflow:hidden}
   "wifi.done.ip": "Par son adresse",
   "wifi.done.note": "Si le nom ne fonctionne pas, utilisez l'adresse. Elles figurent aussi dans la page de votre box.",
   "wiz.steps": "Étapes de configuration",
-  "wiz.step.pin": "PIN",
+  "wiz.step.pin": "Mot de passe",
   "wiz.step.limits": "Limites",
   "wiz.step.wifi": "Wi-Fi",
   "wiz.step.done": "Terminé",
   "wiz.welcome.title": "Bienvenue sur votre borne",
-  "wiz.welcome.body": "Votre téléphone est connecté au Wi-Fi propre de la borne. Trois étapes courtes : choisir un PIN, régler le courant maximal, puis connecter la borne à votre Wi-Fi.",
+  "wiz.welcome.body": "Votre téléphone est connecté au Wi-Fi propre de la borne. Trois étapes courtes : choisir un mot de passe, régler le courant maximal, puis connecter la borne à votre Wi-Fi.",
   "wiz.welcome.ap": "Vous serez déconnecté de ce réseau de configuration à la fin.",
   "wiz.start": "Commencer",
   "wiz.next": "Continuer",
@@ -943,7 +943,7 @@ main.fixed{overflow:hidden}
  },
  "strings": {
   "app.language": "Language",
-  "app.reveal": "Show or hide the PIN",
+  "app.reveal": "Show or hide the password",
   "app.cancel": "Cancel",
   "app.retry": "Retry",
   "app.dismiss": "Dismiss",
@@ -1052,23 +1052,23 @@ main.fixed{overflow:hidden}
   "error.limit_out_of_range": "Limit out of range ({min_ma} to {max_ma} mA).",
   "error.locked_out.title": "Too many attempts",
   "error.locked_out.body": "Try again in {time}.",
-  "error.pin_already_set.title": "A PIN already exists on this charger",
+  "error.pin_already_set.title": "A password already exists on this charger",
   "error.pin_already_set.body": "If you just installed it, someone else set it up before you. Erase the charger over USB and start again.",
   "error.recovery_required.title": "Recovery required",
-  "error.recovery_required.body": "The stored PIN is unreadable. The charger must be erased over USB to be set up again; Wi-Fi cannot do it.",
-  "claim.title": "Welcome: choose the installer PIN",
-  "claim.desc": "This PIN protects the electrical settings and Wi-Fi. Whoever sets it first becomes the installer: do it now, from the charger's own network.",
-  "claim.pin": "New PIN",
-  "claim.confirm": "Confirm the PIN",
+  "error.recovery_required.body": "The stored password is unreadable. The charger must be erased over USB to be set up again; Wi-Fi cannot do it.",
+  "claim.title": "Choose the installer password",
+  "claim.desc": "This password protects the electrical settings and Wi-Fi. Whoever sets it first becomes the installer: do it now, from the charger's own network.",
+  "claim.pin": "New password",
+  "claim.confirm": "Confirm the password",
   "claim.rules": "6 to 32 printable ASCII characters (letters, digits, symbols).",
-  "claim.mismatch": "The two codes differ.",
-  "claim.go": "Set the PIN",
-  "claim.warn": "Write this PIN down: there is no remote recovery. If lost, the charger must be erased over USB.",
+  "claim.mismatch": "The passwords do not match.",
+  "claim.go": "Set the password",
+  "claim.warn": "Write this password down: there is no remote recovery. If lost, the charger must be erased over USB.",
   "login.title": "Installer access",
-  "login.desc": "Enter the installer PIN to change limits and system settings.",
-  "login.pin": "PIN",
+  "login.desc": "Enter the installer password to change limits and system settings.",
+  "login.pin": "Installer password",
   "login.go": "Sign in",
-  "login.hint": "The session ends after 10 minutes of inactivity. The PIN is never stored in the browser.",
+  "login.hint": "The session ends after 10 minutes of inactivity. Nova does not store the password.",
   "pref.appearance": "Appearance",
   "pref.theme.auto": "Auto",
   "pref.theme.light": "Light",
@@ -1134,10 +1134,10 @@ main.fixed{overflow:hidden}
   "inst.status.saved": "Saved and applied",
   "inst.status.unsaved": "Applied but not saved, retrying",
   "inst.status.pending": "Stored, apply pending",
-  "inst.pin.title": "Change PIN",
-  "inst.pin.current": "Current PIN",
-  "inst.pin.new": "New PIN",
-  "inst.pin.change": "Change PIN",
+  "inst.pin.title": "Change password",
+  "inst.pin.current": "Current password",
+  "inst.pin.new": "New password",
+  "inst.pin.change": "Change password",
   "inst.sys.hostname": "Hostname",
   "inst.sys.extra": "Extra host names",
   "inst.sys.extra.ph": "e.g. charger.mydomain.com",
@@ -1149,9 +1149,9 @@ main.fixed{overflow:hidden}
   "inst.restart": "Restart",
   "inst.danger.title": "Sensitive area",
   "inst.reset.open": "Factory reset",
-  "inst.reset.hint": "Erases every setting, including the PIN. Charging is first set to Off.",
+  "inst.reset.hint": "Erases every setting, including the password. Charging is first set to Off.",
   "inst.reset.title": "Reset the charger?",
-  "inst.reset.body": "Every setting will be erased, including Wi-Fi, limits and the PIN. Charging stops before the erase, then the charger restarts.",
+  "inst.reset.body": "Every setting will be erased, including Wi-Fi, limits and the password. Charging stops before the erase, then the charger restarts.",
   "inst.reset.confirm": "Type factory-reset to confirm",
   "inst.reset.go": "Erase everything",
   "conn.ap": "Setup access point",
@@ -1202,7 +1202,7 @@ main.fixed{overflow:hidden}
   "sec.system": "System",
   "sec.system.d": "Host names, time, restart, reset",
   "sec.installer": "Installer",
-  "sec.installer.d": "Limits, commissioning, PIN",
+  "sec.installer.d": "Limits, commissioning, password",
   "sec.shed": "Load shedding",
   "sec.shed.d": "Follow the home's total consumption",
   "sec.solar": "Solar",
@@ -1213,8 +1213,8 @@ main.fixed{overflow:hidden}
   "sec.ha.d": "Automatic discovery",
   "sec.dev": "Developer",
   "sec.dev.d": "Debug, memory, logs",
-  "lock.unclaimed.title": "No installer PIN yet",
-  "lock.unclaimed.body": "This charger has not been set up. Start the first-run setup to choose a PIN.",
+  "lock.unclaimed.title": "No installer password yet",
+  "lock.unclaimed.body": "This charger has not been set up. Start the first-run setup to choose a password.",
   "pref.browser": "Stored in this browser only.",
   "pref.dl.installer": "Installer only",
   "about.license": "OpenEVSE Nova is open source software. Licence and sources are in the project repository.",
@@ -1263,12 +1263,12 @@ main.fixed{overflow:hidden}
   "wifi.done.ip": "By address",
   "wifi.done.note": "If the name does not work, use the address. Both are shown on the charger's router page too.",
   "wiz.steps": "Setup steps",
-  "wiz.step.pin": "PIN",
+  "wiz.step.pin": "Password",
   "wiz.step.limits": "Limits",
   "wiz.step.wifi": "Wi-Fi",
   "wiz.step.done": "Done",
   "wiz.welcome.title": "Welcome to your charger",
-  "wiz.welcome.body": "Your phone is connected to the charger's own Wi-Fi. Three short steps: choose a PIN, set the maximum current, then connect the charger to your home Wi-Fi.",
+  "wiz.welcome.body": "Your phone is connected to the charger's own Wi-Fi. Three short steps: choose a password, set the maximum current, then connect the charger to your home Wi-Fi.",
   "wiz.welcome.ap": "You will be disconnected from this setup network at the end.",
   "wiz.start": "Start",
   "wiz.next": "Continue",

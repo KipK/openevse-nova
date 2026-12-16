@@ -291,8 +291,8 @@ test('navigation changes sides at 900 px and Status remains accessible with warn
 
 test('installer credentials stay out of navigation, persistent storage and logs', async ({ page }) => {
   const token = '0123456789abcdef0123456789abcdef';
-  const pin = 'mock-7491';
-  const next = 'mock-9237';
+  const pin = ' a~!3 ';
+  const next = ' ' + 'a~!'.repeat(10) + ' ';
   const logs: string[] = [];
   page.on('console', message => logs.push(message.text()));
   page.on('request', request => logs.push(request.url()));
@@ -305,22 +305,43 @@ test('installer credentials stay out of navigation, persistent storage and logs'
   await expect(page.getByText('localhost:4173')).toBeVisible();
   await page.evaluate(axe.source);
   await audit(page);
-  const input = page.getByLabel('Installer PIN');
-  await input.fill(pin);
+  const input = page.getByLabel('Installer password', { exact: true });
+  await expect(input).toHaveAttribute('autocomplete', 'current-password');
+  await input.fill('x'.repeat(33));
   await input.press('Enter');
+  await expect(page.getByRole('status')).toContainText('6 to 32 printable ASCII');
+  await expect(input).toHaveValue('x'.repeat(33));
+  await input.fill(pin);
+  await page.getByRole('button', { name: 'Show Installer password' }).click();
+  await expect(input).toHaveAttribute('type', 'text');
+  await expect(input).toHaveValue(pin);
+  await page.getByRole('button', { name: 'Hide Installer password' }).click();
+  await expect(input).toHaveAttribute('type', 'password');
+  const login = page.waitForRequest('**/api/v1/auth/login');
+  await input.press('Enter');
+  expect((await login).postDataJSON()).toEqual({ pin });
   await expect(page.getByRole('button', { name: 'Lock', exact: true })).toBeVisible();
   await page.emulateMedia({ colorScheme: 'dark' });
   await audit(page);
-  await page.getByLabel('Current PIN').fill(pin);
-  await page.getByLabel('New PIN', { exact: true }).fill(next);
-  await page.getByLabel('Confirm new PIN').fill(next);
+  const current = page.getByLabel('Current password', { exact: true });
+  await expect(current).toHaveAttribute('autocomplete', 'current-password');
+  await current.fill(pin);
+  for (const label of ['New password', 'Confirm new password']) {
+    const field = page.getByLabel(label, { exact: true });
+    await expect(field).toHaveAttribute('autocomplete', 'new-password');
+    await field.fill(next);
+    await page.getByRole('button', { name: 'Show ' + label, exact: true }).click();
+    await expect(field).toHaveAttribute('type', 'text');
+    await expect(field).toHaveValue(next);
+  }
   const sent = page.waitForRequest('**/api/v1/auth/pin');
-  await page.getByRole('button', { name: 'Change PIN' }).click();
+  await page.getByRole('button', { name: 'Change password' }).click();
   const request = await sent;
   expect(request.headers().authorization).toBe('Bearer ' + token);
   expect(request.postDataJSON()).toEqual({ current_pin: pin, new_pin: next });
-  await expect(page.getByText(/PIN changed/)).toBeVisible();
+  await expect(page.getByText(/Password changed/)).toBeVisible();
   await expect(input).toHaveValue('');
+  await expect(input).toHaveAttribute('type', 'password');
   const surface = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, document.cookie, location.href, document.body.innerHTML]));
   for (const secret of [token, pin, next]) expect([surface, ...logs].join(' ')).not.toContain(secret);
 });

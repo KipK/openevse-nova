@@ -65,11 +65,11 @@ function submit(...values: string[]) {
   return inputs;
 }
 
-async function unlock() {
+async function unlock(label = 'Lock') {
   fake.http.on('POST', login, session);
   submit(current);
   await advance(0);
-  expect(button('Lock')).toBeTruthy();
+  expect(button(label)).toBeTruthy();
 }
 
 it('scenario_lockout', async () => {
@@ -147,7 +147,7 @@ it('clears all credential fields immediately and locks after a successful change
   expect(posts(change)[0]!.headers.authorization).toBe('Bearer ' + token);
   expect(JSON.parse(posts(change)[0]!.body!)).toEqual({ current_pin: current, new_pin: next });
   await advance(200);
-  expect(screen.getByText(/PIN changed/)).toBeTruthy();
+  expect(screen.getByText(/Password changed/)).toBeTruthy();
   expect(button('Unlock')).toBeTruthy();
   expect(posts(login)).toHaveLength(1);
 });
@@ -187,7 +187,7 @@ it('lost PIN change answer requires manual login with either PIN and warns about
   await unlock();
   submit(current, next, next);
   await advance(1);
-  expect(screen.getByText(/which PIN is active.*old or the new PIN.*lockout/)).toBeTruthy();
+  expect(screen.getByText(/which password is active.*old or the new password.*lockout/)).toBeTruthy();
   expect(fields().map(field => field.value)).toEqual(['']);
   await go('charge');
   await go('installer');
@@ -228,4 +228,42 @@ it('shows a foreign host and keeps login available through controller trouble on
   fake.ws.last.drop();
   await tick();
   expect(button('Unlock').disabled).toBe(true);
+});
+
+it.each(['', 'abc12', 'x'.repeat(33), 'abcdé1', 'a\tbcd1', 'abcd\x7f1'])(
+  'rejects invalid login input locally without spending a login attempt (%j)', async value => {
+    await start();
+    submit(value);
+    await tick();
+    expect(screen.getByText(/6 to 32 printable ASCII/)).toBeTruthy();
+    expect(fields()[0]!.getAttribute('aria-invalid')).toBe('true');
+    expect(document.activeElement).toBe(fields()[0]);
+    expect(posts(login)).toHaveLength(0);
+  },
+);
+
+it('checks current and confirmation fields without trimming or sending an invalid change', async () => {
+  await start();
+  await unlock();
+  submit('short', next, next);
+  await tick();
+  expect(fields()[0]!.getAttribute('aria-invalid')).toBe('true');
+  submit(current, next, next + ' ');
+  await tick();
+  expect(screen.getByText(/do not match/)).toBeTruthy();
+  expect(fields()[2]!.getAttribute('aria-invalid')).toBe('true');
+  expect(posts(change)).toHaveLength(0);
+});
+
+it('uses the owner’s password wording in French for login, change and validation', async () => {
+  setLang('fr');
+  await start();
+  expect(screen.getByLabelText('Mot de passe installateur').tagName).toBe('INPUT');
+  await unlock('Verrouiller');
+  expect(screen.getByLabelText('Mot de passe actuel').tagName).toBe('INPUT');
+  expect(button('Modifier le mot de passe')).toBeTruthy();
+  submit(current, 'abcdefé', 'abcdefé');
+  await tick();
+  expect(screen.getByRole('status').textContent).toContain('6 à 32 caractères ASCII imprimables');
+  expect(document.body.textContent).not.toMatch(/\bPIN\b/i);
 });

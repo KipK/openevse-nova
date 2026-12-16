@@ -219,6 +219,7 @@ Derived in this order. The first match wins for the banner. Values follow the co
   - Developer: the console view from `m1-debug-console` 6.1, which this change hosts but does not build, fed by the stream's console subscription (D16), plus `info.flash_erases` and the build from the `info` message. Reading is open; the installer controls are locked (owner Q6);
   - placeholders MQTT, Home Assistant, Load shedding, Solar: a title, one "Planned for a later version" line, no controls and no fake data.
 - Installer session:
+  - Owner decision (2026-12-16). The user-facing term is “installer password” (“mot de passe installateur” in French). The contract term remains “PIN”.
   - PIN form with the host shown when it is an extra name (F22);
   - 429 shows a lockout countdown;
   - `recovery_required` explains the USB erase;

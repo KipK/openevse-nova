@@ -3,6 +3,9 @@ import { ApiError, type ApiClient } from './api';
 export type PinStatus = 'claimed' | 'unclaimed' | 'recovery_required';
 type Action = 'login' | 'change' | 'lock';
 
+// The contract includes ASCII space at either end. Reject excess input without truncation.
+const pinFormat = /^[ -~]{6,32}$/;
+
 /** Page-wide access survives navigation and stream reconnects. Only ApiClient holds the token. */
 export function createInstaller(api: ApiClient) {
   let status = $state<PinStatus>();
@@ -10,6 +13,7 @@ export function createInstaller(api: ApiClient) {
   let busy = $state<Action | null>(null);
   let blockedUntil = $state(0);
   let notice = $state('');
+  let invalidField = $state('');
   let generation = 0;
 
   function reset() {
@@ -17,6 +21,7 @@ export function createInstaller(api: ApiClient) {
     api.forgetSession();
     unlocked = false;
     notice = '';
+    invalidField = '';
     blockedUntil = 0;
   }
 
@@ -29,6 +34,7 @@ export function createInstaller(api: ApiClient) {
   function expired() {
     unlocked = false;
     notice = 'ended';
+    invalidField = '';
   }
 
   function failed(action: Action, error: unknown) {
@@ -48,8 +54,11 @@ export function createInstaller(api: ApiClient) {
       api.forgetSession();
       unlocked = false;
       notice = 'unknown';
+    } else if (e.status === 422) {
+      invalidField = 'new';
+      notice = 'invalid';
     } else {
-      notice = e.status === 422 ? 'invalid' : e.code === 'storage_error' ? 'storage' : 'failed';
+      notice = e.code === 'storage_error' ? 'storage' : 'failed';
     }
   }
 
@@ -58,6 +67,7 @@ export function createInstaller(api: ApiClient) {
     const started = generation;
     busy = action;
     notice = '';
+    invalidField = '';
     try {
       await request;
       if (started !== generation) {
@@ -81,17 +91,24 @@ export function createInstaller(api: ApiClient) {
     get status() { return status; },
     get unlocked() { return unlocked; },
     get busy() { return busy; },
+    get invalidField() { return invalidField; },
     get notice() { return notice; },
     remaining(now: number) {
       return Math.max(0, Math.ceil((blockedUntil - Math.max(now, Date.now())) / 1000));
     },
     submit(pin: string, next?: string, repeat?: string) {
       if (busy || status !== 'claimed' || Date.now() < blockedUntil) return;
-      if (!unlocked) return run('login', api.login(pin));
-      if (!next || !/^[ -~]{6,32}$/.test(next)) {
+      if (!pinFormat.test(pin)) {
+        invalidField = unlocked ? 'current' : 'pin';
+        notice = 'invalid';
+      } else if (!unlocked) {
+        return run('login', api.login(pin));
+      } else if (!next || !pinFormat.test(next)) {
+        invalidField = 'new';
         notice = 'invalid';
       } else if (next !== repeat) {
-        notice = 'mismatch';
+        invalidField = 'repeat';
+        notice = repeat && pinFormat.test(repeat) ? 'mismatch' : 'invalid';
       } else {
         return run('change', api.installer('POST', '/api/v1/auth/pin', { current_pin: pin, new_pin: next }));
       }

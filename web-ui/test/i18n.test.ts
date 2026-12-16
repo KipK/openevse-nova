@@ -11,6 +11,14 @@ afterEach(() => {
 });
 
 describe('locale files', () => {
+  it('uses password terminology in the UI while retaining the auth.pin key', () => {
+    expect(en['auth.pin']).toBe('Installer password');
+    expect(fr['auth.pin']).toBe('Mot de passe installateur');
+    for (const messages of [en, fr]) {
+      for (const text of Object.values(messages)) expect(text).not.toMatch(/\bPINs?\b/i);
+    }
+  });
+
   it('hold the same key set', () => {
     expect(Object.keys(fr).sort()).toEqual(Object.keys(en).sort());
   });
