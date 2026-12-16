@@ -332,7 +332,7 @@ fn console_request_past_its_deadline_is_expired() {
 // user pause woke the controller straight into A: `Enable()` leaves 0x00 after 25 ms in A
 // (`DELAY_STATE_TRANSITION_A`), so `$AT 01` came before the read-back `$GS`. The charger
 // took that wake for a local resume (sleeping → active after Nova's accepted `$FS`, button
-// not owned: `8.2.3.EU` is an untested variant, so its `$GE` flags are not read) and
+// not owned: `8.2.3.EU` was then read as untested, so its `$GE` flags were not read) and
 // dropped the user pause: no `$FS`, the target turned to run.
 
 /// How the console `$FE` exchange goes.
@@ -353,9 +353,10 @@ enum Exchange {
 /// The controller and line of one run of the scenario.
 #[derive(Clone, Copy, Debug)]
 struct Bench {
-    /// `$GV 8.2.3.EU` as on the test charger: an untested variant, so Nova reads no `$GE`
-    /// flag and does not own the button. Otherwise a v9 whose button Nova owns.
-    untested: bool,
+    /// The front button stays live (Nova does not own it), as on the test charger when the
+    /// defect was found (`8.2.3.EU` was then read as untested). Otherwise a v9 whose button
+    /// Nova owns.
+    button_live: bool,
     /// Asleep when Nova starts: an external stop is latched (owner decision Q1).
     asleep_at_start: bool,
     /// The pilot state the controller wakes into: A (no vehicle), B or C.
@@ -373,10 +374,10 @@ struct Bench {
 }
 
 impl Bench {
-    /// The L3 bench run: untested v8.2.3, no vehicle, `$FE` answered.
+    /// The L3 bench run: v8.2.3 with a live button, no vehicle, `$FE` answered.
     fn l3() -> Bench {
         Bench {
-            untested: true,
+            button_live: true,
             asleep_at_start: true,
             awake_state: 0x01,
             exchange: Exchange::Answered,
@@ -402,14 +403,17 @@ fn console_fe_against_a_user_pause(b: Bench) -> (ChargerHarness, usize, u32, Opt
     } else {
         b.awake_state
     };
-    if b.untested {
+    if b.button_live {
+        // As on the test charger before Nova owned its button: `$GE` shows the button
+        // enabled and the takeover does not follow (`$FF B 0` answered, bit unchanged).
         ctl.version = "8.2.3.EU";
-        ctl.ge_flags = 0x8021;
+        ctl.ge_flags = 0x0021;
+        ctl.ff_b_ignored = true;
     }
     let mut h = ChargerHarness::started(ctl, 12_000);
     h.gs_latency_ms = b.gs_latency_ms;
     h.advance(30_000);
-    assert_eq!(h.ch.state(h.now).button_owned, !b.untested, "{b:?}");
+    assert_eq!(h.ch.state(h.now).button_owned, !b.button_live, "{b:?}");
     if b.asleep_at_start {
         assert_eq!(h.status(), EXTERNAL, "{b:?}");
     }
@@ -542,10 +546,10 @@ fn assert_pause_restored(h: &ChargerHarness, b: Bench, from: usize, id: u32, wok
 /// button owned by Nova or not.
 #[test]
 fn scenario_resume_against_a_pause_without_a_vehicle() {
-    for untested in [true, false] {
+    for button_live in [true, false] {
         for asleep_at_start in [true, false] {
             let b = Bench {
-                untested,
+                button_live,
                 asleep_at_start,
                 ..Bench::l3()
             };
@@ -560,10 +564,10 @@ fn scenario_resume_against_a_pause_without_a_vehicle() {
 /// wake's `$AT 02`, straight from sleeping, as without a vehicle.
 #[test]
 fn scenario_resume_against_a_pause_with_a_vehicle() {
-    for untested in [true, false] {
+    for button_live in [true, false] {
         for readback_lost in [false, true] {
             let b = Bench {
-                untested,
+                button_live,
                 awake_state: 0x02,
                 readback_lost,
                 ..Bench::l3()
@@ -703,10 +707,10 @@ fn bench() -> impl Strategy<Value = Bench> {
     )
         .prop_map(
             |(
-                (untested, asleep_at_start, awake_state, exchange),
+                (button_live, asleep_at_start, awake_state, exchange),
                 (readback_lost, extra_wait_ms, immediate_wake, gs_latency_ms),
             )| Bench {
-                untested,
+                button_live,
                 asleep_at_start,
                 awake_state,
                 exchange,
