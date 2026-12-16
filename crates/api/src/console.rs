@@ -596,7 +596,8 @@ fn escape_reply(text: &str) -> heapless::String<{ REPLY_MAX * 4 }> {
     out
 }
 
-const fn outcome_name(r: &ConsoleResult) -> &'static str {
+/// `outcome` of the answer, also the firmware's `console: #<id> <outcome>` line.
+pub const fn outcome_name(r: &ConsoleResult) -> &'static str {
     match r {
         ConsoleResult::Ok(_) => "ok",
         ConsoleResult::Nk(_) => "nk",
@@ -607,7 +608,8 @@ const fn outcome_name(r: &ConsoleResult) -> &'static str {
     }
 }
 
-const fn effect_name(e: ConsoleEffect) -> &'static str {
+/// `effect` of the answer, also the firmware's `console: #<id> note: <effect>` line.
+pub const fn effect_name(e: ConsoleEffect) -> &'static str {
     match e {
         ConsoleEffect::None => "none",
         ConsoleEffect::Restored => "restored",

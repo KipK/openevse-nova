@@ -233,6 +233,15 @@ impl Phase {
     }
 }
 
+/// A console command refused before the firmware sees it ([`InstallerAuth::begin_console_command_shown`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct ConsoleBeginRefused {
+    pub error: ApiError,
+    /// What the open log may show of the typed text (design D7); `None`: not logged (access or
+    /// body refusals, as on every installer route).
+    pub shown: Option<heapless::String<65>>,
+}
+
 struct PinWrite {
     ticket: PinTicket,
     /// A change revokes every session when stored; a first claim has none to revoke.
@@ -395,14 +404,36 @@ impl InstallerAuth {
         authorization: Option<&[u8]>,
         now_ms: u64,
     ) -> Result<ConsoleCommand, ApiError> {
+        self.begin_console_command_shown(call, authorization, now_ms)
+            .map_err(|refused| refused.error)
+    }
+
+    /// [`Self::begin_console_command`], with what the open log may show of a refused command
+    /// (design D7): `shown` is `Some` once the session is checked (the firmware logs those
+    /// refusals as `console: #<id> installer refused <reason> <shown>`), holding
+    /// [`crate::console::shown`] of the typed text for a parse refusal and nothing before it.
+    pub fn begin_console_command_shown(
+        &mut self,
+        call: Gated<'_, ConsoleRapiRequest, Authorized>,
+        authorization: Option<&[u8]>,
+        now_ms: u64,
+    ) -> Result<ConsoleCommand, ConsoleBeginRefused> {
+        let unlogged = |error| ConsoleBeginRefused { error, shown: None };
         // First: an option left on by a session that has just ended is off before it is read.
         self.console_supervise(now_ms);
-        let authorized = self.authorize(authorization, now_ms)?;
-        let request = call.open(&authorized)?;
+        let authorized = self.authorize(authorization, now_ms).map_err(unlogged)?;
+        let request = call.open(&authorized).map_err(unlogged)?;
         if !self.console.is_on() {
-            return Err(ApiError::ConsoleDisabled);
+            return Err(ConsoleBeginRefused {
+                error: ApiError::ConsoleDisabled,
+                shown: Some(heapless::String::new()),
+            });
         }
-        ConsoleCommand::parse(request.command.as_bytes()).map_err(ApiError::from)
+        let input = request.command.as_bytes();
+        ConsoleCommand::parse(input).map_err(|r| ConsoleBeginRefused {
+            error: r.into(),
+            shown: Some(crate::console::shown(input)),
+        })
     }
 
     /// The PIN-state and lockout checks shared by every PIN check (design D4 order):

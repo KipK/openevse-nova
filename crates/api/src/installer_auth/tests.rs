@@ -1661,6 +1661,43 @@ fn scenario_forbidden_command_refused_even_when_enabled() {
 }
 
 #[test]
+fn refused_console_command_shows_only_a_command_code() {
+    let mut rig = Rig::claimed("482916");
+    let h = rig.login("482916").unwrap();
+    let begin = |rig: &mut Rig, text: &str, authorization: Option<&[u8]>| {
+        let body = format!(r#"{{"command":"{text}"}}"#);
+        let req = put_request(
+            "POST",
+            "/api/v1/installer/console/rapi",
+            &body,
+            authorization,
+        );
+        let Call::ConsoleRapi(gated) = dispatch(&POLICY, &req).unwrap() else {
+            panic!("not the console command route");
+        };
+        rig.auth
+            .begin_console_command_shown(gated, authorization, rig.now_ms)
+    };
+    // No session: refused like any installer route, nothing for the log.
+    let r = begin(&mut rig, "$GE", None).unwrap_err();
+    assert_eq!((r.error.status(), r.shown), (401, None));
+    // Option off: logged without any of the typed text.
+    let r = begin(&mut rig, "123456 hello", Some(&h)).unwrap_err();
+    assert_eq!(r.error, ApiError::ConsoleDisabled);
+    assert_eq!(r.shown.as_deref(), Some(""));
+    rig.put_console(true, Some(&h)).unwrap();
+    // Parse refusals: the command code at most, never the rest.
+    let r = begin(&mut rig, "123456 hello", Some(&h)).unwrap_err();
+    assert_eq!(r.shown.as_deref(), Some(""));
+    let r = begin(&mut rig, "$FF G 0", Some(&h)).unwrap_err();
+    assert_eq!(r.shown.as_deref(), Some("$FF"));
+    assert_eq!(
+        begin(&mut rig, "$ge", Some(&h)),
+        Ok(ConsoleCommand::parse(b"$GE").unwrap())
+    );
+}
+
+#[test]
 fn scenario_option_cleared_with_the_last_session() {
     // Logout.
     let mut rig = Rig::claimed("482916");
