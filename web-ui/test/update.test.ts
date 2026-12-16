@@ -1,0 +1,308 @@
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import App from '../src/App.svelte';
+import { setLang } from '../src/lib/i18n.svelte';
+import { infoFixture, installFakeApi, json, stateFixture, type FakeApi } from './fake';
+import { FakeUpload } from './fake/xhr';
+
+const advance = vi.advanceTimersByTimeAsync;
+const pin = ' installer42 ';
+const oldInfo = () => ({ ...infoFixture(), firmware_version: '1.0', build: 'old' });
+const accepted = { project: 'nova-esp32', version: '2.0+new', foreign: false };
+let fake: FakeApi;
+let uploads: FakeUpload[];
+let visibility: DocumentVisibilityState;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  setLang('en');
+  history.replaceState(null, '', '#update');
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  visibility = 'visible';
+  vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
+  fake = installFakeApi();
+  uploads = [];
+  vi.stubGlobal('XMLHttpRequest', class extends FakeUpload {
+    constructor() {
+      super(request => {
+        expect(fake.ws.last.readyState).toBe(WebSocket.CLOSED);
+        expect(fake.ws.last.closedByClient).not.toBeNull();
+        uploads.push(request);
+      });
+    }
+  });
+  // jsdom does not implement modal dialogs. Expose open and close, leaving the actual
+  // component to choose showModal rather than setting the open attribute itself.
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+    close: { configurable: true, value(this: HTMLDialogElement) {
+      this.open = false;
+      this.dispatchEvent(new Event('close'));
+    } },
+  });
+});
+
+afterEach(async () => {
+  cleanup();
+  await advance(0);
+  fake.uninstall();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
+  Reflect.deleteProperty(HTMLDialogElement.prototype, 'close');
+  vi.useRealTimers();
+  history.replaceState(null, '', '/');
+  localStorage.clear();
+  sessionStorage.clear();
+});
+
+function button(name: string | RegExp) { return screen.getByRole<HTMLButtonElement>('button', { name }); }
+function password() { return screen.getByLabelText<HTMLInputElement>('Installer password', { exact: true }); }
+
+function image(project = 'nova-esp32', version = '2.0+new') {
+  const bytes = new Uint8Array(300);
+  new DataView(bytes.buffer).setUint32(32, 0xabcd5432, true);
+  bytes.set(new TextEncoder().encode(version), 48);
+  bytes.set(new TextEncoder().encode(project), 80);
+  return new File([bytes], 'image.bin');
+}
+
+function state(name = 'charging') {
+  const snapshot = stateFixture(name);
+  return { ...snapshot, limits: { ...snapshot.limits, controller_max_ma: 40000, installer_max_ma: 24000 } };
+}
+
+async function start(name = 'charging', login = true, info = oldInfo()) {
+  const snapshot = state(name);
+  fake.http.on('GET', '/api/v1/state', json(200, snapshot))
+    .on('POST', '/api/v1/auth/login', json(200, { token: '0123456789abcdef0123456789abcdef' }));
+  render(App);
+  await advance(0);
+  fake.ws.last.accept();
+  fake.ws.last.sendState(snapshot);
+  fake.ws.last.sendInfo(info);
+  await advance(0);
+  if (!login) return;
+  password().value = 'login42';
+  await fireEvent.submit(password().form!);
+  await advance(0);
+}
+
+async function select(file: File) {
+  await fireEvent.change(screen.getByLabelText('Firmware image'), { target: { files: [file] } });
+  await vi.waitFor(() => expect(button('Review installation').disabled).toBe(false));
+}
+
+async function review() {
+  password().value = pin;
+  await fireEvent.click(button('Review installation'));
+  return screen.getByRole('dialog');
+}
+
+async function install() {
+  await fireEvent.click(button('Install firmware'));
+  await advance(0);
+}
+
+it('scenario_update_through_the_access_point', async () => {
+  await start();
+  const file = image();
+  await select(file);
+  expect(screen.getByText('Image: nova-esp32 · 2.0+new')).toBeTruthy();
+  const old = fake.ws.last;
+  const close = old.close.bind(old);
+  vi.spyOn(old, 'close').mockImplementation(() => { old.readyState = WebSocket.CLOSING; });
+  await review();
+  expect(uploads).toHaveLength(0);
+  await install();
+  expect(uploads).toHaveLength(0);
+  old.readyState = WebSocket.OPEN;
+  close();
+  await advance(0);
+  expect(uploads).toHaveLength(1);
+  expect(uploads[0]!.body).toBe(file);
+  expect(uploads[0]!.method).toBe('POST');
+  expect(uploads[0]!.headers.get('Content-Type')).toBe('application/octet-stream');
+  expect(uploads[0]!.path).toBe('/api/v1/installer/firmware');
+  uploads[0]!.progress(1, 4);
+  await advance(0);
+  expect(screen.getByRole('progressbar').getAttribute('value')).toBe('0.25');
+  expect(screen.getByText('25%')).toBeTruthy();
+});
+
+it('scenario_phone_back_online_during_an_upload', async () => {
+  await start();
+  await select(image());
+  await review();
+  await install();
+  visibility = 'hidden';
+  await fireEvent(document, new Event('visibilitychange'));
+  visibility = 'visible';
+  await fireEvent(document, new Event('visibilitychange'));
+  await fireEvent(window, new Event('online'));
+  await fireEvent(window, new Event('pageshow'));
+  await advance(12000);
+  expect(fake.ws.sockets).toHaveLength(1);
+  uploads[0]!.resetConnection();
+  await advance(0);
+  expect(fake.ws.sockets).toHaveLength(2);
+  expect(screen.getByText(/Connection reset or unexpected reply/)).toBeTruthy();
+});
+
+it('scenario_rolled_back', async () => {
+  await start();
+  await select(image());
+  await review();
+  await install();
+  uploads[0]!.respond(202, accepted);
+  await advance(2999);
+  expect(screen.getByText('Restarting…')).toBeTruthy();
+  expect(fake.ws.sockets).toHaveLength(1);
+  expect(screen.queryByText(/Running version/)).toBeNull();
+  await advance(1);
+  fake.ws.last.accept();
+  fake.ws.last.sendState(state('warning_last_update_failed'));
+  fake.ws.last.sendInfo(oldInfo());
+  await advance(0);
+  expect(screen.getByText('Running version: 1.0 · old')).toBeTruthy();
+  expect(screen.getByText('Update failed. Previous version running.')).toBeTruthy();
+  expect(screen.queryByText('Restarting…')).toBeNull();
+  expect(fake.http.requests.some(request => request.path === '/api/v1/info')).toBe(false);
+});
+
+it('shows the running version after a reload and session loss', async () => {
+  await start('charging', false, { ...oldInfo(), firmware_version: '2.0', build: 'new' });
+  expect(screen.getByText('Running version: 2.0 · new')).toBeTruthy();
+  expect(button('Unlock').disabled).toBe(false);
+});
+
+it('keeps waiting on an old build that reconnects without a rollback warning', async () => {
+  await start();
+  await select(image());
+  await review();
+  await install();
+  uploads[0]!.respond(202, accepted);
+  await advance(3000);
+  fake.ws.last.accept();
+  fake.ws.last.sendState(state());
+  fake.ws.last.sendInfo(oldInfo());
+  await advance(0);
+  expect(screen.getByText('Restarting…')).toBeTruthy();
+  expect(screen.queryByText(/Running version/)).toBeNull();
+});
+
+it('recognizes a rollback warning arriving after the reconnect info', async () => {
+  await start();
+  await select(image());
+  await review();
+  await install();
+  uploads[0]!.respond(202, accepted);
+  await advance(3000);
+  fake.ws.last.accept();
+  fake.ws.last.sendState(state());
+  fake.ws.last.sendInfo(oldInfo());
+  await advance(0);
+  expect(screen.getByText('Restarting…')).toBeTruthy();
+  fake.ws.last.sendState(state('warning_last_update_failed'));
+  await advance(0);
+  expect(screen.getByText('Update failed. Previous version running.')).toBeTruthy();
+});
+
+it('shows both maximums and sends the foreign query only after explicit dialog confirmation', async () => {
+  await start();
+  await select(image('openevse-nova'));
+  const dialog = within(await review());
+  expect(dialog.getByText('Confirm firmware from another project')).toBeTruthy();
+  expect(dialog.getByText('Controller maximum')).toBeTruthy();
+  expect(dialog.getByText('Installer maximum')).toBeTruthy();
+  expect(dialog.getByText('40 A')).toBeTruthy();
+  expect(dialog.getByText('24 A')).toBeTruthy();
+  expect(dialog.getByText(/take over.*settings will not be kept.*Disconnect the vehicle/)).toBeTruthy();
+  await fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+  expect(uploads).toHaveLength(0);
+  expect(password().value).toBe('');
+  await review();
+  await install();
+  expect(uploads[0]!.path).toBe('/api/v1/installer/firmware?confirm=foreign-image');
+});
+
+it.each(['link_down', 'stalled'])('keeps upload available with %s and shows a server vehicle refusal', async name => {
+  await start(name);
+  await select(image('upstream'));
+  await review();
+  await install();
+  uploads[0]!.respond(409, { error: { code: 'vehicle_connected' } });
+  await advance(0);
+  expect(screen.getByText('Disconnect the vehicle before installing this image.')).toBeTruthy();
+  expect(fake.ws.sockets).toHaveLength(2);
+  expect(uploads).toHaveLength(1);
+});
+
+it('retries 503 too_many_clients only once after one second and never reconnects between attempts', async () => {
+  await start();
+  await select(image());
+  await review();
+  await install();
+  uploads[0]!.respond(503, { error: { code: 'too_many_clients' } });
+  await advance(999);
+  expect(uploads).toHaveLength(1);
+  expect(fake.ws.sockets).toHaveLength(1);
+  await advance(1);
+  expect(uploads).toHaveLength(2);
+  expect(uploads[1]!.body).toBe(uploads[0]!.body);
+  expect(uploads[1]!.headers.get('Nova-Installer-Pin')).toBe(btoa(pin));
+  uploads[1]!.respond(503, { error: { code: 'too_many_clients' } });
+  await advance(2000);
+  expect(uploads).toHaveLength(2);
+  expect(fake.ws.sockets).toHaveLength(2);
+  expect(screen.getByText(/No upload slot is available/)).toBeTruthy();
+});
+
+it('requires a valid descriptor and a newly typed password, and keeps the password only in the step-up header', async () => {
+  const logs = (['log', 'info', 'warn', 'error', 'debug'] as const).map(method => vi.spyOn(console, method));
+  await start();
+  const input = screen.getByLabelText('Firmware image');
+  await fireEvent.change(input, { target: { files: [new File(['junk'], 'broken.bin')] } });
+  await vi.waitFor(() => expect(screen.getByText(/does not contain a valid ESP32 app descriptor/)).toBeTruthy());
+  expect(button('Review installation').disabled).toBe(true);
+  await select(image());
+  await fireEvent.click(button('Review installation'));
+  expect(uploads).toHaveLength(0);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  const previous = password();
+  await review();
+  await install();
+  expect(previous.value).toBe('');
+  const request = uploads[0]!;
+  expect(request.headers.get('Nova-Installer-Pin')).toBe(btoa(pin));
+  expect(request.headers.get('Authorization')).toBe('Bearer 0123456789abcdef0123456789abcdef');
+  for (const secret of [pin, btoa(pin)]) {
+    expect(request.path + location.href).not.toContain(secret);
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(secret);
+    expect(JSON.stringify(logs.flatMap(spy => spy.mock.calls))).not.toContain(secret);
+    expect(document.documentElement.outerHTML).not.toContain(secret);
+    expect(Array.from(document.querySelectorAll('input'), field => field.value)).not.toContain(secret);
+  }
+  request.respond(401, { error: { code: 'wrong_pin' } });
+  await advance(0);
+  expect(screen.getByText(/Incorrect installer password.*lockout/)).toBeTruthy();
+  expect(button('Unlock')).toBeTruthy();
+});
+
+it('continues the same upload after leaving and returning to the update page', async () => {
+  await start();
+  await select(image());
+  await review();
+  await install();
+  for (const page of ['#charge', '#update']) {
+    history.replaceState(null, '', page);
+    await fireEvent(window, new HashChangeEvent('hashchange'));
+  }
+  await fireEvent(window, new Event('online'));
+  expect(fake.ws.sockets).toHaveLength(1);
+  expect(screen.getByRole('progressbar')).toBeTruthy();
+  expect(uploads).toHaveLength(1);
+  uploads[0]!.resetConnection();
+  await advance(0);
+  expect(fake.ws.sockets).toHaveLength(2);
+});

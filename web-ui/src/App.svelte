@@ -4,6 +4,7 @@
   import Settings, { planned } from './Settings.svelte';
   import Installer from './Installer.svelte';
   import Status from './Status.svelte';
+  import FirmwareUpdate from './FirmwareUpdate.svelte';
   import Wifi from './Wifi.svelte';
   import Icon from './Icon.svelte';
   import { createConnection } from './lib/connection.svelte';
@@ -12,7 +13,7 @@
   import { formatDuration } from './lib/charge';
 
   const tabs = ['charge', 'history', 'settings'] as const;
-  const sections: readonly string[] = ['status', 'installer', 'wifi', ...planned];
+  const sections: readonly string[] = ['status', 'installer', 'wifi', 'update', ...planned];
   const pages = [...tabs, ...sections];
 
   // Fragments allow Back and Forward without loading an asset or reopening the stream.
@@ -97,6 +98,8 @@
     <Settings />
   {:else if page === 'installer'}
     <Installer {connection} {now} />
+  {:else if page === 'update'}
+    <FirmwareUpdate {connection} {now} />
   {:else if page === 'wifi'}
     <Wifi {connection} {now} />
   {:else if page === 'status'}

@@ -1,3 +1,4 @@
+import { createFirmware } from './firmware.svelte';
 // One boot read and one live stream (D2). Transport callbacks update the shared view and API gate together.
 import { ApiClient } from './api';
 import { createInstaller, type PinStatus } from './installer.svelte';
@@ -33,6 +34,7 @@ export interface State extends HealthState {
     permanent_ma: number;
     user_limit_ma: number;
     installer_max_ma: number;
+    controller_max_ma: number | null;
     binding: CapSource;
     caps: Record<CapSource, number | null>;
     temporary: { limit_ma: number; until_unix_s: number } | null;
@@ -165,6 +167,13 @@ export function createConnection(options: ConnectionOptions = {}) {
     },
   });
   const installer = createInstaller(api);
+  const firmware = createFirmware({
+    api, beginUpload, endUpload,
+    expireSession() {
+      api.forgetSession();
+      installer.expired();
+    },
+  });
   const buildCheck = createBuildCheck(() => {
     reloadPending = true;
     pauseTransport('waiting');
@@ -246,6 +255,7 @@ export function createConnection(options: ConnectionOptions = {}) {
     const recentHttp = lastHttpAt !== null && attemptAt - lastHttpAt < RECENT_HTTP_MS;
     const failuresAtAttempt = httpFailures;
     let opened = false;
+    let hasInfo = false;
 
     function fail() {
       const now = Date.now();
@@ -317,9 +327,12 @@ export function createConnection(options: ConnectionOptions = {}) {
       setConnection(true, hasState ? now : null);
       if (state) {
         for (const listener of stateListeners) listener(state);
+        if (hasInfo && info) firmware.observe(info, state.warnings.includes('last_update_failed'));
       }
       if (message?.type === 'info' && typeof message.info?.build === 'string') {
         info = message.info;
+        hasInfo = true;
+        if (hasState) firmware.observe(message.info, latest?.warnings.includes('last_update_failed') ?? false);
         buildCheck.onInfo(message.info);
       } else if (message?.type === 'console' && cursor !== undefined) {
         cursor = { after: message.next, boot: message.boot };
@@ -452,6 +465,7 @@ export function createConnection(options: ConnectionOptions = {}) {
     running = false;
     disposed = true;
     installer.reset();
+    firmware.teardown();
     for (const [target, event, listener] of pageListeners()) target.removeEventListener(event, listener);
     clearTimeout(hiddenTimer);
     upload?.reject(new DOMException('Connection stopped', 'AbortError'));
@@ -462,7 +476,7 @@ export function createConnection(options: ConnectionOptions = {}) {
   }
 
   return {
-    api, installer, start, teardown, beginUpload, endUpload,
+    api, installer, firmware, start, teardown, beginUpload, endUpload,
     get latest() { return latest; },
     get latestAtMs() { return latestAtMs; },
     get info() { return info; },

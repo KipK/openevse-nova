@@ -55,7 +55,10 @@
 {#if access.status !== 'claimed'}
   <p role="status">{t(access.status ? 'auth.' + access.status : 'app.loading')}</p>
 {:else}
-  {#if access.unlocked}<InstallerResources {connection} {now} />{/if}
+  {#if access.unlocked}
+    <InstallerResources {connection} {now} />
+    <a class="update" href="#update">{t('nav.update')} <Icon name="next" /></a>
+  {/if}
   <section>
     <div class="intro">
       <h2><span><Icon name={access.unlocked ? 'unlocked' : 'lock'} /></span>{t(access.unlocked ? 'auth.open' : 'auth.locked')}</h2>
@@ -91,6 +94,7 @@
 {/if}
 
 <style>
+  .update { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: var(--target); margin-block: 14px; padding-inline: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); color: var(--ink); font-weight: 700; }
   section { display: grid; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
   .intro, form { min-width: 0; padding: clamp(16px, 3vw, 32px); background: var(--paper); }
   h2 { display: flex; align-items: center; gap: 12px; font-size: 1.28rem; letter-spacing: -.04em; margin: 0; }

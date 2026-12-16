@@ -223,6 +223,56 @@ export class ApiClient {
     }
   }
 
+  /** Exclusive transport: call only after beginUpload() closes the stream and drains the HTTP queue. */
+  async uploadFirmware(file: File, pin: string, foreign: boolean, signal: AbortSignal, progress: (fraction: number) => void) {
+    if (!this.token) throw new ApiError('unauthorized', 401);
+    const response = await new Promise<Response>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const networkError = () => reject(new ApiError('network_error', 0));
+      const abort = () => xhr.abort();
+      if (signal.aborted) return networkError();
+      xhr.upload.onprogress = event => {
+        if (event.lengthComputable && event.total > 0) progress(Math.min(1, event.loaded / event.total));
+      };
+      xhr.onload = () => {
+        try {
+          resolve(new Response(xhr.status === 204 || xhr.status === 205 || xhr.status === 304 ? null : xhr.responseText,
+            { status: xhr.status }));
+        } catch {
+          networkError();
+        }
+      };
+      xhr.onerror = xhr.onabort = xhr.ontimeout = networkError;
+      xhr.onloadend = () => signal.removeEventListener('abort', abort);
+      xhr.open('POST', '/api/v1/installer/firmware' + (foreign ? '?confirm=foreign-image' : ''));
+      xhr.timeout = 305_000;
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.setRequestHeader('Authorization', 'Bearer ' + this.token);
+      xhr.setRequestHeader('Nova-Installer-Pin', base64(pin));
+      signal.addEventListener('abort', abort, { once: true });
+      try {
+        xhr.send(file);
+      } catch {
+        signal.removeEventListener('abort', abort);
+        networkError();
+      }
+    });
+    const body = await this.decodeResponse(response, true) as { version?: unknown } | null;
+    if (response.status !== 202 || typeof body?.version !== 'string') throw new ApiError('bad_response', response.status);
+    return body.version;
+  }
+
+  private async decodeResponse(response: Response, bearer: boolean) {
+    const unauthorized = bearer && response.status === 401;
+    if (unauthorized) this.forgetSession();
+    try {
+      return await decode(response);
+    } catch (error) {
+      if (unauthorized) this.onUnauthorized?.(error instanceof ApiError ? error.code : undefined);
+      throw error;
+    }
+  }
+
   private async send(req: Req): Promise<unknown> {
     const headers: Record<string, string> = {};
     if (req.body !== undefined) headers['Content-Type'] = JSON_TYPE;
@@ -243,14 +293,7 @@ export class ApiClient {
         cache: 'no-store',
         credentials: 'omit',
       });
-      const unauthorized = req.bearer && res.status === 401;
-      if (unauthorized) this.forgetSession();
-      try {
-        return await decode(res);
-      } catch (error) {
-        if (unauthorized) this.onUnauthorized?.(error instanceof ApiError ? error.code : undefined);
-        throw error;
-      }
+      return await this.decodeResponse(res, !!req.bearer);
     } catch (e) {
       throw e instanceof ApiError ? e : new ApiError('network_error', 0);
     } finally {

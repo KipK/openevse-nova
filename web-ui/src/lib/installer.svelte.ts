@@ -4,7 +4,7 @@ export type PinStatus = 'claimed' | 'unclaimed' | 'recovery_required';
 type Action = 'login' | 'change' | 'lock';
 
 // The contract includes ASCII space at either end. Reject excess input without truncation.
-const pinFormat = /^[ -~]{6,32}$/;
+export const pinFormat = /^[ -~]{6,32}$/;
 
 /** Page-wide access survives navigation and stream reconnects. Only ApiClient holds the token. */
 export function createInstaller(api: ApiClient) {
