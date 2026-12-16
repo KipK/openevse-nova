@@ -334,6 +334,24 @@ it('requires a successful queued state read after a 504 before a factory reset c
   expect(read()).toBe(3);
 });
 
+it('scenario_factory_reset_answered_after_20_s_is_accepted', async () => {
+  fake.http.on('POST', reset, json(202, {}, 20_000));
+  await start();
+  await open('Access point and restart');
+  await open('Factory reset');
+  await set(screen.getByLabelText<HTMLInputElement>(/Type factory-reset/), 'factory-reset');
+  await set(section('actions').getByLabelText<HTMLInputElement>('Installer password', { exact: true }), 'ResetPass42');
+  await open('Erase settings and restart');
+  for (let i = 0; i < 2; i++) {
+    await advance(10_000);
+    fake.ws.last.sendState(snapshot());
+  }
+  await advance(0);
+  expect(writes('POST', reset)).toHaveLength(1);
+  expect(writes('GET', '/api/v1/state')).toHaveLength(1);
+  expect(screen.getByText('Restarting…')).toBeTruthy();
+});
+
 it('scenario_factory_reset_without_an_answer_requires_a_state_read', async () => {
   fake.http.on('POST', reset, { kind: 'silence' });
   await start({ stateReads: [apiError(503, 'busy')] });
@@ -343,9 +361,13 @@ it('scenario_factory_reset_without_an_answer_requires_a_state_read', async () =>
   await set(phrase, 'factory-reset');
   await set(section('actions').getByLabelText<HTMLInputElement>('Installer password', { exact: true }), 'ResetPass42');
   await open('Erase settings and restart');
-  await advance(10_000);
-  fake.ws.last.sendState(snapshot());
-  await advance(5_000);
+  for (let i = 0; i < 2; i++) {
+    await advance(10_000);
+    fake.ws.last.sendState(snapshot());
+  }
+  await advance(4_999);
+  expect(writes('GET', '/api/v1/state')).toHaveLength(1);
+  await advance(1);
   expect(writes('POST', reset)).toHaveLength(1);
   expect(writes('GET', '/api/v1/state')).toHaveLength(2);
   expect(screen.getByText(/Could not check charger state/)).toBeTruthy();

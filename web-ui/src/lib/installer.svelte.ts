@@ -8,6 +8,12 @@ type SetupAccess = 'claim' | 'login';
 export const pinFormat = /^[ -~]{6,32}$/;
 
 /**
+ * Nova answers a factory reset after the PIN check (about 0.34 s), the Off and up to `PAUSE_WAIT_MS` (10 s) for the
+ * pause to settle: about 11.6 s, too close to the 15 s installer bound on a slow access point.
+ */
+const FACTORY_RESET_TIMEOUT_MS = 25_000;
+
+/**
  * A 504, no answer at all (the client's abort, a dropped connection) or an unreadable success: the reset may be
  * running, so the state is read before another attempt is offered.
  */
@@ -117,9 +123,9 @@ export function createInstaller(api: ApiClient) {
   async function run(action: Action, request: () => Promise<unknown>, setup = false) {
     const started = generation;
     busy = action;
-    // A refused claim (D7) stays a possible takeover through later wrong PINs, lockouts and network errors: only a
-    // login that succeeds clears it (or a real change of `pin_status`, through reset()).
-    if (setup && refused !== 'conflict') refused = undefined;
+    // A refused claim (D7: 409 then a failed login, or 401 with `pin_status` claimed) stays a possible takeover through
+    // later wrong PINs, lockouts and network errors: only a login that succeeds clears it (or a real change of
+    // `pin_status`, through reset()). A plain wrong PIN on "Continue setup" thus keeps the alert: a fail-safe false alarm.
     notice = '';
     invalidField = '';
     try {
@@ -149,7 +155,10 @@ export function createInstaller(api: ApiClient) {
       if (factoryResetBusy || resetReadRequired) throw new ApiError('not_sent', 0);
       factoryResetBusy = true;
       try {
-        await api.installer('POST', '/api/v1/installer/factory-reset', { current_pin, confirm: 'factory-reset' });
+        await api.request({
+          method: 'POST', path: '/api/v1/installer/factory-reset', kind: 'installer', bearer: true,
+          body: { current_pin, confirm: 'factory-reset' }, timeoutMs: FACTORY_RESET_TIMEOUT_MS,
+        });
       } catch (error) {
         if (resetMayBeRunning(error)) resetReadRequired = true;
         throw error;

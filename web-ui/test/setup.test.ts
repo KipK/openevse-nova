@@ -263,6 +263,33 @@ it('scenario_takeover_warning_survives_a_lockout_and_a_network_error', async () 
   expect(screen.queryByText(takeover)).toBeNull();
 });
 
+it.each([
+  ['a_lockout', apiError(429, 'locked_out', { retry_after_s: 25 })],
+  ['a_network_error', networkError()],
+] as const)('scenario_takeover_warning_after_a_claim_401_survives_%s', async (_, refusal) => {
+  fake.http.on('GET', '/api/v1/state', json(200, state('unclaimed')))
+    .on('POST', claim, apiError(401, 'unauthorized'))
+    .on('POST', login, refusal, json(200, { token }))
+    .on('GET', limits, json(200, emptyLimits));
+  await start('unclaimed');
+  await beginClaim();
+  await advance(0);
+  fake.ws.last.sendState(state('claimed_uncommissioned'));
+  await advance(0);
+  expect(screen.getByRole('alert').textContent).toContain(takeover);
+  await logIn();
+  expect(sent('POST', login)).toHaveLength(1);
+  expect(screen.getByRole('alert').textContent).toContain(takeover);
+  for (let i = 0; i < 3; i++) {
+    await advance(10_000);
+    fake.ws.last.sendState(state('claimed_uncommissioned'));
+  }
+  expect(screen.getByRole('alert').textContent).toContain(takeover);
+  await logIn();
+  expect(sent('POST', login)).toHaveLength(2);
+  expect(screen.queryByText(takeover)).toBeNull();
+});
+
 it('shows a lost first-claim outcome without automatically retrying or attempting login', async () => {
   fake.http.on('GET', '/api/v1/state', json(200, state('unclaimed')))
     .on('POST', claim, networkError());

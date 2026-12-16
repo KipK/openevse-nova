@@ -53,6 +53,8 @@ export interface Req {
   bearer?: boolean;
   /** Step-up installer PIN: sent as `Nova-Installer-Pin`, base64 of its bytes (firmware upload). */
   pin?: string;
+  /** Overrides the kind's bound (`TIMEOUT_MS`) for a request that Nova answers late by design. */
+  timeoutMs?: number;
 }
 
 interface Entry {
@@ -290,7 +292,7 @@ export class ApiClient {
     if (req.path === '/api/v1/auth/logout') this.forgetSession();
     // The bound covers the body too: a reply whose body stalls is cut as well.
     const abort = new AbortController();
-    const timeout = setTimeout(() => abort.abort(), TIMEOUT_MS[req.kind]);
+    const timeout = setTimeout(() => abort.abort(), req.timeoutMs ?? TIMEOUT_MS[req.kind]);
     try {
       req.onSend?.();
       const res = await this.doFetch(req.path, {
