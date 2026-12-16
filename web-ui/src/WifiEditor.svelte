@@ -5,8 +5,12 @@
   import type { createConnection } from './lib/connection.svelte';
 
   type Network = { ssid: string; rssi_dbm: number; open: boolean };
-  let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
-  const system = createSystem(untrack(() => connection));
+  let { connection, resource, advance }: {
+    connection: ReturnType<typeof createConnection>;
+    resource?: ReturnType<typeof createSystem>;
+    advance?: (hostname: string) => void;
+  } = $props();
+  const system = untrack(() => resource ?? createSystem(connection));
   const number = $derived(new Intl.NumberFormat(getLang()));
   const disabled = $derived(!connection.health.installerActions || system.saving);
   const invalid = $derived(system.saveError?.details.field);
@@ -31,12 +35,13 @@
     }
   }
 
-  function submit(event: SubmitEvent) {
+  async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (disabled || system.reading || !system.stored) return;
+    if (disabled || system.reading || !system.stored || (advance && !system.value('wifi_ssid'))) return;
     const value = password.value;
     password.value = '';
-    void system.save(value || undefined);
+    await system.save(value || undefined);
+    if (system.saved && system.stored?.wifi_ssid) advance?.(system.stored.hostname);
   }
 
   function takeStored() {
@@ -72,7 +77,7 @@
   <form method="post" onsubmit={submit}>
     <h2>{t('wifi.configuration')}</h2>
     <label for="wifi-ssid">{t('wifi.manual')}</label>
-    <input id="wifi-ssid" value={system.value('wifi_ssid') ?? ''} disabled={disabled || !system.stored}
+    <input required={!!advance} id="wifi-ssid" value={system.value('wifi_ssid') ?? ''} disabled={disabled || !system.stored}
       autocapitalize="none" spellcheck="false" aria-invalid={invalid === 'wifi_ssid'}
       aria-describedby={invalid === 'wifi_ssid' ? 'wifi-save-error' : undefined}
       oninput={event => system.edit('wifi_ssid', event.currentTarget.value)} />
@@ -96,7 +101,7 @@
       )}</p>
     {/if}
     <p role="status">{t(system.saved ? 'system.saved_restart' : 'system.applies_restart')}</p>
-    <button class="primary" type="submit" disabled={disabled || system.reading || !system.stored}>
+    <button class="primary" type="submit" disabled={disabled || system.reading || !system.stored || !!advance && !system.value('wifi_ssid')}>
       {t(system.saving ? 'auth.busy' : 'system.save')}
     </button>
   </form>

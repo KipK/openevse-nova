@@ -3,7 +3,7 @@ import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { formatDuration } from '../src/lib/charge';
-import { setLang } from '../src/lib/i18n.svelte';
+import { setLang, t } from '../src/lib/i18n.svelte';
 import { apiError, fixtures, installFakeApi, json, stateFixture, type FakeApi } from './fake';
 
 const STATE = '/api/v1/state';
@@ -226,7 +226,8 @@ describe('6.2 D5 main action rows', () => {
     await start('charging');
     const actions = ['Normal', 'Off', 'Pause', 'Resume', 'Stay paused', 'Switch back to Normal', 'Details',
       'Permanent', 'Temporary', 'Decrease limit', 'Increase limit', 'Apply limit', 'Clear temporary limit', 'Charging limit'];
-    for (const name of Object.keys(fixtures.states)) {
+    for (const [name, snapshot] of Object.entries(fixtures.states)) {
+      if (snapshot.installer.pin_status === 'unclaimed' || snapshot.installer.commissioned === false) continue;
       await send(name);
       expect(screen.queryByRole('button', { name: /^(—|Stopping…)$/ })).toBeNull();
       expect(within(screen.getByRole('main')).queryByRole('link')).toBeNull();
@@ -448,7 +449,7 @@ describe('6.3 Charge limit editor', () => {
     expect(range().disabled).toBe(true);
     expect(button('Increase limit').disabled).toBe(true);
     expect(button('Decrease limit').disabled).toBe(true);
-    await send('unclaimed');
+    await send('warning_installer_config_unreadable');
     expect(screen.queryByRole('slider')).toBeNull();
     expect(screen.getByText('Set the installation maximum before adjusting the limit.')).toBeTruthy();
   });
@@ -519,5 +520,92 @@ describe('6.4 Charge details', () => {
     expect(row(panel.getByText('Measured current')).textContent).toMatch(/\d\s*A\b/);
     await send('link_down');
     expect(document.body.textContent).not.toMatch(/\d\s*A\b/);
+  });
+});
+
+describe('7.8 Charge warnings', () => {
+  let openedTitles: (string | null | undefined)[];
+
+  beforeEach(() => {
+    openedTitles = [];
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    Object.defineProperties(HTMLDialogElement.prototype, {
+      showModal: { configurable: true, value(this: HTMLDialogElement) {
+        const label = this.getAttribute('aria-labelledby');
+        openedTitles.push(label ? document.getElementById(label)?.textContent : null);
+        this.open = true;
+      } },
+      close: { configurable: true, value(this: HTMLDialogElement) {
+        this.open = false;
+        this.dispatchEvent(new Event('close'));
+      } },
+    });
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'close');
+    history.replaceState(null, '', '/');
+  });
+
+  async function openWarnings(label: string) {
+    const details = screen.getByText(label, { exact: false }).closest('details')!;
+    details.open = true;
+    details.dispatchEvent(new Event('toggle'));
+    await tick();
+    return within(details);
+  }
+
+  it('opens the detail for each active warning', async () => {
+    await start('fault');
+    const warnings = [...new Set(Object.keys(fixtures.states)
+      .filter(name => name.startsWith('warning_')).flatMap(name => stateFixture(name).warnings))];
+    expect(warnings).toHaveLength(11);
+    await send('fault', snapshot => { snapshot.warnings = warnings; });
+    const list = await openWarnings('11 warnings');
+    for (const code of warnings) {
+      const title = t('warning.' + code);
+      const badge = list.getByRole('button', { name: title });
+      expect(badge.textContent).toContain('▲');
+      await fireEvent.click(badge);
+      expect(openedTitles.at(-1)).toBe(title);
+      const detail = within(screen.getByRole('dialog', { name: title }));
+      expect(detail.getByRole('heading', { name: title })).toBeTruthy();
+      await fireEvent.click(detail.getByRole('button', { name: 'Close' }));
+      expect(document.activeElement).toBe(badge);
+    }
+  });
+
+  it('scenario_default_access_point_password', async () => {
+    const action = 'Change access-point password';
+    const title = 'Default access point password';
+    const ap = '/api/v1/installer/ap-password';
+    fake.http.on('POST', '/api/v1/auth/login', json(200, {
+      token: '0123456789abcdef0123456789abcdef', idle_timeout_s: 600, expires_in_s: 3600,
+    })).on('PUT', ap, json(200, {}));
+    await start('warning_ap_password_default');
+    await fireEvent.click((await openWarnings('1 warning')).getByRole('button', { name: title }));
+    let detail = within(screen.getByRole('dialog', { name: title }));
+    const login = detail.getByRole('link', { name: action });
+    expect(login.getAttribute('href')).toBe('#installer');
+    expect(detail.queryByLabelText('New access-point password')).toBeNull();
+
+    history.replaceState(null, '', '#installer');
+    await fireEvent(window, new HashChangeEvent('hashchange'));
+    const pin = screen.getByLabelText<HTMLInputElement>('Installer password', { exact: true });
+    await fireEvent.input(pin, { target: { value: 'testlogin' } });
+    await fireEvent.submit(pin.form!);
+    await advance(0);
+
+    history.replaceState(null, '', '#charge');
+    await fireEvent(window, new HashChangeEvent('hashchange'));
+    await fireEvent.click((await openWarnings('1 warning')).getByRole('button', { name: title }));
+    detail = within(screen.getByRole('dialog', { name: title }));
+    const password = detail.getByLabelText<HTMLInputElement>('New access-point password');
+    await fireEvent.input(password, { target: { value: 'NewWifiPass42' } });
+    await fireEvent.submit(password.form!);
+    expect(password.value).toBe('');
+    await advance(0);
+    expect(fake.http.sent('PUT', ap)).toHaveLength(1);
+    expect(detail.getByText('Saved. Changes apply at the next restart.')).toBeTruthy();
   });
 });

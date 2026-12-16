@@ -1,8 +1,11 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import Charge from './Charge.svelte';
+  import ChargeWarnings from './ChargeWarnings.svelte';
   import Settings, { planned } from './Settings.svelte';
   import Installer from './Installer.svelte';
+  import Setup, { type SetupStep } from './Setup.svelte';
+  import { createSystem } from './lib/system.svelte';
   import Status from './Status.svelte';
   import FirmwareUpdate from './FirmwareUpdate.svelte';
   import Wifi from './Wifi.svelte';
@@ -25,7 +28,7 @@
   let page = $state(route());
   const nested = $derived(sections.includes(page));
   let charge = $state<ReturnType<typeof Charge>>();
-  let heading: HTMLHeadingElement;
+  let heading = $state<HTMLHeadingElement>();
   let now = $state(Date.now());
   const timeOfDay = $derived(new Intl.DateTimeFormat(getLang(), { hour: 'numeric', minute: '2-digit', second: '2-digit' }));
   const browserSymbol = '⊘';
@@ -33,13 +36,50 @@
   async function navigate() {
     page = route();
     await tick();
-    heading.focus({ preventScroll: true });
+    heading?.focus({ preventScroll: true });
     window.scrollTo(0, 0);
   }
 
   const connection = createConnection();
   const runner = createCommandRunner(connection);
   const health = $derived(connection.health);
+  const access = connection.installer;
+  // The stored SSID is private. On the AP, offer login before deciding whether setup is incomplete.
+  const onAccessPoint = $derived(location.hostname === '192.168.4.1' ||
+    !!connection.info?.network?.access_point && !connection.info?.network?.station);
+  const commissioned = $derived(connection.latest?.installer?.commissioned);
+  let started = $state(false);
+  let resume = $state(false);
+  let apDone = $state(false);
+  let limitsOpened = $state(false);
+  let limitsDone = $state(false);
+  let wifiOpened = $state(false);
+  let restartHost = $state('');
+  const system = createSystem(connection, () => !restartHost && (limitsDone || commissioned === true) &&
+    (onAccessPoint || resume || started || limitsOpened || wifiOpened));
+  const setupStep = $derived.by<SetupStep | undefined>(() => {
+    if (access.status === 'unclaimed') return started ? 'claim' : 'welcome';
+    if (access.status === 'claimed' && started && access.busy === 'claim') return 'claim';
+    if (access.status !== 'claimed') return;
+    const needsWifi = wifiOpened || system.stored?.wifi_ssid === '';
+    if (!access.unlocked) {
+      if (commissioned === false || resume || needsWifi || restartHost || access.possibleTakeover) return 'login';
+      return;
+    }
+    if (access.claimedHere && !apDone) return 'ap';
+    if (!limitsDone && (commissioned === false || limitsOpened)) return 'limits';
+    if (restartHost) return 'finish';
+    if (needsWifi) return 'wifi';
+    if ((resume || limitsDone || started) && !system.stored) return 'check';
+  });
+  const offerResume = $derived(!setupStep && onAccessPoint && access.status === 'claimed' && !access.unlocked);
+
+  // Let an open form report the result of a write even if a snapshot or read confirms the new value first.
+  $effect(() => {
+    if (setupStep === 'limits') limitsOpened = true;
+    if (setupStep === 'wifi') wifiOpened = true;
+    if (resume && system.stored?.wifi_ssid && !wifiOpened) resume = false;
+  });
 
   onMount(() => {
     const timer = setInterval(() => { now = Date.now(); }, 1000);
@@ -58,15 +98,17 @@
   <strong class="brand"><span aria-hidden="true">{t('app.mark')}</span>{t('app.name')}</strong>
 {/snippet}
 
-<nav aria-label={t('nav.main')}>
-  {@render brand()}
-  {#each tabs as tab (tab)}
-    <a href={'#' + tab} aria-current={(nested ? 'settings' : page) === tab ? 'page' : undefined}>
-      <span><Icon name={tab} /></span>{t(tab === 'charge' ? 'charge.title' : 'nav.' + tab)}
-    </a>
-  {/each}
-</nav>
-<main>
+{#if !setupStep}
+  <nav aria-label={t('nav.main')}>
+    {@render brand()}
+    {#each tabs as tab (tab)}
+      <a href={'#' + tab} aria-current={(nested ? 'settings' : page) === tab ? 'page' : undefined}>
+        <span><Icon name={tab} /></span>{t(tab === 'charge' ? 'charge.title' : 'nav.' + tab)}
+      </a>
+    {/each}
+  </nav>
+{/if}
+<main class:provisioning={!!setupStep}>
   <header>
     {@render brand()}
     <span class="connection" class:online={health.layer !== 'browser'}>{t(health.layer === 'browser' ? 'charge.local' : 'charge.online')}</span>
@@ -83,29 +125,39 @@
     </div>
   {/if}
 
-  <div class="title">
-    {#if nested}
-      <a href="#settings" aria-label={t('nav.settings')}><Icon name="back" /></a>
-    {/if}
-    <h1 tabindex="-1" bind:this={heading}>{t(page === 'charge' ? 'charge.title' : 'nav.' + page)}</h1>
-    {#if page === 'charge'}
-      <button class="panel-trigger" type="button" aria-haspopup="dialog" onclick={event => charge?.showDetails(event.currentTarget)}>{t('charge.details')}</button>
-    {/if}
-  </div>
-  {#if page === 'charge'}
-    <Charge {connection} {runner} {now} bind:this={charge} />
-  {:else if page === 'settings'}
-    <Settings />
-  {:else if page === 'installer'}
-    <Installer {connection} {now} />
-  {:else if page === 'update'}
-    <FirmwareUpdate {connection} {now} />
-  {:else if page === 'wifi'}
-    <Wifi {connection} {now} />
-  {:else if page === 'status'}
-    <Status {connection} />
+  {#if setupStep}
+    <Setup {connection} {now} step={setupStep} {system} hostname={restartHost}
+      start={() => { started = true; }} apDone={() => { apDone = true; }}
+      limitsDone={() => { limitsDone = true; }} wifiDone={hostname => { restartHost = hostname; }} />
   {:else}
-    <p>{t('nav.planned')}</p>
+    {#if offerResume}
+      <button class="resume" type="button" onclick={() => { resume = true; }}>{t('setup.login')}</button>
+    {/if}
+    <div class="title">
+      {#if nested}
+        <a href="#settings" aria-label={t('nav.settings')}><Icon name="back" /></a>
+      {/if}
+      <h1 tabindex="-1" bind:this={heading}>{t(page === 'charge' ? 'charge.title' : 'nav.' + page)}</h1>
+      {#if page === 'charge'}
+        <button class="panel-trigger" type="button" aria-haspopup="dialog" onclick={event => charge?.showDetails(event.currentTarget)}>{t('charge.details')}</button>
+        <ChargeWarnings {connection} {now} />
+      {/if}
+    </div>
+    {#if page === 'charge'}
+      <Charge {connection} {runner} {now} bind:this={charge} />
+    {:else if page === 'settings'}
+      <Settings {connection} />
+    {:else if page === 'installer'}
+      <Installer {connection} {now} />
+    {:else if page === 'update'}
+      <FirmwareUpdate {connection} {now} />
+    {:else if page === 'wifi'}
+      <Wifi {connection} {now} />
+    {:else if page === 'status'}
+      <Status {connection} />
+    {:else}
+      <p>{t('nav.planned')}</p>
+    {/if}
   {/if}
 </main>
 
@@ -128,6 +180,9 @@
   main {
     box-sizing: border-box; max-width: 1200px; margin-inline: auto; padding: 12px clamp(14px, 3.5vw, 42px) calc(74px + env(safe-area-inset-bottom));
   }
+  .provisioning { padding-bottom: 18px; }
+  .provisioning header { margin-bottom: 18px; }
+  .resume { border: 1px solid var(--linestrong); border-radius: var(--radius); background: var(--lime); color: var(--limeink); min-height: var(--target); padding: 6px 12px; margin: 8px 0; font: inherit; font-weight: 740; cursor: pointer; }
   header { justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
   .connection { font-size: .73rem; font-weight: 750; letter-spacing: .075em; text-transform: uppercase; color: var(--muted); }
   .online { color: var(--greenink); background: var(--green); padding: 3px 8px; border-radius: var(--radius); }
@@ -147,7 +202,10 @@
   }
   @media (min-width: 900px) {
     :global(html) { scroll-padding-bottom: 0; }
-    :global(body) { --sidebar: clamp(184px, 17vw, 212px); padding-left: var(--sidebar); }
+    :global(body) { --sidebar: clamp(184px, 17vw, 212px); }
+    :global(body:has(> #app > nav)) { padding-left: var(--sidebar); }
+    .provisioning header { position: static; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+    .provisioning header .brand { display: flex; }
     nav { inset: 0 auto 0 0; box-sizing: border-box; width: var(--sidebar); flex-direction: column; padding: 34px 15px; border: 0; border-right: 1px solid var(--line); gap: 6px; align-items: stretch; }
     nav .brand { display: flex; margin: 0 6px 30px; font-size: 1.08rem; }
     nav a { flex: none; flex-direction: row; justify-content: flex-start; font-size: .96rem; min-height: 50px; padding-inline: 14px; gap: 12px; border-radius: var(--radius); }

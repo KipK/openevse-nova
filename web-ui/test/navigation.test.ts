@@ -148,3 +148,70 @@ it('renders stale readings separately and reports a late info message without re
   expect(screen.getByText(info.device_id)).toBeTruthy();
   noExtraRequests();
 });
+
+async function openDeveloper() {
+  await navigate('settings');
+  const details = screen.getByText('Developer').closest('details')!;
+  details.open = true;
+  details.dispatchEvent(new Event('toggle'));
+  await tick();
+  return within(details);
+}
+
+async function openConsole(developer: Awaited<ReturnType<typeof openDeveloper>>) {
+  expect(fake.ws.last.sentFrames).toEqual([]);
+  const dialog = document.querySelector<HTMLDialogElement>('dialog')!;
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  developer.getByRole('button', { name: 'Open console' }).click();
+  await tick();
+  return within(screen.getByRole('dialog', { name: 'Console' }));
+}
+
+it('scenario_developer_zone_without_a_session', async () => {
+  const developer = await openDeveloper();
+  const info = { ...infoFixture(), flash_erases: { nvs: 12, otadata: 0, app: 4, other: 2 } };
+  fake.ws.last.sendInfo(info);
+  fake.ws.last.sendState(stateFixture('link_down'));
+  const log = await openConsole(developer);
+  const line = '<img src=x onerror=alert(1)>';
+  fake.ws.last.sendConsole(line);
+  await tick();
+  for (const text of [info.build, 'Settings 12', 'OTA state 0', 'App slots 4', 'Other 2']) {
+    expect(developer.getByText(text)).toBeTruthy();
+  }
+  expect(log.getByText(line)).toBeTruthy();
+  expect(log.getByText('Controller commands are locked without an installer session.')).toBeTruthy();
+  expect(log.queryByRole('img')).toBeNull();
+  fake.ws.last.sendInfo({ ...info, build: 'new-build' });
+  await tick();
+  expect(developer.getByText('new-build')).toBeTruthy();
+  expect(developer.queryByText(info.build)).toBeNull();
+});
+
+it('scenario_console_without_polling', async () => {
+  const developer = await openDeveloper();
+  const log = await openConsole(developer);
+  const boot = 'abba1234';
+  const original = fake.ws.last;
+  expect(original.sentFrames).toEqual([{ console: {} }]);
+  original.sendConsole('First line', { boot, next: 42 });
+  await tick();
+  expect(log.getByText('First line')).toBeTruthy();
+  for (let i = 0; i < 12; i++) {
+    await vi.advanceTimersByTimeAsync(5000);
+    if (i === 6) {
+      original.drop();
+      fake.ws.last.accept();
+      expect(fake.ws.last.sentFrames).toEqual([{ console: { after: 42, boot } }]);
+    }
+    fake.ws.last.sendState(stateFixture('charging'));
+  }
+  expect(fake.ws.sockets).toHaveLength(2);
+  history.replaceState(null, '', '#settings');
+  window.dispatchEvent(new PopStateEvent('popstate'));
+  await tick();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(fake.ws.last.sentFrames.at(-1)).toEqual({ console: null });
+  expect(fake.http.requests.map(request => request.path)).toEqual(['/api/v1/state']);
+});

@@ -1,6 +1,8 @@
 import type { State } from './connection.svelte';
 import type { Command } from './commands.svelte';
 
+export const warningSymbol = '▲';
+
 export function formatDuration(seconds: number): string {
   const whole = Math.max(0, Math.floor(seconds));
   const hours = Math.floor(whole / 3600);

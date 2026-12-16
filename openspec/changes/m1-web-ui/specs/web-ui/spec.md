@@ -361,8 +361,16 @@ Every status, banner level and freshness state SHALL carry a symbol and words in
 The Developer section SHALL host the console view of the debug console, readable without a session, with its installer-only controls locked without a session, and SHALL show the flash erase counters and the build. The console view SHALL receive the console over the event stream by subscription, resubscribing with its last cursor after each reconnect and unsubscribing when it closes, and SHALL NOT poll.
 
 #### Scenario: Developer zone without a session
-- **WHEN** a user without an installer session opens the Developer section
+- **WHEN** a user without an installer session opens the console from the Developer section
 - **THEN** the console log is readable and the controller command controls are locked
+
+#### Scenario: Full-screen console
+- **WHEN** a user expands Developer in Settings
+- **THEN** the build, flash counters and console launcher are available without subscribing
+- **WHEN** the user opens the console
+- **THEN** a full-screen dialog shows the scrollable log and keeps the close button visible
+- **WHEN** the user closes it with the button, Escape or browser Back
+- **THEN** the console unsubscribes and focus returns to the launcher in Settings
 
 #### Scenario: Console without polling
 - **WHEN** the console view is open for 60 s and the stream reconnects once

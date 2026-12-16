@@ -240,12 +240,12 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - the version after reconnect, or the rollback message.
 
   Verify `scenario_update_through_the_access_point` (the fake asserts the stream was closed before the upload), `scenario_rolled_back`; the page stays enabled with `link: down` and during a stall, and a server refusal (e.g. the vehicle check) is shown from its code (owner S1); the fake asserts no upgrade attempt between the page's close and the end of the upload, with `online` and `visibilitychange` fired during it (I20) [L1]
-- [ ] 7.7 Developer zone shell: a slot for the console view of `m1-debug-console` 6.1 (built there, not here) that receives the store's console subscription (5.2), `info.flash_erases` and the build from the `info` message. Verify `scenario_developer_zone_without_a_session` and `scenario_console_without_polling` (no HTTP console request in 60 s; resubscription with the last cursor after a reconnect) with a stub console component [L1]
-- [ ] 7.8 Warning badges and their detail, with the `ap_password_default` action. Verify `scenario_default_access_point_password`, and that the Charge screen height is unchanged with every warning (shared with 6.5) [L1]
+- [x] 7.7 Developer zone shell: a slot for the console view of `m1-debug-console` 6.1 (built there, not here) that receives the store's console subscription (5.2), `info.flash_erases` and the build from the `info` message. Verify `scenario_developer_zone_without_a_session` and `scenario_console_without_polling` (no HTTP console request in 60 s; resubscription with the last cursor after a reconnect) with a stub console component [L1] **Done 2026-12-16 (cf810c2, 70a6296). Sol implemented the developer shell and console subscription, reviewed by Astra. 296 UI tests pass including the sessionless and reconnect scenarios. Two builds match at 65,392 B zlib-9 [L1].**
+- [x] 7.8 Warning badges and their detail, with the `ap_password_default` action. Verify `scenario_default_access_point_password`, and that the Charge screen height is unchanged with every warning (shared with 6.5) [L1] **Done 2026-12-16 (67fb0bd, d59ed16). Sol implemented warning badges and the shared AP password action, reviewed by Astra. 300 UI tests and 96 Charge matrix cases pass across Chromium, Firefox and WebKit. Two builds match at 66,718 B zlib-9 [L1].**
 
 ## 8. First run (D7)
 
-- [ ] 8.1 Setup flow, driven by the state:
+- [x] 8.1 Setup flow, driven by the state:
   - welcome;
   - PIN creation and login;
   - optional AP password;
@@ -253,8 +253,8 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
   - Wi-Fi;
   - confirmation with the address before "Restart now".
 
-  It resumes after a reload: on a claimed unit, not commissioned → the installer maximum step, commissioned without a stored SSID (`GET /installer/system` after login) → the Wi-Fi step (D7). Verify `scenario_fresh_unit`, `scenario_reload_mid_setup`, a claimed and commissioned unit with an SSID showing the normal UI and `scenario_setup_without_internet` (no request to another host in Playwright) [L1]
-- [ ] 8.2 Refused-claim warning and the commissioning warning (I10, I12). Verify `scenario_someone_claimed_first`, `scenario_vehicle_plugged_during_setup` (warning visible, nothing sent before confirmation), and the commissioning step with `link: down` (vehicle presence unknown in the warning, the D3 "saved, used when the controller answers" text); a 409 `pin_already_set` followed by a successful login with the same PIN continues setup without the takeover warning (a lost answer or a browser re-send, F47) [L1]
+  It resumes after a reload: on a claimed unit, not commissioned → the installer maximum step, commissioned without a stored SSID (`GET /installer/system` after login) → the Wi-Fi step (D7). Verify `scenario_fresh_unit`, `scenario_reload_mid_setup`, a claimed and commissioned unit with an SSID showing the normal UI and `scenario_setup_without_internet` (no request to another host in Playwright) [L1] **Done 2026-12-16 (c2599ff). Sol implemented first-run setup and server-driven resume, reviewed by Astra. 303 UI tests and 5 Chromium cases pass, including offline setup. Two builds match at 69,982 B zlib-9 [L1].**
+- [x] 8.2 Refused-claim warning and the commissioning warning (I10, I12). Verify `scenario_someone_claimed_first`, `scenario_vehicle_plugged_during_setup` (warning visible, nothing sent before confirmation), and the commissioning step with `link: down` (vehicle presence unknown in the warning, the D3 "saved, used when the controller answers" text); a 409 `pin_already_set` followed by a successful login with the same PIN continues setup without the takeover warning (a lost answer or a browser re-send, F47) [L1] **Done 2026-12-16 (314559c). Sol implemented refused-claim recovery and commissioning warnings, reviewed by Astra. 311 UI tests, 5 Chromium setup cases and 96 Charge matrix cases across three engines pass. Two builds match at 70,613 B zlib-9 [L1].**
 
 ## 9. Integration
 

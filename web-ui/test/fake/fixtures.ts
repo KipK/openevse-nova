@@ -18,3 +18,15 @@ export function stateFixture(name: string): Json {
 export function infoFixture(): Json {
   return structuredClone(fixtures.info);
 }
+
+export function setupInfoFixture() {
+  const info = infoFixture();
+  return { ...info, network: { station: null, access_point: { ssid: info.hostname, clients: 1 } } };
+}
+
+export function setupSystemFixture(ssid = '') {
+  return {
+    nominal_voltage_mv: 230000, hostname: infoFixture().hostname, extra_host_names: [],
+    sntp_server: 'pool.ntp.org', wifi_ssid: ssid, wifi_psk_set: !!ssid,
+  };
+}
