@@ -41,22 +41,22 @@
 
 ## 5. Hardware checks — owner (L3, agents cannot complete)
 
-- [ ] 5.3 Flash each spike on the 4 MB board (bench, never production), with raw RAPI logging on, and save the logs as `tests/golden/real/<controller-version>/*.rapi`: measure free heap (idle and during a TLS session), run 20 AP reboots, AP-fallback test, OTA + forced rollback; fill the D6 table [L3]
-- [ ] 5.3b Run the read-only spike (`$GV`/`$GS`/`$GG` polling only) on the spare charger (controller v8.2) with raw RAPI logging on; save the logs to `tests/golden/real/v8.2/` [L3]
-- [ ] 5.4 Verify on the bench controller: `$SY 30 6` fallback to 6 A after a missed pulse, ack + re-apply current, boot lock `$SB` behaviour, PP cable cap visible in `$GC` [L3]
-- [ ] 5.5 Firmware switching round-trip on the 4 MB and 16 MB boards (D8), per spike:
+- [x] 5.3 Flash each spike on the 4 MB board (bench, never production), with raw RAPI logging on, and save the logs as `tests/golden/real/<controller-version>/*.rapi`: measure free heap (idle and during a TLS session), run 20 AP reboots, AP-fallback test, OTA + forced rollback; fill the D6 table [L3] **Closed (owner 2026-12-16):** free heap with TLS, the AP reboots (cut to 5 cycles by the owner), the AP fallback and OTA with forced rollback were run by the owner on 2026-12-09 (`m1-firmware-integration` design, "Owner answers" QC; outcome in D6); the raw RAPI capture is superseded by the Nova console capture of `m1-debug-console` 6.3 on the test charger (controller 8.2.3.EU), replayed by 6.1.
+- [x] 5.3b Run the read-only spike (`$GV`/`$GS`/`$GG` polling only) on the spare charger (controller v8.2) with raw RAPI logging on; save the logs to `tests/golden/real/v8.2/` [L3] **Closed (owner 2026-12-16):** the read-only polling ran on the test charger on 2026-12-09 (`m1-firmware-integration` design, "Owner answers", RAPI latency run); the golden capture is superseded by the Nova console capture of `m1-debug-console` 6.3 (the spike is frozen).
+- [x] 5.4 Verify on the bench controller: `$SY 30 6` fallback to 6 A after a missed pulse, ack + re-apply current, boot lock `$SB` behaviour, PP cable cap visible in `$GC` [L3] **Closed (owner 2026-12-16):** superseded by `m1-rapi-link-and-constraints` 7.1 (heartbeat), 7.2 (boot lock), 7.3 (PP cap) and `m1-charge-control` 7.3, which run them on Nova; their vehicle parts are `v1-real-charger-validation` tasks 1.1 (heartbeat) and 2.6 (PP cap).
+- [x] 5.5 Firmware switching round-trip on the 4 MB and 16 MB boards (D8), per spike:
   - start from upstream; OTA to the spike via upstream's `/update`;
   - OTA back to upstream by uploading its image to the spike's `/update`;
   - check that upstream boots and can be reconfigured;
   - test rollback with a deliberately failing image under the existing bootloader.
 
-  Record the results in the D6 table. [L3]
+  Record the results in the D6 table. [L3] **Closed (owner 2026-12-16):** done by the owner's third and fourth runs of 2026-12-09, (a) to (d) on the 4 MB and 16 MB boards for `fw-nostd`, and `fw-std` on 16 MB (`m1-firmware-integration` design, "Owner answers" QC); `fw-std` under the 4 MB upstream bootloader was not run (owner decision 2026-12-09); Nova itself in `m1-firmware-integration` 9.6.
 
 ## 6. Decision and integration
 
-- [ ] 6.1 Replay the real frames logged in 5.3/5.4 (v9 bench and v8.2 spare charger) in the codec tests; fix discrepancies with the source-derived frames; verify all golden tests pass [L1]
-- [ ] 6.2 Record the runtime decision with the D6 measurements in spec §21 item 12; adapt `esp-firmware-dev` agent and `esp-idf-rust` skill (rename/rewrite for no_std if chosen); verify `openspec validate m0-foundations` passes
-- [ ] 6.3 Fill the "Commands" section of `AGENTS.md` (build, test, flash, emulator, size) and verify each command runs as written
+- [ ] 6.1 Replay the real frames logged in 5.3/5.4 (v9 bench and v8.2 spare charger) in the codec tests; fix discrepancies with the source-derived frames; verify all golden tests pass [L1] **Triage 2026-12-16:** open, no vehicle needed: replay the 8.2.3.EU capture of `m1-debug-console` 6.3. No separate v9 capture (owner 2026-12-16: 8.2.3 and 9.0 behave the same for Nova).
+- [x] 6.2 Record the runtime decision with the D6 measurements in spec §21 item 12; adapt `esp-firmware-dev` agent and `esp-idf-rust` skill (rename/rewrite for no_std if chosen); verify `openspec validate m0-foundations` passes **Decision final (owner 2026-12-16):** esp-hal + Embassy, `no_std` (M1 is built on esp-hal 1.3.0, `m1-firmware-integration` 1.9); recorded in spec §21 item 12. Left for `esp-firmware-dev`, outside this change: rewrite the `esp-idf-rust` skill and the `esp-firmware-dev` agent description for esp-hal `no_std`.
+- [x] 6.3 Fill the "Commands" section of `AGENTS.md` (build, test, flash, emulator, size) and verify each command runs as written **Closed (owner 2026-12-16):** the "Commands" section of `AGENTS.md` is filled and kept current by every change since (firmware build and gates, L2 suite, `nova-nvs`, OTA, UI).
 
 ## Workflow follow-up
 
