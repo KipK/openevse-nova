@@ -9,6 +9,7 @@ extern crate std;
 
 pub mod auth;
 pub mod command;
+pub mod console;
 pub mod dto;
 pub mod error;
 pub mod firmware_update;
