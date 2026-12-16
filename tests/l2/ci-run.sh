@@ -10,7 +10,8 @@
 # `nova build` on the esp32s3 `test` image also builds the set-aside images of test_hooks, test_auth,
 # test_image_validity and the five test_ota*.py files (10 builds plus the foreign spike, see build()).
 # Needs (build): the pinned Xtensa toolchain, ldproxy and espflash (spikes/TOOLCHAIN.md), ~/export-esp.sh.
-# Needs (smoke): esp-emu 1.5.0 and docker on PATH, python3 >= 3.11.
+# Needs (smoke): esp-emu 1.5.0 and docker on PATH, python3 >= 3.11; nova on esp32s3 also downloads Playwright's
+# Chromium (test_ui_smoke.py).
 set -euo pipefail
 spike=${1:?spike fw-nostd|fw-std|nova}; step=${2:?build|pull|smoke|smoke-pr|all}
 case "$spike" in fw-nostd|fw-std|nova) ;; *) echo "unknown spike: $spike" >&2; exit 2 ;; esac
@@ -93,6 +94,16 @@ PR_SMOKE=(
 smoke() {
   [ -d "$root/tests/l2/.venv" ] || python3 -m venv "$root/tests/l2/.venv"
   "$root/tests/l2/.venv/bin/pip" install --quiet pytest
+  if [ "$spike" = nova ]; then
+    # test_ui_smoke.py (m1-web-ui task 9.1): Playwright for Python, the version of web-ui's @playwright/test (so the
+    # same Chromium build serves both); its Chromium only for the whole suite on esp32s3, the one that runs the test
+    # (smoke-pr passes test ids and the classic-chip emu image skips it). A CI runner also needs the browser's system
+    # libraries (`--with-deps` runs apt).
+    "$root/tests/l2/.venv/bin/pip" install --quiet playwright==1.66.0
+    if [ "$chip" = esp32s3 ] && [ "$#" -eq 0 ]; then
+      "$root/tests/l2/.venv/bin/playwright" install ${CI:+--with-deps} chromium
+    fi
+  fi
   export NOVA_L2_IMAGE=$image NOVA_L2_CHIP=$chip NOVA_L2_STRICT=1
   # The raw `rapi: <ms> TX|RX ...` lines are identical in both spikes; only the decoded-reply lines differ
   # (fw-std logs `rapi: version Ok(...)`, fw-nostd `rapi: GV ...`).

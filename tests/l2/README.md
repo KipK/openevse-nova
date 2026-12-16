@@ -266,6 +266,37 @@ the relay-log parser). The simulator answers `$FR` with `$OK` and never sends `$
 the simulated controller after `--fr-boot-delay` seconds (5 by default; `tools/nova-rapi-relay/README.md`), so the time to `$AB`
 those tests record is the relay's, not a controller's (L3, task 6.3).
 
+## Web UI smoke (change m1-web-ui, task 9.1; L2 only)
+
+`test_ui_smoke.py` drives the UI the unit itself serves in headless Chromium (Playwright for Python) on the chain of
+`test_reset.chain_unit` (claimed and commissioned, so the first-run setup does not take over). One test, seven steps: load and
+live state; a pause then a resume (the click reaches the relay as `$FS`, the state confirms; an early Resume is refused with
+"Try again in" and the button stays off until it can be pressed); a Nova restart (esp-emu `reset`: "No connection to the charger"
+with the last values greyed and "As of", then the page reconnects by itself, no reload); a RAPI link cut of 25 s (relay `cut`:
+"Charging controller not responding", no current figure on the page); the two faults compared (D3); Settings > Developer >
+"Open console" (console lines over the stream, and no `/api/v1/console` request: every request, WebSocket and frame of the page is
+recorded). Texts and ARIA roles of the English locale, no CSS selectors. Screenshots of each step (and of a failure, with the
+page text and the stream timeline) go to `artifacts/ui-smoke/screens/`.
+
+**Extra dependency.** `pip install playwright==1.66.0` (the version of `web-ui`'s `@playwright/test`, so the same Chromium build)
+and `playwright install chromium` (about 150 MB in `~/.cache/ms-playwright`; on a bare Linux machine `--with-deps` also installs the
+system libraries, with apt). `ci-run.sh nova smoke` does both in `.venv` (the browser only for the whole suite on esp32s3, with
+`--with-deps` when `CI` is set); `smoke-pr` does not run this test. Without the package or the browser the test fails under
+`NOVA_L2_STRICT=1` and skips otherwise. It is switched on by `NOVA_L2_HTTP=1` like the other chain tests and skips on the classic chip.
+
+**Reaching the unit.** The unit answers only `Host: 10.0.2.2`, and its stream accepts the page's own origin only (the `Origin` of an
+upgrade must name the `Host`). Chromium runs with `--host-resolver-rules="MAP 10.0.2.2 127.0.0.1:<hostfwd port>"`: the page loads
+`http://10.0.2.2/` and its origin, Host and Origin are those of a LAN client, so nothing in the firmware is relaxed.
+
+```sh
+cd tests/l2 && .venv/bin/pip install pytest playwright==1.66.0 && .venv/bin/playwright install chromium
+export PATH=$HOME/.local/bin:$PATH NOVA_L2_IMAGE=$PWD/../../firmware/esp32/dist/nova-test-esp32s3.merged.bin NOVA_L2_CHIP=esp32s3 \
+  NOVA_L2_STRICT=1 NOVA_L2_AUGMENT=1 NOVA_L2_CONTROL=1 NOVA_L2_HTTP=1 NOVA_SNTP_PORT=12123       # + NOVA_L2_SIM_IMAGE as ci-run.sh
+.venv/bin/pytest -q -s test_ui_smoke.py                                                           # about 2 min
+```
+
+What it does not prove: a phone, the AP, a real controller or any timing on silicon (L3, `m1-web-ui` task 10).
+
 ## OTA tests (change m1-ota, tasks 3.1 to 3.6)
 
 `test_ota.py` (route and Nova-to-Nova update, no controller), `test_ota_timing.py` (task 3.3), `test_ota_refusals.py` (3.4), `test_ota_hooks.py`
@@ -303,7 +334,7 @@ a CI result is reproducible locally with the same command.
 |---|---|---|---|
 | `ci.yml` job `no-soak-in-ci` | every push and pull request | `tests/l2/check-no-soak.sh`: fails if a workflow, local action or `tests/l2/*.sh` (`ci-run.sh` included) mentions `NOVA_L2_SOAK` or `NOVA_L2_WEAR` outside a comment | seconds |
 | `firmware.yml` (the push job: the repository has no pull requests in practice, and a `pull_request` run would save its own multi-GB build caches that no other ref can read) | push to `main` touching `firmware/`, `crates/`, `tests/l2/`, the relay, `nova-nvs`, `partitions/` | `release esp32`: lint, build with the size gate, `check-guard.sh`. `test esp32s3`: lint, build, **`ci-run.sh nova smoke-pr`** (scenarios 1, 2, 3 and 6, below). `emu esp32`: lint, build, `ci-run.sh nova smoke` (task 8.7, the 13 radio-free tests) | the smoke-pr itself took 3.5 min locally (7 tests, esp32s3); expect 15 to 30 min per job with warm caches, more on a cold build cache (timeout 75) |
-| `nightly.yml` | cron 01:30 UTC (default branch) and manual dispatch | `test esp32s3`: `ci-run.sh nova build` (the image under test plus the single-core, hook-gated, `--fail-boot 10` and release images of `test_hooks.py`, `test_auth.py` and `test_image_validity.py`, and the OTA images A, B, f, g, e and the fw-nostd foreign image of `test_ota*.py`) then **`ci-run.sh nova smoke`**, the whole suite; `emu esp32`: the same on the classic chip | the whole suite with the OTA files took 87 min locally (about 34 min without them) and the ten builds plus the spike about 6.5 min cold (the six images the OTA files need add about 2.5 min warm): expect 100 to 150 min on a runner, timeout 180 (esp32s3) and 60 (esp32) |
+| `nightly.yml` | cron 01:30 UTC (default branch) and manual dispatch | `test esp32s3`: `ci-run.sh nova build` (the image under test plus the single-core, hook-gated, `--fail-boot 10` and release images of `test_hooks.py`, `test_auth.py` and `test_image_validity.py`, and the OTA images A, B, f, g, e and the fw-nostd foreign image of `test_ota*.py`) then **`ci-run.sh nova smoke`**, the whole suite (it also installs Playwright's Chromium for `test_ui_smoke.py`, about 2 min of test); `emu esp32`: the same on the classic chip | the whole suite with the OTA files took 87 min locally (about 34 min without them) and the ten builds plus the spike about 6.5 min cold (the six images the OTA files need add about 2.5 min warm): expect 100 to 150 min on a runner, timeout 180 (esp32s3) and 60 (esp32) |
 | `l2.yml` | manual dispatch only | the frozen M0 spikes (`fw-nostd`, `fw-std`, ESP32-S3, TLS) | as before |
 
 `ci-run.sh nova smoke-pr` selects, in one list (`PR_SMOKE` in the script; a renamed test fails the run with "not found"):
