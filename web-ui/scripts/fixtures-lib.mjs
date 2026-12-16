@@ -152,13 +152,15 @@ function stateVariants(schemas, base) {
     });
   }
 
-  add('unclaimed', (s) => {
-    s.installer = { ...s.installer, pin_status: 'unclaimed', commissioned: false };
+  function uncommissioned(s, pin_status) {
+    s.installer = { ...s.installer, pin_status, commissioned: false };
     s.limits.installer_max_ma = 0;
     s.limits.caps.installer = null;
     s.status = { kind: 'paused', paused_by: 'gate', fault_state: null };
     pause(s, ['installer_config_invalid']);
-  });
+  }
+  add('unclaimed', s => uncommissioned(s, 'unclaimed'));
+  add('claimed_uncommissioned', s => uncommissioned(s, 'claimed'));
   add('recovery_required', (s) => {
     s.installer = { ...s.installer, pin_status: 'recovery_required' };
   });

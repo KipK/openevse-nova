@@ -5,7 +5,9 @@
   import { formatDuration } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
 
-  let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
+  let { connection, now, setup = false, claim = false }: {
+    connection: ReturnType<typeof createConnection>; now: number; setup?: boolean; claim?: boolean;
+  } = $props();
   const access = $derived(connection.installer);
   const remaining = $derived(access.remaining(now));
   const disabled = $derived(!connection.health.installerActions || !!access.busy);
@@ -21,7 +23,7 @@
     if (disabled || remaining) return;
     const form = event.currentTarget;
     const [pin, next, repeat] = form.querySelectorAll('input');
-    const sent = access.submit(pin.value, next?.value, repeat?.value);
+    const sent = access.submit(pin.value, next?.value, repeat?.value, claim);
     if (sent) {
       form.reset();
       revealed = '';
@@ -52,17 +54,17 @@
   </div>
 {/snippet}
 
-{#if access.status !== 'claimed'}
+{#if !claim && access.status !== 'claimed'}
   <p role="status">{t(access.status ? 'auth.' + access.status : 'app.loading')}</p>
 {:else}
-  {#if access.unlocked}
+  {#if access.unlocked && !setup}
     <InstallerResources {connection} {now} />
     <a class="update" href="#update">{t('nav.update')} <Icon name="next" /></a>
   {/if}
   <section>
     <div class="intro">
-      <h2><span><Icon name={access.unlocked ? 'unlocked' : 'lock'} /></span>{t(access.unlocked ? 'auth.open' : 'auth.locked')}</h2>
-      <p>{t(access.unlocked ? 'auth.hint' : 'auth.intro')}</p>
+      <h2><span><Icon name={access.unlocked ? 'unlocked' : 'lock'} /></span>{t(claim ? 'setup.create_password' : access.unlocked ? 'auth.open' : 'auth.locked')}</h2>
+      <p>{t(claim ? 'setup.password_intro' : access.unlocked ? 'auth.hint' : 'auth.intro')}</p>
       {#if access.unlocked}
         <button type="button" {disabled} onclick={() => { revealed = ''; access.lock(); }}>{t('auth.lock')}</button>
       {:else if showHost}
@@ -71,13 +73,19 @@
     </div>
 
     <form method="post" novalidate onsubmit={submit}>
-      {#key access.unlocked}
-        {@render field(access.unlocked ? 'current' : 'pin')}
-        {#if access.unlocked}
+      {#key claim || access.unlocked}
+        {#if claim}
           {@render field('new')}
           <small id="pin-format">{t('auth.format')}</small>
           {@render field('repeat')}
-          <small>{t('auth.revoked')}</small>
+        {:else}
+          {@render field(access.unlocked ? 'current' : 'pin')}
+          {#if access.unlocked}
+            {@render field('new')}
+            <small id="pin-format">{t('auth.format')}</small>
+            {@render field('repeat')}
+            <small>{t('auth.revoked')}</small>
+          {/if}
         {/if}
       {/key}
       {#if remaining}
@@ -87,7 +95,7 @@
         <p id="pin-notice" class="notice" class:success={access.notice === 'changed'} role="status">{t('auth.' + access.notice)}</p>
       {/if}
       <button class="primary" type="submit" disabled={disabled || !!remaining}>
-        {t(access.busy ? 'auth.busy' : access.unlocked ? 'auth.change' : 'auth.login')}
+        {t(access.busy ? 'auth.busy' : claim ? 'setup.create_password' : access.unlocked ? 'auth.change' : 'auth.login')}
       </button>
     </form>
   </section>

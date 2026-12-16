@@ -7,15 +7,17 @@
   import type { ApiError } from './lib/api';
   import type { createConnection } from './lib/connection.svelte';
 
-  let { connection, now, apPasswordOnly = false }: {
+  let { connection, now, apPasswordOnly = false, only, advance }: {
     connection: ReturnType<typeof createConnection>;
     now: number;
     apPasswordOnly?: boolean;
+    only?: 'ap-password' | 'restart';
+    advance?: () => void;
   } = $props();
   const actions = ['ap-password', 'restart', 'factory-reset'] as const;
   type Action = typeof actions[number];
   const phrase = 'factory-reset';
-  let action = $state<Action | undefined>(untrack(() => apPasswordOnly ? 'ap-password' : undefined));
+  let action = $state<Action | undefined>(untrack(() => only ?? (apPasswordOnly ? 'ap-password' : undefined)));
   let error = $state<ApiError>();
   let notice = $state('');
   let busy = $state(false);
@@ -67,7 +69,10 @@
       else if (selected === 'ap-password') await connection.api.installer('PUT', '/api/v1/installer/ap-password', { ap_psk: value });
       else await connection.api.installer('POST', '/api/v1/installer/restart');
       choose();
-      if (selected === 'ap-password') notice = 'system.saved_restart';
+      if (selected === 'ap-password') {
+        notice = 'system.saved_restart';
+        advance?.();
+      }
       else {
         stopUntilReconnect = generation;
         notice = 'installer.restarting';
@@ -95,7 +100,7 @@
 
 <InstallerForm onsubmit={submit}>
   {#if !action}
-    {#each (apPasswordOnly ? ['ap-password'] as const : actions) as item (item)}
+    {#each (only ? [only] : apPasswordOnly ? ['ap-password'] as const : actions) as item (item)}
       <button type="button" {disabled} onclick={() => choose(item)}>{t('installer.' + item)}</button>
     {/each}
   {:else}
@@ -122,9 +127,11 @@
     <div class="buttons">
       <button class="primary" type="submit" disabled={disabled || action !== 'restart' && !hasSecret ||
         action === 'factory-reset' && (resetBlocked || confirmInvalid())}>
-        {t(busy ? 'auth.busy' : 'installer.do_' + action)}
+        {t(busy ? 'auth.busy' : only === 'restart' ? 'setup.restart_now' : 'installer.do_' + action)}
       </button>
-      <button type="button" disabled={busy} onclick={() => choose()}>{t('installer.cancel')}</button>
+      {#if only !== 'restart'}
+        <button type="button" disabled={busy} onclick={() => only ? advance?.() : choose()}>{t(only ? 'setup.skip' : 'installer.cancel')}</button>
+      {/if}
     </div>
   {/if}
   {#if notice}<p role="status">{t(notice)}</p>{/if}

@@ -36,6 +36,7 @@ function createResource<Document extends object, Draft extends object>(
   connection: Connection,
   resource: 'system' | 'limits',
   storedFields: (document: Document) => Draft,
+  enabled?: () => boolean,
 ) {
   const path = '/api/v1/installer/' + resource;
   const revisionField = resource === 'system' ? 'system_rev' : 'limits_rev';
@@ -54,12 +55,25 @@ function createResource<Document extends object, Draft extends object>(
   }
 
   $effect(() => {
+    if (enabled && !connection.installer.unlocked) {
+      stored = undefined;
+      draft = {};
+      original = {};
+      seen = undefined;
+      readError = undefined;
+      saveError = undefined;
+      saved = false;
+      return;
+    }
+    if (enabled && !enabled()) return;
     const current = revision();
     if (!connection.health.installerActions || !connection.installer.unlocked || reading || saving) return;
     if (seen?.stream === current.stream && seen.revision === current.revision) return;
     reading = true;
     void connection.api.installer<Document>('GET', path, undefined, true, () => { seen = revision(); })
-      .then(document => { stored = document; readError = undefined; })
+      .then(document => {
+        if (!enabled || connection.installer.unlocked) { stored = document; readError = undefined; }
+      })
       .catch(error => {
         if (installerError(error).code !== 'not_sent') readError = installerError(error);
       })
@@ -81,6 +95,7 @@ function createResource<Document extends object, Draft extends object>(
 
   return {
     path,
+    reread() { seen = undefined; },
     get stored() { return stored; },
     get reading() { return reading; },
     get saving() { return saving; },
@@ -123,8 +138,8 @@ function createResource<Document extends object, Draft extends object>(
   };
 }
 
-export function createSystem(connection: Connection) {
-  const system = createResource<SystemDocument, SystemFields>(connection, 'system', document => document);
+export function createSystem(connection: Connection, enabled?: () => boolean) {
+  const system = createResource<SystemDocument, SystemFields>(connection, 'system', document => document, enabled);
   return Object.assign(system, {
     save(wifiPsk?: string) {
       return system.write(async ({ wifi_psk_set, ...fields }, edits) => {

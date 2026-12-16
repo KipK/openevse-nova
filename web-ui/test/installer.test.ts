@@ -101,7 +101,7 @@ it('scenario_recovery_required', async () => {
 
 it('never offers an installer login as a first claim', async () => {
   await start('unclaimed');
-  expect(screen.getByText(/initial setup/)).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Set up Nova' })).toBeTruthy();
   expect(fields()).toHaveLength(0);
   expect(posts(change)).toHaveLength(0);
 });

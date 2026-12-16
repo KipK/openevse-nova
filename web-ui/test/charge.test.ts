@@ -226,7 +226,8 @@ describe('6.2 D5 main action rows', () => {
     await start('charging');
     const actions = ['Normal', 'Off', 'Pause', 'Resume', 'Stay paused', 'Switch back to Normal', 'Details',
       'Permanent', 'Temporary', 'Decrease limit', 'Increase limit', 'Apply limit', 'Clear temporary limit', 'Charging limit'];
-    for (const name of Object.keys(fixtures.states)) {
+    for (const [name, snapshot] of Object.entries(fixtures.states)) {
+      if (snapshot.installer.pin_status === 'unclaimed' || snapshot.installer.commissioned === false) continue;
       await send(name);
       expect(screen.queryByRole('button', { name: /^(—|Stopping…)$/ })).toBeNull();
       expect(within(screen.getByRole('main')).queryByRole('link')).toBeNull();
@@ -448,7 +449,7 @@ describe('6.3 Charge limit editor', () => {
     expect(range().disabled).toBe(true);
     expect(button('Increase limit').disabled).toBe(true);
     expect(button('Decrease limit').disabled).toBe(true);
-    await send('unclaimed');
+    await send('warning_installer_config_unreadable');
     expect(screen.queryByRole('slider')).toBeNull();
     expect(screen.getByText('Set the installation maximum before adjusting the limit.')).toBeTruthy();
   });
