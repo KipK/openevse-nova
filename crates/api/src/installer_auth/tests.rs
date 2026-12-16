@@ -1797,3 +1797,221 @@ fn a_factory_reset_clears_the_option() {
         ]
     );
 }
+
+// ---- redaction (`m1-debug-console` 3.3, design D7 (2)) --------------------------------------
+
+/// Every type that carries a secret, built with known secret bytes and formatted with `{:?}`:
+/// none of the bytes appears. Replacing any one `Debug` impl by a derive makes this fail (the
+/// check of the task: `Token`, `Secret`, `Text`, `PinRecord`, `SystemConfig`, `Request` and
+/// `SystemUpdate` were each tried).
+#[test]
+fn every_redacting_type_shows_none_of_its_secret_bytes() {
+    use crate::dto::{
+        ConsoleRapiRequest, FactoryResetRequest, InstallerApPasswordUpdate, InstallerSystemUpdate,
+        LoginRequest, PinRequest,
+    };
+    use crate::route::SystemUpdate;
+    use config::{Credentials, PinRecord, Provisioning, Secret, SystemInput};
+
+    const PIN: &str = "482916";
+    const NEW_PIN: &str = "739105";
+    const PSK: &str = "wifi-psk-9f3c2a71";
+    const AP_PSK: &str = "ap-psk-5d8e41b6";
+    const TYPED: &str = "hello-secret-text";
+
+    let mut rig = Rig::claimed(PIN);
+    let header = rig.login(PIN).unwrap();
+    let token = std::string::String::from_utf8(header[7..].to_vec()).unwrap();
+    let mut shown: Vec<std::string::String> = Vec::new();
+
+    // Bytes that would show as decimal numbers in a derived `Debug` of an array.
+    let record = PinRecord {
+        alg: 1,
+        iterations: 1000,
+        salt: [0xAB; 16],
+        hash: [0xCD; 32],
+    };
+    shown.push(format!("{record:?}"));
+    shown.push(format!(
+        "{:?}",
+        Credentials {
+            installer_pin: record.clone()
+        }
+    ));
+    let secret = Secret::<63>::from_bytes(PSK.as_bytes()).unwrap();
+    shown.push(format!("{secret:?}"));
+    shown.push(format!(
+        "{:?}",
+        Provisioning {
+            ap_psk: Secret::from_bytes(AP_PSK.as_bytes()).unwrap()
+        }
+    ));
+    let system = config::validate_system(&SystemInput {
+        nominal_voltage_mv: 230_000,
+        hostname: "nova-a1b2c3",
+        wifi_ssid: "home",
+        wifi_psk: PSK,
+        sntp_server: "pool.ntp.org",
+        extra_host_names: &[],
+    })
+    .unwrap();
+    shown.push(format!("{system:?}"));
+    shown.push(format!(
+        "{:?}",
+        SystemUpdate {
+            system,
+            keep_psk: false,
+            keep_extra_host_names: true
+        }
+    ));
+    // The session table, the whole authorizer and the token itself.
+    shown.push(format!("{:?}", rig.auth));
+    let mut sessions = Sessions::new();
+    let t = sessions.login(crate::lockout::PinMatched::for_tests(), [0x5A; 16], 0);
+    shown.push(format!("{t:?} {sessions:?}"));
+    let t_text = std::string::String::from(t.as_str());
+
+    // The request bodies, as parsed and as routed.
+    let bodies = [
+        (format!(r#"{{"pin":"{PIN}"}}"#)),
+        (format!(r#"{{"new_pin":"{NEW_PIN}","current_pin":"{PIN}"}}"#)),
+        (format!(r#"{{"confirm":"factory-reset","current_pin":"{PIN}"}}"#)),
+        (format!(r#"{{"ap_psk":"{AP_PSK}"}}"#)),
+        (format!(r#"{{"command":"{TYPED}"}}"#)),
+        (format!(
+            r#"{{"nominal_voltage_mv":230000,"hostname":"nova","wifi_ssid":"home","wifi_psk":"{PSK}","sntp_server":"pool.ntp.org"}}"#
+        )),
+    ];
+    shown.push(format!(
+        "{:?}",
+        serde_json_core::from_slice::<LoginRequest>(bodies[0].as_bytes())
+            .unwrap()
+            .0
+    ));
+    shown.push(format!(
+        "{:?}",
+        serde_json_core::from_slice::<PinRequest>(bodies[1].as_bytes())
+            .unwrap()
+            .0
+    ));
+    shown.push(format!(
+        "{:?}",
+        serde_json_core::from_slice::<FactoryResetRequest>(bodies[2].as_bytes())
+            .unwrap()
+            .0
+    ));
+    shown.push(format!(
+        "{:?}",
+        serde_json_core::from_slice::<InstallerApPasswordUpdate>(bodies[3].as_bytes())
+            .unwrap()
+            .0
+    ));
+    shown.push(format!(
+        "{:?}",
+        serde_json_core::from_slice::<ConsoleRapiRequest>(bodies[4].as_bytes())
+            .unwrap()
+            .0
+    ));
+    shown.push(format!(
+        "{:?}",
+        serde_json_core::from_slice::<InstallerSystemUpdate>(bodies[5].as_bytes())
+            .unwrap()
+            .0
+    ));
+    for (path, body) in [
+        ("/api/v1/auth/login", &bodies[0]),
+        ("/api/v1/auth/pin", &bodies[1]),
+        ("/api/v1/installer/factory-reset", &bodies[2]),
+        ("/api/v1/installer/ap-password", &bodies[3]),
+        ("/api/v1/installer/console/rapi", &bodies[4]),
+        ("/api/v1/installer/system", &bodies[5]),
+    ] {
+        let method = if path.ends_with("ap-password") || path.ends_with("system") {
+            "PUT"
+        } else {
+            "POST"
+        };
+        let req = put_request(method, path, body, Some(&header));
+        shown.push(format!("{req:?}"));
+        shown.push(format!("{:?}", dispatch(&POLICY, &req).unwrap()));
+    }
+
+    let secrets = [
+        PIN,
+        NEW_PIN,
+        PSK,
+        AP_PSK,
+        TYPED,
+        token.as_str(),
+        t_text.as_str(),
+        // Decimal renderings of the record's salt and hash bytes in a derived `Debug`.
+        "171, 171",
+        "205, 205",
+        "90, 90",
+    ];
+    for text in &shown {
+        for secret in secrets {
+            assert!(!text.contains(secret), "{secret} in {text}");
+            // A derived `Debug` of a byte buffer prints numbers: "119, 105, 102, ...".
+            let bytes = &secret.as_bytes()[..secret.len().min(6)];
+            if bytes.len() == 6 {
+                let numbers = format!("{bytes:?}");
+                let numbers = &numbers[1..numbers.len() - 1];
+                assert!(!text.contains(numbers), "{secret} as numbers in {text}");
+            }
+        }
+    }
+    assert!(shown.len() > 20);
+}
+
+#[test]
+fn scenario_text_typed_into_the_command_box() {
+    use crate::console::shown;
+    // A refused command shows only a command code, never the typed text.
+    assert_eq!(shown(b"123456 hello").as_str(), "");
+    assert_eq!(shown(b"hello world").as_str(), "");
+    assert_eq!(shown(b"$FF G 0").as_str(), "$FF");
+    assert_eq!(shown(b"$SC 16").as_str(), "$SC");
+    assert_eq!(shown(b"SC 16 secret").as_str(), "SC");
+    assert_eq!(shown(b"$XY my-pin-482916").as_str(), "$XY");
+    assert_eq!(shown(b"$FP 0 0 hi there").as_str(), "$FP 0 0 hi there");
+    assert_eq!(shown(b"$FP 0 0 hello-secret-text-too-long").as_str(), "$FP");
+    assert_eq!(
+        shown(b"  $fd  ").as_str(),
+        "$FD",
+        "canonical form of a parsed command"
+    );
+    assert_eq!(shown(b"$GE\x00\xff").as_str(), "");
+    assert_eq!(shown(b"").as_str(), "");
+    // The same input through the route: the refusal carries no text.
+    let mut rig = Rig::claimed("482916");
+    let h = rig.login("482916").unwrap();
+    rig.put_console(true, Some(&h)).unwrap();
+    let e = rig.console_command("123456 hello", Some(&h)).unwrap_err();
+    assert_eq!(e, ApiError::CommandRefused(Refusal::Unsupported));
+    let mut buf = [0u8; crate::render::ERROR_BUF];
+    let reply = crate::render::error(e, &mut buf).unwrap();
+    let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
+    assert_eq!(
+        body,
+        r#"{"error":{"code":"command_refused","reason":"unsupported"}}"#
+    );
+}
+
+proptest! {
+    /// Whatever is typed, what the open log may show is a canonical command or a command code,
+    /// never more than the three bytes of a code, and never a byte of the input that is not one.
+    #[test]
+    fn what_the_log_shows_of_a_typed_command_is_bounded(
+        input in proptest::collection::vec(any::<u8>(), 0..80)
+    ) {
+        let shown = crate::console::shown(&input);
+        match ConsoleCommand::parse(&input) {
+            Ok(command) => prop_assert_eq!(Some(shown.clone()), command.canonical()),
+            Err(_) => {
+                let s = shown.as_str();
+                prop_assert!(s.is_empty() || (s.len() <= 3 && s.bytes().all(|b| b == b'$' || b.is_ascii_uppercase() || b.is_ascii_digit())));
+            }
+        }
+    }
+}
