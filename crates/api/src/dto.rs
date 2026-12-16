@@ -179,3 +179,19 @@ pub struct FactoryResetRequest {
     pub confirm: Text<16>,
     pub current_pin: Text<32>,
 }
+
+/// `PUT installer/console`: the runtime-only `rapi_console` option.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsoleToggle {
+    pub rapi_console: bool,
+}
+
+/// `POST installer/console/rapi`. The command is parsed by `rapi::ConsoleCommand::parse` (422
+/// `command_refused` for any refusal, including text over 32 bytes); the 128 here only keeps
+/// the body fixed-size, and the text is never logged.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsoleRapiRequest {
+    pub command: Text<128>,
+}

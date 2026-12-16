@@ -496,7 +496,7 @@ paths:
       summary: Open the WebSocket event stream
       description: |
         WebSocket upgrade (RFC 6455). Messages go from server to client only, as JSON text
-        frames; each is a `WsMessage` (`WsState`, `WsEvent` or `WsInfo`).
+        frames; each is a `WsMessage` (`WsState`, `WsEvent`, `WsInfo` or `WsConsole`).
 
         - **On connect** the first message is a complete `state`, whose `seq` is the last event
           sequence number it includes.
@@ -515,10 +515,19 @@ paths:
         - **Slow client:** each client has a queue of 8 messages. On overflow, or when the
           client lags the event fan-out, its queue is cleared and the next message is a state
           with `resync: true`. Other clients are unaffected.
+        - **Console subscription** (the developer console; user level, no credential): the client
+          sends one text frame of at most 125 bytes, exactly one of
+          `{"console":{"after":<u32>,"boot":"<8 lower-case hex digits>"}}` (lines after that
+          cursor, from the `next` and `boot` of an earlier console message),
+          `{"console":{}}` (from the oldest line held) and `{"console":null}` (stop). White space
+          between tokens and either order of the two members are accepted. A new subscription
+          replaces the previous cursor. The server then sends `console` messages (`WsConsole`):
+          whole log lines after the cursor, at most one message per 500 ms per client and only
+          when lines are held past the cursor, always after any state, `info` or event that is
+          due. Subscribing is not a command and writes no log line.
         - Client frames: ping and close are handled; text frames other than the console
-          subscription messages of the developer console (`{"console":…}`, `{"console":null}`) are
-          ignored, and so are binary frames; a frame over 125 bytes closes the connection with
-          status 1009.
+          subscription above are ignored, and so are binary frames; a frame over 125 bytes closes
+          the connection with status 1009.
         - Host and Origin rules apply to the upgrade request (cross-site WebSocket hijacking).
         - At most 4 clients; a fifth upgrade gets 503 `too_many_clients` before the upgrade.
         - Commands are not accepted over the WebSocket, and states are never sent as deltas.
@@ -1327,6 +1336,206 @@ paths:
                   value:
                     error:
                       code: scan_failed
+  /api/v1/installer/console:
+    put:
+      tags: [installer]
+      operationId: putInstallerConsole
+      summary: Turn the controller-command option of the developer console on or off
+      description: |
+        `rapi_console` lets an installer session send the bounded set of console commands with
+        `POST /api/v1/installer/console/rapi`. It is runtime only: never stored, off after every
+        restart, and cleared when a factory reset is accepted, when the PIN changes and when no
+        installer session is live any more (logout, expiry or revocation of the last one). Every
+        change is written to the console log. Reading the console needs no option and no token:
+        see the console subscription of `/api/v1/events`. There is no GET: each console message
+        carries the current value.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConsoleToggle"
+            examples:
+              enabled:
+                summary: Turn the option on
+                value:
+                  rapi_console: true
+      responses:
+        "200":
+          description: The option as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleToggle"
+              examples:
+                enabled:
+                  summary: On
+                  value:
+                    rapi_console: true
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+  /api/v1/installer/console/rapi:
+    post:
+      tags: [installer]
+      operationId: postInstallerConsoleRapi
+      summary: Send one console command to the controller
+      description: |
+        Needs an installer session and `rapi_console` on. The text is parsed into a typed command
+        (the 22 `$G` reads, `$SC <amps> V`, `$FS`, `$FE`, `$FD`, `$FR`, `$FP`, `$FB`); everything
+        else is refused and no bytes of it reach the link. The command is sent once, through
+        Nova's own RAPI link, only when the link allows it, and the answer carries what happened:
+        `outcome` (`ok` or `nk` with the controller's `reply`, `unconfirmed`, `link_lost`,
+        `expired` when it was not sent within 3000 ms) and what Nova does next (`effect`).
+        `reply` is printable ASCII: any other byte is written as `\xhh`.
+
+        Refusals: 409 `console_disabled` (option off), 422 `command_refused` for a command that
+        is not allowed (`forbidden`, `managed`, `unmanaged`, `unsupported`, `invalid`) or a
+        current above the installer maximum (`above_installer_max`), 409 `command_refused` for a
+        state condition (`fault`, `charging`, `stale`, `capacity_mismatch`, `too_soon` with
+        `retry_after_s`), 409 `link_not_ready`, 503 `busy`, 504 `outcome_unknown` (queued, no
+        outcome within the bound: the command is never sent after this answer). Order of checks:
+        guard, session, body, option, command text, then the control task.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConsoleCommandRequest"
+            examples:
+              read:
+                summary: Read the controller's error flags
+                value:
+                  command: $GE
+      responses:
+        "200":
+          description: The command ended; `outcome` says how.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleAnswer"
+              examples:
+                ok:
+                  summary: A read answered
+                  value:
+                    id: 7
+                    command: $GE
+                    outcome: ok
+                    reply: 16 0x2
+                    effect: none
+                restored:
+                  summary: A volatile current that Nova restores
+                  value:
+                    id: 8
+                    command: $SC 24 V
+                    outcome: ok
+                    reply: "24"
+                    effect: restored
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          description: |
+            `pin_not_set` or `recovery_required` (as every installer route), `console_disabled`
+            (`rapi_console` is off), `link_not_ready` (the link is not synced), or
+            `command_refused` for a state condition (`reason` one of `fault`, `charging`, `stale`,
+            `capacity_mismatch`, `too_soon`). Nothing was written to the controller.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorPinNotSet"
+                  - $ref: "#/components/schemas/ErrorRecoveryRequired"
+                  - $ref: "#/components/schemas/ErrorConsoleDisabled"
+                  - $ref: "#/components/schemas/ErrorLinkNotReady"
+                  - $ref: "#/components/schemas/ErrorCommandRefused"
+              examples:
+                console_disabled:
+                  summary: "Scenario: Command refused when the option is off"
+                  value:
+                    error:
+                      code: console_disabled
+                link_not_ready:
+                  summary: The link is not synced
+                  value:
+                    error:
+                      code: link_not_ready
+                too_soon:
+                  summary: A second run-state command within 60 s
+                  value:
+                    error:
+                      code: command_refused
+                      reason: too_soon
+                      retry_after_s: 50
+                charging:
+                  summary: "Scenario: Restart refused while charging"
+                  value:
+                    error:
+                      code: command_refused
+                      reason: charging
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: |
+            The command is refused for what it is or for a current above the installer maximum.
+            `forbidden` may carry a `hint` (`$SC 16` without `V`: "volatile only: `$SC 16 V`").
+            Text typed into a refused command is never shown elsewhere.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorCommandRefused"
+              examples:
+                forbidden:
+                  summary: "Scenario: Forbidden command refused even when enabled"
+                  value:
+                    error:
+                      code: command_refused
+                      reason: forbidden
+                hint:
+                  summary: The persistent form of `$SC`
+                  value:
+                    error:
+                      code: command_refused
+                      reason: forbidden
+                      hint: "volatile only: `$SC 16 V`"
+                above_installer_max:
+                  summary: "Scenario: Current above the installer maximum"
+                  value:
+                    error:
+                      code: command_refused
+                      reason: above_installer_max
+        "503":
+          description: A console command is pending, or a factory reset holds the command path.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBusy"
+              examples:
+                busy:
+                  summary: Another console command is pending
+                  value:
+                    error:
+                      code: busy
+        "504":
+          $ref: "#/components/responses/OutcomeUnknown"
   /api/v1/installer/restart:
     post:
       tags: [installer]
@@ -3071,6 +3280,57 @@ components:
         open:
           type: boolean
           description: No authentication is required to join.
+    ConsoleToggle:
+      description: The runtime-only `rapi_console` option.
+      type: object
+      additionalProperties: false
+      required: [rapi_console]
+      properties:
+        rapi_console:
+          type: boolean
+    ConsoleCommandRequest:
+      description: One console command, as typed.
+      type: object
+      additionalProperties: false
+      required: [command]
+      properties:
+        command:
+          type: string
+          maxLength: 128
+          description: |
+            At most 32 printable ASCII bytes after trimming, with or without the leading `$`,
+            tokens separated by single spaces; a longer text is refused with 422
+            `command_refused` `invalid`.
+    ConsoleAnswer:
+      description: How a console command ended.
+      type: object
+      additionalProperties: false
+      required: [id, command, outcome, reply, effect]
+      properties:
+        id:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: The request number that tags this command in the console log.
+        command:
+          type: string
+          maxLength: 65
+          description: "The canonical form: `$` and the wire text."
+        outcome:
+          enum: [ok, nk, unconfirmed, link_lost, expired]
+        reply:
+          type: string
+          maxLength: 192
+          description: |
+            The reply tokens after `$OK` or `$NK`, without sequence id and checksum, at most 48
+            bytes before escaping, every byte outside printable ASCII written as `\xhh`; empty
+            for the other outcomes.
+        effect:
+          enum: [none, restored, kept, not_undone]
+          description: |
+            What Nova does next: `restored` (it undoes the change), `kept` (it leaves it),
+            `not_undone` (a `$FD`: Nova never touches a disabled controller), `none` (reads and
+            commands that were not sent).
     # ---------- WebSocket messages ----------
     WsMessage:
       description: |
@@ -3085,6 +3345,7 @@ components:
         - $ref: "#/components/schemas/WsState"
         - $ref: "#/components/schemas/WsEvent"
         - $ref: "#/components/schemas/WsInfo"
+        - $ref: "#/components/schemas/WsConsole"
       examples:
         - type: state
           seq: 3
@@ -3313,6 +3574,55 @@ components:
                 ipv4: 192.168.1.42
                 rssi_dbm: -61
               access_point: null
+    WsConsole:
+      type: object
+      additionalProperties: false
+      required: [type, boot, next, dropped, restarted, rapi_console, text]
+      description: |
+        Whole console log lines after the cursor of the client's subscription (a `{"console":…}`
+        frame), sent at most once per 500 ms per client and only when the log holds lines past
+        the cursor. Serialised size ≤ 2128 bytes (the stream's frame bound): at most 1988 bytes of
+        escaped text and an envelope of at most 140 bytes. Each line is one log record, printable
+        ASCII (any other byte inside a record is written as `\xhh`), ending with `\n` in `text`.
+        To read on after a reconnect, subscribe with this `next` and `boot`.
+      properties:
+        type:
+          const: console
+        boot:
+          type: string
+          pattern: "^[0-9a-f]{8}$"
+          description: Identifies this boot of Nova; a cursor of another boot reads as `restarted`.
+        next:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: The cursor to subscribe with to get the lines after this message.
+        dropped:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Bytes of log overwritten between the client's cursor and the first line here.
+        restarted:
+          type: boolean
+          description: |
+            The history restarted for this client: a subscription without a cursor, with another
+            boot identifier, or with a cursor outside the log. The text starts at the oldest line
+            held.
+        rapi_console:
+          type: boolean
+          description: The current value of the `rapi_console` option.
+        text:
+          type: string
+          maxLength: 1988
+          description: Whole `\n`-terminated lines.
+      examples:
+        - type: console
+          boot: 0a1b2c3d
+          next: 4096
+          dropped: 0
+          restarted: true
+          rapi_console: false
+          text: "1203 rapi: 1 TX $GG\n1241 rapi: 1 RX $OK 0 0 ^2B\n"
     WsEvent:
       type: object
       additionalProperties: false
@@ -3534,6 +3844,73 @@ components:
         - $ref: "#/components/schemas/ErrorVehicleConnected"
         - $ref: "#/components/schemas/ErrorControllerStateUnknown"
         - $ref: "#/components/schemas/ErrorInvalidImage"
+        - $ref: "#/components/schemas/ErrorConsoleDisabled"
+        - $ref: "#/components/schemas/ErrorLinkNotReady"
+        - $ref: "#/components/schemas/ErrorCommandRefused"
+    ErrorConsoleDisabled:
+      description: 409. The `rapi_console` option is off; nothing reached the link.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: console_disabled
+    ErrorLinkNotReady:
+      description: 409. The RAPI link is not synced; only the link's own probes are written.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: link_not_ready
+    ErrorCommandRefused:
+      description: |
+        A console command that must not be sent. 422 for the parse classes (`forbidden`,
+        `managed`, `unmanaged`, `unsupported`, `invalid`) and `above_installer_max`; 409 for a
+        state condition (`fault`, `charging`, `stale`, `capacity_mismatch`, `too_soon`).
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, reason]
+          properties:
+            code:
+              const: command_refused
+            reason:
+              enum:
+                - invalid
+                - forbidden
+                - managed
+                - unmanaged
+                - unsupported
+                - above_installer_max
+                - fault
+                - charging
+                - stale
+                - capacity_mismatch
+                - too_soon
+            retry_after_s:
+              type: integer
+              minimum: 1
+              maximum: 60
+              description: Only with `too_soon`.
+            hint:
+              type: string
+              maxLength: 40
+              description: Only with `forbidden`, for the persistent `$SC`.
     ErrorInvalidBody:
       description: 400. Not JSON, unknown or missing field, wrong type, unconfirmed factory reset.
       type: object
