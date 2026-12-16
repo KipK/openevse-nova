@@ -13,7 +13,7 @@ use api::route::{dispatch, Call, FactoryReset, Gated};
 use api::state::Snapshot;
 use config::{encode, validate_installer_max, ConfigManager, Record, RecordKey, Step};
 use evse_core::charger::{
-    Accepted, ChargeStatus, Command, LinkStatus, Mode, PauseCause, PausedBy, Rejected,
+    Accepted, ChargeStatus, Command, LinkStatus, Mode, PauseCause, PausedBy, Rejected, UserSettings,
 };
 
 use crate::charger_support::{by_nova, ChargerHarness};
@@ -982,4 +982,68 @@ fn a_restart_hold_expires_after_60_s() {
     assert!(expired(1000, 61_000));
     assert!(expired(0, u64::MAX));
     assert!(!expired(5000, 4000));
+}
+
+/// Runs every configuration step due at `now_ms`, each `Op` succeeding.
+fn store_due(config: &mut ConfigManager, now_ms: u64) {
+    while let Some(step) = config.poll_write(now_ms) {
+        if let Step::Run(op) = step {
+            config.done(now_ms, op.key(), true);
+        }
+    }
+}
+
+/// Nightly regression (L2 `test_ota_timing`, offset 120 ms): an Off run and answered 200 after
+/// the snapshot the `config` task last observed (here: during the restart's log flush) holds the
+/// restart at its last check until it is stored, though `CONFIG_OBSERVED_AT` already satisfied
+/// the wait and the manager had nothing due.
+#[test]
+fn scenario_off_answered_during_the_restart_flush_is_stored_first() {
+    use api::reset::restart_waits_for_user_write as waits;
+    let mut config = ConfigManager::load(&[], [1, 2, 3]);
+    let normal = config.boot_settings();
+    assert_eq!(normal.mode, Mode::Normal);
+    config.observe_settings(0, &normal);
+    store_due(&mut config, 0);
+    // The restart settled on the `config` task's observation of a Normal snapshot.
+    assert!(!config.user_write_due(100));
+    assert!(!waits(&mut config, Some(&normal), 100));
+    // Core 1 runs the Off, publishes, the handler answers 200; the `config` task has not run yet.
+    let off = UserSettings {
+        mode: Mode::Off,
+        ..normal
+    };
+    assert!(!config.user_write_due(120), "unseen by the manager");
+    assert!(
+        waits(&mut config, Some(&off), 120),
+        "the last check sees it"
+    );
+    // The `config` task observes the same snapshot again and starts the store: still held.
+    config.observe_settings(121, &off);
+    let Some(Step::Run(op)) = config.poll_write(121) else {
+        panic!("the Off is due at once")
+    };
+    assert!(waits(&mut config, Some(&off), 130), "store in flight");
+    config.done(140, op.key(), true);
+    assert!(
+        !waits(&mut config, Some(&off), 150),
+        "stored: the restart may go"
+    );
+}
+
+/// The last check without a published snapshot, and a limit-only change: only what
+/// `user_write_due` counts holds the restart (a limit in its 30 s window is bounded by every cap).
+#[test]
+fn a_restart_waits_only_for_a_due_user_write() {
+    use api::reset::restart_waits_for_user_write as waits;
+    let mut config = ConfigManager::load(&[], [1, 2, 3]);
+    let normal = config.boot_settings();
+    config.observe_settings(0, &normal);
+    store_due(&mut config, 0);
+    assert!(!waits(&mut config, None, 10));
+    let lower = UserSettings {
+        permanent_ma: normal.permanent_ma - 1000,
+        ..normal
+    };
+    assert!(!waits(&mut config, Some(&lower), 20));
 }

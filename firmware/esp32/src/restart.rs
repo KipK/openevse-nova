@@ -6,9 +6,20 @@
 //! On a request it notes `t_req`, asks core 1 for a publish now (`PUBLISH_REQ`, `CORE1_WAKE`),
 //! then waits, at most [`RESTART_WAIT_MS`] in total, until (1) the `config` task has taken a
 //! snapshot read at or after `t_req` (`CONFIG_OBSERVED_AT`), (2) no configuration `Op` is in
-//! flight and (3) no user write is due (`ConfigManager::user_write_due`), then resets. Why: a
-//! mode Off answered 200 must reach flash first, or the stored Normal would resume after the
-//! dwell. Past the bound it resets anyway, as a power cut would (`settings_not_saved` was shown).
+//! flight and (3) no user write is due (`api::reset::restart_waits_for_user_write`, which first
+//! gives the manager the settings of the latest published snapshot), then resets. Why: a mode
+//! Off answered 200 must reach flash first, or the stored Normal would resume after the dwell.
+//! Past the bound it resets anyway, as a power cut would (`settings_not_saved` was shown).
+//!
+//! The three conditions are checked again after the log flush, with the holds below and with no
+//! `.await` between that check and the reset; any of them not met sends the restart back to
+//! waiting, within the same 2000 ms bound (nightly 2026-12-16: an Off run during the flush had
+//! its store cut). This covers every command answered 200 before the reset: core 1 publishes the
+//! snapshot a command produced before it wakes the handler (`control.rs` step 3), and the handler
+//! writes its answer on this core's executor, so once the last check runs no further answer is
+//! written; every one already written (or begun) is in the latest snapshot, which the check feeds
+//! to the manager itself rather than wait for the `config` task's turn. A command core 1 runs
+//! after the check is applied to the controller but never answered, as on a power cut.
 //!
 //! Hold during a factory reset (safety review of 2.4, task 6.2 carry-over, done by 5.7): while a
 //! reset pauses the charger (latch `Pausing`, bounded by the PIN check plus 11 s: a restart
@@ -40,14 +51,17 @@
 use core::sync::atomic::Ordering;
 
 use api::queue::Latch;
-use api::reset::{RESTART_HOLD_MAX_MS, restart_hold_expired, restart_waits_for_reset};
+use api::reset::{
+    RESTART_HOLD_MAX_MS, restart_hold_expired, restart_waits_for_reset,
+    restart_waits_for_user_write,
+};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as CS;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use log::{info, warn};
 
-use crate::config_task::{OP_IN_FLIGHT, with_config};
-use crate::shared::{CONFIG_OBSERVED_AT, CORE1_WAKE, PUBLISH_REQ, SLOTS};
+use crate::config_task::{CONFIG_WAKE, OP_IN_FLIGHT, with_config};
+use crate::shared::{CONFIG_OBSERVED_AT, CORE1_WAKE, PUBLISH_REQ, SLOTS, SNAPSHOT};
 use crate::validity::OTADATA_REWRITE;
 
 /// Longest wait for the configuration to settle before the reset.
@@ -143,11 +157,22 @@ struct Waited {
 
 impl Waited {
     /// Checks the three conditions (the factory reset hold is checked before them), notes those
-    /// that held the restart, and says whether they are all met.
+    /// that held the restart, and says whether they are all met. No `.await`: the last check runs
+    /// right before the reset.
     fn settled(&mut self, t_req_ms: u64) -> bool {
         let observation = !observed_since(t_req_ms);
         let store = OP_IN_FLIGHT.load(Ordering::Acquire);
-        let user_write = with_config(|c| c.user_write_due(now_ms())).unwrap_or(false);
+        // The snapshot is read under the manager's lock, so nothing observes between the read
+        // and this observation (module doc).
+        let user_write = with_config(|c| {
+            let latest = SNAPSHOT.lock(|s| s.get()).map(|s| s.state.settings);
+            restart_waits_for_user_write(c, latest.as_ref(), now_ms())
+        })
+        .unwrap_or(false);
+        if user_write {
+            // The `config` task may not have seen the snapshot yet: a turn now stores the write.
+            CONFIG_WAKE.signal(());
+        }
         self.observation |= observation;
         self.store |= store;
         self.user_write |= user_write;
@@ -161,14 +186,18 @@ fn held(hold: &mut Hold, now: u64) -> bool {
 }
 
 /// Waits until neither a factory reset nor the image mark holds the restart and the configuration
-/// settled, or the bound (from the end of the last hold) passed.
-async fn wait_for_settings(t_req: u64, hold: &mut Hold) {
-    let mut give_up = t_req.saturating_add(RESTART_WAIT_MS);
-    let mut waited = Waited::default();
+/// settled (true), or the bound `give_up` (from the request or the end of the last hold, kept
+/// across the log flush) passed (false).
+async fn wait_for_settings(
+    t_req: u64,
+    hold: &mut Hold,
+    waited: &mut Waited,
+    give_up: &mut u64,
+) -> bool {
     loop {
         let now = now_ms();
         if held(hold, now) {
-            give_up = now.saturating_add(RESTART_WAIT_MS);
+            *give_up = now.saturating_add(RESTART_WAIT_MS);
             Timer::after(POLL).await;
             continue;
         }
@@ -180,14 +209,14 @@ async fn wait_for_settings(t_req: u64, hold: &mut Hold) {
                 waited.store,
                 waited.user_write
             );
-            return;
+            return true;
         }
-        if now >= give_up {
+        if now >= *give_up {
             warn!(
                 "restart: configuration not settled after {} ms, restarting anyway",
                 RESTART_WAIT_MS
             );
-            return;
+            return false;
         }
         Timer::after(POLL).await;
     }
@@ -200,18 +229,25 @@ pub async fn restart_task() -> ! {
     PUBLISH_REQ.store(true, Ordering::Release);
     CORE1_WAKE.signal(());
     let mut hold = Hold::default();
+    let mut waited = Waited::default();
+    let mut give_up = t_req.saturating_add(RESTART_WAIT_MS);
     loop {
-        wait_for_settings(t_req, &mut hold).await;
+        let settled = wait_for_settings(t_req, &mut hold, &mut waited, &mut give_up).await;
         Timer::after(LOG_FLUSH).await;
         // A reset may have taken its latch or moved on to its erase, or the mark begun its erase,
         // during the flush. Nothing awaits between this check and the reset, and every latch move
         // and the mark happen on this core's executor.
-        if !held(&mut hold, now_ms()) {
+        if held(&mut hold, now_ms()) {
+            info!(
+                "restart: a factory reset or the image mark moved on during the log flush, waiting again"
+            );
+            continue;
+        }
+        // A command answered during the flush (module doc). Past the bound, as before the flush.
+        if !settled || waited.settled(t_req) {
             break;
         }
-        info!(
-            "restart: a factory reset or the image mark moved on during the log flush, waiting again"
-        );
+        info!("restart: the configuration changed during the log flush, waiting again");
     }
     esp_hal::system::software_reset()
 }

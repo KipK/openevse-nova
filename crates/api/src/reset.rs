@@ -36,7 +36,10 @@
 
 use core::fmt;
 
-use evse_core::charger::{ChargeStatus, Command, LinkStatus, Mode, PauseCause, PausedBy};
+use config::ConfigManager;
+use evse_core::charger::{
+    ChargeStatus, Command, LinkStatus, Mode, PauseCause, PausedBy, UserSettings,
+};
 
 use crate::auth::Authorized;
 use crate::error::ApiError;
@@ -99,6 +102,24 @@ pub fn restart_waits_for_reset(latch: Latch, complete: bool, stalled: bool) -> b
         Latch::Pausing => true,
         Latch::EraseAccepted | Latch::Erasing => !complete && !stalled,
     }
+}
+
+/// Whether a user-settings write still holds an accepted restart at `now_ms` (firmware
+/// `restart.rs`, `m1-firmware-integration` D5), given the settings of the latest published
+/// snapshot (`None` before the first publish). They are observed here first: a command that core 1
+/// ran after the snapshot the `config` task last observed may already be answered 200 (core 1
+/// publishes before it wakes the handler), and its change must reach flash before the reset. The
+/// `config` task observes the same snapshot again, which changes nothing. Then
+/// `ConfigManager::user_write_due`: a write in flight, or a change of mode due.
+pub fn restart_waits_for_user_write(
+    config: &mut ConfigManager,
+    latest: Option<&UserSettings>,
+    now_ms: u64,
+) -> bool {
+    if let Some(settings) = latest {
+        config.observe_settings(now_ms, settings);
+    }
+    config.user_write_due(now_ms)
 }
 
 /// Longest a factory reset may hold an accepted restart, from the first moment it held it

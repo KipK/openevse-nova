@@ -361,10 +361,11 @@ def _post(unit, path: str, body: bytes, *, auth: bool = False, expect: int = 200
 
 
 def _settled(console: str) -> dict:
-    """The restart's `settled` line: when, after how long, and what it waited for. A restart that gave up at the
-    2000 ms bound logs `not settled` instead, which fails here."""
+    """The restart's last `settled` line: when, after how long, and what it waited for (a change during the log flush
+    sends the restart back to waiting, and the next line counts it). A restart that gave up at the 2000 ms bound logs
+    `not settled` instead, which fails here."""
     assert "restart: configuration not settled" not in console, "the restart gave up at the 2000 ms bound"
-    m = _SETTLED.search(console)
+    m = next(reversed(list(_SETTLED.finditer(console))), None)
     assert m, "no `restart: configuration settled` line before the restart"
     waited = {"at_ms": int(m.group(1)), "after_ms": int(m.group(2)), "observation": m.group(3) == "true",
               "store": m.group(4) == "true", "user_write": m.group(5) == "true"}

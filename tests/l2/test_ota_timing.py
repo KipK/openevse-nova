@@ -267,7 +267,8 @@ def test_scenario_off_just_before_the_switch(unit, images):
     before the restart (the line precedes the new boot), and the new image boots with mode Off. Records where the Off
     fell against the last sector's flash calls (`written and verified`)."""
     results = []
-    for offset_ms in (0, 40, 80, 120):
+    # 100 to 160 ms: the Off lands in the restart's log flush (nightly 2026-12-16, offset 120 ms).
+    for offset_ms in (0, 40, 80, 100, 120, 160):
         body, suffix = _other(unit, images)
         data = body.read_bytes()
         wait_confirmed(unit)
@@ -303,9 +304,13 @@ def test_scenario_off_just_before_the_switch(unit, images):
         text = text[:text.find(BANNER)]
         verified = VERIFIED.search(text)
         switched = SWITCHED.search(text)
-        if "status" not in off:
-            print(f"3.3 off before the switch: offset {offset_ms} ms came after the restart ({off.get('late')}): skipped")
+        # Too late: refused by the restart, or (uptime below the tail's) read and answered by the new image.
+        if "status" not in off or off["before"] < sent_at:
+            print(f"3.3 off before the switch: offset {offset_ms} ms came after the restart "
+                  f"({off.get('late', off)}): skipped")
             wait_confirmed_boot(unit, count, suffix)
+            if "status" in off:
+                assert post_json(unit, "/api/v1/commands/mode", {"mode": "normal"})[0] == 200
             wait_charging(unit, timeout_s=300)
             continue
         stored = next((int(m.group(1)) for m in USER_STORED.finditer(text) if int(m.group(1)) >= off["before"]), None)
