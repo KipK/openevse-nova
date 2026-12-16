@@ -1,0 +1,228 @@
+import { readFileSync } from 'node:fs';
+import { expect, test, type Page } from '@playwright/test';
+import axe from 'axe-core';
+import ts from 'typescript';
+import type { FakeWebSocketServer } from '../test/fake/websocket';
+import { extractFixtures } from '../scripts/fixtures-lib.mjs';
+
+declare global {
+  interface Window { chargeTestSocket: FakeWebSocketServer }
+}
+
+const { states } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8'));
+const warnings = [...new Set(Object.keys(states).filter(name => name.startsWith('warning_')).flatMap(name => states[name].warnings))];
+states.stopping = { ...states.charging, mode: 'off' };
+const situations = Object.keys(states).filter(name => !name.startsWith('warning_'));
+const screens = [[360, 640], [390, 844], [430, 932], [390, 740], [1280, 720], [1366, 768], [1920, 1080]] as const;
+const languages = ['fr', 'en'] as const;
+const themes = ['light', 'dark'] as const;
+
+// Run the same scriptable socket as the component tests, including browser-style upgrade failures.
+const socketSource = ts.transpileModule(
+  readFileSync(new URL('../test/fake/websocket.ts', import.meta.url), 'utf8'),
+  { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } },
+).outputText.replace(/^export /gm, '');
+
+async function fakeCharger(page: Page, initial = 'charging', allWarnings = false) {
+  let seq = 0;
+  let latest = snapshot(initial, allWarnings);
+
+  function snapshot(name: string, withWarnings: boolean) {
+    return { ...states[name], seq: ++seq, warnings: withWarnings ? warnings : [] };
+  }
+
+  await page.addInitScript({ content: `(() => {
+    ${socketSource}
+    window.chargeTestSocket = new FakeWebSocketServer();
+    window.WebSocket = window.chargeTestSocket.WebSocket;
+  })();` });
+  await page.route('/api/v1/state', route => route.fulfill({ json: latest }));
+  await page.goto('/');
+  async function connect() {
+    await page.waitForFunction(() => window.chargeTestSocket.sockets.length > 0);
+    await page.evaluate(state => {
+      window.chargeTestSocket.mode = 'manual';
+      window.chargeTestSocket.last.accept();
+      window.chargeTestSocket.last.sendState(state);
+    }, latest);
+  }
+  await connect();
+
+  return {
+    async reconnect() {
+      await page.reload();
+      await connect();
+    },
+    async send(name: string, withWarnings = false) {
+      latest = snapshot(name, withWarnings);
+      await page.evaluate(state => window.chargeTestSocket.last.sendState(state), latest);
+    },
+    async loseStream() {
+      await page.evaluate(() => window.chargeTestSocket.last.drop());
+      await expect(page.locator('.browser-strip strong')).toHaveText(/No connection|Connexion à la borne perdue/);
+    },
+    async refusedAtBoot() {
+      await page.reload();
+      await page.waitForFunction(() => window.chargeTestSocket.sockets.length > 0);
+      await page.evaluate(() => {
+        window.chargeTestSocket.mode = 'refuse';
+        window.chargeTestSocket.last.refuse();
+      });
+      await expect(page.locator('.browser-strip strong')).toHaveText(/refus/i);
+    },
+  };
+}
+
+async function expectViewportFit(page: Page, label: string) {
+  const issues = await page.evaluate(() => {
+    const problems: string[] = [];
+    const { scrollWidth, scrollHeight, clientWidth, clientHeight } = document.documentElement;
+    if (scrollWidth > clientWidth || scrollHeight > clientHeight) {
+      problems.push(`document ${scrollWidth}×${scrollHeight} exceeds viewport ${clientWidth}×${clientHeight}`);
+    }
+    const targets = 'main button, main input, main select, main h1, .hero, .facts, .facts dd, .banner, .banner strong, .browser-strip, .limit-column';
+    for (const element of document.querySelectorAll<HTMLElement>(targets)) {
+      const rect = element.getBoundingClientRect();
+      if (!rect.width || !rect.height) continue;
+      if (rect.left < -1 || rect.top < -1 || rect.right > clientWidth + 1 || rect.bottom > clientHeight + 1) {
+        problems.push(`outside viewport: ${element.className || element.textContent?.trim()}`);
+      }
+      if (element.matches('button, input, select') && (rect.width < 44 || rect.height < 44)) {
+        problems.push(`small target: ${element.tagName} ${element.textContent?.trim()}`);
+      }
+      // A glyph can extend beyond the line box without being clipped.
+      const { overflowY } = getComputedStyle(element);
+      if (element.scrollWidth > element.clientWidth + 1
+        || overflowY !== 'visible' && element.scrollHeight > element.clientHeight + 1) {
+        problems.push(`clipped: ${element.tagName} ${element.textContent?.trim()}`);
+      }
+    }
+    return problems;
+  });
+  expect(issues, label).toEqual([]);
+}
+
+for (const [width, height] of screens) for (const locale of languages) for (const colorScheme of themes) {
+  test.describe(`${width}×${height} ${locale} ${colorScheme}`, () => {
+    test.use({ viewport: { width, height }, locale, colorScheme });
+    test('Charge fits every status and health layer with and without all warnings', async ({ page }) => {
+      test.setTimeout(60_000);
+      const charger = await fakeCharger(page);
+      await expect(page.locator('.live-charge')).toBeVisible();
+      await expect(page.locator('html')).toHaveAttribute('lang', locale);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
+      expect(warnings).toHaveLength(11);
+      for (const allWarnings of [false, true]) {
+        for (const situation of situations) {
+          await charger.send(situation, allWarnings);
+          await expectViewportFit(page, `${situation}, all warnings: ${allWarnings}`);
+        }
+        await charger.loseStream();
+        await expectViewportFit(page, `browser stream lost, all warnings: ${allWarnings}`);
+        await charger.refusedAtBoot();
+        await expectViewportFit(page, `browser stream refused, all warnings: ${allWarnings}`);
+        if (!allWarnings) await charger.reconnect();
+      }
+    });
+  });
+}
+
+test('scenario_smallest_phone_french_all_warnings', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.addInitScript(() => localStorage.setItem('nova.lang', 'fr'));
+  const charger = await fakeCharger(page, 'fault', true);
+  await expect(page.getByRole('heading', { name: 'Défaut de la borne' })).toBeVisible();
+  await expect(page.getByText(/Code défaut du contrôleur.*5/)).toBeVisible();
+  await expect(page.locator('.banner-count')).toContainText('+12');
+  await expectViewportFit(page, 'fault and all French warnings');
+  await charger.send('cableLimited', true);
+  await expect(page.locator('.banner-count')).toContainText('+11');
+  await expect(page.locator('.banner')).toContainText('Le câble limite la charge');
+  await expectViewportFit(page, 'cable and all French warnings');
+});
+
+test('scenario_greyscale_reading', async ({ page }) => {
+  const charger = await fakeCharger(page);
+  await page.addStyleTag({ content: 'html { filter: grayscale(1); }' });
+  for (const [name, level, symbol, words] of [
+    ['paused_user_pause', 'Information', 'ⓘ', 'Your limit sets the maximum.'],
+    ['charging', 'Ready', '✓', 'Your limit sets the maximum.'],
+    ['cableLimited', 'Warning', '▲', 'The cable limits charging to 13 A.'],
+    ['fault', 'Fault', '⨯', 'Your limit sets the maximum.'],
+  ]) {
+    await charger.send(name);
+    await expect(page.locator('.banner').getByRole('img', { name: level })).toHaveText(symbol);
+    await expect(page.locator('.banner')).toContainText(words);
+  }
+  await expect(page.getByRole('heading', { name: 'Charger fault' })).toBeVisible();
+  await expect(page.locator('.status-symbol')).toHaveText('⨯');
+});
+
+test('scenario_reduced_motion', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const charger = await fakeCharger(page);
+  const mark = page.locator('.flow');
+  await expect(mark).toBeVisible();
+  expect(await mark.evaluate(element => ({
+    animation: getComputedStyle(element).animationName,
+    transition: getComputedStyle(element).transitionProperty,
+    animations: element.getAnimations({ subtree: true }).length,
+  }))).toEqual({ animation: 'none', transition: 'none', animations: 0 });
+  expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
+  await charger.send('stale_measurements');
+  await expect(mark).toHaveCount(0);
+});
+
+for (const colorScheme of themes) {
+  test.describe(`axe ${colorScheme}`, () => {
+    test.use({ colorScheme });
+    test('Charge, Details and the limit sheet follow axe rules', async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const charger = await fakeCharger(page, 'cableLimited', true);
+      await page.evaluate(axe.source);
+      async function audit() {
+        const violations = await page.evaluate(async () => {
+          const { violations } = await (window as unknown as { axe: typeof axe }).axe.run();
+          return violations.map(violation => ({ id: violation.id, nodes: violation.nodes.map(node => node.target) }));
+        });
+        expect(violations).toEqual([]);
+      }
+      await audit();
+      await page.getByRole('button', { name: 'Charging limit' }).click();
+      await expect(page.getByRole('dialog')).toBeVisible();
+      await audit();
+      await page.keyboard.press('Escape');
+      await charger.send('link_down');
+      await page.getByRole('button', { name: 'Details' }).click();
+      await expect(page.getByRole('dialog')).toBeVisible();
+      await audit();
+    });
+  });
+}
+
+test('Details and the limit sheet trap focus, close on Escape and restore focus', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fakeCharger(page);
+  for (const name of ['Details', 'Charging limit']) {
+    const trigger = page.getByRole('button', { name });
+    await trigger.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name });
+    const close = dialog.getByRole('button', { name: 'Close' });
+    await expect(close).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(name === 'Details' ? close : dialog.getByRole('button', { name: 'Apply limit' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(close).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const details = page.getByRole('button', { name: 'Details' });
+  await details.click();
+  const close = page.getByRole('dialog', { name: 'Details' }).getByRole('button', { name: 'Close' });
+  await expect(close).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(details).toBeFocused();
+});
