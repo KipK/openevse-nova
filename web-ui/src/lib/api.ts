@@ -48,6 +48,7 @@ export interface Req {
   path: string;
   kind: RequestKind;
   body?: unknown;
+  onSend?: () => void;
   /** Send the in-memory token as a bearer header. */
   bearer?: boolean;
   /** Step-up installer PIN: sent as `Nova-Installer-Pin`, base64 of its bytes (firmware upload). */
@@ -113,6 +114,7 @@ export class ApiClient {
     if (key !== null) {
       const queued = this.queue.find((e) => e.key === key);
       if (queued) {
+        queued.req.onSend = req.onSend;
         this.queue = [...this.queue.filter((e) => e !== queued), queued];
         return queued.promise as Promise<T>;
       }
@@ -167,9 +169,9 @@ export class ApiClient {
    * An installer resource: bearer token, kept alive across a controller link loss. A POST or PUT always carries a JSON
    * body (`{}` by default): Nova answers 415 to one without the media type (L3, `POST /installer/wifi-scan`).
    */
-  installer<T = unknown>(method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown, reread = false): Promise<T> {
+  installer<T = unknown>(method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown, reread = false, onSend?: () => void): Promise<T> {
     if (method !== 'GET') body ??= {};
-    return this.request<T>({ method, path, kind: 'installer', body, bearer: true }, reread ? `${method} ${path}` : undefined);
+    return this.request<T>({ method, path, kind: 'installer', body, bearer: true, onSend }, reread ? `${method} ${path}` : undefined);
   }
 
   /** `POST /api/v1/auth/login`. The PIN is not kept: only the token it returns, in memory. */
@@ -228,10 +230,11 @@ export class ApiClient {
     if (req.pin !== undefined) headers['Nova-Installer-Pin'] = base64(req.pin);
     // The logout request already has its header. Retire the token before pumping any later work.
     if (req.path === '/api/v1/auth/logout') this.forgetSession();
-    // A silent peer must not keep an auth form and the shared request queue busy forever.
-    const abort = req.path.startsWith('/api/v1/auth/') ? new AbortController() : null;
+    // A silent peer must not keep the installer UI and the shared request queue busy forever.
+    const abort = req.kind === 'installer' ? new AbortController() : null;
     const timeout = abort && setTimeout(() => abort.abort(), 15_000);
     try {
+      req.onSend?.();
       const res = await this.doFetch(req.path, {
         method: req.method,
         headers,

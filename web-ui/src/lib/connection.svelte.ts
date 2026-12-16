@@ -17,7 +17,7 @@ type CapSource = typeof capSources[number];
 
 export interface State extends HealthState {
   seq: number;
-  installer: { pin_status: PinStatus; commissioned: boolean };
+  installer: { pin_status: PinStatus; commissioned: boolean; system_rev?: number };
   settings_rev: number;
   vehicle_connected: boolean | null;
   resume_in_ms: number | null;

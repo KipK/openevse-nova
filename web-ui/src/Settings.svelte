@@ -33,6 +33,7 @@
         </select>
       </label>
     </div>
+    <a class="installer" href="#wifi"><Icon name="network" />{t('nav.wifi')}<Icon name="next" /></a>
     <a class="installer" href="#installer"><Icon name="lock" />{t('nav.installer')}<Icon name="next" /></a>
   </section>
   <section>
