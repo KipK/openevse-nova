@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
@@ -60,7 +60,7 @@ describe('6.1 Charge layout', () => {
     expect(allowed().classList.contains('accent')).toBe(true);
     expect(allowed().querySelector('.gauge > div')?.getAttribute('style')).toContain('81.25%');
     expect(screen.getByText('Chosen limit').parentElement?.textContent).toContain('16 A');
-    expect(screen.queryByRole('button', { name: 'Details' })).toBeNull();
+    expect(button('Details').getAttribute('aria-haspopup')).toBe('dialog');
   });
 
   it('scenario_fault_after_a_session', async () => {
@@ -102,7 +102,7 @@ describe('6.1 Charge layout', () => {
       Object.assign(snapshot.limits, { user_limit_ma: 16000, permitted_ma: 16000, installer_max_ma: 32000, binding: 'user' });
     });
     expect(allowed().textContent).toContain('16 A');
-    expect(document.body.textContent).not.toContain('32 A');
+    expect(allowed().textContent).not.toContain('32 A');
     expect(document.querySelector('.banner')?.classList.contains('success')).toBe(true);
   });
 
@@ -224,13 +224,14 @@ describe('6.2 D5 main action rows', () => {
 
   it('no state renders a clickable placeholder', async () => {
     await start('charging');
-    const actions = ['Normal', 'Off', 'Pause', 'Resume', 'Stay paused', 'Switch back to Normal'];
+    const actions = ['Normal', 'Off', 'Pause', 'Resume', 'Stay paused', 'Switch back to Normal', 'Details',
+      'Permanent', 'Temporary', 'Decrease limit', 'Increase limit', 'Apply limit', 'Clear temporary limit', 'Charging limit'];
     for (const name of Object.keys(fixtures.states)) {
       await send(name);
-      expect(screen.queryByRole('button', { name: /^(—|Details|Stopping…)$/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /^(—|Stopping…)$/ })).toBeNull();
       expect(screen.queryByRole('link')).toBeNull();
       for (const enabled of screen.getAllByRole<HTMLButtonElement>('button').filter(button => !button.disabled)) {
-        expect(actions).toContain(enabled.textContent?.trim());
+        expect(actions).toContain(enabled.getAttribute('aria-label') ?? enabled.textContent?.trim());
       }
     }
   });
@@ -343,5 +344,180 @@ describe('D3 Charge health layers', () => {
     await tick();
     expect(document.querySelector('.browser-strip')?.textContent).toContain('The charger refused the live connection.');
     expect(main()?.disabled).toBe(true);
+  });
+});
+
+describe('6.3 Charge limit editor', () => {
+  function range() { return screen.getByRole<HTMLInputElement>('slider', { name: 'Adjust charging limit' }); }
+  function changeLimit(value: number) {
+    return fireEvent.input(range(), { target: { value: String(value) } });
+  }
+  function limits(snapshot: ReturnType<typeof stateFixture>, max: number, permanent: number) {
+    Object.assign(snapshot.limits, { installer_max_ma: max, permanent_ma: permanent, user_limit_ma: permanent });
+  }
+
+  it('scenario_lower_the_limit_during_a_charge', async () => {
+    await start('charging');
+    fake.http.on('POST', path('permanent-limit'), accepted());
+    await changeLimit(10);
+    await fireEvent.click(button('Apply limit'));
+    await advance(0);
+    const requests = fake.http.sent('POST', path('permanent-limit'));
+    expect(requests).toHaveLength(1);
+    expect(JSON.parse(requests[0]!.body!)).toEqual({ limit_ma: 10000 });
+    expect(screen.getByText('In progress…')).toBeTruthy();
+    await send('charging');
+    expect(screen.getByText('In progress…')).toBeTruthy();
+    await send('charging', snapshot => {
+      snapshot.settings_rev = 9;
+      limits(snapshot, 32000, 10000);
+    });
+    expect(screen.queryByText('In progress…')).toBeNull();
+    await changeLimit(11);
+    await send('charging', snapshot => limits(snapshot, 32000, 14000));
+    expect(range().value).toBe('11');
+  });
+
+  it('scenario_clock_not_set', async () => {
+    await start('charging');
+    await send('charging', snapshot => { snapshot.clock.state = 'unset'; });
+    expect(button('Temporary').disabled).toBe(true);
+    expect(screen.getByText('Set the charger clock first.')).toBeTruthy();
+    expect(screen.queryByRole('combobox')).toBeNull();
+  });
+
+  it('preserves a draft across stream changes and clamps it if the maximum falls', async () => {
+    await start('charging');
+    await changeLimit(18);
+    await send('charging', snapshot => limits(snapshot, 25000, 15000));
+    expect(range().value).toBe('18');
+    await send('charging', snapshot => limits(snapshot, 16000, 14000));
+    expect(range().value).toBe('16');
+    expect(screen.getByText(/draft has been reduced/)).toBeTruthy();
+  });
+
+  it('resets the draft to the state and shows bounds after a 422', async () => {
+    await start('charging');
+    fake.http.on('POST', path('permanent-limit'), apiError(422, 'limit_out_of_range', { min_ma: 6000, max_ma: 12000 }));
+    await changeLimit(10);
+    await fireEvent.click(button('Apply limit'));
+    await advance(0);
+    expect(screen.getByText('Choose a current between 6 A and 12 A.')).toBeTruthy();
+    expect(range().value).toBe('16');
+    await changeLimit(11);
+    await send('charging', snapshot => limits(snapshot, 32000, 14000));
+    expect(range().value).toBe('11');
+    await send('link_down');
+    expect(screen.queryByText(/Choose a current between/)).toBeNull();
+    expect(document.body.textContent).not.toMatch(/\d\s*A\b/);
+  });
+
+  it('hides the allowed-maximum mark and slider values after a controller link loss', async () => {
+    await start('cableLimited');
+    expect(document.querySelector('.allowed-mark')).toBeTruthy();
+    await send('link_down');
+    expect(document.querySelector('.allowed-mark')).toBeNull();
+    expect(screen.queryByRole('slider')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/\d\s*A\b/);
+  });
+
+  it('keeps the ampere draft when choosing and applying a temporary limit', async () => {
+    await start('charging');
+    fake.http.on('POST', path('temporary-limit'), accepted());
+    await changeLimit(11);
+    await fireEvent.click(button('Temporary'));
+    expect(range().value).toBe('11');
+    expect(button('Session limit · Planned').disabled).toBe(true);
+    const duration = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Duration' });
+    expect([...duration.options].at(0)?.textContent).toBe('1:00');
+    expect([...duration.options].at(-1)?.textContent).toBe('24:00:00');
+    await fireEvent.change(duration, { target: { value: '86400' } });
+    await fireEvent.click(button('Apply limit'));
+    await advance(0);
+    const requests = fake.http.sent('POST', path('temporary-limit'));
+    expect(requests).toHaveLength(1);
+    expect(JSON.parse(requests[0]!.body!)).toEqual({ limit_ma: 11000, duration_s: 86400 });
+  });
+
+  it('handles a single allowable step and an unconfigured installation', async () => {
+    await start('charging');
+    await send('charging', snapshot => limits(snapshot, 6000, 6000));
+    expect(range().min).toBe('6');
+    expect(range().max).toBe('6');
+    expect(range().value).toBe('6');
+    expect(range().disabled).toBe(true);
+    expect(button('Increase limit').disabled).toBe(true);
+    expect(button('Decrease limit').disabled).toBe(true);
+    await send('unclaimed');
+    expect(screen.queryByRole('slider')).toBeNull();
+    expect(screen.getByText('Set the installation maximum before adjusting the limit.')).toBeTruthy();
+  });
+
+  it('clears the temporary limit through the runner', async () => {
+    await start('temporary_limit');
+    fake.http.on('POST', path('clear-temporary-limit'), accepted());
+    await fireEvent.click(button('Clear temporary limit'));
+    await advance(0);
+    expect(fake.http.sent('POST', path('clear-temporary-limit'))).toHaveLength(1);
+    expect(button('Clear temporary limit').disabled).toBe(true);
+    await send('charging', snapshot => { snapshot.settings_rev = 9; });
+    expect(screen.queryByRole('button', { name: 'Clear temporary limit' })).toBeNull();
+    expect(screen.queryByText('In progress…')).toBeNull();
+  });
+});
+
+describe('6.4 Charge details', () => {
+  // jsdom provides the element but delegates native modal behavior to browsers.
+  beforeEach(() => {
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+      configurable: true,
+      value(this: HTMLDialogElement) { this.open = true; },
+    });
+  });
+  afterEach(() => { Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal'); });
+
+  async function details() {
+    await fireEvent.click(button('Details'));
+    return within(screen.getByRole('dialog', { name: 'Details' }));
+  }
+  function row(label: HTMLElement) { return label.closest('div')!; }
+
+  it('lists every cap with its value, closed gates and controller readings', async () => {
+    await start('cableLimited');
+    await send('cableLimited', snapshot => {
+      snapshot.limits.caps = { comms_loss: 6000, cable: 13000, controller_max: 40000, installer: 32000, user: 16000 };
+      snapshot.closed_gates = ['below_minimum'];
+    });
+    const panel = await details();
+    for (const [label, value] of [['Controller communication', 6], ['Cable', 13], ['Controller maximum', 40],
+      ['Installation maximum', 32], ['User limit', 16]] as const) {
+      expect(row(panel.getByText(label)).textContent).toContain(`${value} A`);
+    }
+    expect(panel.getByText('Below the minimum charging current')).toBeTruthy();
+    expect(row(panel.getByText('Voltage')).textContent).toMatch(/\d+ V/);
+    expect(row(panel.getByText('Allowed maximum')).textContent).toContain('13 A');
+    expect(row(panel.getByText('Chosen limit')).textContent).toContain('16 A');
+    expect(panel.getByText('Vehicle connected')).toBeTruthy();
+    expect(panel.getByText('Fault code')).toBeTruthy();
+  });
+
+  it('scenario_details_during_a_link_loss', async () => {
+    await start('link_down');
+    const panel = await details();
+    expect(panel.getByText('Charging controller not responding')).toBeTruthy();
+    for (const label of ['Controller communication', 'Cable', 'Controller maximum', 'Installation maximum', 'User limit']) {
+      expect(row(panel.getByText(label)).textContent?.trim()).toBe(label);
+    }
+    expect(row(panel.getByText('Allowed maximum')).textContent).toContain('—');
+    expect(row(panel.getByText('Session energy')).textContent).toContain('0:20 old');
+    expect(document.body.textContent).not.toMatch(/\d\s*A\b/);
+  });
+
+  it('hides current on an already open panel as the controller fails', async () => {
+    await start('charging');
+    const panel = await details();
+    expect(row(panel.getByText('Measured current')).textContent).toMatch(/\d\s*A\b/);
+    await send('link_down');
+    expect(document.body.textContent).not.toMatch(/\d\s*A\b/);
   });
 });

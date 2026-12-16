@@ -1,5 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import ChargeDetails from './ChargeDetails.svelte';
+  import ChargeDialog from './ChargeDialog.svelte';
+  import ChargeLimit, { type LimitDraft } from './ChargeLimit.svelte';
   import { formatDuration, mainAction } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import type { ControlState, createCommandRunner } from './lib/commands.svelte';
@@ -10,6 +13,12 @@
     connection: ReturnType<typeof createConnection>;
     runner: ReturnType<typeof createCommandRunner>;
   } = $props();
+
+  let width = $state<number | undefined>();
+  const desktop = $derived((width ?? 0) >= 900);
+  let detailsDialog: ReturnType<typeof ChargeDialog>;
+  let limitDialog = $state<ReturnType<typeof ChargeDialog>>();
+  let limitDraft = $state<LimitDraft>({ amps: 6, dirty: false, clampNotice: false, temporary: false, duration: 3600, processed: new WeakSet() });
 
   const modes = ['normal', 'off'] as const;
   const feedbackControls = ['mode', 'main'] as const;
@@ -107,6 +116,8 @@
   </div>
 {/snippet}
 
+<svelte:window bind:innerWidth={width} />
+
 <main>
   <header class="masthead">
     <strong><span class="brand-mark" aria-hidden="true">{t('app.mark')}</span>{t('app.name')}</strong>
@@ -129,7 +140,12 @@
     </div>
   {/if}
 
-  <h1>{t('charge.title')}</h1>
+  <div class="page-title">
+    <h1>{t('charge.title')}</h1>
+    <button class="panel-trigger" type="button" aria-haspopup="dialog" onclick={event => detailsDialog.show(event.currentTarget)}>{t('charge.details')}</button>
+  </div>
+  <div class="charge-columns">
+    <div class="summary">
   <section class="hero" aria-label={t('charge.status.label')}>
     <div class={['status-card', statusTone, liveCharge && 'live-charge']}>
       <div aria-live="polite">
@@ -185,7 +201,6 @@
       {#if gauge !== null}
         <div class="gauge" aria-hidden="true"><div style:width={`${gauge * 100}%`}></div></div>
       {/if}
-      <!-- Value slot for the limit editor (6.3). -->
       <div class="chosen">
         <span>{t('charge.chosen')}</span>
         <strong>{amps(chosenMa)}</strong>
@@ -195,11 +210,12 @@
 
   {#if bindingKey}
     <div class={['banner', bannerLevel]} aria-live="polite">
-      <span class="banner-symbol" aria-label={t(`charge.level.${bannerLevel}`)}>{symbols[bannerLevel]}</span>
+      <span class="banner-symbol" role="img" aria-label={t(`charge.level.${bannerLevel}`)}>{symbols[bannerLevel]}</span>
       <strong>{t(bindingKey, { current: amps(health.allowedMaxMa) })}</strong>
       {#if otherCount}
-        <span aria-label={t('charge.more_aria', { count: otherCount })}>
-          {t('charge.more', { count: number.format(otherCount) })}
+        <span class="banner-count">
+          <span aria-hidden="true">{t('charge.more', { count: number.format(otherCount) })}</span>
+          <span class="sr-only">{t('charge.more_aria', { count: otherCount })}</span>
         </span>
       {/if}
     </div>
@@ -240,10 +256,26 @@
     {/each}
   </div>
 
-  <!-- Inert slot for the details view (6.4). -->
-  <footer>
-    <span>{t('charge.details')}</span>
-  </footer>
+    </div>
+    {#if desktop}
+      <aside class="limit-column" aria-labelledby="desktop-limit-title">
+        <h2 id="desktop-limit-title">{t('limit.title')}</h2>
+        <ChargeLimit {connection} {runner} {amps} {feedback} bind:draft={limitDraft} />
+      </aside>
+    {:else}
+      <button class="panel-trigger mobile-limit" type="button" aria-haspopup="dialog" disabled={!health.chargeCommands}
+        onclick={event => limitDialog?.show(event.currentTarget)}>{t('limit.title')}</button>
+      {#if !limitDialog?.isOpen() && feedback(runner.states.limit)}
+        <p class="feedback" role="status">{feedback(runner.states.limit)}</p>
+      {/if}
+      <ChargeDialog bind:this={limitDialog} title={t('limit.title')} id="mobile-limit-title">
+        <ChargeLimit {connection} {runner} {amps} {feedback} bind:draft={limitDraft} />
+      </ChargeDialog>
+    {/if}
+  </div>
+  <ChargeDialog bind:this={detailsDialog} title={t('charge.details')} id="charge-details-title">
+    <ChargeDetails {connection} {amps} {chargingElapsed} />
+  </ChargeDialog>
 </main>
 
 <style>
@@ -253,7 +285,7 @@
     margin-inline: auto;
     padding: 14px clamp(14px, 3.5vw, 42px) 18px;
   }
-  .masthead, footer {
+  .masthead {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -274,13 +306,13 @@
     font-weight: 900;
     letter-spacing: -.08em;
   }
-  .masthead span, dt, .allowed span, .mode-label, footer span, .chosen span {
+  .masthead span, dt, .allowed span, .mode-label, .chosen span {
     font-size: .73rem;
     font-weight: 750;
     letter-spacing: .075em;
     text-transform: uppercase;
   }
-  .masthead span, dt, .mode-label, footer { color: var(--muted); }
+  .masthead span, dt, .mode-label { color: var(--muted); }
   .masthead .online { color: var(--greenink); background: var(--green); padding: 3px 8px; border-radius: var(--radius); }
   .online::before { content: ''; display: inline-block; width: .43em; height: .43em; margin-inline-end: .48em; border-radius: 50%; background: currentColor; vertical-align: .13em; }
   h1 { font-size: clamp(1.7rem, 3.5vw, 3rem); line-height: 1; letter-spacing: -.06em; margin: 15px 0 12px; }
@@ -332,7 +364,8 @@
     border-radius: var(--radius);
   }
   .banner strong { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .banner span:not(.banner-symbol), .browser-strip small { margin-inline-start: auto; white-space: nowrap; }
+  .banner-count, .browser-strip small { margin-inline-start: auto; white-space: nowrap; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .browser-symbol { margin-inline-end: .38em; }
   .browser-strip { flex-wrap: wrap; row-gap: 2px; }
   .facts {
@@ -403,8 +436,18 @@
   .main-action, .stopping { max-width: 10em; }
   .stopping { align-content: center; }
   .feedback { grid-column: 1 / -1; margin: 0; font-size: .85rem; }
-  footer { margin-top: 8px; padding: 6px 0; }
-
+  .page-title { display: flex; align-items: center; justify-content: space-between; gap: var(--gap); }
+  .panel-trigger { border-radius: var(--radius); }
+  .mobile-limit { margin-top: 6px; width: 100%; }
+  .limit-column {
+    min-width: 0;
+    padding: 12px;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+  }
+  .limit-column h2 { font-size: 1.15rem; margin: 0 0 10px; letter-spacing: normal; }
+  .summary { min-width: 0; }
 
   @media (min-width: 700px) {
     main { padding-top: 26px; }
@@ -416,7 +459,10 @@
     .controls { padding: 10px 14px; }
     .main-action, .stopping { max-width: none; min-width: 10rem; }
   }
-  @media (min-width: 900px) and (max-height: 760px) {
+  @media (min-width: 900px) {
+    .charge-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(19rem, 27%); gap: var(--gap); align-items: start; }
+  }
+  @media (min-width: 900px) and (max-height: 840px) {
     main { padding-block: 15px 10px; }
     h1 { margin-block: 16px 12px; }
     .hero { min-height: 200px; }
@@ -424,9 +470,8 @@
     .status-card:not(.live-charge) h2 { font-size: clamp(2rem, 3.5vw, 3.1rem); }
     .tile { padding-block: 8px; }
     .controls { padding-block: 7px; }
-    footer { margin-top: 5px; }
   }
-  @media (max-width: 699px) and (min-height: 730px) {
+  @media (max-width: 699px) and (min-height: 830px) {
     main { padding-top: 21px; }
     h1 { margin-block: 22px 15px; }
     .status-card { padding: 21px 17px; min-height: 104px; }
@@ -435,7 +480,7 @@
     .live-charge .flow { margin-top: 15px; }
     .allowed { padding: 17px; }
     .maximum strong { font-size: clamp(3.2rem, 13vw, 4.5rem); }
-    .banner, .facts, footer { margin-top: 12px; }
+    .banner, .facts { margin-top: 12px; }
     .facts { margin-bottom: 12px; }
     .tile { padding: 10px 12px; }
     .facts dt { min-height: 2lh; }
@@ -443,7 +488,7 @@
     .main-action, .stopping { max-width: none; }
     .stopping { text-align: center; }
   }
-  @media (max-width: 370px) and (max-height: 665px) {
+  @media (max-width: 699px) and (max-height: 829px) {
     main { padding-top: 8px; padding-bottom: 6px; }
     h1 { margin-block: 9px; }
     .status-card { padding-block: 9px; }

@@ -11,6 +11,9 @@ const RECENT_HTTP_MS = 5_000;
 const CLOSE_GRACE_MS = 3_000;
 const RETRY_MS = [0, 1_000, 2_000, 4_000, 8_000, 10_000];
 
+export const capSources = ['comms_loss', 'cable', 'controller_max', 'installer', 'user'] as const;
+type CapSource = typeof capSources[number];
+
 export interface State extends HealthState {
   seq: number;
   settings_rev: number;
@@ -18,6 +21,7 @@ export interface State extends HealthState {
   resume_in_ms: number | null;
   closed_gates: string[];
   warnings: string[];
+  clock: { state: 'unset' | 'synced' };
   status: HealthState['status'] & {
     fault_state: number | null;
     paused_by: 'external' | 'mode_off' | 'user_pause' | 'gate' | 'min_off_time' | 'resuming' | null;
@@ -26,7 +30,9 @@ export interface State extends HealthState {
   limits: HealthState['limits'] & {
     permanent_ma: number;
     user_limit_ma: number;
-    binding: 'comms_loss' | 'cable' | 'controller_max' | 'installer' | 'user';
+    installer_max_ma: number;
+    binding: CapSource;
+    caps: Record<CapSource, number | null>;
     temporary: { limit_ma: number; until_unix_s: number } | null;
   };
 }
