@@ -198,7 +198,13 @@ def test_scenario_websocket_client_during_an_update(unit, images):
     gaps_ms = [(b - a) * 1000 * ratio_ for (a, _), (b, _) in zip(states, states[1:])]
     print(f"3.3 websocket: state message spacing in guest ms: min {min(gaps_ms):.0f}, median "
           f"{statistics.median(gaps_ms):.0f} (guest/host {ratio_:.2f})")
-    assert min(gaps_ms) >= 0.9 * 1000, gaps_ms  # 10 % for the host clock's jitter
+    # Spacing seen at the receiver, 10 % for the host clock's jitter. A frame delivered late (the guest or the host
+    # stalled) shortens the next gap without the firmware sending early (esp32s3 nightly of 2026-12-15: 2504 ms
+    # then 824 ms), so a short gap passes when it and the gap before it together span two periods. Two frames sent
+    # back to back after a normal gap still fail.
+    short = [(i, g) for i, g in enumerate(gaps_ms)
+             if g < 0.9 * 1000 and (i == 0 or g + gaps_ms[i - 1] < 2 * 0.9 * 1000)]
+    assert not short, (short, gaps_ms)
 
 
 def _off_run(unit: ChainEmu, images: dict, rng: random.Random) -> dict:
