@@ -1843,11 +1843,15 @@ proptest! {
         writes in prop::collection::vec((0usize..5, prop::collection::vec(any::<u8>(), 1..=512)), 1..120)
     ) {
         let mut map = blank();
+        let mut stored = false;
         for (key, value) in &writes {
             if value.first() != Some(&0) && value.as_slice() != [0xA5] {
                 store(&mut map, RecordKey::ALL[*key], value).unwrap();
+                stored = true;
             }
         }
+        // Every write filtered out leaves a blank map, which is `Blank`, not Nova's data.
+        prop_assume!(stored);
         let all = sectors(&mut map);
         for sector in &all {
             prop_assert_ne!(classify_nvs([sector.as_slice()]), NvsContent::Upstream);
