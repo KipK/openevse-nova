@@ -1,0 +1,291 @@
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import App from '../src/App.svelte';
+import { setLang } from '../src/lib/i18n.svelte';
+import { apiError, installFakeApi, json, stateFixture, type FakeApi, type Reply } from './fake';
+
+const root = '/api/v1/installer/';
+const limits = root + 'limits';
+const system = root + 'system';
+const reset = root + 'factory-reset';
+const restart = root + 'restart';
+const ap = root + 'ap-password';
+const limit = { max_current_ma: 32000, saved: true, apply_pending: false };
+const settings = {
+  nominal_voltage_mv: 230000, hostname: 'nova-garage', extra_host_names: ['evse.example.org'],
+  wifi_ssid: 'home', sntp_server: 'pool.ntp.org',
+};
+const advance = vi.advanceTimersByTimeAsync;
+let fake: FakeApi;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  setLang('en');
+  history.replaceState(null, '', '#installer');
+  fake = installFakeApi();
+});
+
+afterEach(async () => {
+  cleanup();
+  await advance(0);
+  fake.uninstall();
+  history.replaceState(null, '', '/');
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  localStorage.clear();
+  sessionStorage.clear();
+});
+
+function button(name: string | RegExp) { return screen.getByRole<HTMLButtonElement>('button', { name }); }
+function section(name: 'limits' | 'system' | 'actions') { return within(document.getElementById('installer-' + name)!); }
+function maximum() { return screen.getByLabelText<HTMLInputElement>('Maximum current (A)'); }
+function snapshot(revision = 0, name = 'charging') {
+  const state = stateFixture(name);
+  return { ...state, installer: { ...state.installer, limits_rev: revision, system_rev: revision } };
+}
+const set = (input: HTMLInputElement, value: string) => fireEvent.input(input, { target: { value } });
+const writes = (method: string, path: string) => fake.http.sent(method, path);
+
+async function start({ name = 'charging', reads = [json(200, limit)] }: { name?: string; reads?: Reply[] } = {}) {
+  const state = snapshot(0, name);
+  fake.http.on('GET', '/api/v1/state', json(200, state))
+    .on('POST', '/api/v1/auth/login', json(200, { token: '0123456789abcdef0123456789abcdef' }))
+    .on('GET', limits, ...reads);
+  render(App);
+  await advance(0);
+  fake.ws.last.accept();
+  fake.ws.last.sendState(state);
+  await advance(0);
+  const pin = screen.getByLabelText<HTMLInputElement>('Installer password', { exact: true });
+  await set(pin, 'testlogin');
+  await fireEvent.submit(pin.form!);
+  await advance(0);
+}
+
+async function open(name: string) {
+  await fireEvent.click(button(name));
+  await advance(0);
+}
+
+function checkSecret(secret: string, consoles: ReturnType<typeof spies>) {
+  expect(location.href).not.toContain(secret);
+  expect(fake.http.requests.map(request => request.path).join()).not.toContain(secret);
+  expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(secret);
+  expect(JSON.stringify(consoles.flatMap(spy => spy.mock.calls))).not.toContain(secret);
+  expect(document.documentElement.outerHTML).not.toContain(secret);
+  expect(Array.from(document.querySelectorAll('input'), input => input.value)).not.toContain(secret);
+}
+
+function spies() {
+  return (['log', 'info', 'warn', 'error', 'debug'] as const).map(method => vi.spyOn(console, method));
+}
+
+it('scenario_factory_reset', async () => {
+  fake.http.on('POST', reset, json(202, {}, 200));
+  const consoles = spies();
+  await start();
+  await open('Access point and restart');
+  await open('Factory reset');
+  const phrase = screen.getByLabelText<HTMLInputElement>(/Type factory-reset/);
+  const secret = section('actions').getByLabelText<HTMLInputElement>('Installer password', { exact: true });
+  const confirm = button('Erase settings and restart');
+  await set(phrase, 'factory-reset');
+  await fireEvent.submit(phrase.form!);
+  expect(confirm.disabled).toBe(true);
+  await set(secret, 'ResetPass42');
+  for (const invalid of ['Factory-reset', 'factory-reset ', ' factory-reset', '']) {
+    await set(phrase, invalid);
+    await fireEvent.submit(phrase.form!);
+    expect(confirm.disabled).toBe(true);
+  }
+  expect(writes('POST', reset)).toHaveLength(0);
+  await set(phrase, 'factory-reset');
+  expect(confirm.disabled).toBe(false);
+  await fireEvent.click(confirm);
+  expect(secret.value).toBe('');
+  checkSecret('ResetPass42', consoles);
+  expect(JSON.parse(writes('POST', reset)[0]!.body!)).toEqual({ confirm: 'factory-reset', current_pin: 'ResetPass42' });
+  await advance(200);
+  expect(screen.getByText('Restarting…')).toBeTruthy();
+});
+
+it('requires explicit confirmation and clears the access-point password, including after a 422', async () => {
+  fake.http.on('PUT', ap, apiError(422, 'invalid_field', { field: 'ap_psk' }), json(200, { restart_required: true }));
+  const consoles = spies();
+  await start();
+  await open('Access point and restart');
+  await open('Change access-point password');
+  expect(writes('PUT', ap)).toHaveLength(0);
+  const input = screen.getByLabelText<HTMLInputElement>('New access-point password');
+  await set(input, 'private');
+  expect(writes('PUT', ap)).toHaveLength(0);
+  await fireEvent.click(button('Confirm password change'));
+  expect(input.value).toBe('');
+  await advance(0);
+  expect(input.getAttribute('aria-invalid')).toBe('true');
+  expect(screen.getByText('Use 8 to 63 printable ASCII characters.')).toBeTruthy();
+  await set(input, 'APnewPassword42');
+  await fireEvent.click(button('Confirm password change'));
+  expect(input.value).toBe('');
+  checkSecret('APnewPassword42', consoles);
+  expect(writes('PUT', ap)).toHaveLength(2);
+  expect(JSON.parse(writes('PUT', ap)[1]!.body!)).toEqual({ ap_psk: 'APnewPassword42' });
+});
+
+it.each(['link_down', 'stalled'])('requires restart confirmation with %s', async name => {
+  fake.http.on('POST', restart, json(202, {}));
+  await start({ name });
+  await open('Access point and restart');
+  await open('Restart Nova');
+  expect(writes('POST', restart)).toHaveLength(0);
+  await open('Cancel');
+  expect(writes('POST', restart)).toHaveLength(0);
+  await open('Restart Nova');
+  await open('Confirm restart');
+  expect(writes('POST', restart)).toHaveLength(1);
+  expect(screen.getByText('Restarting…')).toBeTruthy();
+});
+
+it('scenario_limits_changed_by_another_installer', async () => {
+  await start({ reads: [json(200, limit), json(200, { ...limit, max_current_ma: 24000 })] });
+  expect(writes('GET', limits)).toHaveLength(0);
+  await open('Installer maximum');
+  expect(maximum().value).toBe('32');
+  fake.ws.last.sendState(snapshot(1));
+  await advance(0);
+  expect(writes('GET', limits)).toHaveLength(2);
+  expect(maximum().value).toBe('24');
+  expect(screen.queryByRole('button', { name: /refresh/i })).toBeNull();
+});
+
+it('scenario_value_edited_while_it_changes_on_the_unit', async () => {
+  await start({ reads: [json(200, limit), json(200, { ...limit, max_current_ma: 24000 })] });
+  await open('Installer maximum');
+  await set(maximum(), '20');
+  fake.ws.last.sendState(snapshot(1));
+  await advance(0);
+  expect(maximum().value).toBe('20');
+  expect(screen.getByText('Changed on the unit: 24')).toBeTruthy();
+  await open('Use the unit’s value');
+  expect(maximum().value).toBe('24');
+});
+
+it('scenario_reconnect_with_an_installer_page_open', async () => {
+  await start({ reads: [json(200, limit), apiError(401, 'unauthorized')] });
+  await open('Installer maximum');
+  const first = fake.ws.last;
+  first.drop();
+  await advance(1500);
+  expect(fake.ws.last).not.toBe(first);
+  fake.ws.last.accept();
+  fake.ws.last.sendState(snapshot());
+  await advance(0);
+  expect(writes('GET', limits)).toHaveLength(2);
+  expect(screen.getByText('Session ended. Log in again.')).toBeTruthy();
+  expect(button('Unlock').disabled).toBe(false);
+});
+
+it('scenario_commissioning_during_a_link_loss', async () => {
+  fake.http.on('PUT', limits, json(200, limit));
+  await start({ name: 'link_down', reads: [json(200, { ...limit, max_current_ma: null })] });
+  await open('Installer maximum');
+  await set(maximum(), '32');
+  expect(screen.getByText(/Vehicle presence is unknown.*60 seconds after the controller answers again/)).toBeTruthy();
+  await fireEvent.submit(maximum().form!);
+  expect(writes('PUT', limits)).toHaveLength(0);
+  await fireEvent.click(screen.getByRole('checkbox', { name: 'I confirm commissioning.' }));
+  await open('Save');
+  expect(JSON.parse(writes('PUT', limits)[0]!.body!)).toEqual({ max_current_ma: 32000 });
+  expect(screen.getByText(/Saved.*will use this maximum when it answers again/)).toBeTruthy();
+  history.replaceState(null, '', '#charge');
+  await fireEvent(window, new HashChangeEvent('hashchange'));
+  const allowed = screen.getByText('Allowed maximum').closest('.allowed')!;
+  expect(allowed.textContent).toContain('—');
+  expect(allowed.textContent).not.toMatch(/\d+\s*A/);
+});
+
+it('scenario_installer_maximum_stored_during_a_stall', async () => {
+  fake.http.on('PUT', limits, apiError(504, 'stored_apply_pending'));
+  const pending = { ...limit, max_current_ma: 20000, apply_pending: true };
+  await start({ name: 'stalled', reads: [json(200, limit), json(200, pending), json(200, { ...pending, apply_pending: false })] });
+  await open('Installer maximum');
+  await set(maximum(), '20');
+  await open('Save');
+  expect(screen.getByText('Stored. Nova will apply it when it resumes updating.')).toBeTruthy();
+  expect(writes('GET', limits)).toHaveLength(2);
+  expect(maximum().value).toBe('20');
+  fake.ws.last.sendState(snapshot(1));
+  await advance(1000);
+  expect(screen.queryByText(/will apply it when/)).toBeNull();
+  expect(writes('PUT', limits)).toHaveLength(1);
+});
+
+it('shows applied, not saved yet for an unsaved decrease', async () => {
+  fake.http.on('PUT', limits, json(200, { ...limit, max_current_ma: 16000, saved: false }));
+  await start();
+  await open('Installer maximum');
+  await set(maximum(), '16');
+  await open('Save');
+  expect(screen.getByText('Applied, not saved yet.')).toBeTruthy();
+});
+
+it('shows the 422 invalid_field on the maximum current field', async () => {
+  fake.http.on('PUT', limits, apiError(422, 'invalid_field', { field: 'max_current_ma', min: 6000, max: 80000 }));
+  await start();
+  await open('Installer maximum');
+  await set(maximum(), '20');
+  await open('Save');
+  expect(maximum().getAttribute('aria-invalid')).toBe('true');
+  const feedback = document.getElementById(maximum().getAttribute('aria-describedby')!)!;
+  expect(feedback.textContent).toBe('Enter a current between 6 and 80 A.');
+});
+
+it('validates D9 extra names and writes the full latest system object without an old Wi-Fi password', async () => {
+  fake.http.on('GET', system, json(200, { ...settings, wifi_psk_set: true }),
+    json(200, { ...settings, wifi_ssid: 'new network', wifi_psk_set: true }));
+  fake.http.on('PUT', system, apiError(422, 'invalid_field', { field: 'extra_host_names' }), json(200, { restart_required: true }));
+  await start();
+  await open('System settings');
+  const names = screen.getByLabelText<HTMLTextAreaElement>('Extra host names');
+  expect(names.value).toBe('evse.example.org');
+  expect(screen.getByText(/Only add names you control/)).toBeTruthy();
+  expect(screen.getByText(/nova-garage\.lan/)).toBeTruthy();
+  expect(screen.getByText(/reverse proxy.*authentication/)).toBeTruthy();
+  for (const invalid of [
+    '*.lan', 'Bad.lan', 'sub.localhost.localdomain', 'sub.localhost4', 'localhost6',
+    'ip6-localhost', 'sub.ip6-loopback', 'a.local', 'local', '192.168.1.1', 'a..lan',
+    '-a.lan', 'a-.lan', 'a.lan.', 'a.123', 'name with space', 'a'.repeat(64), 'a'.repeat(60) + '.long',
+    'a\nb\nc\nd\ne',
+  ]) {
+    await fireEvent.input(names, { target: { value: invalid } });
+    await open('Save');
+    expect(names.getAttribute('aria-invalid')).toBe('true');
+    expect(writes('PUT', system)).toHaveLength(0);
+  }
+  const valid = ['garage', 'nova-garage.lan', '10.example.org', 'evse.example.org'];
+  await fireEvent.input(names, { target: { value: valid.join('\n') } });
+  fake.ws.last.sendState(snapshot(1));
+  await advance(0);
+  await open('Save');
+  expect(names.getAttribute('aria-invalid')).toBe('true');
+  expect(document.getElementById(names.getAttribute('aria-describedby')!.split(' ').at(-1)!)!.textContent).toMatch(/up to four/);
+  expect(JSON.parse(writes('PUT', system)[0]!.body!)).toEqual({
+    ...settings, wifi_ssid: 'new network', extra_host_names: valid,
+  });
+  await open('Save');
+  expect(screen.getByText('Saved. Changes apply at the next restart.')).toBeTruthy();
+});
+
+it('returns to login with a specific notice if the factory reset password is refused', async () => {
+  fake.http.on('POST', reset, apiError(401, 'wrong_pin'));
+  await start();
+  await open('Access point and restart');
+  await open('Factory reset');
+  await set(section('actions').getByLabelText<HTMLInputElement>('Installer password', { exact: true }), 'badpassword');
+  await set(screen.getByLabelText<HTMLInputElement>(/Type factory-reset/), 'factory-reset');
+  await open('Erase settings and restart');
+  expect(screen.getByText('Incorrect current password. Session ended. Log in again.')).toBeTruthy();
+  expect(button('Unlock').disabled).toBe(false);
+});

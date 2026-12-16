@@ -1,4 +1,5 @@
 <script lang="ts">
+  import InstallerResources from './InstallerResources.svelte';
   import Icon from './Icon.svelte';
   import { t } from './lib/i18n.svelte';
   import { formatDuration } from './lib/charge';
@@ -54,6 +55,7 @@
 {#if access.status !== 'claimed'}
   <p role="status">{t(access.status ? 'auth.' + access.status : 'app.loading')}</p>
 {:else}
+  {#if access.unlocked}<InstallerResources {connection} {now} />{/if}
   <section>
     <div class="intro">
       <h2><span><Icon name={access.unlocked ? 'unlocked' : 'lock'} /></span>{t(access.unlocked ? 'auth.open' : 'auth.locked')}</h2>

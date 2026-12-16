@@ -39,7 +39,7 @@ export interface ApiOptions {
   /** Asked at send time and on `revalidate()`: false drops the queued request of that kind (I16). */
   allows: (kind: RequestKind) => boolean;
   fetch?: typeof fetch;
-  onUnauthorized?: () => void;
+  onUnauthorized?: (code?: ApiCode) => void;
 }
 
 export interface Req {
@@ -93,7 +93,7 @@ export class ApiClient {
   private readonly idleWaiters: (() => void)[] = [];
   private readonly allows: ApiOptions['allows'];
   private readonly doFetch: typeof fetch;
-  private readonly onUnauthorized?: () => void;
+  private readonly onUnauthorized?: (code?: ApiCode) => void;
 
   constructor(options: ApiOptions) {
     this.allows = options.allows;
@@ -243,11 +243,14 @@ export class ApiClient {
         cache: 'no-store',
         credentials: 'omit',
       });
-      if (req.bearer && res.status === 401) {
-        this.forgetSession();
-        this.onUnauthorized?.();
+      const unauthorized = req.bearer && res.status === 401;
+      if (unauthorized) this.forgetSession();
+      try {
+        return await decode(res);
+      } catch (error) {
+        if (unauthorized) this.onUnauthorized?.(error instanceof ApiError ? error.code : undefined);
+        throw error;
       }
-      return await decode(res);
     } catch (e) {
       throw e instanceof ApiError ? e : new ApiError('network_error', 0);
     } finally {

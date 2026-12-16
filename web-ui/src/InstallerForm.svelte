@@ -1,0 +1,24 @@
+<script lang="ts">
+  import type { Snippet } from 'svelte';
+  let { children, onsubmit }: { children: Snippet; onsubmit: (event: SubmitEvent & { currentTarget: HTMLFormElement }) => void } = $props();
+</script>
+
+<form class="installer-form" method="post" {onsubmit}>
+  {@render children()}
+</form>
+
+<style>
+  form { display: grid; gap: 10px; align-items: start; }
+  form :global(p), form :global(small) { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+  form :global(p[data-warning]) { color: var(--ink); font-weight: 720; }
+  form :global(label) { font-weight: 700; }
+  form :global(input:not([type=checkbox])), form :global(textarea), form :global(button) {
+    box-sizing: border-box; border: 1px solid var(--linestrong); border-radius: var(--radius);
+    background: var(--paper); color: var(--ink); min-height: var(--target); padding: 6px 12px; font: inherit;
+  }
+  form :global(input:not([type=checkbox])), form :global(textarea) { width: 100%; font-size: 16px; }
+  form :global(textarea) { resize: vertical; }
+  form :global(button) { font-weight: 740; cursor: pointer; justify-self: start; }
+  form :global(button.primary) { background: var(--lime); color: var(--limeink); }
+  form :global(button:disabled), form :global(input:disabled), form :global(textarea:disabled) { background: var(--bg); color: var(--muted); cursor: default; }
+</style>

@@ -1,6 +1,7 @@
 import { ApiError } from './api';
 import type { createConnection } from './connection.svelte';
 
+type Connection = ReturnType<typeof createConnection>;
 type SystemFields = {
   nominal_voltage_mv: number;
   hostname: string;
@@ -9,17 +10,38 @@ type SystemFields = {
   sntp_server: string;
 };
 type SystemDocument = SystemFields & { wifi_psk_set: boolean };
-const path = '/api/v1/installer/system';
+type LimitsDocument = {
+  max_current_ma: number | null;
+  saved: boolean;
+  apply_pending: boolean;
+};
 
 export function installerError(error: unknown) {
   return error instanceof ApiError ? error : new ApiError('network_error', 0);
 }
 
-/** One mounted editor, shared by system and Wi-Fi settings. Passwords are write-only. */
-export function createSystem(connection: ReturnType<typeof createConnection>) {
-  let stored = $state.raw<SystemDocument>();
-  let draft = $state.raw<Partial<SystemFields>>({});
-  let original = $state.raw<Partial<SystemFields>>({});
+export function uncertain(error: ApiError) {
+  return ['network_error', 'bad_response', 'outcome_unknown'].includes(error.code);
+}
+
+export function installerWriteError(error: ApiError) {
+  if (error.code === 'not_sent') return 'auth.not_sent';
+  if (error.code === 'busy') return 'system.busy';
+  if (error.code === 'storage_error') return 'auth.storage';
+  return uncertain(error) ? 'system.save_unknown' : 'system.save_failed';
+}
+
+/** Keep served values separate from drafts. The revision is sampled when the queued GET is dispatched. */
+function createResource<Document extends object, Draft extends object>(
+  connection: Connection,
+  resource: 'system' | 'limits',
+  storedFields: (document: Document) => Draft,
+) {
+  const path = '/api/v1/installer/' + resource;
+  const revisionField = resource === 'system' ? 'system_rev' : 'limits_rev';
+  let stored = $state.raw<Document>();
+  let draft = $state.raw<Partial<Draft>>({});
+  let original = $state.raw<Partial<Draft>>({});
   let seen = $state<{ stream: number; revision: number | undefined }>();
   let reading = $state(false);
   let saving = $state(false);
@@ -28,7 +50,7 @@ export function createSystem(connection: ReturnType<typeof createConnection>) {
   let saved = $state(false);
 
   function revision() {
-    return { stream: connection.streamGeneration, revision: connection.latest?.installer?.system_rev };
+    return { stream: connection.streamGeneration, revision: connection.latest?.installer?.[revisionField] };
   }
 
   $effect(() => {
@@ -36,7 +58,7 @@ export function createSystem(connection: ReturnType<typeof createConnection>) {
     if (!connection.health.installerActions || !connection.installer.unlocked || reading || saving) return;
     if (seen?.stream === current.stream && seen.revision === current.revision) return;
     reading = true;
-    void connection.api.installer<SystemDocument>('GET', path, undefined, true, () => { seen = revision(); })
+    void connection.api.installer<Document>('GET', path, undefined, true, () => { seen = revision(); })
       .then(document => { stored = document; readError = undefined; })
       .catch(error => {
         if (installerError(error).code !== 'not_sent') readError = installerError(error);
@@ -44,51 +66,80 @@ export function createSystem(connection: ReturnType<typeof createConnection>) {
       .finally(() => { reading = false; });
   });
 
-  function useStored(field: keyof SystemFields) {
-    const { [field]: ignoredDraft, ...restDraft } = draft;
-    const { [field]: ignoredOriginal, ...restOriginal } = original;
-    draft = restDraft;
-    original = restOriginal;
+  function useStored(field: keyof Draft) {
+    const nextDraft = { ...draft };
+    const nextOriginal = { ...original };
+    delete nextDraft[field];
+    delete nextOriginal[field];
+    draft = nextDraft;
+    original = nextOriginal;
+  }
+
+  function fieldValue<K extends keyof Draft>(field: K) {
+    return stored ? storedFields(stored)[field] : undefined;
   }
 
   return {
+    path,
     get stored() { return stored; },
     get reading() { return reading; },
     get saving() { return saving; },
     get readError() { return readError; },
     get saveError() { return saveError; },
     get saved() { return saved; },
-    value<K extends keyof SystemFields>(field: K) { return draft[field] ?? stored?.[field]; },
-    edit<K extends keyof SystemFields>(field: K, value: SystemFields[K]) {
-      if (!(field in draft)) original = { ...original, [field]: stored?.[field] };
+    value<K extends keyof Draft>(field: K) { return field in draft ? draft[field] : fieldValue(field); },
+    edit<K extends keyof Draft>(field: K, value: Draft[K]) {
+      if (!(field in draft)) original = { ...original, [field]: fieldValue(field) };
       draft = { ...draft, [field]: value };
       saved = false;
       saveError = undefined;
     },
-    changed(field: keyof SystemFields) {
-      return field in draft && JSON.stringify(original[field]) !== JSON.stringify(stored?.[field]);
+    changed(field: keyof Draft) {
+      return field in draft && JSON.stringify(original[field]) !== JSON.stringify(fieldValue(field));
     },
     useStored,
-    async save(wifiPsk?: string) {
+    async write(send: (document: Document, edits: Partial<Draft>) => Promise<Document>) {
       if (!stored || reading || saving || !connection.health.installerActions) return;
-      const { wifi_psk_set, ...fields } = stored;
-      const update = { ...fields, ...draft };
       saving = true;
       saved = false;
       saveError = undefined;
       try {
-        await connection.api.installer('PUT', path,
-          wifiPsk === undefined ? update : { ...update, wifi_psk: wifiPsk });
-        stored = { ...update, wifi_psk_set: wifiPsk === undefined ? wifi_psk_set : !!wifiPsk };
+        stored = await send(stored, draft);
         draft = {};
         original = {};
         saved = true;
       } catch (error) {
         saveError = installerError(error);
-        if (['network_error', 'bad_response', 'outcome_unknown'].includes(saveError.code)) seen = undefined;
+        if (saveError.code === 'stored_apply_pending') {
+          draft = {};
+          original = {};
+        }
+        if (uncertain(saveError) || saveError.code === 'stored_apply_pending') seen = undefined;
       } finally {
         saving = false;
       }
     },
   };
+}
+
+export function createSystem(connection: Connection) {
+  const system = createResource<SystemDocument, SystemFields>(connection, 'system', document => document);
+  return Object.assign(system, {
+    save(wifiPsk?: string) {
+      return system.write(async ({ wifi_psk_set, ...fields }, edits) => {
+        const update = { ...fields, ...edits };
+        await connection.api.installer('PUT', system.path, wifiPsk === undefined ? update : { ...update, wifi_psk: wifiPsk });
+        return { ...update, wifi_psk_set: wifiPsk === undefined ? wifi_psk_set : !!wifiPsk };
+      });
+    },
+  });
+}
+
+export function createLimits(connection: Connection) {
+  const limits = createResource<LimitsDocument, Pick<LimitsDocument, 'max_current_ma'>>(connection, 'limits', document => document);
+  return Object.assign(limits, {
+    save(max_current_ma: number) {
+      return limits.write(() => connection.api.installer<LimitsDocument>('PUT', limits.path, { max_current_ma }));
+    },
+  });
 }

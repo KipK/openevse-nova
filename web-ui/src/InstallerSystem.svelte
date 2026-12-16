@@ -1,0 +1,101 @@
+<script lang="ts">
+  import { untrack } from 'svelte';
+  import InstallerForm from './InstallerForm.svelte';
+  import { t } from './lib/i18n.svelte';
+  import { createSystem, installerWriteError } from './lib/system.svelte';
+  import type { createConnection } from './lib/connection.svelte';
+
+  let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
+  const system = createSystem(untrack(() => connection));
+  const fields = ['nominal_voltage_mv', 'hostname', 'extra_host_names', 'sntp_server'] as const;
+  type Field = typeof fields[number];
+  const disabled = $derived(!connection.health.installerActions || system.saving || !system.stored);
+  const hostLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+  const timeServerLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+  const reserved = ['localhost', 'localhost.localdomain', 'localhost4', 'localhost6', 'ip6-localhost', 'ip6-loopback', 'local'];
+  let localError = $state<Field>();
+  const invalid = $derived(localError ?? system.saveError?.details.field);
+
+  function validExtraName(name: string) {
+    const labels = name.split('.');
+    return name.length <= 64 && labels.every(part => hostLabel.test(part))
+      && !/^\d+$/.test(labels.at(-1) ?? '')
+      && !reserved.some(domain => name === domain || name.endsWith('.' + domain));
+  }
+
+  function validTimeServer(server: string) {
+    if (!server) return true;
+    if (server.length > 64) return false;
+    const parts = server.split('.');
+    if (/^[0-9.]+$/.test(server)) {
+      return parts.length === 4 && parts.every(part => /^\d{1,3}$/.test(part) && Number(part) <= 255);
+    }
+    return parts.every(part => timeServerLabel.test(part));
+  }
+
+  function display(field: Field, current = false) {
+    const value = current ? system.stored?.[field] : system.value(field);
+    if (typeof value === 'number') return Number.isNaN(value) ? '' : String(value / 1000);
+    return Array.isArray(value) ? value.join(current ? ', ' : '\n') : value ?? '';
+  }
+
+  function edit(field: Field, input: HTMLInputElement | HTMLTextAreaElement) {
+    localError = undefined;
+    if (field === 'nominal_voltage_mv') system.edit(field, Math.round((input as HTMLInputElement).valueAsNumber * 1000));
+    else if (field === 'extra_host_names') system.edit(field, input.value.split('\n'));
+    else system.edit(field, input.value);
+  }
+
+  function submit(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
+    event.preventDefault();
+    if (disabled || system.reading) return;
+    const voltage = system.value('nominal_voltage_mv') ?? NaN;
+    const hostname = system.value('hostname') ?? '';
+    const names = (system.value('extra_host_names') ?? []).filter(Boolean);
+    const sntp = system.value('sntp_server') ?? '';
+    localError = !(voltage >= 100000 && voltage <= 260000) ? 'nominal_voltage_mv' :
+      hostname.length > 32 || hostname === 'localhost' || !hostLabel.test(hostname) ? 'hostname' :
+      names.length > 4 || !names.every(validExtraName) ? 'extra_host_names' :
+      !validTimeServer(sntp) ? 'sntp_server' : undefined;
+    if (localError) {
+      event.currentTarget.querySelector<HTMLElement>('#system-' + localError)?.focus();
+      return;
+    }
+    if (names.length !== system.value('extra_host_names')?.length) system.edit('extra_host_names', names);
+    void system.save();
+  }
+</script>
+
+<InstallerForm onsubmit={submit}>
+  {#each fields as field (field)}
+    {@const id = 'system-' + field}
+    {@const description = field === 'extra_host_names' ? 'extra-names-help' : ''}
+    {@const describedBy = [description, invalid === field ? id + '-error' : ''].filter(Boolean).join(' ') || undefined}
+    <label for={id}>{t('installer.' + field)}</label>
+    {#if field === 'extra_host_names'}
+      <textarea {id} rows="4" value={display(field)} {disabled} autocapitalize="none" spellcheck="false"
+        aria-invalid={invalid === field} aria-describedby={describedBy} oninput={event => edit(field, event.currentTarget)}></textarea>
+      <div id="extra-names-help">
+        <small>{t('installer.names_hint')}</small>
+        <p data-warning>{t('installer.names_warning')}</p>
+        <small>{t('installer.router_hint')}</small>
+        <p>{t('installer.proxy_hint')}</p>
+      </div>
+    {:else}
+      <input {id} type={field === 'nominal_voltage_mv' ? 'number' : 'text'} step="0.001" value={display(field)} {disabled}
+        autocapitalize="none" spellcheck="false" aria-invalid={invalid === field} aria-describedby={describedBy}
+        oninput={event => edit(field, event.currentTarget)} />
+    {/if}
+    {#if system.changed(field)}
+      <p role="status">{t('system.changed_on_unit', { value: display(field, true) || t('charge.missing') })}</p>
+      <button type="button" {disabled} onclick={() => { localError = undefined; system.useStored(field); }}>{t('system.take_unit_value')}</button>
+    {/if}
+    {#if invalid === field}<p id={id + '-error'} role="status">{t('installer.invalid_' + field)}</p>{/if}
+  {/each}
+  {#if system.readError}<p role="status">{t('system.read_failed')}</p>{/if}
+  {#if system.saveError && !fields.some(field => field === invalid)}
+    <p role="status">{t(installerWriteError(system.saveError))}</p>
+  {/if}
+  <p role="status">{t(system.saved ? 'system.saved_restart' : 'system.applies_restart')}</p>
+  <button class="primary" type="submit" disabled={disabled || system.reading}>{t(system.saving ? 'auth.busy' : 'system.save')}</button>
+</InstallerForm>

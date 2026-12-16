@@ -17,7 +17,7 @@ type CapSource = typeof capSources[number];
 
 export interface State extends HealthState {
   seq: number;
-  installer: { pin_status: PinStatus; commissioned: boolean; system_rev?: number };
+  installer: { pin_status: PinStatus; commissioned: boolean; limits_rev?: number; system_rev?: number };
   settings_rev: number;
   vehicle_connected: boolean | null;
   resume_in_ms: number | null;
@@ -150,7 +150,7 @@ export function createConnection(options: ConnectionOptions = {}) {
 
   const doFetch = options.fetch ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
   const api: ApiClient = new ApiClient({
-    onUnauthorized: () => installer.expired(),
+    onUnauthorized: code => installer.expired(code),
     allows: (kind) => running && (admittingBoot && kind === 'read'
       || (!upload && allowsRequest(viewHealth(Date.now()), kind))),
     async fetch(input, init) {

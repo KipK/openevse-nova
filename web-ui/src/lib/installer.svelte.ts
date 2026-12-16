@@ -1,4 +1,4 @@
-import { ApiError, type ApiClient } from './api';
+import { ApiError, type ApiClient, type ApiCode } from './api';
 
 export type PinStatus = 'claimed' | 'unclaimed' | 'recovery_required';
 type Action = 'login' | 'change' | 'lock';
@@ -31,9 +31,9 @@ export function createInstaller(api: ApiClient) {
     status = next;
   }
 
-  function expired() {
+  function expired(code?: ApiCode) {
     unlocked = false;
-    notice = 'ended';
+    notice = code === 'wrong_pin' ? 'wrong_current' : 'ended';
     invalidField = '';
   }
 

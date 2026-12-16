@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { t, getLang } from './lib/i18n.svelte';
-  import { createSystem, installerError } from './lib/system.svelte';
+  import { createSystem, installerError, installerWriteError } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
   type Network = { ssid: string; rssi_dbm: number; open: boolean };
@@ -92,10 +92,7 @@
     {#if system.saveError}
       <p id="wifi-save-error" role="status">{t(
         invalid === 'wifi_ssid' ? 'wifi.invalid_ssid' : invalid === 'wifi_psk' ? 'wifi.invalid_password' :
-        system.saveError.code === 'not_sent' ? 'auth.not_sent' :
-        system.saveError.code === 'busy' ? 'system.busy' :
-        system.saveError.code === 'storage_error' ? 'auth.storage' :
-        ['network_error', 'bad_response', 'outcome_unknown'].includes(system.saveError.code) ? 'system.save_unknown' : 'system.save_failed'
+        installerWriteError(system.saveError)
       )}</p>
     {/if}
     <p role="status">{t(system.saved ? 'system.saved_restart' : 'system.applies_restart')}</p>
