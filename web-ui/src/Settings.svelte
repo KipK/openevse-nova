@@ -3,7 +3,8 @@
 </script>
 
 <script lang="ts">
-  import ConsoleStub from './ConsoleStub.svelte';
+  import { onMount } from 'svelte';
+  import Console from './Console.svelte';
   import type { createConnection } from './lib/connection.svelte';
   import Icon from './Icon.svelte';
   import { t, getLang, setLang } from './lib/i18n.svelte';
@@ -16,9 +17,11 @@
 
   function syncConsole() {
     consoleOpen = !!history.state?.novaConsole;
-    if (consoleOpen) dialog.showModal();
-    else if (dialog.open) dialog.close();
+    if (consoleOpen && !dialog.open) dialog.showModal();
+    else if (!consoleOpen && dialog.open) dialog.close();
   }
+
+  onMount(syncConsole);
 
   function openConsole() {
     history.pushState({ novaConsole: true }, '');
@@ -91,8 +94,7 @@
     <button type="button" onclick={() => history.back()}>{t('charge.close')}</button>
   </header>
   {#if consoleOpen}
-    <!-- Debug console 6.1 replaces this stub using the store subscription and the current installer session flag. -->
-    <ConsoleStub consoleStream={connection} unlocked={connection.installer.unlocked} />
+    <Console consoleStream={connection} unlocked={connection.installer.unlocked} />
   {/if}
 </dialog>
 

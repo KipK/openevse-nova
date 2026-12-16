@@ -5,9 +5,9 @@
 
 /** Codes of `api/openapi.yaml` error bodies, plus the three the client itself produces. */
 export type ApiCode =
-  | 'body_too_large' | 'busy' | 'clock_not_set' | 'confirmation_required' | 'controller_disabled'
+  | 'body_too_large' | 'busy' | 'clock_not_set' | 'command_refused' | 'confirmation_required' | 'console_disabled' | 'controller_disabled'
   | 'controller_state_unknown' | 'duration_out_of_range' | 'gate_closed' | 'image_not_confirmed' | 'image_too_large'
-  | 'invalid_body' | 'invalid_field' | 'invalid_image' | 'length_required' | 'limit_out_of_range' | 'locked_out'
+  | 'invalid_body' | 'invalid_field' | 'invalid_image' | 'length_required' | 'limit_out_of_range' | 'link_not_ready' | 'locked_out'
   | 'method_not_allowed' | 'mode_off' | 'not_found' | 'origin_rejected' | 'ota_unavailable' | 'outcome_unknown'
   | 'pause_not_confirmed' | 'pin_already_set' | 'pin_not_set' | 'pin_required' | 'recovery_required' | 'scan_failed'
   | 'storage_error' | 'stored_apply_pending' | 'too_many_clients' | 'too_soon' | 'unauthorized'
