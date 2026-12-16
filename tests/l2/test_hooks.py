@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 from pathlib import Path
 
@@ -232,11 +233,66 @@ def test_scenario_rng_route_returns_raw_trng_bytes(unit):
         assert (status, doc["error"]["code"]) == (status_wanted, "invalid_field" if status_wanted == 422 else "invalid_body")
 
 
-def test_scenario_log_route_is_pending_the_console_ring(unit):
-    """`/debug/log` is the console ring of m1-debug-console task 4.1, which is not built: the route answers 501
-    `log_ring_pending` (guarded like the others). Replace with the ring test when 4.1 lands."""
-    status, _, doc = call(unit, "GET", "/debug/log")
-    assert (status, doc["error"]["code"]) == (501, "log_ring_pending")
+# A ring line is the logger's record: `<ms> <LEVEL> <target>: <message>` (tests/golden/log2rapi.py reads it).
+RING_LINE = re.compile(r"^ *\d+ (ERROR|WARN |INFO |DEBUG|TRACE) +[A-Za-z0-9_:]+: ")
+# Targets that are Nova's own (m1-debug-console design D3); every other crate reaches the ring at Warn and above.
+NOVA_ROOTS = {"nova_esp32", "rapi", "evse_core", "api", "config", "nvs_map", "console"}
+
+
+def read_ring(emu: Emu, after: int | None = None) -> tuple[dict, list[str]]:
+    """One page of `/debug/log` (the whole lines it holds from `after`, or from the oldest) and its lines."""
+    status, headers, doc = call(emu, "GET", "/debug/log" + ("" if after is None else f"?after={after}"))
+    assert status == 200 and headers["Content-Type"] == "application/json", (status, doc)
+    assert set(doc) == {"next", "dropped", "restarted", "text"}, doc
+    assert doc["text"] == "" or doc["text"].endswith("\n"), "a page holds whole lines only"
+    return doc, doc["text"].splitlines()
+
+
+def test_scenario_log_route_serves_the_console_ring(unit):
+    """`/debug/log` is the console ring of m1-debug-console task 4.1 (design D3): whole lines of the logger's
+    records, one record per line, Nova's targets and `rapi:` frame lines in it, and the `Info` records of the radio
+    and network stacks (which the console output still carries) not. Read on with `after=<next>`."""
+    doc, lines = read_ring(unit)
+    assert lines and doc["restarted"] is True and doc["dropped"] == 0, doc
+    assert all(RING_LINE.match(line) and line.isascii() and line.isprintable() for line in lines), lines
+    # The filter: no `Info` or lower record of a foreign crate, and the same record kinds are in the console output.
+    for line in lines:
+        level, target = RING_LINE.match(line).group(1).strip(), line.split()[2].rstrip(":")
+        assert level in ("ERROR", "WARN") or target.split("::")[0] in NOVA_ROOTS, line
+    assert any(line.split()[2].startswith("nova_esp32::") for line in lines), lines
+    console = _log(unit)
+    foreign_info = re.findall(r"^ *\d+ INFO +((?:esp_radio|embassy_net)\S*): ", console, re.M)
+    assert foreign_info, "the console output has no Info record of esp-radio or embassy-net: the filter is not exercised"
+    assert not [l for l in lines if re.match(r"^ *\d+ INFO +(esp_radio|embassy_net)", l)], lines
+    # The ring's older lines are the console's lines (the ring has no `\r\n`; the newest ones may not be captured yet).
+    console_lines = {c.rstrip("\r") for c in console.splitlines()}
+    assert all(line in console_lines for line in lines[:15]), [l for l in lines[:15] if l not in console_lines]
+    # Reading on from `next`: the same boot is not a restart and nothing was dropped in between.
+    doc2, lines2 = read_ring(unit, doc["next"])
+    assert doc2["restarted"] is False and doc2["dropped"] == 0 and doc2["next"] >= doc["next"], doc2
+    assert all(RING_LINE.match(line) for line in lines2), lines2
+    # A cursor beyond the head (and one that is not a line start) reads as a restart from the oldest line.
+    beyond, _ = read_ring(unit, 4294967295)
+    assert beyond["restarted"] is True, beyond
+
+
+def test_scenario_rapi_frame_lines_are_in_the_ring(unit):
+    """The `rapi:` lines of the link (`rapi_link::log_raw`, target `rapi`) are stored unchanged: `log2rapi.py` turns
+    the ring's lines into the frames Nova wrote (m1-debug-console task 4.5 reads them by the logger prefix)."""
+    sys.path.insert(0, str(Path(__file__).parents[1] / "golden"))
+    import log2rapi
+
+    def frames():
+        _, lines = read_ring(unit)
+        return list(log2rapi.convert(lines))
+    found = wait_until(frames, timeout_s=60, what="a rapi: frame line in the ring")
+    assert found[0][1] == ">" and found[0][2].startswith(b"$GV ") and found[0][2].endswith(b"\r"), found
+
+
+def test_scenario_log_route_refuses_a_bad_cursor(unit):
+    for query in ("after=", "after=x", "after=-1", "since=4", "after=1&after=2"):
+        status, _, doc = call(unit, "GET", f"/debug/log?{query}")
+        assert (status, doc["error"]["code"]) == (400, "invalid_body"), (query, status, doc)
 
 
 # --- flash churn, config delay --------------------------------------------------------------------------------

@@ -32,11 +32,14 @@ const RECLAIMED_BYTES: usize = 65_552;
 // 512 B more for the crate's key cache and the collection guard of design D17 (the `config`
 // task's future, which took the `test` image's margin below the floor; release kept its heap).
 // 4 KB less since `m1-web-ui` task 3.8: the third access point HTTP task (its socket buffers and
-// future, about 3.8–4.0 KB of core-0 statics).
+// future, about 3.8–4.0 KB of core-0 statics). 4 KB less again since `m1-debug-console` task 4.1:
+// the console ring (`logger.rs`, 4 KiB of `.bss` in every image kind) left the release image 3.5 KB
+// under the 32 KB floor (its margin was 576 B). The classic ESP32 free heap bar (design D14, 80 KB)
+// is re-checked at L3 (`m1-debug-console` task 4.3).
 #[cfg(all(feature = "esp32", not(feature = "test-hooks")))]
-const MAIN_BYTES: usize = 48 * 1024 - 256;
+const MAIN_BYTES: usize = 44 * 1024 - 256;
 #[cfg(all(feature = "esp32", feature = "test-hooks"))]
-const MAIN_BYTES: usize = 48 * 1024 - 1024;
+const MAIN_BYTES: usize = 44 * 1024 - 1024;
 #[cfg(feature = "esp32s3")]
 const MAIN_BYTES: usize = 80 * 1024;
 

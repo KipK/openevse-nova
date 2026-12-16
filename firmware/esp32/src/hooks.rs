@@ -25,7 +25,7 @@
 //! | `POST /debug/flash-hold {"mode":"ipc"\|"rtc"\|"unheld"}` | how core 1 is kept off the flash (`flash.rs` module doc, bench diagnostics): `ipc` the built-in hold (default), `rtc` the first design's RTC stall (reproduces the 2026-12-12 hang), `unheld` reads with core 1 running |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
 //! | `GET /debug/stats` | worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), the longest core-0 executor lag (`core0_lag_worst_us`, a 10 ms probe tick) and the longest time its thread was ready but off the CPU (`core0_wait_worst_us`, esp-rtos trace hooks), the longest store since the reset split into flash calls, D7 pacing, yields, the cache's own read service, preemption by other threads, failed attempts to hold core 1 and the rest, with its logical and flash reads and longest stretch without an await (`store_worst`, µs; every store's split is also logged), counters (`ops`, `reads`, `holds` and `hold_answer_sum_us` count since boot and are not reset: per-store figures are the differences of the `config: store` lines), WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
-//! | `GET /debug/log` | the console ring of `m1-debug-console` task 4.1 (not built yet: 501) |
+//! | `GET /debug/log[?after=<next>]` | the console ring of `m1-debug-console` (`logger.rs`, design D3) as `{"next":<u32>,"dropped":<u32>,"restarted":<bool>,"text":"<lines>"}`: whole lines (`\n`-ended, JSON-escaped in `text`) from the oldest held, or from the cursor `after` (a `next` of an earlier answer; the ring's cursor rules: a cursor before the oldest line reads from it with `dropped`, one outside the ring or off a line start reads as `restarted`), as many as the reply buffer holds (about 1.9 KB escaped): read on with `after=<next>` until `text` is empty. The same lines a console subscription gets (Nova's targets, other crates at `Warn` and above), without its boot identifier |
 //! | `GET /debug/rng?bytes=1..=1024` | raw TRNG output (`application/octet-stream`), for m1-api-v1 8.2 |
 //! | `GET /debug/noise?bytes=1..=98304` | that many pseudo-random bytes, written like an asset body (`write_all` of slices, so the per-kilobyte write bound of `http_socket.rs` applies): the size of a real UI bundle without one in the image (task 5.10) |
 //!
@@ -37,6 +37,7 @@ use core::cell::{Cell, RefCell};
 use core::fmt::{self, Write as _};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
 
+use api::console::{CONSOLE_LINE_MAX, PIECE, Piece, Start};
 use api::error::ApiError;
 use api::guard::MAX_BODY;
 use api::render::Reply;
@@ -1249,13 +1250,112 @@ pub fn serve(
             json(200, buf, |o| o.write_str("{\"reset\":true}"))
         }
         b"/debug/stats" => json(200, buf, |o| stats(o, ws_clients)),
-        b"/debug/log" => json(501, buf, |o| {
-            // The ring is `api::console::LogRing` in `logger.rs` (m1-debug-console tasks 3.1, 4.1).
-            o.write_str("{\"error\":{\"code\":\"log_ring_pending\"}}")
-        }),
+        b"/debug/log" => log_ring(query, buf),
         b"/debug/noise" => noise(query),
         _ => rng(query, buf),
     }
+}
+
+/// Room kept in front of the text of a `/debug/log` answer for `{"next":..,"dropped":..,
+/// "restarted":false,"text":"` (at most 78 B); the closing `"}` takes 2 more.
+const LOG_PREFIX: usize = 96;
+
+/// `GET /debug/log[?after=<next>]`: whole lines of the console ring, read in pieces of 256 B (one
+/// critical section each, as the console source of the stream will), as many as the reply buffer
+/// holds. Cursor rules and the escaping are `api::console`'s; this is the same read as
+/// `render_message`, into the hook's reply buffer (2,048 B, under that function's `FRAME_BUF`).
+fn log_ring(query: &[u8], buf: &mut [u8]) -> Result<Served, ApiError> {
+    let after = if query.is_empty() {
+        None
+    } else {
+        Some(
+            query
+                .strip_prefix(b"after=")
+                .and_then(digits)
+                .ok_or(ApiError::InvalidBody)?,
+        )
+    };
+    // Room for the escaped text. One whole line is at most `CONSOLE_LINE_MAX` stored bytes, twice
+    // that escaped; a buffer that cannot hold one (the small error buffer) is 503, never an empty
+    // answer that a reader would retry for ever.
+    let room = buf
+        .len()
+        .checked_sub(LOG_PREFIX + 2)
+        .filter(|room| *room >= 2 * CONSOLE_LINE_MAX)
+        .ok_or(ApiError::Busy)?;
+    let Start {
+        pos: start,
+        mut dropped,
+        restarted,
+    } = crate::logger::with_ring(|ring| ring.resolve(after, true));
+    let mut pos = start;
+    let (mut committed_pos, mut out, mut committed_out) = (start, 0, 0);
+    let mut piece = [0u8; PIECE];
+    'read: loop {
+        match crate::logger::with_ring(|ring| ring.copy_from(pos, &mut piece)) {
+            Piece::Overtaken { tail } => {
+                if committed_out > 0 {
+                    break; // what is whole is sent; the next read reports the gap
+                }
+                dropped = dropped.saturating_add(tail.wrapping_sub(committed_pos));
+                (pos, committed_pos, out) = (tail, tail, 0);
+            }
+            Piece::Copied(0) => break,
+            Piece::Copied(n) => {
+                for &b in piece.get(..n).unwrap_or_default() {
+                    // The ring holds printable ASCII and `\n`; only `"`, `\` and `\n` need escapes.
+                    let escaped: &[u8] = match b {
+                        b'"' => b"\\\"",
+                        b'\\' => b"\\\\",
+                        b'\n' => b"\\n",
+                        0x20..=0x7E => core::slice::from_ref(&b),
+                        _ => b"?",
+                    };
+                    if out + escaped.len() > room {
+                        break 'read;
+                    }
+                    buf.get_mut(LOG_PREFIX + out..LOG_PREFIX + out + escaped.len())
+                        .ok_or(ApiError::Busy)?
+                        .copy_from_slice(escaped);
+                    out += escaped.len();
+                    pos = pos.wrapping_add(1);
+                    if b == b'\n' {
+                        (committed_out, committed_pos) = (out, pos);
+                    }
+                }
+                if n < PIECE {
+                    break;
+                }
+            }
+        }
+    }
+    let mut prefix = [0u8; LOG_PREFIX];
+    let mut head = Out {
+        buf: &mut prefix,
+        len: 0,
+    };
+    write!(
+        head,
+        "{{\"next\":{committed_pos},\"dropped\":{dropped},\"restarted\":{restarted},\"text\":\""
+    )
+    .map_err(|_| ApiError::Busy)?;
+    let head_len = head.len;
+    let end = LOG_PREFIX + committed_out;
+    buf.get_mut(end..end + 2)
+        .ok_or(ApiError::Busy)?
+        .copy_from_slice(b"\"}");
+    buf.get_mut(LOG_PREFIX - head_len..LOG_PREFIX)
+        .ok_or(ApiError::Busy)?
+        .copy_from_slice(prefix.get(..head_len).unwrap_or_default());
+    buf.copy_within(LOG_PREFIX - head_len..end + 2, 0);
+    Ok(Served {
+        reply: Reply {
+            status: 200,
+            len: head_len + committed_out + 2,
+            retry_after_s: None,
+        },
+        content_type: "application/json",
+    })
 }
 
 /// Releases the heap `/debug/heap-leave` held, then (`leave` > 0) takes pieces until at most

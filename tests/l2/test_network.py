@@ -13,8 +13,8 @@ hardware-verified; the phone join and the "client stays associated while the sta
 
 "Password stays private" over HTTP (task 5.2, `test_scenario_password_stays_private_over_http`): every route a
 test image has, over the access point, answers without the AP password or the home Wi-Fi passphrase. The console
-ring half is pending: `/debug/log` answers 501 until `m1-debug-console` task 4.1 builds the ring, so that test
-checks the route's answer and the unit's console log, not ring lines. The `ap_password_default` warning in the
+ring half is the `/debug/log` answer: it is the console ring of `m1-debug-console` task 4.1, grepped like every
+other body of that test. The `ap_password_default` warning in the
 API state is L1 (crates/config tests; here the firmware log says whether the default is in force). The AP's own
 network stack and DHCP server arrived with task 5.1: `test_http.py` joins the AP and takes a lease.
 
@@ -372,8 +372,9 @@ def test_scenario_password_stays_private_over_http(image, chip, workdir):
     passphrase or the default `openevse`; the console log of the same run neither. The routes: both documents, an
     unknown path, a refused Host, the stats, the log and 1024 raw TRNG bytes, all over the access point (the
     emulated station joins it with the password in force).
-    NOT covered: ring lines. `/debug/log` is the console ring of m1-debug-console task 4.1, not built yet (the
-    route answers 501), so what is checked is its answer; the same grep over the ring's lines comes with 4.1."""
+    The `/debug/log` answer is the console ring (m1-debug-console task 4.1: the first page of whole lines from the
+    oldest held, about 1.9 KB), so ring lines are covered up to that page; the grep over every console message of
+    a subscription is m1-debug-console task 5.4."""
     from test_http import AP_ADDRESS, Emu, wait_until
 
     nvs = nova_nvs_image(workdir, "private-http", ["--wifi-ssid", "no-such-net"],
@@ -393,7 +394,7 @@ def test_scenario_password_stays_private_over_http(image, chip, workdir):
             status, answer = _raw_exchange(emu.port, method, path, host)
             answers[f"{method} {path} Host: {host}"] = answer
             if path == "/debug/log":
-                assert status in (200, 501), f"/debug/log is not a test-hooks route here: {status}"
+                assert status == 200, f"/debug/log is not the console ring here: {status}"
         assert answers["GET /api/v1/info Host: 192.168.4.1"].startswith(b"200 ")
         assert answers["GET /debug/rng?bytes=1024 Host: 192.168.4.1"].startswith(b"200 ")
     finally:

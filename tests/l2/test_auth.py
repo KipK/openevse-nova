@@ -209,8 +209,7 @@ def test_scenario_hook_routes_need_an_installer_session(gated):
     token = doc["token"]
     for method, path, body in HARMLESS:
         status, _, doc = hook(gated, method, path, body, token)
-        # `/debug/log` answers 501 until m1-debug-console builds the ring (task 5.2).
-        assert status == (501 if path == "/debug/log" else 200), (path, status, doc)
+        assert status == 200, (path, status, doc)
     assert post(gated, "/api/v1/auth/logout", b"{}", token)[0] == 200
     for method, path, body in HOOK_ROUTES:
         assert code(hook(gated, method, path, body, token)) == (401, "unauthorized"), path
