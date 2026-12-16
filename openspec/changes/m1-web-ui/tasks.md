@@ -269,7 +269,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_rapi_link_cut
 
   Document the extra L2 dependency in `tests/l2/README.md`. Verify the test is green on `ci-run.sh nova smoke` [L2]
 - [ ] 9.2 The final bundle is in `firmware/esp32/ui/`. `release esp32` and `test esp32s3` build under their gates. Record the UI gzip total, the image sizes and the headroom in design D13. Verify both builds and the CI `ui` job are green [L1]
-- [ ] 9.3 `safety-reviewer` diff review of groups 2, 3 and 5, and of the command-sending screens of 6–8. Verify a recorded verdict OK, or FIX items resolved [review]
+- [x] 9.3 `safety-reviewer` diff review of groups 2, 3 and 5, and of the command-sending screens of 6–8. Verify a recorded verdict OK, or FIX items resolved [review] **Done 2026-12-16: safety-reviewer FIX at a9f5330 (medium: no timeout on command and read requests, so a command clicked after a reconnect could go out minutes later behind a dead request; medium: the takeover warning cleared by a later 429 or network error; nits: commissioning tick kept after the warning changed, an unanswered factory reset re-enabled at once), fixed in a25be80 and 38ebc41 (abort per request kind, command 10 s, read and installer 15 s, factory reset 25 s; both claim refusals latched until a successful login or a real `pin_status` change); re-passes FIX (401 refusal not latched) then OK at 38ebc41; 342 UI tests green [review, L1]**
 
 ## 10. Hardware (owner, L3)
 
