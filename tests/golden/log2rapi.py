@@ -3,9 +3,12 @@
 
 Usage: log2rapi.py <in.log> <out.rapi> --source "<free text>"
 
-Input: any text that contains `rapi: <ms> TX|RX <escaped bytes>` lines, as logged by fw-std and
-fw-nostd. Console prefixes (`I (123) `, `   1234 INFO  `, ANSI colours) and pull-log's `<seq> ` prefix
-are ignored. Escapes in the log: `\\r \\n \\\\ \\xHH`.
+Input: text whose lines start with the logger prefix and target `rapi`, then `<ms> TX|RX <escaped
+bytes>`, as logged by fw-std, fw-nostd and Nova (`   1234 INFO  rapi: 1234 TX $GS :02^5B\\r`, or the
+ESP-IDF form `I (1234) rapi: ...`). ANSI colours and pull-log's `<seq> ` prefix are ignored. Nova's
+debug console ring and its console message text use the same lines. A `rapi:` that is not directly
+behind that prefix (the text of another record, such as `wifi: ... rapi: 1 TX $FF G 0`) is never a
+frame (`m1-debug-console` design D3). Escapes in the log: `\\r \\n \\\\ \\xHH`.
 
 Output: the format `crates/rapi/tests/golden.rs` replays: `<ms> <dir> <bytes>`, `>` = TX (Nova to
 EVSE), `<` = RX, bytes escaped with `\\r \\n \\\\ \\xHH`. Chunks logged on several lines are joined:
@@ -18,7 +21,13 @@ import argparse
 import re
 import sys
 
-LINE = re.compile(r"rapi: (\d+) (TX|RX) (.*)$")
+# The logger prefix, then target `rapi`: `<ms> <LEVEL> ` (Nova, fw-nostd) or `I (<ms>) ` (ESP-IDF,
+# fw-std), after an optional pull-log `<seq> `. Anchored at the start of the line: the text of any
+# other record (an SSID, a message) can hold a `rapi:` and even a whole fake prefix, so no search.
+LINE = re.compile(
+    r"^\s*(?:\d+ )?\s*(?:\d+ +(?:ERROR|WARN|INFO|DEBUG|TRACE) +|[EWIDV] \(\d+\) )"
+    r"rapi: (\d+) (TX|RX) (.*)$"
+)
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 IDLE_FLUSH_MS = 250  # fw-nostd flushes a partial RX line after this much idle time
 
@@ -85,7 +94,7 @@ def convert(lines, warn=lambda msg: None):
             yield from flush("TX")
             yield from flush("RX")
             continue
-        m = LINE.search(raw)
+        m = LINE.match(raw)
         if not m:
             continue
         ms, d, text = int(m.group(1)), m.group(2), m.group(3)
