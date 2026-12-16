@@ -150,7 +150,7 @@ While the access point is up, its stack answers every A/IN query with 192.168.4.
   - open the browser at 192.168.4.1;
   - log in;
   - tap the button.
-  Short enough to bound the exposure: the access point, perhaps with the default password, lingers while the unit is already on the owner's network. Owner question Q1.
+  Short enough to bound the exposure: the access point, perhaps with the default password, lingers while the unit is already on the owner's network. Owner decision Q1 (2026-12-17): 300 s.
 - **Residual.** A firmware upload through the access point inside those 300 s is cut by the timed restart. The OTA writes the inactive slot, so the old image runs and the upload can be retried.
 - **Rejected:** a new unauthenticated "close access point" route (one more radio-control surface for no gain), and an unbounded linger.
 
@@ -272,6 +272,6 @@ Each one has a test task.
 ## Open Questions
 
 Deferrable; none changes the specs or the task breakdown.
-- **Q1 (owner).** Restart delay after a join: 300 s proposed (D6). Shorter shrinks the exposure but can cut the portal-window path.
-- **Q2 (owner).** The browser offer comes at the start of the portal window as well as at the end (D7). This refines owner point 5.
+- **Q1 (owner) — decided 2026-12-17: 300 s.** Restart delay after a join (D6). Shorter shrinks the exposure but can cut the portal-window path.
+- **Q2 (owner) — decided 2026-12-17: yes.** The browser offer comes at the start of the portal window as well as at the end (D7). This refines owner point 5.
 - **Q3 (probes 0.3, 0.4).** The release moment: if iOS or Android behave other than F21 and F28 predict, the UI moves the `portal-done` call. No firmware change.

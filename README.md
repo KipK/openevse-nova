@@ -241,7 +241,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] Emulated chain (firmware in esp-emu ↔ relay ↔ controller simulator) in CI
 - [x] Runtime spikes measured on real boards: size, heap, TLS, OTA and rollback, Wi-Fi loss, RAPI latency
 - [ ] Bench controller checks and replay of real RAPI frames
-- [ ] Runtime decision written up with the bench figures (no_std esp-hal + Embassy, adopted for M1)
+- [x] Runtime decision written up with the bench figures (no_std esp-hal + Embassy, final)
 
 **M1: minimal useful firmware**
 - [x] Domain logic: RAPI link manager, constraint resolver, charger state, Normal/Off modes, user limit
@@ -250,9 +250,12 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] Configuration storage in flash, power-cut safe
 - [x] Network: Wi-Fi with access-point fallback, DHCP, mDNS, time sync
 - [x] HTTP server: API routes, command path, installer authentication and PIN, installer settings
-- [ ] WebSocket, factory reset and restart, watchdog, OTA
-- [ ] Mobile-first web UI (French and English)
-- [ ] Emulated scenario suite and hardware checks; upstream → Nova switch over the air
+- [x] WebSocket, factory reset and restart, watchdog, OTA
+- [x] Mobile-first web UI (French and English)
+- [x] Developer console: live RAPI log and bounded controller commands
+- [ ] First-run setup: captive portal, Wi-Fi join without a restart, redirect to the new address
+- [x] Emulated scenario suite; upstream → Nova switch over the air
+- [ ] Bench checks on real hardware without a vehicle (test charger, dev boards)
 
 **M2: energy management**
 - [ ] Meter input (API and MQTT) with freshness per source
@@ -270,6 +273,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 **M5: hardening**
 - [ ] Signed OTA with rollback, security review, long-run tests
 - [ ] User and installer documentation, migration guide from upstream
+- [ ] Validation with a real vehicle on the owner's chargers (`v1-real-charger-validation`; comms-loss checks first)
 
 After v1: TLS, OCPP 1.6J, TFT displays. Further out: Ethernet, and an open Rust Wi-Fi driver if one
 matures.
