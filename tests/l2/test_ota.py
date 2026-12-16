@@ -122,10 +122,15 @@ def _seal(body: bytearray) -> bytes:
 
 
 def _cut_at(image: bytes, at: int) -> bytes:
-    """`image` with its last segment shortened to end at `at`: the parser then refuses at the checksum byte right
-    after `at` (the rest of the body follows), a refusal in the middle of the body."""
-    pos, addr, _ = _segments(image)[-1]
+    """`image` with the segment that holds `at` shortened to end there and made the last one (the segment count
+    lowered): the parser then refuses at the checksum byte right after `at` (the rest of the body follows), a
+    refusal in the middle of the body. The segment is looked up, not assumed last: the segment order depends on the
+    image layout (the esp32s3 nightly of 2026-12-15 had its last segment start past 300,000 B)."""
+    segs = _segments(image)
+    index = next(i for i, (pos, _, length) in enumerate(segs) if pos + 8 < at <= pos + 8 + length)
+    pos, addr, _ = segs[index]
     body = bytearray(image)
+    body[1] = index + 1
     struct.pack_into("<II", body, pos, addr, (at - pos - 8) & ~3)
     return bytes(body)
 
