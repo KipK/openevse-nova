@@ -42,6 +42,12 @@
       <button class="primary" type="button" disabled={!connection.health.installerActions || !ap} onclick={start}>{t('setup.start')}</button>
     </section>
   {:else if step === 'claim' || step === 'login'}
+    {#if connection.installer.possibleTakeover}
+      <section class="takeover" role="alert">
+        <strong>{t('setup.takeover')}</strong>
+        <p>{t('setup.usb_erase')}</p>
+      </section>
+    {/if}
     <Installer {connection} {now} setup claim={step === 'claim'} />
   {:else if step === 'ap'}
     <section><InstallerActions {connection} {now} only="ap-password" advance={apDone} /></section>
@@ -71,6 +77,8 @@
   h1 { font-size: clamp(1.7rem, 3.1vw, 2.7rem); line-height: 1.1; letter-spacing: -.06em; margin: 0 0 16px; }
   section { display: grid; gap: 12px; padding: clamp(16px, 3vw, 26px); background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); }
   p { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+  .takeover { margin-bottom: 12px; background: var(--amber); color: var(--amberink); }
+  .takeover p { color: inherit; }
   .address { font-size: 1.18rem; font-weight: 750; color: var(--ink); }
   button { justify-self: start; border: 1px solid var(--linestrong); border-radius: var(--radius); background: var(--paper); color: var(--ink); min-height: var(--target); padding: 6px 12px; font: inherit; font-weight: 740; cursor: pointer; }
   .primary { background: var(--lime); color: var(--limeink); }

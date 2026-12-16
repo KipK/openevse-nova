@@ -63,7 +63,7 @@
     if (access.status !== 'claimed') return;
     const needsWifi = wifiOpened || system.stored?.wifi_ssid === '';
     if (!access.unlocked) {
-      if (commissioned === false || resume || needsWifi || restartHost) return 'login';
+      if (commissioned === false || resume || needsWifi || restartHost || access.possibleTakeover) return 'login';
       return;
     }
     if (access.claimedHere && !apDone) return 'ap';

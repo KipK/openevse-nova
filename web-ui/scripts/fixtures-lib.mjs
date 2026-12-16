@@ -161,6 +161,13 @@ function stateVariants(schemas, base) {
   }
   add('unclaimed', s => uncommissioned(s, 'unclaimed'));
   add('claimed_uncommissioned', s => uncommissioned(s, 'claimed'));
+  add('claimed_uncommissioned_link_down', (s) => {
+    Object.assign(s, clone(out.link_down));
+    uncommissioned(s, 'claimed');
+    unknownStatus(s);
+    // Last observed while the controller was reachable.
+    s.vehicle_connected = true;
+  });
   add('recovery_required', (s) => {
     s.installer = { ...s.installer, pin_status: 'recovery_required' };
   });

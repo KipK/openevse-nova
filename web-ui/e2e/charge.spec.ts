@@ -12,7 +12,8 @@ declare global {
 const { states } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8'));
 const warnings = [...new Set(Object.keys(states).filter(name => name.startsWith('warning_')).flatMap(name => states[name].warnings))];
 states.stopping = { ...states.charging, mode: 'off' };
-const situations = Object.keys(states).filter(name => !name.startsWith('warning_'));
+// The setup scenarios cover snapshots that route away from Charge.
+const situations = Object.keys(states).filter(name => !name.startsWith('warning_') && states[name].installer.commissioned);
 const screens = [[360, 640], [390, 844], [430, 932], [390, 740], [430, 830], [1280, 720], [1366, 768], [1920, 1080]] as const;
 const languages = ['fr', 'en'] as const;
 const themes = ['light', 'dark'] as const;
@@ -326,7 +327,7 @@ test('installer credentials stay out of navigation, persistent storage and logs'
   await page.route('/api/v1/auth/pin', route => route.fulfill({ json: {} }));
   await page.getByRole('link', { name: 'Settings' }).click();
   await page.getByRole('link', { name: 'Installer' }).click();
-  await expect(page.getByText('localhost:4173')).toBeVisible();
+  await expect(page.getByText(new URL(page.url()).host, { exact: true })).toBeVisible();
   await page.evaluate(axe.source);
   await audit(page);
   const input = page.getByLabel('Installer password', { exact: true });

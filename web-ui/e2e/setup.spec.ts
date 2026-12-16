@@ -9,7 +9,8 @@ const apInfo = { ...info, network: { station: null, access_point: { ssid: info.h
 const token = '0123456789abcdef0123456789abcdef';
 const password = 'nova-setup42';
 
-async function prepare(page: Page, initial: 'unclaimed' | 'charging') {
+async function prepare(page: Page, initial: 'unclaimed' | 'charging' | 'claimed_uncommissioned' | 'claimed_uncommissioned_link_down',
+  refused = false) {
   const requests: string[] = [];
   page.on('request', request => requests.push(request.url()));
   const writes: string[] = [];
@@ -51,13 +52,13 @@ async function prepare(page: Page, initial: 'unclaimed' | 'charging') {
       case 'POST /api/v1/auth/pin':
         expect(request.postDataJSON()).toEqual({ new_pin: password });
         writes.push(action);
-        snapshot = states.claimed_uncommissioned;
-        await route.fulfill({ json: {} });
+        snapshot = { ...states.claimed_uncommissioned, vehicle_connected: false };
+        await route.fulfill(refused ? { status: 409, json: { error: { code: 'pin_already_set' } } } : { json: {} });
         publish();
         return;
       case 'POST /api/v1/auth/login':
         expect(request.postDataJSON()).toEqual({ pin: password });
-        return route.fulfill({ json: { token } });
+        return route.fulfill(refused ? { status: 401, json: { error: { code: 'wrong_pin' } } } : { json: { token } });
       case 'GET /api/v1/installer/limits':
         expect(authorized).toBe(true);
         return route.fulfill({ json: { max_current_ma: null, saved: true, apply_pending: false } });
@@ -125,46 +126,77 @@ test('scenario_setup_without_internet', async ({ page }) => {
 for (const [width, height] of [[390, 844], [1280, 720]] as const) {
   for (const colorScheme of ['light', 'dark'] as const) {
     test(`French setup screenshots, ${width}×${height}, ${colorScheme}`, async ({ browser }) => {
-      const page = await browser.newPage({ viewport: { width, height }, colorScheme, locale: 'fr-FR' });
+      const newPage = () => browser.newPage({ viewport: { width, height }, colorScheme, locale: 'fr-FR' });
+      const page = await newPage();
       const button = (name: string) => page.getByRole('button', { name, exact: true });
       const heading = (name: string) => page.getByRole('heading', { name, exact: true, level: 1 });
-      const capture = (step: string) => page.screenshot({ path: `test-results/screens/setup-${step}-fr-${width}x${height}-${colorScheme}.png` });
+      const capture = (target: Page, step: string) => target.screenshot({
+        path: `test-results/screens/setup-${step}-fr-${width}x${height}-${colorScheme}.png`,
+      });
       try {
         await prepare(page, 'unclaimed');
         await expect(button('Commencer la configuration')).toBeEnabled();
-        await capture('welcome');
+        await capture(page, 'welcome');
         await button('Commencer la configuration').click();
         await expect(heading('Mot de passe installateur')).toBeVisible();
-        await capture('create-password');
+        await capture(page, 'create-password');
         await page.locator('#pin-new').fill(password);
         await page.locator('#pin-repeat').fill(password);
         await button('Créer le mot de passe installateur').click();
         await expect(heading('Mot de passe du point d’accès')).toBeVisible();
-        await capture('ap-password');
+        await capture(page, 'ap-password');
         await button('Passer cette étape').click();
         await page.getByLabel('Courant maximal (A)').fill('16');
-        await capture('limits');
+        await capture(page, 'limits');
         await page.getByRole('checkbox').check();
         await button('Enregistrer').click();
         await expect(heading('Connecter Nova au Wi-Fi')).toBeVisible();
         await button('Rechercher des réseaux').click();
         await expect(page.getByRole('button', { name: /Maison/ })).toBeVisible();
-        await capture('wifi');
+        await capture(page, 'wifi');
         await page.getByRole('button', { name: /Maison/ }).click();
         await button('Enregistrer').click();
         await expect(page.getByText(`http://${info.hostname}.local`, { exact: true })).toBeVisible();
-        await capture('before-restart');
+        await capture(page, 'before-restart');
       } finally {
         await page.close();
       }
-      const resumed = await browser.newPage({ viewport: { width, height }, colorScheme, locale: 'fr-FR' });
+      const resumed = await newPage();
       try {
         await prepare(resumed, 'charging');
         await resumed.getByRole('button', { name: 'Reprendre la configuration' }).click();
         await expect(resumed.getByRole('heading', { name: 'Reprendre la configuration' })).toBeVisible();
-        await resumed.screenshot({ path: `test-results/screens/setup-resume-fr-${width}x${height}-${colorScheme}.png` });
+        await capture(resumed, 'resume');
       } finally {
         await resumed.close();
+      }
+      const refused = await newPage();
+      try {
+        await prepare(refused, 'unclaimed', true);
+        await refused.getByRole('button', { name: 'Commencer la configuration' }).click();
+        await refused.locator('#pin-new').fill(password);
+        await refused.locator('#pin-repeat').fill(password);
+        await refused.getByRole('button', { name: 'Créer le mot de passe installateur' }).click();
+        await expect(refused.getByRole('alert')).toContainText('effacez sa mémoire flash');
+        await capture(refused, 'takeover');
+      } finally {
+        await refused.close();
+      }
+      for (const [state, step, warning] of [
+        ['claimed_uncommissioned', 'vehicle-plugged', 'Un véhicule est branché.'],
+        ['claimed_uncommissioned_link_down', 'link-down', 'La présence d’un véhicule est inconnue.'],
+      ] as const) {
+        const commissioning = await newPage();
+        try {
+          await prepare(commissioning, state);
+          await commissioning.getByLabel('Mot de passe installateur', { exact: true }).fill(password);
+          await commissioning.getByRole('button', { name: 'Déverrouiller' }).click();
+          await expect(commissioning.getByText(warning, { exact: false })).toBeVisible();
+          await commissioning.getByLabel('Courant maximal (A)').fill('16');
+          await capture(commissioning, step);
+        } finally {
+          await commissioning.close();
+        }
       }
     });
   }

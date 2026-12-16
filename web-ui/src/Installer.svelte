@@ -23,7 +23,7 @@
     if (disabled || remaining) return;
     const form = event.currentTarget;
     const [pin, next, repeat] = form.querySelectorAll('input');
-    const sent = access.submit(pin.value, next?.value, repeat?.value, claim);
+    const sent = access.submit(pin.value, next?.value, repeat?.value, claim ? 'claim' : setup ? 'login' : undefined);
     if (sent) {
       form.reset();
       revealed = '';

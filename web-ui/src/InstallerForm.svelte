@@ -11,6 +11,7 @@
   form { display: grid; gap: 10px; align-items: start; }
   form :global(p), form :global(small) { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
   form :global(p[data-warning]) { color: var(--ink); font-weight: 720; }
+  form :global(p[data-warning="vehicle"]) { padding: 10px 12px; border-radius: var(--radius); background: var(--amber); color: var(--amberink); }
   form :global(label) { font-weight: 700; }
   form :global(input:not([type=checkbox])), form :global(textarea), form :global(button) {
     box-sizing: border-box; border: 1px solid var(--linestrong); border-radius: var(--radius);
