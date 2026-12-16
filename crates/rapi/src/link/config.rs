@@ -57,12 +57,16 @@ pub struct LinkConfig {
     pub polls: PollPeriods,
 }
 
+/// The default [`LinkConfig::reply_timeout_ms`]. The firmware's console path waits this long
+/// for a reply before its 504 (`m1-debug-console` D5), so the two cannot drift apart.
+pub const DEFAULT_REPLY_TIMEOUT_MS: u32 = 2000;
+
 impl Default for LinkConfig {
     fn default() -> Self {
         LinkConfig {
             heartbeat_interval_s: 30,
             voltage_mv: 230_000,
-            reply_timeout_ms: 2000,
+            reply_timeout_ms: DEFAULT_REPLY_TIMEOUT_MS,
             failures_for_down: 3,
             probe_period_ms: 5000,
             target_ttl_ms: 10_000,

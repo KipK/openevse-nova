@@ -132,7 +132,10 @@ pub static CONSOLE_REQ: Channel<CS, ConsoleRequest, 1> = Channel::new();
 
 /// The outcome of a console command, 1 -> 0, latest wins; it carries the request id. Outcomes
 /// come in request order (one pending in the link, depth-1 channel), so a newer one can only
-/// replace an outcome whose handler has already given up; a handler takes only its own id.
+/// replace an outcome whose handler has already given up. At most one handler waits on it: the
+/// busy slot is freed only after its holder's last poll of this signal (or when that handler is
+/// dropped), so an outcome it takes is its own or one nobody waits for, which it skips
+/// (`console_path` module doc).
 pub static CONSOLE_DONE: Signal<CS, ConsoleOutcome> = Signal::new();
 
 /// Charger events, 1 -> 0. Full: the event is dropped (clients see a `seq` gap).

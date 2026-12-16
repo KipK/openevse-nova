@@ -42,7 +42,9 @@ mod snapshot;
 mod types;
 pub mod variant;
 
-pub use config::{LinkConfig, PollPeriods, MAX_VOLTAGE_MV, MIN_VOLTAGE_MV};
+pub use config::{
+    LinkConfig, PollPeriods, DEFAULT_REPLY_TIMEOUT_MS, MAX_VOLTAGE_MV, MIN_VOLTAGE_MV,
+};
 pub use console::{
     ConsoleEffect, ConsoleLimits, ConsoleOutcome, ConsoleRefused, ConsoleRequest, ConsoleResult,
     ConsoleSending, CONSOLE_GAP_MS, CONSOLE_RESTART_WAIT_MS, CONSOLE_RUN_SPACING_MS,

@@ -14,15 +14,19 @@
 //! checks it again right before the UART write), and any reply bound has passed. An outcome with
 //! another id (a handler that gave up earlier) is skipped, never answered from.
 //!
-//! **Busy slot.** Owned by core 0 (this module), as `(id, until_ms)`: held from before the push
-//! until the handler gets its outcome or its wait ends, whichever comes first, so a second request
-//! cannot enter while the first can still be sent. A handler that is dropped (client gone; picoserve
-//! 0.21 does not do it, `auth.rs` module doc) does not release it: the slot ends by itself at
-//! `until_ms`, the same bound as the wait, so a cancelled request still holds it while it can be
-//! sent. Only the slot holder pushes to `CONSOLE_REQ`, so a push after `is_full()` was seen false
-//! with no `.await` between cannot fail; a request that a stalled core 1 left in the channel past
-//! its slot keeps the channel full, and the next request is refused 503 `busy` until core 1 takes
-//! (and expires) it.
+//! **Busy slot.** Owned by core 0 (this module), as [`Slot`]: held from before the push until the
+//! handler gets its outcome or its wait ends, whichever comes first, so a second request cannot
+//! enter while the first can still be sent. A live holder is never taken over, however late its
+//! executor polls it after its timer: only its own [`SlotGuard`] frees the slot, after its last poll
+//! of `CONSOLE_DONE`. So no other request's handler waits on `CONSOLE_DONE` while it still may, and
+//! a handler cannot take (and drop) a later request's outcome (`shared::CONSOLE_DONE`, safety
+//! review 6.2). A handler that is dropped (client gone; picoserve 0.21 does not do it, `auth.rs`
+//! module doc) marks the slot abandoned instead of freeing it: a dropped future polls nothing, and
+//! the slot ends by itself at `until_ms`, the same bound as the wait, so a cancelled request still
+//! holds it while it can be sent. Only the slot holder pushes to `CONSOLE_REQ`, so a push after
+//! `is_full()` was seen false with no `.await` between cannot fail; a request that a stalled core 1
+//! left in the channel past its slot keeps the channel full, and the next request is refused 503
+//! `busy` until core 1 takes (and expires) it.
 //!
 //! **Logs** (design D7, target `console`): `#<id> installer <canonical> queued`, `#<id> installer
 //! refused <reason> <shown>` (`shown` is `api::console::shown`: the canonical form or the command
@@ -49,14 +53,18 @@ use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use embassy_time::{Instant, Timer};
 use log::{info, warn};
 use rapi::ConsoleCommand;
-use rapi::link::{CONSOLE_RESTART_WAIT_MS, CONSOLE_SEND_WINDOW_MS, ConsoleOutcome, ConsoleRequest};
+use rapi::link::{
+    CONSOLE_RESTART_WAIT_MS, CONSOLE_SEND_WINDOW_MS, ConsoleOutcome, ConsoleRequest,
+    DEFAULT_REPLY_TIMEOUT_MS,
+};
 
 use crate::auth::with_auth;
 use crate::rng::{self, Purpose};
 use crate::shared::{CONSOLE_DONE, CONSOLE_REQ, CORE1_WAKE};
 
-/// The link's reply timeout (`rapi::link::LinkConfig` default): a console reply ends by then.
-const REPLY_BOUND_MS: u64 = 2000;
+/// The link's reply timeout: a console reply ends by then. The firmware's link runs with the
+/// default configuration (`evse_core::charger::ChargerConfig`), whose timeout is this constant.
+const REPLY_BOUND_MS: u64 = DEFAULT_REPLY_TIMEOUT_MS as u64;
 /// Added to the send deadline and the reply bound before a 504 (design D5).
 const WAIT_MARGIN_MS: u64 = 1000;
 
@@ -64,8 +72,18 @@ const WAIT_MARGIN_MS: u64 = 1000;
 static BOOT_ID: AtomicU32 = AtomicU32::new(0);
 /// The last request id given out (wraps; ids start at 1).
 static LAST_ID: AtomicU32 = AtomicU32::new(0);
-/// The busy slot: the request in progress and the time its wait ends (module doc).
-static BUSY: Mutex<CS, Cell<Option<(u32, u64)>>> = Mutex::new(Cell::new(None));
+/// The busy slot (module doc).
+static BUSY: Mutex<CS, Cell<Option<Slot>>> = Mutex::new(Cell::new(None));
+
+/// The request holding the busy slot.
+#[derive(Clone, Copy)]
+struct Slot {
+    id: u32,
+    /// When its handler's wait ends; the slot is free from then only once `abandoned`.
+    until_ms: u64,
+    /// Its handler was dropped before it released the slot.
+    abandoned: bool,
+}
 
 fn now_ms() -> u64 {
     Instant::now().as_millis()
@@ -172,30 +190,60 @@ fn toggle(
     render_toggle(on?, buf).map_err(|_| ApiError::Busy)
 }
 
-/// The reason word of a refusal line.
-fn reason(e: &ApiError) -> &'static str {
+/// The reason word of a refusal line (both cores): `command_refused`'s `reason`, else the code.
+pub(crate) fn reason(e: &ApiError) -> &'static str {
     match e {
         ApiError::CommandRefused(r) => r.reason(),
         e => e.code(),
     }
 }
 
-fn take_slot(id: u32, now_ms: u64, until_ms: u64) -> bool {
-    BUSY.lock(|slot| match slot.get() {
-        Some((_, held_until)) if now_ms < held_until => false,
-        _ => {
-            slot.set(Some((id, until_ms)));
-            true
-        }
-    })
+/// The busy slot as held by one handler. [`SlotGuard::release`] frees it; dropping the guard
+/// without that (the handler future dropped) marks it abandoned, free at its `until_ms`.
+struct SlotGuard {
+    id: u32,
+    released: bool,
 }
 
-fn release_slot(id: u32) {
-    BUSY.lock(|slot| {
-        if slot.get().is_some_and(|(held, _)| held == id) {
-            slot.set(None);
-        }
-    });
+impl SlotGuard {
+    /// Takes the slot for `id` until `until_ms`: refused while a live handler holds it, or an
+    /// abandoned one before its `until_ms`.
+    fn take(id: u32, now_ms: u64, until_ms: u64) -> Option<SlotGuard> {
+        BUSY.lock(|slot| match slot.get() {
+            Some(held) if !held.abandoned || now_ms < held.until_ms => None,
+            _ => {
+                slot.set(Some(Slot {
+                    id,
+                    until_ms,
+                    abandoned: false,
+                }));
+                Some(SlotGuard {
+                    id,
+                    released: false,
+                })
+            }
+        })
+    }
+
+    fn release(mut self) {
+        self.released = true;
+    }
+}
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        BUSY.lock(|slot| match slot.get() {
+            Some(held) if held.id == self.id => slot.set(if self.released {
+                None
+            } else {
+                Some(Slot {
+                    abandoned: true,
+                    ..held
+                })
+            }),
+            _ => {}
+        });
+    }
 }
 
 /// Waits for the outcome carrying `id`; outcomes of earlier, abandoned requests are skipped.
@@ -208,9 +256,10 @@ async fn own_outcome(id: u32) -> ConsoleOutcome {
     }
 }
 
-/// Takes the busy slot and pushes the request (module doc); returns when its wait ends. Not async:
-/// nothing here crosses an `.await`, so the canonical text is not kept in the connection future.
-fn queue(id: u32, command: &ConsoleCommand) -> Result<u64, ApiError> {
+/// Takes the busy slot and pushes the request (module doc); returns the slot and when its wait
+/// ends. Not async: nothing here crosses an `.await`, so the canonical text is not kept in the
+/// connection future.
+fn queue(id: u32, command: &ConsoleCommand) -> Result<(SlotGuard, u64), ApiError> {
     let canonical = command.canonical().unwrap_or_default();
     let reply_bound_ms = if *command == ConsoleCommand::Restart {
         CONSOLE_RESTART_WAIT_MS
@@ -223,10 +272,16 @@ fn queue(id: u32, command: &ConsoleCommand) -> Result<u64, ApiError> {
         .saturating_add(reply_bound_ms)
         .saturating_add(WAIT_MARGIN_MS);
     // Only the slot holder pushes, and nothing between this check and the push yields.
-    if !take_slot(id, now, until_ms) || CONSOLE_REQ.is_full() {
-        release_slot(id);
+    let busy = || {
         info!(target: "console", "#{} installer refused busy {}", id, canonical);
-        return Err(ApiError::Busy);
+        Err(ApiError::Busy)
+    };
+    let Some(slot) = SlotGuard::take(id, now, until_ms) else {
+        return busy();
+    };
+    if CONSOLE_REQ.is_full() {
+        slot.release(); // nothing was queued: free, not abandoned
+        return busy();
     }
     info!(target: "console", "#{} installer {} queued", id, canonical);
     let request = ConsoleRequest {
@@ -236,12 +291,12 @@ fn queue(id: u32, command: &ConsoleCommand) -> Result<u64, ApiError> {
     };
     if CONSOLE_REQ.try_send(request).is_err() {
         // Not reachable (above); nothing was queued.
-        release_slot(id);
+        slot.release();
         info!(target: "console", "#{} not queued, busy", id);
         return Err(ApiError::Busy);
     }
     CORE1_WAKE.signal(());
-    Ok(until_ms)
+    Ok((slot, until_ms))
 }
 
 /// `POST installer/console/rapi` (module doc).
@@ -262,9 +317,10 @@ async fn command(
             return Err(error);
         }
     };
-    let until_ms = queue(id, &command)?;
+    let (slot, until_ms) = queue(id, &command)?;
     let wait = select(own_outcome(id), Timer::at(Instant::from_millis(until_ms))).await;
-    release_slot(id);
+    // After the last poll of `CONSOLE_DONE` by this handler, never before (module doc).
+    slot.release();
     match wait {
         Either::First(outcome) => {
             render_answer(&command, &outcome, buf).map_err(|_| ApiError::Busy)

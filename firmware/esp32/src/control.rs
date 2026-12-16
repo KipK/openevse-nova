@@ -25,7 +25,7 @@ use embassy_time::Instant;
 use esp_hal::{Async, uart::UartTx};
 use evse_core::charger::Charger;
 use log::{info, warn};
-use rapi::link::{ConsoleEffect, ConsoleOutcome, ConsoleResult};
+use rapi::link::{ConsoleEffect, ConsoleOutcome, ConsoleRefused, ConsoleResult};
 use static_cell::StaticCell;
 
 use crate::rapi_link::{RxPipe, write_frame};
@@ -118,10 +118,12 @@ impl Turn {
     /// checked again, then its notice and `sent seq` lines. Past the deadline the frame is not
     /// written: `console_not_sent` ends it `expired` with its sequence id unused, and this returns
     /// false. From this check to the first byte handed to the UART there is no `.await` and no
-    /// lock, only the formatting of three log lines (`write_frame` logs the TX line first); an
-    /// interrupt, or core 0 holding this core for one flash operation (`hold.rs`), can stretch
-    /// that gap by far less than the margin. A write that starts just before the deadline ends
-    /// ≤ 3.5 ms after it (residual R9), ≥ 3000 ms before the 504 the network side may answer.
+    /// lock, only three log lines (`write_frame` logs the TX line first), an interrupt, or core 0
+    /// holding this core for one flash operation (`hold.rs`). The logs do not block on hardware
+    /// images (a pipe); on the `emu` image they go synchronously to UART0, about 10–15 ms for the
+    /// three lines. So a frame checked just before the deadline is written after it by at most
+    /// that gap plus its own ≤ 3.5 ms on the wire (residual R9's bound assumes non-blocking logs);
+    /// the 504 the network side may answer comes ≥ 3000 ms after the deadline either way.
     fn console_frame(&mut self) -> bool {
         if let Some(id) = self.charger.console_reapplied() {
             info!(target: "console", "#{} re-applied by Nova", id);
@@ -336,8 +338,16 @@ impl Turn {
 /// the waiting handler on core 0.
 fn console_done(outcome: ConsoleOutcome) {
     match &outcome.result {
-        ConsoleResult::Refused(reason) => {
-            info!(target: "console", "#{} refused {:?}", outcome.id, reason);
+        // The reason word of the answer, as the network side writes its own refusals.
+        ConsoleResult::Refused(refused) => {
+            let reason = crate::console_path::reason(&api::error::ApiError::from(*refused));
+            match refused {
+                ConsoleRefused::TooSoon { retry_after_s } => info!(
+                    target: "console",
+                    "#{} refused {} retry_after_s {}", outcome.id, reason, retry_after_s
+                ),
+                _ => info!(target: "console", "#{} refused {}", outcome.id, reason),
+            }
         }
         result => info!(target: "console", "#{} {}", outcome.id, outcome_name(result)),
     }
