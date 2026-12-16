@@ -161,7 +161,7 @@ struct Waited {
 }
 
 impl Waited {
-    /// Checks the three conditions (the factory reset hold is checked before them), notes those
+    /// Checks the four conditions (the factory reset hold is checked before them), notes those
     /// that held the restart, and says whether they are all met. No `.await`: the last check runs
     /// right before the reset.
     fn settled(&mut self, t_req_ms: u64) -> bool {
