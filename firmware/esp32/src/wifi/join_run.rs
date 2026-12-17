@@ -178,7 +178,7 @@ impl Join<'_> {
             JoinEnd::Failed {
                 reason,
                 station_was_up,
-                associated: _,
+                ..
             } => {
                 port.finish_failed(reason);
                 gate.join_ended();
