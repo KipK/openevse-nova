@@ -39,7 +39,7 @@ from pathlib import Path
 import pytest
 
 from nvs_support import TEST_PIN, copy_with_nvs, nova_nvs_image
-from test_http import STATION, _info_ok, http_request, wait_until
+from test_http import AP_ADDRESS, STATION, _info_ok, http_request, wait_until
 from test_smoke_chain import (AUGMENT, RELAY_DIR, SIM_IMAGE, _capture_stats, _control, _free_port, _relay_events,
                               _sim_answers, _spawn, _stop, _wait_relay_connected)
 
@@ -72,13 +72,15 @@ def _sim(port: int, method: str, path: str) -> str:
 
 @contextlib.contextmanager
 def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s", nvs_args: tuple[str, ...] = (),
-               limit_ma: int = 16_000, prepare=None):
+               limit_ma: int = 16_000, prepare=None, access_point: bool = False):
     """A commissioned, claimed, mode Normal unit on the full chain with a vehicle plugged in and asking for charge,
     and one installer session (`auth`). Also used by test_supervision.py (task 6.1), test_isolation.py (task 7.3) and
     test_flash_churn.py (task 7.2); the last two lengthen `emu_timeout`: esp-emu exits when it runs out.
     `nvs_args` are extra `nova-nvs provision` arguments (task 7.2); `limit_ma` is both the installer maximum and the
     user limit of the unit (task 8.4 starts at 32000 mA). `prepare` is called with the flash copy before the boot
-    (test_image_validity.py seeds `otadata` with it, task 10.1)."""
+    (test_image_validity.py seeds `otadata` with it, task 10.1). `access_point` boots the unit with no stored network
+    instead (no network, so no hostname or SNTP setting either: `nova-nvs` needs an SSID for those): its access point runs, esp-emu's station joins it and the requests go through it (Host 192.168.4.1,
+    `unit["host"]`; test_setup_restart.py, m1-setup-network 4.4)."""
     # The chip first: on esp32 the chain cannot run at all, and the forced-single image is built for esp32s3 only,
     # so a strict esp32 run must skip here rather than fail on that missing image.
     chip = os.environ.get("NOVA_L2_CHIP") or ("esp32s3" if "esp32s3" in image.name else "esp32")
@@ -93,9 +95,11 @@ def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s", nvs_args: 
         _missing("the button presses and the heartbeat need the relay's --augment (NOVA_L2_AUGMENT=1)")
     shutil.rmtree(workdir, ignore_errors=True)
     workdir.mkdir(parents=True)
-    nvs = nova_nvs_image(workdir, "commissioned", ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", "",
+    nvs = nova_nvs_image(workdir, "commissioned", [*([] if access_point else
+                                                      ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", ""]),
                                                    "--installer-max-ma", str(limit_ma), "--user-limit-ma", str(limit_ma),
                                                    *nvs_args])
+    host = AP_ADDRESS if access_point else STATION
     flash = copy_with_nvs(image, workdir, "commissioned", nvs)
     if prepare is not None:
         prepare(flash)
@@ -114,7 +118,8 @@ def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s", nvs_args: 
             time.sleep(0.5)
         emu = _spawn(["esp-emu", "--chip", chip, "--firmware", str(flash), "--uart1-tcp", f"127.0.0.1:{uart_port}",
                       "--timeout", emu_timeout, "--net", f"user,net=10.0.2.0/24,hostfwd=tcp:127.0.0.1:{http_port}-:80",
-                      "--control-tcp", f"127.0.0.1:{emu_ctl}", "--log-file", str(workdir / "emu-host.log")],
+                      "--control-tcp", f"127.0.0.1:{emu_ctl}", "--log-file", str(workdir / "emu-host.log"),
+                      *(["--wifi-fw-ap-password", "openevse"] if access_point else [])],
                      emu_log, env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
         procs.append(emu)
         assert _control(emu_ctl, "en low") == "ok", "esp-emu refused `en low`"
@@ -124,13 +129,14 @@ def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s", nvs_args: 
                             workdir / "relay.out", cwd=RELAY_DIR))
         _wait_relay_connected(relay_ctl, 60)
         assert _control(emu_ctl, "en high") == "ok", "esp-emu refused `en high`"
-        wait_until(lambda: _info_ok(http_port, STATION), timeout_s=120, what="HTTP on the station address")
+        wait_until(lambda: _info_ok(http_port, host), timeout_s=120, what=f"HTTP on {host}")
         wait_until(lambda: "Link(Up)" in emu_log.read_text(errors="replace"), timeout_s=60, what="the RAPI link up")
         wait_until(lambda: wait_sim_api(sim_http), timeout_s=30, what="the simulator's HTTP API")
         for path in ("/api/evse/enable", "/api/ev/connect", "/api/ev/request_charge"):
             _sim(sim_http, "POST", path)
         yield {"port": http_port, "emu_log": emu_log, "relay_log": relay_log, "relay_ctl": relay_ctl,
-               "emu": emu, "emu_ctl": emu_ctl, "sim_http": sim_http, "workdir": workdir, "auth": _login(http_port)}
+               "emu": emu, "emu_ctl": emu_ctl, "sim_http": sim_http, "workdir": workdir, "host": host,
+               "auth": _login(http_port, host)}
     finally:
         if procs:  # the figures of the unit as the test left it, for the CI artifacts (8.6)
             _capture_stats(http_port, workdir / "debug-stats.txt", procs[0])
@@ -162,8 +168,8 @@ def _state(port: int) -> dict:
     return doc
 
 
-def _login(port: int) -> dict:
-    status, _, doc = http_request(port, "POST", "/api/v1/auth/login", headers=JSON,
+def _login(port: int, host: str = STATION) -> dict:
+    status, _, doc = http_request(port, "POST", "/api/v1/auth/login", host=host, headers=JSON,
                                   body=json.dumps({"pin": TEST_PIN}).encode(), timeout=30)
     assert status == 200, (status, doc)
     return {"Authorization": f"Bearer {doc['token']}"}

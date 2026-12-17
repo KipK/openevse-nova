@@ -26,7 +26,7 @@ import time
 
 import pytest
 
-from join_support import (EMU_PSK, EMU_SSID, JOIN, JSON_CT, SCAN, SYSTEM, api, device_lines, info, join, login,
+from join_support import (EMU_PSK, EMU_SSID, JOIN, JSON_CT, SCAN, SYSTEM, api, device_lines, dump_nvs, info, join, login,
                           scan_for_secrets, stats, wait_outcome, workdir_for)
 from nvs_support import copy_with_nvs, nova_nvs_image
 from test_http import AP_ADDRESS, DEFAULT_AP_PSK, STATION, Emu, _info_ok, chip, image, wait_until  # noqa: F401
@@ -51,10 +51,11 @@ def unit(image, chip, workdir):
     """A claimed unit with no stored network, reached over its access point, one installer session open."""
     nvs = nova_nvs_image(workdir, "ap", [])
     flash = copy_with_nvs(image, workdir, "ap", nvs)
-    emu = Emu(chip, flash, workdir / "ap.log", ap_password=DEFAULT_AP_PSK, timeout_s=900)
+    emu = Emu(chip, flash, workdir / "ap.log", ap_password=DEFAULT_AP_PSK, timeout_s=900, control=True)
     try:
         wait_until(lambda: _info_ok(emu.port, AP_ADDRESS), timeout_s=120, what="HTTP over the access point")
-        yield {"emu": emu, "port": emu.port, "auth": login(emu.port, HOST), "bodies": [], "joins": {}}
+        yield {"emu": emu, "port": emu.port, "auth": login(emu.port, HOST), "bodies": [], "joins": {},
+               "nvs": dump_nvs(emu, workdir / "nvs-before.bin"), "workdir": workdir}
     finally:
         emu.stop()
 
@@ -126,7 +127,8 @@ def wrong_password(unit):
     samples, took = wait_outcome(port, HOST, doc.get("join", -1) if status == 202 else -1)
     _remember(unit, doc, *[d for _, _, d in samples])
     run = {"status": status, "answer": doc, "accepted_after": accepted_after, "samples": samples, "took": took,
-           "system": _system(unit), "after": info(port, HOST)}
+           "system": _system(unit), "after": info(port, HOST),
+           "nvs": dump_nvs(unit["emu"], unit["workdir"] / "nvs-after-1.bin")}
     unit["joins"][1] = run
     return run
 
@@ -146,7 +148,7 @@ def test_scenario_join_accepted(unit, wrong_password):
 def test_scenario_wrong_password(unit, wrong_password):
     """Spec "Wrong password" (F33, I8): the outcome is `failed` with reason `wrong_password` (not `failed`: esp-emu's
     `HandshakeTimeout` after about 21 s is mapped, the 30 s bound holds), the `system` record is unchanged (no SSID
-    stored, no password set) and the access point client stayed served: every request of the wait went through
+    stored, no password set, and the `nvs` partition read from the running flash is byte for byte what it was) and the access point client stayed served: every request of the wait went through
     the access point and answered, and the access point still counts its client."""
     run = wrong_password
     n = run["answer"]["join"]
@@ -154,6 +156,7 @@ def test_scenario_wrong_password(unit, wrong_password):
     last = run["samples"][-1][1]
     assert last == {"join": n, "state": "failed", "reason": "wrong_password"}, last
     assert run["system"]["wifi_ssid"] in ("", None) and run["system"]["wifi_psk_set"] is False, run["system"]
+    assert run["nvs"] == unit["nvs"], "the nvs partition changed during a failed join"
     assert run["after"]["network"]["access_point"]["clients"] == 1, run["after"]["network"]
     assert run["after"]["network"]["station"] is None, run["after"]["network"]
     text = _log(unit)
@@ -183,7 +186,8 @@ def not_found(unit, wrong_password):
     assert status == 202, (status, doc)
     samples, took = wait_outcome(port, HOST, doc["join"], step_s=0.1)
     _remember(unit, doc, *[d for _, _, d in samples])
-    run = {"answer": doc, "samples": samples, "took": took, "system": _system(unit)}
+    run = {"answer": doc, "samples": samples, "took": took, "system": _system(unit),
+           "nvs": dump_nvs(unit["emu"], unit["workdir"] / "nvs-after-2.bin")}
     unit["joins"][2] = run
     return run
 
@@ -195,6 +199,7 @@ def test_scenario_network_not_in_range(unit, not_found):
     assert run["samples"][-1][1] == {"join": run["answer"]["join"], "state": "failed", "reason": "not_found"}, run["samples"][-1]
     assert run["took"] < 15, f"not_found took {run['took']:.1f} s"
     assert run["system"]["wifi_ssid"] in ("", None) and run["system"]["wifi_psk_set"] is False, run["system"]
+    assert run["nvs"] == unit["nvs"], "the nvs partition changed during a failed join"
     print(f"network not in range: not_found after {run['took']:.1f} s")
 
 

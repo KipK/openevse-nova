@@ -6,6 +6,7 @@ Everything goes through the host's `hostfwd` of esp-emu: through Nova's access p
 associated to it (Host `192.168.4.1`), through Nova's station otherwise (Host `10.0.2.2`). esp-emu's own soft AP is
 `myssid` / `mypassword` (its public defaults).
 """
+import http.client
 import json
 import os
 import re
@@ -13,7 +14,7 @@ import shutil
 import time
 from pathlib import Path
 
-from nvs_support import TEST_PIN
+from nvs_support import TEST_PIN, nvs_row
 from test_http import http_request_retry
 
 JSON_CT = {"Content-Type": "application/json"}
@@ -49,8 +50,8 @@ def join(port: int, host: str, auth: dict | None, ssid: str, psk: str | None, ti
     return api(port, host, "POST", JOIN, body, auth, timeout)
 
 
-def info(port: int, host: str) -> dict:
-    status, doc = api(port, host, "GET", "/api/v1/info")
+def info(port: int, host: str, timeout: float = 30) -> dict:
+    status, doc = api(port, host, "GET", "/api/v1/info", timeout=timeout)
     assert status == 200, (status, doc)
     return doc
 
@@ -63,8 +64,8 @@ def wait_outcome(port: int, host: str, n: int, *, timeout_s: float = JOIN_BOUND_
     samples = []
     while time.monotonic() - began < timeout_s:
         try:
-            doc = info(port, host)
-        except (OSError, AssertionError):
+            doc = info(port, host, timeout=6)
+        except (OSError, AssertionError, http.client.HTTPException, json.JSONDecodeError):
             time.sleep(step_s)
             continue
         join_doc = doc["network"]["join"]
@@ -108,3 +109,9 @@ def workdir_for(name: str) -> Path:
     base.mkdir(parents=True)
     return base
 
+
+
+def dump_nvs(emu, out: Path) -> bytes:
+    """The `nvs` partition as the running firmware sees it (esp-emu `read-region`; the emulator needs `control=True`)."""
+    offset, size = nvs_row()
+    return emu.read_region(offset, size, out)

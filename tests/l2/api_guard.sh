@@ -99,7 +99,14 @@ token=$(json_post /api/v1/auth/login "{\"pin\":\"$pin\"}" | jq -r .token)
 [ -n "$token" ] && [ "$token" != null ] || { echo "api_guard: login failed" >&2; exit 1; }
 auth=(-H "Authorization: Bearer $token")
 system=$(curl -s --max-time 20 -H "Host: $unit" "${auth[@]}" "$base/api/v1/installer/system")
-update=$(jq -c --arg name "$extra" '{hostname, wifi_ssid, sntp_server, nominal_voltage_mv, extra_host_names: [$name]}' <<<"$system")
+update=$(jq -c --arg name "$extra" '{hostname, sntp_server, nominal_voltage_mv, extra_host_names: [$name]}' <<<"$system")
+# The system PUT carries no Wi-Fi field (m1-setup-network 4.5, I15): 400 invalid_body, nothing stored (the revision check below
+# still reads 1 after the successful PUT, so a refused one stored nothing).
+for field in '{"wifi_ssid":"other-network"}' '{"wifi_psk":"refused-psk-4821"}'; do
+  req 400 invalid_body "Wi-Fi fields refused by the system PUT ($field)" -X PUT -H "Host: $unit" \
+    -H 'Content-Type: application/json' "${auth[@]}" --data "$(jq -c ". + $field" <<<"$update")" "$base/api/v1/installer/system"
+  grep -q refused-psk-4821 "$out/case-$n.body" && { fail=$((fail + 1)); echo "FAIL the refusal echoes the password"; }
+done
 req 200 - "extra host name stored by an installer session (restart required)" -X PUT -H "Host: $unit" \
   -H 'Content-Type: application/json' "${auth[@]}" --data "$update" "$base/api/v1/installer/system"
 [ "$(jq -r .restart_required "$out/case-$n.body")" = true ] || { fail=$((fail + 1)); echo "FAIL the PUT did not ask for a restart"; }
@@ -107,9 +114,10 @@ req 200 - "extra host name stored by an installer session (restart required)" -X
 rev=$(curl -s --max-time 20 -H "Host: $unit" "$base/api/v1/state" | jq -r .installer.system_rev)
 [ "$rev" = 1 ] && echo "ok   system_rev 1 after the system PUT" || { fail=$((fail + 1)); echo "FAIL system_rev is $rev after the system PUT, expected 1"; }
 req 403 origin_rejected "extra host name stored but not yet applied"           -H "Host: $extra" "$base/api/v1/state"
-# The scan route has no radio behind it until m1-web-ui task 3.2: access control first, then 404.
+# The scan route: access control first, then the scan (m1-web-ui task 3.2 gave it a radio; the 404 this file expected
+# before that was stale and failed on every run).
 req 401 - "wifi-scan without a session" -X POST -H "Host: $unit" -H 'Content-Type: application/json' --data '{}' "$base/api/v1/installer/wifi-scan"
-req 404 - "wifi-scan with a session (no scan until task 3.2)" -X POST -H "Host: $unit" -H 'Content-Type: application/json' \
+req 200 - "wifi-scan with a session" -X POST -H "Host: $unit" -H 'Content-Type: application/json' \
   "${auth[@]}" --data '{}' "$base/api/v1/installer/wifi-scan"
 req 202 - "installer restart"                                                   -X POST -H "Host: $unit" -H 'Content-Type: application/json' \
   "${auth[@]}" --data '{}' "$base/api/v1/installer/restart"

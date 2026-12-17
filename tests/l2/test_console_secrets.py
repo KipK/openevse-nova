@@ -53,6 +53,16 @@ def _session(unit, pin: str) -> str:
     return doc["token"]
 
 
+def _join_outcome(unit, n: int) -> bool:
+    """True once join `n` has ended; it must have ended `wrong_password` (esp-emu's network has another password)."""
+    status, _, doc = http_request(unit["port"], "GET", "/api/v1/info", timeout=10)
+    join = doc["network"]["join"] if status == 200 else None
+    if not join or join["join"] != n or join["state"] == "joining":
+        return False
+    assert join == {"join": n, "state": "failed", "reason": "wrong_password"}, join
+    return True
+
+
 def _pieces(token: str) -> list[str]:
     return [token, token[:8], token[-8:]]
 
@@ -82,10 +92,19 @@ def test_scenario_secrets_entered_while_the_console_is_read(fresh):
         status, doc = _post(unit, "/api/v1/auth/pin", {"new_pin": NEW_PIN, "current_pin": FIRST_PIN}, first)
         assert (status, doc) == (200, {}), (status, doc)
         second = _session(unit, NEW_PIN)
-        status, doc = api(unit, "GET", "/api/v1/installer/system", session=True)
-        assert status == 200, (status, doc)
-        update = {k: doc[k] for k in ("hostname", "wifi_ssid", "sntp_server", "extra_host_names", "nominal_voltage_mv")}
-        status, doc = api(unit, "PUT", "/api/v1/installer/system", {**update, "wifi_psk": WIFI_PSK}, session=True)
+        status, system = api(unit, "GET", "/api/v1/installer/system", session=True)
+        assert status == 200, (status, system)
+        # The passphrase goes in through the join (a system PUT carries no Wi-Fi field since m1-setup-network, I13):
+        # esp-emu's `myssid` refuses it, so the join runs the whole way to `wrong_password` (about 21 s), with the
+        # passphrase in the mailbox, the driver and the answer paths, and the station is back on its network after.
+        status, doc = api(unit, "POST", "/api/v1/installer/wifi-join", {"wifi_ssid": "myssid", "wifi_psk": WIFI_PSK},
+                          session=True)
+        assert status == 202, (status, doc)
+        answers.append(json.dumps(doc))
+        wait_until(lambda: _join_outcome(unit, doc["join"]), timeout_s=90, what="the join's outcome", step_s=1.0)
+        status, doc = api(unit, "PUT", "/api/v1/installer/system",
+                          {k: system[k] for k in ("hostname", "sntp_server", "extra_host_names", "nominal_voltage_mv")},
+                          session=True)
         assert (status, doc) == (200, {"restart_required": True}), (status, doc)
         status, doc = api(unit, "PUT", "/api/v1/installer/ap-password", {"ap_psk": AP_PSK}, session=True)
         assert (status, doc) == (200, {"restart_required": True}), (status, doc)
