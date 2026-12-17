@@ -65,8 +65,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use api::queue::Latch;
 use api::reset::{
-    AfterFlush, RESTART_HOLD_MAX_MS, RestartKind, after_log_flush, restart_hold_expired,
-    restart_waits_for_reset, restart_waits_for_user_write,
+    AfterFlush, RESTART_HOLD_MAX_MS, RestartKind, SettleCheck, SettleWait, after_log_flush,
+    restart_hold_expired, restart_waits_for_reset, restart_waits_for_user_write,
 };
 use config::wifi::UnattendedRestart;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as CS;
@@ -222,42 +222,38 @@ fn held(hold: &mut Hold, now: u64) -> bool {
 }
 
 /// Waits until neither a factory reset nor the image mark holds the restart and the configuration
-/// settled (true), or the bound `give_up` (from the request or the end of the last hold, kept
-/// across the log flush) passed (false). `kind` sets the bound and the period of the checks.
+/// settled (true), or the bound of `wait` (`api::reset::SettleWait`, kept across the log flush)
+/// passed (false).
 async fn wait_for_settings(
-    kind: RestartKind,
+    wait: &mut SettleWait,
     t_req: u64,
     hold: &mut Hold,
     waited: &mut Waited,
-    give_up: &mut u64,
 ) -> bool {
-    let poll = Duration::from_millis(kind.check_every_ms());
     loop {
         let now = now_ms();
-        if held(hold, now) {
-            *give_up = kind.give_up_at(now);
-            Timer::after(poll).await;
-            continue;
+        let held = held(hold, now);
+        match wait.check(now, held, || waited.settled(t_req)) {
+            SettleCheck::Settled => {
+                info!(
+                    "restart: configuration settled after {} ms (waited for observation {}, store {}, user write {}, publish {}), restarting",
+                    now.saturating_sub(t_req),
+                    waited.observation,
+                    waited.store,
+                    waited.user_write,
+                    waited.publish
+                );
+                return true;
+            }
+            SettleCheck::GaveUp => {
+                warn!(
+                    "restart: configuration not settled after {} ms, restarting anyway",
+                    wait.kind().wait_ms()
+                );
+                return false;
+            }
+            SettleCheck::CheckAgainIn(ms) => Timer::after(Duration::from_millis(ms)).await,
         }
-        if waited.settled(t_req) {
-            info!(
-                "restart: configuration settled after {} ms (waited for observation {}, store {}, user write {}, publish {}), restarting",
-                now.saturating_sub(t_req),
-                waited.observation,
-                waited.store,
-                waited.user_write,
-                waited.publish
-            );
-            return true;
-        }
-        if now >= *give_up {
-            warn!(
-                "restart: configuration not settled after {} ms, restarting anyway",
-                kind.wait_ms()
-            );
-            return false;
-        }
-        Timer::after(poll).await;
     }
 }
 
@@ -275,9 +271,9 @@ pub async fn restart_task() -> ! {
     CORE1_WAKE.signal(());
     let mut hold = Hold::default();
     let mut waited = Waited::default();
-    let mut give_up = kind.give_up_at(t_req);
+    let mut wait = SettleWait::new(kind, t_req);
     loop {
-        let settled = wait_for_settings(kind, t_req, &mut hold, &mut waited, &mut give_up).await;
+        let settled = wait_for_settings(&mut wait, t_req, &mut hold, &mut waited).await;
         Timer::after(LOG_FLUSH).await;
         // A reset may have taken its latch or moved on to its erase, or the mark begun its erase,
         // during the flush; or a command was answered (module doc). Nothing awaits between this

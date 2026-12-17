@@ -169,6 +169,60 @@ impl RestartKind {
     }
 }
 
+/// One check of the restart's wait before its log flush ([`SettleWait::check`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettleCheck {
+    /// The configuration settled: go on to the log flush.
+    Settled,
+    /// The bound passed with the configuration not settled: restart anyway, as a power cut would.
+    GaveUp,
+    /// Check again after this many ms.
+    CheckAgainIn(u64),
+}
+
+/// The restart's wait before its log flush (firmware `restart.rs`), sans-IO: the firmware owns the
+/// clock, the timer and the checks; this owns the bound. The bound runs from the request, or from
+/// the end of the last hold, and is kept across the log flush.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettleWait {
+    kind: RestartKind,
+    give_up_at_ms: u64,
+}
+
+impl SettleWait {
+    /// A wait for a restart of `kind` requested at `t_req_ms`.
+    pub const fn new(kind: RestartKind, t_req_ms: u64) -> Self {
+        Self {
+            kind,
+            give_up_at_ms: kind.give_up_at(t_req_ms),
+        }
+    }
+
+    /// The kind of restart waited for.
+    pub const fn kind(&self) -> RestartKind {
+        self.kind
+    }
+
+    /// One check at `now_ms`. `held`: a factory reset or the image mark holds the restart (the bound
+    /// then starts again from `now_ms`). `settled` is called only when nothing holds; a settled
+    /// configuration wins over a bound reached at the same moment.
+    pub fn check(
+        &mut self,
+        now_ms: u64,
+        held: bool,
+        settled: impl FnOnce() -> bool,
+    ) -> SettleCheck {
+        if held {
+            self.give_up_at_ms = self.kind.give_up_at(now_ms);
+        } else if settled() {
+            return SettleCheck::Settled;
+        } else if now_ms >= self.give_up_at_ms {
+            return SettleCheck::GaveUp;
+        }
+        SettleCheck::CheckAgainIn(self.kind.check_every_ms())
+    }
+}
+
 /// What the restart does after its log flush (firmware `restart.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterFlush {

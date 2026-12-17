@@ -1085,12 +1085,15 @@ fn the_restart_after_its_log_flush_resets_only_when_still_settled() {
     );
 }
 
-/// The restart's wait as the firmware runs it (`restart.rs`), with only the user-write condition:
-/// checked every `kind.check_every_ms()` from `t_req`, given up at `kind.give_up_at(t_req)`. The
-/// Off observed at `t_req` is stored by one flash operation that ends at `stored_at` (`None`:
-/// never). Returns when the restart resets and whether the store was done by then.
-fn restart_with_an_off_store(kind: api::reset::RestartKind, stored_at: Option<u64>) -> (u64, bool) {
-    use api::reset::restart_waits_for_user_write as waits;
+/// `m1-setup-network` task 3.7: the firmware restart's wait (`api::reset::SettleWait`, the same
+/// value `restart.rs` drives), with nothing holding the restart. The Off observed at `t_req` is
+/// stored by one flash operation that ends at `stored_at` (`None`: never). Returns when the wait
+/// ends, whether it gave up, and whether the store was done by then.
+fn restart_with_an_off_store(
+    kind: api::reset::RestartKind,
+    stored_at: Option<u64>,
+) -> (u64, bool, bool) {
+    use api::reset::{restart_waits_for_user_write as waits, SettleCheck, SettleWait};
     let t_req = 1_000;
     let mut config = ConfigManager::load(&[], [1, 2, 3]);
     let normal = config.boot_settings();
@@ -1105,7 +1108,7 @@ fn restart_with_an_off_store(kind: api::reset::RestartKind, stored_at: Option<u6
     let Some(Step::Run(op)) = config.poll_write(t_req) else {
         panic!("the Off is due at once")
     };
-    let give_up = kind.give_up_at(t_req);
+    let mut wait = SettleWait::new(kind, t_req);
     let mut now = t_req;
     let mut stored = false;
     loop {
@@ -1113,10 +1116,14 @@ fn restart_with_an_off_store(kind: api::reset::RestartKind, stored_at: Option<u6
             config.done(now, op.key(), true);
             stored = true;
         }
-        if !waits(&mut config, Some(&off), now) || now >= give_up {
-            return (now, stored);
+        match wait.check(now, false, || !waits(&mut config, Some(&off), now)) {
+            SettleCheck::Settled => return (now, false, stored),
+            SettleCheck::GaveUp => return (now, true, stored),
+            SettleCheck::CheckAgainIn(ms) => {
+                assert_eq!(ms, kind.check_every_ms());
+                now += ms;
+            }
         }
-        now += kind.check_every_ms();
     }
 }
 
@@ -1125,8 +1132,10 @@ fn restart_with_an_off_store(kind: api::reset::RestartKind, stored_at: Option<u6
 #[test]
 fn an_unattended_restart_waits_for_a_degraded_off_store() {
     use api::reset::{RestartKind, UNATTENDED_RESTART_CHECK_MS};
-    let (reset_at, stored) = restart_with_an_off_store(RestartKind::Unattended, Some(6_000));
+    let (reset_at, gave_up, stored) =
+        restart_with_an_off_store(RestartKind::Unattended, Some(6_000));
     assert!(stored, "the Off reached flash before the restart");
+    assert!(!gave_up);
     assert_eq!(reset_at, 6_000);
     assert_eq!(
         RestartKind::Unattended.check_every_ms(),
@@ -1139,14 +1148,22 @@ fn an_unattended_restart_waits_for_a_degraded_off_store() {
 #[test]
 fn an_unattended_restart_cuts_a_store_still_pending_at_60_s() {
     use api::reset::{RestartKind, UNATTENDED_RESTART_WAIT_MS};
-    let (reset_at, stored) = restart_with_an_off_store(RestartKind::Unattended, None);
-    assert!(!stored);
+    let (reset_at, gave_up, stored) = restart_with_an_off_store(RestartKind::Unattended, None);
+    assert!(!stored && gave_up);
     assert_eq!(UNATTENDED_RESTART_WAIT_MS, 60_000);
     assert_eq!(reset_at, 1_000 + UNATTENDED_RESTART_WAIT_MS);
     // A store that ends just inside the bound is still waited for.
-    let (reset_at, stored) = restart_with_an_off_store(RestartKind::Unattended, Some(60_000));
-    assert!(stored);
+    let (reset_at, gave_up, stored) =
+        restart_with_an_off_store(RestartKind::Unattended, Some(60_000));
+    assert!(stored && !gave_up);
     assert_eq!(reset_at, 60_000);
+    // At the bound itself, a settled configuration wins.
+    let (reset_at, gave_up, stored) = restart_with_an_off_store(
+        RestartKind::Unattended,
+        Some(1_000 + UNATTENDED_RESTART_WAIT_MS),
+    );
+    assert!(stored && !gave_up);
+    assert_eq!(reset_at, 1_000 + UNATTENDED_RESTART_WAIT_MS);
 }
 
 /// Task 3.7: the restart a user asks for keeps its 2000 ms bound, checked every 10 ms.
@@ -1156,10 +1173,41 @@ fn a_requested_restart_keeps_its_2000_ms_bound() {
     assert_eq!(RESTART_WAIT_MS, 2_000);
     assert_eq!(RestartKind::Requested.wait_ms(), RESTART_WAIT_MS);
     assert_eq!(RestartKind::Requested.check_every_ms(), 10);
-    let (reset_at, stored) = restart_with_an_off_store(RestartKind::Requested, Some(6_000));
-    assert!(!stored, "cut at its bound, as before");
+    let (reset_at, gave_up, stored) =
+        restart_with_an_off_store(RestartKind::Requested, Some(6_000));
+    assert!(!stored && gave_up, "cut at its bound, as before");
     assert_eq!(reset_at, 1_000 + RESTART_WAIT_MS);
-    let (reset_at, stored) = restart_with_an_off_store(RestartKind::Requested, Some(1_500));
-    assert!(stored);
+    let (reset_at, gave_up, stored) =
+        restart_with_an_off_store(RestartKind::Requested, Some(1_500));
+    assert!(stored && !gave_up);
     assert_eq!(reset_at, 1_500);
+}
+
+/// Task 3.7: a hold (factory reset or image mark) starts the bound again from its end, for either
+/// kind, and the settle conditions are not asked while it holds.
+#[test]
+fn a_hold_restarts_the_restart_bound() {
+    use api::reset::{RestartKind, SettleCheck, SettleWait};
+    for kind in [RestartKind::Requested, RestartKind::Unattended] {
+        let mut wait = SettleWait::new(kind, 0);
+        let held_at = kind.wait_ms() - 1;
+        assert_eq!(
+            wait.check(held_at, true, || panic!("not asked while held")),
+            SettleCheck::CheckAgainIn(kind.check_every_ms())
+        );
+        assert_eq!(
+            wait.check(kind.wait_ms(), false, || false),
+            SettleCheck::CheckAgainIn(kind.check_every_ms()),
+            "the bound moved to the hold"
+        );
+        assert_eq!(
+            wait.check(held_at + kind.wait_ms() - 1, false, || false),
+            SettleCheck::CheckAgainIn(kind.check_every_ms())
+        );
+        assert_eq!(
+            wait.check(held_at + kind.wait_ms(), false, || false),
+            SettleCheck::GaveUp
+        );
+        assert_eq!(wait.kind(), kind);
+    }
 }
