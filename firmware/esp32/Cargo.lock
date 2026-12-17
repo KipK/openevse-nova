@@ -32,6 +32,7 @@ version = "0.1.0"
 dependencies = [
  "config",
  "critical-section",
+ "edge-captive",
  "evse-core",
  "heapless 0.8.0",
  "hmac",
@@ -471,6 +472,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "edge-captive"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a8ab83a1728c5b0681d9f58acdb3f3641b6c934e913c44d8aac6010d4928fa1e"
+dependencies = [
+ "domain",
 ]
 
 [[package]]

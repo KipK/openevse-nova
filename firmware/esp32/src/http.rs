@@ -222,6 +222,7 @@ impl Shared {
         NetworkView {
             station,
             access_point,
+            join: None,
         }
     }
 }
