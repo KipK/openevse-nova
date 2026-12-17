@@ -1084,3 +1084,82 @@ fn the_restart_after_its_log_flush_resets_only_when_still_settled() {
         AfterFlush::Reset
     );
 }
+
+/// The restart's wait as the firmware runs it (`restart.rs`), with only the user-write condition:
+/// checked every `kind.check_every_ms()` from `t_req`, given up at `kind.give_up_at(t_req)`. The
+/// Off observed at `t_req` is stored by one flash operation that ends at `stored_at` (`None`:
+/// never). Returns when the restart resets and whether the store was done by then.
+fn restart_with_an_off_store(kind: api::reset::RestartKind, stored_at: Option<u64>) -> (u64, bool) {
+    use api::reset::restart_waits_for_user_write as waits;
+    let t_req = 1_000;
+    let mut config = ConfigManager::load(&[], [1, 2, 3]);
+    let normal = config.boot_settings();
+    config.observe_settings(0, &normal);
+    store_due(&mut config, 0);
+    // A user's Off, answered just before the request; its store starts at once and is slow.
+    let off = UserSettings {
+        mode: Mode::Off,
+        ..normal
+    };
+    config.observe_settings(t_req, &off);
+    let Some(Step::Run(op)) = config.poll_write(t_req) else {
+        panic!("the Off is due at once")
+    };
+    let give_up = kind.give_up_at(t_req);
+    let mut now = t_req;
+    let mut stored = false;
+    loop {
+        if !stored && stored_at.is_some_and(|t| now >= t) {
+            config.done(now, op.key(), true);
+            stored = true;
+        }
+        if !waits(&mut config, Some(&off), now) || now >= give_up {
+            return (now, stored);
+        }
+        now += kind.check_every_ms();
+    }
+}
+
+/// `m1-setup-network` task 3.7 (I18, safety review 0.9 S1): a degraded Off store of 5000 ms holds
+/// the unattended restart until it is done, checked again every second.
+#[test]
+fn an_unattended_restart_waits_for_a_degraded_off_store() {
+    use api::reset::{RestartKind, UNATTENDED_RESTART_CHECK_MS};
+    let (reset_at, stored) = restart_with_an_off_store(RestartKind::Unattended, Some(6_000));
+    assert!(stored, "the Off reached flash before the restart");
+    assert_eq!(reset_at, 6_000);
+    assert_eq!(
+        RestartKind::Unattended.check_every_ms(),
+        UNATTENDED_RESTART_CHECK_MS
+    );
+    assert_eq!(UNATTENDED_RESTART_CHECK_MS, 1_000);
+}
+
+/// Task 3.7: a store still pending after 60 s is cut, as a power cut would.
+#[test]
+fn an_unattended_restart_cuts_a_store_still_pending_at_60_s() {
+    use api::reset::{RestartKind, UNATTENDED_RESTART_WAIT_MS};
+    let (reset_at, stored) = restart_with_an_off_store(RestartKind::Unattended, None);
+    assert!(!stored);
+    assert_eq!(UNATTENDED_RESTART_WAIT_MS, 60_000);
+    assert_eq!(reset_at, 1_000 + UNATTENDED_RESTART_WAIT_MS);
+    // A store that ends just inside the bound is still waited for.
+    let (reset_at, stored) = restart_with_an_off_store(RestartKind::Unattended, Some(60_000));
+    assert!(stored);
+    assert_eq!(reset_at, 60_000);
+}
+
+/// Task 3.7: the restart a user asks for keeps its 2000 ms bound, checked every 10 ms.
+#[test]
+fn a_requested_restart_keeps_its_2000_ms_bound() {
+    use api::reset::{RestartKind, RESTART_WAIT_MS};
+    assert_eq!(RESTART_WAIT_MS, 2_000);
+    assert_eq!(RestartKind::Requested.wait_ms(), RESTART_WAIT_MS);
+    assert_eq!(RestartKind::Requested.check_every_ms(), 10);
+    let (reset_at, stored) = restart_with_an_off_store(RestartKind::Requested, Some(6_000));
+    assert!(!stored, "cut at its bound, as before");
+    assert_eq!(reset_at, 1_000 + RESTART_WAIT_MS);
+    let (reset_at, stored) = restart_with_an_off_store(RestartKind::Requested, Some(1_500));
+    assert!(stored);
+    assert_eq!(reset_at, 1_500);
+}

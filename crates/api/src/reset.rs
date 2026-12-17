@@ -122,6 +122,53 @@ pub fn restart_waits_for_user_write(
     config.user_write_due(now_ms)
 }
 
+/// The wait of a restart a user asked for (installer restart, a firmware switch): the user is
+/// present, so a store that is not done in this long is cut, as a power cut would (F16).
+pub const RESTART_WAIT_MS: u64 = 2_000;
+/// The wait of a restart made without a user (`m1-setup-network` D6, safety review 0.9 S1: the
+/// timed restart after a setup join, and the restart of a join whose store verdict was lost):
+/// far above the 5000 ms bound of a degraded Off store (`m1-config` D6), so a user's Off sent just
+/// before it reaches flash first (I18).
+pub const UNATTENDED_RESTART_WAIT_MS: u64 = 60_000;
+/// How often the unattended restart checks its conditions again.
+pub const UNATTENDED_RESTART_CHECK_MS: u64 = 1_000;
+/// How often a requested restart checks its conditions again.
+pub const RESTART_CHECK_MS: u64 = 10;
+
+/// Who asked for a restart, which sets how long it waits for the configuration to settle
+/// (firmware `restart.rs`). The conditions waited for are the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestartKind {
+    /// A user asked: [`RESTART_WAIT_MS`], checked every [`RESTART_CHECK_MS`].
+    Requested,
+    /// Nobody asked: [`UNATTENDED_RESTART_WAIT_MS`], checked every
+    /// [`UNATTENDED_RESTART_CHECK_MS`].
+    Unattended,
+}
+
+impl RestartKind {
+    /// The longest wait, from the request or from the end of the last hold.
+    pub const fn wait_ms(self) -> u64 {
+        match self {
+            RestartKind::Requested => RESTART_WAIT_MS,
+            RestartKind::Unattended => UNATTENDED_RESTART_WAIT_MS,
+        }
+    }
+
+    /// The period of the checks.
+    pub const fn check_every_ms(self) -> u64 {
+        match self {
+            RestartKind::Requested => RESTART_CHECK_MS,
+            RestartKind::Unattended => UNATTENDED_RESTART_CHECK_MS,
+        }
+    }
+
+    /// When a wait that starts at `from_ms` gives up and restarts anyway.
+    pub const fn give_up_at(self, from_ms: u64) -> u64 {
+        from_ms.saturating_add(self.wait_ms())
+    }
+}
+
 /// What the restart does after its log flush (firmware `restart.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterFlush {
