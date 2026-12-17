@@ -5,7 +5,7 @@
 # Usage: [NOVA_L2_AUGMENT=0|1] tests/l2/charger_host.sh [repo root] [out dir]   (defaults: this repo, a new temp dir)
 # NOVA_L2_AUGMENT=1 (default) runs the relay with --augment (heartbeat, $SV, $SB, $FF emulated); 0 keeps the bare
 # simulator and the charger must fail closed. Takes about 6 min (augmented) or 4 min (bare): the minimum off time
-# is 60 s and is not shortened for tests. NOVA_L2_TIMEOUT_S (default 900) bounds the host run, so a relay that never
+# is 30 s and is not shortened for tests. NOVA_L2_TIMEOUT_S (default 900) bounds the host run, so a relay that never
 # connects or a stalled scenario fails instead of hanging.
 set -euo pipefail
 root=${1:-$(cd "$(dirname "$0")/../.." && pwd)}; out=${2:-$(mktemp -d)}

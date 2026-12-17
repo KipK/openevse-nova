@@ -112,7 +112,7 @@ fn scenario_sleep_on_a_wake_target_is_kept() {
 }
 
 /// Spec "Minimum off time kept", through the charger's off window: the user paused 10 s
-/// ago, so a console `$FE` is refused `too_soon` with about 50 s left (the window runs from
+/// ago, so a console `$FE` is refused `too_soon` with about 20 s left (the window runs from
 /// the later of Nova's `$FS` and the sleep reading) and nothing written.
 #[test]
 fn scenario_minimum_off_time_kept() {
@@ -124,7 +124,7 @@ fn scenario_minimum_off_time_kept() {
     let ConsoleResult::Refused(ConsoleRefused::TooSoon { retry_after_s }) = result else {
         panic!("{result:?}");
     };
-    assert!((50..=55).contains(&retry_after_s), "{retry_after_s} s");
+    assert!((20..=25).contains(&retry_after_s), "{retry_after_s} s");
     assert!(h.console_sent.is_empty());
     assert_eq!(h.ctl.state, 0xFE);
     // Once the window is over the same `$FE` is accepted: the refusal was the window's.

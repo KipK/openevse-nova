@@ -165,7 +165,7 @@ a vehicle charging) and holds it; esp-emu forwards the unit's port 80 to `127.0.
 ```sh
 cd tests/l2 && export PATH=$HOME/.local/bin:$PATH
 .venv/bin/python hold_unit.py &            # build the image first: firmware/esp32/build.sh test esp32s3; wait for "READY <port>"
-PORT=<port from READY>                     # about 2 minutes: the charge starts after the 60 s minimum off time
+PORT=<port from READY>                     # about 2 minutes: the charge starts after the 30 s minimum off time
 c() { curl -sS --connect-to 10.0.2.2:80:127.0.0.1:$PORT "$@"; }; U=http://10.0.2.2
 ```
 
@@ -392,7 +392,7 @@ the controller itself: real heartbeat and boot-lock behaviour stays L3.
 (`crates/evse-core/examples/charger_host.rs`) through `nova-rapi-relay --strict` to the pinned simulator
 image. Every frame is checked as it is sent (no `$SC n V` above the user limit handed in and the installer
 maximum, no `$FD`/`$FC`/`$Z0`/`SY 165`, no `$FE`/`$SB` while Off), and each step checks its outcome. Exit 0
-means every check passed. It takes about 6 min augmented and 4 min bare, because the 60 s minimum off time
+means every check passed. It takes about 6 min augmented and 4 min bare, because the 30 s minimum off time
 (design D11) is a constant. The script fails if the simulator port never opens, and `NOVA_L2_TIMEOUT_S`
 (default 900) bounds the host run, so a relay that never connects fails instead of hanging.
 

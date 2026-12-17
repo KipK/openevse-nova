@@ -7,7 +7,7 @@
     - `Command { SetMode, SetPermanentLimit, SetTemporaryLimit, ClearTemporaryLimit, Pause, Resume }`;
     - `Accepted { settings_rev }`;
     - `Rejected::{…, TooSoon { retry_after_s }}`;
-    - the 60000 ms minimum off time (D11);
+    - the 30000 ms minimum off time (D11);
     - `set_installer_max` in place (D12);
     - `ChargerState` (`Copy`, `seq`);
     - `Event { seq, at_ms, kind }`, from a 32-entry drop-oldest queue.
@@ -134,7 +134,7 @@ Body: `{"error": {"code": "<snake_case>", ...params}}`. There is no human messag
 
 ### D6. State document
 Top-level fields:
-- `seq`, `link`, `status { kind, paused_by, fault_state }`, `mode`; `paused_by` is `external`, `mode_off`, `user_pause`, `gate` (closed gate, or the dwell after it reopened), `min_off_time` (the 60000 ms minimum off time, D11) or `resuming` (resume decided, controller not answered yet);
+- `seq`, `link`, `status { kind, paused_by, fault_state }`, `mode`; `paused_by` is `external`, `mode_off`, `user_pause`, `gate` (closed gate, or the dwell after it reopened), `min_off_time` (the 30000 ms minimum off time, D11) or `resuming` (resume decided, controller not answered yet);
 - `limits { permanent_ma, temporary { limit_ma, until_unix_s } | null, user_limit_ma, installer_max_ma, permitted_ma, binding }` (`user_limit_ma`: the user limit entering the resolver now);
 - `settings_rev`, `closed_gates [..]`, `requested { kind, current_ma }` (`current_ma` null for a pause);
 - `measurements { current_ma, voltage_mv, session_energy_wh, temperature_ddegc, controller_capacity_ma }`, each `{ value, age_ms, stale } | null`;
@@ -166,7 +166,7 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
 - The largest valid system PUT (4 extra names of 64 B, worst-case JSON escaping of SSID and PSK) is about 820 B, inside the body bound.
 - Authorization ≤ 80 B, checked only on installer and auth routes (over the bound: 401). User routes drop the header unread, whatever its length, so a pause is never refused because of it.
 - ≤ 4 concurrent HTTP connections, ≤ 3 WS clients, 5 s request read timeout (firmware).
-- Relay cycling is bounded in the core (charge-control D11: no `$FE` within 60000 ms of a `$FS`, any path), not by an API rate limit, because the button and future MQTT would bypass an API rate limit. Flash wear is bounded by `m1-config` D6.
+- Relay cycling is bounded in the core (charge-control D11: no `$FE` within 30000 ms of a `$FS`, any path), not by an API rate limit, because the button and future MQTT would bypass an API rate limit. Flash wear is bounded by `m1-config` D6.
 
 ### D9. Cross-origin protection (plain HTTP on a LAN)
 - **Host allow-list:** compared case-insensitively, without the port. A trailing dot and anything not in the list get 403 (DNS rebinding). The allowed names are:
@@ -297,7 +297,7 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
 | Two installer PUTs race (two sessions, stalled core) | PUTs serialised by the lock; the applier converges on the latest accepted value |
 | Installer decrease (below the accepted value), flash write fails | accepted unsaved and applied through the applier, 200 `{saved: false}`; the retry writes the latest accepted value and is superseded by any later PUT |
 | RAPI link down | commands accepted and applied at resync (charge-control); `link: down` shown |
-| Pause/resume or Off/Normal flood from the LAN | core minimum off time: ≤ 1 relay cycle per 60 s; `too_soon` |
+| Pause/resume or Off/Normal flood from the LAN | core minimum off time: ≤ 1 relay cycle per 30 s; `too_soon` |
 | Charger event queue overflow | `seq` gap; next state within 1000 ms |
 | Slow WS client | queue cleared, `resync: true` state; others unaffected |
 | Nova restart | sessions and lockout lost; WS clients get a snapshot |
@@ -322,7 +322,7 @@ The field list is finalised in `api/openapi.yaml` (task 1.1), including the `war
 - [Charger warnings are events only] → charge-control follow-up: warning levels in `ChargerState`.
 - [serde code size] → measured in integration; fallback is hand-written state serialisation.
 - [Token and salt entropy depend on a true RNG (on ESP32, radio enabled)] → task 8.2 (L3).
-- [A 60 s wait after a mistaken pause] → visible countdown (`resume_in_ms`); the safety review requires it.
+- [A 30 s wait after a mistaken pause] → visible countdown (`resume_in_ms`); the safety review requires it.
 
 ## Migration Plan
 

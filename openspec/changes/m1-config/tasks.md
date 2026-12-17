@@ -51,6 +51,6 @@ Agent routing: `senior-dev` for 3.1, 3.3, 3.4 and 5.1 (safety defaults, write/er
 ## Workflow follow-up
 
 - Firmware integration change: flash backend (`sequential-storage` map on `nvs`, partition read at 0x8000), SNTP UDP client, RNG nonce, `BUILD_UNIX_S`; it unblocks group 6. **Covered by `m1-firmware-integration`**: flash backend and partition read = tasks 2.3 and 2.4 (L1 and L2), SNTP client = 4.4 (L1, L2), RNG nonce = 4.5 (L2), `BUILD_UNIX_S` = 1.5 (L1); group 6 = 6.1, 6.2 and 6.4 above (L2; L3 stays with `m1-firmware-integration` 9.4 and 6.3 here).
-- Web UI change: first-run commissioning, warning that a plugged-in vehicle starts charging after the 60 s resume dwell once the maximum is set.
+- Web UI change: first-run commissioning, warning that a plugged-in vehicle starts charging after the 30 s resume dwell once the maximum is set.
 - Later changes add the MQTT (M3), energy (M2) and RFID (M4) records under design D2–D7.
 - Archive after `m1-charge-control`, 5.2 and the group 6 reports.

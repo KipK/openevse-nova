@@ -1,6 +1,6 @@
 //! Task 3.2 (continued): pause causes, faults and staleness in the state document, each from a
 //! real `Charger` in the situation, not from a hand-built state.
-use evse_core::charger::{Command, Mode};
+use evse_core::charger::{Command, Mode, DEFAULT_RESUME_DWELL_MS};
 
 use crate::charger_support::ChargerHarness;
 use crate::link_support::{FakeController, Override};
@@ -67,7 +67,7 @@ fn paused_by_a_closed_gate_then_the_dwell_after_it_reopens() {
     h.advance(5000);
     h.set_installer_max(32_000);
     let dwell = get_state(&h, h.now, &context(), "paused_gate_dwell");
-    let left = t0 + 65_000 - h.now;
+    let left = t0 + 5000 + u64::from(DEFAULT_RESUME_DWELL_MS) - h.now;
     assert_paused(&dwell, r#""gate""#, &left.to_string());
     assert!(dwell.body.contains(r#""installer_max_ma":32000"#));
     assert!(dwell.body.contains(r#""closed_gates":[]"#));
@@ -82,7 +82,7 @@ fn paused_by_the_minimum_off_time() {
     h.advance(t0 + 10_000 - h.now);
     h.command(Command::SetMode(Mode::Normal)).unwrap();
     let ex = get_state(&h, h.now, &context(), "paused_min_off_time");
-    assert_paused(&ex, r#""min_off_time""#, "50000");
+    assert_paused(&ex, r#""min_off_time""#, "20000");
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn paused_resuming_until_the_controller_answers() {
     let t0 = h.sent[h.index_of(from, "FS").expect("`$FS`")].at_ms;
     h.advance(5000);
     h.set_installer_max(32_000);
-    h.advance(t0 + 65_000 - 1 - h.now);
+    h.advance(t0 + 5000 + u64::from(DEFAULT_RESUME_DWELL_MS) - 1 - h.now);
     h.jump(10);
     h.ch.handle_tick(h.now);
     // Frame by frame: right after `$FE` is answered the controller still reads asleep.

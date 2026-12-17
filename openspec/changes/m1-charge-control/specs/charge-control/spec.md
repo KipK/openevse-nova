@@ -30,7 +30,7 @@ A controller held only by the minimum off time SHALL be reported as paused by No
 
 #### Scenario: Power restore with the boot lock
 - **WHEN** Nova and the controller start together, the controller in state 0x00 with its boot lock, every gate open
-- **THEN** the status is "paused by Nova (minimum off time)" with a resume time 60000 ms after Nova's start, and `$SB` is sent at that time, not before
+- **THEN** the status is "paused by Nova (minimum off time)" with a resume time 30000 ms after Nova's start, and `$SB` is sent at that time, not before
 
 #### Scenario: Cancelled resume leaves an external stop
 - **WHEN** the user resumed an external stop and a closing gate cancelled the resume before `$FE` was sent
@@ -123,7 +123,7 @@ After each resync, when the controller settings show its button enabled, Nova SH
 - **THEN** `$FS` is the next control frame and the status is "paused by Nova (user pause)"
 
 #### Scenario: Short press while paused by the button
-- **WHEN** the controller was paused by a short press more than 60000 ms ago and `$AN 0` arrives with every gate open
+- **WHEN** the controller was paused by a short press more than 30000 ms ago and `$AN 0` arrives with every gate open
 - **THEN** `$FE` is sent without waiting for the dwell
 
 #### Scenario: Short press with a closed gate
@@ -163,18 +163,18 @@ After each resync, when the controller settings show its button enabled, Nova SH
 - **THEN** no control frame is sent and the press is reported
 
 ### Requirement: Nova resumes only what it paused or the user resumes
-Nova SHALL end a pause (by `$FE`, or by releasing the boot lock while a pause is held) only in mode Normal with every gate open and no user pause, and either after an accepted resume or mode change from Off, or, with no external stop, when Nova paused it itself and every gate has stayed open for the resume dwell (default 60000 ms) since they last reopened. Pausing SHALL never wait.
+Nova SHALL end a pause (by `$FE`, or by releasing the boot lock while a pause is held) only in mode Normal with every gate open and no user pause, and either after an accepted resume or mode change from Off, or, with no external stop, when Nova paused it itself and every gate has stayed open for the resume dwell (default 30000 ms) since they last reopened. Pausing SHALL never wait.
 
 #### Scenario: Resume after Off
-- **WHEN** Nova paused the controller for mode Off more than 60000 ms ago and the user sets mode Normal with every gate open
+- **WHEN** Nova paused the controller for mode Off more than 30000 ms ago and the user sets mode Normal with every gate open
 - **THEN** `$FE` is sent without waiting for the dwell
 
 #### Scenario: Automatic resume waits for the dwell
 - **WHEN** Nova paused the controller at t = 0 because the fault reading went stale, and the reading is fresh and clear again at t = 5000 ms
-- **THEN** no `$FE` is sent before t = 65000 ms, and `$FE` is sent after it if every gate stayed open
+- **THEN** no `$FE` is sent before t = 35000 ms, and `$FE` is sent after it if every gate stayed open
 
 #### Scenario: Flapping gate
-- **WHEN** the fault reading goes stale then fresh 5 times within 60000 ms
+- **WHEN** the fault reading goes stale then fresh 5 times within 50000 ms
 - **THEN** at most one `$FS` and no `$FE` are sent in that window
 
 #### Scenario: Controller reboot during the dwell
@@ -185,7 +185,7 @@ Nova SHALL end a pause (by `$FE`, or by releasing the boot lock while a pause is
 A mode change from Off to Normal accepted with every other gate open, on a controller not reported disabled, SHALL count as a resume decision that also ends an external stop (owner decision 2026-12-13); with a gate closed it SHALL end only a user pause. A mode change to Normal that does not leave Off SHALL end no pause. Nova SHALL NOT change the persisted mode by itself. A resume decision cancelled before its `$FE` is sent SHALL leave the external stop it ended latched.
 
 #### Scenario: Normal after Off resumes an external stop
-- **WHEN** the status is "paused externally" because Nova started with the controller asleep, and the user sets mode Off then mode Normal more than 60000 ms after the off time started, with every gate open
+- **WHEN** the status is "paused externally" because Nova started with the controller asleep, and the user sets mode Off then mode Normal more than 30000 ms after the off time started, with every gate open
 - **THEN** exactly one `$FE` is sent and the status becomes "charging" once the controller reports state 0x03
 
 #### Scenario: Normal without Off keeps an external stop
@@ -216,15 +216,15 @@ A link cut alone SHALL NOT change who paused the controller. Each resume decisio
 - **THEN** exactly one `$FE` is sent, the status becomes "paused externally", and a later resume command sends one more `$FE`
 
 ### Requirement: Minimum off time before a resume
-Nova SHALL NOT send `$FE`, nor release the boot lock while a pause is held, within 60000 ms of the start of the off time, whatever the path (command, button, mode change, automatic resume). A resume command inside that time SHALL be refused with the remaining seconds; a mode change to Normal SHALL be accepted and its resume deferred. Pausing SHALL never wait.
+Nova SHALL NOT send `$FE`, nor release the boot lock while a pause is held, within 30000 ms of the start of the off time, whatever the path (command, button, mode change, automatic resume). A resume command inside that time SHALL be refused with the remaining seconds; a mode change to Normal SHALL be accepted and its resume deferred. Pausing SHALL never wait.
 
 #### Scenario: Resume right after a pause
 - **WHEN** the user sends pause at t = 0 and resume at t = 10000 ms with every gate open
-- **THEN** the resume is refused with reason "too soon" and retry_after_s 50, and no `$FE` is sent
+- **THEN** the resume is refused with reason "too soon" and retry_after_s 20, and no `$FE` is sent
 
 #### Scenario: Normal right after Off
 - **WHEN** mode Off is set at t = 0 during a charge and mode Normal at t = 10000 ms with every gate open
-- **THEN** mode Normal is accepted, the state shows a resume time of t = 60000 ms, and `$FE` is not sent before it
+- **THEN** mode Normal is accepted, the state shows a resume time of t = 30000 ms, and `$FE` is not sent before it
 
 #### Scenario: Button resume too soon
 - **WHEN** a short press paused the charge at t = 0 and another short press arrives at t = 5000 ms
@@ -232,22 +232,22 @@ Nova SHALL NOT send `$FE`, nor release the boot lock while a pause is held, with
 
 #### Scenario: Pause-resume flood
 - **WHEN** a client alternates pause and resume every 100 ms for 600000 ms
-- **THEN** at most 10 `$FE` frames are sent
+- **THEN** at most 20 `$FE` frames are sent
 
 ### Requirement: The off time starts when the relay may open
 The off time SHALL start at Nova's start; at a `$FS` sent while the controller was last known in state 0x01 to 0x03 (the re-send after `$AB` included); at an observed 0x02/0x03 → 0xFE transition; and at a controller reboot from state 0x02 or 0x03. A `$FE` or `$SB` not yet followed by a state reading SHALL count as state 0x03. Other `$FS` (to state 0x00 or sleeping) SHALL NOT restart it. Inside the off time Nova SHALL NOT release the boot lock, even with no pause latched yet.
 
 #### Scenario: Resyncs do not extend the minimum off time
-- **WHEN** Nova paused a charge with `$FS` at t = 0 for mode Off, and the controller reboots or the link resyncs at t = 20000 ms and t = 40000 ms, each followed by a `$FS` to the rebooted or sleeping controller
-- **THEN** a resume at t = 60000 ms is not deferred or refused as too soon
+- **WHEN** Nova paused a charge with `$FS` at t = 0 for mode Off, and the controller reboots or the link resyncs at t = 10000 ms and t = 20000 ms, each followed by a `$FS` to the rebooted or sleeping controller
+- **THEN** a resume at t = 30000 ms is not deferred or refused as too soon
 
 #### Scenario: Pause re-sent after a lost boot report
 - **WHEN** the controller was last known charging, mode Off is accepted, and the controller reboots before `$FS` is sent, its `$AT 00` boot report lost and its `$AB` received
-- **THEN** the `$FS` re-sent after `$AB` starts the minimum off time, and a resume 30000 ms later is refused as too soon
+- **THEN** the `$FS` re-sent after `$AB` starts the minimum off time, and a resume 10000 ms later is refused as too soon
 
 #### Scenario: Controller reboot mid-charge
 - **WHEN** the controller charges at 16 A in mode Normal with no pause held and reboots at t = 0 (`$AT 00`, `$AB`) with the boot lock enabled
-- **THEN** `$SC 16 V` is sent at once, the status is "paused by Nova (minimum off time)" with a resume time of t = 60000 ms, a short press before it is refused as too soon, and `$SB` is sent at t = 60000 ms, not before
+- **THEN** `$SC 16 V` is sent at once, the status is "paused by Nova (minimum off time)" with a resume time of t = 30000 ms, a short press before it is refused as too soon, and `$SB` is sent at t = 30000 ms, not before
 
 #### Scenario: Reboot right after a resume
 - **WHEN** Nova's `$FE` is answered `$OK`, or its `$SB` releases the boot lock, and the controller reboots before any state reading shows it active
@@ -255,11 +255,11 @@ The off time SHALL start at Nova's start; at a `$FS` sent while the controller w
 
 #### Scenario: Pause from state A
 - **WHEN** the controller was last known in state 0x01 and Nova sends `$FS` for mode Off at t = 0
-- **THEN** a resume at t = 30000 ms is refused as too soon
+- **THEN** a resume at t = 10000 ms is refused as too soon
 
 #### Scenario: Controller reboot inside the minimum off time keeps the lock
 - **WHEN** Nova sends `$FS` at t = 0 for a closed gate, the gate reopens, and the controller reboots into state 0x00 with the boot lock before reporting state 0xFE
-- **THEN** `$SB` is not sent before t = 60000 ms
+- **THEN** `$SB` is not sent before t = 30000 ms
 
 ### Requirement: Installer maximum changes in place
 Nova SHALL accept a new installer maximum at run time without losing its pause and stop state. In the same call it SHALL clamp the user limits into 6000 mA to the new maximum and recompute the target, so a decrease is the next control command. A maximum below 6000 mA SHALL close the gate "installer configuration invalid" without fault.

@@ -10,8 +10,8 @@ four-subscribers scenario and the console oracle of every test. Oracles: the con
 frame log (its own milliseconds; `RelayClock` maps the host clock to them), `/debug/stats`, the simulator's HTTP API.
 
 The tests run in file order on the same unit and several depend on the one before (the pause and resume timeline of
-`minimum_off_time_kept`, `resume_against_a_pause` and `relay_cycling_from_the_console`: a 60 s minimum off time
-cannot be shortened); each one brings the unit back to a charge at its end. A test run alone sets its own
+`minimum_off_time_kept`, `resume_against_a_pause` and `relay_cycling_from_the_console`: a 30 s minimum off time and
+the 60 s spacing of console run-state frames cannot be shortened); each one brings the unit back to a charge at its end. A test run alone sets its own
 preconditions up where it can (`_charging`, `_paused_since`).
 
 What this proves is the emulated chain only (esp-emu, a simulated controller, a relay that emulates part of the
@@ -48,7 +48,7 @@ PERMANENT_LIMIT = "/api/v1/commands/permanent-limit"
 RAPI_LINE = re.compile(r"^ *(\d+) INFO +rapi: (\d+) (TX|RX) (.*)$")
 HEARTBEAT_PULSE_MS = 10_000  # the link pulses every interval/3 (30 s / 3)
 REPLY_TIMEOUT_MS = 2000
-MIN_OFF_S = 60
+MIN_OFF_S = 60  # the console run-state spacing (CONSOLE_RUN_SPACING_MS), longer than the 30 s minimum off time
 
 
 @pytest.fixture(scope="module")
@@ -73,7 +73,7 @@ def _status_kind(unit) -> str:
 
 
 def _user_resume(unit) -> None:
-    """The user's resume, waiting out the 60 s minimum off time when it is refused `too_soon`."""
+    """The user's resume, waiting out the 30 s minimum off time when it is refused `too_soon`."""
     deadline = time.monotonic() + 200
     while True:
         status, doc = api(unit, "POST", RESUME, {})
@@ -408,7 +408,7 @@ def _paused_since(unit) -> float:
 
 
 def test_scenario_minimum_off_time_kept(unit):
-    """The user paused 10 s ago: a console `$FE` is 409 `command_refused` `too_soon` with about 50 remaining seconds,
+    """The user paused 10 s ago: a console `$FE` is 409 `command_refused` `too_soon` with about 20 remaining seconds,
     and no `$FE` reaches the relay."""
     _on(unit)
     _charging(unit)
@@ -418,7 +418,7 @@ def test_scenario_minimum_off_time_kept(unit):
     status, doc = command(unit, "$FE")
     assert (status, doc["error"]["code"], doc["error"]["reason"]) == (409, "command_refused", "too_soon"), (status, doc)
     print(f"too_soon after a pause {time.monotonic() - unit['pause_at']:.1f} s ago: retry_after_s {doc['error']['retry_after_s']}")
-    assert 38 <= doc["error"]["retry_after_s"] <= 58, doc
+    assert 18 <= doc["error"]["retry_after_s"] <= 28, doc
     time.sleep(2)
     assert "FE" not in bodies(relay_text(unit, offset))
 
@@ -472,7 +472,7 @@ def test_scenario_relay_cycling_from_the_console(unit):
     sent = [line for line in window if re.search(r"console: #\d+ sent seq ", line)]
     assert len(sent) == 1, sent
     assert frames.count("FE") == 1 and frames.count("FS") == 1, frames
-    # The user's resume needs 60 s since Nova's `$FS`; the next test starts from a charge.
+    # The user's resume needs 30 s since Nova's `$FS`; the next test starts from a charge.
     _charging(unit)
 
 

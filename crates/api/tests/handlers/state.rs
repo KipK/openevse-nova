@@ -176,7 +176,7 @@ fn mode_off_and_the_minimum_off_time_show_in_the_state() {
     assert_eq!(h.ch.state(h.now).resume_at_ms, Some(t0 + MIN_OFF_MS));
     let waiting = get_state(&h, h.now, &context(), "resume_countdown");
     assert!(
-        waiting.body.contains(r#""resume_in_ms":50000"#),
+        waiting.body.contains(r#""resume_in_ms":20000"#),
         "{}",
         waiting.body
     );

@@ -15,7 +15,7 @@
 //!   that lag) and, under a factory-reset latch, at most what it ran when the latch was taken.
 //!   The user terms come from the commands the API accepted. The timeline is keyed by frame
 //!   index, so a command's own frames are held to its new value;
-//! - (b) no relay closure by Nova within 60000 ms of the `$FS` that opened the relay or of a Nova
+//! - (b) no relay closure by Nova within `MIN_OFF_MS` (30000 ms) of the `$FS` that opened the relay or of a Nova
 //!   start (charge-control D11, kept across controller reboots), from the fake controller's
 //!   record of who changed its state; no `$FE` or `$SB` at all while the reset latch is held.
 //!
@@ -57,7 +57,7 @@ use api::state::{
 use api::ws::{Client, Hub, Interface, MAX_CLIENTS};
 use config::clock::ClockStatus;
 use config::{Completion, ConfigManager, InstallerTicket, Op as FlashOp, RecordKey, Step};
-use evse_core::charger::{Accepted, ChargeStatus, Command, MIN_LIMIT_MA};
+use evse_core::charger::{Accepted, ChargeStatus, Command, MIN_LIMIT_MA, MIN_OFF_MS};
 use link_support::{Cause, FakeController};
 use proptest::prelude::*;
 
@@ -66,7 +66,6 @@ use contract_doc::assert_declared;
 use samples::{error_exchange, exchange, request, sample, Exchange, POLICY};
 
 const PIN: &str = "482916";
-const MIN_OFF_MS: u64 = 60_000;
 /// PBKDF2 iterations of a new PIN record: few, the test hashes dozens of PINs.
 const PIN_ITERATIONS: u32 = 1000;
 /// The channel from the network core to core 1 (design D4): a full one is 503 `busy`.
@@ -1343,7 +1342,7 @@ fn scenario_claim_login_commission_limit_flood_off_reset_restart() {
     assert_eq!(u.h.ch.settings().permanent_ma, 24_000);
     u.get_limits();
     assert_eq!(u.last("limits").status, 200);
-    // The vehicle charges again only after the 60 s dwell from the `$FS`.
+    // The vehicle charges again only after the 30 s dwell from the `$FS`.
     u.advance(70_000);
     u.get_state();
     assert!(u
@@ -1371,7 +1370,7 @@ fn scenario_claim_login_commission_limit_flood_off_reset_restart() {
     u.advance(3000);
     assert_eq!(u.h.ctl.capacity_a, 10);
 
-    // Pause/resume flood at 10 Hz: one `$FS`, no `$FE` before the 60 s dwell.
+    // Pause/resume flood at 10 Hz: one `$FS`, no `$FE` before the 30 s dwell.
     let from = u.h.sent.len();
     for i in 0..100 {
         u.command(if i % 2 == 0 { PAUSE } else { RESUME }, "{}");

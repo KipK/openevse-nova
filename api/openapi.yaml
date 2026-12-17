@@ -99,7 +99,7 @@ info:
     - At least 3 HTTP connections beside at most 4 long-lived clients (WebSocket or firmware
       upload); requests must arrive within 5 s.
     - Relay cycling is bounded by the charger itself, not by an API rate limit: no resume within
-      60000 ms of a pause, whatever the path (`too_soon`).
+      30000 ms of a pause, whatever the path (`too_soon`).
 
     ## Access levels (D10–D12)
     - User level (state, info, events and the six commands) is open on the LAN.
@@ -410,7 +410,7 @@ paths:
       summary: Pause charging until a resume
       description: |
         Maps to `Pause`. Transient: never persisted, lost at a Nova restart. Pausing never waits.
-        A pause in mode Off is an accepted no-op. It starts the 60000 ms minimum off time.
+        A pause in mode Off is an accepted no-op. It starts the 30000 ms minimum off time.
       security: []
       requestBody:
         $ref: "#/components/requestBodies/Empty"
@@ -436,7 +436,7 @@ paths:
       summary: End a user pause or an external stop
       description: |
         Maps to `Resume`. Refused in mode Off, while any gate is closed, while the controller is
-        disabled, and within 60000 ms of Nova's last pause (`too_soon`, whatever caused the
+        disabled, and within 30000 ms of Nova's last pause (`too_soon`, whatever caused the
         pause). A resume with nothing to resume is an accepted no-op.
       security: []
       requestBody:
@@ -470,7 +470,7 @@ paths:
                   value:
                     error:
                       code: too_soon
-                      retry_after_s: 50
+                      retry_after_s: 20
                 mode_off:
                   summary: Resume while the mode is Off
                   value:
@@ -864,7 +864,7 @@ paths:
           `storage_error`, nothing changes.
         - **Commissioning** (first PUT on a unit without an installer record): also sets the
           permanent user limit to the new maximum. With a vehicle plugged in, charging starts
-          after the 60 s resume dwell.
+          after the 30 s resume dwell.
         - The value is min-combined with every other cap, including the controller's own
           maximum.
       security:
@@ -2679,7 +2679,7 @@ components:
             - `mode_off`, `user_pause`: held until the user changes them; `resume_in_ms` is null.
             - `gate`: a gate is closed, or the resume dwell after it reopened is running;
               `resume_in_ms` counts down the dwell once the gates are open, null while one is closed.
-            - `min_off_time`: Nova holds the relay open for the 60000 ms minimum off time after
+            - `min_off_time`: Nova holds the relay open for the 30000 ms minimum off time after
               its last pause (or its start); `resume_in_ms` is the time left.
             - `resuming`: Nova decided to resume and the controller has not answered yet;
               `resume_in_ms` is null. A later reading shows the outcome.
@@ -2814,7 +2814,7 @@ components:
           minimum: 0
           description: |
             Time until a pending resume is due: the end of the resume dwell (`paused_by` `gate`,
-            once the gates are open) or of the 60000 ms minimum off time (`min_off_time`). Null
+            once the gates are open) or of the 30000 ms minimum off time (`min_off_time`). Null
             when no resume is pending: `mode_off`, `user_pause`, `external`, `resuming`, a closed
             gate, or not paused. Shown as a countdown.
         button_owned:

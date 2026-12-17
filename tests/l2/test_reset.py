@@ -53,7 +53,7 @@ RESET = "/api/v1/installer/factory-reset"
 RESTART = "/api/v1/installer/restart"
 CONFIRMED = json.dumps({"confirm": "factory-reset", "current_pin": TEST_PIN}).encode()
 BANNER = "nova-esp32 "
-# The charge starts after the resync and the 60 s minimum off time (charge-control D11, not shortened for tests).
+# The charge starts after the resync and the 30 s minimum off time (charge-control D11, not shortened for tests).
 CHARGE_WAIT_S = 180
 REBOOT_WAIT_S = 120
 

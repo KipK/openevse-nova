@@ -11,14 +11,14 @@
 //! non-zero.
 //!
 //! With `--augment` (relay `--augment`: heartbeat, `$SV`, `$SB`, `$FF` emulated):
-//! 1. resync, EV plugged, charge at 16 A (`$SB` after the 60 s minimum off time from
+//! 1. resync, EV plugged, charge at 16 A (`$SB` after the 30 s minimum off time from
 //!    Nova's start, design D11 owner decision Q5);
 //! 2. `SetMode(Off)` → `$FS` within 2000 ms and the simulator sleeping;
 //!    `SetMode(Normal)` → `$FE` once the minimum off time from the `$FS` ends;
 //! 3. limit 10000 mA → `$SC 10 V`;
 //! 4. `$AN 0` (button owned through `$FF B 0`) → `$FS`; a press inside the window is
 //!    refused (`ResumeRefusedTooSoon`), one after it → `$FE`;
-//! 5. relay `reboot lock` mid-charge → resync, `$SB` 60 s after the reboot (D11), no
+//! 5. relay `reboot lock` mid-charge → resync, `$SB` 30 s after the reboot (D11), no
 //!    `$FS`/`$FE`;
 //! 6. `cut 10` → down, resync, no `$FE`;
 //! 7. external stop (task 6.4): the simulator sleeps by itself (`POST /api/evse/disable`),
@@ -381,7 +381,7 @@ fn augmented(h: &mut Host) -> Res<()> {
     println!("INFO first SB at {sb:?} (none if the relay started unlocked)");
     h.check(
         sb.is_none_or(|t| t >= MIN_OFF_MS),
-        "SB not before 60000 ms from Nova's start (D11, Q5)",
+        "SB not before 30000 ms from Nova's start (D11, Q5)",
     );
     h.check(
         h.ch.state(h.now()).button_owned,
@@ -410,7 +410,7 @@ fn augmented(h: &mut Host) -> Res<()> {
     let fe = h.time_of(from, "FE").unwrap_or(0);
     h.check(
         fe >= fs + MIN_OFF_MS,
-        "FE not before 60000 ms after the FS (D11)",
+        "FE not before 30000 ms after the FS (D11)",
     );
     let ok = h.wait_until(10_000, charging)?;
     h.check(ok, "charging again after FE");
@@ -468,7 +468,7 @@ fn augmented(h: &mut Host) -> Res<()> {
     let sb = h.time_of(from, "SB").unwrap_or(0);
     h.check(
         sb >= rebooted + MIN_OFF_MS,
-        "reboot lock: SB not before 60000 ms after the reboot (D11)",
+        "reboot lock: SB not before 30000 ms after the reboot (D11)",
     );
     h.run_for(5000)?;
     h.check(

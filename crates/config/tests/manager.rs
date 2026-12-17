@@ -711,7 +711,7 @@ fn scenario_commissioning_opens_the_gate() {
     n.advance(40_000);
     let fe = n.h.sent.iter().find(|s| s.body == "FE" && s.at_ms >= t0);
     let fe_at = fe.expect("resumed").at_ms;
-    assert!((t0 + 60_000..=t0 + 70_000).contains(&fe_at), "{fe_at}");
+    assert!((t0 + 30_000..=t0 + 40_000).contains(&fe_at), "{fe_at}");
     assert_eq!(n.h.ctl.state, 0x02, "awake, vehicle connected");
     assert_eq!(
         n.h.ch.state(n.now()).requested,

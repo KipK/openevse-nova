@@ -220,7 +220,7 @@ A console `$FE` SHALL be refused with reason `too_soon` and the remaining second
 
 #### Scenario: Minimum off time kept
 - **WHEN** the user paused 10 s ago and an installer sends `$FE`
-- **THEN** the answer is 409 `command_refused` with reason `too_soon` and about 50 remaining seconds, and no `$FE` is written
+- **THEN** the answer is 409 `command_refused` with reason `too_soon` and about 20 remaining seconds, and no `$FE` is written
 
 #### Scenario: Raised current then resume under a pause
 - **WHEN** the charge is paused with 16 A last applied, and an installer sends `$SC 32 V`, then `$FE` 60 s later
@@ -320,7 +320,7 @@ For every accepted console set, the answer and the console SHALL state what Nova
 - **THEN** the answer says Nova restores its state, and within 2000 ms of the reply the console shows `$SC 16 V` sent by Nova, tagged as the re-apply of that request, whether or not the controller sent `$AT`
 
 #### Scenario: Resume against a pause
-- **WHEN** the user paused the charge more than 60 s ago and an installer sends `$FE`
+- **WHEN** the user paused the charge more than 30 s ago (and more than 60 s after the previous console run-state frame) and an installer sends `$FE`
 - **THEN** the answer says Nova restores its state, and Nova sends `$FS` within 2000 ms of seeing the controller active, tagged as the re-apply
 
 #### Scenario: Sleep on a wake target is kept

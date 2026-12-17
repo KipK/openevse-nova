@@ -11,12 +11,12 @@ pub const MIN_LIMIT_MA: u32 = MIN_CHARGE_MA;
 pub const TEMPORARY_MIN_S: u32 = 60;
 pub const TEMPORARY_MAX_S: u32 = 86_400;
 /// Default dwell before an automatic resume (design D5; tuning is an open question).
-pub const DEFAULT_RESUME_DWELL_MS: u32 = 60_000;
+pub const DEFAULT_RESUME_DWELL_MS: u32 = 30_000;
 /// Capacity of the event queue (design D10).
 pub const EVENT_QUEUE_CAP: usize = 32;
 /// Minimum time between the relay opening and any resume (design D11): no `$FE`, and no
 /// `$SB` while a pause is held, within this window. A constant, not configurable in M1.
-pub const MIN_OFF_MS: u64 = 60_000;
+pub const MIN_OFF_MS: u64 = 30_000;
 /// Earliest plausible wall clock, 2026-01-01T00:00:00Z (design D7).
 pub const PLAUSIBLE_UNIX_S: u64 = 1_767_225_600;
 

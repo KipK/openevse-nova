@@ -49,7 +49,7 @@ Nova SHALL pause with `$FS` to match a pause target, re-sent at most once per 10
 When `$GS` shows the boot-lock flag 0x4000, Nova SHALL send `$SB` only after the heartbeat is available, the voltage is set, and a run target of the current generation that does not hold the controller has been applied. Without such a target, `$SB` SHALL NOT be sent. After an `$AT 00` with the boot-lock flag, Nova SHALL NOT send `$SB` until that reboot is handled (`$AB`, or a lost reboot detected, a `$GS` or `$GG` answered after the `$AT 00` included) and the resync has run. After a `$SB` without an answer (timeout or bare `$NK`), Nova SHALL send `$SB` again only after a `$GS` answered since.
 
 #### Scenario: Controller rebooted mid-session
-- **WHEN** the controller reboots during a charge, the resync after `$AB` shows boot lock, and the core target is "run at 16 A" of the current generation with hold (its minimum off time), then without hold 60000 ms after the reboot
+- **WHEN** the controller reboots during a charge, the resync after `$AB` shows boot lock, and the core target is "run at 16 A" of the current generation with hold (its minimum off time), then without hold 30000 ms after the reboot
 - **THEN** Nova sends `$SC 16 V` at once and `$SB` only once the hold is lifted, and no `$SB` precedes `$SC`
 
 #### Scenario: No target yet

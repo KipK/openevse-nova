@@ -7,12 +7,12 @@ commissioned, claimed, mode Normal unit with a vehicle charging at 16 A). Once t
 started on a 10 Hz clock whatever the answers' pace) for 300 s of the guest's own clock.
 
 Oracles:
-- the relay's frame log: the `$FE` frames Nova wrote and the simulator received number at most 5 (the 60 s minimum
-  off time of charge-control D11 lets one resume through per minute) and at least one (the flood did reach resumes),
+- the relay's frame log: the `$FE` frames Nova wrote and the simulator received number at most 10 (the 30 s minimum
+  off time of charge-control D11 lets one resume through per 30 s) and at least one (the flood did reach resumes),
   and so do `$FS` frames (the pauses reached the controller);
-- the 60 s rule, from both ends: Nova's console (guest clock, the clock the minimum off time counts on) gives at least
-  60000 ms between every `$FE` and the `$FS` before it, and the relay's log (host clock, scaled by the pace the
-  guest ran at) gives the same for the frames the simulator saw: the simulator never saw a resume within 60 s of a
+- the 30 s rule, from both ends: Nova's console (guest clock, the clock the minimum off time counts on) gives at least
+  30000 ms between every `$FE` and the `$FS` before it, and the relay's log (host clock, scaled by the pace the
+  guest ran at) gives the same for the frames the simulator saw: the simulator never saw a resume within 30 s of a
   sleep;
 - the API: no answer other than 200, 409 (`too_soon`, `mode_off`...) or 503 `busy`, at least one `too_soon` (the guard
   refused resumes), at least 95 % of the requests answered (a connection reset now and then is the server's connection
@@ -52,8 +52,8 @@ FLOOD_S = int(os.environ.get("NOVA_L2_PAUSE_FLOOD_S", str(SPEC_FLOOD_S)))  # gue
 TRIAL = os.environ.get("NOVA_L2_TRIAL") == "1"
 RATE_HZ = 10
 MAX_IN_FLIGHT = 30
-FE_MAX = 5
-MIN_OFF_MS = 60_000  # charge-control D11
+MIN_OFF_MS = 30_000  # charge-control D11
+FE_MAX = SPEC_FLOOD_S * 1000 // MIN_OFF_MS  # one resume per window
 PACE_RANGE = (0.25, 4.0)
 _TX_RUN = re.compile(r"^\s*(\d+) INFO +rapi: \d+ TX \$(FS|FE) :", re.M)
 
@@ -187,10 +187,10 @@ def test_scenario_pause_resume_flood_during_a_charge():
     assert BANNER not in console, "the firmware restarted"
     assert len(fs_relay) >= 1 and len(fe_relay) >= 1, f"the flood reached no pause or no resume: {figures}"
     assert len(fe_relay) <= FE_MAX, f"{len(fe_relay)} `$FE` in {FLOOD_S} guest seconds: {figures}"
-    assert guest_gaps and all(g >= MIN_OFF_MS for g in guest_gaps), f"a resume within 60 s of a pause (guest): {guest_gaps}"
+    assert guest_gaps and all(g >= MIN_OFF_MS for g in guest_gaps), f"a resume within 30 s of a pause (guest): {guest_gaps}"
     # The simulator's side: relay timestamps are host time, the minimum off time is the guest's.
     assert all(g >= MIN_OFF_MS / 1000 * 1000 / max(pace, 1.0) * 0.95 for g in relay_gaps) and relay_gaps, \
-        f"the simulator saw a resume within 60 s of a sleep: {relay_gaps} (pace {pace:.2f})"
+        f"the simulator saw a resume within 30 s of a sleep: {relay_gaps} (pace {pace:.2f})"
     assert any(k.endswith(":409:too_soon") for k in statuses), f"the guard never refused a resume: {statuses}"
     assert set(k.split(":")[1] for k in statuses if k.split(":")[1].isdigit()) <= {"200", "409", "503"}, statuses
     # Ten new connections per second against seven HTTP tasks: a few resets are the server's connection budget at

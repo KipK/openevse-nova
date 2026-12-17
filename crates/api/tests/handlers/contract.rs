@@ -82,7 +82,7 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
             Rejected::GateClosed(gates(&[Gate::HeartbeatUnavailable, Gate::BelowMinimum])).into(),
         ),
         ("controller_disabled", Rejected::ControllerDisabled.into()),
-        ("too_soon", Rejected::TooSoon { retry_after_s: 50 }.into()),
+        ("too_soon", Rejected::TooSoon { retry_after_s: 20 }.into()),
         ("busy", ApiError::Busy),
         ("outcome_unknown", ApiError::OutcomeUnknown),
         ("stored_apply_pending", ApiError::StoredApplyPending),
@@ -115,7 +115,7 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
         ),
         (
             "command_refused",
-            ApiError::CommandRefused(Refusal::TooSoon { retry_after_s: 50 }),
+            ApiError::CommandRefused(Refusal::TooSoon { retry_after_s: 20 }),
         ),
     ]
 }

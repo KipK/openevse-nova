@@ -524,24 +524,24 @@ mod tests {
     #[test]
     fn window_starts_only_when_the_relay_may_open() {
         let mut r = RunLatches::new(1000);
-        assert_eq!(r.min_off_end_ms(), 61_000);
+        assert_eq!(r.min_off_end_ms(), 1000 + MIN_OFF_MS);
         r.pause_sent(5000, Some(STATE_SLEEPING));
         r.pause_sent(5000, None);
         r.pause_sent(5000, Some(STATE_BOOT));
-        assert_eq!(r.min_off_end_ms(), 61_000);
+        assert_eq!(r.min_off_end_ms(), 1000 + MIN_OFF_MS);
         r.pause_sent(4000, Some(0x01));
         assert_eq!(
             r.min_off_end_ms(),
-            64_000,
+            4000 + MIN_OFF_MS,
             "a $FS from state A counts (6.6 item 3)"
         );
         r.pause_sent(5000, Some(0x02));
-        assert_eq!(r.min_off_end_ms(), 65_000);
+        assert_eq!(r.min_off_end_ms(), 5000 + MIN_OFF_MS);
         r.on_state(6000, 0x03, None, true);
         r.on_state(7000, STATE_SLEEPING, None, true);
-        assert_eq!(r.min_off_end_ms(), 67_000);
-        assert_eq!(r.too_soon_s(66_001), 1);
-        assert_eq!(r.too_soon_s(67_000), 0);
+        assert_eq!(r.min_off_end_ms(), 7000 + MIN_OFF_MS);
+        assert_eq!(r.too_soon_s(6001 + MIN_OFF_MS), 1);
+        assert_eq!(r.too_soon_s(7000 + MIN_OFF_MS), 0);
     }
 
     #[test]
@@ -550,23 +550,23 @@ mod tests {
         let mut r = charging();
         r.on_state(70_000, STATE_BOOT, None, true);
         r.controller_rebooted(70_010);
-        assert_eq!(r.min_off_end_ms(), 130_000);
+        assert_eq!(r.min_off_end_ms(), 70_000 + MIN_OFF_MS);
         // Boot report lost: the notice starts it.
         let mut r = charging();
         r.controller_rebooted(70_010);
-        assert_eq!(r.min_off_end_ms(), 130_010);
+        assert_eq!(r.min_off_end_ms(), 70_010 + MIN_OFF_MS);
         // `$FE` taken, its `$AT 03` not read yet: the relay may have closed.
         let mut r = charging();
         r.on_state(1000, STATE_SLEEPING, fs(RunOutcome::Accepted, false), true);
         r.wake_sent(true);
         r.controller_rebooted(70_010);
-        assert_eq!(r.min_off_end_ms(), 130_010);
+        assert_eq!(r.min_off_end_ms(), 70_010 + MIN_OFF_MS);
         // From A or sleeping: the relay was open already.
         let mut r = RunLatches::new(0);
         r.on_state(0, 0x01, None, true);
         r.on_state(70_000, STATE_BOOT, None, true);
         r.controller_rebooted(70_010);
-        assert_eq!(r.min_off_end_ms(), 60_000);
+        assert_eq!(r.min_off_end_ms(), MIN_OFF_MS);
     }
 
     /// D11: 0x00 may be `Enable()`'s phase before the relay closes. Repeated 0x00 readings
@@ -576,9 +576,9 @@ mod tests {
         let mut r = RunLatches::new(0);
         r.on_state(0, STATE_BOOT, None, true);
         r.on_state(5000, STATE_BOOT, None, true);
-        assert_eq!(r.min_off_end_ms(), 60_000);
+        assert_eq!(r.min_off_end_ms(), MIN_OFF_MS);
         r.controller_rebooted(1000);
-        assert_eq!(r.min_off_end_ms(), 61_000);
+        assert_eq!(r.min_off_end_ms(), 1000 + MIN_OFF_MS);
     }
 
     /// Proptest seeds of the 6.6 verification: `$SB` taken from 0x00, the `$AT 03` not
@@ -595,16 +595,16 @@ mod tests {
         let mut r = locked();
         r.on_state(66_000, STATE_BOOT, None, true);
         r.controller_rebooted(66_000);
-        assert_eq!(r.min_off_end_ms(), 126_000);
+        assert_eq!(r.min_off_end_ms(), 66_000 + MIN_OFF_MS);
         let mut r = locked();
         r.on_state(66_000, STATE_SLEEPING, None, true);
         r.controller_rebooted(66_000);
-        assert_eq!(r.min_off_end_ms(), 126_000);
+        assert_eq!(r.min_off_end_ms(), 66_000 + MIN_OFF_MS);
         // Confirmed by a reading first (state A, no vehicle): the relay stayed open.
         let mut r = locked();
         r.on_state(2000, 0x01, None, true);
         r.on_state(66_000, STATE_SLEEPING, None, true);
-        assert_eq!(r.min_off_end_ms(), 60_000);
+        assert_eq!(r.min_off_end_ms(), MIN_OFF_MS);
     }
 
     /// Proptest seed (L1 run, "SB at 67000 within the minimum off time from 66000"): a
@@ -618,7 +618,7 @@ mod tests {
         r.on_state(65_000, STATE_BOOT, None, true);
         r.wake_sent(false);
         r.controller_rebooted(67_000);
-        assert_eq!(r.min_off_end_ms(), 127_000);
+        assert_eq!(r.min_off_end_ms(), 67_000 + MIN_OFF_MS);
         assert_eq!(r.start(67_000, true, true), Start::Hold);
     }
 
@@ -748,7 +748,7 @@ mod tests {
     #[test]
     fn unlock_inside_the_window_is_hold() {
         let r = RunLatches::new(0);
-        assert_eq!(r.start(59_999, true, true), Start::Hold);
-        assert_eq!(r.start(60_000, true, true), Start::Unlock);
+        assert_eq!(r.start(MIN_OFF_MS - 1, true, true), Start::Hold);
+        assert_eq!(r.start(MIN_OFF_MS, true, true), Start::Unlock);
     }
 }

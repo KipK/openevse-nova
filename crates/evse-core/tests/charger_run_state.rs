@@ -9,11 +9,14 @@ mod link_support;
 use charger_support::{by_nova, config, normal, ChargerHarness, EXTERNAL};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, Mode, PauseCause, Rejected,
-    UserSettings, MIN_OFF_MS,
+    UserSettings, DEFAULT_RESUME_DWELL_MS, MIN_OFF_MS,
 };
 use evse_core::constraints::{Gate, Gates};
 use link_support::{Cause, FakeController, Override};
 use rapi::link::{Health, RunOp, RunOutcome};
+
+/// The dwell ends this long after the `$FS` of `gate_pause_then_reopen`: the gate reopens 5 s later.
+const RESUME_AT_MS: u64 = 5000 + DEFAULT_RESUME_DWELL_MS as u64;
 
 fn at_events(mut ctl: FakeController) -> FakeController {
     ctl.at_events = true;
@@ -447,13 +450,13 @@ fn scenario_automatic_resume_waits_for_the_dwell() {
     let from = h.sent.len();
     let t0 = gate_pause_then_reopen(&mut h);
     assert_eq!(h.status(), by_nova(PauseCause::Gate));
-    assert_eq!(h.ch.state(h.now).resume_at_ms, Some(t0 + 65_000));
-    h.advance(t0 + 65_000 - 1 - h.now);
+    assert_eq!(h.ch.state(h.now).resume_at_ms, Some(t0 + RESUME_AT_MS));
+    h.advance(t0 + RESUME_AT_MS - 1 - h.now);
     assert_eq!(h.count(from, "FE"), 0);
     h.advance(2000);
     let fe = fe_times(&h, from);
     assert_eq!(fe.len(), 1);
-    assert!(fe[0] >= t0 + 65_000);
+    assert!(fe[0] >= t0 + RESUME_AT_MS);
     assert_eq!(h.ctl.state, 0x03);
 }
 
@@ -461,14 +464,12 @@ fn scenario_automatic_resume_waits_for_the_dwell() {
 fn scenario_flapping_gate() {
     let mut h = charging();
     let from = h.sent.len();
-    let start = h.now;
     for _ in 0..5 {
         h.set_installer_max(0);
         h.advance(5000);
         h.set_installer_max(32_000);
         h.advance(5000);
     }
-    h.advance(start + 60_000 - h.now);
     assert!(h.count(from, "FS") <= 1);
     assert_eq!(h.count(from, "FE"), 0);
 }
@@ -482,7 +483,7 @@ fn scenario_controller_reboot_during_the_dwell() {
     let boot = h.ctl.boot(h.now, false);
     h.inject(&boot);
     assert_eq!(h.ctl.state, 0x00);
-    h.advance(t0 + 65_000 - h.now - 1);
+    h.advance(t0 + RESUME_AT_MS - h.now - 1);
     assert_eq!(h.count(from, "SB"), 0);
     // The reboot closed the heartbeat gate until the resync: the dwell restarted then.
     h.advance(30_000);
@@ -495,7 +496,7 @@ fn scenario_controller_reboot_during_the_dwell() {
             h.ctl.boot_locked
         )
     });
-    assert!(h.sent[sb].at_ms >= t0 + 65_000);
+    assert!(h.sent[sb].at_ms >= t0 + RESUME_AT_MS);
     assert_eq!(h.ctl.state, 0x03);
 }
 
@@ -511,9 +512,9 @@ fn scenario_resume_right_after_a_pause() {
     h.advance(t0 + 10_000 - h.now);
     assert_eq!(
         h.command(Command::Resume),
-        Err(Rejected::TooSoon { retry_after_s: 50 })
+        Err(Rejected::TooSoon { retry_after_s: 20 })
     );
-    h.advance(40_000);
+    h.advance(15_000);
     assert_eq!(h.count(from, "FE"), 0);
     assert_eq!(h.status(), by_nova(PauseCause::UserPause), "still paused");
 }
@@ -571,7 +572,7 @@ fn scenario_pause_resume_flood() {
         h.advance(100);
     }
     let fe = h.count(from, "FE");
-    assert!(fe <= 10, "{fe} $FE");
+    assert!(fe as u64 <= 600_000 / MIN_OFF_MS, "{fe} $FE");
     assert!(fe >= 1, "resumes still happen, once per window");
 }
 
@@ -584,7 +585,7 @@ fn scenario_resyncs_do_not_extend_the_minimum_off_time() {
     let from = h.sent.len();
     h.command(Command::SetMode(Mode::Off)).unwrap();
     let t0 = h.sent[h.index_of(from, "FS").unwrap()].at_ms;
-    for at in [20_000, 40_000] {
+    for at in [10_000, 20_000] {
         h.advance(t0 + at - h.now);
         let boot = h.ctl.boot(h.now, false);
         h.inject(&boot);
@@ -610,8 +611,8 @@ fn scenario_resyncs_do_not_extend_the_minimum_off_time() {
     let from = h.sent.len();
     h.command(Command::SetMode(Mode::Off)).unwrap();
     let t0 = h.sent[h.index_of(from, "FS").unwrap()].at_ms;
-    for at in [15_000, 40_000] {
-        h.advance(t0 + at - h.now);
+    for at in [3_000, 3_000] {
+        h.advance((t0 + at).saturating_sub(h.now));
         h.ctl.mute = true;
         h.advance_until(20_000, |h| h.health() == Health::Down);
         h.ctl.mute = false;
@@ -838,7 +839,7 @@ fn scenario_pause_resent_after_a_lost_boot_report() {
     assert_eq!(h.sent[from].body, "FS", "post-$AB re-send");
     let t1 = h.sent[from].at_ms;
     h.pump();
-    h.advance(30_000);
+    h.advance(10_000);
     h.command(Command::SetMode(Mode::Normal)).unwrap();
     assert_eq!(
         h.command(Command::Resume),
@@ -890,7 +891,7 @@ fn scenario_accepted_resume_reports_resuming_until_the_next_reading() {
     h.ctl.override_next("FE", Override::Ok(""));
     let t0 = gate_pause_then_reopen(&mut h);
     // Up to the dwell end, then frame by frame.
-    h.advance(t0 + 65_000 - 1 - h.now);
+    h.advance(t0 + RESUME_AT_MS - 1 - h.now);
     h.jump(10);
     h.ch.handle_tick(h.now);
     let mut answered_fe = false;

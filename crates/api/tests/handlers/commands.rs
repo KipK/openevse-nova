@@ -186,9 +186,9 @@ fn scenario_resume_too_soon_after_a_pause() {
     assert_eq!(ex.status, 409);
     assert_eq!(
         ex.body,
-        r#"{"error":{"code":"too_soon","retry_after_s":50}}"#
+        r#"{"error":{"code":"too_soon","retry_after_s":20}}"#
     );
-    h.advance(40_000);
+    h.advance(15_000);
     assert_eq!(
         h.count(from, "FE"),
         0,

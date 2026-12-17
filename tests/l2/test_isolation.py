@@ -84,7 +84,7 @@ def charging(request):
     env = "NOVA_L2_IMAGE" if request.param == "dual" else "NOVA_L2_SINGLE_IMAGE"
     workdir = Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts")) / "isolation" / \
         request.param
-    # esp-emu quits when its --timeout runs out: boot, the 60 s off time, the flood at any pace in range, the margin.
+    # esp-emu quits when its --timeout runs out: boot, the 30 s off time, the flood at any pace in range, the margin.
     timeout_s = int(CHARGE_WAIT_S + 4 * FLOOD_S + 300)
     with chain_unit(Path(os.environ.get(env, "")), workdir, emu_timeout=f"{timeout_s}s") as unit:
         wait_until(lambda: _state(unit["port"])["status"]["kind"] == "charging", timeout_s=CHARGE_WAIT_S,

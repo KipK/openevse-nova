@@ -20,7 +20,7 @@ The web UI (plan M1 item 8) and the Nova HA integration (M3) need one small, doc
   - installer `limits` (applied in place), installer `system` (applied at restart), restart, and factory reset.
 - Installer authorization: PIN hashed with PBKDF2-HMAC-SHA256 on the network core only; RAM bearer sessions; a global lockout; a serialised first claim; the `recovery_required` state.
 - `rapi`: the `installer` cargo feature is replaced by `InstallerCommand` (including `$SY 165`), which encodes only by consuming an `InstallerGrant`. The grant's constructor is `unsafe`, and the compiler confines it to `api::auth` (plan M1 item 10).
-- `m1-charge-control` amendments: a 60 s minimum off time before any resume (D11), `set_installer_max` (D12).
+- `m1-charge-control` amendments: a minimum off time (30 s since 2026-12-17, first 60 s) before any resume (D11), `set_installer_max` (D12).
 
 ## Capabilities
 
@@ -40,7 +40,7 @@ None here. `charge-control` (in flight) is amended inside `m1-charge-control`. `
 
 The API is the main remote path into charging current, mode and installer limits.
 
-- User commands go only through `Charger::command`, so every cap, gate, dwell and minimum off time stays in force. Relay cycling from the open LAN level is bounded in the core to 1 per 60 s.
+- User commands go only through `Charger::command`, so every cap, gate, dwell and minimum off time stays in force. Relay cycling from the open LAN level is bounded in the core to 1 per 30 s.
 - The installer maximum is persisted, then applied in place: a decrease is the next control frame once applied, within `RESUBMIT_MS` (1000 ms) plus one loop turn of its verdict (design D3). It never exceeds the controller's own maximum (min-combined).
 - No raw RAPI and no installer RAPI sender exist in M1. The grant is compiler-confined.
 - A factory reset pauses and waits for confirmation before erasing.
