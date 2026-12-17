@@ -1,0 +1,14 @@
+# source: Nova debug console ring dump (rapi lines), test charger 192.168.1.147, controller 8.2.3.EU, Nova image 7a0cda4, no vehicle, 2026-12-17: resume after a console $FR under a user pause, boot lock shown (vflags 0x4200): $SC 16 V, $AT fe, $SB, $FE, then $AT 01
+# converted by log2rapi.py (tests/golden/log2rapi.py)
+# records: 8
+
+3552030 > $SC 16 V :3F^0A\r
+3552058 < $OK 16 :3F^68\r
+#! expect=at
+3552058 < $AT fe 00 16 4200^33\r
+3552061 > $SB :40^2B\r
+3552064 < $OK 0 :40^2E\r
+3552065 > $FE :41^38\r
+3552089 < $OK :41^3F\r
+#! expect=at
+3552152 < $AT 01 01 16 0200^34\r
