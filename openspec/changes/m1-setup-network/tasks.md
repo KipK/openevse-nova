@@ -127,12 +127,12 @@ Tests are named after the spec scenario they check, e.g. `scenario_phone_probe`.
 
 ## 1. API contract and pure decisions (`crates/api`, `api/openapi.yaml`)
 
-- [ ] 1.1 `api/openapi.yaml`:
+- [x] 1.1 `api/openapi.yaml`:
   - `POST /api/v1/installer/wifi-join` on both interfaces (body, 202 `{join}`, 400, 401, 403, 409, 422, 503 `busy`);
   - `info.network.join` (`{join, state, reason}` or null, reasons `not_found`, `wrong_password`, `no_address`, `not_saved`, `failed`);
   - `PUT /api/v1/installer/system` (owner answer Q4): `wifi_ssid` and `wifi_psk` leave the update schema (`openapi.yaml` l.3171-3211; `required` loses `wifi_ssid`), the operation text and examples at l.1033-1082 lose the Wi-Fi fields and the "Wi-Fi password kept" example, a "Wi-Fi fields refused" 400 example is added; the GET document (l.3140-3161) keeps `wifi_ssid` and `wifi_psk_set`.
 
-  Each with the scenario examples; `api_version` unchanged. Verify: `api/check.sh` green [L1]
+  Each with the scenario examples; `api_version` unchanged. Verify: `api/check.sh` green [L1] **Result: `wifi-join` path, `WifiJoinRequest`/`WifiJoinAccepted`, `JoinInfo` in `NetworkInfo.join` (required, nullable), PUT system without Wi-Fi fields and its 400 example; `api/check.sh` green (286 examples).**
 - [ ] 1.2 `api::captive::dns_reply` over `edge-captive` (`default-features = false`; add the one-line dependency justification of D2 to `crates/api/Cargo.toml`). Tests: `scenario_probe_host_lookup`, `scenario_ipv6_lookup`, `scenario_malformed_query`, and a proptest on arbitrary bytes for I5 (no panic, length ≤ 512, every A answer 192.168.4.1). Verify: host gate [L1]
 - [ ] 1.3 `api::captive::classify(interface, method, host, path)` with the fixed 302 answers of D3 (static bytes, empty body, `no-store`, `close`). Tests:
   - every scenario of the `http-server` requirement "The access point sends foreign hosts to the setup page";

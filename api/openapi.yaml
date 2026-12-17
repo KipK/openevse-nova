@@ -203,6 +203,55 @@ paths:
                         ipv4: 192.168.1.42
                         rssi_dbm: -61
                       access_point: null
+                      join: null
+                join_failed:
+                  summary: "Scenario: Outcome of a wrong password"
+                  value:
+                    api_version: "1.1"
+                    firmware_version: 0.1.0
+                    build: 2026-12-08.g1a2b3c4
+                    device_id: 24a1b2a1b2c3
+                    hostname: nova-a1b2c3
+                    flash_erases:
+                      nvs: 12
+                      otadata: 1
+                      app: 0
+                      other: 0
+                    controller: null
+                    network:
+                      station: null
+                      access_point:
+                        ssid: nova-a1b2c3
+                        clients: 1
+                      join:
+                        join: 1
+                        state: failed
+                        reason: wrong_password
+                join_succeeded:
+                  summary: "Scenario: Join succeeded"
+                  value:
+                    api_version: "1.1"
+                    firmware_version: 0.1.0
+                    build: 2026-12-08.g1a2b3c4
+                    device_id: 24a1b2a1b2c3
+                    hostname: nova-a1b2c3
+                    flash_erases:
+                      nvs: 12
+                      otadata: 1
+                      app: 0
+                      other: 0
+                    controller: null
+                    network:
+                      station:
+                        ssid: home
+                        ipv4: 192.168.1.42
+                        rssi_dbm: -61
+                      access_point:
+                        ssid: nova-a1b2c3
+                        clients: 1
+                      join:
+                        join: 2
+                        state: joined
         "403":
           $ref: "#/components/responses/OriginRejected"
   /api/v1/commands/mode:
@@ -1029,9 +1078,12 @@ paths:
       operationId: putInstallerSystem
       summary: Store the system settings
       description: |
-        Validates and stores the whole system record in one write. It applies at the next Nova
-        restart. `wifi_psk` absent keeps the stored password, `""` clears it, a string sets it.
-        The response never contains the password.
+        Validates and stores the system settings (voltage, host name, extra host names, SNTP) in
+        one write. It applies at the next Nova restart. The document carries no Wi-Fi field: a
+        PUT that carries `wifi_ssid` or `wifi_psk` is 400 `invalid_body` like any unknown field
+        and stores nothing, and a PUT keeps the stored Wi-Fi network whatever it holds. The
+        station network is set only by `POST /api/v1/installer/wifi-join`. The response never
+        contains the password.
       security:
         - bearerAuth: []
       requestBody:
@@ -1041,13 +1093,20 @@ paths:
             schema:
               $ref: "#/components/schemas/InstallerSystemUpdate"
             examples:
-              keep_psk:
-                summary: "Scenario: Wi-Fi password kept (no wifi_psk field)"
+              network_kept:
+                summary: "Scenario: Wi-Fi network kept (a PUT has no Wi-Fi field)"
                 value:
                   nominal_voltage_mv: 230000
                   hostname: nova-garage
                   extra_host_names: []
+                  sntp_server: pool.ntp.org
+              invalid_wifi_fields:
+                summary: "Scenario: Wi-Fi fields refused (400, the PUT document has no Wi-Fi field)"
+                value:
+                  nominal_voltage_mv: 230000
+                  hostname: nova-garage
                   wifi_ssid: home
+                  wifi_psk: correct horse
                   sntp_server: pool.ntp.org
               extra_names:
                 summary: "Scenario: Extra host names stored"
@@ -1055,7 +1114,6 @@ paths:
                   nominal_voltage_mv: 230000
                   hostname: nova-garage
                   extra_host_names: [nova.lan, evse.example.org]
-                  wifi_ssid: home
                   sntp_server: pool.ntp.org
               out_of_range_hostname:
                 summary: Upper-case host name (422)
@@ -1063,7 +1121,6 @@ paths:
                   nominal_voltage_mv: 230000
                   hostname: Nova-Garage
                   extra_host_names: []
-                  wifi_ssid: home
                   sntp_server: pool.ntp.org
               loopback_extra_name:
                 summary: "Scenario: Loopback extra host name (422)"
@@ -1071,7 +1128,6 @@ paths:
                   nominal_voltage_mv: 230000
                   hostname: nova-garage
                   extra_host_names: [localhost]
-                  wifi_ssid: home
                   sntp_server: pool.ntp.org
               invalid_too_many_extra_names:
                 summary: "Scenario: Too many extra host names (400, schema-level)"
@@ -1079,7 +1135,6 @@ paths:
                   nominal_voltage_mv: 230000
                   hostname: nova-garage
                   extra_host_names: [a.lan, b.lan, c.lan, d.lan, e.lan]
-                  wifi_ssid: home
                   sntp_server: pool.ntp.org
       responses:
         "200":
@@ -1090,11 +1145,23 @@ paths:
                 $ref: "#/components/schemas/RestartRequired"
               examples:
                 kept:
-                  summary: "Scenario: Wi-Fi password kept"
+                  summary: "Scenario: Wi-Fi network kept"
                   value:
                     restart_required: true
         "400":
-          $ref: "#/components/responses/InvalidBody"
+          description: |
+            Not JSON, an unknown or missing field, or a wrong type. `wifi_ssid` and `wifi_psk` are
+            unknown fields here. Nothing stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidBody"
+              examples:
+                wifi_fields_refused:
+                  summary: "Scenario: Wi-Fi fields refused"
+                  value:
+                    error:
+                      code: invalid_body
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1336,6 +1403,130 @@ paths:
                   value:
                     error:
                       code: scan_failed
+  /api/v1/installer/wifi-join:
+    post:
+      tags: [installer]
+      operationId: joinWifi
+      summary: Join a Wi-Fi network and store it
+      description: |
+        Makes the station join the given network at once, with no restart, and stores it only once
+        the station is associated and has an IPv4 address. Needs an installer session, through the
+        provisioning access point and through the station alike. `wifi_psk` absent reuses the
+        stored password, and is accepted only when `wifi_ssid` is the stored SSID (a rejoin); for
+        any other SSID it is 422 `invalid_field` `wifi_psk`. `""` is an open network. The rules
+        are those of the stored settings: `wifi_ssid` 1 to 32 bytes with no control character,
+        `wifi_psk` empty or 8 to 63 printable ASCII.
+
+        The 202 comes once the radio owner has taken the request; it does not wait for the outcome,
+        which `GET /api/v1/info` reports in `network.join` under the returned number. Through the
+        station the join waits 1 s before it leaves the current network, so the 202 gets out. A
+        failed join stores nothing and the station goes back to its stored network. The answer
+        never contains a password.
+
+        **Precedence of refusals** (as for every installer route): 403; 404, 405; 413; 415; then
+        access control (the PIN-state 409, 401 session, 429 lockout); then the body (400/422);
+        then 503 `busy`.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WifiJoinRequest"
+            examples:
+              join:
+                summary: "Scenario: Join accepted"
+                value:
+                  wifi_ssid: home
+                  wifi_psk: correct horse
+              rejoin:
+                summary: Rejoin the stored network with the stored password
+                value:
+                  wifi_ssid: home
+              open_network:
+                summary: An open network
+                value:
+                  wifi_ssid: cafe-guest
+                  wifi_psk: ""
+              empty_ssid:
+                summary: "Scenario: Invalid SSID (422: an empty SSID breaks a value rule, not the schema)"
+                value:
+                  wifi_ssid: ""
+                  wifi_psk: correct horse
+              invalid_unknown_field:
+                summary: Unknown field (400)
+                value:
+                  wifi_ssid: home
+                  channel: 6
+      responses:
+        "202":
+          description: Join accepted; the outcome is in `info.network.join`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WifiJoinAccepted"
+              examples:
+                accepted:
+                  summary: "Scenario: Join accepted"
+                  value:
+                    join: 1
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: A field is outside its rule. No join starts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidField"
+              examples:
+                invalid_ssid:
+                  summary: "Scenario: Invalid SSID"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: wifi_ssid
+                short_password:
+                  summary: "Scenario: Short password"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: wifi_psk
+                      min: 8
+                      max: 63
+                stored_password_for_another_network:
+                  summary: "Scenario: Stored password kept only for the stored network"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: wifi_psk
+        "429":
+          $ref: "#/components/responses/LockedOut"
+        "503":
+          description: |
+            `busy`: a scan, a join, a station connection attempt, the wait after a refused radio
+            configuration or the cool-down after a failed scan is running, or the radio owner did
+            not take the request within 2 s. No join started and the radio was not touched.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBusy"
+              examples:
+                busy:
+                  summary: "Scenario: Join while a scan runs"
+                  value:
+                    error:
+                      code: busy
   /api/v1/installer/console:
     put:
       tags: [installer]
@@ -2952,7 +3143,7 @@ components:
     NetworkInfo:
       type: object
       additionalProperties: false
-      required: [station, access_point]
+      required: [station, access_point, join]
       description: |
         The network as the `wifi` task last published it. Never holds a password. The station RSSI
         is read every 10 s while connected.
@@ -2967,6 +3158,35 @@ components:
           oneOf:
             - $ref: "#/components/schemas/AccessPointInfo"
             - type: "null"
+        join:
+          description: |
+            The latest Wi-Fi join of this boot, `null` until one is requested. Info goes out at most
+            every 5 s, so an outcome shows up to 5 s after it.
+          oneOf:
+            - $ref: "#/components/schemas/JoinInfo"
+            - type: "null"
+    JoinInfo:
+      type: object
+      additionalProperties: false
+      required: [join, state]
+      description: |
+        The number is that of the 202 of `POST /api/v1/installer/wifi-join`: a client ignores any
+        outcome that carries another number. `reason` is present only for `failed`.
+      properties:
+        join:
+          type: integer
+          minimum: 1
+          maximum: 4294967295
+        state:
+          type: string
+          enum: [joining, joined, failed]
+        reason:
+          type: string
+          enum: [not_found, wrong_password, no_address, not_saved, failed]
+          description: |
+            `not_found`: no access point of that name in range. `wrong_password`: the password was
+            refused. `no_address`: associated, no IPv4 address within 15 s. `not_saved`: the record
+            could not be stored. `failed`: anything else, including the 30 s bound.
     StationInfo:
       type: object
       additionalProperties: false
@@ -3168,9 +3388,10 @@ components:
     InstallerSystemUpdate:
       type: object
       additionalProperties: false
-      required: [nominal_voltage_mv, hostname, wifi_ssid, sntp_server]
+      required: [nominal_voltage_mv, hostname, sntp_server]
       description: |
-        `wifi_psk` and `extra_host_names` absent keep their stored values.
+        `extra_host_names` absent keeps its stored value. There is no Wi-Fi field: the stored
+        station network is kept, and one in the document is an unknown field (400).
         The schema states type-level bounds only (u32, `maxLength`); a violation is 400. Range
         and format rules are in each `description`; a well-typed value that breaks one is 422
         `invalid_field`. Lengths are UTF-8 bytes on the server.
@@ -3204,14 +3425,6 @@ components:
             proxy reachable from the internet must enforce its own authentication: user-level
             routes (pause, mode Off, limits) are open, and wrong PINs through it can hold the
             installer lockout.
-        wifi_ssid:
-          type: string
-          maxLength: 32
-          description: Empty = no station network.
-        wifi_psk:
-          type: string
-          maxLength: 63
-          description: Absent = keep the stored password; "" = clear it; else 8 to 63 printable ASCII.
         sntp_server:
           type: string
           maxLength: 64
@@ -3238,6 +3451,35 @@ components:
         restart_required:
           type: boolean
           const: true
+    WifiJoinRequest:
+      type: object
+      additionalProperties: false
+      required: [wifi_ssid]
+      description: |
+        The schema states type-level bounds only (`maxLength`); a violation is 400. A well-typed
+        value that breaks a rule in a `description` is 422 `invalid_field`. Lengths are UTF-8
+        bytes on the server.
+      properties:
+        wifi_ssid:
+          type: string
+          maxLength: 32
+          description: 1 to 32 bytes, no control character.
+        wifi_psk:
+          type: string
+          maxLength: 63
+          description: |
+            "" = open network; else 8 to 63 printable ASCII. Absent = reuse the stored password,
+            allowed only when `wifi_ssid` is the stored SSID.
+    WifiJoinAccepted:
+      type: object
+      additionalProperties: false
+      required: [join]
+      properties:
+        join:
+          type: integer
+          minimum: 1
+          maximum: 4294967295
+          description: The number of this join, to find its outcome in `info.network.join`.
     FactoryResetRequest:
       type: object
       additionalProperties: false
@@ -3574,6 +3816,7 @@ components:
                 ipv4: 192.168.1.42
                 rssi_dbm: -61
               access_point: null
+              join: null
     WsConsole:
       type: object
       additionalProperties: false
