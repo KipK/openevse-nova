@@ -1,29 +1,35 @@
 <script module lang="ts">
-  export type SetupStep = 'welcome' | 'claim' | 'login' | 'ap' | 'limits' | 'check' | 'wifi' | 'finish';
+  export type SetupStep = 'welcome' | 'claim' | 'login' | 'ap' | 'limits' | 'check' | 'wifi' | 'finish' | 'portal';
 </script>
 
 <script lang="ts">
+  import Address from './Address.svelte';
+  import BrowserOffer from './BrowserOffer.svelte';
+  import EndPage from './EndPage.svelte';
   import Installer from './Installer.svelte';
   import InstallerActions from './InstallerActions.svelte';
   import InstallerLimits from './InstallerLimits.svelte';
   import WifiEditor from './WifiEditor.svelte';
   import { t } from './lib/i18n.svelte';
+  import { AP_ADDRESS } from './lib/portal';
   import type { createConnection } from './lib/connection.svelte';
   import type { createSystem } from './lib/system.svelte';
 
-  let { connection, now, step, system, hostname, start, apDone, limitsDone, wifiDone }: {
+  let { connection, now, step, system, start, apDone, limitsDone, wifiDone, portalDone }: {
     connection: ReturnType<typeof createConnection>;
     now: number;
     step: SetupStep;
     system: ReturnType<typeof createSystem>;
-    hostname: string;
     start: () => void;
     apDone: () => void;
     limitsDone: () => void;
-    wifiDone: (hostname: string) => void;
+    wifiDone: () => void;
+    portalDone: () => void;
   } = $props();
   const ap = $derived(connection.info?.network?.access_point?.ssid ?? connection.info?.hostname);
-  const address = $derived(`http://${hostname}.local`);
+  const hostname = $derived(connection.info?.hostname);
+  const local = $derived(hostname ? `http://${hostname}.local` : '');
+  const apUrl = 'http://' + AP_ADDRESS;
 
   function focusHeading(heading: HTMLElement) {
     heading.focus({ preventScroll: true });
@@ -35,7 +41,15 @@
   {#key step}
     <h1 tabindex="-1" {@attach focusHeading}>{t('setup.' + step)}</h1>
   {/key}
-  {#if step === 'welcome'}
+  {#if step === 'portal'}
+    <section>
+      <p>{t('setup.portal_intro')}</p>
+      <BrowserOffer {hostname} />
+      <button class="primary" type="button" onclick={portalDone}>{t('setup.continue_here')}</button>
+      <Address value={apUrl} label={t('setup.address_ap')} />
+      {#if local}<Address value={local} label={t('setup.address_local')} />{/if}
+    </section>
+  {:else if step === 'welcome'}
     <section>
       <p>{t('setup.welcome_intro')}</p>
       {#if ap}<p>{t('setup.ap_name')} <strong>{ap}</strong></p>{/if}
@@ -63,12 +77,7 @@
   {:else if step === 'wifi'}
     <WifiEditor {connection} resource={system} advance={wifiDone} />
   {:else}
-    <section>
-      <p>{t('setup.new_address')}</p>
-      <p class="address">{address}</p>
-      <p>{t('setup.fallback', { hostname })}</p>
-      <InstallerActions {connection} {now} only="restart" />
-    </section>
+    <EndPage {connection} {now} />
   {/if}
 </div>
 
@@ -79,7 +88,6 @@
   p { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
   .takeover { margin-bottom: 12px; background: var(--amber); color: var(--amberink); }
   .takeover p { color: inherit; }
-  .address { font-size: 1.18rem; font-weight: 750; color: var(--ink); }
   button { justify-self: start; border: 1px solid var(--linestrong); border-radius: var(--radius); background: var(--paper); color: var(--ink); min-height: var(--target); padding: 6px 12px; font: inherit; font-weight: 740; cursor: pointer; }
   .primary { background: var(--lime); color: var(--limeink); }
   button:disabled { background: var(--bg); color: var(--muted); cursor: default; }

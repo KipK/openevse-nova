@@ -5,6 +5,7 @@
   import Settings, { planned } from './Settings.svelte';
   import Installer from './Installer.svelte';
   import Setup, { type SetupStep } from './Setup.svelte';
+  import { isPortal, onAccessPoint as isAccessPoint } from './lib/portal';
   import { createSystem } from './lib/system.svelte';
   import Status from './Status.svelte';
   import FirmwareUpdate from './FirmwareUpdate.svelte';
@@ -45,8 +46,9 @@
   const health = $derived(connection.health);
   const access = connection.installer;
   // The stored SSID is private. On the AP, offer login before deciding whether setup is incomplete.
-  const onAccessPoint = $derived(location.hostname === '192.168.4.1' ||
-    !!connection.info?.network?.access_point && !connection.info?.network?.station);
+  const onAccessPoint = $derived(isAccessPoint(connection.info));
+  // After a join through the access point the end page needs no login (the access point stays up for a while).
+  const joinedOnAccessPoint = $derived(onAccessPoint && connection.info?.network?.join?.state === 'joined' && !!connection.info.network.station);
   const commissioned = $derived(connection.latest?.installer?.commissioned);
   let started = $state(false);
   let resume = $state(false);
@@ -54,21 +56,23 @@
   let limitsOpened = $state(false);
   let limitsDone = $state(false);
   let wifiOpened = $state(false);
-  let restartHost = $state('');
-  const system = createSystem(connection, () => !restartHost && (limitsDone || commissioned === true) &&
+  let ended = $state(false);
+  let portalOpen = $state(isPortal());
+  const system = createSystem(connection, () => !ended && (limitsDone || commissioned === true) &&
     (onAccessPoint || resume || started || limitsOpened || wifiOpened));
   const setupStep = $derived.by<SetupStep | undefined>(() => {
+    if (portalOpen) return 'portal';
     if (access.status === 'unclaimed') return started ? 'claim' : 'welcome';
     if (access.status === 'claimed' && started && access.busy === 'claim') return 'claim';
     if (access.status !== 'claimed') return;
+    if (ended || joinedOnAccessPoint) return 'finish';
     const needsWifi = wifiOpened || system.stored?.wifi_ssid === '';
     if (!access.unlocked) {
-      if (commissioned === false || resume || needsWifi || restartHost || access.possibleTakeover) return 'login';
+      if (commissioned === false || resume || needsWifi || access.possibleTakeover) return 'login';
       return;
     }
     if (access.claimedHere && !apDone) return 'ap';
     if (!limitsDone && (commissioned === false || limitsOpened)) return 'limits';
-    if (restartHost) return 'finish';
     if (needsWifi) return 'wifi';
     if ((resume || limitsDone || started) && !system.stored) return 'check';
   });
@@ -126,9 +130,9 @@
   {/if}
 
   {#if setupStep}
-    <Setup {connection} {now} step={setupStep} {system} hostname={restartHost}
+    <Setup {connection} {now} step={setupStep} {system}
       start={() => { started = true; }} apDone={() => { apDone = true; }}
-      limitsDone={() => { limitsDone = true; }} wifiDone={hostname => { restartHost = hostname; }} />
+      limitsDone={() => { limitsDone = true; }} wifiDone={() => { ended = true; }} portalDone={() => { portalOpen = false; }} />
   {:else}
     {#if offerResume}
       <button class="resume" type="button" onclick={() => { resume = true; }}>{t('setup.login')}</button>

@@ -184,7 +184,7 @@ describe('credentials (I19)', () => {
     api.http
       .on('POST', '/api/v1/auth/login', login)
       .on('POST', '/api/v1/auth/pin', json(200, {}))
-      .on('PUT', '/api/v1/installer/system', json(200, {}))
+      .on('POST', '/api/v1/installer/wifi-join', json(202, { join: 1 }))
       .on('PUT', '/api/v1/installer/ap-password', apiError(422, 'invalid_field', { field: 'ap_psk' }));
     const fields = secrets.map(pinField);
     const [pin, current, next, psk, ap] = fields as [HTMLInputElement, HTMLInputElement, HTMLInputElement, HTMLInputElement, HTMLInputElement];
@@ -192,13 +192,13 @@ describe('credentials (I19)', () => {
     await sendCredential(pin, (v) => client.login(v));
     await sendCredential(current, (c) =>
       sendCredential(next, (n) => client.installer('POST', '/api/v1/auth/pin', { current_pin: c, new_pin: n })));
-    await sendCredential(psk, (v) => client.installer('PUT', '/api/v1/installer/system', { wifi_ssid: 'home', wifi_psk: v }));
+    await sendCredential(psk, (v) => client.installer('POST', '/api/v1/installer/wifi-join', { wifi_ssid: 'home', wifi_psk: v }));
     await sendCredential(ap, (v) => client.installer('PUT', '/api/v1/installer/ap-password', { ap_psk: v })).catch(() => {});
 
     expect(inputValues()).toEqual(['', '', '', '', '']);
     const surface = browserSurface();
     for (const secret of [...secrets, TOKEN]) expect(surface, secret).not.toContain(secret);
     expect(api.http.requests.every((r) => !secrets.some((s) => r.path.includes(s)))).toBe(true);
-    expect(api.http.sent('PUT', '/api/v1/installer/system')[0]!.body).toContain('wifi-psk-7731');
+    expect(api.http.sent('POST', '/api/v1/installer/wifi-join')[0]!.body).toContain('wifi-psk-7731');
   });
 });

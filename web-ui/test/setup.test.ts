@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
+import { navigation } from '../src/lib/portal';
 import { setLang } from '../src/lib/i18n.svelte';
-import { apiError, installFakeApi, json, networkError, setupInfoFixture, setupSystemFixture, stateFixture, type FakeApi, type Reply } from './fake';
+import { apiError, installFakeApi, json, networkError, networkInfo, setupInfoFixture, stubHostname, setupSystemFixture, stateFixture, type FakeApi, type Reply } from './fake';
 
 const claim = '/api/v1/auth/pin';
 const login = '/api/v1/auth/login';
@@ -10,6 +11,7 @@ const apPassword = '/api/v1/installer/ap-password';
 const limits = '/api/v1/installer/limits';
 const system = '/api/v1/installer/system';
 const restart = '/api/v1/installer/restart';
+const joinPath = '/api/v1/installer/wifi-join';
 const info = setupInfoFixture();
 const password = ' Nova42! ';
 const token = '0123456789abcdef0123456789abcdef';
@@ -32,11 +34,15 @@ afterEach(async () => {
   await advance(0);
   fake.uninstall();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   localStorage.clear();
 });
 
 function state(name: string) { return stateFixture(name); }
+function joinedInfo(ssid: string, join: number) {
+  return networkInfo({ station: { ssid, ipv4: '192.168.1.50', rssi_dbm: -50 }, join: { join, state: 'joined' } }, info);
+}
 function field(name: string) { return screen.getByLabelText<HTMLInputElement>(name, { exact: true }); }
 function button(name: string) { return screen.getByRole<HTMLButtonElement>('button', { name }); }
 function heading(name: string) { return screen.getByRole('heading', { name, level: 1 }); }
@@ -83,7 +89,7 @@ it('scenario_fresh_unit', async () => {
     .on('GET', limits, json(200, emptyLimits))
     .on('PUT', limits, json(200, storedLimits))
     .on('GET', system, json(200, stored))
-    .on('PUT', system, json(200, { restart_required: true }))
+    .on('POST', joinPath, json(202, { join: 1 }))
     .on('POST', restart, json(202, {}));
   await start('unclaimed');
   expect(heading('Set up Nova')).toBeTruthy();
@@ -115,13 +121,20 @@ it('scenario_fresh_unit', async () => {
   await fireEvent.input(field('Network name (SSID)'), { target: { value: 'Hidden network' } });
   const wifiPassword = field('Wi-Fi password');
   await fireEvent.input(wifiPassword, { target: { value: 'SecretWifi42' } });
-  await click('Save');
+  await click('Connect');
   expect(wifiPassword.value).toBe('');
-  const { wifi_psk_set, ...fields } = stored;
-  expect(JSON.parse(sent('PUT', system)[0]!.body!)).toEqual({ ...fields, wifi_ssid: 'Hidden network', wifi_psk: 'SecretWifi42' });
-  expect(heading('Ready to restart')).toBeTruthy();
-  expect(screen.getByText(`http://${stored.hostname}.local`)).toBeTruthy();
-  expect(screen.getByText(/return after 60 seconds/)).toBeTruthy();
+  expect(JSON.parse(sent('POST', joinPath)[0]!.body!)).toEqual({ wifi_ssid: 'Hidden network', wifi_psk: 'SecretWifi42' });
+  expect(sent('PUT', system)).toHaveLength(0);
+  expect(screen.getByText('Connecting…')).toBeTruthy();
+  fake.ws.last.sendInfo(joinedInfo('Hidden network', 1));
+  await advance(0);
+  // The end page shows the station address and the name before any restart is sent.
+  expect(heading('Nova is on your network')).toBeTruthy();
+  expect(screen.getByText('http://192.168.1.50/')).toBeTruthy();
+  expect(screen.getByText(`http://${info.hostname}.local`)).toBeTruthy();
+  expect(sent('POST', restart)).toHaveLength(0);
+  await click('Open Nova on my network');
+  expect(screen.getByText(/Note its address first: http:\/\/192\.168\.1\.50\/ or http:\/\/nova-a1b2c3\.local/)).toBeTruthy();
   expect(sent('POST', restart)).toHaveLength(0);
   await click('Restart now');
   expect(sent('POST', restart)).toHaveLength(1);
@@ -385,4 +398,119 @@ it('reports a stored but pending maximum and re-reads without retrying its PUT',
   expect(screen.getByText(/Stored. Nova will apply it when it resumes updating/)).toBeTruthy();
   expect(sent('GET', limits)).toHaveLength(2);
   expect(sent('PUT', limits)).toHaveLength(1);
+});
+
+async function toWifiStep() {
+  fake.http.on('GET', '/api/v1/state', json(200, state('charging')))
+    .on('GET', system, json(200, setupSystemFixture()))
+    .on('POST', joinPath, json(202, { join: 1 }));
+  await start('charging');
+  await click('Continue setup');
+  await logIn();
+  expect(heading('Connect to Wi-Fi')).toBeTruthy();
+  await fireEvent.input(field('Network name (SSID)'), { target: { value: 'Hidden network' } });
+  await fireEvent.input(field('Wi-Fi password'), { target: { value: 'SecretWifi42' } });
+  await click('Connect');
+}
+
+it('scenario_wrong_wi_fi_password_during_setup', async () => {
+  await toWifiStep();
+  fake.ws.last.sendInfo(networkInfo({ join: { join: 1, state: 'failed', reason: 'wrong_password' } }, info));
+  await advance(0);
+  expect(heading('Connect to Wi-Fi')).toBeTruthy();
+  expect(screen.getByText('The Wi-Fi password was refused. Enter it again.')).toBeTruthy();
+  expect(field('Network name (SSID)').value).toBe('Hidden network');
+  expect(field('Wi-Fi password').value).toBe('');
+  expect(button('Try again').disabled).toBe(false);
+  expect(sent('PUT', system)).toHaveLength(0);
+});
+
+it('scenario_nova_gone_after_a_join_on_the_access_point', async () => {
+  await toWifiStep();
+  await advance(60_000);
+  expect(screen.getByText(/Nova has not answered for 60 seconds.*Hidden network.*http:\/\/nova-a1b2c3\.local/)).toBeTruthy();
+  expect(heading('Connect to Wi-Fi')).toBeTruthy();
+  expect(screen.queryByText(/did not apply|could not join|refused/)).toBeNull();
+});
+
+it('scenario_browser_opened_after_the_join', async () => {
+  stubHostname('192.168.4.1', vi);
+  fake.http.on('GET', '/api/v1/state', json(200, state('charging')))
+    .on('GET', system, json(200, setupSystemFixture('Hidden network')))
+    .on('POST', restart, json(202, {}));
+  const app = render(App);
+  await advance(0);
+  fake.ws.last.accept();
+  fake.ws.last.sendInfo(joinedInfo('Hidden network', 1));
+  fake.ws.last.sendState(state('charging'));
+  await advance(0);
+  expect(heading('Nova is on your network')).toBeTruthy();
+  expect(screen.getByText('http://192.168.1.50/')).toBeTruthy();
+  expect(screen.queryByLabelText('Installer password')).toBeNull();
+  await click('Open Nova on my network');
+  expect(sent('POST', restart)).toHaveLength(0);
+  fake.http.on('POST', login, json(200, { token }));
+  await logIn();
+  expect(screen.getByText(/Note its address first/)).toBeTruthy();
+  await click('Restart now');
+  expect(sent('POST', restart)).toHaveLength(1);
+  app.unmount();
+});
+
+describe('following Nova to its new address', () => {
+  const home = 'http://192.168.1.50/';
+
+  async function restartNova(...checks: Reply[]) {
+    fake.http.on('GET', '/', ...checks);
+    await toWifiStep();
+    fake.ws.last.sendInfo(joinedInfo('Hidden network', 1));
+    await advance(0);
+    await click('Open Nova on my network');
+    fake.http.on('POST', restart, json(202, {}));
+    await click('Restart now');
+    expect(sent('POST', restart)).toHaveLength(1);
+  }
+
+  it('scenario_address_noted_before_the_restart', async () => {
+    fake.http.on('GET', '/', networkError());
+    await toWifiStep();
+    fake.ws.last.sendInfo(joinedInfo('Hidden network', 1));
+    await advance(0);
+    await click('Open Nova on my network');
+    expect(screen.getByText(/Note its address first: http:\/\/192\.168\.1\.50\/ or http:\/\/nova-a1b2c3\.local/)).toBeTruthy();
+    expect(sent('POST', restart)).toHaveLength(0);
+  });
+
+  it('scenario_back_on_the_home_network (I12: navigates only after an answer)', async () => {
+    const go = vi.spyOn(navigation, 'go').mockImplementation(() => {});
+    const check = vi.spyOn(globalThis, 'fetch');
+    await restartNova(networkError(), networkError(), json(200));
+    await advance(1500);
+    expect(sent('GET', '/')).toHaveLength(0);
+    for (const answered of [1, 2]) {
+      await advance(1000);
+      await advance(1000);
+      expect(sent('GET', '/')).toHaveLength(answered);
+      expect(go).not.toHaveBeenCalled();
+    }
+    await advance(2000);
+    expect(sent('GET', '/')).toHaveLength(3);
+    expect(go).toHaveBeenCalledExactlyOnceWith(home);
+    expect(check).toHaveBeenCalledWith(home, expect.objectContaining({ mode: 'no-cors', cache: 'no-store' }));
+    await advance(10_000);
+    expect(go).toHaveBeenCalledTimes(1);
+  });
+
+  it('scenario_phone_does_not_return_to_the_home_network', async () => {
+    const go = vi.spyOn(navigation, 'go').mockImplementation(() => {});
+    await restartNova(networkError());
+    await advance(55_000);
+    expect(screen.queryByText(/Nova has not answered yet/)).toBeNull();
+    await advance(5000);
+    expect(screen.getByText(/Nova has not answered yet.*Hidden network.*nova-a1b2c3.*http:\/\/192\.168\.1\.50\/.*http:\/\/nova-a1b2c3\.local/)).toBeTruthy();
+    const checks = sent('GET', '/').length;
+    await advance(4000);
+    expect(sent('GET', '/').length).toBeGreaterThan(checks);
+    expect(go).not.toHaveBeenCalled();
+  });
 });

@@ -6,10 +6,10 @@ type SystemFields = {
   nominal_voltage_mv: number;
   hostname: string;
   extra_host_names: string[];
-  wifi_ssid: string;
   sntp_server: string;
 };
-type SystemDocument = SystemFields & { wifi_psk_set: boolean };
+/** The Wi-Fi pair is read-only here: the network is set by `wifi-join` only (the PUT refuses it with 400). */
+type SystemDocument = SystemFields & { wifi_ssid: string; wifi_psk_set: boolean };
 type LimitsDocument = {
   max_current_ma: number | null;
   saved: boolean;
@@ -141,11 +141,11 @@ function createResource<Document extends object, Draft extends object>(
 export function createSystem(connection: Connection, enabled?: () => boolean) {
   const system = createResource<SystemDocument, SystemFields>(connection, 'system', document => document, enabled);
   return Object.assign(system, {
-    save(wifiPsk?: string) {
-      return system.write(async ({ wifi_psk_set, ...fields }, edits) => {
+    save() {
+      return system.write(async ({ wifi_ssid, wifi_psk_set, ...fields }, edits) => {
         const update = { ...fields, ...edits };
-        await connection.api.installer('PUT', system.path, wifiPsk === undefined ? update : { ...update, wifi_psk: wifiPsk });
-        return { ...update, wifi_psk_set: wifiPsk === undefined ? wifi_psk_set : !!wifiPsk };
+        await connection.api.installer('PUT', system.path, update);
+        return { ...update, wifi_ssid, wifi_psk_set };
       });
     },
   });

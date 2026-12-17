@@ -21,7 +21,7 @@ export function infoFixture(): Json {
 
 export function setupInfoFixture() {
   const info = infoFixture();
-  return { ...info, network: { station: null, access_point: { ssid: info.hostname, clients: 1 } } };
+  return { ...info, network: { station: null, access_point: { ssid: info.hostname, clients: 1 }, join: null } };
 }
 
 export function setupSystemFixture(ssid = '') {
@@ -29,4 +29,22 @@ export function setupSystemFixture(ssid = '') {
     nominal_voltage_mv: 230000, hostname: infoFixture().hostname, extra_host_names: [],
     sntp_server: 'pool.ntp.org', wifi_ssid: ssid, wifi_psk_set: !!ssid,
   };
+}
+
+/** `info` as published after a join step: `patch` replaces members of `network` (`station`, `access_point`, `join`). */
+export function networkInfo(patch: Record<string, Json>, base: Json = infoFixture()): Json {
+  return { ...base, network: { ...base.network, ...patch } };
+}
+
+/** Serve the page "from" another host: `location.hostname` answers `host`, the rest is jsdom's. Undo with `vi.unstubAllGlobals()`. */
+export function stubHostname(host: string, vi: { stubGlobal(name: string, value: unknown): unknown }) {
+  const real = window.location;
+  vi.stubGlobal('location', new Proxy(real, {
+    get(target, prop) {
+      if (prop === 'hostname') return host;
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+    set(target, prop, value) { return Reflect.set(target, prop, value, target); },
+  }));
 }

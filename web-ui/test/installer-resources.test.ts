@@ -241,7 +241,7 @@ it('shows the 422 invalid_field on the maximum current field', async () => {
   expect(feedback.textContent).toBe('Enter a current between 6 and 80 A.');
 });
 
-it('validates D9 extra names and writes the full latest system object without an old Wi-Fi password', async () => {
+it('validates D9 extra names and writes the latest system object with no Wi-Fi field', async () => {
   fake.http.on('GET', system, json(200, { ...settings, wifi_psk_set: true }),
     json(200, { ...settings, wifi_ssid: 'new network', wifi_psk_set: true }));
   fake.http.on('PUT', system, apiError(422, 'invalid_field', { field: 'extra_host_names' }), json(200, { restart_required: true }));
@@ -270,9 +270,8 @@ it('validates D9 extra names and writes the full latest system object without an
   await open('Save');
   expect(names.getAttribute('aria-invalid')).toBe('true');
   expect(document.getElementById(names.getAttribute('aria-describedby')!.split(' ').at(-1)!)!.textContent).toMatch(/up to four/);
-  expect(JSON.parse(writes('PUT', system)[0]!.body!)).toEqual({
-    ...settings, wifi_ssid: 'new network', extra_host_names: valid,
-  });
+  const { wifi_ssid, ...fields } = settings;
+  expect(JSON.parse(writes('PUT', system)[0]!.body!)).toEqual({ ...fields, extra_host_names: valid });
   await open('Save');
   expect(screen.getByText('Saved. Changes apply at the next restart.')).toBeTruthy();
 });
@@ -413,6 +412,21 @@ it('keeps the stored maximum and pending state when its follow-up GET fails', as
   await advance(0);
   expect(screen.queryByText(/will apply it when/)).toBeNull();
   expect(writes('PUT', limits)).toHaveLength(1);
+});
+
+it('scenario_system_form_carries_no_wi_fi_field', async () => {
+  fake.http.on('GET', system, json(200, { ...settings, wifi_psk_set: true }))
+    .on('PUT', system, json(200, { restart_required: true }));
+  await start();
+  await open('System settings');
+  const host = screen.getByLabelText<HTMLInputElement>('Host name');
+  await fireEvent.input(host, { target: { value: 'nova-shed' } });
+  await fireEvent.submit(host.form!);
+  await advance(0);
+  const body = JSON.parse(writes('PUT', system)[0]!.body!);
+  expect(Object.keys(body).sort()).toEqual(['extra_host_names', 'hostname', 'nominal_voltage_mv', 'sntp_server']);
+  expect(body).not.toHaveProperty('wifi_ssid');
+  expect(body).not.toHaveProperty('wifi_psk');
 });
 
 it('scenario_system_saved_offers_restart_now', async () => {

@@ -1,24 +1,33 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import InstallerActions from './InstallerActions.svelte';
   import { t, getLang } from './lib/i18n.svelte';
-  import { createSystem, installerError, installerWriteError } from './lib/system.svelte';
+  import { createJoin } from './lib/join.svelte';
+  import { createSystem, installerError } from './lib/system.svelte';
+  import { onAccessPoint } from './lib/portal';
   import type { createConnection } from './lib/connection.svelte';
 
   type Network = { ssid: string; rssi_dbm: number; open: boolean };
-  let { connection, now, resource, advance }: {
+  let { connection, resource, advance }: {
     connection: ReturnType<typeof createConnection>;
     now?: number;
     resource?: ReturnType<typeof createSystem>;
-    advance?: (hostname: string) => void;
+    advance?: () => void;
   } = $props();
   const system = untrack(() => resource ?? createSystem(connection));
+  const join = createJoin(untrack(() => connection));
   const number = $derived(new Intl.NumberFormat(getLang()));
-  const disabled = $derived(!connection.health.installerActions || system.saving);
-  const invalid = $derived(system.saveError?.details.field);
+  const info = $derived(connection.info);
+  const station = $derived(info?.network?.station);
+  const viaStation = $derived(!onAccessPoint(info));
+  const stored = $derived(system.stored?.wifi_ssid ?? '');
+  const disabled = $derived(!connection.health.installerActions || join.working);
+  let typed = $state<string>();
+  const ssid = $derived(typed ?? stored);
+  const invalid = $derived(join.field);
   let scanning = $state(false);
   let networks = $state.raw<Network[]>();
   let scanNotice = $state('');
+  let askPassword = $state(false);
   let password: HTMLInputElement;
 
   async function scan() {
@@ -37,19 +46,35 @@
     }
   }
 
-  async function submit(event: SubmitEvent) {
+  /** R3: absent only for the stored network with an empty field, `""` for an open network, else what was typed. */
+  function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (disabled || system.reading || !system.stored || (advance && !system.value('wifi_ssid'))) return;
-    const value = password.value;
+    const name = ssid;
+    if (disabled || !system.stored || !name) return;
+    const secret = password.value;
+    const scanned = networks?.find(network => network.ssid === name);
+    if (!secret && name !== stored && scanned && !scanned.open) {
+      askPassword = true;
+      password.focus();
+      return;
+    }
+    askPassword = false;
     password.value = '';
-    await system.save(value || undefined);
-    if (system.saved && system.stored?.wifi_ssid) advance?.(system.stored.hostname);
+    join.start(name, secret || (name === stored ? undefined : ''));
   }
 
-  function takeStored() {
-    system.useStored('wifi_ssid');
-    password.value = '';
-  }
+  const status = $derived.by(() => {
+    if (askPassword) return t('wifi.password_needed');
+    if (join.phase === 'busy') return t('wifi.join_busy');
+    if (join.phase === 'sending' || join.phase === 'connecting') return t('wifi.connecting');
+    if (join.phase === 'joined' && !advance) return t('wifi.joined', { ssid: station?.ssid ?? '', address: station?.ipv4 ?? '' });
+    return join.message ? t(join.message) : '';
+  });
+
+  // The setup goes on to the end page as soon as its own join succeeded.
+  $effect(() => {
+    if (join.phase === 'joined') untrack(() => advance?.());
+  });
 </script>
 
 <div class="editor">
@@ -63,10 +88,11 @@
     {/if}
     {#if networks?.length}
       <ul>
-        {#each networks as network}
+        {#each networks as network (network.ssid)}
           <li><button class="network" type="button" disabled={disabled || !system.stored}
             onclick={() => {
-              system.edit('wifi_ssid', network.ssid);
+              typed = network.ssid;
+              askPassword = false;
               password.value = '';
             }}>
             <strong>{network.ssid}</strong>
@@ -79,37 +105,29 @@
   <form method="post" onsubmit={submit}>
     <h2>{t('wifi.configuration')}</h2>
     <label for="wifi-ssid">{t('wifi.manual')}</label>
-    <input required={!!advance} id="wifi-ssid" value={system.value('wifi_ssid') ?? ''} disabled={disabled || !system.stored}
+    <input required={!!advance} id="wifi-ssid" value={ssid} disabled={disabled || !system.stored}
       autocapitalize="none" spellcheck="false" aria-invalid={invalid === 'wifi_ssid'}
-      aria-describedby={invalid === 'wifi_ssid' ? 'wifi-save-error' : undefined}
-      oninput={event => system.edit('wifi_ssid', event.currentTarget.value)} />
-    {#if system.changed('wifi_ssid')}
-      <p role="status">{t('system.changed_on_unit', { value: system.stored?.wifi_ssid || t('charge.missing') })}</p>
-      <button type="button" {disabled} onclick={takeStored}>{t('system.take_unit_value')}</button>
-    {/if}
+      aria-describedby={invalid === 'wifi_ssid' ? 'wifi-join-error' : undefined}
+      oninput={event => { typed = event.currentTarget.value; }} />
     <label for="wifi-password">{t('wifi.password')}</label>
     <input id="wifi-password" type="password" autocomplete="new-password" bind:this={password}
-      disabled={disabled || !system.stored} aria-invalid={invalid === 'wifi_psk'}
-      aria-describedby={invalid === 'wifi_psk' ? 'wifi-password-hint wifi-save-error' : 'wifi-password-hint'}
-      oninput={() => system.edit('wifi_ssid', system.value('wifi_ssid') ?? '')} />
+      disabled={disabled || !system.stored} aria-invalid={invalid === 'wifi_psk' || askPassword}
+      aria-describedby={invalid === 'wifi_psk' || askPassword ? 'wifi-password-hint wifi-join-error' : 'wifi-password-hint'} />
     <small id="wifi-password-hint">{t('wifi.keep_password')}</small>
     {#if system.readError}
       <p role="status">{t('system.read_failed')}</p>
     {/if}
-    {#if system.saveError}
-      <p id="wifi-save-error" role="status">{t(
-        invalid === 'wifi_ssid' ? 'wifi.invalid_ssid' : invalid === 'wifi_psk' ? 'wifi.invalid_password' :
-        installerWriteError(system.saveError)
-      )}</p>
+    {#if viaStation && !join.working}
+      <p>{t('wifi.leaves_network', { local: info?.hostname ? `http://${info.hostname}.local` : '' })}</p>
     {/if}
-    <p role="status">{t(system.saved ? 'system.saved_restart' : 'system.applies_restart')}</p>
-    <button class="primary" type="submit" disabled={disabled || system.reading || !system.stored || !!advance && !system.value('wifi_ssid')}>
-      {t(system.saving ? 'auth.busy' : 'system.save')}
+    <p id="wifi-join-error" role="status">{status}</p>
+    {#if join.gone}
+      <p role="status">{t('wifi.gone', { ssid, local: info?.hostname ? `http://${info.hostname}.local` : '' })}</p>
+    {/if}
+    <button class="primary" type="submit" disabled={disabled || !system.stored || !ssid}>
+      {t(join.working ? 'auth.busy' : join.phase === 'idle' || join.phase === 'joined' ? 'wifi.join' : 'setup.try_again')}
     </button>
   </form>
-  {#if system.saved && now !== undefined}
-    <section><InstallerActions {connection} {now} only="restart" /></section>
-  {/if}
 </div>
 
 <style>

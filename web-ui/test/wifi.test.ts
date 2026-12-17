@@ -1,18 +1,18 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { setLang } from '../src/lib/i18n.svelte';
-import { apiError, infoFixture, installFakeApi, json, stateFixture, type FakeApi, type Reply } from './fake';
+import { apiError, infoFixture, installFakeApi, json, networkError, networkInfo, stateFixture, type FakeApi, type Json, type Reply } from './fake';
 
 const login = '/api/v1/auth/login';
 const system = '/api/v1/installer/system';
 const scan = '/api/v1/installer/wifi-scan';
+const joinPath = '/api/v1/installer/wifi-join';
 const settings = {
   nominal_voltage_mv: 230000, hostname: 'nova-garage', extra_host_names: ['evse.example.org'],
   wifi_ssid: 'home', sntp_server: 'pool.ntp.org',
 };
 const stored = { ...settings, wifi_psk_set: true };
-const saved = json(200, { restart_required: true });
 const hostile = '<img src=x onerror=window.x=1>';
 const advance = vi.advanceTimersByTimeAsync;
 let fake: FakeApi;
@@ -39,6 +39,18 @@ afterEach(async () => {
 function button(name: string | RegExp) { return screen.getByRole<HTMLButtonElement>('button', { name }); }
 function ssid() { return screen.getByLabelText<HTMLInputElement>('Network name (SSID)'); }
 function password() { return screen.getByLabelText<HTMLInputElement>('Wi-Fi password', { exact: true }); }
+
+/** Advance `ms` with the stream kept alive (12 s of silence would drop the link). */
+async function wait(ms: number) {
+  for (let spent = 0; spent < ms; spent += 5000) {
+    fake.ws.last.sendState(state());
+    await advance(Math.min(5000, ms - spent));
+  }
+}
+
+function joined(name: string, join: number) {
+  return networkInfo({ station: { ssid: name, ipv4: '192.168.1.9', rssi_dbm: -50 }, join: { join, state: 'joined' } });
+}
 
 function state(revision = 0, name = 'charging') {
   const snapshot = stateFixture(name);
@@ -96,7 +108,7 @@ it('scenario_hostile_ssid', async () => {
 });
 
 it.each(['link_down', 'stalled'])('scenario_wifi_usable_with_%s', async link => {
-  fake.http.on('POST', scan, json(200, { networks: [] })).on('PUT', system, saved);
+  fake.http.on('POST', scan, json(200, { networks: [] })).on('POST', joinPath, json(202, { join: 1 }));
   await start({ link });
   await fireEvent.click(button('Scan'));
   await advance(0);
@@ -104,66 +116,222 @@ it.each(['link_down', 'stalled'])('scenario_wifi_usable_with_%s', async link => 
   await fireEvent.input(ssid(), { target: { value: 'Hidden' } });
   await fireEvent.submit(ssid().form!);
   await advance(0);
-  expect(screen.getByText(/Saved.*next restart/)).toBeTruthy();
+  expect(screen.getByText('Connecting…')).toBeTruthy();
 });
 
-it('scenario_wi_fi_network_changed_without_a_new_password', async () => {
-  fake.http.on('PUT', system, saved, json(200, { restart_required: true }, 200));
+it('scenario_network_changed_through_the_station', async () => {
+  fake.http.on('POST', joinPath, json(202, { join: 1 }));
   const consoles = (['log', 'info', 'warn', 'error', 'debug'] as const).map(method => vi.spyOn(console, method));
   await start();
-  await fireEvent.input(ssid(), { target: { value: 'Hidden' } });
-  await fireEvent.submit(ssid().form!);
-  await advance(0);
-  const writes = () => fake.http.sent('PUT', system);
-  expect(JSON.parse(writes()[0]!.body!)).toEqual({ ...settings, wifi_ssid: 'Hidden' });
-
+  await fireEvent.input(ssid(), { target: { value: 'Cafe' } });
+  expect(screen.getByText(/leaves this network for a few seconds.*http:\/\/nova-a1b2c3\.local/)).toBeTruthy();
   const secret = 'FreshSecret42';
   await fireEvent.input(password(), { target: { value: secret } });
   await fireEvent.submit(password().form!);
   expect(password().value).toBe('');
   await advance(0);
-  expect(JSON.parse(writes()[1]!.body!)).toEqual({ ...settings, wifi_ssid: 'Hidden', wifi_psk: secret });
+  expect(JSON.parse(fake.http.sent('POST', joinPath)[0]!.body!)).toEqual({ wifi_ssid: 'Cafe', wifi_psk: secret });
+  expect(screen.getByText('Connecting…')).toBeTruthy();
+  expect(fake.http.sent('PUT', system)).toHaveLength(0);
+  fake.ws.last.sendInfo(joined('Cafe', 1));
+  await advance(0);
+  expect(screen.getByText('Connected to Cafe. Nova’s address is 192.168.1.9.')).toBeTruthy();
+  expect(screen.queryByText(/next restart/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
   expect(location.href).not.toContain(secret);
   expect(fake.http.requests.map(request => request.path).join()).not.toContain(secret);
   expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(secret);
   expect(JSON.stringify(consoles.flatMap(spy => spy.mock.calls))).not.toContain(secret);
   expect(document.documentElement.outerHTML).not.toContain(secret);
-  expect(Array.from(document.querySelectorAll('input'), input => input.value)).not.toContain(secret);
+});
+
+it('scenario_wrong_wi_fi_password_in_settings', async () => {
+  fake.http.on('POST', joinPath, json(202, { join: 1 }));
+  await start();
+  await fireEvent.input(ssid(), { target: { value: 'Cafe' } });
+  await fireEvent.input(password(), { target: { value: 'wrongwrong' } });
+  await fireEvent.submit(password().form!);
+  await advance(0);
+  fake.ws.last.sendInfo(networkInfo({ join: { join: 1, state: 'failed', reason: 'wrong_password' } }));
+  await advance(0);
+  expect(screen.getByText('The Wi-Fi password was refused. Enter it again.')).toBeTruthy();
+  expect(password().value).toBe('');
+  expect(ssid().value).toBe('Cafe');
+  expect(button('Try again').disabled).toBe(false);
+});
+
+it('a joined outcome under another join number is ignored (I9)', async () => {
+  fake.http.on('POST', joinPath, json(202, { join: 2 }));
+  await start();
+  await fireEvent.input(ssid(), { target: { value: 'Cafe' } });
+  await fireEvent.input(password(), { target: { value: 'FreshSecret42' } });
+  await fireEvent.submit(password().form!);
+  await advance(0);
+  fake.ws.last.sendInfo(joined('Cafe', 1));
+  await advance(0);
+  expect(screen.getByText('Connecting…')).toBeTruthy();
+  fake.ws.last.sendInfo(networkInfo({ join: { join: 3, state: 'failed', reason: 'failed' } }));
+  await advance(0);
+  expect(screen.getByText('Connecting…')).toBeTruthy();
+  fake.ws.last.sendInfo(joined('Cafe', 2));
+  await advance(0);
+  expect(screen.getByText(/^Connected to Cafe/)).toBeTruthy();
+});
+
+describe('a lost join reply', () => {
+  async function lose(target: string, before: Json = null) {
+    fake.http.on('POST', joinPath, networkError());
+    await start();
+    if (before) fake.ws.last.sendInfo(networkInfo({ join: before }));
+    await advance(0);
+    await fireEvent.input(ssid(), { target: { value: target } });
+    await fireEvent.input(password(), { target: { value: 'FreshSecret42' } });
+    await fireEvent.submit(password().form!);
+    await advance(0);
+    expect(screen.getByText('Connecting…')).toBeTruthy();
+  }
+
+  it('scenario_join_reply_lost_through_the_station: the first join above the noted number is this one', async () => {
+    await lose('Cafe', { join: 4, state: 'joined' });
+    fake.ws.last.sendInfo(networkInfo({ join: { join: 7, state: 'joining' } }));
+    await advance(0);
+    expect(screen.getByText('Connecting…')).toBeTruthy();
+    fake.ws.last.sendInfo(joined('Cafe', 7));
+    await advance(0);
+    expect(screen.getByText(/^Connected to Cafe/)).toBeTruthy();
+  });
+
+  it('shows the change as not applied when Nova never took the request', async () => {
+    await lose('Cafe', { join: 4, state: 'joined' });
+    fake.ws.last.sendInfo(networkInfo({ join: { join: 4, state: 'joined' } }));
+    await advance(0);
+    expect(screen.getByText('The change did not apply. Nova kept its network.')).toBeTruthy();
+  });
+
+  it('scenario_join_reply_lost_and_nova_restarted: another SSID with an address is applied', async () => {
+    await lose('Cafe');
+    fake.ws.last.sendInfo(networkInfo({ station: { ssid: 'Cafe', ipv4: '192.168.1.9', rssi_dbm: -50 }, join: null }));
+    await advance(0);
+    expect(screen.getByText(/^Connected to Cafe/)).toBeTruthy();
+  });
+
+  it('scenario_join_reply_lost_and_nova_restarted: the same SSID is never shown as applied', async () => {
+    await lose('home');
+    fake.ws.last.sendInfo(networkInfo({ join: null }));
+    await advance(0);
+    expect(screen.getByText('Nova is on that network, but the new password is not confirmed.')).toBeTruthy();
+    expect(screen.queryByText(/^Connected to/)).toBeNull();
+  });
+
+  it('decides from the info already held once the stream is alive and nothing new comes', async () => {
+    await lose('Cafe');
+    await advance(10_000);
+    expect(screen.getByText('The change did not apply. Nova kept its network.')).toBeTruthy();
+  });
+});
+
+it('scenario_join_while_nova_is_busy', async () => {
+  fake.http.on('POST', joinPath, apiError(503, 'busy'), apiError(503, 'busy'), json(202, { join: 1 }));
+  await start();
+  await fireEvent.input(ssid(), { target: { value: 'Cafe' } });
+  await fireEvent.input(password(), { target: { value: 'FreshSecret42' } });
+  await fireEvent.submit(password().form!);
+  await advance(0);
+  expect(screen.getByText('Nova is busy, waiting…')).toBeTruthy();
+  expect(password().value).toBe('');
+  await advance(2999);
+  expect(fake.http.sent('POST', joinPath)).toHaveLength(1);
+  await advance(1);
+  expect(fake.http.sent('POST', joinPath)).toHaveLength(2);
+  await advance(3000);
+  expect(fake.http.sent('POST', joinPath)).toHaveLength(3);
+  expect(JSON.parse(fake.http.sent('POST', joinPath)[2]!.body!)).toEqual({ wifi_ssid: 'Cafe', wifi_psk: 'FreshSecret42' });
+  expect(screen.getByText('Connecting…')).toBeTruthy();
+});
+
+it('stops waiting for a busy Nova after 30 s and offers to try again', async () => {
+  fake.http.on('POST', joinPath, apiError(503, 'busy'));
+  await start();
+  await fireEvent.input(ssid(), { target: { value: 'Cafe' } });
+  await fireEvent.input(password(), { target: { value: 'FreshSecret42' } });
+  await fireEvent.submit(password().form!);
+  await wait(30_000);
+  expect(fake.http.sent('POST', joinPath)).toHaveLength(11);
+  expect(screen.getByText('Nova stayed busy. Try again.')).toBeTruthy();
+  expect(button('Try again').disabled).toBe(false);
+  await wait(30_000);
+  expect(fake.http.sent('POST', joinPath)).toHaveLength(11);
+});
+
+it('scenario_nova_not_back_after_a_change_through_the_station', async () => {
+  fake.http.on('POST', joinPath, json(202, { join: 1 }));
+  await start();
+  await fireEvent.input(ssid(), { target: { value: 'Cafe' } });
+  await fireEvent.input(password(), { target: { value: 'FreshSecret42' } });
+  await fireEvent.submit(password().form!);
+  await wait(55_000);
+  expect(screen.queryByText(/not answered for 60 seconds/)).toBeNull();
+  await wait(5000);
+  expect(screen.getByText(/Nova has not answered for 60 seconds.*Cafe.*http:\/\/nova-a1b2c3\.local/)).toBeTruthy();
+  expect(screen.queryByText(/did not apply|could not join/)).toBeNull();
+  fake.ws.last.sendInfo(joined('Cafe', 1));
+  await advance(0);
+  expect(screen.getByText(/^Connected to Cafe/)).toBeTruthy();
+  expect(screen.queryByText(/not answered for 60 seconds/)).toBeNull();
+});
+
+it('scenario_stored_network_joined_again_without_a_new_password', async () => {
+  fake.http.on('POST', joinPath, json(202, { join: 1 }));
+  await start();
+  expect(ssid().value).toBe('home');
+  await fireEvent.submit(ssid().form!);
+  await advance(0);
+  expect(JSON.parse(fake.http.sent('POST', joinPath)[0]!.body!)).toEqual({ wifi_ssid: 'home' });
+});
+
+it('scenario_open_network_chosen', async () => {
+  fake.http.on('POST', scan, json(200, { networks: [
+    { ssid: 'Guest', rssi_dbm: -60, open: true }, { ssid: 'Maison', rssi_dbm: -50, open: false },
+  ] })).on('POST', joinPath, json(202, { join: 1 }));
+  await start();
+  await fireEvent.click(button('Scan'));
+  await advance(0);
+  await fireEvent.click(button(/Maison/));
+  await fireEvent.submit(ssid().form!);
+  await advance(0);
+  expect(fake.http.sent('POST', joinPath)).toHaveLength(0);
+  expect(screen.getByText('This network is secured. Enter its password.')).toBeTruthy();
+  expect(password().getAttribute('aria-invalid')).toBe('true');
+  await fireEvent.click(button(/Guest/));
+  await fireEvent.submit(ssid().form!);
+  await advance(0);
+  expect(JSON.parse(fake.http.sent('POST', joinPath)[0]!.body!)).toEqual({ wifi_ssid: 'Guest', wifi_psk: '' });
 });
 
 it('shows invalid_field on the Wi-Fi password field and clears that password', async () => {
-  fake.http.on('PUT', system, apiError(422, 'invalid_field', { field: 'wifi_psk' }));
+  fake.http.on('POST', joinPath, apiError(422, 'invalid_field', { field: 'wifi_psk' }));
   await start();
   await fireEvent.input(password(), { target: { value: 'short' } });
   await fireEvent.submit(password().form!);
   await advance(0);
   expect(password().value).toBe('');
   expect(password().getAttribute('aria-invalid')).toBe('true');
-  expect(screen.getByText('Enter a valid Wi-Fi password.').id).toBe('wifi-save-error');
+  expect(screen.getByText('Enter a valid Wi-Fi password.').id).toBe('wifi-join-error');
 });
 
-it('re-reads each revision, including a change during the read, without replacing an in-progress draft', async () => {
+it('re-reads each revision, including a change during the read, and shows the stored network', async () => {
   const changed = { ...stored, hostname: 'new-host', wifi_ssid: 'updated' };
-  fake.http.on('PUT', system, saved);
   await start({ reads: [
     json(200, stored), json(200, { ...stored, wifi_ssid: 'intermediate' }, 100), json(200, changed),
   ] });
-  await fireEvent.input(ssid(), { target: { value: 'draft' } });
   fake.ws.last.sendState(state(1));
   await advance(0);
   fake.ws.last.sendState(state(2));
   await advance(100);
   expect(fake.http.sent('GET', system)).toHaveLength(3);
-  expect(ssid().value).toBe('draft');
-  expect(screen.getByText('Changed on the unit: updated')).toBeTruthy();
-  await fireEvent.click(button('Use the unit’s value'));
   expect(ssid().value).toBe('updated');
-  await fireEvent.input(ssid(), { target: { value: 'draft again' } });
-  await fireEvent.submit(ssid().form!);
-  await advance(0);
-  expect(JSON.parse(fake.http.sent('PUT', system)[0]!.body!)).toEqual({
-    ...settings, hostname: 'new-host', wifi_ssid: 'draft again',
-  });
+  await fireEvent.input(ssid(), { target: { value: 'draft' } });
+  expect(ssid().value).toBe('draft');
 });
 
 it('records the revision at HTTP dispatch when the read waits behind a scan', async () => {
@@ -221,19 +389,4 @@ it('keeps the previous document after a refused read and retries on the next rev
   await advance(0);
   expect(ssid().value).toBe('updated');
   expect(screen.queryByText('Could not read the settings.')).toBeNull();
-});
-
-it('scenario_wifi_saved_offers_restart_now', async () => {
-  fake.http.on('PUT', system, saved).on('POST', '/api/v1/installer/restart', json(202, {}));
-  await start();
-  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
-  await fireEvent.input(ssid(), { target: { value: 'Hidden' } });
-  await fireEvent.submit(ssid().form!);
-  await advance(0);
-  expect(screen.getByText(/Saved.*next restart/)).toBeTruthy();
-  expect(fake.http.sent('POST', '/api/v1/installer/restart')).toHaveLength(0);
-  await fireEvent.click(button('Restart now'));
-  await advance(0);
-  expect(fake.http.sent('POST', '/api/v1/installer/restart')).toHaveLength(1);
-  expect(screen.getByText('Restarting…')).toBeTruthy();
 });

@@ -7,12 +7,13 @@
   import type { ApiError } from './lib/api';
   import type { createConnection } from './lib/connection.svelte';
 
-  let { connection, now, apPasswordOnly = false, only, advance }: {
+  let { connection, now, apPasswordOnly = false, only, advance, restarted }: {
     connection: ReturnType<typeof createConnection>;
     now: number;
     apPasswordOnly?: boolean;
     only?: 'ap-password' | 'restart';
     advance?: () => void;
+    restarted?: () => void;
   } = $props();
   const actions = ['ap-password', 'restart', 'factory-reset'] as const;
   type Action = typeof actions[number];
@@ -76,6 +77,7 @@
       else {
         stopUntilReconnect = generation;
         notice = 'installer.restarting';
+        restarted?.();
       }
     } catch (reason) {
       error = installerError(reason);

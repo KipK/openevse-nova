@@ -53,6 +53,8 @@ export interface Info {
   network: {
     station: { ssid: string; ipv4: string; rssi_dbm: number } | null;
     access_point: { ssid: string; clients: number } | null;
+    /** The latest Wi-Fi join of this boot (`POST installer/wifi-join`), null until one is requested. */
+    join: { join: number; state: 'joining' | 'joined' | 'failed'; reason?: string } | null;
   };
 }
 
