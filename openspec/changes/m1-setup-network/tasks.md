@@ -257,3 +257,4 @@ Tests are named after the spec scenario they check, e.g. `scenario_phone_probe`.
   - (c) if a second network is available (guest network, second router): the page says it lost Nova, and Nova answers at `http://<hostname>.local` on that network; then back to the home network the same way.
 
   Record whether the 202 arrived each time (F39) and the times. Verify: owner report [L3]
+- [ ] 7.8 Hidden network (owner 2026-12-17: the manual SSID field stays for hidden networks; the join connects at once and stores nothing when it fails): a router or phone hotspot with its SSID hidden, joined from the Wi-Fi section by the manual SSID field, on the access point and through the station: the unit joins and keeps it after a restart; the same with a wrong password or a mistyped SSID: `wrong_password` or `not_found`, nothing stored, the previous network back. Verify: owner report [L3]
