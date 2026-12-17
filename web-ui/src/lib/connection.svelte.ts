@@ -379,7 +379,19 @@ export function createConnection(options: ConnectionOptions = {}) {
     if (document.visibilityState === 'hidden') hiddenTimer = setTimeout(suspend, HIDDEN_MS);
   }
 
+  // A page shown again or a network back is a fresh start: after the immediate attempt, the
+  // ladder restarts at its 1 s rung instead of the rung a long outage reached (8 or 10 s).
+  function restartLadder() {
+    failedAttempts = Math.min(failedAttempts, 1);
+  }
+
+  function onOnline() {
+    restartLadder();
+    connect();
+  }
+
   function resume() {
+    restartLadder();
     if (suspended) {
       suspended = false;
       if (!upload) status = refused ? 'lost' : 'waiting';
@@ -403,7 +415,7 @@ export function createConnection(options: ConnectionOptions = {}) {
     [document, 'resume', resume],
     [window, 'pagehide', suspend],
     [window, 'pageshow', resume],
-    [window, 'online', connect],
+    [window, 'online', onOnline],
   ] as const;
 
   async function start() {

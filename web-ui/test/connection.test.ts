@@ -535,6 +535,29 @@ describe('connection boundaries and races', () => {
     expect(server.sockets).toHaveLength(4);
   });
 
+  it.each([
+    ['visible', () => { visible(false); visible(true); }],
+    ['online', () => online()],
+  ])('restarts the retry ladder at 1 s when the page is %s again after a long outage', async (_, wake) => {
+    await store.start();
+    server.last.refuse();
+    for (const delay of [1000, 2000, 4000, 8000]) {
+      server.last.refuse();
+      expect(store.retryAtMs).toBe(Date.now() + delay);
+      await advance(delay);
+    }
+    server.last.refuse();
+    expect(store.retryAtMs).toBe(Date.now() + 10_000);
+    const sockets = server.sockets.length;
+    wake();
+    expect(server.sockets).toHaveLength(sockets + 1);
+    server.last.refuse();
+    expect(store.retryAtMs).toBe(Date.now() + 1000);
+    await advance(1000);
+    server.last.refuse();
+    expect(store.retryAtMs).toBe(Date.now() + 2000);
+  });
+
   it('keeps transport live on info, events and console without changing the state timestamp', async () => {
     await live();
     store.subscribe(null);
