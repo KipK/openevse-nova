@@ -53,9 +53,9 @@ Archive this change after those four (design D9).
 No RAPI traffic, current or charge gate changes.
 
 - **Rebinding guard.** It gets an exception on the access point only: a foreign-Host GET or HEAD outside the API receives only a body-free redirect, never Nova data.
-- **Exposure window.** The access point, default password included, can stay up to 300 s longer after a successful join made on it. Anyone on it gets user level, as today during setup.
+- **Exposure window.** The access point, default password included, can stay up to 300 s longer after a successful join made on it. Anyone on it gets user level, as today during setup, and so reads the home SSID and Nova's LAN address in `info` (residual, design D6). The device address in the Host allow-list becomes per interface, so a home LAN on 192.168.4.0/24 gives its host 192.168.4.1 no access through the station (safety review 0.9 S4).
 - **Comms loss.** A join cuts the station link for about 0.6 s on success, and up to about 63 s plus the reconnection on failure. MQTT, meter feeds and the API pause as on any Wi-Fi outage; the existing data-expiry rules apply.
-- **Unattended restart.** It goes through the existing restart service, which waits for pending writes and the Off persistence.
+- **Unattended restart.** It goes through the restart service in a patient mode: the same waits for pending writes and the Off persistence, re-checked every 1 s, cut only after 60 s instead of 2000 ms, so a user's Off just before it is never lost (safety review 0.9 S1).
 
 Flagged for `safety-reviewer` (task 0.9).
 

@@ -51,6 +51,10 @@ The Wi-Fi section SHALL show the current network status, list scanned networks b
 - **WHEN** the join request fails on a network error and Nova answers again with no join in `info`
 - **THEN** the UI shows the change as applied only if `info.network.station` names the chosen SSID with an address and that SSID differs from the one before the request; with the same SSID it says that Nova is on that network and that the new password is not confirmed; otherwise it says the change did not apply
 
+#### Scenario: Nova gone after a join on the access point
+- **WHEN** a join was sent through the access point and Nova has not answered at 192.168.4.1 for 60 s, without a join outcome
+- **THEN** the UI shows how to reach Nova on the chosen network, with `http://<hostname>.local`, keeps checking, and shows no failure
+
 #### Scenario: Join while Nova is busy
 - **WHEN** a join request answers 503 `busy`
 - **THEN** the UI says Nova is busy, sends the same request again every 3 s for at most 30 s, one request at a time, and then offers "Try again"

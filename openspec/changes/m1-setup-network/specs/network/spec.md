@@ -102,11 +102,12 @@ When a Wi-Fi join fails, Nova SHALL store nothing, SHALL leave the network it tr
 - **THEN** the outcome is `failed` with reason `wrong_password`, the station is back on the network it was on, and the `system` record is unchanged
 
 ### Requirement: Nova restarts after a join made on the access point
-After a successful Wi-Fi join made while the provisioning access point was up, Nova SHALL restart by itself 300 s after the join, or when a Wi-Fi join running at that moment ends, unless a restart came earlier, so that the access point stops and every setting applied at restart takes effect. The restart SHALL use the restart service, with its waits for pending writes. A successful join made while the access point was down SHALL schedule no restart.
+After a successful Wi-Fi join made while the provisioning access point was up, Nova SHALL restart by itself 300 s after the join, or when a Wi-Fi join running at that moment ends, unless a restart came earlier, so that the access point stops and every setting applied at restart takes effect. A successful join made while the access point was down SHALL schedule no restart.
 
 #### Scenario: Nobody finishes the setup
 - **WHEN** a Wi-Fi join succeeds with the access point up and no restart is requested
 - **THEN** Nova restarts 300 s later, joins the stored network, and the access point does not come up
+
 
 #### Scenario: Restart requested earlier
 - **WHEN** the installer requests a restart 40 s after a successful join made on the access point
@@ -115,3 +116,10 @@ After a successful Wi-Fi join made while the provisioning access point was up, N
 #### Scenario: Station-side join needs no restart
 - **WHEN** a Wi-Fi join succeeds while the access point is down
 - **THEN** no restart is scheduled, and the station stays on the joined network
+
+### Requirement: Restarts made without a user wait for pending writes
+A restart that Nova requests by itself after a Wi-Fi join (the timed restart, or a join whose store verdict was lost) SHALL wait, re-checking every second for at most 60 s, until no configuration write is pending and every user change already answered is stored, and SHALL then restart through the restart service.
+
+#### Scenario: Off just before the timed restart
+- **WHEN** a vehicle charges and the user sets the mode Off 1 s before the timed restart
+- **THEN** the Off is stored before the restart, and after it the mode is Off and Nova sends no resume to the controller

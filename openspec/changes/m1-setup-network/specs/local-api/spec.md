@@ -21,10 +21,37 @@ With an installer session, GET /api/v1/installer/system SHALL return voltage, ho
 - **WHEN** a system PUT of another hostname and a successful Wi-Fi join are stored one after the other, in either order
 - **THEN** the stored record holds the PUT's hostname and the join's SSID and password
 
+### Requirement: Allowed host names
+The allowed host names SHALL be exactly: the current IPv4 address of the network interface the request came through, the device's hostname, hostname.local, and the installer's extra host names, each matched exactly. No name SHALL be taken from the DHCP lease. The same names SHALL apply on both network interfaces, to Host and Origin, on every route and on the WebSocket upgrade; the station's address SHALL not be allowed through the provisioning access point, nor the access point's address through the station. The 64-byte name bound SHALL apply after the port is stripped. IPv6 literals SHALL be refused.
+
+#### Scenario: Installer extra host name
+- **WHEN** the stored extra host names contain "evse.example.org", Nova has restarted, and a request arrives with Host "evse.example.org" and Origin "https://evse.example.org"
+- **THEN** it is processed normally
+
+#### Scenario: Router name added as an extra host name
+- **WHEN** the router registers Nova as "nova-a1b2c3.lan", and a request arrives with Host "nova-a1b2c3.lan" before and after the installer stores that name as an extra host name and Nova restarts
+- **THEN** the first gets 403 and the second is processed normally
+
+#### Scenario: Rebinding through a configured name is still refused for other names
+- **WHEN** the extra host names are ["garage.example.org"], and requests arrive with Host "evil.lan", "nova-a1b2c3.lan", "nova-a1b2c3.example.org" or "x.garage.example.org"
+- **THEN** each gets 403
+
+#### Scenario: Longest name with a port
+- **WHEN** a 64-byte extra host name is stored and a request arrives with Host set to that name followed by ":8443"
+- **THEN** it is processed normally
+
+#### Scenario: IPv6 literal
+- **WHEN** a request arrives with Host "[fe80::1]"
+- **THEN** the response is 403
+
+#### Scenario: Access point address through the station
+- **WHEN** the provisioning access point is up beside a connected station and a request arrives through the station with Host "192.168.4.1"
+- **THEN** the response is 403 `origin_rejected`
+
 ## ADDED Requirements
 
 ### Requirement: Wi-Fi join route
-`POST /api/v1/installer/wifi-join` SHALL need an installer session, through the provisioning access point and through the station alike. It SHALL take `wifi_ssid` and an optional `wifi_psk`. It SHALL answer 202 with a new join number once the radio owner has taken the request, and 503 `busy` while a scan, a join, a station attempt or the cool-down after a failed scan runs, or when the radio owner has not taken the request within 2 s. The answer SHALL never contain a password.
+`POST /api/v1/installer/wifi-join` SHALL need an installer session, through the provisioning access point and through the station alike. It SHALL take `wifi_ssid` and an optional `wifi_psk`. It SHALL answer 202 with a new join number once the radio owner has taken the request. The answer SHALL never contain a password.
 
 #### Scenario: Join accepted
 - **WHEN** an installer session on the access point posts `{"wifi_ssid": "home", "wifi_psk": "correct horse"}`
@@ -34,16 +61,19 @@ With an installer session, GET /api/v1/installer/system SHALL return voltage, ho
 - **WHEN** an installer session on the owner's network posts a valid join request to Nova's station address
 - **THEN** the answer is 202 with a join number, and it reaches the client before the station leaves its network
 
-#### Scenario: Join while a scan runs
-- **WHEN** a join request arrives while a Wi-Fi scan runs
-- **THEN** the answer is 503 `busy` at once and no join starts
-
 #### Scenario: No session
 - **WHEN** a join request carries no installer session
 - **THEN** the answer is 401 and no join starts
 
+### Requirement: The Wi-Fi join route refuses while the radio is busy
+The join route SHALL answer 503 `busy`, and start no join, while a scan, a join, a station attempt, the wait after a refused radio configuration or the cool-down after a failed scan runs, or when the radio owner has not taken the request within 2 s.
+
+#### Scenario: Join while a scan runs
+- **WHEN** a join request arrives while a Wi-Fi scan runs
+- **THEN** the answer is 503 `busy` at once and no join starts
+
 ### Requirement: The Wi-Fi join body follows the configuration rules
-The join route SHALL refuse with 422 "invalid_field", naming the field, an empty or invalid `wifi_ssid`, or a `wifi_psk` that is neither empty nor 8 to 63 printable ASCII characters, and SHALL start no join. An absent `wifi_psk` SHALL keep the stored password and SHALL be accepted only when `wifi_ssid` equals the stored SSID; for any other SSID it SHALL be refused with 422 "invalid_field" and field `wifi_psk`. An empty `wifi_psk` SHALL mean an open network.
+The join route SHALL refuse with 422 "invalid_field", naming the field, an empty or invalid `wifi_ssid`, or a `wifi_psk` that is neither empty nor 8 to 63 printable ASCII characters, and SHALL start no join. An empty `wifi_psk` SHALL mean an open network.
 
 #### Scenario: Invalid SSID
 - **WHEN** a join request carries an empty `wifi_ssid`
@@ -52,6 +82,9 @@ The join route SHALL refuse with 422 "invalid_field", naming the field, an empty
 #### Scenario: Short password
 - **WHEN** a join request carries a `wifi_psk` of 7 characters
 - **THEN** the answer is 422 with code "invalid_field" and field "wifi_psk", the answer contains no password, and no join starts
+
+### Requirement: The stored Wi-Fi password is reused only for the stored network
+An absent `wifi_psk` SHALL keep the stored password and SHALL be accepted only when `wifi_ssid` equals the stored SSID at the moment the radio owner takes the request; for any other SSID the join route SHALL refuse it with 422 "invalid_field" and field `wifi_psk`, and start no join.
 
 #### Scenario: Stored password kept only for the stored network
 - **WHEN** a join request names an SSID other than the stored one and carries no `wifi_psk`
