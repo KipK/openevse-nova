@@ -24,7 +24,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_phone_probe_b
 
 ## 0. Probes and gates before implementation
 
-- [ ] 0.1 Probe, L2 feasibility on esp-emu with a throwaway branch (not merged); results into design F11 and F30.
+- [x] 0.1 Probe, L2 feasibility on esp-emu with a throwaway branch (not merged); results into design F11 and F30. Result (2026-12-17, esp-emu 1.5.0): UDP to 192.168.4.1:53 is not reachable (UDP `hostfwd` goes only through the station); a live join beside an access-point client works and the client stays; absent SSID → `NoAccessPointFound` (2.1 s), wrong password → `HandshakeTimeout` after 20.5–21.0 s, i.e. after `ATTEMPT_TIMEOUT` 20 s (F33): D5 step 3 needs a longer bound (0.7).
   - Can the harness send a UDP datagram to 192.168.4.1:53 through esp-emu's access-point path, like the TCP `hostfwd` of `test_http.py`?
   - Can Nova's station join esp-emu's `myssid` while a client is associated to Nova's access point, without the mode switch?
   - With a wrong password and with an absent SSID, which `DisconnectReason` does each give?

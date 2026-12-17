@@ -41,9 +41,9 @@ Every decision below rests on these rows. "unverified" rows that a decision depe
 | F6 | An HTTP connection task knows its interface by its slot: `ap_task` serves slot `STA_HTTP_TASKS + id`. `TcpSocket::remote_endpoint()` gives the peer address | `firmware/esp32/src/http.rs:366-373`; `embassy-net-0.9.1/src/tcp.rs:400` | verified (code, source) |
 | F7 | `check_host_origin` answers 403 `origin_rejected` for a missing or non-allowed Host on every route. 192.168.4.1 is an allowed name only while `wifi::ap_running()` | `crates/api/src/guard.rs:36-80`; `firmware/esp32/src/http.rs:694-700` | verified (code) |
 | F8 | The UI asset lookup ignores the query string, and `/` is `/index.html` | `crates/api/src/ui.rs:28` | verified (code) |
-| F9 | esp-radio `set_config` stops and restarts Wi-Fi only when the mode changes. With the same mode, the access-point configuration is re-applied only if it changed | `esp-radio-1.0.0-rc.0/src/wifi/mod.rs:3421-3530,4066-4075` | verified (source) |
+| F9 | esp-radio `set_config` stops and restarts Wi-Fi only when the mode changes. With the same mode, the access-point configuration is re-applied only if it changed | `esp-radio-1.0.0-rc.0/src/wifi/mod.rs:3421-3530,4066-4075` | verified (source); L2 probe 0.1, 2026-12-17: with a client associated, `set_config` in the same mode returned `Ok` at +0 ms and the client stayed associated (F34) |
 | F10 | esp-radio's access-point config sets `csa_count: 3`. ESP-IDF announces a channel switch for 3 beacons when the station moves the access point to its channel. Whether phones follow it or drop | `mod.rs:4049` | field verified (source); phone behaviour **unverified → 0.5** |
-| F11 | `connect_async` returns `Failed(DisconnectedInfo { reason })`. The `DisconnectReason` values include `NoAccessPointFound` (201), `AuthenticationFailed` (202), `HandshakeTimeout` (204) and `FourWayHandshakeTimeout` (15). Which reason a wrong password gives on a real router | `mod.rs:649-800,3820-3866` | enum verified (source); mapping **unverified → 0.1, 0.5** |
+| F11 | `connect_async` returns `Failed(DisconnectedInfo { reason })`. The `DisconnectReason` values include `NoAccessPointFound` (201), `AuthenticationFailed` (202), `HandshakeTimeout` (204) and `FourWayHandshakeTimeout` (15). Which reason a wrong password gives on a real router | `mod.rs:649-800,3820-3866` | enum verified (source). On esp-emu: absent SSID → `NoAccessPointFound` after 2.1 s; wrong password → `HandshakeTimeout` after 20.5–21.0 s (never within 20 s, F33): **verified (L2 probe 0.1, 2026-12-17)**. Real router: **unverified → 0.5** |
 | F12 | The `wifi` task is the sole radio owner and loads its credentials once at start. With the access point wanted, `station_connected` switches to station only (a Wi-Fi restart that drops the association) | `firmware/esp32/src/wifi.rs:195-240`; `crates/config/src/wifi.rs:144-157` | verified (code) |
 | F13 | Scan hand-off pattern: a depth-1 numbered mailbox boxed on the heap at boot. The handler answers `busy` at once and never waits on the radio owner | `firmware/esp32/src/scan.rs:1-30` | verified (code) |
 | F14 | The system write path is `installer::stage_system(SystemUpdate { system, keep_psk, … })` under the installer PUT lock (`try_lock`, 503 when held). The verdict is the next system completion | `crates/api/src/installer.rs:408-430`; `firmware/esp32/src/installer_path.rs:20-23` | verified (code) |
@@ -62,9 +62,38 @@ Every decision below rests on these rows. "unverified" rows that a decision depe
 | F27 | `.local` names: Android's resolver supports mDNS from about Android 12, unevenly across devices; Chrome defers to the OS | [Esper](https://www.esper.io/blog/android-dessert-bites-26-mdns-local-47912385); [chromium-discuss](https://groups.google.com/a/chromium.org/g/chromium-discuss/c/6b0vVreNTvQ) | **unverified on the owner's phones → 0.6** |
 | F28 | iOS's portal window cannot open Safari from a link, and shows "Done" once its probe succeeds | none read | **unverified → 0.4** |
 | F29 | `edge-captive` 0.8.1 (2026-11-28, `no_std`, no alloc), signature `reply(request, ip: &[u8; 4], ttl: Duration, buf) -> Result<usize, DnsError>`. Behaviour by query type: A/IN gets the address; another type gets NOERROR with no answer; another opcode gets NOTIMP; a parse failure is `Err`. Dependencies `domain ^0.12.1` (0.12.3 already linked through `edge-mdns`), `edge-nal ^0.7` optional (`io`). No `unwrap` outside tests; panic freedom through `domain` not proven | [docs.rs source](https://docs.rs/edge-captive/0.8.1/src/edge_captive/lib.rs.html); [crates.io deps](https://crates.io/api/v1/crates/edge-captive/0.8.1/dependencies); `firmware/esp32/Cargo.toml:121-124` | API verified (source); size and no-panic **→ 0.2** |
-| F30 | The test harness reaches the firmware's HTTP over its access point through esp-emu `hostfwd` (TCP) | `tests/l2/README.md:100` | verified. UDP 53 over that path, and a live join beside an access-point client in esp-emu: **unverified → 0.1** |
+| F30 | The test harness reaches the firmware's HTTP over its access point through esp-emu `hostfwd` (TCP) | `tests/l2/README.md:100` | TCP over the access point: verified. UDP 53 to the access point: **not possible on esp-emu**, UDP `hostfwd` reaches only the station stack (esp-emu 1.5.0 says so at start-up). A live join beside an access-point client (same mode, no mode switch): works, the client stays (F34). **verified (L2 probe 0.1, 2026-12-17)**; the DNS answer over the air stays L1 and L3 (probe 0.2, task 4.3) |
 | F31 | The `info` document goes out on each stream at most once per 5000 ms, rendered into the 2,128 B frame buffer (worst case measured 844 B) | `crates/api/src/ws.rs:77,429-490`; `m1-web-ui` D9 A11 | verified (code) |
 | F32 | Size of one `SocketStorage` slot and of the `ap_dhcp` task future on the 32-bit target | none | **unverified → 0.2 (measure)** |
+| F33 | On esp-emu a wrong password makes `connect_async` return `Failed(HandshakeTimeout)` only 20.5 s to 21.0 s after the call (20.96 s, then 20.46 s from an already connected station; `M2 MIC verification failed` lines from the emulated access point come first; an earlier run with a 20 s guard timed out at exactly 20.0 s). `ATTEMPT_TIMEOUT` is 20 s, so the guard fires first: the stored-password boot path logs `station connect timed out`, never a reason, and a D5 step 3 bound of 20 s would report `failed`, not `wrong_password`. An absent SSID returns `NoAccessPointFound` after 2.1 s | L2 probe 0.1 logs below; `wifi.rs` `ATTEMPT_TIMEOUT` | **verified (L2 probe 0.1, 2026-12-17)** on esp-emu; the delay on a real router **unverified → 0.5** |
+| F34 | On esp-emu, with an access-point client associated (emulated station, one lease), a live join in `AccessPointStation` mode (the radio was already in that mode, D5 step 2) keeps the client: `set_config` `Ok`, `connect_async` `Ok` in 463 ms (a good join), `Failed` (absent SSID, wrong password), and after each outcome and a restore to the idle station `GET /api/v1/info` through the access point (Host 192.168.4.1) still answers 200 with `access_point.clients` 1 and no `AP client left` or second `AP client joined` line. Caveats: events during the connect window are the known blind spot of `wifi.rs`, and esp-emu does not appear to model the channel move (the station reports channel 1, the access point is set to 6, and the log shows no switch): the phone-side effect is L3 | L2 probe 0.1 logs below | **verified (L2 probe 0.1, 2026-12-17)** for the association; channel move **unverified → 0.5** |
+
+### Probe 0.1 log excerpts (L2, esp-emu 1.5.0, esp32s3 `test` image on a throwaway branch, 2026-12-17)
+Setup: fresh unit (blank `nvs`: access point up, idle station), `--net user,net=10.0.2.0/24,hostfwd=tcp:…-:80,hostfwd=udp:…-:53`, `--wifi-fw-ap-password openevse`. Probe hooks: a UDP echo on port 53 of each stack and `POST /debug/probe-join?mode=good|wrong|absent` running D5 steps 1 to 3 with fixed credentials. Times are firmware ms.
+
+UDP to the access point (F30). esp-emu at start-up, then the harness sent a DNS query to the UDP forward: no reply and no log line on the access-point socket, with TCP through the access point answering at the same time. After a good join the same datagram reached the station's socket, not the access point's:
+```
+[WARN  host::net_user] user-net: UDP hostfwd reaches the firmware only through its station link
+  568 probe-udp53[ap]: bind Ok(())      (before join: no datagram ever logged on [ap])
+104156 probe-udp53[sta]: 29 bytes from 10.0.2.1:40004     (after the good join)
+```
+Wrong password and absent SSID (F11, F33), join beside the client (F34):
+```
+  9529 probe-join: mode 1 start, ap_clients 1, connected false
+  9529 probe-join: set_config -> Ok(()) at +0 ms
+[WARN  peers::wifi_softap] WiFi SoftAP: M2 MIC verification failed     (x2)
+ 30492 probe-join: connect_async Failed reason HandshakeTimeout at +20963 ms
+174034 probe-join: mode 2 start, ap_clients 1, connected false
+176137 probe-join: connect_async Failed reason NoAccessPointFound at +2103 ms
+203078 probe-join: mode 0 start, ap_clients 1, connected false
+203541 probe-join: connect_async OK channel 1 at +463 ms
+229085 probe-join: mode 1 start, ap_clients 1, connected true      (a later join from a connected station)
+229086 probe-join: step 1 disconnect -> true at +1 ms
+249548 probe-join: connect_async Failed reason HandshakeTimeout at +20463 ms
+```
+Boot path with a stored wrong password and no client (`nova-nvs --wifi-ssid myssid`, psk wrong; 150 s run): every attempt ends at exactly +20000 ms with `wifi: station connect timed out` (107→20107, 21107→41107, …), never with a reason.
+
+Not answered on esp-emu, so left to L3: whether a phone's association survives the channel move (0.5), the `DisconnectReason` a real router gives and how long it takes (0.5), UDP 53 answers over the air (0.2, 0.3).
 
 ## Decisions
 
