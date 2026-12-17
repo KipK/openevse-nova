@@ -1,0 +1,24 @@
+# source: Nova debug console ring dump (rapi lines), test charger 192.168.1.147, controller 8.2.3.EU, Nova image 7a0cda4, no vehicle, 2026-12-17: console $FE against a user pause, re-paused by Nova ($FS); trimmed to the exchange
+# converted by log2rapi.py (tests/golden/log2rapi.py)
+# records: 18
+
+3092919 > $GG :94^33\r
+3092924 < $OK 0 230000 :94^06\r
+3093580 > $GS :95^26\r
+3093586 < $OK fe 0 01 0200 :95^06\r
+3093589 > $FE :96^32\r
+3093596 < $OK :96^35\r
+3093597 > $GS :97^24\r
+#! expect=at
+3093629 < $AT 01 01 16 0200^34\r
+3093647 < $OK 01 0 01 0200 :97^06\r
+3093650 > $FS :98^2A\r
+3093702 < $OK :98^3B\r
+#! expect=at
+3093703 < $AT fe 01 16 0200^36\r
+3093924 > $GG :99^3E\r
+3093932 < $OK 0 230000 :99^0B\r
+3094768 > $GU :9A^54\r
+3094777 < $OK 0 534720 :9A^75\r
+3094932 > $GG :9B^45\r
+3094937 < $OK 0 230000 :9B^70\r

@@ -1,0 +1,18 @@
+# source: Nova debug console ring dump (rapi lines), test charger 192.168.1.147, controller 8.2.3.EU, older Nova image, 2026-12-16: console $SC 14 V / 12 V and Nova restoring the volatile current; trimmed
+# converted by log2rapi.py (tests/golden/log2rapi.py)
+# records: 12
+
+31537 > $GG :3B^4F\r
+31551 < $OK 0 230000 :3B^7A\r
+31587 > $SC 14 V :3C^0D\r
+31598 < $OK 14 :3C^6F\r
+#! expect=at
+31598 < $AT fe 01 14 0200^34\r
+31599 > $SC 12 V :3D^0C\r
+31610 < $OK 12 :3D^6E\r
+#! expect=at
+31611 < $AT fe 01 12 0200^32\r
+32552 > $GG :3E^48\r
+32557 < $OK 0 230000 :3E^7D\r
+33120 > $GC :3F^4F\r
+33127 < $OK 6 32 12 16 :3F^7C\r

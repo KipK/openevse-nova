@@ -1,0 +1,67 @@
+# source: Nova debug console ring dump (rapi lines), test charger 192.168.1.147, controller 8.2.3.EU, Nova image 7a0cda4, no vehicle, 2026-12-17: console $FR with a user pause in force, controller boot text, $AT 00, $AB 00, resync and resume ($SC 6 V, $GV, $GE, $FS); trimmed from the reboot to the first steady polls
+# converted by log2rapi.py (tests/golden/log2rapi.py)
+# records: 57
+
+3509693 > $GS :F7^5B\r
+3509707 < $OK fe 0 01 0200 :F7^7B\r
+3509736 > $GG :F8^40\r
+3509741 < $OK 0 230000 :F8^75\r
+3510480 > $SY :F9^4B\r
+3510495 < $OK 30 6 0 :F9^60\r
+3510607 > $GS :FA^2D\r
+3510621 < $OK fe 0 01 0200 :FA^0D\r
+3510624 > $FR :FB^2E\r
+3512623 > $GG :FC^3B\r
+#! expect=junk
+3513965 < relayCloseMs: 100\r
+#! expect=junk
+3513965 < relayHoldPwm: 255\r
+#! expect=at
+3513968 < $AT 00 00 0 4200^07\r
+3514623 > $GG :FD^3C\r
+#! expect=ab
+3515128 < $AB 00 8.2.3.EU^20\r
+3515130 > $FS :FE^28\r
+3515144 < $OK 0 230000 :FC^0E\r
+3515146 < $OK 0 230000 :FD^09\r
+3515168 < $OK :FE^39\r
+#! expect=at
+3515169 < $AT fe 00 16 4200^33\r
+3515169 > $SC 6 V :FF^4E\r
+3515196 < $OK 6 :FF^2C\r
+#! expect=at
+3515196 < $AT fe 00 6 4200^02\r
+3515197 > $GV :01^2E\r
+3515202 < $OK 8.2.3.EU 5.2.1 :01^0A\r
+3515203 > $GY :02^22\r
+3515207 < $OK 30 6 0 :02^1D\r
+3515208 > $SV 230000 :03^19\r
+3515212 < $OK :03^39\r
+3515213 > $GE :04^38\r
+3515217 < $OK 6 8021 :04^03\r
+3515219 > $GC :05^3F\r
+3515223 < $OK 6 32 6 16 :05^39\r
+3515224 > $GS :06^2C\r
+3515229 < $OK fe 0 00 4200 :06^09\r
+3515230 > $FS :07^2C\r
+3515234 < $OK :07^3D\r
+3515236 > $SY :08^3C\r
+3515240 < $OK 30 6 0 :08^17\r
+3515241 > $GG :09^37\r
+3515246 < $OK 0 230000 :09^02\r
+3515247 > $GU :0A^5D\r
+3515251 < $OK 0 534720 :0A^7C\r
+3515252 > $GP :0B^5B\r
+3515257 < $OK -2560 241 -2560 :0B^5F\r
+3516246 > $GG :0C^4D\r
+3516250 < $OK 0 230000 :0C^78\r
+3517251 > $GG :0D^4A\r
+3517255 < $OK 0 230000 :0D^7F\r
+3518256 > $GG :0E^4B\r
+3518260 < $OK 0 230000 :0E^7E\r
+3519261 > $GG :0F^48\r
+3519265 < $OK 0 230000 :0F^7D\r
+3520229 > $GS :10^2B\r
+3520234 < $OK fe 0 00 4200 :10^0E\r
+3520266 > $GG :11^3E\r
+3520270 < $OK 0 230000 :11^0B\r
