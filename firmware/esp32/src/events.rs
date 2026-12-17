@@ -59,7 +59,7 @@ use picoserve::response::ws::{
 };
 use picoserve::response::{IntoResponse, ResponseWriter};
 
-use crate::http::{Shared, state_context, try_box_with, try_buffer};
+use crate::http::{InfoScratch, Shared, state_context, try_box_with, try_buffer};
 use crate::shared::{EVENTS, SNAPSHOT};
 
 /// One per hub slot, raised by the `events` task after each fan-out. Latest wins; a stale one only
@@ -299,14 +299,14 @@ fn render_next(client: &Client<'_>, shared: &'static Shared, out: &mut [u8]) -> 
     let ctx = state_context().ok()?;
     let now_ms = Instant::now().as_millis();
     // Built by the session only when it renders its `info` (the first, then one per 5 s); the
-    // controller strings are read into `controller` then, and only then.
-    let mut controller = None;
+    // controller strings and the stored SSID are read into `scratch` then, and only then.
+    let mut scratch = InfoScratch::default();
     let len = client
         .poll_with_console(
             now_ms,
             &snapshot,
             &ctx,
-            || shared.info(&mut controller),
+            || shared.info(&mut scratch),
             &crate::console_path::Source,
             out,
         )

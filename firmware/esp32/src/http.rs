@@ -124,8 +124,6 @@ static CONFIG: Config = Config::new(Timeouts {
 /// the extra host names, m1-api-v1 D9).
 struct HostNames {
     hostname: String<32>,
-    /// The stored network's name, as the `wifi` task read it at start (`info.network.station`).
-    station_ssid: String<32>,
     extra: Vec<String<64>, { config::EXTRA_HOST_NAMES_MAX }>,
 }
 
@@ -142,7 +140,6 @@ impl HostNames {
             }
             HostNames {
                 hostname: String::try_from(system.hostname.as_str()).unwrap_or_default(),
-                station_ssid: String::try_from(system.wifi_ssid.as_str()).unwrap_or_default(),
                 extra,
             }
         });
@@ -154,7 +151,6 @@ impl HostNames {
                     .as_str(),
             )
             .unwrap_or_default(),
-            station_ssid: String::new(),
             extra: Vec::new(),
         })
     }
@@ -164,11 +160,23 @@ static NAMES: StaticCell<HostNames> = StaticCell::new();
 static EXTRA_NAMES: StaticCell<Vec<&'static str, { config::EXTRA_HOST_NAMES_MAX }>> =
     StaticCell::new();
 
+/// What an `info` document borrows from: the controller's strings (copied out of the critical section
+/// that core 1 publishes them under) and the stored station SSID, one per document being built.
+#[derive(Default)]
+pub struct InfoScratch {
+    controller: Option<ControllerStrings>,
+    station_ssid: String<32>,
+}
+
+/// The stored network's name (empty when none or when the configuration is not readable).
+fn stored_station_ssid() -> String<32> {
+    with_config(|c| String::try_from(c.system().wifi_ssid.as_str()).unwrap_or_default())
+        .unwrap_or_default()
+}
+
 /// What every connection task shares, built once at boot.
 pub struct Shared {
     hostname: &'static str,
-    /// The stored network's name (empty when none), read at boot like the `wifi` task's copy.
-    station_ssid: &'static str,
     extra_host_names: &'static [&'static str],
     mac: [u8; 6],
     sta: Stack<'static>,
@@ -184,12 +192,17 @@ impl Shared {
         self.hub
     }
 
-    /// `GET /api/v1/info` and the stream's `info` message (`m1-web-ui` A5, A6). `controller` is the
-    /// caller's scratch for the controller's version strings (copied out of the critical section
-    /// that core 1 publishes them under); the document borrows from it.
-    pub fn info<'i>(&'static self, controller: &'i mut Option<ControllerStrings>) -> InfoDoc<'i> {
+    /// `GET /api/v1/info` and the stream's `info` message (`m1-web-ui` A5, A6). `scratch` is the
+    /// caller's scratch for the strings the document borrows (the controller's version strings and the
+    /// stored station SSID); the document borrows from it.
+    pub fn info<'i>(&'static self, scratch: &'i mut InfoScratch) -> InfoDoc<'i> {
         let (version, build) = split_version(crate::NOVA_VERSION);
+        let InfoScratch {
+            controller,
+            station_ssid,
+        } = scratch;
         *controller = controller_info::read();
+        *station_ssid = stored_station_ssid();
         info_doc(
             version,
             build,
@@ -200,19 +213,22 @@ impl Shared {
                 firmware: c.firmware.as_str(),
                 rapi: c.rapi.as_str(),
             }),
-            self.network(),
+            self.network(station_ssid.as_str()),
         )
     }
 
     /// What the `wifi` task publishes: the station while it is up, has an address and a signal
     /// reading; the access point while it is up. The generated SSID of the access point is the
-    /// hostname (`wifi::Credentials`); no password is reachable from here.
-    fn network(&'static self) -> NetworkView<'static> {
+    /// hostname (`wifi::Credentials`); no password is reachable from here. `station_ssid` is the
+    /// stored network's name read when the document is built: a join changes it without a restart
+    /// (the station is on the stored network only, I8), so a copy taken at boot would name the
+    /// network before the join, or none.
+    fn network<'i>(&'static self, station_ssid: &'i str) -> NetworkView<'i> {
         let station = wifi::station_rssi_dbm()
             .zip(station_address(self.sta))
-            .filter(|_| !self.station_ssid.is_empty())
+            .filter(|_| !station_ssid.is_empty())
             .map(|(rssi_dbm, address)| StationLink {
-                ssid: self.station_ssid,
+                ssid: station_ssid,
                 ipv4: address.octets(),
                 rssi_dbm,
             });
@@ -274,7 +290,6 @@ pub fn init(sta: Stack<'static>, ota: &'static ota::Mailbox) -> &'static Shared 
     };
     SHARED.init(Shared {
         hostname: names.hostname.as_str(),
-        station_ssid: names.station_ssid.as_str(),
         extra_host_names: extra.as_slice(),
         mac,
         sta,
@@ -834,9 +849,8 @@ impl Api {
                     .map_err(|_| ApiError::Busy)
             }
             Call::GetInfo => {
-                let mut controller = None;
-                render::json(200, &self.shared.info(&mut controller), buf)
-                    .map_err(|_| ApiError::Busy)
+                let mut scratch = InfoScratch::default();
+                render::json(200, &self.shared.info(&mut scratch), buf).map_err(|_| ApiError::Busy)
             }
             // Commands, the installer resources, the auth routes, restart and factory reset never
             // come here (`answer`), nor does the events route (its upgrade is taken before).
