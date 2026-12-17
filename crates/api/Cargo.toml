@@ -39,7 +39,7 @@ subtle = { version = "2", default-features = false }
 # feature, which pulls `edge-nal`, is off); MIT or Apache-2.0; maintained in the `edge-net` family
 # that `edge-dhcp` and `edge-mdns` already come from; reuses the `domain` parser that `edge-mdns`
 # already links; +1,968 B of release image measured in probe 0.2 (design F29).
-edge-captive = { version = "0.8.1", default-features = false }
+edge-captive = { version = "=0.8.1", default-features = false }
 
 [dev-dependencies]
 proptest = "1"

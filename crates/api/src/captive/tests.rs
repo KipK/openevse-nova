@@ -83,6 +83,16 @@ fn scenario_malformed_query() {
     let mut r = query("example.com", A);
     r[2] |= 0x80;
     assert_eq!(dns_reply(&r, &mut out), None);
+    // No question, and many: nothing, so a spoofed query cannot be amplified.
+    for count in [0u8, 2, 20] {
+        let mut q = query("example.com", A);
+        let question = q[12..].to_vec();
+        for _ in 1..count {
+            q.extend_from_slice(&question);
+        }
+        q[5] = count;
+        assert_eq!(dns_reply(&q, &mut out), None, "{count} questions");
+    }
     // Over 512 B.
     let mut big = query("example.com", A);
     big.resize(DNS_MAX + 1, 0);
@@ -124,7 +134,10 @@ proptest! {
         }
         q[5] = u8::try_from(1 + extra_questions).unwrap();
         let mut out = [0u8; DNS_MAX];
-        if let Some(n) = dns_reply(&q, &mut out) {
+        let reply = dns_reply(&q, &mut out);
+        // Only a single question is answered.
+        prop_assert_eq!(reply.is_some(), extra_questions == 0 && !q.is_empty());
+        if let Some(n) = reply {
             prop_assert!(n <= DNS_MAX);
             let found = answers(&out[..n], q.len());
             prop_assert!(found.len() <= 1 + extra_questions);

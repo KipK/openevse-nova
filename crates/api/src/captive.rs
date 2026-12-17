@@ -21,9 +21,12 @@ const DNS_TTL: Duration = Duration::from_secs(10);
 /// with no answer; a non-query opcode gets NOTIMP; a datagram that does not parse, a query over
 /// [`DNS_MAX`] bytes, or one whose answer would not fit gets nothing. A datagram that is itself
 /// a response (QR set) gets nothing either, so two such servers can never answer each other.
+/// A query with a question count other than 1 gets nothing: no resolver sends 0 or 2 and more,
+/// and each extra question would echo and answer once more, which would amplify a spoofed one.
 pub fn dns_reply(query: &[u8], out: &mut [u8]) -> Option<usize> {
     const QR: u8 = 0x80;
-    if query.len() > DNS_MAX || query.get(2)? & QR != 0 {
+    let qdcount = u16::from_be_bytes([*query.get(4)?, *query.get(5)?]);
+    if query.len() > DNS_MAX || query.get(2)? & QR != 0 || qdcount != 1 {
         return None;
     }
     let out_len = out.len().min(DNS_MAX);

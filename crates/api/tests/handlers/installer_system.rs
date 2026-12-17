@@ -259,7 +259,7 @@ fn store_join(
     rig.system_results.clear();
     let ssid = heapless::String::<32>::try_from(ssid).expect("an SSID");
     let psk = config::Secret::<63>::from_bytes(psk.as_bytes()).expect("a password");
-    stage_wifi_join(&mut rig.config, rig.slots, &ssid, &psk)?;
+    stage_wifi_join(&mut rig.config, rig.slots, ssid, psk)?;
     rig.flash_all(flash_ok);
     rig.system_results.pop().expect("one verdict")
 }

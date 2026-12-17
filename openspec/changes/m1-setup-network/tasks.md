@@ -151,6 +151,14 @@ Tests are named after the spec scenario they check, e.g. `scenario_phone_probe`.
 
   Tests to rewrite: `crates/api/tests/handlers/installer_system.rs` (l.19-20, 76-124, 229-235: password kept, cleared, set through PUT become the scenarios "Wi-Fi fields refused" and "Wi-Fi network kept"), `crates/api/src/route/tests.rs` (l.170, 408-436, 445, 482-510, 801), `crates/api/src/installer_auth/tests.rs:1889-1919`, `crates/api/tests/handlers/revision.rs:103` (bodies without `wifi_ssid`); `crates/api/tests/handlers/contract.rs:425-439` (GET) stays. New: `scenario_wi_fi_fields_refused`, `scenario_wi_fi_network_kept`, and a proptest of I15 over the two orders of a PUT and a join store (`scenario_put_and_join_in_either_order`). The secret redaction tests that use `wifi_psk` in a PUT body move to the join body (I13). Verify: host gate, `api/check.sh` green [L1] **Result: PUT document has no Wi-Fi field; `stage_system` always keeps the stored pair, `stage_wifi_join` replaces only it; proptest over put/join sequences with refused writes; `api/check.sh --require-samples` green (243 samples).**
 
+  Safety self-check of group 1 (owner rule 2026-12-13; the group touches authorization, the system record and the Host guard):
+  1. Check then use: OK, the stored-SSID test of `wifi_join::admit` is only an early answer; the use-time check is the `wifi` task's at the take (I17, S2, 2.3). `stage_system` and `stage_wifi_join` read the stored record and stage in one synchronous call.
+  2. Await points: N/A, `crates/api` is sans-IO; the waits (2 s take, 1 s grace) belong to groups 2 and 3.
+  3. Cancellation and drop: OK, a dropped `JoinRequest` starts nothing (the 202 comes from the take); its password is moved, not cloned, and is wiped on drop once `Secret` has its `Drop` (group 2).
+  4. Partial failure: OK, a staged write is all-or-nothing in the manager (F15); a refused or lost write leaves the stored record (tests `a_join_store_changes_only_the_wifi_pair`, the I15 proptest).
+  5. Time and ordering: OK, no clock here; a PUT and a join store in either order keep each other's fields because the merge is made at staging time.
+  6. Invariants with tests: I1, I2, I3, I5, I6, I19 (`captive/tests.rs`), I9 (`handlers/ws.rs`), I13 (`route/tests.rs`, `installer_auth/tests.rs`), I15 (`handlers/installer_system.rs`), I17 early check (`handlers/wifi_join.rs`).
+
 ## 2. Join gate, policy and sequence (`crates/config::wifi`)
 
 - [ ] 2.1 Join admission beside the scan gate, with a published join flag of its own (design D5 "Admission", R4): `busy` while a scan, a join, a station attempt or a radio retry runs, or while `connect_hold_until_ms` holds (the scan cool-down); the 3 s scan spacing does not refuse a join; a numbered request; the outcome state machine `joining` → `joined` | `failed(reason)`. Tests for the `busy` cases (including a join 1 s after a completed scan: admitted; a join inside the cool-down: refused, I16) and numbering. Verify: host gate [L1]

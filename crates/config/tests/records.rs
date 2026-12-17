@@ -348,8 +348,8 @@ fn boundaries_system_strings() {
         })
     ));
     assert!(ok(&|i| i.hostname = "localhost2").is_ok());
-    // SSID: no C0 control character (a NUL truncates it in the C ESP-IDF APIs).
-    for bad in ["Home\0Net", "\0", "a\u{1f}", "\tTab", "line\n"] {
+    // SSID: no C0 control character (a NUL truncates it in the C ESP-IDF APIs), nor DEL.
+    for bad in ["Home\0Net", "\0", "a\u{1f}", "\tTab", "line\n", "~!\u{7f}"] {
         let r = config::validate_system(&SystemInput {
             wifi_ssid: bad,
             ..sys_input()
@@ -365,7 +365,7 @@ fn boundaries_system_strings() {
             "{bad:?}"
         );
     }
-    for good in ["Caf\u{e9} \u{1F600}", " space ", "~!\u{7f}"] {
+    for good in ["Caf\u{e9} \u{1F600}", " space "] {
         assert!(ok(&|i| i.wifi_ssid = good).is_ok(), "{good:?}");
     }
     assert!(ok(&|i| i.hostname = s32).is_ok());

@@ -432,18 +432,28 @@ pub fn stage_system(
 /// The store of a Wi-Fi join (`m1-setup-network` D5 step 5), run by the task that owns `config`:
 /// the new network replaces the stored one and every other field stays as stored, so a join never
 /// undoes a PUT (I15). Same completion as a PUT ([`system_result`]), same refusals.
+///
+/// The password is moved in and on into the record, and the old network's password is never
+/// copied. The copies that remain (the body's `Text`, the mailbox slot, the manager's staged
+/// record and its encoding) are wiped when `Secret`'s `Drop` lands (`m1-setup-network` 2.x).
 pub fn stage_wifi_join(
     config: &mut ConfigManager,
     slots: &Slots,
-    ssid: &heapless::String<32>,
-    psk: &Secret<63>,
+    ssid: heapless::String<32>,
+    psk: Secret<63>,
 ) -> Result<(), ApiError> {
     if resetting(config, slots) {
         return Err(ApiError::Busy);
     }
-    let mut system = config.system().clone();
-    system.wifi_ssid = ssid.clone();
-    system.wifi_psk = psk.clone();
+    let stored = config.system();
+    let system = SystemConfig {
+        nominal_voltage_mv: stored.nominal_voltage_mv,
+        hostname: stored.hostname.clone(),
+        wifi_ssid: ssid,
+        wifi_psk: psk,
+        sntp_server: stored.sntp_server.clone(),
+        extra_host_names: stored.extra_host_names.clone(),
+    };
     config.stage_system(system).map_err(stage_error)
 }
 

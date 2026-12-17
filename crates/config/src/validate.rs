@@ -219,7 +219,7 @@ fn check_ssid(s: &str) -> Result<(), FieldError> {
     if s.len() > 32 {
         return Err(FieldError::length("wifi_ssid", 0, 32));
     }
-    if s.bytes().any(|c| c < 0x20) {
+    if s.bytes().any(|c| c < 0x20 || c == 0x7f) {
         return Err(FieldError::format("wifi_ssid", "no control characters"));
     }
     Ok(())
