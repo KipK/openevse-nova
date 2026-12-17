@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7978da91cec3858cbc9410d54501b45adfe4ae4c1ad5d27205d26b79ae6f67f3 # shrinks to ap_up = false, joins = [(false, 0, None, Script { disconnect_ms: 0, config_ok: true, connect_ms: 0, connect: Ok(()), address_ms: Some(0), stages: [(0, Staged)], verdict_ms: Some(0), written: false }, 0)]

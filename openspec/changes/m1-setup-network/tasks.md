@@ -161,8 +161,8 @@ Tests are named after the spec scenario they check, e.g. `scenario_phone_probe`.
 
 ## 2. Join gate, policy and sequence (`crates/config::wifi`)
 
-- [ ] 2.1 Join admission beside the scan gate, with a published join flag of its own (design D5 "Admission", R4): `busy` while a scan, a join, a station attempt or a radio retry runs, or while `connect_hold_until_ms` holds (the scan cool-down); the 3 s scan spacing does not refuse a join; a numbered request; the outcome state machine `joining` → `joined` | `failed(reason)`. Tests for the `busy` cases (including a join 1 s after a completed scan: admitted; a join inside the cool-down: refused, I16) and numbering. Verify: host gate [L1]
-- [ ] 2.2 `WifiPolicy::setup_joined(now)`: SSID present, link up, access point kept (`station_connected` no longer switches to station only while kept), `restart_due_ms = now + 300_000`, reset by a later success. A join that succeeds with the access point down uses `station_connected` and schedules nothing. A failed join leaves the policy unchanged; a station that was up is reported lost (`station_failed`). Tests:
+- [x] 2.1 Join admission beside the scan gate, with a published join flag of its own (design D5 "Admission", R4): `busy` while a scan, a join, a station attempt or a radio retry runs, or while `connect_hold_until_ms` holds (the scan cool-down); the 3 s scan spacing does not refuse a join; a numbered request; the outcome state machine `joining` → `joined` | `failed(reason)`. Tests for the `busy` cases (including a join 1 s after a completed scan: admitted; a join inside the cool-down: refused, I16) and numbering. Verify: host gate [L1] **Result (2026-12-17): `ScanGate::join_idle/admit_join/join_ended`, `JoinMailbox` (numbered, I16 tests) [L1].**
+- [x] 2.2 `WifiPolicy::setup_joined(now)`: SSID present, link up, access point kept (`station_connected` no longer switches to station only while kept), `restart_due_ms = now + 300_000`, reset by a later success. A join that succeeds with the access point down uses `station_connected` and schedules nothing. A failed join leaves the policy unchanged; a station that was up is reported lost (`station_failed`). Tests:
   - a proptest of I10 (next attempt time unchanged by a failed join, as for a scan);
   - I11 (restart due once, at most 300 s after the last success with the access point up; none with it down);
   - `scenario_access_point_kept_after_a_setup_join`;
@@ -171,8 +171,8 @@ Tests are named after the spec scenario they check, e.g. `scenario_phone_probe`.
   - `scenario_nobody_finishes_the_setup`;
   - `scenario_restart_requested_earlier` (the deadline is RAM and is gone after a restart).
 
-  Verify: host gate [L1]
-- [ ] 2.3 Sans-IO join sequence (D5 steps 1–7) as a pure driver over a radio and store trait used only by its test and the firmware glue, with a virtual clock. It covers the 1 s grace for a join through the station, the step bounds (connect 30 s, address 15 s, lock 5 s, completion 10 s) and the reason mapping of D5 (F11: `NoAccessPointFound` → `not_found`; `AuthenticationFailed`, `HandshakeTimeout`, `FourWayHandshakeTimeout` → `wrong_password`; timeout and others → `failed`). Tests:
+  Verify: host gate [L1] **Result (2026-12-17): `WifiPolicy::setup_joined/join_succeeded/join_failed/take_restart_due/restart_requested`, I10 and I11 proptests [L1].**
+- [x] 2.3 Sans-IO join sequence (D5 steps 1–7) as a pure driver over a radio and store trait used only by its test and the firmware glue, with a virtual clock. It covers the 1 s grace for a join through the station, the step bounds (connect 30 s, address 15 s, lock 5 s, completion 10 s) and the reason mapping of D5 (F11: `NoAccessPointFound` → `not_found`; `AuthenticationFailed`, `HandshakeTimeout`, `FourWayHandshakeTimeout` → `wrong_password`; timeout and others → `failed`). Tests:
   - `scenario_right_password`, `scenario_wrong_password`, `scenario_network_not_in_range`, `scenario_store_fails_after_association`, `scenario_wrong_password_through_the_station`;
   - a `HandshakeTimeout` at 20.9 s gives `wrong_password` (F33), a connect still pending at 30 s gives `failed`;
   - I4 (no disconnect before 1 s after the take, through the station; none of that delay on the access point);
@@ -186,7 +186,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_phone_probe`.
   - a proptest over the driver with random step results and delays, `Busy` sequences and verdict delays: I4, I7, I8, I11, I17, and every run ends with an outcome within 63 s or a restart request with none (S5);
   - every timeout path.
 
-  Verify: host gate [L1]
+  Verify: host gate [L1] **Result (2026-12-17): `JoinDriver` command/event machine (`config::wifi::join`) with a model glue; proptest over I4, I7, I8, I11, I17 and the 63 s bound [L1].**
 
 ## 3. Firmware glue (`firmware/esp32`)
 
