@@ -222,7 +222,7 @@ impl Shared {
         NetworkView {
             station,
             access_point,
-            join: None,
+            join: crate::join::status(),
         }
     }
 }
@@ -738,6 +738,16 @@ impl Api {
             // `render_outcome` fails only for a buffer under `ERROR_BUF`, never here.
             return render_outcome(outcome, buf).unwrap_or(EMPTY_503);
         }
+        // The Wi-Fi join (`m1-setup-network` task 3.3), on both interfaces: the task needs to know
+        // which one, to give a join through the station its 1 s grace.
+        let call = match call {
+            Call::WifiJoin(gated) => {
+                return crate::join::handle(gated, request.authorization, self.interface(), buf)
+                    .await
+                    .unwrap_or_else(|e| error_reply(e, buf));
+            }
+            call => call,
+        };
         if installer_path::is_installer_resource(&call) {
             return installer_path::answer(call, request.authorization, buf)
                 .await

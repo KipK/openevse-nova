@@ -35,6 +35,7 @@ mod hooks;
 mod http;
 mod http_socket;
 mod installer_path;
+mod join;
 mod logger;
 mod mdns;
 mod net;
@@ -204,8 +205,10 @@ async fn main(spawner: Spawner) -> ! {
     config_task::install(config);
     // Boxed before core 1 starts: core 1 publishes the controller's version strings into it.
     controller_info::init();
-    // The scan's hand-off between the HTTP handler and the `wifi` task, boxed on the heap too.
+    // The scan's and the join's hand-offs between the HTTP handlers and the `wifi` task, boxed on
+    // the heap too.
     scan::init();
+    join::init();
 
     // Core layout (design D2; errata CPU-3.10, `cores`): the control turn runs on core 1 with its own
     // executor so a Wi-Fi reconnect on core 0 cannot delay it, or, on ESP32 chips older than v3.0,
@@ -309,6 +312,8 @@ async fn main(spawner: Spawner) -> ! {
             // esp-radio has registered its entropy source: draws are allowed (task 4.5).
             rng::radio_started();
             let mut seeds = [0u8; 16];
+            // The station stack, for the `wifi` task's join (its address).
+            let mut sta = None;
             match rng::fill(rng::Purpose::NetSeed, &mut seeds) {
                 Ok(()) => {
                     let (sta_seed, ap_seed) = seeds.split_at(8);
@@ -336,11 +341,12 @@ async fn main(spawner: Spawner) -> ! {
                     for id in 0..net::AP_HTTP_TASKS {
                         spawner.spawn(http::ap_task(id, ap_stack, app).expect("ap http task"));
                     }
+                    sta = Some(sta_stack);
                 }
                 // Not reachable after `radio_started`; without a seed there is no stack.
                 Err(_) => warn!("net: no random seed, the network stacks are not started"),
             }
-            spawner.spawn(wifi::wifi_task(controller).expect("wifi task"));
+            spawner.spawn(wifi::wifi_task(controller, sta).expect("wifi task"));
         }
         Err(e) => warn!(
             "wifi: controller init failed, running without a network: {:?}",
