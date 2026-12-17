@@ -29,3 +29,10 @@ Rules for every task:
 
 - [ ] 4.1 Controller asleep without Nova, boot lock off (from `m1-charge-control` 7.4): with the boot lock off (`$FF L 0`; Nova has no tool for it and the console refuses it), the controller put to sleep without Nova (delay timer or button), power-cycle the controller only. Pass: whether the controller restarts charging and Nova's resulting status recorded. Needs: vehicle, a way to set and restore `$FF L`; never on a production charger unless the owner decides so [L3]
 - [ ] 4.2 Controller reboot during a charge, boot lock off (from `m1-rapi-link-and-constraints` 7.6): boot lock off (restored afterwards), reboot the controller during a charge; then again with Nova's RX line unplugged during the reboot so `$AB` is lost. Pass: (a) the post-`$AB` `$SC` lands within one round trip; (b) the voltage, elapsed or capacity detection corrects the current within 6 s. Needs: vehicle, a way to set `$FF L`; (b) opens the charger [L3]
+
+## 5. iPhone and Safari (pre-release users)
+
+No iPhone on the bench (owner 2026-12-17): these run on users' iPhones at the pre-release, with no vehicle needed; the rules above apply except "with a real vehicle".
+
+- [ ] 5.1 Phone asleep with the UI open (from `m1-web-ui` 10.4), on Safari iOS: 5 min asleep, then woken. Pass: "no connection" then resync within 15 s (retry ladder restarted at 1 s on wake); the tab hidden for 60 s closes its stream and reopens when shown [L3]
+- [ ] 5.2 First-run portal on an iPhone (from `m1-setup-network` 0.4 and 7.4): the portal sheet opens on `/?portal`; after the release the sheet shows "Done" and the phone stays on the access point; whether a link in the sheet opens Safari (F28); the copy action works; then the whole first setup (7.1) in Safari. Pass: each item recorded yes or no; a failure opens a change [L3]

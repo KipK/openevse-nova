@@ -57,7 +57,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_phone_probe_b
   - The phone, left released for 5 min, stays associated.
 
   Verify: owner report with each item yes or no and timings [L3]
-- [ ] 0.4 Owner, iPhone (if available), same items as 0.3:
+- [x] 0.4 Owner, iPhone (if available), same items as 0.3: **No iPhone on the bench (owner 2026-12-17): moved to `v1-real-charger-validation` 5.2 (pre-release users). The design must hold for both answers of F28.**
   - the portal sheet opens on `/?portal`;
   - after the release, the sheet shows "Done" and the phone stays on the access point;
   - whether a link in the sheet can open Safari (F28);
@@ -207,6 +207,6 @@ Tests are named after the spec scenario they check, e.g. `scenario_phone_probe_b
   Record the times and whether any step needed typing. Verify: owner report [L3]
 - [ ] 7.2 Same as 7.1 with "Continue here" in the portal window: the end page shows the address with a working copy action, and the unit is reachable at the copied address after the restart. Verify: owner report [L3]
 - [ ] 7.3 Wrong password, then the right one, in the Wi-Fi step: the refusal is shown on the access point, nothing is stored (the unit comes back on the access point after a restart), and the second try succeeds. Verify: owner report [L3]
-- [ ] 7.4 iPhone (if available): 7.1 with Safari. Verify: owner report [L3]
+- [x] 7.4 iPhone (if available): 7.1 with Safari. Verify: owner report [L3] **Moved to `v1-real-charger-validation` 5.2 (owner 2026-12-17: no iPhone on the bench).**
 - [ ] 7.5 Configured unit with its network switched off: the fallback access point after 60 s opens the portal window; a join to another network succeeds through the access point and the unit lands there. Verify: owner report [L3]
 - [ ] 7.6 Free heap and the `/debug/stats` captive answer count with a phone idle on the access point for 10 min; the unit stays responsive through the station afterwards. Verify: owner report with figures [L3]
