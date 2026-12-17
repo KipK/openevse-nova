@@ -108,12 +108,20 @@ impl Join<'_> {
                         address_gone(sta).await;
                     })
                     .await;
+                    // A lease left at the bound may be the previous network's: the driver
+                    // then fails the join (I7, safety review M1).
+                    if !address(sta) {
+                        driver.address_cleared();
+                    }
                     match gone {
                         Ok(()) => driver.disconnected(now_ms()),
                         Err(_) => driver.tick(now_ms()),
                     }
                 }
                 JoinStep::SetCandidate => {
+                    if !address(sta) {
+                        driver.address_cleared();
+                    }
                     let ok = set_candidate(controller, policy, creds, port);
                     driver.config_set(now_ms(), ok)
                 }
@@ -126,14 +134,24 @@ impl Join<'_> {
                     }
                 }
                 JoinStep::AwaitAddress { .. } => {
+                    // The driver takes an address only once it was told the station had none
+                    // since the disconnect; otherwise it answers `AwaitAddress` again.
                     let found = with_deadline(bound(&driver), async {
-                        while !(controller.is_connected() && address(sta)) {
+                        loop {
+                            if !address(sta) {
+                                driver.address_cleared();
+                            } else if controller.is_connected() {
+                                let step = driver.address_found(now_ms());
+                                if !matches!(step, JoinStep::AwaitAddress { .. }) {
+                                    break step;
+                                }
+                            }
                             Timer::after(ADDRESS_POLL).await;
                         }
                     })
                     .await;
                     match found {
-                        Ok(()) => driver.address_found(now_ms()),
+                        Ok(step) => step,
                         Err(_) => driver.tick(now_ms()),
                     }
                 }

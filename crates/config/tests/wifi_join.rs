@@ -27,6 +27,9 @@ struct Script {
     stages: Vec<(u64, StageTry)>,
     verdict_ms: Option<u64>,
     written: bool,
+    /// The station's address of the previous network never clears (the network stack did not see
+    /// the link change, M1): the disconnect never ends and no address is accepted.
+    stale_address: bool,
 }
 
 impl Script {
@@ -41,6 +44,7 @@ impl Script {
             stages: vec![(0, StageTry::Staged)],
             verdict_ms: Some(80),
             written: true,
+            stale_address: false,
         }
     }
 }
@@ -206,7 +210,12 @@ impl World {
                 JoinStep::Disconnect => {
                     run.radio_steps.push((self.now, step));
                     self.station_up = false;
-                    step = self.op(Some(s.disconnect_ms), |d, t| d.disconnected(t));
+                    // The glue's disconnect ends once the address is gone, never with a stale one.
+                    let done = (!s.stale_address).then_some(s.disconnect_ms);
+                    step = self.op(done, |d, t| {
+                        d.address_cleared();
+                        d.disconnected(t)
+                    });
                 }
                 JoinStep::SetCandidate => {
                     run.radio_steps.push((self.now, step));
@@ -214,6 +223,10 @@ impl World {
                     run.config_psk = Some(pw.expose().to_vec());
                     self.radio_cfg = (ssid.to_vec(), pw.expose().to_vec());
                     let ok = s.config_ok;
+                    // The glue looks at the address before the candidate's configuration.
+                    if !s.stale_address {
+                        self.driver.address_cleared();
+                    }
                     step = self.op(Some(0), |d, t| d.config_set(t, ok));
                 }
                 JoinStep::Connect { timeout_ms } => {
@@ -229,8 +242,9 @@ impl World {
                 }
                 JoinStep::AwaitAddress { timeout_ms } => {
                     assert_eq!(timeout_ms, JOIN_ADDRESS_TIMEOUT_MS);
-                    let in_time = s.address_ms.is_some_and(|a| a < timeout_ms);
-                    step = self.op(s.address_ms, |d, t| d.address_found(t));
+                    let found = s.address_ms.filter(|_| !s.stale_address);
+                    let in_time = found.is_some_and(|a| a < timeout_ms);
+                    step = self.op(found, |d, t| d.address_found(t));
                     address = in_time;
                 }
                 JoinStep::Stage { lock_window_ms } => {
@@ -670,6 +684,8 @@ fn a_disconnect_that_never_returns_is_cut_at_2_s() {
     assert_eq!(d.start(0, false, true), JoinStep::Disconnect);
     assert_eq!(d.deadline_ms(), Some(2_000));
     assert_eq!(d.tick(1_999), JoinStep::Wait);
+    // The station was seen without its address: the join goes on (else see M1 below).
+    d.address_cleared();
     assert_eq!(d.tick(2_000), JoinStep::SetCandidate);
 }
 
@@ -807,6 +823,7 @@ fn script() -> impl Strategy<Value = Script> {
         proptest::collection::vec((delay(JOIN_LOCK_WINDOW_MS), stage_try()), 1..6),
         proptest::option::weighted(0.8, delay(JOIN_VERDICT_TIMEOUT_MS)),
         any::<bool>(),
+        proptest::bool::weighted(0.15),
     )
         .prop_map(
             |(
@@ -818,6 +835,7 @@ fn script() -> impl Strategy<Value = Script> {
                 stages,
                 verdict_ms,
                 written,
+                stale_address,
             )| {
                 Script {
                     disconnect_ms,
@@ -828,6 +846,7 @@ fn script() -> impl Strategy<Value = Script> {
                     stages,
                     verdict_ms,
                     written,
+                    stale_address,
                 }
             },
         )
@@ -887,6 +906,8 @@ proptest! {
 
             // I7: a store is tried only after association and an address.
             for (assoc, addr) in &run.stage_steps { prop_assert!(*assoc && *addr); }
+            // M1: an address never seen cleared is never taken for the candidate's.
+            if s.stale_address { prop_assert!(run.stage_steps.is_empty()); }
 
             // I17: the password used is the one given, or the current one for the same SSID.
             if let Some(used) = &run.config_psk {
@@ -953,6 +974,7 @@ proptest! {
 fn at_staging(t: u64) -> (JoinDriver, u64) {
     let mut d = JoinDriver::new();
     d.start(t, false, false);
+    d.address_cleared();
     d.config_set(t, true);
     d.connected(t);
     assert_eq!(
@@ -1045,6 +1067,7 @@ fn ties_at_a_bound_reach_the_drivers_own_branches() {
     // Address.
     let mut d = JoinDriver::new();
     d.start(0, false, false);
+    d.address_cleared();
     d.config_set(0, true);
     d.connected(100);
     assert_eq!(
@@ -1061,6 +1084,7 @@ fn ties_at_a_bound_reach_the_drivers_own_branches() {
     // Disconnect: the event at the bound moves on like the tick.
     let mut d = JoinDriver::new();
     d.start(0, false, true);
+    d.address_cleared();
     assert_eq!(d.disconnected(JOIN_DISCONNECT_MS), JoinStep::SetCandidate);
 }
 
@@ -1091,4 +1115,69 @@ fn finish_joined_hands_the_candidate_over_before_wiping() {
     assert_eq!(w.current.0.as_slice(), b"Other");
     assert_eq!(w.current.1.expose(), b"otherpass");
     assert!(w.mailbox.candidate().is_none());
+}
+
+/// Safety review of group 3, M1 (I7): the previous network's address still on the station at the
+/// disconnect bound ends the join `Failed`, with nothing configured or stored.
+#[test]
+fn a_stale_address_at_the_disconnect_bound_fails_the_join() {
+    let mut w = new_world();
+    let s = Script {
+        stale_address: true,
+        ..Script::good()
+    };
+    let run = w
+        .join(false, b"Other", Some(b"otherpass1"), &s)
+        .expect("taken");
+    expect_failed(&run, JoinReason::Failed, true);
+    assert_eq!(run.ended_ms - run.started_ms, JOIN_DISCONNECT_MS);
+    assert_eq!(run.radio_steps.len(), 1, "the disconnect only");
+    assert!(run.stage_steps.is_empty());
+    assert_eq!(w.record.0, b"Home".to_vec());
+}
+
+/// M1: an address that was never seen cleared is not taken (it may be the previous network's);
+/// once the glue saw none, the next one is.
+#[test]
+fn an_address_is_taken_only_after_it_was_seen_cleared() {
+    let mut d = JoinDriver::new();
+    assert_eq!(d.start(0, false, false), JoinStep::SetCandidate);
+    assert!(matches!(d.config_set(0, true), JoinStep::Connect { .. }));
+    assert!(matches!(d.connected(500), JoinStep::AwaitAddress { .. }));
+    assert_eq!(
+        d.address_found(600),
+        JoinStep::AwaitAddress {
+            timeout_ms: JOIN_ADDRESS_TIMEOUT_MS - 100
+        }
+    );
+    d.address_cleared();
+    assert!(matches!(d.address_found(900), JoinStep::Stage { .. }));
+    // Never seen cleared: no address is taken and the step ends `no_address` at its bound.
+    let mut d = JoinDriver::new();
+    d.start(0, false, false);
+    d.config_set(0, true);
+    d.connected(500);
+    assert!(matches!(
+        d.address_found(600),
+        JoinStep::AwaitAddress { .. }
+    ));
+    assert!(matches!(
+        d.tick(500 + JOIN_ADDRESS_TIMEOUT_MS),
+        JoinStep::Finish(JoinEnd::Failed {
+            reason: JoinReason::NoAddress,
+            ..
+        })
+    ));
+    // A report during the grace (still on the previous network) does not count.
+    let mut d = JoinDriver::new();
+    assert_eq!(d.start(0, true, true), JoinStep::Wait);
+    d.address_cleared();
+    assert_eq!(d.tick(JOIN_GRACE_MS), JoinStep::Disconnect);
+    assert!(matches!(
+        d.tick(JOIN_GRACE_MS + JOIN_DISCONNECT_MS),
+        JoinStep::Finish(JoinEnd::Failed {
+            reason: JoinReason::Failed,
+            ..
+        })
+    ));
 }

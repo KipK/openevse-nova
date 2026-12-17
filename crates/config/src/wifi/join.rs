@@ -20,6 +20,12 @@
 //!   the Wi-Fi-only `SystemUpdate` with no `.await` between them (safety review 0.9 S3), so a
 //!   completion of an earlier write can never be read as this join's verdict. A `Staged` is
 //!   always fed, however late: the write will end, so it is never reported as not saved;
+//! - a station address is accepted only once the glue has reported, with
+//!   [`JoinDriver::address_cleared`], that it saw the station without one after leaving the
+//!   previous network (at the end of the disconnect, before the candidate's configuration, or while
+//!   it waits for the address): the network stack clears the old lease only when it sees the link
+//!   change, so an address still there could be the previous network's (I7). A disconnect that
+//!   reaches its bound without that report ends the join `Failed`;
 //! - during a join the policy starts no station attempt and no access-point fallback (the task
 //!   is inside the join; group 3 must not run `poll` meanwhile), and the gate stays `Joining`;
 //! - the handler's drop guard calls [`JoinMailbox::withdraw`] if its future is dropped (group 3);
@@ -219,6 +225,8 @@ pub struct JoinDriver {
     phase: Phase,
     station_up: bool,
     associated: bool,
+    /// The glue saw the station without an address since it left the previous network.
+    address_cleared: bool,
 }
 
 impl Default for JoinDriver {
@@ -233,6 +241,7 @@ impl JoinDriver {
             phase: Phase::Idle,
             station_up: false,
             associated: false,
+            address_cleared: false,
         }
     }
 
@@ -248,6 +257,7 @@ impl JoinDriver {
         }
         self.station_up = station_up;
         self.associated = false;
+        self.address_cleared = false;
         if via_station {
             self.phase = Phase::Grace {
                 until: now_ms.saturating_add(JOIN_GRACE_MS),
@@ -294,7 +304,15 @@ impl JoinDriver {
     pub fn tick(&mut self, now_ms: u64) -> JoinStep {
         match self.phase {
             Phase::Grace { until } if now_ms >= until => self.after_grace(now_ms),
-            Phase::Disconnecting { until } if now_ms >= until => self.set_candidate(),
+            // An address may be left from the previous network: it could not be told from the
+            // candidate's (I7), so the join ends here and the previous network is restored.
+            Phase::Disconnecting { until } if now_ms >= until => {
+                if self.address_cleared {
+                    self.set_candidate()
+                } else {
+                    self.fail(JoinReason::Failed)
+                }
+            }
             Phase::Connecting { until } if now_ms >= until => self.fail(JoinReason::Failed),
             Phase::Address { until } if now_ms >= until => self.fail(JoinReason::NoAddress),
             // Between two attempts only: an attempt in flight is bounded by its own lock window.
@@ -328,6 +346,21 @@ impl JoinDriver {
             Phase::Disconnecting { until } if now_ms < until => self.set_candidate(),
             Phase::Disconnecting { .. } => self.tick(now_ms),
             _ => JoinStep::Wait,
+        }
+    }
+
+    /// The glue saw the station without an IPv4 address, after it left the previous network (module
+    /// doc). Ignored before the disconnect (the grace), outside a join and once the address step
+    /// is over.
+    pub fn address_cleared(&mut self) {
+        if matches!(
+            self.phase,
+            Phase::Disconnecting { .. }
+                | Phase::SettingConfig
+                | Phase::Connecting { .. }
+                | Phase::Address { .. }
+        ) {
+            self.address_cleared = true;
         }
     }
 
@@ -374,9 +407,16 @@ impl JoinDriver {
         }
     }
 
-    /// Step 4: the station has an IPv4 address. Only now is the store tried (I7).
+    /// Step 4: the station has an IPv4 address. Only now is the store tried (I7). An address found
+    /// before [`JoinDriver::address_cleared`] may be the previous network's: it is not taken, and
+    /// the address step goes on until its bound.
     pub fn address_found(&mut self, now_ms: u64) -> JoinStep {
         match self.phase {
+            Phase::Address { until } if now_ms < until && !self.address_cleared => {
+                JoinStep::AwaitAddress {
+                    timeout_ms: until - now_ms,
+                }
+            }
             Phase::Address { until } if now_ms < until => {
                 let until = now_ms.saturating_add(JOIN_LOCK_WINDOW_MS);
                 self.phase = Phase::Staging {
