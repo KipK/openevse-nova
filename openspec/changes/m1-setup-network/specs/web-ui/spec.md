@@ -92,7 +92,7 @@ When the UI is opened at `http://192.168.4.1/?portal`, the first page SHALL offe
 - **THEN** the setup runs in the portal window, and its end page offers "Open in browser" again with the station address and `.local` name
 
 ### Requirement: The browser offer depends on the system
-On Android the browser offer SHALL be the link `intent://<hostname>.local/#Intent;scheme=http;end`, with the unit's hostname. On an iPhone or an iPad it SHALL navigate to `/success.html` on 192.168.4.1, a static page whose content is Apple's captive-portal success page. On other systems, a Mac included, there SHALL be no browser offer.
+On Android the browser offer SHALL be the link `intent://<hostname>.local/#Intent;scheme=http;end`, with the unit's hostname. On an iPhone, an iPad or a Mac it SHALL navigate to `/success.html` on 192.168.4.1, a static page whose content is Apple's captive-portal success page, with a hint naming `http://192.168.4.1` for when no browser opens. On other systems there SHALL be no browser offer.
 
 #### Scenario: Portal window on Android
 - **WHEN** the OS opens `http://192.168.4.1/?portal` in a portal window whose user agent contains `Android`
@@ -103,12 +103,12 @@ On Android the browser offer SHALL be the link `intent://<hostname>.local/#Inten
 - **THEN** the first page's "Open in browser" navigates to `/success.html`, and "Continue here" and the address with a copy action are shown too
 
 #### Scenario: Desktop browser on the portal marker
-- **WHEN** `http://192.168.4.1/?portal` is opened by a user agent that is neither Android nor an iPhone or iPad
+- **WHEN** `http://192.168.4.1/?portal` is opened by a user agent that is neither Android nor Apple (`iPhone`, `iPad`, `Macintosh`)
 - **THEN** the first page shows no "Open in browser", and shows "Continue here" and the address
 
 #### Scenario: Mac captive window
-- **WHEN** macOS opens `http://192.168.4.1/?portal` in its captive-portal window, with a Mac user agent and no touch support
-- **THEN** the first page shows no "Open in browser", and shows "Continue here", the address with a copy action and `http://<hostname>.local`
+- **WHEN** macOS opens `http://192.168.4.1/?portal` in its captive-portal window, with a user agent that contains `Macintosh`
+- **THEN** the first page's "Open in browser" navigates to `/success.html`, with the hint naming `http://192.168.4.1`, and "Continue here" and the address with a copy action are shown too
 
 ### Requirement: The end page follows Nova to its new address
 On the end page, "Open Nova on my network" SHALL send the installer restart after a confirmation that asks the user to note the address shown. The page SHALL then check the station address it showed until that address answers, and SHALL navigate there only after an answer. If no answer arrives within 60 s, it SHALL show the address, `http://<hostname>.local` and what to check, and keep checking. The copy action SHALL work on a plain-HTTP page.

@@ -19,7 +19,7 @@ The owner's first setup over Nova's access point (2026-12-16) showed two problem
   - after a successful join made with the access point up, the access point stays up until the next restart, and Nova restarts by itself 300 s after the join.
   - **BREAKING (in-flight API v1, unpublished)** the join is the only way to set the station network (owner answer 2026-12-17): `PUT installer/system` no longer accepts `wifi_ssid` or `wifi_psk` (400 `invalid_body`, the unknown-field rule); GET still reports the SSID and whether a password is set. API v1 is unpublished: `api_version` stays 1.
 - First-run UI:
-  - the first portal page offers "Open in browser" (Android: an `intent:` link to `http://<hostname>.local/` that closes the portal window and opens the browser, so a reload after the network change still finds Nova; iPhone and iPad: a page with Apple's success content; no link on a Mac or a PC), "Continue here", and the address with a copy action that works on plain HTTP;
+  - the first portal page offers "Open in browser" (Android: an `intent:` link to `http://<hostname>.local/` that closes the portal window and opens the browser, so a reload after the network change still finds Nova; iPhone, iPad and Mac: a page with Apple's success content, with a hint naming `http://192.168.4.1` if no browser opens; no link on other systems), "Continue here", and the address with a copy action that works on plain HTTP;
   - the Wi-Fi step joins live and shows the result;
   - the end page shows the station address and `<hostname>.local` before any restart;
   - "Open Nova on my network" restarts the unit, and the page navigates to the new address once it answers, when the browser kept the page.
