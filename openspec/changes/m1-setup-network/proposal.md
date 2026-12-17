@@ -9,21 +9,20 @@ The owner's first setup over Nova's access point (2026-12-16) showed two problem
 - Captive portal on the access point only:
   - its DHCP announces 192.168.4.1 as the DNS server;
   - a DNS responder answers every A query with 192.168.4.1;
-  - an HTTP GET or HEAD with a foreign Host (outside `/api/` and `/debug/`) gets only a redirect to `http://192.168.4.1/`. The Host allow-list still refuses API and debug requests with 403, and the station side is unchanged.
-- Per-client portal release, at most 4 clients, keyed by lease address:
-  - until the UI releases a client, its connectivity probes are redirected, so the OS opens the setup page;
-  - after the release, they get the "internet OK" answer, so the phone stays on the access point and a real browser can reach 192.168.4.1.
-  - New route `POST /api/v1/setup/portal-done`. It needs no session and exists only through the access point.
-- Live Wi-Fi join while the access point stays up, with new route `POST /api/v1/installer/wifi-join`:
-  - the outcome is reported in `info.network.join`: joined with the station address, or one of the reasons wrong password, not found, no address, not saved;
-  - the settings are stored only after association and an address;
-  - after a successful join the access point stays up until the next restart, and Nova restarts by itself 300 s after the join.
+  - an HTTP GET or HEAD with a foreign Host (outside `/api/` and `/debug/`) gets only a redirect: a connectivity probe to `http://192.168.4.1/?portal`, anything else to `http://192.168.4.1/`. The Host allow-list still refuses API and debug requests with 403, and the station side is unchanged.
+  - Probes are never answered as "internet OK": no per-client release (design D4, probe 0.3).
+- Live Wi-Fi join, through the access point and through the station, with new route `POST /api/v1/installer/wifi-join`:
+  - the outcome is reported in `info.network.join`: joined with the station address, or one of the reasons wrong password, not found, no address, not saved, failed;
+  - the settings are stored only after association and an address; a failed join stores nothing and returns to the previous network;
+  - a Wi-Fi change applies without a restart (owner decision 2026-12-17); through the station the unit waits 1 s before it leaves its network, so the reply gets out;
+  - after a successful join made with the access point up, the access point stays up until the next restart, and Nova restarts by itself 300 s after the join.
+  - `PUT installer/system` keeps its meaning (Wi-Fi fields applied at the next restart, untested); the UI no longer uses it for Wi-Fi.
 - First-run UI:
-  - the portal window offers to continue in the real browser;
+  - the first portal page offers "Open in browser" (Android: an `intent:` link that closes the portal window and opens the browser; Apple: a page with Apple's success content), "Continue here", and the address with a copy action that works on plain HTTP;
   - the Wi-Fi step joins live and shows the result;
-  - the end page shows the station address and `<hostname>.local`, with a copy action that works on plain HTTP;
-  - "Open Nova on my network" restarts the unit, and the page navigates to the new address once it answers.
-  - The Settings Wi-Fi section uses the live join when it is opened through the access point.
+  - the end page shows the station address and `<hostname>.local` before any restart;
+  - "Open Nova on my network" restarts the unit, and the page navigates to the new address once it answers, when the browser kept the page.
+  - The Settings Wi-Fi section uses the live join on both interfaces; through the station it explains how to find Nova if the page loses it.
 
 ## Capabilities
 
@@ -41,7 +40,7 @@ Archive this change after those three (design D9).
 ## Out of scope
 
 - The RFC 8910/8908 captive-portal API (DHCP option 114) and Android's Custom Tabs login. They need an HTTPS API with a valid certificate (M6). The design does not block them.
-- A live join from the station side. It keeps `PUT installer/system` and a restart.
+- Answering connectivity probes as "internet OK" (a per-client release): probe 0.3 showed no effect on Android (design D4). It can come back as an additive route.
 - DNS over TCP, IPv6 answers, and the Windows NCSI DNS check.
 - An mDNS responder on the access point.
 - QR codes, BLE or WPS provisioning, and showing the AP password on the LCD (M4).
@@ -51,18 +50,19 @@ Archive this change after those three (design D9).
 
 No RAPI traffic, current or charge gate changes.
 
-- **Rebinding guard.** It gets an exception on the access point only: a foreign-Host GET or HEAD outside the API receives a body-free redirect or a fixed probe answer, never Nova data.
-- **Exposure window.** The access point, default password included, can stay up to 300 s longer after a successful join. Anyone on it gets user level, as today during setup.
+- **Rebinding guard.** It gets an exception on the access point only: a foreign-Host GET or HEAD outside the API receives only a body-free redirect, never Nova data.
+- **Exposure window.** The access point, default password included, can stay up to 300 s longer after a successful join made on it. Anyone on it gets user level, as today during setup.
+- **Comms loss.** A join cuts the station link for about 0.6 s on success, and up to about 63 s plus the reconnection on failure. MQTT, meter feeds and the API pause as on any Wi-Fi outage; the existing data-expiry rules apply.
 - **Unattended restart.** It goes through the existing restart service, which waits for pending writes and the Off persistence.
 
 Flagged for `safety-reviewer` (task 0.9).
 
 ## Impact
 
-- `crates/api`: captive decisions, the DNS reply wrapper (new dependency `edge-captive`, design D2), the routes, `info.network.join`.
-- `crates/config::wifi`: join gate, the policy keeps the access point after a join, the restart deadline.
+- `crates/api`: captive decisions, the DNS reply wrapper (new dependency `edge-captive`, design D2), the join route, `info.network.join`.
+- `crates/config::wifi`: join gate, the join sequence, the policy keeps the access point after a join made on it, the restart deadline.
 - `firmware/esp32`:
   - `ap_dhcp.rs` (DNS option, DNS loop), `net.rs` (the access point's socket set on the heap);
   - `http.rs` (access-point path), `wifi.rs` and a join mailbox.
 - `api/openapi.yaml`, `web-ui/`, `tests/l2/`.
-- Image about +10–16 KB, inside the 96,560 B release headroom; UI about +3–6 KB, inside the 20,466 B embedded spare.
+- Image about +12–15 KB (probe 0.2 measured the captive part at about 9.2 KB), inside the 95,680 B release headroom; UI about +3–6 KB, inside the 20,275 B embedded spare.

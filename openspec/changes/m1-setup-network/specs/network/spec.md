@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Station uses the stored Wi-Fi settings
-Nova SHALL join the Wi-Fi network named in the stored `system` record with its stored passphrase, and SHALL retry after any disconnect with a backoff of at most 10 s between attempts, except while a client is associated to the provisioning access point, when it SHALL retry at most once per 60 s. Wi-Fi settings changed through the installer system resource SHALL take effect at the next restart; the settings of a successful setup join apply at once.
+Nova SHALL join the Wi-Fi network named in the stored `system` record with its stored passphrase, and SHALL retry after any disconnect with a backoff of at most 10 s between attempts, except while a client is associated to the provisioning access point, when it SHALL retry at most once per 60 s. Wi-Fi settings stored through the installer system resource SHALL take effect at the next restart; the settings of a successful Wi-Fi join apply at once.
 
 #### Scenario: Access point reboots
 - **WHEN** the owner's access point reboots while Nova is connected
@@ -18,14 +18,14 @@ Nova SHALL join the Wi-Fi network named in the stored `system` record with its s
 - **THEN** the station stays on its current network until the next restart
 
 ### Requirement: Provisioning access point starts when the station cannot
-Nova SHALL start a provisioning access point immediately when no SSID is stored, and after 60 s without a station connection otherwise, keeping the station retries running. The access point SHALL stop when the station connects, except after a successful setup join, when it SHALL stay up until the next restart.
+Nova SHALL start a provisioning access point immediately when no SSID is stored, and after 60 s without a station connection otherwise, keeping the station retries running. The access point SHALL stop when the station connects, except after a successful Wi-Fi join made while it was up, when it SHALL stay up until the next restart.
 
 #### Scenario: Owner's network gone
 - **WHEN** a configured unit has had no station connection for 60 s
 - **THEN** the provisioning access point comes up with the access-point password in force, and stops once the station connects again
 
 #### Scenario: Access point kept after a setup join
-- **WHEN** a setup join succeeds while a phone is associated to the access point
+- **WHEN** a Wi-Fi join succeeds while a phone is associated to the access point
 - **THEN** the access point stays up beside the connected station, and the phone can still reach 192.168.4.1
 
 ## ADDED Requirements
@@ -56,26 +56,33 @@ While the provisioning access point is up, Nova SHALL answer every DNS query rec
 - **WHEN** a host on the owner's network sends a DNS query to Nova's station address
 - **THEN** Nova sends no DNS answer
 
-### Requirement: A setup join tests Wi-Fi settings live
-On a setup join request, Nova SHALL make the station join the given network while the provisioning access point stays up, and SHALL store the network in the `system` record only once the station is associated and has an IPv4 address. It SHALL then report the join as successful together with that address.
+### Requirement: A Wi-Fi join tests the settings live
+On a Wi-Fi join request, Nova SHALL make the station join the given network, keeping the provisioning access point up if it is up, and SHALL store the network in the `system` record only once the station is associated and has an IPv4 address. It SHALL then report the join as successful together with that address, with no restart needed.
 
 #### Scenario: Right password
-- **WHEN** a setup join is requested for a reachable WPA2 network with its right password
+- **WHEN** a Wi-Fi join is requested for a reachable WPA2 network with its right password
 - **THEN** the station associates and gets an address, the `system` record holds the new SSID and password, the outcome is `joined`, and `info.network.station` shows the address
 
 #### Scenario: Power cut during a join
 - **WHEN** the power is cut after the station associated and before the store completed
 - **THEN** after the restart the `system` record holds either the old or the new settings in full, never a mix
 
-### Requirement: A failed setup join changes nothing
-When a setup join fails, Nova SHALL store nothing, SHALL leave the network it tried, and SHALL report one reason: the network was not found, the password was refused, no address came within 15 s, the store failed, or another failure. The station SHALL then return to the stored network, or to idle when none is stored, with its retry timers as before the join.
+### Requirement: A Wi-Fi join through the station lets its reply out first
+A Wi-Fi join requested through the station SHALL not leave the current network earlier than 1 s after the radio owner took the request, so that the acceptance reaches the requester.
+
+#### Scenario: Join through the station
+- **WHEN** an installer connected through the station requests a join of another reachable network with its right password
+- **THEN** the join's acceptance reaches the installer, the station then leaves its network, joins the new one and stores it, and no restart follows
+
+### Requirement: A failed Wi-Fi join changes nothing
+When a Wi-Fi join fails, Nova SHALL store nothing, SHALL leave the network it tried, and SHALL report one reason: the network was not found, the password was refused, no address came within 15 s, the store failed, or another failure; the connection attempt SHALL be bounded at 30 s. The station SHALL then return to the stored network, or to idle when none is stored, with its retry timers as before the join; a station that was connected before the join SHALL retry its network at once.
 
 #### Scenario: Wrong password
-- **WHEN** a setup join is requested with a wrong password
+- **WHEN** a Wi-Fi join is requested with a wrong password, and the router refuses it within 30 s
 - **THEN** the outcome is `failed` with reason `wrong_password`, the `system` record is unchanged, and the access point client stays served
 
 #### Scenario: Network not in range
-- **WHEN** a setup join names an SSID that no access point in range broadcasts
+- **WHEN** a Wi-Fi join names an SSID that no access point in range broadcasts
 - **THEN** the outcome is `failed` with reason `not_found` and nothing is stored
 
 #### Scenario: Store fails after association
@@ -83,16 +90,24 @@ When a setup join fails, Nova SHALL store nothing, SHALL leave the network it tr
 - **THEN** the station leaves that network, the outcome is `failed` with reason `not_saved`, and the stored settings are unchanged
 
 #### Scenario: Stored network retries unchanged
-- **WHEN** a setup join fails on a configured unit whose stored network is unreachable
+- **WHEN** a Wi-Fi join fails on a configured unit whose stored network is unreachable
 - **THEN** the next attempt at the stored network happens at the time it was due before the join, or at once if that time has passed
 
-### Requirement: Nova restarts after a setup join
-After a successful setup join, Nova SHALL restart by itself 300 s after the join unless a restart came earlier, so that the access point stops and every setting applied at restart takes effect. The restart SHALL use the restart service, with its waits for pending writes.
+#### Scenario: Wrong password through the station
+- **WHEN** an installer connected through the station requests a join with a wrong password
+- **THEN** the outcome is `failed` with reason `wrong_password`, the station is back on the network it was on, and the `system` record is unchanged
+
+### Requirement: Nova restarts after a join made on the access point
+After a successful Wi-Fi join made while the provisioning access point was up, Nova SHALL restart by itself 300 s after the join unless a restart came earlier, so that the access point stops and every setting applied at restart takes effect. The restart SHALL use the restart service, with its waits for pending writes. A successful join made while the access point was down SHALL schedule no restart.
 
 #### Scenario: Nobody finishes the setup
-- **WHEN** a setup join succeeds and no restart is requested
+- **WHEN** a Wi-Fi join succeeds with the access point up and no restart is requested
 - **THEN** Nova restarts 300 s later, joins the stored network, and the access point does not come up
 
 #### Scenario: Restart requested earlier
-- **WHEN** the installer requests a restart 40 s after a successful setup join
+- **WHEN** the installer requests a restart 40 s after a successful join made on the access point
 - **THEN** Nova restarts once, and no second restart follows
+
+#### Scenario: Station-side join needs no restart
+- **WHEN** a Wi-Fi join succeeds while the access point is down
+- **THEN** no restart is scheduled, and the station stays on the joined network
