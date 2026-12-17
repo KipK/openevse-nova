@@ -132,9 +132,9 @@ The state switcher now has 15 entries. New: **charging, load shedding (M2)** (li
 |---|---|
 | Charge | `status.kind/paused_by/fault_state` (+ `paused_by: session_limit`), telemetry tiles and `session_limit` (see "Telemetry" and items 17 to 27), `link`, `measurements.current_ma/voltage_mv/session_energy_wh`, `requested`, `limits.*`, `closed_gates`, `resume_in_ms`, `installer.commissioned`, `clock.state`, `mode`, commands mode, permanent and temporary limit, clear, pause, resume |
 | Alerts strip | `link`, `measurements.*.stale`, `warnings[]`, 503, 504, WebSocket state |
-| First run (AP or LAN) | `installer.pin_status`, `POST /auth/pin`, `PUT /installer/limits`, then Wi-Fi (new endpoints, see "Missing API data") |
-| Settings, Wi-Fi | `GET/PUT /installer/system` (`wifi_ssid`, `wifi_psk_set`), plus the scan and status endpoints that do not exist yet |
-| Settings, System | `/installer/system` (`hostname`, `extra_host_names`, `nominal_voltage_mv`, `sntp_server`), `/installer/restart`, `/installer/factory-reset` |
+| First run (AP or LAN) | `?portal` page (client side), `installer.pin_status`, `POST /auth/pin`, `PUT /installer/limits`, then Wi-Fi through `POST /installer/wifi-join`, then the end page from `info.network.station` and `.join` |
+| Settings, Wi-Fi | `POST /installer/wifi-scan`, `POST /installer/wifi-join` (the network is set by the join only; the join's outcome is `info.network.join`), `GET /installer/system` (`wifi_ssid`, `wifi_psk_set`, read only), `info.network` |
+| Settings, System | `/installer/system` (`hostname`, `extra_host_names`, `nominal_voltage_mv`, `sntp_server`; no Wi-Fi field), `/installer/restart`, `/installer/factory-reset` |
 | Settings, Installer | `/installer/limits` (`max_current_ma`, `saved`, `apply_pending`), `/auth/pin` change |
 | Settings, Status | `warnings[]`, `link`, `clock`, `temperature_ddegc`, `controller_capacity_ma`, `events_dropped`, `seq`, `button_owned` |
 | Settings, About | `GET /info`, UI version and loaded language (client side) |

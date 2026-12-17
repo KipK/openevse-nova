@@ -84,9 +84,9 @@ jobs:
       - run: npm run fixtures:check
       - name: Build and print the zlib-9 size line
         run: npm run build
-      - name: The build reproduces the committed assets, and they are exactly two files
+      - name: The build reproduces the committed assets, and they are exactly three files
         working-directory: .
         run: |
           git diff --exit-code firmware/esp32/ui
           test -z "$(git status --porcelain firmware/esp32/ui)"
-          test "$(ls firmware/esp32/ui | sort | tr '\n' ' ')" = "app.js index.html "
+          test "$(ls firmware/esp32/ui | sort | tr '\n' ' ')" = "app.js index.html success.html "

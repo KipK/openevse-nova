@@ -1,6 +1,6 @@
 # Nova web UI
 
-Svelte 5 (runes), Vite and TypeScript. The build writes exactly two files, `index.html` and `app.js`, into
+Svelte 5 (runes), Vite and TypeScript. The build writes exactly three files, `index.html`, `app.js` and `success.html` (from `public/`, Apple's captive success page), into
 `../firmware/esp32/ui/`; they are committed, and CI checks that a clean build reproduces them byte for byte.
 Design: `openspec/changes/m1-web-ui/design.md` (D1 build, D11 i18n, D12 tokens).
 

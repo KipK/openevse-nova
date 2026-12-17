@@ -5,18 +5,25 @@ import { extractFixtures } from '../scripts/fixtures-lib.mjs';
 const { states, info } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8'));
 const origin = 'http://192.168.4.1';
 const assets = new URL('../../firmware/esp32/ui/', import.meta.url);
-const apInfo = { ...info, network: { station: null, access_point: { ssid: info.hostname, clients: 1 } } };
+const apInfo = { ...info, network: { station: null, access_point: { ssid: info.hostname, clients: 1 }, join: null } };
+const home = 'http://192.168.1.50';
+const station = { ssid: 'Maison', ipv4: '192.168.1.50', rssi_dbm: -50 };
+const joinedInfo = { ...apInfo, network: { ...apInfo.network, station, join: { join: 1, state: 'joined' } } };
 const token = '0123456789abcdef0123456789abcdef';
 const password = 'nova-setup42';
 
 async function prepare(page: Page, initial: 'unclaimed' | 'charging' | 'claimed_uncommissioned' | 'claimed_uncommissioned_link_down',
-  refused = false) {
+  refused = false, joined = false) {
   const requests: string[] = [];
   page.on('request', request => requests.push(request.url()));
   const writes: string[] = [];
   let snapshot = states[initial];
   let publish = () => {};
-  let ssid = '';
+  let publishInfo = () => {};
+  let netInfo = joined ? joinedInfo : apInfo;
+  let ssid = joined ? 'Maison' : '';
+  const follow: string[] = [];
+  const answer = { home: false };
   const unexpected: string[] = [];
   await page.routeWebSocket('**/*', ws => {
     requests.push(ws.url());
@@ -26,13 +33,20 @@ async function prepare(page: Page, initial: 'unclaimed' | 'charging' | 'claimed_
       return;
     }
     publish = () => ws.send(JSON.stringify({ type: 'state', state: snapshot }));
+    publishInfo = () => ws.send(JSON.stringify({ type: 'info', info: netInfo }));
     publish();
-    ws.send(JSON.stringify({ type: 'info', info: apInfo }));
+    publishInfo();
   });
   await page.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
     const action = `${request.method()} ${url.pathname}`;
+    if (url.origin === home) {
+      // The address the page follows Nova to: it answers only once the test says the phone is back on that network.
+      follow.push(action);
+      if (!answer.home) return route.abort('connectionrefused');
+      return route.fulfill({ body: '<title>Nova home</title>', contentType: 'text/html' });
+    }
     if (url.origin !== origin) {
       unexpected.push(request.url());
       await route.abort();
@@ -79,11 +93,15 @@ async function prepare(page: Page, initial: 'unclaimed' | 'charging' | 'claimed_
       case 'POST /api/v1/installer/wifi-scan':
         expect(authorized).toBe(true);
         return route.fulfill({ json: { networks: [{ ssid: 'Maison', rssi_dbm: -48, open: false }] } });
-      case 'PUT /api/v1/installer/system':
+      case 'POST /api/v1/installer/wifi-join':
         expect(authorized).toBe(true);
-        ssid = request.postDataJSON().wifi_ssid;
+        expect(request.postDataJSON()).toEqual({ wifi_ssid: 'Maison', wifi_psk: 'network-password' });
+        ssid = 'Maison';
         writes.push(action);
-        return route.fulfill({ json: { restart_required: true } });
+        netInfo = joinedInfo;
+        await route.fulfill({ status: 202, json: { join: 1 } });
+        publishInfo();
+        return;
       case 'POST /api/v1/installer/restart':
         expect(authorized).toBe(true);
         writes.push(action);
@@ -94,7 +112,7 @@ async function prepare(page: Page, initial: 'unclaimed' | 'charging' | 'claimed_
     }
   });
   await page.goto(origin);
-  return { requests, writes, unexpected };
+  return { requests, writes, unexpected, follow, answer };
 }
 
 test('scenario_setup_without_internet', async ({ page }) => {
@@ -111,15 +129,18 @@ test('scenario_setup_without_internet', async ({ page }) => {
   await page.getByRole('button', { name: 'Scan', exact: true }).click();
   await page.getByRole('button', { name: /Maison/ }).click();
   await page.getByLabel('Wi-Fi password', { exact: true }).fill('network-password');
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await expect(page.getByText(`http://${info.hostname}.local`, { exact: true })).toBeVisible();
-  expect(writes).toEqual(['POST /api/v1/auth/pin', 'PUT /api/v1/installer/limits', 'PUT /api/v1/installer/system']);
+  await expect(page.getByText(`${home}/`, { exact: true })).toBeVisible();
+  expect(writes).toEqual(['POST /api/v1/auth/pin', 'PUT /api/v1/installer/limits', 'POST /api/v1/installer/wifi-join']);
+  await page.getByRole('button', { name: 'Open Nova on my network' }).click();
+  await expect(page.getByText(/Note its address first/)).toBeVisible();
   await page.getByRole('button', { name: 'Restart now' }).click();
   await expect(page.getByText('Restarting…')).toBeVisible();
   expect(writes.at(-1)).toBe('POST /api/v1/installer/restart');
   expect(requests).toContain(`${origin}/app.js`);
   expect(requests).toContain('ws://192.168.4.1/api/v1/events');
-  expect([...new Set(requests.map(url => new URL(url).host))]).toEqual(['192.168.4.1']);
+  expect([...new Set(requests.map(url => new URL(url).host).filter(host => host !== '192.168.1.50'))]).toEqual(['192.168.4.1']);
   expect(unexpected).toEqual([]);
 });
 
@@ -155,7 +176,8 @@ for (const [width, height] of [[390, 844], [1280, 720]] as const) {
         await expect(page.getByRole('button', { name: /Maison/ })).toBeVisible();
         await capture(page, 'wifi');
         await page.getByRole('button', { name: /Maison/ }).click();
-        await button('Enregistrer').click();
+        await page.getByLabel('Mot de passe Wi-Fi', { exact: true }).fill('network-password');
+        await button('Connecter').click();
         await expect(page.getByText(`http://${info.hostname}.local`, { exact: true })).toBeVisible();
         await capture(page, 'before-restart');
       } finally {
@@ -201,3 +223,18 @@ for (const [width, height] of [[390, 844], [1280, 720]] as const) {
     });
   }
 }
+
+test('the end page follows Nova only once its new address answers (I12)', async ({ page }) => {
+  const { writes, unexpected, follow, answer } = await prepare(page, 'charging', false, true);
+  await expect(page.getByRole('heading', { name: 'Nova is on your network' })).toBeVisible();
+  await page.getByRole('button', { name: 'Open Nova on my network' }).click();
+  await page.getByLabel('Installer password', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Unlock' }).click();
+  await page.getByRole('button', { name: 'Restart now' }).click();
+  await expect.poll(() => follow.length, { timeout: 8000 }).toBeGreaterThan(1);
+  expect(page.url()).toBe(`${origin}/`);
+  expect(writes).toEqual(['POST /api/v1/installer/restart']);
+  answer.home = true;
+  await page.waitForURL(`${home}/`);
+  expect(unexpected).toEqual([]);
+});
