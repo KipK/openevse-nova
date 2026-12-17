@@ -16,6 +16,7 @@
 use core::net::Ipv4Addr;
 use core::task::{Context, RawWaker, RawWakerVTable, Waker};
 
+use alloc::boxed::Box;
 use config::SystemConfig;
 use embassy_net::{Config, DhcpConfig, Ipv4Cidr, Runner, Stack, StackResources, StaticConfigV4};
 use embassy_net_driver::{Capabilities, Driver, HardwareAddress, LinkState};
@@ -35,17 +36,20 @@ use crate::storage;
 pub const STA_HTTP_TASKS: usize = 7;
 static STA_RES: StaticCell<StackResources<{ 4 + STA_HTTP_TASKS }>> = StaticCell::new();
 
-/// The access point's stack: its DNS socket + the DHCP server's socket + the 3 HTTP connection
-/// sockets (design D12) = 5. Three, not two: with one events stream open, the single free
-/// connection refused most new requests, because a socket that just closed is not listening again
-/// when the next request arrives (L3 2026-12-15, `m1-web-ui` F48 (b), task 3.8). Each costs about
-/// 4 KB of core-0 static memory, taken from the main heap (`heap.rs`).
+/// The access point's stack: embassy-net's own DNS socket + the DHCP server's socket + the captive
+/// DNS server's socket (`ap_dhcp`, `m1-setup-network` D1) + the 3 HTTP connection sockets (design
+/// D12) = 6. Three HTTP tasks, not two: with one events stream open, the single free connection
+/// refused most new requests, because a socket that just closed is not listening again when the
+/// next request arrives (L3 2026-12-15, `m1-web-ui` F48 (b), task 3.8). The socket set (3,920 B) is
+/// a heap box made at boot, not a static: the sixth slot would otherwise come out of the core-0
+/// stack margin (design D8, F32).
 pub const AP_HTTP_TASKS: usize = 3;
-static AP_RES: StaticCell<StackResources<{ 2 + AP_HTTP_TASKS }>> = StaticCell::new();
+const AP_SOCKETS: usize = 3 + AP_HTTP_TASKS;
 
 /// The access point's own address and the 4 leases handed out above it (`ap_dhcp`). Upstream's
 /// default network, so a phone that has joined an OpenEVSE access point before finds the same one.
-pub const AP_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 4, 1);
+/// It is the guard's constant, so the DHCP, DNS, redirect and Host allow-list cannot disagree.
+pub const AP_ADDRESS: Ipv4Addr = api::guard::AP_ADDRESS;
 
 /// The runner wakers behind [`FAN_OUT`]: one per stack, each written only by its own runner.
 static STA_RUNNER: AtomicWaker = AtomicWaker::new();
@@ -149,7 +153,9 @@ pub fn sta_stack(
 }
 
 /// The access point's stack: a static /24 address from the start (the interface only has a link
-/// while the radio runs the access point), no DHCP client.
+/// while the radio runs the access point), no DHCP client. Call once, at boot (the socket set is
+/// leaked): the heap holds 97 KB then (design F19), and a failed allocation ends in the allocation
+/// error handler, as a failed task spawn does.
 pub fn ap_stack(device: Interface, seed: u64) -> (Stack<'static>, Runner<'static, RadioInterface>) {
     embassy_net::new(
         RadioInterface::access_point(device),
@@ -158,7 +164,7 @@ pub fn ap_stack(device: Interface, seed: u64) -> (Stack<'static>, Runner<'static
             gateway: None,
             dns_servers: Default::default(),
         }),
-        AP_RES.init(StackResources::new()),
+        Box::leak(Box::new(StackResources::<AP_SOCKETS>::new())),
         seed,
     )
 }

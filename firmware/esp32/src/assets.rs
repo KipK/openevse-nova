@@ -61,6 +61,8 @@ pub enum Headers {
     Asset(&'static Asset),
     /// A 304: the validator and the headers that govern caching (RFC 9110 15.4.5).
     NotModified(&'static Asset),
+    /// The access point's captive 302 (`api::captive`, design D3): where to, and nothing else.
+    Captive(&'static str),
 }
 
 impl HeadersIter for Headers {
@@ -87,6 +89,13 @@ impl HeadersIter for Headers {
                 f.call("Cache-Control", CACHE_CONTROL)?;
                 f.call("ETag", asset.etag)?;
                 csp(&mut f)?;
+            }
+            // The head of `CaptiveAnswer::bytes()`, field for field (a test in `api` keeps them equal).
+            Headers::Captive(location) => {
+                f.call("Location", location)?;
+                f.call("Cache-Control", "no-store")?;
+                f.call("Connection", "close")?;
+                f.call("Content-Length", 0)?;
             }
         }
         f.finalize()
@@ -148,6 +157,19 @@ pub async fn write_not_modified<R: Read, W: ResponseWriter<Error = R::Error>>(
 ) -> Result<ResponseSent, W::Error> {
     Response::empty(StatusCode::NOT_MODIFIED)
         .with_headers(Headers::NotModified(asset))
+        .write_to(connection, response_writer)
+        .await
+}
+
+/// The access point's captive redirect: a 302 with no body, which `conn` closes after (the head says
+/// `Connection: close`). Nothing of Nova's is in it (I2); the caller has read the request's body.
+pub async fn write_captive<R: Read, W: ResponseWriter<Error = R::Error>>(
+    answer: api::captive::CaptiveAnswer,
+    connection: Connection<'_, R>,
+    response_writer: W,
+) -> Result<ResponseSent, W::Error> {
+    Response::empty(StatusCode::FOUND)
+        .with_headers(Headers::Captive(answer.location()))
         .write_to(connection, response_writer)
         .await
 }

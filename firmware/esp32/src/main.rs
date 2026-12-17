@@ -12,6 +12,7 @@
 extern crate alloc;
 
 mod ap_dhcp;
+mod ap_dhcp_options;
 mod assets;
 mod auth;
 mod board;
@@ -325,7 +326,10 @@ async fn main(spawner: Spawner) -> ! {
                     spawner.spawn(net::sta_watch_task(sta_stack).expect("sta watch task"));
                     spawner.spawn(sntp::sntp_task(sta_stack).expect("sntp task"));
                     spawner.spawn(mdns::mdns_task(sta_stack).expect("mdns task"));
-                    spawner.spawn(ap_dhcp::ap_dhcp_task(ap_stack).expect("ap dhcp task"));
+                    spawner.spawn(
+                        ap_dhcp::ap_dhcp_task(ap_stack, ap_dhcp::dns_state())
+                            .expect("ap dhcp task"),
+                    );
                     let app = http::init(sta_stack, ota_mailbox);
                     // The event stream's fan-out (task 5.8, design D6). Without a network nobody
                     // drains `EVENTS`, and core 1 drops what does not fit, as it always may.

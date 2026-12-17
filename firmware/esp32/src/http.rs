@@ -63,6 +63,7 @@ use core::net::Ipv4Addr;
 use alloc::alloc::{Layout, alloc};
 use alloc::boxed::Box;
 use alloc::vec::Vec as HeapVec;
+use api::captive::{self, CaptiveAnswer};
 use api::command::{command_of, render_outcome};
 use api::error::ApiError;
 use api::guard::{HostPolicy, MAX_BODY, check_host_origin};
@@ -89,7 +90,7 @@ use crate::assets::Payload;
 use crate::config_task::with_config;
 use crate::controller_info::{self, ControllerStrings};
 use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
-use crate::net::{AP_ADDRESS, AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
+use crate::net::{AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
 use crate::reset_path::{self, Held};
 use crate::shared::{APPLIER, SNAPSHOT};
 use crate::{assets, auth, command_path, events, installer_path, revision};
@@ -501,6 +502,23 @@ impl PathRouterService for Api {
         } else {
             (body_connection, response_writer)
         };
+        // The access point's captive answer (task 3.2, design D3): a foreign Host on a GET or HEAD
+        // outside `/api/` and `/debug/` gets a body-free 302 instead of the guard's 403. Asked before
+        // any buffer is taken (the answer is static bytes) and before the guard; the station's tasks
+        // always get `None` (I1, I6). The connection closes after it, so nothing after the head of
+        // a request that did not frame its body is read as the next request.
+        let wanted = Wanted::of(parts.headers());
+        if let Some(answer) = self.captive(
+            parts.method().as_bytes(),
+            wanted.host.get(None),
+            parts.path().encoded().as_bytes(),
+        ) {
+            #[cfg(feature = "test-hooks")]
+            crate::hooks::note_captive_http_answer();
+            let connection = body_connection.finalize().await?;
+            self.conn.close_after_response();
+            return assets::write_captive(answer, connection, response_writer).await;
+        }
         // The reply buffer is taken from the heap per request; without memory the small one still
         // holds every error envelope (`Busy` for a state document that does not fit).
         let mut small = [0u8; ERROR_BUF];
@@ -517,7 +535,6 @@ impl PathRouterService for Api {
         #[cfg(not(feature = "test-hooks"))]
         let content_type = "application/json";
 
-        let wanted = Wanted::of(parts.headers());
         let host = wanted.host.get(None);
         let origin = wanted.origin.get(Some(NULL_ORIGIN));
         let body = if upload {
@@ -685,24 +702,27 @@ impl Api {
         }
     }
 
-    /// Run `f` with the guard's view of the device's names: the hostname and extra host names, the
-    /// station's address while it has one, and the access point's own only while the access point
-    /// is up (with a station-only radio 192.168.4.1 is some host on the LAN: task 5.1 review).
+    /// Run `f` with the guard's view of the device's names: the hostname and extra host names, and
+    /// the address of the interface this connection came through, never the other's (task 3.2, I19,
+    /// design D3): 192.168.4.1 on the access point, the station's own address on the station (none
+    /// while it has none). With the access point kept beside a joined station, a LAN host at
+    /// 192.168.4.1 is therefore no valid Host or Origin on the station side.
     fn with_policy<T>(&self, f: impl FnOnce(&HostPolicy) -> T) -> T {
         let shared = self.shared;
-        let mut ips: Vec<Ipv4Addr, 2> = Vec::new();
-        // Cannot fail: two slots, two pushes.
-        if wifi::ap_running() {
-            let _ = ips.push(AP_ADDRESS);
-        }
-        if let Some(sta) = station_address(shared.sta) {
-            let _ = ips.push(sta);
-        }
-        f(&HostPolicy {
-            hostname: shared.hostname,
-            ipv4: &ips,
-            extra_host_names: shared.extra_host_names,
-        })
+        let mut slot = [Ipv4Addr::UNSPECIFIED; 1];
+        f(&HostPolicy::for_interface(
+            self.interface(),
+            shared.hostname,
+            station_address(shared.sta),
+            shared.extra_host_names,
+            &mut slot,
+        ))
+    }
+
+    /// The captive answer for a request through this connection, if the access point owes one
+    /// (`api::captive::classify`, which answers `None` for the station).
+    fn captive(&self, method: &[u8], host: Option<&[u8]>, path: &[u8]) -> Option<CaptiveAnswer> {
+        self.with_policy(|policy| captive::classify(self.interface(), policy, method, host, path))
     }
 
     /// The guard and the router (`api::route::dispatch`), then the handler. A user command waits
