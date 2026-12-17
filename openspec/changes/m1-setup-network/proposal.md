@@ -16,7 +16,7 @@ The owner's first setup over Nova's access point (2026-12-16) showed two problem
   - the settings are stored only after association and an address; a failed join stores nothing and returns to the previous network;
   - a Wi-Fi change applies without a restart (owner decision 2026-12-17); through the station the unit waits 1 s before it leaves its network, so the reply gets out;
   - after a successful join made with the access point up, the access point stays up until the next restart, and Nova restarts by itself 300 s after the join.
-  - `PUT installer/system` keeps its meaning (Wi-Fi fields applied at the next restart, untested); the UI no longer uses it for Wi-Fi.
+  - **BREAKING (in-flight API v1, unpublished)** the join is the only way to set the station network (owner answer 2026-12-17): `PUT installer/system` no longer accepts `wifi_ssid` or `wifi_psk` (400 `invalid_body`, the unknown-field rule); GET still reports the SSID and whether a password is set. API v1 is unpublished: `api_version` stays 1.
 - First-run UI:
   - the first portal page offers "Open in browser" (Android: an `intent:` link that closes the portal window and opens the browser; Apple: a page with Apple's success content), "Continue here", and the address with a copy action that works on plain HTTP;
   - the Wi-Fi step joins live and shows the result;

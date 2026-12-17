@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Station uses the stored Wi-Fi settings
-Nova SHALL join the Wi-Fi network named in the stored `system` record with its stored passphrase, and SHALL retry after any disconnect with a backoff of at most 10 s between attempts, except while a client is associated to the provisioning access point, when it SHALL retry at most once per 60 s. Wi-Fi settings stored through the installer system resource SHALL take effect at the next restart; the settings of a successful Wi-Fi join apply at once.
+Nova SHALL join the Wi-Fi network named in the stored `system` record with its stored passphrase, and SHALL retry after any disconnect with a backoff of at most 10 s between attempts, except while a client is associated to the provisioning access point, when it SHALL retry at most once per 60 s. The stored network SHALL change only through a successful Wi-Fi join, which applies it at once, or a factory reset.
 
 #### Scenario: Access point reboots
 - **WHEN** the owner's access point reboots while Nova is connected
@@ -13,9 +13,9 @@ Nova SHALL join the Wi-Fi network named in the stored `system` record with its s
 - **WHEN** a client is associated to the provisioning access point and the stored network is still unreachable
 - **THEN** the station retries at most once per 60 s and the client stays associated
 
-#### Scenario: Settings from the system resource
-- **WHEN** an installer stores another network through `PUT /api/v1/installer/system` while the station is connected
-- **THEN** the station stays on its current network until the next restart
+#### Scenario: Network changed by a join
+- **WHEN** a Wi-Fi join to another network succeeds while the station is connected
+- **THEN** the station is on the new network without a restart, and joins it again after a restart
 
 ### Requirement: Provisioning access point starts when the station cannot
 Nova SHALL start a provisioning access point immediately when no SSID is stored, and after 60 s without a station connection otherwise, keeping the station retries running. The access point SHALL stop when the station connects, except after a successful Wi-Fi join made while it was up, when it SHALL stay up until the next restart.

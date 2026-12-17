@@ -51,6 +51,21 @@ The Wi-Fi section SHALL show the current network status, list scanned networks b
 - **WHEN** Nova has not answered 60 s after a join request sent through the station
 - **THEN** the UI shows how to reach Nova on the chosen network, with `http://<hostname>.local`, keeps checking, and shows no failure
 
+### Requirement: Credentials do not linger in the browser
+A PIN, a new or current PIN, a Wi-Fi password or an access-point password SHALL never appear in a URL, in browser storage or in the browser console, and its field SHALL be cleared once its request is sent. Credential forms SHALL be posted by script only (`method="post"`, default submission prevented). The Wi-Fi password SHALL be sent only when the user typed a new one, and only in a Wi-Fi join request.
+
+#### Scenario: Wi-Fi network changed without a new password
+- **WHEN** the installer picks another network and leaves the password field empty
+- **THEN** the join request carries no `wifi_psk` member
+
+#### Scenario: System form carries no Wi-Fi field
+- **WHEN** the installer saves the system form
+- **THEN** the system PUT carries neither `wifi_ssid` nor `wifi_psk`
+
+#### Scenario: Login fields after sending
+- **WHEN** a login request has been sent, whatever its answer
+- **THEN** the PIN field is empty and no URL, storage area or console line holds the PIN
+
 ## ADDED Requirements
 
 ### Requirement: The portal window offers the real browser

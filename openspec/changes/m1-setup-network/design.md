@@ -19,6 +19,8 @@ Crates touched:
 - **No portal release** (D4). Probe 0.3: Android sends no new probe after `portal-done` and its window does not close (F21). The route, the release table and the "internet OK" probe answers are removed.
 - **"Open in browser" on the first portal page** (owner direction from 0.3): Android's `intent:` link, which closes the window and opens the browser (F35); on Apple devices a page with Apple's success body (F36, unverified on Nova). The address, copy action and `.local` stay as fallbacks everywhere (D7).
 - **The connect bound of a join is 30 s**, not 20 s (F33: esp-emu 20.9 s; a real router 6.7–7.1 s).
+- **The join is the only way to set the station network** (owner answer Q4, 2026-12-17): `PUT installer/system` no longer accepts `wifi_ssid` or `wifi_psk` (D5).
+- **The UI picks the escape link from the user agent** (owner answer Q5, 2026-12-17; D7).
 - **The end page shows the station address and `.local` before the restart; the follow is a bonus** (probe 0.6: Chrome reloaded the page and lost it when the phone changed network by itself, F38).
 
 ## Goals / Non-Goals
@@ -30,12 +32,12 @@ Goals:
 - the user sees Nova's station address and `.local` name before the access point goes away; the browser follows by itself when it can.
 
 Non-goals (beyond the proposal's Out of scope):
-- server-side user-agent sniffing (the UI picks the escape link from the user agent: D7);
+- server-side user-agent sniffing (the UI picks the escape link from the user agent, owner answer Q5: D7);
 - a hostname-based redirect (`.local` is shown, never relied on);
 - any change to the access-point password, client cap or lease rules;
 - making the portal work for a client that uses its own DNS (VPN, strict private DNS, DoH with no fallback). Such a client types `192.168.4.1`, as today;
 - making a phone's captive portal state "validated" (no probe success answers, D4);
-- storing a network that cannot be joined now from the UI (the API keeps it: `PUT installer/system`, D5).
+- storing a network that cannot be joined now, or forgetting the stored network other than by a factory reset (owner answer Q4: the join is the only way to set the station network, D5).
 
 ## Facts and assumptions
 
@@ -83,6 +85,8 @@ Every decision below rests on these rows. A row still unverified names the later
 | F38 | The follow after the setup restart | L3 0.6 (Android 17 Chrome, page opened at `http://192.168.4.1`) | **verified (L3):** the station address after the restart equals the one shown before (`192.168.1.96`); the unit answered about 5 s after the restart. When the page survived the network change it navigated almost at once; when the phone left the access point by itself during the restart, Chrome reloaded the page from 192.168.4.1, which failed: the follow was lost |
 | F39 | On a join requested through the station, the 202 reaches the requester when the `wifi` task waits 1 s after taking the request before it disconnects | none | **unverified → 4.2 [L2], 7.7 [L3].** If the reply is lost, the UI decides from `info.network.station` (D7, I14) |
 | F40 | Whether an Android portal window survives a join that moves the access point's channel, whether a WebSocket and a keep-alive connection survive a join, and whether Android shows a new "sign in" notice after the `intent:` escape | not measured in 0.5 (the probe page polls over HTTP only) | **unverified → 7.1, 7.2, 7.5, 7.7.** The UI reconnects after any link loss and reads the outcome from `info` (D7); a notice is cosmetic |
+| F41 | `InstallerSystemUpdate` is `deny_unknown_fields`, and the API refuses a body with an unknown field with 400 `invalid_body` | `crates/api/src/dto.rs:152-166`; `crates/api/src/error.rs:106,149`; `m1-api-v1` local-api spec l.58 | verified (code, spec) |
+| F42 | `installer::stage_system` merges the update with the stored record when it is staged (kept password, kept extra host names), inside the config owner, under the PUT lock | `crates/api/src/installer.rs:412-429`; F14 | verified (code) |
 
 ### Probe 0.1 log excerpts (L2, esp-emu 1.5.0, esp32s3 `test` image on a throwaway branch, 2026-12-17)
 Setup: fresh unit (blank `nvs`: access point up, idle station), `--net user,net=10.0.2.0/24,hostfwd=tcp:…-:80,hostfwd=udp:…-:53`, `--wifi-fw-ap-password openevse`. Probe hooks: a UDP echo on port 53 of each stack and `POST /debug/probe-join?mode=good|wrong|absent` running D5 steps 1 to 3 with fixed credentials. Times are firmware ms.
@@ -156,14 +160,14 @@ The earlier design had `POST /api/v1/setup/portal-done`, a 4-entry release table
 ### D5. Live Wi-Fi join, on both interfaces (changed by 0.7)
 - **Route.** `POST /api/v1/installer/wifi-join {wifi_ssid, wifi_psk?}`.
   - **Access.** Installer session, on the access point and through the station (owner decision 2026-12-17: a Wi-Fi change through the station applies without a restart).
-  - **Body.** Same validation and meaning as `PUT installer/system`: an absent `wifi_psk` keeps the stored password, `""` means an open network.
+  - **Body.** `wifi_ssid` and an optional `wifi_psk`, checked by the configuration's rules (`config::validate`): over 32 or 63 bytes is 400 `invalid_body`; an empty SSID, a control character, or a password that is neither `""` nor 8–63 printable ASCII is 422 `invalid_field` with the field. An absent `wifi_psk` keeps the stored password (a rejoin of the stored network); `""` means an open network.
   - **Hand-off.** The handler validates, then hands `(n, ssid, Secret psk, via_station)` to the `wifi` task through a depth-1 numbered mailbox boxed on the heap, the scan pattern (F13). It answers 202 `{join: n}` once the task has taken the request, and 503 `busy` at once while a scan, a join or a station attempt runs (`m1-web-ui` fact F36). The 202 does not wait for the outcome.
 - **Sequence in the `wifi` task.** Each step is bounded; an outcome is published at most 63 s after the hand-off.
   1. Publish `join {n, joining}`. **Through the station only:** wait 1 s (`JOIN_GRACE`) so the 202 leaves before the link is cut (F39). If the station is up, disconnect it (≤ 2 s).
   2. `set_config` with the candidate station in the current mode (station only, or access point and station): the same mode, so no Wi-Fi restart (F9).
   3. `connect_async`, at most **30 s** (`JOIN_CONNECT_TIMEOUT`, F33; the boot path keeps `ATTEMPT_TIMEOUT` 20 s). Reasons (F11, verified L2 and L3): `NoAccessPointFound` → `not_found`; `AuthenticationFailed`, `HandshakeTimeout` and `FourWayHandshakeTimeout` → `wrong_password`; the timeout and anything else → `failed`.
   4. Wait for a station IPv4 address, polled every 250 ms, at most 15 s, else `no_address`.
-  5. Store: build `SystemUpdate` from the stored record with the new SSID and password, and stage it through `installer::stage_system` under the PUT lock. Try the lock for at most 5 s; wait for the system completion for at most 10 s. A miss or a refusal is `not_saved`.
+  5. Store: stage a Wi-Fi-only `SystemUpdate` (new SSID and password; every other field merged from the stored record at staging time, F42) through `installer::stage_system` under the PUT lock. Try the lock for at most 5 s; wait for the system completion for at most 10 s. A miss or a refusal is `not_saved`.
   6. **Success:**
      - the task's station credentials become the candidate;
      - if the access point is running: `WifiPolicy::setup_joined(now)` (access point kept, restart due at `now + 300 s`, D6); otherwise `WifiPolicy::station_connected(now)` as for any association: no restart, nothing else;
@@ -175,11 +179,13 @@ The earlier design had `POST /api/v1/setup/portal-done`, a 4-entry release table
      - the policy is left as it was (the scan rule), except that a station that was up before step 1 is reported lost (`station_failed`), so the policy reconnects it at once and the fallback access point is due 60 s later (F12). On a real router the previous network was back 0.1–0.7 s after the verdict (F37).
 - **What is stored when the new network fails:** nothing. The previous record stays, and the station goes back to it.
 - **Outcome.** `info.network.join = {n, state, reason?} | null`. The number lets the UI ignore any outcome that is not its own join's (I9). Info goes out every 5 s at most (F31), so the UI learns the outcome up to 5 s after it. Measured: 0.6 s for a success, 2.1 s for an absent network, 6.7–7.1 s for a wrong password (F11, F37).
-- **`PUT installer/system`** keeps its meaning: Wi-Fi fields stored there take effect at the next restart, untested. It stays the API path to prepare a unit for a network that is not in range (a workshop setup); the UI no longer sends Wi-Fi fields through it.
+- **`PUT installer/system` carries no Wi-Fi fields** (owner answer Q4). `wifi_ssid` and `wifi_psk` leave the PUT document, so a PUT that carries either gets 400 `invalid_body` like any unknown field (F41) and stores nothing. GET still reports `wifi_ssid` and `wifi_psk_set` (the setup resume rule reads them). `SystemUpdate` becomes one of two merges done by `stage_system` at staging time (F42): a PUT replaces every field but the Wi-Fi pair, which it keeps from the stored record; a join replaces only the Wi-Fi pair. So neither can undo the other, whatever their order (I15). Consequence accepted by the owner: no way to store an out-of-range network or to forget the network other than a factory reset.
 - **Options:**
   - (a) **Join then store, on both interfaces, chosen.** A failure leaves the previous network stored and joined; one sequence for both interfaces.
   - (b) Store then join, falling back to the access point on failure (the upstream behaviour). Rejected: a wrong password stays stored, the unit leaves the owner's network for its access point, and a power cut between the steps keeps the wrong network.
   - (c) Keep `PUT` and a restart through the station (`m1-web-ui` 10.8 interim). Rejected by the owner decision.
+  - (d) Keep the Wi-Fi fields in `PUT` for the next restart, untested, beside the join. Rejected by the owner (Q4): two paths, one of which stores an untested network.
+  - (e) Refuse Wi-Fi fields in `PUT` with a dedicated 422 naming the field. Rejected: it needs the fields kept in the DTO only to refuse them; the existing unknown-field 400 says the same with no code.
 
 ### D6. After a join made while the access point is up: the access point lasts until a restart, at most 300 s
 - **Policy.** `WifiPolicy` gets a `keep_ap` flag, set by `setup_joined`. `station_connected` does not switch to station only while it is set, and only a restart clears it. The `wifi` task calls `restart::request()` (F16) when `restart_due_ms` passes. A join with the access point down sets nothing and schedules no restart.
@@ -236,10 +242,11 @@ The earlier design had `POST /api/v1/setup/portal-done`, a 4-entry release table
 - Following `m1-web-ui` D9, new behaviour is ADDED under new requirement names, and requirements whose text changes are MODIFIED in full:
   - `network` "Station uses the stored Wi-Fi settings" and "Provisioning access point starts when the station cannot";
   - `http-server` "Embedded UI assets carry security and cache headers";
-  - `web-ui` "First run sets up the unit over the access point", "Setup resumes on a claimed unit that is not set up" and "The Wi-Fi section scans and accepts a hidden network".
+  - `local-api` "Installer system resource applies at restart" (owner answer Q4);
+  - `web-ui` "First run sets up the unit over the access point", "Setup resumes on a claimed unit that is not set up", "The Wi-Fi section scans and accepts a hidden network" and "Credentials do not linger in the browser".
 - **Archive order:** after `m1-firmware-integration`, `m1-api-v1` and `m1-web-ui`. `openspec validate --strict` passes now and reports that archive needs the base specs.
 - `local-api` "Cross-origin requests are refused" is not modified: it covers API routes, whose 403 stays.
-- `api_version` stays at 1: the route and the `info` field are additive (owner rule: no bump before release).
+- `api_version` stays at 1: API v1 is unpublished (owner rule: no bump before release), so the narrower `PUT installer/system` document needs no bump either.
 
 ## Failure modes
 
@@ -253,7 +260,7 @@ Steps that act × what can go wrong. "Unchanged" means the state before the step
 | S4 Join hand-off and grace (through the station) | 202 not delivered: the join still runs; the UI decides from `info.network.station` (I14) | Nothing stored | Restart proceeds: nothing stored | Scan, second join or station attempt: 503 `busy` at once | The join runs to its end; the outcome stays in `info` | The grace starts when the task takes the request, so a slow client cannot hold the radio |
 | S5 Join: disconnect, candidate config, connect | Refused config or a failed or timed-out connect (30 s): `failed` with a reason, previous network restored, nothing stored | Nothing stored: after boot the previous network is joined, or setup resumes at the Wi-Fi step | Restart proceeds: nothing stored | As S4 | As S4 | Outcome tagged with its number; the UI ignores other numbers (I9) |
 | S6 Wait for an address | 15 s with no address: `no_address`, disconnect, restore | As S5 | As S5 | As S5 | As S5 | As S5 |
-| S7 Store the system record | Lock not taken in 5 s, refused write or 10 s with no completion: `not_saved`, disconnect, restore (I8) | Record is old or new in full (F15). New: boot joins it, the access point stays down. Old: the previous network, or setup resumes | The restart service waits for the write, up to 2000 ms (F16); past that, as a power cut | Serialised with system and limits PUTs by the PUT lock; last writer wins. A later `PUT installer/system` with Wi-Fi fields replaces the stored network for the next restart, as before | Unaffected (the `wifi` task owns it) | The stored SSID and password are the join's own, taken from the request slot |
+| S7 Store the system record | Lock not taken in 5 s, refused write or 10 s with no completion: `not_saved`, disconnect, restore (I8) | Record is old or new in full (F15). New: boot joins it, the access point stays down. Old: the previous network, or setup resumes | The restart service waits for the write, up to 2000 ms (F16); past that, as a power cut | Serialised with system and limits PUTs by the PUT lock; last writer wins. A system PUT carries no Wi-Fi fields; `stage_system` merges each write with the stored record at staging time, so a PUT keeps the joined network and a join keeps the PUT's other fields (I15) | Unaffected (the `wifi` task owns it) | The stored SSID and password are the join's own, taken from the request slot |
 | S8 Restore after a failure | Refused config: retry after `RADIO_RETRY` 5 s, as today. The previous network unreachable: the normal retries, and the access point 60 s after the restore (F12) | Nothing stored | Restart proceeds | Requests get `busy` until the restore ends | n/a | Restores the credentials loaded at boot or set by the last successful join, never the candidate |
 | S9 Access point kept, restart due at 300 s (join with the access point up only) | `restart::request` cannot fail; the restart service bounds its waits | Boot with the stored network: access point down | An earlier restart supersedes it; the deadline is RAM | A later successful join resets the deadline to its own `+300 s` | n/a | The deadline is monotonic time |
 | S10 Installer restart from the end page | Existing route semantics | — | Idempotent with S9 | Existing restart service | 202 written first, then restart (`m1-firmware-integration` D12) | — |
@@ -282,6 +289,7 @@ Each one has a test task.
 | I12 | The UI navigates to the new address only after a request to it was answered | 5.4 [L1 UI, Playwright] |
 | I13 | Neither the Wi-Fi password nor the access-point password appears in any response, `info` document or log line | 1.5 [L1], 4.3 [L2 console scan] |
 | I14 | Without its join's outcome, the UI shows a Wi-Fi change as applied only when `info.network.station` names the requested SSID with an address, and never shows a failure without an answer from Nova | 5.2 [L1 UI] |
+| I15 | A system PUT never changes the stored Wi-Fi SSID or password, and a join never changes another system field, in either order | 1.7 [L1 proptest over both orders], 4.5 [L2 refusal] |
 
 ## Risks / Trade-offs
 
@@ -299,8 +307,8 @@ Each one has a test task.
 
 ## Migration Plan
 
-- No data migration. The `system` record format and `PUT installer/system` are unchanged.
-- `api/openapi.yaml` gains `installer/wifi-join` and `info.network.join`, both additive.
+- No data migration. The `system` record format is unchanged.
+- `api/openapi.yaml` gains `installer/wifi-join` and `info.network.join`, and the `PUT installer/system` document loses `wifi_ssid` and `wifi_psk` (owner answer Q4). API v1 is unpublished, so `api_version` stays at 1 (owner rule).
 - Rollback: OTA to the previous image. The stored settings are read by it as before.
 
 ## Open Questions
@@ -308,5 +316,5 @@ Each one has a test task.
 - **Q1 (owner) — decided 2026-12-17: 300 s.** Restart delay after a join with the access point up (D6).
 - **Q2 (owner) — decided 2026-12-17: yes.** The browser offer comes on the first portal page as well as at the end (D7).
 - **Q3 — answered by 0.3:** no release moment, no release (D4).
-- **Q4 (owner).** `PUT installer/system` keeps accepting Wi-Fi fields "for the next restart", untested (D5). Recommendation: keep it, API only, for preparing a unit away from its site; the UI offers only the live join. Alternative: refuse Wi-Fi fields in `PUT` (one path only, but no way to store a network that is out of range).
-- **Q5 (owner).** The UI picks the escape link from the user agent (`Android` → `intent:`, Apple → `/success.html`, others → none) (D7). Recommendation: yes; the alternative is two buttons the user must choose between.
+- **Q4 (owner) — decided 2026-12-17: no.** `PUT installer/system` stops accepting `wifi_ssid` and `wifi_psk`; the join is the only way to set the station network (D5).
+- **Q5 (owner) — decided 2026-12-17: yes.** The UI picks the escape link from the user agent (`Android` → `intent:`, Apple → `/success.html`, others → none) (D7).
