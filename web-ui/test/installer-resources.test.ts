@@ -201,9 +201,8 @@ it('scenario_commissioning_during_a_link_loss', async () => {
   expect(screen.getByText(/Saved.*will use this maximum when it answers again/)).toBeTruthy();
   history.replaceState(null, '', '#charge');
   await fireEvent(window, new HashChangeEvent('hashchange'));
-  const allowed = screen.getByText('Allowed maximum').closest('.allowed')!;
-  expect(allowed.textContent).toContain('—');
-  expect(allowed.textContent).not.toMatch(/\d+\s*A/);
+  expect(screen.queryByText('Allowed maximum')).toBeNull();
+  expect(document.querySelector('.hero')?.textContent).not.toMatch(/\d+\s*A/);
 });
 
 it('scenario_installer_maximum_stored_during_a_stall', async () => {

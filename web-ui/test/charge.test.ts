@@ -252,15 +252,15 @@ describe('6.2 D5 main action rows', () => {
 
 describe('D3 Charge health layers', () => {
   it.each([
-    ['link_down', 'Charging controller not responding', 'amber'],
-    ['link_unsupported', 'Charging controller not supported', 'amber'],
-    ['stalled', 'Nova is not updating charger data', 'amber'],
-    ['link_syncing', 'Connecting to the controller…', 'neutral'],
-  ])('%s hides every current figure and disables commands', async (name, title, tone) => {
+    ['link_down', 'Charging controller not responding'],
+    ['link_unsupported', 'Charging controller not supported'],
+    ['stalled', 'Nova is not updating charger data'],
+    ['link_syncing', 'Connecting to the controller…'],
+  ])('%s hides every current figure and disables commands', async (name, title) => {
     await start(name);
     expect(screen.getByRole('heading', { name: title })).toBeTruthy();
-    expect(allowed().classList.contains(tone)).toBe(true);
-    expect(allowed().querySelector('.gauge')).toBeNull();
+    expect(document.querySelector('.allowed')).toBeNull();
+    expect(document.querySelector('.hero')?.classList.contains('bare')).toBe(true);
     expect(document.body.textContent).not.toMatch(/\d\s*(?:A|kW)(?!h)\b/);
     expect(button('Off').disabled).toBe(true);
     expect(document.querySelector('.browser-strip')).toBeNull();
@@ -271,6 +271,19 @@ describe('D3 Charge health layers', () => {
     } else {
       expect(fact('Charging time').querySelector('dd')?.textContent).toBe('—');
     }
+  });
+
+  it.each(['link_down', 'link_unsupported', 'stalled', 'link_syncing'])(
+    'renders no empty hero figures when %s, only the status block', async name => {
+      await start(name);
+      for (const label of ['Allowed maximum', 'Chosen limit', 'Estimated power']) expect(screen.queryByText(label)).toBeNull();
+      expect(document.querySelector('.hero .status-card')).toBeTruthy();
+    });
+
+  it('keeps the three hero labels while charging', async () => {
+    await start('charging');
+    for (const label of ['Allowed maximum', 'Chosen limit', 'Estimated power']) expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+    expect(document.querySelector('.hero')?.classList.contains('bare')).toBe(false);
   });
 
   it('scenario_stale_current never estimates power and marks stale values', async () => {

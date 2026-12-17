@@ -48,6 +48,7 @@
   const power = $derived(current.show === 'live' && voltage.show === 'live'
     ? number.format(current.value * voltage.value / 1e9) : null);
   const chosenMa = $derived(health.currentHidden ? null : snapshot?.limits.user_limit_ma ?? null);
+  const noFigures = $derived(health.layer === 'controller' || health.layer === 'nova' || health.layer === 'syncing');
   const gauge = $derived(health.layer === 'charger' && chosenMa && health.allowedMaxMa !== null
     ? Math.min(1, health.allowedMaxMa / chosenMa) : null);
 
@@ -117,7 +118,7 @@
 
   <div class="charge-columns">
     <div class="summary">
-  <section class="hero" aria-label={t('charge.status.label')}>
+  <section class={['hero', noFigures && 'bare']} aria-label={t('charge.status.label')}>
     <div class={['status-card', statusTone, liveCharge && 'live-charge']}>
       <div aria-live="polite">
         <h2>
@@ -152,6 +153,7 @@
           <path d="M3 5v8h14V5M7 1v4m6-4v4m-3 8v5q0 5 5 5h48q6 0 10-6l7-10 8 16 9-16 9 16 9-16 9 16 9-16 6 10q4 6 10 6h146m-7-7 7 7-7 7" />
         </svg>
       {/if}
+      {#if !noFigures}
       <dl class="power tile">
         <dt>{t('charge.power')}</dt>
         <dd>
@@ -162,8 +164,10 @@
           {/if}
         </dd>
       </dl>
+      {/if}
     </div>
 
+    {#if !noFigures}
     <div class={['allowed', health.allowedMaxTone, health.layer === 'browser' && health.allowedMaxTone === 'neutral' && 'old']}>
       <div class="maximum">
         <span>{t('charge.allowed')}</span>
@@ -177,6 +181,7 @@
         <strong>{amps(chosenMa)}</strong>
       </div>
     </div>
+    {/if}
   </section>
 
   {#if bindingKey}
@@ -257,6 +262,7 @@
   }
   dt, .mode-label { color: var(--muted); }
   .hero { display: grid; background: var(--line); gap: 1px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .hero.bare { grid-template-columns: minmax(0, 1fr); }
   .status-card { padding: clamp(14px, 3vw, 36px); background: var(--paper); }
   .status-symbol { display: inline-block; font-size: .62em; vertical-align: .16em; margin-inline-end: .15em; }
   h2 {
