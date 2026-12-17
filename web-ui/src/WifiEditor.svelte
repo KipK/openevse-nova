@@ -1,12 +1,14 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import InstallerActions from './InstallerActions.svelte';
   import { t, getLang } from './lib/i18n.svelte';
   import { createSystem, installerError, installerWriteError } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
   type Network = { ssid: string; rssi_dbm: number; open: boolean };
-  let { connection, resource, advance }: {
+  let { connection, now, resource, advance }: {
     connection: ReturnType<typeof createConnection>;
+    now?: number;
     resource?: ReturnType<typeof createSystem>;
     advance?: (hostname: string) => void;
   } = $props();
@@ -105,6 +107,9 @@
       {t(system.saving ? 'auth.busy' : 'system.save')}
     </button>
   </form>
+  {#if system.saved && now !== undefined}
+    <section><InstallerActions {connection} {now} only="restart" /></section>
+  {/if}
 </div>
 
 <style>

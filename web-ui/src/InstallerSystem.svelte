@@ -1,11 +1,12 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import InstallerActions from './InstallerActions.svelte';
   import InstallerForm from './InstallerForm.svelte';
   import { t } from './lib/i18n.svelte';
   import { createSystem, installerWriteError } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
-  let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
+  let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
   const system = createSystem(untrack(() => connection));
   const fields = ['nominal_voltage_mv', 'hostname', 'extra_host_names', 'sntp_server'] as const;
   type Field = typeof fields[number];
@@ -99,3 +100,6 @@
   <p role="status">{t(system.saved ? 'system.saved_restart' : 'system.applies_restart')}</p>
   <button class="primary" type="submit" disabled={disabled || system.reading}>{t(system.saving ? 'auth.busy' : 'system.save')}</button>
 </InstallerForm>
+{#if system.saved}
+  <InstallerActions {connection} {now} only="restart" />
+{/if}

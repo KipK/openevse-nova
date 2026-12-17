@@ -415,3 +415,21 @@ it('keeps the stored maximum and pending state when its follow-up GET fails', as
   expect(screen.queryByText(/will apply it when/)).toBeNull();
   expect(writes('PUT', limits)).toHaveLength(1);
 });
+
+it('scenario_system_saved_offers_restart_now', async () => {
+  const stored = { ...settings, wifi_psk_set: true };
+  fake.http.on('GET', system, json(200, stored)).on('PUT', system, json(200, { restart_required: true }))
+    .on('POST', restart, json(202, {}));
+  await start();
+  await open('System settings');
+  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
+  const host = screen.getByLabelText<HTMLInputElement>('Host name');
+  await fireEvent.input(host, { target: { value: 'nova-shed' } });
+  await fireEvent.submit(host.form!);
+  await advance(0);
+  expect(screen.getByText(/Saved.*next restart/)).toBeTruthy();
+  expect(writes('POST', restart)).toHaveLength(0);
+  await open('Restart now');
+  expect(writes('POST', restart)).toHaveLength(1);
+  expect(screen.getByText('Restarting…')).toBeTruthy();
+});

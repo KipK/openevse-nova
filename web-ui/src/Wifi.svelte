@@ -26,7 +26,7 @@
 </dl>
 
 {#if connection.installer.unlocked}
-  <WifiEditor {connection} />
+  <WifiEditor {connection} {now} />
 {:else}
   <Installer {connection} {now} />
 {/if}

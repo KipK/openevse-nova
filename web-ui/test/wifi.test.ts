@@ -222,3 +222,18 @@ it('keeps the previous document after a refused read and retries on the next rev
   expect(ssid().value).toBe('updated');
   expect(screen.queryByText('Could not read the settings.')).toBeNull();
 });
+
+it('scenario_wifi_saved_offers_restart_now', async () => {
+  fake.http.on('PUT', system, saved).on('POST', '/api/v1/installer/restart', json(202, {}));
+  await start();
+  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
+  await fireEvent.input(ssid(), { target: { value: 'Hidden' } });
+  await fireEvent.submit(ssid().form!);
+  await advance(0);
+  expect(screen.getByText(/Saved.*next restart/)).toBeTruthy();
+  expect(fake.http.sent('POST', '/api/v1/installer/restart')).toHaveLength(0);
+  await fireEvent.click(button('Restart now'));
+  await advance(0);
+  expect(fake.http.sent('POST', '/api/v1/installer/restart')).toHaveLength(1);
+  expect(screen.getByText('Restarting…')).toBeTruthy();
+});

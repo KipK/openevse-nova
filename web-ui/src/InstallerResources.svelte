@@ -20,7 +20,7 @@
           {#if item === 'limits'}
             <InstallerLimits {connection} />
           {:else if item === 'system'}
-            <InstallerSystem {connection} />
+            <InstallerSystem {connection} {now} />
           {:else}
             <InstallerActions {connection} {now} />
           {/if}
