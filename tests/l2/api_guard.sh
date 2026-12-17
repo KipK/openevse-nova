@@ -114,8 +114,7 @@ req 200 - "extra host name stored by an installer session (restart required)" -X
 rev=$(curl -s --max-time 20 -H "Host: $unit" "$base/api/v1/state" | jq -r .installer.system_rev)
 [ "$rev" = 1 ] && echo "ok   system_rev 1 after the system PUT" || { fail=$((fail + 1)); echo "FAIL system_rev is $rev after the system PUT, expected 1"; }
 req 403 origin_rejected "extra host name stored but not yet applied"           -H "Host: $extra" "$base/api/v1/state"
-# The scan route: access control first, then the scan (m1-web-ui task 3.2 gave it a radio; the 404 this file expected
-# before that was stale and failed on every run).
+# The scan route: access control first, then the scan (m1-web-ui task 3.2 gave it a radio; the 404 this file still expected was stale).
 req 401 - "wifi-scan without a session" -X POST -H "Host: $unit" -H 'Content-Type: application/json' --data '{}' "$base/api/v1/installer/wifi-scan"
 req 200 - "wifi-scan with a session" -X POST -H "Host: $unit" -H 'Content-Type: application/json' \
   "${auth[@]}" --data '{}' "$base/api/v1/installer/wifi-scan"
