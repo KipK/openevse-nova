@@ -58,6 +58,16 @@ Connection: close\r\n\
 Content-Length: 0\r\n\r\n";
 
 impl CaptiveAnswer {
+    /// The `Location` of the answer, for a server that writes the head through its own response
+    /// type (picoserve): the other headers are always `Cache-Control: no-store`, `Connection:
+    /// close` and `Content-Length: 0`, as in [`CaptiveAnswer::bytes`] (a test keeps them equal).
+    pub const fn location(self) -> &'static str {
+        match self {
+            Self::Portal => "http://192.168.4.1/?portal",
+            Self::Root => "http://192.168.4.1/",
+        }
+    }
+
     /// The whole response, head and (empty) body, to write as is and then close.
     pub const fn bytes(self) -> &'static [u8] {
         match self {

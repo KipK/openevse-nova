@@ -1,4 +1,5 @@
 use core::net::Ipv4Addr;
+use std::format;
 use std::string::{String, ToString};
 use std::vec;
 use std::vec::Vec;
@@ -181,6 +182,21 @@ fn scenario_address_typed_in_a_browser() {
     let bytes = std::str::from_utf8(a.bytes()).unwrap();
     assert!(bytes.starts_with("HTTP/1.1 302 "));
     assert!(bytes.contains("\r\nLocation: http://192.168.4.1/\r\n"));
+}
+
+#[test]
+fn the_location_is_the_one_of_the_static_bytes() {
+    for answer in [CaptiveAnswer::Portal, CaptiveAnswer::Root] {
+        let text = std::str::from_utf8(answer.bytes()).unwrap();
+        assert!(text.contains(&format!("\r\nLocation: {}\r\n", answer.location())));
+        for header in [
+            "Cache-Control: no-store",
+            "Connection: close",
+            "Content-Length: 0",
+        ] {
+            assert!(text.contains(&format!("\r\n{header}\r\n")), "{header}");
+        }
+    }
 }
 
 #[test]

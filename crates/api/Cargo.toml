@@ -48,3 +48,7 @@ critical-section = { version = "1", features = ["std"] }
 # The UI size budget's host gate (`tests/ui_budget.rs`, `m1-web-ui` task 3.4) includes the firmware's
 # `ui_pack.rs`, which compresses with the same crate and options as `build.rs`.
 zopfli = { version = "=0.8.4", default-features = false, features = ["gzip", "std"] }
+# The access point's DHCP options test (`tests/ap_dhcp_options.rs`, `m1-setup-network` task 3.1)
+# includes the firmware's `ap_dhcp_options.rs`, which builds `edge_dhcp::server::ServerOptions`. The
+# firmware already ships this exact version; dev-only here, `io` off (no async code on the host).
+edge-dhcp = { version = "=0.8.1", default-features = false }
