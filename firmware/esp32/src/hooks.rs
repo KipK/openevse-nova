@@ -25,7 +25,7 @@
 //! | `POST /debug/flash-hold {"mode":"ipc"\|"rtc"\|"unheld"}` | how core 1 is kept off the flash (`flash.rs` module doc, bench diagnostics): `ipc` the built-in hold (default), `rtc` the first design's RTC stall (reproduces the 2026-12-12 hang), `unheld` reads with core 1 running |
 //! | `POST /debug/join-restart-delay {"s":5..=300}` | the unattended restart after a setup join comes that long after the joins that follow instead of 300 s (`m1-setup-network` task 3.5, for L2 4.2 and 4.4) |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
-//! | `GET /debug/stats` | the captive answers of the access point since boot (`captive.http` redirects chosen, `captive.dns` answers built; not reset), worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), the longest core-0 executor lag (`core0_lag_worst_us`, a 10 ms probe tick) and the longest time its thread was ready but off the CPU (`core0_wait_worst_us`, esp-rtos trace hooks), the longest store since the reset split into flash calls, D7 pacing, yields, the cache's own read service, preemption by other threads, failed attempts to hold core 1 and the rest, with its logical and flash reads and longest stretch without an await (`store_worst`, µs; every store's split is also logged), counters (`ops`, `reads`, `holds` and `hold_answer_sum_us` count since boot and are not reset: per-store figures are the differences of the `config: store` lines), WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
+//! | `GET /debug/stats` | the captive answers of the access point since boot (`captive.http` redirects chosen, `captive.dns` answers built; not reset), the longest join staging (`join.stage_worst_us`, its critical section, since boot), worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), the longest core-0 executor lag (`core0_lag_worst_us`, a 10 ms probe tick) and the longest time its thread was ready but off the CPU (`core0_wait_worst_us`, esp-rtos trace hooks), the longest store since the reset split into flash calls, D7 pacing, yields, the cache's own read service, preemption by other threads, failed attempts to hold core 1 and the rest, with its logical and flash reads and longest stretch without an await (`store_worst`, µs; every store's split is also logged), counters (`ops`, `reads`, `holds` and `hold_answer_sum_us` count since boot and are not reset: per-store figures are the differences of the `config: store` lines), WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
 //! | `GET /debug/log[?after=<next>]` | the console ring of `m1-debug-console` (`logger.rs`, design D3) as `{"boot":"<8 hex>","next":<u32>,"dropped":<u32>,"restarted":<bool>,"text":"<lines>"}`: whole lines (`\n`-ended, JSON-escaped in `text`) from the oldest held, or from the cursor `after` (a `next` of an earlier answer; the ring's cursor rules: a cursor before the oldest line reads from it with `dropped`, one outside the ring or off a line start reads as `restarted`), as many as the reply buffer holds (about 1.9 KB escaped): read on with `after=<next>` until `text` is empty. The same lines a console subscription gets (Nova's targets, other crates at `Warn` and above), with the same boot identifier (the cursor's `boot` is not checked here) |
 //! | `GET /debug/rng?bytes=1..=1024` | raw TRNG output (`application/octet-stream`), for m1-api-v1 8.2 |
 //! | `GET /debug/noise?bytes=1..=98304` | that many pseudo-random bytes, written like an asset body (`write_all` of slices, so the per-kilobyte write bound of `http_socket.rs` applies): the size of a real UI bundle without one in the image (task 5.10) |
@@ -102,6 +102,8 @@ static OTA_FLIP: AtomicBool = AtomicBool::new(false);
 /// HTTP redirects chosen (`http.rs`; the write may still fail) and DNS answers sent (`ap_dhcp.rs`).
 static CAPTIVE_HTTP: AtomicU32 = AtomicU32::new(0);
 static CAPTIVE_DNS: AtomicU32 = AtomicU32::new(0);
+/// The longest join staging since boot, in µs (`note_join_stage`).
+static JOIN_STAGE_WORST_US: AtomicU32 = AtomicU32::new(0);
 /// One bit per entry of [`OTA_FAIL_CLASSES`]: that call fails once.
 static OTA_FAIL: AtomicU8 = AtomicU8::new(0);
 /// The calls the `ota-fail` hook can fail, as `ota::call_class` names them.
@@ -535,6 +537,12 @@ pub fn note_captive_http_answer() {
 /// The access point's DNS loop built an answer (`ap_dhcp.rs`, task 3.1).
 pub fn note_captive_dns_answer() {
     CAPTIVE_DNS.fetch_add(1, Relaxed);
+}
+
+/// One join staging, in µs (`wifi/join_run.rs`, `m1-setup-network` design D8): its critical
+/// section, the longest since boot in `/debug/stats` `join.stage_worst_us`.
+pub fn note_join_stage(us: u64) {
+    JOIN_STAGE_WORST_US.fetch_max(clamp_u32(us), Relaxed);
 }
 
 /// A state document was served from a snapshot read at `read_at_ms`.
@@ -1544,9 +1552,10 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
     )?;
     write!(
         o,
-        ",\"captive\":{{\"http\":{},\"dns\":{}}}",
+        ",\"captive\":{{\"http\":{},\"dns\":{}}},\"join\":{{\"stage_worst_us\":{}}}",
         CAPTIVE_HTTP.load(Relaxed),
         CAPTIVE_DNS.load(Relaxed),
+        JOIN_STAGE_WORST_US.load(Relaxed),
     )?;
     o.write_str(",\"core0_wait\":")?;
     write_core0_wait(o)?;

@@ -21,11 +21,12 @@
 //!   completion of an earlier write can never be read as this join's verdict. A `Staged` is
 //!   always fed, however late: the write will end, so it is never reported as not saved;
 //! - a station address is accepted only once the glue has reported, with
-//!   [`JoinDriver::address_cleared`], that it saw the station without one after leaving the
-//!   previous network (at the end of the disconnect, before the candidate's configuration, or while
-//!   it waits for the address): the network stack clears the old lease only when it sees the link
-//!   change, so an address still there could be the previous network's (I7). A disconnect that
-//!   reaches its bound without that report ends the join `Failed`;
+//!   [`JoinDriver::address_cleared`], that the network stack saw the station's link down after the
+//!   previous network was left (at the end of the disconnect, before the candidate's configuration,
+//!   or while it waits for the address): the stack drops the old lease and restarts DHCP only when
+//!   it sees the link change, so without that an address, present or renewed later, could be the
+//!   previous network's (I7). A disconnect that reaches its bound without that report ends the join
+//!   `Failed`;
 //! - during a join the policy starts no station attempt and no access-point fallback (the task
 //!   is inside the join; group 3 must not run `poll` meanwhile), and the gate stays `Joining`;
 //! - the handler's drop guard calls [`JoinMailbox::withdraw`] if its future is dropped (group 3);
@@ -225,7 +226,7 @@ pub struct JoinDriver {
     phase: Phase,
     station_up: bool,
     associated: bool,
-    /// The glue saw the station without an address since it left the previous network.
+    /// The network stack saw the station's link down (lease dropped) since the disconnect.
     address_cleared: bool,
 }
 
@@ -349,9 +350,9 @@ impl JoinDriver {
         }
     }
 
-    /// The glue saw the station without an IPv4 address, after it left the previous network (module
-    /// doc). Ignored before the disconnect (the grace), outside a join and once the address step
-    /// is over.
+    /// The network stack saw the station's link down, so it dropped any lease of the previous
+    /// network (module doc). Ignored before the disconnect (the grace), outside a join and once the
+    /// address step is over.
     pub fn address_cleared(&mut self) {
         if matches!(
             self.phase,

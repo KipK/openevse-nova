@@ -5,18 +5,21 @@
 //!
 //! - Waits run to the driver's deadline (`deadline_ms`), then `tick`; an operation that has not
 //!   ended by then is dropped (`with_deadline`).
-//! - `SetCandidate` is synchronous: the candidate's station configuration is built from the slot and
-//!   `set_config` called inside one critical-section read and call, and `config_set` fed before any
-//!   `.await`. The candidate never leaves the heap slot across an `.await` (design D8 R7).
+//! - `SetCandidate` is synchronous: the candidate's `StationConfig` is built from the slot inside
+//!   the mailbox's critical section (`with_candidate`), then `set_config` is called outside it on
+//!   that stack copy, and `config_set` is fed, all before any `.await`. The candidate never leaves
+//!   the heap slot across an `.await` (design D8 R7); the stack copy is not wiped (I13 known gap).
 //! - `Stage` takes the PUT lock (at most the window), then resets the system verdict and stages in
 //!   one synchronous call (S3); the lock is kept across a manager `Busy` retry and through
 //!   `AwaitVerdict`, so no system PUT can stage or reset the verdict meanwhile, and released once
 //!   the verdict came or was given up.
 //! - A `connect_async` cut at its bound leaves the driver's attempt running: the finish of a failed
 //!   join always disconnects (a disconnect also cancels an attempt in progress), bounded by 2 s.
-//! - The address: a station disconnected by the join loses its address once the network stack sees
-//!   the link down (embassy-net clears it then), so the disconnect step also waits for it to go,
-//!   within its 2 s, and the address step accepts one only while the station is connected.
+//! - The address: embassy-net drops the station's lease and restarts DHCP only when its runner sees
+//!   the link go down, so the disconnect step also waits, within its 2 s, for the stack to report
+//!   the link down (`Stack::is_link_up`, the runner's own view, updated in the same poll that drops
+//!   the lease), and only that is reported as `address_cleared` (I7, safety review M1 and group 3
+//!   code review). The address step accepts one only while the station is connected.
 //!
 //! Finish, in the contract's order: the mailbox first (`finish_joined` copies the candidate into
 //! the task's credentials, then wipes it; the others wipe it), then the gate and the policy, then
@@ -105,12 +108,12 @@ impl Join<'_> {
                 JoinStep::Disconnect => {
                     let gone = with_deadline(bound(&driver), async {
                         let _ = controller.disconnect_async().await;
-                        address_gone(sta).await;
+                        link_down(sta).await;
                     })
                     .await;
-                    // A lease left at the bound may be the previous network's: the driver
-                    // then fails the join (I7, safety review M1).
-                    if !address(sta) {
+                    // Unless the runner saw the link down, a lease (now, or one renewed later)
+                    // may be the previous network's: the driver then fails the join (I7, M1).
+                    if link_seen_down(sta) {
                         driver.address_cleared();
                     }
                     match gone {
@@ -119,7 +122,7 @@ impl Join<'_> {
                     }
                 }
                 JoinStep::SetCandidate => {
-                    if !address(sta) {
+                    if link_seen_down(sta) {
                         driver.address_cleared();
                     }
                     let ok = set_candidate(controller, policy, creds, port);
@@ -134,13 +137,13 @@ impl Join<'_> {
                     }
                 }
                 JoinStep::AwaitAddress { .. } => {
-                    // The driver takes an address only once it was told the station had none
-                    // since the disconnect; otherwise it answers `AwaitAddress` again.
+                    // The driver takes an address only once it was told the runner saw the link
+                    // down since the disconnect; otherwise it answers `AwaitAddress` again.
                     let found = with_deadline(bound(&driver), async {
                         loop {
-                            if !address(sta) {
+                            if link_seen_down(sta) {
                                 driver.address_cleared();
-                            } else if controller.is_connected() {
+                            } else if controller.is_connected() && address(sta) {
                                 let step = driver.address_found(now_ms());
                                 if !matches!(step, JoinStep::AwaitAddress { .. }) {
                                     break step;
@@ -161,9 +164,12 @@ impl Join<'_> {
                         put_lock = installer_path::lock_for_join(lock_window_ms).await;
                     }
                     let tried = match &put_lock {
-                        Some(held) => port
-                            .with_candidate(|ssid, psk| installer_path::stage_join(held, ssid, psk))
-                            .unwrap_or(StageTry::Refused),
+                        Some(held) => timed_stage(|| {
+                            port.with_candidate(|ssid, psk| {
+                                installer_path::stage_join(held, ssid, psk)
+                            })
+                            .unwrap_or(StageTry::Refused)
+                        }),
                         None => StageTry::LockTimeout,
                     };
                     if !matches!(tried, StageTry::Staged | StageTry::Busy) {
@@ -263,14 +269,31 @@ fn failure(n: u32, e: &ConnectionError) -> ConnectFailure {
     }
 }
 
+/// The staging runs with core-0 interrupts off (the mailbox's critical section around the CONFIG
+/// lock, design D8); test images report its longest run in `/debug/stats` `join.stage_worst_us`.
+#[inline(always)]
+fn timed_stage(stage: impl FnOnce() -> StageTry) -> StageTry {
+    #[cfg(feature = "test-hooks")]
+    let started = Instant::now();
+    let tried = stage();
+    #[cfg(feature = "test-hooks")]
+    crate::hooks::note_join_stage(started.elapsed().as_micros());
+    tried
+}
+
 /// The station stack has an IPv4 address.
 fn address(sta: Option<Stack<'static>>) -> bool {
     sta.and_then(crate::net::station_address).is_some()
 }
 
-/// Resolves once the station stack has no address (at once without a stack).
-async fn address_gone(sta: Option<Stack<'static>>) {
-    while address(sta) {
-        Timer::after(ADDRESS_POLL).await;
+/// The station stack's runner saw the link down, so it dropped any lease (true without a stack).
+fn link_seen_down(sta: Option<Stack<'static>>) -> bool {
+    sta.is_none_or(|s| !s.is_link_up())
+}
+
+/// Resolves once the station stack's runner saw the link down (at once without a stack).
+async fn link_down(sta: Option<Stack<'static>>) {
+    if let Some(s) = sta {
+        s.wait_link_down().await;
     }
 }
