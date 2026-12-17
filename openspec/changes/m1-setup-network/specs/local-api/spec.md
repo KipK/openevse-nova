@@ -24,7 +24,7 @@ With an installer session, GET /api/v1/installer/system SHALL return voltage, ho
 ## ADDED Requirements
 
 ### Requirement: Wi-Fi join route
-`POST /api/v1/installer/wifi-join` SHALL need an installer session, through the provisioning access point and through the station alike. It SHALL take `wifi_ssid` and an optional `wifi_psk`. It SHALL answer 202 with a new join number once the radio owner has taken the request, and 503 `busy` at once while a scan, a join or a station attempt runs. The answer SHALL never contain a password.
+`POST /api/v1/installer/wifi-join` SHALL need an installer session, through the provisioning access point and through the station alike. It SHALL take `wifi_ssid` and an optional `wifi_psk`. It SHALL answer 202 with a new join number once the radio owner has taken the request, and 503 `busy` while a scan, a join, a station attempt or the cool-down after a failed scan runs, or when the radio owner has not taken the request within 2 s. The answer SHALL never contain a password.
 
 #### Scenario: Join accepted
 - **WHEN** an installer session on the access point posts `{"wifi_ssid": "home", "wifi_psk": "correct horse"}`
@@ -43,7 +43,7 @@ With an installer session, GET /api/v1/installer/system SHALL return voltage, ho
 - **THEN** the answer is 401 and no join starts
 
 ### Requirement: The Wi-Fi join body follows the configuration rules
-The join route SHALL refuse with 422 "invalid_field", naming the field, an empty or invalid `wifi_ssid`, or a `wifi_psk` that is neither empty nor 8 to 63 printable ASCII characters, and SHALL start no join. An absent `wifi_psk` SHALL keep the stored password, and an empty one SHALL mean an open network.
+The join route SHALL refuse with 422 "invalid_field", naming the field, an empty or invalid `wifi_ssid`, or a `wifi_psk` that is neither empty nor 8 to 63 printable ASCII characters, and SHALL start no join. An absent `wifi_psk` SHALL keep the stored password and SHALL be accepted only when `wifi_ssid` equals the stored SSID; for any other SSID it SHALL be refused with 422 "invalid_field" and field `wifi_psk`. An empty `wifi_psk` SHALL mean an open network.
 
 #### Scenario: Invalid SSID
 - **WHEN** a join request carries an empty `wifi_ssid`
@@ -52,6 +52,10 @@ The join route SHALL refuse with 422 "invalid_field", naming the field, an empty
 #### Scenario: Short password
 - **WHEN** a join request carries a `wifi_psk` of 7 characters
 - **THEN** the answer is 422 with code "invalid_field" and field "wifi_psk", the answer contains no password, and no join starts
+
+#### Scenario: Stored password kept only for the stored network
+- **WHEN** a join request names an SSID other than the stored one and carries no `wifi_psk`
+- **THEN** the answer is 422 with code "invalid_field" and field "wifi_psk", and no join starts
 
 ### Requirement: The info document reports the Wi-Fi join
 `info.network.join` SHALL be null until a Wi-Fi join is requested in the current boot. It SHALL then carry the number of the latest join, its state (`joining`, `joined` or `failed`), and for a failure one reason among `not_found`, `wrong_password`, `no_address`, `not_saved` and `failed`. A join's outcome SHALL never be reported under another join's number.

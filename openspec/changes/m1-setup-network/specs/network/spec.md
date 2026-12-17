@@ -57,7 +57,7 @@ While the provisioning access point is up, Nova SHALL answer every DNS query rec
 - **THEN** Nova sends no DNS answer
 
 ### Requirement: A Wi-Fi join tests the settings live
-On a Wi-Fi join request, Nova SHALL make the station join the given network, keeping the provisioning access point up if it is up, and SHALL store the network in the `system` record only once the station is associated and has an IPv4 address. It SHALL then report the join as successful together with that address, with no restart needed.
+On a Wi-Fi join request, Nova SHALL make the station join the given network, keeping the provisioning access point up if it is up, never while a scan runs or during the cool-down after a failed scan, and SHALL store the network in the `system` record only once the station is associated and has an IPv4 address. It SHALL then report the join as successful together with that address, with no restart needed.
 
 #### Scenario: Right password
 - **WHEN** a Wi-Fi join is requested for a reachable WPA2 network with its right password
@@ -66,6 +66,10 @@ On a Wi-Fi join request, Nova SHALL make the station join the given network, kee
 #### Scenario: Power cut during a join
 - **WHEN** the power is cut after the station associated and before the store completed
 - **THEN** after the restart the `system` record holds either the old or the new settings in full, never a mix
+
+#### Scenario: Store verdict lost
+- **WHEN** the store of a joined network gives no verdict within 10 s
+- **THEN** Nova reports no outcome for the join and restarts, and after the restart the station joins whichever settings the `system` record holds
 
 ### Requirement: A Wi-Fi join through the station lets its reply out first
 A Wi-Fi join requested through the station SHALL not leave the current network earlier than 1 s after the radio owner took the request, so that the acceptance reaches the requester.
@@ -98,7 +102,7 @@ When a Wi-Fi join fails, Nova SHALL store nothing, SHALL leave the network it tr
 - **THEN** the outcome is `failed` with reason `wrong_password`, the station is back on the network it was on, and the `system` record is unchanged
 
 ### Requirement: Nova restarts after a join made on the access point
-After a successful Wi-Fi join made while the provisioning access point was up, Nova SHALL restart by itself 300 s after the join unless a restart came earlier, so that the access point stops and every setting applied at restart takes effect. The restart SHALL use the restart service, with its waits for pending writes. A successful join made while the access point was down SHALL schedule no restart.
+After a successful Wi-Fi join made while the provisioning access point was up, Nova SHALL restart by itself 300 s after the join, or when a Wi-Fi join running at that moment ends, unless a restart came earlier, so that the access point stops and every setting applied at restart takes effect. The restart SHALL use the restart service, with its waits for pending writes. A successful join made while the access point was down SHALL schedule no restart.
 
 #### Scenario: Nobody finishes the setup
 - **WHEN** a Wi-Fi join succeeds with the access point up and no restart is requested

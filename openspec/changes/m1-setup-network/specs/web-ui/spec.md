@@ -25,7 +25,7 @@ On a claimed unit that is not commissioned, or has no stored Wi-Fi network as re
 - **THEN** the end page shows the new address with no login, and "Open Nova on my network" asks for the PIN only when it is used
 
 ### Requirement: The Wi-Fi section scans and accepts a hidden network
-The Wi-Fi section SHALL show the current network status, list scanned networks by signal with their open or secured mark, allow a manual SSID for a hidden network, and apply the choice with the installer session through a Wi-Fi join, on the access point and through the station alike, showing the join's outcome. It SHALL show a Wi-Fi change as applied only on the join's own `joined` outcome, or, when the join number was lost, when `info.network.station` names the chosen SSID with an address; it SHALL never show a failure without an answer from Nova. SSIDs SHALL be rendered as plain text.
+The Wi-Fi section SHALL show the current network status, list scanned networks by signal with their open or secured mark, allow a manual SSID for a hidden network, and apply the choice with the installer session through a Wi-Fi join, on the access point and through the station alike, showing the join's outcome. It SHALL show a Wi-Fi change as applied only on the join's own `joined` outcome, the join's own number being the one that follows the number shown before the request when the reply was lost, or, when Nova reports no join, when `info.network.station` names the chosen SSID with an address and that SSID differs from the one before the request; it SHALL never show a failure without an answer from Nova. SSIDs SHALL be rendered as plain text.
 
 #### Scenario: Scan busy
 - **WHEN** a scan answers 503 `busy`
@@ -44,19 +44,31 @@ The Wi-Fi section SHALL show the current network status, list scanned networks b
 - **THEN** before sending, the UI says Nova leaves the network for a few seconds and names `http://<hostname>.local` for the case where the page loses Nova; it then sends `POST /api/v1/installer/wifi-join`, shows "Connecting…", and once Nova answers again shows the join's outcome, with no "applies at the next restart" notice
 
 #### Scenario: Join reply lost through the station
-- **WHEN** the join request fails on a network error and Nova answers again with no outcome for a known join number
-- **THEN** the UI shows the change as applied only if `info.network.station` names the chosen SSID with an address, and otherwise says the change did not apply
+- **WHEN** the join request fails on a network error and Nova answers again with the join number that follows the one shown before the request
+- **THEN** the UI shows that join's outcome as its own
+
+#### Scenario: Join reply lost and Nova restarted
+- **WHEN** the join request fails on a network error and Nova answers again with no join in `info`
+- **THEN** the UI shows the change as applied only if `info.network.station` names the chosen SSID with an address and that SSID differs from the one before the request; with the same SSID it says that Nova is on that network and that the new password is not confirmed; otherwise it says the change did not apply
+
+#### Scenario: Join while Nova is busy
+- **WHEN** a join request answers 503 `busy`
+- **THEN** the UI says Nova is busy, sends the same request again every 3 s for at most 30 s, one request at a time, and then offers "Try again"
 
 #### Scenario: Nova not back after a change through the station
 - **WHEN** Nova has not answered 60 s after a join request sent through the station
 - **THEN** the UI shows how to reach Nova on the chosen network, with `http://<hostname>.local`, keeps checking, and shows no failure
 
 ### Requirement: Credentials do not linger in the browser
-A PIN, a new or current PIN, a Wi-Fi password or an access-point password SHALL never appear in a URL, in browser storage or in the browser console, and its field SHALL be cleared once its request is sent. Credential forms SHALL be posted by script only (`method="post"`, default submission prevented). The Wi-Fi password SHALL be sent only when the user typed a new one, and only in a Wi-Fi join request.
+A PIN, a new or current PIN, a Wi-Fi password or an access-point password SHALL never appear in a URL, in browser storage or in the browser console, and its field SHALL be cleared once its request is sent. Credential forms SHALL be posted by script only (`method="post"`, default submission prevented). The Wi-Fi password SHALL be sent only in a Wi-Fi join request: left out only when the chosen network is the stored one and the user typed no new password, sent empty for an open network, and otherwise sent as typed.
 
-#### Scenario: Wi-Fi network changed without a new password
-- **WHEN** the installer picks another network and leaves the password field empty
+#### Scenario: Stored network joined again without a new password
+- **WHEN** the installer joins the stored network again and leaves the password field empty
 - **THEN** the join request carries no `wifi_psk` member
+
+#### Scenario: Open network chosen
+- **WHEN** the installer picks another network that is open
+- **THEN** the join request carries `wifi_psk` as an empty string, never the absent member
 
 #### Scenario: System form carries no Wi-Fi field
 - **WHEN** the installer saves the system form

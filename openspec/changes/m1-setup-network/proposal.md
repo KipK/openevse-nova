@@ -13,7 +13,8 @@ The owner's first setup over Nova's access point (2026-12-16) showed two problem
   - Probes are never answered as "internet OK": no per-client release (design D4, probe 0.3).
 - Live Wi-Fi join, through the access point and through the station, with new route `POST /api/v1/installer/wifi-join`:
   - the outcome is reported in `info.network.join`: joined with the station address, or one of the reasons wrong password, not found, no address, not saved, failed;
-  - the settings are stored only after association and an address; a failed join stores nothing and returns to the previous network;
+  - the settings are stored only after association and an address; a failed join stores nothing and returns to the previous network; if the store's verdict is lost, Nova restarts and the stored record decides;
+  - the stored password is reused only to rejoin the stored network, never offered to another SSID;
   - a Wi-Fi change applies without a restart (owner decision 2026-12-17); through the station the unit waits 1 s before it leaves its network, so the reply gets out;
   - after a successful join made with the access point up, the access point stays up until the next restart, and Nova restarts by itself 300 s after the join.
   - **BREAKING (in-flight API v1, unpublished)** the join is the only way to set the station network (owner answer 2026-12-17): `PUT installer/system` no longer accepts `wifi_ssid` or `wifi_psk` (400 `invalid_body`, the unknown-field rule); GET still reports the SSID and whether a password is set. API v1 is unpublished: `api_version` stays 1.
@@ -33,9 +34,10 @@ None.
 None in `openspec/specs/`. All deltas target in-flight capabilities, with requirement names that are new or MODIFIED:
 - `network` and `http-server` (`m1-firmware-integration`);
 - `local-api` (`m1-api-v1`);
-- `web-ui` (`m1-web-ui`).
+- `web-ui` (`m1-web-ui`);
+- `config` (`m1-config`): a network set by a Wi-Fi join is tried before its write and applies without a restart (design Review 0.8 R1).
 
-Archive this change after those three (design D9).
+Archive this change after those four (design D9).
 
 ## Out of scope
 
