@@ -100,7 +100,8 @@ fn scenario_system_stored_by_another_client() {
     let mut rig = system_rig();
     let mut observer = RevisionObserver::new();
     assert_eq!(observer.observe(system_digest(rig.config.system())), 0);
-    let body = r#"{"nominal_voltage_mv":230000,"hostname":"nova-garage","wifi_ssid":"home2","sntp_server":"pool.ntp.org"}"#;
+    let body =
+        r#"{"nominal_voltage_mv":230000,"hostname":"nova-attic","sntp_server":"pool.ntp.org"}"#;
     let ex = put_system(&mut rig, body, true, &mut Vec::new());
     assert_eq!(ex.status, 200);
     assert_eq!(observer.observe(system_digest(rig.config.system())), 1);

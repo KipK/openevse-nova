@@ -154,15 +154,22 @@ pub struct InstallerLimitsUpdate {
 pub struct InstallerSystemUpdate {
     pub nominal_voltage_mv: u32,
     pub hostname: Text<32>,
-    pub wifi_ssid: Text<32>,
-    /// Absent keeps the stored names (as for `wifi_psk`); more than 4, or one over 64 bytes,
-    /// is 400.
+    /// Absent keeps the stored names; more than 4, or one over 64 bytes, is 400.
     #[serde(default, deserialize_with = "present")]
     pub extra_host_names: Option<heapless::Vec<Text<64>, { config::EXTRA_HOST_NAMES_MAX }>>,
-    /// Absent keeps the stored password, `""` clears it, otherwise sets it.
+    pub sntp_server: Text<64>,
+}
+
+/// `POST installer/wifi-join`. Over 32 or 63 bytes is 400; the configuration's rules are 422
+/// (`config::validate_wifi_join`). `wifi_psk` absent reuses the stored password for the stored
+/// network only (`wifi_join::admit`), `""` is an open network. `Text` redacts its `Debug`, so
+/// this type never formats the password (I13).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WifiJoinRequest {
+    pub wifi_ssid: Text<32>,
     #[serde(default, deserialize_with = "present")]
     pub wifi_psk: Option<Text<63>>,
-    pub sntp_server: Text<64>,
 }
 
 /// `PUT installer/ap-password`. Over 63 bytes is 400; the WPA2 rule is `config`'s (422).

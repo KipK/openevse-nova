@@ -1844,8 +1844,8 @@ fn a_factory_reset_clears_the_option() {
 #[test]
 fn every_redacting_type_shows_none_of_its_secret_bytes() {
     use crate::dto::{
-        ConsoleRapiRequest, FactoryResetRequest, InstallerApPasswordUpdate, InstallerSystemUpdate,
-        LoginRequest, PinRequest,
+        ConsoleRapiRequest, FactoryResetRequest, InstallerApPasswordUpdate, LoginRequest,
+        PinRequest, WifiJoinRequest,
     };
     use crate::route::SystemUpdate;
     use config::{Credentials, PinRecord, Provisioning, Secret, SystemInput};
@@ -1897,7 +1897,6 @@ fn every_redacting_type_shows_none_of_its_secret_bytes() {
         "{:?}",
         SystemUpdate {
             system,
-            keep_psk: false,
             keep_extra_host_names: true
         }
     ));
@@ -1915,9 +1914,7 @@ fn every_redacting_type_shows_none_of_its_secret_bytes() {
         (format!(r#"{{"confirm":"factory-reset","current_pin":"{PIN}"}}"#)),
         (format!(r#"{{"ap_psk":"{AP_PSK}"}}"#)),
         (format!(r#"{{"command":"{TYPED}"}}"#)),
-        (format!(
-            r#"{{"nominal_voltage_mv":230000,"hostname":"nova","wifi_ssid":"home","wifi_psk":"{PSK}","sntp_server":"pool.ntp.org"}}"#
-        )),
+        (format!(r#"{{"wifi_ssid":"home","wifi_psk":"{PSK}"}}"#)),
     ];
     shown.push(format!(
         "{:?}",
@@ -1951,7 +1948,7 @@ fn every_redacting_type_shows_none_of_its_secret_bytes() {
     ));
     shown.push(format!(
         "{:?}",
-        serde_json_core::from_slice::<InstallerSystemUpdate>(bodies[5].as_bytes())
+        serde_json_core::from_slice::<WifiJoinRequest>(bodies[5].as_bytes())
             .unwrap()
             .0
     ));
@@ -1961,9 +1958,9 @@ fn every_redacting_type_shows_none_of_its_secret_bytes() {
         ("/api/v1/installer/factory-reset", &bodies[2]),
         ("/api/v1/installer/ap-password", &bodies[3]),
         ("/api/v1/installer/console/rapi", &bodies[4]),
-        ("/api/v1/installer/system", &bodies[5]),
+        ("/api/v1/installer/wifi-join", &bodies[5]),
     ] {
-        let method = if path.ends_with("ap-password") || path.ends_with("system") {
+        let method = if path.ends_with("ap-password") {
             "PUT"
         } else {
             "POST"

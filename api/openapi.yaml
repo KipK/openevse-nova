@@ -1496,6 +1496,8 @@ paths:
                     error:
                       code: invalid_field
                       field: wifi_ssid
+                      min: 1
+                      max: 32
                 short_password:
                   summary: "Scenario: Short password"
                   value:

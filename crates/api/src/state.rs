@@ -427,11 +427,65 @@ pub struct AccessPointLink<'a> {
     pub clients: u8,
 }
 
+/// Why a Wi-Fi join failed (`m1-setup-network` D5), as `info.network.join.reason`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinReason {
+    NotFound,
+    WrongPassword,
+    NoAddress,
+    NotSaved,
+    Failed,
+}
+
+/// The latest Wi-Fi join of this boot as the `wifi` task published it. The number and the state
+/// are one value, so an outcome can never be shown under another join's number (I9), and only a
+/// failure has a reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinView {
+    Joining { join: u32 },
+    Joined { join: u32 },
+    Failed { join: u32, reason: JoinReason },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum JoinStateDoc {
+    Joining,
+    Joined,
+    Failed,
+}
+
+#[derive(Serialize)]
+struct JoinDoc {
+    join: u32,
+    state: JoinStateDoc,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<JoinReason>,
+}
+
+impl From<JoinView> for JoinDoc {
+    fn from(view: JoinView) -> Self {
+        let (join, state, reason) = match view {
+            JoinView::Joining { join } => (join, JoinStateDoc::Joining, None),
+            JoinView::Joined { join } => (join, JoinStateDoc::Joined, None),
+            JoinView::Failed { join, reason } => (join, JoinStateDoc::Failed, Some(reason)),
+        };
+        JoinDoc {
+            join,
+            state,
+            reason,
+        }
+    }
+}
+
 /// What `info.network` shows. There is no field for a password, by construction.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NetworkView<'a> {
     pub station: Option<StationLink<'a>>,
     pub access_point: Option<AccessPointLink<'a>>,
+    /// `None` until a join is requested in this boot.
+    pub join: Option<JoinView>,
 }
 
 #[derive(Serialize)]
@@ -445,6 +499,7 @@ struct StationDoc<'a> {
 struct NetworkDoc<'a> {
     station: Option<StationDoc<'a>>,
     access_point: Option<AccessPointLink<'a>>,
+    join: Option<JoinDoc>,
 }
 
 /// `GET /api/v1/info`.
@@ -508,6 +563,7 @@ pub fn info_doc<'a>(
                 ),
             }),
             access_point: network.access_point,
+            join: network.join.map(JoinDoc::from),
         },
     }
 }

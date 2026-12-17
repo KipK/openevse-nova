@@ -405,10 +405,12 @@ fn stage_error(e: StageError) -> ApiError {
     }
 }
 
-/// `PUT installer/system`, run by the task that owns `config`: one record, the stored
-/// password and extra host names kept when their field was absent. The verdict is the next
-/// system completion ([`system_result`]): the manager refuses a second system job until the
-/// first one ends, so it cannot be another PUT's. 503 `busy` during a factory reset.
+/// `PUT installer/system`, run by the task that owns `config`: one record, the stored Wi-Fi
+/// network always kept, and the stored extra host names kept when their field was absent. The
+/// merge is made here, at staging time, against the stored record (a join may have replaced the
+/// network since the request was parsed, I15). The verdict is the next system completion
+/// ([`system_result`]): the manager refuses a second system job until the first one ends, so it
+/// cannot be another PUT's. 503 `busy` during a factory reset.
 pub fn stage_system(
     config: &mut ConfigManager,
     slots: &Slots,
@@ -419,12 +421,29 @@ pub fn stage_system(
     }
     let stored = config.system();
     let mut system = update.system;
-    if update.keep_psk {
-        system.wifi_psk = stored.wifi_psk.clone();
-    }
+    system.wifi_ssid = stored.wifi_ssid.clone();
+    system.wifi_psk = stored.wifi_psk.clone();
     if update.keep_extra_host_names {
         system.extra_host_names = stored.extra_host_names.clone();
     }
+    config.stage_system(system).map_err(stage_error)
+}
+
+/// The store of a Wi-Fi join (`m1-setup-network` D5 step 5), run by the task that owns `config`:
+/// the new network replaces the stored one and every other field stays as stored, so a join never
+/// undoes a PUT (I15). Same completion as a PUT ([`system_result`]), same refusals.
+pub fn stage_wifi_join(
+    config: &mut ConfigManager,
+    slots: &Slots,
+    ssid: &heapless::String<32>,
+    psk: &Secret<63>,
+) -> Result<(), ApiError> {
+    if resetting(config, slots) {
+        return Err(ApiError::Busy);
+    }
+    let mut system = config.system().clone();
+    system.wifi_ssid = ssid.clone();
+    system.wifi_psk = psk.clone();
     config.stage_system(system).map_err(stage_error)
 }
 

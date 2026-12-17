@@ -18,7 +18,7 @@ use crate::auth::{Authorized, LoginGate, PinGate};
 use crate::dto::{
     ConsoleRapiRequest, ConsoleToggle, Empty, FactoryResetRequest, InstallerApPasswordUpdate,
     InstallerLimitsUpdate, InstallerSystemUpdate, LoginRequest, Mode, ModeCommand,
-    PermanentLimitCommand, PinRequest, TemporaryLimitCommand, Text,
+    PermanentLimitCommand, PinRequest, TemporaryLimitCommand, Text, WifiJoinRequest,
 };
 use crate::error::ApiError;
 use crate::guard::{self, HostPolicy};
@@ -113,13 +113,13 @@ impl<T, W> fmt::Debug for Gated<'_, T, W> {
     }
 }
 
-/// The installer system document, validated by `config`. When `keep_psk` is set the request had
-/// no `wifi_psk` and `system.wifi_psk` is empty and must be ignored; likewise
-/// `keep_extra_host_names` for `extra_host_names` (`installer::stage_system` merges both).
+/// The installer system settings of a PUT, validated by `config`. The document has no Wi-Fi
+/// field, so `system.wifi_ssid` and `system.wifi_psk` are empty placeholders that
+/// [`crate::installer::stage_system`] always replaces with the stored pair (a PUT never changes
+/// the network, I15); likewise `keep_extra_host_names` says `extra_host_names` was absent.
 #[derive(Clone)]
 pub struct SystemUpdate {
     pub system: SystemConfig,
-    pub keep_psk: bool,
     pub keep_extra_host_names: bool,
 }
 
@@ -128,14 +128,20 @@ impl fmt::Debug for SystemUpdate {
         f.debug_struct("SystemUpdate")
             .field("nominal_voltage_mv", &self.system.nominal_voltage_mv)
             .field("hostname", &self.system.hostname)
-            .field("wifi_ssid", &self.system.wifi_ssid)
-            .field("wifi_psk", &"<redacted>")
             .field("sntp_server", &self.system.sntp_server)
             .field("extra_host_names", &self.system.extra_host_names)
-            .field("keep_psk", &self.keep_psk)
             .field("keep_extra_host_names", &self.keep_extra_host_names)
             .finish()
     }
+}
+
+/// A validated Wi-Fi join body (`POST installer/wifi-join`). `psk` is `None` when the request had
+/// none: the stored password, for the stored network only (`wifi_join::admit`, I17). `Secret`
+/// redacts its `Debug`, so the password is never formatted (I13).
+#[derive(Debug)]
+pub struct WifiJoin {
+    pub ssid: heapless::String<32>,
+    pub psk: Option<Secret<63>>,
 }
 
 /// A confirmed factory-reset request.
@@ -176,6 +182,8 @@ pub enum Call<'a> {
     Restart(Gated<'a, (), Authorized>),
     /// `POST installer/wifi-scan`: answered by `wifi_scan::admit` and the `wifi` task.
     WifiScan(Gated<'a, (), Authorized>),
+    /// `POST installer/wifi-join`: answered by `wifi_join::admit` and the `wifi` task.
+    WifiJoin(Gated<'a, WifiJoin, Authorized>),
     FactoryReset(Gated<'a, FactoryReset, Authorized>),
     /// `PUT installer/console`: answered by `InstallerAuth::put_console`.
     PutConsole(Gated<'a, ConsoleToggle, Authorized>),
@@ -206,6 +214,7 @@ impl Call<'_> {
             | Self::PutApPassword(_)
             | Self::Restart(_)
             | Self::WifiScan(_)
+            | Self::WifiJoin(_)
             | Self::FactoryReset(_)
             | Self::PutConsole(_)
             | Self::ConsoleRapi(_) => Access::Installer,
@@ -232,6 +241,7 @@ enum Route {
     ApPassword,
     Restart,
     WifiScan,
+    WifiJoin,
     FactoryReset,
     InstallerConsole,
     ConsoleRapi,
@@ -259,6 +269,7 @@ impl Route {
             | Self::ApPassword
             | Self::Restart
             | Self::WifiScan
+            | Self::WifiJoin
             | Self::FactoryReset
             | Self::InstallerConsole
             | Self::ConsoleRapi
@@ -303,6 +314,7 @@ const ROUTES: &[(&[u8], Route, &[Method])] = &[
     (b"/api/v1/installer/ap-password", Route::ApPassword, PUT),
     (b"/api/v1/installer/restart", Route::Restart, POST),
     (b"/api/v1/installer/wifi-scan", Route::WifiScan, POST),
+    (b"/api/v1/installer/wifi-join", Route::WifiJoin, POST),
     (
         b"/api/v1/installer/factory-reset",
         Route::FactoryReset,
@@ -391,6 +403,7 @@ fn build<'a>(route: Route, method: Method, req: &Request<'a>) -> Result<Call<'a>
         Route::ApPassword => Ok(Call::PutApPassword(gated(req, parse_ap_password))),
         Route::Restart => Ok(Call::Restart(gated(req, parse_empty))),
         Route::WifiScan => Ok(Call::WifiScan(gated(req, parse_empty))),
+        Route::WifiJoin => Ok(Call::WifiJoin(gated(req, parse_wifi_join))),
         Route::FactoryReset => Ok(Call::FactoryReset(gated(req, parse_factory_reset))),
         Route::InstallerConsole => Ok(Call::PutConsole(gated(req, parse::<ConsoleToggle>))),
         Route::ConsoleRapi => Ok(Call::ConsoleRapi(gated(req, parse::<ConsoleRapiRequest>))),
@@ -449,20 +462,37 @@ fn parse_system(body: &[u8]) -> Result<SystemUpdate, ApiError> {
         // Cannot fail: the DTO holds at most as many.
         let _ = names.push(name.as_str());
     }
+    // The empty Wi-Fi pair is a placeholder that `config` accepts (no network); `stage_system`
+    // replaces it with the stored one.
     let system = config::validate_system(&SystemInput {
         nominal_voltage_mv: r.nominal_voltage_mv,
         hostname: &r.hostname,
-        wifi_ssid: &r.wifi_ssid,
-        wifi_psk: r.wifi_psk.as_deref().unwrap_or_default(),
+        wifi_ssid: "",
+        wifi_psk: "",
         sntp_server: &r.sntp_server,
         extra_host_names: &names,
     })
     .map_err(invalid_field)?;
     Ok(SystemUpdate {
         system,
-        keep_psk: r.wifi_psk.is_none(),
         keep_extra_host_names: r.extra_host_names.is_none(),
     })
+}
+
+/// Shape (400, which the bounded types give for an over-long value), then the configuration's
+/// rules (422), with the password's rules applied to an absent one as to `""`.
+fn parse_wifi_join(body: &[u8]) -> Result<WifiJoin, ApiError> {
+    let r: WifiJoinRequest = parse(body)?;
+    config::validate_wifi_join(&r.wifi_ssid, r.wifi_psk.as_deref().unwrap_or_default())
+        .map_err(invalid_field)?;
+    // Cannot fail: the bounded types hold at most as many bytes.
+    let ssid =
+        heapless::String::try_from(r.wifi_ssid.as_str()).map_err(|_| ApiError::InvalidBody)?;
+    let psk = match &r.wifi_psk {
+        Some(p) => Some(Secret::from_bytes(p.as_bytes()).ok_or(ApiError::InvalidBody)?),
+        None => None,
+    };
+    Ok(WifiJoin { ssid, psk })
 }
 
 fn parse_ap_password(body: &[u8]) -> Result<Secret<63>, ApiError> {

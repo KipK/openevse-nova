@@ -687,3 +687,27 @@ fn worst_case_system_record_fits_in_512_bytes() {
     assert!(bytes.len() <= 512, "{}", bytes.len());
     assert!(bytes.len() > 256, "the old bound would have refused it");
 }
+
+#[test]
+fn wifi_join_follows_the_stored_rules_and_refuses_an_empty_ssid() {
+    use config::validate_wifi_join;
+    assert_eq!(validate_wifi_join("home", "correct horse"), Ok(()));
+    assert_eq!(validate_wifi_join("home", ""), Ok(()), "open network");
+    assert_eq!(validate_wifi_join(&"s".repeat(32), "12345678"), Ok(()));
+    let ssid = validate_wifi_join("", "correct horse").unwrap_err();
+    assert_eq!(ssid.field, "wifi_ssid");
+    assert_eq!(
+        validate_wifi_join("a\u{1}b", "").unwrap_err().field,
+        "wifi_ssid"
+    );
+    assert_eq!(
+        validate_wifi_join("home", "short").unwrap_err().field,
+        "wifi_psk"
+    );
+    assert_eq!(
+        validate_wifi_join("home", "caf\u{e9}1234")
+            .unwrap_err()
+            .field,
+        "wifi_psk"
+    );
+}

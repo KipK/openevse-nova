@@ -326,6 +326,7 @@ fn scenario_response_matches_the_contract_for_every_route() {
                     rapi: "5.1.0",
                 }),
                 NetworkView {
+                    join: None,
                     station: Some(StationLink {
                         ssid: "home",
                         ipv4: [192, 168, 1, 42],
@@ -519,6 +520,14 @@ fn scenario_response_matches_the_contract_for_every_route() {
         "WifiScanReply",
         "route_wifi_scan",
         &scan,
+    );
+    let join = exchange(|b| api::wifi_join::render_reply(Ok(1), b));
+    done(
+        "POST",
+        "/api/v1/installer/wifi-join",
+        "WifiJoinAccepted",
+        "route_wifi_join",
+        &join,
     );
     let firmware = exchange(|b| {
         api::firmware_update::render_accepted("openevse-nova", "0.2.0+1a2b3c4", false, b)

@@ -134,6 +134,7 @@ fn scenario_version_reported() {
             rapi: "5.1.0",
         }),
         NetworkView {
+            join: None,
             station: Some(StationLink {
                 ssid: "home",
                 ipv4: [192, 168, 1, 42],
@@ -148,7 +149,7 @@ fn scenario_version_reported() {
     write("Info", "version_reported", &ex);
     assert_eq!(
         ex.body,
-        r#"{"api_version":"1.1","firmware_version":"0.1.0","build":"2026-12-08.g1a2b3c4","device_id":"24a1b2a1b2c3","hostname":"nova-a1b2c3","flash_erases":{"nvs":12,"otadata":1,"app":0,"other":0},"controller":{"firmware":"8.2.1","rapi":"5.1.0"},"network":{"station":{"ssid":"home","ipv4":"192.168.1.42","rssi_dbm":-61},"access_point":null}}"#
+        r#"{"api_version":"1.1","firmware_version":"0.1.0","build":"2026-12-08.g1a2b3c4","device_id":"24a1b2a1b2c3","hostname":"nova-a1b2c3","flash_erases":{"nvs":12,"otadata":1,"app":0,"other":0},"controller":{"firmware":"8.2.1","rapi":"5.1.0"},"network":{"station":{"ssid":"home","ipv4":"192.168.1.42","rssi_dbm":-61},"access_point":null,"join":null}}"#
     );
     assert!(api::state::API_VERSION.starts_with("1."));
 }

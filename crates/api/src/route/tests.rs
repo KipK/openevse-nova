@@ -2,7 +2,7 @@
 //! that unlock a non-user body can be minted only inside `api`.
 
 use std::format;
-use std::string::String;
+use std::string::{String, ToString};
 use std::vec::Vec;
 
 use config::Installer;
@@ -167,10 +167,10 @@ fn every_route_resolves() {
         16000
     );
     let sys = system(
-        r#"{"nominal_voltage_mv":230000,"hostname":"nova-a1b2c3","wifi_ssid":"home","sntp_server":"pool.ntp.org"}"#,
+        r#"{"nominal_voltage_mv":230000,"hostname":"nova-a1b2c3","sntp_server":"pool.ntp.org"}"#,
     )
     .unwrap();
-    assert!(sys.keep_psk);
+    assert!(sys.keep_extra_host_names);
     assert_eq!(sys.system.hostname.as_str(), "nova-a1b2c3");
     assert!(factory_reset(r#"{"confirm":"factory-reset","current_pin":"482916"}"#).is_ok());
 }
@@ -403,47 +403,115 @@ proptest! {
 
 #[test]
 fn system_resource_validation() {
-    let body = |v: &str, host: &str, psk: &str| {
-        format!(
-            r#"{{"nominal_voltage_mv":{v},"hostname":"{host}","wifi_ssid":"x","sntp_server":"pool.ntp.org"{psk}}}"#
-        )
+    let body = |v: &str, host: &str| {
+        format!(r#"{{"nominal_voltage_mv":{v},"hostname":"{host}","sntp_server":"pool.ntp.org"}}"#)
     };
-    assert!(system(&body("230000", "nova", "")).is_ok());
-    let cleared = system(&body("230000", "nova", r#","wifi_psk":"""#)).unwrap();
-    assert!(!cleared.keep_psk && !cleared.system.wifi_psk.is_set());
-    let set = system(&body("230000", "nova", r#","wifi_psk":"longenough""#)).unwrap();
-    assert!(!set.keep_psk && set.system.wifi_psk.expose() == b"longenough");
+    let ok = system(&body("230000", "nova")).unwrap();
+    // No Wi-Fi field: the pair is an empty placeholder that `stage_system` replaces.
+    assert!(!ok.system.wifi_psk.is_set() && ok.system.wifi_ssid.is_empty());
     assert_eq!(
-        system(&body("90000", "nova", "")).unwrap_err(),
+        system(&body("90000", "nova")).unwrap_err(),
         invalid_field("nominal_voltage_mv", 100_000, 260_000)
     );
     assert_eq!(
-        system(&body("230000", "", "")).unwrap_err(),
+        system(&body("230000", "")).unwrap_err(),
         invalid_field("hostname", 1, 32)
     );
     for host in ["-nova", "nova-", "No", "a.b", "a b"] {
         assert_eq!(
-            system(&body("230000", host, "")).unwrap_err(),
+            system(&body("230000", host)).unwrap_err(),
             format_error("hostname"),
             "{host:?}"
         );
     }
-    assert_eq!(
-        system(&body("230000", "nova", r#","wifi_psk":"short""#)).unwrap_err(),
-        invalid_field("wifi_psk", 8, 63)
-    );
-    assert_eq!(
-        system(&body("230000", "nova", r#","wifi_psk":null"#)).unwrap_err(),
-        ApiError::InvalidBody
-    );
     // A string over its buffer is a wrong type.
     assert_eq!(
-        system(&body("230000", &"a".repeat(33), "")).unwrap_err(),
+        system(&body("230000", &"a".repeat(33))).unwrap_err(),
         ApiError::InvalidBody
     );
     // `config` also validates the SNTP server.
-    let bad_sntp = r#"{"nominal_voltage_mv":230000,"hostname":"nova","wifi_ssid":"x","sntp_server":"pool.ntp.org."}"#;
+    let bad_sntp =
+        r#"{"nominal_voltage_mv":230000,"hostname":"nova","sntp_server":"pool.ntp.org."}"#;
     assert_eq!(system(bad_sntp).unwrap_err(), format_error("sntp_server"));
+}
+
+#[test]
+fn scenario_wi_fi_fields_refused() {
+    // Unknown fields, like any other: 400, before any value rule.
+    for field in [
+        r#","wifi_ssid":"home""#,
+        r#","wifi_ssid":"""#,
+        r#","wifi_psk":"longenough""#,
+        r#","wifi_psk":"""#,
+        r#","wifi_psk":null"#,
+        r#","wifi_ssid":"home","wifi_psk":"longenough""#,
+    ] {
+        let body =
+            format!(r#"{{"nominal_voltage_mv":230000,"hostname":"nova","sntp_server":""{field}}}"#);
+        assert_eq!(system(&body).unwrap_err(), ApiError::InvalidBody, "{field}");
+    }
+}
+
+// ---- m1-setup-network 1.5: the join body ----
+
+fn wifi_join(body: &str) -> Result<WifiJoin, ApiError> {
+    match post("/api/v1/installer/wifi-join", body)? {
+        Call::WifiJoin(p) => p.open(&Authorized::mint()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn wifi_join_body_shape_and_rules() {
+    let ok = wifi_join(r#"{"wifi_ssid":"home","wifi_psk":"correct horse"}"#).unwrap();
+    assert_eq!(ok.ssid.as_str(), "home");
+    assert_eq!(ok.psk.as_ref().unwrap().expose(), b"correct horse");
+    // Absent: the stored password, to be checked against the stored SSID.
+    assert!(wifi_join(r#"{"wifi_ssid":"home"}"#).unwrap().psk.is_none());
+    // `""` is an open network.
+    assert!(!wifi_join(r#"{"wifi_ssid":"home","wifi_psk":""}"#)
+        .unwrap()
+        .psk
+        .unwrap()
+        .is_set());
+    // 400: shape, unknown field, null, over-long values.
+    let long_ssid = "s".repeat(33);
+    let long_psk = "p".repeat(64);
+    for body in [
+        "{}".to_string(),
+        r#"{"wifi_psk":"correct horse"}"#.to_string(),
+        r#"{"wifi_ssid":"home","wifi_psk":null}"#.to_string(),
+        r#"{"wifi_ssid":"home","channel":6}"#.to_string(),
+        format!(r#"{{"wifi_ssid":"{long_ssid}"}}"#),
+        format!(r#"{{"wifi_ssid":"home","wifi_psk":"{long_psk}"}}"#),
+    ] {
+        assert_eq!(
+            wifi_join(&body).unwrap_err(),
+            ApiError::InvalidBody,
+            "{body}"
+        );
+    }
+    // 422: the configuration's rules.
+    assert_eq!(
+        wifi_join(r#"{"wifi_ssid":""}"#).unwrap_err(),
+        invalid_field("wifi_ssid", 1, 32)
+    );
+    assert_eq!(
+        wifi_join(r#"{"wifi_ssid":"a\u0001b","wifi_psk":""}"#).unwrap_err(),
+        format_error("wifi_ssid")
+    );
+    assert_eq!(
+        wifi_join(r#"{"wifi_ssid":"home","wifi_psk":"short"}"#).unwrap_err(),
+        invalid_field("wifi_psk", 8, 63)
+    );
+    assert_eq!(
+        wifi_join(r#"{"wifi_ssid":"home","wifi_psk":"caf\u00e9 horse"}"#).unwrap_err(),
+        format_error("wifi_psk")
+    );
+    // The longest valid pair.
+    let ssid = "s".repeat(32);
+    let psk = "p".repeat(63);
+    assert!(wifi_join(&format!(r#"{{"wifi_ssid":"{ssid}","wifi_psk":"{psk}"}}"#)).is_ok());
 }
 
 #[test]
@@ -471,25 +539,36 @@ fn debug_output_never_shows_a_secret() {
             "{:?}",
             factory_reset(r#"{"confirm":"factory-reset","current_pin":"482916"}"#).unwrap()
         ),
-        format!("{:?}", ap_password(r#"{"ap_psk":"hunter2hunter2"}"#).unwrap()),
         format!(
             "{:?}",
-            put("/api/v1/installer/ap-password", r#"{"ap_psk":"hunter2hunter2"}"#)
+            ap_password(r#"{"ap_psk":"hunter2hunter2"}"#).unwrap()
         ),
         format!(
             "{:?}",
-            system(
-                r#"{"nominal_voltage_mv":230000,"hostname":"nova","wifi_ssid":"x","sntp_server":"","wifi_psk":"hunter2hunter2"}"#
+            put(
+                "/api/v1/installer/ap-password",
+                r#"{"ap_psk":"hunter2hunter2"}"#
             )
-            .unwrap()
+        ),
+        // I13: the join body type and the validated join never format the password.
+        format!(
+            "{:?}",
+            wifi_join(r#"{"wifi_ssid":"x","wifi_psk":"hunter2hunter2"}"#).unwrap()
         ),
         format!(
             "{:?}",
-            serde_json_core::from_slice::<InstallerSystemUpdate>(
-                br#"{"nominal_voltage_mv":230000,"hostname":"nova","wifi_ssid":"x","sntp_server":"","wifi_psk":"hunter2hunter2"}"#
+            serde_json_core::from_slice::<WifiJoinRequest>(
+                br#"{"wifi_ssid":"x","wifi_psk":"hunter2hunter2"}"#
             )
             .unwrap()
             .0
+        ),
+        format!(
+            "{:?}",
+            post(
+                "/api/v1/installer/wifi-join",
+                r#"{"wifi_ssid":"x","wifi_psk":"hunter2hunter2"}"#
+            )
         ),
         {
             let long = b"Bearer 482916739105hunter2hunter2";
@@ -499,10 +578,7 @@ fn debug_output_never_shows_a_secret() {
         },
         // Unparsed calls hold the raw body: it must not show either.
         format!("{:?}", post("/api/v1/auth/login", r#"{"pin":"482916"}"#)),
-        format!(
-            "{:?}",
-            post("/api/v1/auth/pin", r#"{"new_pin":"739105"}"#)
-        ),
+        format!("{:?}", post("/api/v1/auth/pin", r#"{"new_pin":"739105"}"#)),
         format!(
             "{:?}",
             put(
@@ -798,7 +874,7 @@ const VALID: &[(&str, &str, &str)] = &[
     (
         "PUT",
         "/api/v1/installer/system",
-        r#"{"nominal_voltage_mv":230000,"hostname":"nova","wifi_ssid":"x","sntp_server":""}"#,
+        r#"{"nominal_voltage_mv":230000,"hostname":"nova","sntp_server":""}"#,
     ),
     (
         "PUT",

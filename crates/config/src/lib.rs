@@ -36,7 +36,7 @@ pub use record::{
 pub use secret::Secret;
 pub use validate::{
     is_valid_host_name, validate_ap_psk, validate_installer_max, validate_nominal_voltage,
-    validate_pin_record, validate_system, validate_user, SystemInput, BUILD_FLOOR_UNIX_S,
-    EXTRA_HOST_NAMES_MAX, HOST_NAME_MAX_LEN, INSTALLER_MAX_MA_RANGE, USER_LIMIT_MA_RANGE,
-    VOLTAGE_MV_RANGE,
+    validate_pin_record, validate_system, validate_user, validate_wifi_join, SystemInput,
+    BUILD_FLOOR_UNIX_S, EXTRA_HOST_NAMES_MAX, HOST_NAME_MAX_LEN, INSTALLER_MAX_MA_RANGE,
+    USER_LIMIT_MA_RANGE, VOLTAGE_MV_RANGE,
 };

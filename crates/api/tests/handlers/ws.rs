@@ -7,8 +7,8 @@ use api::error::ApiError;
 use api::render;
 use api::render::BufferFull;
 use api::state::{
-    info_doc, state_doc, AccessPointLink, ControllerVersion, FlashErases, InfoDoc, NetworkView,
-    Snapshot, StateContext, StationLink,
+    info_doc, state_doc, AccessPointLink, ControllerVersion, FlashErases, InfoDoc, JoinReason,
+    JoinView, NetworkView, Snapshot, StateContext, StationLink,
 };
 use api::ws::{
     client_frame, render_event, Client, ClientAction, Hub, Interface, Session, FRAME_BUF,
@@ -891,6 +891,7 @@ fn scenario_installer_data_stays_off_the_stream() {
             FlashErases::default(),
             None,
             NetworkView {
+                join: None,
                 station: Some(StationLink {
                     ssid: &ssid,
                     ipv4: [10, 0, 0, 1],
@@ -935,6 +936,7 @@ fn info_with(rssi_dbm: i8) -> InfoDoc<'static> {
         FlashErases::default(),
         None,
         NetworkView {
+            join: None,
             station: Some(StationLink {
                 ssid: "home",
                 ipv4: [192, 168, 1, 42],
@@ -1129,6 +1131,10 @@ fn the_worst_case_info_frame_fits_the_frame_buffer() {
                 rapi: &ctrl[..16],
             }),
             NetworkView {
+                join: Some(JoinView::Failed {
+                    join: u32::MAX,
+                    reason: JoinReason::WrongPassword,
+                }),
                 station: Some(StationLink {
                     ssid: &quotes,
                     ipv4: [255, 255, 255, 255],
@@ -1151,8 +1157,9 @@ fn the_worst_case_info_frame_fits_the_frame_buffer() {
         .expect("fits")
         .expect("an info");
     // Control characters are `\u0001` (6 B) in the controller strings: still within the design's
-    // 700 B per message, and far inside the buffer.
-    assert!(len <= 900, "{len} bytes");
+    // 700 B per message, and far inside the buffer. The worst join outcome (number 4294967295,
+    // `wrong_password`) adds 70 B: 844 B before `m1-setup-network` 1.6, 914 B with it.
+    assert!(len <= 1000, "{len} bytes");
     assert!(len <= FRAME_BUF);
     println!("worst info frame: {len} bytes");
 }
@@ -1165,7 +1172,7 @@ fn scenario_station_connected_access_point_down() {
     let body = std::str::from_utf8(&buf[..reply.len]).expect("UTF-8");
     assert!(
         body.contains(
-            r#""network":{"station":{"ssid":"home","ipv4":"192.168.1.42","rssi_dbm":-61},"access_point":null}"#
+            r#""network":{"station":{"ssid":"home","ipv4":"192.168.1.42","rssi_dbm":-61},"access_point":null,"join":null}"#
         ),
         "{body}"
     );
@@ -1194,6 +1201,7 @@ fn no_info_document_holds_a_stored_password() {
             rapi: "5.1.0",
         }),
         NetworkView {
+            join: None,
             station: Some(StationLink {
                 ssid: "home",
                 ipv4: [192, 168, 1, 42],
@@ -1221,4 +1229,167 @@ fn a_hub_slot_stays_within_its_budget() {
     println!("size_of Option<(Interface, Occupant)> = {bytes} B");
     println!("slot array = {} B", bytes * MAX_CLIENTS);
     assert!(bytes <= 1024, "{bytes} B per slot");
+}
+
+// ---- m1-setup-network 1.6: `info.network.join` ----
+
+fn info_with_join(join: Option<JoinView>) -> InfoDoc<'static> {
+    info_doc(
+        "0.1.0",
+        "2026-12-08.g1a2b3c4",
+        [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
+        "nova-a1b2c3",
+        FlashErases::default(),
+        None,
+        NetworkView {
+            station: None,
+            access_point: Some(AccessPointLink {
+                ssid: "nova-a1b2c3",
+                clients: 1,
+            }),
+            join,
+        },
+    )
+}
+
+fn network_of(case: &str, join: Option<JoinView>) -> String {
+    let info = info_with_join(join);
+    let mut buf = [0u8; render::STATE_BUF];
+    let reply = render::json(200, &info, &mut buf).expect("fits");
+    let body = std::str::from_utf8(&buf[..reply.len]).expect("UTF-8");
+    write("Info", case, &ex(body));
+    body.to_string()
+}
+
+#[test]
+fn scenario_outcome_of_a_wrong_password() {
+    let body = network_of(
+        "join_failed",
+        Some(JoinView::Failed {
+            join: 1,
+            reason: JoinReason::WrongPassword,
+        }),
+    );
+    assert!(
+        body.contains(r#""join":{"join":1,"state":"failed","reason":"wrong_password"}"#),
+        "{body}"
+    );
+}
+
+#[test]
+fn every_failure_reason_has_its_wire_name() {
+    for (reason, name) in [
+        (JoinReason::NotFound, "not_found"),
+        (JoinReason::WrongPassword, "wrong_password"),
+        (JoinReason::NoAddress, "no_address"),
+        (JoinReason::NotSaved, "not_saved"),
+        (JoinReason::Failed, "failed"),
+    ] {
+        let body = network_of("join_reason", Some(JoinView::Failed { join: 3, reason }));
+        assert!(
+            body.contains(&format!(
+                r#""join":{{"join":3,"state":"failed","reason":"{name}"}}"#
+            )),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn scenario_join_succeeded() {
+    let info = info_doc(
+        "0.1.0",
+        "2026-12-08.g1a2b3c4",
+        [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
+        "nova-a1b2c3",
+        FlashErases::default(),
+        None,
+        NetworkView {
+            station: Some(StationLink {
+                ssid: "home",
+                ipv4: [192, 168, 1, 42],
+                rssi_dbm: -61,
+            }),
+            access_point: None,
+            join: Some(JoinView::Joined { join: 2 }),
+        },
+    );
+    let mut buf = [0u8; render::STATE_BUF];
+    let reply = render::json(200, &info, &mut buf).expect("fits");
+    let body = std::str::from_utf8(&buf[..reply.len]).expect("UTF-8");
+    write("Info", "join_succeeded", &ex(body));
+    assert!(
+        body.contains(r#""station":{"ssid":"home","ipv4":"192.168.1.42","rssi_dbm":-61}"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#""join":{"join":2,"state":"joined"}"#),
+        "{body}"
+    );
+}
+
+#[test]
+fn scenario_a_later_join() {
+    // Join 1 failed, then join 2 is accepted: the stream carries a new info with join 2 joining,
+    // never join 2 with join 1's reason (I9).
+    let infos = [
+        Some(JoinView::Failed {
+            join: 1,
+            reason: JoinReason::WrongPassword,
+        }),
+        Some(JoinView::Joining { join: 2 }),
+    ];
+    let mut s = Session::new();
+    let snap = |now| snapshot(0, 16_000, now);
+    let first = drain_all(&mut s, 0, &snap(0), || info_with_join(infos[0]));
+    assert!(first
+        .iter()
+        .any(|f| f.contains(r#""join":{"join":1,"state":"failed","reason":"wrong_password"}"#)));
+    let later = drain_all(&mut s, 5_000, &snap(5_000), || info_with_join(infos[1]));
+    let info = later.iter().find(|f| is_info(f)).expect("a changed info");
+    assert!(
+        info.contains(r#""join":{"join":2,"state":"joining"}"#),
+        "{info}"
+    );
+    assert!(
+        !info.contains("reason") && !info.contains("wrong_password"),
+        "{info}"
+    );
+}
+
+#[test]
+fn no_join_is_reported_before_a_request() {
+    let body = network_of("join_none", None);
+    assert!(body.contains(r#""access_point":{"ssid":"nova-a1b2c3","clients":1},"join":null}"#));
+}
+
+proptest! {
+    // I9: the number and the state of a view are one value on the wire, and only a failure has
+    // a reason.
+    #[test]
+    fn a_join_document_carries_its_own_number_and_state(
+        join in any::<u32>(),
+        kind in 0usize..3,
+        reason in 0usize..5,
+    ) {
+        let reasons = [
+            JoinReason::NotFound,
+            JoinReason::WrongPassword,
+            JoinReason::NoAddress,
+            JoinReason::NotSaved,
+            JoinReason::Failed,
+        ];
+        let view = match kind {
+            0 => JoinView::Joining { join },
+            1 => JoinView::Joined { join },
+            _ => JoinView::Failed { join, reason: reasons[reason] },
+        };
+        let info = info_with_join(Some(view));
+        let mut buf = [0u8; render::STATE_BUF];
+        let reply = render::json(200, &info, &mut buf).expect("fits");
+        let body = std::str::from_utf8(&buf[..reply.len]).expect("UTF-8");
+        let expected = format!(r#""join":{{"join":{join},"state":"{}""#, ["joining", "joined", "failed"][kind]);
+        prop_assert!(body.contains(&expected), "{}", body);
+        prop_assert_eq!(body.contains(r#""reason":"#), kind == 2);
+    }
 }

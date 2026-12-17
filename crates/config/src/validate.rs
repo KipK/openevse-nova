@@ -205,6 +205,16 @@ fn check_hostname(h: &str) -> Result<(), FieldError> {
     }
 }
 
+/// The network of a Wi-Fi join (`m1-setup-network` D5): the stored settings' rules for the SSID
+/// and the password, and the SSID must not be empty, since an empty one means "no network".
+pub fn validate_wifi_join(ssid: &str, psk: &str) -> Result<(), FieldError> {
+    if ssid.is_empty() {
+        return Err(FieldError::length("wifi_ssid", 1, 32));
+    }
+    check_ssid(ssid)?;
+    check_psk(psk)
+}
+
 fn check_ssid(s: &str) -> Result<(), FieldError> {
     if s.len() > 32 {
         return Err(FieldError::length("wifi_ssid", 0, 32));

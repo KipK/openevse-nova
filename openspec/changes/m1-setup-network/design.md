@@ -145,7 +145,7 @@ While the access point is up, its stack answers every A/IN query with 192.168.4.
   - a Host is present, within the guard's bounds, and not allowed;
   - the path does not start with `/api/` or `/debug/`.
 - **Everything else is unchanged:** API and debug paths, other methods, a missing Host, and the whole station side.
-- **Order:** before `api::route`. The decision is a pure function `api::captive::classify(interface, method, host, path) -> Option<CaptiveAnswer>`, which returns `None` for the station interface.
+- **Order:** before `api::route`. The decision is a pure function `api::captive::classify(interface, policy, method, host, path) -> Option<CaptiveAnswer>` (`policy` is the interface's `HostPolicy`, built by `HostPolicy::for_interface`), which returns `None` for the station interface.
 - **Answers.** A 302 with an empty body, `Cache-Control: no-store` and `Connection: close`, written from static bytes: no heap buffer, no Nova data.
   - A probe path (`/generate_204`, `/gen_204`, `/hotspot-detect.html`, `/library/test/success.html`, `/connecttest.txt`, `/ncsi.txt`) → `http://192.168.4.1/?portal`.
   - Any other path → `http://192.168.4.1/`.
@@ -254,6 +254,7 @@ The earlier design had `POST /api/v1/setup/portal-done`, a 4-entry release table
 | Core-0 statics | **≤ 0 B net, measured +2,720 B margin** (release esp32 96 → 2,816 B; test esp32 768 → 2,368 B). The access point's socket set moves from a 3,576 B `StaticCell` to a heap box. No new task. **Not yet counted (Review 0.8 R7): the growth of the `wifi` task's static future**, which holds the join sequence across `.await`s. Rule: the candidate SSID and password stay in the heap-boxed mailbox slot, the `SystemUpdate` lives only inside the synchronous staging call (D5 step 5), and the driver state held across `.await`s stays under 256 B; task 3.4 records the `wifi` task pool size before and after from the link map, and 3.6 the margins | F32 |
 | Heap at boot | about +5 KB: socket set 3,920 B, DNS socket and 2 × 512 B buffers about 1.1 KB, join mailbox about 140 B. No release table | F32; F19: 97,420 B free, bar 80 KB; measured on the classic chip in 3.6 and 7.6 |
 | Transient | join store: one `SystemUpdate` (about 300 B), as a system PUT | F14 |
+| Info frame | worst-case `info` frame **914 B** with `network.join` at its widest (number 4294967295, `wrong_password`; 844 B before, +70 B), inside `FRAME_BUF` 2,128 B (measured in 1.6, `the_worst_case_info_frame_fits_the_frame_buffer`) | 1.6 |
 | Sockets | access-point stack 5 → **6** (DNS). Station stack 11, unchanged. HTTP connection tasks unchanged | F5, D3 |
 | Image | about +12–15 KB release esp32: captive code measured about 9.2 KB with the release table and `portal-done` (now removed), join path and policy about 3–5 KB. Headroom 95,680 B on 8ff8635 | F18, F32; measured in 3.6 |
 | UI | about +3–6 KB embedded (first portal page, join states, station-side wording, end page, follow, copy fallback, `success.html`, FR and EN strings), inside the 20,275 B spare | F18; measured in 5.6 |

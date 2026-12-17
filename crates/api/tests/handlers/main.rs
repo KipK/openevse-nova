@@ -20,5 +20,6 @@ mod revision;
 mod samples;
 mod state;
 mod status;
+mod wifi_join;
 mod wifi_scan;
 mod ws;
