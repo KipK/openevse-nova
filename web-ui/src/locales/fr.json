@@ -52,7 +52,7 @@
   "developer.refusal.managed": "Nova gère cette commande en interne.",
   "developer.refusal.unmanaged": "Nova ne gère pas ce réglage.",
   "developer.refusal.unsupported": "La console ne prend pas en charge cette commande.",
-  "developer.refusal.above_installer_max": "Le courant dépasse le maximum installateur ou la capacité du câble.",
+  "developer.refusal.above_installer_max": "Le courant dépasse la limite permise : le maximum installateur, la capacité du câble ou, en pause, le courant appliqué par Nova.",
   "developer.refusal.fault": "Le contrôleur signale un défaut.",
   "developer.refusal.charging": "Cette commande est indisponible pendant la charge.",
   "developer.refusal.stale": "La consigne de charge de Nova n’est plus à jour.",

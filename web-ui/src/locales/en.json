@@ -52,7 +52,7 @@
   "developer.refusal.managed": "Nova manages this command internally.",
   "developer.refusal.unmanaged": "Nova does not manage this setting.",
   "developer.refusal.unsupported": "The console does not support this command.",
-  "developer.refusal.above_installer_max": "The current exceeds the installer maximum or the cable rating.",
+  "developer.refusal.above_installer_max": "The current exceeds the allowed limit: the installer maximum, the cable rating or, while paused, the current Nova applied.",
   "developer.refusal.fault": "The controller reports a fault.",
   "developer.refusal.charging": "This command is unavailable while charging.",
   "developer.refusal.stale": "Nova’s charging target is no longer current.",
