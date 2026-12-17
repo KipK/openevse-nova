@@ -589,6 +589,8 @@ pub async fn wifi_task(mut controller: WifiController<'static>, sta: Option<Stac
             info!("wifi: setup restart due, the access point stops with it");
             restart::request_unattended(token);
         }
+        #[cfg(feature = "test-hooks")]
+        policy.set_setup_restart_ms(crate::hooks::join_restart_delay_ms());
         let now = now_ms();
         scan.publish_idle(radio_ready && gate.is_idle(now));
         // No join once a restart is requested: it would be cut half-way.
