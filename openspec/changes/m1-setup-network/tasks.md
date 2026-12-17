@@ -48,7 +48,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_phone_probe_b
     - a scratch host proptest of `edge_captive::reply` on arbitrary bytes (no panic, output ≤ 512 B, 10^6 cases).
 
   Verify: the image installs by OTA on a test unit and the figures are in the design [L1] **Result (2026-12-17): built from branch `probe-0-2` (tree 233ffc6, never merged), `test esp32` 1,126,576 B (+16,752 B) and `release esp32` 1,089,984 B (+12,800 B), figures in F29 and F32 (edge-captive +1,968 B, no panic over 10^6 cases, slot 352 B, core-0 margin 96 B → 2,816 B release); on esp-emu s3 the captive answers, the release table, `portal-done`, `/debug/join` (good, absent SSID, wrong password: 20.9 s then `wrong_password`) and `/debug/ap-channel` behave as designed (L2). The OTA install on the owner's unit is the first step of 0.3.**
-- [ ] 0.3 Owner, Android phone on the 0.2 image, mobile data **on**, then repeated with mobile data **off**. Record each item, the Android version and the browser:
+- [x] 0.3 Owner, Android phone on the 0.2 image, mobile data **on**, then repeated with mobile data **off**. Record each item, the Android version and the browser:
   - Joining the access point opens the portal window by itself, on `/?portal`.
   - After the stub `portal-done` and a page load, the window closes by itself (F21), and the phone stays on the access point with no "no internet" notice and no switch to another network (F22).
   - Chrome then opens `http://192.168.4.1` (F23).
@@ -72,7 +72,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_phone_probe_b
   - the copy action works.
 
   Verify: owner report [L3]
-- [ ] 0.5 Owner, live join with the phone on the access point (0.2 debug route, run from a laptop on the access point or from the phone):
+- [x] 0.5 Owner, live join with the phone on the access point (0.2 debug route, run from a laptop on the access point or from the phone):
   - (a) home network on the access point's channel;
   - (b) access point set to another channel than the home network, so the join moves it;
   - (c) wrong password;
@@ -92,7 +92,7 @@ Tests are named after the spec scenario they check, e.g. `scenario_phone_probe_b
   - (c) wrong password: `FourWayHandshakeTimeout` → `wrong_password` after 6.7 s (from the station) and 7.1 s (from the phone, access point on 1); the previous network restored and associated 0.7 s later; the phone stayed associated. On esp-emu it was `HandshakeTimeout` after 20.9 s (F33): the 30 s bound holds both.
   - (d) absent SSID: `NoAccessPointFound` → `not_found` after 2.1 s (both runs); restored and associated within 0.1 s; the phone stayed associated.
   - Not measured: whether an open portal window closes on a join, and WebSocket/keep-alive survival (the probe page polls `/api/v1/info` over HTTP only); both go to group 7 with the real flow. The probe page's "Read step log" showed "nothing new" after a join (page bug, the unit log had the steps).
-- [ ] 0.6 Owner, follow test, with `/probe.html` open in the phone's browser over the access point, then `POST /installer/restart`. Record:
+- [x] 0.6 Owner, follow test, with `/probe.html` open in the phone's browser over the access point, then `POST /installer/restart`. Record:
   - whether the phone returns to the home network;
   - whether the page navigates to the station address, and after how long from the tap;
   - whether the station address after the restart equals the one shown before it;
