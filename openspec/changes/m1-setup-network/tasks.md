@@ -57,6 +57,14 @@ Tests are named after the spec scenario they check, e.g. `scenario_phone_probe_b
   - The phone, left released for 5 min, stays associated.
 
   Verify: owner report with each item yes or no and timings [L3]
+  **Run 2026-12-17 (owner, Android 17, Pixel 9, Chrome; 4 MB board on probe images 233ffc6 then 3009e08 with the request journal; agent read `/debug/probe` and `/debug/stats`).** Results, with mobile data on and off alike:
+  - The portal window opens by itself on join (yes). Android probes `http://connectivitycheck.gstatic.com/generate_204` (answered 302 to `/?portal`) and opens TCP to port 443 constantly (152 attempts in about 6 min, all reset by the probe's sink).
+  - After `portal-done` the release bit is set, but Android sends **no new HTTP probe** (none in the 2 min watched) and the window **does not close** (F21: no; it may have closed once on the very first try, never since). No "no internet" notice; the phone stays on the access point (F22: yes).
+  - Chrome opens `http://192.168.4.1` (F23: yes); the copy action works in the window and in Chrome (F26: yes).
+  - Idle on the access point: 0–4 HTTP and 2–18 DNS answers per minute (busiest minute 34 DNS); associated through 5 min idle (yes).
+  - `nova-d9d8e8.local` opens in Chrome on the access point too: the phone asks Nova's DNS (unicast `A` query, answered 192.168.4.1), not mDNS (F27, AP side).
+  - **Link tests in the portal window, before `portal-done`:** a plain link and `target="_blank"` load in the window itself. Every `intent://<host>/…#Intent;scheme=http;end` button (to 192.168.4.1, to the station address, with or without `package=com.android.chrome`) shows Android's page "the network requires opening an app — continue in the browser"; continuing flashes a "page unavailable" view, closes the portal window, marks the network connected and opens the browser on the right address. This is the upstream OpenEVSE approach (an "Open in browser" button on the first setup page).
+  - Owner direction for 0.7: offer "Open in browser" (Android `intent:`) on the first portal page; do not rely on the window closing after `portal-done`; keep the address link, copy and `.local` as fallbacks.
 - [x] 0.4 Owner, iPhone (if available), same items as 0.3: **No iPhone on the bench (owner 2026-12-17): moved to `v1-real-charger-validation` 5.2 (pre-release users). The design must hold for both answers of F28.**
   - the portal sheet opens on `/?portal`;
   - after the release, the sheet shows "Done" and the phone stays on the access point;
