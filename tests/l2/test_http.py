@@ -91,12 +91,12 @@ class Emu:
     """esp-emu running `flash` with `hostfwd` from a free host port to the guest's port 80."""
 
     def __init__(self, chip: str, flash: Path, log: Path, *, ap_password: str | None = None, timeout_s: int = 240,
-                 control: bool = False):
+                 control: bool = False, extra_net: str = ""):
         self.port = _free_port()
         # `--control-tcp`: flash reads of the running machine (`read_region`).
         self.control_port = _free_port() if control else None
         self.log = log
-        net = f"user,net=10.0.2.0/24,hostfwd=tcp:127.0.0.1:{self.port}-:80"
+        net = f"user,net=10.0.2.0/24,hostfwd=tcp:127.0.0.1:{self.port}-:80{extra_net}"
         cmd = ["esp-emu", "--chip", chip, "--firmware", str(flash), "--net", net, "--timeout", f"{timeout_s}s"]
         if ap_password is not None:
             cmd += ["--wifi-fw-ap-password", ap_password]
