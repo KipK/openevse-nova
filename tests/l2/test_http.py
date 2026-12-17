@@ -213,7 +213,9 @@ def test_scenario_info_and_state_answer_on_the_station_address(station_unit):
         assert info["network"]["access_point"] is None, info
         assert station["ssid"] == "myssid" and station["ipv4"] == STATION, info
         assert -127 <= station["rssi_dbm"] <= 0, info
-        assert set(info["network"]) == {"station", "access_point"}, info
+        # No join since boot (m1-setup-network 1.6): `join` is present and null.
+        assert set(info["network"]) == {"station", "access_point", "join"}, info
+        assert info["network"]["join"] is None, info
         assert re.fullmatch(r"[0-9a-f]{12}", info["device_id"]), info
         assert info["firmware_version"] and info["build"], info
 
