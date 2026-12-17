@@ -189,9 +189,14 @@ impl ScanGate {
         (now_ms < self.cooldown_until_ms).then_some(self.cooldown_until_ms)
     }
 
-    /// The task starts a station attempt (or its wait for the cool-down).
+    /// The task starts a station attempt (or its wait for the cool-down). It must not run during
+    /// a join: group 3 starts no policy attempt and no access-point fallback while the task is
+    /// inside the join. A call then is a bug (debug assertion) and never overwrites `Joining`.
     pub fn connect_started(&mut self) {
-        self.activity = Activity::Connecting;
+        debug_assert_ne!(self.activity, Activity::Joining, "attempt during a join");
+        if self.activity != Activity::Joining {
+            self.activity = Activity::Connecting;
+        }
     }
 
     pub fn connect_ended(&mut self) {
@@ -202,7 +207,14 @@ impl ScanGate {
 
     /// The task starts its wait after a refused radio configuration.
     pub fn radio_retry_started(&mut self) {
-        self.activity = Activity::RadioRetry;
+        debug_assert_ne!(
+            self.activity,
+            Activity::Joining,
+            "radio retry during a join"
+        );
+        if self.activity != Activity::Joining {
+            self.activity = Activity::RadioRetry;
+        }
     }
 
     pub fn radio_retry_ended(&mut self) {

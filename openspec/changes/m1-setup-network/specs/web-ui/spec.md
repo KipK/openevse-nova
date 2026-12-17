@@ -44,7 +44,7 @@ The Wi-Fi section SHALL show the current network status, list scanned networks b
 - **THEN** before sending, the UI says Nova leaves the network for a few seconds and names `http://<hostname>.local` for the case where the page loses Nova; it then sends `POST /api/v1/installer/wifi-join`, shows "Connecting…", and once Nova answers again shows the join's outcome, with no "applies at the next restart" notice
 
 #### Scenario: Join reply lost through the station
-- **WHEN** the join request fails on a network error and Nova answers again with the join number that follows the one shown before the request
+- **WHEN** the join request fails on a network error and Nova answers again with a join number above the one shown before the request
 - **THEN** the UI shows that join's outcome as its own
 
 #### Scenario: Join reply lost and Nova restarted

@@ -234,7 +234,7 @@ The earlier design had `POST /api/v1/setup/portal-done`, a 4-entry release table
 - **Through the station, after sending:**
   - Nova back at the page's address with the join's outcome: shown as above (success on the same router: about 1 s, F37; failure: the previous network is back within about 10 s).
   - **202 lost** (the request failed on a network error; R6): the UI waits as above, and on reconnection reads `info.network.join`:
-    - number `n_prev + 1`: it is this join (joins are serialised by `busy`, and nobody else joins within those seconds in practice); shown as above;
+    - a number greater than `n_prev` (withdrawn and refused requests consume numbers too, so it is not always `n_prev + 1`; join numbers start at 1 and skip 0 on wrap): it is this join (joins are serialised by `busy`, and nobody else joins within those seconds in practice); shown as above;
     - number still `n_prev`: Nova never took the request: "the change did not apply";
     - `join` null (Nova restarted: step 5, a power cut; or no join was ever taken in this boot): the requested SSID with an address in `info.network.station` is a success **only when it differs from the SSID before the join**; with the same SSID the UI says that Nova is on that network and that the new password is not confirmed; anything else is "the change did not apply", without a reason (I14).
   - No answer within 60 s: the hint above, with the `.local` name; the page keeps checking and never shows a failure without an answer from Nova.
@@ -313,10 +313,10 @@ Each one has a test task.
 | I8 | The station stays on a joined network only while that network is stored; after a failed join it is back on the network stored before the join, or retrying it; when the store's verdict is unknown the unit restarts instead of restoring | 2.3 [L1], 4.2, 4.3 [L2] |
 | I9 | An outcome is never reported or shown under another join's number | 1.6 [L1], 5.2 [L1 UI] |
 | I10 | A failed join leaves the policy's next attempt time unchanged; a station that was up is reconnected at once | 2.2 [L1 proptest] |
-| I11 | After a successful join with the access point up, a restart is requested 300 s later, or when a join running at that moment ends, and only one; after a successful join with the access point down, no restart is scheduled | 2.2 [L1], 4.2, 4.4 [L2] |
+| I11 | After a successful join with the access point up, a restart is requested 300 s after the last such success (a later success resets the deadline, D6), or when a join running at that moment ends, and only one; after a successful join with the access point down, no restart is scheduled | 2.2 [L1], 4.2, 4.4 [L2] |
 | I12 | The UI navigates to the new address only after a request to it was answered | 5.4 [L1 UI, Playwright] |
 | I13 | Neither the Wi-Fi password nor the access-point password appears in any response, `info` document or log line, and the candidate password is wiped from the heap mailbox slot when its join ends, whatever the outcome (safety review 0.9 S7) | 1.5 [L1], 2.3 [L1], 4.3 [L2 console scan] |
-| I14 | Without its join's number, the UI takes the join numbered `n_prev + 1` as its own; with no join in `info`, it shows a Wi-Fi change as applied only when `info.network.station` names the requested SSID with an address and that SSID differs from the one before the join; it never shows a failure without an answer from Nova | 5.2 [L1 UI] |
+| I14 | Without its join's number, the UI takes the first join numbered above `n_prev` as its own; with no join in `info`, it shows a Wi-Fi change as applied only when `info.network.station` names the requested SSID with an address and that SSID differs from the one before the join; it never shows a failure without an answer from Nova | 5.2 [L1 UI] |
 | I15 | A system PUT never changes the stored Wi-Fi SSID or password, and a join never changes another system field, in either order | 1.7 [L1 proptest over both orders], 4.5 [L2 refusal] |
 | I16 | A join's connect never starts while a scan runs or during the scan cool-down (the driver may still be scanning) | 2.1 [L1] |
 | I17 | A join never offers the stored password to an SSID other than the stored one, even when another join completes between the handler's check and the take | 1.5 [L1], 2.3 [L1] |

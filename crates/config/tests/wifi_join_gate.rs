@@ -98,18 +98,26 @@ fn scenario_join_after_an_instant_empty_scan_result() {
 fn scenario_join_requests_are_numbered() {
     let mut m = JoinMailbox::new();
     // Starts busy.
-    assert_eq!(m.submit(false, b"Home", Some(psk("password1"))), None);
+    assert_eq!(
+        m.submit(false, b"Home", Some(b"password1".as_slice())),
+        None
+    );
     m.publish_idle(true);
     let mut g = ScanGate::new();
     let current = psk("");
-    for expect in 0u32..3 {
+    let mut cur_ssid = config::wifi::Ssid::new();
+    let mut cur_psk = psk("");
+    for expect in 1u32..4 {
         let n = m
-            .submit(false, b"Home", Some(psk("password1")))
+            .submit(false, b"Home", Some(b"password1".as_slice()))
             .expect("submitted");
         assert_eq!(n, expect);
         assert_eq!(m.take_state(n), TakeState::Waiting);
         // One outstanding at a time.
-        assert_eq!(m.submit(true, b"Other", Some(psk("password2"))), None);
+        assert_eq!(
+            m.submit(true, b"Other", Some(b"password2".as_slice())),
+            None
+        );
         assert_eq!(
             m.take_request(0, &mut g, b"", &current),
             Some(Take::Run {
@@ -125,7 +133,7 @@ fn scenario_join_requests_are_numbered() {
                 state: JoinState::Joining
             })
         );
-        m.finish(Some(JoinState::Joined));
+        m.finish_joined(&mut cur_ssid, &mut cur_psk);
         g.join_ended();
         assert_eq!(m.take_state(n), TakeState::Gone);
         assert_eq!(
@@ -142,22 +150,30 @@ fn scenario_join_requests_are_numbered() {
 fn join_counter_wraps() {
     let mut m = JoinMailbox::starting_at(u32::MAX);
     m.publish_idle(true);
-    assert_eq!(m.submit(false, b"A", Some(psk(""))), Some(u32::MAX));
+    assert_eq!(m.submit(false, b"A", Some(b"".as_slice())), Some(u32::MAX));
     assert!(m.withdraw(u32::MAX));
-    assert_eq!(m.submit(false, b"A", Some(psk(""))), Some(0));
+    assert_eq!(
+        m.submit(false, b"A", Some(b"".as_slice())),
+        Some(1),
+        "0 is skipped"
+    );
 }
 
 #[test]
 fn scenario_join_withdrawn_before_the_take() {
     let mut m = mailbox_idle();
-    let n = m.submit(true, b"Home", Some(psk("password1"))).unwrap();
+    let n = m
+        .submit(true, b"Home", Some(b"password1".as_slice()))
+        .unwrap();
     assert!(m.withdraw(n), "withdrawn: 503 busy, nothing runs");
     assert_eq!(m.take_state(n), TakeState::Gone);
     let mut g = ScanGate::new();
     assert_eq!(m.take_request(0, &mut g, b"", &psk("")), None);
     assert_eq!(g.activity(), Activity::Idle);
     // Taken: the withdrawal finds it running (202).
-    let n = m.submit(true, b"Home", Some(psk("password1"))).unwrap();
+    let n = m
+        .submit(true, b"Home", Some(b"password1".as_slice()))
+        .unwrap();
     m.take_request(0, &mut g, b"", &psk("")).unwrap();
     assert!(!m.withdraw(n));
     assert_eq!(m.take_state(n), TakeState::Taken);
@@ -168,17 +184,19 @@ fn scenario_join_taken_while_the_gate_is_busy() {
     let mut m = mailbox_idle();
     let mut g = ScanGate::new();
     assert_eq!(g.admit(0), Admission::Run); // a scan began after the flag was published
-    let n = m.submit(false, b"Home", Some(psk("password1"))).unwrap();
+    let n = m
+        .submit(false, b"Home", Some(b"password1".as_slice()))
+        .unwrap();
     assert_eq!(
         m.take_request(1, &mut g, b"", &psk("")),
         Some(Take::Refused { n })
     );
     assert_eq!(m.take_state(n), TakeState::Busy);
     assert!(m.candidate().is_none());
-    // The slot stays held until the handler reads it, then frees.
-    assert_eq!(m.submit(false, b"Home", None), None);
-    m.release(n);
-    assert!(m.submit(false, b"Home", Some(psk(""))).is_some());
+    // A handler that never reads its refusal cannot hold the route: the next submit reclaims it.
+    let n2 = m.submit(false, b"Home", Some(b"".as_slice())).unwrap();
+    assert_ne!(n2, n, "numbers are not reused");
+    assert_eq!(m.take_state(n), TakeState::Gone);
     // The refused request left no status.
     assert_eq!(m.status(), None);
 }
@@ -187,13 +205,14 @@ fn scenario_join_taken_while_the_gate_is_busy() {
 fn candidate_is_held_until_the_join_ends() {
     let mut m = mailbox_idle();
     let mut g = ScanGate::new();
-    m.submit(false, b"Home", Some(psk("password1"))).unwrap();
+    m.submit(false, b"Home", Some(b"password1".as_slice()))
+        .unwrap();
     assert!(m.candidate().is_none(), "not taken yet");
     m.take_request(0, &mut g, b"Old", &psk("oldpassword"))
         .unwrap();
     let (ssid, p) = m.candidate().unwrap();
     assert_eq!((ssid, p.expose()), (&b"Home"[..], &b"password1"[..]));
-    m.finish(None);
+    m.finish_unknown();
     assert!(m.candidate().is_none());
     // No outcome for a lost verdict: the status stays `joining`.
     assert_eq!(m.status().unwrap().state, JoinState::Joining);
@@ -202,8 +221,8 @@ fn candidate_is_held_until_the_join_ends() {
 #[test]
 fn overlong_ssid_is_not_submitted() {
     let mut m = mailbox_idle();
-    assert_eq!(m.submit(false, &[b'a'; 33], Some(psk(""))), None);
-    assert!(m.submit(false, &[b'a'; 32], Some(psk(""))).is_some());
+    assert_eq!(m.submit(false, &[b'a'; 33], Some(b"".as_slice())), None);
+    assert!(m.submit(false, &[b'a'; 32], Some(b"".as_slice())).is_some());
 }
 
 #[test]
@@ -274,7 +293,7 @@ fn scenario_station_side_join_needs_no_restart() {
     assert!(p.station_up());
     assert_eq!(p.radio(), Radio::StationOnly);
     assert_eq!(p.restart_due_ms(), None);
-    assert!(!p.take_restart_due(u64::MAX));
+    assert!(p.take_restart_due(u64::MAX).is_none());
 }
 
 #[test]
@@ -322,10 +341,10 @@ fn scenario_failed_join_of_a_station_that_was_up() {
 fn scenario_nobody_finishes_the_setup() {
     let mut p = up_policy(false, true);
     p.setup_joined(1_000);
-    assert!(!p.take_restart_due(1_000 + SETUP_RESTART_MS - 1));
-    assert!(p.take_restart_due(1_000 + SETUP_RESTART_MS));
+    assert!(p.take_restart_due(1_000 + SETUP_RESTART_MS - 1).is_none());
+    assert!(p.take_restart_due(1_000 + SETUP_RESTART_MS).is_some());
     assert!(
-        !p.take_restart_due(1_000 + SETUP_RESTART_MS + 1),
+        p.take_restart_due(1_000 + SETUP_RESTART_MS + 1).is_none(),
         "only once"
     );
     assert_eq!(p.restart_due_ms(), None);
@@ -337,7 +356,7 @@ fn scenario_restart_requested_earlier() {
     p.setup_joined(0);
     // The installer's restart at 40 s: the timed one is gone.
     p.restart_requested();
-    assert!(!p.take_restart_due(SETUP_RESTART_MS));
+    assert!(p.take_restart_due(SETUP_RESTART_MS).is_none());
     // The deadline is RAM: a fresh policy after the restart has none.
     let fresh = WifiPolicy::new(0, true);
     assert_eq!(fresh.restart_due_ms(), None);
@@ -403,7 +422,7 @@ proptest! {
         let mut now = 0;
         for gap in &joins {
             now += gap;
-            if p.take_restart_due(now) { prop_assert!(ap); }
+            if p.take_restart_due(now).is_some() { prop_assert!(ap); }
             p.join_succeeded(now);
             if ap {
                 prop_assert_eq!(p.restart_due_ms(), Some(now + SETUP_RESTART_MS));
@@ -412,9 +431,103 @@ proptest! {
             }
         }
         if ap {
-            prop_assert!(!p.take_restart_due(now + SETUP_RESTART_MS - 1));
-            prop_assert!(p.take_restart_due(now + SETUP_RESTART_MS));
+            prop_assert!(p.take_restart_due(now + SETUP_RESTART_MS - 1).is_none());
+            prop_assert!(p.take_restart_due(now + SETUP_RESTART_MS).is_some());
         }
-        prop_assert!(!p.take_restart_due(u64::MAX));
+        prop_assert!(p.take_restart_due(u64::MAX).is_none());
+    }
+}
+
+#[test]
+fn a_refused_slot_does_not_hold_the_route() {
+    let mut m = mailbox_idle();
+    let mut g = ScanGate::new();
+    let n = m.submit(false, b"Other", None).unwrap();
+    assert_eq!(
+        m.take_request(0, &mut g, b"Home", &psk("homepass1")),
+        Some(Take::Refused { n })
+    );
+    assert_eq!(m.take_state(n), TakeState::NeedsPsk);
+    // Pending and running requests do hold it.
+    let n2 = m.submit(false, b"Home", None).unwrap();
+    assert_eq!(m.submit(false, b"Home", None), None);
+    m.take_request(0, &mut g, b"Home", &psk("homepass1"))
+        .unwrap();
+    assert_eq!(m.submit(false, b"Home", None), None);
+    assert_eq!(m.take_state(n2), TakeState::Taken);
+    // A take of a handler that has gone: `Gone` for a submitter means taken and ended: 202.
+    let mut cur_ssid = config::wifi::Ssid::new();
+    let mut cur_psk = psk("");
+    m.finish_joined(&mut cur_ssid, &mut cur_psk);
+    assert_eq!(
+        (cur_ssid.as_slice(), cur_psk.expose()),
+        (&b"Home"[..], &b"homepass1"[..])
+    );
+    assert_eq!(m.take_state(n2), TakeState::Gone);
+    assert!(!m.withdraw(n2), "nothing to withdraw: the join ran");
+}
+
+#[test]
+fn join_numbers_start_at_1_and_skip_0() {
+    let mut m = mailbox_idle();
+    assert_eq!(m.submit(false, b"A", Some(b"".as_slice())), Some(1));
+    let mut m = JoinMailbox::starting_at(0);
+    m.publish_idle(true);
+    assert_eq!(m.submit(false, b"A", Some(b"".as_slice())), Some(1));
+    let mut m = JoinMailbox::starting_at(u32::MAX - 1);
+    m.publish_idle(true);
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        let n = m.submit(false, b"A", Some(b"".as_slice())).unwrap();
+        assert!(m.withdraw(n), "withdrawn requests consume numbers too");
+        seen.push(n);
+    }
+    assert_eq!(seen, [u32::MAX - 1, u32::MAX, 1, 2]);
+}
+
+#[test]
+fn an_overlong_request_copies_nothing() {
+    let mut m = mailbox_idle();
+    assert_eq!(m.submit(false, b"A", Some([b'x'; 64].as_slice())), None);
+    assert!(m.submit(false, b"A", Some([b'x'; 63].as_slice())).is_some());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "during a join")]
+fn an_attempt_during_a_join_is_a_bug() {
+    let mut g = ScanGate::new();
+    assert_eq!(g.admit_join(0), Admission::Run);
+    g.connect_started();
+}
+
+#[test]
+fn the_restart_deadline_wakes_the_task() {
+    let mut p = up_policy(false, true);
+    assert_eq!(p.next_deadline_ms(), None);
+    p.setup_joined(1_000);
+    assert_eq!(p.next_deadline_ms(), Some(1_000 + SETUP_RESTART_MS));
+    assert!(p.take_restart_due(1_000 + SETUP_RESTART_MS).is_some());
+    assert_eq!(p.next_deadline_ms(), None);
+}
+
+proptest! {
+    // I10, the station that was up: the link is reported lost, reconnects at once, and the
+    // fallback access point is due 60 s later; the restart deadline is untouched.
+    #[test]
+    fn failed_join_of_a_connected_station_reconnects_at_once(
+        up_at in 0u64..100_000, join_ms in 0u64..70_000, ap in any::<bool>(),
+    ) {
+        let mut p = up_policy(true, false);
+        prop_assert_eq!(p.poll(0), Action::Connect);
+        p.station_connected(up_at);
+        prop_assert!(p.station_up());
+        if ap { p.setup_joined(up_at); }
+        let due = p.restart_due_ms();
+        let now = up_at + join_ms;
+        p.join_failed(now, true);
+        prop_assert!(!p.station_up());
+        prop_assert_eq!(p.poll(now), Action::Connect);
+        prop_assert_eq!(p.restart_due_ms(), due);
     }
 }

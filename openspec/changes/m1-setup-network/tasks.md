@@ -188,6 +188,14 @@ Tests are named after the spec scenario they check, e.g. `scenario_phone_probe`.
 
   Verify: host gate [L1] **Result (2026-12-17): `JoinDriver` command/event machine (`config::wifi::join`) with a model glue; proptest over I4, I7, I8, I11, I17 and the 63 s bound [L1].**
 
+  **Implementer safety self-check (owner rule 2026-12-13), group 2:**
+  1. Check then use: OK. I17 is checked in `take_request`, where the password is used; the store's reset and staging are one `JoinStep::Stage`, with no `.await` between them; `Staged` is honoured whatever the time.
+  2. Await points: OK. The driver has none; between its steps another task can only `submit`, which the slot and the published flag refuse. `set_config` is fed before any `.await` (no deadline in that phase).
+  3. Cancellation and drop: OK. `withdraw` (the handler's drop guard, group 3) frees an untaken request and wipes it; a refused slot is reclaimed by the next `submit`; a taken request always reaches a `finish_*`, which wipes.
+  4. Partial failure: OK. Nothing is staged before an association and an address; a failure before staging or after a refused write restores the previous credentials; a staged write with no verdict ends in `RestartUnknown` (no restore, patient restart token), and the record is old or new in full.
+  5. Time and ordering: OK. Injected monotonic ms only; a tie at a bound goes to the bound; late or stray events are ignored; the retry gap is the only staging deadline; join numbers start at 1 and are never reused.
+  6. Invariants: I4, I7, I8, I10, I11, I13, I16, I17 and the 63 s bound each have a test; the proptest `join_sequences_hold_the_invariants` checks the driver against a separate store model.
+
 ## 3. Firmware glue (`firmware/esp32`)
 
 - [ ] 3.1 `ap_dhcp.rs`: `ServerOptions::dns = [AP_ADDRESS]`; the DNS loop in the same task (`select` with the DHCP server), on a UDP socket whose buffers are heap boxes made at boot, with TTL 10 s, calling `api::captive::dns_reply`. `net.rs`: the access point's `StackResources<6>` from a heap box made at boot, not a `StaticCell` (as probe 0.2, F32). The DHCP server options are built by a function with an L1 test that they name 192.168.4.1 as router and only DNS server (`scenario_phone_joins_the_access_point`, design R10). Verify: firmware gates, `build.sh test esp32` links, and the core-0 margin before and after recorded in design D8 [L1]

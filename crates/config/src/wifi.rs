@@ -24,8 +24,8 @@ pub mod join;
 pub mod scan;
 
 pub use join::{
-    resolve_psk, ConnectFailure, JoinDriver, JoinEnd, JoinMailbox, JoinReason, JoinState,
-    JoinStatus, JoinStep, StageTry, Take, TakeState, JOIN_ADDRESS_TIMEOUT_MS,
+    ConnectFailure, JoinDriver, JoinEnd, JoinMailbox, JoinReason, JoinState, JoinStatus, JoinStep,
+    Ssid, StageTry, Take, TakeState, UnattendedRestart, JOIN_ADDRESS_TIMEOUT_MS,
     JOIN_CONNECT_TIMEOUT_MS, JOIN_DISCONNECT_MS, JOIN_GRACE_MS, JOIN_LOCK_WINDOW_MS,
     JOIN_OUTCOME_BOUND_MS, JOIN_STAGE_RETRY_MS, JOIN_VERDICT_TIMEOUT_MS,
 };
@@ -155,7 +155,8 @@ impl WifiPolicy {
         self.ap_clients = self.ap_clients.saturating_sub(1);
     }
 
-    /// The station associated. If the access point was up it stops: the radio is asked to become
+    /// The station associated. If the access point was up it stops (unless a setup join kept it,
+    /// `keep_ap`: the link is then just up and the access point stays until the restart): the radio is asked to become
     /// station only, and that restart drops the association (a new outage, with its own clock).
     pub fn station_connected(&mut self, now_ms: u64) {
         self.backoff_ms = STA_BACKOFF_FIRST_MS;
@@ -207,15 +208,16 @@ impl WifiPolicy {
         self.restart_due_ms
     }
 
-    /// True once when the unattended restart is due at `now_ms`; the caller then requests it. The
+    /// A token once when the unattended restart is due at `now_ms`; the caller then requests it
+    /// with `restart::request_unattended()` (not `request()`: design D6, S1). The
     /// task asks only between joins, so a join running at the deadline delays it (R9).
-    pub fn take_restart_due(&mut self, now_ms: u64) -> bool {
+    pub fn take_restart_due(&mut self, now_ms: u64) -> Option<UnattendedRestart> {
         match self.restart_due_ms {
             Some(due) if now_ms >= due => {
                 self.restart_due_ms = None;
-                true
+                Some(UnattendedRestart::new())
             }
-            _ => false,
+            _ => None,
         }
     }
 
@@ -288,8 +290,19 @@ impl WifiPolicy {
         }
     }
 
-    /// The first moment `poll` may have something to do, `None` when only an event can change it.
+    /// The first moment `poll` or [`WifiPolicy::take_restart_due`] may have something to do,
+    /// `None` when only an event can change it. A scheduled unattended restart is included, so a
+    /// loop that sleeps until this moment cannot miss it: when woken, the task calls
+    /// `take_restart_due` (between joins) as well as `poll`, or the loop would spin on a due
+    /// deadline.
     pub fn next_deadline_ms(&self) -> Option<u64> {
+        match (self.link_deadline_ms(), self.restart_due_ms) {
+            (Some(link), Some(restart)) => Some(link.min(restart)),
+            (link, restart) => link.or(restart),
+        }
+    }
+
+    fn link_deadline_ms(&self) -> Option<u64> {
         if self.applied != Some(self.want) {
             return Some(0);
         }

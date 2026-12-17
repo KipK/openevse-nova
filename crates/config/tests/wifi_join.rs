@@ -3,9 +3,9 @@
 //! virtual clock, the way the `wifi` task will drive them.
 use config::wifi::{
     ConnectFailure, JoinDriver, JoinEnd, JoinMailbox, JoinReason, JoinState, JoinStep, Radio,
-    ScanGate, StageTry, Take, TakeState, WifiPolicy, JOIN_ADDRESS_TIMEOUT_MS,
-    JOIN_CONNECT_TIMEOUT_MS, JOIN_GRACE_MS, JOIN_LOCK_WINDOW_MS, JOIN_OUTCOME_BOUND_MS,
-    JOIN_VERDICT_TIMEOUT_MS, SETUP_RESTART_MS,
+    ScanGate, Ssid, StageTry, Take, TakeState, WifiPolicy, JOIN_ADDRESS_TIMEOUT_MS,
+    JOIN_CONNECT_TIMEOUT_MS, JOIN_DISCONNECT_MS, JOIN_GRACE_MS, JOIN_LOCK_WINDOW_MS,
+    JOIN_OUTCOME_BOUND_MS, JOIN_VERDICT_TIMEOUT_MS, SETUP_RESTART_MS,
 };
 use config::Secret;
 use proptest::prelude::*;
@@ -73,10 +73,15 @@ struct World {
     driver: JoinDriver,
     policy: WifiPolicy,
     /// The task's own station credentials: loaded at boot or set by the last successful join.
-    current: (Vec<u8>, Secret<63>),
+    current: (Ssid, Secret<63>),
     /// The stored `system` record's network.
     record: (Vec<u8>, Vec<u8>),
     station_up: bool,
+    /// A tie between an event and the driver's deadline goes to the event (else to the tick):
+    /// the driver's own `now >= until` branches are then reached.
+    tie_to_event: bool,
+    /// The shared result slot of the store (an earlier PUT's verdict can land in it).
+    result_slot: Option<bool>,
     /// The radio's configured network.
     radio_cfg: (Vec<u8>, Vec<u8>),
 }
@@ -118,9 +123,11 @@ impl World {
             mailbox,
             driver: JoinDriver::new(),
             policy,
-            current: (ssid.as_bytes().to_vec(), psk(pass)),
+            current: (Ssid::from_slice(ssid.as_bytes()).unwrap(), psk(pass)),
             record: (ssid.as_bytes().to_vec(), pass.as_bytes().to_vec()),
             station_up: !ap_up,
+            tie_to_event: false,
+            result_slot: None,
             radio_cfg: (ssid.as_bytes().to_vec(), pass.as_bytes().to_vec()),
         }
     }
@@ -134,7 +141,7 @@ impl World {
     ) -> JoinStep {
         let done = delay.map(|d| self.now.saturating_add(d));
         match (self.driver.deadline_ms(), done) {
-            (Some(dl), Some(t)) if t < dl => {
+            (Some(dl), Some(t)) if t < dl || (self.tie_to_event && t == dl) => {
                 self.now = t;
                 f(&mut self.driver, t)
             }
@@ -155,7 +162,7 @@ impl World {
         &mut self,
         via_station: bool,
         ssid: &[u8],
-        given: Option<Secret<63>>,
+        given: Option<&[u8]>,
         s: &Script,
     ) -> Result<Run, TakeState> {
         self.mailbox.publish_idle(self.gate.join_idle(self.now));
@@ -191,7 +198,6 @@ impl World {
         let mut assoc = false;
         let mut address = false;
         let mut attempt = 0usize;
-        let mut stale = false;
         let mut step = self.driver.start(self.now, via_station, self.station_up);
         let end = loop {
             match step {
@@ -229,10 +235,6 @@ impl World {
                 }
                 JoinStep::Stage { lock_window_ms } => {
                     run.stage_steps.push((assoc, address));
-                    // An earlier PUT's verdict lands while we were retrying.
-                    if attempt > 0 {
-                        stale = true;
-                    }
                     let (delay, mut result) = s.stages[attempt.min(s.stages.len() - 1)];
                     attempt += 1;
                     run.stage_attempts += 1;
@@ -246,15 +248,19 @@ impl World {
                     // the attempt: whatever was delivered before is gone.
                     if self.now == before + delay && result != StageTry::LockTimeout {
                         run.resets += 1;
-                        stale = false;
+                        self.result_slot = None;
                         if result == StageTry::Staged {
                             run.staged += 1;
                         }
                     }
+                    // Between two attempts an earlier PUT's verdict lands in the slot.
+                    if step == JoinStep::Wait {
+                        self.result_slot = Some(true);
+                    }
                 }
                 JoinStep::AwaitVerdict { timeout_ms } => {
                     assert_eq!(timeout_ms, JOIN_VERDICT_TIMEOUT_MS);
-                    run.verdict_saw_stale = stale;
+                    run.verdict_saw_stale = self.result_slot.is_some();
                     let written = s.written;
                     step = self.op(s.verdict_ms, |d, t| d.verdict(t, written));
                 }
@@ -263,44 +269,41 @@ impl World {
         run.ended_ms = self.now;
         run.end = Some(end);
         run.associated_at_end = assoc;
-        self.finish(end, &mut run, station_was_up, assoc, s);
+        // The store, modelled on its own: the record becomes the candidate iff the write was
+        // staged and is written, whatever the driver then concludes.
+        if run.staged == 1 && s.written {
+            let (ssid, pw) = self.mailbox.candidate().expect("held until the end");
+            self.record = (ssid.to_vec(), pw.expose().to_vec());
+        }
+        self.finish(end, &mut run, station_was_up, assoc);
         Ok(run)
     }
 
     /// What the glue does with each end (D5 steps 6 and 7).
-    fn finish(
-        &mut self,
-        end: JoinEnd,
-        run: &mut Run,
-        station_was_up: bool,
-        assoc: bool,
-        s: &Script,
-    ) {
+    fn finish(&mut self, end: JoinEnd, run: &mut Run, station_was_up: bool, assoc: bool) {
         match end {
             JoinEnd::Joined => {
-                let (ssid, pw) = self.mailbox.candidate().expect("held until the end");
-                self.current = (ssid.to_vec(), pw.clone());
-                self.record = (ssid.to_vec(), pw.expose().to_vec());
+                self.mailbox
+                    .finish_joined(&mut self.current.0, &mut self.current.1);
                 self.policy.join_succeeded(self.now);
                 self.station_up = true;
             }
-            JoinEnd::Failed { .. } => {
-                if assoc {
+            JoinEnd::Failed {
+                reason,
+                station_was_up: was_up,
+                associated,
+            } => {
+                assert_eq!((was_up, associated), (station_was_up, assoc));
+                self.mailbox.finish_failed(reason);
+                if associated {
                     run.associated_at_end = false;
                 }
-                self.radio_cfg = (self.current.0.clone(), self.current.1.expose().to_vec());
+                self.radio_cfg = (self.current.0.to_vec(), self.current.1.expose().to_vec());
                 self.policy.join_failed(self.now, station_was_up);
                 self.station_up = false;
             }
-            JoinEnd::RestartUnknown => {
-                // The staged write still ends: the record is the old one or the new one in full.
-                if s.written {
-                    let (ssid, pw) = self.mailbox.candidate().expect("held");
-                    self.record = (ssid.to_vec(), pw.expose().to_vec());
-                }
-            }
+            JoinEnd::RestartUnknown(_token) => self.mailbox.finish_unknown(),
         }
-        self.mailbox.finish(JoinMailbox::state_of(end));
         self.gate.join_ended();
         assert!(self.mailbox.candidate().is_none(), "I13: candidate wiped");
     }
@@ -311,12 +314,13 @@ fn new_world() -> World {
 }
 
 fn expect_failed(run: &Run, reason: JoinReason, was_up: bool) {
-    assert_eq!(
-        run.end,
-        Some(JoinEnd::Failed {
-            reason,
-            station_was_up: was_up
-        })
+    assert!(
+        matches!(
+            run.end,
+            Some(JoinEnd::Failed { reason: r, station_was_up: u, .. }) if r == reason && u == was_up
+        ),
+        "{:?}",
+        run.end
     );
 }
 
@@ -326,7 +330,12 @@ fn expect_failed(run: &Run, reason: JoinReason, was_up: bool) {
 fn scenario_right_password() {
     let mut w = World::new("Old", "oldpass12", true);
     let run = w
-        .join(false, b"Home", Some(psk("homepass1")), &Script::good())
+        .join(
+            false,
+            b"Home",
+            Some(b"homepass1".as_slice()),
+            &Script::good(),
+        )
         .unwrap();
     assert_eq!(run.end, Some(JoinEnd::Joined));
     assert_eq!(run.staged, 1);
@@ -343,7 +352,12 @@ fn scenario_right_password() {
 fn scenario_right_password_on_the_station_side() {
     let mut w = new_world();
     let run = w
-        .join(true, b"Other", Some(psk("otherpass")), &Script::good())
+        .join(
+            true,
+            b"Other",
+            Some(b"otherpass".as_slice()),
+            &Script::good(),
+        )
         .unwrap();
     assert_eq!(run.end, Some(JoinEnd::Joined));
     assert_eq!(w.record.0, b"Other");
@@ -362,7 +376,9 @@ fn scenario_wrong_password() {
     let mut s = Script::good();
     s.connect_ms = 7_000;
     s.connect = Err(ConnectFailure::AuthenticationFailed);
-    let run = w.join(false, b"Home", Some(psk("wrongpass1")), &s).unwrap();
+    let run = w
+        .join(false, b"Home", Some(b"wrongpass1".as_slice()), &s)
+        .unwrap();
     expect_failed(&run, JoinReason::WrongPassword, false);
     assert_eq!(run.staged, 0);
     assert_eq!(run.stage_attempts, 0);
@@ -389,7 +405,7 @@ fn scenario_network_not_in_range() {
     s.connect_ms = 2_100;
     s.connect = Err(ConnectFailure::NoAccessPointFound);
     let run = w
-        .join(false, b"Nowhere", Some(psk("password1")), &s)
+        .join(false, b"Nowhere", Some(b"password1".as_slice()), &s)
         .unwrap();
     expect_failed(&run, JoinReason::NotFound, true);
     assert_eq!(w.record.0, b"Home");
@@ -400,7 +416,9 @@ fn scenario_store_fails_after_association() {
     let mut w = new_world();
     let mut s = Script::good();
     s.written = false;
-    let run = w.join(false, b"Other", Some(psk("otherpass")), &s).unwrap();
+    let run = w
+        .join(false, b"Other", Some(b"otherpass".as_slice()), &s)
+        .unwrap();
     expect_failed(&run, JoinReason::NotSaved, true);
     assert_eq!(run.staged, 1, "the write was staged and refused");
     assert_eq!(w.record.0, b"Home");
@@ -418,7 +436,9 @@ fn scenario_wi_fi_join_write_refused() {
     let mut w = World::new("Home", "homepass1", false);
     let mut s = Script::good();
     s.stages = vec![(0, StageTry::Refused)];
-    let run = w.join(false, b"Other", Some(psk("otherpass")), &s).unwrap();
+    let run = w
+        .join(false, b"Other", Some(b"otherpass".as_slice()), &s)
+        .unwrap();
     expect_failed(&run, JoinReason::NotSaved, true);
     assert_eq!(run.staged, 0);
     assert_eq!(w.record, (b"Home".to_vec(), b"homepass1".to_vec()));
@@ -427,7 +447,9 @@ fn scenario_wi_fi_join_write_refused() {
     // And a write refused by the store after the staging.
     let mut s = Script::good();
     s.written = false;
-    let run = w.join(false, b"Other", Some(psk("otherpass")), &s).unwrap();
+    let run = w
+        .join(false, b"Other", Some(b"otherpass".as_slice()), &s)
+        .unwrap();
     expect_failed(&run, JoinReason::NotSaved, false);
     assert_eq!(w.record.0, b"Home");
     assert_eq!(w.radio_cfg.0, b"Home");
@@ -439,7 +461,9 @@ fn scenario_wrong_password_through_the_station() {
     let mut s = Script::good();
     s.connect_ms = 6_700;
     s.connect = Err(ConnectFailure::AuthenticationFailed);
-    let run = w.join(true, b"Other", Some(psk("wrongpass1")), &s).unwrap();
+    let run = w
+        .join(true, b"Other", Some(b"wrongpass1".as_slice()), &s)
+        .unwrap();
     expect_failed(&run, JoinReason::WrongPassword, true);
     assert_eq!(w.record.0, b"Home");
     assert_eq!(w.radio_cfg.0, b"Home", "back on the network it was on");
@@ -456,7 +480,7 @@ fn handshake_timeout_at_20_9_s_is_a_wrong_password() {
     s.connect_ms = 20_900;
     s.connect = Err(ConnectFailure::HandshakeTimeout);
     let run = w
-        .join(false, b"Other", Some(psk("wrongpass1")), &s)
+        .join(false, b"Other", Some(b"wrongpass1".as_slice()), &s)
         .unwrap();
     expect_failed(&run, JoinReason::WrongPassword, true);
     for f in [
@@ -477,7 +501,9 @@ fn connect_pending_at_30_s_is_failed() {
     let mut w = new_world();
     let mut s = Script::good();
     s.connect_ms = 31_000;
-    let run = w.join(false, b"Other", Some(psk("otherpass")), &s).unwrap();
+    let run = w
+        .join(false, b"Other", Some(b"otherpass".as_slice()), &s)
+        .unwrap();
     expect_failed(&run, JoinReason::Failed, true);
     assert_eq!(
         run.ended_ms - run.started_ms,
@@ -486,12 +512,16 @@ fn connect_pending_at_30_s_is_failed() {
     // A success at exactly the bound is a timeout too (a tie goes to the bound).
     let mut s = Script::good();
     s.connect_ms = JOIN_CONNECT_TIMEOUT_MS;
-    let run = w.join(false, b"Other", Some(psk("otherpass")), &s).unwrap();
+    let run = w
+        .join(false, b"Other", Some(b"otherpass".as_slice()), &s)
+        .unwrap();
     expect_failed(&run, JoinReason::Failed, false);
     // Just under it is a success.
     let mut s = Script::good();
     s.connect_ms = JOIN_CONNECT_TIMEOUT_MS - 1;
-    let run = w.join(false, b"Other", Some(psk("otherpass")), &s).unwrap();
+    let run = w
+        .join(false, b"Other", Some(b"otherpass".as_slice()), &s)
+        .unwrap();
     assert_eq!(run.end, Some(JoinEnd::Joined));
 }
 
@@ -500,7 +530,9 @@ fn no_address_in_15_s() {
     let mut w = new_world();
     let mut s = Script::good();
     s.address_ms = None;
-    let run = w.join(false, b"Other", Some(psk("otherpass")), &s).unwrap();
+    let run = w
+        .join(false, b"Other", Some(b"otherpass".as_slice()), &s)
+        .unwrap();
     expect_failed(&run, JoinReason::NoAddress, true);
     assert_eq!(
         run.stage_attempts, 0,
@@ -517,7 +549,9 @@ fn config_refused_is_failed() {
     let mut w = new_world();
     let mut s = Script::good();
     s.config_ok = false;
-    let run = w.join(false, b"Other", Some(psk("otherpass")), &s).unwrap();
+    let run = w
+        .join(false, b"Other", Some(b"otherpass".as_slice()), &s)
+        .unwrap();
     expect_failed(&run, JoinReason::Failed, true);
     assert!(run.stage_steps.is_empty());
 }
@@ -532,7 +566,9 @@ fn store_window_is_5_s_and_busy_is_retried() {
         (0, StageTry::Busy),
         (0, StageTry::Staged),
     ];
-    let run = w.join(false, b"Other", Some(psk("otherpass")), &s).unwrap();
+    let run = w
+        .join(false, b"Other", Some(b"otherpass".as_slice()), &s)
+        .unwrap();
     assert_eq!(run.end, Some(JoinEnd::Joined));
     assert_eq!(run.stage_attempts, 3);
     assert_eq!(run.staged, 1, "exactly one staging per successful join");
@@ -548,7 +584,9 @@ fn store_window_is_5_s_and_busy_is_retried() {
     let mut w = new_world();
     let mut s = Script::good();
     s.stages = vec![(0, StageTry::Busy)];
-    let run = w.join(false, b"Other", Some(psk("otherpass")), &s).unwrap();
+    let run = w
+        .join(false, b"Other", Some(b"otherpass".as_slice()), &s)
+        .unwrap();
     expect_failed(&run, JoinReason::NotSaved, true);
     assert_eq!(run.staged, 0);
     assert!(run.ended_ms - run.started_ms <= s.connect_ms + 200 + JOIN_LOCK_WINDOW_MS);
@@ -556,7 +594,9 @@ fn store_window_is_5_s_and_busy_is_retried() {
     let mut w = new_world();
     let mut s = Script::good();
     s.stages = vec![(JOIN_LOCK_WINDOW_MS + 1, StageTry::Staged)];
-    let run = w.join(false, b"Other", Some(psk("otherpass")), &s).unwrap();
+    let run = w
+        .join(false, b"Other", Some(b"otherpass".as_slice()), &s)
+        .unwrap();
     expect_failed(&run, JoinReason::NotSaved, true);
     assert_eq!(run.staged, 0);
 }
@@ -567,9 +607,11 @@ fn scenario_store_verdict_lost() {
     let mut s = Script::good();
     s.verdict_ms = None;
     s.written = true;
-    let run = w.join(false, b"Other", Some(psk("otherpass")), &s).unwrap();
+    let run = w
+        .join(false, b"Other", Some(b"otherpass".as_slice()), &s)
+        .unwrap();
     // No outcome, a restart, no restore: the radio is left as it is.
-    assert_eq!(run.end, Some(JoinEnd::RestartUnknown));
+    assert!(matches!(run.end, Some(JoinEnd::RestartUnknown(_))));
     assert_eq!(w.mailbox.status().unwrap().state, JoinState::Joining);
     assert_eq!(
         w.radio_cfg.0, b"Other",
@@ -589,8 +631,10 @@ fn verdict_at_the_bound_counts_as_lost() {
     let mut w = new_world();
     let mut s = Script::good();
     s.verdict_ms = Some(JOIN_VERDICT_TIMEOUT_MS);
-    let run = w.join(false, b"Other", Some(psk("otherpass")), &s).unwrap();
-    assert_eq!(run.end, Some(JoinEnd::RestartUnknown));
+    let run = w
+        .join(false, b"Other", Some(b"otherpass".as_slice()), &s)
+        .unwrap();
+    assert!(matches!(run.end, Some(JoinEnd::RestartUnknown(_))));
 }
 
 // ---- I4: the grace ----
@@ -667,7 +711,7 @@ fn scenario_join_completes_between_the_check_and_the_take() {
     w.mailbox.publish_idle(true);
     let n = w.mailbox.submit(false, b"Home", None).unwrap();
     // The other join runs in between through the same slot machinery: stage it directly.
-    w.current = (b"Other".to_vec(), psk("otherpass"));
+    w.current = (Ssid::from_slice(b"Other").unwrap(), psk("otherpass"));
     let cur = w.current.clone();
     let take = w.mailbox.take_request(w.now, &mut w.gate, &cur.0, &cur.1);
     assert_eq!(take, Some(Take::Refused { n }));
@@ -676,7 +720,7 @@ fn scenario_join_completes_between_the_check_and_the_take() {
     // And with an explicit password the take succeeds for any SSID.
     w.mailbox.release(n);
     w.mailbox
-        .submit(false, b"Home", Some(psk("homepass1")))
+        .submit(false, b"Home", Some(b"homepass1".as_slice()))
         .unwrap();
     assert!(matches!(
         w.mailbox.take_request(w.now, &mut w.gate, &cur.0, &cur.1),
@@ -690,7 +734,7 @@ fn scenario_join_completes_between_the_check_and_the_take() {
 fn open_network_has_an_empty_password() {
     let mut w = new_world();
     let run = w
-        .join(false, b"Cafe", Some(psk("")), &Script::good())
+        .join(false, b"Cafe", Some(b"".as_slice()), &Script::good())
         .unwrap();
     assert_eq!(run.config_psk.as_deref(), Some(&b""[..]));
     assert_eq!(run.end, Some(JoinEnd::Joined));
@@ -709,11 +753,15 @@ fn the_candidate_is_wiped_at_every_end() {
             3 => s.verdict_ms = None,
             _ => s.address_ms = None,
         }
-        w.join(false, b"Other", Some(psk("otherpass")), &s).unwrap();
+        w.join(false, b"Other", Some(b"otherpass".as_slice()), &s)
+            .unwrap();
         assert!(w.mailbox.candidate().is_none(), "case {case}");
         // The slot is free for the next request.
         w.mailbox.publish_idle(true);
-        assert!(w.mailbox.submit(false, b"A", Some(psk(""))).is_some());
+        assert!(w
+            .mailbox
+            .submit(false, b"A", Some(b"".as_slice()))
+            .is_some());
     }
 }
 
@@ -751,7 +799,7 @@ fn delay(bound: u64) -> impl Strategy<Value = u64> {
 
 fn script() -> impl Strategy<Value = Script> {
     (
-        delay(JOIN_GRACE_MS * 2),
+        delay(JOIN_DISCONNECT_MS),
         any::<bool>(),
         delay(JOIN_CONNECT_TIMEOUT_MS),
         prop_oneof![Just(Ok(())), failure().prop_map(Err)],
@@ -794,22 +842,25 @@ proptest! {
     #[test]
     fn join_sequences_hold_the_invariants(
         ap_up in any::<bool>(),
+        tie_to_event in any::<bool>(),
         joins in proptest::collection::vec(
             (any::<bool>(), 0usize..3, proptest::option::of(0usize..3), script(), 0u64..30_000),
             1..5,
         ),
     ) {
         let mut w = World::new("A", "pass-A-111", ap_up);
+        w.tie_to_event = tie_to_event;
         for (via_station, ssid_i, psk_i, s, gap) in joins {
             w.now += gap;
             let ssid = SSIDS[ssid_i].as_bytes();
-            let given = psk_i.map(|i| psk(PSKS[i]));
+            let given = psk_i.map(|i| PSKS[i].as_bytes());
             let was = (w.current.0.clone(), w.current.1.clone());
+            let was_up = w.station_up;
             let record_before = w.record.clone();
             let due_before = w.policy.restart_due_ms();
             let ap_before = w.policy.ap_up();
 
-            let run = match w.join(via_station, ssid, given.clone(), &s) {
+            let run = match w.join(via_station, ssid, given, &s) {
                 Ok(run) => run,
                 Err(why) => {
                     // I17: refused exactly when no password was given for another SSID.
@@ -840,7 +891,7 @@ proptest! {
             // I17: the password used is the one given, or the current one for the same SSID.
             if let Some(used) = &run.config_psk {
                 match &given {
-                    Some(g) => prop_assert_eq!(used.as_slice(), g.expose()),
+                    Some(g) => prop_assert_eq!(used.as_slice(), *g),
                     None => {
                         prop_assert_eq!(ssid, was.0.as_slice());
                         prop_assert_eq!(used.as_slice(), was.1.expose());
@@ -852,37 +903,41 @@ proptest! {
             prop_assert!(run.staged <= 1);
             prop_assert!(!run.verdict_saw_stale);
 
+            // The driver's verdict against the store model, which is separate from it: the
+            // record is the candidate iff the write was staged and written.
+            let record_is_new = run.staged == 1 && s.written;
             match end {
                 JoinEnd::Joined => {
-                    // I8: the network is stored and joined together.
-                    prop_assert_eq!(run.staged, 1);
+                    // I8: stored and joined together, and only a written record is "joined".
+                    prop_assert!(record_is_new);
                     prop_assert_eq!(&w.record.0, &ssid.to_vec());
-                    prop_assert_eq!(&w.current.0, &w.record.0);
+                    prop_assert_eq!(w.current.0.as_slice(), w.record.0.as_slice());
                     prop_assert_eq!(w.mailbox.status().unwrap().state, JoinState::Joined);
-                    // I11.
+                    // I11 (D6): the deadline is 300 s after this success, resetting an earlier one.
                     if ap_before {
                         prop_assert_eq!(w.policy.restart_due_ms(), Some(w.now + SETUP_RESTART_MS));
                     } else {
                         prop_assert_eq!(w.policy.restart_due_ms(), due_before);
                     }
                 }
-                JoinEnd::Failed { reason, .. } => {
-                    // I8: nothing stored, the previous credentials restored, never the candidate.
-                    // (A write staged and then refused is `not_saved`; the record is unchanged.)
-                    prop_assert!(run.staged == 0 || reason == JoinReason::NotSaved);
+                JoinEnd::Failed { reason, station_was_up, .. } => {
+                    // I8: never failed when the network got stored; the previous credentials
+                    // are restored, never the candidate.
+                    prop_assert!(!record_is_new);
+                    prop_assert_eq!(station_was_up, was_up);
                     prop_assert_eq!(&w.record, &record_before);
-                    prop_assert_eq!(&w.radio_cfg.0, &was.0);
-                    prop_assert_eq!(&w.radio_cfg.1, &was.1.expose().to_vec());
+                    prop_assert_eq!(w.radio_cfg.0.as_slice(), was.0.as_slice());
+                    prop_assert_eq!(w.radio_cfg.1.as_slice(), was.1.expose());
                     prop_assert_eq!(w.mailbox.status().unwrap().state, JoinState::Failed(reason));
                     prop_assert_eq!(w.policy.restart_due_ms(), due_before);
                 }
-                JoinEnd::RestartUnknown => {
+                JoinEnd::RestartUnknown(_) => {
                     // No outcome, no restore: only after a staged write whose verdict is missing.
                     prop_assert_eq!(run.staged, 1);
                     prop_assert_eq!(w.mailbox.status().unwrap().state, JoinState::Joining);
                     prop_assert_eq!(&w.radio_cfg.0, &ssid.to_vec());
                     // The record is the old or the new one in full.
-                    prop_assert!(w.record == record_before || w.record.0 == ssid);
+                    prop_assert!(w.record == record_before || record_is_new);
                     // The unit restarts: the sequence ends here.
                     break;
                 }
@@ -890,4 +945,150 @@ proptest! {
             prop_assert_eq!(w.gate.activity(), config::wifi::Activity::Idle);
         }
     }
+}
+
+// ---- the driver's own bounds, reached directly ----
+
+/// A driver at the staging step, entered at `t`; returns it and the window's end.
+fn at_staging(t: u64) -> (JoinDriver, u64) {
+    let mut d = JoinDriver::new();
+    d.start(t, false, false);
+    d.config_set(t, true);
+    d.connected(t);
+    assert_eq!(
+        d.address_found(t),
+        JoinStep::Stage {
+            lock_window_ms: JOIN_LOCK_WINDOW_MS
+        }
+    );
+    (d, t + JOIN_LOCK_WINDOW_MS)
+}
+
+#[test]
+fn staged_at_or_after_the_window_is_awaited_never_not_saved() {
+    // I8: the write will end, so it is never reported as not saved and restored.
+    for late in [0, 1, 10_000] {
+        let (mut d, until) = at_staging(1_000);
+        assert_eq!(
+            d.deadline_ms(),
+            None,
+            "an attempt in flight has no deadline"
+        );
+        assert_eq!(d.tick(until + late), JoinStep::Wait);
+        assert_eq!(
+            d.stage_tried(until + late, StageTry::Staged),
+            JoinStep::AwaitVerdict {
+                timeout_ms: JOIN_VERDICT_TIMEOUT_MS
+            }
+        );
+        assert_eq!(
+            d.deadline_ms(),
+            Some(until + late + JOIN_VERDICT_TIMEOUT_MS)
+        );
+    }
+}
+
+#[test]
+fn only_the_retry_gap_has_a_deadline() {
+    let (mut d, until) = at_staging(0);
+    assert_eq!(d.stage_tried(10, StageTry::Busy), JoinStep::Wait);
+    assert_eq!(
+        d.deadline_ms(),
+        Some(10 + config::wifi::JOIN_STAGE_RETRY_MS)
+    );
+    // A result in the gap belongs to no attempt: refused.
+    assert_eq!(d.stage_tried(20, StageTry::Staged), JoinStep::Wait);
+    assert_eq!(d.tick(109), JoinStep::Wait);
+    assert_eq!(
+        d.tick(110),
+        JoinStep::Stage {
+            lock_window_ms: until - 110
+        }
+    );
+    // A busy that leaves no room for a retry is not saved.
+    assert!(matches!(
+        d.stage_tried(until - 50, StageTry::Busy),
+        JoinStep::Finish(JoinEnd::Failed {
+            reason: JoinReason::NotSaved,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn ties_at_a_bound_reach_the_drivers_own_branches() {
+    let failed = |reason, associated| {
+        JoinStep::Finish(JoinEnd::Failed {
+            reason,
+            station_was_up: false,
+            associated,
+        })
+    };
+    // Connect: a success, or a failure, at exactly the bound is a timeout.
+    let mut d = JoinDriver::new();
+    d.start(0, false, false);
+    d.config_set(0, true);
+    assert_eq!(
+        d.connected(JOIN_CONNECT_TIMEOUT_MS),
+        failed(JoinReason::Failed, false)
+    );
+    let mut d = JoinDriver::new();
+    d.start(0, false, false);
+    d.config_set(0, true);
+    assert_eq!(
+        d.connect_failed(
+            JOIN_CONNECT_TIMEOUT_MS,
+            ConnectFailure::AuthenticationFailed
+        ),
+        failed(JoinReason::Failed, false)
+    );
+    // Address.
+    let mut d = JoinDriver::new();
+    d.start(0, false, false);
+    d.config_set(0, true);
+    d.connected(100);
+    assert_eq!(
+        d.address_found(100 + JOIN_ADDRESS_TIMEOUT_MS),
+        failed(JoinReason::NoAddress, true)
+    );
+    // Verdict.
+    let (mut d, _) = at_staging(0);
+    d.stage_tried(5, StageTry::Staged);
+    assert!(matches!(
+        d.verdict(5 + JOIN_VERDICT_TIMEOUT_MS, true),
+        JoinStep::Finish(JoinEnd::RestartUnknown(_))
+    ));
+    // Disconnect: the event at the bound moves on like the tick.
+    let mut d = JoinDriver::new();
+    d.start(0, false, true);
+    assert_eq!(d.disconnected(JOIN_DISCONNECT_MS), JoinStep::SetCandidate);
+}
+
+#[test]
+fn a_second_start_is_ignored_while_running() {
+    let mut d = JoinDriver::new();
+    assert_eq!(d.start(0, true, true), JoinStep::Wait);
+    assert_eq!(d.start(10, false, false), JoinStep::Wait);
+    assert_eq!(
+        d.deadline_ms(),
+        Some(JOIN_GRACE_MS),
+        "the first join goes on"
+    );
+}
+
+#[test]
+fn finish_joined_hands_the_candidate_over_before_wiping() {
+    let mut w = new_world();
+    w.mailbox.publish_idle(true);
+    w.mailbox
+        .submit(false, b"Other", Some(b"otherpass".as_slice()))
+        .unwrap();
+    let cur = w.current.clone();
+    w.mailbox
+        .take_request(0, &mut w.gate, &cur.0, &cur.1)
+        .unwrap();
+    w.mailbox.finish_joined(&mut w.current.0, &mut w.current.1);
+    assert_eq!(w.current.0.as_slice(), b"Other");
+    assert_eq!(w.current.1.expose(), b"otherpass");
+    assert!(w.mailbox.candidate().is_none());
 }

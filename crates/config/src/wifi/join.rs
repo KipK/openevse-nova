@@ -2,28 +2,56 @@
 //! the policy and the scan gate beside it.
 //!
 //! - [`JoinMailbox`] is the hand-off between the HTTP handler and the `wifi` task: a depth-1
-//!   numbered request slot that holds the candidate credentials (they never leave the heap slot,
-//!   design D8 R7), the published join flag and the numbered outcome (`joining` then `joined` or
-//!   `failed(reason)`).
+//!   numbered request slot that holds the candidate credentials in place (they never leave the
+//!   heap slot, design D8 R7), the published join flag and the numbered outcome (`joining` then
+//!   `joined` or `failed(reason)`). Numbers start at 1 (the API's minimum) and skip 0 on wrap.
 //! - [`JoinDriver`] is steps 1 to 7 of D5 as a pure state machine. It returns a [`JoinStep`] for the
 //!   glue to perform and is fed the result as an event, with the time injected; the glue owns the
 //!   radio and the store. It never sees a password.
 //!
 //! The glue's contract, which the tests' model glue follows:
-//! - perform the [`JoinStep`] returned; feed its result to the matching `JoinDriver::*` method, or,
-//!   when [`JoinDriver::deadline_ms`] passes first, call [`JoinDriver::tick`] and drop the
-//!   pending operation;
-//! - [`JoinStep::Stage`] is one synchronous operation: reset the result slot and stage the Wi-Fi-only
-//!   `SystemUpdate` with no `.await` between them (safety review 0.9 S3), so a completion of an
-//!   earlier write can never be read as this join's verdict;
-//! - on [`JoinStep::Finish`]: wipe the candidate ([`JoinMailbox::finish`]), release the gate
-//!   ([`ScanGate::join_ended`](super::ScanGate::join_ended)), and act on the [`JoinEnd`].
+//! - perform the [`JoinStep`] returned; feed its result to the matching `JoinDriver::*` method,
+//!   or, when [`JoinDriver::deadline_ms`] passes first, call [`JoinDriver::tick`] and drop the
+//!   pending operation. Ties at a bound go to the bound whichever way they arrive;
+//! - [`JoinStep::SetCandidate`] is synchronous: `set_config` is called and
+//!   [`JoinDriver::config_set`] fed before any `.await`, so that phase needs no deadline;
+//! - [`JoinStep::Stage`] is one operation: try the PUT lock for at most `lock_window_ms` (it
+//!   bounds itself, so no driver deadline runs meanwhile), then reset the result slot and stage
+//!   the Wi-Fi-only `SystemUpdate` with no `.await` between them (safety review 0.9 S3), so a
+//!   completion of an earlier write can never be read as this join's verdict. A `Staged` is
+//!   always fed, however late: the write will end, so it is never reported as not saved;
+//! - during a join the policy starts no station attempt and no access-point fallback (the task
+//!   is inside the join; group 3 must not run `poll` meanwhile), and the gate stays `Joining`;
+//! - the handler's drop guard calls [`JoinMailbox::withdraw`] if its future is dropped (group 3);
+//! - on [`JoinStep::Finish`], in this order: for `Joined`, [`JoinMailbox::finish_joined`] copies
+//!   the candidate into the task's current credentials and then wipes it; for the others
+//!   [`JoinMailbox::finish_failed`] or [`JoinMailbox::finish_unknown`] wipe it; then
+//!   [`ScanGate::join_ended`](super::ScanGate::join_ended), the policy call and the radio
+//!   restore (`Failed`: previous credentials, never the candidate). `RestartUnknown` carries the
+//!   [`UnattendedRestart`] token: pass it to `restart::request_unattended()` (design D6, S1).
 
 use heapless::Vec;
 
 use super::scan::SSID_BYTES;
 use super::{Admission, ScanGate};
 use crate::Secret;
+
+/// An SSID, at most 32 bytes.
+pub type Ssid = Vec<u8, SSID_BYTES>;
+
+/// Proof that an unattended restart is due or needed (the timed one after a setup join, or a
+/// join whose store verdict was lost). The glue passes it to `restart::request_unattended()`,
+/// the patient restart that waits for pending writes (design D6, safety review 0.9 S1): a
+/// plain `restart::request()` would cut a user's Off at 2 s. Only this crate makes one.
+#[must_use = "request the patient restart with it"]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnattendedRestart(());
+
+impl UnattendedRestart {
+    pub(super) const fn new() -> Self {
+        UnattendedRestart(())
+    }
+}
 
 /// Through the station, wait this long after the take before touching the radio, so the 202 gets
 /// out first (F39, invariant I4).
@@ -147,23 +175,42 @@ pub enum JoinEnd {
     /// before the join `policy.join_failed(now, true)` (I8, I10).
     Failed {
         reason: JoinReason,
+        /// The station was connected before the join.
         station_was_up: bool,
+        /// The station is associated to the candidate now: disconnect it (a disconnect on a
+        /// down station is harmless, so disconnect when in doubt).
+        associated: bool,
     },
-    /// The store gave no verdict in time: publish no outcome, request the patient restart, and
-    /// do not restore (the record decides after the restart, I8).
-    RestartUnknown,
+    /// The store gave no verdict in time: publish no outcome, request the patient restart with
+    /// the token, and do not restore (the record decides after the restart, I8).
+    RestartUnknown(UnattendedRestart),
 }
 
 #[derive(Clone, Copy, Debug)]
 enum Phase {
     Idle,
-    Grace { until: u64 },
-    Disconnecting { until: u64 },
+    Grace {
+        until: u64,
+    },
+    Disconnecting {
+        until: u64,
+    },
     SettingConfig,
-    Connecting { until: u64 },
-    Address { until: u64 },
-    Staging { until: u64, retry_at: Option<u64> },
-    Verdict { until: u64 },
+    Connecting {
+        until: u64,
+    },
+    Address {
+        until: u64,
+    },
+    /// `retry_at`: waiting between two attempts; `None`: an attempt is in flight (the glue's
+    /// lock try bounds itself, so no deadline runs).
+    Staging {
+        until: u64,
+        retry_at: Option<u64>,
+    },
+    Verdict {
+        until: u64,
+    },
 }
 
 /// The join sequence of D5 steps 1 to 7. At most a few words of state (R7).
@@ -171,6 +218,7 @@ enum Phase {
 pub struct JoinDriver {
     phase: Phase,
     station_up: bool,
+    associated: bool,
 }
 
 impl Default for JoinDriver {
@@ -184,6 +232,7 @@ impl JoinDriver {
         JoinDriver {
             phase: Phase::Idle,
             station_up: false,
+            associated: false,
         }
     }
 
@@ -191,10 +240,14 @@ impl JoinDriver {
         !matches!(self.phase, Phase::Idle)
     }
 
-    /// JoinStep 1: the task took request `n` at `now_ms` and the gate admitted it. `station_up`: the
-    /// station is connected now. Through the station the first radio step waits [`JOIN_GRACE_MS`].
+    /// Step 1: the task took the request at `now_ms` and the gate admitted it. `station_up`: the
+    /// station is connected now. Ignored (`Wait`) while a join is running. Through the station the first radio step waits [`JOIN_GRACE_MS`].
     pub fn start(&mut self, now_ms: u64, via_station: bool, station_up: bool) -> JoinStep {
+        if self.is_running() {
+            return JoinStep::Wait;
+        }
         self.station_up = station_up;
+        self.associated = false;
         if via_station {
             self.phase = Phase::Grace {
                 until: now_ms.saturating_add(JOIN_GRACE_MS),
@@ -216,6 +269,8 @@ impl JoinDriver {
         }
     }
 
+    /// `set_config` is synchronous and its result is fed before any `.await`, so this phase has
+    /// no deadline.
     fn set_candidate(&mut self) -> JoinStep {
         self.phase = Phase::SettingConfig;
         JoinStep::SetCandidate
@@ -226,12 +281,12 @@ impl JoinDriver {
     pub fn deadline_ms(&self) -> Option<u64> {
         match self.phase {
             Phase::Idle | Phase::SettingConfig => None,
+            Phase::Staging { retry_at, .. } => retry_at,
             Phase::Grace { until }
             | Phase::Disconnecting { until }
             | Phase::Connecting { until }
             | Phase::Address { until }
             | Phase::Verdict { until } => Some(until),
-            Phase::Staging { until, retry_at } => Some(retry_at.map_or(until, |r| r.min(until))),
         }
     }
 
@@ -242,10 +297,14 @@ impl JoinDriver {
             Phase::Disconnecting { until } if now_ms >= until => self.set_candidate(),
             Phase::Connecting { until } if now_ms >= until => self.fail(JoinReason::Failed),
             Phase::Address { until } if now_ms >= until => self.fail(JoinReason::NoAddress),
-            Phase::Staging { until, retry_at } => {
+            // Between two attempts only: an attempt in flight is bounded by its own lock window.
+            Phase::Staging {
+                until,
+                retry_at: Some(retry),
+            } if now_ms >= retry => {
                 if now_ms >= until {
                     self.fail(JoinReason::NotSaved)
-                } else if retry_at.is_some_and(|r| now_ms >= r) {
+                } else {
                     self.phase = Phase::Staging {
                         until,
                         retry_at: None,
@@ -253,13 +312,11 @@ impl JoinDriver {
                     JoinStep::Stage {
                         lock_window_ms: until - now_ms,
                     }
-                } else {
-                    JoinStep::Wait
                 }
             }
             Phase::Verdict { until } if now_ms >= until => {
                 self.phase = Phase::Idle;
-                JoinStep::Finish(JoinEnd::RestartUnknown)
+                JoinStep::Finish(JoinEnd::RestartUnknown(UnattendedRestart::new()))
             }
             _ => JoinStep::Wait,
         }
@@ -274,7 +331,7 @@ impl JoinDriver {
         }
     }
 
-    /// JoinStep 2: the radio took the candidate configuration (`ok`), or refused it.
+    /// Step 2: the radio took the candidate configuration (`ok`), or refused it.
     pub fn config_set(&mut self, now_ms: u64, ok: bool) -> JoinStep {
         if !matches!(self.phase, Phase::SettingConfig) {
             return JoinStep::Wait;
@@ -290,11 +347,12 @@ impl JoinDriver {
         }
     }
 
-    /// JoinStep 3: the station associated.
+    /// Step 3: the station associated.
     pub fn connected(&mut self, now_ms: u64) -> JoinStep {
         match self.phase {
             // A result at or after the bound is a timeout: the bound wins a tie.
             Phase::Connecting { until } if now_ms < until => {
+                self.associated = true;
                 self.phase = Phase::Address {
                     until: now_ms.saturating_add(JOIN_ADDRESS_TIMEOUT_MS),
                 };
@@ -307,7 +365,7 @@ impl JoinDriver {
         }
     }
 
-    /// JoinStep 3: the connection attempt failed.
+    /// Step 3: the connection attempt failed.
     pub fn connect_failed(&mut self, now_ms: u64, why: ConnectFailure) -> JoinStep {
         match self.phase {
             Phase::Connecting { until } if now_ms < until => self.fail(why.reason()),
@@ -316,7 +374,7 @@ impl JoinDriver {
         }
     }
 
-    /// JoinStep 4: the station has an IPv4 address. Only now is the store tried (I7).
+    /// Step 4: the station has an IPv4 address. Only now is the store tried (I7).
     pub fn address_found(&mut self, now_ms: u64) -> JoinStep {
         match self.phase {
             Phase::Address { until } if now_ms < until => {
@@ -334,10 +392,15 @@ impl JoinDriver {
         }
     }
 
-    /// JoinStep 5: the result of one [`JoinStep::Stage`]. A write that was staged is awaited whatever the
+    /// Step 5: the result of one [`JoinStep::Stage`]. A write that was staged is awaited whatever the
     /// time: it will end, so it is never reported as not saved.
     pub fn stage_tried(&mut self, now_ms: u64, result: StageTry) -> JoinStep {
-        let Phase::Staging { until, .. } = self.phase else {
+        // Only the result of the attempt in flight counts, not one during the retry gap.
+        let Phase::Staging {
+            until,
+            retry_at: None,
+        } = self.phase
+        else {
             return JoinStep::Wait;
         };
         match result {
@@ -365,7 +428,7 @@ impl JoinDriver {
         }
     }
 
-    /// JoinStep 5: the store's verdict. `written`: the record was written. A verdict at or after the
+    /// Step 5: the store's verdict. `written`: the record was written. A verdict at or after the
     /// bound counts as lost (the restart is safe either way).
     pub fn verdict(&mut self, now_ms: u64, written: bool) -> JoinStep {
         match self.phase {
@@ -382,55 +445,16 @@ impl JoinDriver {
         }
     }
 
-    /// JoinStep 7. Reached only before a write was staged, or after the store refused it: the stored
+    /// Step 7. Reached only before a write was staged, or after the store refused it: the stored
     /// record is the previous one (I8).
     fn fail(&mut self, reason: JoinReason) -> JoinStep {
         self.phase = Phase::Idle;
         JoinStep::Finish(JoinEnd::Failed {
             reason,
             station_was_up: self.station_up,
+            associated: self.associated,
         })
     }
-}
-
-type Ssid = Vec<u8, SSID_BYTES>;
-
-/// The candidate password of a take (I17, safety review 0.9 S2): an absent password is the
-/// task's own current one, and only for the SSID it belongs to; for any other SSID there is no
-/// password and the request is refused. Checked where the password is used, so a join that
-/// completed after the handler's early check cannot hand the old password to another network.
-pub fn resolve_psk(
-    requested_ssid: &[u8],
-    given: Option<Secret<63>>,
-    current_ssid: &[u8],
-    current_psk: &Secret<63>,
-) -> Option<Secret<63>> {
-    match given {
-        Some(psk) => Some(psk),
-        None if requested_ssid == current_ssid => Some(current_psk.clone()),
-        None => None,
-    }
-}
-
-#[derive(Debug)]
-enum Slot {
-    Free,
-    Pending {
-        n: u32,
-        via_station: bool,
-        ssid: Ssid,
-        psk: Option<Secret<63>>,
-    },
-    /// The take was refused; the handler reads why and releases.
-    Refused {
-        n: u32,
-        why: TakeState,
-    },
-    Running {
-        n: u32,
-        ssid: Ssid,
-        psk: Secret<63>,
-    },
 }
 
 /// What the handler sees of its request.
@@ -444,7 +468,10 @@ pub enum TakeState {
     NeedsPsk,
     /// Refused by the task's gate: 503 `busy`.
     Busy,
-    /// The request is not (or no longer) this handler's.
+    /// The slot holds no request of this number. For a handler that submitted it and was
+    /// waiting, that means the task took it and the join already ended: answer 202 (R5), the
+    /// outcome is in [`JoinMailbox::status`]. After a `withdraw` that returned `true` it means
+    /// withdrawn: 503.
     Gone,
 }
 
@@ -455,14 +482,51 @@ pub enum Take {
     Refused { n: u32 },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlotState {
+    Free,
+    Pending,
+    /// The take was refused; the handler reads why and releases, or the next `submit` reclaims.
+    Refused(TakeState),
+    Running,
+}
+
+/// The one request slot. The password lives in `psk` from `submit` to the end of the join and
+/// is never moved out (I13); a request without a password has `psk_given == false` until the
+/// take fills it from the task's own credentials.
+#[derive(Debug)]
+struct Slot {
+    state: SlotState,
+    n: u32,
+    via_station: bool,
+    psk_given: bool,
+    ssid: Ssid,
+    psk: Secret<63>,
+}
+
+impl Slot {
+    fn clear(&mut self) {
+        self.psk.wipe();
+        self.ssid.clear();
+        self.state = SlotState::Free;
+    }
+}
+
 /// The hand-off between handlers (core 0, many) and the `wifi` task. Plain data: the firmware
 /// boxes it on the heap at boot behind a critical-section mutex, so every method is one short,
 /// await-free step. One request is outstanding at a time.
+///
+/// The slot frees itself: a refused request is reclaimed by the next [`JoinMailbox::submit`]
+/// (so a handler that never reads its refusal cannot hold the route at 503 until a restart), a
+/// pending one by [`JoinMailbox::withdraw`] (the handler's drop guard, a group 3 rule), a running
+/// one by the join's end.
 #[derive(Debug)]
 pub struct JoinMailbox {
     /// Published by the task: a join would be admitted ([`ScanGate::join_idle`]).
     idle: bool,
     slot: Slot,
+    /// The next number: 1 and up, 0 is skipped on wrap (the API's minimum is 1). Requests that
+    /// were withdrawn or refused consume numbers too.
     next: u32,
     status: Option<JoinStatus>,
 }
@@ -478,79 +542,91 @@ impl JoinMailbox {
     pub const fn new() -> Self {
         JoinMailbox {
             idle: false,
-            slot: Slot::Free,
-            next: 0,
+            slot: Slot {
+                state: SlotState::Free,
+                n: 0,
+                via_station: false,
+                psk_given: false,
+                ssid: Vec::new(),
+                psk: Secret::empty(),
+            },
+            next: 1,
             status: None,
         }
     }
 
-    /// A mailbox whose counter starts at `first` (tests of the counter's wrap).
+    /// A mailbox whose counter starts at `first` (tests of the counter's wrap; 0 becomes 1).
     pub const fn starting_at(first: u32) -> Self {
         let mut mailbox = Self::new();
-        mailbox.next = first;
+        mailbox.next = if first == 0 { 1 } else { first };
         mailbox
+    }
+
+    fn advance(&mut self) -> u32 {
+        let n = self.next;
+        self.next = match n.wrapping_add(1) {
+            0 => 1,
+            m => m,
+        };
+        n
     }
 
     // Handler side.
 
-    /// Send a request: `None` (503 `busy`) at once when the task has not published `idle` or the
-    /// slot is in use, or when the SSID exceeds 32 bytes (the caller validated it already).
-    /// `psk: None` keeps the current password, accepted by the task only for the current SSID.
-    pub fn submit(
-        &mut self,
-        via_station: bool,
-        ssid: &[u8],
-        psk: Option<Secret<63>>,
-    ) -> Option<u32> {
-        if !self.idle || !matches!(self.slot, Slot::Free) {
+    /// Send a request: `None` (503 `busy`) at once when the task has not published `idle`, when
+    /// the slot holds a pending or running request, or when the SSID exceeds 32 bytes or the
+    /// password 63 (the caller validated them already). A refused request left in the slot is
+    /// reclaimed. `psk: None` keeps the current password, accepted by the task only for the
+    /// current SSID. Nothing is copied into the slot before every check passed.
+    pub fn submit(&mut self, via_station: bool, ssid: &[u8], psk: Option<&[u8]>) -> Option<u32> {
+        if !self.idle || ssid.len() > SSID_BYTES || psk.is_some_and(|p| p.len() > 63) {
             return None;
         }
-        let ssid = Ssid::from_slice(ssid).ok()?;
-        let n = self.next;
-        self.next = self.next.wrapping_add(1);
-        self.slot = Slot::Pending {
-            n,
-            via_station,
-            ssid,
-            psk,
-        };
+        match self.slot.state {
+            SlotState::Free => {}
+            SlotState::Refused(_) => self.slot.clear(),
+            SlotState::Pending | SlotState::Running => return None,
+        }
+        let n = self.advance();
+        self.slot.n = n;
+        self.slot.via_station = via_station;
+        self.slot.psk_given = psk.is_some();
+        self.slot.ssid.clear();
+        let _ = self.slot.ssid.extend_from_slice(ssid);
+        let _ = self.slot.psk.set(psk.unwrap_or(&[]));
+        self.slot.state = SlotState::Pending;
         Some(n)
     }
 
     /// The state of request `n` as the handler sees it.
     pub fn take_state(&self, n: u32) -> TakeState {
-        match &self.slot {
-            Slot::Pending { n: m, .. } if *m == n => TakeState::Waiting,
-            Slot::Running { n: m, .. } if *m == n => TakeState::Taken,
-            Slot::Refused { n: m, why } if *m == n => *why,
-            _ => TakeState::Gone,
+        if self.slot.n != n {
+            return TakeState::Gone;
+        }
+        match self.slot.state {
+            SlotState::Pending => TakeState::Waiting,
+            SlotState::Running => TakeState::Taken,
+            SlotState::Refused(why) => why,
+            SlotState::Free => TakeState::Gone,
         }
     }
 
     /// The handler gives up waiting for the take (its 2 s, or it was dropped): `true` when the
     /// request was withdrawn before the task took it (503 `busy`, nothing runs), `false` when it
-    /// was taken (202, the join runs). A refusal it did not read is released.
+    /// was taken (202, the join runs) or already ended (202). A refusal it did not read is freed.
     pub fn withdraw(&mut self, n: u32) -> bool {
-        match &mut self.slot {
-            Slot::Pending { n: m, psk, .. } if *m == n => {
-                if let Some(psk) = psk {
-                    psk.wipe();
-                }
-                self.slot = Slot::Free;
-                true
-            }
-            Slot::Refused { n: m, .. } if *m == n => {
-                self.slot = Slot::Free;
-                true
-            }
-            _ => false,
+        if self.slot.n == n && matches!(self.slot.state, SlotState::Pending | SlotState::Refused(_))
+        {
+            self.slot.clear();
+            return true;
         }
+        false
     }
 
     /// The handler read a refusal: free the slot. Ignored for another number.
     pub fn release(&mut self, n: u32) {
-        if matches!(self.slot, Slot::Refused { n: m, .. } if m == n) {
-            self.slot = Slot::Free;
+        if self.slot.n == n && matches!(self.slot.state, SlotState::Refused(_)) {
+            self.slot.clear();
         }
     }
 
@@ -567,9 +643,9 @@ impl JoinMailbox {
     }
 
     /// Take the waiting request, if any. A request without a password for an SSID other than the
-    /// task's current one is refused (I17); one the gate does not admit is refused `busy`.
-    /// Otherwise the join is `joining` and the candidate stays in the slot until
-    /// [`JoinMailbox::finish`].
+    /// task's current one is refused (I17), the check made here where the password is used; one
+    /// the gate does not admit is refused `busy`. Otherwise the join is `joining` and the
+    /// candidate stays in the slot until a `finish_*`.
     pub fn take_request(
         &mut self,
         now_ms: u64,
@@ -577,65 +653,75 @@ impl JoinMailbox {
         current_ssid: &[u8],
         current_psk: &Secret<63>,
     ) -> Option<Take> {
-        let Slot::Pending {
-            n,
-            via_station,
-            ssid,
-            psk,
-        } = core::mem::replace(&mut self.slot, Slot::Free)
-        else {
+        if self.slot.state != SlotState::Pending {
             return None;
-        };
-        let Some(psk) = resolve_psk(&ssid, psk, current_ssid, current_psk) else {
-            self.slot = Slot::Refused {
-                n,
-                why: TakeState::NeedsPsk,
-            };
-            return Some(Take::Refused { n });
-        };
-        if gate.admit_join(now_ms) == Admission::Busy {
-            let mut psk = psk;
-            psk.wipe();
-            self.slot = Slot::Refused {
-                n,
-                why: TakeState::Busy,
-            };
-            return Some(Take::Refused { n });
         }
-        self.slot = Slot::Running { n, ssid, psk };
+        let n = self.slot.n;
+        if !self.slot.psk_given {
+            if self.slot.ssid.as_slice() != current_ssid {
+                return Some(self.refuse(n, TakeState::NeedsPsk));
+            }
+            let _ = self.slot.psk.set(current_psk.expose());
+        }
+        if gate.admit_join(now_ms) == Admission::Busy {
+            return Some(self.refuse(n, TakeState::Busy));
+        }
+        self.slot.state = SlotState::Running;
         self.status = Some(JoinStatus {
             n,
             state: JoinState::Joining,
         });
-        Some(Take::Run { n, via_station })
+        Some(Take::Run {
+            n,
+            via_station: self.slot.via_station,
+        })
+    }
+
+    fn refuse(&mut self, n: u32, why: TakeState) -> Take {
+        self.slot.psk.wipe();
+        self.slot.state = SlotState::Refused(why);
+        Take::Refused { n }
     }
 
     /// The running join's candidate network.
     pub fn candidate(&self) -> Option<(&[u8], &Secret<63>)> {
-        match &self.slot {
-            Slot::Running { ssid, psk, .. } => Some((ssid, psk)),
-            _ => None,
-        }
+        (self.slot.state == SlotState::Running)
+            .then_some((self.slot.ssid.as_slice(), &self.slot.psk))
     }
 
-    /// The join ended: wipe the candidate password in place (I13) and publish `state`, or
-    /// nothing for [`JoinEnd::RestartUnknown`] (`None`).
-    pub fn finish(&mut self, state: Option<JoinState>) {
-        if let Slot::Running { n, psk, .. } = &mut self.slot {
-            psk.wipe();
-            if let Some(state) = state {
-                self.status = Some(JoinStatus { n: *n, state });
-            }
-            self.slot = Slot::Free;
+    /// The join succeeded: copy the candidate into the task's current credentials, in this order
+    /// and in one step (so the glue cannot wipe it first, I8), then wipe the slot (I13) and
+    /// publish `joined`.
+    pub fn finish_joined(&mut self, current_ssid: &mut Ssid, current_psk: &mut Secret<63>) {
+        if self.slot.state != SlotState::Running {
+            return;
         }
+        current_ssid.clear();
+        let _ = current_ssid.extend_from_slice(&self.slot.ssid);
+        let _ = current_psk.set(self.slot.psk.expose());
+        self.end(Some(JoinState::Joined));
     }
 
-    /// The published state for an end.
-    pub fn state_of(end: JoinEnd) -> Option<JoinState> {
-        match end {
-            JoinEnd::Joined => Some(JoinState::Joined),
-            JoinEnd::Failed { reason, .. } => Some(JoinState::Failed(reason)),
-            JoinEnd::RestartUnknown => None,
+    /// The join failed: wipe the candidate and publish `failed(reason)`.
+    pub fn finish_failed(&mut self, reason: JoinReason) {
+        self.end(Some(JoinState::Failed(reason)));
+    }
+
+    /// The store's verdict was lost: wipe the candidate, publish no outcome.
+    pub fn finish_unknown(&mut self) {
+        self.end(None);
+    }
+
+    fn end(&mut self, state: Option<JoinState>) {
+        if self.slot.state != SlotState::Running {
+            return;
         }
+        if let Some(state) = state {
+            self.status = Some(JoinStatus {
+                n: self.slot.n,
+                state,
+            });
+        }
+        self.slot.clear();
     }
 }
