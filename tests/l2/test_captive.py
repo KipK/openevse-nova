@@ -21,7 +21,6 @@ exist; the same refusal through a station-only unit is run, the kept-access-poin
 
 L2 evidence only. Switched on by NOVA_L2_HTTP=1, esp32s3 only. Logs in `artifacts/captive/`.
 """
-import json
 import os
 import socket
 import struct
@@ -29,10 +28,10 @@ import time
 
 import pytest
 
-from join_support import login, stats, workdir_for
+from join_support import stats, workdir_for
 from nvs_support import copy_with_nvs, nova_nvs_image
 from test_http import (AP_ADDRESS, DEFAULT_AP_PSK, HOSTNAME, STATION, Emu, _free_port, _info_ok, chip,  # noqa: F401
-                       http_request, http_request_retry, image, wait_until)
+                       http_request_retry, image, wait_until)
 
 pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set")
 

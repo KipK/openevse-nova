@@ -22,7 +22,6 @@ NOVA_L2_CONTROL=1 (the second test also NOVA_L2_AUGMENT=1), esp32s3 only. Logs i
 import os
 import re
 import time
-from pathlib import Path
 
 import pytest
 
