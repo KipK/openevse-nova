@@ -1,0 +1,420 @@
+//! L1: the join's admission beside the scan gate, its mailbox (change `m1-setup-network`, design
+//! D5 "Admission", R4, task 2.1) and the policy's part of a join (task 2.2: `setup_joined`,
+//! `join_failed`, the unattended restart), with the time injected.
+use config::wifi::{
+    Action, Activity, Admission, JoinMailbox, JoinReason, JoinState, JoinStatus, Radio, ScanEnd,
+    ScanGate, Take, TakeState, WifiPolicy, SCAN_BOUND_MS, SCAN_COOLDOWN_MS, SCAN_SPACING_MS,
+    SETUP_RESTART_MS,
+};
+use config::Secret;
+use proptest::prelude::*;
+
+fn psk(s: &str) -> Secret<63> {
+    Secret::from_bytes(s.as_bytes()).expect("fits")
+}
+
+fn mailbox_idle() -> JoinMailbox {
+    let mut m = JoinMailbox::new();
+    m.publish_idle(true);
+    m
+}
+
+// ---- 2.1 admission ----
+
+#[test]
+fn scenario_join_busy_while_something_runs() {
+    let mut g = ScanGate::new();
+    assert!(g.join_idle(0));
+    // A scan runs.
+    assert_eq!(g.admit(0), Admission::Run);
+    assert!(!g.join_idle(10));
+    assert_eq!(g.admit_join(10), Admission::Busy);
+    g.scan_ended(500, ScanEnd::Result);
+    // A join runs: a second join and a scan are refused at once.
+    assert_eq!(g.admit_join(600), Admission::Run);
+    assert_eq!(g.activity(), Activity::Joining);
+    assert_eq!(g.admit_join(601), Admission::Busy);
+    assert_eq!(g.admit(10_000), Admission::Busy);
+    g.join_ended();
+    assert_eq!(g.activity(), Activity::Idle);
+    // A station attempt, and a radio retry.
+    g.connect_started();
+    assert_eq!(g.admit_join(20_000), Admission::Busy);
+    g.connect_ended();
+    g.radio_retry_started();
+    assert_eq!(g.admit_join(20_000), Admission::Busy);
+    g.radio_retry_ended();
+    assert_eq!(g.admit_join(20_000), Admission::Run);
+}
+
+#[test]
+fn scenario_join_right_after_a_completed_scan() {
+    // The 3 s scan spacing does not refuse a join (R4).
+    let mut g = ScanGate::new();
+    assert_eq!(g.admit(1_000), Admission::Run);
+    assert_eq!(
+        g.scan_ended(1_500, ScanEnd::Result),
+        config::wifi::ScanVerdict::Reply
+    );
+    assert!(!g.is_idle(2_500), "the scan spacing still holds scans back");
+    assert!(g.join_idle(2_500));
+    assert_eq!(g.admit_join(2_500), Admission::Run);
+    // ... and the join does not leave the spacing short: a scan waits for the join.
+    g.join_ended();
+    assert!(g.is_idle(1_500 + SCAN_SPACING_MS));
+}
+
+#[test]
+fn scenario_join_inside_the_scan_cooldown() {
+    // I16: the driver may still be scanning for 10 s after a scan timed out.
+    let mut g = ScanGate::new();
+    assert_eq!(g.admit(0), Admission::Run);
+    g.scan_ended(SCAN_BOUND_MS, ScanEnd::TimedOut);
+    let end = SCAN_BOUND_MS + SCAN_COOLDOWN_MS;
+    for t in [SCAN_BOUND_MS, SCAN_BOUND_MS + 1, end - 1] {
+        assert!(!g.join_idle(t), "{t}");
+        assert_eq!(g.admit_join(t), Admission::Busy, "{t}");
+        assert_eq!(g.activity(), Activity::Idle, "a refusal changes nothing");
+    }
+    assert_eq!(g.join_next_deadline_ms(SCAN_BOUND_MS), Some(end));
+    assert!(g.join_idle(end));
+    assert_eq!(g.join_next_deadline_ms(end), None);
+    assert_eq!(g.admit_join(end), Admission::Run);
+}
+
+#[test]
+fn scenario_join_after_an_instant_empty_scan_result() {
+    // The leftover of a dropped scan starts the cool-down too.
+    let mut g = ScanGate::new();
+    assert_eq!(g.admit(7_000), Admission::Run);
+    g.scan_ended(7_000, ScanEnd::Result);
+    assert_eq!(g.admit_join(7_001), Admission::Busy);
+    assert_eq!(g.admit_join(7_000 + SCAN_COOLDOWN_MS), Admission::Run);
+}
+
+// ---- 2.1 numbering and the hand-off ----
+
+#[test]
+fn scenario_join_requests_are_numbered() {
+    let mut m = JoinMailbox::new();
+    // Starts busy.
+    assert_eq!(m.submit(false, b"Home", Some(psk("password1"))), None);
+    m.publish_idle(true);
+    let mut g = ScanGate::new();
+    let current = psk("");
+    for expect in 0u32..3 {
+        let n = m
+            .submit(false, b"Home", Some(psk("password1")))
+            .expect("submitted");
+        assert_eq!(n, expect);
+        assert_eq!(m.take_state(n), TakeState::Waiting);
+        // One outstanding at a time.
+        assert_eq!(m.submit(true, b"Other", Some(psk("password2"))), None);
+        assert_eq!(
+            m.take_request(0, &mut g, b"", &current),
+            Some(Take::Run {
+                n,
+                via_station: false
+            })
+        );
+        assert_eq!(m.take_state(n), TakeState::Taken);
+        assert_eq!(
+            m.status(),
+            Some(JoinStatus {
+                n,
+                state: JoinState::Joining
+            })
+        );
+        m.finish(Some(JoinState::Joined));
+        g.join_ended();
+        assert_eq!(m.take_state(n), TakeState::Gone);
+        assert_eq!(
+            m.status(),
+            Some(JoinStatus {
+                n,
+                state: JoinState::Joined
+            })
+        );
+    }
+}
+
+#[test]
+fn join_counter_wraps() {
+    let mut m = JoinMailbox::starting_at(u32::MAX);
+    m.publish_idle(true);
+    assert_eq!(m.submit(false, b"A", Some(psk(""))), Some(u32::MAX));
+    assert!(m.withdraw(u32::MAX));
+    assert_eq!(m.submit(false, b"A", Some(psk(""))), Some(0));
+}
+
+#[test]
+fn scenario_join_withdrawn_before_the_take() {
+    let mut m = mailbox_idle();
+    let n = m.submit(true, b"Home", Some(psk("password1"))).unwrap();
+    assert!(m.withdraw(n), "withdrawn: 503 busy, nothing runs");
+    assert_eq!(m.take_state(n), TakeState::Gone);
+    let mut g = ScanGate::new();
+    assert_eq!(m.take_request(0, &mut g, b"", &psk("")), None);
+    assert_eq!(g.activity(), Activity::Idle);
+    // Taken: the withdrawal finds it running (202).
+    let n = m.submit(true, b"Home", Some(psk("password1"))).unwrap();
+    m.take_request(0, &mut g, b"", &psk("")).unwrap();
+    assert!(!m.withdraw(n));
+    assert_eq!(m.take_state(n), TakeState::Taken);
+}
+
+#[test]
+fn scenario_join_taken_while_the_gate_is_busy() {
+    let mut m = mailbox_idle();
+    let mut g = ScanGate::new();
+    assert_eq!(g.admit(0), Admission::Run); // a scan began after the flag was published
+    let n = m.submit(false, b"Home", Some(psk("password1"))).unwrap();
+    assert_eq!(
+        m.take_request(1, &mut g, b"", &psk("")),
+        Some(Take::Refused { n })
+    );
+    assert_eq!(m.take_state(n), TakeState::Busy);
+    assert!(m.candidate().is_none());
+    // The slot stays held until the handler reads it, then frees.
+    assert_eq!(m.submit(false, b"Home", None), None);
+    m.release(n);
+    assert!(m.submit(false, b"Home", Some(psk(""))).is_some());
+    // The refused request left no status.
+    assert_eq!(m.status(), None);
+}
+
+#[test]
+fn candidate_is_held_until_the_join_ends() {
+    let mut m = mailbox_idle();
+    let mut g = ScanGate::new();
+    m.submit(false, b"Home", Some(psk("password1"))).unwrap();
+    assert!(m.candidate().is_none(), "not taken yet");
+    m.take_request(0, &mut g, b"Old", &psk("oldpassword"))
+        .unwrap();
+    let (ssid, p) = m.candidate().unwrap();
+    assert_eq!((ssid, p.expose()), (&b"Home"[..], &b"password1"[..]));
+    m.finish(None);
+    assert!(m.candidate().is_none());
+    // No outcome for a lost verdict: the status stays `joining`.
+    assert_eq!(m.status().unwrap().state, JoinState::Joining);
+}
+
+#[test]
+fn overlong_ssid_is_not_submitted() {
+    let mut m = mailbox_idle();
+    assert_eq!(m.submit(false, &[b'a'; 33], Some(psk(""))), None);
+    assert!(m.submit(false, &[b'a'; 32], Some(psk(""))).is_some());
+}
+
+#[test]
+fn secret_wipe_empties() {
+    let mut s = psk("password1");
+    s.wipe();
+    assert!(!s.is_set());
+    assert!(s.expose().is_empty());
+}
+
+#[test]
+fn scenario_join_state_reasons_are_distinct() {
+    let all = [
+        JoinReason::NotFound,
+        JoinReason::WrongPassword,
+        JoinReason::NoAddress,
+        JoinReason::NotSaved,
+        JoinReason::Failed,
+    ];
+    for (i, a) in all.iter().enumerate() {
+        for b in &all[i + 1..] {
+            assert_ne!(a, b);
+        }
+    }
+}
+
+// ---- 2.2 policy ----
+
+fn up_policy(ssid: bool, ap: bool) -> WifiPolicy {
+    let mut p = WifiPolicy::new(0, ssid);
+    let want = if ap {
+        Radio::ApAndStation
+    } else {
+        Radio::StationOnly
+    };
+    assert_eq!(p.poll(0), Action::ApplyRadio(want));
+    p.radio_applied();
+    p
+}
+
+#[test]
+fn scenario_access_point_kept_after_a_setup_join() {
+    // A fresh unit: access point and idle station, no SSID.
+    let mut p = up_policy(false, true);
+    assert!(p.ap_up());
+    p.ap_client_joined();
+    p.join_succeeded(10_000);
+    assert!(p.station_up());
+    assert!(p.ap_up(), "the access point stays up beside the station");
+    assert_eq!(p.radio(), Radio::ApAndStation);
+    assert_eq!(p.restart_due_ms(), Some(10_000 + SETUP_RESTART_MS));
+    // A normal association afterwards does not drop the access point either.
+    p.station_failed(20_000);
+    assert_eq!(p.poll(20_000), Action::Connect);
+    p.station_connected(21_000);
+    assert!(p.ap_up());
+    assert_eq!(p.radio(), Radio::ApAndStation);
+    assert!(p.station_up());
+}
+
+#[test]
+fn scenario_station_side_join_needs_no_restart() {
+    let mut p = up_policy(true, false);
+    assert_eq!(p.poll(0), Action::Connect);
+    p.station_connected(500);
+    assert!(p.station_up());
+    p.join_succeeded(50_000);
+    assert!(p.station_up());
+    assert_eq!(p.radio(), Radio::StationOnly);
+    assert_eq!(p.restart_due_ms(), None);
+    assert!(!p.take_restart_due(u64::MAX));
+}
+
+#[test]
+fn scenario_stored_network_retries_unchanged() {
+    // A configured unit whose network is unreachable: attempts fail, then a join fails.
+    let mut p = up_policy(true, false);
+    assert_eq!(p.poll(0), Action::Connect);
+    p.station_failed(3_000);
+    assert_eq!(p.poll(3_000), Action::Wait);
+    let due = p.next_deadline_ms();
+    // The join runs from 3.5 s to 20 s and fails; the station was not up.
+    p.join_failed(20_000, false);
+    assert_eq!(p.next_deadline_ms(), due);
+    assert_eq!(p.restart_due_ms(), None);
+    // The time had passed: at once.
+    assert_eq!(p.poll(20_000), Action::Connect);
+}
+
+#[test]
+fn scenario_failed_join_of_a_station_that_was_up() {
+    let mut p = up_policy(true, false);
+    p.poll(0);
+    p.station_connected(100);
+    p.join_failed(40_000, true);
+    assert!(!p.station_up());
+    assert_eq!(p.poll(40_000), Action::Connect, "reconnects at once");
+    p.station_failed(41_000);
+    // The fallback access point is due 60 s after the loss, at 100,000.
+    let mut now = 41_000;
+    let ap_at = loop {
+        match p.poll(now) {
+            Action::Connect => {
+                now += 1_000;
+                p.station_failed(now);
+            }
+            Action::ApplyRadio(Radio::ApAndStation) => break now,
+            Action::ApplyRadio(r) => panic!("{r:?}"),
+            Action::Wait => now = p.next_deadline_ms().unwrap().max(now + 1),
+        }
+    };
+    assert_eq!(ap_at, 100_000);
+}
+
+#[test]
+fn scenario_nobody_finishes_the_setup() {
+    let mut p = up_policy(false, true);
+    p.setup_joined(1_000);
+    assert!(!p.take_restart_due(1_000 + SETUP_RESTART_MS - 1));
+    assert!(p.take_restart_due(1_000 + SETUP_RESTART_MS));
+    assert!(
+        !p.take_restart_due(1_000 + SETUP_RESTART_MS + 1),
+        "only once"
+    );
+    assert_eq!(p.restart_due_ms(), None);
+}
+
+#[test]
+fn scenario_restart_requested_earlier() {
+    let mut p = up_policy(false, true);
+    p.setup_joined(0);
+    // The installer's restart at 40 s: the timed one is gone.
+    p.restart_requested();
+    assert!(!p.take_restart_due(SETUP_RESTART_MS));
+    // The deadline is RAM: a fresh policy after the restart has none.
+    let fresh = WifiPolicy::new(0, true);
+    assert_eq!(fresh.restart_due_ms(), None);
+}
+
+#[test]
+fn a_later_success_resets_the_deadline() {
+    let mut p = up_policy(false, true);
+    p.setup_joined(0);
+    p.setup_joined(100_000);
+    assert_eq!(p.restart_due_ms(), Some(100_000 + SETUP_RESTART_MS));
+    p.join_succeeded(150_000);
+    assert_eq!(p.restart_due_ms(), Some(150_000 + SETUP_RESTART_MS));
+}
+
+#[test]
+fn a_failed_join_keeps_the_restart_deadline() {
+    let mut p = up_policy(false, true);
+    p.setup_joined(0);
+    p.join_failed(60_000, true);
+    assert_eq!(p.restart_due_ms(), Some(SETUP_RESTART_MS));
+}
+
+proptest! {
+    // I10: a failed join leaves the next attempt time unchanged (as a scan does).
+    #[test]
+    fn failed_join_leaves_the_next_attempt_unchanged(
+        fails in proptest::collection::vec(1u64..30_000, 0..12),
+        clients in 0u16..3,
+        join_ms in 0u64..70_000,
+    ) {
+        let mut p = WifiPolicy::new(0, true);
+        let mut now = 0u64;
+        let mut guard = 0;
+        // Fail attempts until the script is used up, applying radio changes as they come.
+        let mut script = fails.iter();
+        while guard < 200 {
+            guard += 1;
+            match p.poll(now) {
+                Action::ApplyRadio(_) => p.radio_applied(),
+                Action::Connect => match script.next() {
+                    Some(ms) => { now += ms; p.station_failed(now); }
+                    None => { p.station_failed(now); break; }
+                },
+                Action::Wait => now = p.next_deadline_ms().unwrap_or(now).max(now + 1),
+            }
+        }
+        for _ in 0..clients { p.ap_client_joined(); }
+        let before = (p.next_deadline_ms(), p.radio(), p.restart_due_ms());
+        p.join_failed(now + join_ms, false);
+        prop_assert_eq!(before, (p.next_deadline_ms(), p.radio(), p.restart_due_ms()));
+    }
+
+    // I11: after a successful join with the access point up, one restart is due 300 s after
+    // the last success; with it down, never.
+    #[test]
+    fn restart_due_once_after_the_last_success(
+        joins in proptest::collection::vec(0u64..400_000, 1..6),
+        ap in any::<bool>(),
+    ) {
+        let mut p = up_policy(!ap, ap);
+        if !ap { p.poll(0); }
+        let mut now = 0;
+        for gap in &joins {
+            now += gap;
+            if p.take_restart_due(now) { prop_assert!(ap); }
+            p.join_succeeded(now);
+            if ap {
+                prop_assert_eq!(p.restart_due_ms(), Some(now + SETUP_RESTART_MS));
+            } else {
+                prop_assert_eq!(p.restart_due_ms(), None);
+            }
+        }
+        if ap {
+            prop_assert!(!p.take_restart_due(now + SETUP_RESTART_MS - 1));
+            prop_assert!(p.take_restart_due(now + SETUP_RESTART_MS));
+        }
+        prop_assert!(!p.take_restart_due(u64::MAX));
+    }
+}

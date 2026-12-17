@@ -20,6 +20,15 @@ impl<const N: usize> Secret<N> {
         !self.0.is_empty()
     }
 
+    /// Overwrite every byte of the buffer with zeros, then empty it (design I13: the candidate
+    /// password does not outlive its join in the heap slot).
+    pub fn wipe(&mut self) {
+        let _ = self.0.resize(N, 0);
+        self.0.fill(0);
+        core::hint::black_box(self.0.as_slice());
+        self.0.clear();
+    }
+
     pub fn expose(&self) -> &[u8] {
         &self.0
     }

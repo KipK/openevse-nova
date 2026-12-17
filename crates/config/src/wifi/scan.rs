@@ -56,6 +56,8 @@ pub enum Activity {
     Connecting,
     /// The wait after a refused radio configuration.
     RadioRetry,
+    /// A Wi-Fi join runs (`m1-setup-network` D5): it owns the radio, scans are refused.
+    Joining,
 }
 
 /// How a scan the gate admitted ended.
@@ -206,6 +208,39 @@ impl ScanGate {
     pub fn radio_retry_ended(&mut self) {
         if self.activity == Activity::RadioRetry {
             self.activity = Activity::Idle;
+        }
+    }
+
+    /// A join request would be admitted now: the published join flag (`m1-setup-network` D5
+    /// "Admission", R4). Beside [`ScanGate::is_idle`], not the same: no scan, join, attempt or
+    /// radio retry runs and the scan cool-down is over (the driver may still be scanning, I16),
+    /// but the 3 s scan spacing does not apply.
+    pub fn join_idle(&self, now_ms: u64) -> bool {
+        self.activity == Activity::Idle && self.connect_hold_until_ms(now_ms).is_none()
+    }
+
+    /// Decide on a join the task took from its slot.
+    pub fn admit_join(&mut self, now_ms: u64) -> Admission {
+        if !self.join_idle(now_ms) {
+            return Admission::Busy;
+        }
+        self.activity = Activity::Joining;
+        Admission::Run
+    }
+
+    /// The join admitted by [`ScanGate::admit_join`] ended, whatever the outcome.
+    pub fn join_ended(&mut self) {
+        if self.activity == Activity::Joining {
+            self.activity = Activity::Idle;
+        }
+    }
+
+    /// The first moment [`ScanGate::join_idle`] may turn true while the task is otherwise idle.
+    pub fn join_next_deadline_ms(&self, now_ms: u64) -> Option<u64> {
+        if self.activity == Activity::Idle {
+            self.connect_hold_until_ms(now_ms)
+        } else {
+            None
         }
     }
 

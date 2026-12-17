@@ -20,8 +20,15 @@
 //!
 //! Time is injected (`now_ms`, monotonic). No password passes through here.
 
+pub mod join;
 pub mod scan;
 
+pub use join::{
+    resolve_psk, ConnectFailure, JoinDriver, JoinEnd, JoinMailbox, JoinReason, JoinState,
+    JoinStatus, JoinStep, StageTry, Take, TakeState, JOIN_ADDRESS_TIMEOUT_MS,
+    JOIN_CONNECT_TIMEOUT_MS, JOIN_DISCONNECT_MS, JOIN_GRACE_MS, JOIN_LOCK_WINDOW_MS,
+    JOIN_OUTCOME_BOUND_MS, JOIN_STAGE_RETRY_MS, JOIN_VERDICT_TIMEOUT_MS,
+};
 pub use scan::{
     Activity, Admission, Refused, ScanAnswer, ScanEnd, ScanEntry, ScanGate, ScanMailbox,
     ScanVerdict, SCAN_BOUND_MS, SCAN_COOLDOWN_MS, SCAN_DRIVER_MAX_ENTRIES, SCAN_MAX_ENTRIES,
@@ -41,6 +48,9 @@ pub const AP_FALLBACK_MS: u64 = 60_000;
 /// the 4 leases of the AP's DHCP server. The client count is capped at it too, so a leave missed
 /// during a scan or a connect attempt cannot grow it past what the radio admits.
 pub const AP_MAX_CLIENTS: u16 = 4;
+/// After a join made with the access point up, the unit restarts this long after the join
+/// (`m1-setup-network` design D6, owner decision Q1).
+pub const SETUP_RESTART_MS: u64 = 300_000;
 
 /// What the radio must be configured as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +97,10 @@ pub struct WifiPolicy {
     /// No attempt has failed in this outage yet: the first one is immediate.
     first_attempt: bool,
     ap_clients: u16,
+    /// A setup join succeeded with the access point up: it stays until a restart (design D6).
+    keep_ap: bool,
+    /// Monotonic time of the unattended restart after such a join. RAM only: a restart clears it.
+    restart_due_ms: Option<u64>,
 }
 
 impl WifiPolicy {
@@ -106,6 +120,8 @@ impl WifiPolicy {
             backoff_ms: STA_BACKOFF_FIRST_MS,
             first_attempt: true,
             ap_clients: 0,
+            keep_ap: false,
+            restart_due_ms: None,
         }
     }
 
@@ -144,7 +160,7 @@ impl WifiPolicy {
     pub fn station_connected(&mut self, now_ms: u64) {
         self.backoff_ms = STA_BACKOFF_FIRST_MS;
         self.first_attempt = true;
-        if self.want == Radio::StationOnly {
+        if self.want == Radio::StationOnly || self.keep_ap {
             self.link = Link::Up;
         } else {
             self.want = Radio::StationOnly;
@@ -152,6 +168,60 @@ impl WifiPolicy {
             self.down_since_ms = now_ms;
             self.link = Link::Down;
         }
+    }
+
+    /// A Wi-Fi join succeeded (`m1-setup-network` D5 step 6): [`WifiPolicy::setup_joined`] when
+    /// the access point is up, the plain association otherwise (no restart, nothing else).
+    pub fn join_succeeded(&mut self, now_ms: u64) {
+        if self.ap_up() {
+            self.setup_joined(now_ms);
+        } else {
+            self.has_ssid = true;
+            self.station_connected(now_ms);
+        }
+    }
+
+    /// A join made while the access point is up succeeded: the SSID is now stored, the station
+    /// link is up, the access point is kept (it stops at the restart, not at the association) and
+    /// the unattended restart is due [`SETUP_RESTART_MS`] from now; a later success resets it.
+    pub fn setup_joined(&mut self, now_ms: u64) {
+        self.has_ssid = true;
+        self.keep_ap = true;
+        self.restart_due_ms = Some(now_ms.saturating_add(SETUP_RESTART_MS));
+        self.backoff_ms = STA_BACKOFF_FIRST_MS;
+        self.first_attempt = true;
+        self.link = Link::Up;
+    }
+
+    /// A join failed (D5 step 7): the policy is left as it was, the way a scan leaves it, except
+    /// that a station that was up before the join is reported lost, so it reconnects at once and
+    /// the fallback access point is due 60 s later.
+    pub fn join_failed(&mut self, now_ms: u64, station_was_up: bool) {
+        if station_was_up {
+            self.station_failed(now_ms);
+        }
+    }
+
+    /// When the unattended restart is due, `None` when none is scheduled.
+    pub fn restart_due_ms(&self) -> Option<u64> {
+        self.restart_due_ms
+    }
+
+    /// True once when the unattended restart is due at `now_ms`; the caller then requests it. The
+    /// task asks only between joins, so a join running at the deadline delays it (R9).
+    pub fn take_restart_due(&mut self, now_ms: u64) -> bool {
+        match self.restart_due_ms {
+            Some(due) if now_ms >= due => {
+                self.restart_due_ms = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Any restart was requested (the installer's, for one): the timed one is not needed.
+    pub fn restart_requested(&mut self) {
+        self.restart_due_ms = None;
     }
 
     /// An attempt failed, or the connected station lost its network (a new outage: the first
