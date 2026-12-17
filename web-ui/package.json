@@ -7,6 +7,7 @@
     "node": ">=22.12"
   },
   "scripts": {
+    "dev": "vite",
     "build": "vite build && node scripts/size.mjs",
     "check": "svelte-check --tsconfig ./tsconfig.json && node scripts/lint.mjs && node scripts/contrast.mjs",
     "test": "vitest run",

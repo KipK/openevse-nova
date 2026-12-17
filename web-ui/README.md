@@ -11,6 +11,7 @@ Node >= 22.12. Run from `web-ui/`.
 | What | Command |
 |---|---|
 | Install exactly the lockfile | `npm ci` |
+| Dev server with hot reload against a real unit: put `NOVA_TARGET=http://<unit address>` in `web-ui/.env.local` (ignored by git) or the environment, then open the printed URL; `-- --host` serves it on the LAN for a phone. `/api` and `/debug`, the event stream included, go to the unit with its Host and without Origin (Nova refuses a foreign Origin) | `npm run dev` |
 | Type check and lints | `npm run check` |
 | Unit and component tests | `npm test` |
 | Build into `firmware/esp32/ui/` and print the zlib-9 size line | `npm run build` |

@@ -5,3 +5,4 @@ test-results/
 playwright-report/
 .svelte-kit/
 dist/
+.env*.local
