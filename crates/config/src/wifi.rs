@@ -101,6 +101,8 @@ pub struct WifiPolicy {
     keep_ap: bool,
     /// Monotonic time of the unattended restart after such a join. RAM only: a restart clears it.
     restart_due_ms: Option<u64>,
+    /// The delay of that restart: [`SETUP_RESTART_MS`], shorter only on test images.
+    setup_restart_ms: u64,
 }
 
 impl WifiPolicy {
@@ -122,6 +124,7 @@ impl WifiPolicy {
             ap_clients: 0,
             keep_ap: false,
             restart_due_ms: None,
+            setup_restart_ms: SETUP_RESTART_MS,
         }
     }
 
@@ -145,6 +148,20 @@ impl WifiPolicy {
     /// The radio has the wanted configuration.
     pub fn radio_applied(&mut self) {
         self.applied = Some(self.want);
+    }
+
+    /// The radio may no longer have the wanted configuration (a join's restore was refused,
+    /// `m1-setup-network` D5 step 7): the next `poll` asks for it again, and a refusal then waits
+    /// the usual radio retry.
+    pub fn radio_unapplied(&mut self) {
+        self.applied = None;
+    }
+
+    /// The delay of the unattended restart after a setup join, for the joins that follow
+    /// (test images only: the `/debug/join-restart-delay` hook, `m1-setup-network` task 3.5).
+    /// Never above [`SETUP_RESTART_MS`].
+    pub fn set_setup_restart_ms(&mut self, delay_ms: u64) {
+        self.setup_restart_ms = delay_ms.min(SETUP_RESTART_MS);
     }
 
     pub fn ap_client_joined(&mut self) {
@@ -188,7 +205,7 @@ impl WifiPolicy {
     pub fn setup_joined(&mut self, now_ms: u64) {
         self.has_ssid = true;
         self.keep_ap = true;
-        self.restart_due_ms = Some(now_ms.saturating_add(SETUP_RESTART_MS));
+        self.restart_due_ms = Some(now_ms.saturating_add(self.setup_restart_ms));
         self.backoff_ms = STA_BACKOFF_FIRST_MS;
         self.first_attempt = true;
         self.link = Link::Up;

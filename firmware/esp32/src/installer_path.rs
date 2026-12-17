@@ -22,6 +22,15 @@
 //! refuses a second system job until the first ends, so it cannot be another PUT's). Applied at
 //! the next restart.
 //!
+//! Wi-Fi join store (change `m1-setup-network`, design D5 step 5, task 3.4): the `wifi` task takes
+//! the same PUT lock ([`lock_for_join`], bounded by the join's 5 s window: the one waiter that
+//! queues on it, never a handler) and holds it from the staging through the verdict wait, so a
+//! system PUT cannot reset `SYSTEM_RESULT` in between (a spurious lost verdict would restart the
+//! unit). Under it, [`stage_join`] resets `SYSTEM_RESULT` and stages the Wi-Fi-only update in one
+//! synchronous block (safety review 0.9 S3): a completion is delivered by the `config` task on this
+//! same executor, so none can land between the two, and a manager `Busy` (a dropped PUT's job still
+//! in flight) stages nothing, so its verdict, when it comes, is reset before the next attempt.
+//!
 //! AP password PUT (task 5.11, design D8): the same flow as the system PUT, with
 //! `installer::stage_ap_password` and `AP_PASSWORD_RESULT`; the 200 comes once the `provisioning`
 //! record is stored, and it applies at the next restart. The password is moved into the manager
@@ -46,10 +55,11 @@ use api::installer::{
 use api::render::Reply;
 use api::route::Call;
 use config::Installer;
+use config::wifi::StageTry;
 use embassy_futures::select::select;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::mutex::Mutex;
-use embassy_time::{Duration, Instant, Timer};
+use embassy_sync::mutex::{Mutex, MutexGuard};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 
 use crate::config_task::{
     AP_PASSWORD_RESULT, CONFIG_WAKE, INSTALLER_AUTH, SYSTEM_RESULT, with_config,
@@ -64,6 +74,48 @@ use crate::shared::{APPLIER, CORE1_WAKE, DOORBELL, SLOTS, SUBMIT_WAKE};
 /// task 2.4 deviation of D3); it is taken on core 0 only and its critical section covers the
 /// lock's own state, never the wait.
 static PUT_LOCK: Mutex<CriticalSectionRawMutex, ()> = Mutex::new(());
+
+/// The PUT lock, held by the `wifi` task from a join's staging to its verdict.
+pub type PutGuard = MutexGuard<'static, CriticalSectionRawMutex, ()>;
+
+/// The PUT lock for a join's store, waited for at most `window_ms` (module doc).
+pub async fn lock_for_join(window_ms: u64) -> Option<PutGuard> {
+    with_timeout(Duration::from_millis(window_ms), PUT_LOCK.lock())
+        .await
+        .ok()
+}
+
+/// Reset the system verdict and stage the join's Wi-Fi pair, with no `.await` between them (module
+/// doc), under the PUT lock (`_held`). The `SystemUpdate` lives only in this call (design D8).
+pub fn stage_join(_held: &PutGuard, ssid: &[u8], psk: &config::Secret<63>) -> StageTry {
+    // The crates' `String<32>`, inferred from `stage_wifi_join`.
+    let Some(ssid) = core::str::from_utf8(ssid)
+        .ok()
+        .and_then(|s| s.try_into().ok())
+    else {
+        // Not reachable: the handler's body check made it a valid SSID.
+        return StageTry::Refused;
+    };
+    SYSTEM_RESULT.reset();
+    let staged = with_config(|c| {
+        // A factory reset refuses the staging for good (design D5 step 5: `not_saved` at once);
+        // `stage_wifi_join` reports it as `Busy`, like a system job still in flight.
+        if SLOTS.is_latched() || c.is_resetting() {
+            return StageTry::Refused;
+        }
+        match installer::stage_wifi_join(c, &SLOTS, ssid, psk.clone()) {
+            Ok(()) => StageTry::Staged,
+            // A dropped PUT's system job still in flight: retried within the window (F43).
+            Err(ApiError::Busy) => StageTry::Busy,
+            Err(_) => StageTry::Refused,
+        }
+    })
+    .unwrap_or(StageTry::Refused);
+    if staged == StageTry::Staged {
+        CONFIG_WAKE.signal(());
+    }
+    staged
+}
 
 /// How often a waiting handler looks at its verdict and its apply. Every completion is delivered
 /// in the `config` task and every apply happens on core 1, neither of which knows the handler, so

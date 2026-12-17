@@ -254,3 +254,66 @@ proptest! {
         }
     }
 }
+
+/// `m1-setup-network` task 3.4 (I9): the `wifi` task's status becomes `info.network.join` as one
+/// value, so the outcome is never shown under another join's number.
+#[test]
+fn the_join_status_is_published_under_its_own_number() {
+    use api::state::{JoinReason, JoinView};
+    use config::wifi::{JoinMailbox, JoinReason as Why, ScanGate};
+    use config::Secret;
+
+    let mut mailbox = JoinMailbox::new();
+    let mut gate = ScanGate::new();
+    let none = Secret::<63>::empty();
+    assert_eq!(mailbox.status().map(JoinView::from), None);
+    mailbox.publish_idle(true);
+    let mut run = |mailbox: &mut JoinMailbox, end: Option<Why>| {
+        let n = mailbox
+            .submit(false, b"home", Some(PSK.as_bytes()))
+            .expect("submitted");
+        mailbox
+            .take_request(0, &mut gate, b"", &none)
+            .expect("taken");
+        assert_eq!(
+            mailbox.status().map(JoinView::from),
+            Some(JoinView::Joining { join: n })
+        );
+        match end {
+            Some(why) => mailbox.finish_failed(why),
+            None => {
+                let mut ssid = config::wifi::Ssid::new();
+                let mut psk = Secret::<63>::empty();
+                mailbox.finish_joined(&mut ssid, &mut psk);
+            }
+        }
+        gate.join_ended();
+        n
+    };
+    let first = run(&mut mailbox, Some(Why::WrongPassword));
+    assert_eq!(
+        mailbox.status().map(JoinView::from),
+        Some(JoinView::Failed {
+            join: first,
+            reason: JoinReason::WrongPassword
+        })
+    );
+    let second = run(&mut mailbox, None);
+    assert!(second > first);
+    assert_eq!(
+        mailbox.status().map(JoinView::from),
+        Some(JoinView::Joined { join: second })
+    );
+    for (why, reason) in [
+        (Why::NotFound, JoinReason::NotFound),
+        (Why::NoAddress, JoinReason::NoAddress),
+        (Why::NotSaved, JoinReason::NotSaved),
+        (Why::Failed, JoinReason::Failed),
+    ] {
+        let n = run(&mut mailbox, Some(why));
+        assert_eq!(
+            mailbox.status().map(JoinView::from),
+            Some(JoinView::Failed { join: n, reason })
+        );
+    }
+}

@@ -59,17 +59,30 @@
 //! The AP's network stack and DHCP server are `net::ap_stack` and `ap_dhcp` (task 5.1); this task
 //! only shares the number of associated clients (`ap_clients`).
 //!
+//! Wi-Fi join (change `m1-setup-network`, design D5, task 3.4): requests reach this task through
+//! the depth-1 slot of `join.rs`, taken from the main loop like a scan, and the sequence runs in
+//! `join_run.rs` (the host-tested `config::wifi::JoinDriver`). While it runs the task is inside it:
+//! no policy attempt, no access-point fallback, no scan (requests answered `busy`), and the gate
+//! stays `Joining`. The station's credentials are the task's own: the stored ones at start, the
+//! joined ones after a successful join (I8); a failure restores them, never the candidate. A join
+//! whose store verdict was lost requests the patient restart and parks the task until it, with the
+//! join gate closed. The timed restart after a setup join (D6) is taken from the policy in the main
+//! loop, between joins (R9), and dropped once any restart was requested.
+//!
 //! Not here: the station's DHCP hostname (`net.rs`, 4.2), mDNS (`mdns.rs`, 4.3), SNTP (4.4).
+
+mod join_run;
 
 use core::pin::pin;
 use core::sync::atomic::{AtomicBool, AtomicI8, AtomicU8, Ordering};
 
 use config::wifi::{
     AP_MAX_CLIENTS, Action, Admission, Radio, SCAN_BOUND_MS, SCAN_DRIVER_MAX_ENTRIES, ScanAnswer,
-    ScanEnd, ScanEntry, ScanGate, ScanVerdict, WifiPolicy,
+    ScanEnd, ScanEntry, ScanGate, ScanVerdict, Take, WifiPolicy,
 };
 use config::{DEFAULT_AP_PSK, Secret, SystemConfig};
-use embassy_futures::select::{Either3, select3};
+use embassy_futures::select::{Either4, select4};
+use embassy_net::Stack;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_radio::wifi::event::EventInfo;
 use esp_radio::wifi::scan::{AccessPointInfo, ScanConfig};
@@ -81,7 +94,7 @@ use log::{info, warn};
 
 use crate::config_task::with_config;
 use crate::scan::Port;
-use crate::storage;
+use crate::{join, restart, storage};
 use api::wifi_scan::ScanRecord;
 
 /// A connect attempt that has not ended by itself after this long is abandoned (the driver
@@ -195,8 +208,10 @@ fn read_rssi(controller: &WifiController<'static>) {
 
 /// What the task needs from the configuration, taken once at start.
 struct Credentials {
-    /// `None`: no stored SSID, the station is idle (never connects).
-    station: Option<StationConfig>,
+    /// The station's network: the stored one at start, the joined one after a successful join
+    /// (the stored one again, I8). An empty SSID: none, the station is idle (never connects).
+    ssid: config::wifi::Ssid,
+    psk: Secret<63>,
     /// The hostname, which is the access point's SSID.
     ap_ssid: Ssid,
     ap_psk: Secret<63>,
@@ -225,11 +240,18 @@ impl Credentials {
             )
         });
         Credentials {
-            station: station_config(&system),
+            // Cannot fail: both are 32 bytes at most.
+            ssid: config::wifi::Ssid::from_slice(system.wifi_ssid.as_bytes()).unwrap_or_default(),
             ap_ssid: system.hostname.as_str().try_into().unwrap_or_default(),
+            psk: system.wifi_psk,
             ap_psk,
             ap_password_is_default,
         }
+    }
+
+    /// The station for the current network, `None` when there is none.
+    fn station(&self) -> Option<StationConfig> {
+        station_config(&self.ssid, &self.psk)
     }
 
     /// WPA2-Personal, never open (spec "Provisioning access point is never open"). `None` when
@@ -247,33 +269,35 @@ impl Credentials {
     }
 }
 
-/// The station for the stored network; an empty SSID is "none stored". An empty passphrase is an
-/// open network (validated and stored that way by the installer, m1-config).
-fn station_config(system: &SystemConfig) -> Option<StationConfig> {
-    if system.wifi_ssid.is_empty() {
+/// The station for a network; an empty SSID is "none". An empty passphrase is an open network
+/// (validated and stored that way by the installer, m1-config, and by the join's body check).
+fn station_config(ssid: &[u8], psk: &Secret<63>) -> Option<StationConfig> {
+    if ssid.is_empty() {
         return None;
     }
-    let authentication = if system.wifi_psk.is_set() {
-        AuthenticationMethodConfig::Wpa2Personal(system.wifi_psk.expose().try_into().ok()?)
+    let authentication = if psk.is_set() {
+        AuthenticationMethodConfig::Wpa2Personal(psk.expose().try_into().ok()?)
     } else {
         AuthenticationMethodConfig::Open
     };
     Some(
         StationConfig::default()
-            .with_ssid(system.wifi_ssid.as_str().try_into().ok()?)
+            .with_ssid(core::str::from_utf8(ssid).ok()?.try_into().ok()?)
             .with_authentication(authentication),
     )
 }
 
-/// Put the radio in `radio`; the errors carry no credential.
-fn apply_radio(
+/// Put the radio in `radio` with `station` as the station's network (the current one, or a join's
+/// candidate: the same mode either way, so no Wi-Fi restart, F9); the errors carry no credential.
+fn set_radio(
     controller: &mut WifiController<'static>,
     radio: Radio,
+    station: Option<StationConfig>,
     creds: &Credentials,
 ) -> Result<(), WifiError> {
-    let config = match (radio, &creds.station, creds.access_point()) {
-        (Radio::StationOnly, Some(sta), _) => Config::Station(sta.clone()),
-        (Radio::ApAndStation, Some(sta), Some(ap)) => Config::AccessPointStation(sta.clone(), ap),
+    let config = match (radio, station, creds.access_point()) {
+        (Radio::StationOnly, Some(sta), _) => Config::Station(sta),
+        (Radio::ApAndStation, Some(sta), Some(ap)) => Config::AccessPointStation(sta, ap),
         // No stored SSID: the station is idle, the driver's default configuration with an empty
         // SSID (accepted, F19 (2)); the policy never asks it to connect.
         (Radio::ApAndStation, None, Some(ap)) => {
@@ -282,6 +306,15 @@ fn apply_radio(
         _ => return Err(WifiError::InvalidArguments),
     };
     controller.set_config(&config)
+}
+
+/// Put the radio in `radio` with the current station network.
+fn apply_radio(
+    controller: &mut WifiController<'static>,
+    radio: Radio,
+    creds: &Credentials,
+) -> Result<(), WifiError> {
+    set_radio(controller, radio, creds.station(), creds)
 }
 
 /// One station connection attempt, bounded by `ATTEMPT_TIMEOUT`. True when associated.
@@ -319,6 +352,7 @@ async fn wait(
     rssi_due_ms: &mut u64,
     gate: &ScanGate,
     scan: Port,
+    join: join::Port,
 ) {
     // The subscription borrows the controller, so it lives only here, between the `&mut` uses
     // (attempts and radio changes); events during those are not seen (known blind spot, module doc).
@@ -343,7 +377,13 @@ async fn wait(
             *rssi_due_ms = now_ms().saturating_add(RSSI_PERIOD.as_millis());
         }
         let policy_due = policy.next_deadline_ms();
-        let gate_due = gate.next_deadline_ms(now_ms());
+        let now = now_ms();
+        // The scan's spacing and the join's cool-down end (each turns its flag `idle` on).
+        let gate_due = gate
+            .next_deadline_ms(now)
+            .into_iter()
+            .chain(gate.join_next_deadline_ms(now))
+            .min();
         let rssi_due = policy.station_up().then_some(*rssi_due_ms);
         let deadline = policy_due
             .into_iter()
@@ -351,16 +391,17 @@ async fn wait(
             .chain(rssi_due)
             .min()
             .map_or(Instant::MAX, Instant::from_millis);
-        match select3(
+        match select4(
             Timer::at(deadline),
             events.next_event_pure(),
             scan.requested(),
+            join.requested(),
         )
         .await
         {
             // The policy's and the gate's deadlines end the wait (the gate's turns `idle` on, for
-            // the handlers); the signal read's does not.
-            Either3::First(()) => {
+            // the handlers; the policy's include the timed restart); the signal read's does not.
+            Either4::First(()) => {
                 let now = now_ms();
                 if policy_due.is_some_and(|due| now >= due)
                     || gate_due.is_some_and(|due| now >= due)
@@ -368,14 +409,14 @@ async fn wait(
                     return;
                 }
             }
-            Either3::Second(EventInfo::StationDisconnected { reason, .. }) => {
+            Either4::Second(EventInfo::StationDisconnected { reason, .. }) => {
                 if policy.station_up() {
                     info!("wifi: station lost, reason {}", reason);
                     policy.station_failed(now_ms());
                     return;
                 }
             }
-            Either3::Second(EventInfo::AccessPointStationConnected { .. }) => {
+            Either4::Second(EventInfo::AccessPointStationConnected { .. }) => {
                 policy.ap_client_joined();
                 publish_ap_clients(policy);
                 info!(
@@ -383,13 +424,13 @@ async fn wait(
                     policy.ap_clients()
                 );
             }
-            Either3::Second(EventInfo::AccessPointStationDisconnected { .. }) => {
+            Either4::Second(EventInfo::AccessPointStationDisconnected { .. }) => {
                 policy.ap_client_left();
                 publish_ap_clients(policy);
                 info!("wifi: AP client left ({} associated)", policy.ap_clients());
             }
-            Either3::Second(_) => {}
-            Either3::Third(()) => return,
+            Either4::Second(_) => {}
+            Either4::Third(()) | Either4::Fourth(()) => return,
         }
     }
 }
@@ -401,9 +442,11 @@ async fn connect(
     controller: &mut WifiController<'static>,
     gate: &mut ScanGate,
     scan: Port,
+    join: join::Port,
 ) -> bool {
     gate.connect_started();
     scan.publish_idle(false);
+    join.publish_idle(false);
     let work = async {
         if let Some(until) = gate.connect_hold_until_ms(now_ms()) {
             info!("wifi: station attempt waits for the scan cool-down");
@@ -424,6 +467,7 @@ async fn serve_scan(
     controller: &mut WifiController<'static>,
     gate: &mut ScanGate,
     scan: Port,
+    join: join::Port,
     n: u32,
 ) {
     // The driver allocates the result list and ours is copied from it: with too little heap
@@ -441,8 +485,10 @@ async fn serve_scan(
         scan.answer(n, ScanAnswer::Busy);
         return;
     }
-    // No await since the request was taken: another handler cannot have slipped in.
+    // No await since the request was taken: another handler cannot have slipped in. A join waits
+    // too: the gate refuses it while the scan runs (I16).
     scan.publish_idle(false);
+    join.publish_idle(false);
     let config = ScanConfig::default().with_max(SCAN_DRIVER_MAX_ENTRIES);
     let outcome = with_timeout(
         Duration::from_millis(SCAN_BOUND_MS),
@@ -495,22 +541,33 @@ fn answer_found(scan: Port, n: u32, found: &[AccessPointInfo]) {
     );
 }
 
+/// `sta`: the station's network stack, for a join's address (`None` without one: a join then ends
+/// `no_address`).
+/// The join request in the slot, taken (or refused) by the gate. None once a restart is requested:
+/// the request stays in the slot and its handler withdraws it after 2 s (503 `busy`).
+fn take_join(join: join::Port, gate: &mut ScanGate, creds: &Credentials) -> Option<Take> {
+    if restart::requested() {
+        return None;
+    }
+    join.take_request(now_ms(), gate, &creds.ssid, &creds.psk)
+}
+
 #[embassy_executor::task]
-pub async fn wifi_task(mut controller: WifiController<'static>) -> ! {
-    let creds = Credentials::load();
+pub async fn wifi_task(mut controller: WifiController<'static>, sta: Option<Stack<'static>>) -> ! {
+    let mut creds = Credentials::load();
     info!(
         "wifi: station network stored: {}, AP password is the default: {}",
-        creds.station.is_some(),
+        creds.station().is_some(),
         creds.ap_password_is_default
     );
-    // Not reachable: `main` boxes the hand-off before spawning this task.
-    let Some(scan) = Port::get() else {
-        warn!("wifi: no scan hand-off, the task does not run");
+    // Not reachable: `main` boxes the hand-offs before spawning this task.
+    let (Some(scan), Some(join)) = (Port::get(), join::Port::get()) else {
+        warn!("wifi: no scan or join hand-off, the task does not run");
         loop {
             core::future::pending::<()>().await;
         }
     };
-    let mut policy = WifiPolicy::new(now_ms(), creds.station.is_some());
+    let mut policy = WifiPolicy::new(now_ms(), creds.station().is_some());
     let mut gate = ScanGate::new();
     let mut rssi_due_ms = 0;
     // A scan needs a configured radio (the driver refuses one before the first configuration).
@@ -523,7 +580,21 @@ pub async fn wifi_task(mut controller: WifiController<'static>) -> ! {
             // The next connection reads its signal at once.
             rssi_due_ms = 0;
         }
-        scan.publish_idle(radio_ready && gate.is_idle(now_ms()));
+        // The timed restart after a setup join (D6), only here, between joins (R9): a join running
+        // at the deadline delays it until it ends. Any restart already requested makes it moot.
+        if restart::requested() {
+            policy.restart_requested();
+        }
+        if let Some(token) = policy.take_restart_due(now_ms()) {
+            info!("wifi: setup restart due, the access point stops with it");
+            restart::request_unattended(token);
+        }
+        #[cfg(feature = "test-hooks")]
+        policy.set_setup_restart_ms(crate::hooks::join_restart_delay_ms());
+        let now = now_ms();
+        scan.publish_idle(radio_ready && gate.is_idle(now));
+        // No join once a restart is requested: it would be cut half-way.
+        join.publish_idle(radio_ready && gate.join_idle(now) && !restart::requested());
         match policy.poll(now_ms()) {
             Action::ApplyRadio(radio) => match apply_radio(&mut controller, radio, &creds) {
                 Ok(()) => {
@@ -535,7 +606,7 @@ pub async fn wifi_task(mut controller: WifiController<'static>) -> ! {
                         Radio::ApAndStation => info!(
                             "wifi: access point '{}' up (WPA2), station {}",
                             creds.ap_ssid.as_str(),
-                            if creds.station.is_some() {
+                            if creds.station().is_some() {
                                 "retries go on"
                             } else {
                                 "idle"
@@ -547,6 +618,7 @@ pub async fn wifi_task(mut controller: WifiController<'static>) -> ! {
                     warn!("wifi: radio configuration {:?} refused: {:?}", radio, e);
                     gate.radio_retry_started();
                     scan.publish_idle(false);
+                    join.publish_idle(false);
                     let retry = async {
                         Timer::after(RADIO_RETRY).await;
                         true
@@ -556,7 +628,7 @@ pub async fn wifi_task(mut controller: WifiController<'static>) -> ! {
                 }
             },
             Action::Connect => {
-                if connect(&mut controller, &mut gate, scan).await {
+                if connect(&mut controller, &mut gate, scan, join).await {
                     STATION_JOINED.store(true, Ordering::Relaxed);
                     policy.station_connected(now_ms());
                     if policy.radio() == Radio::StationOnly && !policy.station_up() {
@@ -568,9 +640,37 @@ pub async fn wifi_task(mut controller: WifiController<'static>) -> ! {
             }
             Action::Wait => {
                 if let Some(n) = scan.take_request() {
-                    serve_scan(&mut controller, &mut gate, scan, n).await;
+                    serve_scan(&mut controller, &mut gate, scan, join, n).await;
+                } else if let Some(take) = take_join(join, &mut gate, &creds) {
+                    // A refused take was answered from the slot: nothing runs.
+                    if let Take::Run { n, via_station } = take {
+                        let run = join_run::Join {
+                            controller: &mut controller,
+                            policy: &mut policy,
+                            gate: &mut gate,
+                            creds: &mut creds,
+                            port: join,
+                            sta,
+                        };
+                        let work = run.run(n, via_station);
+                        if scan.refusing_meanwhile(pin!(work)).await {
+                            // The store's verdict was lost: the restart is requested; leave the
+                            // radio, the gate and the policy as they are until it.
+                            scan.refuse_requests().await;
+                        }
+                        // A joined station reads its signal at once.
+                        rssi_due_ms = 0;
+                    }
                 } else {
-                    wait(&controller, &mut policy, &mut rssi_due_ms, &gate, scan).await;
+                    wait(
+                        &controller,
+                        &mut policy,
+                        &mut rssi_due_ms,
+                        &gate,
+                        scan,
+                        join,
+                    )
+                    .await;
                 }
             }
         }
