@@ -246,17 +246,40 @@ describe('a lost join reply', () => {
 });
 
 describe('a restart after the 202', () => {
-  async function accepted() {
+  async function accepted(frame = true) {
     fake.http.on('POST', joinPath, json(202, { join: 1 }));
     await start();
     await fireEvent.input(ssid(), { target: { value: 'Cafe' } });
     await fireEvent.input(password(), { target: { value: 'FreshSecret42' } });
     await fireEvent.submit(password().form!);
     await advance(0);
-    fake.ws.last.sendInfo(networkInfo({ join: { join: 1, state: 'joining' } }));
-    await advance(0);
+    if (frame) {
+      fake.ws.last.sendInfo(networkInfo({ join: { join: 1, state: 'joining' } }));
+      await advance(0);
+    }
     expect(screen.getByText('Connecting…')).toBeTruthy();
   }
+
+  async function reconnect(station: Json) {
+    fake.ws.last.drop();
+    await advance(1500);
+    fake.ws.last.accept();
+    fake.ws.last.sendState(state());
+    fake.ws.last.sendInfo(networkInfo({ station, join: null }));
+    await advance(0);
+  }
+
+  it('detects the restart by the stream reconnecting when no join frame was seen: new network', async () => {
+    await accepted(false);
+    await reconnect({ ssid: 'Cafe', ipv4: '192.168.1.9', rssi_dbm: -50 });
+    expect(screen.getByText(/^Connected to Cafe/)).toBeTruthy();
+  });
+
+  it('detects the restart by the stream reconnecting when no join frame was seen: old network', async () => {
+    await accepted(false);
+    await reconnect({ ssid: 'home', ipv4: '192.168.1.42', rssi_dbm: -61 });
+    expect(screen.getByText('The change did not apply. Nova kept its network.')).toBeTruthy();
+  });
 
   it('shows the change as applied when the station is on the new network', async () => {
     await accepted();
