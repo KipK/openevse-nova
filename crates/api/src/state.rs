@@ -448,6 +448,35 @@ pub enum JoinView {
     Failed { join: u32, reason: JoinReason },
 }
 
+impl From<config::wifi::JoinReason> for JoinReason {
+    fn from(reason: config::wifi::JoinReason) -> Self {
+        use config::wifi::JoinReason as R;
+        match reason {
+            R::NotFound => JoinReason::NotFound,
+            R::WrongPassword => JoinReason::WrongPassword,
+            R::NoAddress => JoinReason::NoAddress,
+            R::NotSaved => JoinReason::NotSaved,
+            R::Failed => JoinReason::Failed,
+        }
+    }
+}
+
+/// The `wifi` task's join status (`config::wifi::JoinMailbox::status`), read as one value.
+impl From<config::wifi::JoinStatus> for JoinView {
+    fn from(status: config::wifi::JoinStatus) -> Self {
+        use config::wifi::JoinState as S;
+        let join = status.n;
+        match status.state {
+            S::Joining => JoinView::Joining { join },
+            S::Joined => JoinView::Joined { join },
+            S::Failed(reason) => JoinView::Failed {
+                join,
+                reason: reason.into(),
+            },
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum JoinStateDoc {

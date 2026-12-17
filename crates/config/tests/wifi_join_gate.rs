@@ -531,3 +531,45 @@ proptest! {
         prop_assert_eq!(p.restart_due_ms(), due);
     }
 }
+
+// ---- group 3 glue support ----
+
+/// Task 3.5: the test images' shorter restart delay applies to the joins that follow, and never
+/// exceeds 300 s.
+#[test]
+fn the_setup_restart_delay_override() {
+    let mut p = up_policy(false, true);
+    p.set_setup_restart_ms(10_000);
+    p.join_succeeded(1_000);
+    assert_eq!(p.restart_due_ms(), Some(11_000));
+    assert!(p.take_restart_due(10_999).is_none());
+    assert!(p.take_restart_due(11_000).is_some());
+    p.set_setup_restart_ms(u64::MAX);
+    p.join_succeeded(20_000);
+    assert_eq!(p.restart_due_ms(), Some(20_000 + SETUP_RESTART_MS));
+}
+
+/// Task 3.4 (D5 step 7, S8): a join whose restore was refused has the radio applied again by the
+/// next `poll`, and nothing else of the policy changes.
+#[test]
+fn a_refused_restore_is_applied_again() {
+    let mut p = up_policy(true, false);
+    assert_eq!(p.poll(0), Action::Connect);
+    p.station_connected(500);
+    p.join_failed(10_000, true);
+    p.radio_unapplied();
+    assert!(!p.ap_up());
+    assert_eq!(p.poll(10_000), Action::ApplyRadio(Radio::StationOnly));
+    p.radio_applied();
+    assert_eq!(
+        p.poll(10_000),
+        Action::Connect,
+        "the station reconnects at once"
+    );
+    // The access point's state follows the radio: unapplied, it is not reported up.
+    let mut ap = up_policy(false, true);
+    ap.radio_unapplied();
+    assert!(!ap.ap_up());
+    assert_eq!(ap.next_deadline_ms(), Some(0));
+    assert_eq!(ap.poll(0), Action::ApplyRadio(Radio::ApAndStation));
+}
