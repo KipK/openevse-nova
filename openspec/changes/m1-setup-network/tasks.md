@@ -86,6 +86,12 @@ Tests are named after the spec scenario they check, e.g. `scenario_phone_probe_b
   - the time from the request to association and to an address.
 
   Verify: owner report plus the unit log (debug console stream) [L3]
+  **Run 2026-12-17 (owner's Pixel 9 / Android 17 on the access point with `/probe.html`; 4 MB board on probe images 3009e08 then 12af271; home router on channel 6; step times from `/debug/probe`, read by the agent over the station):**
+  - (a) and the station-side change (owner decision of 0.7): join of the home network requested from the station, which cuts the requester's own link: station disconnected in 5 ms, address gone after 251 ms, associated in 59 ms, address after 251 ms more, 574 ms from the start; same address; the requester reached the unit again about 1 s after the request. Phone on the access point: stayed associated, no gap on the page.
+  - (b) access point moved 6 → 1 (`/debug/ap-channel`, station held): the phone stayed associated, the page saw about 4 s without answers (10–13 s in an earlier run). Then, with the access point on 1, a failed join restored the home station on channel 6, so the access point moved 1 → 6: the phone stayed associated, no gap reported. A join that moves the access point on purpose ("Join stored network" after the move) was not run.
+  - (c) wrong password: `FourWayHandshakeTimeout` → `wrong_password` after 6.7 s (from the station) and 7.1 s (from the phone, access point on 1); the previous network restored and associated 0.7 s later; the phone stayed associated. On esp-emu it was `HandshakeTimeout` after 20.9 s (F33): the 30 s bound holds both.
+  - (d) absent SSID: `NoAccessPointFound` → `not_found` after 2.1 s (both runs); restored and associated within 0.1 s; the phone stayed associated.
+  - Not measured: whether an open portal window closes on a join, and WebSocket/keep-alive survival (the probe page polls `/api/v1/info` over HTTP only); both go to group 7 with the real flow. The probe page's "Read step log" showed "nothing new" after a join (page bug, the unit log had the steps).
 - [ ] 0.6 Owner, follow test, with `/probe.html` open in the phone's browser over the access point, then `POST /installer/restart`. Record:
   - whether the phone returns to the home network;
   - whether the page navigates to the station address, and after how long from the tap;
