@@ -4,6 +4,7 @@
 use core::net::Ipv4Addr;
 
 use crate::error::ApiError;
+use crate::ws::Interface;
 
 /// Largest accepted request body.
 pub const MAX_BODY: usize = 1024;
@@ -15,6 +16,9 @@ pub const MAX_HOST: usize = 70;
 pub const MAX_HOST_NAME: usize = 64;
 pub const MAX_ORIGIN: usize = 128;
 pub const MAX_AUTHORIZATION: usize = 80;
+
+/// The provisioning access point's address (design D3): the only device address on that interface.
+pub const AP_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 4, 1);
 
 /// The names this device answers to, supplied by the firmware per request.
 ///
@@ -30,6 +34,37 @@ pub struct HostPolicy<'a> {
     pub ipv4: &'a [Ipv4Addr],
     /// The installer's extra host names, from the decoded system record at boot.
     pub extra_host_names: &'a [&'a str],
+}
+
+impl<'a> HostPolicy<'a> {
+    /// The allow-list for a request that came through `interface` (design D3, safety review 0.9
+    /// S4): the device address is that of the interface, [`AP_ADDRESS`] on the access point and
+    /// `station_ipv4` on the station (none while the station is down), never both. The names stay
+    /// the same on both. `slot` holds the one address for the borrow.
+    pub fn for_interface(
+        interface: Interface,
+        hostname: &'a str,
+        station_ipv4: Option<Ipv4Addr>,
+        extra_host_names: &'a [&'a str],
+        slot: &'a mut [Ipv4Addr; 1],
+    ) -> Self {
+        let address = match interface {
+            Interface::AccessPoint => Some(AP_ADDRESS),
+            Interface::Station => station_ipv4,
+        };
+        let ipv4: &'a [Ipv4Addr] = match address {
+            Some(a) => {
+                slot[0] = a;
+                slot
+            }
+            None => &[],
+        };
+        Self {
+            hostname,
+            ipv4,
+            extra_host_names,
+        }
+    }
 }
 
 /// Host allow-list and Origin rule, for every method and for the WebSocket upgrade.
@@ -63,7 +98,7 @@ fn origin_allowed(policy: &HostPolicy, origin: &[u8]) -> bool {
 }
 
 /// Compared case-insensitively, port stripped. A trailing dot never matches.
-fn host_allowed(policy: &HostPolicy, authority: &[u8]) -> bool {
+pub(crate) fn host_allowed(policy: &HostPolicy, authority: &[u8]) -> bool {
     let Some(host) = strip_port(authority) else {
         return false;
     };

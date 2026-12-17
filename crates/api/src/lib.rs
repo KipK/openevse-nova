@@ -8,6 +8,7 @@
 extern crate std;
 
 pub mod auth;
+pub mod captive;
 pub mod command;
 pub mod console;
 pub mod dto;
