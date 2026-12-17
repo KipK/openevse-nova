@@ -4,8 +4,9 @@
 //! scenarios, whose oracle is the `settled` line saying what the restart waited for).
 //!
 //! On a request it notes `t_req`, asks core 1 for a publish now (`PUBLISH_REQ`, `CORE1_WAKE`),
-//! then waits, at most [`RESTART_WAIT_MS`] in total, until (1) the `config` task has taken a
-//! snapshot read at or after `t_req` (`CONFIG_OBSERVED_AT`), (2) no configuration `Op` is in
+//! then waits, at most `api::reset::RESTART_WAIT_MS` (2000 ms; 60 s for an unattended restart,
+//! below) in total, until (1) the `config` task has taken a snapshot read at or after `t_req`
+//! (`CONFIG_OBSERVED_AT`), (2) no configuration `Op` is in
 //! flight and (3) no user write is due (`api::reset::restart_waits_for_user_write`, which first
 //! gives the manager the settings of the latest published snapshot), then resets. Why: a mode
 //! Off answered 200 must reach flash first, or the stored Normal would resume after the dwell.
@@ -50,15 +51,24 @@
 //! by the mark's flash operations, so no cap: at most four (a failed write is retried), each bounded
 //! by the spacing, the core-1 turn wait and the operation itself.
 //!
+//! Unattended restarts (change `m1-setup-network`, design D6, safety review 0.9 S1, task 3.7):
+//! [`request_unattended`] is for the restarts no user asked for (the timed one after a setup join,
+//! the one after a join whose store verdict was lost). It waits for the same conditions, checked
+//! every 1 s, and is cut only after 60 s (`api::reset::RestartKind::Unattended`), far above the
+//! 5000 ms of a degraded Off store, so a user's Off sent just before it is stored first (I18). The
+//! kind is read once, when the task wakes: an unattended request made before then makes the whole
+//! wait patient (never less safe); a request made after it changes nothing, as before.
+//!
 //! Core 0 only. Cancellation: none, the reset ends everything. Reboot: the request is not kept.
 
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use api::queue::Latch;
 use api::reset::{
-    AfterFlush, RESTART_HOLD_MAX_MS, after_log_flush, restart_hold_expired,
+    AfterFlush, RESTART_HOLD_MAX_MS, RestartKind, after_log_flush, restart_hold_expired,
     restart_waits_for_reset, restart_waits_for_user_write,
 };
+use config::wifi::UnattendedRestart;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as CS;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
@@ -68,17 +78,31 @@ use crate::config_task::{CONFIG_WAKE, OP_IN_FLIGHT, with_config};
 use crate::shared::{CONFIG_OBSERVED_AT, CORE1_WAKE, PUBLISH_REQ, SLOTS, SNAPSHOT};
 use crate::validity::OTADATA_REWRITE;
 
-/// Longest wait for the configuration to settle before the reset.
-pub const RESTART_WAIT_MS: u64 = 2000;
-const POLL: Duration = Duration::from_millis(10);
 /// Time for the console drain to print the last line before the reset.
 const LOG_FLUSH: Duration = Duration::from_millis(50);
 
 static RESTART: Signal<CS, ()> = Signal::new();
+/// A restart was requested, of either kind (the `wifi` task drops its timed one then).
+static REQUESTED: AtomicBool = AtomicBool::new(false);
+/// An unattended restart was requested (module doc).
+static UNATTENDED: AtomicBool = AtomicBool::new(false);
 
 /// Ask for a restart (once is enough; later requests change nothing).
 pub fn request() {
+    REQUESTED.store(true, Ordering::Release);
     RESTART.signal(());
+}
+
+/// Ask for a restart that no user asked for (module doc): the token comes from the Wi-Fi policy
+/// or the join sequence (`config::wifi::UnattendedRestart`).
+pub fn request_unattended(_why: UnattendedRestart) {
+    UNATTENDED.store(true, Ordering::Release);
+    request();
+}
+
+/// A restart was requested in this boot.
+pub fn requested() -> bool {
+    REQUESTED.load(Ordering::Acquire)
 }
 
 fn now_ms() -> u64 {
@@ -199,18 +223,20 @@ fn held(hold: &mut Hold, now: u64) -> bool {
 
 /// Waits until neither a factory reset nor the image mark holds the restart and the configuration
 /// settled (true), or the bound `give_up` (from the request or the end of the last hold, kept
-/// across the log flush) passed (false).
+/// across the log flush) passed (false). `kind` sets the bound and the period of the checks.
 async fn wait_for_settings(
+    kind: RestartKind,
     t_req: u64,
     hold: &mut Hold,
     waited: &mut Waited,
     give_up: &mut u64,
 ) -> bool {
+    let poll = Duration::from_millis(kind.check_every_ms());
     loop {
         let now = now_ms();
         if held(hold, now) {
-            *give_up = now.saturating_add(RESTART_WAIT_MS);
-            Timer::after(POLL).await;
+            *give_up = kind.give_up_at(now);
+            Timer::after(poll).await;
             continue;
         }
         if waited.settled(t_req) {
@@ -227,11 +253,11 @@ async fn wait_for_settings(
         if now >= *give_up {
             warn!(
                 "restart: configuration not settled after {} ms, restarting anyway",
-                RESTART_WAIT_MS
+                kind.wait_ms()
             );
             return false;
         }
-        Timer::after(POLL).await;
+        Timer::after(poll).await;
     }
 }
 
@@ -239,13 +265,19 @@ async fn wait_for_settings(
 pub async fn restart_task() -> ! {
     RESTART.wait().await;
     let t_req = now_ms();
+    let kind = if UNATTENDED.load(Ordering::Acquire) {
+        info!("restart: unattended, waiting up to 60 s for pending writes");
+        RestartKind::Unattended
+    } else {
+        RestartKind::Requested
+    };
     PUBLISH_REQ.store(true, Ordering::Release);
     CORE1_WAKE.signal(());
     let mut hold = Hold::default();
     let mut waited = Waited::default();
-    let mut give_up = t_req.saturating_add(RESTART_WAIT_MS);
+    let mut give_up = kind.give_up_at(t_req);
     loop {
-        let settled = wait_for_settings(t_req, &mut hold, &mut waited, &mut give_up).await;
+        let settled = wait_for_settings(kind, t_req, &mut hold, &mut waited, &mut give_up).await;
         Timer::after(LOG_FLUSH).await;
         // A reset may have taken its latch or moved on to its erase, or the mark begun its erase,
         // during the flush; or a command was answered (module doc). Nothing awaits between this
