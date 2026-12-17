@@ -611,8 +611,10 @@ fn scenario_resyncs_do_not_extend_the_minimum_off_time() {
     let from = h.sent.len();
     h.command(Command::SetMode(Mode::Off)).unwrap();
     let t0 = h.sent[h.index_of(from, "FS").unwrap()].at_ms;
-    for at in [3_000, 3_000] {
-        h.advance((t0 + at).saturating_sub(h.now));
+    // Two flaps back to back from t0 + 3 s: each takes several seconds, and both must end
+    // inside the minimum off time.
+    h.advance(t0 + 3000 - h.now);
+    for _ in 0..2 {
         h.ctl.mute = true;
         h.advance_until(20_000, |h| h.health() == Health::Down);
         h.ctl.mute = false;

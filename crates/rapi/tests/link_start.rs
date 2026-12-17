@@ -703,6 +703,22 @@ fn fake_reboots_into_state_0x00_with_the_boot_lock() {
 }
 
 #[test]
+fn fake_reboot_during_the_wake_delay_cancels_the_wake() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.state = 0xFE;
+    let covered = "$FE :01";
+    let frame = format!("{covered}^{:02X}\r", rapi::checksum(covered.as_bytes()));
+    ctl.on_frame(1000, frame.as_bytes());
+    assert_eq!(ctl.state, 0x00);
+    // Reset within `Enable()`'s 250 ms: the boot-locked controller stays in 0x00.
+    let _lost = ctl.boot(1100, false);
+    ctl.tick(1350);
+    ctl.tick(5000);
+    assert_eq!((ctl.state, ctl.boot_locked), (0x00, true));
+    assert_eq!(ctl.next_event_ms(), None);
+}
+
+#[test]
 fn fake_without_btn_menu_refuses_the_button_feature() {
     let mut ctl = FakeController::charging_v9();
     ctl.btn_menu = false;

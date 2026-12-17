@@ -359,6 +359,11 @@ impl FakeController {
         self.hb_last_pulse_ms = now_ms;
         self.elapsed_s = 0;
         self.deferred_at.clear();
+        // A reset loses a pending `Enable()`: `Update()` would otherwise finish it into the
+        // awake state, even under the boot lock (proptest seed "SB at 658000 within the
+        // minimum off time from 657225").
+        self.waking = None;
+        self.woke = false;
         // A reset loses what an unfinished boot buffered.
         self.in_post = false;
         self.reported = false;

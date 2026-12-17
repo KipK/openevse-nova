@@ -470,6 +470,42 @@ fn regression_button_wake_while_boot_locked_closes_no_relay() {
     run_case(ctl, false, 0, ops, &counts).unwrap();
 }
 
+/// Regression (seed "SB at 658000 within the minimum off time from 657225", found when
+/// `MIN_OFF_MS` went to 30 s): the controller rebooted unseen in the 250 ms 0x00 phase of
+/// Nova's `$FE` (Off → Normal). The fake carried that pending `Enable()` across the reset
+/// and woke into 0x03 while boot-locked, then a second unseen reboot "opened" that relay
+/// one second before Nova's `$SB`. A reset loses the pending `Enable()`: a boot-locked
+/// controller stays in 0x00 with its relay open until `$SB`, so that `$SB` (held by the
+/// minimum off time from the first reboot) is the first closure since the `$FS`. The
+/// second reboot falls one second before the end of the window whatever `MIN_OFF_MS`.
+#[test]
+fn regression_reboot_during_the_wake_delay_cancels_the_wake() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = false;
+    let reboot_lost = Op::Reboot {
+        asleep: false,
+        notice: false,
+        boot_lock: false,
+    };
+    let ops = vec![
+        Op::Advance(2422),
+        Op::Cmd(Command::SetMode(Mode::Off)),
+        Op::Advance(88_881),
+        Op::Cmd(Command::SetPermanentLimit { limit_ma: 6000 }),
+        Op::Cut(12_840),
+        Op::Advance(66_369),
+        // `$FE` at 170 512; the reboot in the same ms is detected at 171 000.
+        Op::Cmd(Command::SetMode(Mode::Normal)),
+        reboot_lost.clone(),
+        Op::Advance(MIN_OFF_MS - 6512),
+        reboot_lost,
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_case(ctl, false, 0, ops, &counts).unwrap();
+}
+
 /// Regression (task 6.7 (b), "SB at 161000 ends an external stop of 160000 without a
 /// resume"): Nova's last reading was 0xFE (a local sleep), a resume was accepted during a
 /// cut, and the controller rebooted unseen into 0x00 (boot lock). A press slept it again
