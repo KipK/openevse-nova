@@ -9,7 +9,8 @@ export type Escape = { kind: 'intent' | 'apple'; href: string };
 /** The "Open in browser" link for this user agent, or null (Windows and others open their browser by themselves). */
 export function browserEscape(agent: string, hostname: string | undefined): Escape | null {
   if (/Android/.test(agent)) {
-    return hostname ? { kind: 'intent', href: `intent://${hostname.toLowerCase()}.local/#Intent;scheme=http;end` } : null;
+    // Until the hostname is known, the verified IP target (owner Q6 fallback).
+    return { kind: 'intent', href: `intent://${hostname ? hostname.toLowerCase() + '.local' : AP_ADDRESS}/#Intent;scheme=http;end` };
   }
   return /iPhone|iPad|Macintosh/.test(agent) ? { kind: 'apple', href: '/success.html' } : null;
 }

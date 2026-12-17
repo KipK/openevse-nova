@@ -452,5 +452,8 @@
   "wifi.join_unconfirmed": "Nova est sur ce réseau, mais le nouveau mot de passe n’est pas confirmé.",
   "wifi.leaves_network": "Nova quitte ce réseau quelques secondes. Si vous choisissez un autre réseau, cette page perd Nova : connectez ce téléphone à ce réseau et ouvrez {local}.",
   "wifi.password_needed": "Ce réseau est protégé. Saisissez son mot de passe.",
-  "wifi.gone": "Nova ne répond plus depuis 60 secondes. Connectez ce téléphone à {ssid} et ouvrez {local}. Cette page continue de vérifier."
+  "wifi.gone": "Nova ne répond plus depuis 60 secondes. Connectez ce téléphone à {ssid} et ouvrez {local}. Cette page continue de vérifier.",
+  "wifi.join_no_answer": "Pas encore de réponse de Nova. En attente…",
+  "wifi.join_open_hint": "Si le réseau est protégé, saisissez son mot de passe.",
+  "wifi.join_no_info": "L’état de Nova n’est pas encore chargé. Réessayez dans un instant."
 }

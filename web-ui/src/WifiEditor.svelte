@@ -28,6 +28,7 @@
   let networks = $state.raw<Network[]>();
   let scanNotice = $state('');
   let askPassword = $state(false);
+  let guessedOpen = $state(false);
   let password: HTMLInputElement;
 
   async function scan() {
@@ -59,6 +60,7 @@
       return;
     }
     askPassword = false;
+    guessedOpen = !secret && name !== stored && !scanned;
     password.value = '';
     join.start(name, secret || (name === stored ? undefined : ''));
   }
@@ -66,6 +68,7 @@
   const status = $derived.by(() => {
     if (askPassword) return t('wifi.password_needed');
     if (join.phase === 'busy') return t('wifi.join_busy');
+    if (join.phase === 'connecting' && join.message) return t(join.message);
     if (join.phase === 'sending' || join.phase === 'connecting') return t('wifi.connecting');
     if (join.phase === 'joined' && !advance) return t('wifi.joined', { ssid: station?.ssid ?? '', address: station?.ipv4 ?? '' });
     return join.message ? t(join.message) : '';
@@ -121,6 +124,9 @@
       <p>{t('wifi.leaves_network', { local: info?.hostname ? `http://${info.hostname}.local` : '' })}</p>
     {/if}
     <p id="wifi-join-error" role="status">{status}</p>
+    {#if join.phase === 'failed' && guessedOpen}
+      <p role="status">{t('wifi.join_open_hint')}</p>
+    {/if}
     {#if join.gone}
       <p role="status">{t('wifi.gone', { ssid, local: info?.hostname ? `http://${info.hostname}.local` : '' })}</p>
     {/if}

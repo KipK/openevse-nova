@@ -7,7 +7,10 @@
   import { isPortal, navigation } from './lib/portal';
   import type { createConnection } from './lib/connection.svelte';
 
+  const FIRST_CHECK_MS = 3000;
   const CHECK_MS = 2000;
+  /** An answer counts after a failed check (the unit went down) or this long after the restart. */
+  const ANSWER_ANYWAY_MS = 20_000;
   const GIVE_UP_MS = 60_000;
   let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
   const info = $derived(connection.info);
@@ -30,22 +33,27 @@
     if (!target) return;
     const { url } = target;
     let live = true;
+    let failed = false;
+    const since = Date.now();
     let timer: ReturnType<typeof setTimeout>;
     const check = async () => {
       const abort = new AbortController();
       const cut = setTimeout(() => abort.abort(), CHECK_MS - 500);
       try {
         await fetch(url, { mode: 'no-cors', cache: 'no-store', signal: abort.signal });
-        if (live) navigation.go(url);
-        return;
+        // Before the unit went down, an answer may come from the unit that is still about to restart.
+        if (failed || Date.now() - since >= ANSWER_ANYWAY_MS) {
+          if (live) navigation.go(url);
+          return;
+        }
       } catch {
-        // Not there yet.
+        failed = true;
       } finally {
         clearTimeout(cut);
       }
       if (live) timer = setTimeout(check, CHECK_MS);
     };
-    timer = setTimeout(check, CHECK_MS);
+    timer = setTimeout(check, FIRST_CHECK_MS);
     const hint = setTimeout(() => { late = true; }, GIVE_UP_MS);
     return () => { live = false; clearTimeout(timer); clearTimeout(hint); };
   });

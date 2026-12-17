@@ -452,5 +452,8 @@
   "wifi.join_unconfirmed": "Nova is on that network, but the new password is not confirmed.",
   "wifi.leaves_network": "Nova leaves this network for a few seconds. If you choose another network, this page loses Nova: connect this phone to it and open {local}.",
   "wifi.password_needed": "This network is secured. Enter its password.",
-  "wifi.gone": "Nova has not answered for 60 seconds. Connect this phone to {ssid} and open {local}. This page keeps checking."
+  "wifi.gone": "Nova has not answered for 60 seconds. Connect this phone to {ssid} and open {local}. This page keeps checking.",
+  "wifi.join_no_answer": "No answer from Nova yet. Waiting…",
+  "wifi.join_open_hint": "If the network is protected, enter its password.",
+  "wifi.join_no_info": "Nova’s state is not loaded yet. Try again in a moment."
 }

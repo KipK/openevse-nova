@@ -101,8 +101,8 @@ it('scenario_continue_here', async () => {
   expect(screen.getByRole('button', { name: 'Start setup' })).toBeTruthy();
 });
 
-it('offers no escape on Android before the hostname is known', () => {
-  expect(browserEscape(android, undefined)).toBeNull();
+it('falls back to the access-point address on Android before the hostname is known', () => {
+  expect(browserEscape(android, undefined)?.href).toBe('intent://192.168.4.1/#Intent;scheme=http;end');
   expect(browserEscape(android, 'Nova-Garage')?.href).toBe('intent://nova-garage.local/#Intent;scheme=http;end');
 });
 

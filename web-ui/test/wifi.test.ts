@@ -205,7 +205,22 @@ describe('a lost join reply', () => {
     await lose('Cafe', { join: 4, state: 'joined' });
     fake.ws.last.sendInfo(networkInfo({ join: { join: 4, state: 'joined' } }));
     await advance(0);
+    // The 202 may be late or the join still in its grace: no conclusion yet.
+    expect(screen.getByText('No answer from Nova yet. Waiting…')).toBeTruthy();
+    expect(screen.queryByText(/did not apply/)).toBeNull();
+    await wait(15_000);
+    expect(screen.queryByText(/did not apply/)).toBeNull();
+    await wait(5000);
     expect(screen.getByText('The change did not apply. Nova kept its network.')).toBeTruthy();
+  });
+
+  it('a late join under a newer number still decides after the old number was seen', async () => {
+    await lose('Cafe', { join: 4, state: 'joined' });
+    fake.ws.last.sendInfo(networkInfo({ join: { join: 4, state: 'joined' } }));
+    await advance(0);
+    fake.ws.last.sendInfo(networkInfo({ join: { join: 5, state: 'failed', reason: 'not_found' } }));
+    await advance(0);
+    expect(screen.getByText('No network with that name is in range.')).toBeTruthy();
   });
 
   it('scenario_join_reply_lost_and_nova_restarted: another SSID with an address is applied', async () => {
@@ -228,6 +243,59 @@ describe('a lost join reply', () => {
     await advance(10_000);
     expect(screen.getByText('The change did not apply. Nova kept its network.')).toBeTruthy();
   });
+});
+
+describe('a restart after the 202', () => {
+  async function accepted() {
+    fake.http.on('POST', joinPath, json(202, { join: 1 }));
+    await start();
+    await fireEvent.input(ssid(), { target: { value: 'Cafe' } });
+    await fireEvent.input(password(), { target: { value: 'FreshSecret42' } });
+    await fireEvent.submit(password().form!);
+    await advance(0);
+    fake.ws.last.sendInfo(networkInfo({ join: { join: 1, state: 'joining' } }));
+    await advance(0);
+    expect(screen.getByText('Connecting…')).toBeTruthy();
+  }
+
+  it('shows the change as applied when the station is on the new network', async () => {
+    await accepted();
+    fake.ws.last.sendInfo(networkInfo({ station: { ssid: 'Cafe', ipv4: '192.168.1.9', rssi_dbm: -50 }, join: null }));
+    await advance(0);
+    expect(screen.getByText(/^Connected to Cafe/)).toBeTruthy();
+  });
+
+  it('is not joined when the station is still the old network, and never matches a new boot number', async () => {
+    await accepted();
+    fake.ws.last.sendInfo(networkInfo({ join: null }));
+    await advance(0);
+    expect(screen.getByText('The change did not apply. Nova kept its network.')).toBeTruthy();
+    expect(screen.queryByText(/^Connected to/)).toBeNull();
+  });
+
+  it('is not joined when no station comes back, only after the settle time', async () => {
+    await accepted();
+    fake.ws.last.sendInfo(networkInfo({ station: null, join: null }));
+    await advance(0);
+    expect(screen.getByText('Connecting…')).toBeTruthy();
+    fake.ws.last.sendInfo(networkInfo({ station: null, join: { join: 1, state: 'joined' } }));
+    await advance(0);
+    expect(screen.queryByText(/^Connected to/)).toBeNull();
+    await wait(20_000);
+    expect(screen.getByText('The change did not apply. Nova kept its network.')).toBeTruthy();
+  });
+});
+
+it('adds a hint when a join to an unscanned network with no password fails', async () => {
+  fake.http.on('POST', joinPath, json(202, { join: 1 }));
+  await start();
+  await fireEvent.input(ssid(), { target: { value: 'Hidden' } });
+  await fireEvent.submit(ssid().form!);
+  await advance(0);
+  expect(JSON.parse(fake.http.sent('POST', joinPath)[0]!.body!)).toEqual({ wifi_ssid: 'Hidden', wifi_psk: '' });
+  fake.ws.last.sendInfo(networkInfo({ join: { join: 1, state: 'failed', reason: 'wrong_password' } }));
+  await advance(0);
+  expect(screen.getByText('If the network is protected, enter its password.')).toBeTruthy();
 });
 
 it('scenario_join_while_nova_is_busy', async () => {

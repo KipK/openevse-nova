@@ -485,20 +485,29 @@ describe('following Nova to its new address', () => {
     const go = vi.spyOn(navigation, 'go').mockImplementation(() => {});
     const check = vi.spyOn(globalThis, 'fetch');
     await restartNova(networkError(), networkError(), json(200));
-    await advance(1500);
+    await advance(2500);
     expect(sent('GET', '/')).toHaveLength(0);
-    for (const answered of [1, 2]) {
-      await advance(1000);
-      await advance(1000);
-      expect(sent('GET', '/')).toHaveLength(answered);
-      expect(go).not.toHaveBeenCalled();
-    }
+    await advance(1000);
+    expect(sent('GET', '/')).toHaveLength(1);
+    await advance(2000);
+    expect(sent('GET', '/')).toHaveLength(2);
+    expect(go).not.toHaveBeenCalled();
     await advance(2000);
     expect(sent('GET', '/')).toHaveLength(3);
     expect(go).toHaveBeenCalledExactlyOnceWith(home);
     expect(check).toHaveBeenCalledWith(home, expect.objectContaining({ mode: 'no-cors', cache: 'no-store' }));
     await advance(10_000);
     expect(go).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not follow an answer that comes before any failed check, until 20 s', async () => {
+    const go = vi.spyOn(navigation, 'go').mockImplementation(() => {});
+    await restartNova(json(200));
+    await advance(15_000);
+    expect(sent('GET', '/').length).toBeGreaterThan(3);
+    expect(go).not.toHaveBeenCalled();
+    await advance(6000);
+    expect(go).toHaveBeenCalledExactlyOnceWith(home);
   });
 
   it('scenario_phone_does_not_return_to_the_home_network', async () => {
