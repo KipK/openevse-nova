@@ -2,17 +2,19 @@
 //!
 //! The link holds at most one read, from [`Link::request_energy_read`] until its answer is
 //! taken with [`Link::take_energy_read`]. It is picked in the synced poll tier, after every
-//! control, heartbeat, boot-lock and `$FF` command and before the polls and the console, so
+//! control, heartbeat, boot-lock and `$FF` command and every due poll, before the console, so
 //! its worst delay to a control frame is one reply timeout. It is never picked while not
-//! synced. A failed attempt goes back through `pick` (a control frame may go first), at most
-//! [`MAX_TRIES`] frames in all. Nothing else sends `$GU` but this read and the console.
+//! synced. A failed attempt goes back through `pick`: a control frame or a due poll goes
+//! first, so two tries are never back to back. At most [`MAX_TRIES`] frames in all. Nothing else sends `$GU` but this read and the console.
 use super::ops::Op;
 use super::replies::BadPayload;
 use super::{Link, Phase};
 use crate::decode::{Reply, ReplyKind};
 use crate::typed;
 
-/// `$GU` frames sent for one request (the HTTP handler waits for two reply timeouts).
+/// `$GU` frames sent for one request. Worst case before a result: two reply timeouts plus
+/// the frames that go first, about 8 s, beyond the HTTP handler's 5000 ms bound; a late
+/// answer is replaced by the next request.
 const MAX_TRIES: u8 = 2;
 
 /// Why an energy read gave no total.

@@ -799,12 +799,13 @@ impl Link {
         if let Some(op) = self.feature_op() {
             return Some(op);
         }
-        // One slot, after every control frame and before the polls (design D8).
-        if let Some(op) = self.energy_pick() {
-            return Some(op);
-        }
         if let Some(poll) = self.due_poll() {
             return Some(Op::Poll(poll));
+        }
+        // One slot, after every control frame and poll, before the console (design D8): a
+        // retry never goes back to back, a due poll goes between two tries.
+        if let Some(op) = self.energy_pick() {
+            return Some(op);
         }
         // Last: only when no link work is due (design D5 "Scheduling").
         self.console_pick()

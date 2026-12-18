@@ -150,8 +150,66 @@ fn a_controller_reboot_fails_the_pending_read() {
     h.ctl.override_next("GU", Override::Mute);
     assert_eq!(h.link.request_energy_read(h.now), Ok(()));
     h.advance(10);
+    assert_eq!(h.link.take_energy_read(), None, "pending before the reboot");
     let ab = h.ctl.reboot(h.now, 0x01);
     h.receive(&ab);
+    assert_eq!(
+        h.link.take_energy_read(),
+        Some(Err(EnergyReadError::Failed))
+    );
+}
+
+#[test]
+fn the_retry_goes_through_pick_after_control_and_polls() {
+    let mut h = synced();
+    h.core = None;
+    h.advance(100);
+    let from = h.sent.len();
+    h.ctl.override_next("GU", Override::Mute);
+    assert_eq!(h.link.request_energy_read(h.now), Ok(()));
+    h.advance(1);
+    assert_eq!(h.bodies_from(from), ["GU"], "in flight");
+    // A target change while the first `$GU` waits for its reply.
+    let lower = TargetKind::Run {
+        current_a: 10,
+        start: Start::Unlock,
+    };
+    h.core = Some(lower);
+    h.set_target(lower);
+    h.advance(10_000);
+    let bodies = h.bodies_from(from);
+    let gu: Vec<usize> = (0..bodies.len()).filter(|i| bodies[*i] == "GU").collect();
+    assert_eq!(gu.len(), 2, "{bodies:?}");
+    let sc = bodies.iter().position(|b| *b == "SC 10 V").expect("SC");
+    assert!(gu[0] < sc && sc < gu[1], "GU, SC, GU: {bodies:?}");
+    assert_eq!(h.link.take_energy_read(), Some(Ok(12)));
+}
+
+#[test]
+fn the_two_tries_are_never_back_to_back() {
+    let mut h = synced();
+    // `$GG` is due again within the first reply timeout.
+    h.ctl.override_next("GU", Override::Mute);
+    let from = h.sent.len();
+    assert_eq!(h.link.request_energy_read(h.now), Ok(()));
+    h.advance(10_000);
+    let bodies = h.bodies_from(from);
+    let gu: Vec<usize> = (0..bodies.len()).filter(|i| bodies[*i] == "GU").collect();
+    assert_eq!(gu.len(), 2, "{bodies:?}");
+    assert!(
+        bodies[gu[0] + 1..gu[1]].contains(&"GG"),
+        "a poll between the tries: {bodies:?}"
+    );
+}
+
+#[test]
+fn a_link_going_down_during_the_read_fails_it() {
+    let mut h = synced();
+    h.ctl.override_next("GU", Override::Mute);
+    assert_eq!(h.link.request_energy_read(h.now), Ok(()));
+    h.advance(1);
+    h.ctl.mute = true;
+    h.advance_until(30_000, |h| h.link.health() == Health::Down);
     assert_eq!(
         h.link.take_energy_read(),
         Some(Err(EnergyReadError::Failed))
