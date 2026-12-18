@@ -121,6 +121,18 @@ pub async fn get(buf: &mut [u8]) -> Result<Reply, ApiError> {
 
 /// `POST installer/energy/import` (module doc).
 pub async fn import(body: EnergyImport, buf: &mut [u8]) -> Result<Reply, ApiError> {
+    // Refusals that need no `$GU`, answered at once; `ImportFlow::poll` checks both again at the
+    // staging, under the same lock as the staging itself.
+    with_config(|c| {
+        if !c.is_image_confirmed() {
+            Err(ApiError::ImageNotConfirmed)
+        } else if !c.energy_meter().importable() {
+            Err(ApiError::ImportNotAllowed)
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_or(Err(ApiError::Busy))?;
     let mut port = Port::default();
     let mut flow = ImportFlow::start(&mut port, now_ms(), body.controller_total_wh)?;
     let ticket = loop {

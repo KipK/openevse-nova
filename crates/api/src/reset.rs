@@ -246,13 +246,19 @@ pub struct FlushInputs {
     pub last_op_ms: u32,
     /// The storage is read-only (at boot or latched since).
     pub read_only: bool,
+    /// The restart's other conditions are clear at this check: every command applied is
+    /// published and no configuration operation is in flight. The flush is decided only then,
+    /// so a write a not yet published snapshot holds (an Off answered at its handler's
+    /// deadline) is seen first and goes ahead of the meter store.
+    pub others_clear: bool,
 }
 
 /// The restart's condition (5), the meter flush (`m2-phases-energy-meter` D5), sans-IO: one per
 /// restart, kept across the log flush.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum EnergyFlush {
-    /// Not asked yet: a user write is pending, and the other gates held so far.
+    /// Not asked yet: a user write is pending or the other conditions were not clear, and the
+    /// gates held so far.
     #[default]
     Undecided,
     /// No flush for this restart: read-only storage, a slow last operation, too little of the
@@ -267,10 +273,11 @@ impl EnergyFlush {
     /// One check at `now_ms` of the restart requested at `t_req_ms`, under the manager lock and
     /// after the latest settings were observed (`restart_waits_for_user_write`): whether condition
     /// (5) holds the restart now. The flush is asked for at most once, only when no user write is
-    /// pending (a due one included) and the gates of [`FlushInputs`] pass; a gate that fails
-    /// before then skips (5) for this restart. Once asked, (5) holds until one attempt started at
-    /// or after `t_req_ms` has ended (stored or not) or nothing is left to save; the restart's
-    /// bound still cuts it.
+    /// pending (a due one included), the other conditions are clear and the gates of
+    /// [`FlushInputs`] pass; a gate that fails before then skips (5) for this restart. Once
+    /// asked, (5) holds until one attempt started at or after `t_req_ms` has ended (stored or
+    /// not) or nothing is left to save, and never during a factory reset (which drops the
+    /// flush); the restart's bound still cuts it.
     pub fn holds(
         &mut self,
         config: &mut ConfigManager,
@@ -283,7 +290,7 @@ impl EnergyFlush {
                 || inputs.remaining_ms < ENERGY_FLUSH_MIN_LEFT_MS
             {
                 *self = EnergyFlush::Skipped;
-            } else if !config.user_write_pending() {
+            } else if inputs.others_clear && !config.user_write_pending() {
                 *self = if config.flush_energy(t_req_ms) {
                     EnergyFlush::Asked
                 } else {
@@ -292,6 +299,7 @@ impl EnergyFlush {
             }
         }
         *self == EnergyFlush::Asked
+            && !config.is_resetting()
             && !config.energy_attempt_ended_since(t_req_ms)
             && config.energy_save_pending()
     }

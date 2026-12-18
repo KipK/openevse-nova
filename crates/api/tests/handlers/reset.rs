@@ -1238,6 +1238,7 @@ fn flush_inputs(remaining_ms: u64) -> api::reset::FlushInputs {
         remaining_ms,
         last_op_ms: 650,
         read_only: false,
+        others_clear: true,
     }
 }
 
@@ -1404,4 +1405,64 @@ fn settle_wait_reports_the_time_left_in_its_bound() {
     assert_eq!(wait.remaining_ms(5_000), 0);
     let _ = wait.check(2_500, true, || false);
     assert_eq!(wait.remaining_ms(2_500), 2_000, "a hold moves the bound");
+}
+
+/// Review of group 5, point 1: a factory reset after the flush was asked drops the flush
+/// (`energy_job_dropped`) and leaves the meter dirty; (5) no longer holds the restart, so it does
+/// not wait out its bound.
+#[test]
+fn a_factory_reset_after_the_flush_releases_condition_5() {
+    use api::reset::EnergyFlush;
+    let mut config = unit_with_unsaved_energy();
+    let t_req = 1_000;
+    let mut flush = EnergyFlush::default();
+    assert!(flush.holds(&mut config, t_req, flush_inputs(2_000)));
+    config.factory_reset(t_req + 10);
+    assert!(config.energy_save_pending(), "the meter stays dirty");
+    assert!(!flush.holds(&mut config, t_req, flush_inputs(1_900)));
+}
+
+/// Review of group 5, point 2: the flush is decided only at a check where the other conditions
+/// are clear (every command published, no operation in flight), so an Off that only a snapshot
+/// not yet published holds is observed first and stored ahead of the meter.
+#[test]
+fn the_restart_flush_waits_for_the_other_conditions_to_clear() {
+    use api::reset::{EnergyFlush, FlushInputs};
+    let mut config = unit_with_unsaved_energy();
+    let t_req = 1_000;
+    let mut flush = EnergyFlush::default();
+    let unclear = FlushInputs {
+        others_clear: false,
+        ..flush_inputs(2_000)
+    };
+    assert!(!flush.holds(&mut config, t_req, unclear));
+    assert_eq!(flush, EnergyFlush::Undecided);
+    assert!(
+        config.poll_write(t_req).is_none(),
+        "no meter store made due"
+    );
+    // The publish shows the Off: it is pending, so the flush waits for it.
+    let off = UserSettings {
+        mode: Mode::Off,
+        ..config.boot_settings()
+    };
+    config.observe_settings(t_req + 5, &off);
+    assert!(!flush.holds(&mut config, t_req, flush_inputs(1_990)));
+    assert_eq!(flush, EnergyFlush::Undecided);
+    let Some(Step::Run(op)) = config.poll_write(t_req + 5) else {
+        panic!("the Off goes first")
+    };
+    assert_eq!(op.key(), RecordKey::User);
+    config.done(t_req + 300, op.key(), true);
+    assert!(flush.holds(&mut config, t_req, flush_inputs(1_700)));
+    assert_eq!(flush, EnergyFlush::Asked);
+    // Too little of the bound left while the others are not clear: skipped.
+    let mut config = unit_with_unsaved_energy();
+    let mut flush = EnergyFlush::default();
+    let late = FlushInputs {
+        others_clear: false,
+        ..flush_inputs(1_399)
+    };
+    assert!(!flush.holds(&mut config, t_req, late));
+    assert_eq!(flush, EnergyFlush::Skipped);
 }

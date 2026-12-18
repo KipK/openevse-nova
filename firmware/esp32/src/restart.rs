@@ -27,13 +27,14 @@
 //! the controller but never answered, as on a power cut.
 //!
 //! A fifth condition (change `m2-phases-energy-meter`, design D5; task 5.2): (5) the meter flush
-//! (`api::reset::EnergyFlush`). At the first check with no user write pending (a due one included),
-//! at least `ENERGY_FLUSH_MIN_LEFT_MS` (1400 ms) of the bound left, the last configuration `Op` of
-//! this boot no slower than `ENERGY_FLUSH_SLOW_OP_MS` (700 ms, `config_task::last_op_ms`) and
-//! storage not read-only, the restart calls `flush_energy(t_req)` once; if it accepts (image marked,
-//! no factory reset, something to save), the restart also waits until one meter store attempt that
-//! started at or after `t_req` has ended, stored or not, or nothing is left to save. A gate that
-//! fails first skips (5) for this restart. `next_op` order keeps an Off ahead of the meter store.
+//! (`api::reset::EnergyFlush`). At the first check with (2) and (4) clear, no user write pending
+//! (a due one included), at least `ENERGY_FLUSH_MIN_LEFT_MS` (1400 ms) of the bound left, the last
+//! configuration `Op` of this boot no slower than `ENERGY_FLUSH_SLOW_OP_MS` (700 ms,
+//! `config_task::last_op_ms`) and storage not read-only, the restart calls `flush_energy(t_req)`
+//! once; if it accepts (image marked, no factory reset, something to save), the restart also waits
+//! until one meter store attempt that started at or after `t_req` has ended, stored or not, or
+//! nothing is left to save, and never while a factory reset runs (it drops the flush). A gate
+//! that fails first skips (5) for this restart. `next_op` order keeps an Off ahead of the meter store.
 //! The bound is unchanged, so an unattended restart waits for that one attempt at most.
 //!
 //! Hold during a factory reset (safety review of 2.4, task 6.2 carry-over, done by 5.7): while a
@@ -217,6 +218,9 @@ impl Waited {
             remaining_ms,
             last_op_ms: last_op_ms(),
             read_only: crate::storage::read_only(),
+            // Decided only once (4) and (2) are clear: an Off that only an unpublished snapshot
+            // holds is observed, and goes first, before the meter store is made due.
+            others_clear: !publish && !store,
         };
         let flush = &mut self.flush;
         let (user_write, energy) = with_config(|c| {
