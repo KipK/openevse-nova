@@ -181,6 +181,9 @@ pub const DATA_BUFFER_LEN: usize = (1 + MAX_FRAME_LEN).next_multiple_of(FLASH_WO
 /// The code that stands for `key` in the map (its `u8` key, repeated as the first value
 /// byte): two of four bits set, so that no code's bits hold another's. A key byte that a cut
 /// or bit rot changed by one bit is no record's code (module doc).
+///
+/// All six two-of-four-bit codes are now taken (0x03, 0x05, 0x06, 0x09, 0x0A, 0x0C): a 7th kind
+/// needs a new code scheme (m2-phases-energy-meter D4).
 pub const fn map_code(key: RecordKey) -> u8 {
     match key {
         RecordKey::User => 0x03,
@@ -188,6 +191,7 @@ pub const fn map_code(key: RecordKey) -> u8 {
         RecordKey::System => 0x06,
         RecordKey::Credentials => 0x09,
         RecordKey::Provisioning => 0x0A,
+        RecordKey::Energy => 0x0C,
     }
 }
 

@@ -47,7 +47,7 @@ pub enum DecodeError {
     BadCrc,
     /// The key inside the envelope is not the key the record was stored under.
     WrongKey,
-    /// A version at or below [`SCHEMA_VERSION`](crate::SCHEMA_VERSION) that was never
+    /// A version at or below [`current_version`](crate::current_version) of its kind that was never
     /// released (today only 0).
     UnknownVersion(u8),
     /// A version above the highest known one (downgrade); the record is replaced by the

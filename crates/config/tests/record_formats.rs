@@ -10,7 +10,7 @@ mod common;
 use common::*;
 use config::{
     decode_user, Completion, ConfigManager, FormatGate, Op, RecordFormat, RecordKey, Secret,
-    StageError, Step, SystemConfig, ROLLBACK_SAFE, SCHEMA_VERSION,
+    StageError, Step, SystemConfig, ROLLBACK_SAFE,
 };
 use evse_core::charger::{Mode, UserSettings};
 
@@ -94,9 +94,17 @@ fn settings(mode: Mode, permanent_ma: u32) -> UserSettings {
 #[test]
 fn rollback_safe_lists_every_kind_at_its_current_version() {
     // Today the rule costs nothing (D7). A format bump must revisit this set.
-    for key in RecordKey::ALL {
-        assert!(ROLLBACK_SAFE.contains(&(key, SCHEMA_VERSION)), "{key:?}");
+    // The energy record is a new kind: it waits for the mark (m2-phases-energy-meter D9).
+    for key in RecordKey::ALL
+        .into_iter()
+        .filter(|k| *k != RecordKey::Energy)
+    {
+        assert!(
+            ROLLBACK_SAFE.contains(&(key, config::current_version(key))),
+            "{key:?}"
+        );
     }
+    assert!(ROLLBACK_SAFE.iter().all(|(k, _)| *k != RecordKey::Energy));
     let mut m = load(&[]);
     m.stage_provisioning(Secret::from_bytes(PSK.as_bytes()).expect("fits"))
         .expect("valid");

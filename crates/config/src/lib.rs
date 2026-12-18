@@ -28,10 +28,10 @@ pub use manager::{
 };
 pub use nvs::{classify_nvs, NvsContent, NVS_SECTOR_SIZE};
 pub use record::{
-    charger_config, decode, decode_credentials, decode_installer, decode_provisioning,
-    decode_system, decode_system_report, decode_user, encode, Credentials, DecodedSystem,
-    Installer, PinRecord, Provisioning, Record, RecordBytes, RecordKey, SystemConfig, SystemView,
-    DEFAULT_NOMINAL_VOLTAGE_MV, MAX_RECORD_LEN, SCHEMA_VERSION,
+    charger_config, current_version, decode, decode_credentials, decode_energy, decode_installer,
+    decode_provisioning, decode_system, decode_system_report, decode_user, encode, Credentials,
+    DecodedSystem, EnergyBoot, EnergyRecord, Installer, PinRecord, Provisioning, Record,
+    RecordBytes, RecordKey, SystemConfig, SystemView, DEFAULT_NOMINAL_VOLTAGE_MV, MAX_RECORD_LEN,
 };
 pub use secret::Secret;
 pub use validate::{

@@ -28,9 +28,10 @@ use heapless::Deque;
 use crate::error::{DecodeError, FieldError};
 use crate::formats::{FormatGate, RecordFormat, ROLLBACK_SAFE};
 use crate::record::{
-    charger_config, decode_credentials, decode_installer, decode_provisioning,
-    decode_system_report, decode_user, encode, encode_version, envelope_version, Credentials,
-    Provisioning, Record, RecordBytes, RecordKey, SystemConfig, SCHEMA_VERSION,
+    charger_config, current_version, decode_credentials, decode_energy, decode_installer,
+    decode_provisioning, decode_system_report, decode_user, encode, encode_version,
+    envelope_version, Credentials, EnergyBoot, Provisioning, Record, RecordBytes, RecordKey,
+    SystemConfig,
 };
 use crate::secret::Secret;
 use crate::validate::validate_installer_max;
@@ -377,7 +378,9 @@ impl Reset {
 /// redact theirs).
 #[derive(Debug)]
 pub struct ConfigManager {
-    statuses: [RecordStatus; 5],
+    statuses: [RecordStatus; 6],
+    /// The saved meter at boot (D4); the jobs that save it come with the meter.
+    energy: EnergyBoot,
     installer: InstallerState,
     user: UserWriter,
     system: SystemConfig,
@@ -407,6 +410,7 @@ pub(crate) fn status_index(key: RecordKey) -> usize {
         RecordKey::System => 2,
         RecordKey::Credentials => 3,
         RecordKey::Provisioning => 4,
+        RecordKey::Energy => 5,
     }
 }
 
@@ -446,12 +450,14 @@ impl ConfigManager {
         let credentials = find(RecordKey::Credentials).map(decode_credentials);
         // Unreadable reads as absent; the status tells the firmware to log a warning.
         let provisioning = find(RecordKey::Provisioning).map(decode_provisioning);
+        let energy = find(RecordKey::Energy).map(decode_energy);
         let statuses = [
             status_of(&user),
             status_of(&installer),
             status_of(&system),
             status_of(&credentials),
             status_of(&provisioning),
+            status_of(&energy),
         ];
         let mut formats = FormatGate::new(ROLLBACK_SAFE);
         for (key, status) in RecordKey::ALL.into_iter().zip(statuses) {
@@ -494,6 +500,7 @@ impl ConfigManager {
         };
         ConfigManager {
             statuses,
+            energy: EnergyBoot::from_decoded(energy),
             installer: InstallerState {
                 present,
                 accepted_ma,
@@ -565,7 +572,7 @@ impl ConfigManager {
 
     /// The version to write `key` in now; `None`: wait for the image mark.
     fn write_version(&self, key: RecordKey) -> Option<u8> {
-        self.formats.write_version(key, SCHEMA_VERSION)
+        self.formats.write_version(key, current_version(key))
     }
 
     /// The user record is never deferred: it carries the Off (m1-config D6), and a deferred
@@ -577,8 +584,8 @@ impl ConfigManager {
         let record = Record::User(value);
         let version = self
             .write_version(RecordKey::User)
-            .unwrap_or(SCHEMA_VERSION);
-        write(&record, version).or_else(|| write(&record, SCHEMA_VERSION))
+            .unwrap_or(current_version(RecordKey::User));
+        write(&record, version).or_else(|| write(&record, current_version(RecordKey::User)))
     }
 
     // ---- boot results and status ----
@@ -597,6 +604,11 @@ impl ConfigManager {
     }
 
     /// How the record was found by `load`; not updated by later writes.
+    /// The meter saved before this boot (D4): zeros when absent or unreadable.
+    pub fn boot_energy(&self) -> EnergyBoot {
+        self.energy
+    }
+
     pub fn boot_status(&self, key: RecordKey) -> RecordStatus {
         self.statuses[status_index(key)]
     }
