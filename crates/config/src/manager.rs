@@ -585,7 +585,7 @@ impl ConfigManager {
         let waits = |queued: bool, key| queued && self.write_version(key).is_none();
         self.installer
             .job
-            .is_some_and(|j| self.installer_version(j.phases).is_none())
+            .is_some_and(|j| self.job_version(&j).is_none())
             || waits(self.credentials_job.is_some(), RecordKey::Credentials)
             || waits(self.system_job.is_some(), RecordKey::System)
             || waits(self.provisioning_job.is_some(), RecordKey::Provisioning)
@@ -607,6 +607,18 @@ impl ConfigManager {
         } else {
             (phases == 1 && self.formats.may_write(key, 1)).then_some(1)
         }
+    }
+
+    /// The version a queued installer job is written in. The retry of an unsaved decrease (no
+    /// ticket) carries the stored phase count, so it keeps the stored provenance: over a v1
+    /// record it is written in v1 again, and the phase count stays defaulted (D9: only a PUT
+    /// writes an explicit one).
+    fn job_version(&self, job: &InstallerJob) -> Option<u8> {
+        let keep_v1 = job.ticket.is_none() && self.installer.phases_defaulted && job.phases == 1;
+        if keep_v1 && self.formats.may_write(RecordKey::Installer, 1) {
+            return Some(1);
+        }
+        self.installer_version(job.phases)
     }
 
     /// The user record is never deferred: it carries the Off (m1-config D6), and a deferred
@@ -955,7 +967,7 @@ impl ConfigManager {
         let installer = self
             .installer
             .job
-            .filter(|j| self.installer_version(j.phases).is_some())
+            .filter(|j| self.job_version(j).is_some())
             .map(|j| j.not_before_ms);
         [installer, self.user.due_ms()].into_iter().flatten().min()
     }
@@ -1050,7 +1062,7 @@ impl ConfigManager {
         // Jobs whose record waits for the image mark (m1-ota D7) stay queued. The installer
         // version depends on the job's phase count (D9).
         if let Some(job) = self.installer.job.filter(|j| j.not_before_ms <= now_ms) {
-            if let Some(version) = self.installer_version(job.phases) {
+            if let Some(version) = self.job_version(&job) {
                 return self.installer_op(now_ms, job, version);
             }
         }

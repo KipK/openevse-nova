@@ -1748,7 +1748,7 @@ fn installer_tries(n: &Nova, from: usize) -> usize {
 /// nothing stored, nothing queued, nothing applied.
 #[test]
 fn scenario_two_phases() {
-    let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+    let mut n = Nova::boot(commissioned_v2(32_000, 3), FakeController::idle_v9());
     n.m.image_confirmed();
     n.advance(1_000);
     let before = n.flash.clone();
@@ -1765,7 +1765,8 @@ fn scenario_two_phases() {
     n.advance(2_000);
     assert_eq!(n.flash, before, "the stored record is unchanged");
     assert_eq!(installer_tries(&n, from), 0);
-    assert_eq!(n.h.ch.config().installer_phases, 1);
+    assert_eq!(n.m.installer_phases(), 3, "the stored phase count is kept");
+    assert_eq!(n.h.ch.config().installer_phases, 3);
 }
 
 /// Spec "Commissioning stores the phase count": 32000 mA and 3 phases after the image mark.
@@ -1950,6 +1951,39 @@ fn phases_defaulted_only_for_a_v1_record() {
         assert_eq!(m.installer_phases(), phases, "{name}");
         assert_eq!(m.charger_config().installer_phases, phases, "{name}");
     }
+}
+
+/// Review S1 of 2.2: over a v1 record, the retry of an unsaved decrease keeps the phase count
+/// defaulted after the image mark. It is written in v1 again, never as an explicit single
+/// phase (D9: only a PUT writes an explicit one).
+#[test]
+fn unsaved_decrease_retry_keeps_a_defaulted_phase_count() {
+    let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::charging_v9());
+    n.m.image_confirmed();
+    n.advance(5_000);
+    assert!(n.m.installer_phases_defaulted());
+    n.failing.insert(RecordKey::Installer as u8);
+    let ticket = n.stage_installer_phases(16_000, 3);
+    assert_eq!(
+        n.verdict(ticket),
+        Some(Completion::InstallerUnsaved {
+            ticket: Some(ticket),
+            max_ma: 16_000,
+            phases: 1,
+        })
+    );
+    n.failing.clear();
+    n.advance(2_000);
+    assert_eq!(
+        n.stored(RecordKey::Installer),
+        Some(&installer_bytes(16_000)),
+        "the retry is stored in v1"
+    );
+    assert!(!n.m.warnings().installer_not_saved);
+    assert!(n.m.installer_phases_defaulted(), "still defaulted");
+    assert_eq!(n.m.installer_phases(), 1);
+    let after = load(&n.flash);
+    assert!(after.installer_phases_defaulted(), "and after a restart");
 }
 
 /// D9: a phase count is persisted before it applies; an unsaved decrease applies the new

@@ -962,7 +962,11 @@ enum Action {
     Put {
         session: usize,
         max_ma: u32,
+        /// 1 or 3 (m2-phases-energy-meter D9).
+        phases: u8,
     },
+    /// The image is marked: installer v2 may be written.
+    Mark,
     Poll {
         session: usize,
     },
@@ -999,7 +1003,9 @@ fn action() -> impl Strategy<Value = Action> {
         6_000u32, 8_000, 16_000, 20_000, 24_000, 32_000, 40_000,
     ]);
     prop_oneof![
-        3 => (0..2usize, max).prop_map(|(session, max_ma)| Action::Put { session, max_ma }),
+        3 => (0..2usize, max, prop::sample::select(vec![1u8, 3]))
+            .prop_map(|(session, max_ma, phases)| Action::Put { session, max_ma, phases }),
+        1 => Just(Action::Mark),
         2 => (0..2usize).prop_map(|session| Action::Poll { session }),
         1 => (0..2usize).prop_map(|session| Action::Cancel { session }),
         2 => any::<bool>().prop_map(|ok| Action::Flash { ok }),
@@ -1084,16 +1090,25 @@ fn run_actions(initial: Option<u32>, actions: &[Action]) -> Result<(), TestCaseE
     let mut latch = None;
     for a in actions {
         match *a {
-            Action::Put { session, max_ma } => {
+            Action::Put {
+                session,
+                max_ma,
+                phases,
+            } => {
                 if handlers[session].is_some() {
                     continue;
                 }
                 let writing = rig.writing.is_some();
                 let resetting = rig.config.is_resetting() || rig.slots.is_latched();
-                match rig.stage(max_ma) {
+                let marked = rig.config.is_image_confirmed();
+                match rig.stage_phases(max_ma, phases) {
                     Ok(ticket) => {
                         prop_assert!(!writing && !resetting);
                         handlers[session] = Some((ticket, max_ma, rig.stages));
+                    }
+                    // Before the mark, over an absent record (D9, safety review B1).
+                    Err(ApiError::ImageNotConfirmed) => {
+                        prop_assert!(phases == 3 && !marked);
                     }
                     Err(e) => {
                         prop_assert!(e == ApiError::Busy && (writing || resetting), "{:?}", e);
@@ -1101,7 +1116,10 @@ fn run_actions(initial: Option<u32>, actions: &[Action]) -> Result<(), TestCaseE
                         assert_declared("PUT", LIMITS, &ex);
                     }
                 }
+                // A three-phase job is never queued to wait for the mark.
+                prop_assert!(!rig.config.writes_wait_for_mark());
             }
+            Action::Mark => rig.config.image_confirmed(),
             Action::Poll { session } => {
                 let Some(handler) = handlers[session] else {
                     continue;
@@ -1222,7 +1240,11 @@ proptest! {
 #[test]
 fn review_cases_through_the_proptest_oracle() {
     use Action::*;
-    let put = |session, max_ma| Put { session, max_ma };
+    let put = |session, max_ma| Put {
+        session,
+        max_ma,
+        phases: 1,
+    };
     let mut cases: Vec<(Option<u32>, Vec<Action>)> = vec![
         // A: PUT 16000 fails (unsaved decrease), PUT 20000 stored while the retry is due.
         (
@@ -1364,6 +1386,24 @@ fn stored_phase_count_reaches_the_charger() {
     assert_eq!(rig.h.ch.config().installer_max_ma, 16_000);
     assert_eq!(rig.h.ch.config().installer_phases, 3);
     assert_eq!(rig.config.installer_phases(), 3);
+    // A phase-only PUT whose write fails is refused: nothing applies, still single-phase.
+    let mut rig = Rig::new(Some(32_000), None);
+    let ticket = rig.stage_phases(32_000, 3).expect("staged");
+    assert!(rig.flash(false));
+    assert_eq!(
+        rig.verdicts,
+        [Completion::InstallerRefused {
+            ticket,
+            max_ma: 32_000
+        }]
+    );
+    rig.apply_all();
+    assert_eq!(rig.poll(ticket).map(|ex| ex.status), Some(503));
+    assert!(rig.applied.is_empty(), "nothing applied");
+    assert_eq!(rig.applier.accepted_phases(), 1);
+    assert_eq!(rig.h.ch.config().installer_phases, 1);
+    assert_eq!(rig.config.installer_phases(), 1);
+    assert!(!rig.config.warnings().installer_not_saved);
     // Over a v2 record, three-phase is written before the mark too.
     let mut rig = Rig::new(Some(32_000), None);
     assert!(!rig.config.installer_phases_defaulted());
