@@ -339,8 +339,42 @@ fn scenario_unplugged_during_a_link_loss() {
         Some(true),
         "the resync's own readings do not count"
     );
-    h.advance_until(30_000, |h| presence(h) == Some(false));
+    // First post-resync reading: a pending unplug, nothing more.
+    let seen = h.ch.link().snapshot().state.map(|o| o.observed_at_ms);
+    h.advance_until(10_000, |h| {
+        h.ch.link().snapshot().state.map(|o| o.observed_at_ms) != seen
+    });
+    assert_eq!(presence(&h), Some(true));
+    assert!(!counters(&h).settled);
+    // The second one closes it.
+    another_reading(&mut h);
+    assert_eq!(presence(&h), Some(false));
     assert_eq!(counters(&h).plug_ins, 0);
+}
+
+/// Core 1's half of "Power cut restarts Nova and the controller together": the first reading
+/// of the new run shows 0xFE without the EV flag, the next one the vehicle.
+#[test]
+fn scenario_power_cut_restarts_nova_and_the_controller_together() {
+    let mut h = plugged();
+    h.ctl.state = 0xFE;
+    h.restart_nova(normal(16_000));
+    h.advance_until(30_000, |h| h.health() == Health::Up);
+    assert_eq!(presence(&h), None, "nothing read since the start");
+    let at = h.ctl.at_line();
+    h.inject(&at);
+    assert_eq!(
+        presence(&h),
+        None,
+        "one reading without a vehicle is only pending"
+    );
+    controller_reports(&mut h, 0x03);
+    let c = counters(&h);
+    assert_eq!(
+        (c.presence, c.plug_ins, c.at_plug_in),
+        (Some(true), 0, None)
+    );
+    assert!(c.settled);
 }
 
 #[test]
@@ -497,4 +531,55 @@ proptest! {
             prop_assert_eq!(a.status, b.status);
         }
     }
+}
+
+// ---- the cap and the freshness of the status (core 1 half of D2) -------------------------
+
+#[test]
+fn scenario_a_gap_above_3000_ms_is_capped() {
+    let mut h = charging(16, 1);
+    let (mut prev, mut prev_at) = next_reading(&mut h);
+    // Two `$GG` lost: the link stays up, the readings are about 3 s apart or more.
+    for _ in 0..2 {
+        h.ctl.override_next("GG", Override::Mute);
+    }
+    let mut capped = false;
+    for _ in 0..6 {
+        let (c, at) = next_reading(&mut h);
+        assert_eq!(h.health(), Health::Up);
+        if at - prev_at > 3000 {
+            assert_eq!(
+                c.charge_ms - prev.charge_ms,
+                3000,
+                "{} ms gap",
+                at - prev_at
+            );
+            assert_eq!(c.energy_nj - prev.energy_nj, 3_680_000_000 * 3000);
+            capped = true;
+        }
+        (prev, prev_at) = (c, at);
+    }
+    assert!(capped, "no gap above 3000 ms was produced");
+}
+
+#[test]
+fn scenario_nothing_counts_on_a_status_older_than_its_maximum_age() {
+    let mut h = charging(16, 1);
+    next_reading(&mut h);
+    // `$GS` keeps failing while `$GG` answers; the link stays up.
+    for _ in 0..8 {
+        h.ctl.override_next("GS", Override::Mute);
+    }
+    let state_at = h.ch.link().snapshot().state.expect("state").observed_at_ms;
+    h.advance_until(60_000, |h| h.now - state_at > 16_000);
+    assert_eq!(h.health(), Health::Up);
+    let a = counters(&h);
+    assert!(h.ch.link().snapshot().state.expect("state").observed_at_ms == state_at);
+    let (b, _) = next_reading(&mut h);
+    let (c, _) = next_reading(&mut h);
+    assert_eq!(
+        (a.energy_nj, a.charge_ms),
+        (c.energy_nj, c.charge_ms),
+        "{a:?} {b:?} {c:?}"
+    );
 }

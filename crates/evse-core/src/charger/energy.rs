@@ -4,14 +4,14 @@
 //! the debounced presence feeds the meter only and replaces `vehicle_connected` nowhere.
 use rapi::link::{Health, Observed, Snapshot};
 
-use super::run_state::{STATE_BOOT, STATE_SLEEPING};
-use super::{STATE_A, STATE_B, STATE_C, VFLAG_EV_CONNECTED};
+use super::{vehicle_presence, STATE_C};
 
 /// Longest interval between two `$GG` readings that counts (D2): the rest of a gap is lost.
 pub const MAX_STEP_MS: u64 = 3000;
 /// Plausible `$GG` current range, in mA (D2).
 pub const MAX_CURRENT_MA: i32 = 80_000;
-/// Highest voltage the counters use, mV (the config range): core 0's plausibility bound on
+/// Highest voltage the counters use, mV: the top of the config range, not the link's own
+/// sanitising bound (480000 mV). Core 0's plausibility bound on
 /// a delta (D1 step 2) assumes it.
 pub const MAX_VOLTAGE_MV: u32 = 260_000;
 /// Boot-lock flag of the controller's vflags (A12): the readings carry no presence.
@@ -52,8 +52,8 @@ pub(super) struct EnergyTracker {
     /// Previous `$GG` of this synced run; `None` after a link loss (no gap is bridged).
     prev_obs_ms: Option<u64>,
     seen_status: StatusKey,
-    /// Time of the first reading without a vehicle of an unplug in progress.
-    pending_unplug_since: Option<u64>,
+    /// One reading without a vehicle was seen since the last one with a vehicle.
+    pending_unplug: bool,
 }
 
 /// Inputs of one turn that the tracker does not own.
@@ -88,7 +88,7 @@ impl EnergyTracker {
             // The resync's own readings are before it: they open and close nothing (A12).
             self.baselined = true;
             self.generation = snap.sync_generation;
-            self.pending_unplug_since = None;
+            self.pending_unplug = false;
             self.counters.settled = false;
             self.prev_obs_ms = None;
             self.seen_meter_ms = snap.meter.map(|o| o.observed_at_ms);
@@ -139,26 +139,21 @@ impl EnergyTracker {
     /// Presence from a new, synced, post-resync status reading (D3).
     fn take_reading(&mut self, t: &Turn<'_>) {
         let c = &mut self.counters;
-        let (Some(state), Some(vflags)) = (t.snapshot.state, t.snapshot.vflags) else {
-            return;
-        };
-        let fresh = |at: u64| {
-            t.now_ms
-                .checked_sub(at)
-                .is_some_and(|age| age <= u64::from(t.state_max_age_ms))
-        };
-        let raw = if state.value == STATE_BOOT
-            || vflags.value & VFLAG_BOOT_LOCK != 0
-            || !fresh(state.observed_at_ms)
-            || !fresh(vflags.observed_at_ms)
-        {
+        // The one presence rule (F14), minus the boot-locked controller (A12): its readings
+        // carry no presence.
+        let boot_locked = t
+            .snapshot
+            .vflags
+            .is_some_and(|v| v.value & VFLAG_BOOT_LOCK != 0);
+        let raw = if boot_locked {
             None
         } else {
-            match state.value {
-                STATE_B | STATE_C => Some(true),
-                STATE_A | STATE_SLEEPING => Some(vflags.value & VFLAG_EV_CONNECTED != 0),
-                _ => None,
-            }
+            vehicle_presence(
+                t.snapshot,
+                t.health,
+                t.now_ms,
+                u64::from(t.state_max_age_ms),
+            )
         };
         let Some(raw) = raw else {
             c.settled = false;
@@ -170,16 +165,16 @@ impl EnergyTracker {
                 c.at_plug_in = Some((c.energy_nj, c.charge_ms));
             }
             c.presence = Some(true);
-            self.pending_unplug_since = None;
+            self.pending_unplug = false;
         } else if c.presence == Some(false) {
-            self.pending_unplug_since = None;
-        } else if self.pending_unplug_since.is_none() {
-            self.pending_unplug_since = Some(t.now_ms);
+            self.pending_unplug = false;
+        } else if !self.pending_unplug {
+            self.pending_unplug = true;
         } else {
             c.presence = Some(false);
-            self.pending_unplug_since = None;
+            self.pending_unplug = false;
         }
-        c.settled = c.presence == Some(raw) && self.pending_unplug_since.is_none();
+        c.settled = c.presence == Some(raw) && !self.pending_unplug;
     }
 }
 
