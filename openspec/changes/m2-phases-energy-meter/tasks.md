@@ -52,10 +52,10 @@
 ## 6. L2 scenarios (emulated chain)
 
 - [ ] 6.1 `tests/l2/test_scenarios.py` and `tests/l2/test_web_ui_api.py` read `energy.*`; a three-phase fixture checks `power_w` ≈ 3 × V × I and the energy rate. Verify: `L2_CHIP=esp32s3 tests/l2/ci-run.sh nova smoke` passes [L2]
-- [ ] 6.2 Nova restart during a charge: the session continues from the last save, and an installer restart saves first. Verify: new L2 test passes [L2]
-- [ ] 6.3 Controller reboot (`$FR` through the relay) with the vehicle plugged: the session stays open. Verify: new L2 test passes [L2]
-- [ ] 6.4 Import and reset through the API with the relay's `--augment`: the import sets `$GU` × phases + session, a second import gets 409, a reset makes the import allowed again. Verify: new L2 test passes [L2]
-- [ ] 6.5 Off behind a collecting energy store: flood the map until an energy store collects, then set Off during it. Verify: the Off is stored within the `config` Off bound (assert ≤ 1000 ms) [L2]
+- [x] 6.2 Nova restart during a charge: the session continues from the last save, and an installer restart saves first. Verify: new L2 test passes [L2] — 2026-12-18: `test_energy_meter.py::test_scenario_nova_restart_during_a_charge` passes on 21ed3aec (`restart: energy flush Asked (waited for it true)` before `settled`; a chip reset restores the save, not the energy since)
+- [x] 6.3 Controller reboot (`$FR` through the relay) with the vehicle plugged: the session stays open. Verify: new L2 test passes [L2] — 2026-12-18: `test_scenario_controller_reboot_keeps_the_session` passes; simulator states seen: `$AT 00 00 16 4000` (boot reading, no presence), then `$GS` state 02 with vflags 0x4100 until `$SB`, then 0x0100; the simulator never reports state 0x00 itself, and keeps the relay-closed flag in its sleeping state (so the console `$FR` needs the vehicle to stop asking, not a pause)
+- [x] 6.4 Import and reset through the API with the relay's `--augment`: the import sets `$GU` × phases + session, a second import gets 409, a reset makes the import allowed again. Verify: new L2 test passes [L2] — 2026-12-18: `test_scenario_energy_import_and_reset` passes (also `controller_total_changed`, `busy` for a read and an import during a pending read, `link_not_ready` with the link cut, and no `$GU` polling)
+- [x] 6.5 Off behind a collecting energy store: flood the map until an energy store collects, then set Off during it. Verify: the Off is stored within the `config` Off bound (assert ≤ 1000 ms) [L2] — 2026-12-18: `test_off_behind_a_collecting_energy_store` passes with `nova-nvs --aged-for-energy` (the map aged by user stores instead of flooded at run time; six keys): the energy store collected (21 calls, 1 erase, 441 ms) and the Off was stored 500 ms after it began (450 ms after the request); installer-store variant with six keys (`six-keys`): 441 ms store, Off 500 ms; esp-emu guest time, indicative only
 
 ## 7. Web UI
 

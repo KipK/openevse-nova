@@ -85,20 +85,24 @@ def _stats(port: int) -> dict:
 
 
 def test_scenario_new_state_and_info_fields(unit):
-    """Design D9 A1-A6: the state carries `charge_time_s`, `lifetime_energy_wh`, `vehicle_connected`, the five
+    """Design D9 A1-A6 (revised by m2-phases-energy-meter): the state carries Nova's own `energy` object
+    (`session_wh`, `session_charge_time_s`, `session_open`, `total_wh`) and `measurements.power_w` (the old
+    `charge_time_s`, `lifetime_energy_wh` and `session_energy_wh` are gone), `vehicle_connected`, the five
     `limits.caps` members and both installer revisions; the info carries the controller's `$GV` strings and the
     network (the station's SSID, address and signal, no access point on this station-only unit), never a password."""
     port = unit["port"]
     state = wait_until(lambda: (s := _state(port)) and s["vehicle_connected"] is True and s, timeout_s=60,
                        what="the vehicle seen as connected")
-    assert "lifetime_energy_wh" in state["measurements"], state["measurements"]
+    for gone in ("session_energy_wh", "lifetime_energy_wh", "charge_time_s"):
+        assert gone not in state["measurements"], (gone, state["measurements"])
+    assert "power_w" in state["measurements"], state["measurements"]
+    assert set(state["energy"]) == {"session_wh", "session_charge_time_s", "session_open", "total_wh"}, state["energy"]
 
     def charge_time() -> int | None:
-        doc = _state(port)["measurements"]["charge_time_s"]
-        if doc is None:
-            return None
-        assert isinstance(doc["value"], int) and not isinstance(doc["value"], bool), doc
-        return doc["value"]
+        energy = _state(port)["energy"]
+        assert all(isinstance(energy[k], int) and not isinstance(energy[k], bool)
+                   for k in ("session_wh", "session_charge_time_s", "total_wh")), energy
+        return energy["session_charge_time_s"] if energy["session_open"] else None
 
     # A charge is running (`chain_unit`): the charge time is a whole number of seconds and rises with it.
     first = wait_until(lambda: (v := charge_time()) is not None and v + 1, timeout_s=60, what="a charge time") - 1
@@ -151,14 +155,14 @@ def test_scenario_limits_rev_rises_after_an_installer_put(unit):
     port, auth = unit["port"], unit["auth"]
     before = _state(port)["installer"]
     try:
-        status, _, doc = http_request(port, "PUT", LIMITS, headers={**JSON, **auth}, body=b'{"max_current_ma": 15000}')
+        status, _, doc = http_request(port, "PUT", LIMITS, headers={**JSON, **auth}, body=b'{"max_current_ma": 15000, "phases": 1}')
         assert status == 200 and doc["max_current_ma"] == 15_000 and doc["saved"] is True, (status, doc)
         after = wait_until(lambda: (s := _state(port)["installer"])["limits_rev"] > before["limits_rev"] and s,
                            timeout_s=15, what="limits_rev rising", step_s=0.25)
         assert after["system_rev"] == before["system_rev"], (before, after)
 
         settled = _state(port)["installer"]["limits_rev"]
-        status, _, doc = http_request(port, "PUT", LIMITS, headers={**JSON, **auth}, body=b'{"max_current_ma": 100000}')
+        status, _, doc = http_request(port, "PUT", LIMITS, headers={**JSON, **auth}, body=b'{"max_current_ma": 100000, "phases": 1}')
         assert status == 422, (status, doc)
         # A state published after the refusal (a stream opened now: its first state is the snapshot, the next one a
         # publication of the control turn that follows the refused PUT) still carries the settled revision.
@@ -172,7 +176,7 @@ def test_scenario_limits_rev_rises_after_an_installer_put(unit):
         assert _state(port)["installer"]["limits_rev"] == settled, "a refused PUT raised the revision"
     finally:
         # The other tests of this module run on the unit as commissioned (16 A).
-        status, _, doc = http_request(port, "PUT", LIMITS, headers={**JSON, **auth}, body=b'{"max_current_ma": 16000}')
+        status, _, doc = http_request(port, "PUT", LIMITS, headers={**JSON, **auth}, body=b'{"max_current_ma": 16000, "phases": 1}')
         assert status == 200 and doc["max_current_ma"] == 16_000, (status, doc)
 
 

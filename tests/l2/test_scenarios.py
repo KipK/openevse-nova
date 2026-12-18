@@ -19,9 +19,9 @@ returns from `WifiController::new` there, so every test here skips on the emu im
 NOVA_L2_HTTP=1, NOVA_L2_CONTROL=1 and NOVA_L2_AUGMENT=1 (ci-run.sh sets all three for `nova` images), esp32s3 only.
 Logs in `artifacts/scenarios/`.
 
-Simulator divergences the relay's `--augment` corrects, so these scenarios mean what they say: `$GU` (Wh and Ws
-swapped, the session energy would read 0) and `$GC` (the fourth field follows the last `$SC`, so every decrease
-would lower Nova's "controller maximum" for good).
+Simulator divergence the relay's `--augment` corrects, so these scenarios mean what they say: `$GC` (the fourth
+field follows the last `$SC`, so every decrease would lower Nova's "controller maximum" for good). The session
+energy is Nova's own (`energy.*`, m2-phases-energy-meter); `$GU` is asked only by the installer's meter import.
 """
 import json
 import os
@@ -182,27 +182,27 @@ def _status_events(messages: list[dict]) -> list[str]:
     return [m["event"]["status"]["kind"] for m in messages if m["type"] == "event" and m["event"]["kind"] == "status"]
 
 
-def _energy(msg: dict) -> int | None:
-    value = msg["state"]["measurements"]["session_energy_wh"]
-    return None if value is None else value["value"]
-
-
 def test_scenario_plug_charge_unplug(charging):
     """Scenario 2: unplug the vehicle in the simulator mid-charge, plug it in again and let it ask for charge. The
     event stream carries the status changes in order (disconnected, connected, charging; `seq` rising), the state
     follows each, the simulator applies no current while nothing is plugged and 16 A again once charging, and the
-    session energy of each session is monotonic and rises while the charge runs (not a constant: with the
-    simulator's own `$GU` order it would read 0 Wh forever, which the relay's `--augment` corrects)."""
+    session energy of each session (`energy.session_wh`, counted by Nova from the current reading) is monotonic and
+    rises while the charge runs, stays visible after the unplug and starts again from 0 at the plug-in."""
     client = _ws(charging)
     try:
         first = client.recv_json()
         assert first["type"] == "state" and first["state"]["status"]["kind"] == "charging", first
-        # A charging session: the energy rises (the simulator charges 1 Wh per second at 16 A, `$GU` polled every ~10 s).
+        # A charging session: Nova counts the energy itself, 16 A x 230 V = 3680 W, about 1.02 Wh a second.
         # Read from the state resource: the stream sends a state only when something changed.
+        # The session opens once the readings of the boot lock are over (its readings carry no presence, design A12):
+        # the simulator charges before that, so wait for it.
+        wait_until(lambda: _state(charging["port"])["energy"]["session_open"], timeout_s=90,
+                   what="the session open", step_s=1.0)
         samples = []
         for _ in range(14):
-            if (e := _state(charging["port"])["measurements"]["session_energy_wh"]) is not None:
-                samples.append(e["value"])
+            energy = _state(charging["port"])["energy"]
+            assert energy["session_open"] is True, energy
+            samples.append(energy["session_wh"])
             time.sleep(2.5)
         assert samples == sorted(samples), f"session energy went down during one session: {samples}"
         assert samples[-1] > samples[0], f"session energy never rose during a charge: {samples}"
@@ -212,6 +212,10 @@ def test_scenario_plug_charge_unplug(charging):
         _sim(charging["sim_http"], "POST", "/api/ev/disconnect")
         gone = _read_until(client, lambda m: m["type"] == "state" and m["state"]["status"]["kind"] == "disconnected", 30)
         _wait_sim_amps(charging, 0.0)
+        # Two status readings without a vehicle close the session; its figures stay visible until the next plug-in.
+        closed = wait_until(lambda: (e := _state(charging["port"])["energy"]) and not e["session_open"] and e,
+                            timeout_s=30, what="the session closed after the unplug", step_s=0.5)
+        assert closed["session_wh"] >= before_unplug and closed["total_wh"] >= closed["session_wh"], closed
         _sim(charging["sim_http"], "POST", "/api/ev/connect")
         plugged = _read_until(client, lambda m: m["type"] == "state" and m["state"]["status"]["kind"] == "connected", 30)
         _sim(charging["sim_http"], "POST", "/api/ev/request_charge")
@@ -226,20 +230,19 @@ def test_scenario_plug_charge_unplug(charging):
     final = resumed[-1]["state"]
     assert final["link"] == "up" and final["requested"] == {"kind": "run", "current_ma": 16000}, final
     _wait_sim_amps(charging, 16.0)
-    # The new session's energy starts again and is monotonic as well (it need not be below the old session's
-    # last value if the simulator keeps counting: only its direction is a property of Nova).
-    # Only readings taken after the replug: the state carries the latest `$GU` value with its age, and `$GU` is polled
-    # about every 10 s, so the first reads can still show the old session's last value (CI 2026-12-13: [32, 1, 1, ...]).
-    replugged_at = time.monotonic()
+    # The new session starts again at 0 Wh and is monotonic: a plug-in opens a session (m2-phases-energy-meter,
+    # "A session opens at plug-in"), so it is below the first session's energy, which the unplug kept visible
+    # ("A session closes at unplug and stays visible").
     later = []
     for _ in range(12):
-        s = _state(charging["port"])
-        if (e := s["measurements"]["session_energy_wh"]) is not None \
-                and time.monotonic() - e["age_ms"] / 1000 > replugged_at:
-            later.append(e["value"])
+        energy = _state(charging["port"])["energy"]
+        if energy["session_open"]:
+            later.append(energy["session_wh"])
         time.sleep(2.5)
     assert len(later) >= 6, f"too few session energy readings after the replug: {later}"
     assert later == sorted(later), f"session energy went down in the second session: {later}"
+    assert later[0] < before_unplug, f"the second session did not start again from 0: {later} after {before_unplug}"
+    assert later[-1] > later[0], f"session energy never rose in the second session: {later}"
     print(f"session 2 energy: {later}")
 
 
@@ -522,7 +525,7 @@ def test_scenario_nova_reboot_mid_charge(request):
         wait_until(lambda: "config: UserStored" in _console_from(unit, start), timeout_s=45,
                    what="the user record stored", step_s=0.5)
         _wait_sim_amps(unit, 12.0)
-        before = _state(unit["port"])["measurements"]["session_energy_wh"]["value"]
+        before = _state(unit["port"])["energy"]["session_wh"]
         banners = _log(unit).count(BANNER)
         relay_start = len(_relay_text(unit))
         assert _control(unit["emu_ctl"], "reset") == "ok"
@@ -550,8 +553,10 @@ def test_scenario_nova_reboot_mid_charge(request):
             f"a run-state or boot-lock frame in the resync: {frames[:20]}"
         assert "FS" not in frames, "Nova paused a charge it had not stopped"
         assert "$AB" not in _relay_text(unit, relay_start), "the controller was rebooted too"
-        after = _state(unit["port"])["measurements"]["session_energy_wh"]["value"]
-        assert after >= before, f"the session energy went back: {before} -> {after}"
+        # No meter save happened in this unit (a periodic save is 300 s of charging apart), so the restarted meter
+        # starts again from the record it has: the figures are only recorded here. `test_energy_meter.py` checks the
+        # session across a restart against a save (m2-phases-energy-meter 6.2).
+        after = _state(unit["port"])["energy"]["session_wh"]
         print(f"reset: records survived (permanent {state['limits']['permanent_ma']} mA), energy {before} -> {after} Wh, "
               f"first frames {frames[:8]}")
 
@@ -564,7 +569,7 @@ _INSTALLER_STORED = re.compile(r"^\s*(\d+) INFO +\S+: config: InstallerStored \{
 
 def _put_limit(unit, auth: dict, max_ma: int) -> tuple[int, dict | None]:
     status, _, doc = http_request(unit["port"], "PUT", INSTALLER_LIMITS, headers={**JSON, **auth},
-                                  body=json.dumps({"max_current_ma": max_ma}).encode(), timeout=20)
+                                  body=json.dumps({"max_current_ma": max_ma, "phases": 1}).encode(), timeout=20)
     return status, doc
 
 

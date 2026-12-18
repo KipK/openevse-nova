@@ -403,6 +403,38 @@ fn an_aged_image_makes_the_next_installer_store_collect() {
     assert!(reads <= 56, "{reads}");
 }
 
+/// `--aged-for-energy`: the energy record is the sixth key of the map, and the next energy store collects
+/// garbage (one sector), where it does not on the same image without the ageing.
+#[test]
+fn an_energy_aged_image_makes_the_next_energy_store_collect() {
+    let spec = |aged| Spec {
+        aged_for_energy: aged,
+        ..aged_spec(None)
+    };
+    let fresh = build_image(&spec(false), SIZE).expect("a valid spec");
+    let aged = build_image(&spec(true), SIZE).expect("a valid spec");
+    let energy = encode(&Record::Energy(config::EnergyRecord::ZERO)).expect("encodes");
+    let store = |image: &[u8]| {
+        let mut map = RecordMap::new(RamFlash::new(image.to_vec()), 0..SIZE).expect("five sectors");
+        block_on(map.load(|_, _| {})).expect("the unit loads");
+        let before = map.flash().stats();
+        block_on(map.store(RecordKey::Energy, &energy)).expect("the store succeeds");
+        map.flash().stats().erases - before.erases
+    };
+    assert_eq!(store(&aged), 1);
+    let keys: Vec<_> = nova_nvs::load_records(&aged)
+        .expect("loads")
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+    assert!(keys.contains(&RecordKey::Energy), "{keys:?}");
+    assert_eq!(
+        nova_nvs::load_records(&fresh).expect("loads").len() + 1,
+        keys.len(),
+        "the energy record is the only addition"
+    );
+}
+
 /// At most `N` cache lines (the table of slots always admitted).
 fn lines<const N: usize>(held: usize, more: usize) -> bool {
     more != CACHE_LINE || held + more <= N * CACHE_LINE

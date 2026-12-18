@@ -116,10 +116,21 @@ def _state(port: int) -> dict:
     return doc
 
 
-def _put(unit, max_ma: int) -> tuple[int, dict]:
+def _put(unit, max_ma: int, phases: int = 1) -> tuple[int, dict]:
+    """`phases` is required by `PUT installer/limits` (m2-phases-energy-meter D9)."""
     status, _, doc = http_request(unit["port"], "PUT", LIMITS, headers={**JSON, **unit["auth"]},
-                                  body=f'{{"max_current_ma": {max_ma}}}'.encode())
+                                  body=json.dumps({"max_current_ma": max_ma, "phases": phases}).encode())
     return status, doc
+
+
+def _stored(doc: dict, max_ma: int, phases: int = 1) -> dict:
+    """`doc`, the 200 body of an applied, saved PUT, after checking it: `phases_defaulted` is the manager's provenance
+    (a PUT stored before the image mark is a v1 record and stays defaulted, m2-phases-energy-meter safety review S.2;
+    which side of the mark a PUT falls on depends on the unit's age, so only its type is checked here and the L1
+    handler tests pin the rule); every other field is exact."""
+    assert isinstance(doc.get("phases_defaulted"), bool), doc
+    return {"max_current_ma": max_ma, "phases": phases, "phases_defaulted": doc["phases_defaulted"], "saved": True,
+            "apply_pending": False}
 
 
 def _get(unit, path: str = LIMITS) -> dict:
@@ -134,7 +145,7 @@ def _log(unit) -> str:
 
 def _verdict_ms(text: str, max_ma: int, commissioning: bool) -> tuple[int, int]:
     """Device ms and log offset of the `config` task's verdict for `max_ma` (design D5: every completion logged)."""
-    pattern = re.compile(rf"config: InstallerStored \{{ ticket: Some\(\w+\(\d+\)\), max_ma: {max_ma}, "
+    pattern = re.compile(rf"config: InstallerStored \{{ ticket: Some\(\w+\(\d+\)\), max_ma: {max_ma}, phases: \d, "
                          rf"commissioning: {str(commissioning).lower()} \}}")
     for m in pattern.finditer(text):
         line_start = text.rfind("\n", 0, m.start()) + 1
@@ -155,7 +166,7 @@ def test_installer_routes_need_a_session(unit):
     """The real routes are wired to `InstallerAuth::authorize`: on a claimed unit, no session is 401 before the body
     is read (an invalid body is not 422), on GET and PUT, for limits and system."""
     port = unit["port"]
-    for method, path, body in (("GET", LIMITS, b""), ("PUT", LIMITS, b'{"max_current_ma": 100000}'),
+    for method, path, body in (("GET", LIMITS, b""), ("PUT", LIMITS, b'{"max_current_ma": 100000, "phases": 1}'),
                                ("GET", SYSTEM, b""), ("PUT", SYSTEM, b'{"hostname": 5}')):
         for auth in ({}, {"Authorization": "Bearer " + "0" * 32}):
             status, _, doc = http_request(port, method, path, headers={**JSON, **auth}, body=body)
@@ -203,7 +214,7 @@ def _apply(unit, max_ma: int, commissioning: bool) -> int:
     with the current applied. Returns the console offset just after the verdict."""
     amps = max_ma // 1000
     status, doc = _put(unit, max_ma)
-    assert (status, doc) == (200, {"max_current_ma": max_ma, "saved": True, "apply_pending": False}), (status, doc)
+    assert (status, doc) == (200, _stored(doc, max_ma)), (status, doc)
 
     def sent():
         text = _log(unit)  # the console drains asynchronously: the verdict line may still be on its way
@@ -233,6 +244,15 @@ def test_scenario_invalid_installer_value(unit):
     status, doc = _put(unit, 100_000)
     assert (status, doc["error"]["code"], doc["error"]["field"]) == (422, "invalid_field", "max_current_ma"), doc
     assert _get(unit) == before
+    # The phase count is required (400) and is 1 or 3 (422): m2-phases-energy-meter D9.
+    port = unit["port"]
+    status, _, doc = http_request(port, "PUT", LIMITS, headers={**JSON, **unit["auth"]},
+                                  body=b'{"max_current_ma": 16000}')
+    assert (status, doc["error"]["code"]) == (400, "invalid_body"), (status, doc)
+    status, _, doc = http_request(port, "PUT", LIMITS, headers={**JSON, **unit["auth"]},
+                                  body=b'{"max_current_ma": 16000, "phases": 2}')
+    assert (status, doc["error"]["code"], doc["error"]["field"]) == (422, "invalid_field", "phases"), (status, doc)
+    assert _get(unit) == before
     time.sleep(1)
     assert "max_ma: 100000" not in _log(unit), "the invalid value reached the config manager"
 
@@ -259,7 +279,7 @@ def test_concurrent_puts_one_is_refused_busy(unit):
     finally:
         http_request(port, "POST", "/debug/config-delay", headers=JSON, body=b'{"ms": 0}')
     holder.join(timeout=15)
-    assert first.get("answer") == (200, {"max_current_ma": 20_000, "saved": True, "apply_pending": False}), first
+    assert first.get("answer") == (200, _stored(first["answer"][1], 20_000)), first
     assert _get(unit)["max_current_ma"] == 20_000
     assert "max_ma: 18000" not in _log(unit), "the refused PUT reached the config manager"
 

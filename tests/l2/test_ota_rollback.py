@@ -206,7 +206,6 @@ def test_scenario_new_image_that_resets_before_the_self_mark(unit, images):
     wait_charging(unit)
     otadata = _otadata(unit, WORKDIR)
     nvs_off, nvs_size = nv.nvs_row()
-    nvs_before = unit.read_region(nvs_off, nvs_size, WORKDIR / "nvs-before.bin")
     count = banners(unit)
     since = len(_log(unit))
     relay_since = len(relay_text(unit))
@@ -214,6 +213,11 @@ def test_scenario_new_image_that_resets_before_the_self_mark(unit, images):
     expired_before = relay_state(unit)["hb_expired"]
     _upload_ok(unit, images["e"])
     # The early image panics before its banner: its boots are the bootloader's "Loaded app" lines after the switch.
+    # The upload's restart first saves the energy meter of the charge in progress (m2-phases-energy-meter D5, condition
+    # 5: one store before a restart Nova initiates), so `nvs` is read once the early image has booted, and the boot
+    # loop is what must leave it alone.
+    wait_until(lambda: len(LOADED.findall(_log(unit)[since:])) >= 1, timeout_s=240, what="the early image's first boot")
+    nvs_before = unit.read_region(nvs_off, nvs_size, WORKDIR / "nvs-before.bin")
     wait_until(lambda: len(LOADED.findall(_log(unit)[since:])) >= 5, timeout_s=240, what="the early image's boots")
     # The relay's heartbeat model falls back to 6 A once no pulse arrived for the interval.
     wait_until(lambda: sim_status(unit)["actual_current"] <= 6.0,

@@ -21,7 +21,8 @@ use std::{format, vec};
 
 use config::{
     encode, encode_version, validate_ap_psk, validate_installer, validate_system, validate_user,
-    Credentials, Provisioning, Record, RecordKey, Secret, SystemInput, DEFAULT_NOMINAL_VOLTAGE_MV,
+    Credentials, EnergyRecord, Provisioning, Record, RecordKey, Secret, SystemInput,
+    DEFAULT_NOMINAL_VOLTAGE_MV,
 };
 use evse_core::charger::{Mode, UserSettings};
 use nvs_map::{RamFlash, RecordMap, FLASH_SECTOR};
@@ -74,6 +75,12 @@ pub struct Spec {
     /// collects garbage (erases a sector): the L2 image of an Off queued behind a collecting
     /// store (`m1-firmware-integration` task 7.2).
     pub aged_for_installer_ma: Option<u32>,
+    /// Write a zero energy record (the sixth key of the map; `aged_for_energy` implies it).
+    pub with_energy: bool,
+    /// Write a zero energy record, then store the user record again until the next store of an
+    /// energy record collects garbage: the L2 image of an Off queued behind a collecting energy
+    /// store (`m2-phases-energy-meter` task 6.5). Exclusive with `aged_for_installer_ma`.
+    pub aged_for_energy: bool,
 }
 
 /// Most user stores [`Spec::aged_for_installer_ma`] tries (a 5-sector map collects every 150
@@ -118,7 +125,7 @@ pub fn build_image(spec: &Spec, size: u32) -> Result<Vec<u8>, String> {
             .map_err(|e| format!("installer: {e:?}"))?;
         let installer = encode_record(spec, &Record::Installer(installer))
             .map_err(|e| format!("installer: {e:?}"))?;
-        let user = user.ok_or("aging needs a user record")?;
+        let user = user.as_ref().ok_or("aging needs a user record")?;
         let mut stores = 0;
         while !store_collects(flash.bytes(), RecordKey::Installer, &installer)? {
             stores += 1;
@@ -127,7 +134,22 @@ pub fn build_image(spec: &Spec, size: u32) -> Result<Vec<u8>, String> {
                     "no collecting installer store after {AGE_STORES_MAX} user stores"
                 ));
             }
-            store_loaded(&mut flash, RecordKey::User, &user)?;
+            store_loaded(&mut flash, RecordKey::User, user)?;
+        }
+    }
+    if spec.aged_for_energy {
+        let energy = encode_record(spec, &Record::Energy(EnergyRecord::ZERO))
+            .map_err(|e| format!("energy: {e:?}"))?;
+        let user = user.as_ref().ok_or("aging needs a user record")?;
+        let mut stores = 0;
+        while !store_collects(flash.bytes(), RecordKey::Energy, &energy)? {
+            stores += 1;
+            if stores > AGE_STORES_MAX {
+                return Err(format!(
+                    "no collecting energy store after {AGE_STORES_MAX} user stores"
+                ));
+            }
+            store_loaded(&mut flash, RecordKey::User, user)?;
         }
     }
     Ok(flash.into_inner())
@@ -218,6 +240,10 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
             .step(u32::MAX)
             .ok_or("installer_pin: hash did not finish")?;
         out.push(Record::Credentials(Credentials { installer_pin }));
+    }
+    if spec.with_energy || spec.aged_for_energy {
+        // The sixth key, so the collecting store is the worst case of the map (design A11).
+        out.push(Record::Energy(EnergyRecord::ZERO));
     }
     Ok(out)
 }

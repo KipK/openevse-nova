@@ -243,7 +243,8 @@ def test_scenario_ui_smoke_against_the_emulated_unit(unit_page):
         assert CONTROLLER_EXPLANATION in controller_text, controller_text
         assert not AMPS.search(controller_text), f"a current figure while the controller does not answer: {controller_text}"
         assert _tile(page, "Measured current").endswith("—"), _tile(page, "Measured current")
-        assert _tile(page, "Allowed maximum").endswith("—"), _tile(page, "Allowed maximum")
+        # The hero shows only the status block when no figure is available (m1-web-ui 10.9): no allowed-maximum tile.
+        assert page.get_by_text("Allowed maximum", exact=True).count() == 0, _main_text(page)
         controller_chip = page.get_by_text("Nova online", exact=True)
         expect(controller_chip).to_be_visible()
         main_action = page.get_by_role("button", name="Pause", exact=True)
