@@ -861,3 +861,36 @@ fn regression_relocked_sleep_reported_while_down_is_external() {
     assert_eq!(h.status(), charger_support::EXTERNAL);
     assert_eq!(h.count(0, "SB"), 0);
 }
+
+/// Regression (seed 1e01bd9d, "SB at 60000 within the minimum off time from 30250"): Nova's
+/// `$FE` (Off → Normal) wakes the controller and the next `$GS` reads `Enable()`'s 0x00.
+/// The relay closes 250 ms later and the controller reboots in the same instant, both
+/// unseen during a cut. That 0x00 reading counted as an `$AT 00` boot marker, so the
+/// detected reboot did not start the minimum off time and `$SB` came 250 ms short of it.
+#[test]
+fn regression_enable_0x00_read_after_the_wake_is_not_a_boot_marker() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = false;
+    let ops = vec![
+        Op::Cut(1546),
+        Op::Cmd(Command::SetMode(Mode::Normal)),
+        Op::Advance(12_109),
+        Op::Advance(16_345),
+        Op::Cut(250),
+        Op::Reboot {
+            asleep: false,
+            notice: false,
+            boot_lock: false,
+        },
+        Op::Advance(MIN_OFF_MS),
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_case(ctl, true, 0, ops, &counts).unwrap();
+    assert_eq!(
+        counts.into_inner().sb,
+        1,
+        "the lock is released after the window"
+    );
+}

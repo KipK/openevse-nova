@@ -94,7 +94,8 @@ pub(crate) struct RunLatches {
     /// previous state.
     prev_state: Option<u8>,
     /// The last observation was the `$AT 00` boot marker (a change into 0x00 from a known
-    /// state): the reboot notice that follows keeps the previous state known.
+    /// state, not explained by Nova's `$FE`): the reboot notice that follows keeps the
+    /// previous state known.
     boot_marker: bool,
     /// Start of the minimum off time window.
     off_since_ms: u64,
@@ -215,7 +216,13 @@ impl RunLatches {
         if state == STATE_BOOT {
             // A new `$AT 00` after an unconfirmed `$SB` is a new boot too.
             if prev != Some(STATE_BOOT) || relay_maybe_closed {
-                self.boot_marker = prev.is_some();
+                // The link clears the run command on an `$AT 00`: with Nova's `$FE` still
+                // the run command of this boot, the 0x00 is that wake's `Enable()` phase,
+                // 250 ms before the relay closes, not a boot report. A reboot notice that
+                // follows must then start the minimum off time (proptest seed 1e01bd9d,
+                // "SB at 60000 within the minimum off time from 30250").
+                let nova_wake = rc.is_some_and(|rc| rc.op == RunOp::Enable);
+                self.boot_marker = prev.is_some() && !nova_wake;
                 // The `$AT 00` of a reboot from B or C: the relay opened.
                 if relay_maybe_closed {
                     self.start_off_window(now_ms);
