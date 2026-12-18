@@ -11,11 +11,12 @@
 //! Nothing relies on older images ignoring unknown keys or versions: m1-config D4 reads those
 //! as unreadable and fails safe.
 //!
-//! The first format bump or new record kind must update [`ROLLBACK_SAFE`] (the formats every
-//! image this one may roll back to can read) and keep the encoder of each version it still
-//! reads, so an existing record can be rewritten in its own version before the mark.
+//! No downgrade below the change `m2-phases-energy-meter` is supported, so [`ROLLBACK_SAFE`]
+//! stays as it is: a new record kind or a new version is simply not in it and waits for the
+//! mark (design D9). An encoder of each version an image still reads is kept, so an existing
+//! record can be rewritten in its own version before the mark.
 use crate::manager::status_index;
-use crate::record::{RecordKey, SCHEMA_VERSION};
+use crate::record::{current_version, RecordKey};
 
 /// A record kind and the version of its envelope.
 pub type RecordFormat = (RecordKey, u8);
@@ -46,7 +47,11 @@ const fn lists(set: &[RecordFormat], key: RecordKey, version: u8) -> bool {
 // anyway (see `ConfigManager`), but a format the previous image cannot read would come back
 // as "unreadable" (Off, `user_settings_lost`) after a rollback.
 const _: () = assert!(
-    lists(ROLLBACK_SAFE, RecordKey::User, SCHEMA_VERSION),
+    lists(
+        ROLLBACK_SAFE,
+        RecordKey::User,
+        current_version(RecordKey::User)
+    ),
     "the user record this image writes must be in ROLLBACK_SAFE (m1-ota D7)"
 );
 
@@ -57,7 +62,7 @@ pub struct FormatGate {
     rollback_safe: &'static [RecordFormat],
     /// Version of each record present and readable, by `status_index`; `None` when absent or
     /// unreadable.
-    stored: [Option<u8>; 5],
+    stored: [Option<u8>; 6],
 }
 
 impl FormatGate {
@@ -66,7 +71,7 @@ impl FormatGate {
         FormatGate {
             confirmed: false,
             rollback_safe,
-            stored: [None; 5],
+            stored: [None; 6],
         }
     }
 

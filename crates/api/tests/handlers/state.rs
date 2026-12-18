@@ -8,8 +8,8 @@ use api::state::{
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::{
-    ChargeStatus, ChargerState, Command, LinkStatus, Mode, PauseCause, PausedBy, UserSettings,
-    Value, MIN_OFF_MS,
+    ChargeStatus, ChargerState, Command, EnergyCounters, LinkStatus, Mode, PauseCause, PausedBy,
+    UserSettings, Value, MIN_OFF_MS,
 };
 use evse_core::charger::{ChargerConfig, TemporarySetting};
 use evse_core::constraints::{CapSource, CapState, CapStatus, ControllerTarget, Gate, Gates};
@@ -110,7 +110,6 @@ fn scenario_never_observed_measurement() {
     let h = ChargerHarness::new(config(), normal(16_000), FakeController::idle_v9());
     let ex = get_state(&h, 0, &context(), "never_observed");
     assert!(ex.body.contains(r#""voltage_mv":null"#), "{}", ex.body);
-    assert!(ex.body.contains(r#""session_energy_wh":null"#));
     assert!(ex
         .body
         .contains(r#""status":{"kind":"unknown","paused_by":null,"fault_state":null}"#));
@@ -225,9 +224,9 @@ pub fn full_state() -> ChargerState {
         controller_max_ma: Some(value(u32::MAX, 0)),
         measured_current_ma: Some(value(i32::MIN, 0)),
         voltage_mv: Some(value(i32::MIN, 0)),
-        session_energy_wh: Some(value(u32::MAX, 0)),
         charge_time_s: Some(value(u32::MAX, 0)),
-        lifetime_energy_wh: Some(value(u32::MAX, 0)),
+        power_w: Some(value(i32::MIN, 0)),
+        energy: EnergyCounters::default(),
         vehicle_connected: Some(true),
         vehicle_fresh_until_ms: Some(u64::MAX),
         temperature_dc: Some(value(i16::MIN, 0)),
@@ -276,9 +275,8 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     s.temperature_dc.as_mut().unwrap().stale = false;
     s.controller_capacity_ma.as_mut().unwrap().stale = false;
     s.controller_max_ma.as_mut().unwrap().stale = false;
-    s.session_energy_wh.as_mut().unwrap().stale = false;
     s.charge_time_s.as_mut().unwrap().stale = false;
-    s.lifetime_energy_wh.as_mut().unwrap().stale = false;
+    s.power_w.as_mut().unwrap().stale = false;
     // Observations at 0 and a resume at u64::MAX: `now` near 10^19 makes every age and the
     // countdown 19 or 20 digits wide.
     let now_ms = 10_000_000_000_000_000_000;
@@ -298,8 +296,8 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     )
     .expect("fits");
     assert!(reply.len <= STATE_BUF, "{} bytes", reply.len);
-    // The fixture is the true worst case (1,922 B measured): a shrinking one would hide growth.
-    assert!(reply.len >= 1922, "{} bytes", reply.len);
+    // The fixture is the true worst case (1,751 B measured, 1,922 B before the two `$GU` fields went; task 4.1 adds the meter's): a shrinking one would hide growth.
+    assert!(reply.len >= 1751, "{} bytes", reply.len);
     let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
     for gate in ["mode_off", "below_minimum", "installer_config_invalid"] {
         assert!(body.contains(gate));
@@ -406,7 +404,6 @@ fn charging_snapshot(read_at_ms: u64) -> Snapshot {
     let mut state = full_state();
     state.link = LinkStatus::Up;
     state.charge_time_s = Some(fresh(6120));
-    state.lifetime_energy_wh = Some(fresh(1_235_000));
     state.vehicle_connected = Some(true);
     Snapshot {
         state,
@@ -467,10 +464,6 @@ fn scenario_nova_stalled() {
     assert!(stalled.contains(r#""vehicle_connected":null"#), "{stalled}");
     assert!(
         stalled.contains(r#""charge_time_s":{"value":6120,"age_ms":1001,"stale":true}"#),
-        "{stalled}"
-    );
-    assert!(
-        stalled.contains(r#""lifetime_energy_wh":{"value":1235000,"age_ms":1001,"stale":true}"#),
         "{stalled}"
     );
     assert!(

@@ -26,7 +26,7 @@ use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use core::cell::RefCell;
 use evse_core::charger::{
-    ButtonAction, ChargerState, ControllerFault, Event, EventKind, Value, Warning,
+    ButtonAction, ChargerState, ControllerFault, EnergyCounters, Event, EventKind, Value, Warning,
 };
 use evse_core::constraints::Gates;
 
@@ -272,9 +272,10 @@ fn shown(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> Shown {
     state.controller_capacity_ma = untimed(state.controller_capacity_ma);
     state.measured_current_ma = untimed(state.measured_current_ma);
     state.voltage_mv = untimed(state.voltage_mv);
-    state.session_energy_wh = untimed(state.session_energy_wh);
     state.charge_time_s = untimed(state.charge_time_s);
-    state.lifetime_energy_wh = untimed(state.lifetime_energy_wh);
+    state.power_w = untimed(state.power_w);
+    // Core 1's counters change on every reading; the meter on core 0 shows the energy (task 4.1).
+    state.energy = EnergyCounters::default();
     state.temperature_dc = untimed(state.temperature_dc);
     Shown {
         state,

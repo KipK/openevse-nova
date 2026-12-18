@@ -329,6 +329,7 @@ fn op_kind(op: &Op) -> &'static str {
             RecordKey::System => "write system",
             RecordKey::Credentials => "write credentials",
             RecordKey::Provisioning => "write provisioning",
+            RecordKey::Energy => "write energy",
         },
         Op::Erase { key } => match key {
             RecordKey::User => "erase user",
@@ -336,6 +337,7 @@ fn op_kind(op: &Op) -> &'static str {
             RecordKey::System => "erase system",
             RecordKey::Credentials => "erase credentials",
             RecordKey::Provisioning => "erase provisioning",
+            RecordKey::Energy => "erase energy",
         },
     }
 }
@@ -371,14 +373,14 @@ impl Sim {
                 ..
             } => {
                 allowed.installer_stored.insert(max_ma);
-                self.ch.set_installer_max(self.now, max_ma);
+                self.ch.set_installer(self.now, max_ma, 1);
                 if commissioning {
                     let cmd = Command::SetPermanentLimit { limit_ma: max_ma };
                     assert!(self.ch.command(self.now, cmd).is_ok());
                 }
             }
             Completion::InstallerUnsaved { max_ma, .. } => {
-                self.ch.set_installer_max(self.now, max_ma)
+                self.ch.set_installer(self.now, max_ma, 1)
             }
             _ => {}
         }
@@ -435,6 +437,8 @@ impl Sim {
             }
             // This model never stages it (tests/provisioning.rs covers the record).
             RecordKey::Provisioning => panic!("provisioning is never staged here"),
+            // Task 2.5 starts the meter jobs; task 2.7 extends this test with key 6.
+            RecordKey::Energy => panic!("the manager writes no energy record yet"),
         }
     }
 

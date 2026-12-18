@@ -373,7 +373,8 @@ impl Applier {
 /// (charge-control D12), then on commissioning the permanent user limit, so the running limit
 /// is the new maximum and not the 6000 mA of a fresh unit.
 pub fn apply_to_charger(charger: &mut Charger, now_ms: u64, submission: &Submission) {
-    charger.set_installer_max(now_ms, submission.max_ma);
+    let phases = charger.config().installer_phases;
+    charger.set_installer(now_ms, submission.max_ma, phases);
     if submission.commissioning {
         // Cannot be refused: the limit equals the maximum just set, which `config` validated
         // into 6000..=80000 mA.

@@ -10,8 +10,6 @@ pub struct PollPeriods {
     pub meter_ms: u32,
     /// `$GS` (state, elapsed time, vflags).
     pub status_ms: u32,
-    /// `$GU` (energy).
-    pub energy_ms: u32,
     /// `$GP` (temperatures).
     pub temperatures_ms: u32,
     /// `$GC` while a vehicle is connected (states 0x02 and 0x03).
@@ -25,7 +23,6 @@ impl Default for PollPeriods {
         PollPeriods {
             meter_ms: 1000,
             status_ms: 5000,
-            energy_ms: 10_000,
             temperatures_ms: 30_000,
             current_range_active_ms: 5000,
             current_range_idle_ms: 30_000,
@@ -88,7 +85,6 @@ impl LinkConfig {
         for period in [
             &mut p.meter_ms,
             &mut p.status_ms,
-            &mut p.energy_ms,
             &mut p.temperatures_ms,
             &mut p.current_range_active_ms,
             &mut p.current_range_idle_ms,

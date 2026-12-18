@@ -56,9 +56,7 @@ pub(crate) fn snapshot(seq: u32, permitted_ma: u32, now_ms: u64) -> Snapshot {
     state.controller_capacity_ma = Some(at(32_000, now_ms));
     state.measured_current_ma = Some(at(15_800, now_ms));
     state.voltage_mv = Some(at(230_000, now_ms));
-    state.session_energy_wh = Some(at(1_200, now_ms));
     state.charge_time_s = Some(at(3_600, now_ms));
-    state.lifetime_energy_wh = Some(at(1_235_000, now_ms));
     state.vehicle_connected = Some(true);
     state.temperature_dc = Some(at(250, now_ms));
     state.resume_at_ms = None;

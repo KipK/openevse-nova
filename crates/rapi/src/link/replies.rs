@@ -19,7 +19,7 @@ const HEARTBEAT_MISSED_NOACK: u16 = 2;
 const POST_FAILURE_CODES: [u8; 4] = [0x07, 0x08, 0x09, 0x11];
 
 /// A matched reply carried a payload we could not parse.
-struct BadPayload;
+pub(super) struct BadPayload;
 
 /// J1772 states B and C: a vehicle is connected.
 fn is_plugged(state: Option<u8>) -> bool {
@@ -190,6 +190,7 @@ impl Link {
             }
             Op::ClearBootLock => self.boot_lock_reply(reply),
             Op::Console => self.console_replied(reply),
+            Op::EnergyRead => return self.energy_replied(reply),
             Op::Poll(poll) => {
                 self.poll_due_ms[poll.index()] = after(self.now_ms, self.poll_period_ms(poll));
                 let parsed = ok && self.poll_reply(poll, &reply.data, f.sent_at_ms).is_ok();
@@ -355,6 +356,7 @@ impl Link {
         self.phase = Phase::Unsupported;
         self.finish_feature(FeatureOutcome::Failed);
         self.console_link_lost();
+        self.energy_link_lost();
         self.emit(LinkEvent::Unsupported);
     }
 
@@ -474,7 +476,6 @@ impl Link {
                     self.boot.lock_release_refused = false;
                 }
             }
-            Poll::Energy => self.snapshot.energy = observed(typed::energy(data)?, now),
             Poll::Temperatures => {
                 self.snapshot.temperatures = observed(typed::temperatures(data)?, now);
             }

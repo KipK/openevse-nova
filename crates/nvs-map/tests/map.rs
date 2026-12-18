@@ -515,13 +515,13 @@ fn a_flash_error() {
 #[test]
 fn garbage_collection_keeps_the_newest_records() {
     let mut map = blank();
-    let mut last: [Option<Vec<u8>>; 5] = Default::default();
+    let mut last: [Option<Vec<u8>>; RecordKey::ALL.len()] = Default::default();
     for i in 0..3000usize {
-        let key = RecordKey::ALL[i % 5];
+        let key = RecordKey::ALL[i % RecordKey::ALL.len()];
         let len = 1 + (i * 37) % 512;
         let value = vec![(i % 251) as u8 + 1; len];
         store(&mut map, key, &value).unwrap();
-        last[i % 5] = Some(value);
+        last[i % RecordKey::ALL.len()] = Some(value);
     }
     for (key, value) in RecordKey::ALL.into_iter().zip(&last) {
         assert_eq!(fetch(&mut map, key).as_ref(), value.as_ref());
@@ -687,12 +687,12 @@ fn a_neutralized_item_goes_through_garbage_collection() {
     let base = bytes(&mut commissioned());
     let value = [0x5A; 100];
     let (mut map, _) = boot(cut_store(&base, RecordKey::User, &value, 60), "cut");
-    let mut last: [Option<Vec<u8>>; 5] = Default::default();
+    let mut last: [Option<Vec<u8>>; RecordKey::ALL.len()] = Default::default();
     for i in 0..1500usize {
-        let key = RecordKey::ALL[i % 5];
+        let key = RecordKey::ALL[i % RecordKey::ALL.len()];
         let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512];
         store(&mut map, key, &value).unwrap();
-        last[i % 5] = Some(value);
+        last[i % RecordKey::ALL.len()] = Some(value);
     }
     assert!(stats(&mut map).erases > 10, "pages were recycled");
     let (mut map, _) = boot(bytes(&mut map), "after");
@@ -1082,8 +1082,8 @@ fn scenario_installer_max_lowered_then_damaged_never_reads_the_higher_value() {
 }
 
 /// Released v1 records of `config` (its golden files): what `ConfigManager` reads as a
-/// commissioned, claimed unit; the provisioning record as plain bytes.
-fn records() -> [(RecordKey, Vec<u8>); 5] {
+/// commissioned, claimed unit; the provisioning and energy records as plain bytes.
+fn records() -> [(RecordKey, Vec<u8>); 6] {
     [
         (
             RecordKey::User,
@@ -1102,6 +1102,7 @@ fn records() -> [(RecordKey, Vec<u8>); 5] {
             include_bytes!("../../config/tests/golden/credentials_v1.bin").to_vec(),
         ),
         (RecordKey::Provisioning, vec![0x50; 20]),
+        (RecordKey::Energy, vec![0x60; 33]),
     ]
 }
 
@@ -1340,7 +1341,7 @@ fn cut_after_item(image: &[u8], op: impl Fn(&mut Map), item: &[u8]) -> (Vec<u8>,
 
 /// A second valid record of each key, where one is at hand (no other system record: the same
 /// bytes again).
-fn new_records() -> [(RecordKey, Vec<u8>); 5] {
+fn new_records() -> [(RecordKey, Vec<u8>); 6] {
     let pin = PinRecord {
         alg: 1,
         iterations: 10_000,
@@ -1360,6 +1361,7 @@ fn new_records() -> [(RecordKey, Vec<u8>); 5] {
             encode(&credentials).unwrap().to_vec(),
         ),
         (RecordKey::Provisioning, vec![0x51; 25]),
+        (RecordKey::Energy, vec![0x61; 33]),
     ]
 }
 
@@ -1571,7 +1573,7 @@ fn a_map_of_fewer_than_three_pages_is_refused() {
 fn used_map() -> Vec<u8> {
     let mut map = blank();
     for i in 0..700usize {
-        let key = RecordKey::ALL[i % 5];
+        let key = RecordKey::ALL[i % RecordKey::ALL.len()];
         store(
             &mut map,
             key,

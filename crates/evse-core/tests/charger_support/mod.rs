@@ -368,8 +368,13 @@ impl ChargerHarness {
     }
 
     pub fn set_installer_max(&mut self, max_ma: u32) {
+        let phases = self.ch.config().installer_phases;
+        self.set_installer(max_ma, phases);
+    }
+
+    pub fn set_installer(&mut self, max_ma: u32, phases: u8) {
         self.installer_max_ma = max_ma;
-        self.ch.set_installer_max(self.now, max_ma);
+        self.ch.set_installer(self.now, max_ma, phases);
         self.pump();
     }
 

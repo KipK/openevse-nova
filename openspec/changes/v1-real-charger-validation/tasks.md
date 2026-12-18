@@ -23,7 +23,7 @@ Rules for every task:
 ## 3. Web UI with a vehicle
 
 - [ ] 3.1 First commissioning with a vehicle plugged (from `m1-web-ui` 10.1): on a phone, set the installer maximum while a vehicle is plugged. Pass: the warning is shown, then charging starts after about 60 s. Needs: vehicle [L3]
-- [ ] 3.2 `charge_time_s` on the 8.x controller (from `m1-web-ui` 10.6): plug, charge, pause, resume, unplug, plug again. Pass: record whether the counter holds while paused and resets on plug-in as finding F11 of `m1-web-ui` states; if it differs, open a change for the UI text. Needs: vehicle [L3]
+- [x] 3.2 `charge_time_s` on the 8.x controller (from `m1-web-ui` 10.6): plug, charge, pause, resume, unplug, plug again. Pass: record whether the counter holds while paused and resets on plug-in as finding F11 of `m1-web-ui` states; if it differs, open a change for the UI text. Needs: vehicle [L3] **Superseded (not run) by `m2-phases-energy-meter`:** Nova no longer reads the controller's `charge_time_s`; it counts the session charge time itself (`energy.session_charge_time_s`), checked by that change's L3 task 8.2.
 
 ## 4. Optional, bench controller only (boot lock off)
 
