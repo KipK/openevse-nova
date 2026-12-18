@@ -9,13 +9,14 @@ use heapless::{String, Vec};
 
 use crate::crc::crc32;
 use crate::dto::{
-    CredentialsV1, EnergyV1, InstallerV1, ModeV1, ProvisioningV1, SystemV1, TemporaryV1, UserV1,
+    CredentialsV1, EnergyV1, InstallerV1, InstallerV2, ModeV1, ProvisioningV1, SystemV1,
+    TemporaryV1, UserV1,
 };
 use crate::error::{DecodeError, FieldError};
 use crate::secret::Secret;
 use crate::validate::{
-    is_valid_host_name, validate_ap_psk, validate_installer_max, validate_pin_record,
-    validate_system, validate_user, SystemInput,
+    is_valid_host_name, validate_ap_psk, validate_installer, validate_pin_record, validate_system,
+    validate_user, SystemInput,
 };
 
 /// Largest record (envelope included); also the buffer size the backend must provide.
@@ -26,8 +27,9 @@ pub const MAX_RECORD_LEN: usize = 512;
 /// changes the arm of its kind and adds the codec of the new version.
 pub const fn current_version(key: RecordKey) -> u8 {
     match key {
+        // v2 adds the phase count (D9); v1 is still written before the mark while it is 1.
+        RecordKey::Installer => 2,
         RecordKey::User
-        | RecordKey::Installer
         | RecordKey::System
         | RecordKey::Credentials
         | RecordKey::Provisioning
@@ -72,16 +74,30 @@ impl RecordKey {
     }
 }
 
-/// A validated installer maximum. Built only by [`validate_installer_max`] (directly or
-/// through a decoder), so no unvalidated value reaches a `ChargerConfig`.
+/// A validated installer maximum and phase count. Built only by [`validate_installer`]
+/// (directly or through a decoder), so no unvalidated value reaches a `ChargerConfig`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Installer {
     pub(crate) max_current_ma: u32,
+    pub(crate) phases: u8,
+    /// Read from a version-1 record, which predates the phase count (D9).
+    pub(crate) phases_defaulted: bool,
 }
 
 impl Installer {
     pub fn max_current_ma(&self) -> u32 {
         self.max_current_ma
+    }
+
+    /// 1 or 3.
+    pub fn phases(&self) -> u8 {
+        self.phases
+    }
+
+    /// The phase count was not chosen but read from a version-1 record as 1 (D9). Only a
+    /// decoder sets it.
+    pub fn phases_defaulted(&self) -> bool {
+        self.phases_defaulted
     }
 }
 
@@ -275,8 +291,10 @@ impl Record {
 /// stay at their defaults (design D3, review item 5); only the voltage comes from `system`.
 /// `None` (no readable installer record) gives the fail-safe 0 mA, which closes the gate
 /// "installer configuration invalid" (design D4).
+/// The phase count is the stored one, 1 without a readable record.
 pub fn charger_config(installer: Option<&Installer>, system: &SystemConfig) -> ChargerConfig {
     let mut cfg = ChargerConfig::new(installer.map_or(0, Installer::max_current_ma));
+    cfg.installer_phases = installer.map_or(1, Installer::phases);
     cfg.link.voltage_mv = system.nominal_voltage_mv;
     cfg
 }
@@ -287,11 +305,13 @@ pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
 }
 
 /// Validate, then serialise in `version` (m1-ota D7: before the image mark an existing record
-/// is rewritten in the version it was read in). One payload per version this image writes;
-/// today only the one of [`current_version`].
-pub(crate) fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, FieldError> {
-    if version != current_version(record.key()) {
-        return Err(FieldError::format("record", "unknown version"));
+/// is rewritten in the version it was read in). One payload per version this image writes:
+/// the one of [`current_version`], and installer v1 for a single-phase record (D9).
+pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, FieldError> {
+    let unknown = || FieldError::format("record", "unknown version");
+    let writes_installer_v1 = matches!(record, Record::Installer(i) if i.phases == 1);
+    if version != current_version(record.key()) && !(version == 1 && writes_installer_v1) {
+        return Err(unknown());
     }
     let mut payload = [0u8; MAX_RECORD_LEN - HEADER_LEN - CRC_LEN];
     let used = match record {
@@ -300,13 +320,23 @@ pub(crate) fn encode_version(record: &Record, version: u8) -> Result<RecordBytes
             to_payload(&user_to_dto(u), &mut payload)?
         }
         Record::Installer(i) => {
-            validate_installer_max(i.max_current_ma)?;
-            to_payload(
-                &InstallerV1 {
-                    max_current_ma: i.max_current_ma,
-                },
-                &mut payload,
-            )?
+            validate_installer(i.max_current_ma, i.phases)?;
+            if version == 1 {
+                to_payload(
+                    &InstallerV1 {
+                        max_current_ma: i.max_current_ma,
+                    },
+                    &mut payload,
+                )?
+            } else {
+                to_payload(
+                    &InstallerV2 {
+                        max_current_ma: i.max_current_ma,
+                        phases: i.phases,
+                    },
+                    &mut payload,
+                )?
+            }
         }
         Record::System(s) => {
             let dto = system_to_dto(s)?;
@@ -417,11 +447,20 @@ pub fn decode_user(bytes: &[u8]) -> Result<UserSettings, DecodeError> {
     }
 }
 
+/// The installer record. v1 predates the phase count: it reads as single-phase, defaulted (D9).
 pub fn decode_installer(bytes: &[u8]) -> Result<Installer, DecodeError> {
     match open(RecordKey::Installer, bytes)? {
         (1, payload) => {
             let d = parse::<InstallerV1>(payload)?;
-            validate_installer_max(d.max_current_ma).map_err(DecodeError::Invalid)
+            let i = validate_installer(d.max_current_ma, 1).map_err(DecodeError::Invalid)?;
+            Ok(Installer {
+                phases_defaulted: true,
+                ..i
+            })
+        }
+        (2, payload) => {
+            let d = parse::<InstallerV2>(payload)?;
+            validate_installer(d.max_current_ma, d.phases).map_err(DecodeError::Invalid)
         }
         (v, _) => Err(DecodeError::UnknownVersion(v)),
     }

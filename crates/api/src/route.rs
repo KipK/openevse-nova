@@ -434,7 +434,8 @@ pub(crate) fn invalid_field(e: FieldError) -> ApiError {
     let (min, max) = match e.bounds {
         Bounds::Range { min, max } => (u32::try_from(min).ok(), u32::try_from(max).ok()),
         Bounds::Length { min, max } => (u32::try_from(min).ok(), u32::try_from(max).ok()),
-        Bounds::Format(_) => (None, None),
+        // m2-phases-energy-meter task 4.2 decides how the allowed values (phases: 1, 3) render.
+        Bounds::Format(_) | Bounds::OneOf(_) => (None, None),
     };
     ApiError::InvalidField {
         field: e.field,
@@ -452,7 +453,9 @@ fn parse_pin_request(body: &[u8]) -> Result<PinRequest, ApiError> {
 
 fn parse_installer_limits(body: &[u8]) -> Result<Installer, ApiError> {
     let r: InstallerLimitsUpdate = parse(body)?;
-    config::validate_installer_max(r.max_current_ma).map_err(invalid_field)
+    // m2-phases-energy-meter task 4.2: `phases` becomes a required body field (400 when
+    // missing, 422 field "phases" when not 1 or 3). Until then every PUT is single-phase.
+    config::validate_installer(r.max_current_ma, 1).map_err(invalid_field)
 }
 
 fn parse_system(body: &[u8]) -> Result<SystemUpdate, ApiError> {

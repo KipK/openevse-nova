@@ -91,12 +91,19 @@ pub struct Doorbell(());
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Submission {
     max_ma: u32,
+    /// The stored phase count (m2-phases-energy-meter D9): persisted before it applies.
+    phases: u8,
     commissioning: bool,
 }
 
 impl Submission {
     pub const fn max_ma(&self) -> u32 {
         self.max_ma
+    }
+
+    /// 1 or 3.
+    pub const fn phases(&self) -> u8 {
+        self.phases
     }
 
     /// Also set the permanent user limit to [`Self::max_ma`] (commissioning, `m1-config` D4).
@@ -156,6 +163,8 @@ pub struct Applier {
     gen: u32,
     /// The accepted maximum of `gen` (0: not commissioned, or the record is unreadable).
     max_ma: u32,
+    /// The phase count of `gen`: always the stored one (an unsaved decrease keeps it).
+    phases: u8,
     /// Set by a commissioning verdict, cleared only by the apply that carries it.
     commission_pending: bool,
     /// The generation the charger runs.
@@ -169,12 +178,14 @@ pub struct Applier {
 }
 
 impl Applier {
-    /// At boot, from [`ConfigManager::accepted_installer_max_ma`]: `Charger::new` already runs
-    /// that value, so nothing is pending.
-    pub const fn new(accepted_max_ma: u32) -> Self {
+    /// At boot, from [`ConfigManager::accepted_installer_max_ma`] and
+    /// [`ConfigManager::installer_phases`]: `Charger::new` already runs those values, so nothing
+    /// is pending.
+    pub const fn new(accepted_max_ma: u32, phases: u8) -> Self {
         Self {
             gen: 0,
             max_ma: accepted_max_ma,
+            phases,
             commission_pending: false,
             applied_gen: 0,
             running_max_ma: accepted_max_ma,
@@ -186,6 +197,11 @@ impl Applier {
     /// The accepted maximum (stored, or an unsaved decrease); 0 before commissioning.
     pub const fn accepted_max_ma(&self) -> u32 {
         self.max_ma
+    }
+
+    /// The phase count of the accepted value: the stored one.
+    pub const fn accepted_phases(&self) -> u8 {
+        self.phases
     }
 
     /// The charger has not run the accepted value yet.
@@ -217,7 +233,7 @@ impl Applier {
             return Err(ApiError::Busy);
         }
         let ticket = config
-            .stage_installer(now_ms, installer.max_current_ma())
+            .stage_installer(now_ms, installer.max_current_ma(), installer.phases())
             .map_err(stage_error)?;
         if self.puts.is_full() {
             self.puts.pop_front();
@@ -238,11 +254,14 @@ impl Applier {
             Completion::InstallerStored {
                 ticket,
                 max_ma,
+                phases,
                 commissioning,
-            } => (ticket, Some((max_ma, true, commissioning))),
-            Completion::InstallerUnsaved { ticket, max_ma } => {
-                (ticket, Some((max_ma, false, false)))
-            }
+            } => (ticket, Some((max_ma, phases, true, commissioning))),
+            Completion::InstallerUnsaved {
+                ticket,
+                max_ma,
+                phases,
+            } => (ticket, Some((max_ma, phases, false, false))),
             Completion::InstallerRefused { ticket, .. } => (Some(ticket), None),
             _ => return,
         };
@@ -255,9 +274,10 @@ impl Applier {
         };
         put.state = match accepted {
             None => PutState::Refused(ApiError::StorageError),
-            Some((max_ma, saved, commissioning)) => {
+            Some((max_ma, phases, saved, commissioning)) => {
                 self.gen = self.gen.wrapping_add(1);
                 self.max_ma = max_ma;
+                self.phases = phases;
                 self.commission_pending |= commissioning;
                 PutState::Accepted {
                     gen: self.gen,
@@ -346,6 +366,7 @@ impl Applier {
         }
         apply(&Submission {
             max_ma: self.max_ma,
+            phases: self.phases,
             commissioning: self.commission_pending,
         });
         self.running_max_ma = self.max_ma;
@@ -369,12 +390,12 @@ impl Applier {
     }
 }
 
-/// What the charger loop does with a submission, in one call: the maximum in place
-/// (charge-control D12), then on commissioning the permanent user limit, so the running limit
-/// is the new maximum and not the 6000 mA of a fresh unit.
+/// What the charger loop does with a submission, in one call: the maximum and the stored phase
+/// count in place (charge-control D12, m2-phases-energy-meter D9), then on commissioning the
+/// permanent user limit, so the running limit is the new maximum and not the 6000 mA of a fresh
+/// unit.
 pub fn apply_to_charger(charger: &mut Charger, now_ms: u64, submission: &Submission) {
-    let phases = charger.config().installer_phases;
-    charger.set_installer(now_ms, submission.max_ma, phases);
+    charger.set_installer(now_ms, submission.max_ma, submission.phases);
     if submission.commissioning {
         // Cannot be refused: the limit equals the maximum just set, which `config` validated
         // into 6000..=80000 mA.
@@ -403,6 +424,8 @@ fn stage_error(e: StageError) -> ApiError {
         StageError::NotClaimed => ApiError::PinNotSet,
         StageError::RecoveryRequired => ApiError::RecoveryRequired,
         StageError::Busy | StageError::Resetting => ApiError::Busy,
+        // A three-phase PUT before the image mark (m2-phases-energy-meter D9): nothing queued.
+        StageError::ImageNotConfirmed => ApiError::ImageNotConfirmed,
     }
 }
 

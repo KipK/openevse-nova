@@ -369,18 +369,19 @@ impl Sim {
         match c {
             Completion::InstallerStored {
                 max_ma,
+                phases,
                 commissioning,
                 ..
             } => {
                 allowed.installer_stored.insert(max_ma);
-                self.ch.set_installer(self.now, max_ma, 1);
+                self.ch.set_installer(self.now, max_ma, phases);
                 if commissioning {
                     let cmd = Command::SetPermanentLimit { limit_ma: max_ma };
                     assert!(self.ch.command(self.now, cmd).is_ok());
                 }
             }
-            Completion::InstallerUnsaved { max_ma, .. } => {
-                self.ch.set_installer(self.now, max_ma, 1)
+            Completion::InstallerUnsaved { max_ma, phases, .. } => {
+                self.ch.set_installer(self.now, max_ma, phases)
             }
             _ => {}
         }
@@ -608,7 +609,7 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
                 sim.write(0, &mut allowed)
             }
             Action::Installer(ma) => {
-                if sim.m.stage_installer(sim.now, ma).is_ok() {
+                if sim.m.stage_installer(sim.now, ma, 1).is_ok() {
                     allowed.installer_staged.insert(ma);
                 }
                 sim.write(0, &mut allowed)

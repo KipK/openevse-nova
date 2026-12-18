@@ -11,7 +11,7 @@ use api::queue::{Latch, Slots, SLOTS};
 use api::reset::{self, Progress, ResetFlow, PAUSE_WAIT_MS};
 use api::route::{dispatch, Call, FactoryReset, Gated};
 use api::state::Snapshot;
-use config::{encode, validate_installer_max, ConfigManager, Record, RecordKey, Step};
+use config::{encode, validate_installer, ConfigManager, Record, RecordKey, Step};
 use evse_core::charger::{
     Accepted, ChargeStatus, Command, LinkStatus, Mode, PauseCause, PausedBy, Rejected, UserSettings,
 };
@@ -65,7 +65,7 @@ impl Rig {
 
     /// Commissioned, credentials record missing.
     fn lost_credentials() -> Self {
-        let installer = encode(&Record::Installer(validate_installer_max(32000).unwrap())).unwrap();
+        let installer = encode(&Record::Installer(validate_installer(32000, 1).unwrap())).unwrap();
         Self::with_config(ConfigManager::load(
             &[(RecordKey::Installer, &installer)],
             [1, 2, 3],

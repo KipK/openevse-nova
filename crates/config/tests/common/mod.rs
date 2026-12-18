@@ -69,6 +69,14 @@ pub fn installer_bytes(max_ma: u32) -> Vec<u8> {
     envelope(2, 1, &varint(u64::from(max_ma)))
 }
 
+/// v2 installer record (m2-phases-energy-meter D9): the maximum, then the phase count as one
+/// byte (postcard `u8`).
+pub fn installer_v2_bytes(max_ma: u32, phases: u8) -> Vec<u8> {
+    let mut p = varint(u64::from(max_ma));
+    p.push(phases);
+    envelope(2, 2, &p)
+}
+
 /// v1 credentials record: alg 1, 10000 iterations, the given salt and hash bytes.
 pub fn credentials_bytes(salt: u8, hash: u8) -> Vec<u8> {
     let mut p = vec![1u8];

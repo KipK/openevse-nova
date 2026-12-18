@@ -10,8 +10,8 @@ use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 
 use config::{
-    classify_nvs, encode, validate_installer_max, ConfigManager, Credentials, NvsContent,
-    PinRecord, PinStatus, Record, RecordKey, RecordStatus, NVS_SECTOR_SIZE,
+    classify_nvs, encode, validate_installer, ConfigManager, Credentials, NvsContent, PinRecord,
+    PinStatus, Record, RecordKey, RecordStatus, NVS_SECTOR_SIZE,
 };
 use nvs_map::{
     map_code, BootContent, BootScan, CacheAdmit, FlashStats, MapError, RamFlash, RecordMap,
@@ -990,7 +990,7 @@ fn a_partly_written_marker_reads_as_not_written() {
 }
 
 fn installer(ma: u32) -> Vec<u8> {
-    encode(&Record::Installer(validate_installer_max(ma).unwrap()))
+    encode(&Record::Installer(validate_installer(ma, 1).unwrap()))
         .unwrap()
         .to_vec()
 }

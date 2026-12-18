@@ -260,7 +260,7 @@ fn installer_store(image: &[u8], ma: u32) -> (u32, u32) {
 
 /// [`installer_store`] with the map's read cache admitted by `admit`.
 fn installer_store_with(image: &[u8], ma: u32, admit: CacheAdmit) -> (u32, u32) {
-    let installer = config::validate_installer_max(ma).expect("a valid maximum");
+    let installer = config::validate_installer(ma, 1).expect("a valid maximum");
     let bytes = encode(&Record::Installer(installer)).expect("encodes");
     let mut map = RecordMap::new(RamFlash::new(image.to_vec()), 0..SIZE).expect("five sectors");
     map.set_cache_admit(admit);
@@ -332,7 +332,7 @@ fn reads_of_a_collecting_store_by_cache_line_budget() {
 /// Read calls (no line of the map's read cache: every logical read) and erases of one installer
 /// store of `ma` on a loaded copy of `image`, the crate's stores with or without its key cache.
 fn logical_reads(image: &[u8], ma: u32, key_cache: bool) -> (u32, u32) {
-    let installer = config::validate_installer_max(ma).expect("a valid maximum");
+    let installer = config::validate_installer(ma, 1).expect("a valid maximum");
     let bytes = encode(&Record::Installer(installer)).expect("encodes");
     let mut map = RecordMap::new(RamFlash::new(image.to_vec()), 0..SIZE).expect("five sectors");
     map.set_cache_admit(lines::<0>);

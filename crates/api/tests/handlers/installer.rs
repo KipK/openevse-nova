@@ -18,7 +18,7 @@ use api::route::{dispatch, Call, Request};
 use api::state::{state_doc, Snapshot, StateContext};
 use config::clock::ClockStatus;
 use config::{
-    decode_installer, decode_user, encode, validate_installer_max, Completion, ConfigManager,
+    decode_installer, decode_user, encode, validate_installer, Completion, ConfigManager,
     Credentials, InstallerTicket, Op, Record, RecordKey, Step, SystemConfig, RETRY_MS,
 };
 use evse_core::charger::{Command, Mode};
@@ -88,7 +88,7 @@ impl Rig {
         let mut flash = BTreeMap::new();
         flash.insert(RecordKey::Credentials as u8, credentials());
         if let Some(max) = installer_ma {
-            let installer = validate_installer_max(max).expect("a valid maximum");
+            let installer = validate_installer(max, 1).expect("a valid maximum");
             flash.insert(
                 RecordKey::Installer as u8,
                 record(&Record::Installer(installer)),
@@ -116,7 +116,10 @@ impl Rig {
         let h = ChargerHarness::new(config.charger_config(), config.boot_settings(), ctl);
         Rig {
             h,
-            applier: Applier::new(config.accepted_installer_max_ma()),
+            applier: Applier::new(
+                config.accepted_installer_max_ma(),
+                config.installer_phases(),
+            ),
             auth: InstallerAuth::from_config(&config),
             slots: Box::leak(Box::new(Slots::new())),
             config,
@@ -209,7 +212,13 @@ impl Rig {
 
     /// Stages a validated value as the flash-writer task does for a PUT.
     pub fn stage(&mut self, max_ma: u32) -> Result<InstallerTicket, ApiError> {
-        let installer = validate_installer_max(max_ma).expect("validated by the router");
+        self.stage_phases(max_ma, 1)
+    }
+
+    /// [`Rig::stage`] with a phase count (m2-phases-energy-meter D9; the router sends 1 until
+    /// task 4.2).
+    pub fn stage_phases(&mut self, max_ma: u32, phases: u8) -> Result<InstallerTicket, ApiError> {
+        let installer = validate_installer(max_ma, phases).expect("validated by the router");
         let now = self.now();
         let ticket = self
             .applier
@@ -1318,4 +1327,49 @@ fn review_cases_through_the_proptest_oracle() {
     for (initial, actions) in cases {
         run_actions(initial, &actions).unwrap_or_else(|e| panic!("{actions:?}: {e}"));
     }
+}
+
+/// m2-phases-energy-meter D9 (task 2.2): a three-phase write is refused with
+/// `image_not_confirmed` before the image mark and queues nothing; once stored, the phase count
+/// reaches the charger with the maximum; an unsaved decrease runs with the stored phase count.
+#[test]
+fn stored_phase_count_reaches_the_charger() {
+    // A unit whose installer record predates the phase count (v1).
+    let mut flash = Rig::bare(Some(32_000), None).flash;
+    let v1 = Record::Installer(validate_installer(32_000, 1).expect("valid"));
+    flash.insert(
+        RecordKey::Installer as u8,
+        config::encode_version(&v1, 1).expect("v1").to_vec(),
+    );
+    let mut rig = Rig::boot(flash);
+    rig.h.start();
+    rig.h.advance(65_000);
+    assert!(rig.config.installer_phases_defaulted());
+    assert_eq!(
+        rig.stage_phases(32_000, 3),
+        Err(ApiError::ImageNotConfirmed)
+    );
+    assert_eq!(rig.stages, 0);
+    assert!(!rig.config.writes_wait_for_mark(), "nothing queued");
+    rig.config.image_confirmed();
+    rig.stage_phases(32_000, 3).expect("staged after the mark");
+    rig.flash_all(true);
+    rig.apply_all();
+    assert_eq!(rig.h.ch.config().installer_phases, 3);
+    assert_eq!(rig.applier.accepted_phases(), 3);
+    // A single-phase decrease whose write fails runs at once, still three-phase.
+    rig.stage_phases(16_000, 1).expect("staged");
+    assert!(rig.flash(false));
+    rig.apply_all();
+    assert_eq!(rig.h.ch.config().installer_max_ma, 16_000);
+    assert_eq!(rig.h.ch.config().installer_phases, 3);
+    assert_eq!(rig.config.installer_phases(), 3);
+    // Over a v2 record, three-phase is written before the mark too.
+    let mut rig = Rig::new(Some(32_000), None);
+    assert!(!rig.config.installer_phases_defaulted());
+    rig.stage_phases(32_000, 3)
+        .expect("a v2 record is rewritten in v2");
+    rig.flash_all(true);
+    rig.apply_all();
+    assert_eq!(rig.h.ch.config().installer_phases, 3);
 }

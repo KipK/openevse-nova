@@ -58,7 +58,10 @@ pub fn build(config: &ConfigManager) -> &'static mut Charger {
         config.charger_config(),
         config.boot_settings(),
     ));
-    let applier = api::installer::Applier::new(config.accepted_installer_max_ma());
+    let applier = api::installer::Applier::new(
+        config.accepted_installer_max_ma(),
+        config.installer_phases(),
+    );
     APPLIER.lock(|a| *a.borrow_mut() = applier);
     charger
 }
