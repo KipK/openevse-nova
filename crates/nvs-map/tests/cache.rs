@@ -167,7 +167,8 @@ fn before_collection() -> (Vec<u8>, RecordKey, Vec<u8>) {
 /// Regression, task 9.4 (L3: a collecting store took 3.3 s, 70,001 read calls each holding
 /// core 1): with the cache a collecting store reads each line of the map about once, a few
 /// dozen flash reads, against thousands without it (51,424 before the crate's key cache of
-/// design D17, 7,979 since, the collection guard's check included).
+/// design D17, 7,979 since, the collection guard's check included; 9,183 with the sixth key,
+/// `Energy`, of change `m2-phases-energy-meter`).
 #[test]
 fn a_collecting_store_reads_the_flash_a_few_dozen_times() {
     let (image, key, value) = before_collection();
@@ -298,9 +299,10 @@ fn a_collecting_store_yields_by_run_time_and_changes_nothing() {
     );
     // One clock read per 16 read calls: 4 ticks is about every 64 calls, 64 ticks about 1,024.
     assert!(short > 8 * long && long >= 5, "{short} {long}");
-    // 7,979 read calls (design D17; `the_probe_sees_every_read_call_and_yield_of_a_store`), a
+    // 9,183 read calls with six keys (design D17 measured 7,979 with five;
+    // `the_probe_sees_every_read_call_and_yield_of_a_store`), a
     // yield at the latest 4,096 reads after the last resume: at least one, at most one per 4,096.
-    let most = 7_979 / u32::from(nvs_map::CACHE_YIELD_MAX_READS);
+    let most = 9_183 / u32::from(nvs_map::CACHE_YIELD_MAX_READS);
     assert!((1..=most).contains(&stopped_yields), "{stopped_yields}");
 }
 
