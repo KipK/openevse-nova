@@ -3,9 +3,11 @@
 //! lives in the `wifi` task; nothing here waits for it or touches it.
 //!
 //! The password is held as a [`Secret`] from the body to the mailbox and appears in no reply.
-//! Copies, each wiped on drop once `Secret` has its `Drop` (group 2): the body's `Text` buffer
-//! (one copy while parsing, dropped at the end of `parse_wifi_join`), then the `Secret` that
-//! moves through `WifiJoin`, `JoinRequest` and the mailbox with no clone.
+//! Copies, each wiped on drop: the body's `dto::SecretText` buffer (one copy while parsing,
+//! dropped at the end of `parse_wifi_join`, wiped also when its decoding fails), then the
+//! `Secret` that moves through `WifiJoin`, `JoinRequest` and the mailbox with no clone. Not
+//! wiped: the HTTP request buffer the body was read into, and stack copies left by moves (the
+//! I13 gap record in the design).
 
 use config::Secret;
 use heapless::String;

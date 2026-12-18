@@ -27,7 +27,7 @@ pub use join::{
     ConnectFailure, JoinDriver, JoinEnd, JoinMailbox, JoinReason, JoinState, JoinStatus, JoinStep,
     Ssid, StageTry, Take, TakeState, UnattendedRestart, JOIN_ADDRESS_TIMEOUT_MS,
     JOIN_CONNECT_TIMEOUT_MS, JOIN_DISCONNECT_MS, JOIN_GRACE_MS, JOIN_LOCK_WINDOW_MS,
-    JOIN_OUTCOME_BOUND_MS, JOIN_STAGE_RETRY_MS, JOIN_VERDICT_TIMEOUT_MS,
+    JOIN_OUTCOME_BOUND_MS, JOIN_STAGE_RETRY_MS, JOIN_VERDICT_TIMEOUT_MS, TAKE_HISTORY,
 };
 pub use scan::{
     Activity, Admission, Refused, ScanAnswer, ScanEnd, ScanEntry, ScanGate, ScanMailbox,

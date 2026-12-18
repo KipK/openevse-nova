@@ -105,21 +105,75 @@ fn unescape(chars: &mut core::str::Chars<'_>) -> Option<char> {
     })
 }
 
+/// Decode the JSON string `raw` into `out` (the rules of [`Text`]); `None` on an invalid or
+/// over-long string, with `out` holding a part of it.
+fn decode<const N: usize>(raw: &str, out: &mut String<N>) -> Option<()> {
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        let decoded = match c {
+            '\\' => unescape(&mut chars)?,
+            '\0'..='\u{1f}' => return None,
+            c => c,
+        };
+        out.push(decoded).ok()?;
+    }
+    Some(())
+}
+
 impl<'de, const N: usize> Deserialize<'de> for Text<N> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let bad = || D::Error::custom("invalid string");
         let raw = <&str>::deserialize(d)?;
         let mut out = String::new();
-        let mut chars = raw.chars();
-        while let Some(c) = chars.next() {
-            let decoded = match c {
-                '\\' => unescape(&mut chars).ok_or_else(bad)?,
-                '\0'..='\u{1f}' => return Err(bad()),
-                c => c,
-            };
-            out.push(decoded).map_err(|()| bad())?;
-        }
+        decode(raw, &mut out).ok_or_else(|| D::Error::custom("invalid string"))?;
         Ok(Self(out))
+    }
+}
+
+/// A [`Text`] for a password: its buffer, all `N` bytes, is wiped when it is dropped, also when
+/// its decoding fails half-way (I13, safety review 6.2 L1). Not `Clone`, `Debug` redacted. The
+/// request buffer it was decoded from is not its own (see the I13 gap record in the design).
+pub struct SecretText<const N: usize>(String<N>);
+
+impl<const N: usize> SecretText<N> {
+    /// Overwrite the whole buffer with zeros, then empty it, as `config::Secret::wipe` does;
+    /// `crate` forbids `unsafe`, so the bytes are overwritten through `push`.
+    pub fn wipe(&mut self) {
+        self.0.clear();
+        for _ in 0..N {
+            let _ = self.0.push('\0');
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        core::hint::black_box(self.0.as_bytes());
+        self.0.clear();
+    }
+}
+
+impl<const N: usize> Drop for SecretText<N> {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+impl<const N: usize> Deref for SecretText<N> {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<const N: usize> fmt::Debug for SecretText<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+impl<'de, const N: usize> Deserialize<'de> for SecretText<N> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = <&str>::deserialize(d)?;
+        // Decoded in place, so a failure drops (and wipes) the part already decoded.
+        let mut out = SecretText(String::new());
+        decode(raw, &mut out.0).ok_or_else(|| D::Error::custom("invalid string"))?;
+        Ok(out)
     }
 }
 
@@ -162,14 +216,14 @@ pub struct InstallerSystemUpdate {
 
 /// `POST installer/wifi-join`. Over 32 or 63 bytes is 400; the configuration's rules are 422
 /// (`config::validate_wifi_join`). `wifi_psk` absent reuses the stored password for the stored
-/// network only (`wifi_join::admit`), `""` is an open network. `Text` redacts its `Debug`, so
-/// this type never formats the password (I13).
+/// network only (`wifi_join::admit`), `""` is an open network. `SecretText` redacts its `Debug`,
+/// so this type never formats the password, and wipes its buffer on drop (I13).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WifiJoinRequest {
     pub wifi_ssid: Text<32>,
     #[serde(default, deserialize_with = "present")]
-    pub wifi_psk: Option<Text<63>>,
+    pub wifi_psk: Option<SecretText<63>>,
 }
 
 /// `PUT installer/ap-password`. Over 63 bytes is 400; the WPA2 rule is `config`'s (422).

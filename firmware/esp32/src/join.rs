@@ -9,10 +9,13 @@
 //! copy, is dropped before any `.await` (its `Secret` wipes itself). `submit` refuses at once
 //! (503 `busy`) while the task has not published the join flag or the slot is in use. Then the
 //! handler waits for the take, at most [`TAKE_WAIT`] (Review 0.8 R5):
-//! - taken: 202 `{join: n}`; `Gone` after its own submit means taken and already ended: 202;
+//! - taken: 202 `{join: n}`, also when the join already ended (the mailbox keeps the take
+//!   outcome of the latest numbers after they leave the slot);
 //! - refused by the task: 422 `invalid_field` `wifi_psk` (no password given for an SSID other
 //!   than the task's own, I17, safety review 0.9 S2) or 503 `busy` (its gate), and the slot is
-//!   released;
+//!   released; a refusal stays a refusal after another handler's `submit` reclaimed the slot
+//!   (safety review 6.2 M1);
+//! - `Gone` (an outcome the mailbox no longer knows): 503 `busy`, never 202;
 //! - not taken in 2 s: withdrawn, 503 `busy`; if the task took it in the same critical section,
 //!   202. A join therefore never runs without its number reaching the handler.
 //!
@@ -24,7 +27,7 @@
 //! **Outcome.** [`status`] is `info.network.join`: the mailbox's number and state, read in one
 //! critical section and converted as one value (I9).
 //!
-//! Memory: the mailbox (about 140 B: SSID, password, number, state) and the two signals are boxed
+//! Memory: the mailbox (about 150 B: SSID, password, number, state, the take outcomes of the 32 latest numbers) and the two signals are boxed
 //! on the heap at boot ([`init`]); the static is one pointer. Core 0 only.
 
 use alloc::boxed::Box;
@@ -186,13 +189,14 @@ pub async fn handle(
         Err(_) => join.mailbox.lock(|m| give_up(&mut m.borrow_mut(), n)),
     };
     let result = match state {
-        TakeState::Taken | TakeState::Gone => Ok(n),
+        // 202 only for a number the task took (safety review 6.2 M1).
+        TakeState::Taken => Ok(n),
         TakeState::NeedsPsk => Err(ApiError::InvalidField {
             field: "wifi_psk",
             min: None,
             max: None,
         }),
-        TakeState::Busy | TakeState::Waiting => Err(ApiError::Busy),
+        TakeState::Busy | TakeState::Waiting | TakeState::Gone => Err(ApiError::Busy),
     };
     if result.is_err() {
         join.mailbox.lock(|m| m.borrow_mut().release(n));

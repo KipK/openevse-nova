@@ -4,7 +4,7 @@
 use config::wifi::{
     Action, Activity, Admission, JoinMailbox, JoinReason, JoinState, JoinStatus, Radio, ScanEnd,
     ScanGate, Take, TakeState, WifiPolicy, SCAN_BOUND_MS, SCAN_COOLDOWN_MS, SCAN_SPACING_MS,
-    SETUP_RESTART_MS,
+    SETUP_RESTART_MS, TAKE_HISTORY,
 };
 use config::Secret;
 use proptest::prelude::*;
@@ -135,7 +135,8 @@ fn scenario_join_requests_are_numbered() {
         );
         m.finish_joined(&mut cur_ssid, &mut cur_psk);
         g.join_ended();
-        assert_eq!(m.take_state(n), TakeState::Gone);
+        // Taken and already ended: still taken (202), the outcome is in the status.
+        assert_eq!(m.take_state(n), TakeState::Taken);
         assert_eq!(
             m.status(),
             Some(JoinStatus {
@@ -196,7 +197,8 @@ fn scenario_join_taken_while_the_gate_is_busy() {
     // A handler that never reads its refusal cannot hold the route: the next submit reclaims it.
     let n2 = m.submit(false, b"Home", Some(b"".as_slice())).unwrap();
     assert_ne!(n2, n, "numbers are not reused");
-    assert_eq!(m.take_state(n), TakeState::Gone);
+    // The reclaimed refusal is still a refusal for its handler (safety review 6.2 M1).
+    assert_eq!(m.take_state(n), TakeState::Busy);
     // The refused request left no status.
     assert_eq!(m.status(), None);
 }
@@ -455,7 +457,7 @@ fn a_refused_slot_does_not_hold_the_route() {
         .unwrap();
     assert_eq!(m.submit(false, b"Home", None), None);
     assert_eq!(m.take_state(n2), TakeState::Taken);
-    // A take of a handler that has gone: `Gone` for a submitter means taken and ended: 202.
+    // A join that ended before its handler read: still taken (202).
     let mut cur_ssid = config::wifi::Ssid::new();
     let mut cur_psk = psk("");
     m.finish_joined(&mut cur_ssid, &mut cur_psk);
@@ -463,7 +465,7 @@ fn a_refused_slot_does_not_hold_the_route() {
         (cur_ssid.as_slice(), cur_psk.expose()),
         (&b"Home"[..], &b"homepass1"[..])
     );
-    assert_eq!(m.take_state(n2), TakeState::Gone);
+    assert_eq!(m.take_state(n2), TakeState::Taken);
     assert!(!m.withdraw(n2), "nothing to withdraw: the join ran");
 }
 
@@ -572,4 +574,212 @@ fn a_refused_restore_is_applied_again() {
     assert!(!ap.ap_up());
     assert_eq!(ap.next_deadline_ms(), Some(0));
     assert_eq!(ap.poll(0), Action::ApplyRadio(Radio::ApAndStation));
+}
+
+// ---- safety review 6.2 M1: the take outcome outlives the slot ----
+
+#[test]
+fn scenario_refusal_reclaimed_before_its_handler_reads_it() {
+    // Handler A submits without a password for another network; the task refuses it and the idle
+    // flag stays up; handler B submits before A is polled, reclaiming the slot. A must still read
+    // its refusal (422 `wifi_psk`), never a 202 for a join that did not run.
+    let mut m = mailbox_idle();
+    let mut g = ScanGate::new();
+    let a = m.submit(false, b"Other", None).unwrap();
+    assert_eq!(
+        m.take_request(0, &mut g, b"Home", &psk("homepass1")),
+        Some(Take::Refused { n: a })
+    );
+    let b = m
+        .submit(false, b"Other", Some(b"password2".as_slice()))
+        .unwrap();
+    assert_eq!(m.take_state(a), TakeState::NeedsPsk);
+    // B runs and even ends before A is polled: A's answer does not change, B's is 202.
+    assert!(matches!(
+        m.take_request(0, &mut g, b"Home", &psk("homepass1")),
+        Some(Take::Run { .. })
+    ));
+    assert_eq!(m.take_state(a), TakeState::NeedsPsk);
+    m.finish_failed(JoinReason::WrongPassword);
+    g.join_ended();
+    assert_eq!(m.take_state(a), TakeState::NeedsPsk);
+    assert_eq!(m.take_state(b), TakeState::Taken);
+    // A's late release and withdrawal touch nothing of B's.
+    m.release(a);
+    assert!(!m.withdraw(a));
+    assert_eq!(m.take_state(b), TakeState::Taken);
+
+    // The same for a refusal of the gate (503 `busy`).
+    let mut scanning = ScanGate::new();
+    assert_eq!(scanning.admit(0), Admission::Run);
+    let c = m.submit(false, b"Home", Some(b"".as_slice())).unwrap();
+    assert_eq!(
+        m.take_request(0, &mut scanning, b"Home", &psk("homepass1")),
+        Some(Take::Refused { n: c })
+    );
+    let d = m.submit(false, b"Home", Some(b"".as_slice())).unwrap();
+    assert_eq!(m.take_state(c), TakeState::Busy);
+    assert!(m.withdraw(d));
+    assert_eq!(m.take_state(d), TakeState::Gone, "withdrawn: 503");
+    assert_eq!(m.take_state(c), TakeState::Busy);
+}
+
+#[test]
+fn take_outcomes_survive_the_counter_wrap() {
+    let mut m = JoinMailbox::starting_at(u32::MAX - 1);
+    m.publish_idle(true);
+    let mut g = ScanGate::new();
+    let mut ssid = config::wifi::Ssid::new();
+    let mut pw = psk("");
+    let taken = m.submit(false, b"A", Some(b"".as_slice())).unwrap();
+    m.take_request(0, &mut g, b"", &psk("")).unwrap();
+    m.finish_joined(&mut ssid, &mut pw);
+    g.join_ended();
+    let refused = m.submit(false, b"B", None).unwrap();
+    m.take_request(0, &mut g, b"A", &psk("")).unwrap();
+    let withdrawn = m.submit(false, b"A", None).unwrap();
+    assert!(m.withdraw(withdrawn));
+    let latest = m.submit(false, b"A", None).unwrap();
+    assert_eq!(
+        [taken, refused, withdrawn, latest],
+        [u32::MAX - 1, u32::MAX, 1, 2]
+    );
+    assert_eq!(m.take_state(taken), TakeState::Taken);
+    assert_eq!(m.take_state(refused), TakeState::NeedsPsk);
+    assert_eq!(m.take_state(withdrawn), TakeState::Gone);
+    assert_eq!(m.take_state(latest), TakeState::Waiting);
+}
+
+#[test]
+fn an_outcome_older_than_the_history_is_gone() {
+    let mut m = mailbox_idle();
+    let mut g = ScanGate::new();
+    let mut ssid = config::wifi::Ssid::new();
+    let mut pw = psk("");
+    let first = m.submit(false, b"A", Some(b"".as_slice())).unwrap();
+    m.take_request(0, &mut g, b"", &psk("")).unwrap();
+    m.finish_joined(&mut ssid, &mut pw);
+    g.join_ended();
+    for _ in 1..TAKE_HISTORY {
+        let n = m.submit(false, b"A", None).unwrap();
+        assert!(m.withdraw(n));
+    }
+    assert_eq!(m.take_state(first), TakeState::Taken, "the oldest kept");
+    let n = m.submit(false, b"A", None).unwrap();
+    assert!(m.withdraw(n));
+    assert_eq!(m.take_state(first), TakeState::Gone, "forgotten: 503");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fate {
+    Pending,
+    Taken,
+    NeedsPsk,
+    Busy,
+    Withdrawn,
+}
+
+proptest! {
+    // Safety review 6.2 M1: a handler reads `Taken` (202) only for a number the task took, and
+    // a refusal only as the task gave it, across reclaims, ends, withdrawals and releases by
+    // other handlers in any order; exact for the TAKE_HISTORY latest numbers, `Gone` (503)
+    // beyond.
+    #[test]
+    fn take_state_reports_only_what_happened(
+        start in prop_oneof![Just(1u32), Just(u32::MAX - 20), any::<u32>()],
+        ops in proptest::collection::vec((0u8..7, any::<u8>()), 1..150),
+    ) {
+        let mut m = JoinMailbox::starting_at(start);
+        m.publish_idle(true);
+        let mut g = ScanGate::new();
+        let mut scanning = ScanGate::new();
+        prop_assert_eq!(scanning.admit(0), Admission::Run);
+        let mut cur_ssid = config::wifi::Ssid::from_slice(b"Home").unwrap();
+        let mut cur_psk = psk("homepass1");
+        // Every number issued, in order: (n, fate, password given, SSID).
+        let mut issued: Vec<(u32, Fate, bool, &'static [u8])> = Vec::new();
+        // The number whose request still sits in the slot, and the running one.
+        let mut in_slot: Option<u32> = None;
+        let mut running: Option<u32> = None;
+        for (op, arg) in ops {
+            let pending = issued.iter().position(|e| e.1 == Fate::Pending);
+            match op {
+                0 => {
+                    let given = arg & 1 == 0;
+                    let ssid: &'static [u8] = if arg & 2 == 0 { b"Home" } else { b"Other" };
+                    let got = m.submit(false, ssid, given.then_some(b"password1".as_slice()));
+                    prop_assert_eq!(got.is_some(), pending.is_none() && running.is_none());
+                    if let Some(n) = got {
+                        issued.push((n, Fate::Pending, given, ssid));
+                        in_slot = Some(n);
+                    }
+                }
+                1 | 2 => {
+                    let gate = if op == 1 { &mut g } else { &mut scanning };
+                    let take = m.take_request(0, gate, &cur_ssid, &cur_psk);
+                    match pending {
+                        None => prop_assert_eq!(take, None),
+                        Some(i) => {
+                            let (n, _, given, ssid) = issued[i];
+                            let fate = if !given && ssid != cur_ssid.as_slice() {
+                                Fate::NeedsPsk
+                            } else if op == 2 {
+                                Fate::Busy
+                            } else {
+                                Fate::Taken
+                            };
+                            if fate == Fate::Taken {
+                                prop_assert_eq!(take, Some(Take::Run { n, via_station: false }));
+                                running = Some(n);
+                            } else {
+                                prop_assert_eq!(take, Some(Take::Refused { n }));
+                            }
+                            issued[i].1 = fate;
+                        }
+                    }
+                }
+                3 => {
+                    if running.take().is_some() {
+                        match arg % 3 {
+                            0 => m.finish_joined(&mut cur_ssid, &mut cur_psk),
+                            1 => m.finish_failed(JoinReason::NotFound),
+                            _ => m.finish_unknown(),
+                        }
+                        g.join_ended();
+                        in_slot = None;
+                    }
+                }
+                4 | 5 => {
+                    if issued.is_empty() { continue; }
+                    let i = usize::from(arg) % issued.len();
+                    let n = issued[i].0;
+                    let here = in_slot == Some(n)
+                        && matches!(issued[i].1, Fate::Pending | Fate::NeedsPsk | Fate::Busy);
+                    if op == 4 {
+                        prop_assert_eq!(m.withdraw(n), here);
+                        if here && issued[i].1 == Fate::Pending { issued[i].1 = Fate::Withdrawn; }
+                    } else {
+                        m.release(n);
+                    }
+                    let refused = matches!(issued[i].1, Fate::NeedsPsk | Fate::Busy);
+                    if here && (op == 4 || refused) { in_slot = None; }
+                }
+                _ => {}
+            }
+            for (age, (n, fate, _, _)) in issued.iter().rev().enumerate() {
+                let expected = if age >= TAKE_HISTORY as usize {
+                    TakeState::Gone
+                } else {
+                    match fate {
+                        Fate::Pending => TakeState::Waiting,
+                        Fate::Taken => TakeState::Taken,
+                        Fate::NeedsPsk => TakeState::NeedsPsk,
+                        Fate::Busy => TakeState::Busy,
+                        Fate::Withdrawn => TakeState::Gone,
+                    }
+                };
+                prop_assert_eq!(m.take_state(*n), expected, "n {} age {}", n, age);
+            }
+        }
+    }
 }

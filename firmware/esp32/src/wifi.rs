@@ -254,6 +254,11 @@ impl Credentials {
         station_config(&self.ssid, &self.psk)
     }
 
+    /// `self.station().is_some()`, without building the station (safety review 6.2 L2).
+    fn has_station(&self) -> bool {
+        has_station_network(&self.ssid)
+    }
+
     /// WPA2-Personal, never open (spec "Provisioning access point is never open"). `None` when
     /// the radio library would refuse the password; the access point is then not started rather
     /// than started open.
@@ -269,10 +274,18 @@ impl Credentials {
     }
 }
 
+/// Whether [`station_config`] gives a station for `ssid`, without building one, which would copy
+/// the password onto the stack (safety review 6.2 L2). Only the SSID can make it `None`: empty,
+/// or not UTF-8 (at most 32 bytes by its type, the driver's bound); the password cannot, a
+/// `Secret<63>` always fits the driver's 64 bytes.
+fn has_station_network(ssid: &[u8]) -> bool {
+    !ssid.is_empty() && core::str::from_utf8(ssid).is_ok()
+}
+
 /// The station for a network; an empty SSID is "none". An empty passphrase is an open network
 /// (validated and stored that way by the installer, m1-config, and by the join's body check).
 fn station_config(ssid: &[u8], psk: &Secret<63>) -> Option<StationConfig> {
-    if ssid.is_empty() {
+    if !has_station_network(ssid) {
         return None;
     }
     let authentication = if psk.is_set() {
@@ -557,7 +570,7 @@ pub async fn wifi_task(mut controller: WifiController<'static>, sta: Option<Stac
     let mut creds = Credentials::load();
     info!(
         "wifi: station network stored: {}, AP password is the default: {}",
-        creds.station().is_some(),
+        creds.has_station(),
         creds.ap_password_is_default
     );
     // Not reachable: `main` boxes the hand-offs before spawning this task.
@@ -567,7 +580,7 @@ pub async fn wifi_task(mut controller: WifiController<'static>, sta: Option<Stac
             core::future::pending::<()>().await;
         }
     };
-    let mut policy = WifiPolicy::new(now_ms(), creds.station().is_some());
+    let mut policy = WifiPolicy::new(now_ms(), creds.has_station());
     let mut gate = ScanGate::new();
     let mut rssi_due_ms = 0;
     // A scan needs a configured radio (the driver refuses one before the first configuration).
@@ -606,7 +619,7 @@ pub async fn wifi_task(mut controller: WifiController<'static>, sta: Option<Stac
                         Radio::ApAndStation => info!(
                             "wifi: access point '{}' up (WPA2), station {}",
                             creds.ap_ssid.as_str(),
-                            if creds.station().is_some() {
+                            if creds.has_station() {
                                 "retries go on"
                             } else {
                                 "idle"

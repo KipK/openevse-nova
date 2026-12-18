@@ -509,11 +509,60 @@ pub enum TakeState {
     NeedsPsk,
     /// Refused by the task's gate: 503 `busy`.
     Busy,
-    /// The slot holds no request of this number. For a handler that submitted it and was
-    /// waiting, that means the task took it and the join already ended: answer 202 (R5), the
-    /// outcome is in [`JoinMailbox::status`]. After a `withdraw` that returned `true` it means
-    /// withdrawn: 503.
+    /// Neither taken nor refused, as far as the mailbox knows: withdrawn, or older than the
+    /// [`TAKE_HISTORY`] latest numbers. Answer 503 `busy`: a 202 is given only for a number the
+    /// task is known to have taken (safety review 6.2 M1).
     Gone,
+}
+
+/// How many of the latest request numbers keep their take outcome once they left the slot. A
+/// refused request is reclaimed by the next `submit`, and a join can end before its handler is
+/// polled, so the outcome of a number must outlive the slot; 32 numbers fit in one `u32` mask.
+pub const TAKE_HISTORY: u32 = 32;
+
+/// The take outcome of the [`TAKE_HISTORY`] latest numbers: bit `i` is the number issued `i`
+/// numbers before the latest one. At most one bit of a position is set, once, at the take.
+#[derive(Clone, Copy, Debug)]
+struct History {
+    taken: u32,
+    needs_psk: u32,
+    busy: u32,
+}
+
+impl History {
+    /// A new number was issued: every recorded one gets one older, the oldest is forgotten.
+    fn age_one(&mut self) {
+        self.taken <<= 1;
+        self.needs_psk <<= 1;
+        self.busy <<= 1;
+    }
+
+    fn record(&mut self, age: u32, state: TakeState) {
+        let Some(bit) = 1u32.checked_shl(age) else {
+            return;
+        };
+        match state {
+            TakeState::Taken => self.taken |= bit,
+            TakeState::NeedsPsk => self.needs_psk |= bit,
+            TakeState::Busy => self.busy |= bit,
+            TakeState::Waiting | TakeState::Gone => {}
+        }
+    }
+
+    fn get(&self, age: u32) -> TakeState {
+        let Some(bit) = 1u32.checked_shl(age) else {
+            return TakeState::Gone;
+        };
+        if self.taken & bit != 0 {
+            TakeState::Taken
+        } else if self.needs_psk & bit != 0 {
+            TakeState::NeedsPsk
+        } else if self.busy & bit != 0 {
+            TakeState::Busy
+        } else {
+            TakeState::Gone
+        }
+    }
 }
 
 /// What the task took.
@@ -560,7 +609,8 @@ impl Slot {
 /// The slot frees itself: a refused request is reclaimed by the next [`JoinMailbox::submit`]
 /// (so a handler that never reads its refusal cannot hold the route at 503 until a restart), a
 /// pending one by [`JoinMailbox::withdraw`] (the handler's drop guard, a group 3 rule), a running
-/// one by the join's end.
+/// one by the join's end. The take outcome of a number outlives the slot ([`TAKE_HISTORY`]), so a
+/// handler polled late still reads what happened to its own request.
 #[derive(Debug)]
 pub struct JoinMailbox {
     /// Published by the task: a join would be admitted ([`ScanGate::join_idle`]).
@@ -569,6 +619,8 @@ pub struct JoinMailbox {
     /// The next number: 1 and up, 0 is skipped on wrap (the API's minimum is 1). Requests that
     /// were withdrawn or refused consume numbers too.
     next: u32,
+    /// The take outcome of the latest numbers, kept after they left the slot.
+    history: History,
     status: Option<JoinStatus>,
 }
 
@@ -592,6 +644,11 @@ impl JoinMailbox {
                 psk: Secret::empty(),
             },
             next: 1,
+            history: History {
+                taken: 0,
+                needs_psk: 0,
+                busy: 0,
+            },
             status: None,
         }
     }
@@ -609,7 +666,23 @@ impl JoinMailbox {
             0 => 1,
             m => m,
         };
+        self.history.age_one();
         n
+    }
+
+    /// How many numbers were issued after `n` (0 for the latest), counting on the 1-based wrap.
+    fn age(&self, n: u32) -> u32 {
+        let latest = match self.next {
+            1 => u32::MAX,
+            next => next - 1,
+        };
+        let age = latest.wrapping_sub(n);
+        // Crossing the wrap skips 0, one number fewer.
+        if n > latest {
+            age.wrapping_sub(1)
+        } else {
+            age
+        }
     }
 
     // Handler side.
@@ -639,17 +712,19 @@ impl JoinMailbox {
         Some(n)
     }
 
-    /// The state of request `n` as the handler sees it.
+    /// The state of request `n` as the handler sees it. Once `n` has left the slot (its join
+    /// ended, its refusal was reclaimed by a later `submit`, it was withdrawn), its take outcome
+    /// comes from the history: `Taken` only if the task took it (safety review 6.2 M1).
     pub fn take_state(&self, n: u32) -> TakeState {
-        if self.slot.n != n {
-            return TakeState::Gone;
+        if self.slot.n == n {
+            match self.slot.state {
+                SlotState::Pending => return TakeState::Waiting,
+                SlotState::Running => return TakeState::Taken,
+                SlotState::Refused(why) => return why,
+                SlotState::Free => {}
+            }
         }
-        match self.slot.state {
-            SlotState::Pending => TakeState::Waiting,
-            SlotState::Running => TakeState::Taken,
-            SlotState::Refused(why) => why,
-            SlotState::Free => TakeState::Gone,
-        }
+        self.history.get(self.age(n))
     }
 
     /// The handler gives up waiting for the take (its 2 s, or it was dropped): `true` when the
@@ -708,6 +783,7 @@ impl JoinMailbox {
             return Some(self.refuse(n, TakeState::Busy));
         }
         self.slot.state = SlotState::Running;
+        self.history.record(self.age(n), TakeState::Taken);
         self.status = Some(JoinStatus {
             n,
             state: JoinState::Joining,
@@ -721,6 +797,7 @@ impl JoinMailbox {
     fn refuse(&mut self, n: u32, why: TakeState) -> Take {
         self.slot.psk.wipe();
         self.slot.state = SlotState::Refused(why);
+        self.history.record(self.age(n), why);
         Take::Refused { n }
     }
 

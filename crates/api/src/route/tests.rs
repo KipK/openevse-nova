@@ -515,6 +515,30 @@ fn wifi_join_body_shape_and_rules() {
 }
 
 #[test]
+fn the_join_password_text_is_redacted_and_wipes_itself() {
+    // Safety review 6.2 L1: the body's password buffer decodes as `Text` does, never formats,
+    // and its wipe (run by its `Drop`) empties it.
+    let mut r: crate::dto::WifiJoinRequest =
+        parse(br#"{"wifi_ssid":"home","wifi_psk":"correct \"h\u00f6rse\""}"#).unwrap();
+    assert!(!format!("{r:?}").contains("rse"));
+    let p = r.wifi_psk.as_mut().unwrap();
+    assert_eq!(&**p, "correct \"h\u{f6}rse\"");
+    p.wipe();
+    assert!(p.is_empty());
+    // Invalid or over-long: refused as by `Text` (the part decoded is dropped and wiped).
+    let long = "p".repeat(64);
+    for body in [
+        r#"{"wifi_ssid":"home","wifi_psk":"bad\q"}"#.to_string(),
+        format!(r#"{{"wifi_ssid":"home","wifi_psk":"{long}"}}"#),
+    ] {
+        assert_eq!(
+            parse::<crate::dto::WifiJoinRequest>(body.as_bytes()).unwrap_err(),
+            ApiError::InvalidBody
+        );
+    }
+}
+
+#[test]
 fn unconfirmed_factory_reset_is_400() {
     assert_eq!(
         factory_reset(r#"{"current_pin":"482916"}"#).unwrap_err(),
