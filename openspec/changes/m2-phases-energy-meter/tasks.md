@@ -73,8 +73,8 @@
 
 ## S. Pre-archive safety review (2026-12-18, verdict fix-before-archive)
 
-- [ ] S.1 Close-save spacing (≤ 1 per 60 s) against a flapping pilot; spec scenario "Flapping vehicle", design D5. Verify: host tests pass [L1]
-- [ ] S.2 Phase provenance from one source (the manager) in `GET installer/limits`; spec requirement "A phase count not chosen by the installer is marked defaulted". Verify: a single-phase PUT stored in v1 before the mark reads `phases_defaulted` true in the same boot [L1]
+- [x] S.1 Close-save spacing (≤ 1 per 60 s) against a flapping pilot; spec scenario "Flapping vehicle", design D5. Verify: host tests pass [L1]
+- [x] S.2 Phase provenance from one source (the manager) in `GET installer/limits`; spec requirement "A phase count not chosen by the installer is marked defaulted". Verify: a single-phase PUT stored in v1 before the mark reads `phases_defaulted` true in the same boot [L1]
 - [x] S.3 Failure-mode row for the installer `phases` write (design), the provenance requirement (specs/config, specs/local-api) and the six-item self-checks recorded below [L1]
 
 Safety self-checks of the safety-path diffs (from the implementers' reports, checked by the group reviews):

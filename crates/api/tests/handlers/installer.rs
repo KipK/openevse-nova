@@ -121,7 +121,6 @@ impl Rig {
             applier: Applier::new(
                 config.accepted_installer_max_ma(),
                 config.installer_phases(),
-                config.installer_phases_defaulted(),
             ),
             auth: InstallerAuth::from_config(&config),
             slots: Box::leak(Box::new(Slots::new())),
@@ -230,7 +229,7 @@ impl Rig {
 
     /// The handler's poll; a finished PUT is rendered and checked against the contract.
     pub fn poll(&mut self, ticket: InstallerTicket) -> Option<Exchange> {
-        match self.applier.poll_put(ticket, self.now()) {
+        match self.applier.poll_put(&self.config, ticket, self.now()) {
             PutPoll::Pending => None,
             PutPoll::Done(result) => {
                 let ex = exchange(|b| render_put_limits(result, b));
@@ -497,6 +496,14 @@ fn limits_body(max: u32, saved: bool) -> String {
     )
 }
 
+/// A commissioning before the image mark creates the record in the format without a phase count
+/// (D9): the phase count is defaulted.
+fn commissioned_body(max: u32) -> String {
+    format!(
+        r#"{{"max_current_ma":{max},"phases":1,"phases_defaulted":true,"saved":true,"apply_pending":false}}"#
+    )
+}
+
 fn put(max: u32) -> String {
     format!(r#"{{"max_current_ma":{max},"phases":1}}"#)
 }
@@ -551,7 +558,7 @@ fn scenario_commissioning_sets_the_running_limit() {
     assert_eq!(rig.get_limits().body, limits_body_null());
     let ex = rig.put_through(&put(32_000), true);
     sample("InstallerLimits", "commissioned", &ex);
-    assert_eq!((ex.status, ex.body), (200, limits_body(32_000, true)));
+    assert_eq!((ex.status, ex.body), (200, commissioned_body(32_000)));
     assert_eq!(rig.commissionings, [(32_000, 32_000)]);
     assert_eq!(rig.h.ch.settings().permanent_ma, 32_000, "not 6000 mA");
     assert_eq!(rig.running_ma(), 32_000);
@@ -568,7 +575,10 @@ fn awaiting_verdict_ends_with_the_completion() {
     assert!(rig.applier.awaiting_verdict(ticket));
     rig.flash_all(true);
     assert!(!rig.applier.awaiting_verdict(ticket), "stored: verdict in");
-    assert_eq!(rig.applier.poll_put(ticket, rig.now()), PutPoll::Pending);
+    assert_eq!(
+        rig.applier.poll_put(&rig.config, ticket, rig.now()),
+        PutPoll::Pending
+    );
     rig.apply_all();
 
     let refused = rig.put_limits(&put(32_000)).expect("staged");
@@ -765,7 +775,7 @@ fn superseded_commissioning_put_still_sets_the_user_limit() {
     rig.flash_all(true);
     rig.apply_all();
     let ex = rig.poll(second).expect("applied");
-    assert_eq!(ex.body, limits_body(24_000, true));
+    assert_eq!(ex.body, commissioned_body(24_000));
     assert_eq!(rig.applied, [24_000], "the superseded 32000 never ran");
     assert_eq!(rig.commissionings, [(24_000, 24_000)]);
     assert_eq!(rig.h.ch.settings().permanent_ma, 24_000);
@@ -904,7 +914,7 @@ fn a_commissioning_waits_for_the_latch() {
     assert_eq!(rig.commissionings, [(24_000, 24_000)]);
     assert_eq!(
         rig.poll(ticket).expect("done").body,
-        limits_body(24_000, true)
+        commissioned_body(24_000)
     );
 }
 
@@ -1129,7 +1139,9 @@ fn run_actions(initial: Option<u32>, actions: &[Action]) -> Result<(), TestCaseE
                 let Some(handler) = handlers[session] else {
                     continue;
                 };
-                if let PutPoll::Done(result) = rig.applier.poll_put(handler.0, rig.now()) {
+                if let PutPoll::Done(result) =
+                    rig.applier.poll_put(&rig.config, handler.0, rig.now())
+                {
                     handlers[session] = None;
                     answer(&rig, handler, result);
                 }
@@ -1209,7 +1221,7 @@ fn run_actions(initial: Option<u32>, actions: &[Action]) -> Result<(), TestCaseE
     // waiting handler has its answer now, without waiting for its timeout.
     prop_assert!(rig.writing.is_none(), "a staged PUT got no verdict");
     for handler in handlers.into_iter().flatten() {
-        match rig.applier.poll_put(handler.0, rig.now()) {
+        match rig.applier.poll_put(&rig.config, handler.0, rig.now()) {
             PutPoll::Done(result) => answer(&rig, handler, result),
             PutPoll::Pending => prop_assert!(false, "a handler waits after the drain"),
         }
@@ -1463,7 +1475,8 @@ fn scenario_defaulted_phase_count() {
         ex.body,
         r#"{"max_current_ma":32000,"phases":1,"phases_defaulted":true,"saved":true,"apply_pending":false}"#
     );
-    // A stored PUT writes an explicit count.
+    // A PUT stored after the mark writes an explicit count.
+    rig.config.image_confirmed();
     let ex = rig.put_through(&put_phases(32_000, 1), true);
     assert!(
         ex.body.contains(r#""phases_defaulted":false"#),
@@ -1474,6 +1487,57 @@ fn scenario_defaulted_phase_count() {
         .get_limits()
         .body
         .contains(r#""phases_defaulted":false"#));
+}
+
+/// Spec `config` "A phase count not chosen by the installer is marked defaulted", scenario
+/// "Single-phase stored before the image mark": the PUT is stored in the record format without a
+/// phase count, so the GET and the PUT answer of the same boot, and the next boot, show it
+/// defaulted (the manager is the one source; safety review S.2).
+#[test]
+fn scenario_single_phase_stored_before_the_image_mark() {
+    let mut rig = v1_unit();
+    assert!(!rig.config.is_image_confirmed());
+    let ex = rig.put_through(&put_phases(20_000, 1), true);
+    assert_eq!(
+        (ex.status, ex.body.as_str()),
+        (
+            200,
+            r#"{"max_current_ma":20000,"phases":1,"phases_defaulted":true,"saved":true,"apply_pending":false}"#
+        )
+    );
+    assert_eq!(rig.stored_installer(), Some(20_000), "stored");
+    assert!(rig.config.installer_phases_defaulted());
+    assert_eq!(
+        rig.get_limits().body,
+        r#"{"max_current_ma":20000,"phases":1,"phases_defaulted":true,"saved":true,"apply_pending":false}"#
+    );
+    // After a restart.
+    let mut rig = Rig::boot(rig.flash.clone());
+    rig.h.start();
+    rig.h.advance(65_000);
+    assert!(rig.get_limits().body.contains(r#""phases_defaulted":true"#));
+}
+
+/// Spec `config` "A phase count not chosen by the installer is marked defaulted", scenario
+/// "Unreadable installer record": the phase count reads 1, defaulted.
+#[test]
+fn scenario_unreadable_installer_record() {
+    let mut flash = Rig::bare(Some(32_000), None).flash;
+    let bytes = flash
+        .get_mut(&(RecordKey::Installer as u8))
+        .expect("an installer record");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x01;
+    let mut rig = Rig::boot(flash);
+    rig.h.start();
+    rig.h.advance(65_000);
+    assert!(rig.config.warnings().installer_unreadable);
+    assert_eq!(rig.config.installer_phases(), 1);
+    assert!(rig.config.installer_phases_defaulted());
+    assert_eq!(
+        rig.get_limits().body,
+        r#"{"max_current_ma":null,"phases":1,"phases_defaulted":true,"saved":true,"apply_pending":false}"#
+    );
 }
 
 #[test]

@@ -26,9 +26,10 @@
 //! The manager also owns core 0's energy [`Meter`] (m2-phases-energy-meter D1, D5, D7): the
 //! `config` task feeds it each snapshot's counters ([`ConfigManager::observe_energy`]), and the
 //! manager stores it, lowest priority, every [`ENERGY_SAVE_PERIOD_MS`] while it changes, at once
-//! when a session closes, and once before a restart ([`ConfigManager::flush_energy`]). A meter
-//! reset or import is a staged job with an [`EnergyTicket`], applied when its store completes.
-//! Energy writes wait for the image mark, whether a record exists or not (D4).
+//! when a session closes (at most once per [`ENERGY_CLOSE_SAVE_MIN_SPACING_MS`]), and once
+//! before a restart ([`ConfigManager::flush_energy`]). A meter reset or import is a staged job
+//! with an [`EnergyTicket`], applied when its store completes. Energy writes wait for the image
+//! mark, whether a record exists or not (D4).
 use evse_core::charger::{ChargerConfig, EnergyCounters, Mode, UserSettings, MIN_LIMIT_MA};
 use evse_core::energy::{self, Meter, Observation, Saved};
 use heapless::Deque;
@@ -55,6 +56,10 @@ pub const RESET_STALLED_FAILURES: u32 = 3;
 /// A changed meter is saved this long after the start of the last energy store attempt, or
 /// after the first observation of this boot (m2-phases-energy-meter D5, S8).
 pub const ENERGY_SAVE_PERIOD_MS: u64 = 300_000;
+/// A session-close save starts at least this long after the start of the last attempt to store
+/// the values (pre-archive safety review of m2-phases-energy-meter): a flapping pilot would
+/// otherwise store every few seconds. A sooner close waits for it, or for the periodic save.
+pub const ENERGY_CLOSE_SAVE_MIN_SPACING_MS: u64 = 60_000;
 
 /// Factory reset erase order (design D8), after the user record was stored Off: every
 /// prefix leaves the unit fresh, or commissioned and claimed, never commissioned and
@@ -439,14 +444,20 @@ struct EnergyWriter {
     /// The staged reset or import, queued or in flight; the meter holds its record.
     job: Option<EnergyTicket>,
     next_ticket: u32,
-    /// The next save of the values is due at once: a session closed, or a restart flushes.
-    /// Cleared when such a save starts, never by a staged job, so a close behind a queued
-    /// reset is saved right after it.
+    /// A restart flushes: the next save of the values is due at once. Cleared when such a save
+    /// starts, never by a staged job.
     due_now: bool,
+    /// A session closed: the next save of the values is due
+    /// [`ENERGY_CLOSE_SAVE_MIN_SPACING_MS`] after `last_save_ms` (at once if none). Cleared
+    /// when a save of the values starts, never by a staged job, so a close behind a queued
+    /// reset is saved right after it when the spacing allows.
+    close_due: bool,
     /// Start of the last attempt to store the values (not a reset or import); before any, the
     /// first observation of this boot. The periodic save is due [`ENERGY_SAVE_PERIOD_MS`]
     /// after it.
     period_from_ms: Option<u64>,
+    /// Start of the last attempt to store the values this boot (not a reset or import).
+    last_save_ms: Option<u64>,
     /// Start of the last store attempt that ended.
     last_ended_started_ms: Option<u64>,
     /// A restart flush asked at this time is not served yet: no attempt that started at or
@@ -462,7 +473,9 @@ impl EnergyWriter {
             job: None,
             next_ticket: 0,
             due_now: false,
+            close_due: false,
             period_from_ms: None,
+            last_save_ms: None,
             last_ended_started_ms: None,
             flush_from_ms: None,
         }
@@ -477,8 +490,14 @@ impl EnergyWriter {
         if self.due_now {
             return Some(0);
         }
-        self.period_from_ms
-            .map(|t| t.saturating_add(ENERGY_SAVE_PERIOD_MS))
+        let close = self.close_due.then(|| {
+            self.last_save_ms
+                .map_or(0, |t| t.saturating_add(ENERGY_CLOSE_SAVE_MIN_SPACING_MS))
+        });
+        let periodic = self
+            .period_from_ms
+            .map(|t| t.saturating_add(ENERGY_SAVE_PERIOD_MS));
+        close.into_iter().chain(periodic).min()
     }
 
     /// The meter just staged a reset or import: it becomes the job, under a new ticket.
@@ -964,7 +983,8 @@ impl ConfigManager {
     }
 
     /// Core 1's energy counters of a snapshot read at `read_at_ms` (charger clock), each turn
-    /// (m2-phases-energy-meter D1). A session close makes the next save due at once; the
+    /// (m2-phases-energy-meter D1). A session close makes the next save due at once, or
+    /// [`ENERGY_CLOSE_SAVE_MIN_SPACING_MS`] after the last save attempt if that is later; the
     /// first call of the boot starts the [`ENERGY_SAVE_PERIOD_MS`] spacing. Ignored from
     /// [`ConfigManager::factory_reset`] on (D5): it returns a default observation then. The
     /// caller logs `rebaselined`. Poll again after it.
@@ -980,7 +1000,7 @@ impl ConfigManager {
         let e = &mut self.energy;
         let observation = e.meter.observe(read_at_ms, counters);
         e.period_from_ms.get_or_insert(now_ms);
-        e.due_now |= observation.save_now;
+        e.close_due |= observation.save_now;
         observation
     }
 
@@ -1217,6 +1237,7 @@ impl ConfigManager {
     fn energy_job_dropped(&mut self) -> Option<Completion> {
         let e = &mut self.energy;
         e.due_now = false;
+        e.close_due = false;
         e.flush_from_ms = None;
         if matches!(
             self.in_flight,
@@ -1404,6 +1425,7 @@ impl ConfigManager {
         // the next snapshot makes the meter dirty again and the flush store follows at once).
         if e.job.is_none() && !e.meter.dirty() && e.flush_from_ms.is_none() {
             e.due_now = false;
+            e.close_due = false;
         }
         completion
     }
@@ -1490,7 +1512,9 @@ impl ConfigManager {
         // import stays due after it.
         if ticket.is_none() {
             e.due_now = false;
+            e.close_due = false;
             e.period_from_ms = Some(now_ms);
+            e.last_save_ms = Some(now_ms);
         }
         let version = current_version(RecordKey::Energy);
         let Some(op) = write(&Record::Energy(record_of(record)), version) else {

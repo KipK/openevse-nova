@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use common::*;
 use config::{
     Completion, ConfigManager, EnergyStageError, EnergyTicket, Op, RecordKey, Step,
-    ENERGY_SAVE_PERIOD_MS, RESET_ORDER,
+    ENERGY_CLOSE_SAVE_MIN_SPACING_MS, ENERGY_SAVE_PERIOD_MS, RESET_ORDER,
 };
 use evse_core::charger::{Mode, UserSettings};
 use proptest::prelude::*;
@@ -279,10 +279,13 @@ fn a_failed_save_is_retried_earlier_at_a_session_close() {
     u.power_uw = 0;
     u.run_for(10_000);
     u.unplug();
+    // The close save keeps its spacing from the failed attempt, then goes well before 300 s.
+    let failed_at = u.energy_attempts()[0].at_ms;
+    u.run_for(failed_at + ENERGY_CLOSE_SAVE_MIN_SPACING_MS - u.now);
     let saves = u.energy_attempts();
     assert_eq!(saves.len(), 2);
     assert!(saves[1].ok && !value_of(saves[1]).3);
-    assert!(saves[1].at_ms - saves[0].at_ms < ENERGY_SAVE_PERIOD_MS);
+    assert_eq!(saves[1].at_ms - failed_at, ENERGY_CLOSE_SAVE_MIN_SPACING_MS);
 }
 
 #[test]
@@ -298,6 +301,111 @@ fn scenario_unplug_saves_at_once() {
     assert!(!open);
     assert_eq!(session, total);
     assert_eq!(saves[0].at_ms, u.now);
+}
+
+/// The stored meter values, as the oracle reads them.
+fn stored_is_meter(u: &Unit) -> bool {
+    let m = u.m.energy_meter().save_record().expect("a meter record");
+    u.stored_energy()
+        == Some((
+            m.total_mwh,
+            m.session_mwh,
+            m.session_time_s,
+            m.session_open,
+            m.importable,
+        ))
+}
+
+/// Spec `energy-meter` "Session-close saves are spaced": a faulty pilot opens and closes a
+/// session every 3 s for 1 h while core 1 counts.
+#[test]
+fn scenario_flapping_vehicle() {
+    let mut u = plugged_unit(energy_bytes(0, 0, 0, true, true));
+    let start = u.now;
+    u.power_uw = P16_UW;
+    let mut closes = 0;
+    while u.now - start < 3_600_000 {
+        let cycle = u.now;
+        u.reading(true);
+        u.unplug();
+        closes += 1;
+        u.run_for(cycle + 3_000 - u.now);
+    }
+    assert_eq!(closes, 1_200);
+    let saves = u.energy_attempts();
+    assert!(saves.len() <= 72, "{} saves in an hour", saves.len());
+    // Spaced, and never more than one period of counting behind the meter.
+    assert!(saves[0].at_ms - start <= ENERGY_SAVE_PERIOD_MS);
+    for w in saves.windows(2) {
+        let gap = w[1].at_ms - w[0].at_ms;
+        assert!(gap >= ENERGY_CLOSE_SAVE_MIN_SPACING_MS, "gap {gap} ms");
+        assert!(gap <= ENERGY_SAVE_PERIOD_MS, "gap {gap} ms");
+    }
+    let last = saves.last().expect("saves").at_ms;
+    assert!(u.now - last <= ENERGY_SAVE_PERIOD_MS);
+    // The pilot settles unplugged: the last close is stored within one period.
+    u.power_uw = 0;
+    u.reading(false);
+    u.run_for(ENERGY_SAVE_PERIOD_MS);
+    assert!(!u.m.energy_meter().session_open());
+    assert!(stored_is_meter(&u), "stored {:?}", u.stored_energy());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(500))]
+
+    /// "A save triggered by a session close SHALL start at least 60 s after the last meter save
+    /// attempt": with no restart flush, two saves of the values are never closer, whatever the
+    /// readings and a failed save, and the meter is stored within one period once it settles.
+    #[test]
+    fn saves_of_the_values_are_never_closer_than_the_close_spacing(
+        steps in prop::collection::vec((any::<bool>(), 1u64..20_000), 1..200),
+        fail_first in any::<bool>(),
+    ) {
+        let mut u = plugged_unit(energy_bytes(0, 0, 0, true, true));
+        u.power_uw = P16_UW;
+        if fail_first {
+            u.failing.push(RecordKey::Energy);
+        }
+        for (plugged, ms) in steps {
+            u.reading(plugged);
+            u.run_for(ms);
+            if u.energy_attempts().len() == 1 {
+                u.failing.clear();
+            }
+        }
+        for w in u.energy_attempts().windows(2) {
+            let gap = w[1].at_ms - w[0].at_ms;
+            prop_assert!(gap >= ENERGY_CLOSE_SAVE_MIN_SPACING_MS, "gap {} ms", gap);
+        }
+        // Unplugged for good: stored within one period.
+        u.power_uw = 0;
+        u.unplug();
+        u.failing.clear();
+        u.run_for(ENERGY_SAVE_PERIOD_MS);
+        prop_assert!(stored_is_meter(&u), "stored {:?}", u.stored_energy());
+    }
+}
+
+#[test]
+fn a_close_30_s_after_a_periodic_save_waits_until_60_s_after_it() {
+    let mut u = plugged_unit(energy_bytes(0, 0, 0, true, true));
+    u.power_uw = P16_UW;
+    u.run_for(ENERGY_SAVE_PERIOD_MS);
+    let periodic = u.energy_attempts()[0].at_ms;
+    u.run_for(periodic + 30_000 - u.now);
+    u.power_uw = 0;
+    u.unplug();
+    let due = periodic + ENERGY_CLOSE_SAVE_MIN_SPACING_MS;
+    u.run_for(due - 1 - u.now);
+    assert_eq!(u.energy_attempts().len(), 1, "not before 60 s");
+    assert_eq!(u.m.next_deadline_ms(), Some(due));
+    u.run_for(1);
+    let saves = u.energy_attempts();
+    assert_eq!(saves.len(), 2);
+    assert_eq!(saves[1].at_ms, due);
+    assert!(!value_of(saves[1]).3, "the close is stored");
+    assert!(stored_is_meter(&u));
 }
 
 #[test]
@@ -534,7 +642,8 @@ fn scenario_off_during_a_meter_save() {
         other => panic!("expected the periodic store, got {other:?}"),
     };
     assert_eq!(op.key(), RecordKey::Energy);
-    // During the store: Off, and a session close that makes another meter save due at once.
+    // During the store: Off, and a session close that makes another meter save due 60 s after
+    // the store's start.
     u.m.observe_settings(u.now, &u.settings(Mode::Off));
     u.now += 1;
     u.core1.reading(u.now, false);
@@ -556,7 +665,7 @@ fn scenario_off_during_a_meter_save() {
         other => panic!("expected the Off, got {other:?}"),
     }
     assert!(stored_off(&u.flash));
-    u.flush();
+    u.run_for(ENERGY_CLOSE_SAVE_MIN_SPACING_MS);
     let keys: Vec<RecordKey> = u.attempts.iter().map(|a| a.key).collect();
     assert_eq!(
         keys,

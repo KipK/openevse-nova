@@ -166,7 +166,6 @@ fn load(flash: &BTreeMap<u8, Vec<u8>>) -> Loaded {
         applier: Applier::new(
             config.accepted_installer_max_ma(),
             config.installer_phases(),
-            config.installer_phases_defaulted(),
         ),
         auth: InstallerAuth::from_config(&config),
         config,
@@ -883,7 +882,7 @@ impl Unit {
         let now = self.now();
         let mut waiting = Vec::new();
         for put in std::mem::take(&mut self.puts) {
-            match self.applier.poll_put(put.ticket, now) {
+            match self.applier.poll_put(&self.config, put.ticket, now) {
                 PutPoll::Pending => waiting.push(put),
                 PutPoll::Done(result) => {
                     let ex = exchange(|buf| render_put_limits(result, buf));
@@ -1336,12 +1335,13 @@ fn scenario_claim_login_commission_limit_flood_off_reset_restart() {
     assert!(u.header.is_some());
 
     // Commission: the maximum and the user limit become 24000 mA once the charger ran it.
+    // Stored before the image mark, in the record format without a phase count: defaulted.
     u.put_limits(24_000);
     u.advance(2000);
     assert_eq!(u.last("limits").status, 200, "{:?}", u.last("limits"));
     assert_eq!(
         u.last("limits").body,
-        r#"{"max_current_ma":24000,"phases":1,"phases_defaulted":false,"saved":true,"apply_pending":false}"#
+        r#"{"max_current_ma":24000,"phases":1,"phases_defaulted":true,"saved":true,"apply_pending":false}"#
     );
     assert_eq!(u.h.ch.config().installer_max_ma, 24_000);
     assert_eq!(u.h.ch.settings().permanent_ma, 24_000);

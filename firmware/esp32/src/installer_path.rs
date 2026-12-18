@@ -229,8 +229,8 @@ pub async fn answer(
     rendered.map_err(|_| ApiError::Busy)
 }
 
-/// `GET installer/limits`: the applier's view, `saved` from the manager (lock order config →
-/// applier).
+/// `GET installer/limits`: the applier's view, `saved` and `phases_defaulted` from the manager
+/// (lock order config → applier).
 fn view() -> Result<LimitsView, ApiError> {
     with_config(|c| APPLIER.lock(|a| a.borrow().view(c))).ok_or(ApiError::Busy)
 }
@@ -249,7 +249,11 @@ async fn put_limits(installer: Installer) -> Result<LimitsView, ApiError> {
         ticket
     };
     loop {
-        match APPLIER.lock(|a| a.borrow().poll_put(ticket, now_ms())) {
+        // The manager is always loaded here (the PUT was staged with it); lock order config →
+        // applier, as `view`.
+        let poll = with_config(|c| APPLIER.lock(|a| a.borrow().poll_put(c, ticket, now_ms())))
+            .unwrap_or(PutPoll::Done(Err(ApiError::Busy)));
+        match poll {
             PutPoll::Done(result) => return result,
             PutPoll::Pending => Timer::after(POLL).await,
         }
