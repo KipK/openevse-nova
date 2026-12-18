@@ -9,7 +9,7 @@ With an installer session, GET /api/v1/installer/system SHALL return voltage, ho
 - **WHEN** an installer session PUTs a system document that carries `wifi_ssid` or `wifi_psk`
 - **THEN** the response is 400 with code "invalid_body", the response contains no password, and nothing is stored
 
-#### Scenario: Wi-Fi network kept
+#### Scenario: Wi-Fi password kept
 - **WHEN** an installer session PUTs a system document with another hostname
 - **THEN** the stored Wi-Fi SSID and password are unchanged, the response has restart_required true and contains no password
 

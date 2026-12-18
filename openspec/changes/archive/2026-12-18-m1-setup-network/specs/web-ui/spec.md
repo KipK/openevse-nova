@@ -70,6 +70,10 @@ A PIN, a new or current PIN, a Wi-Fi password or an access-point password SHALL 
 - **WHEN** the installer joins the stored network again and leaves the password field empty
 - **THEN** the join request carries no `wifi_psk` member
 
+#### Scenario: Wi-Fi network changed without a new password
+- **WHEN** the installer picks another network than the stored one and leaves the password field empty
+- **THEN** the join request carries `wifi_psk` as an empty string, never the absent member
+
 #### Scenario: Open network chosen
 - **WHEN** the installer picks another network that is open
 - **THEN** the join request carries `wifi_psk` as an empty string, never the absent member

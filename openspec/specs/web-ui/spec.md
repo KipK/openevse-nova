@@ -1,0 +1,530 @@
+# web-ui Specification
+
+## Purpose
+
+Defines the embedded web interface of Nova: how it loads and stays in sync with the charger, how it reports the browser, Nova and controller health layers, how it sends commands and reports their outcome, and the Charge, Settings, installer and first-run behaviour, with its i18n, theme, accessibility and size rules.
+
+## Requirements
+
+### Requirement: The UI is served from the firmware image within its size budget
+The UI SHALL consist of at most two assets served from the firmware image, whose gzip sizes as embedded total at most 92,160 B. It SHALL load no resource from any other origin (no CDN, font or image) and SHALL issue no request at load other than its two assets and the API calls of the data flow.
+
+#### Scenario: UI over the size budget
+- **WHEN** a build produces UI assets totalling more than 92,160 B gzip
+- **THEN** the UI check and the firmware build fail
+
+#### Scenario: Design tokens add no asset
+- **WHEN** the UI is built
+- **THEN** exactly two files are written, `index.html` and `app.js`, and the design tokens apply
+
+#### Scenario: Setup without internet
+- **WHEN** a phone joined to the provisioning access point opens `http://192.168.4.1/`
+- **THEN** the UI loads completely with no request to any other host
+
+### Requirement: One read loads the state, then the event stream updates it
+At start the UI SHALL read `GET /api/v1/state` once, then open the event stream on the page's host with `ws:` or `wss:` matching the page scheme. After that it SHALL update the displayed state and the unit information only from stream messages and SHALL NOT poll any resource.
+
+#### Scenario: Before the first stream state
+- **WHEN** the boot GET state is rendered and no stream state has arrived yet
+- **THEN** its values are greyed and every control is disabled
+
+#### Scenario: Normal start
+- **WHEN** the UI starts on a reachable unit
+- **THEN** it renders the GET state, opens the stream, shows the unit information from the stream's `info` message, and sends no further state or info request while the stream is open
+
+#### Scenario: Page served behind a TLS proxy
+- **WHEN** the page is loaded over `https://`
+- **THEN** the stream is opened with `wss://` on the same host
+
+### Requirement: Each received state replaces the whole view
+The UI SHALL replace its view with each state received on the stream, resync or not, and SHALL NOT derive display from event messages. A state read by the boot GET SHALL NOT replace a state already received on the stream.
+
+#### Scenario: Resync state after a slow period
+- **WHEN** a state marked resync arrives
+- **THEN** the view equals that state and no older value remains on screen
+
+#### Scenario: Late boot response
+- **WHEN** the stream's first state arrives before the boot GET response
+- **THEN** the GET response is discarded
+
+### Requirement: Loss of the browser connection is detected and shown
+The UI SHALL treat the browser ↔ Nova connection as lost when the stream closes or errors, or when no message arrives for 12 s. It SHALL then grey every value with the time it was received, disable every command and show a message naming the connection between this device and the charger.
+
+#### Scenario: Nova restarts silently
+- **WHEN** Nova restarts and the stream receives nothing for 12 s
+- **THEN** the UI shows "no connection to the charger" with greyed values and disabled commands
+
+#### Scenario: Live after a keepalive
+- **WHEN** a state arrives every 5 s with nothing changed
+- **THEN** the UI never shows the connection as lost
+
+### Requirement: The UI reconnects and resyncs without polling
+After a loss the UI SHALL try to reopen the stream at once, then with a backoff of at most 10 s between attempts, and at once when the page becomes visible or the device comes online. The first state of the new stream SHALL be the resync. The UI SHALL reload itself when the build of an `info` message differs from the build of the first `info` message the page received.
+
+#### Scenario: Reconnect after a Nova restart
+- **WHEN** the stream reopens after a Nova restart
+- **THEN** the view shows the new stream's first state and every pending command indication is cleared
+
+#### Scenario: Firmware changed while the page was open
+- **WHEN** after a reconnect the stream's `info` message reports a build different from the page's
+- **THEN** the page reloads itself
+
+### Requirement: A hidden page releases its stream
+The UI SHALL close its event stream after the page has been hidden for 60 s, and at once when the page is frozen or hidden for the back-forward cache (`freeze`, `pagehide`), and SHALL reopen it when the page becomes visible or is resumed.
+
+#### Scenario: Forgotten tab
+- **WHEN** a tab with the UI stays in the background for 60 s
+- **THEN** its stream is closed and the unit has one more free stream slot
+
+### Requirement: A refused stream is explained
+A stream that fails before opening SHALL be shown as refused by a reachable Nova when an HTTP response from Nova arrived less than 5 s before the attempt, else as no connection. A refused stream SHALL show the last state greyed, commands disabled, and a message that Nova answers but refused the live connection (too many pages or devices, or Nova busy) until the stream opens or an HTTP request fails, with retries on the backoff and no polling.
+
+#### Scenario: Fifth viewer
+- **WHEN** four stream clients are connected, a fifth page loads its state, and its upgrade fails with only an error and a close code 1006
+- **THEN** that page shows its loaded state greyed, commands disabled, and the refused-connection message, not "no connection"
+
+#### Scenario: Unit down at reconnect
+- **WHEN** the stream closes, no HTTP response has arrived for more than 5 s, and the next upgrade fails
+- **THEN** the page shows "no connection to the charger"
+
+### Requirement: A stream reopened right after the page closed it is retried once
+One upgrade failure within 3 s after the page closed its own stream (before a firmware upload, or before reloading for a new build) SHALL be retried at once without any message.
+
+#### Scenario: Reopen after an upload refusal
+- **WHEN** the page closed its stream for an upload, the upload was refused, and the first upgrade to reopen the stream fails 1 s later
+- **THEN** the page retries the upgrade at once and shows no refused or lost message for that failure
+
+### Requirement: A lost controller link is a major fault
+While the state reports the link `down` or `unsupported`, the UI SHALL show a fault naming the charging controller, SHALL NOT show any current figure from the limits anywhere (no fallback current: no allowed maximum, no cap value in the details, no allowed-maximum mark on the limit track), SHALL show the last measurements greyed with their age or "—" when never observed, and SHALL disable the charge commands. This message SHALL read differently from the browser connection loss.
+
+#### Scenario: RAPI link cut during a charge
+- **WHEN** a fresh state reports `link: down` with `binding: comms_loss`
+- **THEN** the UI shows the controller fault, no ampere value for the allowed maximum, greyed measurements with their age, and disabled charge commands
+
+#### Scenario: Details during a link loss
+- **WHEN** the details are opened while the state reports `link: down` and `limits.caps.comms_loss: 6000`
+- **THEN** the caps are listed by name without any value, the allowed maximum reads "—", and no ampere value from the limits appears on the screen
+
+#### Scenario: Both faults are distinguishable
+- **WHEN** the screen with the controller fault and the screen with the browser connection lost are compared
+- **THEN** their wording, symbol and position differ
+
+### Requirement: Only charge commands stop while the controller cannot be reached
+The charge commands are the mode, pause and resume, the permanent and temporary limits and the clear of the temporary limit. While the controller link is not up or Nova is stalled, the UI SHALL disable only them and SHALL keep the installer actions available (login and PIN, installer limits and commissioning, Wi-Fi and system settings, access-point password, restart, factory reset, firmware update), each under its server-side guards.
+
+#### Scenario: Installer actions during a link loss
+- **WHEN** the state reports `link: down` and an installer is logged in
+- **THEN** restart, firmware update, factory reset, Wi-Fi and system settings and the installer limits stay enabled, while mode, pause, resume and the limit controls are disabled
+
+#### Scenario: Commissioning during a link loss
+- **WHEN** an installer sets the installer maximum while the state reports `link: down` and the request answers 200
+- **THEN** the UI says the value is saved and will be used when the controller answers again, and the Charge screen still shows no current figure
+
+### Requirement: Nova's own stall is shown apart from the controller
+While a fresh state reports status `unknown` with link `up`, the UI SHALL show that Nova is not updating charger data, hide the measurements, show no current figure from the limits (allowed maximum "—", caps without values, no allowed-maximum mark), and disable the charge commands, keeping the installer actions available. While the link is `syncing` it SHALL show an informational "connecting to the controller" state.
+
+#### Scenario: Core stalled
+- **WHEN** a state arrives with `status.kind: unknown`, `link: up`, every measurement stale and `limits.permitted_ma: 32000`
+- **THEN** the UI shows the Nova data fault, not the controller fault, and no ampere value from the limits
+
+#### Scenario: Installer maximum stored during a stall
+- **WHEN** an installer sets the installer maximum while Nova is stalled and the request answers 504 `stored_apply_pending`
+- **THEN** the UI says the value is stored and will apply when Nova resumes, and sends nothing again on its own
+
+### Requirement: Stale measurements are never shown as live
+A measurement whose `stale` flag is true SHALL be shown greyed with its age and SHALL NOT enter any figure shown as live, such as the power estimate. The UI SHALL NOT show "updated N s ago" text for live values.
+
+#### Scenario: Stale current
+- **WHEN** `measurements.current_ma.stale` is true
+- **THEN** the current is greyed with its age and no power estimate is shown as live
+
+### Requirement: The allowed maximum is the permitted current in every state
+Every allowed-maximum figure SHALL equal `limits.permitted_ma` of the latest state, including with no vehicle connected. Its block SHALL be accent-coloured only when nominal, neutral in mode Off and in a fault, and amber while the controller link is lost.
+
+#### Scenario: Unplugged with a 16 A user limit
+- **WHEN** no vehicle is connected, the user limit is 16000 mA and the installer maximum is 32000 mA
+- **THEN** the allowed maximum shows 16 A
+
+### Requirement: Mode and state are shown apart
+The UI SHALL always show the persistent mode separately from the charger status. A fault SHALL be shown as a status, never as a mode. The mode selector SHALL accept up to four modes without a layout change.
+
+#### Scenario: Fault in mode Normal
+- **WHEN** the status is `fault` and the mode is `normal`
+- **THEN** the mode selector shows Normal and the status shows the fault with its code
+
+### Requirement: The binding constraint leads, the details list every cap
+The banner SHALL show the binding constraint first and at most one item plus a count of others. The details view SHALL list every cap of `limits.caps` with its value, the closed gates, the chosen limit, the allowed maximum, the measured current, voltage, session energy, charging time and vehicle presence, each with its age when stale.
+
+#### Scenario: Cable limit below the user limit
+- **WHEN** `binding` is `cable` at 13000 mA and the user limit is 16000 mA
+- **THEN** the banner names the cable and the details list cable 13 A and user 16 A
+
+### Requirement: Session energy and charging time stay visible
+The UI SHALL keep showing the session energy and the charging time from the state after a pause, a mode Off or a fault, greyed when stale.
+
+#### Scenario: Fault after a session
+- **WHEN** a fault occurs after 12.4 kWh were delivered
+- **THEN** the session energy still shows 12.4 kWh
+
+### Requirement: Commands are pending until a state confirms them
+After a command is accepted the UI SHALL show it in progress until a later state confirms it, and SHALL show "not confirmed" after 5 s without confirmation. It SHALL allow one request in flight per control and SHALL NOT show success before confirmation.
+
+#### Scenario: Pause confirmed
+- **WHEN** a pause returns 200 and the next state has `requested.kind: pause` and `paused_by: user_pause`
+- **THEN** the button leaves its in-progress state and shows the paused situation
+
+#### Scenario: Change made by another client
+- **WHEN** a limit change is accepted but the next states show another value set by another client
+- **THEN** after 5 s the UI says the change is not confirmed and shows the state's value
+
+### Requirement: Unknown outcomes are never retried automatically
+After a 504 `outcome_unknown` or a network error once a command was sent, the UI SHALL NOT send that command again on its own, SHALL say the outcome is unknown and SHALL keep the retry control disabled until a state received after the error.
+
+#### Scenario: Pause times out
+- **WHEN** a pause answers 504
+- **THEN** no second pause is sent, and the control is enabled again only after the next state
+
+### Requirement: Refusals are explained from their code
+The UI SHALL localise every refusal from its error code: a countdown for `too_soon` and `locked_out`, the named gates for `gate_closed`, the bounds for 422 with the draft reset to the state, a manual retry for 503 `busy`, the extra-host-name hint for `origin_rejected`, and the PIN form for an installer 401.
+
+#### Scenario: Resume too soon
+- **WHEN** a resume answers 409 `too_soon` with `retry_after_s: 42`
+- **THEN** the UI shows a countdown from 0:42 and sends nothing on its own
+
+### Requirement: The limit control edits a draft within the installer maximum
+The limit control SHALL edit a draft in whole amperes from 6 A to the installer maximum, marking the allowed maximum and the installer maximum on its track. Incoming states SHALL NOT change the draft. It SHALL offer permanent or temporary, and SHALL disable temporary with an explanation while the clock is unset.
+
+#### Scenario: Lower the limit during a charge
+- **WHEN** the user sets 10 A permanent while charging at 16 A
+- **THEN** the UI sends `limit_ma: 10000` and shows the change pending until a state confirms it
+
+#### Scenario: Clock not set
+- **WHEN** `clock.state` is `unset`
+- **THEN** the temporary option is disabled with an explanation
+
+### Requirement: The main action matches the situation
+The main button SHALL offer "Switch back to Normal" in mode Off, "Pause" while Nova requests charging with a vehicle connected, "Resume" when paused by the user or externally, a countdown with "Stay paused" during an automatic resume, and SHALL be hidden when no action applies. It SHALL never be a clickable placeholder.
+
+#### Scenario: Automatic resume pending
+- **WHEN** `paused_by` is `min_off_time` with `resume_in_ms: 42000`
+- **THEN** the screen shows "Resumes in 0:42" and the action "Stay paused"
+
+### Requirement: Durations use one format
+Every duration SHALL be shown as `m:ss` below one hour and `h:mm:ss` from one hour, in every screen and language.
+
+#### Scenario: Long session
+- **WHEN** `charge_time_s` is 6120
+- **THEN** the charging time reads `1:42:00`
+
+### Requirement: The Charge screen never scrolls
+The Charge screen SHALL fit without vertical scrolling on portrait viewports from 360×640 to 430×932 and from 1280×720 upwards, in French and English, in every status, with every warning active at once.
+
+#### Scenario: Smallest phone, French, all warnings
+- **WHEN** the Charge screen is shown at 360×640 in French with a fault and every warning
+- **THEN** its document height does not exceed the viewport
+
+### Requirement: Settings are split into sections with planned placeholders
+Settings SHALL offer the sections Wi-Fi, Status, Installer and Developer, plus MQTT, Home Assistant, Load shedding and Solar as placeholders, and the History tab as a placeholder. A placeholder SHALL show only that it is planned, with no control and no sample data.
+
+#### Scenario: Open a planned section
+- **WHEN** the user opens Solar
+- **THEN** the page says it is planned for a later version and offers no control
+
+### Requirement: Status shows live and static diagnostics
+The Status section SHALL show the controller link, clock, temperature, lifetime energy and warnings from the live state, and the Nova version and build, controller firmware, hostname, device id and network from the latest `info` message of the stream, with no request and no refresh control.
+
+#### Scenario: Open Status
+- **WHEN** the user opens Status
+- **THEN** no request is made and the section shows the latest `info` message
+
+#### Scenario: Network changes while Status is open
+- **WHEN** an `info` message with another station RSSI arrives while Status is open
+- **THEN** the section shows the new value without any user action
+
+### Requirement: Installer access uses a PIN session held in memory
+Installer pages SHALL require a PIN login, show a countdown while locked out, show the host on the login form when it is an extra host name, offer a Lock action that logs out, and return to the login on any installer 401. The token SHALL be kept in memory only, never in browser storage, a cookie or the URL.
+
+#### Scenario: Token never persisted
+- **WHEN** the installer logs in and uses installer pages
+- **THEN** no storage area, cookie or URL contains the token
+
+#### Scenario: Lockout
+- **WHEN** a login answers 429 with `retry_after_s: 30`
+- **THEN** the form is disabled with a 0:30 countdown
+
+#### Scenario: Recovery required
+- **WHEN** the state reports `pin_status: recovery_required`
+- **THEN** the UI explains that a USB erase is the only recovery and offers no PIN form
+
+### Requirement: First run sets up the unit over the access point
+On an unclaimed unit the UI SHALL run setup in this order: create the PIN and log in, optionally change the access-point password, set the installer maximum, choose the Wi-Fi network and join it live, then an end page. The end page SHALL show Nova's new station address and its `<hostname>.local` name from the moment the join succeeded, and SHALL send no restart until the user asks to open Nova on the network.
+
+#### Scenario: Fresh unit
+- **WHEN** a phone opens the UI of an unclaimed unit over its access point
+- **THEN** the setup starts at PIN creation, and after a successful join the end page shows the station IPv4 address and `http://<hostname>.local` before any restart is sent
+
+#### Scenario: Wrong Wi-Fi password during setup
+- **WHEN** the join of the Wi-Fi step ends `failed` with reason `wrong_password`
+- **THEN** the UI stays on the Wi-Fi step, says the password was refused, keeps the chosen network and asks for the password again
+
+### Requirement: Setup resumes on a claimed unit that is not set up
+On a claimed unit that is not commissioned, or has no stored Wi-Fi network as read with the installer session from `installer/system`, the UI SHALL offer to continue setup after an installer login: at the installer maximum step when not commissioned, else at the Wi-Fi step. Opened through the access point while `info.network.join` shows a successful join, the UI SHALL show the end page without asking for a login first.
+
+#### Scenario: Reload mid-setup
+- **WHEN** the page reloads after the installer maximum was set and before any Wi-Fi network was stored
+- **THEN** after login, `installer/system` shows no SSID and setup resumes at the Wi-Fi step
+
+#### Scenario: Browser opened after the join
+- **WHEN** the UI is opened at `http://192.168.4.1/` in another window or browser after a successful join
+- **THEN** the end page shows the new address with no login, and "Finish: switch off the setup network and open Nova on my network" asks for the PIN only when it is used, then restarts Nova
+
+### Requirement: A refused first claim is treated as a possible takeover
+When creating the first PIN answers 409 `pin_already_set`, the UI SHALL first log in with the same PIN and continue setup if that succeeds. When that login fails, or a login answers 401 while the state reports `pin_status: claimed` on a unit the user is setting up, the UI SHALL warn that someone else may have claimed the unit and SHALL give the USB erase instructions.
+
+#### Scenario: Someone claimed first
+- **WHEN** the first-PIN request answers 409 `pin_already_set`
+- **THEN** the UI shows the possible-takeover warning with the erase instructions
+
+### Requirement: Commissioning warns before charging can start
+Before sending the first installer maximum, the UI SHALL show that a plugged-in vehicle starts charging about 60 s after it is set, emphasised when `vehicle_connected` is true, and SHALL send it only after an explicit confirmation on that screen.
+
+#### Scenario: Vehicle plugged during setup
+- **WHEN** the installer maximum step is shown with `vehicle_connected: true`
+- **THEN** the emphasised warning is visible and nothing is sent before the user confirms
+
+### Requirement: The Wi-Fi section scans and accepts a hidden network
+The Wi-Fi section SHALL show the current network status, list scanned networks by signal with their open or secured mark, allow a manual SSID for a hidden network, and apply the choice with the installer session through a Wi-Fi join, on the access point and through the station alike, showing the join's outcome. It SHALL show a Wi-Fi change as applied only on the join's own `joined` outcome, the join's own number being the one that follows the number shown before the request when the reply was lost, or, when Nova reports no join, when `info.network.station` names the chosen SSID with an address and that SSID differs from the one before the request; it SHALL never show a failure without an answer from Nova. SSIDs SHALL be rendered as plain text.
+
+#### Scenario: Scan busy
+- **WHEN** a scan answers 503 `busy`
+- **THEN** the UI offers "Scan again" and the manual entry, and retries nothing on its own
+
+#### Scenario: Scan failed
+- **WHEN** a scan answers 503 `scan_failed`
+- **THEN** the UI says the scan failed, never "no network found", and offers "Scan again" and the manual entry
+
+#### Scenario: Hostile SSID
+- **WHEN** a scanned SSID contains markup characters such as `<img src=x onerror=…>`
+- **THEN** it is shown as literal text and no script runs
+
+#### Scenario: Network changed through the station
+- **WHEN** the installer picks another network in the Wi-Fi section opened at Nova's station address
+- **THEN** before sending, the UI says Nova leaves the network for a few seconds and names `http://<hostname>.local` for the case where the page loses Nova; it then sends `POST /api/v1/installer/wifi-join`, shows "Connecting…", and once Nova answers again shows the join's outcome, with no "applies at the next restart" notice
+
+#### Scenario: Join reply lost through the station
+- **WHEN** the join request fails on a network error and Nova answers again with a join number above the one shown before the request
+- **THEN** the UI shows that join's outcome as its own
+
+#### Scenario: Join reply lost and Nova restarted
+- **WHEN** the join request fails on a network error and Nova answers again with no join in `info`
+- **THEN** the UI shows the change as applied only if `info.network.station` names the chosen SSID with an address and that SSID differs from the one before the request; with the same SSID it says that Nova is on that network and that the new password is not confirmed; otherwise it says the change did not apply
+
+#### Scenario: Nova gone after a join on the access point
+- **WHEN** a join was sent through the access point and Nova has not answered at 192.168.4.1 for 60 s, without a join outcome
+- **THEN** the UI shows how to reach Nova on the chosen network, with `http://<hostname>.local`, keeps checking, and shows no failure
+
+#### Scenario: Join while Nova is busy
+- **WHEN** a join request answers 503 `busy`
+- **THEN** the UI says Nova is busy, sends the same request again every 3 s for at most 30 s, one request at a time, and then offers "Try again"
+
+#### Scenario: Nova not back after a change through the station
+- **WHEN** Nova has not answered 60 s after a join request sent through the station
+- **THEN** the UI shows how to reach Nova on the chosen network, with `http://<hostname>.local`, keeps checking, and shows no failure
+
+### Requirement: Firmware update closes the stream and shows its own progress
+The firmware update page SHALL read the image descriptor in the browser, require the PIN again, show a confirmation with the controller and installer maximums for a non-Nova image, close the UI's event stream and wait for its close before uploading, retry the upload once after a `too_many_clients` refusal, show the upload progress, then show the restart and the version found after reconnecting.
+
+#### Scenario: Phone back online during an upload
+- **WHEN** the page closed its stream for an upload and the device fires `online` and becomes visible while the upload runs
+- **THEN** no stream upgrade is attempted until the upload has ended
+
+#### Scenario: Update through the access point
+- **WHEN** an installer uploads an image through the access point
+- **THEN** the UI's stream is closed first, so the upload is not refused with `too_many_clients`
+
+#### Scenario: Rolled back
+- **WHEN** after the restart the stream's `info` message shows the old version and the state carries `last_update_failed`
+- **THEN** the UI says the update failed and the previous version runs
+
+### Requirement: Destructive installer actions need a strong confirmation
+Restart, factory reset and access-point password changes SHALL be sent only after an explicit confirmation. Factory reset SHALL also require the current PIN and a typed confirmation.
+
+#### Scenario: Factory reset
+- **WHEN** the installer starts a factory reset
+- **THEN** nothing is sent until the PIN and the typed confirmation are given
+
+### Requirement: Warnings are discrete and lead to their detail
+Warnings SHALL appear as discrete badges that open their detail and SHALL NOT enlarge the Charge screen. `ap_password_default` SHALL offer the access-point password change.
+
+#### Scenario: Default access-point password
+- **WHEN** the state carries `ap_password_default`
+- **THEN** a badge opens a detail with the access-point password action
+
+### Requirement: Every text comes from a locale file
+Every user-visible text, including accessible names and placeholders, SHALL come from the French or English locale file. A missing key SHALL fall back to English, then to the key.
+
+#### Scenario: Literal text in a component
+- **WHEN** a component contains a literal user-visible text
+- **THEN** the UI lint fails
+
+#### Scenario: Missing French key
+- **WHEN** a key exists in the English file only and the UI runs in French
+- **THEN** the English text is shown
+
+### Requirement: Light and dark themes meet WCAG AA
+The UI SHALL offer automatic, light and dark themes. Every text-on-colour pair SHALL have a token per theme, with a contrast of at least 4.5:1 for text and 3:1 for large text and interface graphics in both themes.
+
+#### Scenario: Token pair under AA
+- **WHEN** a declared text and background token pair has a contrast below its threshold in either theme
+- **THEN** the contrast check fails
+
+### Requirement: Status never relies on colour alone
+Every status, banner level and freshness state SHALL carry a symbol and words in addition to colour. Interactive targets SHALL be at least 44 px, keyboard operable with a visible focus, and animations SHALL stop under `prefers-reduced-motion`.
+
+#### Scenario: Greyscale reading
+- **WHEN** the Charge screen is viewed without colour
+- **THEN** each banner level and the fault state are still identifiable by symbol and text
+
+#### Scenario: Reduced motion
+- **WHEN** the system asks for reduced motion
+- **THEN** no element of the UI animates
+
+### Requirement: The developer zone hosts the console view
+The Developer section SHALL host the console view of the debug console, readable without a session, with its installer-only controls locked without a session, and SHALL show the flash erase counters and the build. The console view SHALL receive the console over the event stream by subscription, resubscribing with its last cursor after each reconnect and unsubscribing when it closes, and SHALL NOT poll.
+
+#### Scenario: Developer zone without a session
+- **WHEN** a user without an installer session opens the console from the Developer section
+- **THEN** the console log is readable and the controller command controls are locked
+
+#### Scenario: Full-screen console
+- **WHEN** a user expands Developer in Settings
+- **THEN** the build, flash counters and console launcher are available without subscribing
+- **WHEN** the user opens the console
+- **THEN** a full-screen dialog shows the scrollable log and keeps the close button visible
+- **WHEN** the user closes it with the button, Escape or browser Back
+- **THEN** the console unsubscribes and focus returns to the launcher in Settings
+
+#### Scenario: Console without polling
+- **WHEN** the console view is open for 60 s and the stream reconnects once
+- **THEN** no HTTP request reads the console, and after the reconnect the view resubscribes with the cursor of its last console message
+
+### Requirement: Settings follow changes without a refresh control
+No page SHALL offer a refresh control. An open installer page SHALL re-read its resource with the installer session when the revision number of that resource in the latest state differs from the one in force when the page last sent its read, and once after every reconnect. A re-read SHALL NOT overwrite a value the user is editing; the field SHALL show that the value changed on the unit. Installer resources SHALL be read only with the installer session, never from the event stream.
+
+#### Scenario: Limits changed by another installer
+- **WHEN** the installer limits page is open and a state arrives with a higher `installer.limits_rev`
+- **THEN** the page reads `installer/limits` again and shows the new value without any user action
+
+#### Scenario: Value edited while it changes on the unit
+- **WHEN** the user is editing the installer maximum and the re-read returns another value
+- **THEN** the draft is kept and the field says the value changed on the unit, with the new value
+
+#### Scenario: Reconnect with an installer page open
+- **WHEN** the stream reconnects after a Nova restart while an installer page is open
+- **THEN** the page re-reads its resource once, gets 401 and shows the PIN form
+
+### Requirement: One HTTP request at a time
+The UI SHALL have at most one HTTP request in flight. Further requests SHALL wait in a queue, and a queued command SHALL be dropped, never sent, when commands are no longer allowed (connection lost, controller link down, Nova stalled).
+
+#### Scenario: Two actions through the access point
+- **WHEN** the user pauses while a re-read of an installer resource is in flight, with the stream open through the access point
+- **THEN** the pause is sent after the re-read has ended, and the page never has more than two connections open
+
+#### Scenario: Queued command after a connection loss
+- **WHEN** a command waits in the queue and the stream is declared lost
+- **THEN** the command is never sent and its control shows it was not sent
+
+### Requirement: Stop and stay-paused are confirmed by the state that proves them
+A mode Off SHALL be shown as confirmed only when a state shows mode `off` with the returned settings revision and `requested.kind: pause`, and while mode is `off` and the status is still charging the main action SHALL read "Stopping…" without being clickable. "Stay paused" SHALL be shown as confirmed only when a state shows `paused_by: user_pause`.
+
+#### Scenario: Off while charging
+- **WHEN** mode Off answers 200 and the next state shows mode `off` but `requested.kind: run` and status charging
+- **THEN** the command stays in progress and the main action reads "Stopping…" until a state shows `requested.kind: pause`
+
+#### Scenario: Stay paused during the minimum off time
+- **WHEN** "Stay paused" answers 200 while `paused_by` is `min_off_time`, and the next state still shows `min_off_time`
+- **THEN** the command is not shown as confirmed until a state shows `paused_by: user_pause`
+
+### Requirement: Credentials do not linger in the browser
+A PIN, a new or current PIN, a Wi-Fi password or an access-point password SHALL never appear in a URL, in browser storage or in the browser console, and its field SHALL be cleared once its request is sent. Credential forms SHALL be posted by script only (`method="post"`, default submission prevented). The Wi-Fi password SHALL be sent only in a Wi-Fi join request: left out only when the chosen network is the stored one and the user typed no new password, sent empty for an open network, and otherwise sent as typed.
+
+#### Scenario: Stored network joined again without a new password
+- **WHEN** the installer joins the stored network again and leaves the password field empty
+- **THEN** the join request carries no `wifi_psk` member
+
+#### Scenario: Wi-Fi network changed without a new password
+- **WHEN** the installer picks another network than the stored one and leaves the password field empty
+- **THEN** the join request carries `wifi_psk` as an empty string, never the absent member
+
+#### Scenario: Open network chosen
+- **WHEN** the installer picks another network that is open
+- **THEN** the join request carries `wifi_psk` as an empty string, never the absent member
+
+#### Scenario: System form carries no Wi-Fi field
+- **WHEN** the installer saves the system form
+- **THEN** the system PUT carries neither `wifi_ssid` nor `wifi_psk`
+
+#### Scenario: Login fields after sending
+- **WHEN** a login request has been sent, whatever its answer
+- **THEN** the PIN field is empty and no URL, storage area or console line holds the PIN
+
+### Requirement: The portal window offers the real browser
+When the UI is opened at `http://192.168.4.1/?portal` without the marker `from` (on Android, in an Android System WebView only), the first page SHALL offer, before any login, "Open in browser" where the system allows it (primary), "Continue here" (secondary, with a note that Android may close the window during the join), and the address with a copy action and the `.local` name. The page SHALL read the hostname with `GET /api/v1/info` on the access point, not only from the stream.
+
+#### Scenario: Continue here
+- **WHEN** the user chooses "Continue here"
+- **THEN** the setup runs in the portal window, `?portal` is dropped from its address, and its end page offers "Open in browser" again with the station address and `.local` name
+
+#### Scenario: Hostname without the stream
+- **WHEN** the portal window's stream delivers no `info`, and `GET /api/v1/info` answers
+- **THEN** "Open in browser" targets `<hostname>.local` and the `.local` address is shown
+
+#### Scenario: Marker removed from the address
+- **WHEN** the page reads `portal` or `from` in its address
+- **THEN** it drops them with no reload (at load for a page with `from`, on "Continue here" for the portal window)
+
+#### Scenario: Android Chrome on the portal URL
+- **WHEN** Android's captive-portal app opens Chrome (user agent without `; wv)`) on `http://192.168.4.1/?portal`
+- **THEN** the page shows the setup, never the portal step or "Open in browser", and `portal` is removed from the address
+
+#### Scenario: Page opened by the escape
+- **WHEN** the browser opens the escape link, whose address carries `from=portal` (with or without `?portal`)
+- **THEN** the page shows the setup (welcome, claim or login), never the portal step and never "Open in browser", and the marker is removed from the address
+
+### Requirement: The browser offer depends on the system
+On Android the browser offer SHALL be the link `intent://<hostname>.local/?from=portal#Intent;scheme=http;end`, with the unit's hostname (the access-point address until it is known). On an iPhone, an iPad or a Mac it SHALL navigate to `/success.html` on 192.168.4.1, a static page whose content is Apple's captive-portal success page, with a hint naming `http://192.168.4.1` for when no browser opens. On other systems there SHALL be no browser offer.
+
+#### Scenario: Portal window on Android
+- **WHEN** the OS opens `http://192.168.4.1/?portal` in a portal window whose user agent contains `Android`
+- **THEN** the first page shows "Open in browser" linking to `intent://<hostname>.local/?from=portal#Intent;scheme=http;end`, "Continue here", and the address with a copy action
+
+#### Scenario: Portal sheet on an iPhone
+- **WHEN** the OS opens `http://192.168.4.1/?portal` in a portal sheet whose user agent names an iPhone or an iPad
+- **THEN** the first page's "Open in browser" navigates to `/success.html`, and "Continue here" and the address with a copy action are shown too
+
+#### Scenario: Desktop browser on the portal marker
+- **WHEN** `http://192.168.4.1/?portal` is opened by a user agent that is neither Android nor Apple (`iPhone`, `iPad`, `Macintosh`)
+- **THEN** the first page shows no "Open in browser", and shows "Continue here" and the address
+
+#### Scenario: Mac captive window
+- **WHEN** macOS opens `http://192.168.4.1/?portal` in its captive-portal window, with a user agent that contains `Macintosh`
+- **THEN** the first page's "Open in browser" navigates to `/success.html`, with the hint naming `http://192.168.4.1`, and "Continue here" and the address with a copy action are shown too
+
+### Requirement: The end page follows Nova to its new address
+The end page SHALL say that the Wi-Fi change is already done and offer one primary action, "Finish: switch off the setup network and open Nova on my network", sending the installer restart at once with an unlocked session, else after the PIN. It SHALL offer no "Open in browser" outside the captive-portal window. It SHALL navigate to the station address only after that address answers, and after 60 s without an answer show the address and the `.local` name. Copy SHALL work on plain HTTP.
+
+#### Scenario: Back on the home network
+- **WHEN** the user taps "Finish: switch off the setup network and open Nova on my network" in a browser, Nova restarts, and the phone returns to the home network
+- **THEN** the page navigates to `http://<station address>/` only after a request to that address has been answered
+
+#### Scenario: Phone does not return to the home network
+- **WHEN** no request to the station address is answered within 60 s of the restart
+- **THEN** the page shows the address, `http://<hostname>.local`, and a hint to reconnect the phone to the chosen network, and it keeps checking
+
+#### Scenario: One action in the browser
+- **WHEN** the end page is shown in a browser (not the captive-portal window) with an unlocked installer session
+- **THEN** it shows no "Open in browser" and one primary action that sends the restart at once; with a locked session the action asks for the PIN first and then sends the restart
+
+#### Scenario: Copy without a secure context
+- **WHEN** the user taps the copy action on the end page served at `http://192.168.4.1/`
+- **THEN** the station address is copied to the clipboard, and the page says so

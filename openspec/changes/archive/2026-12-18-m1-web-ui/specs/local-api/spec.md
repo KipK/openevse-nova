@@ -5,6 +5,10 @@
 ### Requirement: Bounded clients
 Nova SHALL serve at most 4 long-lived clients in total (WebSocket clients and firmware uploads), at most 1 of them through the access point, and SHALL refuse a further upgrade with 503 "too_many_clients". Client text frames SHALL be ignored, except the console subscription messages `{"console":{…}}` and `{"console":null}` defined by the debug console, which change only what that connection is sent; a client frame over 125 bytes SHALL close that connection.
 
+#### Scenario: Fourth client
+- **WHEN** 3 clients are connected and a fourth requests an upgrade
+- **THEN** it is accepted and the three others are unaffected
+
 #### Scenario: Fifth client
 - **WHEN** 4 clients are connected and a fifth requests an upgrade
 - **THEN** it receives 503 and the four others are unaffected

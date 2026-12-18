@@ -5,6 +5,10 @@
 ### Requirement: Commands always find a connection
 The server SHALL accept at least 3 concurrent HTTP connections on the station interface in addition to the at most 4 long-lived clients (WebSocket clients and firmware uploads), and SHALL keep at least 1 HTTP connection of the access point free of WebSocket clients, so that WebSocket sessions can never take the connections needed for commands.
 
+#### Scenario: Three WebSocket clients and a pause
+- **WHEN** 3 WebSocket clients are connected and 2 more HTTP clients hold idle connections
+- **THEN** a pause command from a third HTTP client is answered
+
 #### Scenario: Four WebSocket clients and a pause
 - **WHEN** 4 WebSocket clients are connected and 2 more HTTP clients hold idle connections
 - **THEN** a pause command from a third HTTP client is answered
