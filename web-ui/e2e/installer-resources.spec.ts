@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { extractFixtures } from '../scripts/fixtures-lib.mjs';
 
 const { states } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8'));
-const limit = { max_current_ma: 32000, saved: true, apply_pending: false };
+const limit = { max_current_ma: 32000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false };
 
 async function prepare(page: Page) {
   let stored = limit;

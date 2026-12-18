@@ -21,6 +21,8 @@ export interface State extends HealthState {
   seq: number;
   installer: { pin_status: PinStatus; commissioned: boolean; limits_rev?: number; system_rev?: number };
   settings_rev: number;
+  /** Nova's own meter (`energy.*`), never the controller's `$GU`. */
+  energy: { session_wh: number; session_charge_time_s: number; session_open: boolean; total_wh: number };
   vehicle_connected: boolean | null;
   resume_in_ms: number | null;
   closed_gates: string[];

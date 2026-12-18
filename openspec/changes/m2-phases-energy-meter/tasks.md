@@ -59,10 +59,10 @@
 
 ## 7. Web UI
 
-- [ ] 7.1 Phase control (single-phase preselected) at commissioning and on the limits page, with the assumption text, the voltage-per-phase label and the confirmation prompt when `phases_defaulted`, in EN and FR. Verify: `npm test` for every scenario of "The installer chooses the phase count" [L1]
-- [ ] 7.2 Power from `measurements.power_w`; details, session figures shown after unplug, and the Status total from `energy.*`. Verify: `npm test` for the modified web-ui scenarios [L1]
-- [ ] 7.3 Installer "Energy meter" page: total, import preview with confirmation, unavailable when not allowed, re-read on 409 `controller_total_changed`, reset with confirmation. Verify: `npm test` for the import and reset scenarios [L1]
-- [ ] 7.4 UI checks and build. Verify: `cd web-ui && npm run check && npm test && npm run build`, `firmware/esp32/ui/` regenerated, gzip size under 92,160 B [L1]
+- [x] 7.1 Phase control (single-phase preselected) at commissioning and on the limits page, with the assumption text, the voltage-per-phase label and the confirmation prompt when `phases_defaulted`, in EN and FR. Verify: `npm test` for every scenario of "The installer chooses the phase count" [L1]
+- [x] 7.2 Power from `measurements.power_w`; details, session figures shown after unplug, and the Status total from `energy.*`. Verify: `npm test` for the modified web-ui scenarios [L1]
+- [x] 7.3 Installer "Energy meter" page: total, import preview with confirmation, unavailable when not allowed, re-read on 409 `controller_total_changed`, reset with confirmation. Verify: `npm test` for the import and reset scenarios [L1]
+- [x] 7.4 UI checks and build. Verify: `cd web-ui && npm run check && npm test && npm run build`, `firmware/esp32/ui/` regenerated, gzip size under 92,160 B [L1]
 
 ## R. Run-state fixes found by the `charger_invariants` proptest (pre-existing on main)
 

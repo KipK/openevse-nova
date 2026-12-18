@@ -5,7 +5,7 @@ import { stateFixture } from './fake/fixtures';
 const NOW = 1_000_000;
 const live: Connection = { open: true, lastMessageAtMs: NOW - 1000 };
 const health = (name: string, conn: Connection = live) => deriveHealth(conn, stateFixture(name), NOW);
-const MEASUREMENTS = ['current_ma', 'voltage_mv', 'session_energy_wh', 'temperature_ddegc', 'charge_time_s', 'lifetime_energy_wh'];
+const MEASUREMENTS = ['current_ma', 'voltage_mv', 'temperature_ddegc', 'power_w', 'controller_capacity_ma'];
 
 describe('D3 rows', () => {
   it('browser <-> Nova: stream closed, silent over 12 s, or no state yet -> fault, greyed, every control disabled', () => {

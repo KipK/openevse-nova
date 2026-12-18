@@ -12,6 +12,8 @@ type SystemFields = {
 type SystemDocument = SystemFields & { wifi_ssid: string; wifi_psk_set: boolean };
 type LimitsDocument = {
   max_current_ma: number | null;
+  phases: 1 | 3;
+  phases_defaulted: boolean;
   saved: boolean;
   apply_pending: boolean;
 };
@@ -27,6 +29,7 @@ export function uncertain(error: ApiError) {
 export function installerWriteError(error: ApiError) {
   if (error.code === 'not_sent') return 'auth.not_sent';
   if (error.code === 'busy') return 'system.busy';
+  if (error.code === 'image_not_confirmed') return 'installer.image_not_confirmed';
   if (error.code === 'storage_error') return 'auth.storage';
   return uncertain(error) ? 'system.save_unknown' : 'system.save_failed';
 }
@@ -152,12 +155,12 @@ export function createSystem(connection: Connection, enabled?: () => boolean) {
 }
 
 export function createLimits(connection: Connection) {
-  const limits = createResource<LimitsDocument, Pick<LimitsDocument, 'max_current_ma'>>(connection, 'limits', document => document);
+  const limits = createResource<LimitsDocument, Pick<LimitsDocument, 'max_current_ma' | 'phases'>>(connection, 'limits', document => document);
   return Object.assign(limits, {
-    save(max_current_ma: number) {
+    save(max_current_ma: number, phases: 1 | 3) {
       return limits.write(
-        () => connection.api.installer<LimitsDocument>('PUT', limits.path, { max_current_ma }),
-        { max_current_ma, saved: true, apply_pending: true },
+        () => connection.api.installer<LimitsDocument>('PUT', limits.path, { max_current_ma, phases }),
+        { max_current_ma, phases, phases_defaulted: false, saved: true, apply_pending: true },
       );
     },
   });

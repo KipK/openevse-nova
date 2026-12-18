@@ -6,7 +6,7 @@
   import type { createConnection } from './lib/connection.svelte';
   import type { ControlState, createCommandRunner } from './lib/commands.svelte';
   import { getLang, t } from './lib/i18n.svelte';
-  import { measurementView, type MeasurementView } from './lib/health';
+  import { energyView, measurementView, type MeasurementView } from './lib/health';
 
   let { connection, runner, now }: {
     connection: ReturnType<typeof createConnection>;
@@ -32,12 +32,12 @@
   const health = $derived(connection.health);
   const action = $derived(mainAction(snapshot));
   const current = $derived(measurementView(health, health.currentHidden ? null : snapshot?.measurements.current_ma ?? null));
-  const voltage = $derived(measurementView(health, snapshot?.measurements.voltage_mv ?? null));
-  const energy = $derived(measurementView(health, snapshot?.measurements.session_energy_wh ?? null));
-  const time = $derived(measurementView(health, snapshot?.measurements.charge_time_s ?? null));
+  const powerView = $derived(measurementView(health, health.currentHidden ? null : snapshot?.measurements.power_w ?? null));
+  const energy = $derived(energyView(health, snapshot?.energy.session_wh));
+  const time = $derived(energyView(health, snapshot?.energy.session_charge_time_s));
   const elapsedMs = $derived(health.layer === 'charger'
     ? Math.max(0, now - (connection.latestAtMs ?? now)) : 0);
-  const chargingElapsed = $derived(snapshot?.status.kind === 'charging' && time.show === 'live'
+  const chargingElapsed = $derived(snapshot?.status.kind === 'charging' && time.show === 'live' && health.layer === 'charger'
     ? Math.floor(elapsedMs / 1000) : 0);
   const resumeMs = $derived(snapshot?.mode === 'normal' && action?.command?.kind === 'stay-paused'
     ? snapshot.resume_in_ms : null);
@@ -45,8 +45,8 @@
   const ampsNumber = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 3 }));
   const missing = $derived(t('charge.missing'));
 
-  const power = $derived(current.show === 'live' && voltage.show === 'live'
-    ? number.format(current.value * voltage.value / 1e9) : null);
+  // The power is Nova's (`measurements.power_w`, over every phase); the UI never computes it from current and voltage.
+  const power = $derived(powerView.show === 'none' ? null : number.format(powerView.value / 1000));
   const chosenMa = $derived(health.currentHidden ? null : snapshot?.limits.user_limit_ma ?? null);
   const noFigures = $derived(health.layer === 'controller' || health.layer === 'nova' || health.layer === 'syncing');
   const gauge = $derived(health.layer === 'charger' && chosenMa && health.allowedMaxMa !== null
@@ -68,7 +68,7 @@
 
   const statusTone = $derived(health.layer === 'browser' ? 'old'
     : health.banner?.level ?? (snapshot?.status.kind === 'fault' ? 'fault' : undefined));
-  const liveCharge = $derived(snapshot?.status.kind === 'charging' && power !== null && health.layer === 'charger');
+  const liveCharge = $derived(snapshot?.status.kind === 'charging' && powerView.show === 'live' && health.layer === 'charger');
   const statusSymbol = $derived(health.banner && health.layer !== 'browser'
     ? symbols[health.banner.level]
     : statusKey === 'charge.status.off' ? '■' : snapshot ? statusSymbols[snapshot.status.kind] : '○');
@@ -154,15 +154,18 @@
         </svg>
       {/if}
       {#if !noFigures}
-      <dl class="power tile">
+      <dl class={['power', 'tile', powerView.show === 'greyed' && 'old']}>
         <dt>{t('charge.power')}</dt>
         <dd>
           {#if power !== null}
-            <span class="approx">{t('charge.approx')}</span> {power} <span class="power-unit">{t('unit.kw')}</span>
+            {power} <span class="power-unit">{t('unit.kw')}</span>
           {:else}
             {missing}
           {/if}
         </dd>
+        {#if powerView.show === 'greyed' && health.layer !== 'browser'}
+          <dd class="age">{t('charge.age', { duration: formatDuration(powerView.ageMs / 1000) })}</dd>
+        {/if}
       </dl>
       {/if}
     </div>
@@ -330,8 +333,8 @@
   .charge-bolt { width: 1.15rem; height: 1.15rem; margin-inline-end: .28rem; vertical-align: -.2rem; }
   .live-charge .power { display: flex; flex-direction: column-reverse; gap: 3px; }
   .live-charge .power dd { font-size: clamp(2.8rem, 6vw, 4.55rem); font-weight: 880; letter-spacing: -.065em; }
-  .approx, .power-unit { font-size: .8em; letter-spacing: -.02em; }
-  .live-charge :is(.approx, .power-unit) { font-size: .43em; }
+  .power-unit { font-size: .8em; letter-spacing: -.02em; }
+  .live-charge .power-unit { font-size: .43em; }
   .flow { display: block; width: min(100%, 22rem); height: 30px; margin-block-start: 10px; }
   dd { margin: 1px 0 0; font-size: clamp(1.2rem, 3vw, 2rem); font-weight: 780; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
   .age { font-size: .75rem; font-weight: 500; letter-spacing: normal; }

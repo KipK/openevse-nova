@@ -2,7 +2,7 @@
   import Icon from './Icon.svelte';
   import { t, getLang } from './lib/i18n.svelte';
   import { formatDuration } from './lib/charge';
-  import { measurementView } from './lib/health';
+  import { energyView, measurementView } from './lib/health';
   import type { createConnection } from './lib/connection.svelte';
 
   let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
@@ -17,8 +17,8 @@
   const number = $derived(new Intl.NumberFormat(getLang()));
 </script>
 
-{#snippet reading(kind: 'charge' | 'temperature', key: string, divisor: number)}
-  {@const view = measurementView(health, state?.measurements[key] ?? null)}
+{#snippet reading(kind: 'charge' | 'temperature', divisor: number)}
+  {@const view = kind === 'charge' ? energyView(health, state?.energy.total_wh) : measurementView(health, state?.measurements.temperature_ddegc ?? null)}
   <div class:old={view.show === 'greyed'} class:accent={kind === 'charge' && view.show === 'live'}>
     <dt><Icon name={kind} />{t(kind === 'charge' ? 'status.energy' : 'status.temperature')}</dt>
     <dd>{view.show === 'none' ? missing : t(kind === 'charge' ? 'unit.energy' : 'status.temp', { value: number.format(view.value / divisor) })}</dd>
@@ -41,8 +41,8 @@
 {/if}
 <div class:old={offline}>
   <dl class="readings">
-    {@render reading('temperature', 'temperature_ddegc', 10)}
-    {@render reading('charge', 'lifetime_energy_wh', 1000)}
+    {@render reading('temperature', 10)}
+    {@render reading('charge', 1000)}
   </dl>
   <dl class="rows summary">
     {@render row('link', link ? t('status.' + link) : missing, link === 'up')}

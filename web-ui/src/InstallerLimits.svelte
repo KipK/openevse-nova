@@ -15,6 +15,10 @@
   const hardwareMax = $derived(connection.health.currentHidden ? null : connection.latest?.limits.controller_max_ma);
   const value = $derived(limits.value('max_current_ma'));
   const invalid = $derived(limits.saveError?.details.field === 'max_current_ma');
+  const phases = $derived(limits.value('phases') ?? 1);
+  const phasesInvalid = $derived(limits.saveError?.details.field === 'phases');
+  const defaulted = $derived(limits.stored?.phases_defaulted === true && !commissioning);
+  let phasesConfirmed = $state(false);
   const number = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 3 }));
   const warning = $derived(down ? 'installer.commission_link' : vehicle == null ? 'installer.commission_unknown' :
     vehicle ? 'installer.commission_connected' : 'installer.commission_warning');
@@ -32,9 +36,11 @@
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (disabled || limits.reading || completed || value == null || value < 6000 || value > 80000 || (commissioning && !confirmed)) return;
+    if (disabled || limits.reading || completed || value == null || value < 6000 || value > 80000
+      || (commissioning && !confirmed) || (defaulted && !phasesConfirmed)) return;
     confirmed = false;
-    await limits.save(value);
+    phasesConfirmed = false;
+    await limits.save(value, phases);
     if (!down && limits.saved && limits.stored?.saved && !limits.stored.apply_pending) advance?.();
   }
 </script>
@@ -52,6 +58,21 @@
     <button type="button" {disabled} onclick={() => { confirmed = false; limits.useStored('max_current_ma'); }}>
       {t('system.take_unit_value')}
     </button>
+  {/if}
+
+  <fieldset aria-describedby="installer-phases-note">
+    <legend>{t('installer.phases')}</legend>
+    {#each [1, 3] as const as count (count)}
+      <label class="choice"><input type="radio" name="phases" value={count} {disabled} checked={phases === count}
+        onchange={() => { phasesConfirmed = false; limits.edit('phases', count); }} />
+        {t('installer.phases.' + count)}</label>
+    {/each}
+    <p id="installer-phases-note">{t('installer.phases_note')}</p>
+  </fieldset>
+  {#if defaulted}
+    <p id="phases-defaulted" role="status">{t('installer.phases_defaulted')}</p>
+    <label class="confirm"><input type="checkbox" required {disabled} bind:checked={phasesConfirmed}
+      aria-describedby="phases-defaulted" />{t('installer.phases_confirm')}</label>
   {/if}
 
   {#if advance}
@@ -74,16 +95,19 @@
     <p role="status">{t(down ? 'installer.saved_link' : 'installer.saved')}</p>
   {/if}
   {#if limits.saveError && limits.saveError.code !== 'stored_apply_pending'}
-    <p id="installer-max-error" role="status">{t(invalid ? 'installer.invalid_max' : installerWriteError(limits.saveError))}</p>
+    <p id="installer-max-error" role="status">{t(invalid ? 'installer.invalid_max' : phasesInvalid ? 'installer.invalid_phases' : installerWriteError(limits.saveError))}</p>
   {/if}
   {#if completed}
     <button class="primary" type="button" {disabled} onclick={advance}>{t('setup.continue')}</button>
   {:else}
     <button class="primary" type="submit"
-      disabled={disabled || limits.reading || value == null || commissioning && !confirmed}>{t(limits.saving ? 'auth.busy' : 'system.save')}</button>
+      disabled={disabled || limits.reading || value == null || commissioning && !confirmed || defaulted && !phasesConfirmed}>{t(limits.saving ? 'auth.busy' : 'system.save')}</button>
   {/if}
 </InstallerForm>
 
 <style>
-  .confirm { display: flex; align-items: center; gap: 8px; min-height: var(--target); }
+  fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+  legend { padding: 0; margin-bottom: 5px; font-weight: 700; font-size: .93rem; }
+  fieldset p { margin: 6px 0 0; color: var(--muted); font-size: .9rem; }
+  .choice, .confirm { display: flex; align-items: center; gap: 8px; min-height: var(--target); }
 </style>
