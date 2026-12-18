@@ -10,22 +10,26 @@ succeeded keeps its deadline, so it is set before the join in both tests.
    asks for a restart 3 s later (`POST installer/restart`), and Nova restarts once: the console has one more banner,
    still one 40 s later (the timed deadline, in RAM, died with the first boot, so there is nothing that could fire).
 2. "Off just before the timed restart" (I18, S1, safety review 0.9): a charge runs on the simulator, the delay is 10 s,
-   the unit joins, `/debug/config-delay` is set to 5000 ms (above the 2000 ms cut of `restart::request()`, so a
-   return to it fails the test: the Off would not be stored yet) and mode Off is sent 1 s before the deadline.
-   The unattended restart waits for the Off to be stored (`restart: configuration settled after N ms`, N above
-   2000), the unit boots in mode Off, Nova sends no `$FE`, and the first `$SC n V` after the restart is at most the
-   current before it.
+   the unit joins, `/debug/config-delay` is set to 20,000 ms right after the join and mode Off is sent about 1 s before
+   the deadline. The `config` task sleeps the delay before each observation, in cycles whose phase a test cannot see:
+   with 5000 ms the Off could be observed and stored within the 2000 ms cut of `restart::request()`, and the test
+   could not tell that restart from the patient one. With 20,000 ms the Off is stored 10 s after the deadline, far
+   above the cut, by construction. The unattended restart waits for the Off to be stored (`restart: configuration
+   settled after N ms`, N above 2000), the unit boots in mode Off, Nova sends no `$FE`, and the first `$SC n V` after
+   the restart's `$GV` resync is at most the last `$SC n V` Nova sent before the restart.
 
 L2 evidence only (esp-emu, the simulated controller behind nova-rapi-relay). Switched on by NOVA_L2_HTTP=1 and
 NOVA_L2_CONTROL=1 (the second test also NOVA_L2_AUGMENT=1), esp32s3 only. Logs in `artifacts/setup-restart/`.
 """
+import http.client
+import json
 import os
 import re
 import time
 
 import pytest
 
-from join_support import BANNER, EMU_PSK, EMU_SSID, api, info, join, line_ms, login, stats, wait_outcome, workdir_for
+from join_support import BANNER, JSON_CT, EMU_PSK, EMU_SSID, api, info, join, line_ms, login, stats, wait_outcome, workdir_for
 from nvs_support import copy_with_nvs, nova_nvs_image
 from test_http import AP_ADDRESS, DEFAULT_AP_PSK, STATION, Emu, _info_ok, chip, image, wait_until  # noqa: F401
 from test_reset import CHARGE_WAIT_S, chain_unit
@@ -35,6 +39,8 @@ pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="N
 
 
 CONFIG_DELAY_MS = 20_000
+_TX = re.compile(r"rapi: \d+ TX [$~]([^\\^]*?)(?: :[0-9A-F]{2})?\^")
+_TX_SC = re.compile(r"rapi: \d+ TX [$~]SC (\d+) V")
 
 
 def _set_delay(port: int, host: str, seconds: int) -> None:
@@ -81,6 +87,38 @@ def _cmds(unit, start: int) -> list[tuple[int, str]]:
     return [(ms, body) for kind, ms, body in _relay_events(text) if kind == "cmd"]
 
 
+def _send_off_before(port: int, host: str, due_ms: int) -> tuple[int, int, dict]:
+    """(device ms of the last `/debug/stats` read before the send, status, document) of `POST commands/mode off`, sent
+    on the first keep-alive poll that reads the device clock at or past `due_ms - 1000`. The connection is polled
+    every 300 ms (the guest closes an idle one after 1 s), so the Off leaves within about 300 ms of that moment and
+    on a connection that is already open."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=40)
+
+    def request(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+        raw = b"" if body is None else json.dumps(body).encode()
+        headers = {"Host": host, **(JSON_CT if body is not None else {})}
+        for attempt in range(3):  # a lost first SYN or a connection the guest closed
+            try:
+                conn.request(method, path, body=raw or None, headers=headers)
+                response = conn.getresponse()
+                return response.status, json.loads(response.read() or b"{}")
+            except (OSError, http.client.HTTPException):
+                conn.close()
+                assert attempt < 2, f"{method} {path} failed three times"
+        raise AssertionError("unreachable")
+
+    while True:
+        status, doc = request("GET", "/debug/stats")
+        assert status == 200, (status, doc)
+        uptime = doc["uptime_ms"]
+        assert uptime < due_ms - 200, f"the deadline is {due_ms - uptime} ms away: too late to send the Off"
+        if uptime >= due_ms - 1000:
+            status, doc = request("POST", "/api/v1/commands/mode", {"mode": "off"})
+            conn.close()
+            return uptime, status, doc
+        time.sleep(0.3)
+
+
 def test_scenario_off_just_before_the_timed_restart(image):
     """Spec "Off just before the timed restart" (I18, safety review 0.9 S1): see the module doc."""
     workdir = workdir_for("setup-restart/off")
@@ -105,18 +143,12 @@ def test_scenario_off_just_before_the_timed_restart(image):
         assert status == 200, (status, doc)
         relay_from = len(unit["relay_log"].read_text(errors="replace"))
         banners = log().count(BANNER)
-        # The device's clock decides the moment: Off 1 s before the deadline.
-        sent_at = None
-        while True:
-            uptime = stats(port, host)["uptime_ms"]
-            if uptime >= due_ms - 1000:
-                sent_at = uptime
-                break
-            assert uptime < due_ms, f"the deadline passed ({uptime} >= {due_ms}) before the Off was sent"
-        status, doc = api(port, host, "POST", "/api/v1/commands/mode", {"mode": "off"})
+        # The device's clock decides the moment: Off about 1 s before the deadline, sent on a warmed keep-alive
+        # connection (a fresh connection through esp-emu's forward can lose its first SYN and cost a second).
+        sent_at, status, doc = _send_off_before(port, host, due_ms)
         assert status in (200, 504), (status, doc)  # 504 `stored_apply_pending` is an Off applied, store pending
         print(f"Off sent at device {sent_at} ms ({due_ms - sent_at} ms before the deadline), answer {status}")
-        assert due_ms - sent_at <= 1500, f"the Off was late: {due_ms - sent_at} ms before the deadline"
+        assert 200 <= due_ms - sent_at <= 1500, f"the Off was sent {due_ms - sent_at} ms before the deadline"
         wait_until(lambda: log().count(BANNER) > banners, timeout_s=90, what="the unattended restart", step_s=0.5)
         before_restart = log()[:log().rfind(BANNER)]
         due_line = line_ms(before_restart, r"wifi: setup restart due", joined_ms)
@@ -143,7 +175,16 @@ def test_scenario_off_just_before_the_timed_restart(image):
         print(f"Nova's commands from just before the Off to the end: {bodies}")
         assert "FE" not in bodies, f"a resume `$FE` after the Off: {bodies}"
         assert "FS" in bodies, "the Off never reached the controller"
-        after_gv = bodies[len(bodies) - bodies[::-1].index("GV"):] if "GV" in bodies else []
+        # Nova's own console (`rapi: <ms> TX $...`) carries the banner, so the restart splits it exactly; the relay's
+        # clock is not the device's.
+        emu_text = log()
+        boot = emu_text.rfind(BANNER)
+        before_sc = [int(m.group(1)) for m in _TX_SC.finditer(emu_text[:boot])]
+        after = [m.group(1) for m in _TX.finditer(emu_text[boot:])]
+        assert "GV" in after, f"no `$GV` after the restart: {after}"
+        after_gv = after[after.index("GV"):]
         first_sc = next((b for b in after_gv if re.fullmatch(r"SC \d+ V", b)), None)
-        print(f"first `$SC` after the restart's resync: {first_sc}")
-        assert after_gv and (first_sc is None or int(first_sc.split()[1]) <= 16), (first_sc, after_gv)
+        print(f"last `$SC` before the restart: {before_sc[-1:]}, first `$SC` after the restart's resync: {first_sc}")
+        assert before_sc, "Nova sent no `$SC` before the restart: nothing to compare with"
+        assert first_sc is not None, f"no `$SC` after the restart's `$GV`: {after_gv}"
+        assert int(first_sc.split()[1]) <= before_sc[-1], (first_sc, before_sc[-1], after_gv)

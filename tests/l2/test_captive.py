@@ -244,10 +244,12 @@ def _dns_query(name: str) -> bytes:
     return struct.pack(">HHHHHH", 0x4C32, 0x0100, 1, 0, 0, 0) + labels + b"\0" + struct.pack(">HH", 1, 1)
 
 
-def test_scenario_no_responder_on_the_station_side(station_unit):
-    """Spec "No responder on the station side" (I6, safety review 0.9 S5): a DNS A query for a probe host sent
-    through esp-emu's UDP forward to the guest's port 53 (the station stack: F30) gets no answer in 5 s, three times;
-    `captive.dns` stays 0 and the unit keeps answering. No positive control exists at L2 (module doc, limit 2)."""
+def test_smoke_no_dns_answer_through_the_station_forward(station_unit):
+    """SMOKE CHECK ONLY, not evidence for the spec "No responder on the station side" (I6, safety review 0.9 S5): a
+    DNS A query for a probe host sent through esp-emu's UDP forward to the guest's port 53 gets no answer in 5 s, three
+    times; `captive.dns` stays 0 and the unit keeps answering. There is no positive control at L2 (module doc,
+    limit 2): a dead forward gives the same silence, so a green run says nothing about I6. I6 is verified by the
+    L1 tests (no DNS code on the station) and at L3 (group 7: a real phone's query on the home network)."""
     emu = station_unit
     before = stats(emu.port, STATION)["captive"]
     answers = []
@@ -267,4 +269,4 @@ def test_scenario_no_responder_on_the_station_side(station_unit):
     assert answers == [], f"a DNS answer came back through the station: {answers[0][:48]!r}"
     assert after["dns"] == before["dns"] == 0, (before, after)
     assert _info_ok(emu.port, STATION)
-    print(f"no responder on the station side: 3 queries, 0 answers; captive {before} -> {after}")
+    print(f"smoke, not I6 evidence: no DNS answer through the station forward, 3 queries, 0 answers; captive {before} -> {after}")

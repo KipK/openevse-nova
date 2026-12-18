@@ -110,7 +110,6 @@ def workdir_for(name: str) -> Path:
     return base
 
 
-
 def dump_nvs(emu, out: Path) -> bytes:
     """The `nvs` partition as the running firmware sees it (esp-emu `read-region`; the emulator needs `control=True`)."""
     offset, size = nvs_row()
