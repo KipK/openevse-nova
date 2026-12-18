@@ -63,6 +63,8 @@ async function prepare(page: Page, initial: 'unclaimed' | 'charging' | 'claimed_
         return route.fulfill({ path: new URL('app.js', assets).pathname, contentType: 'text/javascript' });
       case 'GET /api/v1/state':
         return route.fulfill({ json: snapshot });
+      case 'GET /api/v1/info':
+        return route.fulfill({ json: netInfo });
       case 'POST /api/v1/auth/pin':
         expect(request.postDataJSON()).toEqual({ new_pin: password });
         writes.push(action);
@@ -133,9 +135,7 @@ test('scenario_setup_without_internet', async ({ page }) => {
   await expect(page.getByText(`http://${info.hostname}.local`, { exact: true })).toBeVisible();
   await expect(page.getByText(`${home}/`, { exact: true })).toBeVisible();
   expect(writes).toEqual(['POST /api/v1/auth/pin', 'PUT /api/v1/installer/limits', 'POST /api/v1/installer/wifi-join']);
-  await page.getByRole('button', { name: 'Open Nova on my network' }).click();
-  await expect(page.getByText(/Note its address first/)).toBeVisible();
-  await page.getByRole('button', { name: 'Restart now' }).click();
+  await page.getByRole('button', { name: 'Finish: switch off the setup network and open Nova on my network' }).click();
   await expect(page.getByText('Restarting…')).toBeVisible();
   expect(writes.at(-1)).toBe('POST /api/v1/installer/restart');
   expect(requests).toContain(`${origin}/app.js`);
@@ -227,10 +227,9 @@ for (const [width, height] of [[390, 844], [1280, 720]] as const) {
 test('the end page follows Nova only once its new address answers (I12)', async ({ page }) => {
   const { writes, unexpected, follow, answer } = await prepare(page, 'charging', false, true);
   await expect(page.getByRole('heading', { name: 'Nova is on your network' })).toBeVisible();
-  await page.getByRole('button', { name: 'Open Nova on my network' }).click();
+  await page.getByRole('button', { name: 'Finish: switch off the setup network and open Nova on my network' }).click();
   await page.getByLabel('Installer password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Unlock' }).click();
-  await page.getByRole('button', { name: 'Restart now' }).click();
   await expect.poll(() => follow.length, { timeout: 8000 }).toBeGreaterThan(1);
   expect(page.url()).toBe(`${origin}/`);
   expect(writes).toEqual(['POST /api/v1/installer/restart']);

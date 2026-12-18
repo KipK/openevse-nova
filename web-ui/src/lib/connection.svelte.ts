@@ -8,6 +8,7 @@ import type { Connection, HealthState } from './health';
 
 const STATE_PATH = '/api/v1/state';
 const EVENTS_PATH = '/api/v1/events';
+const INFO_PATH = '/api/v1/info';
 const HIDDEN_MS = 60_000;
 const RECENT_HTTP_MS = 5_000;
 const CLOSE_GRACE_MS = 3_000;
@@ -89,6 +90,8 @@ export interface ConnectionOptions {
   WebSocket?: new (url: string) => Stream;
   reload?: () => void;
   random?: () => number;
+  /** Read `GET /api/v1/info` once at start (setup access point), for a page whose stream may not deliver `info`. */
+  loadInfo?: boolean;
 }
 
 export function createConnection(options: ConnectionOptions = {}) {
@@ -433,6 +436,7 @@ export function createConnection(options: ConnectionOptions = {}) {
     admittingBoot = true;
     const boot = api.get<State>(STATE_PATH);
     admittingBoot = false;
+    let infoRead: Promise<Info> | undefined;
     try {
       const state = await boot;
       if (running && reconnectCount === 0) {
@@ -447,6 +451,21 @@ export function createConnection(options: ConnectionOptions = {}) {
       if (bootPending) {
         bootPending = false;
         connect();
+      }
+      if (options.loadInfo && running) {
+        // Admitted like the boot read: the page may be in a window whose stream never delivers `info`.
+        admittingBoot = true;
+        infoRead = api.get<Info>(INFO_PATH);
+        admittingBoot = false;
+      }
+    }
+    if (infoRead) {
+      try {
+        const read = await infoRead;
+        // The stream's own `info` message wins and is the only one that feeds the update and build checks.
+        if (running && !info && typeof read?.hostname === 'string') info = read;
+      } catch {
+        // The stream may still deliver `info`; the page then keeps the access-point address.
       }
     }
   }

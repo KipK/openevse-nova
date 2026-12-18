@@ -11,6 +11,7 @@ const apPassword = '/api/v1/installer/ap-password';
 const limits = '/api/v1/installer/limits';
 const system = '/api/v1/installer/system';
 const restart = '/api/v1/installer/restart';
+const finishLabel = 'Finish: switch off the setup network and open Nova on my network';
 const joinPath = '/api/v1/installer/wifi-join';
 const info = setupInfoFixture();
 const password = ' Nova42! ';
@@ -133,10 +134,9 @@ it('scenario_fresh_unit', async () => {
   expect(screen.getByText('http://192.168.1.50/')).toBeTruthy();
   expect(screen.getByText(`http://${info.hostname}.local`)).toBeTruthy();
   expect(sent('POST', restart)).toHaveLength(0);
-  await click('Open Nova on my network');
-  expect(screen.getByText(/Note its address first: http:\/\/192\.168\.1\.50\/ or http:\/\/nova-a1b2c3\.local/)).toBeTruthy();
-  expect(sent('POST', restart)).toHaveLength(0);
-  await click('Restart now');
+  expect(screen.queryByRole('link', { name: 'Open in browser' })).toBeNull();
+  expect(screen.getByText(/The Wi-Fi change is already done.*within 5 minutes/)).toBeTruthy();
+  await click(finishLabel);
   expect(sent('POST', restart)).toHaveLength(1);
   expect(screen.getByText('Restarting…')).toBeTruthy();
 });
@@ -435,7 +435,8 @@ it('scenario_nova_gone_after_a_join_on_the_access_point', async () => {
 
 it('scenario_browser_opened_after_the_join', async () => {
   stubHostname('192.168.4.1', vi);
-  fake.http.on('GET', '/api/v1/state', json(200, state('charging')))
+  fake.http.on('GET', '/api/v1/info', json(200, info))
+    .on('GET', '/api/v1/state', json(200, state('charging')))
     .on('GET', system, json(200, setupSystemFixture('Hidden network')))
     .on('POST', restart, json(202, {}));
   const app = render(App);
@@ -447,12 +448,12 @@ it('scenario_browser_opened_after_the_join', async () => {
   expect(heading('Nova is on your network')).toBeTruthy();
   expect(screen.getByText('http://192.168.1.50/')).toBeTruthy();
   expect(screen.queryByLabelText('Installer password')).toBeNull();
-  await click('Open Nova on my network');
+  await click(finishLabel);
   expect(sent('POST', restart)).toHaveLength(0);
+  expect(screen.getByText('Enter the installer password to restart Nova.')).toBeTruthy();
   fake.http.on('POST', login, json(200, { token }));
   await logIn();
-  expect(screen.getByText(/Note its address first/)).toBeTruthy();
-  await click('Restart now');
+  await advance(0);
   expect(sent('POST', restart)).toHaveLength(1);
   app.unmount();
 });
@@ -465,21 +466,10 @@ describe('following Nova to its new address', () => {
     await toWifiStep();
     fake.ws.last.sendInfo(joinedInfo('Hidden network', 1));
     await advance(0);
-    await click('Open Nova on my network');
     fake.http.on('POST', restart, json(202, {}));
-    await click('Restart now');
+    await click(finishLabel);
     expect(sent('POST', restart)).toHaveLength(1);
   }
-
-  it('scenario_address_noted_before_the_restart', async () => {
-    fake.http.on('GET', '/', networkError());
-    await toWifiStep();
-    fake.ws.last.sendInfo(joinedInfo('Hidden network', 1));
-    await advance(0);
-    await click('Open Nova on my network');
-    expect(screen.getByText(/Note its address first: http:\/\/192\.168\.1\.50\/ or http:\/\/nova-a1b2c3\.local/)).toBeTruthy();
-    expect(sent('POST', restart)).toHaveLength(0);
-  });
 
   it('scenario_back_on_the_home_network (I12: navigates only after an answer)', async () => {
     const go = vi.spyOn(navigation, 'go').mockImplementation(() => {});

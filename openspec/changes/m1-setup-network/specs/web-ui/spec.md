@@ -22,7 +22,7 @@ On a claimed unit that is not commissioned, or has no stored Wi-Fi network as re
 
 #### Scenario: Browser opened after the join
 - **WHEN** the UI is opened at `http://192.168.4.1/` in another window or browser after a successful join
-- **THEN** the end page shows the new address with no login, and "Open Nova on my network" asks for the PIN only when it is used
+- **THEN** the end page shows the new address with no login, and "Finish: switch off the setup network and open Nova on my network" asks for the PIN only when it is used, then restarts Nova
 
 ### Requirement: The Wi-Fi section scans and accepts a hidden network
 The Wi-Fi section SHALL show the current network status, list scanned networks by signal with their open or secured mark, allow a manual SSID for a hidden network, and apply the choice with the installer session through a Wi-Fi join, on the access point and through the station alike, showing the join's outcome. It SHALL show a Wi-Fi change as applied only on the join's own `joined` outcome, the join's own number being the one that follows the number shown before the request when the reply was lost, or, when Nova reports no join, when `info.network.station` names the chosen SSID with an address and that SSID differs from the one before the request; it SHALL never show a failure without an answer from Nova. SSIDs SHALL be rendered as plain text.
@@ -85,18 +85,30 @@ A PIN, a new or current PIN, a Wi-Fi password or an access-point password SHALL 
 ## ADDED Requirements
 
 ### Requirement: The portal window offers the real browser
-When the UI is opened at `http://192.168.4.1/?portal`, the first page SHALL offer, before any login, to open the setup in the phone's browser where the system allows it, to continue in the portal window, and the address `http://192.168.4.1` with a copy action and `http://<hostname>.local`. The UI SHALL rely on no portal window closing by itself.
+When the UI is opened at `http://192.168.4.1/?portal` without the marker `from`, the first page SHALL offer, before any login, "Open in browser" where the system allows it (primary), "Continue here" (secondary, with a note that Android may close the window during the join), and the address with a copy action and the `.local` name. The page SHALL read the hostname with `GET /api/v1/info` on the access point, not only from the stream.
 
 #### Scenario: Continue here
 - **WHEN** the user chooses "Continue here"
-- **THEN** the setup runs in the portal window, and its end page offers "Open in browser" again with the station address and `.local` name
+- **THEN** the setup runs in the portal window, `?portal` is dropped from its address, and its end page offers "Open in browser" again with the station address and `.local` name
+
+#### Scenario: Hostname without the stream
+- **WHEN** the portal window's stream delivers no `info`, and `GET /api/v1/info` answers
+- **THEN** "Open in browser" targets `<hostname>.local` and the `.local` address is shown
+
+#### Scenario: Marker removed from the address
+- **WHEN** the page reads `portal` or `from` in its address
+- **THEN** it drops them with no reload (at load for a page with `from`, on "Continue here" for the portal window)
+
+#### Scenario: Page opened by the escape
+- **WHEN** the browser opens the escape link, whose address carries `from=portal` (with or without `?portal`)
+- **THEN** the page shows the setup (welcome, claim or login), never the portal step and never "Open in browser", and the marker is removed from the address
 
 ### Requirement: The browser offer depends on the system
-On Android the browser offer SHALL be the link `intent://<hostname>.local/#Intent;scheme=http;end`, with the unit's hostname. On an iPhone, an iPad or a Mac it SHALL navigate to `/success.html` on 192.168.4.1, a static page whose content is Apple's captive-portal success page, with a hint naming `http://192.168.4.1` for when no browser opens. On other systems there SHALL be no browser offer.
+On Android the browser offer SHALL be the link `intent://<hostname>.local/?from=portal#Intent;scheme=http;end`, with the unit's hostname (the access-point address until it is known). On an iPhone, an iPad or a Mac it SHALL navigate to `/success.html` on 192.168.4.1, a static page whose content is Apple's captive-portal success page, with a hint naming `http://192.168.4.1` for when no browser opens. On other systems there SHALL be no browser offer.
 
 #### Scenario: Portal window on Android
 - **WHEN** the OS opens `http://192.168.4.1/?portal` in a portal window whose user agent contains `Android`
-- **THEN** the first page shows "Open in browser" linking to `intent://<hostname>.local/#Intent;scheme=http;end`, "Continue here", and the address with a copy action
+- **THEN** the first page shows "Open in browser" linking to `intent://<hostname>.local/?from=portal#Intent;scheme=http;end`, "Continue here", and the address with a copy action
 
 #### Scenario: Portal sheet on an iPhone
 - **WHEN** the OS opens `http://192.168.4.1/?portal` in a portal sheet whose user agent names an iPhone or an iPad
@@ -111,19 +123,19 @@ On Android the browser offer SHALL be the link `intent://<hostname>.local/#Inten
 - **THEN** the first page's "Open in browser" navigates to `/success.html`, with the hint naming `http://192.168.4.1`, and "Continue here" and the address with a copy action are shown too
 
 ### Requirement: The end page follows Nova to its new address
-On the end page, "Open Nova on my network" SHALL send the installer restart after a confirmation that asks the user to note the address shown. The page SHALL then check the station address it showed until that address answers, and SHALL navigate there only after an answer. If no answer arrives within 60 s, it SHALL show the address, `http://<hostname>.local` and what to check, and keep checking. The copy action SHALL work on a plain-HTTP page.
+The end page SHALL say that the Wi-Fi change is already done and offer one primary action, "Finish: switch off the setup network and open Nova on my network", sending the installer restart at once with an unlocked session, else after the PIN. It SHALL offer no "Open in browser" outside the captive-portal window. It SHALL navigate to the station address only after that address answers, and after 60 s without an answer show the address and the `.local` name. Copy SHALL work on plain HTTP.
 
 #### Scenario: Back on the home network
-- **WHEN** the user taps "Open Nova on my network" in a browser, Nova restarts, and the phone returns to the home network
+- **WHEN** the user taps "Finish: switch off the setup network and open Nova on my network" in a browser, Nova restarts, and the phone returns to the home network
 - **THEN** the page navigates to `http://<station address>/` only after a request to that address has been answered
 
 #### Scenario: Phone does not return to the home network
 - **WHEN** no request to the station address is answered within 60 s of the restart
 - **THEN** the page shows the address, `http://<hostname>.local`, and a hint to reconnect the phone to the chosen network, and it keeps checking
 
-#### Scenario: Address noted before the restart
-- **WHEN** the user taps "Open Nova on my network"
-- **THEN** the confirmation shows the station address and `http://<hostname>.local` before the restart is sent
+#### Scenario: One action in the browser
+- **WHEN** the end page is shown in a browser (not the captive-portal window) with an unlocked installer session
+- **THEN** it shows no "Open in browser" and one primary action that sends the restart at once; with a locked session the action asks for the PIN first and then sends the restart
 
 #### Scenario: Copy without a secure context
 - **WHEN** the user taps the copy action on the end page served at `http://192.168.4.1/`

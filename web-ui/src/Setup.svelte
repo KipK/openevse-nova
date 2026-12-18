@@ -15,7 +15,7 @@
   import type { createConnection } from './lib/connection.svelte';
   import type { createSystem } from './lib/system.svelte';
 
-  let { connection, now, step, system, start, apDone, limitsDone, wifiDone, portalDone }: {
+  let { connection, now, step, system, start, apDone, limitsDone, wifiDone, portalDone, portal = false }: {
     connection: ReturnType<typeof createConnection>;
     now: number;
     step: SetupStep;
@@ -25,6 +25,8 @@
     limitsDone: () => void;
     wifiDone: () => void;
     portalDone: () => void;
+    /** This page is the captive-portal window (the only place "Open in browser" makes sense). */
+    portal?: boolean;
   } = $props();
   const ap = $derived(connection.info?.network?.access_point?.ssid ?? connection.info?.hostname);
   const hostname = $derived(connection.info?.hostname);
@@ -45,7 +47,8 @@
     <section>
       <p>{t('setup.portal_intro')}</p>
       <BrowserOffer {hostname} />
-      <button class="primary" type="button" onclick={portalDone}>{t('setup.continue_here')}</button>
+      <button type="button" onclick={portalDone}>{t('setup.continue_here')}</button>
+      <small>{t('setup.portal_continue_note', { address: local || apUrl })}</small>
       <Address value={apUrl} label={t('setup.address_ap')} />
       {#if local}<Address value={local} label={t('setup.address_local')} />{/if}
     </section>
@@ -77,7 +80,7 @@
   {:else if step === 'wifi'}
     <WifiEditor {connection} resource={system} advance={wifiDone} />
   {:else}
-    <EndPage {connection} {now} />
+    <EndPage {connection} {now} {portal} />
   {/if}
 </div>
 
@@ -85,6 +88,7 @@
   .setup { max-width: 760px; margin-inline: auto; }
   h1 { font-size: clamp(1.7rem, 3.1vw, 2.7rem); line-height: 1.1; letter-spacing: -.06em; margin: 0 0 16px; }
   section { display: grid; gap: 12px; padding: clamp(16px, 3vw, 26px); background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); }
+  small { color: var(--muted); }
   p { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
   .takeover { margin-bottom: 12px; background: var(--amber); color: var(--amberink); }
   .takeover p { color: inherit; }

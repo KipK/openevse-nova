@@ -10,13 +10,31 @@ export type Escape = { kind: 'intent' | 'apple'; href: string };
 export function browserEscape(agent: string, hostname: string | undefined): Escape | null {
   if (/Android/.test(agent)) {
     // Until the hostname is known, the verified IP target (owner Q6 fallback).
-    return { kind: 'intent', href: `intent://${hostname ? hostname.toLowerCase() + '.local' : AP_ADDRESS}/#Intent;scheme=http;end` };
+    return { kind: 'intent', href: `intent://${hostname ? hostname.toLowerCase() + '.local' : AP_ADDRESS}/?${ESCAPE_MARKER}#Intent;scheme=http;end` };
   }
   return /iPhone|iPad|Macintosh/.test(agent) ? { kind: 'apple', href: '/success.html' } : null;
 }
 
+/**
+ * Query marker of the Android escape link. A page opened with it is the real browser, never the captive window,
+ * even if `?portal` is also present (the probe redirect can reach the browser too; L3-2).
+ */
+export const ESCAPE_MARKER = 'from=portal';
+
+/** The page is the captive-portal window: `?portal` and no escape marker. Read once, at load. */
 export function isPortal() {
-  return new URLSearchParams(location.search).has('portal');
+  const query = new URLSearchParams(location.search);
+  return query.has('portal') && !query.has('from');
+}
+
+/** Drop `portal` and `from` from the address (no reload), so a reload or a hand-over to the browser starts clean. */
+export function clearPortalQuery() {
+  const query = new URLSearchParams(location.search);
+  if (!query.has('portal') && !query.has('from')) return;
+  query.delete('portal');
+  query.delete('from');
+  const search = query.size ? '?' + query : '';
+  history.replaceState(history.state, '', location.pathname + search + location.hash);
 }
 
 export const navigation = {

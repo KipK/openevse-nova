@@ -5,7 +5,7 @@
   import Settings, { planned } from './Settings.svelte';
   import Installer from './Installer.svelte';
   import Setup, { type SetupStep } from './Setup.svelte';
-  import { isPortal, onAccessPoint as isAccessPoint } from './lib/portal';
+  import { AP_ADDRESS, clearPortalQuery, isPortal, onAccessPoint as isAccessPoint } from './lib/portal';
   import { createSystem } from './lib/system.svelte';
   import Status from './Status.svelte';
   import FirmwareUpdate from './FirmwareUpdate.svelte';
@@ -41,7 +41,11 @@
     window.scrollTo(0, 0);
   }
 
-  const connection = createConnection();
+  // The captive window is read once: the escape marker makes a page the real browser, and the query is dropped.
+  const inPortal = isPortal();
+  if (!inPortal) clearPortalQuery();
+  // The stream may not deliver `info` in the captive window (L3-1): read it over HTTP on the access point.
+  const connection = createConnection({ loadInfo: inPortal || location.hostname === AP_ADDRESS });
   const runner = createCommandRunner(connection);
   const health = $derived(connection.health);
   const access = connection.installer;
@@ -57,7 +61,7 @@
   let limitsDone = $state(false);
   let wifiOpened = $state(false);
   let ended = $state(false);
-  let portalOpen = $state(isPortal());
+  let portalOpen = $state(inPortal);
   const system = createSystem(connection, () => !ended && (limitsDone || commissioned === true) &&
     (onAccessPoint || resume || started || limitsOpened || wifiOpened));
   const setupStep = $derived.by<SetupStep | undefined>(() => {
@@ -132,7 +136,7 @@
   {#if setupStep}
     <Setup {connection} {now} step={setupStep} {system}
       start={() => { started = true; }} apDone={() => { apDone = true; }}
-      limitsDone={() => { limitsDone = true; }} wifiDone={() => { ended = true; }} portalDone={() => { portalOpen = false; }} />
+      limitsDone={() => { limitsDone = true; }} wifiDone={() => { ended = true; }} portalDone={() => { portalOpen = false; clearPortalQuery(); }} portal={inPortal} />
   {:else}
     {#if offerResume}
       <button class="resume" type="button" onclick={() => { resume = true; }}>{t('setup.login')}</button>
