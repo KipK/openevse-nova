@@ -22,7 +22,15 @@
 //! adopts the [`Completion`] whose [`InstallerTicket`] matches the job its request staged.
 //! Every staged installer, system or credentials job ends with exactly one completion,
 //! through `done` or a [`Step::Report`]; retries carry no ticket.
-use evse_core::charger::{ChargerConfig, Mode, UserSettings, MIN_LIMIT_MA};
+//!
+//! The manager also owns core 0's energy [`Meter`] (m2-phases-energy-meter D1, D5, D7): the
+//! `config` task feeds it each snapshot's counters ([`ConfigManager::observe_energy`]), and the
+//! manager stores it, lowest priority, every [`ENERGY_SAVE_PERIOD_MS`] while it changes, at once
+//! when a session closes, and once before a restart ([`ConfigManager::flush_energy`]). A meter
+//! reset or import is a staged job with an [`EnergyTicket`], applied when its store completes.
+//! Energy writes wait for the image mark, whether a record exists or not (D4).
+use evse_core::charger::{ChargerConfig, EnergyCounters, Mode, UserSettings, MIN_LIMIT_MA};
+use evse_core::energy::{self, Meter, Observation, Saved};
 use heapless::Deque;
 
 use crate::error::{DecodeError, FieldError};
@@ -30,8 +38,8 @@ use crate::formats::{FormatGate, RecordFormat, ROLLBACK_SAFE};
 use crate::record::{
     charger_config, current_version, decode_credentials, decode_energy, decode_installer,
     decode_provisioning, decode_system_report, decode_user, encode, encode_version,
-    envelope_version, Credentials, EnergyBoot, Provisioning, Record, RecordBytes, RecordKey,
-    SystemConfig,
+    envelope_version, Credentials, EnergyBoot, EnergyRecord, Provisioning, Record, RecordBytes,
+    RecordKey, SystemConfig,
 };
 use crate::secret::Secret;
 use crate::validate::validate_installer;
@@ -44,15 +52,22 @@ pub const LIMIT_WRITE_DELAY_MS: u64 = 30_000;
 pub const RETRY_MS: u64 = 1_000;
 /// Consecutive failures of one reset step after which the reset is reported stalled.
 pub const RESET_STALLED_FAILURES: u32 = 3;
+/// A changed meter is saved this long after the start of the last energy store attempt, or
+/// after the first observation of this boot (m2-phases-energy-meter D5, S8).
+pub const ENERGY_SAVE_PERIOD_MS: u64 = 300_000;
 
 /// Factory reset erase order (design D8), after the user record was stored Off: every
 /// prefix leaves the unit fresh, or commissioned and claimed, never commissioned and
 /// unclaimed.
 ///
+/// The energy meter goes first (m2-phases-energy-meter D5): it is not configuration, so a cut
+/// after it only loses an old total, and no later prefix keeps the old meter.
+///
 /// The `provisioning` record goes just before the credentials: a reset unit comes back with
 /// the default AP password and stays reachable (m1-firmware-integration D8, owner Q1), and
 /// credentials stay last so no prefix leaves it unclaimed while commissioned.
-pub const RESET_ORDER: [RecordKey; 5] = [
+pub const RESET_ORDER: [RecordKey; 6] = [
+    RecordKey::Energy,
     RecordKey::Installer,
     RecordKey::User,
     RecordKey::System,
@@ -114,6 +129,11 @@ pub enum Step {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InstallerTicket(u32);
 
+/// Identifies one staged meter reset or import (m2-phases-energy-meter D7); its completion
+/// echoes it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnergyTicket(u32);
+
 /// How a record was found at boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordStatus {
@@ -156,6 +176,10 @@ pub struct Warnings {
     /// "ap_password_default": the AP was started with [`DEFAULT_AP_PSK`] (no valid
     /// `provisioning` record at boot). Derived from the boot state, never stored.
     pub ap_password_default: bool,
+    /// "energy_meter_unreadable": the saved meter was unreadable at boot and started from 0;
+    /// cleared when a meter store succeeds (m2-phases-energy-meter D4). Before the image mark
+    /// that store waits, so the warning lasts until the mark.
+    pub energy_meter_unreadable: bool,
 }
 
 /// Result of a job, for the applier and the API. Installer verdicts carry the ticket of
@@ -194,6 +218,15 @@ pub enum Completion {
     CredentialsRefused,
     ProvisioningStored,
     ProvisioningRefused,
+    /// The staged meter reset or import is stored and applied (m2-phases-energy-meter D7).
+    EnergyStored {
+        ticket: EnergyTicket,
+    },
+    /// The staged meter reset or import was not stored (a failed store, or dropped by a
+    /// factory reset): the meter is unchanged; report a storage error.
+    EnergyRefused {
+        ticket: EnergyTicket,
+    },
     Erased(RecordKey),
 }
 
@@ -214,6 +247,30 @@ pub enum StageError {
     /// mark (m2-phases-energy-meter D9). Nothing was queued; the API answers 409
     /// `image_not_confirmed`.
     ImageNotConfirmed,
+}
+
+/// Why a meter reset or import was not staged (m2-phases-energy-meter D7). Nothing was queued
+/// and the meter is unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnergyStageError {
+    /// A factory reset is running.
+    Resetting,
+    /// Energy writes wait for the image mark (D4): 409 `image_not_confirmed`.
+    ImageNotConfirmed,
+    /// A reset or import is already queued or in flight: 503 `busy`.
+    Busy,
+    /// An import was already done since the last reset.
+    NotImportable,
+    /// The `$GU` value differs from the one the installer confirmed: 409
+    /// `controller_total_changed`.
+    ControllerTotalChanged,
+    /// The meter has not yet observed a status reading taken after the `$GU` answer. Call
+    /// again after the next [`ConfigManager::observe_energy`], within the request's bound
+    /// (5000 ms); past it, answer as [`EnergyStageError::SessionChanging`].
+    AwaitingReading,
+    /// A session is opening or closing, or the vehicle presence disagrees with it: 409
+    /// `session_changing`.
+    SessionChanging,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -250,6 +307,12 @@ enum InFlight {
     Provisioning(Provisioning),
     ResetOff,
     Erase(RecordKey),
+    /// A meter store: the values (`ticket: None`) or a staged reset or import.
+    Energy {
+        record: Saved,
+        ticket: Option<EnergyTicket>,
+        started_ms: u64,
+    },
 }
 
 impl InFlight {
@@ -260,6 +323,7 @@ impl InFlight {
             InFlight::System(_) => RecordKey::System,
             InFlight::Credentials(_) => RecordKey::Credentials,
             InFlight::Provisioning(_) => RecordKey::Provisioning,
+            InFlight::Energy { .. } => RecordKey::Energy,
             InFlight::Erase(k) => *k,
         }
     }
@@ -364,6 +428,84 @@ struct InstallerState {
     next_ticket: u32,
 }
 
+/// The meter and its one pending job (m2-phases-energy-meter D5, D7). The periodic job is
+/// implicit: the meter is dirty and due. A staged reset or import is never replaced by it:
+/// while one is staged the meter has no save record, and the periodic save waits behind it.
+#[derive(Clone, Debug)]
+struct EnergyWriter {
+    meter: Meter,
+    /// The boot record was unreadable: `energy_meter_unreadable` until a store succeeds.
+    unreadable: bool,
+    /// The staged reset or import, queued or in flight; the meter holds its record.
+    job: Option<EnergyTicket>,
+    next_ticket: u32,
+    /// The next save of the values is due at once: a session closed, or a restart flushes.
+    /// Cleared when such a save starts, never by a staged job, so a close behind a queued
+    /// reset is saved right after it.
+    due_now: bool,
+    /// Start of the last attempt to store the values (not a reset or import); before any, the
+    /// first observation of this boot. The periodic save is due [`ENERGY_SAVE_PERIOD_MS`]
+    /// after it.
+    period_from_ms: Option<u64>,
+    /// Start and end of the last store attempt that ended.
+    last_ended: Option<(u64, u64)>,
+}
+
+impl EnergyWriter {
+    fn boot(boot: EnergyBoot) -> EnergyWriter {
+        EnergyWriter {
+            meter: Meter::restore(saved_of(boot.record)),
+            unreadable: boot.unreadable,
+            job: None,
+            next_ticket: 0,
+            due_now: false,
+            period_from_ms: None,
+            last_ended: None,
+        }
+    }
+
+    /// When a save of the values is due; `None` when the meter has nothing to save (or a
+    /// reset or import is staged: it goes first).
+    fn save_due_ms(&self) -> Option<u64> {
+        if !self.meter.dirty() {
+            return None;
+        }
+        if self.due_now {
+            return Some(0);
+        }
+        self.period_from_ms
+            .map(|t| t.saturating_add(ENERGY_SAVE_PERIOD_MS))
+    }
+
+    /// The meter just staged a reset or import: it becomes the job, under a new ticket.
+    fn job_staged(&mut self) -> EnergyTicket {
+        let ticket = EnergyTicket(self.next_ticket);
+        self.next_ticket = self.next_ticket.wrapping_add(1);
+        self.job = Some(ticket);
+        ticket
+    }
+}
+
+fn saved_of(r: EnergyRecord) -> Saved {
+    Saved {
+        total_mwh: r.total_mwh,
+        session_mwh: r.session_mwh,
+        session_time_s: r.session_time_s,
+        session_open: r.session_open,
+        importable: r.importable,
+    }
+}
+
+fn record_of(s: Saved) -> EnergyRecord {
+    EnergyRecord {
+        total_mwh: s.total_mwh,
+        session_mwh: s.session_mwh,
+        session_time_s: s.session_time_s,
+        session_open: s.session_open,
+        importable: s.importable,
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Reset {
     /// The user record to store first (mode Off); `None` once stored.
@@ -396,8 +538,9 @@ impl Reset {
 #[derive(Debug)]
 pub struct ConfigManager {
     statuses: [RecordStatus; 6],
-    /// The saved meter at boot (D4); the jobs that save it come with the meter.
-    energy: EnergyBoot,
+    /// The saved meter at boot (D4).
+    energy_boot: EnergyBoot,
+    energy: EnergyWriter,
     installer: InstallerState,
     user: UserWriter,
     system: SystemConfig,
@@ -414,8 +557,9 @@ pub struct ConfigManager {
     provisioning_job: Option<Provisioning>,
     in_flight: Option<InFlight>,
     reset: Option<Reset>,
-    /// Completions of jobs dropped by a factory reset: at most one per record kind.
-    reports: Deque<Completion, 4>,
+    /// Completions of jobs dropped by a factory reset: at most one per record kind with jobs
+    /// (installer, system, credentials, provisioning, energy; m2-phases-energy-meter A13).
+    reports: Deque<Completion, 5>,
     /// Which version each record may be written in before the image mark (m1-ota D7).
     formats: FormatGate,
 }
@@ -515,9 +659,11 @@ impl ConfigManager {
             ),
             ..Warnings::default()
         };
+        let energy_boot = EnergyBoot::from_decoded(energy);
         ConfigManager {
             statuses,
-            energy: EnergyBoot::from_decoded(energy),
+            energy_boot,
+            energy: EnergyWriter::boot(energy_boot),
             installer: InstallerState {
                 present,
                 accepted_ma,
@@ -649,12 +795,12 @@ impl ConfigManager {
         self.user.boot
     }
 
-    /// How the record was found by `load`; not updated by later writes.
     /// The meter saved before this boot (D4): zeros when absent or unreadable.
     pub fn boot_energy(&self) -> EnergyBoot {
-        self.energy
+        self.energy_boot
     }
 
+    /// How the record was found by `load`; not updated by later writes.
     pub fn boot_status(&self, key: RecordKey) -> RecordStatus {
         self.statuses[status_index(key)]
     }
@@ -758,8 +904,42 @@ impl ConfigManager {
                 .reset
                 .is_some_and(|r| r.failures >= RESET_STALLED_FAILURES),
             ap_password_default: self.ap_password_default_in_force(),
+            energy_meter_unreadable: self.energy.unreadable,
             ..self.warnings
         }
+    }
+
+    /// Core 0's meter, for the state and the installer energy routes (total, session,
+    /// `importable`). Read under the manager lock; it changes only through this manager.
+    pub fn energy_meter(&self) -> &Meter {
+        &self.energy.meter
+    }
+
+    /// A user-settings write is in flight or pending, whether due or not (a change of limits
+    /// inside its 30 s window counts), or the Off of a factory reset is not stored yet. The
+    /// restart flush (m2-phases-energy-meter D5) is skipped while this holds, so a meter store
+    /// never runs ahead of a user write the restart is waiting for.
+    pub fn user_write_pending(&self) -> bool {
+        self.user.in_flight.is_some()
+            || self.user.pending().is_some()
+            || self.reset.is_some_and(|r| r.off.is_some())
+    }
+
+    /// A meter store is in flight, a reset or import is staged, or the values differ from the
+    /// last store.
+    pub fn energy_save_pending(&self) -> bool {
+        matches!(self.in_flight, Some(InFlight::Energy { .. }))
+            || self.energy.job.is_some()
+            || self.energy.meter.dirty()
+    }
+
+    /// One meter store attempt both started and ended at or after `t_req_ms` (the restart's
+    /// condition (5), m2-phases-energy-meter D5). A reset or import store counts.
+    pub fn energy_attempt_ended_since(&self, t_req_ms: u64) -> bool {
+        // Attempts end in start order (one at a time), so the last one ended is the latest.
+        self.energy
+            .last_ended
+            .is_some_and(|(start, _)| start >= t_req_ms)
     }
 
     // ---- inputs ----
@@ -772,6 +952,103 @@ impl ConfigManager {
         }
         self.user.observed = Some(*settings);
         self.user.refresh_dirty(now_ms);
+    }
+
+    /// Core 1's energy counters of a snapshot read at `read_at_ms` (charger clock), each turn
+    /// (m2-phases-energy-meter D1). A session close makes the next save due at once; the
+    /// first call of the boot starts the [`ENERGY_SAVE_PERIOD_MS`] spacing. Ignored from
+    /// [`ConfigManager::factory_reset`] on (D5): it returns a default observation then. The
+    /// caller logs `rebaselined`. Poll again after it.
+    pub fn observe_energy(
+        &mut self,
+        now_ms: u64,
+        read_at_ms: u64,
+        counters: &EnergyCounters,
+    ) -> Observation {
+        if self.reset.is_some() {
+            return Observation::default();
+        }
+        let e = &mut self.energy;
+        let observation = e.meter.observe(read_at_ms, counters);
+        e.period_from_ms.get_or_insert(now_ms);
+        e.due_now |= observation.save_now;
+        observation
+    }
+
+    /// Before a restart Nova initiates (D5): make the meter save due now, ignoring the
+    /// spacing; `next_op` order still applies, so an Off goes first. Returns whether a store
+    /// attempt will follow, for the restart's condition (5): false before the image mark,
+    /// during a factory reset and when there is nothing to save. The other conditions of the
+    /// flush (time left in the bound, no user write pending, a fast last store, writable
+    /// storage) are the caller's. Poll again after it.
+    pub fn flush_energy(&mut self) -> bool {
+        if self.reset.is_some() || !self.formats.is_confirmed() {
+            return false;
+        }
+        let e = &mut self.energy;
+        if e.job.is_none() && !e.meter.dirty() {
+            return false;
+        }
+        e.due_now = true;
+        true
+    }
+
+    /// Stage an installer meter reset (D7): zeros, importable, whether a session is open
+    /// kept. It applies when its store completes, plus the energy counted meanwhile; the
+    /// returned ticket comes back in [`Completion::EnergyStored`] or
+    /// [`Completion::EnergyRefused`]. Poll again after it.
+    pub fn stage_energy_reset(&mut self) -> Result<EnergyTicket, EnergyStageError> {
+        self.energy_stage_allowed()?;
+        self.energy
+            .meter
+            .stage_reset()
+            .map_err(energy_stage_error)?;
+        Ok(self.energy.job_staged())
+    }
+
+    /// Stage an import of the controller's lifetime total (D7): the `$GU` value `read_wh`,
+    /// answered at `gu_answered_at_ms` (charger clock), must equal `confirmed_wh`, the value
+    /// the installer confirmed. The total becomes `read_wh` × the stored phase count plus the
+    /// open session. [`EnergyStageError::AwaitingReading`] until the meter observed a status
+    /// reading taken after the `$GU` answer: call again after each `observe_energy`, within
+    /// the request's 5000 ms bound. Poll again after a success.
+    pub fn stage_energy_import(
+        &mut self,
+        confirmed_wh: u64,
+        read_wh: u64,
+        gu_answered_at_ms: u64,
+    ) -> Result<EnergyTicket, EnergyStageError> {
+        self.energy_stage_allowed()?;
+        let meter = &mut self.energy.meter;
+        if !meter.importable() {
+            return Err(EnergyStageError::NotImportable);
+        }
+        if read_wh != confirmed_wh {
+            return Err(EnergyStageError::ControllerTotalChanged);
+        }
+        if !meter
+            .last_reading_at_ms()
+            .is_some_and(|at| at > gu_answered_at_ms)
+        {
+            return Err(EnergyStageError::AwaitingReading);
+        }
+        meter
+            .stage_import(read_wh, self.installer.phases, gu_answered_at_ms)
+            .map_err(energy_stage_error)?;
+        Ok(self.energy.job_staged())
+    }
+
+    fn energy_stage_allowed(&self) -> Result<(), EnergyStageError> {
+        if self.reset.is_some() {
+            return Err(EnergyStageError::Resetting);
+        }
+        if !self.formats.is_confirmed() {
+            return Err(EnergyStageError::ImageNotConfirmed);
+        }
+        if self.energy.job.is_some() {
+            return Err(EnergyStageError::Busy);
+        }
+        Ok(())
     }
 
     /// Validate and stage an installer maximum and phase count: persist, then apply (design
@@ -897,6 +1174,7 @@ impl ConfigManager {
             self.provisioning_job
                 .take()
                 .map(|_| Completion::ProvisioningRefused),
+            self.energy_job_dropped(),
         ];
         for c in dropped.into_iter().flatten() {
             // Cannot fail: one job per kind, and staging is refused from now on.
@@ -917,6 +1195,26 @@ impl ConfigManager {
         });
     }
 
+    /// A factory reset drops the queued energy job (D5): a staged reset or import ends
+    /// refused; a periodic or close save is dropped with `due_now`. A store in flight completes
+    /// but is not rescheduled: `next_op` runs only reset steps from now on.
+    fn energy_job_dropped(&mut self) -> Option<Completion> {
+        let e = &mut self.energy;
+        e.due_now = false;
+        if matches!(
+            self.in_flight,
+            Some(InFlight::Energy {
+                ticket: Some(_),
+                ..
+            })
+        ) {
+            return None;
+        }
+        let ticket = e.job.take()?;
+        e.meter.abandon_staged();
+        Some(Completion::EnergyRefused { ticket })
+    }
+
     pub fn reset_complete(&self) -> bool {
         self.in_flight.is_none()
             && self.reports.is_empty()
@@ -927,7 +1225,7 @@ impl ConfigManager {
 
     /// The next step, if one is due. Reports first; then, when nothing is in flight, by
     /// priority: reset steps, a change to Off, installer, credentials, system, other user
-    /// settings (rate-limited by class).
+    /// settings (rate-limited by class), and last the energy meter (after the image mark).
     pub fn poll_write(&mut self, now_ms: u64) -> Option<Step> {
         if let Some(c) = self.reports.pop_front() {
             return Some(Step::Report(c));
@@ -969,7 +1267,22 @@ impl ConfigManager {
             .job
             .filter(|j| self.job_version(j).is_some())
             .map(|j| j.not_before_ms);
-        [installer, self.user.due_ms()].into_iter().flatten().min()
+        [installer, self.user.due_ms(), self.energy_due_ms()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// When the energy job is due: a staged reset or import at once, else the save of the
+    /// values. Never before the image mark (D4), whether a record exists or not.
+    fn energy_due_ms(&self) -> Option<u64> {
+        if !self.formats.is_confirmed() {
+            return None;
+        }
+        if self.energy.job.is_some() {
+            return Some(0);
+        }
+        self.energy.save_due_ms()
     }
 
     /// The result of the operation in flight. `key` is a consistency check: a key that
@@ -1030,7 +1343,48 @@ impl ConfigManager {
                 r.step_done(now_ms, ok);
                 ok.then_some(Completion::Erased(k))
             }
+            InFlight::Energy {
+                record,
+                ticket,
+                started_ms,
+            } => self.energy_done(now_ms, started_ms, record, ticket, ok),
         }
+    }
+
+    fn energy_done(
+        &mut self,
+        now_ms: u64,
+        started_ms: u64,
+        record: Saved,
+        ticket: Option<EnergyTicket>,
+        ok: bool,
+    ) -> Option<Completion> {
+        let e = &mut self.energy;
+        e.last_ended = Some((started_ms, now_ms));
+        e.unreadable &= !ok;
+        let completion = match ticket {
+            None => {
+                if ok {
+                    e.meter.mark_saved(record);
+                }
+                None
+            }
+            Some(ticket) => {
+                e.job = None;
+                Some(if ok {
+                    e.meter.apply_staged();
+                    Completion::EnergyStored { ticket }
+                } else {
+                    e.meter.abandon_staged();
+                    Completion::EnergyRefused { ticket }
+                })
+            }
+        };
+        // Nothing left to save: a close or flush asked for is done. Kept while a job is staged.
+        if e.job.is_none() && !e.meter.dirty() {
+            e.due_now = false;
+        }
+        completion
     }
 
     /// The next operation, or the completion of a job that cannot be encoded (unreachable:
@@ -1090,11 +1444,46 @@ impl ConfigManager {
                 });
             }
         }
-        let value = self.user.pending()?;
-        if self.user.due_ms()? > now_ms {
+        if let Some(value) = self.user.pending() {
+            if self.user.due_ms().is_some_and(|t| t <= now_ms) {
+                return self.user_op(now_ms, value, None).map(Ok);
+            }
+        }
+        // Energy in its own branch, after every other job (D5, A15).
+        self.energy_op(now_ms)
+    }
+
+    /// The energy store due now, if any: the staged reset or import, else the values.
+    fn energy_op(&mut self, now_ms: u64) -> Option<Result<(InFlight, Op), Completion>> {
+        if self.energy_due_ms()? > now_ms {
             return None;
         }
-        self.user_op(now_ms, value, None).map(Ok)
+        let e = &mut self.energy;
+        let (record, ticket) = match e.job {
+            Some(ticket) => (e.meter.staged(), Some(ticket)),
+            None => (e.meter.save_record(), None),
+        };
+        // Unreachable: a job is staged in the meter, and a due save has a record.
+        let record = record?;
+        // The spacing counts saves of the values only: a periodic save due behind a reset or
+        // import stays due after it.
+        if ticket.is_none() {
+            e.due_now = false;
+            e.period_from_ms = Some(now_ms);
+        }
+        let version = current_version(RecordKey::Energy);
+        let Some(op) = write(&Record::Energy(record_of(record)), version) else {
+            // Unreachable: every meter encodes. Fail like a store, without looping.
+            return self
+                .energy_done(now_ms, now_ms, record, ticket, false)
+                .map(Err);
+        };
+        let in_flight = InFlight::Energy {
+            record,
+            ticket,
+            started_ms: now_ms,
+        };
+        Some(Ok((in_flight, op)))
     }
 
     /// Commissioning when no readable installer maximum runs (absent or unreadable
@@ -1275,5 +1664,13 @@ impl ConfigManager {
         self.user.hold_limits = s.accepted_ma < MIN_LIMIT_MA;
         self.user.refresh_dirty(now_ms);
         completion
+    }
+}
+
+fn energy_stage_error(e: energy::StageError) -> EnergyStageError {
+    match e {
+        energy::StageError::Busy => EnergyStageError::Busy,
+        energy::StageError::NotImportable => EnergyStageError::NotImportable,
+        energy::StageError::SessionChanging => EnergyStageError::SessionChanging,
     }
 }

@@ -176,6 +176,7 @@ fn reset_erases_provisioning_and_the_default_applies() {
     assert_eq!(
         erased,
         [
+            RecordKey::Energy,
             RecordKey::Installer,
             RecordKey::User,
             RecordKey::System,

@@ -17,7 +17,7 @@ use charger_support::ChargerHarness;
 use common::*;
 use config::{
     validate_system, Completion, ConfigManager, Credentials, InstallerTicket, Op, PinRecord,
-    PinStatus, RecordKey, RecordStatus, StageError, Step, SystemInput, RETRY_MS,
+    PinStatus, RecordKey, RecordStatus, StageError, Step, SystemInput, RESET_ORDER, RETRY_MS,
 };
 use evse_core::charger::{ChargeStatus, Command, Mode, PauseCause, PausedBy, UserSettings};
 use evse_core::constraints::{ControllerTarget, Gate};
@@ -967,7 +967,8 @@ fn reset_steps(mut n: Nova, steps_done: usize) -> Nova {
 #[test]
 fn scenario_reset_interrupted_after_the_installer_record() {
     let n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
-    let n = reset_steps(n, 2);
+    // Off, then the meter and the installer erases (`RESET_ORDER`).
+    let n = reset_steps(n, 3);
     assert_eq!(n.stored(RecordKey::Installer), None);
     assert!(stored_mode_off(n.stored(RecordKey::User).unwrap()));
     let mut n = n.power_cut();
@@ -1006,6 +1007,7 @@ fn scenario_reset_completed() {
         erased,
         [
             (RecordKey::User, false),
+            (RecordKey::Energy, true),
             (RecordKey::Installer, true),
             (RecordKey::User, true),
             (RecordKey::System, true),
@@ -1031,7 +1033,7 @@ fn scenario_reset_completed() {
 /// charges: Off while the installer record exists, gate closed after.
 #[test]
 fn reset_interrupted_after_any_step_is_safe() {
-    for done in 0..=5 {
+    for done in 0..=RESET_ORDER.len() {
         let mut n = Nova::boot(commissioned(32_000, 32_000), connected());
         n.advance(1_000);
         let mut n = reset_steps(n, done).power_cut();
@@ -1279,6 +1281,7 @@ fn reset_stores_off_before_the_erases() {
         keys,
         [
             (RecordKey::User, Some(true)),
+            (RecordKey::Energy, None),
             (RecordKey::Installer, None),
             (RecordKey::User, None),
             (RecordKey::System, None),

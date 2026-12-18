@@ -529,6 +529,7 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
             installer_not_saved: true,
             reset_stalled: true,
             ap_password_default: true,
+            energy_meter_unreadable: true,
         },
         limits_rev: 0,
         system_rev: 0,
@@ -865,6 +866,7 @@ fn scenario_installer_data_stays_off_the_stream() {
         installer_not_saved: true,
         reset_stalled: true,
         ap_password_default: true,
+        energy_meter_unreadable: true,
     };
     let snap = Snapshot {
         state: full_state(),

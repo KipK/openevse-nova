@@ -7,6 +7,12 @@
 //! torn (a violation of the backend contract that the CRC must turn into "unreadable").
 //! After each cut a new manager and `Charger` boot from the flash.
 //!
+//! The energy meter (key 6, change `m2-phases-energy-meter` task 2.7) runs alongside: image
+//! marks, plug-ins, charging and meter resets and imports. Its oracles: no meter store starts
+//! before the image mark or during a factory reset, the erases follow `RESET_ORDER` after the
+//! Off, a boot restores exactly a record that was written (or nothing), and a completed reset
+//! leaves no meter.
+//!
 //! Oracles never use the crate's decoder: an own v1 parser (`common` CRC, own varints, own
 //! D3 ranges and D4 table) checks every boot, every operation when it starts, and the
 //! flash after every step. A coverage table asserts that cuts hit every kind of operation
@@ -16,10 +22,10 @@ mod common;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::crc32;
+use common::{crc32, energy_value, Core1};
 use config::{
     validate_system, Completion, ConfigManager, Credentials, Op, PinRecord, PinStatus, RecordKey,
-    Step, SystemInput,
+    Step, SystemInput, RESET_ORDER,
 };
 use evse_core::charger::{Charger, Command, Mode, TemporarySetting, UserSettings};
 use evse_core::constraints::Gate;
@@ -29,6 +35,10 @@ use proptest::test_runner::{Config, TestRunner};
 const BUILD_S: u64 = 1_767_225_600;
 const CASES: u32 = 5_000;
 const HOSTS: [&str; 3] = ["garage", "barn", "shed"];
+/// 230 V × 16 A, µW: what core 1 counts while a vehicle is present.
+const POWER_UW: u64 = 230_000 * 16_000;
+
+type EnergyValue = (u64, u64, u32, bool, bool);
 
 type Flash = BTreeMap<u8, Vec<u8>>;
 
@@ -56,6 +66,12 @@ enum Action {
     /// Advance time, running at most this many flash operations.
     Advance(u64, usize),
     PowerCut(Outcome),
+    /// The image is marked: energy writes may start.
+    Mark,
+    /// One status reading with (true) or without a vehicle.
+    Reading(bool),
+    EnergyReset,
+    EnergyImport(u64),
 }
 
 fn action() -> impl Strategy<Value = Action> {
@@ -69,7 +85,7 @@ fn action() -> impl Strategy<Value = Action> {
         1 => (0u64..=100_000).prop_map(|s| Action::Clock(BUILD_S + s)),
         2 => (1u8..=3).prop_map(Action::Pin),
         2 => Just(Action::FactoryReset),
-        2 => (0u8..32).prop_map(Action::Fail),
+        2 => (0u8..128).prop_map(Action::Fail),
         4 => (0usize..=3).prop_map(Action::Flush),
         4 => (0u64..=35_000, 0usize..=8).prop_map(|(ms, n)| Action::Advance(ms, n)),
         4 => prop_oneof![
@@ -78,6 +94,10 @@ fn action() -> impl Strategy<Value = Action> {
             Just(Outcome::Torn)
         ]
         .prop_map(Action::PowerCut),
+        2 => Just(Action::Mark),
+        3 => any::<bool>().prop_map(Action::Reading),
+        2 => Just(Action::EnergyReset),
+        1 => (1u64..=500_000).prop_map(Action::EnergyImport),
     ]
 }
 
@@ -103,14 +123,19 @@ fn take_varint(b: &mut &[u8]) -> Option<u64> {
     None
 }
 
-/// Payload of a v1 envelope under `key`, if the CRC, key and version hold.
-fn payload(key: u8, bytes: &[u8]) -> Option<&[u8]> {
+/// Version and payload of an envelope under `key`, if the CRC and key hold.
+fn payload_any(key: u8, bytes: &[u8]) -> Option<(u8, &[u8])> {
     if bytes.len() < 6 {
         return None;
     }
     let (body, crc) = bytes.split_at(bytes.len() - 4);
     let crc_ok = crc32(body).to_le_bytes() == crc;
-    (crc_ok && body[0] == key && body[1] == 1).then(|| &body[2..])
+    (crc_ok && body[0] == key).then(|| (body[1], &body[2..]))
+}
+
+/// Payload of a v1 envelope under `key`, if the CRC, key and version hold.
+fn payload(key: u8, bytes: &[u8]) -> Option<&[u8]> {
+    payload_any(key, bytes).and_then(|(v, p)| (v == 1).then_some(p))
 }
 
 fn limit_ok(ma: u64) -> bool {
@@ -124,10 +149,15 @@ fn parse<T>(flash: &Flash, key: u8, f: impl Fn(&[u8]) -> Option<T>) -> Parsed<T>
     }
 }
 
+/// The maximum of a v1 record, or of a single-phase v2 record (written after the image mark;
+/// this model stages one phase only).
 fn installer_value(bytes: &[u8]) -> Option<u32> {
-    let mut p = payload(2, bytes)?;
+    let (version, mut p) = payload_any(2, bytes)?;
     let ma = take_varint(&mut p).filter(|ma| limit_ok(*ma))?;
-    p.is_empty().then_some(ma as u32)
+    match (version, p) {
+        (1, []) | (2, [1]) => Some(ma as u32),
+        _ => None,
+    }
 }
 
 fn user_value(bytes: &[u8]) -> Option<UserSettings> {
@@ -209,6 +239,8 @@ struct Allowed {
     /// User records written so far (or there at start): limits a mode-only write keeps.
     users_written: Vec<UserSettings>,
     hosts: BTreeSet<String>,
+    /// Energy records whose write started (or were there at start).
+    energy_written: BTreeSet<EnergyValue>,
 }
 
 struct Sim {
@@ -222,6 +254,12 @@ struct Sim {
     in_flight_reset_off: bool,
     /// A factory reset stored its Off user record.
     reset_off_done: bool,
+    /// Erases of the running factory reset that succeeded.
+    erased_ok: usize,
+    /// Core 1's counters of this boot.
+    core1: Core1,
+    /// The image was marked in this boot.
+    marked: bool,
 }
 
 fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
@@ -245,6 +283,9 @@ fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
         in_flight: None,
         in_flight_reset_off: false,
         reset_off_done: false,
+        erased_ok: 0,
+        core1: Core1::default(),
+        marked: false,
     }
 }
 
@@ -318,6 +359,21 @@ fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64, allowed:
             assert_eq!(m.system().hostname.as_str(), h);
         }
         _ => assert_eq!(m.system().hostname.as_str(), "nova-000000"),
+    }
+    // The meter: exactly a record that was written, else 0 (with the warning when unreadable).
+    let meter = m.energy_meter();
+    let unreadable = m.warnings().energy_meter_unreadable;
+    match parse(flash, 6, energy_value) {
+        Parsed::Valid(e) => {
+            assert!(
+                allowed.energy_written.contains(&e),
+                "meter {e:?} never written"
+            );
+            assert_eq!((meter.total_wh(), meter.session_open()), (e.0 / 1000, e.3));
+            assert!(!unreadable);
+        }
+        Parsed::Unreadable => assert!(meter.total_wh() == 0 && unreadable),
+        Parsed::Absent => assert!(meter.total_wh() == 0 && !unreadable),
     }
 }
 
@@ -393,12 +449,23 @@ impl Sim {
             allowed.settings_seen.push(s);
         }
         self.m.observe_settings(self.now, &s);
+        // Ignored while a factory reset runs; a snapshot seen twice is stale, also harmless.
+        let _ = self
+            .m
+            .observe_energy(self.now, self.now, &self.core1.c.clone());
     }
 
     /// Oracle on an operation when it starts.
-    fn check_started(&self, op: &Op, allowed: &Allowed) {
+    fn check_started(&self, op: &Op, allowed: &mut Allowed) {
         let Op::Write { key, bytes } = op else {
             assert!(self.m.is_resetting(), "erase outside a reset");
+            // Off first, then `RESET_ORDER`, a failed step retried before the next one.
+            assert!(self.reset_off_done, "erase before the Off is stored");
+            assert_eq!(
+                Some(&op.key()),
+                RESET_ORDER.get(self.erased_ok),
+                "erase order"
+            );
             return;
         };
         match key {
@@ -438,8 +505,12 @@ impl Sim {
             }
             // This model never stages it (tests/provisioning.rs covers the record).
             RecordKey::Provisioning => panic!("provisioning is never staged here"),
-            // Task 2.5 starts the meter jobs; task 2.7 extends this test with key 6.
-            RecordKey::Energy => panic!("the manager writes no energy record yet"),
+            RecordKey::Energy => {
+                assert!(self.marked, "meter store before the image mark");
+                assert!(!self.m.is_resetting(), "meter store during a factory reset");
+                let e = energy_value(bytes).expect("valid energy record");
+                allowed.energy_written.insert(e);
+            }
         }
     }
 
@@ -472,6 +543,9 @@ impl Sim {
                 break;
             };
             let ok = !self.failing.contains(&(op.key() as u8));
+            if ok && matches!(op, Op::Erase { .. }) {
+                self.erased_ok += 1;
+            }
             if ok {
                 self.apply_to_flash(&op, false);
                 if let Op::Write {
@@ -497,7 +571,11 @@ impl Sim {
     fn advance(&mut self, ms: u64, mut budget: usize, allowed: &mut Allowed) -> bool {
         let end = self.now + ms;
         while self.now < end {
-            self.now = (self.now + 500).min(end);
+            let step = 500.min(end - self.now);
+            self.now += step;
+            if self.core1.c.presence == Some(true) {
+                self.core1.count(step, POWER_UW);
+            }
             self.ch.handle_tick(self.now);
             let used = budget.min(1);
             budget -= used;
@@ -577,6 +655,9 @@ fn start_flash(start: u8) -> Flash {
         flash.insert(1, common::user_bytes(false, 16_000, None));
         flash.insert(2, common::installer_bytes(32_000));
     }
+    if start >= 3 {
+        flash.insert(6, common::energy_bytes(1_235_000_000, 0, 0, true, false));
+    }
     flash
 }
 
@@ -586,6 +667,9 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
     let mut allowed = Allowed::default();
     allowed.installer_stored.insert(32_000);
     allowed.installer_staged.insert(32_000);
+    allowed
+        .energy_written
+        .insert((1_235_000_000, 0, 0, true, false));
     let mut sim = boot(start_flash(start), 0, &mut allowed);
     for a in actions {
         let restart = match *a {
@@ -641,12 +725,35 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
             Action::FactoryReset => {
                 // The API applies Off, then starts the reset (design D8).
                 let _ = sim.ch.command(sim.now, Command::SetMode(Mode::Off));
+                if !sim.m.is_resetting() {
+                    sim.erased_ok = 0;
+                }
                 sim.m.factory_reset(sim.now);
                 sim.write(0, &mut allowed)
             }
             Action::Fail(mask) => {
-                sim.failing = (1u8..=4).filter(|k| mask & (1 << k) != 0).collect();
+                sim.failing = (1u8..=6).filter(|k| mask & (1 << k) != 0).collect();
                 false
+            }
+            Action::Mark => {
+                sim.marked = true;
+                sim.m.image_confirmed();
+                sim.write(0, &mut allowed)
+            }
+            Action::Reading(vehicle) => {
+                sim.now += 1;
+                sim.core1.reading(sim.now, vehicle);
+                sim.write(0, &mut allowed)
+            }
+            Action::EnergyReset => {
+                let _ = sim.m.stage_energy_reset();
+                sim.write(0, &mut allowed)
+            }
+            Action::EnergyImport(wh) => {
+                // `$GU` answered just before the last status reading.
+                let at = sim.core1.c.reading_at_ms.unwrap_or(0).saturating_sub(1);
+                let _ = sim.m.stage_energy_import(wh, wh, at);
+                sim.write(0, &mut allowed)
             }
             Action::Flush(n) => sim.write(n, &mut allowed),
             Action::Advance(ms, n) => sim.advance(ms, n, &mut allowed),
@@ -663,9 +770,13 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
             }
         };
         if restart {
-            // Factory reset done: the firmware restarts.
+            // Factory reset done: the firmware restarts, with no meter left (spec "Meter
+            // erased by the reset").
+            assert!(!sim.flash.contains_key(&6), "meter kept by a factory reset");
             let now = sim.now;
             sim = boot(sim.flash, now, &mut allowed);
+            assert_eq!(sim.m.energy_meter().total_wh(), 0);
+            assert!(!sim.m.warnings().energy_meter_unreadable);
         }
     }
     // A final cut checks the state the sequence left.
@@ -679,7 +790,7 @@ fn scenario_random_power_cuts() {
         cases: CASES,
         ..Config::default()
     });
-    let strategy = (0u8..=2, prop::collection::vec(action(), 1..40));
+    let strategy = (0u8..=3, prop::collection::vec(action(), 1..40));
     runner
         .run(&strategy, |(start, actions)| {
             run_case(start, &actions, &coverage);
@@ -693,6 +804,8 @@ fn scenario_random_power_cuts() {
         "write installer",
         "write system",
         "write credentials",
+        "write energy",
+        "erase energy",
         "erase installer",
         "erase user",
         "erase system",

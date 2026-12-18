@@ -22,9 +22,9 @@ pub mod wifi;
 pub use error::{Bounds, DecodeError, FieldError};
 pub use formats::{FormatGate, RecordFormat, ROLLBACK_SAFE};
 pub use manager::{
-    Completion, ConfigManager, InstallerTicket, Op, PinStatus, RecordStatus, StageError, Step,
-    Warnings, DEFAULT_AP_PSK, LIMIT_WRITE_DELAY_MS, NORMAL_WRITE_PERIOD_MS, RESET_ORDER,
-    RESET_STALLED_FAILURES, RETRY_MS,
+    Completion, ConfigManager, EnergyStageError, EnergyTicket, InstallerTicket, Op, PinStatus,
+    RecordStatus, StageError, Step, Warnings, DEFAULT_AP_PSK, ENERGY_SAVE_PERIOD_MS,
+    LIMIT_WRITE_DELAY_MS, NORMAL_WRITE_PERIOD_MS, RESET_ORDER, RESET_STALLED_FAILURES, RETRY_MS,
 };
 pub use nvs::{classify_nvs, NvsContent, NVS_SECTOR_SIZE};
 pub use record::{

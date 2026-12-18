@@ -263,6 +263,7 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
             installer_not_saved: true,
             reset_stalled: true,
             ap_password_default: true,
+            energy_meter_unreadable: true,
         },
         limits_rev: u32::MAX,
         system_rev: u32::MAX,

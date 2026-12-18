@@ -237,6 +237,8 @@ fn warning_names(w: &Warnings, ctx: &StateContext) -> Vec<&'static str, WARNING_
         installer_not_saved,
         reset_stalled,
         ap_password_default,
+        // Rendered by task 4.1 of m2-phases-energy-meter (wire name and `api/openapi.yaml`).
+        energy_meter_unreadable: _,
     } = *w;
     let flags: [(bool, &str); WARNING_COUNT] = [
         (installer_unreadable, "installer_config_unreadable"),
