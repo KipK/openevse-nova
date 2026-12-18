@@ -894,3 +894,39 @@ fn regression_enable_0x00_read_after_the_wake_is_not_a_boot_marker() {
         "the lock is released after the window"
     );
 }
+
+/// Regression (seed 09586d7e, "SB at 91000 ends an external stop of 1 without a resume"):
+/// a `Resume` command ends a local stop and its `$FE` is taken at once; a press on the
+/// button Nova owns decides a second resume before any reading, and the controller
+/// reboots unseen in `Enable()`'s 0x00 phase. The resync's closing gate drops the press's
+/// decision, then the factory reset hold takes it back (`ResumeCancelled`). The harness
+/// removed the press's entry of `stop_resumes` twice, the command's with it, so the `$SB`
+/// that releases the rebooted controller after the window looked unasked for. The
+/// command's resume stands (the hold takes back button resumes only).
+#[test]
+fn regression_cancelled_press_after_a_gate_drop_keeps_the_command_resume() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = true;
+    let ops = vec![
+        Op::Advance(1),
+        Op::LocalSleep(Cause::Own),
+        Op::Advance(60_000),
+        Op::Cmd(Command::Resume),
+        Op::Press { long_press: false },
+        Op::Reboot {
+            asleep: false,
+            notice: false,
+            boot_lock: false,
+        },
+        Op::Hold(true),
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_case(ctl, false, 0, ops, &counts).unwrap();
+    assert_eq!(
+        counts.into_inner().sb,
+        1,
+        "the lock is released after the window"
+    );
+}
