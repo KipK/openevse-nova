@@ -1,6 +1,7 @@
 //! The installer path on core 0 (change `m1-firmware-integration`, task 5.5, design D5 "Installer
 //! PUT limits" and "System PUT", D3): `GET`/`PUT /api/v1/installer/limits`,
-//! `GET`/`PUT /api/v1/installer/system`, `PUT /api/v1/installer/ap-password` (task 5.11),
+//! `GET`/`PUT /api/v1/installer/system`, `PUT /api/v1/installer/ap-password` (task 5.11), the
+//! installer energy routes (`m2-phases-energy-meter` tasks 5.3, 5.4, answered by `energy_path`),
 //! `POST /api/v1/installer/wifi-scan` (`m1-web-ui` task 3.2, answered by `scan.rs`: it holds no lock
 //! and never waits on the radio), and the `installer_submit` task.
 //!
@@ -64,6 +65,7 @@ use embassy_time::{Duration, Instant, Timer, with_timeout};
 use crate::config_task::{
     AP_PASSWORD_RESULT, CONFIG_WAKE, INSTALLER_AUTH, SYSTEM_RESULT, with_config,
 };
+use crate::energy_path;
 use crate::revision;
 use crate::scan;
 use crate::shared::{APPLIER, CORE1_WAKE, DOORBELL, SLOTS, SUBMIT_WAKE};
@@ -136,6 +138,9 @@ pub fn is_installer_resource(call: &Call<'_>) -> bool {
             | Call::PutInstallerSystem(_)
             | Call::PutApPassword(_)
             | Call::WifiScan(_)
+            | Call::GetInstallerEnergy(_)
+            | Call::ImportEnergy(_)
+            | Call::ResetEnergy(_)
     )
 }
 
@@ -205,6 +210,18 @@ pub async fn answer(
         Call::WifiScan(gated) => {
             gated.open(&authorized)?;
             return scan::handle(buf).await;
+        }
+        // The meter routes (`m2-phases-energy-meter` tasks 5.3, 5.4): `energy_path` renders them.
+        Call::GetInstallerEnergy(gated) => {
+            gated.open(&authorized)?;
+            return energy_path::get(buf).await;
+        }
+        Call::ImportEnergy(gated) => {
+            return energy_path::import(gated.open(&authorized)?, buf).await;
+        }
+        Call::ResetEnergy(gated) => {
+            gated.open(&authorized)?;
+            return energy_path::reset(buf).await;
         }
         _ => return Err(ApiError::NotFound),
     };

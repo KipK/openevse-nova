@@ -16,6 +16,7 @@
 use core::sync::atomic::Ordering;
 
 use api::console::{effect_name, outcome_name};
+use api::energy::GuAnswer;
 use api::installer::apply_to_charger;
 use api::queue::{SLOTS as SLOT_COUNT, Ticket};
 use api::state::{PUBLISH_PERIOD_MS, Snapshot};
@@ -30,9 +31,9 @@ use static_cell::StaticCell;
 
 use crate::rapi_link::{RxPipe, write_frame};
 use crate::shared::{
-    APPLIER, CMD, CONSOLE_DONE, CONSOLE_REQ, CORE1_ALIVE, CORE1_WAKE, DOORBELL, EVENTS,
-    PUBLISH_REQ, REPLY_WAKE, SLOTS, SNAPSHOT, SNAPSHOT_TO_CONFIG, STATUS_READING, STATUS_REQ,
-    STATUS_WATCH_MS, SUBMIT_WAKE, StatusReading, WALL_CLOCK,
+    APPLIER, CMD, CONSOLE_DONE, CONSOLE_REQ, CORE1_ALIVE, CORE1_WAKE, DOORBELL, ENERGY_READ,
+    EVENTS, EnergyStep, PUBLISH_REQ, REPLY_WAKE, SLOTS, SNAPSHOT, SNAPSHOT_TO_CONFIG,
+    STATUS_READING, STATUS_REQ, STATUS_WATCH_MS, SUBMIT_WAKE, StatusReading, WALL_CLOCK,
 };
 
 static CHARGER: StaticCell<Charger> = StaticCell::new();
@@ -271,6 +272,42 @@ impl Turn {
         self.transmit().await;
     }
 
+    /// Step 4b (`m2-phases-energy-meter` D8): core 0's `$GU` request to the link, its frame sent
+    /// at once when the link picks it; then the link's answer, if any, to core 0. The answer is
+    /// stamped here, after the bytes of this turn were fed: never earlier than its reply, so a
+    /// status reading must come after it to count for an import (D7).
+    async fn energy_read(&mut self) {
+        if let Some(mut read) = ENERGY_READ.lock(|s| s.get())
+            && matches!(read.step, EnergyStep::Asked)
+        {
+            let now = now_ms();
+            read.step = match self.charger.request_energy_read(now) {
+                Ok(()) => EnergyStep::Pending,
+                Err(e) => EnergyStep::Done(GuAnswer {
+                    result: Err(e),
+                    answered_at_ms: now,
+                }),
+            };
+            // Core 0 never moves an `Asked` read: this write replaces nothing newer.
+            ENERGY_READ.lock(|s| s.set(Some(read)));
+            self.transmit().await;
+        }
+        if let Some(result) = self.charger.take_energy_read() {
+            let answer = GuAnswer {
+                result,
+                answered_at_ms: now_ms(),
+            };
+            ENERGY_READ.lock(|s| {
+                if let Some(mut read) = s.get()
+                    && matches!(read.step, EnergyStep::Pending)
+                {
+                    read.step = EnergyStep::Done(answer);
+                    s.set(Some(read));
+                }
+            });
+        }
+    }
+
     /// Step 6: events to core 0 (dropped when the channel is full) and to the console.
     fn events(&mut self) {
         while let Some(event) = self.charger.poll_event() {
@@ -440,6 +477,7 @@ pub async fn control_task(
         turn.commands().await;
         turn.console().await;
         turn.doorbell().await;
+        turn.energy_read().await;
         // 6.
         turn.events();
         // 7. Swapped first, so a request is consumed by this publish even when it is also due.
