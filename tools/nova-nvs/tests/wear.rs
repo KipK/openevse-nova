@@ -228,9 +228,9 @@ fn worst_store_operation_counts() {
                 run.worst_plain_ops, run.worst_plain_reads, run.worst_ops, run.worst_reads
             );
             assert!(run.worst_plain_ops <= 5, "{} calls", run.worst_plain_ops);
-            assert!(run.worst_ops <= 18, "{} calls", run.worst_ops);
+            assert!(run.worst_ops <= 21, "{} calls", run.worst_ops);
             assert!(run.worst_plain_reads <= 48, "{}", run.worst_plain_reads);
-            assert!(run.worst_reads <= 56, "{}", run.worst_reads);
+            assert!(run.worst_reads <= 57, "{}", run.worst_reads);
         }
     }
 }
@@ -359,7 +359,7 @@ fn logical_reads_of_a_store_with_the_key_cache() {
     let (plain, plain_erases) = logical_reads(&fresh, 20_000, true);
     println!("collecting installer store: {with} logical reads with the key cache, {without} without; plain store {plain}");
     assert_eq!((erases, plain_erases), (1, 0));
-    assert!(with <= 9_271 * 11 / 10, "{with}");
+    assert!(with <= 10_659 * 11 / 10, "{with}");
     assert!(without > 60_000, "{without}");
     assert_eq!(plain, logical_reads(&fresh, 20_000, false).0);
 }

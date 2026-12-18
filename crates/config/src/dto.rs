@@ -52,3 +52,12 @@ pub(crate) struct CredentialsV1 {
 pub(crate) struct ProvisioningV1 {
     pub ap_psk: String<63>,
 }
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct EnergyV1 {
+    pub total_mwh: u64,
+    pub session_mwh: u64,
+    pub session_time_s: u32,
+    pub session_open: bool,
+    pub importable: bool,
+}

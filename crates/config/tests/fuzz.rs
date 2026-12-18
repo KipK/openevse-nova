@@ -20,7 +20,7 @@ use evse_core::charger::{Mode, TemporarySetting, UserSettings};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 
-const KEYS: [RecordKey; 5] = RecordKey::ALL;
+const KEYS: [RecordKey; 6] = RecordKey::ALL;
 const CASES: u32 = 10_000;
 const FLOOR_S: u64 = 1_767_225_600;
 
@@ -61,6 +61,8 @@ fn assert_valid(rec: &Record) {
             assert!((8..=63).contains(&psk.len()));
             assert!(psk.iter().all(|b| (0x20..=0x7e).contains(b)));
         }
+        // Any value is a valid meter; the re-encode below checks it round-trips.
+        Record::Energy(_) => {}
     }
     let bytes = encode(rec).expect("a decoded record re-encodes");
     assert!(bytes.len() <= MAX_RECORD_LEN);
