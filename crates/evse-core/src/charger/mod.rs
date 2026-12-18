@@ -20,6 +20,8 @@ mod types;
 mod user;
 
 pub use energy::EnergyCounters;
+/// Bounds of the counters, for core 0's meter (`crate::energy`).
+pub(crate) use energy::{MAX_CURRENT_MA, MAX_STEP_MS, MAX_VOLTAGE_MV};
 #[doc(hidden)]
 pub use inputs::{resolver_inputs, MaxAges, READING_POLL_PERIODS};
 pub use types::{

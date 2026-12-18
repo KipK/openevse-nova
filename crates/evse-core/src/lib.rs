@@ -7,9 +7,13 @@
 //! [`charger`] owns the RAPI link and maps its snapshot to [`constraints::Inputs`] and the
 //! resolution back to a link target (change `m1-charge-control`, design D1, which amends
 //! the earlier D1: only `charger` imports `rapi`).
+//!
+//! [`energy`] is core 0's meter: it turns the counters the charger publishes into the total
+//! and session energy (change `m2-phases-energy-meter`, design D1).
 // Cargo `[lints]` do not reach doctests (design D13).
 #![doc(test(attr(forbid(unsafe_code))))]
 #![no_std]
 
 pub mod charger;
 pub mod constraints;
+pub mod energy;
