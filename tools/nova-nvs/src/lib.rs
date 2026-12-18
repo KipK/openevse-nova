@@ -20,8 +20,8 @@ use std::task::{Context, Poll, Waker};
 use std::{format, vec};
 
 use config::{
-    encode, validate_ap_psk, validate_installer_max, validate_system, validate_user, Credentials,
-    Provisioning, Record, RecordKey, Secret, SystemInput, DEFAULT_NOMINAL_VOLTAGE_MV,
+    encode, encode_version, validate_ap_psk, validate_installer, validate_system, validate_user,
+    Credentials, Provisioning, Record, RecordKey, Secret, SystemInput, DEFAULT_NOMINAL_VOLTAGE_MV,
 };
 use evse_core::charger::{Mode, UserSettings};
 use nvs_map::{RamFlash, RecordMap, FLASH_SECTOR};
@@ -61,6 +61,10 @@ pub struct Spec {
     pub system: Option<SystemSpec>,
     pub ap_psk: Option<String>,
     pub installer_max_ma: Option<u32>,
+    /// Phase count of the installer record (`--phases`, 1 or 3): written in v2. `None`: a v1
+    /// record, single-phase and read as defaulted, as on a unit from before the phase count
+    /// (m2-phases-energy-meter D9).
+    pub installer_phases: Option<u8>,
     pub user_off: bool,
     pub user_limit_ma: Option<u32>,
     pub installer_pin: Option<String>,
@@ -101,7 +105,8 @@ pub fn build_image(spec: &Spec, size: u32) -> Result<Vec<u8>, String> {
         let mut map = RecordMap::new(&mut flash, 0..size).map_err(|e| format!("map: {e:?}"))?;
         for record in records(spec)? {
             let key = record.key();
-            let bytes = encode(&record).map_err(|e| format!("{key:?} record: {e:?}"))?;
+            let bytes =
+                encode_record(spec, &record).map_err(|e| format!("{key:?} record: {e:?}"))?;
             block_on(map.store(key, &bytes)).map_err(|e| format!("storing {key:?}: {e:?}"))?;
             if key == RecordKey::User {
                 user = Some(bytes);
@@ -109,9 +114,10 @@ pub fn build_image(spec: &Spec, size: u32) -> Result<Vec<u8>, String> {
         }
     }
     if let Some(ma) = spec.aged_for_installer_ma {
-        let installer = validate_installer_max(ma).map_err(|e| format!("installer: {e:?}"))?;
-        let installer =
-            encode(&Record::Installer(installer)).map_err(|e| format!("installer: {e:?}"))?;
+        let installer = validate_installer(ma, spec.installer_phases.unwrap_or(1))
+            .map_err(|e| format!("installer: {e:?}"))?;
+        let installer = encode_record(spec, &Record::Installer(installer))
+            .map_err(|e| format!("installer: {e:?}"))?;
         let user = user.ok_or("aging needs a user record")?;
         let mut stores = 0;
         while !store_collects(flash.bytes(), RecordKey::Installer, &installer)? {
@@ -125,6 +131,15 @@ pub fn build_image(spec: &Spec, size: u32) -> Result<Vec<u8>, String> {
         }
     }
     Ok(flash.into_inner())
+}
+
+/// The installer record in v1 without [`Spec::installer_phases`]; every record else in its
+/// current version.
+fn encode_record(spec: &Spec, record: &Record) -> Result<config::RecordBytes, config::FieldError> {
+    match record {
+        Record::Installer(_) if spec.installer_phases.is_none() => encode_version(record, 1),
+        _ => encode(record),
+    }
 }
 
 /// Stores `bytes` under `key` on a loaded map over `flash` (the firmware's order: load, then
@@ -150,8 +165,11 @@ fn store_collects(image: &[u8], key: RecordKey, bytes: &[u8]) -> Result<bool, St
 fn records(spec: &Spec) -> Result<Vec<Record>, String> {
     let mut out = Vec::new();
     if let Some(ma) = spec.installer_max_ma {
-        let installer = validate_installer_max(ma).map_err(|e| format!("installer: {e:?}"))?;
+        let installer = validate_installer(ma, spec.installer_phases.unwrap_or(1))
+            .map_err(|e| format!("installer: {e:?}"))?;
         out.push(Record::Installer(installer));
+    } else if spec.installer_phases.is_some() {
+        return Err("--phases needs --installer-max-ma".into());
     }
     if spec.user_off || spec.user_limit_ma.is_some() {
         // Without a limit the user record follows the installer maximum, as

@@ -5,9 +5,7 @@
 use std::format;
 use std::vec::Vec;
 
-use config::{
-    encode, validate_installer_max, ConfigManager, Record, RecordKey, Step as WriterStep,
-};
+use config::{encode, validate_installer, ConfigManager, Record, RecordKey, Step as WriterStep};
 use proptest::prelude::*;
 
 use super::*;
@@ -78,7 +76,7 @@ impl Rig {
 
     /// Commissioned (installer record present), credentials record missing.
     fn lost_credentials() -> Self {
-        let installer = encode(&Record::Installer(validate_installer_max(32000).unwrap())).unwrap();
+        let installer = encode(&Record::Installer(validate_installer(32000, 1).unwrap())).unwrap();
         Self::new(ConfigManager::load(
             &[(RecordKey::Installer, &installer)],
             [1, 2, 3],

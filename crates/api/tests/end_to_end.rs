@@ -163,7 +163,10 @@ fn load(flash: &BTreeMap<u8, Vec<u8>>) -> Loaded {
         .collect();
     let config = ConfigManager::load(&entries, [0xa1, 0xb2, 0xc3]);
     Loaded {
-        applier: Applier::new(config.accepted_installer_max_ma()),
+        applier: Applier::new(
+            config.accepted_installer_max_ma(),
+            config.installer_phases(),
+        ),
         auth: InstallerAuth::from_config(&config),
         config,
     }

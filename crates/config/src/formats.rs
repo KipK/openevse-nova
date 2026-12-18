@@ -21,8 +21,9 @@ use crate::record::{current_version, RecordKey};
 /// A record kind and the version of its envelope.
 pub type RecordFormat = (RecordKey, u8);
 
-/// The formats every image this one may roll back to can read. Today every kind is version 1,
-/// which every released Nova image reads, so the rule defers nothing.
+/// The formats every image this one may roll back to can read. Installer v2 and the energy
+/// record are not listed: they wait for the mark (m2-phases-energy-meter D9), except a
+/// single-phase installer record, which is written in v1 until then.
 pub const ROLLBACK_SAFE: &[RecordFormat] = &[
     (RecordKey::User, 1),
     (RecordKey::Installer, 1),
@@ -116,5 +117,16 @@ impl FormatGate {
             Some(read) => Some(read),
             None => lists(self.rollback_safe, key, current).then_some(current),
         }
+    }
+
+    /// Whether `key` may be written in `version` now: after the mark, or in the version the
+    /// record was read in, or, absent or unreadable, in a rollback-safe format. For a kind
+    /// whose version depends on the job (the installer record, D9).
+    pub fn may_write(&self, key: RecordKey, version: u8) -> bool {
+        self.confirmed
+            || match self.stored[status_index(key)] {
+                Some(read) => read == version,
+                None => lists(self.rollback_safe, key, version),
+            }
     }
 }

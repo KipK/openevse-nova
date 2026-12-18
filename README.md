@@ -5,7 +5,7 @@ A from-scratch Rust firmware for the WiFi/network module (ESP32) of
 [esp-hal](https://github.com/esp-rs/esp-hal) and [Embassy](https://embassy.dev)**. It has no
 ESP-IDF, no FreeRTOS and no Arduino layer underneath, just Rust from the first line of `main`.
 
-> **Status: early development (milestone M1 in progress). Not usable for charging yet.**
+> **Status: early development (M0 and M1 done, milestone M2 in progress). Not usable for charging yet: validation with a real vehicle is still to come.**
 > Nothing here should be flashed on a charger in daily use.
 >
 > This is an independent community project. It is not affiliated with or endorsed by
@@ -240,7 +240,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] RAPI codec, golden frames from the controller source, test relay
 - [x] Emulated chain (firmware in esp-emu ↔ relay ↔ controller simulator) in CI
 - [x] Runtime spikes measured on real boards: size, heap, TLS, OTA and rollback, Wi-Fi loss, RAPI latency
-- [ ] Bench controller checks and replay of real RAPI frames
+- [x] Bench controller checks and replay of real RAPI frames
 - [x] Runtime decision written up with the bench figures (no_std esp-hal + Embassy, final)
 
 **M1: minimal useful firmware**
@@ -253,11 +253,12 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] WebSocket, factory reset and restart, watchdog, OTA
 - [x] Mobile-first web UI (French and English)
 - [x] Developer console: live RAPI log and bounded controller commands
-- [ ] First-run setup: captive portal, Wi-Fi join without a restart, redirect to the new address
+- [x] First-run setup: captive portal, Wi-Fi join without a restart, redirect to the new address
 - [x] Emulated scenario suite; upstream → Nova switch over the air
-- [ ] Bench checks on real hardware without a vehicle (test charger, dev boards)
+- [x] Bench checks on real hardware without a vehicle (test charger, dev boards)
 
 **M2: energy management**
+- [ ] Single- or three-phase setting; power and energy meter computed by Nova
 - [ ] Meter input (API and MQTT) with freshness per source
 - [ ] Load shedding and solar divert
 - [ ] Scheduled mode, boost and session limits

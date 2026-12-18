@@ -34,7 +34,7 @@ use crate::record::{
     SystemConfig,
 };
 use crate::secret::Secret;
-use crate::validate::validate_installer_max;
+use crate::validate::validate_installer;
 
 /// An Off is written at once; a Normal at once, but at most once per this period.
 pub const NORMAL_WRITE_PERIOD_MS: u64 = 10_000;
@@ -165,18 +165,22 @@ pub enum Completion {
     UserStored,
     /// Retried after [`RETRY_MS`] with the latest settings.
     UserFailed,
-    /// Apply `max_ma` now. Commissioning: then `SetPermanentLimit { limit_ma: max_ma }` in
-    /// the same core message (design D4).
+    /// Apply `max_ma` and `phases` now. Commissioning: then `SetPermanentLimit { limit_ma:
+    /// max_ma }` in the same core message (design D4).
     InstallerStored {
         ticket: Option<InstallerTicket>,
         max_ma: u32,
+        phases: u8,
         commissioning: bool,
     },
     /// A decrease (below the accepted value) whose write failed: apply it now anyway; the
-    /// accepted value is retried every [`RETRY_MS`] (design D6 exception).
+    /// accepted value is retried every [`RETRY_MS`] (design D6 exception). `phases` is the
+    /// stored phase count, never the one of the failed write: a phase count is always
+    /// persisted before it applies (m2-phases-energy-meter D9).
     InstallerUnsaved {
         ticket: Option<InstallerTicket>,
         max_ma: u32,
+        phases: u8,
     },
     /// Not stored: nothing applies; report a storage error.
     InstallerRefused {
@@ -206,6 +210,10 @@ pub enum StageError {
     Busy,
     /// A factory reset is running.
     Resetting,
+    /// The record this needs (installer v2, three-phase) cannot be written before the image
+    /// mark (m2-phases-energy-meter D9). Nothing was queued; the API answers 409
+    /// `image_not_confirmed`.
+    ImageNotConfirmed,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -213,6 +221,8 @@ struct InstallerJob {
     /// `None` for the retry of an unsaved decrease.
     ticket: Option<InstallerTicket>,
     max_ma: u32,
+    /// 1 or 3; a retry carries the stored phase count.
+    phases: u8,
     not_before_ms: u64,
     /// Commissioning, first half done: the user record is stored.
     user_written: bool,
@@ -232,6 +242,8 @@ enum InFlight {
     Installer {
         job: InstallerJob,
         commissioning: bool,
+        /// The record version written (D9).
+        version: u8,
     },
     System(SystemConfig),
     Credentials(Credentials),
@@ -343,6 +355,11 @@ struct InstallerState {
     /// the record is absent or unreadable. The next write is a commissioning while it is 0.
     accepted_ma: u32,
     saved: bool,
+    /// The stored phase count (D9): 1 when the record is absent or unreadable. Never part of
+    /// an unsaved decrease.
+    phases: u8,
+    /// The stored record is version 1, which predates the phase count (D9).
+    phases_defaulted: bool,
     job: Option<InstallerJob>,
     next_ticket: u32,
 }
@@ -468,9 +485,9 @@ impl ConfigManager {
         }
 
         let present = installer.is_some();
-        let accepted_ma = match &installer {
-            Some(Ok(i)) => i.max_current_ma(),
-            _ => 0,
+        let (accepted_ma, phases, phases_defaulted) = match &installer {
+            Some(Ok(i)) => (i.max_current_ma(), i.phases(), i.phases_defaulted()),
+            _ => (0, 1, false),
         };
         let (boot, stored_user, user_lost) = match (user, present) {
             (Some(Ok(u)), _) => (u, Some(u), false),
@@ -505,6 +522,8 @@ impl ConfigManager {
                 present,
                 accepted_ma,
                 saved: true,
+                phases,
+                phases_defaulted,
                 job: None,
                 next_ticket: 0,
             },
@@ -564,7 +583,9 @@ impl ConfigManager {
     /// is `Busy`) and is written after [`ConfigManager::image_confirmed`].
     pub fn writes_wait_for_mark(&self) -> bool {
         let waits = |queued: bool, key| queued && self.write_version(key).is_none();
-        waits(self.installer.job.is_some(), RecordKey::Installer)
+        self.installer
+            .job
+            .is_some_and(|j| self.installer_version(j.phases).is_none())
             || waits(self.credentials_job.is_some(), RecordKey::Credentials)
             || waits(self.system_job.is_some(), RecordKey::System)
             || waits(self.provisioning_job.is_some(), RecordKey::Provisioning)
@@ -573,6 +594,19 @@ impl ConfigManager {
     /// The version to write `key` in now; `None`: wait for the image mark.
     fn write_version(&self, key: RecordKey) -> Option<u8> {
         self.formats.write_version(key, current_version(key))
+    }
+
+    /// The installer record's version depends on the job (D9): v2 when the gate allows it,
+    /// otherwise v1 for a single phase (rewritten in the version read, or created in a
+    /// rollback-safe format). `None`: wait for the image mark.
+    fn installer_version(&self, phases: u8) -> Option<u8> {
+        let key = RecordKey::Installer;
+        let current = current_version(key);
+        if self.formats.may_write(key, current) {
+            Some(current)
+        } else {
+            (phases == 1 && self.formats.may_write(key, 1)).then_some(1)
+        }
     }
 
     /// The user record is never deferred: it carries the Off (m1-config D6), and a deferred
@@ -594,7 +628,7 @@ impl ConfigManager {
     /// unreadable, which closes the gate "installer configuration invalid") and the
     /// stored voltage; every other link setting at its default.
     pub fn charger_config(&self) -> ChargerConfig {
-        let installer = validate_installer_max(self.installer.accepted_ma).ok();
+        let installer = validate_installer(self.installer.accepted_ma, self.installer.phases).ok();
         charger_config(installer.as_ref(), &self.system)
     }
 
@@ -669,6 +703,19 @@ impl ConfigManager {
         self.installer.accepted_ma
     }
 
+    /// The stored phase count, 1 or 3 (D9); 1 when the record is absent or unreadable. An
+    /// unsaved decrease runs with it.
+    pub fn installer_phases(&self) -> u8 {
+        self.installer.phases
+    }
+
+    /// The stored installer record is version 1, which predates the phase count: the phase
+    /// count reads as 1 and the installer is asked to confirm it (D9). Stays true after a
+    /// single-phase write before the image mark, which is stored in v1 again.
+    pub fn installer_phases_defaulted(&self) -> bool {
+        self.installer.phases_defaulted
+    }
+
     /// A user-settings write is in flight, or a change of mode is due (an Off always, a
     /// Normal once its rate limit allows). The restart wait of firmware-integration D5
     /// uses it: an Off acknowledged to a client must reach flash before Nova restarts, or
@@ -715,14 +762,21 @@ impl ConfigManager {
         self.user.refresh_dirty(now_ms);
     }
 
-    /// Validate and stage an installer maximum: persist, then apply (design D4, D6). The
-    /// returned ticket comes back in the job's completion. Replaces a queued retry; refused
-    /// while another staged installer job is queued or in flight. Whether the write is a
-    /// commissioning is decided when it starts.
+    /// Validate and stage an installer maximum and phase count: persist, then apply (design
+    /// D4, D6). The returned ticket comes back in the job's completion. Replaces a queued
+    /// retry; refused while another staged installer job is queued or in flight. Whether the
+    /// write is a commissioning is decided when it starts.
+    ///
+    /// A phase count that needs installer v2 while v2 cannot be written yet (before the image
+    /// mark, over a v1, absent or unreadable record) is refused with
+    /// [`StageError::ImageNotConfirmed`] and never queued: a queued job would hold back a
+    /// decrease until the mark (D9, safety review B1). The gate only opens later in a boot
+    /// (a factory reset's erase drops every job), so a staged job always has a version.
     pub fn stage_installer(
         &mut self,
         now_ms: u64,
         max_ma: u32,
+        phases: u8,
     ) -> Result<InstallerTicket, StageError> {
         if self.reset.is_some() {
             return Err(StageError::Resetting);
@@ -730,9 +784,11 @@ impl ConfigManager {
         if self.pin != PinStatus::Claimed {
             return Err(StageError::NotClaimed);
         }
-        let max_ma = validate_installer_max(max_ma)
-            .map_err(StageError::Invalid)?
-            .max_current_ma();
+        let installer = validate_installer(max_ma, phases).map_err(StageError::Invalid)?;
+        if phases != 1 && self.installer_version(phases).is_none() {
+            return Err(StageError::ImageNotConfirmed);
+        }
+        let max_ma = installer.max_current_ma();
         let ticketed_in_flight = match &self.in_flight {
             Some(InFlight::Installer { job, .. }) => job.ticket.is_some(),
             Some(InFlight::User { commissioning, .. }) => commissioning.is_some(),
@@ -746,6 +802,7 @@ impl ConfigManager {
         self.installer.job = Some(InstallerJob {
             ticket: Some(ticket),
             max_ma,
+            phases,
             not_before_ms: now_ms,
             user_written: false,
         });
@@ -898,7 +955,7 @@ impl ConfigManager {
         let installer = self
             .installer
             .job
-            .filter(|_| self.write_version(RecordKey::Installer).is_some())
+            .filter(|j| self.installer_version(j.phases).is_some())
             .map(|j| j.not_before_ms);
         [installer, self.user.due_ms()].into_iter().flatten().min()
     }
@@ -915,9 +972,11 @@ impl ConfigManager {
                 commissioning,
                 normal_at_ms,
             } => self.user_done(now_ms, value, commissioning, normal_at_ms, ok),
-            InFlight::Installer { job, commissioning } => {
-                Some(self.installer_done(now_ms, job, commissioning, ok))
-            }
+            InFlight::Installer {
+                job,
+                commissioning,
+                version,
+            } => Some(self.installer_done(now_ms, job, commissioning, version, ok)),
             InFlight::System(s) => Some(if ok {
                 self.system = s;
                 self.warnings.system_unreadable = false;
@@ -988,9 +1047,10 @@ impl ConfigManager {
                 return self.user_op(now_ms, off, None).map(Ok);
             }
         }
-        // Jobs whose record waits for the image mark (m1-ota D7) stay queued.
-        if let Some(version) = self.write_version(RecordKey::Installer) {
-            if let Some(job) = self.installer.job.filter(|j| j.not_before_ms <= now_ms) {
+        // Jobs whose record waits for the image mark (m1-ota D7) stay queued. The installer
+        // version depends on the job's phase count (D9).
+        if let Some(job) = self.installer.job.filter(|j| j.not_before_ms <= now_ms) {
+            if let Some(version) = self.installer_version(job.phases) {
                 return self.installer_op(now_ms, job, version);
             }
         }
@@ -1055,11 +1115,18 @@ impl ConfigManager {
             return refused.map(Err);
         }
         self.installer.job = None;
-        let op = validate_installer_max(job.max_ma)
+        let op = validate_installer(job.max_ma, job.phases)
             .ok()
             .and_then(|i| write(&Record::Installer(i), version));
         match op {
-            Some(op) => Some(Ok((InFlight::Installer { job, commissioning }, op))),
+            Some(op) => Some(Ok((
+                InFlight::Installer {
+                    job,
+                    commissioning,
+                    version,
+                },
+                op,
+            ))),
             None => refused.map(Err),
         }
     }
@@ -1141,6 +1208,7 @@ impl ConfigManager {
         now_ms: u64,
         job: InstallerJob,
         commissioning: bool,
+        version: u8,
         ok: bool,
     ) -> Completion {
         let s = &mut self.installer;
@@ -1150,21 +1218,34 @@ impl ConfigManager {
             s.present = true;
             s.accepted_ma = max_ma;
             s.saved = true;
+            s.phases = job.phases;
+            s.phases_defaulted = version == 1;
             self.warnings.installer_unreadable = false;
             Completion::InstallerStored {
                 ticket,
                 max_ma,
+                phases: job.phases,
                 commissioning,
             }
         } else {
             // Decrease = below the value accepted now (not the stored one), decided with the
-            // write result so an earlier completion cannot turn an increase into one.
+            // write result so an earlier completion cannot turn an increase into one. The
+            // phase count stays the stored one (D9).
+            let phases = s.phases;
             match ticket {
-                None => Completion::InstallerUnsaved { ticket, max_ma },
+                None => Completion::InstallerUnsaved {
+                    ticket,
+                    max_ma,
+                    phases,
+                },
                 Some(_) if !commissioning && max_ma < s.accepted_ma => {
                     s.accepted_ma = max_ma;
                     s.saved = false;
-                    Completion::InstallerUnsaved { ticket, max_ma }
+                    Completion::InstallerUnsaved {
+                        ticket,
+                        max_ma,
+                        phases,
+                    }
                 }
                 Some(ticket) => Completion::InstallerRefused { ticket, max_ma },
             }
@@ -1174,6 +1255,7 @@ impl ConfigManager {
             s.job = Some(InstallerJob {
                 ticket: None,
                 max_ma: s.accepted_ma,
+                phases: s.phases,
                 not_before_ms: now_ms.saturating_add(RETRY_MS),
                 user_written: false,
             });

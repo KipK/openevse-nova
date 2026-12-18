@@ -34,9 +34,19 @@ fn range_u32(field: &'static str, v: u32, r: &RangeInclusive<u32>) -> Result<(),
     }
 }
 
-pub fn validate_installer_max(max_current_ma: u32) -> Result<Installer, FieldError> {
+/// The phase counts an installer may set (m2-phases-energy-meter D9).
+pub const INSTALLER_PHASES: [u64; 2] = [1, 3];
+
+pub fn validate_installer(max_current_ma: u32, phases: u8) -> Result<Installer, FieldError> {
     range_u32("max_current_ma", max_current_ma, &INSTALLER_MAX_MA_RANGE)?;
-    Ok(Installer { max_current_ma })
+    if !INSTALLER_PHASES.contains(&u64::from(phases)) {
+        return Err(FieldError::one_of("phases", &INSTALLER_PHASES));
+    }
+    Ok(Installer {
+        max_current_ma,
+        phases,
+        phases_defaulted: false,
+    })
 }
 
 pub fn validate_nominal_voltage(nominal_voltage_mv: u32) -> Result<u32, FieldError> {

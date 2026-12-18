@@ -296,7 +296,9 @@ fn stage_error(e: StageError) -> ApiError {
         StageError::Busy | StageError::Resetting => ApiError::Busy,
         // Unreachable: the hasher builds a record the validator accepts, and credentials need
         // no claim.
-        StageError::Invalid(_) | StageError::NotClaimed => ApiError::StorageError,
+        StageError::Invalid(_) | StageError::NotClaimed | StageError::ImageNotConfirmed => {
+            ApiError::StorageError
+        }
     }
 }
 

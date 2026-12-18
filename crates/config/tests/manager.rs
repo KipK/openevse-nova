@@ -178,17 +178,20 @@ impl Nova {
         match c {
             Completion::InstallerStored {
                 max_ma,
+                phases,
                 commissioning,
                 ..
             } => {
-                self.h.set_installer_max(max_ma);
+                self.h.set_installer(max_ma, phases);
                 if commissioning {
                     self.h
                         .command(Command::SetPermanentLimit { limit_ma: max_ma })
                         .expect("the new maximum is a valid limit");
                 }
             }
-            Completion::InstallerUnsaved { max_ma, .. } => self.h.set_installer_max(max_ma),
+            Completion::InstallerUnsaved { max_ma, phases, .. } => {
+                self.h.set_installer(max_ma, phases)
+            }
             _ => {}
         }
     }
@@ -209,8 +212,15 @@ impl Nova {
     }
 
     fn stage_installer(&mut self, max_ma: u32) -> InstallerTicket {
+        self.stage_installer_phases(max_ma, 1)
+    }
+
+    fn stage_installer_phases(&mut self, max_ma: u32, phases: u8) -> InstallerTicket {
         let now = self.h.now;
-        let ticket = self.m.stage_installer(now, max_ma).expect("valid maximum");
+        let ticket = self
+            .m
+            .stage_installer(now, max_ma, phases)
+            .expect("valid maximum");
         self.flush();
         ticket
     }
@@ -449,7 +459,7 @@ fn scenario_installer_maximum_too_high() {
     let before = n.flash.clone();
     let now = n.now();
     assert!(matches!(
-        n.m.stage_installer(now, 100_000),
+        n.m.stage_installer(now, 100_000, 1),
         Err(StageError::Invalid(config::FieldError {
             field: "max_current_ma",
             ..
@@ -684,6 +694,7 @@ fn scenario_commissioning_opens_the_gate() {
         Some(Completion::InstallerStored {
             ticket: Some(ticket),
             max_ma: 32_000,
+            phases: 1,
             commissioning: true
         })
     );
@@ -724,7 +735,7 @@ fn scenario_power_cut_during_commissioning() {
     let mut n = Nova::boot(claimed_fresh(), FakeController::idle_v9());
     n.advance(2_000);
     let now = n.now();
-    n.m.stage_installer(now, 32_000).unwrap();
+    n.m.stage_installer(now, 32_000, 1).unwrap();
     // The flash writer stores the user record, then power fails before the installer one.
     let Op::Write { key, bytes } = run(&mut n.m, now) else {
         panic!("user record first")
@@ -968,7 +979,7 @@ fn scenario_reset_interrupted_after_the_installer_record() {
     );
     let now = n.now();
     assert!(
-        n.m.stage_installer(now, 32_000).is_ok(),
+        n.m.stage_installer(now, 32_000, 1).is_ok(),
         "commissioning again"
     );
 }
@@ -1053,7 +1064,7 @@ fn scenario_reset_step_keeps_failing() {
         "the Off write is not skipped"
     );
     assert!(!n.m.reset_complete());
-    assert!(n.m.stage_installer(n.now(), 16_000) == Err(StageError::Resetting));
+    assert!(n.m.stage_installer(n.now(), 16_000, 1) == Err(StageError::Resetting));
     n.failing.clear();
     n.failing.insert(RecordKey::System as u8);
     n.advance(5_000);
@@ -1074,7 +1085,7 @@ fn scenario_reset_step_keeps_failing() {
 fn a_reset_refuses_every_queued_job() {
     let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
     let now = n.now();
-    let ticket = n.m.stage_installer(now, 16_000).unwrap();
+    let ticket = n.m.stage_installer(now, 16_000, 1).unwrap();
     n.m.stage_system(validate_system(&system_input("")).unwrap())
         .unwrap();
     n.m.stage_credentials(pin(7)).unwrap();
@@ -1099,7 +1110,7 @@ fn a_reset_refuses_every_queued_job() {
 fn a_reset_during_commissioning_refuses_it_once() {
     let mut n = Nova::boot(claimed_fresh(), FakeController::idle_v9());
     let now = n.now();
-    let ticket = n.m.stage_installer(now, 32_000).unwrap();
+    let ticket = n.m.stage_installer(now, 32_000, 1).unwrap();
     let op = run(&mut n.m, now);
     assert_eq!(op.key(), RecordKey::User);
     n.m.factory_reset(now);
@@ -1243,7 +1254,7 @@ fn scenario_commissioning_needs_a_claimed_unit() {
     let mut n = Nova::boot(Flash::new(), FakeController::idle_v9());
     let now = n.now();
     assert_eq!(
-        n.m.stage_installer(now, 32_000),
+        n.m.stage_installer(now, 32_000, 1),
         Err(StageError::NotClaimed)
     );
     n.advance(2_000);
@@ -1312,7 +1323,8 @@ fn a_retry_completion_is_never_a_later_request_verdict() {
             n.verdict(first),
             Some(Completion::InstallerUnsaved {
                 ticket: Some(first),
-                max_ma: 16_000
+                max_ma: 16_000,
+                phases: 1,
             })
         );
         n.failing.clear();
@@ -1320,18 +1332,20 @@ fn a_retry_completion_is_never_a_later_request_verdict() {
         n.h.advance(RETRY_MS);
         let retry = run(&mut n.m, now);
         assert_eq!(retry.key(), RecordKey::Installer, "the retry is in flight");
-        let later = n.m.stage_installer(now, 10_000).unwrap();
+        let later = n.m.stage_installer(now, 10_000, 1).unwrap();
         let c = n.m.done(now, RecordKey::Installer, retry_ok).unwrap();
         let expected = if retry_ok {
             Completion::InstallerStored {
                 ticket: None,
                 max_ma: 16_000,
+                phases: 1,
                 commissioning: false,
             }
         } else {
             Completion::InstallerUnsaved {
                 ticket: None,
                 max_ma: 16_000,
+                phases: 1,
             }
         };
         assert_eq!(c, expected);
@@ -1343,6 +1357,7 @@ fn a_retry_completion_is_never_a_later_request_verdict() {
             Some(Completion::InstallerStored {
                 ticket: Some(later),
                 max_ma: 10_000,
+                phases: 1,
                 commissioning: false
             })
         );
@@ -1367,7 +1382,7 @@ fn case_a_with_the_retry_in_flight() {
         n.h.advance(RETRY_MS);
         let now = n.now();
         let retry = run(&mut n.m, now);
-        let later = n.m.stage_installer(now, 20_000).unwrap();
+        let later = n.m.stage_installer(now, 20_000, 1).unwrap();
         if retry_ok {
             n.flash.insert(2, installer_bytes(16_000));
         }
@@ -1382,6 +1397,7 @@ fn case_a_with_the_retry_in_flight() {
             Some(Completion::InstallerStored {
                 ticket: Some(later),
                 max_ma: 20_000,
+                phases: 1,
                 commissioning: false
             })
         );
@@ -1407,10 +1423,10 @@ fn a_pending_job_refuses_another() {
         Some(&credentials_bytes(1, 1))
     );
     let now = n.now();
-    let t = n.m.stage_installer(now, 32_000).unwrap();
-    assert_eq!(n.m.stage_installer(now, 16_000), Err(StageError::Busy));
+    let t = n.m.stage_installer(now, 32_000, 1).unwrap();
+    assert_eq!(n.m.stage_installer(now, 16_000, 1), Err(StageError::Busy));
     let _user_half = run(&mut n.m, now);
-    assert_eq!(n.m.stage_installer(now, 16_000), Err(StageError::Busy));
+    assert_eq!(n.m.stage_installer(now, 16_000, 1), Err(StageError::Busy));
     n.m.done(now, RecordKey::User, true);
     n.flush();
     assert!(matches!(
@@ -1701,4 +1717,271 @@ fn a_factory_reset_user_record_is_due_until_stored() {
     );
     n.flush();
     assert!(!n.m.user_write_due(n.now()));
+}
+
+// ---- m2-phases-energy-meter 2.2, 2.3: the phase count in the installer record (D9) ----
+
+/// A commissioned, claimed unit whose installer record is v2 with `phases`.
+fn commissioned_v2(max_ma: u32, phases: u8) -> Flash {
+    flash_of(&[
+        (RecordKey::User, user_bytes(false, max_ma, None)),
+        (RecordKey::Installer, installer_v2_bytes(max_ma, phases)),
+        (RecordKey::Credentials, credentials_bytes(0xA5, 0x5A)),
+    ])
+}
+
+/// A commissioned, claimed unit whose installer record does not decode.
+fn installer_unreadable() -> Flash {
+    let mut flash = commissioned(32_000, 32_000);
+    flash.insert(RecordKey::Installer as u8, corrupt(installer_bytes(32_000)));
+    flash
+}
+
+fn installer_tries(n: &Nova, from: usize) -> usize {
+    n.attempts[from..]
+        .iter()
+        .filter(|a| a.key == RecordKey::Installer)
+        .count()
+}
+
+/// Spec "Two phases", manager half: refused with field "phases" and the values 1 and 3,
+/// nothing stored, nothing queued, nothing applied.
+#[test]
+fn scenario_two_phases() {
+    let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+    n.m.image_confirmed();
+    n.advance(1_000);
+    let before = n.flash.clone();
+    let from = n.attempts.len();
+    let now = n.now();
+    assert_eq!(
+        n.m.stage_installer(now, 32_000, 2),
+        Err(StageError::Invalid(config::FieldError {
+            field: "phases",
+            bounds: config::Bounds::OneOf(&[1, 3]),
+        }))
+    );
+    assert!(!n.m.writes_wait_for_mark());
+    n.advance(2_000);
+    assert_eq!(n.flash, before, "the stored record is unchanged");
+    assert_eq!(installer_tries(&n, from), 0);
+    assert_eq!(n.h.ch.config().installer_phases, 1);
+}
+
+/// Spec "Commissioning stores the phase count": 32000 mA and 3 phases after the image mark.
+#[test]
+fn scenario_commissioning_stores_the_phase_count() {
+    let mut n = Nova::boot(claimed_fresh(), connected());
+    n.advance(2_000);
+    assert!(n.closed(Gate::InstallerConfigInvalid));
+    n.m.image_confirmed();
+    let ticket = n.stage_installer_phases(32_000, 3);
+    assert_eq!(
+        n.verdict(ticket),
+        Some(Completion::InstallerStored {
+            ticket: Some(ticket),
+            max_ma: 32_000,
+            phases: 3,
+            commissioning: true,
+        })
+    );
+    assert_eq!(
+        n.stored(RecordKey::Installer),
+        Some(&installer_v2_bytes(32_000, 3))
+    );
+    assert!(!n.closed(Gate::InstallerConfigInvalid), "the gate opens");
+    assert_eq!(n.h.ch.config().installer_max_ma, 32_000);
+    assert_eq!(n.h.ch.config().installer_phases, 3);
+    assert_eq!(n.m.installer_phases(), 3);
+    assert!(!n.m.installer_phases_defaulted());
+    // The next boot runs the stored phase count from the start.
+    let n = n.power_cut();
+    assert_eq!(n.h.ch.config().installer_max_ma, 32_000);
+    assert_eq!(n.h.ch.config().installer_phases, 3);
+    assert!(!n.m.installer_phases_defaulted());
+}
+
+/// D9: a single-phase commissioning before the image mark is stored at once, in v1 (in
+/// `ROLLBACK_SAFE`), and so reads as defaulted.
+#[test]
+fn single_phase_commissioning_before_the_mark_is_stored_in_v1() {
+    let mut n = Nova::boot(claimed_fresh(), connected());
+    n.advance(2_000);
+    assert!(!n.m.is_image_confirmed());
+    let ticket = n.stage_installer_phases(32_000, 1);
+    assert!(!n.m.writes_wait_for_mark());
+    assert_eq!(
+        n.verdict(ticket),
+        Some(Completion::InstallerStored {
+            ticket: Some(ticket),
+            max_ma: 32_000,
+            phases: 1,
+            commissioning: true,
+        })
+    );
+    assert_eq!(
+        n.stored(RecordKey::Installer),
+        Some(&installer_bytes(32_000))
+    );
+    assert!(!n.closed(Gate::InstallerConfigInvalid));
+    assert!(n.m.installer_phases_defaulted(), "a v1 record");
+    let n = n.power_cut();
+    assert!(n.m.installer_phases_defaulted());
+    assert_eq!(n.m.installer_phases(), 1);
+}
+
+/// D9: the installer write version is chosen per job. Before the mark, v1 for a single phase
+/// over a v1 record, v2 over a v2 record; after the mark, v2.
+#[test]
+fn installer_write_version_follows_the_job() {
+    let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+    n.advance(1_000);
+    n.stage_installer(24_000);
+    assert_eq!(
+        n.stored(RecordKey::Installer),
+        Some(&installer_bytes(24_000)),
+        "v1 while v2 is not allowed"
+    );
+    n.m.image_confirmed();
+    n.stage_installer(20_000);
+    assert_eq!(
+        n.stored(RecordKey::Installer),
+        Some(&installer_v2_bytes(20_000, 1)),
+        "v2 after the mark, single-phase included"
+    );
+    assert!(!n.m.installer_phases_defaulted());
+    n.stage_installer_phases(20_000, 3);
+    assert_eq!(
+        n.stored(RecordKey::Installer),
+        Some(&installer_v2_bytes(20_000, 3))
+    );
+    assert_eq!(n.h.ch.config().installer_phases, 3, "stored, then applied");
+
+    // A v2 record before the mark is rewritten in v2, three-phase included.
+    let mut n = Nova::boot(commissioned_v2(32_000, 3), FakeController::idle_v9());
+    assert_eq!(
+        n.h.ch.config().installer_phases,
+        3,
+        "the stored count at boot"
+    );
+    n.advance(1_000);
+    n.stage_installer_phases(16_000, 1);
+    assert_eq!(
+        n.stored(RecordKey::Installer),
+        Some(&installer_v2_bytes(16_000, 1))
+    );
+    assert_eq!(n.h.ch.config().installer_phases, 1);
+    n.stage_installer_phases(16_000, 3);
+    assert_eq!(
+        n.stored(RecordKey::Installer),
+        Some(&installer_v2_bytes(16_000, 3))
+    );
+    assert_eq!(n.h.ch.config().installer_phases, 3);
+}
+
+/// Spec "Three-phase before the image mark", manager half (D9, safety review B1): with a v1,
+/// absent or unreadable record, a three-phase stage is refused and never queued, so a
+/// following single-phase decrease applies at once.
+#[test]
+fn scenario_three_phase_before_the_image_mark() {
+    let cases = [
+        ("v1", commissioned(32_000, 32_000), false),
+        ("absent", claimed_fresh(), true),
+        ("unreadable", installer_unreadable(), true),
+    ];
+    for (name, flash, commissioning) in cases {
+        let mut n = Nova::boot(flash, connected());
+        n.advance(5_000);
+        let before = n.flash.clone();
+        let from = n.attempts.len();
+        let now = n.now();
+        assert_eq!(
+            n.m.stage_installer(now, 16_000, 3),
+            Err(StageError::ImageNotConfirmed),
+            "{name}"
+        );
+        assert!(!n.m.writes_wait_for_mark(), "{name}: nothing queued");
+        n.advance(2_000);
+        assert_eq!(n.flash, before, "{name}");
+        assert_eq!(installer_tries(&n, from), 0, "{name}");
+        // Not busy: the next single-phase PUT is stored and applied at once.
+        let ticket = n.stage_installer_phases(16_000, 1);
+        assert_eq!(
+            n.verdict(ticket),
+            Some(Completion::InstallerStored {
+                ticket: Some(ticket),
+                max_ma: 16_000,
+                phases: 1,
+                commissioning,
+            }),
+            "{name}"
+        );
+        assert_eq!(n.h.ch.config().installer_max_ma, 16_000, "{name}");
+        assert_eq!(
+            n.stored(RecordKey::Installer),
+            Some(&installer_bytes(16_000)),
+            "{name}"
+        );
+        // After the mark the three-phase record is written.
+        n.m.image_confirmed();
+        n.stage_installer_phases(16_000, 3);
+        assert_eq!(
+            n.stored(RecordKey::Installer),
+            Some(&installer_v2_bytes(16_000, 3)),
+            "{name}"
+        );
+        assert_eq!(n.h.ch.config().installer_phases, 3, "{name}");
+    }
+}
+
+/// D9 provenance: `phases_defaulted` is true only for a v1 record.
+#[test]
+fn phases_defaulted_only_for_a_v1_record() {
+    let cases = [
+        ("v1", commissioned(32_000, 32_000), true, 1),
+        ("v2 single-phase", commissioned_v2(32_000, 1), false, 1),
+        ("v2 three-phase", commissioned_v2(32_000, 3), false, 3),
+        ("absent", claimed_fresh(), false, 1),
+        ("unreadable", installer_unreadable(), false, 1),
+    ];
+    for (name, flash, defaulted, phases) in cases {
+        let m = load(&flash);
+        assert_eq!(m.installer_phases_defaulted(), defaulted, "{name}");
+        assert_eq!(m.installer_phases(), phases, "{name}");
+        assert_eq!(m.charger_config().installer_phases, phases, "{name}");
+    }
+}
+
+/// D9: a phase count is persisted before it applies; an unsaved decrease applies the new
+/// maximum with the stored phase count, and its retry stores that count.
+#[test]
+fn unsaved_decrease_keeps_the_stored_phase_count() {
+    for (stored, requested) in [(3u8, 1u8), (1, 3)] {
+        let mut n = Nova::boot(
+            commissioned_v2(32_000, stored),
+            FakeController::charging_v9(),
+        );
+        n.advance(5_000);
+        n.failing.insert(RecordKey::Installer as u8);
+        let ticket = n.stage_installer_phases(16_000, requested);
+        assert_eq!(
+            n.verdict(ticket),
+            Some(Completion::InstallerUnsaved {
+                ticket: Some(ticket),
+                max_ma: 16_000,
+                phases: stored,
+            })
+        );
+        assert_eq!(n.h.ch.config().installer_max_ma, 16_000, "applied at once");
+        assert_eq!(n.h.ch.config().installer_phases, stored);
+        assert_eq!(n.m.installer_phases(), stored);
+        n.failing.clear();
+        n.advance(2_000);
+        assert_eq!(
+            n.stored(RecordKey::Installer),
+            Some(&installer_v2_bytes(16_000, stored))
+        );
+        assert!(!n.m.warnings().installer_not_saved);
+        assert_eq!(n.h.ch.config().installer_phases, stored);
+    }
 }
