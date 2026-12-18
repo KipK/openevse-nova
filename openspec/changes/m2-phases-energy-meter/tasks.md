@@ -36,11 +36,11 @@
 
 ## 4. `api`: state and installer routes
 
-- [ ] 4.1 State: `energy {session_wh, session_charge_time_s, session_open, total_wh}` from the meter, and `measurements.power_w`; the three old fields dropped; Nova-stalled staleness. Verify: `crates/api/tests/handlers/state.rs` scenarios [L1]
-- [ ] 4.2 `installer/limits` with `phases` required (400 when missing, 422 when invalid), `phases_defaulted`, 409 `image_not_confirmed` for a v2-needing PUT before the mark (never queued); installer fields kept off the stream. Verify: handler tests for every modified scenario and the stream-guard test [L1]
-- [ ] 4.3a `GET installer/energy` with the 5000 ms read bound and null fields on a failed, busy or late read. Verify: handler tests for both scenarios and the busy slot [L1]
-- [ ] 4.3b `POST installer/energy/import` and `.../reset` with every code of their requirements, including 504 `save_pending`. Verify: handler tests for each scenario and each code [L1]
-- [ ] 4.4 `api/openapi.yaml`, with `api_version` unchanged. Verify: `api/check.sh` and the contract test pass [L1]
+- [x] 4.1 State: `energy {session_wh, session_charge_time_s, session_open, total_wh}` from the meter, and `measurements.power_w`; the three old fields dropped; Nova-stalled staleness. Verify: `crates/api/tests/handlers/state.rs` scenarios [L1]
+- [x] 4.2 `installer/limits` with `phases` required (400 when missing, 422 when invalid), `phases_defaulted`, 409 `image_not_confirmed` for a v2-needing PUT before the mark (never queued); installer fields kept off the stream. Verify: handler tests for every modified scenario and the stream-guard test [L1]
+- [x] 4.3a `GET installer/energy` with the 5000 ms read bound and null fields on a failed, busy or late read. Verify: handler tests for both scenarios and the busy slot [L1]
+- [x] 4.3b `POST installer/energy/import` and `.../reset` with every code of their requirements, including 504 `save_pending`. Verify: handler tests for each scenario and each code [L1]
+- [x] 4.4 `api/openapi.yaml`, with `api_version` unchanged. Verify: `api/check.sh` and the contract test pass [L1]
 
 ## 5. Firmware glue
 

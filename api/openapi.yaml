@@ -852,7 +852,7 @@ paths:
     get:
       tags: [installer]
       operationId: getInstallerLimits
-      summary: Read the installer maximum current
+      summary: Read the installer maximum current and the phase count
       security:
         - bearerAuth: []
       responses:
@@ -864,15 +864,27 @@ paths:
                 $ref: "#/components/schemas/InstallerLimits"
               examples:
                 commissioned:
-                  summary: Commissioned at 32000 mA
+                  summary: "Scenario: Read the limits (three-phase unit)"
                   value:
                     max_current_ma: 32000
+                    phases: 3
+                    phases_defaulted: false
+                    saved: true
+                    apply_pending: false
+                defaulted_phases:
+                  summary: "Scenario: Defaulted phase count (record predates the phase count)"
+                  value:
+                    max_current_ma: 32000
+                    phases: 1
+                    phases_defaulted: true
                     saved: true
                     apply_pending: false
                 not_commissioned:
                   summary: Claimed, not commissioned yet
                   value:
                     max_current_ma: null
+                    phases: 1
+                    phases_defaulted: false
                     saved: true
                     apply_pending: false
         "401":
@@ -897,9 +909,10 @@ paths:
     put:
       tags: [installer]
       operationId: putInstallerLimits
-      summary: Store and apply the installer maximum current
+      summary: Store and apply the installer maximum current and the phase count
       description: |
-        Validates and stores the installer record, then applies it without a restart. Installer
+        Validates and stores the installer record (maximum and phase count, both required), then
+        applies it without a restart. Installer
         PUTs are serialised, and the charger only ever receives the latest accepted value, so an
         older value never lands after a newer one.
 
@@ -911,6 +924,12 @@ paths:
           `installer_config_not_saved` in the state, and the write is retried.
         - **Write failed otherwise** (increase, equal value, commissioning): 503
           `storage_error`, nothing changes.
+        - **Phase count.** `phases` (1 or 3) is stored before it applies, never as part of an
+          unsaved decrease: a decrease whose write failed applies the new maximum with the
+          *stored* phase count, and the 200 shows that count with `saved: false`. A three-phase
+          PUT before the running image is marked valid, on a unit whose record cannot take the
+          phase count yet, is refused with 409 `image_not_confirmed` and nothing is queued;
+          a single-phase PUT still works.
         - **Commissioning** (first PUT on a unit without an installer record): also sets the
           permanent user limit to the new maximum. With a vehicle plugged in, charging starts
           after the 30 s resume dwell.
@@ -929,18 +948,32 @@ paths:
                 summary: "Scenarios: Installer lowers the maximum through the API; Storage failure on a decrease; Two PUTs with a stalled core (second PUT)"
                 value:
                   max_current_ma: 16000
+                  phases: 1
               commission:
                 summary: "Scenarios: Commissioning sets the running limit; Two PUTs with a stalled core (first PUT); Storage failure on an increase"
                 value:
                   max_current_ma: 32000
+                  phases: 3
               above_unsaved_decrease:
                 summary: "Scenario: Failed write above an unsaved decrease"
                 value:
                   max_current_ma: 24000
+                  phases: 1
+              three_phase_before_the_mark:
+                summary: "Scenario: Three-phase before the image mark (409)"
+                value:
+                  max_current_ma: 16000
+                  phases: 3
               out_of_range_too_high:
                 summary: "Scenario: Invalid installer value (422)"
                 value:
                   max_current_ma: 100000
+                  phases: 1
+              phases_not_1_or_3:
+                summary: "Scenario: Invalid phase count (422)"
+                value:
+                  max_current_ma: 32000
+                  phases: 2
       responses:
         "200":
           description: Stored (or an unsaved decrease) and applied by the charger.
@@ -953,18 +986,24 @@ paths:
                   summary: "Scenarios: Installer lowers the maximum through the API; Two PUTs with a stalled core (second PUT)"
                   value:
                     max_current_ma: 16000
+                    phases: 1
+                    phases_defaulted: false
                     saved: true
                     apply_pending: false
                 commissioned:
                   summary: "Scenario: Commissioning sets the running limit"
                   value:
                     max_current_ma: 32000
+                    phases: 3
+                    phases_defaulted: false
                     saved: true
                     apply_pending: false
                 unsaved_decrease:
                   summary: "Scenarios: Storage failure on a decrease; Unsaved decrease while an older value is in flight"
                   value:
                     max_current_ma: 16000
+                    phases: 1
+                    phases_defaulted: false
                     saved: false
                     apply_pending: false
         "400":
@@ -974,13 +1013,35 @@ paths:
         "403":
           $ref: "#/components/responses/OriginRejected"
         "409":
-          $ref: "#/components/responses/PinUnavailable"
+          description: |
+            `pin_not_set` or `recovery_required` (see the PIN states), or `image_not_confirmed`: a
+            three-phase PUT before the running image is marked valid. Nothing is stored or queued.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorPinNotSet"
+                  - $ref: "#/components/schemas/ErrorRecoveryRequired"
+                  - $ref: "#/components/schemas/ErrorImageNotConfirmed"
+              examples:
+                image_not_confirmed:
+                  summary: "Scenario: Three-phase before the image mark"
+                  value:
+                    error:
+                      code: image_not_confirmed
+                pin_not_set:
+                  summary: Unclaimed unit
+                  value:
+                    error:
+                      code: pin_not_set
         "413":
           $ref: "#/components/responses/BodyTooLarge"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "422":
-          description: Outside 6000 to 80000 mA. Nothing stored or applied.
+          description: |
+            `max_current_ma` outside 6000 to 80000 mA, or `phases` not 1 or 3 (`allowed`). Nothing
+            stored or applied.
           content:
             application/json:
               schema:
@@ -994,6 +1055,13 @@ paths:
                       field: max_current_ma
                       min: 6000
                       max: 80000
+                invalid_phases:
+                  summary: "Scenario: Invalid phase count"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: phases
+                      allowed: [1, 3]
         "503":
           description: |
             Nothing changed: running and stored values are unchanged. `storage_error`: the record
@@ -1032,6 +1100,256 @@ paths:
                   value:
                     error:
                       code: stored_apply_pending
+  /api/v1/installer/energy:
+    get:
+      tags: [installer]
+      operationId: getInstallerEnergy
+      summary: Read the energy meter and the controller's lifetime energy
+      description: |
+        Reads the controller's lifetime energy with one `$GU` at this request (the only time Nova
+        asks for it). `controller_total_wh` and `import_wh` are `null` when the read fails, the
+        link is not up, another read is pending, or no answer comes within 5000 ms; the answer is
+        still 200. `import_wh` is the total an import would set: `controller_total_wh` times the
+        stored phase count, plus the energy of an open session.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The meter, and the controller's total when it could be read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerEnergy"
+              examples:
+                read:
+                  summary: "Scenario: Read before an import (three phases, no open session)"
+                  value:
+                    total_wh: 0
+                    import_allowed: true
+                    controller_total_wh: 400000
+                    import_wh: 1200000
+                link_down:
+                  summary: "Scenario: Link down"
+                  value:
+                    total_wh: 1235000
+                    import_allowed: false
+                    controller_total_wh: null
+                    import_wh: null
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+  /api/v1/installer/energy/import:
+    post:
+      tags: [installer]
+      operationId: importInstallerEnergy
+      summary: Set the meter's total from the controller's lifetime energy
+      description: |
+        Reads the controller's lifetime energy with one `$GU`, checks it against the
+        `controller_total_wh` the installer confirmed, and stores the meter total as that value
+        times the stored phase count, plus the energy of an open session. Allowed once, until a
+        reset. Refused while a session is opening or closing: after the `$GU` answer Nova waits,
+        within the same 5000 ms, for a status reading taken after it.
+
+        A save not finished within 5000 ms answers 504 `save_pending`; the job still completes and
+        the state shows the result.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnergyImportRequest"
+            examples:
+              import:
+                summary: "Scenario: Import"
+                value:
+                  controller_total_wh: 400000
+      responses:
+        "200":
+          description: Stored and applied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnergyTotal"
+              examples:
+                imported:
+                  summary: "Scenario: Import"
+                  value:
+                    total_wh: 400000
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          description: Nothing changed.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorPinNotSet"
+                  - $ref: "#/components/schemas/ErrorRecoveryRequired"
+                  - $ref: "#/components/schemas/ErrorImportNotAllowed"
+                  - $ref: "#/components/schemas/ErrorControllerTotalChanged"
+                  - $ref: "#/components/schemas/ErrorSessionChanging"
+                  - $ref: "#/components/schemas/ErrorImageNotConfirmed"
+              examples:
+                import_not_allowed:
+                  summary: "Scenario: Second import"
+                  value:
+                    error:
+                      code: import_not_allowed
+                session_changing:
+                  summary: "Scenario: Import during an unplug"
+                  value:
+                    error:
+                      code: session_changing
+                image_not_confirmed:
+                  summary: "Scenario: Import before the image mark"
+                  value:
+                    error:
+                      code: image_not_confirmed
+                controller_total_changed:
+                  summary: The controller's total is not the confirmed one
+                  value:
+                    error:
+                      code: controller_total_changed
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "503":
+          description: Nothing changed.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorLinkNotReady"
+                  - $ref: "#/components/schemas/ErrorBusy"
+                  - $ref: "#/components/schemas/ErrorStorageError"
+              examples:
+                link_not_ready:
+                  summary: The link is not up, or `$GU` gave no answer within 5000 ms
+                  value:
+                    error:
+                      code: link_not_ready
+                busy:
+                  summary: An import or a reset is pending
+                  value:
+                    error:
+                      code: busy
+                storage_error:
+                  summary: The record was not stored
+                  value:
+                    error:
+                      code: storage_error
+        "504":
+          description: Not stored within 5000 ms; the job still completes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSavePending"
+              examples:
+                save_pending:
+                  summary: Storage is slow
+                  value:
+                    error:
+                      code: save_pending
+  /api/v1/installer/energy/reset:
+    post:
+      tags: [installer]
+      operationId: resetInstallerEnergy
+      summary: Zero the meter
+      description: |
+        Needs `{"confirm": "energy-reset"}`. Zeros the total and the session energy (an open
+        session stays open) and allows one import again. A save not finished within 5000 ms
+        answers 504 `save_pending`; the job still completes.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnergyResetRequest"
+            examples:
+              reset:
+                summary: "Scenario: Confirmed reset"
+                value:
+                  confirm: energy-reset
+      responses:
+        "200":
+          description: Stored and applied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnergyTotal"
+              examples:
+                reset:
+                  summary: "Scenario: Confirmed reset"
+                  value:
+                    total_wh: 0
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          description: Nothing changed.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorPinNotSet"
+                  - $ref: "#/components/schemas/ErrorRecoveryRequired"
+                  - $ref: "#/components/schemas/ErrorImageNotConfirmed"
+              examples:
+                image_not_confirmed:
+                  summary: The running image is not marked valid yet
+                  value:
+                    error:
+                      code: image_not_confirmed
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "503":
+          description: Nothing changed.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorBusy"
+                  - $ref: "#/components/schemas/ErrorStorageError"
+              examples:
+                busy:
+                  summary: An import or a reset is pending
+                  value:
+                    error:
+                      code: busy
+                storage_error:
+                  summary: The record was not stored
+                  value:
+                    error:
+                      code: storage_error
+        "504":
+          description: Not stored within 5000 ms; the job still completes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSavePending"
+              examples:
+                save_pending:
+                  summary: Storage is slow
+                  value:
+                    error:
+                      code: save_pending
   /api/v1/installer/system:
     get:
       tags: [installer]
@@ -2361,26 +2679,23 @@ components:
             value: 231000
             age_ms: 1200
             stale: false
-          session_energy_wh:
-            value: 5320
-            age_ms: 4200
-            stale: false
           temperature_ddegc:
             value: 312
             age_ms: 4200
             stale: false
-          charge_time_s:
-            value: 6120
+          power_w:
+            value: 3650
             age_ms: 4200
-            stale: false
-          lifetime_energy_wh:
-            value: 1235000
-            age_ms: 30000
             stale: false
           controller_capacity_ma:
             value: 32000
             age_ms: 21000
             stale: false
+        energy:
+          session_wh: 5320
+          session_charge_time_s: 6120
+          session_open: true
+          total_wh: 1235000
         vehicle_connected: true
         resume_in_ms: null
         button_owned: true
@@ -2433,26 +2748,23 @@ components:
             value: 231000
             age_ms: 1200
             stale: false
-          session_energy_wh:
-            value: 5320
-            age_ms: 4200
-            stale: false
           temperature_ddegc:
             value: 312
             age_ms: 4200
             stale: false
-          charge_time_s:
-            value: 6120
+          power_w:
+            value: 3650
             age_ms: 4200
-            stale: false
-          lifetime_energy_wh:
-            value: 1235000
-            age_ms: 30000
             stale: false
           controller_capacity_ma:
             value: 32000
             age_ms: 21000
             stale: false
+        energy:
+          session_wh: 5320
+          session_charge_time_s: 6120
+          session_open: true
+          total_wh: 1235000
         vehicle_connected: true
         resume_in_ms: null
         button_owned: true
@@ -2502,14 +2814,17 @@ components:
             age_ms: 800
             stale: false
           voltage_mv: null
-          session_energy_wh: null
           temperature_ddegc: null
-          charge_time_s: null
-          lifetime_energy_wh: null
+          power_w: null
           controller_capacity_ma:
             value: 32000
             age_ms: 800
             stale: false
+        energy:
+          session_wh: 0
+          session_charge_time_s: 0
+          session_open: false
+          total_wh: 0
         vehicle_connected: false
         resume_in_ms: null
         button_owned: true
@@ -2562,26 +2877,23 @@ components:
             value: 232000
             age_ms: 900
             stale: false
-          session_energy_wh:
-            value: 7810
-            age_ms: 3900
-            stale: false
           temperature_ddegc:
             value: 305
             age_ms: 3900
             stale: false
-          charge_time_s:
-            value: 1500
+          power_w:
+            value: 3650
             age_ms: 3900
-            stale: false
-          lifetime_energy_wh:
-            value: 1235000
-            age_ms: 30000
             stale: false
           controller_capacity_ma:
             value: 32000
             age_ms: 40000
             stale: false
+        energy:
+          session_wh: 5320
+          session_charge_time_s: 6120
+          session_open: true
+          total_wh: 1235000
         vehicle_connected: true
         resume_in_ms: null
         button_owned: true
@@ -2634,17 +2946,20 @@ components:
             value: 229000
             age_ms: 400
             stale: false
-          session_energy_wh: null
           temperature_ddegc:
             value: 214
             age_ms: 2400
             stale: false
-          charge_time_s: null
-          lifetime_energy_wh: null
+          power_w: null
           controller_capacity_ma:
             value: 32000
             age_ms: 2400
             stale: false
+        energy:
+          session_wh: 0
+          session_charge_time_s: 0
+          session_open: false
+          total_wh: 0
         vehicle_connected: false
         resume_in_ms: null
         button_owned: true
@@ -2699,26 +3014,23 @@ components:
             value: 230000
             age_ms: 700
             stale: false
-          session_energy_wh:
-            value: 1250
-            age_ms: 3700
-            stale: false
           temperature_ddegc:
             value: 298
             age_ms: 3700
             stale: false
-          charge_time_s:
-            value: 900
+          power_w:
+            value: 3650
             age_ms: 3700
-            stale: false
-          lifetime_energy_wh:
-            value: 1235000
-            age_ms: 30000
             stale: false
           controller_capacity_ma:
             value: 32000
             age_ms: 60000
             stale: false
+        energy:
+          session_wh: 5320
+          session_charge_time_s: 6120
+          session_open: true
+          total_wh: 1235000
         vehicle_connected: true
         resume_in_ms: null
         button_owned: true
@@ -2761,7 +3073,7 @@ components:
       enum: [unclaimed, claimed, recovery_required]
     StateWarning:
       type: string
-      enum: [installer_config_unreadable, installer_config_not_saved, user_settings_lost, settings_not_saved, system_config_unreadable, extra_host_names_dropped, clock_jump, reset_stalled, ap_password_default, storage_read_only, last_update_failed]
+      enum: [installer_config_unreadable, installer_config_not_saved, user_settings_lost, settings_not_saved, system_config_unreadable, extra_host_names_dropped, clock_jump, reset_stalled, ap_password_default, storage_read_only, last_update_failed, energy_meter_unreadable]
       description: |
         Active warning, present while its condition holds.
         - `installer_config_unreadable`: the installer record is unreadable; the
@@ -2787,6 +3099,8 @@ components:
         - `last_update_failed`: the last firmware update did not confirm itself within its first
           30 s (it crashed, hung or lost power) and this is the previous image, which booted
           instead. Stays until the next update switches the boot slot.
+        - `energy_meter_unreadable`: the saved energy meter record is unreadable; the meter
+          restarted from zero (importable again).
     TemporaryLimit:
       type: object
       additionalProperties: false
@@ -2887,9 +3201,10 @@ components:
       additionalProperties: false
       description: |
         Canonical charger state (design D6). Serialised size ≤ 2048 bytes (`m1-web-ui` D9: 1.1 adds
-        `measurements.charge_time_s`, `measurements.lifetime_energy_wh`, `vehicle_connected`,
-        `limits.caps` and `installer.limits_rev` / `installer.system_rev`).
-      required: [seq, link, status, mode, limits, settings_rev, closed_gates, requested, measurements, vehicle_connected, resume_in_ms, button_owned, events_dropped, clock, installer, warnings, firmware_update]
+        `vehicle_connected`, `limits.caps` and `installer.limits_rev` / `installer.system_rev`;
+        `m2-phases-energy-meter` adds `measurements.power_w` and `energy`, and drops the
+        controller-sourced `charge_time_s`, `session_energy_wh` and `lifetime_energy_wh`).
+      required: [seq, link, status, mode, limits, settings_rev, closed_gates, requested, measurements, energy, vehicle_connected, resume_in_ms, button_owned, events_dropped, clock, installer, warnings, firmware_update]
       properties:
         seq:
           type: integer
@@ -2971,29 +3286,26 @@ components:
         measurements:
           type: object
           additionalProperties: false
-          required: [current_ma, voltage_mv, session_energy_wh, temperature_ddegc, charge_time_s, lifetime_energy_wh, controller_capacity_ma]
+          required: [current_ma, voltage_mv, temperature_ddegc, power_w, controller_capacity_ma]
           properties:
             current_ma:
               $ref: "#/components/schemas/NullableMeasurement"
             voltage_mv:
               $ref: "#/components/schemas/NullableMeasurement"
-            session_energy_wh:
-              $ref: "#/components/schemas/NullableMeasurement"
             temperature_ddegc:
               $ref: "#/components/schemas/NullableMeasurement"
-            charge_time_s:
+            power_w:
               $ref: "#/components/schemas/NullableMeasurement"
               description: |
-                Time with the relay closed in the current plug-in session, from the last controller
-                status reading (`$GS`), with its age and stale flag. It keeps its last value, stale,
-                while the link is down. `null` when never observed. No controller request is added.
-            lifetime_energy_wh:
-              $ref: "#/components/schemas/NullableMeasurement"
-              description: |
-                The controller's lifetime energy total in Wh from its last energy reading (`$GU`),
-                with its age and stale flag. `null` when never observed.
+                Charging power over every phase of the charger, in W: the last current reading times
+                the nominal voltage times the phase count. `null` when that current is null, negative
+                or above 80000 mA, or never observed. It carries the age and stale flag of the
+                current reading, and is marked stale with it while the link is down or Nova's
+                charger snapshot is too old.
             controller_capacity_ma:
               $ref: "#/components/schemas/NullableMeasurement"
+        energy:
+          $ref: "#/components/schemas/EnergyMeter"
         vehicle_connected:
           type: [boolean, "null"]
           description: |
@@ -3001,7 +3313,7 @@ components:
             the EV-connected flag in state A or sleeping; `false` when a fresh reading shows state A
             or sleeping without that flag; `null` otherwise: the link is not up, the reading is
             stale (older than 3 status polls), or Nova's charger snapshot is older than its maximum
-            age (then `measurements.charge_time_s` and `lifetime_energy_wh` are `stale` too).
+            age (then `measurements.current_ma` and `power_w` are `stale` too).
         resume_in_ms:
           type: [integer, "null"]
           minimum: 0
@@ -3066,6 +3378,30 @@ components:
           oneOf:
             - $ref: "#/components/schemas/FirmwareProgress"
             - type: "null"
+    EnergyMeter:
+      type: object
+      additionalProperties: false
+      required: [session_wh, session_charge_time_s, session_open, total_wh]
+      description: |
+        Nova's own energy meter (`m2-phases-energy-meter`), never the controller's `$GU`. Energy is
+        counted from the charging power of every phase of the charger.
+      properties:
+        session_wh:
+          type: integer
+          minimum: 0
+          description: Energy of the current session, or of the last one after the vehicle was unplugged.
+        session_charge_time_s:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Time with the relay closed in that session.
+        session_open:
+          type: boolean
+          description: A vehicle is plugged in and the session has not ended.
+        total_wh:
+          type: integer
+          minimum: 0
+          description: Lifetime total. 0 on a fresh unit; set by an import, zeroed by a reset.
     FirmwareProgress:
       type: object
       additionalProperties: false
@@ -3333,24 +3669,89 @@ components:
     InstallerLimits:
       type: object
       additionalProperties: false
-      required: [max_current_ma, saved, apply_pending]
+      required: [max_current_ma, phases, phases_defaulted, saved, apply_pending]
       properties:
         max_current_ma:
           type: [integer, "null"]
           minimum: 6000
           maximum: 80000
           description: Latest accepted installer maximum; null before commissioning or when the record is unreadable.
+        phases:
+          type: integer
+          enum: [1, 3]
+          description: |
+            Phases of the charger: the stored count (an unsaved decrease never changes it). Scales
+            the power and the energy of Nova's meter. 1 when no count was ever stored.
+        phases_defaulted:
+          type: boolean
+          description: |
+            `phases` was not stored: the installer record predates the phase count. The installer
+            is asked to confirm it with a PUT. A defaulted count counts as 3 for any power limit
+            of a later change.
         saved:
           type: boolean
           description: False while an accepted decrease is not stored yet (the write is retried).
         apply_pending:
           type: boolean
           description: The charger has not confirmed the latest accepted value yet.
+    InstallerEnergy:
+      type: object
+      additionalProperties: false
+      required: [total_wh, import_allowed, controller_total_wh, import_wh]
+      properties:
+        total_wh:
+          type: integer
+          minimum: 0
+          description: Nova's meter total.
+        import_allowed:
+          type: boolean
+          description: "An import is allowed: the meter was never saved, or was reset since the last import."
+        controller_total_wh:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 4294967295
+          description: The controller's lifetime energy (`$GU`), read at this request. Null when the read failed, the link is not up, another read is pending, or no answer came within 5000 ms.
+        import_wh:
+          type: [integer, "null"]
+          minimum: 0
+          description: The total an import would set. Null with `controller_total_wh`.
+    EnergyImportRequest:
+      type: object
+      additionalProperties: false
+      required: [controller_total_wh]
+      properties:
+        controller_total_wh:
+          type: integer
+          minimum: 0
+          maximum: 18446744073709551615
+          description: The controller's total the installer read and confirmed; the import is refused if `$GU` now says otherwise.
+    EnergyResetRequest:
+      type: object
+      additionalProperties: false
+      required: [confirm]
+      properties:
+        confirm:
+          type: string
+          const: energy-reset
+    EnergyTotal:
+      type: object
+      additionalProperties: false
+      required: [total_wh]
+      properties:
+        total_wh:
+          type: integer
+          minimum: 0
+          description: The meter total once the job is stored.
     InstallerLimitsUpdate:
       type: object
       additionalProperties: false
-      required: [max_current_ma]
+      required: [max_current_ma, phases]
       properties:
+        phases:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 1 or 3; any other integer is 422 `invalid_field` (field `phases`, `allowed`). Required.
         max_current_ma:
           type: integer
           minimum: 0
@@ -3624,11 +4025,14 @@ components:
             measurements:
               current_ma: null
               voltage_mv: null
-              session_energy_wh: null
               temperature_ddegc: null
-              charge_time_s: null
-              lifetime_energy_wh: null
+              power_w: null
               controller_capacity_ma: null
+            energy:
+              session_wh: 0
+              session_charge_time_s: 0
+              session_open: false
+              total_wh: 0
             vehicle_connected: null
             resume_in_ms: null
             button_owned: false
@@ -3676,11 +4080,14 @@ components:
             measurements:
               current_ma: null
               voltage_mv: null
-              session_energy_wh: null
               temperature_ddegc: null
-              charge_time_s: null
-              lifetime_energy_wh: null
+              power_w: null
               controller_capacity_ma: null
+            energy:
+              session_wh: 0
+              session_charge_time_s: 0
+              session_open: false
+              total_wh: 0
             vehicle_connected: null
             resume_in_ms: null
             button_owned: true
@@ -3746,11 +4153,14 @@ components:
             measurements:
               current_ma: null
               voltage_mv: null
-              session_energy_wh: null
               temperature_ddegc: null
-              charge_time_s: null
-              lifetime_energy_wh: null
+              power_w: null
               controller_capacity_ma: null
+            energy:
+              session_wh: 0
+              session_charge_time_s: 0
+              session_open: false
+              total_wh: 0
             vehicle_connected: null
             resume_in_ms: null
             button_owned: true
@@ -4092,6 +4502,64 @@ components:
         - $ref: "#/components/schemas/ErrorConsoleDisabled"
         - $ref: "#/components/schemas/ErrorLinkNotReady"
         - $ref: "#/components/schemas/ErrorCommandRefused"
+        - $ref: "#/components/schemas/ErrorImportNotAllowed"
+        - $ref: "#/components/schemas/ErrorControllerTotalChanged"
+        - $ref: "#/components/schemas/ErrorSessionChanging"
+        - $ref: "#/components/schemas/ErrorSavePending"
+    ErrorImportNotAllowed:
+      description: 409. An energy import was already done since the last reset. The meter is unchanged.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: import_not_allowed
+    ErrorControllerTotalChanged:
+      description: 409. The controller's total differs from the `controller_total_wh` the installer confirmed. The meter is unchanged.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: controller_total_changed
+    ErrorSessionChanging:
+      description: |
+        409. A session is opening or closing, or no status reading followed the `$GU` answer within
+        5000 ms. Retry once the vehicle is plugged in or out for good. The meter is unchanged.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: session_changing
+    ErrorSavePending:
+      description: 504. The meter job is not stored within 5000 ms. It still completes; read the state for the result.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: save_pending
     ErrorConsoleDisabled:
       description: 409. The `rapi_console` option is off; nothing reached the link.
       type: object
@@ -4106,7 +4574,9 @@ components:
             code:
               const: console_disabled
     ErrorLinkNotReady:
-      description: 409. The RAPI link is not synced; only the link's own probes are written.
+      description: |
+        The RAPI link is not synced. 409 on the console route (only the link's own probes are
+        written); 503 on an energy import (no link, or no `$GU` answer within 5000 ms).
       type: object
       additionalProperties: false
       required: [error]
@@ -4377,6 +4847,11 @@ components:
               type: integer
             max:
               type: integer
+            allowed:
+              type: array
+              items:
+                type: integer
+              description: The accepted values, for a field that takes one of a fixed set (`phases`).
     ErrorClockNotSet:
       description: 409. The wall clock is not set.
       type: object

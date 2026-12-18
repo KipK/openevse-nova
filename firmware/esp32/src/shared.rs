@@ -36,7 +36,8 @@ pub static REPLY_WAKE: [Signal<CS, Ticket>; api::queue::SLOTS] =
 
 /// The installer applier. Replaced at boot by the value built from the same `ConfigManager`
 /// state as the `Charger` (`control::build`), before core 1 starts.
-pub static APPLIER: Mutex<CS, RefCell<Applier>> = Mutex::new(RefCell::new(Applier::new(0, 1)));
+pub static APPLIER: Mutex<CS, RefCell<Applier>> =
+    Mutex::new(RefCell::new(Applier::new(0, 1, false)));
 
 /// Installer doorbell, 0 -> 1, depth 1: full means one already waits (re-rung after
 /// `RESUBMIT_MS` while the value is pending).

@@ -12,6 +12,7 @@ pub mod captive;
 pub mod command;
 pub mod console;
 pub mod dto;
+pub mod energy;
 pub mod error;
 pub mod firmware_update;
 pub mod guard;

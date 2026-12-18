@@ -71,6 +71,8 @@ struct Detail {
     #[serde(skip_serializing_if = "Option::is_none")]
     max: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    allowed: Option<&'static [u64]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     min_ma: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_ma: Option<u32>,
@@ -97,6 +99,7 @@ impl Detail {
             field: None,
             min: None,
             max: None,
+            allowed: None,
             min_ma: None,
             max_ma: None,
             min_s: None,
@@ -117,6 +120,10 @@ fn detail(e: ApiError) -> Detail {
             d.field = Some(field);
             d.min = min;
             d.max = max;
+        }
+        ApiError::InvalidPhases => {
+            d.field = Some("phases");
+            d.allowed = Some(&config::INSTALLER_PHASES);
         }
         ApiError::LimitOutOfRange { min_ma, max_ma } => {
             d.min_ma = Some(min_ma);
@@ -182,6 +189,8 @@ pub struct LoginResult<'a> {
 #[derive(Serialize)]
 pub struct InstallerLimitsDoc {
     pub max_current_ma: Option<u32>,
+    pub phases: u8,
+    pub phases_defaulted: bool,
     pub saved: bool,
     pub apply_pending: bool,
 }

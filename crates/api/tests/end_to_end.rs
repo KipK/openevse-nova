@@ -166,6 +166,7 @@ fn load(flash: &BTreeMap<u8, Vec<u8>>) -> Loaded {
         applier: Applier::new(
             config.accepted_installer_max_ma(),
             config.installer_phases(),
+            config.installer_phases_defaulted(),
         ),
         auth: InstallerAuth::from_config(&config),
         config,
@@ -762,6 +763,7 @@ impl Unit {
             warnings: self.config.warnings(),
             limits_rev: 0,
             system_rev: 0,
+            energy: Default::default(),
         }
     }
 
@@ -851,7 +853,7 @@ impl Unit {
     /// `PUT installer/limits`: staged now, answered by [`Self::poll_puts`].
     fn put_limits(&mut self, max_ma: u32) {
         const PATH: &str = "/api/v1/installer/limits";
-        let body = format!(r#"{{"max_current_ma":{max_ma}}}"#);
+        let body = format!(r#"{{"max_current_ma":{max_ma},"phases":1}}"#);
         let header = self.header.clone();
         let req = req_with(header.as_deref(), "PUT", PATH, &body);
         let call = match dispatch(&POLICY, &req) {
@@ -1339,7 +1341,7 @@ fn scenario_claim_login_commission_limit_flood_off_reset_restart() {
     assert_eq!(u.last("limits").status, 200, "{:?}", u.last("limits"));
     assert_eq!(
         u.last("limits").body,
-        r#"{"max_current_ma":24000,"saved":true,"apply_pending":false}"#
+        r#"{"max_current_ma":24000,"phases":1,"phases_defaulted":false,"saved":true,"apply_pending":false}"#
     );
     assert_eq!(u.h.ch.config().installer_max_ma, 24_000);
     assert_eq!(u.h.ch.settings().permanent_ma, 24_000);

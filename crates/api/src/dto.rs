@@ -201,6 +201,24 @@ pub struct PinRequest {
 #[serde(deny_unknown_fields)]
 pub struct InstallerLimitsUpdate {
     pub max_current_ma: u32,
+    /// Required (400 when missing). A wider type than the wire values (1 or 3) so any integer
+    /// is a 422 `invalid_field` and not a 400.
+    pub phases: u32,
+}
+
+/// `POST installer/energy/import`: the controller's total the installer read and confirmed.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnergyImportRequest {
+    pub controller_total_wh: u64,
+}
+
+/// `POST installer/energy/reset`: must equal `"energy-reset"`; anything else, or nothing, is an
+/// unconfirmed reset (400).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnergyResetRequest {
+    pub confirm: Text<16>,
 }
 
 #[derive(Debug, Deserialize)]

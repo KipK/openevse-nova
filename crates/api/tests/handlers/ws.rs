@@ -56,7 +56,7 @@ pub(crate) fn snapshot(seq: u32, permitted_ma: u32, now_ms: u64) -> Snapshot {
     state.controller_capacity_ma = Some(at(32_000, now_ms));
     state.measured_current_ma = Some(at(15_800, now_ms));
     state.voltage_mv = Some(at(230_000, now_ms));
-    state.charge_time_s = Some(at(3_600, now_ms));
+    state.power_w = Some(at(11_040, now_ms));
     state.vehicle_connected = Some(true);
     state.temperature_dc = Some(at(250, now_ms));
     state.resume_at_ms = None;
@@ -533,6 +533,12 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         },
         limits_rev: 0,
         system_rev: 0,
+        energy: api::state::EnergyView {
+            session_wh: u64::MAX,
+            session_charge_time_s: u32::MAX,
+            session_open: false,
+            total_wh: u64::MAX,
+        },
     };
     let mut s = Session::new();
     let mut buf = [0u8; FRAME_BUF];
@@ -785,7 +791,7 @@ fn nova_stalled_shows_on_the_stream_like_over_get() {
         later[0]
     );
     assert!(
-        later[0].contains(r#""charge_time_s":{"value":3600,"age_ms":1500,"stale":true}"#),
+        later[0].contains(r#""power_w":{"value":11040,"age_ms":1500,"stale":true}"#),
         "{}",
         later[0]
     );
@@ -797,11 +803,11 @@ fn only_values_of_the_new_fields_make_a_state_due_not_their_observation_times() 
     drain(&mut s, 0, &snapshot(0, 16_000, 0));
     // The same values read again later: the observation times move, nothing is shown to change.
     let mut again = snapshot(0, 16_000, 2_500);
-    again.state.charge_time_s.as_mut().unwrap().observed_at_ms = 2_400;
+    again.state.power_w.as_mut().unwrap().observed_at_ms = 2_400;
     assert!(drain(&mut s, 2_500, &again).is_empty());
     // A new value is a change, within the minimum interval after the previous state.
     let mut changed = again;
-    changed.state.charge_time_s.as_mut().unwrap().value += 1;
+    changed.state.power_w.as_mut().unwrap().value += 1;
     let frames = drain(&mut s, 3_000, &changed);
     assert_eq!(frames.len(), 1, "{frames:?}");
     // Vehicle presence and the caps are shown values too.
@@ -837,16 +843,22 @@ fn a_change_of_either_installer_revision_is_a_state_change() {
     );
 }
 
-/// Names of the fields of the installer documents (`installer/limits`, `installer/system`) that
-/// must never reach the open stream (I14).
-const INSTALLER_FIELDS: [&str; 7] = [
+/// Names of the fields of the installer documents (`installer/limits`, `installer/system`,
+/// `installer/energy`) that must never reach the open stream (I14). `energy.total_wh` of the
+/// state is not one: the state carries the meter, not the controller's total or the import.
+const INSTALLER_FIELDS: [&str; 12] = [
     "max_current_ma",
+    "phases",
+    "phases_defaulted",
     "saved",
     "apply_pending",
     "nominal_voltage_mv",
     "extra_host_names",
     "wifi_psk_set",
     "sntp_server",
+    "controller_total_wh",
+    "import_wh",
+    "import_allowed",
 ];
 
 #[test]
@@ -856,6 +868,12 @@ fn scenario_installer_data_stays_off_the_stream() {
     let mut ctx = context();
     ctx.limits_rev = u32::MAX;
     ctx.system_rev = u32::MAX;
+    ctx.energy = api::state::EnergyView {
+        session_wh: u64::MAX,
+        session_charge_time_s: u32::MAX,
+        session_open: true,
+        total_wh: u64::MAX,
+    };
     // Every warning set, so the frame is at its widest (`saved` is a substring of two names).
     ctx.warnings = Warnings {
         installer_unreadable: true,
@@ -1392,4 +1410,35 @@ proptest! {
         prop_assert!(body.contains(&expected), "{}", body);
         prop_assert_eq!(body.contains(r#""reason":"#), kind == 2);
     }
+}
+
+#[test]
+fn energy_changes_in_whole_wh_make_a_state_due_not_the_seconds() {
+    // m2-phases-energy-meter 4.1: the stream carries the meter at the granularity a client sees.
+    let mut ctx = context();
+    ctx.energy = api::state::EnergyView {
+        session_wh: 100,
+        session_charge_time_s: 600,
+        session_open: true,
+        total_wh: 5_000,
+    };
+    let poll = |s: &mut Session, now_ms: u64, ctx: &StateContext| {
+        // A fresh snapshot each time, so only the meter differs.
+        let snap = snapshot(0, 16_000, now_ms);
+        without_info(collect(|buf| s.poll(now_ms, &snap, ctx, info, buf)))
+    };
+    let mut s = Session::new();
+    assert_eq!(poll(&mut s, 0, &ctx).len(), 1);
+    // The session time moves by seconds inside a minute: nothing to send.
+    ctx.energy.session_charge_time_s += 30;
+    assert!(poll(&mut s, 2_000, &ctx).is_empty());
+    // A whole minute, a Wh, the total or the open flag each make a state due.
+    ctx.energy.session_charge_time_s += 30;
+    assert_eq!(poll(&mut s, 3_000, &ctx).len(), 1);
+    ctx.energy.session_wh += 1;
+    assert_eq!(poll(&mut s, 4_100, &ctx).len(), 1);
+    ctx.energy.total_wh += 1;
+    assert_eq!(poll(&mut s, 5_200, &ctx).len(), 1);
+    ctx.energy.session_open = false;
+    assert_eq!(poll(&mut s, 6_300, &ctx).len(), 1);
 }

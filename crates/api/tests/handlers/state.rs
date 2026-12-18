@@ -2,8 +2,8 @@
 use api::render::{self, STATE_BUF};
 use api::route::Call;
 use api::state::{
-    info_doc, state_doc, ControllerVersion, FlashErases, InfoDoc, NetworkView, Snapshot,
-    StateContext, StationLink,
+    info_doc, state_doc, ControllerVersion, EnergyView, FlashErases, InfoDoc, NetworkView,
+    Snapshot, StateContext, StationLink,
 };
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
@@ -13,6 +13,7 @@ use evse_core::charger::{
 };
 use evse_core::charger::{ChargerConfig, TemporarySetting};
 use evse_core::constraints::{CapSource, CapState, CapStatus, ControllerTarget, Gate, Gates};
+use evse_core::energy::{Meter, Saved};
 
 use crate::charger_support::{config, normal, ChargerHarness};
 use crate::link_support::{FakeController, Override};
@@ -45,6 +46,7 @@ pub fn context() -> StateContext {
         warnings: Warnings::default(),
         limits_rev: 0,
         system_rev: 0,
+        energy: Default::default(),
     }
 }
 
@@ -267,6 +269,13 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
         },
         limits_rev: u32::MAX,
         system_rev: u32::MAX,
+        energy: api::state::EnergyView {
+            session_wh: u64::MAX,
+            session_charge_time_s: u32::MAX,
+            // `false` is one byte wider than `true`.
+            session_open: false,
+            total_wh: u64::MAX,
+        },
     };
     let mut s = full_state();
     s.vehicle_connected = Some(false);
@@ -344,6 +353,7 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
         warnings: Warnings::default(),
         limits_rev: 0,
         system_rev: 0,
+        energy: Default::default(),
     };
     let fresh = get_state(&h, 0, &ctx, "fresh_unit");
     assert!(fresh
@@ -397,14 +407,14 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
 
 /// A snapshot read at `read_at_ms` that shows a charging vehicle on a fresh link.
 fn charging_snapshot(read_at_ms: u64) -> Snapshot {
-    let fresh = |v: u32| Value {
+    let fresh = |v: i32| Value {
         value: v,
         observed_at_ms: read_at_ms,
         stale: false,
     };
     let mut state = full_state();
     state.link = LinkStatus::Up;
-    state.charge_time_s = Some(fresh(6120));
+    state.power_w = Some(fresh(11_040));
     state.vehicle_connected = Some(true);
     Snapshot {
         state,
@@ -457,18 +467,113 @@ fn scenario_nova_stalled() {
     let live = doc(now_ms, &mut buf);
     assert!(live.contains(r#""vehicle_connected":true"#), "{live}");
     assert!(
-        live.contains(r#""charge_time_s":{"value":6120,"age_ms":1000,"stale":false}"#),
+        live.contains(r#""power_w":{"value":11040,"age_ms":1000,"stale":false}"#),
         "{live}"
     );
     // One millisecond later it does not.
     let stalled = doc(now_ms + 1, &mut buf);
     assert!(stalled.contains(r#""vehicle_connected":null"#), "{stalled}");
     assert!(
-        stalled.contains(r#""charge_time_s":{"value":6120,"age_ms":1001,"stale":true}"#),
+        stalled.contains(r#""power_w":{"value":11040,"age_ms":1001,"stale":true}"#),
         "{stalled}"
     );
     assert!(
         stalled.contains(r#""link":"up""#),
         "link is as of the last snapshot: {stalled}"
+    );
+}
+
+// ---- m2-phases-energy-meter 4.1: the energy meter and the power --------------------------
+
+#[test]
+fn scenario_three_phase_charge() {
+    let mut h = ChargerHarness::started(FakeController::charging_v9(), 16_000);
+    h.set_installer(32_000, 3);
+    h.advance(12_000);
+    let at = h.ch.state(h.now).power_w.expect("a power").observed_at_ms;
+    let ex = get_state(&h, at + 400, &context(), "three_phase_charge");
+    assert!(
+        ex.body
+            .contains(r#""power_w":{"value":11040,"age_ms":400,"stale":false}"#),
+        "{}",
+        ex.body
+    );
+    // The old measurements of the controller's own energy are gone.
+    for gone in [
+        r#""charge_time_s":"#,
+        "session_energy_wh",
+        "lifetime_energy_wh",
+    ] {
+        assert!(!ex.body.contains(gone), "{gone} in {}", ex.body);
+    }
+}
+
+#[test]
+fn power_is_null_without_a_reading() {
+    let h = ChargerHarness::new(config(), normal(16_000), FakeController::idle_v9());
+    let ex = get_state(&h, 0, &context(), "no_power");
+    assert!(ex.body.contains(r#""power_w":null"#), "{}", ex.body);
+}
+
+fn meter_view(saved: Saved) -> EnergyView {
+    EnergyView::of(&Meter::restore(saved))
+}
+
+#[test]
+fn scenario_after_unplug() {
+    let ctx = StateContext {
+        energy: meter_view(Saved {
+            total_mwh: 1_235_000_000,
+            session_mwh: 12_400_000,
+            session_time_s: 7_380,
+            session_open: false,
+            importable: true,
+        }),
+        ..context()
+    };
+    let h = ChargerHarness::new(config(), normal(16_000), FakeController::idle_v9());
+    let ex = get_state(&h, 0, &ctx, "after_unplug");
+    assert!(
+        ex.body.contains(
+            r#""energy":{"session_wh":12400,"session_charge_time_s":7380,"session_open":false,"total_wh":1235000}"#
+        ),
+        "{}",
+        ex.body
+    );
+}
+
+#[test]
+fn scenario_fresh_unit() {
+    let ctx = StateContext {
+        energy: meter_view(Saved::FRESH),
+        ..context()
+    };
+    let h = ChargerHarness::new(config(), normal(16_000), FakeController::idle_v9());
+    let ex = get_state(&h, 0, &ctx, "fresh_meter");
+    assert!(
+        ex.body.contains(
+            r#""energy":{"session_wh":0,"session_charge_time_s":0,"session_open":false,"total_wh":0}"#
+        ),
+        "{}",
+        ex.body
+    );
+}
+
+#[test]
+fn the_unreadable_meter_warning_is_shown() {
+    let ctx = StateContext {
+        warnings: Warnings {
+            energy_meter_unreadable: true,
+            ..Warnings::default()
+        },
+        ..context()
+    };
+    let h = ChargerHarness::new(config(), normal(16_000), FakeController::idle_v9());
+    let ex = get_state(&h, 0, &ctx, "energy_meter_unreadable");
+    assert!(
+        ex.body
+            .ends_with(r#""warnings":["energy_meter_unreadable"],"firmware_update":null}"#),
+        "{}",
+        ex.body
     );
 }

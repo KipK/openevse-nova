@@ -16,9 +16,10 @@ use serde::de::DeserializeOwned;
 
 use crate::auth::{Authorized, LoginGate, PinGate};
 use crate::dto::{
-    ConsoleRapiRequest, ConsoleToggle, Empty, FactoryResetRequest, InstallerApPasswordUpdate,
-    InstallerLimitsUpdate, InstallerSystemUpdate, LoginRequest, Mode, ModeCommand,
-    PermanentLimitCommand, PinRequest, TemporaryLimitCommand, Text, WifiJoinRequest,
+    ConsoleRapiRequest, ConsoleToggle, Empty, EnergyImportRequest, EnergyResetRequest,
+    FactoryResetRequest, InstallerApPasswordUpdate, InstallerLimitsUpdate, InstallerSystemUpdate,
+    LoginRequest, Mode, ModeCommand, PermanentLimitCommand, PinRequest, TemporaryLimitCommand,
+    Text, WifiJoinRequest,
 };
 use crate::error::ApiError;
 use crate::guard::{self, HostPolicy};
@@ -144,6 +145,12 @@ pub struct WifiJoin {
     pub psk: Option<Secret<63>>,
 }
 
+/// A validated energy import body: the controller's total (Wh) the installer confirmed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnergyImport {
+    pub controller_total_wh: u64,
+}
+
 /// A confirmed factory-reset request.
 #[derive(Debug)]
 pub struct FactoryReset {
@@ -175,6 +182,12 @@ pub enum Call<'a> {
     SetPin(Gated<'a, PinRequest, PinGate>),
     GetInstallerLimits(Gated<'a, (), Authorized>),
     PutInstallerLimits(Gated<'a, Installer, Authorized>),
+    /// `GET installer/energy`: answered by `energy::GuRead` and `energy::render_energy`.
+    GetInstallerEnergy(Gated<'a, (), Authorized>),
+    /// `POST installer/energy/import`: answered by `energy::ImportFlow`.
+    ImportEnergy(Gated<'a, EnergyImport, Authorized>),
+    /// `POST installer/energy/reset`: the body was checked for its confirmation.
+    ResetEnergy(Gated<'a, (), Authorized>),
     GetInstallerSystem(Gated<'a, (), Authorized>),
     PutInstallerSystem(Gated<'a, SystemUpdate, Authorized>),
     /// The validated access-point password (`config::validate_ap_psk`).
@@ -209,6 +222,9 @@ impl Call<'_> {
             Self::Logout(_)
             | Self::GetInstallerLimits(_)
             | Self::PutInstallerLimits(_)
+            | Self::GetInstallerEnergy(_)
+            | Self::ImportEnergy(_)
+            | Self::ResetEnergy(_)
             | Self::GetInstallerSystem(_)
             | Self::PutInstallerSystem(_)
             | Self::PutApPassword(_)
@@ -237,6 +253,9 @@ enum Route {
     Logout,
     Pin,
     InstallerLimits,
+    InstallerEnergy,
+    EnergyImport,
+    EnergyReset,
     InstallerSystem,
     ApPassword,
     Restart,
@@ -265,6 +284,9 @@ impl Route {
             Self::Pin => Access::ClaimOrInstaller,
             Self::Logout
             | Self::InstallerLimits
+            | Self::InstallerEnergy
+            | Self::EnergyImport
+            | Self::EnergyReset
             | Self::InstallerSystem
             | Self::ApPassword
             | Self::Restart
@@ -310,6 +332,13 @@ const ROUTES: &[(&[u8], Route, &[Method])] = &[
     (b"/api/v1/auth/logout", Route::Logout, POST),
     (b"/api/v1/auth/pin", Route::Pin, POST),
     (b"/api/v1/installer/limits", Route::InstallerLimits, GET_PUT),
+    (b"/api/v1/installer/energy", Route::InstallerEnergy, GET),
+    (
+        b"/api/v1/installer/energy/import",
+        Route::EnergyImport,
+        POST,
+    ),
+    (b"/api/v1/installer/energy/reset", Route::EnergyReset, POST),
     (b"/api/v1/installer/system", Route::InstallerSystem, GET_PUT),
     (b"/api/v1/installer/ap-password", Route::ApPassword, PUT),
     (b"/api/v1/installer/restart", Route::Restart, POST),
@@ -395,6 +424,9 @@ fn build<'a>(route: Route, method: Method, req: &Request<'a>) -> Result<Call<'a>
             Method::Put => Ok(Call::PutInstallerLimits(gated(req, parse_installer_limits))),
             Method::Post => Err(ApiError::MethodNotAllowed),
         },
+        Route::InstallerEnergy => Ok(Call::GetInstallerEnergy(gated(req, parse_none))),
+        Route::EnergyImport => Ok(Call::ImportEnergy(gated(req, parse_energy_import))),
+        Route::EnergyReset => Ok(Call::ResetEnergy(gated(req, parse_energy_reset))),
         Route::InstallerSystem => match method {
             Method::Get => Ok(Call::GetInstallerSystem(gated(req, parse_none))),
             Method::Put => Ok(Call::PutInstallerSystem(gated(req, parse_system))),
@@ -434,8 +466,13 @@ pub(crate) fn invalid_field(e: FieldError) -> ApiError {
     let (min, max) = match e.bounds {
         Bounds::Range { min, max } => (u32::try_from(min).ok(), u32::try_from(max).ok()),
         Bounds::Length { min, max } => (u32::try_from(min).ok(), u32::try_from(max).ok()),
-        // m2-phases-energy-meter task 4.2 decides how the allowed values (phases: 1, 3) render.
-        Bounds::Format(_) | Bounds::OneOf(_) => (None, None),
+        // A fixed set is not a range: it renders as `allowed`, not as `min` and `max`. `phases` is
+        // the only field with one; a second one needs its own variant.
+        Bounds::OneOf(_) => {
+            debug_assert_eq!(e.field, "phases", "a fixed set needs its own variant");
+            return ApiError::InvalidPhases;
+        }
+        Bounds::Format(_) => (None, None),
     };
     ApiError::InvalidField {
         field: e.field,
@@ -453,9 +490,24 @@ fn parse_pin_request(body: &[u8]) -> Result<PinRequest, ApiError> {
 
 fn parse_installer_limits(body: &[u8]) -> Result<Installer, ApiError> {
     let r: InstallerLimitsUpdate = parse(body)?;
-    // m2-phases-energy-meter task 4.2: `phases` becomes a required body field (400 when
-    // missing, 422 field "phases" when not 1 or 3). Until then every PUT is single-phase.
-    config::validate_installer(r.max_current_ma, 1).map_err(invalid_field)
+    // 0 is not an allowed count: a value too wide for `u8` is refused as the same 422.
+    let phases = u8::try_from(r.phases).unwrap_or(0);
+    config::validate_installer(r.max_current_ma, phases).map_err(invalid_field)
+}
+
+fn parse_energy_import(body: &[u8]) -> Result<EnergyImport, ApiError> {
+    let r: EnergyImportRequest = parse(body)?;
+    Ok(EnergyImport {
+        controller_total_wh: r.controller_total_wh,
+    })
+}
+
+fn parse_energy_reset(body: &[u8]) -> Result<(), ApiError> {
+    let r: EnergyResetRequest = parse(body)?;
+    if &*r.confirm != "energy-reset" {
+        return Err(ApiError::InvalidBody);
+    }
+    Ok(())
 }
 
 fn parse_system(body: &[u8]) -> Result<SystemUpdate, ApiError> {

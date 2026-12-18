@@ -161,7 +161,7 @@ fn every_route_resolves() {
     assert_eq!(login(r#"{"pin":"482916"}"#).unwrap().pin.as_str(), "482916");
     assert!(pin_request(r#"{"new_pin":"482916"}"#).is_ok());
     assert_eq!(
-        limits(r#"{"max_current_ma":16000}"#)
+        limits(r#"{"max_current_ma":16000,"phases":3}"#)
             .unwrap()
             .max_current_ma(),
         16000
@@ -216,6 +216,8 @@ fn non_user_bodies_are_not_parsed_before_access_control() {
         assert!(post(path, "garbage").is_ok(), "{path}");
     }
     assert!(put("/api/v1/installer/limits", r#"{"max_current_ma":1}"#).is_ok());
+    assert!(post("/api/v1/installer/energy/import", "garbage").is_ok());
+    assert!(post("/api/v1/installer/energy/reset", "garbage").is_ok());
     assert!(put("/api/v1/installer/system", "[]").is_ok());
     // User routes parse at once.
     assert_eq!(
@@ -286,19 +288,146 @@ fn range_values_are_left_to_the_charger() {
 
 #[test]
 fn installer_limits_out_of_range_is_422() {
-    let err = limits(r#"{"max_current_ma":100000}"#).unwrap_err();
+    let err = limits(r#"{"max_current_ma":100000,"phases":1}"#).unwrap_err();
     assert_eq!(err, invalid_field("max_current_ma", 6000, 80000));
     assert_eq!(err.status(), 422);
-    assert_eq!(limits(r#"{"max_current_ma":5999}"#).unwrap_err(), err);
+    assert_eq!(
+        limits(r#"{"max_current_ma":5999,"phases":1}"#).unwrap_err(),
+        err
+    );
     // Beyond u32 is a wrong type: 400.
     assert_eq!(
-        limits(r#"{"max_current_ma":4294967296}"#).unwrap_err(),
+        limits(r#"{"max_current_ma":4294967296,"phases":1}"#).unwrap_err(),
         ApiError::InvalidBody
     );
     assert_eq!(
-        limits(r#"{"max_current_ma":-0}"#).unwrap_err(),
+        limits(r#"{"max_current_ma":-0,"phases":1}"#).unwrap_err(),
         ApiError::InvalidBody
     );
+}
+
+fn invalid_phases() -> ApiError {
+    ApiError::InvalidPhases
+}
+
+#[test]
+fn scenario_invalid_phase_count() {
+    for phases in ["2", "0", "4", "256", "4294967295"] {
+        let body = format!(r#"{{"max_current_ma":32000,"phases":{phases}}}"#);
+        assert_eq!(limits(&body).unwrap_err(), invalid_phases(), "{phases}");
+    }
+    // A negative or non-integer count is a wrong type.
+    for phases in ["-1", "1.5", r#""3""#, "null", "true"] {
+        let body = format!(r#"{{"max_current_ma":32000,"phases":{phases}}}"#);
+        assert_eq!(
+            limits(&body).unwrap_err(),
+            ApiError::InvalidBody,
+            "{phases}"
+        );
+    }
+    assert_eq!(invalid_phases().status(), 422);
+    assert_eq!(invalid_phases().code(), "invalid_field");
+}
+
+#[test]
+fn scenario_put_without_a_phase_count() {
+    assert_eq!(
+        limits(r#"{"max_current_ma":16000}"#).unwrap_err(),
+        ApiError::InvalidBody
+    );
+    assert_eq!(
+        limits(r#"{"phases":1}"#).unwrap_err(),
+        ApiError::InvalidBody
+    );
+    assert_eq!(
+        limits(r#"{"max_current_ma":32000,"phases":1}"#)
+            .unwrap()
+            .phases(),
+        1
+    );
+    assert_eq!(
+        limits(r#"{"max_current_ma":32000,"phases":3}"#)
+            .unwrap()
+            .phases(),
+        3
+    );
+}
+
+fn import(body: &str) -> Result<EnergyImport, ApiError> {
+    match post("/api/v1/installer/energy/import", body)? {
+        Call::ImportEnergy(p) => p.open(&Authorized::mint()),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn reset(body: &str) -> Result<(), ApiError> {
+    match post("/api/v1/installer/energy/reset", body)? {
+        Call::ResetEnergy(p) => p.open(&Authorized::mint()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn energy_routes_resolve_with_their_methods() {
+    assert!(matches!(
+        get("/api/v1/installer/energy"),
+        Ok(Call::GetInstallerEnergy(_))
+    ));
+    for (method, path) in [
+        ("POST", "/api/v1/installer/energy"),
+        ("GET", "/api/v1/installer/energy/import"),
+        ("PUT", "/api/v1/installer/energy/reset"),
+    ] {
+        let r = req(method.as_bytes(), path.as_bytes(), b"{}");
+        assert_eq!(
+            dispatch(&POLICY, &r).unwrap_err(),
+            ApiError::MethodNotAllowed
+        );
+    }
+    for call in [
+        post("/api/v1/installer/energy/import", "{}").unwrap(),
+        post("/api/v1/installer/energy/reset", "{}").unwrap(),
+        get("/api/v1/installer/energy").unwrap(),
+    ] {
+        assert_eq!(call.access(), Access::Installer);
+    }
+}
+
+#[test]
+fn scenario_energy_import_body() {
+    assert_eq!(
+        import(r#"{"controller_total_wh":400000}"#)
+            .unwrap()
+            .controller_total_wh,
+        400_000
+    );
+    // Beyond what the controller can report is still a number; the comparison refuses it.
+    assert!(import(r#"{"controller_total_wh":18446744073709551615}"#).is_ok());
+    for body in [
+        "{}",
+        r#"{"controller_total_wh":-1}"#,
+        r#"{"controller_total_wh":1.5}"#,
+        r#"{"controller_total_wh":"1"}"#,
+        r#"{"controller_total_wh":1,"x":1}"#,
+        "garbage",
+    ] {
+        assert_eq!(import(body).unwrap_err(), ApiError::InvalidBody, "{body}");
+    }
+}
+
+#[test]
+fn scenario_unconfirmed_reset() {
+    assert!(reset(r#"{"confirm":"energy-reset"}"#).is_ok());
+    for body in [
+        "{}",
+        r#"{"confirm":"factory-reset"}"#,
+        r#"{"confirm":"Energy-Reset"}"#,
+        r#"{"confirm":true}"#,
+        r#"{"confirm":"energy-reset","x":1}"#,
+        "",
+    ] {
+        assert_eq!(reset(body).unwrap_err(), ApiError::InvalidBody, "{body}");
+    }
 }
 
 #[test]
@@ -893,7 +1022,18 @@ const VALID: &[(&str, &str, &str)] = &[
     (
         "PUT",
         "/api/v1/installer/limits",
-        r#"{"max_current_ma":16000}"#,
+        r#"{"max_current_ma":16000,"phases":1}"#,
+    ),
+    ("GET", "/api/v1/installer/energy", ""),
+    (
+        "POST",
+        "/api/v1/installer/energy/import",
+        r#"{"controller_total_wh":400000}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/installer/energy/reset",
+        r#"{"confirm":"energy-reset"}"#,
     ),
     (
         "PUT",

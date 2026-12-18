@@ -779,6 +779,7 @@ fn context(firmware_update: Option<FirmwareProgress>) -> StateContext {
         firmware_update,
         limits_rev: 0,
         system_rev: 0,
+        energy: Default::default(),
     }
 }
 

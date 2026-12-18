@@ -117,6 +117,10 @@ impl Submission {
 pub struct LimitsView {
     /// `None` before commissioning or when the record is unreadable.
     pub max_current_ma: Option<u32>,
+    /// 1 or 3: the stored count (an unsaved decrease never changes it).
+    pub phases: u8,
+    /// Read from a record without a phase count: the installer is asked to confirm it.
+    pub phases_defaulted: bool,
     pub saved: bool,
     pub apply_pending: bool,
 }
@@ -140,12 +144,14 @@ enum PutState {
     Accepted {
         gen: u32,
         max_ma: u32,
+        phases: u8,
         saved: bool,
         deadline_ms: u64,
     },
     /// The charger ran this PUT's generation.
     Applied {
         max_ma: u32,
+        phases: u8,
         saved: bool,
     },
 }
@@ -165,6 +171,8 @@ pub struct Applier {
     max_ma: u32,
     /// The phase count of `gen`: always the stored one (an unsaved decrease keeps it).
     phases: u8,
+    /// `phases` came from a record without a count; only a stored PUT clears it.
+    phases_defaulted: bool,
     /// Set by a commissioning verdict, cleared only by the apply that carries it.
     commission_pending: bool,
     /// The generation the charger runs.
@@ -178,14 +186,15 @@ pub struct Applier {
 }
 
 impl Applier {
-    /// At boot, from [`ConfigManager::accepted_installer_max_ma`] and
-    /// [`ConfigManager::installer_phases`]: `Charger::new` already runs those values, so nothing
-    /// is pending.
-    pub const fn new(accepted_max_ma: u32, phases: u8) -> Self {
+    /// At boot, from [`ConfigManager::accepted_installer_max_ma`],
+    /// [`ConfigManager::installer_phases`] and [`ConfigManager::installer_phases_defaulted`]:
+    /// `Charger::new` already runs those values, so nothing is pending.
+    pub const fn new(accepted_max_ma: u32, phases: u8, phases_defaulted: bool) -> Self {
         Self {
             gen: 0,
             max_ma: accepted_max_ma,
             phases,
+            phases_defaulted,
             commission_pending: false,
             applied_gen: 0,
             running_max_ma: accepted_max_ma,
@@ -213,6 +222,8 @@ impl Applier {
     pub fn view(&self, config: &ConfigManager) -> LimitsView {
         LimitsView {
             max_current_ma: max_or_null(self.max_ma),
+            phases: self.phases,
+            phases_defaulted: self.phases_defaulted,
             saved: !config.warnings().installer_not_saved,
             apply_pending: self.apply_pending(),
         }
@@ -278,10 +289,13 @@ impl Applier {
                 self.gen = self.gen.wrapping_add(1);
                 self.max_ma = max_ma;
                 self.phases = phases;
+                // A stored PUT wrote an explicit count; an unsaved decrease kept the stored one.
+                self.phases_defaulted &= !saved;
                 self.commission_pending |= commissioning;
                 PutState::Accepted {
                     gen: self.gen,
                     max_ma,
+                    phases,
                     saved,
                     deadline_ms: now_ms.saturating_add(APPLY_TIMEOUT_MS),
                 }
@@ -301,8 +315,14 @@ impl Applier {
         match put.state {
             PutState::Writing => PutPoll::Pending,
             PutState::Refused(e) => PutPoll::Done(Err(e)),
-            PutState::Applied { max_ma, saved } => PutPoll::Done(Ok(LimitsView {
+            PutState::Applied {
+                max_ma,
+                phases,
+                saved,
+            } => PutPoll::Done(Ok(LimitsView {
                 max_current_ma: max_or_null(max_ma),
+                phases,
+                phases_defaulted: self.phases_defaulted,
                 saved,
                 apply_pending: false,
             })),
@@ -377,12 +397,17 @@ impl Applier {
             if let PutState::Accepted {
                 gen: g,
                 max_ma,
+                phases,
                 saved,
                 ..
             } = put.state
             {
                 if g == gen {
-                    put.state = PutState::Applied { max_ma, saved };
+                    put.state = PutState::Applied {
+                        max_ma,
+                        phases,
+                        saved,
+                    };
                 }
             }
         }
@@ -410,7 +435,7 @@ pub fn apply_to_charger(charger: &mut Charger, now_ms: u64, submission: &Submiss
 }
 
 /// A factory reset holds the command path or erases: settings sources refuse with `busy`.
-fn resetting(config: &ConfigManager, slots: &Slots) -> bool {
+pub(crate) fn resetting(config: &ConfigManager, slots: &Slots) -> bool {
     slots.is_latched() || config.is_resetting()
 }
 
@@ -517,6 +542,8 @@ pub fn ap_password_result(completion: &Completion) -> Option<Result<(), ApiError
 pub fn render_limits(view: LimitsView, buf: &mut [u8]) -> Result<Reply, BufferFull> {
     let doc = InstallerLimitsDoc {
         max_current_ma: view.max_current_ma,
+        phases: view.phases,
+        phases_defaulted: view.phases_defaulted,
         saved: view.saved,
         apply_pending: view.apply_pending,
     };

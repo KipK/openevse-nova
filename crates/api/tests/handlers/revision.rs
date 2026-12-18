@@ -54,7 +54,7 @@ fn scenario_limits_stored_by_another_client() {
     // Another client stores a lower maximum. Each step a later `state_context` sees (staged,
     // stored, applied) that changes the document raises the counter by exactly one.
     let ticket = rig
-        .put_limits(r#"{"max_current_ma":16000}"#)
+        .put_limits(r#"{"max_current_ma":16000,"phases":1}"#)
         .expect("staged");
     let mut seen = (before, rev);
     step(&rig, &mut observer, &mut seen);
@@ -90,7 +90,9 @@ fn a_refused_limits_put_raises_nothing() {
     let mut observer = RevisionObserver::new();
     feed_limits(&rig, &mut observer);
     // Out of range: refused with 422 before anything is staged.
-    assert!(rig.put_limits(r#"{"max_current_ma":1000}"#).is_err());
+    assert!(rig
+        .put_limits(r#"{"max_current_ma":1000,"phases":1}"#)
+        .is_err());
     let (_, rev) = feed_limits(&rig, &mut observer);
     assert_eq!(rev, 0);
 }
@@ -141,6 +143,8 @@ fn the_digests_tell_every_field_apart() {
     }
     let a = LimitsView {
         max_current_ma: Some(1),
+        phases: 1,
+        phases_defaulted: false,
         saved: true,
         apply_pending: false,
     };
@@ -151,6 +155,11 @@ fn the_digests_tell_every_field_apart() {
         },
         LimitsView {
             max_current_ma: None,
+            ..a
+        },
+        LimitsView { phases: 3, ..a },
+        LimitsView {
+            phases_defaulted: true,
             ..a
         },
         LimitsView { saved: false, ..a },

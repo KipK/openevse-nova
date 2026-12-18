@@ -8,6 +8,7 @@ use evse_core::charger::{
     ChargeStatus, Charger, ChargerState, LinkStatus, Mode, PauseCause, PausedBy, Value,
 };
 use evse_core::constraints::{CapSource, CapStatus, ControllerTarget};
+use evse_core::energy::Meter;
 use heapless::{String, Vec};
 use serde::Serialize;
 
@@ -39,6 +40,29 @@ pub struct StateContext {
     /// two revision observers, read by the glue when it builds the context.
     pub limits_rev: u32,
     pub system_rev: u32,
+    /// Nova's meter as of this read (`m2-phases-energy-meter` D10): core 0 owns it, so it is
+    /// taken with the config view, not from the snapshot.
+    pub energy: EnergyView,
+}
+
+/// The meter's values the state shows: Wh, seconds and the open flag, never the controller's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct EnergyView {
+    pub session_wh: u64,
+    pub session_charge_time_s: u32,
+    pub session_open: bool,
+    pub total_wh: u64,
+}
+
+impl EnergyView {
+    pub fn of(meter: &Meter) -> Self {
+        Self {
+            session_wh: meter.session_wh(),
+            session_charge_time_s: meter.session_charge_time_s(),
+            session_open: meter.session_open(),
+            total_wh: meter.total_wh(),
+        }
+    }
 }
 
 /// `firmware_update` of the state document while an update runs.
@@ -59,6 +83,7 @@ pub struct StateDoc {
     closed_gates: Vec<&'static str, GATE_COUNT>,
     requested: RequestedDoc,
     measurements: MeasurementsDoc,
+    energy: EnergyView,
     vehicle_connected: Option<bool>,
     resume_in_ms: Option<u64>,
     button_owned: bool,
@@ -140,7 +165,8 @@ struct MeasurementsDoc {
     current_ma: Option<MeasurementDoc>,
     voltage_mv: Option<MeasurementDoc>,
     temperature_ddegc: Option<MeasurementDoc>,
-    charge_time_s: Option<MeasurementDoc>,
+    /// Charging power over every phase of the charger (core 1, `m2-phases-energy-meter` D2).
+    power_w: Option<MeasurementDoc>,
     controller_capacity_ma: Option<MeasurementDoc>,
 }
 
@@ -222,7 +248,7 @@ pub(crate) const fn cap_name(c: CapSource) -> &'static str {
     }
 }
 
-const WARNING_COUNT: usize = 11;
+const WARNING_COUNT: usize = 12;
 
 fn warning_names(w: &Warnings, ctx: &StateContext) -> Vec<&'static str, WARNING_COUNT> {
     let mut out = Vec::new();
@@ -237,8 +263,7 @@ fn warning_names(w: &Warnings, ctx: &StateContext) -> Vec<&'static str, WARNING_
         installer_not_saved,
         reset_stalled,
         ap_password_default,
-        // Rendered by task 4.1 of m2-phases-energy-meter (wire name and `api/openapi.yaml`).
-        energy_meter_unreadable: _,
+        energy_meter_unreadable,
     } = *w;
     let flags: [(bool, &str); WARNING_COUNT] = [
         (installer_unreadable, "installer_config_unreadable"),
@@ -252,6 +277,7 @@ fn warning_names(w: &Warnings, ctx: &StateContext) -> Vec<&'static str, WARNING_
         (ap_password_default, "ap_password_default"),
         (ctx.storage_read_only, "storage_read_only"),
         (ctx.last_update_failed, "last_update_failed"),
+        (energy_meter_unreadable, "energy_meter_unreadable"),
     ];
     for (on, name) in flags {
         if on {
@@ -311,7 +337,7 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
         s.measured_current_ma = outdated(s.measured_current_ma);
         s.voltage_mv = outdated(s.voltage_mv);
         s.temperature_dc = outdated(s.temperature_dc);
-        s.charge_time_s = outdated(s.charge_time_s);
+        s.power_w = outdated(s.power_w);
         // A vehicle seen by a snapshot that core 1 stopped refreshing is not a vehicle seen now
         // (F45): unknown, like the status.
         s.vehicle_connected = None;
@@ -363,9 +389,10 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
             current_ma: measurement(s.measured_current_ma, now_ms),
             voltage_mv: measurement(s.voltage_mv, now_ms),
             temperature_ddegc: measurement(s.temperature_dc, now_ms),
-            charge_time_s: measurement(s.charge_time_s, now_ms),
+            power_w: measurement(s.power_w, now_ms),
             controller_capacity_ma: measurement(s.controller_capacity_ma, now_ms),
         },
+        energy: ctx.energy,
         vehicle_connected: s.vehicle_connected,
         resume_in_ms: s.resume_at_ms.map(|t| t.saturating_sub(now_ms)),
         button_owned: s.button_owned,

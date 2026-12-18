@@ -70,8 +70,8 @@ use api::guard::{HostPolicy, MAX_BODY, check_host_origin};
 use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
 use api::route::{Call, Request as ApiRequest, dispatch};
 use api::state::{
-    AccessPointLink, ControllerVersion, InfoDoc, NetworkView, StateContext, StationLink, info_doc,
-    state_doc,
+    AccessPointLink, ControllerVersion, EnergyView, InfoDoc, NetworkView, StateContext,
+    StationLink, info_doc, state_doc,
 };
 use api::ws::{self, Hub, Interface};
 use config::clock::ClockStatus;
@@ -877,12 +877,14 @@ pub(crate) fn state_context() -> Result<StateContext, ApiError> {
     // nested inside in the one order (config -> applier, `installer_path`), and hashed after
     // both are released (design D17). The system record is not copied: its digest is kept by
     // `revision` (it holds the station password, which no render path touches).
-    let (pin_status, commissioned, warnings, limits) = with_config(|c| {
+    let (pin_status, commissioned, warnings, limits, energy) = with_config(|c| {
         (
             c.pin_status(),
             c.is_commissioned(),
             c.warnings(),
             APPLIER.lock(|a| a.borrow().view(c)),
+            // Nova's meter, copied out under the same lock (m2-phases-energy-meter D10).
+            EnergyView::of(c.energy_meter()),
         )
     })
     .ok_or(ApiError::Busy)?;
@@ -904,6 +906,7 @@ pub(crate) fn state_context() -> Result<StateContext, ApiError> {
         last_update_failed: ota::last_update_failed(),
         limits_rev,
         system_rev,
+        energy,
     })
 }
 
