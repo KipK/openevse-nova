@@ -7,7 +7,8 @@ import { installFakeApi, json, networkInfo, setupInfoFixture, setupSystemFixture
 
 const info = setupInfoFixture();
 const advance = vi.advanceTimersByTimeAsync;
-const android = 'Mozilla/5.0 (Linux; Android 17; Pixel 9) AppleWebKit/537.36 Chrome/140 Mobile Safari/537.36';
+const android = 'Mozilla/5.0 (Linux; Android 17; Pixel 9; wv) AppleWebKit/537.36 Chrome/140 Mobile Safari/537.36';
+const androidChrome = 'Mozilla/5.0 (Linux; Android 17; Pixel 9) AppleWebKit/537.36 Chrome/140 Mobile Safari/537.36';
 const iphone = 'Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148';
 const mac = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)';
 const desktop = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140 Safari/537.36';
@@ -226,4 +227,18 @@ it('offers no "Open in browser" on the end page of a browser page', async () => 
   await advance(0);
   expect(screen.getByRole('heading', { name: 'Nova is on your network', level: 1 })).toBeTruthy();
   expect(offer()).toBeNull();
+});
+
+it('scenario_android_chrome_on_the_probe_redirect_is_the_browser (L3 8.2)', async () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(androidChrome);
+  render(App);
+  await advance(0);
+  fake.ws.last.accept();
+  fake.ws.last.sendInfo(info);
+  fake.ws.last.sendState(stateFixture('unclaimed'));
+  await advance(0);
+  expect(screen.queryByRole('heading', { name: 'Connected to Nova' })).toBeNull();
+  expect(screen.getByRole('heading', { name: 'Set up Nova', level: 1 })).toBeTruthy();
+  expect(offer()).toBeNull();
+  expect(location.search).toBe('');
 });

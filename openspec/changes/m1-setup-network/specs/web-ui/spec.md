@@ -85,7 +85,7 @@ A PIN, a new or current PIN, a Wi-Fi password or an access-point password SHALL 
 ## ADDED Requirements
 
 ### Requirement: The portal window offers the real browser
-When the UI is opened at `http://192.168.4.1/?portal` without the marker `from`, the first page SHALL offer, before any login, "Open in browser" where the system allows it (primary), "Continue here" (secondary, with a note that Android may close the window during the join), and the address with a copy action and the `.local` name. The page SHALL read the hostname with `GET /api/v1/info` on the access point, not only from the stream.
+When the UI is opened at `http://192.168.4.1/?portal` without the marker `from` (on Android, in an Android System WebView only), the first page SHALL offer, before any login, "Open in browser" where the system allows it (primary), "Continue here" (secondary, with a note that Android may close the window during the join), and the address with a copy action and the `.local` name. The page SHALL read the hostname with `GET /api/v1/info` on the access point, not only from the stream.
 
 #### Scenario: Continue here
 - **WHEN** the user chooses "Continue here"
@@ -98,6 +98,10 @@ When the UI is opened at `http://192.168.4.1/?portal` without the marker `from`,
 #### Scenario: Marker removed from the address
 - **WHEN** the page reads `portal` or `from` in its address
 - **THEN** it drops them with no reload (at load for a page with `from`, on "Continue here" for the portal window)
+
+#### Scenario: Android Chrome on the portal URL
+- **WHEN** Android's captive-portal app opens Chrome (user agent without `; wv)`) on `http://192.168.4.1/?portal`
+- **THEN** the page shows the setup, never the portal step or "Open in browser", and `portal` is removed from the address
 
 #### Scenario: Page opened by the escape
 - **WHEN** the browser opens the escape link, whose address carries `from=portal` (with or without `?portal`)

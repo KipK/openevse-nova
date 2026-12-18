@@ -21,10 +21,15 @@ export function browserEscape(agent: string, hostname: string | undefined): Esca
  */
 export const ESCAPE_MARKER = 'from=portal';
 
-/** The page is the captive-portal window: `?portal` and no escape marker. Read once, at load. */
-export function isPortal() {
+/**
+ * The page is the captive-portal window: `?portal`, no escape marker, and on Android only inside an Android System
+ * WebView (`; wv)`, what the captive-portal app uses). Android opens Chrome on the portal's own probe URL, which Nova
+ * redirects to `/?portal` too, so Chrome there is the browser (L3 8.2). Read once, at load.
+ */
+export function isPortal(agent = navigator.userAgent) {
   const query = new URLSearchParams(location.search);
-  return query.has('portal') && !query.has('from');
+  if (!query.has('portal') || query.has('from')) return false;
+  return !/Android/.test(agent) || /; wv\)/.test(agent);
 }
 
 /** Drop `portal` and `from` from the address (no reload), so a reload or a hand-over to the browser starts clean. */
