@@ -225,6 +225,13 @@ impl Charger {
         self.link.request_energy_read(now_ms.max(self.now_ms))
     }
 
+    /// Asks the link for a low-priority `$GS` (`Link::request_status_soon`, m2-phases-energy-meter
+    /// D7): after a `$GU` answer stamped at `now_ms`, a status reading observed after it. Never
+    /// ahead of a control frame. Read only; the caller then calls [`Charger::poll_transmit`].
+    pub fn request_status_soon(&mut self, now_ms: u64) {
+        self.link.request_status_soon(now_ms.max(self.now_ms));
+    }
+
     /// The `$GU` read's answer (`Link::take_energy_read`), once.
     pub fn take_energy_read(&mut self) -> Option<Result<u32, EnergyReadError>> {
         self.link.take_energy_read()

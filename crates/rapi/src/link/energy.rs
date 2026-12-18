@@ -6,7 +6,14 @@
 //! its worst delay to a control frame is one reply timeout. It is never picked while not
 //! synced. A failed attempt goes back through `pick`: a control frame or a due poll goes
 //! first, so two tries are never back to back. At most [`MAX_TRIES`] frames in all. Nothing else sends `$GU` but this read and the console.
-use super::ops::Op;
+//!
+//! The import also needs a status reading observed after the answer (D7). The regular `$GS`
+//! poll comes up to `status_ms` (5000 ms) later, the whole budget of the import, so the
+//! caller asks for one with [`Link::request_status_soon`] once it has stamped the answer.
+//! That `$GS` sits in the same tier as the read, never ahead of a control frame (unlike
+//! [`Link::request_status_now`]), so the worst delay to a control frame stays one reply
+//! timeout.
+use super::ops::{Op, Poll};
 use super::replies::BadPayload;
 use super::{Link, Phase};
 use crate::decode::{Reply, ReplyKind};
@@ -75,6 +82,29 @@ impl Link {
                 Some(result)
             }
             _ => None,
+        }
+    }
+
+    /// Asks for a `$GS` after every control, heartbeat, boot-lock and `$FF` frame and every due
+    /// poll, so its reply is observed after `now_ms`. Ignored while not synced: the resync
+    /// reads the state itself. Dropped once any `$GS` is sent, or once a state reading (`$GS`
+    /// or `$AT`) is observed later than `now_ms`. Read only.
+    pub fn request_status_soon(&mut self, now_ms: u64) {
+        self.advance_clock(now_ms);
+        if self.phase == Phase::Synced {
+            self.status_soon = Some(self.now_ms);
+        }
+    }
+
+    pub(super) fn status_soon_pick(&self) -> Option<Op> {
+        (self.status_soon.is_some() && self.now_ms >= self.state_read_retry_at_ms)
+            .then_some(Op::Poll(Poll::Status))
+    }
+
+    /// A state reading was observed now: one later than the request makes it needless.
+    pub(super) fn status_soon_observed(&mut self) {
+        if self.status_soon.is_some_and(|asked| self.now_ms > asked) {
+            self.status_soon = None;
         }
     }
 

@@ -227,6 +227,9 @@ pub struct Link {
     state_read_refusals: u8,
     /// An immediate `$GS` was asked for ([`Link::request_status_now`]) and not sent yet.
     status_now: bool,
+    /// A low-priority `$GS` was asked for at this time ([`Link::request_status_soon`]) and
+    /// neither sent nor made needless by a later reading yet.
+    status_soon: Option<u64>,
     /// `$GS` frames sent, polled and resync alike ([`Link::status_sends`]).
     status_sends: u64,
     /// A target not marked wake was accepted since the last `$FE` was sent: a later wake
@@ -270,6 +273,7 @@ impl Link {
             zero_since_ms: None,
             state_read_refusals: 0,
             status_now: false,
+            status_soon: None,
             status_sends: 0,
             wake_rearmed: false,
             console: console::ConsoleState::default(),
@@ -803,8 +807,11 @@ impl Link {
         if let Some(poll) = self.due_poll() {
             return Some(Op::Poll(poll));
         }
-        // One slot, after every control frame and poll, before the console (design D8): a
-        // retry never goes back to back, a due poll goes between two tries.
+        // One slot each, after every control frame and poll, before the console (design D8):
+        // a retry never goes back to back, a due poll goes between two tries.
+        if let Some(op) = self.status_soon_pick() {
+            return Some(op);
+        }
         if let Some(op) = self.energy_pick() {
             return Some(op);
         }

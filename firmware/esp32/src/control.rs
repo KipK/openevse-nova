@@ -305,6 +305,12 @@ impl Turn {
                     s.set(Some(read));
                 }
             });
+            if result.is_ok() {
+                // An import needs a status reading observed after the stamp (D7); this `$GS`
+                // leaves after it, behind any control frame, instead of the next poll.
+                self.charger.request_status_soon(answer.answered_at_ms);
+                self.transmit().await;
+            }
         }
     }
 

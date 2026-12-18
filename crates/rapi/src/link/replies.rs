@@ -396,6 +396,7 @@ impl Link {
         let now = self.now_ms;
         let prev = self.observed_state();
         self.console_note_state(state);
+        self.status_soon_observed();
         self.snapshot.state = observed(state, now);
         self.boot.state_since_run_cmd = Some(state);
         self.zero_since_ms = match self.zero_since_ms {
