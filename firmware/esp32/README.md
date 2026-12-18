@@ -25,6 +25,25 @@ no build-time or hard-coded network any more: L2 images get esp-emu's `myssid`/`
 and DHCP server (`src/ap_dhcp.rs`), and the HTTP server answers on it (192.168.4.1). The station's DHCP client sends the stored hostname in option 12 (`src/net.rs`, task 4.2);
 Nova takes no name from the lease.
 
+Setup network (change `m1-setup-network`, design D1 to D6; details there, not repeated here):
+- Captive portal, on the access point only. Its stack answers every A query with 192.168.4.1 (`api::captive::dns_reply`,
+  inside the `ap_dhcp` task) and nothing listens on port 53 of the station. A GET or HEAD whose Host is not the unit's,
+  on a path outside `/api/` and `/debug/`, gets a body-free 302 (`api::captive::classify`, before `api::route`): the
+  probe paths of Android, Apple and Windows go to `http://192.168.4.1/?portal`, any other path to `http://192.168.4.1/`.
+  API paths, other methods and a missing Host keep the guard's 403. The device address allowed in Host and Origin is the
+  one of the interface the request came through (I19): 192.168.4.1 on the access point, the station address on the station.
+- `POST /api/v1/installer/wifi-join {wifi_ssid, wifi_psk?}` on both interfaces, installer session required: 202
+  `{join: n}`, then `info.network.join` is `joining`, `joined` or `failed` (`wrong_password`, `not_found`, `no_address`, `not_saved`, `failed`).
+  Through the station the 202 leaves first (1 s grace, `JOIN_GRACE`) and then the link is cut; the connect is bounded at
+  30 s. Nothing is stored on failure and the previous network is restored. A missing `wifi_psk` reuses the stored one
+  only for the stored SSID. `PUT installer/system` refuses `wifi_ssid` and `wifi_psk` (400 `invalid_body`).
+- After a join made through the access point the unit keeps the access point and restarts 300 s later, unless
+  something restarted it before. That restart (and the one that follows a lost verdict) goes through
+  `restart::request_unattended`: it waits for the configuration to settle (a pending Off is stored first), capped at 60 s.
+- `test` images: `POST /debug/join-restart-delay {"s":5..=300}` replaces the 300 s for the restarts armed after it is
+  set; `GET /debug/stats` adds `captive.http`, `captive.dns` (answers since boot) and `join.stage_worst_us` (longest
+  join staging critical section).
+
 Core layout (`src/cores.rs`, spike 2026-12-10): ESP32 chips older than v3.0 have errata CPU-3.10 (a DPORT read
 on one CPU can corrupt a peripheral read on the other), which esp-hal does not work around. On those chips the
 APP CPU is never started and the control turn runs on core 0 in its own esp-rtos thread at the highest priority
