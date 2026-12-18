@@ -12,12 +12,14 @@
 //! latches and the event queue. No locking inside. Cancellation is not a concept here:
 //! every call completes synchronously. A Nova reboot is a new `Charger` (user pause and
 //! latches are lost, a sleeping controller is then an external stop, owner decision Q1).
+mod energy;
 mod events;
 mod inputs;
 mod run_state;
 mod types;
 mod user;
 
+pub use energy::EnergyCounters;
 #[doc(hidden)]
 pub use inputs::{resolver_inputs, MaxAges, READING_POLL_PERIODS};
 pub use types::{
@@ -35,6 +37,7 @@ use rapi::link::{
 use rapi::{Feature, Frame};
 
 use crate::constraints::{resolve, CapSource, ControllerTarget, Gate, Gates, Resolution};
+use energy::{power_w, EnergyTracker, Turn};
 use events::EventQueue;
 use run_state::{RunLatches, STATE_BOOT, STATE_DISABLED, STATE_SLEEPING};
 
@@ -116,6 +119,8 @@ pub struct Charger {
     user: UserState,
     run: RunLatches,
     obs: Observer,
+    /// Energy counters and debounced presence for core 0's meter (`m2-phases-energy-meter`).
+    energy: EnergyTracker,
     /// Sync generation whose `$GE` flags were checked for the button (0: none yet).
     button_checked_gen: u32,
     button_request: Option<RequestId>,
@@ -170,6 +175,7 @@ impl Charger {
             user,
             run: RunLatches::new(0),
             obs: Observer::default(),
+            energy: EnergyTracker::default(),
             button_checked_gen: 0,
             button_request: None,
             button_failed_on: None,
@@ -269,9 +275,11 @@ impl Charger {
     /// Change the installer maximum in place (D12): latches, user pause and dwell are
     /// kept; user limits are clamped into 6000 mA ..= `max_ma`; the target is recomputed
     /// in this call. Below 6000 mA the gate "installer configuration invalid" closes.
-    pub fn set_installer_max(&mut self, now_ms: u64, max_ma: u32) {
+    /// `phases` (1 or 3) only scales the power and energy counters: it changes no cap.
+    pub fn set_installer(&mut self, now_ms: u64, max_ma: u32, phases: u8) {
         self.begin(now_ms);
         self.cfg.installer_max_ma = max_ma;
+        self.cfg.installer_phases = phases;
         if self.user.clamp(max_ma) {
             self.settings_changed();
             self.emit(EventKind::Warning(Warning::SettingsClamped));
@@ -545,21 +553,23 @@ impl Charger {
                 observed_at_ms: o.observed_at_ms,
                 stale: value(o.observed_at_ms, polls.meter_ms),
             }),
-            session_energy_wh: snap.energy.map(|o| Value {
-                value: o.value.session_ws / 3600,
-                observed_at_ms: o.observed_at_ms,
-                stale: value(o.observed_at_ms, polls.energy_ms),
-            }),
             charge_time_s: snap.elapsed_s.map(|o| Value {
                 value: o.value,
                 observed_at_ms: o.observed_at_ms,
                 stale: value(o.observed_at_ms, polls.status_ms),
             }),
-            lifetime_energy_wh: snap.energy.map(|o| Value {
-                value: o.value.total_wh,
-                observed_at_ms: o.observed_at_ms,
-                stale: value(o.observed_at_ms, polls.energy_ms),
+            power_w: snap.meter.and_then(|o| {
+                Some(Value {
+                    value: power_w(
+                        o.value.current_ma,
+                        self.cfg.link.voltage_mv,
+                        self.cfg.installer_phases,
+                    )?,
+                    observed_at_ms: o.observed_at_ms,
+                    stale: value(o.observed_at_ms, polls.meter_ms),
+                })
             }),
+            energy: self.energy.counters(),
             vehicle_connected: vehicle,
             vehicle_fresh_until_ms: vehicle.and(self.vehicle_fresh_until_ms()),
             temperature_dc: snap.temperatures.and_then(|o| {
@@ -684,6 +694,14 @@ impl Charger {
             }
         }
         self.obs.last_rc = rc;
+        self.energy.observe(&Turn {
+            snapshot: snap,
+            health: self.link.health(),
+            now_ms: now,
+            state_max_age_ms: self.ages.state_ms,
+            voltage_mv: self.cfg.link.voltage_mv,
+            phases: self.cfg.installer_phases,
+        });
         for e in link_events {
             self.on_link_event(e);
         }

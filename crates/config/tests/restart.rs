@@ -371,14 +371,14 @@ impl Sim {
                 ..
             } => {
                 allowed.installer_stored.insert(max_ma);
-                self.ch.set_installer_max(self.now, max_ma);
+                self.ch.set_installer(self.now, max_ma, 1);
                 if commissioning {
                     let cmd = Command::SetPermanentLimit { limit_ma: max_ma };
                     assert!(self.ch.command(self.now, cmd).is_ok());
                 }
             }
             Completion::InstallerUnsaved { max_ma, .. } => {
-                self.ch.set_installer_max(self.now, max_ma)
+                self.ch.set_installer(self.now, max_ma, 1)
             }
             _ => {}
         }

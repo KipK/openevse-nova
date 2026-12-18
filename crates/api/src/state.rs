@@ -139,10 +139,8 @@ struct MeasurementDoc {
 struct MeasurementsDoc {
     current_ma: Option<MeasurementDoc>,
     voltage_mv: Option<MeasurementDoc>,
-    session_energy_wh: Option<MeasurementDoc>,
     temperature_ddegc: Option<MeasurementDoc>,
     charge_time_s: Option<MeasurementDoc>,
-    lifetime_energy_wh: Option<MeasurementDoc>,
     controller_capacity_ma: Option<MeasurementDoc>,
 }
 
@@ -310,10 +308,8 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
         s.status = ChargeStatus::Unknown;
         s.measured_current_ma = outdated(s.measured_current_ma);
         s.voltage_mv = outdated(s.voltage_mv);
-        s.session_energy_wh = outdated(s.session_energy_wh);
         s.temperature_dc = outdated(s.temperature_dc);
         s.charge_time_s = outdated(s.charge_time_s);
-        s.lifetime_energy_wh = outdated(s.lifetime_energy_wh);
         // A vehicle seen by a snapshot that core 1 stopped refreshing is not a vehicle seen now
         // (F45): unknown, like the status.
         s.vehicle_connected = None;
@@ -364,10 +360,8 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
         measurements: MeasurementsDoc {
             current_ma: measurement(s.measured_current_ma, now_ms),
             voltage_mv: measurement(s.voltage_mv, now_ms),
-            session_energy_wh: measurement(s.session_energy_wh, now_ms),
             temperature_ddegc: measurement(s.temperature_dc, now_ms),
             charge_time_s: measurement(s.charge_time_s, now_ms),
-            lifetime_energy_wh: measurement(s.lifetime_energy_wh, now_ms),
             controller_capacity_ma: measurement(s.controller_capacity_ma, now_ms),
         },
         vehicle_connected: s.vehicle_connected,

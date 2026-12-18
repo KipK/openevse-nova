@@ -265,7 +265,7 @@ fn times_near_the_end_of_the_clock_do_not_panic() {
         let _ = ch.command(now, Command::SetMode(Mode::Off));
         let _ = ch.command(now, Command::Resume);
         ch.set_wall_clock(now, u64::MAX);
-        ch.set_installer_max(now, 16_000);
+        ch.set_installer(now, 16_000, 1);
         let _ = ch.next_deadline_ms();
         let s = ch.state(now);
         assert!(s.resume_at_ms.is_none_or(|t| t >= now));
