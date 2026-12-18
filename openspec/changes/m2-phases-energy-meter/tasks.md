@@ -45,7 +45,7 @@
 ## 5. Firmware glue
 
 - [x] 5.1 Load key 6 at boot, excluded from `records_readable` (D4); the `config` task calls `observe_energy` with each snapshot's counters (core 0). Verify: `NOVA_LINT=1 firmware/esp32/build.sh test esp32s3` and the `release esp32` size gate pass, with the size delta recorded here [L1] — 2026-12-18: `release esp32` 1,133,776 B (gate 1,172,864 B, headroom 39,088 B), +27,568 B vs 4461e9a (1,106,208 B; the delta covers groups 1–5 and 7, the embedded UI grew from 76,336 to 79,345 B gzipped); `test esp32s3` 1,188,624 B
-- [x] 5.2 `restart.rs` condition (5) (D5): one energy attempt when dirty, started only with ≥ 1400 ms of the bound left, no user write pending or due, and the last store ≤ 700 ms (store duration recorded by the `config` task); skipped before the mark, on read-only storage and during a factory reset. Verify: the existing restart L2 scenarios still pass; new ones in 6.2 [L2] — 2026-12-18: L1 only (builds with `NOVA_LINT=1`; `api::reset::EnergyFlush` host tests in `crates/api/tests/handlers/reset.rs`); the L2 restart scenarios run in 6.2
+- [ ] 5.2 `restart.rs` condition (5) (D5): one energy attempt when dirty, started only with ≥ 1400 ms of the bound left, no user write pending or due, and the last store ≤ 700 ms (store duration recorded by the `config` task); skipped before the mark, on read-only storage and during a factory reset. Verify: the existing restart L2 scenarios still pass; new ones in 6.2 [L2] — 2026-12-18: L1 only (builds with `NOVA_LINT=1`; `api::reset::EnergyFlush` host tests in `crates/api/tests/handlers/reset.rs`); the L2 restart scenarios run in 6.2
 - [x] 5.3 The energy read slot from the API to the link (D8), with `busy` for a second request. Verify: it builds with `NOVA_LINT=1`; L2 in 6.4 [L1]
 - [x] 5.4 `ENERGY_RESULT` signal in `deliver()` (`config_task.rs`) and the import and reset handlers' 5000 ms wait. Verify: it builds with `NOVA_LINT=1`; L2 in 6.4 covers a completed import and reset [L1]
 
@@ -70,6 +70,18 @@
 - [x] R.2 Seed 1e01bd9d: the 0x00 of `Enable()` read after Nova's `$FE` is not a boot marker, so a reboot right after it keeps the minimum off time (evse-core bedd2d8b). Verify: `regression_enable_0x00_read_after_the_wake_is_not_a_boot_marker` fails without the fix; safety review 2026-12-18 OK [L1]
 - [x] R.3 Synced-link test of the `$AT` relock rule (safety review): synced, lock released, `$AT` with 0x4000 → no `$SB`, run command cleared, exactly one `ControllerRebooted { lost_notice: true }` after the next `$GS`. Verify: `link_start::scenario_boot_lock_shown_again_by_an_at_while_synced` passes, and fails without the rule of fe7c1c9b [L1]
 - [x] R.4 Seed 09586d7e ("SB at 91000 ends an external stop of 1 without a resume"): diagnose and fix. Oracle bug, not the charger: the resync's closing gate dropped a press's pending `stop_resumes` entry and the hold's `ResumeCancelled` then removed one more, the `Resume` command's whose `$FE` was taken; the harness counts the press's entries still in `stop_resumes` apart. Verify: seed passes, `charger_invariants::regression_cancelled_press_after_a_gate_drop_keeps_the_command_resume` fails without the fix [L1]
+
+## S. Pre-archive safety review (2026-12-18, verdict fix-before-archive)
+
+- [ ] S.1 Close-save spacing (≤ 1 per 60 s) against a flapping pilot; spec scenario "Flapping vehicle", design D5. Verify: host tests pass [L1]
+- [ ] S.2 Phase provenance from one source (the manager) in `GET installer/limits`; spec requirement "A phase count not chosen by the installer is marked defaulted". Verify: a single-phase PUT stored in v1 before the mark reads `phases_defaulted` true in the same boot [L1]
+- [x] S.3 Failure-mode row for the installer `phases` write (design), the provenance requirement (specs/config, specs/local-api) and the six-item self-checks recorded below [L1]
+
+Safety self-checks of the safety-path diffs (from the implementers' reports, checked by the group reviews):
+- Link energy slot and "status soon" (rapi, 3.2, 5.3): synchronous, no await; checked in `pick_synced` when the frame is taken; slot freed on link down, reboot, unsupported; never ahead of a control op (tested); one reply timeout worst case.
+- `ENERGY_READ` cross-core slot (firmware 5.3): each transition owned by one core inside one critical section; handlers take only their own id; answer stamped on core 1 after the bytes, strict `>` against the reading time; a dropped handler's read is freed by the answer, link loss or its deadline.
+- Restart flush (5.2): decided under the manager lock once the other conditions are clear; never extends the bound beyond one attempt; released by a factory reset; a failed store ends it (≤ 5 min lost).
+- Manager energy jobs (2.5–2.7): sans-IO under the manager lock; energy last in `next_op`; staged values never stored by a periodic save; one completion per ticket; factory reset drops or refuses jobs and never reschedules a store in flight.
 
 ## 8. Hardware (owner only; agents never tick these)
 

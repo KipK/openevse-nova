@@ -62,7 +62,7 @@ With an installer session, `POST /api/v1/installer/energy/reset` SHALL need the 
 - **THEN** the answer is 200 and the next state shows `energy.total_wh` 0
 
 ### Requirement: Installer limits carry the phase count
-`GET /api/v1/installer/limits` SHALL return `phases` (1 or 3) and `phases_defaulted` (read from a record without a phase count) with `max_current_ma`, and every PUT SHALL carry both values. A PUT without `phases` SHALL be refused with 400 "invalid_body". A three-phase PUT while the new record format cannot be written yet (before the image mark) SHALL be refused with 409 "image_not_confirmed". Nothing is stored in either case.
+`GET /api/v1/installer/limits` SHALL return `phases` (1 or 3) and `phases_defaulted` (as the `config` capability defines it) with `max_current_ma`, and every PUT SHALL carry both values. A PUT without `phases` SHALL be refused with 400 "invalid_body". A three-phase PUT while the new record format cannot be written yet (before the image mark) SHALL be refused with 409 "image_not_confirmed". Nothing is stored in either case.
 
 #### Scenario: Read the limits
 - **WHEN** an installer session reads the limits of a three-phase unit with a 32000 mA maximum

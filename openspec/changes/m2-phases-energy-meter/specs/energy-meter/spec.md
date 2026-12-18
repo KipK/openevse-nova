@@ -138,6 +138,13 @@ While its values changed since the last save, Nova SHALL save the meter when 300
 - **WHEN** mode Off is set while a meter save is in flight
 - **THEN** the Off is stored within the bounds the `config` capability gives for an Off, and is written before any queued meter save
 
+### Requirement: Session-close saves are spaced
+A save triggered by a session close SHALL start at least 60 s after the last meter save attempt. A close sooner than that SHALL leave the meter to the next allowed save.
+
+#### Scenario: Flapping vehicle
+- **WHEN** a faulty pilot makes a session open and close every 3 s for 1 h
+- **THEN** at most 72 meter saves happen in that hour, and the saved values trail the meter by at most 300 s of counting
+
 ### Requirement: The total energy never decreases
 The total energy SHALL only increase, except through an installer reset or import, and except when a storage fault brings back an older save, which SHALL be shown by the `storage_read_only` warning. A failed save SHALL keep the running values and be retried 300 s after that attempt, or earlier at a session close.
 
