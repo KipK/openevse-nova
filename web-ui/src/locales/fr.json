@@ -485,5 +485,6 @@
   "energy.busy": "Nova lit encore le contrôleur. Réessayez dans quelques secondes.",
   "energy.link_not_ready": "Le contrôleur ne répond pas. Réessayez.",
   "energy.save_pending": "L’enregistrement prend plus de temps que d’habitude. Le compteur se mettra à jour une fois enregistré.",
-  "warning.energy_meter_unreadable": "Enregistrement du compteur d’énergie illisible, reparti de zéro"
+  "warning.energy_meter_unreadable": "Enregistrement du compteur d’énergie illisible, reparti de zéro",
+  "energy.image_not_confirmed": "Indisponible tant que ce firmware n’est pas confirmé, environ 30 s après le démarrage. Réessayez plus tard."
 }

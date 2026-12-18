@@ -12,7 +12,7 @@ type SystemFields = {
 type SystemDocument = SystemFields & { wifi_ssid: string; wifi_psk_set: boolean };
 type LimitsDocument = {
   max_current_ma: number | null;
-  phases: 1 | 3;
+  phases?: 1 | 3;
   phases_defaulted: boolean;
   saved: boolean;
   apply_pending: boolean;

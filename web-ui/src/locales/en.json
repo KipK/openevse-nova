@@ -485,5 +485,6 @@
   "energy.busy": "Nova is still reading the controller. Retry in a few seconds.",
   "energy.link_not_ready": "The controller does not answer. Try again.",
   "energy.save_pending": "Saving takes longer than usual. The meter updates when it is stored.",
-  "warning.energy_meter_unreadable": "Energy meter record unreadable, restarted from zero"
+  "warning.energy_meter_unreadable": "Energy meter record unreadable, restarted from zero",
+  "energy.image_not_confirmed": "Not available until this firmware is confirmed, about 30 s after start. Try again later."
 }

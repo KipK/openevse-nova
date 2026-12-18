@@ -472,6 +472,23 @@ it('scenario_defaulted_phase_count asks for a confirmation before saving', async
   expect(JSON.parse(writes('PUT', limits)[0]!.body!)).toEqual({ max_current_ma: 32000, phases: 1 });
 });
 
+it('regression: a stored three-phase unit shows Three-phase and saving the maximum keeps phases 3', async () => {
+  fake.http.on('PUT', limits, json(200, { ...limit, phases: 3, max_current_ma: 24000 }));
+  await start({ reads: [json(200, { ...limit, phases: 3 })] });
+  await open('Installer maximum');
+  expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Three-phase' }).checked).toBe(true);
+  await set(maximum(), '24');
+  await open('Save');
+  expect(JSON.parse(writes('PUT', limits)[0]!.body!)).toEqual({ max_current_ma: 24000, phases: 3 });
+});
+
+it('labels the nominal voltage as the voltage per phase', async () => {
+  fake.http.on('GET', system, json(200, { ...settings, wifi_psk_set: true }));
+  await start();
+  await open('System settings');
+  expect(screen.getByLabelText('Voltage per phase (V, line to neutral in three-phase)')).toBeTruthy();
+});
+
 it('explains a three-phase refusal before the image mark and an invalid phase count', async () => {
   fake.http.on('PUT', limits, apiError(409, 'image_not_confirmed'), apiError(422, 'invalid_field', { field: 'phases', allowed: [1, 3] }));
   await start();
@@ -494,7 +511,7 @@ async function openEnergy(read: Reply | Reply[] = json(200, meter)) {
 
 it('scenario_import_offered shows both totals and sends nothing before the confirmation', async () => {
   fake.http.on('POST', energy + '/import', json(200, { total_wh: 1200000 }));
-  await openEnergy([json(200, meter), json(200, { ...meter, total_wh: 1200000, import_allowed: false, controller_total_wh: 400000, import_wh: 1200000 })]);
+  await openEnergy([json(200, meter), json(200, meter), json(200, { ...meter, total_wh: 1200000, import_allowed: false, controller_total_wh: 400000, import_wh: 1200000 })]);
   const page = section('energy');
   expect(page.getByText('0 kWh')).toBeTruthy();
   await open('Import the controller total');
@@ -521,10 +538,10 @@ it('does not offer an import when the controller total is null', async () => {
 
 it('scenario_controller_total_changed re-reads and asks for the confirmation again with the new values', async () => {
   fake.http.on('POST', energy + '/import', apiError(409, 'controller_total_changed'));
-  await openEnergy([json(200, meter), json(200, { ...meter, controller_total_wh: 410000, import_wh: 1230000 })]);
+  await openEnergy([json(200, meter), json(200, meter), json(200, { ...meter, controller_total_wh: 410000, import_wh: 1230000 })]);
   await open('Import the controller total');
   await open('Confirm import');
-  expect(writes('GET', energy)).toHaveLength(2);
+  expect(writes('GET', energy)).toHaveLength(3);
   const page = section('energy');
   expect(page.getByText(/controller total changed/)).toBeTruthy();
   expect(page.getByText('410 kWh')).toBeTruthy();
@@ -535,7 +552,7 @@ it('scenario_controller_total_changed re-reads and asks for the confirmation aga
 it.each([['session_changing', 409, /vehicle connection is changing/], ['busy', 503, /still reading the controller/]] as const)(
   'treats %s as retryable, not final', async (code, status, text) => {
     fake.http.on('POST', energy + '/import', apiError(status, code), json(200, { total_wh: 1200000 }));
-    await openEnergy([json(200, meter), json(200, meter), json(200, { ...meter, import_allowed: false })]);
+    await openEnergy([json(200, meter), json(200, meter), json(200, meter), json(200, { ...meter, import_allowed: false })]);
     await open('Import the controller total');
     await open('Confirm import');
     expect(section('energy').getByText(text)).toBeTruthy();
@@ -543,6 +560,23 @@ it.each([['session_changing', 409, /vehicle connection is changing/], ['busy', 5
     expect(writes('POST', energy + '/import')).toHaveLength(2);
     expect(section('energy').getByText('Meter updated.')).toBeTruthy();
   });
+
+it('image_not_confirmed on the energy page says the meter is not available yet, not the three-phase message', async () => {
+  fake.http.on('POST', energy + '/reset', apiError(409, 'image_not_confirmed'));
+  await openEnergy([json(200, meter), json(200, meter)]);
+  await open('Reset the meter');
+  await open('Confirm: set the total to 0');
+  expect(section('energy').getByText(/Not available until this firmware is confirmed/)).toBeTruthy();
+  expect(screen.queryByText(/Three-phase cannot be saved/)).toBeNull();
+});
+
+it('re-reads the energy resource when the import confirmation opens, and moves focus into the panel', async () => {
+  await openEnergy([json(200, meter), json(200, { ...meter, controller_total_wh: 405000, import_wh: 1215000 })]);
+  await open('Import the controller total');
+  expect(writes('GET', energy)).toHaveLength(2);
+  expect(section('energy').getByText('405 kWh')).toBeTruthy();
+  expect(document.activeElement?.getAttribute('role')).toBe('group');
+});
 
 it('scenario_meter_reset sends nothing until the installer confirms the total goes to 0', async () => {
   fake.http.on('POST', energy + '/reset', json(200, { total_wh: 0 }));

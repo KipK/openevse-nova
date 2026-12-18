@@ -517,3 +517,12 @@ describe('following Nova to its new address', () => {
     expect(go).not.toHaveBeenCalled();
   });
 });
+
+it('commissioning with Three-phase sends phases 3', async () => {
+  fake.http.on('GET', system, json(200, setupSystemFixture()));
+  await openCommissioning('claimed_uncommissioned', json(200, { ...storedLimits, phases: 3 }));
+  await fireEvent.click(screen.getByRole('radio', { name: 'Three-phase' }));
+  await fireEvent.click(screen.getByRole('checkbox', { name: 'I confirm commissioning.' }));
+  await click('Save');
+  expect(JSON.parse(sent('PUT', limits)[0]!.body!)).toEqual({ max_current_ma: 16000, phases: 3 });
+});

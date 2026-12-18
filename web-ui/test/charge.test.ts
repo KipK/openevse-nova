@@ -266,13 +266,9 @@ describe('D3 Charge health layers', () => {
     if (name === 'link_down') {
       expect(screen.getByText('Nova can neither measure nor control charging.')).toBeTruthy();
     }
-    if (['stalled', 'link_syncing'].includes(name)) {
-      expect(fact('Charging time').querySelector('dd')?.textContent).toBe('—');
-    } else {
-      // Nova's own session figures stay visible with the controller down, without an age.
-      expect(fact('Session energy').textContent).toContain('5.32 kWh');
-      expect(fact('Session energy').querySelector('.age')).toBeNull();
-    }
+    // Nova's own session figures stay visible in every layer, without an age.
+    expect(fact('Session energy').textContent).toContain('5.32 kWh');
+    expect(fact('Session energy').querySelector('.age')).toBeNull();
   });
 
   it.each(['link_down', 'link_unsupported', 'stalled', 'link_syncing'])(
