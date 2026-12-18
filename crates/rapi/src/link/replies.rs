@@ -64,6 +64,19 @@ impl Link {
                     if at.vflags & VFLAG_BOOT_LOCK != 0 {
                         self.boot.boot_reported = true;
                     }
+                } else if at.vflags & VFLAG_BOOT_LOCK != 0
+                    && self.boot.lock_released_seen
+                    && !self.boot.boot_reported
+                {
+                    // Only `setup()` sets the boot lock and only `$SB` clears it, and readings
+                    // arrive in wire order: shown again after it was seen released, the
+                    // controller rebooted with its `$AT 00` and `$AB` lost (e.g. on a cut
+                    // line). As for a boot report: the previous boot's `$FS`/`$FE` no longer
+                    // applies (spec "External stops are respected": the latest `$FS` of the
+                    // current controller boot), and no `$SB` until the reboot is handled
+                    // (`charger_invariants` seed 61026e16).
+                    self.snapshot.run_command = None;
+                    self.boot.boot_reported = true;
                 }
                 self.observe_state(at.state);
                 self.observe_vflags(at.vflags);

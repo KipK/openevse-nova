@@ -822,3 +822,42 @@ fn regression_deferred_resume_cancelled_by_a_gate_keeps_the_external_stop() {
     let c = counts.into_inner();
     assert_eq!((c.fe, c.sb), (0, 0), "nothing ends the stop");
 }
+
+/// Regression (seed 61026e16, "SB at 41000 ends an external stop of 10000 without a
+/// resume"): Nova's mode-Off `$FS` is lost on a cut line and the controller's own sleep
+/// right after the line comes back is read as that `$FS` (D5 "Attribution"). The
+/// controller then reboots unseen into its boot lock and, before the link (down since the
+/// `$FS` timed out) resyncs, a press sleeps it and a second one wakes it into 0x00. The
+/// press's `$AT FE` shows the boot lock again: the `$FS` belongs to the previous boot, so
+/// the sleep is external, and the 0x00 read after the resync does not end it: no `$SB`.
+#[test]
+fn regression_relocked_sleep_reported_while_down_is_external() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = false;
+    let ops = vec![
+        Op::LostPauseThenLocalSleep {
+            cut_ms: 4000,
+            read_ms: 0,
+        },
+        Op::Reboot {
+            asleep: false,
+            notice: false,
+            boot_lock: false,
+        },
+        Op::Press { long_press: false },
+        Op::Press { long_press: false },
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_case(ctl.clone(), false, 0, ops.clone(), &counts).unwrap();
+    let mut h = ChargerHarness::new(config(), normal(32_000), ctl);
+    h.start();
+    for op in ops {
+        apply(&mut h, op);
+    }
+    h.advance(60_000);
+    assert_eq!(h.ctl.state, 0x00);
+    assert_eq!(h.status(), charger_support::EXTERNAL);
+    assert_eq!(h.count(0, "SB"), 0);
+}

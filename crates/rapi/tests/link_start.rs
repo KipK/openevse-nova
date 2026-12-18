@@ -1047,6 +1047,44 @@ fn scenario_reboot_during_a_link_cut() {
     assert_eq!(run_command(&h).map(|r| r.op), rc.map(|r| r.op));
 }
 
+/// Regression (`charger_invariants` seed 61026e16): the boot lock was seen released,
+/// Nova's `$FS` is lost on a cut line, the controller reboots unseen into its boot lock
+/// and a press sleeps it. Its `$AT FE`, received while the link is down, shows the lock
+/// again: the reboot ended the boot of that `$FS`, so the run command is cleared at once
+/// (the core must not attribute this sleep to the lost `$FS`), and the resync reports
+/// the reboot once.
+#[test]
+fn at_showing_the_boot_lock_again_ends_the_run_command_of_the_previous_boot() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    let mut h = Harness::started(ctl, Some(unlock(16)));
+    assert_eq!(h.ctl.state, 0x03);
+    h.ctl.mute = true;
+    h.core = Some(TargetKind::Pause);
+    h.set_target(TargetKind::Pause);
+    h.advance_until(20_000, |h| h.link.health() == Health::Down);
+    assert_eq!(
+        run_command(&h).map(|r| (r.op, r.outcome)),
+        Some((RunOp::Sleep, RunOutcome::Unconfirmed))
+    );
+    let _lost = h.ctl.boot(h.now, false);
+    h.ctl.mute = false;
+    let at = h.ctl.press_button(h.now, false);
+    assert_eq!(h.ctl.state, 0xFE);
+    h.receive(&at);
+    assert_eq!(h.link.snapshot().state.map(|o| o.value), Some(0xFE));
+    assert!(run_command(&h).is_none(), "{:?}", run_command(&h));
+    let events = h.events.len();
+    let from = h.sent.len();
+    h.advance_until(30_000, |h| h.link.health() == Health::Up);
+    let reboots = h.events[events..]
+        .iter()
+        .filter(|e| matches!(e.event, LinkEvent::ControllerRebooted { .. }))
+        .count();
+    assert_eq!(reboots, 1, "{:?}", h.bodies_from(from));
+    assert_eq!(count(&h, from, "SB"), 0, "{:?}", h.bodies_from(from));
+}
+
 // ------------------------------------- safety review: `$SB` during the controller's POST
 
 /// The controller reboots: `Init()` forces `$AT 00` with the boot-lock flag, runs its POST

@@ -171,7 +171,8 @@ struct BootState {
     /// reads RAPI only after `$AB`, in its boot-lock loop. A `$SB` sent now would run
     /// there, before the post-boot re-send and resync (design D8), so none is sent. Ends
     /// with this `BootState`: `$AB`, or a lost reboot detected, which a `$GS` or `$GG` answered
-    /// after this report shows.
+    /// after this report shows. Also set by another `$AT` that shows the boot lock again
+    /// after it was seen released: a reboot whose `$AT 00` and `$AB` were lost.
     boot_reported: bool,
     /// A `$SB` got no answer (timeout or bare `$NK`): no retry before a `$GS` is answered
     /// after it. A controller that reset meanwhile buffers frames from the opening of its
