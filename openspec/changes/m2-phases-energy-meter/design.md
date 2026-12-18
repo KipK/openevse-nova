@@ -142,6 +142,7 @@ Measured by `tools/nova-nvs/tests/wear.rs` `scenario_wear_of_energy_stores_is_me
 - Remove `Poll::Energy` and the snapshot's `energy`.
 - Add a one-slot `Link::request_energy_read()`, picked in the synced poll tier, after control, heartbeat, boot-lock and `$FF` commands and before `console_pick` (`crates/rapi/src/link/mod.rs:757-798`), never in the unsynced `pick`. A retry goes back through `pick`, never back to back. Its worst delay to a control frame is one reply timeout, as for today's `$GU` poll. The answer is `Ok(total_wh)` or `Err(LinkNotReady | Failed)`.
 - The firmware routes it like the console path (`console_path.rs`), with its own slot. A second request while the slot is taken gets `busy`. The HTTP handler waits at most 5000 ms (two RAPI tries).
+- After an `Ok` answer, core 1 stamps it, then asks the link for a status reading "soon" (`Link::request_status_soon`). That `$GS` is picked after control, heartbeat, boot-lock, `$FF` and due polls, so it adds no delay to a control frame beyond the one reply timeout above. It gives the import a status reading strictly later than the answer without waiting for the 5000 ms `$GS` poll (group 5 review). A later `$GS` or `$AT` makes it needless.
 
 ### D9. Phase count in the installer record (v2)
 - `InstallerV2 { max_current_ma, phases: u8 }`. v1 decodes as `phases = 1`.
