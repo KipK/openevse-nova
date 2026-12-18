@@ -311,7 +311,7 @@ fn scenario_installer_restart_during_a_charge() {
     let t_req = u.now;
     assert!(!u.m.user_write_pending());
     assert!(!u.m.energy_attempt_ended_since(t_req));
-    assert!(u.m.flush_energy());
+    assert!(u.m.flush_energy(u.now));
     let op = match u.m.poll_write(u.now) {
         Some(Step::Run(op)) => op,
         other => panic!("expected the flush store, got {other:?}"),
@@ -352,7 +352,7 @@ fn an_attempt_started_before_the_request_does_not_count_for_the_restart() {
     u.now = t_req;
     u.core1.count(100, P16_UW);
     let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone());
-    assert!(u.m.flush_energy());
+    assert!(u.m.flush_energy(u.now));
     u.now += 300;
     u.complete(op);
     assert!(!u.m.energy_attempt_ended_since(t_req));
@@ -361,24 +361,62 @@ fn an_attempt_started_before_the_request_does_not_count_for_the_restart() {
     assert!(u.m.energy_attempt_ended_since(t_req));
 }
 
+/// Review S1 of 2.5: the restart flushes while a periodic store is in flight, and that store
+/// ends with no observation in between, so the meter is clean at `done`. The flush stays due:
+/// the next snapshots make the meter dirty and an attempt started after the request follows at
+/// once, not 300 s after the store in flight started.
+#[test]
+fn a_flush_during_a_store_in_flight_is_served_after_it() {
+    let mut u = plugged_unit(energy_bytes(0, 0, 0, true, true));
+    u.power_uw = P16_UW;
+    u.run_for(299_500);
+    u.now += 500;
+    u.core1.count(500, P16_UW);
+    let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone());
+    let op = match u.m.poll_write(u.now) {
+        Some(Step::Run(op)) => op,
+        other => panic!("expected the periodic store, got {other:?}"),
+    };
+    u.now += 100;
+    let t_req = u.now;
+    assert!(u.m.flush_energy(t_req));
+    u.now += 300;
+    u.complete(op);
+    assert!(!u.m.energy_save_pending(), "clean right after the store");
+    assert!(!u.m.energy_attempt_ended_since(t_req));
+    for _ in 0..4 {
+        u.run_for(SNAPSHOT_MS);
+    }
+    assert!(
+        u.m.energy_attempt_ended_since(t_req),
+        "the flush store ran within 4 snapshots"
+    );
+    let saves = u.energy_attempts();
+    assert_eq!(saves.len(), 2);
+    assert!(saves[1].at_ms - saves[0].at_ms < 3_000);
+    // Served: the next save is periodic again.
+    u.run_for(60_000);
+    assert_eq!(u.energy_attempts().len(), 2);
+}
+
 #[test]
 fn flush_is_refused_before_the_mark_when_clean_and_during_a_factory_reset() {
     let mut u = Unit::boot(unit_flash(1, Some(energy_bytes(0, 0, 0, true, true))));
     u.reading(true);
     u.power_uw = P16_UW;
     u.run_for(10_000);
-    assert!(!u.m.flush_energy(), "before the mark");
+    assert!(!u.m.flush_energy(u.now), "before the mark");
     u.m.image_confirmed();
     u.flush();
     // The first save is periodic (spacing from the first observation), so still dirty here.
-    assert!(u.m.flush_energy());
+    assert!(u.m.flush_energy(u.now));
     u.flush();
     u.power_uw = 0;
-    assert!(!u.m.flush_energy(), "nothing to save");
+    assert!(!u.m.flush_energy(u.now), "nothing to save");
     u.power_uw = P16_UW;
     u.run_for(1_000);
     u.m.factory_reset(u.now);
-    assert!(!u.m.flush_energy(), "during a factory reset");
+    assert!(!u.m.flush_energy(u.now), "during a factory reset");
 }
 
 #[test]
@@ -1024,7 +1062,7 @@ fn scenario_factory_reset_during_a_charge() {
     // Observations are ignored from now on, and nothing is flushed.
     u.run_for(400_000);
     u.unplug();
-    assert!(!u.m.flush_energy());
+    assert!(!u.m.flush_energy(u.now));
     assert_eq!(u.m.energy_meter().total_wh(), total);
     let during: Vec<(RecordKey, bool)> = u.attempts[before..]
         .iter()
@@ -1114,4 +1152,13 @@ fn a_reset_job_in_flight_completes_through_a_factory_reset() {
         "one completion"
     );
     assert!(u.m.reset_complete());
+    // The meter erase comes after the staged store, and no meter is left.
+    let keys: Vec<bool> = u
+        .attempts
+        .iter()
+        .filter(|a| a.key == RecordKey::Energy)
+        .map(|a| a.bytes.is_some())
+        .collect();
+    assert_eq!(keys, [true, false], "the store, then the erase");
+    assert!(!u.flash.contains_key(&6));
 }

@@ -101,7 +101,7 @@ See proposal.md for the motivation. Design review 0.1 (2026-12-18) found four bl
 - Writer order: Off, then every other job, then energy. A store in flight is not pre-empted; A11 bounds the Off. An L2 test checks an Off behind a collecting energy store (task 6.5).
 - `next_op` checks the energy job in its own branch after every other job, not appended after the user-write tail (A15).
 - Triggers:
-  - periodic: dirty, and ≥ 300000 ms since the last **attempt** (S8);
+  - periodic: dirty, and ≥ 300000 ms since the last **attempt** (S8). Only an attempt to store the values counts: a reset or import store does not restart the spacing, so a periodic save may follow the apply at once;
   - session close: at once;
   - before a restart: `restart.rs` gains condition (5), "one energy store attempt has ended since the request, when the meter is dirty". It is skipped before the mark, on read-only storage and during a factory reset. It shares the 2000 ms bound and, for an unattended restart, does not extend the 60 s bound beyond one attempt.
 - Factory reset: from `factory_reset()` on, `observe_energy` is ignored (like `observe_settings`, A9). A queued periodic job is dropped. A queued reset or import job ends with a refused completion, like the other jobs a reset drops (m1-config D8). An energy store in flight is not rescheduled by `done()`. The reset's restart does not flush.
@@ -163,7 +163,7 @@ See proposal.md for the motivation. Design review 0.1 (2026-12-18) found four bl
 
 | Step | Error | Power cut | Restart | Concurrent request | Client gone | Stale or reordered input |
 |---|---|---|---|---|---|---|
-| Integrate (core 1) | Bad `$GG` (negative or > 80 A): no energy | RAM counters lost; ≤ 300 s of energy since the last save lost | Counters restart at 0, and core 0 takes its baseline from the first snapshot | n/a | n/a | Link not up or status stale: no step; gap > 3 s capped |
+| Integrate (core 1) | Bad `$GG` (negative or > 80 A): no energy | RAM counters lost; ≤ 300 s of energy since the last save lost. If power cuts reboot Nova more often than every 300 s during a charge, no periodic save happens at all; restarts Nova initiates still flush | Counters restart at 0, and core 0 takes its baseline from the first snapshot | n/a | n/a | Link not up or status stale: no step; gap > 3 s capped |
 | Observe (core 0) | Implausible delta: discarded, new baseline, logged | as above | Baseline is zero, the same boot as core 1 | A missed snapshot is covered by the next delta | n/a | A snapshot not later than the previous one is ignored |
 | Periodic store | Failed: kept dirty, retried ≥ 300 s after the attempt | Old or new record (atomic) | Flush: one attempt within the restart bound | Off goes first; a reset or import job is never replaced | n/a | Built from the meter at write time |
 | Session close store | as above | Session reopens if the restore sees a vehicle; otherwise closes again after two readings | as above | as above | n/a | Debounced presence from synced, post-resync readings; boot readings ignored |

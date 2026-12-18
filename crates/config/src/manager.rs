@@ -447,8 +447,11 @@ struct EnergyWriter {
     /// first observation of this boot. The periodic save is due [`ENERGY_SAVE_PERIOD_MS`]
     /// after it.
     period_from_ms: Option<u64>,
-    /// Start and end of the last store attempt that ended.
-    last_ended: Option<(u64, u64)>,
+    /// Start of the last store attempt that ended.
+    last_ended_started_ms: Option<u64>,
+    /// A restart flush asked at this time is not served yet: no attempt that started at or
+    /// after it has ended. `due_now` is kept until one has.
+    flush_from_ms: Option<u64>,
 }
 
 impl EnergyWriter {
@@ -460,7 +463,8 @@ impl EnergyWriter {
             next_ticket: 0,
             due_now: false,
             period_from_ms: None,
-            last_ended: None,
+            last_ended_started_ms: None,
+            flush_from_ms: None,
         }
     }
 
@@ -926,7 +930,9 @@ impl ConfigManager {
     }
 
     /// A meter store is in flight, a reset or import is staged, or the values differ from the
-    /// last store.
+    /// last store. Before the image mark this can hold with no attempt ever coming: the
+    /// restart's condition (5) is gated on the return value of [`ConfigManager::flush_energy`],
+    /// never on this alone.
     pub fn energy_save_pending(&self) -> bool {
         matches!(self.in_flight, Some(InFlight::Energy { .. }))
             || self.energy.job.is_some()
@@ -938,8 +944,8 @@ impl ConfigManager {
     pub fn energy_attempt_ended_since(&self, t_req_ms: u64) -> bool {
         // Attempts end in start order (one at a time), so the last one ended is the latest.
         self.energy
-            .last_ended
-            .is_some_and(|(start, _)| start >= t_req_ms)
+            .last_ended_started_ms
+            .is_some_and(|start| start >= t_req_ms)
     }
 
     // ---- inputs ----
@@ -975,13 +981,19 @@ impl ConfigManager {
         observation
     }
 
-    /// Before a restart Nova initiates (D5): make the meter save due now, ignoring the
-    /// spacing; `next_op` order still applies, so an Off goes first. Returns whether a store
-    /// attempt will follow, for the restart's condition (5): false before the image mark,
-    /// during a factory reset and when there is nothing to save. The other conditions of the
-    /// flush (time left in the bound, no user write pending, a fast last store, writable
-    /// storage) are the caller's. Poll again after it.
-    pub fn flush_energy(&mut self) -> bool {
+    /// Before a restart Nova initiates (D5), at `now_ms` (the restart's `t_req`): make the
+    /// meter save due now, ignoring the spacing; `next_op` order still applies, so an Off goes
+    /// first. Poll again after it.
+    ///
+    /// Contract for `restart.rs` (task 5.2): when this returns true, a store attempt that
+    /// starts at or after `now_ms` follows as soon as the meter has something to save, so
+    /// condition (5) is `energy_attempt_ended_since(now_ms) || !energy_save_pending()`. A store
+    /// already in flight does not serve the flush: it stays due after that store ends, until an
+    /// attempt started at or after `now_ms` has ended. When this returns false (before the
+    /// image mark, during a factory reset, nothing to save), condition (5) is skipped. The
+    /// other conditions of the flush (time left in the bound, no user write pending, a fast
+    /// last store, writable storage) are the caller's.
+    pub fn flush_energy(&mut self, now_ms: u64) -> bool {
         if self.reset.is_some() || !self.formats.is_confirmed() {
             return false;
         }
@@ -990,6 +1002,7 @@ impl ConfigManager {
             return false;
         }
         e.due_now = true;
+        e.flush_from_ms = Some(now_ms);
         true
     }
 
@@ -1201,6 +1214,7 @@ impl ConfigManager {
     fn energy_job_dropped(&mut self) -> Option<Completion> {
         let e = &mut self.energy;
         e.due_now = false;
+        e.flush_from_ms = None;
         if matches!(
             self.in_flight,
             Some(InFlight::Energy {
@@ -1347,20 +1361,22 @@ impl ConfigManager {
                 record,
                 ticket,
                 started_ms,
-            } => self.energy_done(now_ms, started_ms, record, ticket, ok),
+            } => self.energy_done(started_ms, record, ticket, ok),
         }
     }
 
     fn energy_done(
         &mut self,
-        now_ms: u64,
         started_ms: u64,
         record: Saved,
         ticket: Option<EnergyTicket>,
         ok: bool,
     ) -> Option<Completion> {
         let e = &mut self.energy;
-        e.last_ended = Some((started_ms, now_ms));
+        e.last_ended_started_ms = Some(started_ms);
+        if e.flush_from_ms.is_some_and(|t| started_ms >= t) {
+            e.flush_from_ms = None;
+        }
         e.unreadable &= !ok;
         let completion = match ticket {
             None => {
@@ -1380,8 +1396,10 @@ impl ConfigManager {
                 })
             }
         };
-        // Nothing left to save: a close or flush asked for is done. Kept while a job is staged.
-        if e.job.is_none() && !e.meter.dirty() {
+        // Nothing left to save: a close or flush asked for is done. Kept while a job is staged,
+        // and while a flush waits for an attempt started after it (this one started before:
+        // the next snapshot makes the meter dirty again and the flush store follows at once).
+        if e.job.is_none() && !e.meter.dirty() && e.flush_from_ms.is_none() {
             e.due_now = false;
         }
         completion
@@ -1474,9 +1492,7 @@ impl ConfigManager {
         let version = current_version(RecordKey::Energy);
         let Some(op) = write(&Record::Energy(record_of(record)), version) else {
             // Unreachable: every meter encodes. Fail like a store, without looping.
-            return self
-                .energy_done(now_ms, now_ms, record, ticket, false)
-                .map(Err);
+            return self.energy_done(now_ms, record, ticket, false).map(Err);
         };
         let in_flight = InFlight::Energy {
             record,
