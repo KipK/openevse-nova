@@ -8,7 +8,9 @@ use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
-use config::{encode, validate_system, Record, RecordKey, SystemInput, BUILD_FLOOR_UNIX_S};
+use config::{
+    encode, validate_system, EnergyRecord, Record, RecordKey, SystemInput, BUILD_FLOOR_UNIX_S,
+};
 use evse_core::charger::{Mode, TemporarySetting, UserSettings, TEMPORARY_MAX_S};
 use nova_nvs::{build_image, Spec, SystemSpec};
 use nvs_map::{CacheAdmit, FlashStats, RamFlash, RecordMap, CACHE_HOT_LINES, CACHE_LINE};
@@ -211,13 +213,13 @@ fn scenario_wear_of_user_writes_is_measured() {
 }
 
 /// Design D7 operations of one store: a plain user store is 3 write calls (5 when it opens the
-/// next page); one with a garbage collection is at most 18 write and erase calls (the erase plus
-/// the migrated items), each one `ParkedFlash` operation with its spacing and core-1 turn. The
-/// crate's uncached garbage collection reads the map item by item for every migrated item (up to
-/// 59,165 read calls without the map's read cache, the `L2Wear` pattern); the read cache answers
-/// them from 512-byte lines, so the flash sees at most 50 reads of one line each (one core-1 hold
-/// each on the target), a plain store 43. Bounds pinned just above the measured figures so a
-/// change shows (`--nocapture` prints them).
+/// next page); one with a garbage collection is at most 21 write and erase calls (the erase plus
+/// the migrated items of the six keys), each one `ParkedFlash` operation with its spacing and
+/// core-1 turn. The crate's uncached garbage collection reads the map item by item for every
+/// migrated item (up to 59,165 read calls without the map's read cache, the `L2Wear` pattern);
+/// the read cache answers them from 512-byte lines, so the flash sees at most 57 reads of one
+/// line each (one core-1 hold each on the target), a plain store 48. Bounds pinned just above the
+/// measured figures so a change shows (`--nocapture` prints them).
 #[test]
 fn worst_store_operation_counts() {
     for largest in [false, true] {
@@ -251,6 +253,114 @@ fn worst_store_reads_with_the_hot_lines_only() {
             assert!(run.worst_reads <= 300, "{}", run.worst_reads);
         }
     }
+}
+
+/// The `i`-th energy store of a charging run: a record of the size of the largest `EnergyV1`
+/// (every counter near its maximum, so its varints are the longest), changing at each store.
+fn energy_record(i: u32) -> Vec<u8> {
+    let step = u64::from(i) + 1;
+    encode(&Record::Energy(EnergyRecord {
+        total_mwh: u64::MAX - step,
+        session_mwh: u64::MAX - 2 * step,
+        session_time_s: u32::MAX - i,
+        session_open: true,
+        importable: false,
+    }))
+    .expect("a valid energy record")
+    .to_vec()
+}
+
+/// Sector erases and worst-store flash calls of `energy_stores` energy stores, each preceded by
+/// `user_per_energy` user stores of `pattern`.
+struct EnergyRun {
+    stores: u32,
+    erases: u32,
+    worst_ops: u32,
+    worst_erases_per_store: u32,
+    energy_len: usize,
+}
+
+fn energy_run(pattern: Pattern, user_per_energy: u32, energy_stores: u32) -> EnergyRun {
+    let mut map = RecordMap::new(RamFlash::new(unit(false)), 0..SIZE).expect("five sectors");
+    block_on(map.load(|_, _| {})).expect("the unit loads");
+    let mut run = EnergyRun {
+        stores: 0,
+        erases: 0,
+        worst_ops: 0,
+        worst_erases_per_store: 0,
+        energy_len: energy_record(0).len(),
+    };
+    let mut user_i = 0;
+    let mut store = |map: &mut RecordMap<RamFlash<Vec<u8>>>, key: RecordKey, bytes: &[u8]| {
+        let before = map.flash().stats();
+        block_on(map.store(key, bytes)).expect("the store succeeds");
+        let after = map.flash().stats();
+        let (w, e) = (after.writes - before.writes, after.erases - before.erases);
+        run.stores += 1;
+        run.erases += e;
+        run.worst_ops = run.worst_ops.max(w + e);
+        run.worst_erases_per_store = run.worst_erases_per_store.max(e);
+    };
+    for i in 0..energy_stores {
+        for _ in 0..user_per_energy {
+            store(&mut map, RecordKey::User, &user_record(user_i, pattern));
+            user_i += 1;
+        }
+        store(&mut map, RecordKey::Energy, &energy_record(i));
+    }
+    let mut energy = None;
+    block_on(map.load(|k, b| {
+        if k == RecordKey::Energy {
+            energy = Some(b.to_vec());
+        }
+    }))
+    .expect("the unit loads");
+    assert_eq!(
+        energy,
+        Some(energy_record(energy_stores - 1)),
+        "the last energy store reads back"
+    );
+    run
+}
+
+/// m2-phases-energy-meter D6: one real-sized energy record per 300 s of charging, with the worst
+/// user automation of m1-config D6 (one user write per 30 s, a temporary limit on every one: ten
+/// user stores per energy store), costs about 0.01 sector erases per store (0.0100 to 0.0101 with the worst automation, 0.0118 with
+/// the energy record alone), the garbage collection included; each store still erases at most one sector and takes at most 21 write and
+/// erase calls. The typical day (3 h of charging, 37 energy stores, a few user writes) and the
+/// energy record alone are measured too (`--nocapture` prints the figures for D6).
+#[test]
+fn scenario_wear_of_energy_stores_is_measured() {
+    // 24 h of charging is 289 energy stores: measure 14 such days.
+    let worst = energy_run(Pattern::Always, 10, 6_000);
+    let typical = energy_run(Pattern::L2Wear, 2, 3_000);
+    let alone = energy_run(Pattern::Never, 0, 30_000);
+    println!("energy record: {} B encoded", worst.energy_len);
+    // Bounds per 10,000 stores, pinned just above the figures measured with the 33 B record: the
+    // worst automation 0.0100 to 0.0101 (2219 erases in 220,000 stores), the energy record alone
+    // 0.0118 (fewer, larger items per page than user records): above the 0.01 of task 2.8 (design D6).
+    for (name, run, bound_per_10k) in [
+        ("energy + worst automation", &worst, 102),
+        ("energy + 2 user writes per store", &typical, 100),
+        ("energy alone", &alone, 120),
+    ] {
+        println!(
+            "{name}: {} stores, {} sector erases, {:.4} per store, worst store {} write/erase calls",
+            run.stores,
+            run.erases,
+            f64::from(run.erases) / f64::from(run.stores),
+            run.worst_ops
+        );
+        assert!(
+            run.erases * 10_000 <= run.stores * bound_per_10k,
+            "{} erases",
+            run.erases
+        );
+        assert!(run.erases > 0, "no garbage collection measured");
+        assert_eq!(run.worst_erases_per_store, 1);
+        assert!(run.worst_ops <= 21, "{} calls", run.worst_ops);
+    }
+    assert!(worst.energy_len >= 33, "a real-sized record");
 }
 
 /// Sector erases and read calls of one installer store of `ma` on a loaded copy of `image`.

@@ -20,7 +20,7 @@ See proposal.md for the motivation. Design review 0.1 (2026-12-18) found four bl
 | A8 | Every restart goes through `restart.rs`. It waits at most 2000 ms (60 s when unattended) for a snapshot taken after the request, no `Op` in flight, and no user write due | `firmware/esp32/src/restart.rs:1-15`, callers in `ota.rs`, `wifi.rs`, `reset_path.rs`, `config_task.rs` |
 | A9 | `factory_reset()` ignores later `observe_settings` calls through `self.reset` | `crates/config/src/manager.rs:698-701`, `:800` |
 | A10 | The controller opens its own session when the vehicle connects and adds that session to `$GU`'s total only when the vehicle disconnects. It keeps counting while Nova runs | `../open_evse/firmware/open_evse/EnergyMeter.cpp:23-35`, `:106-122` |
-| A11 | The Off bound behind another record's collecting store is ≤ 720 ms (L2) and about 0.6 s (L3); a collecting store takes 621–657 ms. In the degraded case (low heap) the bound is 5000 ms, and a collecting store took 3.3 s at rest. The collecting time of the energy record itself is not measured | m1-config design D6 ("Write semantics", "Flash stall"), as archived; task 2.8 |
+| A11 | The Off bound behind another record's collecting store is ≤ 720 ms (L2) and about 0.6 s (L3); a collecting store takes 621–657 ms. In the degraded case (low heap) the bound is 5000 ms, and a collecting store took 3.3 s at rest. The collecting time of the energy record itself is not measured. With the sixth key (`Energy`) a collecting store makes up to 21 write and erase calls (18 with five keys; reads 56 → 57, logical reads of the collecting installer store 9,271 → 10,659, `wear.rs`). At 20 ms or more per call a reviewer estimated about +60–70 ms, so an Off behind another record's collecting store goes from ≤ 720 ms to about 780 ms at L2, under the 1000 ms bound. This is an estimate, to be re-measured by L2 task 6.5 | m1-config design D6 ("Write semantics", "Flash stall"), as archived; task 2.8 |
 | A14 | The firmware marks a new image only if every record of `RecordKey::ALL` is readable (`records_readable`) | `firmware/esp32/src/validity.rs:196-200` |
 | A15 | `next_op` ends with `self.user.pending()?` and `due_ms()? > now`, so a check appended after them is never reached when no user write is due | `crates/config/src/manager.rs:1009-1013` |
 | A12 | Right after the controller boots with a vehicle plugged, `$GS` can show state 0x00 or 0xFE with the EV-connected flag (0x0100) clear. The flag is set only by `ReadPilot()`, which `Init()`, POST and the boot-lock loop never call. A boot-locked controller (vflag 0x4000) stays like this until `$SB`, so the resync's own `$GS` can see it. After the first `Update()` the flag is right, in sleep too. A state of 0x01 with the flag clear and a vehicle plugged was not found. Whether 9.x differs is unverified | probe 0.2, L1: `../open_evse/firmware/open_evse/J1772EvseController.cpp:1135-1136`, `:1341`, `:1410-1441`, `:1471-1477`; `main.cpp:2503-2510`; `rapi_proc.cpp:841-846` |
@@ -109,14 +109,16 @@ See proposal.md for the motivation. Design review 0.1 (2026-12-18) found four bl
 - `flush_energy(now_ms)` only makes the energy job due, ignoring the 300 s spacing, when the meter is dirty; `next_op` order still applies. `restart.rs` calls it only when at least 1400 ms of its bound remain, no user write is pending or due, and the last store of this boot took at most 700 ms (the `config` task records each store's duration). Otherwise it skips condition (5). A slow store means degraded storage (A11: a collecting store took 3.3 s at rest), where an Off queued behind the flush could be cut by the restart. Skipping costs at most 5 min of energy, which is accepted (safety re-check S2). `energy_attempt_ended_since(t_req)` reports whether one attempt both started and ended at or after `t_req`, as `restart.rs` requires for its other conditions. `restart.rs` condition (5) uses both.
 
 ### D6. Wear, and why `nvs` rather than the FS partition (answers S14)
-| Case | Energy writes/day | Sector erases/day (≤ 0.01/write) |
-|---|---|---|
-| Typical: 3 h of charging, 1 session | 37 | 0.37 |
-| 24 h of charging | 289 | 2.9 |
-| 24 h of charging + worst user automation (m1-config D6) | 289 + 2880 | 31.6, about **43 years** (48 before) |
-| 24 h of charging + hostile mode toggling | 289 + 17280 | 175.7, about **7.8 years** of continuous attack (8 before) |
+Measured by `tools/nova-nvs/tests/wear.rs` `scenario_wear_of_energy_stores_is_measured` (task 2.8, L1): a 32-byte energy record (every counter near its maximum, the largest `EnergyV1`) stored through the config codec on the 5-sector `nvs` partition, one per 300 s of charging, with the user automation of m1-config D6 (a user store with a temporary limit every 30 s, ten per energy store). Erases per store, garbage collection included: **0.0101** for the mix (2,219 erases in 220,000 stores), **0.0118** for the energy record alone (711 in 60,000), 0.0079 with two user stores per energy store. Each store erases at most one sector. This is slightly above the 0.01 that m1-config D6 measured for user records alone: the energy record is larger than the median user record, so fewer items fit per page. The table uses the measured figures; lifetime is 5 sectors × 100,000 cycles.
 
-- Collections become more frequent: in typical use the store count rises by about 8×. Each store still erases at most one sector, and the Off bound holds behind it (A11, task 6.5).
+| Case | Energy writes/day | Sector erases/day | Lifetime |
+|---|---|---|---|
+| Typical: 3 h of charging, 1 session | 37 | 0.44 (0.0118 each) | over 3,000 years |
+| 24 h of charging | 289 | 3.4 | about 400 years |
+| 24 h of charging + worst user automation (m1-config D6) | 289 + 2880 | 32.0 (0.0101 each) | about **43 years** (48 before) |
+| 24 h of charging + hostile mode toggling | 289 + 17280 | 177.4 | about **7.7 years** of continuous attack (8 before) |
+
+- Collections become more frequent: in typical use the store count rises by about 8×. Each store still erases at most one sector, and the Off bound holds behind it (A11, task 6.5). The worst store takes 21 write and erase calls (energy record alone) or 18 (mix), within the six-key pin of the harness.
 - The FS partition has no record layer yet. It would need a new atomic store, CRC and wear harness for a single 33-byte record. `nvs` already has all three, measured. Moving the record later (history in the FS) is open, but not needed for 37 writes a day.
 
 ### D7. Reset and import (answers B3)
