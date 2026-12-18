@@ -35,6 +35,10 @@ pub struct EnergyCounters {
     /// `presence` is known, no unplug is pending and the latest post-resync reading agrees
     /// with it. A reading with state 0x00 or the boot-lock flag makes it false.
     pub settled: bool,
+    /// Observation time of the last post-resync status reading taken (the older of its state
+    /// and vflags), the one behind `presence` and `settled`; `None` before the first. Core 0
+    /// refuses an import unless it is later than the `$GU` answer (D7).
+    pub reading_at_ms: Option<u64>,
 }
 
 /// The two status observations a reading is made of, to tell a new reading from the last.
@@ -139,6 +143,13 @@ impl EnergyTracker {
     /// Presence from a new, synced, post-resync status reading (D3).
     fn take_reading(&mut self, t: &Turn<'_>) {
         let c = &mut self.counters;
+        let (state, vflags) = (t.snapshot.state, t.snapshot.vflags);
+        if let Some(at) = match (state, vflags) {
+            (Some(s), Some(v)) => Some(s.observed_at_ms.min(v.observed_at_ms)),
+            (s, v) => s.map(|s| s.observed_at_ms).or(v.map(|v| v.observed_at_ms)),
+        } {
+            c.reading_at_ms = Some(at);
+        }
         // The one presence rule (F14), minus the boot-locked controller (A12): its readings
         // carry no presence.
         let boot_locked = t

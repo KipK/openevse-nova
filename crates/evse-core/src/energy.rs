@@ -6,7 +6,7 @@
 //! snapshot comes with `read_at_ms`, the charger clock at which it was read.
 //!
 //! Ownership: one owner (the `ConfigManager`, under its lock) feeds it snapshots, stores its
-//! [`Meter::record`] and stages reset and import. Every call completes synchronously, so
+//! [`Meter::save_record`] and stages reset and import. Every call completes synchronously, so
 //! nothing is half-applied when a caller goes away: a staged job stays until the owner applies
 //! or abandons it.
 //!
@@ -70,7 +70,8 @@ pub enum StageError {
     Busy,
     /// An import was already done since the last reset.
     NotImportable,
-    /// The last snapshot is not settled, or its presence disagrees with the session (D7).
+    /// The last snapshot is not settled, its presence disagrees with the session, or its
+    /// status reading is not later than the `$GU` answer (D7).
     SessionChanging,
 }
 
@@ -160,17 +161,19 @@ impl Meter {
             // A plug-in implies the close of an open session.
             out.save_now = self.session_open;
             self.start_session();
-            if let Some((at_nj, at_ms)) = counters.at_plug_in {
+            // Exactly the energy since the plug-in, whatever else the window held; a missing
+            // or implausible plug-in point opens the session at 0 instead.
+            let since = counters.at_plug_in.and_then(|(at_nj, at_ms)| {
                 let since_nj = counters.energy_nj.wrapping_sub(at_nj);
                 let since_ms = counters.charge_ms.wrapping_sub(at_ms);
-                // Exactly the energy since the plug-in, whatever else the window held; a
-                // value no charge since boot could reach opens the session at 0 instead.
-                if plausible(since_nj, since_ms, read_at_ms) {
+                plausible(since_nj, since_ms, read_at_ms).then_some((since_nj, since_ms))
+            });
+            match since {
+                Some((since_nj, since_ms)) => {
                     self.session_nj = u128::from(since_nj);
                     self.session_ms = since_ms;
-                } else {
-                    out.rebaselined = true;
                 }
+                None => out.rebaselined = true,
             }
         } else if self.session_open {
             self.session_nj = self.session_nj.saturating_add(u128::from(d_nj));
@@ -182,7 +185,9 @@ impl Meter {
                 self.session_open = false;
                 out.save_now = true;
             }
-            // Only after a Nova boot: a vehicle seen before any plug-in of this boot.
+            // Only after a Nova boot with a closed saved session: a vehicle seen before any
+            // plug-in of this boot. The session starts at this snapshot, so the energy between
+            // core 1's first reading and it goes to the total only (accepted, D3 scoping).
             Some(true) if !self.session_open && !plugged_in => self.start_session(),
             _ => {}
         }
@@ -216,13 +221,19 @@ impl Meter {
         self.importable
     }
 
-    /// The last snapshot is settled and agrees with the session: an import may be staged (D7).
+    /// The last snapshot is settled and agrees with the session (D7).
     pub fn session_settled(&self) -> bool {
         self.last.settled && self.last.presence == Some(self.session_open)
     }
 
-    /// What a save stores now.
-    pub fn record(&self) -> Saved {
+    /// Observation time of the status reading behind the last snapshot's presence, on the
+    /// charger clock; `None` before any reading of this boot. An import waits until it is
+    /// later than the `$GU` answer (D7).
+    pub fn last_reading_at_ms(&self) -> Option<u64> {
+        self.last.reading_at_ms
+    }
+
+    fn values(&self) -> Saved {
         Saved {
             total_mwh: to_u64(self.total_nj / NJ_PER_MWH),
             session_mwh: to_u64(self.session_nj / NJ_PER_MWH),
@@ -232,12 +243,19 @@ impl Meter {
         }
     }
 
-    /// The record differs from the one last known to be stored.
-    pub fn dirty(&self) -> bool {
-        self.record() != self.stored
+    /// What a periodic or close save stores now; `None` while a reset or import is staged, so
+    /// that no value read before it can be stored after it (D7). Saves wait for the staged
+    /// job and are built from the applied meter.
+    pub fn save_record(&self) -> Option<Saved> {
+        self.staged.is_none().then(|| self.values())
     }
 
-    /// The store of `record` (taken from [`Meter::record`]) succeeded.
+    /// A save is due: nothing staged, and the record differs from the one last stored.
+    pub fn dirty(&self) -> bool {
+        self.save_record().is_some_and(|r| r != self.stored)
+    }
+
+    /// The store of `record` (from [`Meter::save_record`]) succeeded.
     pub fn mark_saved(&mut self, record: Saved) {
         self.stored = record;
     }
@@ -265,10 +283,15 @@ impl Meter {
     /// Stage an import of the controller's lifetime total `controller_total_wh` (`$GU`): the
     /// total becomes that times `phases` plus the open session, which the controller has not
     /// added yet (D7, A10). `phases` is clamped to 1..=3.
+    ///
+    /// `gu_answered_at_ms` is when the `$GU` answer was observed, on the charger clock. The
+    /// session check holds only on a status reading observed after it: the controller adds
+    /// its session to `$GU` at unplug, before Nova has a reading of it (D7).
     pub fn stage_import(
         &mut self,
         controller_total_wh: u64,
         phases: u8,
+        gu_answered_at_ms: u64,
     ) -> Result<Saved, StageError> {
         if self.staged.is_some() {
             return Err(StageError::Busy);
@@ -276,10 +299,14 @@ impl Meter {
         if !self.importable {
             return Err(StageError::NotImportable);
         }
-        if !self.session_settled() {
+        let read_after_gu = self
+            .last
+            .reading_at_ms
+            .is_some_and(|at| at > gu_answered_at_ms);
+        if !read_after_gu || !self.session_settled() {
             return Err(StageError::SessionChanging);
         }
-        let mut record = self.record();
+        let mut record = self.values();
         let session_mwh = if self.session_open {
             record.session_mwh
         } else {

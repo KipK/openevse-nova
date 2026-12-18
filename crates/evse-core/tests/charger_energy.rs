@@ -583,3 +583,20 @@ fn scenario_nothing_counts_on_a_status_older_than_its_maximum_age() {
         "{a:?} {b:?} {c:?}"
     );
 }
+
+/// Core 1 stamps each reading with its observation time (the older of state and vflags), so
+/// core 0 can refuse an import on a reading taken before the `$GU` answer (D7).
+#[test]
+fn a_reading_carries_its_observation_time() {
+    let mut h = charging(16, 1);
+    let since = h.now;
+    h.advance_until(5000, |h| {
+        counters(h).reading_at_ms.is_some_and(|at| at > since)
+    });
+    let snap = h.ch.link().snapshot();
+    let state_at = snap.state.expect("a state reading").observed_at_ms;
+    let vflags_at = snap.vflags.expect("a vflags reading").observed_at_ms;
+    let at = counters(&h).reading_at_ms.expect("a reading");
+    assert_eq!(at, state_at.min(vflags_at));
+    assert!(at <= h.now);
+}

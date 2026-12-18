@@ -46,6 +46,7 @@ impl Core1 {
     fn reading(&mut self, raw: Option<bool>) {
         self.now += 1;
         let c = &mut self.c;
+        c.reading_at_ms = Some(self.now);
         let Some(raw) = raw else {
             c.settled = false;
             return;
@@ -80,6 +81,11 @@ impl Core1 {
     fn observe(&self, m: &mut Meter) -> Observation {
         m.observe(self.now, &self.c)
     }
+}
+
+/// What a save stores now; nothing may be staged.
+fn rec(m: &Meter) -> Saved {
+    m.save_record().expect("nothing staged")
 }
 
 fn saved(total_wh: u64, session_wh: u64, session_open: bool) -> Saved {
@@ -139,7 +145,7 @@ fn rounding_never_builds_up() {
         let _ = c1.observe(&mut m);
     }
     assert_eq!(m.total_wh(), 1);
-    assert_eq!(m.record().total_mwh, 1000);
+    assert_eq!(rec(&m).total_mwh, 1000);
 }
 
 #[test]
@@ -175,8 +181,8 @@ fn scenario_unplugged_while_nova_was_down() {
     assert!(!m.session_open());
     assert!(out.save_now && m.dirty());
     assert_eq!(m.session_wh(), 12_400);
-    assert_eq!(m.record().session_mwh, 12_400_000);
-    assert_eq!(m.record().session_time_s, 3600);
+    assert_eq!(rec(&m).session_mwh, 12_400_000);
+    assert_eq!(rec(&m).session_time_s, 3600);
 }
 
 #[test]
@@ -307,7 +313,7 @@ fn an_older_or_equal_snapshot_is_ignored() {
     let (mut m, mut c1) = plugged(saved(50_000, 0, true));
     c1.charge(60_000, P16_UW);
     let _ = c1.observe(&mut m);
-    let before = (m.record(), m.total_wh());
+    let before = (rec(&m), m.total_wh());
     let mut older = c1.clone();
     older.now -= 1000;
     older.c.energy_nj += 10 * NJ_WH;
@@ -317,7 +323,7 @@ fn an_older_or_equal_snapshot_is_ignored() {
     same.c.energy_nj += 10 * NJ_WH;
     same.c.plug_ins += 1;
     assert!(same.observe(&mut m).stale);
-    assert_eq!((m.record(), m.total_wh()), before);
+    assert_eq!((rec(&m), m.total_wh()), before);
     // The next later snapshot takes its delta from the last one taken.
     c1.charge(1000, P16_UW);
     let _ = c1.observe(&mut m);
@@ -341,7 +347,7 @@ fn a_rebaselined_snapshot_holding_a_plug_in() {
     assert_eq!(m.total_wh(), 50_000, "the delta is discarded");
     assert!(m.session_open(), "steps 4 and 5 still run");
     assert_eq!(
-        m.record().session_mwh,
+        rec(&m).session_mwh,
         u64::try_from(u128::from(c1.c.energy_nj - at) / NJ_PER_MWH).unwrap()
     );
     // Counting resumes from the new baseline.
@@ -350,7 +356,7 @@ fn a_rebaselined_snapshot_holding_a_plug_in() {
     let out = c1.observe(&mut m);
     assert!(!out.rebaselined);
     assert_eq!(
-        m.record().total_mwh,
+        rec(&m).total_mwh,
         50_000_000 + u64::try_from(u128::from(c1.c.energy_nj - base) / NJ_PER_MWH).unwrap()
     );
 }
@@ -370,6 +376,19 @@ fn an_implausible_charge_time_is_discarded_too() {
 }
 
 #[test]
+fn a_plug_in_without_its_point_opens_at_zero_and_is_flagged() {
+    let (mut m, mut c1) = plugged(saved(50_000, 12_400, true));
+    c1.unplug();
+    c1.plug_in();
+    c1.c.at_plug_in = None;
+    c1.charge(60_000, P16_UW);
+    let out = c1.observe(&mut m);
+    assert!(out.rebaselined && out.save_now);
+    assert!(m.session_open());
+    assert_eq!((m.session_wh(), m.session_charge_time_s()), (0, 0));
+}
+
+#[test]
 fn wrapping_counters_give_the_right_delta() {
     let mut m = Meter::default();
     let mut c1 = Core1::default();
@@ -378,18 +397,18 @@ fn wrapping_counters_give_the_right_delta() {
     c1.now = 300 * 3_600_000;
     c1.c.energy_nj = u64::MAX - 5 * NJ_WH + 1;
     let _ = c1.observe(&mut m);
-    let total0 = m.record().total_mwh;
+    let total0 = rec(&m).total_mwh;
     c1.now += 3_600_000;
     c1.c.energy_nj = c1.c.energy_nj.wrapping_add(10 * NJ_WH);
     let out = c1.observe(&mut m);
     assert!(!out.rebaselined);
-    assert_eq!(m.record().total_mwh - total0, 10_000);
+    assert_eq!(rec(&m).total_mwh - total0, 10_000);
 }
 
 #[test]
 fn scenario_idle_charger_is_never_dirty() {
     let (mut m, mut c1) = plugged(saved(50_000, 12_400, true));
-    m.mark_saved(m.record());
+    m.mark_saved(rec(&m));
     for _ in 0..2880 {
         c1.idle(30_000);
         c1.reading(Some(true));
@@ -399,14 +418,14 @@ fn scenario_idle_charger_is_never_dirty() {
     c1.charge(4000, P16_UW);
     let _ = c1.observe(&mut m);
     assert!(m.dirty(), "charge time and energy changed");
-    m.mark_saved(m.record());
+    m.mark_saved(rec(&m));
     assert!(!m.dirty());
 }
 
 #[test]
 fn fresh_meter_is_zero_closed_and_importable() {
     let m = Meter::default();
-    assert_eq!(m.record(), Saved::FRESH);
+    assert_eq!(rec(&m), Saved::FRESH);
     assert!(m.importable() && !m.session_open() && !m.dirty());
 }
 
@@ -457,17 +476,51 @@ fn reset_keeps_a_session_started_after_staging() {
 }
 
 #[test]
+fn nothing_can_be_saved_while_a_reset_or_import_is_staged() {
+    let (mut m, mut c1) = imported();
+    c1.charge(600_000, P16_UW);
+    let _ = c1.observe(&mut m);
+    let before = rec(&m);
+    assert!(m.dirty());
+    let _ = m.stage_reset().unwrap();
+    assert_eq!(
+        m.save_record(),
+        None,
+        "values read before the reset are never stored"
+    );
+    assert!(!m.dirty());
+    // Still none after a session close while staged; the close save waits for the job.
+    c1.unplug();
+    assert!(c1.observe(&mut m).save_now);
+    assert_eq!(m.save_record(), None);
+    assert!(m.apply_staged());
+    let after = rec(&m);
+    assert_ne!(after, before);
+    assert_eq!(after.total_mwh, 0, "built from the applied meter");
+    assert!(!after.session_open && after.importable);
+    // The same after an abandoned job: saves come back with the unchanged values.
+    c1.plug_in();
+    c1.charge(600_000, P16_UW);
+    let _ = c1.observe(&mut m);
+    let before = rec(&m);
+    let _ = m.stage_reset().unwrap();
+    assert_eq!(m.save_record(), None);
+    m.abandon_staged();
+    assert_eq!(m.save_record(), Some(before));
+}
+
+#[test]
 fn scenario_reset_not_saved() {
     let (mut m, mut c1) = imported();
     c1.charge(1000, P16_UW);
     let _ = c1.observe(&mut m);
-    let before = m.record();
+    let before = rec(&m);
     let _ = m.stage_reset().unwrap();
     m.abandon_staged();
-    assert_eq!(m.record(), before);
+    assert_eq!(rec(&m), before);
     assert!(!m.importable());
     assert!(!m.apply_staged(), "nothing left to apply");
-    assert_eq!(m.record(), before);
+    assert_eq!(rec(&m), before);
 }
 
 #[test]
@@ -475,10 +528,10 @@ fn scenario_three_phase_import_during_a_session() {
     let mut s = saved(0, 2_000, true);
     s.importable = true;
     let (mut m, mut c1) = plugged(s);
-    let staged = m.stage_import(400_000, 3).unwrap();
+    let staged = m.stage_import(400_000, 3, 0).unwrap();
     assert_eq!(staged.total_mwh, 1_202_000_000);
     assert!(!staged.importable);
-    assert_eq!(m.stage_import(400_000, 3), Err(StageError::Busy));
+    assert_eq!(m.stage_import(400_000, 3, 0), Err(StageError::Busy));
     assert_eq!(m.stage_reset(), Err(StageError::Busy));
     c1.charge(3_600_000, P16_UW);
     let _ = c1.observe(&mut m);
@@ -486,11 +539,14 @@ fn scenario_three_phase_import_during_a_session() {
     let counted = c1.c.energy_nj / NJ_WH;
     assert_eq!(m.total_wh(), 1_202_000 + counted);
     assert_eq!(m.session_wh(), 2_000 + counted, "the session is untouched");
-    assert_eq!(m.stage_import(400_000, 3), Err(StageError::NotImportable));
+    assert_eq!(
+        m.stage_import(400_000, 3, 0),
+        Err(StageError::NotImportable)
+    );
     let _ = m.stage_reset().unwrap();
     assert!(m.apply_staged());
     assert!(
-        m.stage_import(400_000, 3).is_ok(),
+        m.stage_import(400_000, 3, 0).is_ok(),
         "allowed again after a reset"
     );
 }
@@ -503,7 +559,7 @@ fn scenario_import_after_weeks_of_use() {
     let mut c1 = Core1::default();
     c1.unplug();
     let _ = c1.observe(&mut m);
-    let staged = m.stage_import(395_000, 1).unwrap();
+    let staged = m.stage_import(395_000, 1, 0).unwrap();
     assert_eq!(
         staged.total_mwh, 395_000_000,
         "a closed session is in $GU already"
@@ -520,27 +576,69 @@ fn scenario_import_while_the_vehicle_is_being_unplugged() {
     let (mut m, mut c1) = plugged(s);
     c1.reading(Some(false));
     let _ = c1.observe(&mut m);
-    let before = m.record();
-    assert_eq!(m.stage_import(400_000, 1), Err(StageError::SessionChanging));
+    let before = rec(&m);
+    assert_eq!(
+        m.stage_import(400_000, 1, 0),
+        Err(StageError::SessionChanging)
+    );
     assert_eq!(m.staged(), None);
-    assert_eq!(m.record(), before);
+    assert_eq!(rec(&m), before);
     // Closed and agreeing again: allowed.
     c1.reading(Some(false));
     let _ = c1.observe(&mut m);
-    assert!(m.stage_import(400_000, 1).is_ok());
+    assert!(m.stage_import(400_000, 1, 0).is_ok());
+}
+
+#[test]
+fn a_status_reading_before_the_gu_answer_never_passes_the_import_check() {
+    let mut s = saved(0, 2_000, true);
+    s.importable = true;
+    let (mut m, mut c1) = plugged(s);
+    // The controller adds its session to $GU at unplug, before Nova has a reading of it.
+    c1.idle(1000);
+    let gu_at = c1.now;
+    assert!(
+        m.session_settled(),
+        "the reading before $GU still shows the vehicle"
+    );
+    assert_eq!(
+        m.stage_import(400_000, 1, gu_at),
+        Err(StageError::SessionChanging)
+    );
+    let r = m.last_reading_at_ms().unwrap();
+    assert_eq!(
+        m.stage_import(400_000, 1, r),
+        Err(StageError::SessionChanging),
+        "a reading at the same time as the answer is not later"
+    );
+    // The first reading after the answer shows the unplug in progress: still refused.
+    c1.reading(Some(false));
+    let _ = c1.observe(&mut m);
+    assert_eq!(
+        m.stage_import(400_000, 1, gu_at),
+        Err(StageError::SessionChanging)
+    );
+    c1.reading(Some(false));
+    let _ = c1.observe(&mut m);
+    assert!(m.last_reading_at_ms().unwrap() > gu_at);
+    let staged = m.stage_import(400_000, 1, gu_at).unwrap();
+    assert_eq!(
+        staged.total_mwh, 400_000_000,
+        "the closed session is in $GU"
+    );
 }
 
 #[test]
 fn import_refused_before_any_reading_and_on_a_boot_reading() {
     let mut m = Meter::default();
-    assert_eq!(m.stage_import(1, 1), Err(StageError::SessionChanging));
+    assert_eq!(m.stage_import(1, 1, 0), Err(StageError::SessionChanging));
     let mut c1 = Core1::default();
     c1.plug_in();
     let _ = c1.observe(&mut m);
     assert!(m.session_settled());
     c1.reading(None);
     let _ = c1.observe(&mut m);
-    assert_eq!(m.stage_import(1, 1), Err(StageError::SessionChanging));
+    assert_eq!(m.stage_import(1, 1, 0), Err(StageError::SessionChanging));
 }
 
 // ---- Property tests (task 1.5) ----
@@ -613,11 +711,22 @@ fn mwh(nj: u64) -> u64 {
     u64::try_from(u128::from(nj) / NJ_PER_MWH).unwrap()
 }
 
+/// The visible values, staged or not.
+fn values(m: &Meter) -> (u64, u64, u32, bool, bool) {
+    (
+        m.total_wh(),
+        m.session_wh(),
+        m.session_charge_time_s(),
+        m.session_open(),
+        m.importable(),
+    )
+}
+
 /// The session matches the energy and time since the last plug-in of this boot.
 fn session_since_plug_in(m: &Meter, c: &EnergyCounters) -> Result<(), TestCaseError> {
     if c.plug_ins > 0 {
         let (at_nj, at_ms) = c.at_plug_in.unwrap();
-        let r = m.record();
+        let r = rec(m);
         prop_assert_eq!(r.session_mwh, mwh(c.energy_nj - at_nj));
         prop_assert_eq!(u64::from(r.session_time_s), (c.charge_ms - at_ms) / 1000);
         prop_assert_eq!(r.session_open, c.presence == Some(true));
@@ -630,7 +739,9 @@ proptest! {
 
     /// The total never decreases and is exact; the session is the energy since the last
     /// plug-in of this boot; a meter that misses snapshots or gets older ones again ends in
-    /// the same state as one that saw them all.
+    /// the same state as one that saw them all. These exact claims exclude re-baselined
+    /// windows (a discarded delta is lost by design): the model only produces plausible
+    /// deltas, and the test asserts that none was re-baselined.
     #[test]
     fn missed_or_repeated_snapshots_change_nothing(
         start in restored(),
@@ -645,7 +756,7 @@ proptest! {
         for (i, (at, c)) in snaps.iter().enumerate() {
             let out = all.observe(*at, c);
             prop_assert!(!out.stale && !out.rebaselined);
-            let total = all.record().total_mwh;
+            let total = rec(&all).total_mwh;
             prop_assert!(total >= last_total);
             last_total = total;
             prop_assert_eq!(total, start.total_mwh + mwh(c.energy_nj));
@@ -656,59 +767,64 @@ proptest! {
             if choice == 0 && !is_last {
                 continue; // missed
             }
-            let before = some.record().total_mwh;
+            let before = rec(&some).total_mwh;
             let _ = some.observe(*at, c);
-            prop_assert!(some.record().total_mwh >= before);
+            prop_assert!(rec(&some).total_mwh >= before);
             seen.push(i);
             if choice >= 2 {
                 // An older or the same snapshot again: ignored.
                 let j = seen[replay.index(seen.len())];
                 let (old_at, old) = &snaps[j];
-                let r = some.record();
+                let r = rec(&some);
                 prop_assert!(some.observe(*old_at, old).stale);
-                prop_assert_eq!(some.record(), r);
+                prop_assert_eq!(rec(&some), r);
             }
         }
         let (_, last) = snaps.last().unwrap();
-        prop_assert_eq!(some.record().total_mwh, all.record().total_mwh);
+        prop_assert_eq!(rec(&some).total_mwh, rec(&all).total_mwh);
         if last.plug_ins > 0 {
-            prop_assert_eq!(some.record(), all.record());
+            prop_assert_eq!(rec(&some), rec(&all));
             session_since_plug_in(&some, last)?;
         }
     }
 
     /// The total decreases only when a staged reset or import applies, and then becomes the
-    /// staged value plus the energy counted since staging.
+    /// staged value plus the energy counted since staging. While one is staged nothing can be
+    /// saved, and an import passes its session check only on a status reading later than the
+    /// `$GU` answer.
     #[test]
     fn total_decreases_only_by_reset_or_import(
         start in restored(),
         steps in proptest::collection::vec(step(), 1..60),
-        ops in proptest::collection::vec((0u8..8, 0u64..=1_000_000, any::<bool>()), 60),
+        ops in proptest::collection::vec((0u8..8, 0u64..=1_000_000, any::<bool>(), -3i64..=3), 60),
     ) {
         let snaps = run(&steps);
         let mut m = Meter::restore(start);
-        let mut last_total = start.total_mwh;
-        // (staged record, energy counted at staging)
-        let mut staged: Option<(Saved, u64)> = None;
+        let mut last_wh = m.total_wh();
+        // The staged record and the counters of the snapshot it was staged on.
+        let mut staged: Option<(Saved, EnergyCounters)> = None;
         for (i, (at, c)) in snaps.iter().enumerate() {
             let _ = m.observe(*at, c);
-            let (counted, last) = (c.energy_nj, *c);
-            let total = m.record().total_mwh;
-            prop_assert!(total >= last_total, "decreased without a reset or import");
-            last_total = total;
-            let (op, wh, three) = ops.get(i).copied().unwrap_or((7, 0, false));
+            prop_assert!(m.total_wh() >= last_wh, "decreased without a reset or import");
+            last_wh = m.total_wh();
+            prop_assert_eq!(m.save_record().is_none(), staged.is_some());
+            prop_assert!(!(staged.is_some() && m.dirty()));
+            let (op, wh, three, gu_offset) = ops.get(i).copied().unwrap_or((7, 0, false, 0));
             match op {
                 0 => {
                     let r = m.stage_reset();
                     prop_assert_eq!(r.is_ok(), staged.is_none());
                     if let Ok(rec) = r {
                         prop_assert_eq!(rec.total_mwh, 0);
-                        staged = Some((rec, counted));
+                        staged = Some((rec, *c));
                     }
                 }
                 1 => {
                     let phases = if three { 3 } else { 1 };
-                    let settled = last.settled && last.presence == Some(m.session_open());
+                    let gu_at = c.reading_at_ms.unwrap_or(0).saturating_add_signed(gu_offset);
+                    let settled = c.settled
+                        && c.presence == Some(m.session_open())
+                        && c.reading_at_ms.is_some_and(|r| r > gu_at);
                     let expect = if staged.is_some() {
                         Err(StageError::Busy)
                     } else if !m.importable() {
@@ -718,30 +834,52 @@ proptest! {
                     } else {
                         Ok(())
                     };
-                    let session = if m.session_open() { m.record().session_mwh } else { 0 };
-                    let r = m.stage_import(wh, phases);
+                    let session = if expect.is_ok() && m.session_open() {
+                        rec(&m).session_mwh
+                    } else {
+                        0
+                    };
+                    let r = m.stage_import(wh, phases, gu_at);
                     prop_assert_eq!(r.map(|_| ()), expect);
                     if let Ok(rec) = r {
                         prop_assert_eq!(rec.total_mwh, wh * u64::from(phases) * 1000 + session);
-                        staged = Some((rec, counted));
+                        staged = Some((rec, *c));
                     }
                 }
                 2 | 3 => {
                     let applied = m.apply_staged();
                     prop_assert_eq!(applied, staged.is_some());
-                    if let Some((rec, at_stage)) = staged.take() {
-                        let r = m.record();
-                        prop_assert_eq!(r.total_mwh, rec.total_mwh + mwh(counted - at_stage));
-                        prop_assert_eq!(r.importable, rec.importable);
-                        prop_assert_eq!(m.dirty(), r != rec);
-                        last_total = r.total_mwh;
+                    if let Some((staged_rec, s)) = staged.take() {
+                        let r = rec(&m);
+                        prop_assert_eq!(
+                            r.total_mwh,
+                            staged_rec.total_mwh + mwh(c.energy_nj - s.energy_nj)
+                        );
+                        prop_assert_eq!(r.importable, staged_rec.importable);
+                        prop_assert_eq!(m.dirty(), r != staged_rec);
+                        // A reset zeroes the session it was staged on (exact once a plug-in of
+                        // this boot started it); a session started since is kept whole.
+                        let reset = staged_rec.importable;
+                        if reset && s.plug_ins > 0 {
+                            let (from_nj, from_ms) = if c.plug_ins == s.plug_ins {
+                                (s.energy_nj, s.charge_ms)
+                            } else {
+                                c.at_plug_in.unwrap()
+                            };
+                            prop_assert_eq!(r.session_mwh, mwh(c.energy_nj - from_nj));
+                            prop_assert_eq!(
+                                u64::from(r.session_time_s),
+                                (c.charge_ms - from_ms) / 1000
+                            );
+                        }
+                        last_wh = m.total_wh();
                     }
                 }
                 4 => {
-                    let r = m.record();
+                    let before = values(&m);
                     m.abandon_staged();
                     staged = None;
-                    prop_assert_eq!(m.record(), r);
+                    prop_assert_eq!(values(&m), before);
                 }
                 _ => {}
             }
