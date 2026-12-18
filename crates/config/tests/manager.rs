@@ -1938,15 +1938,16 @@ fn scenario_three_phase_before_the_image_mark() {
     }
 }
 
-/// D9 provenance: `phases_defaulted` is true only for a v1 record.
+/// D9 provenance: `phases_defaulted` is true for a v1 record and for an unreadable one (the
+/// count is unknown); an absent record (a fresh unit) has nothing to confirm.
 #[test]
-fn phases_defaulted_only_for_a_v1_record() {
+fn phases_defaulted_for_a_v1_or_unreadable_record() {
     let cases = [
         ("v1", commissioned(32_000, 32_000), true, 1),
         ("v2 single-phase", commissioned_v2(32_000, 1), false, 1),
         ("v2 three-phase", commissioned_v2(32_000, 3), false, 3),
         ("absent", claimed_fresh(), false, 1),
-        ("unreadable", installer_unreadable(), false, 1),
+        ("unreadable", installer_unreadable(), true, 1),
     ];
     for (name, flash, defaulted, phases) in cases {
         let m = load(&flash);

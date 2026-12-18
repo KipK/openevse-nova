@@ -226,7 +226,7 @@ impl Bench {
         &mut self,
         wait: EnergyWait,
         flash: Option<(u32, bool)>,
-    ) -> Result<(), ApiError> {
+    ) -> Result<u64, ApiError> {
         for turn in 0..200u32 {
             if let Some((after, ok)) = flash {
                 if turn == after {
@@ -241,9 +241,8 @@ impl Bench {
         panic!("the wait never ended");
     }
 
-    fn finish(&mut self, path: &str, case: &str, result: Result<(), ApiError>) -> Exchange {
-        let meter = self.rig.config.energy_meter();
-        let ex = exchange(|b| render_job(result, meter, b));
+    fn finish(&mut self, path: &str, case: &str, result: Result<u64, ApiError>) -> Exchange {
+        let ex = exchange(|b| render_job(result, b));
         self.declared(path, case, ex)
     }
 }
@@ -340,18 +339,23 @@ fn an_answer_taken_after_the_bound_is_no_answer() {
 #[test]
 fn the_energy_routes_need_an_installer_session() {
     let mut b = Bench::new(1, None, true);
-    for (method, path, body) in [
-        ("GET", ENERGY, ""),
-        ("POST", IMPORT, r#"{"controller_total_wh":1}"#),
-        ("POST", RESET, r#"{"confirm":"energy-reset"}"#),
-    ] {
-        // No token: refused before the body is read.
+    let valid = b.rig.authorization();
+    let forged = b"Bearer 00000000000000000000000000000000".to_vec();
+    for (method, path) in [("GET", ENERGY), ("POST", IMPORT), ("POST", RESET)] {
+        // Refused before the body is read, whatever it holds.
         let req = crate::samples::request(method, path, "garbage");
         let call = crate::samples::route(&req).expect("routed");
         assert_eq!(call.access(), api::route::Access::Installer);
-        let refused = b.rig.auth.authorize(req.authorization, b.now());
-        let _ = body;
-        assert!(refused.is_err(), "{method} {path}");
+        let now = b.now();
+        assert!(b.rig.auth.authorize(None, now).is_err(), "no token: {path}");
+        assert!(
+            b.rig.auth.authorize(Some(&forged), now).is_err(),
+            "a token that is no installer session: {path}"
+        );
+        assert!(
+            b.rig.auth.authorize(Some(&valid), now).is_ok(),
+            "an installer session passes: {path}"
+        );
     }
 }
 
@@ -689,5 +693,5 @@ fn a_handler_that_went_away_leaves_the_job_to_finish() {
     b.rig.flash_all(true);
     assert_eq!(b.total_wh(), 0);
     let wait = EnergyWait::new(gone, 0);
-    assert_eq!(wait.poll(&b.rig.energy, 1_000_000), WaitPoll::Done(Ok(())));
+    assert_eq!(wait.poll(&b.rig.energy, 1_000_000), WaitPoll::Done(Ok(0)));
 }

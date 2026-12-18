@@ -274,7 +274,6 @@ fn shown(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> Shown {
     state.controller_capacity_ma = untimed(state.controller_capacity_ma);
     state.measured_current_ma = untimed(state.measured_current_ma);
     state.voltage_mv = untimed(state.voltage_mv);
-    state.charge_time_s = untimed(state.charge_time_s);
     state.power_w = untimed(state.power_w);
     // Core 1's counters change on every reading; the meter on core 0 shows the energy, at the
     // granularity a client sees: whole Wh, and the session time in whole minutes (the forced

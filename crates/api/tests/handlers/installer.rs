@@ -246,7 +246,8 @@ impl Rig {
     fn deliver(&mut self, completion: Completion) {
         let now = self.now();
         let before = self.applier.accepted_max_ma();
-        self.energy.completed(&completion);
+        self.energy
+            .completed(&completion, self.config.energy_meter());
         self.applier.completed(now, &completion);
         let ticket = match completion {
             Completion::InstallerStored { ticket, .. }

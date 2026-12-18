@@ -226,7 +226,6 @@ pub fn full_state() -> ChargerState {
         controller_max_ma: Some(value(u32::MAX, 0)),
         measured_current_ma: Some(value(i32::MIN, 0)),
         voltage_mv: Some(value(i32::MIN, 0)),
-        charge_time_s: Some(value(u32::MAX, 0)),
         power_w: Some(value(i32::MIN, 0)),
         energy: EnergyCounters::default(),
         vehicle_connected: Some(true),
@@ -285,7 +284,6 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     s.temperature_dc.as_mut().unwrap().stale = false;
     s.controller_capacity_ma.as_mut().unwrap().stale = false;
     s.controller_max_ma.as_mut().unwrap().stale = false;
-    s.charge_time_s.as_mut().unwrap().stale = false;
     s.power_w.as_mut().unwrap().stale = false;
     // Observations at 0 and a resume at u64::MAX: `now` near 10^19 makes every age and the
     // countdown 19 or 20 digits wide.

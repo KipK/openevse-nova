@@ -32,9 +32,9 @@ pub use types::{
 };
 
 use rapi::link::{
-    is_fault_state, variant, ConsoleLimits, ConsoleOutcome, ConsoleRequest, Fault, FeatureOutcome,
-    Health, Link, LinkEvent, Observed, RequestId, RunCommand, RunOp, RunOutcome, Snapshot, Start,
-    Target, TargetKind,
+    is_fault_state, variant, ConsoleLimits, ConsoleOutcome, ConsoleRequest, EnergyReadError, Fault,
+    FeatureOutcome, Health, Link, LinkEvent, Observed, RequestId, RunCommand, RunOp, RunOutcome,
+    Snapshot, Start, Target, TargetKind,
 };
 use rapi::{Feature, Frame};
 
@@ -215,6 +215,19 @@ impl Charger {
     /// input.
     pub fn request_status_now(&mut self, now_ms: u64) {
         self.link.request_status_now(now_ms.max(self.now_ms));
+    }
+
+    /// Asks the link for one `$GU` read (`Link::request_energy_read`, m2-phases-energy-meter
+    /// D8): `Err` at once when the link is not synced or a read is pending; after `Ok` the
+    /// answer comes from [`Charger::take_energy_read`]. Read only; the caller then calls
+    /// [`Charger::poll_transmit`] as after any input.
+    pub fn request_energy_read(&mut self, now_ms: u64) -> Result<(), EnergyReadError> {
+        self.link.request_energy_read(now_ms.max(self.now_ms))
+    }
+
+    /// The `$GU` read's answer (`Link::take_energy_read`), once.
+    pub fn take_energy_read(&mut self) -> Option<Result<u32, EnergyReadError>> {
+        self.link.take_energy_read()
     }
 
     /// Feed bytes received from the UART.
@@ -554,11 +567,6 @@ impl Charger {
                 value: o.value.voltage_mv,
                 observed_at_ms: o.observed_at_ms,
                 stale: value(o.observed_at_ms, polls.meter_ms),
-            }),
-            charge_time_s: snap.elapsed_s.map(|o| Value {
-                value: o.value,
-                observed_at_ms: o.observed_at_ms,
-                stale: value(o.observed_at_ms, polls.status_ms),
             }),
             power_w: snap.meter.and_then(|o| {
                 Some(Value {

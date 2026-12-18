@@ -635,7 +635,10 @@ impl ConfigManager {
         let present = installer.is_some();
         let (accepted_ma, phases, phases_defaulted) = match &installer {
             Some(Ok(i)) => (i.max_current_ma(), i.phases(), i.phases_defaulted()),
-            _ => (0, 1, false),
+            // Unreadable: the count is unknown, so it is shown as defaulted (D9). Absent: a
+            // fresh unit, nothing to confirm yet.
+            Some(Err(_)) => (0, 1, true),
+            None => (0, 1, false),
         };
         let (boot, stored_user, user_lost) = match (user, present) {
             (Some(Ok(u)), _) => (u, Some(u), false),

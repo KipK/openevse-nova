@@ -449,13 +449,7 @@ fn scenario_response_matches_the_contract_for_every_route() {
         "route_get_energy",
         &energy,
     );
-    let total = exchange(|b| {
-        api::energy::render_job(
-            Ok(()),
-            &evse_core::energy::Meter::restore(evse_core::energy::Saved::FRESH),
-            b,
-        )
-    });
+    let total = exchange(|b| api::energy::render_job(Ok(0), b));
     done(
         "POST",
         "/api/v1/installer/energy/import",

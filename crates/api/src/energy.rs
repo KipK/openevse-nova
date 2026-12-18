@@ -149,20 +149,11 @@ pub fn render_energy(
     )
 }
 
-/// The answer of an import or a reset: 200 with the total, or the error.
-pub fn render_job(
-    result: Result<(), ApiError>,
-    meter: &Meter,
-    buf: &mut [u8],
-) -> Result<Reply, BufferFull> {
+/// The answer of an import or a reset: 200 with the total the completion left (from
+/// [`WaitPoll`]), or the error.
+pub fn render_job(result: Result<u64, ApiError>, buf: &mut [u8]) -> Result<Reply, BufferFull> {
     match result {
-        Ok(()) => render::json(
-            200,
-            &TotalDoc {
-                total_wh: meter.total_wh(),
-            },
-            buf,
-        ),
+        Ok(total_wh) => render::json(200, &TotalDoc { total_wh }, buf),
         Err(e) => render::error(e, buf),
     }
 }
@@ -261,7 +252,9 @@ impl ImportFlow {
 /// Outcomes of the staged meter jobs, from the manager's completions.
 #[derive(Debug, Default)]
 pub struct EnergyResults {
-    done: Deque<(EnergyTicket, bool), KEPT>,
+    /// Per ticket: the meter total right after the job was stored and applied, or `None` when
+    /// the store failed.
+    done: Deque<(EnergyTicket, Option<u64>), KEPT>,
 }
 
 impl EnergyResults {
@@ -269,11 +262,13 @@ impl EnergyResults {
         Self { done: Deque::new() }
     }
 
-    /// Every completion of the config manager, in order; only the energy ones count.
-    pub fn completed(&mut self, completion: &Completion) {
+    /// Every completion of the config manager, in order; only the energy ones count. `meter` is
+    /// read now, in the turn that delivers the completion: the manager has applied the job and
+    /// no later energy is added before this call.
+    pub fn completed(&mut self, completion: &Completion, meter: &Meter) {
         let (ticket, stored) = match *completion {
-            Completion::EnergyStored { ticket } => (ticket, true),
-            Completion::EnergyRefused { ticket } => (ticket, false),
+            Completion::EnergyStored { ticket } => (ticket, Some(meter.total_wh())),
+            Completion::EnergyRefused { ticket } => (ticket, None),
             _ => return,
         };
         if self.done.is_full() {
@@ -283,7 +278,7 @@ impl EnergyResults {
         let _ = self.done.push_back((ticket, stored));
     }
 
-    fn outcome(&self, ticket: EnergyTicket) -> Option<bool> {
+    fn outcome(&self, ticket: EnergyTicket) -> Option<Option<u64>> {
         self.done
             .iter()
             .find(|(t, _)| *t == ticket)
@@ -294,9 +289,9 @@ impl EnergyResults {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaitPoll {
     Pending,
-    /// Stored (200), refused by the store (503 `storage_error`), or not finished within the
-    /// bound (504 `save_pending`).
-    Done(Result<(), ApiError>),
+    /// Stored (200 with the total), refused by the store (503 `storage_error`), or not finished
+    /// within the bound (504 `save_pending`).
+    Done(Result<u64, ApiError>),
 }
 
 /// A handler's wait for its staged job's completion.
@@ -317,8 +312,8 @@ impl EnergyWait {
     /// A result found is returned even past the bound: the job ended, the truth is known.
     pub fn poll(&self, results: &EnergyResults, now_ms: u64) -> WaitPoll {
         match results.outcome(self.ticket) {
-            Some(true) => WaitPoll::Done(Ok(())),
-            Some(false) => WaitPoll::Done(Err(ApiError::StorageError)),
+            Some(Some(total_wh)) => WaitPoll::Done(Ok(total_wh)),
+            Some(None) => WaitPoll::Done(Err(ApiError::StorageError)),
             None if now_ms > self.deadline_ms => WaitPoll::Done(Err(ApiError::SavePending)),
             None => WaitPoll::Pending,
         }

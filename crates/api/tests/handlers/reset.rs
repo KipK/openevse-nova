@@ -1211,3 +1211,197 @@ fn a_hold_restarts_the_restart_bound() {
         assert_eq!(wait.kind(), kind);
     }
 }
+
+// ---- the restart's meter flush, condition (5) (m2-phases-energy-meter D5, task 5.2) ----
+
+/// A marked unit whose meter counted energy since boot (not saved), every other record stored.
+fn unit_with_unsaved_energy() -> ConfigManager {
+    use evse_core::charger::EnergyCounters;
+    let mut config = ConfigManager::load(&[], [1, 2, 3]);
+    let normal = config.boot_settings();
+    config.observe_settings(0, &normal);
+    store_due(&mut config, 0);
+    config.image_confirmed();
+    store_due(&mut config, 0);
+    let counters = EnergyCounters {
+        energy_nj: 10_000_000_000_000,
+        charge_ms: 10,
+        ..EnergyCounters::default()
+    };
+    let _ = config.observe_energy(10, 10, &counters);
+    assert!(config.energy_save_pending(), "the meter is dirty");
+    config
+}
+
+fn flush_inputs(remaining_ms: u64) -> api::reset::FlushInputs {
+    api::reset::FlushInputs {
+        remaining_ms,
+        last_op_ms: 650,
+        read_only: false,
+    }
+}
+
+/// The next operation due, which must be the meter's.
+fn energy_store_starts(config: &mut ConfigManager, now_ms: u64) -> config::Op {
+    match config.poll_write(now_ms) {
+        Some(Step::Run(op)) if op.key() == RecordKey::Energy => op,
+        other => panic!("the meter store is due, got {other:?}"),
+    }
+}
+
+/// D5: the flush is asked once; the restart waits for one meter store attempt started after the
+/// request, and a failed attempt ends the wait as a stored one does (one attempt only).
+#[test]
+fn scenario_restart_flushes_the_meter_with_one_attempt() {
+    use api::reset::EnergyFlush;
+    for ok in [true, false] {
+        let mut config = unit_with_unsaved_energy();
+        let t_req = 1_000;
+        let mut flush = EnergyFlush::default();
+        assert!(flush.holds(&mut config, t_req, flush_inputs(2_000)));
+        assert_eq!(flush, EnergyFlush::Asked);
+        let op = energy_store_starts(&mut config, t_req + 5);
+        assert!(
+            flush.holds(&mut config, t_req, flush_inputs(1_000)),
+            "in flight"
+        );
+        config.done(t_req + 600, op.key(), ok);
+        assert!(
+            !flush.holds(&mut config, t_req, flush_inputs(400)),
+            "ok = {ok}"
+        );
+        assert_eq!(flush, EnergyFlush::Asked);
+    }
+}
+
+/// D5: a meter store already in flight at the request does not serve the flush when energy was
+/// counted after it started: the restart waits for the next attempt.
+#[test]
+fn a_meter_store_started_before_the_request_does_not_serve_the_flush() {
+    use api::reset::EnergyFlush;
+    use evse_core::charger::EnergyCounters;
+    let mut config = unit_with_unsaved_energy();
+    assert!(config.flush_energy(20));
+    let early = energy_store_starts(&mut config, 20);
+    let more = EnergyCounters {
+        energy_nj: 20_000_000_000_000,
+        charge_ms: 30,
+        ..EnergyCounters::default()
+    };
+    let _ = config.observe_energy(30, 30, &more);
+    let t_req = 40;
+    let mut flush = EnergyFlush::default();
+    assert!(flush.holds(&mut config, t_req, flush_inputs(2_000)));
+    config.done(600, early.key(), true);
+    assert!(
+        flush.holds(&mut config, t_req, flush_inputs(1_400)),
+        "the attempt started before the request"
+    );
+    let op = energy_store_starts(&mut config, 600);
+    config.done(1_200, op.key(), true);
+    assert!(!flush.holds(&mut config, t_req, flush_inputs(800)));
+}
+
+/// D5: no flush, and nothing waited for, on read-only storage, after a slow operation, with less
+/// than 1400 ms of the bound left, before the image mark, or with nothing to save.
+#[test]
+fn the_restart_flush_is_skipped_when_a_gate_fails() {
+    use api::reset::{EnergyFlush, FlushInputs, ENERGY_FLUSH_MIN_LEFT_MS, ENERGY_FLUSH_SLOW_OP_MS};
+    assert_eq!(
+        (ENERGY_FLUSH_MIN_LEFT_MS, ENERGY_FLUSH_SLOW_OP_MS),
+        (1_400, 700)
+    );
+    let gates = [
+        FlushInputs {
+            read_only: true,
+            ..flush_inputs(2_000)
+        },
+        FlushInputs {
+            last_op_ms: 701,
+            ..flush_inputs(2_000)
+        },
+        flush_inputs(1_399),
+    ];
+    for inputs in gates {
+        let mut config = unit_with_unsaved_energy();
+        let mut flush = EnergyFlush::default();
+        assert!(!flush.holds(&mut config, 1_000, inputs), "{inputs:?}");
+        assert_eq!(flush, EnergyFlush::Skipped);
+        assert!(
+            config.poll_write(1_000).is_none(),
+            "no meter store made due"
+        );
+    }
+    // At the gates' limits, the flush is asked.
+    let mut config = unit_with_unsaved_energy();
+    let mut flush = EnergyFlush::default();
+    let limits = FlushInputs {
+        last_op_ms: 700,
+        ..flush_inputs(1_400)
+    };
+    assert!(flush.holds(&mut config, 1_000, limits));
+    // Before the image mark, `flush_energy` refuses.
+    let mut config = ConfigManager::load(&[], [1, 2, 3]);
+    let normal = config.boot_settings();
+    config.observe_settings(0, &normal);
+    store_due(&mut config, 0);
+    let mut flush = EnergyFlush::default();
+    assert!(!flush.holds(&mut config, 1_000, flush_inputs(2_000)));
+    assert_eq!(flush, EnergyFlush::Skipped);
+    // Nothing to save.
+    let mut config = unit_with_unsaved_energy();
+    store_due(&mut config, 10);
+    assert!(config.flush_energy(20));
+    let op = energy_store_starts(&mut config, 20);
+    config.done(30, op.key(), true);
+    assert!(!config.energy_save_pending());
+    let mut flush = EnergyFlush::default();
+    assert!(!flush.holds(&mut config, 1_000, flush_inputs(2_000)));
+    assert_eq!(flush, EnergyFlush::Skipped);
+}
+
+/// D5: a user write pending (here an Off just observed) defers the flush; once it is stored the
+/// flush is asked if enough of the bound is left, else skipped.
+#[test]
+fn a_pending_user_write_defers_the_restart_flush() {
+    use api::reset::EnergyFlush;
+    for (left_after_off, asked) in [(1_400, true), (1_399, false)] {
+        let mut config = unit_with_unsaved_energy();
+        let off = UserSettings {
+            mode: Mode::Off,
+            ..config.boot_settings()
+        };
+        config.observe_settings(1_000, &off);
+        let mut flush = EnergyFlush::default();
+        assert!(!flush.holds(&mut config, 1_000, flush_inputs(2_000)));
+        assert_eq!(flush, EnergyFlush::Undecided);
+        let Some(Step::Run(op)) = config.poll_write(1_000) else {
+            panic!("the Off goes first")
+        };
+        assert_eq!(op.key(), RecordKey::User);
+        assert!(!flush.holds(&mut config, 1_000, flush_inputs(1_800)));
+        assert_eq!(flush, EnergyFlush::Undecided, "in flight");
+        config.done(1_600, op.key(), true);
+        assert_eq!(
+            flush.holds(&mut config, 1_000, flush_inputs(left_after_off)),
+            asked
+        );
+        let expected = if asked {
+            EnergyFlush::Asked
+        } else {
+            EnergyFlush::Skipped
+        };
+        assert_eq!(flush, expected);
+    }
+}
+
+#[test]
+fn settle_wait_reports_the_time_left_in_its_bound() {
+    use api::reset::{RestartKind, SettleWait};
+    let mut wait = SettleWait::new(RestartKind::Requested, 1_000);
+    assert_eq!(wait.remaining_ms(1_000), 2_000);
+    assert_eq!(wait.remaining_ms(2_600), 400);
+    assert_eq!(wait.remaining_ms(5_000), 0);
+    let _ = wait.check(2_500, true, || false);
+    assert_eq!(wait.remaining_ms(2_500), 2_000, "a hold moves the bound");
+}

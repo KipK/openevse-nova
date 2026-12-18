@@ -217,9 +217,6 @@ pub struct ChargerState {
     pub controller_max_ma: Option<Value<u32>>,
     pub measured_current_ma: Option<Value<i32>>,
     pub voltage_mv: Option<Value<i32>>,
-    /// Time with the relay closed in the current plug-in session, from the last `$GS`
-    /// (`elapsed_s`); stale on the status poll period (`m1-web-ui` A1).
-    pub charge_time_s: Option<Value<u32>>,
     /// Charging power in W: configured voltage × current × phases. The age and staleness of the
     /// current reading; `None` when it is absent, negative or above 80000 mA.
     pub power_w: Option<Value<i32>>,
