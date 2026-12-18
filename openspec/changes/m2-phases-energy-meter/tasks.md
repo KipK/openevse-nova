@@ -31,8 +31,8 @@
 
 ## 3. `rapi`: `$GU` on request only
 
-- [ ] 3.1 Remove `Poll::Energy` and the snapshot's energy field. Verify: test for "No periodic read" over 600000 ms synced [L1]
-- [ ] 3.2 `Link::request_energy_read()`: one slot, served after control commands while synced. Verify: tests for "Read while synced", "Read while the link is down" and a control command overtaking a pending read [L1]
+- [x] 3.1 Remove `Poll::Energy` and the snapshot's energy field. Verify: test for "No periodic read" over 600000 ms synced [L1]
+- [x] 3.2 `Link::request_energy_read()`: one slot, served after control commands while synced. Verify: tests for "Read while synced", "Read while the link is down" and a control command overtaking a pending read [L1]
 
 ## 4. `api`: state and installer routes
 

@@ -1,6 +1,6 @@
 use super::types::RunCommand;
 use super::variant::{self, Family, SafetyCheck};
-use crate::typed::{CurrentRange, Energy, Meter, Settings, Temperatures, Variant, Version};
+use crate::typed::{CurrentRange, Meter, Settings, Temperatures, Variant, Version};
 
 /// A value with the monotonic time of its last observation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +43,6 @@ pub struct Snapshot {
     pub cable_cap_a: Option<Observed<Option<u8>>>,
     pub settings: Option<Observed<Settings>>,
     pub meter: Option<Observed<Meter>>,
-    pub energy: Option<Observed<Energy>>,
     pub temperatures: Option<Observed<Temperatures>>,
     /// Latest `$FS`/`$FE` of the current controller boot, including the re-send after
     /// `$AB`. Cleared by an `$AT` reporting state 0x00 (sent at every controller boot,

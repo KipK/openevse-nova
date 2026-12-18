@@ -19,16 +19,14 @@ pub(crate) enum Step {
 pub(crate) enum Poll {
     Meter,
     Status,
-    Energy,
     Temperatures,
     CurrentRange,
 }
 
 impl Poll {
-    pub(crate) const ALL: [Poll; 5] = [
+    pub(crate) const ALL: [Poll; 4] = [
         Poll::Meter,
         Poll::Status,
-        Poll::Energy,
         Poll::Temperatures,
         Poll::CurrentRange,
     ];
@@ -56,6 +54,9 @@ pub(crate) enum Op {
     /// `$FF <letter> <0|1>`, only after a `$GE` read showed the other state.
     FeatureWrite(Feature, bool),
     Poll(Poll),
+    /// The one `$GU` read of [`Link::request_energy_read`](super::Link::request_energy_read)
+    /// (change `m2-phases-energy-meter`, design D8). Never periodic.
+    EnergyRead,
     /// The pending console command (change `m1-debug-console`, design D5). Its
     /// `ConsoleCommand` lives in the link's console state; it has no `Command`.
     Console,
@@ -85,7 +86,7 @@ impl Op {
             Op::Pulse => Command::HeartbeatPulse,
             Op::ClearBootLock => Command::ClearBootLock,
             Op::Poll(Poll::Meter) => Command::GetMeter,
-            Op::Poll(Poll::Energy) => Command::GetEnergy,
+            Op::EnergyRead => Command::GetEnergy,
             Op::Poll(Poll::Temperatures) => Command::GetTemperatures,
             Op::Console => return None,
         })
@@ -109,7 +110,7 @@ impl Op {
             Op::Pulse => CommandKind::HeartbeatPulse,
             Op::ClearBootLock => CommandKind::ClearBootLock,
             Op::Poll(Poll::Meter) => CommandKind::GetMeter,
-            Op::Poll(Poll::Energy) => CommandKind::GetEnergy,
+            Op::EnergyRead => CommandKind::GetEnergy,
             Op::Poll(Poll::Temperatures) => CommandKind::GetTemperatures,
             Op::Console => CommandKind::Console,
         }

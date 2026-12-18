@@ -1,0 +1,159 @@
+//! Change `m2-phases-energy-meter`, task 3: the `$GU` read on request only (spec
+//! `rapi-link`, "One energy read on request", design D8). L1.
+mod link_support;
+
+use link_support::{FakeController, Harness, Override};
+use rapi::link::{EnergyReadError, Health, LinkConfig, Start, TargetKind};
+
+const RUN_16: TargetKind = TargetKind::Run {
+    current_a: 16,
+    start: Start::Unlock,
+};
+
+fn gu_count(h: &Harness) -> usize {
+    h.bodies().iter().filter(|b| **b == "GU").count()
+}
+
+fn synced() -> Harness {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
+    h.advance(3000);
+    assert_eq!(h.link.health(), Health::Up);
+    h
+}
+
+#[test]
+fn scenario_no_periodic_read() {
+    let mut h = synced();
+    let from = h.sent.len();
+    h.advance(600_000);
+    assert_eq!(h.link.health(), Health::Up);
+    assert!(
+        !h.bodies_from(from).contains(&"GU"),
+        "{:?}",
+        h.bodies_from(from)
+    );
+    assert_eq!(gu_count(&h), 0);
+    assert_eq!(h.link.take_energy_read(), None);
+}
+
+#[test]
+fn scenario_read_while_synced() {
+    let mut h = synced();
+    h.ctl.override_next("GU", Override::Ok("1800 400000"));
+    assert_eq!(h.link.request_energy_read(h.now), Ok(()));
+    assert_eq!(h.link.take_energy_read(), None, "pending");
+    h.advance(100);
+    assert_eq!(h.link.take_energy_read(), Some(Ok(400_000)));
+    assert_eq!(h.link.take_energy_read(), None, "take once");
+    assert_eq!(gu_count(&h), 1);
+}
+
+#[test]
+fn scenario_read_while_the_link_is_down() {
+    // Never started: the link is resyncing, not up.
+    let mut h = Harness::new(LinkConfig::default(), FakeController::charging_v9());
+    assert_eq!(
+        h.link.request_energy_read(0),
+        Err(EnergyReadError::LinkNotReady)
+    );
+    h.advance(100);
+    assert_eq!(gu_count(&h), 0);
+
+    // Down after a mute controller.
+    let mut h = synced();
+    h.ctl.mute = true;
+    h.advance_until(30_000, |h| h.link.health() == Health::Down);
+    let from = h.sent.len();
+    assert_eq!(
+        h.link.request_energy_read(h.now),
+        Err(EnergyReadError::LinkNotReady)
+    );
+    h.advance(20_000);
+    assert!(!h.bodies_from(from).contains(&"GU"));
+    assert_eq!(h.link.take_energy_read(), None);
+}
+
+#[test]
+fn scenario_control_command_overtakes_a_pending_read() {
+    let mut h = synced();
+    h.core = None;
+    h.advance(100);
+    let from = h.sent.len();
+    h.core = Some(TargetKind::Run {
+        current_a: 10,
+        start: Start::Unlock,
+    });
+    assert_eq!(h.link.request_energy_read(h.now), Ok(()));
+    h.set_target(TargetKind::Run {
+        current_a: 10,
+        start: Start::Unlock,
+    });
+    h.advance(100);
+    let bodies = h.bodies_from(from);
+    let sc = bodies.iter().position(|b| *b == "SC 10 V").expect("SC");
+    let gu = bodies.iter().position(|b| *b == "GU").expect("GU");
+    assert!(sc < gu, "{bodies:?}");
+    assert!(matches!(h.link.take_energy_read(), Some(Ok(_))));
+}
+
+#[test]
+fn a_second_request_while_pending_is_busy() {
+    let mut h = synced();
+    assert_eq!(h.link.request_energy_read(h.now), Ok(()));
+    assert_eq!(
+        h.link.request_energy_read(h.now),
+        Err(EnergyReadError::Busy)
+    );
+    h.advance(100);
+    // An untaken answer does not hold the slot.
+    assert_eq!(h.link.request_energy_read(h.now), Ok(()));
+    h.advance(100);
+    assert!(matches!(h.link.take_energy_read(), Some(Ok(_))));
+}
+
+#[test]
+fn a_lost_reply_is_retried_once_then_fails() {
+    let mut h = synced();
+    h.ctl.override_next("GU", Override::Mute);
+    assert_eq!(h.link.request_energy_read(h.now), Ok(()));
+    h.advance(10_000);
+    assert_eq!(h.link.take_energy_read(), Some(Ok(12)), "the retry answers");
+    assert_eq!(gu_count(&h), 2);
+
+    h.ctl.override_next("GU", Override::Mute);
+    h.ctl.override_next("GU", Override::Mute);
+    assert_eq!(h.link.request_energy_read(h.now), Ok(()));
+    h.advance(10_000);
+    assert_eq!(
+        h.link.take_energy_read(),
+        Some(Err(EnergyReadError::Failed))
+    );
+    assert_eq!(gu_count(&h), 4, "two tries per request");
+}
+
+#[test]
+fn a_refused_read_fails_without_retry() {
+    let mut h = synced();
+    h.ctl.override_next("GU", Override::Nk(""));
+    assert_eq!(h.link.request_energy_read(h.now), Ok(()));
+    h.advance(100);
+    assert_eq!(
+        h.link.take_energy_read(),
+        Some(Err(EnergyReadError::Failed))
+    );
+    assert_eq!(gu_count(&h), 1);
+}
+
+#[test]
+fn a_controller_reboot_fails_the_pending_read() {
+    let mut h = synced();
+    h.ctl.override_next("GU", Override::Mute);
+    assert_eq!(h.link.request_energy_read(h.now), Ok(()));
+    h.advance(10);
+    let ab = h.ctl.reboot(h.now, 0x01);
+    h.receive(&ab);
+    assert_eq!(
+        h.link.take_energy_read(),
+        Some(Err(EnergyReadError::Failed))
+    );
+}

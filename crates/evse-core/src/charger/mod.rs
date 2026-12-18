@@ -545,21 +545,14 @@ impl Charger {
                 observed_at_ms: o.observed_at_ms,
                 stale: value(o.observed_at_ms, polls.meter_ms),
             }),
-            session_energy_wh: snap.energy.map(|o| Value {
-                value: o.value.session_ws / 3600,
-                observed_at_ms: o.observed_at_ms,
-                stale: value(o.observed_at_ms, polls.energy_ms),
-            }),
+            // m2-phases-energy-meter 4.1: the energy fields get their source from the meter.
+            session_energy_wh: None,
             charge_time_s: snap.elapsed_s.map(|o| Value {
                 value: o.value,
                 observed_at_ms: o.observed_at_ms,
                 stale: value(o.observed_at_ms, polls.status_ms),
             }),
-            lifetime_energy_wh: snap.energy.map(|o| Value {
-                value: o.value.total_wh,
-                observed_at_ms: o.observed_at_ms,
-                stale: value(o.observed_at_ms, polls.energy_ms),
-            }),
+            lifetime_energy_wh: None,
             vehicle_connected: vehicle,
             vehicle_fresh_until_ms: vehicle.and(self.vehicle_fresh_until_ms()),
             temperature_dc: snap.temperatures.and_then(|o| {

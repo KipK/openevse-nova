@@ -44,14 +44,14 @@ fn scenario_charging_for_1_h_42() {
     assert!(h.now - t.observed_at_ms <= 6000);
 }
 
+// m2-phases-energy-meter 3.1: `$GU` is no longer polled, so the charger state has no energy
+// until the meter (task 1) and the API state (task 4.1) provide it.
 #[test]
-fn scenario_lifetime_energy_reading() {
+fn no_energy_comes_from_the_controller() {
     let mut h = ChargerHarness::started(FakeController::charging_v9(), 16_000);
-    h.ctl.override_next("GU", Override::Ok("3600 1235000"));
-    h.advance_until(30_000, |h| h.ctl.pending_overrides() == 0);
-    let e = h.ch.state(h.now).lifetime_energy_wh.expect("lifetime");
-    assert_eq!(e.value, 1_235_000);
-    assert!(!e.stale);
+    h.advance(30_000);
+    let s = h.ch.state(h.now);
+    assert!(s.lifetime_energy_wh.is_none() && s.session_energy_wh.is_none());
 }
 
 #[test]
@@ -67,7 +67,6 @@ fn scenario_link_down() {
     let t = s.charge_time_s.expect("kept");
     assert_eq!(t.value, 6120);
     assert!(t.stale);
-    assert!(s.lifetime_energy_wh.expect("kept").stale);
     assert_eq!(s.vehicle_connected, None);
 }
 
