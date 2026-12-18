@@ -64,6 +64,13 @@
 - [ ] 7.3 Installer "Energy meter" page: total, import preview with confirmation, unavailable when not allowed, re-read on 409 `controller_total_changed`, reset with confirmation. Verify: `npm test` for the import and reset scenarios [L1]
 - [ ] 7.4 UI checks and build. Verify: `cd web-ui && npm run check && npm test && npm run build`, `firmware/esp32/ui/` regenerated, gzip size under 92,160 B [L1]
 
+## R. Run-state fixes found by the `charger_invariants` proptest (pre-existing on main)
+
+- [x] R.1 Seed 61026e16: an `$AT` showing the boot lock again after it was seen released is reboot evidence; the run command of the previous boot is cleared (rapi fe7c1c9b; spec deltas `rapi-link` "Reboot during a link cut" and `charge-control` "A sleep reported while the link is down is external"). Verify: `link_start::at_showing_the_boot_lock_again_ends_the_run_command_of_the_previous_boot` and `charger_invariants::regression_relocked_sleep_reported_while_down_is_external` fail without the fix; safety review 2026-12-18 OK [L1]
+- [x] R.2 Seed 1e01bd9d: the 0x00 of `Enable()` read after Nova's `$FE` is not a boot marker, so a reboot right after it keeps the minimum off time (evse-core bedd2d8b). Verify: `regression_enable_0x00_read_after_the_wake_is_not_a_boot_marker` fails without the fix; safety review 2026-12-18 OK [L1]
+- [ ] R.3 Synced-link test of the `$AT` relock rule (safety review): synced, lock released, `$AT` with 0x4000 → no `$SB`, run command cleared, exactly one `ControllerRebooted { lost_notice: true }` after the next `$GS`. Verify: new L1 test passes [L1]
+- [ ] R.4 Seed 09586d7e ("SB at 91000 ends an external stop of 1 without a resume"): diagnose and fix. Verify: seed passes, regression test fails without the fix [L1]
+
 ## 8. Hardware (owner only; agents never tick these)
 
 - [ ] 8.1 Bench unit, no vehicle: OTA onto a unit holding an installer v1 record. Pass: it reads as single-phase; the meter is at 0 and importable with no warning; three-phase is stored after the mark and survives a restart; import from the bench controller's `$GU`; `flash_erases` recorded after 24 h [L3]

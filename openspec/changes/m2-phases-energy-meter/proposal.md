@@ -41,7 +41,8 @@ The controller has one current sensor, no voltmeter and no phase awareness. On a
 ### Modified Capabilities
 - `config`: the `phases` setting and its migration; the energy record in the factory reset.
 - `local-api`: `energy` and `power_w` in the state; `phases` in `installer/limits`; the meter reset and import routes.
-- `rapi-link`: `$GU` leaves the polling schedule and the snapshot; a one-off energy read for the import.
+- `rapi-link`: `$GU` leaves the polling schedule and the snapshot; a one-off energy read for the import; an `$AT` showing the boot lock again is reboot evidence (fix found by the run-state proptest during this change).
+- `charge-control`: an `$AT FE` that shows the boot lock again is an external stop, even with Nova's `$FS` unsettled (same fix).
 - `web-ui`: the phase choice at commissioning and in Installer; Nova's figures; the reset and the import.
 
 ## Impact

@@ -51,3 +51,14 @@ Nova SHALL send `$SC <target> V` when the target changes, after a reboot or miss
 #### Scenario: Over-temperature refusal does not loop
 - **WHEN** the target is 20 A, the controller throttled to 10 A, and `$SC 20 V` is answered `$NK 10`
 - **THEN** `$SC` is not re-sent until the target, the controller maximum or the state changes
+
+### Requirement: Reboot during a link cut
+When the boot lock was seen released and the resync `$GS`, or any `$AT` received since, shows the boot-lock flag 0x4000 again, Nova SHALL treat it as a controller reboot whose notice was lost: report it, clear the run command, send no `$SB` before the reboot is handled, and resync again. A link cut without such evidence SHALL keep the run command.
+
+#### Scenario: Reboot during a link cut
+- **WHEN** the boot lock was released, the link goes down, the controller reboots unseen with its boot lock enabled, and the link resyncs
+- **THEN** a "controller rebooted (notice lost)" is reported and the run command of the previous boot is cleared
+
+#### Scenario: Boot lock shown again by an `$AT`
+- **WHEN** the boot lock was released and an `$AT` shows the boot-lock flag 0x4000 again, whether the link is down or synced
+- **THEN** the run command of the previous boot is cleared, no `$SB` is sent, and the next status reading reports one "controller rebooted (notice lost)"
