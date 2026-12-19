@@ -14,10 +14,16 @@
 //! closes the connection: a refusal before the body is read is written once picoserve has drained
 //! it until the 5 s request deadline, one during the body at once (the client may see a reset).
 //!
-//! Exit paths: the `Upload` (latch and hub slot), the progress and the work block are values of
-//! this future, dropped on every return; once the switch request has gone, the `config` task owns
-//! the `Upload` and the outcome. The 202's restart token (`reset_path::Held`) is dropped once the
-//! answer is written, or after 2000 ms of writing, or when the write fails.
+//! MQTT yield (change `m2-mqtt-client` task 5.6, design D5): `fw::admit` counts the heap the MQTT
+//! session holds as free; once the PIN matched, the upload takes the MQTT resume token and waits at
+//! most 500 ms (20 ms polls) for the session to hold no heap, at once when it holds none, never on
+//! the `yielded` status; then the work block as before. Held bytes not 0 in time: 503 `busy`.
+//!
+//! Exit paths: the `Upload` (latch and hub slot), the MQTT resume token, the progress and the work
+//! block are values of this future, dropped on every return; once the switch request has gone, the
+//! `config` task owns the `Upload`, the token and the outcome. The 202's restart token
+//! (`reset_path::Held`) is dropped once the answer is written, or after 2000 ms of writing, or when
+//! the write fails.
 
 use embassy_futures::select::{Either, select};
 use embassy_futures::yield_now;
@@ -41,6 +47,7 @@ use nvs_map::{AppDescriptor, ChipTarget, ImageParser, ImageRefusal};
 use super::{Api, UNUSABLE, Wanted, error_reply};
 use crate::assets::{self, Payload};
 use crate::auth::with_auth;
+use crate::mqtt::{self, ResumeToken};
 use crate::ota::{self, Block, ProgressShown};
 use crate::reset_path::Held;
 use crate::shared::{SLOTS, status_reading};
@@ -52,6 +59,9 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The 202 holds the restart token at most this long (design D2).
 const ACCEPTED_WRITE_MS: u64 = 2000;
 const SECTOR: usize = nvs_map::FLASH_SECTOR;
+/// The longest wait for the MQTT session's memory (m2-mqtt-client D5 step 3), and its poll period.
+const YIELD_WAIT: Duration = Duration::from_millis(500);
+const YIELD_POLL: Duration = Duration::from_millis(20);
 
 #[cfg(feature = "esp32")]
 const CHIP_ID: u16 = nvs_map::CHIP_ESP32;
@@ -152,7 +162,9 @@ async fn receive<R: Read>(
         storage_read_only: crate::storage::read_only(),
         interface: api.interface(),
         heap: Heap {
-            free_bytes: u32::try_from(crate::heap::free()).unwrap_or(u32::MAX),
+            // The MQTT session's heap counts as free: it yields once the PIN matched (D5 step 1).
+            free_bytes: u32::try_from(crate::heap::free().saturating_add(mqtt::held_bytes()))
+                .unwrap_or(u32::MAX),
             work_block_bytes: ota::UPDATE_HEAP_BYTES as u32,
             reserve_bytes: ota::HEAP_RESERVE_BYTES as u32,
         },
@@ -178,6 +190,9 @@ async fn receive<R: Read>(
     let upload = admitted.matched(proof);
     let total = upload.total_bytes();
     let target = upload.target();
+    // Dropped on every return below; moved into the switch request at the end.
+    let resume = mqtt_yield().await?;
+    // No `.await` since the session was seen holding nothing: the safety check on the real heap.
     let block = Block::take().ok_or(ApiError::Busy)?;
     // Dropped with this future, however it ends: the `config` task then frees what is left.
     let live = mailbox.next_upload();
@@ -248,13 +263,32 @@ async fn receive<R: Read>(
     // (`Content-Length: 0`) never entered the loop and gets its verdict here: `length`.
     let descriptor = parser.finish().map_err(invalid_image)?.descriptor;
     let foreign = !descriptor.is_nova();
-    let held = mailbox.switch(number, upload, foreign).await?;
+    let held = mailbox.switch(number, upload, resume, foreign).await?;
     drop(progress);
     let project = printable(descriptor.project());
     let version = printable(descriptor.version());
     info!("ota: upload {number} switched to {project} {version}");
     let reply = render_accepted(&project, &version, foreign, buf).map_err(|_| ApiError::Busy)?;
     Ok((reply, held))
+}
+
+/// The MQTT session gives its memory up (m2-mqtt-client D5 step 3): the token, then at most
+/// [`YIELD_WAIT`] for its held bytes to be 0, looked at before any wait. Not in time: 503 `busy`,
+/// and the token, dropped here, resumes MQTT. Returns with no `.await` after the last look.
+async fn mqtt_yield() -> Result<ResumeToken, ApiError> {
+    let resume = mqtt::request_yield().ok_or(ApiError::Busy)?;
+    let deadline = Instant::now() + YIELD_WAIT;
+    loop {
+        if mqtt::held_bytes() == 0 {
+            return Ok(resume);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.as_ticks() == 0 {
+            warn!("ota: the MQTT session did not free its memory in time");
+            return Err(ApiError::Busy);
+        }
+        Timer::after(left.min(YIELD_POLL)).await;
+    }
 }
 
 /// One site for the refusal's text table: each inlined `as_str` copies it into `.data`.
