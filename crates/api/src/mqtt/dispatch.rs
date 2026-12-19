@@ -124,7 +124,8 @@ impl ReadingCells {
 }
 
 /// Handles one received PUBLISH of a session started at `session_rev`. `topics` is the
-/// configured list; topics are matched exactly (wildcards are refused at validation, I4).
+/// configured list; topics are matched exactly (wildcards are refused at validation, I4). A
+/// topic that matches none is counted as `unknown_topic` even when retained.
 /// `now_ms` is the monotonic time at which the PUBLISH was decoded.
 pub fn dispatch(
     cells: &ReadingCells,
@@ -355,7 +356,13 @@ mod tests {
                         last_change = now;
                     }
                     Op::Yield => policy.yield_to_upload(),
-                    Op::Resume => policy.resume(now),
+                    Op::Resume => {
+                        let (yielded, before) = (policy.is_yielded(), policy.next_attempt_at());
+                        policy.resume(now);
+                        if !yielded {
+                            prop_assert_eq!(policy.next_attempt_at(), before);
+                        }
+                    }
                 }
                 if policy.is_yielded() {
                     prop_assert_eq!(policy.next_attempt_at(), None);

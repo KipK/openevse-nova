@@ -116,8 +116,9 @@ impl Reconnect {
         self.not_before_ms = now_ms.saturating_add(u64::from(delay_ms));
     }
 
-    /// New settings were stored: attempt at once with the stored values, backoff reset. Ignored
-    /// while yielded, where [`Reconnect::resume`] decides.
+    /// New settings were stored: attempt at once with the stored values, backoff reset. While
+    /// yielded it records the change; `yielded` still holds every attempt until
+    /// [`Reconnect::resume`].
     pub fn settings_changed(&mut self, now_ms: u64) {
         self.up_since_ms = None;
         self.restart(now_ms);
@@ -131,7 +132,12 @@ impl Reconnect {
 
     /// The upload's memory is freed and it did not end in a restart: attempt at once, without
     /// the backoff (I10).
+    /// A no-op unless yielded: an upload that never yielded (refused before its PIN, or a second
+    /// one, I11) must not cut a running backoff or the 60 s wait after a refusal.
     pub fn resume(&mut self, now_ms: u64) {
+        if !self.yielded {
+            return;
+        }
         self.yielded = false;
         self.restart(now_ms);
     }
@@ -272,6 +278,21 @@ mod tests {
         assert!(r.may_attempt(now));
         r.failed(now, ErrorKind::Tcp, 0);
         assert_eq!(r.next_attempt_at(), Some(now + 2 * S));
+    }
+
+    #[test]
+    fn resume_without_a_yield_changes_nothing() {
+        let mut r = Reconnect::new();
+        r.failed(5 * S, ErrorKind::Refused, 0);
+        r.resume(6 * S);
+        assert_eq!(r.next_attempt_at(), Some(65 * S));
+        let mut r = Reconnect::new();
+        r.failed(0, ErrorKind::Tcp, 0);
+        r.failed(2 * S, ErrorKind::Tcp, 0);
+        r.resume(3 * S);
+        assert_eq!(r.next_attempt_at(), Some(6 * S));
+        r.failed(6 * S, ErrorKind::Tcp, 0);
+        assert_eq!(r.next_attempt_at(), Some(14 * S)); // the doubling went on: 8 s
     }
 
     #[test]

@@ -63,13 +63,13 @@ pub struct RawReading {
 /// Longest payload [`parse_raw`] looks at.
 pub const MAX_PAYLOAD_LEN: usize = 32;
 
-/// Parses `[spaces][+-]digits[.digits][spaces]` into thousandths, truncating extra decimals
+/// Parses `[ws][+-]digits[.digits][ws]` (`ws`: ASCII space, tab, CR, LF) into thousandths, truncating extra decimals
 /// toward zero. Total: any byte sequence gives a value or an error. No floating point.
 pub fn parse_raw(payload: &[u8]) -> Result<i32, PayloadError> {
     if payload.len() > MAX_PAYLOAD_LEN {
         return Err(PayloadError::TooLong);
     }
-    let body = trim_spaces(payload);
+    let body = trim_ascii_space(payload);
     let (negative, digits) = match body.first() {
         Some(b'-') => (true, &body[1..]),
         Some(b'+') => (false, &body[1..]),
@@ -110,11 +110,13 @@ pub fn parse_raw(payload: &[u8]) -> Result<i32, PayloadError> {
     Ok(signed as i32)
 }
 
-fn trim_spaces(mut s: &[u8]) -> &[u8] {
-    while let [b' ', rest @ ..] = s {
+/// Strips ASCII whitespace (space, tab, CR, LF) at both ends: publishers and shell tools
+/// append a newline or pad with tabs.
+fn trim_ascii_space(mut s: &[u8]) -> &[u8] {
+    while let [b' ' | b'\t' | b'\r' | b'\n', rest @ ..] = s {
         s = rest;
     }
-    while let [rest @ .., b' '] = s {
+    while let [rest @ .., b' ' | b'\t' | b'\r' | b'\n'] = s {
         s = rest;
     }
     s
@@ -156,7 +158,7 @@ mod tests {
     fn not_a_number_covers_the_rest_of_the_grammar() {
         for s in [
             "", "   ", "-", "+", ".", ".5", "5.", "1e3", "1,5", "NaN", "1 2", "--1", "+-1",
-            "1.2.3", "0x10", "-.5", "1.-5", "\t1", "1\n",
+            "1.2.3", "0x10", "-.5", "1.-5", "1\t2", "\x0b1", "\u{a0}1",
         ] {
             assert_eq!(parse(s), Err(PayloadError::NotANumber), "{s:?}");
         }
@@ -188,6 +190,9 @@ mod tests {
 
     #[test]
     fn signs_spaces_and_truncation() {
+        assert_eq!(parse("\t1\r\n"), Ok(1_000));
+        assert_eq!(parse("12\n"), Ok(12_000));
+        assert_eq!(parse(" \t-3 \n"), Ok(-3_000));
         assert_eq!(parse("+5"), Ok(5_000));
         assert_eq!(parse("-0"), Ok(0));
         assert_eq!(parse("  0.0009  "), Ok(0));

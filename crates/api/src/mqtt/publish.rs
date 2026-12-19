@@ -83,8 +83,10 @@ pub struct Publication {
 
 #[derive(Clone, Debug, Default)]
 struct Last {
+    /// What was published; `None` after [`Scheduler::reset`] (nothing to compare with).
     payload: Option<Payload>,
-    at_ms: u64,
+    /// When it was last published, kept across a reset so I8 holds across sessions too.
+    at_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -96,17 +98,20 @@ impl Scheduler {
     pub const fn new() -> Self {
         const EMPTY: Last = Last {
             payload: None,
-            at_ms: 0,
+            at_ms: None,
         };
         Scheduler {
             last: [EMPTY; Topic::COUNT],
         }
     }
 
-    /// Forgets what was published: a new session publishes everything once at its start. Call it
-    /// when a session is established.
+    /// Forgets what was published, not when: a new session publishes every topic again as soon
+    /// as its [`MIN_INTERVAL_MS`] window has passed, so I8 holds across sessions. Call it when a
+    /// session is established.
     pub fn reset(&mut self) {
-        *self = Scheduler::new();
+        for last in &mut self.last {
+            last.payload = None;
+        }
     }
 
     /// The next due message at `now_ms`, marked as published. Call again until `None`: a topic
@@ -118,17 +123,18 @@ impl Scheduler {
                 continue;
             };
             let last = &mut self.last[topic.index()];
-            let elapsed = now_ms.saturating_sub(last.at_ms);
-            let due = match &last.payload {
-                None => true,
-                Some(previous) => {
+            let due = match (last.at_ms, &last.payload) {
+                (None, _) => true,
+                (Some(at), None) => now_ms.saturating_sub(at) >= MIN_INTERVAL_MS,
+                (Some(at), Some(previous)) => {
+                    let elapsed = now_ms.saturating_sub(at);
                     elapsed >= REFRESH_MS || (*previous != payload && elapsed >= MIN_INTERVAL_MS)
                 }
             };
             if due {
                 *last = Last {
                     payload: Some(payload.clone()),
-                    at_ms: now_ms,
+                    at_ms: Some(now_ms),
                 };
                 return Some(Publication {
                     topic,
@@ -274,20 +280,25 @@ mod tests {
         let mut s = Scheduler::new();
         drain(&mut s, 0, &obs(Some(1)));
         s.reset();
-        assert_eq!(drain(&mut s, 1, &obs(Some(1))).len(), 2);
+        // I8 holds across sessions: nothing inside the 5000 ms window, everything after it.
+        assert!(drain(&mut s, 4_999, &obs(Some(1))).is_empty());
+        assert_eq!(drain(&mut s, 5_000, &obs(Some(1))).len(), 2);
     }
 
     proptest! {
         /// I8: no topic is published twice within 5000 ms, whatever the values and the polling.
         #[test]
         fn no_topic_twice_within_the_minimum_interval(
-            steps in proptest::collection::vec((0u64..4_000, 0i64..3, any::<bool>(), any::<bool>()), 1..200)
+            steps in proptest::collection::vec((0u64..4_000, 0i64..3, any::<bool>(), any::<bool>(), 0u8..8), 1..200)
         ) {
             let mut s = Scheduler::new();
             let mut last: [Option<u64>; Topic::COUNT] = [None; Topic::COUNT];
             let mut now = 0u64;
-            for (advance, value, stale, null) in steps {
+            for (advance, value, stale, null, reset) in steps {
                 now += advance;
+                if reset == 0 {
+                    s.reset();
+                }
                 let o = Observation { stale, ..obs((!null).then_some(value)) };
                 for p in drain(&mut s, now, &o) {
                     let slot = &mut last[p.topic.index()];
