@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Installer MQTT resource reports settings and status
-With an installer session, `GET /api/v1/installer/mqtt` SHALL return the stored MQTT settings, with the password reported only as `password_set`,, and a `status` with the connection state, the last error, the dropped counts and per quantity the latest reading (`value_milli` or `error`, with `age_ms`). The connection state SHALL be one of `disabled`, `waiting_network`, `connecting`, `connected` or `backoff`. Without an installer session the request SHALL be refused.
+With an installer session, `GET /api/v1/installer/mqtt` SHALL return the stored MQTT settings, including the `protocol` (`5` or `3.1.1`), with the password reported only as `password_set`, and a `status` with the connection state, the last error, the dropped counts and per quantity the latest reading (`value_milli` or `error`, with `age_ms`). Without an installer session the request SHALL be refused.
 
 #### Scenario: Read with a password stored
 - **WHEN** an installer session reads the MQTT resource with a password stored
@@ -16,6 +16,13 @@ With an installer session, `GET /api/v1/installer/mqtt` SHALL return the stored 
 #### Scenario: No installer session
 - **WHEN** a client without an installer session reads the MQTT resource
 - **THEN** the request is refused like the other installer routes and nothing about the settings is returned
+
+### Requirement: MQTT status names its connection state and last error
+The `status` of the installer MQTT resource SHALL give the connection state as one of `disabled`, `waiting_network`, `connecting`, `connected`, `backoff` or `yielded` (a firmware upload ended the session), and the last error as one of `dns`, `tcp`, `timeout`, `refused_auth`, `refused`, `protocol` or `no_memory`.
+
+#### Scenario: Status during an upload
+- **WHEN** an installer session reads the MQTT resource while a firmware upload runs, 20000 ms after the last L1 message
+- **THEN** the connection state is `yielded` and the L1 reading has an `age_ms` of at least 20000
 
 ### Requirement: Installer MQTT resource stores settings
 With an installer session, `PUT /api/v1/installer/mqtt` SHALL validate and store the settings in one write and apply them without a restart. When the `password` field is absent, the stored password SHALL be kept; a string SHALL replace it, and an empty string SHALL clear it. No response SHALL contain the password.

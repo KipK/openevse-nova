@@ -7,11 +7,15 @@ Defines Nova's MQTT transport. Nova connects to a broker and keeps the connectio
 ## ADDED Requirements
 
 ### Requirement: Nova connects to the configured broker
-When MQTT is enabled and stored, Nova SHALL connect to the configured broker once the station network has an address, with a clean session, a 30 s keepalive, the configured client id, and the user and password when set. MQTT SHALL never be required for charging.
+When MQTT is enabled and stored, Nova SHALL connect to the configured broker once the station network has an address, with the configured protocol (MQTT 5 by default, or MQTT 3.1.1), a clean session, a 30 s keepalive, the configured client id, and the user and password when set. MQTT SHALL never be required for charging.
 
 #### Scenario: Station network lost
 - **WHEN** the station network goes down while connected
 - **THEN** the session ends, no attempt is made until the station has an address again, and charging is unaffected
+
+#### Scenario: Broker set to MQTT 3.1.1
+- **WHEN** the installer stores the protocol `3.1.1` and the broker accepts it
+- **THEN** Nova connects with MQTT 3.1.1, with the same last will, and retained replays are still dropped
 
 ### Requirement: Reconnection uses a bounded backoff
 After a failed attempt or a lost session Nova SHALL retry after 2 s, doubling up to 60 s with jitter, and SHALL go back to 2 s after a session that stayed up for 60 s. A refused connection (bad credentials or not authorized) SHALL wait 60 s before the next attempt.
@@ -29,7 +33,7 @@ Nova SHALL connect with a last will of `offline` on `<base>/availability`, retai
 
 #### Scenario: Nova loses power
 - **WHEN** Nova loses power while connected
-- **THEN** the broker publishes `offline` on `<base>/availability` within 45 s
+- **THEN** the broker publishes `offline` on `<base>/availability` within 60 s
 
 #### Scenario: Connected
 - **WHEN** Nova connects
@@ -117,15 +121,33 @@ Messages received over MQTT SHALL NOT send RAPI frames, queue commands, or chang
 - **THEN** the RAPI frames sent are those of the polling and control schedule alone, and the charge current is unchanged
 
 ### Requirement: An MQTT session never takes the heap below the floor
-Nova SHALL take the session's memory only if at least the HTTP heap floor stays free after it, and SHALL free it when the session ends. A refused allocation SHALL be reported as `no_memory` and retried with the backoff, never by a reset. With MQTT connected, a firmware upload SHALL still be admitted beside 2 event streams on a station unit.
+Nova SHALL take the session's memory only if at least the HTTP heap floor stays free after it, and SHALL free it when the session ends. A refused allocation SHALL be reported as `no_memory` and retried with the backoff, never by a reset, and the readings SHALL keep their receive times. With MQTT connected, a firmware upload SHALL still be admitted beside 2 event streams on a station unit.
 
 #### Scenario: Low heap
 - **WHEN** a connection attempt finds that its buffers would leave less than the floor
-- **THEN** no connection is made, the status shows `no_memory`, the unit does not reset, and the attempt is retried after the backoff
+- **THEN** no connection is made, the status shows `no_memory`, the readings keep their receive times so their age grows, the unit does not reset, and the attempt is retried after the backoff
 
 #### Scenario: Upload beside two streams and MQTT
 - **WHEN** MQTT is connected and 2 event streams are open on a station unit, and the installer uploads a firmware image
-- **THEN** the upload is admitted and runs
+- **THEN** the MQTT session ends before the upload is admitted, and the upload is admitted and runs
+
+### Requirement: A firmware upload ends the MQTT session until the restart
+Before a firmware upload is admitted, Nova SHALL end the MQTT session without a normal disconnect, so that the broker publishes the last will, and SHALL free its memory within 500 ms, or else refuse the upload as busy. While the upload runs, and after it succeeded until the restart, Nova SHALL make no MQTT attempt and SHALL report the connection state `yielded`. The readings SHALL keep their receive times.
+
+#### Scenario: Upload while connected
+- **WHEN** MQTT is connected and the installer uploads a firmware image
+- **THEN** the session ends before the upload is admitted, the status shows `yielded`, no MQTT attempt is made until the restart, and the grid power reading keeps its receive time
+
+### Requirement: MQTT resumes after an upload that does not restart Nova
+When a firmware upload is refused, fails or is abandoned after the MQTT session ended for it, Nova SHALL start a connection attempt within 2000 ms, without the backoff.
+
+#### Scenario: Upload abandoned
+- **WHEN** MQTT was connected and the upload client disconnects before the end of the image
+- **THEN** Nova starts a connection attempt within 2000 ms of the upload's end
+
+#### Scenario: Upload refused
+- **WHEN** MQTT is connected and an upload is refused after the session ended
+- **THEN** Nova starts a connection attempt within 2000 ms of the refusal
 
 ### Requirement: A broker flood never delays control or a stored Off
 The work on received messages SHALL be bounded per turn and SHALL yield to the other core-0 tasks. Inbound packets above 512 bytes SHALL end the session.

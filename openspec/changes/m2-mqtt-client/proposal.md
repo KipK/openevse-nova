@@ -13,7 +13,7 @@ The next change, `m2-meter-input`, gives those numbers meaning: validity, freshn
 ## What Changes
 
 - **Settings.** A new `mqtt` configuration record, installer-only, holds:
-  - enabled, broker host and port, client id and user;
+  - enabled, broker host and port, protocol (MQTT 5 by default, or 3.1.1), client id and user;
   - the password, stored as a secret and never echoed;
   - the base topic;
   - one topic for each of 5 measurement quantities: grid power, grid current on L1, L2 and L3, and grid voltage.
@@ -23,6 +23,7 @@ The next change, `m2-meter-input`, gives those numbers meaning: validity, freshn
   - One TCP connection to the broker. It waits for the station network, then reconnects with a bounded backoff.
   - Last will and availability on `<base>/availability`.
   - The session buffers are taken from the heap only while connected, with a heap floor. A connection the heap cannot afford is not attempted; it is retried later, never a reset.
+  - A firmware upload ends the session until the restart that follows it (owner, 2026-12-19), so the upload stays admitted beside 2 event streams. A refused or failed upload reconnects at once.
 - **Measurement topics.**
   - The payload is a raw number. No JSON is parsed.
   - A total parser gives thousandths of the unit, or an error code.
@@ -35,19 +36,17 @@ The next change, `m2-meter-input`, gives those numbers meaning: validity, freshn
   - a status block: connection state, last error, and per quantity the latest value or error with its age.
 - **Web UI.** The MQTT section replaces its placeholder with the installer form and the connection status.
 - **Storage.** A seventh record kind, `Mqtt`, with a new key code. The map's two-of-four-bit codes are exhausted (`nvs-map`), so they are extended to two-of-eight-bit codes. The factory reset erases the record.
-- **Probes first.** The client library and the memory and flash budget are decided by probe 0.1, which measures them:
-  - Candidates: `rust-mqtt` 0.6.0 (recommended), `minimq` 0.13.6, `mqttrust` 1.0.0, or a minimal in-house client.
-  - The decision rule is in design D2. It can make `m2-ap-heap-on-demand` a prerequisite.
+- **Client library: `minimq` 0.13.6** (owner, 2026-12-19, after probe 0.1): +28,896 B on `release esp32`, against +84,384 B for `rust-mqtt` and +8,416 B for an in-house client that would be ours to maintain. Figures in design D1 and D2.
+- **Release size gate 1,372,864 B** (owner, 2026-12-19): the TLS reserve drops from 400,000 B to 200,000 B (`firmware-runtime`). This change may use at most 45,000 B of the new headroom.
 
 ## Out of scope
 
 - Home Assistant MQTT discovery, MQTT commands, and the Nova HA integration (M3).
 - Topic names and payloads frozen as a public contract (M3). The topics here may change before release.
-- TLS (MQTTS, M6). Not blocked: the transport is generic over an async byte stream, a TLS flag fits a later record version, and its CA belongs in the FS partition. Memory budget: design D9.
+- TLS (MQTTS, M6). Not blocked: the transport is generic over an async byte stream, a TLS flag fits a later record version, and its CA certificates belong in the FS partition. M6 uses TLS 1.3 only, with `embedded-tls` (owner, 2026-12-19). Memory and flash budget: design D9.
 - Meaning, validity, plausibility, freshness and expiry of measurements, and source selection between API and MQTT (`m2-meter-input`).
 - Shedding and divert.
 - Resolving `.local` broker names, unless owner question Q1 asks for it (probe 0.3).
-- MQTT 3.1.1, unless the chosen library offers it at no cost (D2).
 
 ## Capabilities
 
@@ -58,6 +57,7 @@ The next change, `m2-meter-input`, gives those numbers meaning: validity, freshn
 - `config`: the `mqtt` record, its validation, store-then-apply without a restart, its fail-safe when unreadable, and the factory reset order.
 - `local-api`: the installer MQTT resource.
 - `web-ui`: the MQTT section, which is no longer a placeholder.
+- `firmware-runtime`: the `release` size gate becomes 1,372,864 B, keeping 200,000 B for TLS.
 
 ## Impact
 
@@ -69,7 +69,9 @@ The next change, `m2-meter-input`, gives those numbers meaning: validity, freshn
 - `tools/nova-nvs`: `--mqtt-*` provisioning, with the password on stdin.
 - `web-ui`.
 - L2 harness: a pinned Mosquitto container.
-- One new firmware dependency, the client chosen by probe 0.1.
+- One new firmware dependency, `minimq` =0.13.6.
+- `firmware/esp32/build.sh`, its README, `AGENTS.md` and the CI step names: the new `release` gate.
+- `ota.rs`: every upload admission first ends the MQTT session.
 - Archive order: after `m2-phases-energy-meter`, whose `config` delta this change's factory-reset delta builds on.
 
 ## Safety impact
@@ -77,5 +79,6 @@ The next change, `m2-meter-input`, gives those numbers meaning: validity, freshn
 MQTT sends no RAPI, changes no cap, gate or current, and nothing received reaches the constraint resolver in this change. It still touches the safety path indirectly, so it is flagged for `safety-reviewer` (task 0.7):
 - **Off persistence.** A seventh record kind adds work to a collecting store, so the Off bound behind one is measured again (task 6.9). A broker flood shares core 0 with the `config` task, so the core-0 work per received message is bounded and yields (D6, task 6.8).
 - **Heap shared with core 1 and the radio.** The session never takes the heap below `HEAP_FLOOR_BYTES` (D5).
+- **Upload yield.** Each firmware upload stops MQTT, so measurements pause for its length; the readings age, and `m2-meter-input` must treat them as stale. A refused or failed upload resumes MQTT at once (D5, I9, I10).
 - **Future current limits.** The hand-off interface is the input of shedding. Its invariants are tested here: retained replays dropped, an error replaces the value, a settings change clears the cells, receive times are monotonic. Absent or stale data must make shedding fall back safe in `m2-meter-input`.
 - **Factory reset.** The record holds a secret. It is erased before the credentials, so the claim order is unchanged.

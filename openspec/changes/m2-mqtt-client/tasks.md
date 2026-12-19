@@ -2,7 +2,7 @@
 
 ## 0. Probes and review gates
 
-- [ ] 0.1 Probe the client cost (D1, D2). Agent: `esp-firmware-dev`; `senior-dev` if the heap does not fit. Work on a throwaway branch and never merge it.
+- [x] 0.1 Done 2026-12-19 (throwaway branch, logs and sources in `~/.cache/nova-mqtt-probe-logs/`): `release esp32` +84,384 B `rust-mqtt`, +28,896 B `minimq`, +8,416 B in-house; F2 60,636 / 59,316 / 60,984 B against a need of 62,797 B, every upload row 503 `busy`; retained flag delivered by all three; will after 48 s; statics delta not recorded (moved to 5.1). Folded into A16, A18, A19, A27–A29, D1, D2 and D5; owner chose `minimq` and rule 3 [L1 size, L2 heap]. Probe the client cost (D1, D2). Agent: `esp-firmware-dev`; `senior-dev` if the heap does not fit. Work on a throwaway branch and never merge it.
   - **Session:** a minimal MQTT session in `firmware/esp32`: connect with a last will, subscribe to 4 topics, publish 6 topics every 5 s, receive 4 topics at 1 Hz. The broker is Mosquitto on the L2 host, at 10.0.2.1.
   - **Candidates:** first `rust-mqtt` =0.6.0; then `minimq` =0.13.6, after checking in its source whether a received publish exposes the retain flag and how the will is attached.
   - **Record for each candidate:**
@@ -13,7 +13,7 @@
     - the figures are written into design A18/A19 and D2;
     - the decision rule of D2 is applied and the outcome recorded in D2: proceed, `m2-ap-heap-on-demand` first, or yield to an upload;
     - the library choice is recorded in D1 [L1 size, L2 heap]
-- [ ] 0.2 Gate the prerequisite. Only if 0.1 lands on D2 rule 2:
+- [x] 0.2 Not needed (owner, 2026-12-19): 0.1 landed on D2 rule 2, but the owner chose rule 3, the upload yield (D2 outcome, D5, Q4), so `m2-ap-heap-on-demand` is not a prerequisite. Gate the prerequisite. Only if 0.1 lands on D2 rule 2:
   - implement, review and merge `m2-ap-heap-on-demand` first;
   - repeat the 0.1 heap row on its merge.
   - Verify: the row "2 streams + MQTT connected + upload" is admitted, and the figure is recorded in D2 [L2]
@@ -34,9 +34,9 @@
 - [ ] 0.7 Safety review of the design by `safety-reviewer`:
   - the Off bound with a seventh key;
   - the core-0 flood bound (D6);
-  - the heap floor (D5) and the upload yield, if built;
+  - the heap floor (D5) and the upload yield with its resume guard (I9, I10);
   - the factory reset order;
-  - invariants I1–I8 as the input of future current limits.
+  - invariants I1–I10 as the input of future current limits, and the measurement gap during an upload.
   Verify: findings folded, gate passed
 
 ## 1. `evse-core`: measurement hand-off types
@@ -50,12 +50,12 @@
 ## 2. `config` and `nvs-map`: the MQTT record
 
 - [ ] 2.1 `RecordKey::Mqtt = 7`, `map_code` 0x11 (as settled by 0.4), `KEY_SLOTS` 7, and the map comment updated. Verify: the `nvs-map` tests pass with 7 keys through a collection, and the random power-cut property test is extended with key 7 [L1]
-- [ ] 2.2 `MqttV1` DTO, `MqttSettings` with `Secret<64>`, absent and unreadable defaults with `mqtt_config_unreadable`, and `Mqtt` excluded from `records_readable` (D7). Verify:
+- [ ] 2.2 `MqttV1` DTO with the `protocol` field (`V5` default, `V3_1_1`), `MqttSettings` with `Secret<64>`, absent and unreadable defaults with `mqtt_config_unreadable`, and `Mqtt` excluded from `records_readable` (D7). Verify:
   - a golden record of the largest `MqttV1` (≤ 512 B);
   - decode, CRC-damage and arbitrary-bytes tests;
   - "Fresh unit" and "Damaged record";
   - `Debug` prints `<redacted>` for the password [L1]
-- [ ] 2.3 `validate_mqtt` (D7). Verify: a test per rule, including "Wildcard topic", "Same topic twice" and "Password without user", plus topics under the base topic and the client-id character set [L1]
+- [ ] 2.3 `validate_mqtt` (D7). Verify: a test per rule, including an unknown `protocol` value, including "Wildcard topic", "Same topic twice" and "Password without user", plus topics under the base topic and the client-id character set [L1]
 - [ ] 2.4 The MQTT job in the `ConfigManager`:
   - stage, store, then bump `mqtt_rev`;
   - refused before the mark, never queued;
@@ -67,23 +67,32 @@
 
 ## 3. `api::mqtt`: pure session policy
 
-- [ ] 3.1 Backoff (D3): 2 s doubling to 60 s with injected jitter, reset after 60 s up, 60 s after a refused CONNECT. Verify: virtual-clock tests for "Broker restarted" and "Wrong password" [L1]
+- [ ] 3.1 Backoff (D3): 2 s doubling to 60 s with injected jitter, reset after 60 s up, 60 s after a refused CONNECT; `yielded` holds every attempt until resumed, and a resume starts an attempt at once with the backoff reset (I10). The error classification maps the CONNACK codes of both protocols (0x86/0x87; 3.1.1 return codes 4/5) to `refused_auth`. Verify: virtual-clock tests for "Broker restarted", "Wrong password", "Upload refused" and "Upload abandoned", and a mapping test per reason code [L1]
 - [ ] 3.2 Dispatch (D4): exact topic → quantity, retained dropped and counted (I1), error replaces value (I2), unknown topic dropped (I4), monotonic receive time (I5), clear on a settings change (I3). Verify: tests "Retained value at subscription", "Live value after a retained one", "Error after a value" and "Topic moved", plus a proptest that random sequences of messages and settings changes never report a reading received before the last change [L1]
 - [ ] 3.3 Publication scheduler (D8): on change, at most once per 5000 ms, again at 60000 ms; nulls and stale values skipped; `status` `unknown` when stale. Verify: tests "Fast-changing current" and "Stale snapshot", and a proptest that no topic is published twice within 5000 ms (I8) [L1]
 
 ## 4. `api`: the installer MQTT route
 
-- [ ] 4.1 `GET`/`PUT /api/v1/installer/mqtt`: installer session, strict body, `password` absent/string/empty semantics, 400, 409 `image_not_confirmed`, 422 `invalid_field`, 503 `busy`/`storage_error`, and the status block (D3, D4). Verify: handler tests for every scenario of "Installer MQTT resource reports settings and status" and "Installer MQTT resource stores settings", and the secret guard: no response body contains the stored password bytes [L1]
+- [ ] 4.1 `GET`/`PUT /api/v1/installer/mqtt`: installer session, strict body, `protocol` `"5"`/`"3.1.1"`, the `yielded` state, `password` absent/string/empty semantics, 400, 409 `image_not_confirmed`, 422 `invalid_field`, 503 `busy`/`storage_error`, and the status block (D3, D4). Verify: handler tests for every scenario of "Installer MQTT resource reports settings and status" and "MQTT status names its connection state and last error" ("Status during an upload") and "Installer MQTT resource stores settings", and the secret guard: no response body contains the stored password bytes [L1]
 - [ ] 4.2 `api/openapi.yaml` with the resource and its examples; `api_version` unchanged (unpublished v1). Verify: `api/check.sh` and the contract test pass [L1]
 
 ## 5. Firmware glue
 
-- [ ] 5.1 One more station socket slot (`net.rs`), the `mqtt_task` on core 0, and the chosen client pinned with a one-line dependency justification in `Cargo.toml`. Verify: `NOVA_LINT=1 firmware/esp32/build.sh test esp32s3` and the `release esp32` gate pass, with the size delta recorded here and within D2's +20,000 B [L1]
-- [ ] 5.2 Session memory from the heap with the `try_buffer` floor rule, freed at session end; `no_memory` status; inbound bound of 512 B (D5). Verify: it builds with `NOVA_LINT=1`; L2 in 6.5 [L1]
-- [ ] 5.3 Receive loop: at most 8 packets per turn then `yield_now`, no log per message, cells written under `CS`, counters (D6). Verify: it builds with `NOVA_LINT=1`; L2 in 6.8 [L1]
-- [ ] 5.4 Settings watch: `mqtt_rev` signal ends the session (DISCONNECT, no will), clears the cells, and reconnects with the stored settings. Verify: L2 in 6.3 [L1]
+- [ ] 5.0 Release gate 1,372,864 B (owner, 2026-12-19; delta `specs/firmware-runtime`, D2, A7). Do it first in group 5. Agent: `esp-firmware-dev`.
+  - `firmware/esp32/build.sh`: `release` gate `1372864`, and the comments of lines 18-20 and 68-73 (TLS reserve 200,000 B, TLS 1.3 only with `embedded-tls` in M6);
+  - `firmware/esp32/README.md` (lines 72-74 and 148), the `AGENTS.md` command table ("`release` 1,172,864 B"), and the step names of `.github/workflows/firmware.yml:119` and `nightly.yml:120`;
+  - `firmware/esp32/check-guard.sh` still refuses an oversized image.
+  Verify: `firmware/esp32/build.sh release esp32` prints `gate 1372864 B`; `firmware/esp32/check-guard.sh` exits 0; `grep -rn '1,172,864\|1172864'` outside `openspec/changes/` finds nothing [L1]
+- [ ] 5.1 One more station socket slot (`net.rs`), the `mqtt_task` on core 0, and `minimq = { version = "=0.13.6", default-features = false }` with a one-line dependency justification in `Cargo.toml` (no_std, no alloc, MIT, +28,896 B measured by 0.1). Verify: `NOVA_LINT=1 firmware/esp32/build.sh test esp32s3` and the `release esp32` gate pass; the size delta against the base of the change is recorded here and stays within D2's +45,000 B for the whole change (checked again after 7.3); the statics delta (`xtensa-esp32-elf-nm -S` on the esp32 ELF) is recorded in A29 [L1]
+- [ ] 5.2 Session memory from the heap (TCP 1024/1024, one `minimq` buffer 512 + 1024, the boxed session) with the `try_buffer` floor rule against a constant checked by 6.5, freed at session end; `no_memory` status; the protocol from the settings (`ConfigBuilder::protocol`, clean session under 3.1.1, no will properties); `PacketTooLarge` counted as oversized (D5). Verify: it builds with `NOVA_LINT=1`; L2 in 6.3 and 6.5 [L1]
+- [ ] 5.3 Receive loop: at most 8 packets per turn then `yield_now`, no log per message, cells written under `CS`, counters; signals acted on between steps, never inside a `publish()` (D3, D6). Verify: it builds with `NOVA_LINT=1`; L2 in 6.8 [L1]
+- [ ] 5.4 Settings watch: `mqtt_rev` signal ends the session (`disconnect()` within 1000 ms, then abort; no will), clears the cells, and reconnects with the stored settings. Verify: L2 in 6.3 [L1]
 - [ ] 5.5 Publication from the snapshot and the meter (A26), never a JSON render. Verify: L2 in 6.2 [L1]
-- [ ] 5.6 Only if D2 rule 3 applies: the upload admission asks MQTT to end its session and waits up to 500 ms for the heap. Verify: L2 in 6.5 [L1]
+- [ ] 5.6 Upload yield (D5, owner 2026-12-19). Agent: `senior-dev` (concurrency on the upload path).
+  - Every upload admission in `ota.rs` asks the MQTT task to yield and waits at most 500 ms for its acknowledgement, sent once the socket is aborted (no DISCONNECT, so the broker publishes the will) and the session memory freed; no acknowledgement: 503 `busy` and resume.
+  - `yielded` holds until the restart; a drop guard on the upload path resumes MQTT on every exit that does not switch to the new image.
+  - Readings are not cleared by the yield.
+  Verify: it builds with `NOVA_LINT=1`; L2 in 6.5 [L1]
 
 ## 6. L2 scenarios (emulated chain)
 
@@ -91,10 +100,10 @@
   - a pinned `eclipse-mosquitto` image, by digest, started by `tests/l2/ci-run.sh` on the host;
   - a helper that publishes through `docker exec mosquitto_pub`, and an `nvs` fixture with MQTT settings.
   Verify: `tests/l2/README.md` updated, and `L2_CHIP=esp32s3 tests/l2/ci-run.sh nova smoke-pr` still passes [L2]
-- [ ] 6.2 Connect, availability and publication: `online` retained; will `offline` after a chip reset within 45 s; `status` and numbers at the bounded rate. Verify: the new test passes [L2]
-- [ ] 6.3 Reconnection and settings: broker stopped and started ("Broker restarted"), wrong password ("Wrong password"), station link cut, and a settings change that moves a topic ("Topic moved"), all without a restart. Verify: the new tests pass [L2]
+- [ ] 6.2 Connect, availability and publication: `online` retained; will `offline` after a chip reset within 60 s (48 s in 0.1); `status` and numbers at the bounded rate. Verify: the new test passes [L2]
+- [ ] 6.3 Reconnection and settings: broker stopped and started ("Broker restarted"), wrong password ("Wrong password", under MQTT 5 and 3.1.1), station link cut, and a settings change that moves a topic ("Topic moved"), all without a restart. Protocol 3.1.1 ("Broker set to MQTT 3.1.1"): connect, the will, a retained replay dropped and a live value kept. Verify: the new tests pass [L2]
 - [ ] 6.4 Readings: integer, decimal, `unavailable`, JSON, retained (dropped), and an oversized message (session ends, counted), all read back through `GET /api/v1/installer/mqtt`. Verify: the new test passes [L2]
-- [ ] 6.5 Heap: `test_stream_heap.py` gains rows with MQTT connected: idle, 2 streams, and "2 streams + MQTT + upload" (admitted). A low-heap attempt is refused with `no_memory`, without a reset. Verify: the rows pass, and the figures are recorded in D2 [L2]
+- [ ] 6.5 Heap and upload yield: `test_stream_heap.py` gains rows with MQTT connected: idle, 2 streams, and "2 streams + MQTT + upload", admitted after the session ended ("Upload beside two streams and MQTT", "Upload while connected": status `yielded`, the will `offline` on the broker within 5 s of the admission, no attempt until the restart, the grid power reading keeps its receive time). "Upload abandoned" and "Upload refused": an attempt within 2000 ms (I10). A low-heap attempt is refused with `no_memory`, without a reset ("Low heap"). Verify: the rows and scenarios pass, and the figures, the session heap constant and the will delay after an abort (A28) are recorded in D2 [L2]
 - [ ] 6.6 No flash writes from traffic (I7): 10 min at 1 msg/s on the 5 topics plus 5 broker restarts, with no `config: store` line and `flash_erases.nvs` unchanged. Verify: the new test passes [L2]
 - [ ] 6.7 Secrets: after a PUT with a password, no API response, event or console line (`console_support.py`) contains it. Verify: an extension of `test_console_secrets.py` passes [L2]
 - [ ] 6.8 Flood (I6): a charge on the simulator, 200 msg/s for 5 min, then mode Off. Pass: worst RAPI gap below 2000 ms, Off stored within 1000 ms, `GET /api/v1/state` answering throughout; also the RAPI frames are only the schedule's (MQTT never acts on the charger). Verify: the new test passes [L2]
@@ -104,18 +113,18 @@
 ## 7. Web UI
 
 - [ ] 7.1 The MQTT section replaces its placeholder:
-  - the installer form: enabled, host, port, client id, user, a password field never filled from the device, base topic, and the 5 measurement topics with their units and sign convention;
+  - the installer form: enabled, host, port, protocol (MQTT 5 default, 3.1.1), client id, user, a password field never filled from the device, base topic, and the 5 measurement topics with their units and sign convention;
   - 422 field marking;
   - the help text points to the recipe (8.1);
   - EN and FR.
   Verify: `npm test` covers "Password left untouched", "Refused by validation" and "Open MQTT" [L1]
-- [ ] 7.2 Connection status: state, last error, the counters, and per quantity the value with its age or the error. Read on open and refreshed at most every 5 s while visible. Verify: `npm test` covers "Reading with an error" [L1]
+- [ ] 7.2 Connection status: state (`yielded` shown as "paused for a firmware update"), last error, the counters, and per quantity the value with its age or the error. Read on open and refreshed at most every 5 s while visible. Verify: `npm test` covers "Reading with an error" [L1]
 - [ ] 7.3 UI checks and build. Verify: `cd web-ui && npm run check && npm test && npm run build`, `firmware/esp32/ui/` regenerated, gzip under 92,160 B, and the image growth counted in 5.1's flash delta [L1]
 
 ## 8. Documentation
 
 - [ ] 8.1 `docs/mqtt-meter-recipe.md` (EN): first the generic contract (any source publishing a raw number per topic: meters with native raw topics such as Shelly Gen1, Home Assistant, Node-RED; every quantity optional), then recipe A (HA automation, recommended for JSON-only sources) and recipe B (zigbee2mqtt `attribute_and_json`), with no retained measurements, units and sign, and the update-period caveat (design "Owner recipe"). Verify: the owner reads it before L3 group 9
-- [ ] 8.2 `firmware/esp32/README.md`: the MQTT task, the socket count, and the heap rule. Plan M2/M3 updated with the order decided on 2026-12-19. Verify: reviewed with group 5
+- [ ] 8.2 `firmware/esp32/README.md`: the MQTT task, the socket count, the heap rule and the upload yield. Plan M2/M3 updated with the order decided on 2026-12-19. Verify: reviewed with group 5
 
 ## 9. Hardware (owner only; agents never tick these)
 
@@ -125,11 +134,11 @@
   - a broker (HA) restart reconnects;
   - the Wi-Fi router off and on reconnects;
   - the broker version is noted (A21) [L3]
-- [ ] 9.2 Classic ESP32 heap: `/debug/stats` or the state's free heap with MQTT connected and 2 streams open, then an OTA upload with them. Pass: the upload is admitted and completes [L3]
+- [ ] 9.2 Classic ESP32 heap: `/debug/stats` or the state's free heap with MQTT connected and 2 streams open, then an OTA upload with them. Pass: MQTT goes `yielded`, the upload is admitted and completes, and MQTT reconnects after the restart [L3]
 - [ ] 9.3 24 h with MQTT connected. Pass: `flash_erases` unchanged by MQTT (no store lines beyond the energy saves while charging) [L3]
 
 ## Workflow follow-up
 
-- Code review per group: a read-only `rust-dev`; `senior-dev` for 2.1 (key codes), 5.2–5.3 (heap, core-0 share) and 5.6. Then `safety-reviewer` on the diff before archive.
+- Code review per group: a read-only `rust-dev`; `senior-dev` for 2.1 (key codes), 5.2–5.3 (heap, core-0 share) and 5.6 (upload yield). Then `safety-reviewer` on the diff before archive.
 - Archive after `m2-phases-energy-meter`, whose `config` factory-reset delta this one builds on.
-- `m2-meter-input` consumes `shared::MQTT_READINGS` and the `RawReading` type unchanged. Its design must bound receive-time staleness (R3) and handle `no_memory` and upload gaps as stale data.
+- `m2-meter-input` consumes `shared::MQTT_READINGS` and the `RawReading` type unchanged. Its design must bound receive-time staleness (R3) and handle `no_memory`, `yielded` (upload) and every other gap as stale data, through the growing age of the readings.

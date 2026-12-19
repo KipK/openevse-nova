@@ -5,12 +5,13 @@
 ### Requirement: MQTT settings are a record of their own
 The MQTT settings SHALL be stored in their own record:
 - enabled, broker host and port;
+- the protocol, MQTT 5 or MQTT 3.1.1;
 - client id and user;
 - the password, as a secret;
 - the base topic;
 - the topics of grid power, of grid current on L1, L2 and L3, and of grid voltage.
 
-An absent record SHALL read as MQTT disabled, port 1883, client id `nova-<device id>` and base topic `nova/<device id>`, with no warning.
+An absent record SHALL read as MQTT disabled, port 1883, protocol MQTT 5, client id `nova-<device id>` and base topic `nova/<device id>`, with no warning.
 
 #### Scenario: Fresh unit
 - **WHEN** a unit starts without an MQTT record
@@ -27,6 +28,7 @@ An unreadable MQTT record SHALL read as an absent one, plus the warning `mqtt_co
 Nova SHALL refuse MQTT settings that break any of these rules, naming the field and storing nothing:
 - the host is 1–64 bytes, an IPv4 address or a DNS name, and is required when MQTT is enabled;
 - the port is 1–65535;
+- the protocol is `5` or `3.1.1`;
 - the client id is 1–23 characters of letters, digits, `_` and `-`, or empty for the default;
 - the user is at most 32 bytes;
 - the password is at most 64 bytes, and only with a user.
