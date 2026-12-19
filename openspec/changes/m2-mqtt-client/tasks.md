@@ -49,21 +49,21 @@
 
 ## 2. `config` and `nvs-map`: the MQTT record
 
-- [ ] 2.1 `RecordKey::Mqtt = 7`, `map_code` 0x11 (as settled by 0.4), `KEY_SLOTS` 7, and the map comment updated. Verify: the `nvs-map` tests pass with 7 keys through a collection, and the random power-cut property test is extended with key 7 [L1]
-- [ ] 2.2 `MqttV1` DTO with the `protocol` field (`V5` default, `V3_1_1`), `MqttSettings` with `Secret<64>`, absent and unreadable defaults with `mqtt_config_unreadable`, and `Mqtt` excluded from `records_readable` (D7). Verify:
+- [x] 2.1 `RecordKey::Mqtt = 7`, `map_code` 0x11 (as settled by 0.4), `KEY_SLOTS` 7, and the map comment updated. Verify: the `nvs-map` tests pass with 7 keys through a collection, and the random power-cut property test is extended with key 7 [L1] Done: `RecordKey::Mqtt = 7` (config), `map_code` 0x11, `KEY_SLOTS` 7 by `RecordKey::ALL`, comment updated; the `nvs-map` tests run on 7 keys (collections, the random power-cut property, the damage tests with a 496 B record) [L1]. The wear tests of `tools/nova-nvs` were re-pinned: 21 became 24 write/erase calls per collecting store, logical reads 10,659 became 12,059 (A12, R6; target figures stay with 6.9).
+- [x] 2.2 `MqttV1` DTO with the `protocol` field (`V5` default, `V3_1_1`), `MqttSettings` with `Secret<64>`, absent and unreadable defaults with `mqtt_config_unreadable`, and `Mqtt` excluded from `records_readable` (D7). Verify:
   - a golden record of the largest `MqttV1`, five 52-byte topics included (496 B, ≤ 512 B);
   - decode, CRC-damage and arbitrary-bytes tests;
   - "Fresh unit" and "Damaged record";
-  - `Debug` prints `<redacted>` for the password [L1]
-- [ ] 2.3 `validate_mqtt` (D7). Verify: a test per rule, including an unknown `protocol` value, a 53-byte measurement topic, including "Wildcard topic", "Same topic twice" and "Password without user", plus topics under the base topic and the client-id character set [L1]
-- [ ] 2.4 The MQTT job in the `ConfigManager`:
+  - `Debug` prints `<redacted>` for the password [L1] Done: `MqttV1`, `MqttSettings` (`Secret<64>`, five named topics), `decode_mqtt`, defaults and `mqtt_config_unreadable`, `RecordKey::gates_image_mark` used by `firmware/esp32/src/validity.rs`; golden `mqtt_v1_largest.bin` (496 B), tests in `crates/config/tests/mqtt.rs` [L1].
+- [x] 2.3 `validate_mqtt` (D7). Verify: a test per rule, including an unknown `protocol` value, a 53-byte measurement topic, including "Wildcard topic", "Same topic twice" and "Password without user", plus topics under the base topic and the client-id character set [L1] Done: `validate_mqtt(&MqttInput, device_id)`, one test per rule in `crates/config/tests/mqtt.rs` [L1].
+- [x] 2.4 The MQTT job in the `ConfigManager`:
   - stage, store, then bump `mqtt_rev`;
   - refused before the mark, never queued;
   - `busy` while one is staged;
   - Off first and energy last in the writer order.
-  Verify: tests "Broker changed" (rev bumped only after the store), "Store fails" and "Before the image mark" [L1]
-- [ ] 2.5 Factory reset order with MQTT before the access-point password and the credentials. Verify: "MQTT password erased by the reset"; a staged MQTT job ends with `MqttRefused` when a reset starts, and `mqtt_rev` is not bumped (F7); the interrupted-reset property test extended with key 7 [L1]
-- [ ] 2.6 `nova-nvs provision --mqtt-*`, with the password only on stdin through `--secrets -`; `inspect` reports whether key 7 decodes, never a value. Verify: `tools/nova-nvs` tests, and the README updated [L1]
+  Verify: tests "Broker changed" (rev bumped only after the store), "Store fails" and "Before the image mark" [L1] Done: `ConfigManager::stage_mqtt`, `Completion::MqttStored`/`MqttRefused`; tests "Broker changed", "Store fails", "Before the image mark", busy, writer order [L1].
+- [x] 2.5 Factory reset order with MQTT before the access-point password and the credentials. Verify: "MQTT password erased by the reset"; a staged MQTT job ends with `MqttRefused` when a reset starts, and `mqtt_rev` is not bumped (F7); the interrupted-reset property test extended with key 7 [L1] Done: `RESET_ORDER` with `Mqtt` before the access-point password; "MQTT password erased by the reset", a staged job refused, a store in flight not applied, and the random power-cut test extended with key 7 [L1].
+- [x] 2.6 `nova-nvs provision --mqtt-*`, with the password only on stdin through `--secrets -`; `inspect` reports whether key 7 decodes, never a value. Verify: `tools/nova-nvs` tests, and the README updated [L1] Done: `nova-nvs provision --mqtt-*`, `mqtt_password` from stdin only, `inspect` shows `Mqtt: ok|unreadable`; README updated [L1].
 
 ## 3. `api::mqtt`: pure session policy
 

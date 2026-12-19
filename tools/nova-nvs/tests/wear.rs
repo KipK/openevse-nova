@@ -219,7 +219,10 @@ fn scenario_wear_of_user_writes_is_measured() {
 /// migrated item (up to 59,165 read calls without the map's read cache, the `L2Wear` pattern);
 /// the read cache answers them from 512-byte lines, so the flash sees at most 57 reads of one
 /// line each (one core-1 hold each on the target), a plain store 48. Bounds pinned just above the
-/// measured figures so a change shows (`--nocapture` prints them).
+/// measured figures so a change shows (`--nocapture` prints them). The seventh key (the MQTT
+/// record, `m2-mqtt-client` task 2.1) costs a tombstone and more copies in a collecting store:
+/// 21 became 24 write/erase calls, 57 became 58 reads, and a collection's logical reads rose
+/// from 10,659 to 12,059. The Off bound on the target is measured by task 6.9.
 #[test]
 fn worst_store_operation_counts() {
     for largest in [false, true] {
@@ -230,9 +233,9 @@ fn worst_store_operation_counts() {
                 run.worst_plain_ops, run.worst_plain_reads, run.worst_ops, run.worst_reads
             );
             assert!(run.worst_plain_ops <= 5, "{} calls", run.worst_plain_ops);
-            assert!(run.worst_ops <= 21, "{} calls", run.worst_ops);
+            assert!(run.worst_ops <= 24, "{} calls", run.worst_ops);
             assert!(run.worst_plain_reads <= 48, "{}", run.worst_plain_reads);
-            assert!(run.worst_reads <= 57, "{}", run.worst_reads);
+            assert!(run.worst_reads <= 58, "{}", run.worst_reads);
         }
     }
 }
@@ -358,7 +361,7 @@ fn scenario_wear_of_energy_stores_is_measured() {
         );
         assert!(run.erases > 0, "no garbage collection measured");
         assert_eq!(run.worst_erases_per_store, 1);
-        assert!(run.worst_ops <= 21, "{} calls", run.worst_ops);
+        assert!(run.worst_ops <= 24, "{} calls", run.worst_ops);
     }
     assert!(worst.energy_len >= 33, "a real-sized record");
 }
@@ -456,10 +459,10 @@ fn reads_of_a_collecting_store_by_cache_line_budget() {
         (4, lines::<4>, 3_300),
         (8, lines::<8>, 3_100),
         (16, lines::<16>, 2_100),
-        (18, lines::<18>, 270),
-        (20, lines::<20>, 250),
-        (CACHE_HOT_LINES, lines::<CACHE_HOT_LINES>, 240),
-        (32, lines::<32>, 200),
+        (18, lines::<18>, 320),
+        (20, lines::<20>, 300),
+        (CACHE_HOT_LINES, lines::<CACHE_HOT_LINES>, 270),
+        (32, lines::<32>, 230),
         (39, lines::<39>, 110),
         (40, lines::<40>, 56),
     ];
@@ -501,7 +504,7 @@ fn logical_reads_of_a_store_with_the_key_cache() {
     let (plain, plain_erases) = logical_reads(&fresh, 20_000, true);
     println!("collecting installer store: {with} logical reads with the key cache, {without} without; plain store {plain}");
     assert_eq!((erases, plain_erases), (1, 0));
-    assert!(with <= 10_659 * 11 / 10, "{with}");
+    assert!(with <= 12_059 * 11 / 10, "{with}");
     assert!(without > 60_000, "{without}");
     assert_eq!(plain, logical_reads(&fresh, 20_000, false).0);
 }
