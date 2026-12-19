@@ -21,11 +21,12 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
     - on both, the first boot of `.pa` after the previous image read `garbage` (random words left in RTC slow memory): the magic + complement check rejects them, as designed;
     - open: the power-cycle check (owner: the 4 MB board is armed, `valid-armed` words set; cut its power ≥ 10 s, then `GET /debug/rtc-probe` must give `zero`, `reset_reason` 1), and the 16 MB v3.0 dev board (IDF 5.5.5) was not reachable, so not run
   - Verify: the report is recorded under A18. If retention fails on a bootloader, design R1 is applied and the owner decides before tasks 3.4–3.5 [L3]
-- [ ] 0.2 Probe the relaxed reserve (design D7 decision rule). Agent: `esp-firmware-dev`, on a throwaway branch: the reserve constant without the 24 hot lines, and the cache starved through the existing `hooks::cache_admit`. At L2 with the `tests/l2/test_ota_timing.py` method, record:
+- [x] 0.2 Probe the relaxed reserve (design D7 decision rule). Agent: `esp-firmware-dev`, on a throwaway branch: the reserve constant without the 24 hot lines, and the cache starved through the existing `hooks::cache_admit`. At L2 with the `tests/l2/test_ota_timing.py` method, record:
   - the Off-to-stored latency behind a collecting store during an update, 0 hot lines, 10 runs, worst and median;
   - the free heap at admission and `min_free` for 2 and 3 streams with an upload;
   - the heap figure of `HEAP_RESERVE_HELD_BYTES` from the build (expected 43,941 B).
   - Verify: the figures are written into design D7. The rule is applied: worst ≤ 2000 ms keeps group 4, otherwise group 4 is dropped and the proposal is updated [L2]
+  - Done 2026-12-19 (probe branch e1c56400): constant 43,941 B asserted; Off worst 557 ms / median 557 ms with 0 lines (527 ms with 24), so **group 4 is kept**; 2 streams + upload admitted every time, 3 streams admitted in 7 of 13 attempts under traffic; one sub-floor `min_free` dip (30,756 B) under extra traffic, design R7 for 0.5/0.6
 - [x] 0.3 Probe the controller and simulator facts (design A20). Agent: `explorer` for the source, `esp-firmware-dev` for L2.
   - In `../open_evse` (read only), check that the heartbeat supervision expiry sets only the fallback current and never wakes a sleeping controller (file:line).
   - At L2, check that OpenEVSE_Emulator answers `$FS` from states A, B and C with 0xFE, and that a plug-in while asleep reports 0xFE with vflag 0x0100 and no state C.
@@ -128,7 +129,7 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
   - `test_scenario_note_used_by_one_boot_only` [L2]
 - [ ] 6.7 Heap ladder in `test_stream_heap.py` (rows added beside A16's, on the image of this change, and again on whichever of `m2-mqtt-client` and `m2-ap-heap-on-demand` lands last). Rows:
   - 2 streams + held upload: accepted, `min_free` ≥ 32,768 B;
-  - 3 streams + held upload: accepted (group 4) or 503 `busy` (group 4 dropped);
+  - 3 streams + held upload, no other request in flight: accepted; with other traffic a 503 `busy` is allowed (probe 0.2: not promised), streams kept, no reset;
   - 3 streams + upload with the link cut: 503 `busy`, streams kept, no reset;
   - AP rows unchanged.
   - Verify: figures recorded in design D7 and D9 [L2]
