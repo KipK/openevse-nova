@@ -118,15 +118,15 @@
 
 ## 7. Web UI
 
-- [ ] 7.1 The MQTT section replaces its placeholder:
+- [x] 7.1 (done 2026-12-19, 05eb5054 + 033371a1, reviewed: `Mqtt.svelte`, `MqttEditor.svelte`, `lib/mqtt.ts`, `web-ui/test/mqtt.test.ts` [L1]) The MQTT section replaces its placeholder:
   - the installer form: enabled, host, port, protocol (MQTT 5 default, 3.1.1), client id, user, a password field never filled from the device, base topic, and the 5 measurement topics with their units and sign convention;
   - 422 field marking;
   - clearing the user also clears the password (the form sends `"password": ""` then), because a kept password without a user is 422 on `password`;
   - the help text points to the recipe (8.1);
   - EN and FR.
   Verify: `npm test` covers "Password left untouched", "Refused by validation" and "Open MQTT" [L1]
-- [ ] 7.2 Connection status: state (`yielded` shown as "paused for a firmware update"), last error (`protocol` under MQTT 5 suggests trying 3.1.1, D3), the counters, and per quantity the value with its age or the error. Read on open and refreshed at most every 5 s while visible. Verify: `npm test` covers "Reading with an error" [L1]
-- [ ] 7.3 UI checks and build. Verify: `cd web-ui && npm run check && npm test && npm run build`, `firmware/esp32/ui/` regenerated, gzip under 92,160 B, and `NOVA_SIZE_GATE=<5.1's base + 45000> firmware/esp32/build.sh release esp32` passes [L1]
+- [x] 7.2 (done 2026-12-19: `MqttStatus.svelte`, refresh every 5 s while visible, read at once on return, stale reads dropped after a save [L1]) Connection status: state (`yielded` shown as "paused for a firmware update"), last error (`protocol` under MQTT 5 suggests trying 3.1.1, D3), the counters, and per quantity the value with its age or the error. Read on open and refreshed at most every 5 s while visible. Verify: `npm test` covers "Reading with an error" [L1]
+- [ ] 7.3 UI checks and build. Verify: `cd web-ui && npm run check && npm test && npm run build`, `firmware/esp32/ui/` regenerated, gzip under 92,160 B, and `NOVA_SIZE_GATE=<5.1's base + 45000> firmware/esp32/build.sh release esp32` passes [L1] UI part done 2026-12-19: check, 431 tests, build; `ui size (zlib-9)` 89,284 B of 92,160 B (+6,494 B); the image growth is counted with 5.1's flash delta at the firmware merge.
 
 ## 8. Documentation
 
