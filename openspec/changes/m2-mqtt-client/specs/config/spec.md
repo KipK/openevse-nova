@@ -40,7 +40,7 @@ Nova SHALL refuse MQTT settings that break any of these rules, naming the field 
 ### Requirement: MQTT topics are validated
 Nova SHALL refuse MQTT settings whose topics break any of these rules, naming the field and storing nothing:
 - the base topic is 1–32 bytes;
-- each measurement topic is at most 64 bytes, and empty means not subscribed;
+- each measurement topic is at most 52 bytes, and empty means not subscribed;
 - every topic is UTF-8 without NUL, `+` or `#`, does not start with `$`, and has no leading or trailing `/`;
 - measurement topics are distinct and are not under the base topic.
 

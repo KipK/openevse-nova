@@ -71,7 +71,7 @@ The next change, `m2-meter-input`, gives those numbers meaning: validity, freshn
 - L2 harness: a pinned Mosquitto container.
 - One new firmware dependency, `minimq` =0.13.6.
 - `firmware/esp32/build.sh`, its README, `AGENTS.md` and the CI step names: the new `release` gate.
-- `ota.rs`: every upload admission first ends the MQTT session.
+- `http/upload.rs` and `ota.rs`: every upload that passed its PIN check first ends the MQTT session; the resume rides with the admitted upload.
 - Archive order: after `m2-phases-energy-meter`, whose `config` delta this change's factory-reset delta builds on.
 
 ## Safety impact

@@ -132,11 +132,22 @@ Nova SHALL take the session's memory only if at least the HTTP heap floor stays 
 - **THEN** the MQTT session ends before the upload is admitted, and the upload is admitted and runs
 
 ### Requirement: A firmware upload ends the MQTT session until the restart
-Before a firmware upload is admitted, Nova SHALL end the MQTT session without a normal disconnect, so that the broker publishes the last will, and SHALL free its memory within 500 ms, or else refuse the upload as busy. While the upload runs, and after it succeeded until the restart, Nova SHALL make no MQTT attempt and SHALL report the connection state `yielded`. The readings SHALL keep their receive times.
+Once a firmware upload has passed its authorization and step-up PIN checks, and before it takes its memory, Nova SHALL end the MQTT session without a normal disconnect, so that the broker publishes the last will, and SHALL free its memory within 500 ms, or else refuse the upload as busy. While the upload runs, and after it succeeded until the restart, Nova SHALL make no MQTT attempt and SHALL report the connection state `yielded`. The readings SHALL keep their receive times.
 
 #### Scenario: Upload while connected
 - **WHEN** MQTT is connected and the installer uploads a firmware image
-- **THEN** the session ends before the upload is admitted, the status shows `yielded`, no MQTT attempt is made until the restart, and the grid power reading keeps its receive time
+- **THEN** the session ends before the upload is admitted, the status shows `yielded`, the broker publishes `offline` on `<base>/availability` within 5 s, no MQTT attempt is made until the restart, and the grid power reading keeps its receive time
+
+### Requirement: Only an authorized upload ends the MQTT session
+An upload request refused before its step-up PIN matched, or refused because another upload runs, SHALL neither end nor resume the MQTT session.
+
+#### Scenario: Upload with a wrong PIN
+- **WHEN** MQTT is connected and an upload request carries a wrong step-up PIN
+- **THEN** the upload is refused and the MQTT session stays connected
+
+#### Scenario: Second upload during an upload
+- **WHEN** an upload runs with MQTT yielded and a second upload request arrives
+- **THEN** the second request is refused and MQTT stays `yielded` until the first upload ends
 
 ### Requirement: MQTT resumes after an upload that does not restart Nova
 When a firmware upload is refused, fails or is abandoned after the MQTT session ended for it, Nova SHALL start a connection attempt within 2000 ms, without the backoff.
@@ -150,12 +161,16 @@ When a firmware upload is refused, fails or is abandoned after the MQTT session 
 - **THEN** Nova starts a connection attempt within 2000 ms of the refusal
 
 ### Requirement: A broker flood never delays control or a stored Off
-The work on received messages SHALL be bounded per turn and SHALL yield to the other core-0 tasks. Inbound packets above 512 bytes SHALL end the session.
+The work on received messages SHALL be bounded per turn and SHALL yield to the other core-0 tasks. Under MQTT 5 Nova SHALL announce 512 bytes as its maximum packet size. An inbound packet above 512 bytes that the broker sends anyway SHALL end the session and be counted as oversized.
 
 #### Scenario: Flood during a charge
 - **WHEN** a charge runs and the broker sends 200 messages per second on the measurement topics for 5 minutes, and the user sets mode Off
 - **THEN** the worst gap between two RAPI frames stays below 2000 ms, the Off is stored within 1000 ms, and `GET /api/v1/state` keeps answering
 
-#### Scenario: Oversized packet
-- **WHEN** the broker sends a 2000-byte message
+#### Scenario: Oversized packet under MQTT 3.1.1
+- **WHEN** the protocol is `3.1.1` and a 2000-byte message is published on a measurement topic
 - **THEN** the session ends, the oversized count increases, and Nova reconnects with the backoff
+
+#### Scenario: Oversized message under MQTT 5
+- **WHEN** the protocol is `5` and a 2000-byte message is published on a measurement topic
+- **THEN** the broker withholds it, the session stays connected, and the reading is unchanged
