@@ -42,7 +42,7 @@ const RECLAIMED_BYTES: usize = 65_552;
 // 2,048 B less in the release image since `m2-mqtt-client` (tasks 5.1 to 5.5): the MQTT route and
 // the `Call` growth of the installer MQTT PUT (group 4) had already left the image 352 B under the
 // floor, the MQTT task adds 1,210 B of named statics (its task pool 640 B, a socket slot 352 B, the
-// readings 128 B, the rest small), and the margin is 160 B again: 352 + 1,210 + 160 = 1,722 B. The
+// readings 128 B, the rest small), and the margin was 160 B again (176 B after the size audit, task 5.9): 352 + 1,210 + 160 = 1,722 B. The
 // other ~326 B are section growth that is not in the named symbols (`.data` grew 512 B in all, the
 // named `.data` statics are 128 B: library statics of `minimq` and the socket state); they were not
 // attributed symbol by symbol.

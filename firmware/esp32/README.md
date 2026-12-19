@@ -64,8 +64,9 @@ availability as last will. It never sends RAPI, queues a command or writes flash
   Disabled, down, in backoff or yielded, the task holds no heap. On esp32 its statics cost heap anyway (`MAIN_BYTES`).
 - Upload yield (D5, task 5.6): a firmware upload whose PIN matched asks the session to end (abort, no DISCONNECT, so
   the broker publishes the will) and counts the session's bytes as free for its admission (`src/http/upload.rs`). The
-  task then stays `yielded` until the restart after the update; a refused or abandoned upload lets it attempt again
-  at once. Readings keep their receive time.
+  task then stays `yielded` until the restart after the update. After a refused or abandoned upload it attempts again
+  once the upload's token and memory are gone (I10, within 2000 ms; an upload abandoned during a sector write waits
+  for the `config` task to drop its block). Readings keep their receive time.
 
 ## Build
 
