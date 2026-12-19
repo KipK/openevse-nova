@@ -15,6 +15,11 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
   - the words survive `POST /api/v1/installer/restart` and an OTA switch restart;
   - they read zero after a power cycle.
   - Agents prepare the image and a one-page procedure; the owner runs it and reports.
+  - Partial 2026-12-19, run by the coordinator over Wi-Fi at the owner's request (OTA only, no flashing), images `.pa`/`.pb` of the probe branch:
+    - 4 MB v1.0 board (192.168.1.96, upstream 4 MB bootloader; ROM banners `rst:0x3 (SW_RESET)` on the dongle, no second-stage version line): installer restart `valid-restart` (`0x4e4f5401/0xb1b0abfe`), OTA switch A→B `valid-switch` (`0x4e4f5402/0xb1b0abfd`, read by `.pb`), `reset_reason` 3 [L3];
+    - test charger 192.168.1.147 (16 MB v1 board, ESP32 r3, bootloader left by upstream v6.0.0, real 8.2.3 controller, no vehicle): the same two results [L3];
+    - on both, the first boot of `.pa` after the previous image read `garbage` (random words left in RTC slow memory): the magic + complement check rejects them, as designed;
+    - open: the power-cycle check (owner: the 4 MB board is armed, `valid-armed` words set; cut its power ≥ 10 s, then `GET /debug/rtc-probe` must give `zero`, `reset_reason` 1), and the 16 MB v3.0 dev board (IDF 5.5.5) was not reachable, so not run
   - Verify: the report is recorded under A18. If retention fails on a bootloader, design R1 is applied and the owner decides before tasks 3.4–3.5 [L3]
 - [ ] 0.2 Probe the relaxed reserve (design D7 decision rule). Agent: `esp-firmware-dev`, on a throwaway branch: the reserve constant without the 24 hot lines, and the cache starved through the existing `hooks::cache_admit`. At L2 with the `tests/l2/test_ota_timing.py` method, record:
   - the Off-to-stored latency behind a collecting store during an update, 0 hot lines, 10 runs, worst and median;
