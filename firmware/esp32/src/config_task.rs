@@ -153,6 +153,8 @@ fn deliver(completion: Completion) {
     if let Some(result) = ap_password_result(&completion) {
         AP_PASSWORD_RESULT.signal(result);
     }
+    // The MQTT settings applier and the PUT's verdict (`m2-mqtt-client` D7, I3).
+    crate::mqtt::completed(&completion);
 }
 
 /// The meter job outcomes, under the manager lock that produced `completion` (in `done` or
@@ -269,6 +271,8 @@ pub async fn config_task(mut map: Option<Records>, mailbox: &'static Mailbox) ->
         }
         if SLOTS.erase_ordered() {
             with_config(|c| c.factory_reset(now_ms()));
+            // The session stops for good when the reset begins (`m2-mqtt-client` D7).
+            crate::mqtt::factory_reset_began();
         }
         write_due(&mut map).await;
         let (complete, deadline) =
