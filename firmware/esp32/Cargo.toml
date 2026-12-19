@@ -161,3 +161,22 @@ opt-level = 3
 
 [profile.release.package.esp-radio]
 opt-level = 3
+
+# Size over speed for the crates that are neither on the control path nor the radio (m2-mqtt-client D2,
+# task 5.9: -3,488 B). Not for the whole image: code placed in `.rwtext` may not call `.text`.
+[profile.release.package.minimq]
+opt-level = "z"
+[profile.release.package.api]
+opt-level = "z"
+[profile.release.package.config]
+opt-level = "z"
+[profile.release.package.serde-json-core]
+opt-level = "z"
+[profile.release.package.postcard]
+opt-level = "z"
+[profile.release.package.heapless]
+opt-level = "z"
+[profile.release.package.nvs-map]
+opt-level = "z"
+[profile.release.package.sequential-storage]
+opt-level = "z"

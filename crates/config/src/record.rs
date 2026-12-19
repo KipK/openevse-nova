@@ -557,6 +557,10 @@ pub fn decode(key: RecordKey, bytes: &[u8]) -> Result<Record, DecodeError> {
 }
 
 /// The user record. One arm per released version (design D5).
+// The decoders and the `*_to_dto` builders are `#[inline(never)]`: boot code and rare writes, which
+// `ConfigManager::load` and `encode_version` would otherwise carry as inlined copies (about 8.8 KB of
+// image on `release esp32`, m2-mqtt-client D2, task 5.9).
+#[inline(never)]
 pub fn decode_user(bytes: &[u8]) -> Result<UserSettings, DecodeError> {
     match open(RecordKey::User, bytes)? {
         (1, payload) => {
@@ -569,6 +573,7 @@ pub fn decode_user(bytes: &[u8]) -> Result<UserSettings, DecodeError> {
 }
 
 /// The installer record. v1 predates the phase count: it reads as single-phase, defaulted (D9).
+#[inline(never)]
 pub fn decode_installer(bytes: &[u8]) -> Result<Installer, DecodeError> {
     match open(RecordKey::Installer, bytes)? {
         (1, payload) => {
@@ -587,6 +592,7 @@ pub fn decode_installer(bytes: &[u8]) -> Result<Installer, DecodeError> {
     }
 }
 
+#[inline(never)]
 pub fn decode_system(bytes: &[u8]) -> Result<SystemConfig, DecodeError> {
     decode_system_report(bytes).map(|r| r.config)
 }
@@ -603,6 +609,7 @@ pub struct DecodedSystem {
 /// Like [`decode_system`]. A list breaking the extra host name rule does not make the
 /// record unreadable: it is emptied, which fails closed (fewer allowed names). A record
 /// that does not decode (more than 4 names, a name over 64 bytes) stays unreadable.
+#[inline(never)]
 pub fn decode_system_report(bytes: &[u8]) -> Result<DecodedSystem, DecodeError> {
     match open(RecordKey::System, bytes)? {
         (1, payload) => {
@@ -633,6 +640,7 @@ fn name_refs(names: &Vec<String<64>, 4>) -> Vec<&str, 4> {
     names.iter().map(String::as_str).collect()
 }
 
+#[inline(never)]
 pub fn decode_credentials(bytes: &[u8]) -> Result<Credentials, DecodeError> {
     match open(RecordKey::Credentials, bytes)? {
         (1, payload) => {
@@ -650,6 +658,7 @@ pub fn decode_credentials(bytes: &[u8]) -> Result<Credentials, DecodeError> {
     }
 }
 
+#[inline(never)]
 pub fn decode_provisioning(bytes: &[u8]) -> Result<Provisioning, DecodeError> {
     match open(RecordKey::Provisioning, bytes)? {
         (1, payload) => {
@@ -663,6 +672,7 @@ pub fn decode_provisioning(bytes: &[u8]) -> Result<Provisioning, DecodeError> {
 }
 
 /// The energy record. Any value is a valid meter: there is no range to check.
+#[inline(never)]
 pub fn decode_energy(bytes: &[u8]) -> Result<EnergyRecord, DecodeError> {
     match open(RecordKey::Energy, bytes)? {
         (1, payload) => {
@@ -680,6 +690,7 @@ pub fn decode_energy(bytes: &[u8]) -> Result<EnergyRecord, DecodeError> {
 }
 
 /// The MQTT record. A record that breaks the validation rules is unreadable, like any other.
+#[inline(never)]
 pub fn decode_mqtt(bytes: &[u8]) -> Result<MqttSettings, DecodeError> {
     match open(RecordKey::Mqtt, bytes)? {
         (1, payload) => {
@@ -719,6 +730,7 @@ fn parse<'a, T: serde::Deserialize<'a>>(payload: &'a [u8]) -> Result<T, DecodeEr
     }
 }
 
+#[inline(never)]
 fn user_to_dto(u: &UserSettings) -> UserV1 {
     UserV1 {
         mode: match u.mode {
@@ -749,6 +761,7 @@ fn user_from_dto(d: UserV1) -> UserSettings {
     }
 }
 
+#[inline(never)]
 fn system_to_dto(s: &SystemConfig) -> Result<SystemV1, FieldError> {
     let psk = core::str::from_utf8(s.wifi_psk.expose())
         .map_err(|_| FieldError::format("wifi_psk", "printable ASCII"))?;
@@ -771,6 +784,7 @@ fn system_to_dto(s: &SystemConfig) -> Result<SystemV1, FieldError> {
     })
 }
 
+#[inline(never)]
 fn mqtt_to_dto(m: &MqttSettings) -> Result<MqttV1, FieldError> {
     // Re-validate: the fields are public, so the value may not come from `validate_mqtt`.
     validate_mqtt_fields(m)?;
@@ -798,6 +812,7 @@ fn mqtt_to_dto(m: &MqttSettings) -> Result<MqttV1, FieldError> {
     })
 }
 
+#[inline(never)]
 fn provisioning_to_dto(p: &Provisioning) -> Result<ProvisioningV1, FieldError> {
     let psk = core::str::from_utf8(p.ap_psk.expose())
         .map_err(|_| FieldError::format("ap_psk", "printable ASCII"))?;

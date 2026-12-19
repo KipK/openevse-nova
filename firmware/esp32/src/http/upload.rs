@@ -284,7 +284,7 @@ async fn mqtt_yield() -> Result<ResumeToken, ApiError> {
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.as_ticks() == 0 {
-            warn!("ota: the MQTT session did not free its memory in time");
+            // `serve` logs the refusal (503 `busy`); no second line here.
             return Err(ApiError::Busy);
         }
         Timer::after(left.min(YIELD_POLL)).await;

@@ -107,7 +107,11 @@ fn unescape(chars: &mut core::str::Chars<'_>) -> Option<char> {
 
 /// Decode the JSON string `raw` into `out` (the rules of [`Text`]); `None` on an invalid or
 /// over-long string, with `out` holding a part of it.
-fn decode<const N: usize>(raw: &str, out: &mut String<N>) -> Option<()> {
+///
+/// One copy for every `N`: `out` is a `dyn Write` (a `heapless::String`'s `write_char` fails when
+/// full), so the decoder is not instantiated per buffer size (m2-mqtt-client 5.9).
+#[inline(never)]
+fn decode(raw: &str, out: &mut dyn fmt::Write) -> Option<()> {
     let mut chars = raw.chars();
     while let Some(c) = chars.next() {
         let decoded = match c {
@@ -115,7 +119,7 @@ fn decode<const N: usize>(raw: &str, out: &mut String<N>) -> Option<()> {
             '\0'..='\u{1f}' => return None,
             c => c,
         };
-        out.push(decoded).ok()?;
+        out.write_char(decoded).ok()?;
     }
     Some(())
 }

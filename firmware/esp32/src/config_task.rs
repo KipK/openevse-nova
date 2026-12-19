@@ -51,6 +51,7 @@ use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use log::{info, warn};
+use static_cell::StaticCell;
 
 use crate::ota::{Mailbox, Next, ToConfig, Updater};
 use crate::shared::{
@@ -58,14 +59,25 @@ use crate::shared::{
 };
 use crate::storage::{self, Records};
 
+/// Storage of the manager, see [`CONFIG`].
+static CONFIG_CELL: StaticCell<ConfigManager> = StaticCell::new();
+
 /// The configuration manager, set once at boot (`install`) from the records `storage::boot`
 /// read, before core 1 starts. Core 0 only. A critical-section mutex because a static needs a
 /// `Sync` lock; every hold is a short sans-IO call (no flash, no `.await`).
-pub static CONFIG: Mutex<CS, RefCell<Option<ConfigManager>>> = Mutex::new(RefCell::new(None));
+///
+/// The manager itself sits in a [`StaticCell`] and the slot holds a reference, so the slot starts as
+/// all zeros (`.bss`). An `Option<ConfigManager>` that starts as `None` is not all zeros (a niche
+/// tag), so the whole 3.9 KB would sit in `.data` and be stored in the image (m2-mqtt-client D2, 5.9).
+pub static CONFIG: Mutex<CS, RefCell<Option<&'static mut ConfigManager>>> =
+    Mutex::new(RefCell::new(None));
+
+/// Storage of the PIN state, see [`INSTALLER_AUTH`].
+static AUTH_CELL: StaticCell<InstallerAuth> = StaticCell::new();
 
 /// The installer PIN and sessions, built at boot from the same state as `CONFIG`. Core 0 only.
-/// No PBKDF2 step runs under this lock (`auth.rs`).
-pub static INSTALLER_AUTH: Mutex<CS, RefCell<Option<InstallerAuth>>> =
+/// No PBKDF2 step runs under this lock (`auth.rs`). Held by reference for the reason of `CONFIG`.
+pub static INSTALLER_AUTH: Mutex<CS, RefCell<Option<&'static mut InstallerAuth>>> =
     Mutex::new(RefCell::new(None));
 
 /// The verdict of the staged system PUT (`api::installer::system_result`), latest wins. The
@@ -107,19 +119,20 @@ fn now_ms() -> u64 {
 
 /// Boot, before core 1 starts: the manager and the PIN state from the loaded configuration.
 pub fn install(config: ConfigManager) {
-    let auth = InstallerAuth::from_config(&config);
+    let auth = AUTH_CELL.init(InstallerAuth::from_config(&config));
+    let config = CONFIG_CELL.init(config);
     INSTALLER_AUTH.lock(|a| *a.borrow_mut() = Some(auth));
     CONFIG.lock(|c| *c.borrow_mut() = Some(config));
 }
 
 /// `f` on the manager, which it can only read; `None` only before `install`.
 pub fn read_config<R>(f: impl FnOnce(&ConfigManager) -> R) -> Option<R> {
-    CONFIG.lock(|c| c.borrow().as_ref().map(f))
+    CONFIG.lock(|c| c.borrow().as_deref().map(f))
 }
 
 /// `f` on the manager; `None` only before `install`.
 pub fn with_config<R>(f: impl FnOnce(&mut ConfigManager) -> R) -> Option<R> {
-    CONFIG.lock(|c| c.borrow_mut().as_mut().map(f))
+    CONFIG.lock(|c| c.borrow_mut().as_deref_mut().map(f))
 }
 
 /// Step 3's delivery of one completion. Kinds that a receiver does not handle are ignored by
