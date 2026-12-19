@@ -41,8 +41,8 @@
 
 ## 1. `evse-core`: measurement hand-off types
 
-- [ ] 1.1 `measurement::Quantity` (5 values) and `RawReading { value_milli: Result<i32, PayloadError>, received_at_ms }` (D4). Verify: the types build `no_std`, and their doc states the sign convention and the units [L1]
-- [ ] 1.2 `parse_raw` (D4), a total parser with no floats. Verify:
+- [x] 1.1 Done 2026-12-19 [L1]: `crates/evse-core/src/measurement.rs`, no_std, no floats, module doc states signs and units. `measurement::Quantity` (5 values) and `RawReading { value_milli: Result<i32, PayloadError>, received_at_ms }` (D4). Verify: the types build `no_std`, and their doc states the sign convention and the units [L1]
+- [x] 1.2 Done 2026-12-19 [L1]: scenario tests, `too_long`, `out_of_range`, a 10,000-case arbitrary-bytes proptest and the decimal round-trip proptest pass. `parse_raw` (D4), a total parser with no floats. Verify:
   - tests named after the scenarios "Integer current", "Negative power with decimals", "Source unavailable" and "JSON payload", plus `too_long` and `out_of_range`;
   - a proptest of 10,000 arbitrary byte strings up to 1024 bytes (no panic);
   - a proptest that every `i32` rendered as a decimal with 0–3 decimals parses back to the same value [L1]

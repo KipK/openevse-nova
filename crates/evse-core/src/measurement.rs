@@ -1,0 +1,227 @@
+//! Raw measurement hand-off types (change `m2-mqtt-client`, design D4). Pure and shared with
+//! `m2-meter-input`: the MQTT task parses a payload into a [`RawReading`], the meter input
+//! decides what to do with it.
+//!
+//! **Units and signs.** Every value is held in thousandths of its unit (`value_milli`), so a
+//! parse never needs a float:
+//! - [`Quantity::GridPower`]: milliwatts, positive = import from the grid, negative = export;
+//! - [`Quantity::GridCurrentL1`], `L2`, `L3`: milliamperes, signed as published;
+//! - [`Quantity::GridVoltage`]: millivolts, line to neutral.
+//!
+//! Enforcing these conventions, plausibility and staleness belong to the consumer; this module
+//! only carries the number and the time it was received.
+
+/// What a measurement topic carries. Five values, one cell each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Quantity {
+    GridPower,
+    GridCurrentL1,
+    GridCurrentL2,
+    GridCurrentL3,
+    GridVoltage,
+}
+
+impl Quantity {
+    /// Number of quantities.
+    pub const COUNT: usize = 5;
+    /// Every quantity, in [`Quantity::index`] order.
+    pub const ALL: [Quantity; Quantity::COUNT] = [
+        Quantity::GridPower,
+        Quantity::GridCurrentL1,
+        Quantity::GridCurrentL2,
+        Quantity::GridCurrentL3,
+        Quantity::GridVoltage,
+    ];
+
+    /// Position in a per-quantity array.
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Why a payload is not a number (D4). Codes `too_long`, `not_a_number` and `out_of_range` on
+/// the API.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayloadError {
+    /// More than [`MAX_PAYLOAD_LEN`] bytes.
+    TooLong,
+    /// Outside the grammar: `unavailable`, an empty payload, JSON, an exponent, a comma, NaN.
+    NotANumber,
+    /// A number beyond the `i32` range once in thousandths.
+    OutOfRange,
+}
+
+/// The latest message of a quantity: its value or its error, and when it was decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawReading {
+    /// Thousandths of the unit (see the module doc), or the reason the payload was refused.
+    pub value_milli: Result<i32, PayloadError>,
+    /// Monotonic time at which the PUBLISH was decoded, ms.
+    pub received_at_ms: u64,
+}
+
+/// Longest payload [`parse_raw`] looks at.
+pub const MAX_PAYLOAD_LEN: usize = 32;
+
+/// Parses `[spaces][+-]digits[.digits][spaces]` into thousandths, truncating extra decimals
+/// toward zero. Total: any byte sequence gives a value or an error. No floating point.
+pub fn parse_raw(payload: &[u8]) -> Result<i32, PayloadError> {
+    if payload.len() > MAX_PAYLOAD_LEN {
+        return Err(PayloadError::TooLong);
+    }
+    let body = trim_spaces(payload);
+    let (negative, digits) = match body.first() {
+        Some(b'-') => (true, &body[1..]),
+        Some(b'+') => (false, &body[1..]),
+        _ => (false, body),
+    };
+    let (int_part, frac_part, dotted) = match digits.iter().position(|&b| b == b'.') {
+        Some(dot) => (&digits[..dot], &digits[dot + 1..], true),
+        None => (digits, &digits[..0], false),
+    };
+    let valid = !int_part.is_empty()
+        && int_part.iter().all(u8::is_ascii_digit)
+        && frac_part.iter().all(u8::is_ascii_digit)
+        && (!dotted || !frac_part.is_empty());
+    if !valid {
+        return Err(PayloadError::NotANumber);
+    }
+    // At most 32 digits: saturate instead of overflowing, the range check below rejects it.
+    let mut magnitude: u64 = 0;
+    for &d in int_part {
+        magnitude = magnitude
+            .saturating_mul(10)
+            .saturating_add(u64::from(d - b'0'));
+    }
+    magnitude = magnitude.saturating_mul(1000);
+    for (place, scale) in frac_part.iter().take(3).zip([100u64, 10, 1]) {
+        magnitude = magnitude.saturating_add(u64::from(place - b'0') * scale);
+    }
+    // `i32::MIN` has one more unit of magnitude than `i32::MAX`.
+    let limit = i32::MAX as u64 + u64::from(negative);
+    if magnitude > limit {
+        return Err(PayloadError::OutOfRange);
+    }
+    let signed = if negative {
+        -(magnitude as i64)
+    } else {
+        magnitude as i64
+    };
+    Ok(signed as i32)
+}
+
+fn trim_spaces(mut s: &[u8]) -> &[u8] {
+    while let [b' ', rest @ ..] = s {
+        s = rest;
+    }
+    while let [rest @ .., b' '] = s {
+        s = rest;
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use proptest::prelude::*;
+    use std::format;
+
+    fn parse(s: &str) -> Result<i32, PayloadError> {
+        parse_raw(s.as_bytes())
+    }
+
+    #[test]
+    fn scenario_integer_current() {
+        assert_eq!(parse("12"), Ok(12_000));
+    }
+
+    #[test]
+    fn scenario_negative_power_with_decimals() {
+        assert_eq!(parse(" -1234.5678 "), Ok(-1_234_567));
+    }
+
+    #[test]
+    fn scenario_source_unavailable() {
+        assert_eq!(parse("unavailable"), Err(PayloadError::NotANumber));
+        assert_eq!(parse("unknown"), Err(PayloadError::NotANumber));
+    }
+
+    #[test]
+    fn scenario_json_payload() {
+        assert_eq!(parse(r#"{"current":12}"#), Err(PayloadError::NotANumber));
+    }
+
+    #[test]
+    fn not_a_number_covers_the_rest_of_the_grammar() {
+        for s in [
+            "", "   ", "-", "+", ".", ".5", "5.", "1e3", "1,5", "NaN", "1 2", "--1", "+-1",
+            "1.2.3", "0x10", "-.5", "1.-5", "\t1", "1\n",
+        ] {
+            assert_eq!(parse(s), Err(PayloadError::NotANumber), "{s:?}");
+        }
+        assert_eq!(parse_raw(&[0xff, 0xfe]), Err(PayloadError::NotANumber));
+    }
+
+    #[test]
+    fn too_long() {
+        assert_eq!(parse(&"1".repeat(33)), Err(PayloadError::TooLong));
+        // The length check comes first, even for a payload that is not a number at all.
+        assert_eq!(parse(&"x".repeat(33)), Err(PayloadError::TooLong));
+        assert_eq!(parse(&" ".repeat(33)), Err(PayloadError::TooLong));
+        assert_eq!(parse(&format!("{:0>32}", 7)), Ok(7_000));
+    }
+
+    #[test]
+    fn out_of_range() {
+        assert_eq!(parse("2147483.647"), Ok(i32::MAX));
+        assert_eq!(parse("2147483.648"), Err(PayloadError::OutOfRange));
+        assert_eq!(parse("-2147483.648"), Ok(i32::MIN));
+        assert_eq!(parse("-2147483.649"), Err(PayloadError::OutOfRange));
+        assert_eq!(parse(&"9".repeat(32)), Err(PayloadError::OutOfRange));
+        // A syntax error wins over a range error.
+        assert_eq!(
+            parse(&format!("{}x", "9".repeat(20))),
+            Err(PayloadError::NotANumber)
+        );
+    }
+
+    #[test]
+    fn signs_spaces_and_truncation() {
+        assert_eq!(parse("+5"), Ok(5_000));
+        assert_eq!(parse("-0"), Ok(0));
+        assert_eq!(parse("  0.0009  "), Ok(0));
+        assert_eq!(parse("-0.0019"), Ok(-1));
+        assert_eq!(parse("007.5"), Ok(7_500));
+        assert_eq!(parse("1.99999999999999999999999"), Ok(1_999));
+    }
+
+    /// Renders `milli` with `decimals` decimals, `milli` being a multiple of the decimal's unit.
+    fn render(milli: i32, decimals: u32) -> std::string::String {
+        let abs = i64::from(milli).unsigned_abs();
+        let sign = if milli < 0 { "-" } else { "" };
+        let whole = abs / 1000;
+        if decimals == 0 {
+            return format!("{sign}{whole}");
+        }
+        let frac = abs % 1000 / 10u64.pow(3 - decimals);
+        format!("{sign}{whole}.{frac:0>width$}", width = decimals as usize)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(10_000))]
+
+        #[test]
+        fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..=1024)) {
+            let _ = parse_raw(&bytes);
+        }
+
+        #[test]
+        fn decimal_rendering_round_trips(value in any::<i32>(), decimals in 0u32..=3) {
+            let unit = 10i64.pow(3 - decimals);
+            // Keep only what `decimals` decimals can say, toward zero.
+            let milli = (i64::from(value) / unit * unit) as i32;
+            prop_assert_eq!(parse(&render(milli, decimals)), Ok(milli));
+        }
+    }
+}
