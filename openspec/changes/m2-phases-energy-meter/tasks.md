@@ -86,6 +86,7 @@ Safety self-checks of the safety-path diffs (from the implementers' reports, che
 ## 8. Hardware (owner only; agents never tick these)
 
 - [ ] 8.1 Bench unit, no vehicle: OTA onto a unit holding an installer v1 record. Pass: it reads as single-phase; the meter is at 0 and importable with no warning; three-phase is stored after the mark and survives a restart; import from the bench controller's `$GU`; `flash_erases` recorded after 24 h [L3]
+  - 2026-12-19, owner report on test charger .147 (16 MB WiFi v1 board, controller 8.2.3.EU, release esp32 image e57b5df by OTA): import from `$GU` done and OK (owner). Read by the coordinator after it: `total_wh` 534,720, session 0, installer `phases` 1 with `phases_defaulted` false, no warning, `flash_erases` all 0 at t0. Still open: three-phase stored and kept over a restart, `flash_erases` after 24 h. Not ticked (owner ticks group 8)
 - [ ] 8.2 Real charger with a vehicle (alongside `v1-real-charger-validation` group 2): a charge of at least 30 min. Pass: session energy within 5 % of an independent meter; unplug and replug resets the session; a Nova restart mid-charge continues it [L3]
 - [ ] 8.3 Controller reboot with a vehicle plugged on the real controller (probe A12 on hardware): reboot from the console while not charging. Pass: Nova's session stays open; the states seen are recorded [L3]
 
