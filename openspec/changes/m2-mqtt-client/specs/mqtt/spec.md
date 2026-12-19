@@ -92,11 +92,15 @@ A measurement message that the broker delivers with the retain flag set SHALL be
 - **THEN** the grid power reading is 4200000
 
 ### Requirement: A settings change clears every reading
-When new MQTT settings are applied, Nova SHALL clear every reading before the new session starts. No reading received before the change SHALL be reported after it.
+When new MQTT settings are stored, Nova SHALL clear every reading at once, in every connection state, before any new session starts. No reading received before the change SHALL be reported after it.
 
 #### Scenario: Topic moved
 - **WHEN** the L1 reading is 12000 and the installer stores another L1 topic
 - **THEN** the L1 reading is empty until a message arrives on the new topic
+
+#### Scenario: Settings stored during an upload
+- **WHEN** MQTT is `yielded` for an upload, the L1 reading is 12000, and the installer stores another L1 topic
+- **THEN** the L1 reading is empty at once, and stays empty until a message arrives on the new topic after MQTT resumes
 
 ### Requirement: Nova publishes a minimal state at a bounded rate
 While connected, Nova SHALL publish under `<base>/`:
@@ -134,6 +138,10 @@ Nova SHALL take the session's memory only if at least the HTTP heap floor stays 
 ### Requirement: A firmware upload ends the MQTT session until the restart
 Once a firmware upload has passed its authorization and step-up PIN checks, and before it takes its memory, Nova SHALL end the MQTT session without a normal disconnect, so that the broker publishes the last will, and SHALL free its memory within 500 ms, or else refuse the upload as busy. While the upload runs, and after it succeeded until the restart, Nova SHALL make no MQTT attempt and SHALL report the connection state `yielded`. The readings SHALL keep their receive times.
 
+#### Scenario: Upload with MQTT disabled
+- **WHEN** MQTT is disabled and the installer uploads a firmware image beside 2 event streams
+- **THEN** the upload is admitted without waiting for MQTT
+
 #### Scenario: Upload while connected
 - **WHEN** MQTT is connected and the installer uploads a firmware image
 - **THEN** the session ends before the upload is admitted, the status shows `yielded`, the broker publishes `offline` on `<base>/availability` within 5 s, no MQTT attempt is made until the restart, and the grid power reading keeps its receive time
@@ -150,11 +158,11 @@ An upload request refused before its step-up PIN matched, or refused because ano
 - **THEN** the second request is refused and MQTT stays `yielded` until the first upload ends
 
 ### Requirement: MQTT resumes after an upload that does not restart Nova
-When a firmware upload is refused, fails or is abandoned after the MQTT session ended for it, Nova SHALL start a connection attempt within 2000 ms, without the backoff.
+When a firmware upload is refused, fails or is abandoned after the MQTT session ended for it, Nova SHALL start a connection attempt within 2000 ms of the moment the upload's memory is freed, without the backoff, and SHALL make no attempt while any of that memory remains.
 
 #### Scenario: Upload abandoned
 - **WHEN** MQTT was connected and the upload client disconnects before the end of the image
-- **THEN** Nova starts a connection attempt within 2000 ms of the upload's end
+- **THEN** Nova makes no attempt while the upload's work block or update still exists, and starts one within 2000 ms of their release
 
 #### Scenario: Upload refused
 - **WHEN** MQTT is connected and an upload is refused after the session ended
