@@ -14,6 +14,11 @@ use super::{
     PAD, POISON, TRAILER,
 };
 
+/// The kinds the first recovery rule asks for only when the map shows an item of them
+/// (m2-mqtt-client D7 "First recovery rule"): the optional MQTT settings, which have no item
+/// until the first store after the image mark. Every other kind is required.
+const NOT_REQUIRED: [RecordKey; 1] = [RecordKey::Mqtt];
+
 /// A set of record keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Keys(u8);
@@ -293,6 +298,9 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         // whether that page holds more than copies (the newest page).
         let (mut present, mut source_intact, mut copies_cut) = (Keys::NONE, false, false);
         let mut newest = false;
+        // For the first recovery rule: the kinds damaged or erased items off the source page
+        // name; the kinds the source has items of or its erased items name, if it walks intact.
+        let (mut named, mut on_source) = (Keys::NONE, Keys::NONE);
         let first = partial.or(last_closed).map_or(0, next);
         for i in 0..pages {
             let start = start_of((first + i) % pages);
@@ -303,13 +311,14 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                 if state == PageState::Closed {
                     // Oldest page: its items fold first. Damage on it is judged below.
                     let mut suspects = survey.suspects;
-                    let mut keys = Keys::NONE;
+                    let (mut keys, mut on_it) = (Keys::NONE, Keys::NONE);
                     match self
                         .page(
                             source_start,
                             Role::Closed,
                             &mut suspects,
                             &mut keys,
+                            &mut on_it,
                             table.as_deref_mut(),
                         )
                         .await
@@ -317,6 +326,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                         Ok(_) => {
                             (survey.suspects, survey.present, source_intact) =
                                 (suspects, keys, true);
+                            on_source = keys.union(on_it);
                         }
                         Err(MapError::Corrupted) => {}
                         Err(e) => return Err(e),
@@ -333,6 +343,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                         Role::Closed,
                         &mut survey.suspects,
                         &mut present,
+                        &mut named,
                         table.as_deref_mut(),
                     )
                     .await?;
@@ -341,14 +352,15 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                     let walk = match source {
                         Some((page, _)) if source_intact => {
                             let (mut suspects, mut keys) = (survey.suspects, present);
+                            let mut on_it = named;
                             let role = Role::Copies(page);
                             let found = table.as_deref_mut();
                             match self
-                                .page(start, role, &mut suspects, &mut keys, found)
+                                .page(start, role, &mut suspects, &mut keys, &mut on_it, found)
                                 .await
                             {
                                 Ok(walk) => {
-                                    (survey.suspects, present) = (suspects, keys);
+                                    (survey.suspects, present, named) = (suspects, keys, on_it);
                                     walk
                                 }
                                 // Damage and copies only: the crate's repair began erasing
@@ -366,7 +378,14 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                         newest = true;
                         let (suspects, found) = (&mut survey.suspects, table.as_deref_mut());
                         let walk = self
-                            .page(start, Role::Newest, suspects, &mut present, found)
+                            .page(
+                                start,
+                                Role::Newest,
+                                suspects,
+                                &mut present,
+                                &mut named,
+                                found,
+                            )
                             .await?;
                         let Walk::Items(torn) = walk else {
                             return Err(MapError::Corrupted);
@@ -377,13 +396,19 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
             }
         }
 
+        // The first recovery rule (module doc of `map`; m2-mqtt-client D7): the source holds no
+        // newest version of a record when every kind of `needed` has an intact item off it.
+        let required = self.known.minus(Keys::of(&NOT_REQUIRED));
+        let needed = required.union(named).union(on_source);
         survey.repair = match (source, dirty_open) {
             (_, Some(page)) => Repair::Erase(page),
             (None, None) => Repair::None,
             (Some(_), _) if copies_cut => Repair::Erase(partial.map_or(0, start_of)),
-            // Nothing on it is the newest version of a record, or its erase began (after
-            // the migration, which leaves every record elsewhere).
-            (Some((page, state)), _) if present == self.known || state != PageState::Closed => {
+            // Nothing on it is the newest version of a record (the first recovery rule), or its
+            // erase began (after the migration, which leaves every record elsewhere).
+            (Some((page, state)), _)
+                if needed.minus(present) == Keys::NONE || state != PageState::Closed =>
+            {
                 Repair::Erase(page)
             }
             (Some(_), _) if source_intact && !newest => Repair::Migrate,
@@ -485,6 +510,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         role: Role,
         suspects: &mut Keys,
         present: &mut Keys,
+        named: &mut Keys,
         mut table: Option<&mut Newest>,
     ) -> Result<Walk, MapError<F::Error>> {
         let word = word::<F>() as u32;
@@ -519,7 +545,8 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                 if copies {
                     return Ok(Walk::NotCopies);
                 }
-                *suspects = suspects.union(self.suspects_of(at, header.length).await?);
+                let of = self.suspects_of(at, header.length).await?;
+                (*suspects, *named) = (suspects.union(of), named.union(of));
             } else if self.intact(at, &header).await? {
                 let key = self.buf.first().and_then(|code| self.key_of(*code));
                 if let Some(cursor) = source.as_mut() {
@@ -549,7 +576,8 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                     ensure(unfinished || self.buf.get(last) == Some(&0xFF))?;
                     ensure(self.skip_to_copy(cursor, &header).await?)?;
                 } else if !unfinished {
-                    *suspects = suspects.union(self.suspects_of(at, length).await?);
+                    let of = self.suspects_of(at, length).await?;
+                    (*suspects, *named) = (suspects.union(of), named.union(of));
                 }
                 torn = Some(if unfinished {
                     Torn::Unfinished { at, length }

@@ -16,14 +16,9 @@
 //! back to knows ([`config::ROLLBACK_KINDS`]). Before the mark, a kind outside them gets no
 //! item it does not already have: no tombstone, no poison, and its erase while it has no
 //! intact item writes nothing. That older image reads a copy of an unknown kind on a page
-//! whose collection a cut interrupted as no copy, and latches read-only (design A10). The
-//! check is the same either way, so its first recovery rule below (every record has an intact
-//! item on another page) cannot fire while a kind has no item, and what only it repairs
-//! latches instead. Before the mark that is harmless: a power cut before the mark returns to
-//! the previous image (firmware `validity.rs`), which applies the rule over its own kinds.
-//! Residual: until the first store after the mark has written the new kind's tombstone, that
-//! store's own collection is exposed: a cut in its erase of the emptied page that leaves both
-//! page markers written latches at every boot (`tests/map.rs`; reported to the design).
+//! whose collection a cut interrupted as no copy, and latches read-only (design A10). So the
+//! MQTT kind may have no item at all, before the mark and until the first store after it; the
+//! first recovery rule below therefore asks for it only where the map shows an item of it.
 //!
 //! # Corruption and the crate's auto-repair (sequential-storage 8.0.2, checked in its source)
 //! - The variant is `Error::Corrupted { .. }` (a struct variant).
@@ -96,8 +91,25 @@
 //!   or the crate's repair of one (erase the partially open page, mark it again, copy again,
 //!   erase the source page). The page after the partially open one, the source, when it is
 //!   not the open buffer page:
-//!   - every record has an intact item on another page: the source holds no newest version
-//!     (it is the oldest page), whatever its state or damage. Erased first, by `load` too;
+//!   - **the first recovery rule** (m2-mqtt-client D7): every kind of *needed* has an intact
+//!     item on another page: the source holds no newest version, whatever its state or damage.
+//!     Erased first, by `load` too. *Needed*: the required kinds (every kind but the MQTT
+//!     settings, which may have no item, module doc above), the kinds damaged or erased items
+//!     on the other pages name, and, when the source walks intact, the kinds it holds items of
+//!     and those its erased items name. Why no newest version is lost (an erase loses one only
+//!     if it is a kind's newest and on the source): (1) a kind with an intact item on another
+//!     page has a newer one there, the source being the oldest page; every required kind and
+//!     every kind named off the source is such a kind. (2) The MQTT kind with the source
+//!     intact: an item of it on the source puts it in *needed*, case (1); otherwise the source
+//!     holds no version of it. (3) The MQTT kind with the source damaged and no item of it,
+//!     intact or damaged, on another page: a power cut damages a closed source only in its
+//!     erase, which the crate starts once the migration has copied every newest item (a copy
+//!     of MQTT would then be on another page); a cut during the copies leaves the source
+//!     intact, case (2). A newest MQTT version on that source needs a second fault, bit rot of
+//!     the source during a migration that had not copied it yet: MQTT then reads absent
+//!     (disabled), and nothing that charging depends on is lost (the required kinds latch).
+//!     The rule repairs a cut in the source's erase that leaves both page markers written,
+//!     a plain power cut, while MQTT has no item;
 //!   - its erase began (a marker reads unwritten, or bytes are left on an open page): the
 //!     crate erases it only after the migration. Erased first;
 //!   - intact and closed, the partially open page holding copies of its items only

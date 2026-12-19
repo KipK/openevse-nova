@@ -2306,86 +2306,274 @@ fn scenario_rollback_after_an_interrupted_trial_boot() {
     );
 }
 
-/// Design D7 "Keys before the mark" (A10): the check's first recovery rule (every record has
-/// an item off the source page) cannot fire before the mark while the MQTT kind has no item.
-/// A power cut in the erase of the page a collection emptied that leaves random bits with both
-/// markers still written (the page reads closed, damaged) is repaired by that rule only: the
-/// trial image latches read-only on that map, writing nothing. It never boots on it: a power
-/// cut before the mark returns to the previous image (firmware `validity.rs`), the rollback
-/// target, whose kinds all have an item, which erases that page and reads every record as last
-/// stored. Every other such cut is read by both.
+// ---- m2-mqtt-client D7 "First recovery rule" (task 2.9) ----
+
+/// Erased-in-part images of the source page of `image` (the page `page`): random bits at
+/// each density and seed, those whose page still reads closed (both markers written) only,
+/// the cut the first recovery rule alone repairs.
+fn closed_erase_cuts(image: &[u8], page: usize) -> Vec<(String, Vec<u8>)> {
+    let mut cuts = Vec::new();
+    for ones in [1, 2, 4, 6, 7] {
+        for seed in 0..60u64 {
+            let torn = erase_cut(image, page, ones, seed);
+            if page_states(&torn).as_bytes()[page] == b'C' {
+                cuts.push((format!("erase {ones}/8 seed {seed}"), torn));
+            }
+        }
+    }
+    cuts
+}
+
+/// Task 2.9: before the mark, a power cut in the erase of the page a collection emptied
+/// that leaves random bits with both markers written is repaired by the trial image (MQTT has
+/// no item, and is not a required kind), and the rollback target reads the same map (its six
+/// kinds all have an item off that page). Every other such cut is read by both.
 #[test]
-fn before_the_mark_a_cut_source_erase_that_reads_closed_latches_and_rolls_back_safely() {
+fn before_the_mark_a_cut_source_erase_that_reads_closed_is_repaired() {
     let (image, key, value, before) = before_gc();
     assert!(!holds_key_7(&image));
     let (source, page) = before_erase(&image, key, &value, 1);
-    let (mut latched, mut read) = (0, 0);
+    let mut closed = 0;
     for ones in [1, 2, 4, 6, 7] {
         for seed in 0..60u64 {
             let what = format!("source erase {ones}/8 seed {seed}");
             let torn = erase_cut(&source, page, ones, seed);
-            let mut map = map_on(torn.clone());
-            match block_on(map.load(|_, _| {})) {
-                Ok(()) => read += 1,
-                Err(e) => {
-                    assert_eq!(e, MapError::Corrupted, "{what}");
-                    assert_eq!(page_states(&torn).as_bytes()[page], b'C', "{what}");
-                    assert_eq!(bytes(&mut map), torn, "{what}: nothing written");
-                    latched += 1;
-                }
-            }
+            closed += usize::from(page_states(&torn).as_bytes()[page] == b'C');
+            let (map, seen) = boot(torn.clone(), &what);
+            after_cut(map, &seen, &before, key, &value, &what);
             let (map, seen) = boot_older(torn);
             let seen = seen.unwrap_or_else(|e| panic!("{what}: {e:?}"));
             after_cut(map, &seen, &before, key, &value, &what);
         }
     }
-    assert!(latched > 0 && read > 0, "{latched} latched, {read} read");
-    println!("cut source erase before the mark: {latched} latched, {read} read");
+    assert!(closed > 0, "some cut pages still read closed");
 }
 
-/// The residual of design D7 "Keys before the mark" (reported with tasks 2.7 and 2.8; pinned
-/// here so a change of the rule shows): after the mark, until the MQTT kind has its first
-/// tombstone, the check's first recovery rule cannot fire. When the first store after the mark
-/// collects before that tombstone lands, a power cut in the erase of the emptied page that
-/// leaves both markers written latches the map read-only at every boot, and a marked image is
-/// not rolled back.
+/// Config spec "Power cut in the first collection after the mark" (task 2.9; the residual
+/// 2a5053de pinned): the first store after the mark that collects a page before the MQTT kind
+/// has an item, cut at every byte of every write and erase, and at random bits of its erase
+/// of the emptied page (both markers left written): no boot latches, every record reads as
+/// before or with the store, and the map stores and boots again. Two such stores are sampled.
 #[test]
-fn residual_first_store_after_the_mark_collecting_before_its_key_7_tombstone() {
+fn scenario_power_cut_in_the_first_collection_after_the_mark() {
+    // The map of a unit before the mark (kinds 1 to 6 kept): no MQTT item.
     let mut map = blank();
     store(&mut map, RecordKey::Installer, &[0x22; 40]).unwrap();
     let (key, value) = (RecordKey::User, vec![0x55; 30]);
+    let (mut sampled, mut points) = (0, 0);
     for i in 0..1000usize {
         let image = bytes(&mut map);
-        let exposed = marked(|| {
-            let mut probe = map_on(image.clone());
-            store(&mut probe, key, &value).unwrap();
-            if stats(&mut probe).erases == 0 {
-                return None;
-            }
-            let (source, page) = before_erase(&image, key, &value, 1);
-            (!holds_key_7(&source)).then_some((source, page))
-        });
-        if let Some((source, page)) = exposed {
-            for seed in 0..8u64 {
-                let torn = erase_cut(&source, page, 4, seed);
-                if page_states(&torn).as_bytes()[page] != b'C' {
-                    continue;
-                }
-                for boot in 0..2 {
-                    let mut map = map_on(torn.clone());
-                    map.keep_every_kind();
-                    assert_eq!(
-                        block_on(map.load(|_, _| {})),
-                        Err(MapError::Corrupted),
-                        "boot {boot}"
-                    );
-                }
-                return;
-            }
+        // The first store after the mark, on that map.
+        let cut_points = marked(|| first_store_after_the_mark(&image, key, &value, i));
+        if cut_points > 0 {
+            (sampled, points) = (sampled + 1, points + cut_points);
+        }
+        if sampled == 2 {
+            println!("first collection after the mark: {points} cut points, none latches");
+            return;
         }
         let other = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
         let len = 1 + (i * 53) % 509;
         store(&mut map, other, &vec![(i % 251) as u8 + 1; len]).unwrap();
     }
-    panic!("no first store after the mark collects before its tombstone");
+    panic!("only {sampled} first stores after the mark collect before their tombstone");
+}
+
+/// The cuts of [`scenario_power_cut_in_the_first_collection_after_the_mark`] for a store of
+/// `key` on `image` (every map marked): how many, 0 unless that store collects a page before
+/// the MQTT tombstone lands.
+fn first_store_after_the_mark(image: &[u8], key: RecordKey, value: &[u8], i: usize) -> usize {
+    let mut probe = map_on(image.to_vec());
+    store(&mut probe, key, value).unwrap();
+    if stats(&mut probe).erases == 0 {
+        return 0;
+    }
+    let (source, page) = before_erase(image, key, value, 1);
+    if holds_key_7(&source) {
+        return 0;
+    }
+    let (_, before) = boot(image.to_vec(), "before");
+    let total = bytes_written(image, key, value);
+    for cut in 0..total {
+        let what = format!("store {i}, cut {cut}/{total}");
+        let (map, seen) = boot(cut_store(image, key, value, cut), &what);
+        after_cut(map, &seen, &before, key, value, &what);
+    }
+    let cuts = closed_erase_cuts(&source, page);
+    assert!(!cuts.is_empty(), "store {i}");
+    for (how, torn) in &cuts {
+        let what = format!("store {i}, {how}");
+        let (map, seen) = boot(torn.clone(), &what);
+        after_cut(map, &seen, &before, key, value, &what);
+    }
+    println!(
+        "store {i}: {total} byte cut points, {} closed erase cuts",
+        cuts.len()
+    );
+    total + cuts.len()
+}
+
+/// Task 2.9, case (2) of the rule's proof: an MQTT record from an earlier marked run whose
+/// only item is on the page a collection empties, the last of its items the collection copies.
+/// A cut at every byte of that collection (every required kind copied and the MQTT copy not
+/// yet made, included) never erases that page while it holds the MQTT item's only version:
+/// the record reads as stored at every boot and after more stores.
+#[test]
+fn an_intact_source_holding_the_only_mqtt_item_is_migrated_never_erased() {
+    let mqtt = vec![0x77; 300];
+    let mut map = blank();
+    map.keep_every_kind();
+    store(&mut map, RecordKey::Installer, &[0x22; 40]).unwrap();
+    store(&mut map, RecordKey::Mqtt, &mqtt).unwrap();
+    let (image, key, value) = (0..)
+        .find_map(|i: usize| {
+            let image = bytes(&mut map);
+            let erases = stats(&mut map).erases;
+            let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
+            let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512];
+            store(&mut map, key, &value).unwrap();
+            (stats(&mut map).erases > erases).then_some((image, key, value))
+        })
+        .unwrap();
+    let (_, before) = boot(image.clone(), "before");
+    assert!(before.contains(&(RecordKey::Mqtt, mqtt.clone())));
+    let code = map_code(RecordKey::Mqtt);
+    let total = bytes_written(&image, key, &value);
+    let mut uncopied = 0;
+    for cut in 0..total {
+        let what = format!("cut {cut}/{total}");
+        let torn = cut_store(&image, key, &value, cut);
+        let states = page_states(&torn);
+        if let Some(m) = states.find("PC") {
+            let copies = &torn[m * NVS_SECTOR_SIZE..(m + 1) * NVS_SECTOR_SIZE];
+            uncopied += usize::from(!item_keys(copies).contains(&[code; 2]));
+        }
+        // The trial boot of a later image (before its mark): kinds 1 to 6 kept.
+        let (map, seen) = boot(torn, &what);
+        after_cut(map, &seen, &before, key, &value, &what);
+    }
+    assert!(uncopied > 0, "cuts before the MQTT copy exercised");
+}
+
+/// The image a collecting store leaves mid-migration (copies made, `uncopied` not yet) with
+/// its source page then damaged by random bits that leave it reading closed: a second fault
+/// (bit rot during a migration). `None` if no seed leaves it closed.
+fn damaged_mid_migration(
+    image: &[u8],
+    key: RecordKey,
+    value: &[u8],
+    uncopied: RecordKey,
+) -> Option<Vec<u8>> {
+    let code = map_code(uncopied);
+    let total = bytes_written(image, key, value);
+    let torn = (0..total)
+        .map(|cut| cut_store(image, key, value, cut))
+        .find(|t| {
+            page_states(t).find("PC").is_some_and(|m| {
+                let copies = &t[m * NVS_SECTOR_SIZE..(m + 1) * NVS_SECTOR_SIZE];
+                let keys = item_keys(copies);
+                !keys.is_empty() && !keys.iter().any(|k| k[0] == code)
+            })
+        })?;
+    let source = (page_states(&torn).find("PC")? + 1) % SECTORS;
+    (0..60u64)
+        .map(|seed| erase_cut(&torn, source, 4, seed))
+        .find(|t| page_states(t).as_bytes()[source] == b'C')
+}
+
+/// Task 2.9: a damaged source page while a required kind (the installer record) has its only
+/// version on it latches as before (a double fault: losing an installer maximum is never
+/// repaired by erasing).
+#[test]
+fn a_damaged_source_with_a_required_kind_missing_off_it_latches() {
+    let (image, key, value, _) = before_gc();
+    let damaged = damaged_mid_migration(&image, key, &value, RecordKey::Installer).unwrap();
+    let mut map = map_on(damaged.clone());
+    assert_eq!(block_on(map.load(|_, _| {})), Err(MapError::Corrupted));
+    assert_eq!(bytes(&mut map), damaged, "nothing written");
+}
+
+/// Task 2.9, case (1): an MQTT item damaged after it was written, then erased before a store
+/// (its CRC word 0: what the map writes over a damaged item; before the mark no poison
+/// follows it), on a page off the source, names MQTT. So a damaged source (random bits,
+/// reading closed) latches as before, MQTT having no intact item off it. Not erased, the same
+/// cut is repaired.
+#[test]
+fn a_damaged_source_with_a_damaged_mqtt_item_off_it_latches() {
+    let mqtt = vec![0x77; 60];
+    let mut map = blank();
+    store(&mut map, RecordKey::Installer, &[0x22; 40]).unwrap();
+    // A store that collects, the MQTT record stored just before it (off the source).
+    let (image, key, value) = (0..)
+        .find_map(|i: usize| {
+            let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
+            let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512];
+            let mut probe = map_on(bytes(&mut map));
+            store(&mut probe, RecordKey::Mqtt, &mqtt).unwrap();
+            let image = bytes(&mut probe);
+            let erases = stats(&mut probe).erases;
+            store(&mut probe, key, &value).unwrap();
+            let collects = erases == 0 && stats(&mut probe).erases > 0;
+            store(&mut map, key, &value).unwrap();
+            collects.then_some((image, key, value))
+        })
+        .unwrap();
+    let (source, page) = before_erase(&image, key, &value, 1);
+    let (_, torn) = closed_erase_cuts(&source, page).swap_remove(0);
+    let (map, _) = boot(torn.clone(), "MQTT item intact");
+    assert!(!map.is_read_only());
+
+    let mut erased = torn;
+    let mut probe = map_on(erased.clone());
+    let at = item_header(&mut probe, RecordKey::Mqtt, &mqtt);
+    assert_ne!(at / NVS_SECTOR_SIZE, page, "off the source");
+    erased[at..at + 4].fill(0);
+    let mut map = map_on(erased.clone());
+    assert_eq!(block_on(map.load(|_, _| {})), Err(MapError::Corrupted));
+    assert_eq!(bytes(&mut map), erased, "nothing written");
+}
+
+/// Task 2.9, the intact source's own erased items: an MQTT item damaged and erased before the
+/// mark (no poison follows it) on the page a collection empties, MQTT's only item. Once that
+/// collection has copied every item and before it erases the page, a boot migrates (the
+/// erased item names MQTT, which has no item off the page) instead of erasing: MQTT stays
+/// unreadable at that boot, and nothing is written.
+#[test]
+fn an_intact_source_whose_erased_item_names_mqtt_is_not_erased_at_boot() {
+    let mqtt = vec![0x77; 60];
+    let mut map = blank();
+    store(&mut map, RecordKey::Installer, &[0x22; 40]).unwrap();
+    store(&mut map, RecordKey::Mqtt, &mqtt).unwrap();
+    let at = item_header(&mut map, RecordKey::Mqtt, &mqtt);
+    map.flash().bytes_mut()[at..at + 4].fill(0);
+    let (mut map, seen) = boot(bytes(&mut map), "erased");
+    assert!(seen.contains(&(RecordKey::Mqtt, vec![])), "unreadable");
+    let (image, key, value) = (0..)
+        .find_map(|i: usize| {
+            let image = bytes(&mut map);
+            let erases = stats(&mut map).erases;
+            let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
+            let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512];
+            store(&mut map, key, &value).unwrap();
+            (stats(&mut map).erases > erases).then_some((image, key, value))
+        })
+        .unwrap();
+    let (copied, page) = before_erase(&image, key, &value, 1);
+    assert_eq!(
+        at / NVS_SECTOR_SIZE,
+        page,
+        "the erased item is on the source"
+    );
+    let mut map = map_on(copied.clone());
+    let mut seen = Vec::new();
+    block_on(map.load(|k, b| seen.push((k, b.to_vec())))).unwrap();
+    assert!(
+        seen.contains(&(RecordKey::Mqtt, vec![])),
+        "still unreadable"
+    );
+    assert_eq!(
+        bytes(&mut map),
+        copied,
+        "migrated at the next store, not erased"
+    );
 }
