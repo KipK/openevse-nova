@@ -95,7 +95,7 @@
   - The resume token is created with the flag and travels with the admitted `Upload` (into `ToConfig::Switch`): dropped on every exit before the switch request and by the `config` task on a failed switch; a successful switch restarts with it held.
   - Readings are not cleared by the yield.
   Verify: it builds with `NOVA_LINT=1`; L2 in 6.5 [L1]
-- [ ] 5.7 Fuzz the pinned decoder once (A19, hostile broker). Agent: `rust-dev`. A host harness outside the firmware (scratch, not committed) runs `minimq` =0.13.6's `fuzzing::parse_received_packet` and `drive_packet_reader` with a 512-byte reader on at least 1,000,000 arbitrary inputs of 0–1024 bytes. Verify: no panic, and the run (inputs, time, crate version) recorded in A19; repeat when the pin changes [L1]
+- [x] 5.7 (done 2026-12-19: 12,000,000 inputs, no panic, recorded in A19) Fuzz the pinned decoder once (A19, hostile broker). Agent: `rust-dev`. A host harness outside the firmware (scratch, not committed) runs `minimq` =0.13.6's `fuzzing::parse_received_packet` and `drive_packet_reader` with a 512-byte reader on at least 1,000,000 arbitrary inputs of 0–1024 bytes. Verify: no panic, and the run (inputs, time, crate version) recorded in A19; repeat when the pin changes [L1]
 - [ ] 5.8 Structural check that MQTT never acts on the charger (F9, spec "MQTT never acts on the charger"). Agent: `rust-dev`. An L1 test in the style of `crates/rapi/tests/unsafe_policy.rs` reads `firmware/esp32/src/mqtt.rs` and `crates/api/src/mqtt*` and fails on any reference to `queue`, the `SLOTS` mutators (`submit`, `submit_exclusive`, `latch`, `run`, `accept_erase`), `ToConfig` or `rapi`. Verify: the test passes, and fails on a planted `SLOTS.submit` line [L1]
 
 ## 6. L2 scenarios (emulated chain)
