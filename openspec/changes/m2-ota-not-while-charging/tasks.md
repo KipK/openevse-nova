@@ -4,12 +4,13 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
 
 ## 0. Probes and review gates (before any implementation)
 
-- [ ] 0.1 Probe the hand-over memory (design A17, A18, D5, R1). Agent: `esp-firmware-dev`. Work on a throwaway branch that is never merged.
+- [x] 0.1 Probe the hand-over memory (design A17, A18, D5, R1). Agent: `esp-firmware-dev`. Work on a throwaway branch that is never merged.
   - Put a non-`mut` `portable_atomic::AtomicU32` pair in `#[ram(unstable(rtc_slow, persistent))]` in the `test` image, written before `software_reset()` and logged at boot with the reset reason.
   - Check that it compiles without `unsafe` in Nova's source and that `cargo test -p rapi --test unsafe_policy` passes.
   - Compare the symbol's address (`nm`, link map) in two builds that differ (`--version-suffix`, another feature set), on esp32 and esp32s3.
   - L2: check whether esp-emu keeps the words across the guest's software reset and across an OTA switch restart (`tests/l2/ota_chain.py`).
   - Verify: A18 is rewritten with the findings. If esp-emu loses the words, task 6.6 is marked L3-only. If the address moves between builds, the design pins the section (linker fragment) before task 3.5 [L1, L2]
+  - Done 2026-12-19 (branch `probe/m2-ota-not-while-charging` 6679c65c): no `unsafe`, address `0x50000000` in eight builds, esp-emu keeps the words across both restarts, so 6.6 stays L2. No linker fragment; instead the note is the only persistent static and `build.sh` checks its address (task 3.6). Bootloader retention waits for 0.1b. Images and French procedure for 0.1b in `.local/probes/m2-ota-0.1b/`
 - [ ] 0.1b Owner probe of the same image on the two dev boards (4 MB v1.0 under the upstream IDF 4.4.7 bootloader, 16 MB v3.0 under IDF 5.5.5), installed by OTA:
   - the words survive `POST /api/v1/installer/restart` and an OTA switch restart;
   - they read zero after a power cycle.
@@ -20,10 +21,11 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
   - the free heap at admission and `min_free` for 2 and 3 streams with an upload;
   - the heap figure of `HEAP_RESERVE_HELD_BYTES` from the build (expected 43,941 B).
   - Verify: the figures are written into design D7. The rule is applied: worst ≤ 2000 ms keeps group 4, otherwise group 4 is dropped and the proposal is updated [L2]
-- [ ] 0.3 Probe the controller and simulator facts (design A20). Agent: `explorer` for the source, `esp-firmware-dev` for L2.
+- [x] 0.3 Probe the controller and simulator facts (design A20). Agent: `explorer` for the source, `esp-firmware-dev` for L2.
   - In `../open_evse` (read only), check that the heartbeat supervision expiry sets only the fallback current and never wakes a sleeping controller (file:line).
   - At L2, check that OpenEVSE_Emulator answers `$FS` from states A, B and C with 0xFE, and that a plug-in while asleep reports 0xFE with vflag 0x0100 and no state C.
   - Verify: A20 is rewritten with the evidence. A simulator gap moves the matching L2 scenario to group 9 and is noted in task 6.3 [L1, L2]
+  - Done 2026-12-19: heartbeat expiry never wakes (L1 source). Simulator gaps (L2): no 0x0100 for a plug-in while asleep, sleep kept across `$FR`, no button or timer wake (A20, R5)
 - [x] 0.4 Owner answers Q1 (no hand-over after an unplanned reset), Q2 (relaxed reserve) and Q3 (state B accepted and held). Verify: the answers are recorded in design "Open Questions" and the design is adjusted
 - [ ] 0.5 Design review by a fresh `architect`, after 0.1–0.4. It checks:
   - coherence with `m2-mqtt-client` (D9) and `m2-ap-heap-on-demand`;
@@ -61,7 +63,7 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
   - `scenario_hand_over_with_mode_off_restored`;
   - `scenario_controller_awake_at_the_first_reading`;
   - `scenario_controller_reboot_before_the_first_reading` [L1]
-- [ ] 1.6 `charge_in_progress(&ChargerState, now_ms, max_age_ms)`: status `charging`, snapshot within its maximum age. Verify: true only for a fresh 0x03; false for 0x02, sleeping, unknown and a stale snapshot [L1]
+- [ ] 1.6 `charge_in_progress(&ChargerState, now_ms, max_age_ms)`: status `charging`, snapshot within its maximum age. Verify: true only for a fresh 0x03; false for 0x02, sleeping (including 0xFE with the charging vflag 0x0040 still set, as a controller put to sleep from C reports it, A20), unknown and a stale snapshot [L1]
 
 ## 2. `api`: admission, hold token, note decision, contract (agent: `rust-dev`)
 
@@ -86,7 +88,7 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
 - [ ] 3.3 `ota.rs`: the no-vehicle final check also runs for an upload carrying `confirm=foreign-image` whose image is Nova. Verify: builds; L2 in 6.10 [L1]
 - [ ] 3.4 `restart.rs`: on the restart of a switch only, write the note from the snapshot of the last check after the log flush (no `.await` before the reset), else write zeros. Verify: builds; a log line `restart: hand-over note <set|clear>`; L2 in 6.6 [L1]
 - [ ] 3.5 `main.rs`: read the note, clear it, pass `StartHint` to the `Charger` before core 1 starts; log `boot: hand-over note <valid|none>`. Verify: builds; L2 in 6.6 (`test_scenario_note_used_by_one_boot_only`: a second reset after a hand-over finds no note) [L1]
-- [ ] 3.6 Size gates. Verify: `release esp32` and `test esp32s3` pass their gates, with the delta against main recorded here and in design R6 [L1]
+- [ ] 3.6 Size gates and the note's address. Verify: `release esp32` and `test esp32s3` pass their gates, with the delta against main recorded here and in design R6; `build.sh` fails unless the note's symbol is at `_rtc_slow_persistent_start` (the only persistent static, A18) [L1]
 
 ## 4. Held reserve (owner accepted Q2 on 2026-12-19; kept only if probe 0.2 says so; agent: `esp-firmware-dev`, `rust-dev` for the `api` part)
 
@@ -106,14 +108,14 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
   - the controller stays 0xFE and never 0x03 during the upload;
   - no `$FE` or `$SB` is sent during the upload;
   - the relay log of the whole test has no `$SC n M`, `$FF <safety> 0`, `$Z0`, `$FF E` or `$FC`;
-  - a simulator gap found by 0.3 is noted here [L2]
+  - simulator gap (0.3, A20): the plug-in while asleep raises no 0x0100, so this test asserts the state only, never the vehicle flag; the flag is checked at L3 (9.7, 9.9) [L2]
 - [ ] 6.4 Release paths, one test each: client gone at 300000 B, 422 corrupted byte, stall 10 s, `storage_error` through the existing hooks, and a restored switch through `test_ota_hooks.py`. Verify (I3, I5): the hold is gone from the state at the refusal, the first `$FE` comes ≥ 30000 ms after the gate reopened, and a user pause made during the upload is kept [L2]
 - [ ] 6.5 Comms loss through the relay cut. Verify:
   - link down at admission: accepted, `$FS` after the resync, the full reserve in the log;
   - cut while held: the controller stays 0xFE and the upload completes;
   - cut at release: `$FE` only after the resync and the dwell;
   - `test_scenario_hold_proven_in_state_a` and `test_scenario_hold_not_proven_with_the_link_down` (group 4 only) [L2]
-- [ ] 6.6 Hand-over (L3-only if 0.1 finds esp-emu loses RTC memory). Verify (I6, I7):
+- [ ] 6.6 Hand-over (stays L2: probe 0.1 found esp-emu keeps RTC memory across both restarts). Verify (I6, I7):
   - `test_scenario_update_with_the_controller_held_by_the_update_only` (B: one `$FE` ≥ 30000 ms after the new image's start, then charging);
   - `test_scenario_update_with_no_vehicle` (state 0x01 afterwards);
   - `test_scenario_user_paused_during_the_upload` (external stop, no `$FE`);
