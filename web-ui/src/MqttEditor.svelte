@@ -1,0 +1,147 @@
+<script lang="ts">
+  import { untrack } from 'svelte';
+  import InstallerForm from './InstallerForm.svelte';
+  import MqttStatus from './MqttStatus.svelte';
+  import { t } from './lib/i18n.svelte';
+  import { toForm, toUpdate, topicFields, type MqttDocument, type MqttForm } from './lib/mqtt';
+  import { installerError, installerWriteError, uncertain } from './lib/system.svelte';
+  import type { createConnection } from './lib/connection.svelte';
+
+  const REFRESH_MS = 5000;
+  const path = '/api/v1/installer/mqtt';
+  let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
+  let doc = $state.raw<MqttDocument>();
+  let form = $state<MqttForm>();
+  let visible = $state(document.visibilityState === 'visible');
+  let reading = false;
+  let saving = $state(false);
+  let saved = $state(false);
+  let readError = $state(false);
+  let saveError = $state<ReturnType<typeof installerError>>();
+  const loaded = $derived(!!doc);
+  // A primitive, so a new snapshot does not restart the refresh timer.
+  const online = $derived(connection.health.installerActions);
+  const disabled = $derived(!online || saving || !form);
+  const shown: string[] = ['host', 'port', 'client_id', 'user', 'password', 'base_topic', ...topicFields];
+  const invalid = $derived(saveError?.code === 'invalid_field' ? String(saveError.details.field) : undefined);
+
+  async function read(settings: boolean) {
+    if (reading || saving) return;
+    reading = true;
+    try {
+      const document = await connection.api.installer<MqttDocument>('GET', path);
+      doc = document;
+      if (settings || !form) form = toForm(document);
+      readError = false;
+    } catch (error) {
+      if (installerError(error).code !== 'not_sent') readError = true;
+    } finally {
+      reading = false;
+    }
+  }
+
+  // Read when the section opens, then refresh the status while the page stays visible. A refresh keeps the form as typed.
+  $effect(() => {
+    if (loaded || readError || !connection.installer.unlocked || !online) return;
+    untrack(() => { void read(true); });
+  });
+  $effect(() => {
+    if (!loaded || !visible || !online) return;
+    const timer = setInterval(() => void read(false), REFRESH_MS);
+    return () => clearInterval(timer);
+  });
+
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (disabled || !form) return;
+    saving = true;
+    saved = false;
+    saveError = undefined;
+    try {
+      doc = await connection.api.installer<MqttDocument>('PUT', path, toUpdate(form));
+      form = toForm(doc);
+      saved = true;
+    } catch (error) {
+      saveError = installerError(error);
+      if (uncertain(saveError)) readError = false;
+    } finally {
+      saving = false;
+    }
+    if (saveError && uncertain(saveError)) await read(true);
+  }
+
+  function reason(field: string) {
+    if (field === 'host') return 'mqtt.invalid_host';
+    if (field === 'password') return 'mqtt.invalid_password';
+    return field.endsWith('_topic') ? 'mqtt.invalid_topic' : 'mqtt.invalid_field';
+  }
+</script>
+
+<svelte:document onvisibilitychange={() => { visible = document.visibilityState === 'visible'; }} />
+
+{#snippet fault(field: string)}
+  {#if invalid === field}<p id={'mqtt-' + field + '-error'} role="status">{t(reason(field))}</p>{/if}
+{/snippet}
+
+{#snippet text(field: 'host' | 'client_id' | 'user' | 'base_topic' | typeof topicFields[number], type = 'text')}
+  {@const id = 'mqtt-' + field}
+  <label for={id}>{t('mqtt.' + field)}</label>
+  <input {id} {type} bind:value={form![field]} {disabled} autocapitalize="none" autocomplete="off" spellcheck="false"
+    aria-invalid={invalid === field} aria-describedby={invalid === field ? id + '-error' : undefined} />
+  {@render fault(field)}
+{/snippet}
+
+{#if form && doc}
+  <InstallerForm onsubmit={submit}>
+    <p>{t('mqtt.intro')}</p>
+    <label class="check"><input type="checkbox" bind:checked={form.enabled} {disabled} />{t('mqtt.enabled')}</label>
+    {@render text('host')}
+    <label for="mqtt-port">{t('mqtt.port')}</label>
+    <input id="mqtt-port" type="number" min="1" max="65535" step="1" inputmode="numeric" bind:value={form.port} {disabled}
+      aria-invalid={invalid === 'port'} aria-describedby={invalid === 'port' ? 'mqtt-port-error' : undefined} />
+    {#if invalid === 'port'}<p id="mqtt-port-error" role="status">{t('mqtt.invalid_port')}</p>{/if}
+    <label for="mqtt-protocol">{t('mqtt.protocol')}</label>
+    <select id="mqtt-protocol" bind:value={form.protocol} {disabled}>
+      <option value="5">{t('mqtt.protocol_5')}</option>
+      <option value="3.1.1">{t('mqtt.protocol_311')}</option>
+    </select>
+    {@render text('client_id')}
+    <small>{t('mqtt.client_id_hint')}</small>
+    {@render text('user')}
+    <label for="mqtt-password">{t('mqtt.password')}</label>
+    <input id="mqtt-password" type="password" bind:value={form.password} disabled={disabled || !form.user} autocomplete="new-password"
+      autocapitalize="none" spellcheck="false" aria-invalid={invalid === 'password'}
+      aria-describedby={['mqtt-password-state', invalid === 'password' ? 'mqtt-password-error' : ''].filter(Boolean).join(' ')} />
+    <small id="mqtt-password-state">{t(!form.user ? 'mqtt.password_needs_user' : doc.password_set ? 'mqtt.password_set' : 'mqtt.password_unset')}</small>
+    {#if doc.password_set && form.user}
+      <label class="check"><input type="checkbox" bind:checked={form.clear_password} disabled={disabled || !!form.password} />{t('mqtt.password_clear')}</label>
+    {/if}
+    {@render fault('password')}
+    {@render text('base_topic')}
+    <small>{t('mqtt.base_topic_hint')}</small>
+    <h3>{t('mqtt.measurements')}</h3>
+    <small>{t('mqtt.measurements_hint')}</small>
+    {#each topicFields as field (field)}
+      {@render text(field)}
+      {#if field === 'grid_power_topic'}<small>{t('mqtt.sign_hint')}</small>{/if}
+    {/each}
+    <p>{t('mqtt.recipe')}</p>
+    {#if invalid && !shown.includes(invalid)}<p role="status">{t('mqtt.invalid_field')}</p>{/if}
+    {#if saveError && saveError.code !== 'invalid_field'}<p role="status">{t(installerWriteError(saveError))}</p>{/if}
+    {#if saved}<p role="status">{t('mqtt.saved')}</p>{/if}
+    <button class="primary" type="submit" {disabled}>{t(saving ? 'auth.busy' : 'system.save')}</button>
+  </InstallerForm>
+  <MqttStatus status={doc.status} protocol={doc.protocol} />
+{:else if readError}
+  <p role="status">{t('system.read_failed')}</p>
+  <button type="button" disabled={!online} onclick={() => { readError = false; }}>{t('setup.try_again')}</button>
+{:else}
+  <p role="status">{t('app.loading')}</p>
+{/if}
+
+<style>
+  h3 { margin: 8px 0 0; font-size: 1.06rem; }
+  .check { display: flex; align-items: center; gap: 10px; min-height: var(--target); }
+  .check input { width: 22px; height: 22px; }
+  select { box-sizing: border-box; width: 100%; min-height: var(--target); padding: 6px 12px; font: inherit; font-size: 16px; color: var(--ink); background: var(--paper); border: 1px solid var(--linestrong); border-radius: var(--radius); }
+</style>
