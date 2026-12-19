@@ -16,7 +16,7 @@
 //! **Secrets.** The password is never rendered: the wire document has no field that could hold it, only
 //! `password_set`.
 
-use config::{Bounds, Completion, ConfigManager, FieldError, MqttSettings};
+use config::{Completion, ConfigManager, MqttSettings};
 use evse_core::measurement::{PayloadError, Quantity};
 use serde::Serialize;
 
@@ -26,7 +26,7 @@ use crate::mqtt::dispatch::ReadingCells;
 use crate::mqtt::reconnect::ErrorKind;
 use crate::queue::Slots;
 use crate::render::{self, BufferFull, Reply};
-use crate::route::{invalid_field, MqttUpdate};
+use crate::route::MqttUpdate;
 
 /// Where the MQTT task is (design D3). `yielded`: a firmware upload ended the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,13 +57,10 @@ impl ConnectionState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionStatus {
     pub state: ConnectionState,
-    pub last_error: Option<ErrorKind>,
-    /// When `last_error` happened.
-    pub last_error_at_ms: Option<u64>,
+    /// The last error and when it happened.
+    pub last_error: Option<(ErrorKind, u64)>,
     /// When the current session was established; read only while `state` is `Connected`.
     pub connected_since_ms: Option<u64>,
-    /// Inbound packets above the announced maximum (spec "Oversized packet").
-    pub oversized: u32,
 }
 
 impl SessionStatus {
@@ -72,9 +69,7 @@ impl SessionStatus {
         SessionStatus {
             state: ConnectionState::Disabled,
             last_error: None,
-            last_error_at_ms: None,
             connected_since_ms: None,
-            oversized: 0,
         }
     }
 }
@@ -116,8 +111,8 @@ const fn payload_error_name(e: PayloadError) -> &'static str {
 /// `PUT installer/mqtt`, run by the task that owns `config`: the router's settings with the
 /// stored password kept when the field was absent and the default client id when it was empty.
 /// 503 `busy` during a factory reset or while another MQTT job is staged; 409
-/// `image_not_confirmed` before the image mark (nothing queued); 422 when a kept password would
-/// be left without a user.
+/// `image_not_confirmed` before the image mark (nothing queued); 422 `password` when a kept password would
+/// be left without a user (after the 503 and 409 checks).
 pub fn stage_mqtt(
     config: &mut ConfigManager,
     slots: &Slots,
@@ -136,15 +131,10 @@ pub fn stage_mqtt(
         settings.client_id = MqttSettings::fail_safe(device_id).client_id;
     }
     if keep_password {
-        let stored = config.mqtt();
-        if settings.user.is_empty() && stored.password.is_set() {
-            // `validate_mqtt` cannot see the stored password, so the rule is applied here.
-            return Err(invalid_field(FieldError {
-                field: "password",
-                bounds: Bounds::Format("needs a user"),
-            }));
-        }
-        settings.password = stored.password.clone();
+        // A kept password with an empty user is refused by the manager's own encode check, as a
+        // `StageError::Invalid` that comes after its 503 and 409 checks: those win, and nothing is
+        // staged.
+        settings.password = config.mqtt().password.clone();
     }
     config.stage_mqtt(settings).map_err(stage_error)
 }
@@ -232,8 +222,8 @@ fn status_doc(v: &MqttView<'_>) -> StatusDoc {
     let reading = |q| reading_doc(v.cells, q, v.now_ms);
     StatusDoc {
         state: s.state.as_str(),
-        last_error: s.last_error.map(error_name),
-        last_error_age_ms: s.last_error.and(s.last_error_at_ms).map(age),
+        last_error: s.last_error.map(|(e, _)| error_name(e)),
+        last_error_age_ms: s.last_error.map(|(_, at)| age(at)),
         connected_for_ms: s
             .connected_since_ms
             .filter(|_| s.state == ConnectionState::Connected)
@@ -241,7 +231,7 @@ fn status_doc(v: &MqttView<'_>) -> StatusDoc {
         dropped: DroppedDoc {
             retained: counters.retained_dropped,
             unknown_topic: counters.unknown_topic,
-            oversized: s.oversized,
+            oversized: counters.oversized,
         },
         readings: ReadingsDoc {
             grid_power: reading(Quantity::GridPower),

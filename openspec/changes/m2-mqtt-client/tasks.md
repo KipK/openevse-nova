@@ -121,6 +121,7 @@
 - [ ] 7.1 The MQTT section replaces its placeholder:
   - the installer form: enabled, host, port, protocol (MQTT 5 default, 3.1.1), client id, user, a password field never filled from the device, base topic, and the 5 measurement topics with their units and sign convention;
   - 422 field marking;
+  - clearing the user also clears the password (the form sends `"password": ""` then), because a kept password without a user is 422 on `password`;
   - the help text points to the recipe (8.1);
   - EN and FR.
   Verify: `npm test` covers "Password left untouched", "Refused by validation" and "Open MQTT" [L1]

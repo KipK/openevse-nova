@@ -1612,10 +1612,10 @@ paths:
                     grid_current_l3_topic: ""
                     grid_voltage_topic: meter/volts
                     status:
-                      state: connected
+                      state: disabled
                       last_error: null
                       last_error_age_ms: null
-                      connected_for_ms: 800
+                      connected_for_ms: null
                       dropped:
                         retained: 0
                         unknown_topic: 0

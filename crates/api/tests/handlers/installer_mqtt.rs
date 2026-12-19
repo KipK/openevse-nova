@@ -218,9 +218,7 @@ fn scenario_status_during_an_upload() {
     let session = SessionStatus {
         state: ConnectionState::Yielded,
         last_error: None,
-        last_error_at_ms: None,
         connected_since_ms: Some(500),
-        oversized: 0,
     };
     let ex = get_with(&mut rig, session, &cells, 21_000);
     sample("InstallerMqtt", "yielded", &ex);
@@ -271,8 +269,7 @@ fn status_names_every_state_and_every_error() {
     for (error, name) in errors {
         let session = SessionStatus {
             state: ConnectionState::Backoff,
-            last_error: Some(error),
-            last_error_at_ms: Some(400),
+            last_error: Some((error, 400)),
             ..SessionStatus::new()
         };
         let ex = get_with(&mut rig, session, &cells, 1_000);
@@ -284,9 +281,9 @@ fn status_names_every_state_and_every_error() {
     let session = SessionStatus {
         state: ConnectionState::Connected,
         connected_since_ms: Some(200),
-        oversized: 3,
         ..SessionStatus::new()
     };
+    (0..3).for_each(|_| cells.count_oversized());
     let ex = get_with(&mut rig, session, &cells, 1_000);
     sample("InstallerMqtt", "connected", &ex);
     assert!(ex.body.contains(r#""connected_for_ms":800"#), "{}", ex.body);
@@ -647,22 +644,61 @@ fn the_widest_document_fits_its_buffer() {
     let cells = ReadingCells::new();
     let topics = [
         (topic.as_str(), Quantity::GridPower),
-        ("u", Quantity::GridCurrentL1),
+        ("u".repeat(52).leak() as &str, Quantity::GridCurrentL1),
+        ("w".repeat(52).leak() as &str, Quantity::GridCurrentL2),
+        ("x".repeat(52).leak() as &str, Quantity::GridCurrentL3),
+        ("v".repeat(52).leak() as &str, Quantity::GridVoltage),
     ];
-    for (t, _) in topics {
-        dispatch(&cells, cells.rev(), &topics, t, b"-2147483.648", false, 0);
+    for (i, (t, _)) in topics.iter().enumerate() {
+        // The last one is the widest error name; the others the widest number.
+        let payload: &[u8] = if i == 4 {
+            b"99999999999999"
+        } else {
+            b"-2147483.648"
+        };
+        dispatch(&cells, cells.rev(), &topics, t, payload, false, 0);
     }
     let session = SessionStatus {
         state: ConnectionState::WaitingNetwork,
-        last_error: Some(ErrorKind::RefusedAuth),
-        last_error_at_ms: Some(0),
+        last_error: Some((ErrorKind::RefusedAuth, 0)),
         connected_since_ms: Some(0),
-        oversized: u32::MAX,
     };
     let ex = get_with(&mut rig, session, &cells, u64::MAX);
-    assert!(
-        ex.status == 200 && ex.body.len() < api::render::STATE_BUF,
-        "{}",
-        ex.body.len()
-    );
+    // Ages are 20 digits here; the three counters stay at 1 digit (u32::MAX would add 27 B), so a
+    // fixed margin under `STATE_BUF` covers them. Group 5's HTTP reply buffer must be at least
+    // `STATE_BUF` (2048 B).
+    assert_eq!(ex.status, 200);
+    assert!(ex.body.contains("out_of_range"), "{}", ex.body);
+    assert!(ex.body.len() < 1536, "{} B: {}", ex.body.len(), ex.body);
+}
+
+/// A kept password without a user is a 422 only when nothing else refuses first: the image mark
+/// (409) and a job still staged (503) win.
+#[test]
+fn a_kept_password_without_a_user_is_refused_after_the_other_refusals() {
+    let mut rig = rig();
+    with_password(&mut rig);
+    let no_user = doc("").replace(r#""user":"nova""#, r#""user":"""#);
+    let mut debug = Vec::new();
+    // A job already staged: 503 busy.
+    rig.installer_call("PUT", MQTT, &doc(""), |rig, call, authorized| {
+        let Call::PutInstallerMqtt(gated) = call else {
+            panic!("not the MQTT PUT")
+        };
+        stage_mqtt(
+            &mut rig.config,
+            rig.slots,
+            gated.open(authorized)?,
+            DEVICE_ID,
+        )
+    })
+    .expect("staged");
+    let ex = put(&mut rig, &no_user, true, &mut debug);
+    assert_eq!(ex.body, r#"{"error":{"code":"busy"}}"#);
+    rig.flash_all(true);
+    // Before the image mark: 409.
+    let mut fresh = Rig::boot(rig.flash.clone());
+    assert!(fresh.config.mqtt().password.is_set());
+    let ex = put(&mut fresh, &no_user, true, &mut debug);
+    assert_eq!(ex.body, r#"{"error":{"code":"image_not_confirmed"}}"#);
 }

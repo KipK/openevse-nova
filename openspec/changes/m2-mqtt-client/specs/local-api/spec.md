@@ -31,6 +31,10 @@ With an installer session, `PUT /api/v1/installer/mqtt` SHALL validate and store
 - **WHEN** an installer session PUTs settings with another host and no `password` field
 - **THEN** the stored password is unchanged and the response contains no password
 
+#### Scenario: Kept password without a user
+- **WHEN** a password is stored and an installer session PUTs settings with `user` empty and no `password` field
+- **THEN** the response is 422 `invalid_field` naming `password`, and nothing is stored; clearing the user requires `"password": ""`
+
 #### Scenario: Invalid topic
 - **WHEN** an installer session PUTs an L1 topic containing `#`
 - **THEN** the response is 422 `invalid_field` naming the L1 topic, and nothing is stored
