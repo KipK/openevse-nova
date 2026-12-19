@@ -26,7 +26,7 @@
   - Re-prove each damage rule of the `nvs-map` module doc for code 0x11 beside the six existing codes.
   - Write L1 tests that flip one bit and set bits in both key bytes of a key-7 item, beside every other key.
   - Verify: the module doc is updated and the tests pass; if a rule fails, the design picks another code [L1]
-- [ ] 0.5 Owner probe of the meter (A25, R4; owner only, informs `m2-meter-input`, does not block this change).
+- [x] 0.5 (owner report 2026-12-19, recorded in A25) Owner probe of the meter (A25, R4; owner only, informs `m2-meter-input`, does not block this change).
   - Watch the ZLinky's attributes on the broker for 10 minutes, with `mosquitto_sub -v -t 'zigbee2mqtt/#'` or HA's MQTT view.
   - Note which values change and how often: `apparent_power`, `rms_current` (and `_ph_b`, `_ph_c`), `rms_voltage`.
   - Verify: the report is recorded under A25 [L3]
