@@ -1,0 +1,362 @@
+"""Helpers of the MQTT L2 tests (change m2-mqtt-client, group 6): a Mosquitto broker on the host, started and stopped
+by the tests with `docker`, the way the simulator is; publishing and observing through `docker exec mosquitto_pub` and
+`mosquitto_sub`; and the installer MQTT resource of the unit.
+
+The broker is `eclipse-mosquitto` pinned by digest (`MOSQUITTO_IMAGE`; `NOVA_L2_MQTT_IMAGE` overrides it). Its port is
+mapped to a free port of 127.0.0.1 and the unit reaches it at `10.0.2.1:<port>`: esp-emu's user-mode network carries
+traffic to the gateway address to 127.0.0.1 of the host (tests/l2/README.md, SNTP). Every broker has its own
+container, so retained messages never leak from one test to the next, and an auth or a restart never touches another
+test. The containers carry the labels `nova-l2=mqtt` and, under `ci-run.sh`, `nova-l2-run=$NOVA_L2_RUN_ID`: the script
+removes the ones of its own run that a killed test left behind.
+
+L2 evidence only: esp-emu's network, a Mosquitto in Docker. Nothing here is hardware (L3 group 9).
+"""
+import os
+import re
+import socket
+import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from console_support import api
+from test_http import wait_until
+
+# eclipse-mosquitto 2.1.4, the `2` tag resolved on 2026-12-19. The tag moves; the digest does not.
+MOSQUITTO_IMAGE = os.environ.get(
+    "NOVA_L2_MQTT_IMAGE",
+    "eclipse-mosquitto@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4")
+GATEWAY = "10.0.2.1"
+LABEL = "nova-l2=mqtt"
+RUN_LABEL = ["--label", f"nova-l2-run={os.environ['NOVA_L2_RUN_ID']}"] if os.environ.get("NOVA_L2_RUN_ID") else []
+# Bench credentials of the L2 broker, never a real one.
+USER, PASSWORD = "nova", "l2-broker-Pw4"
+MQTT = "/api/v1/installer/mqtt"
+BASE = "nova/l2"
+CLIENT_ID = "nova-l2"
+TOPICS = {
+    "grid_power_topic": "nova/meter/grid_power",
+    "grid_current_l1_topic": "nova/meter/grid_current_l1",
+    "grid_current_l2_topic": "nova/meter/grid_current_l2",
+    "grid_current_l3_topic": "nova/meter/grid_current_l3",
+    "grid_voltage_topic": "nova/meter/grid_voltage",
+}
+# The keys of `status.readings`, in the order of the topics above.
+QUANTITIES = ["grid_power", "grid_current_l1", "grid_current_l2", "grid_current_l3", "grid_voltage"]
+STATE_LINE = re.compile(r"^\s*(\d+) +\w+ +[\w:]+: mqtt: (\w+)$", re.M)
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def docker_ready() -> bool:
+    return subprocess.run(["docker", "info"], capture_output=True, timeout=60).returncode == 0
+
+
+class Broker:
+    """One Mosquitto container. `auth` makes it refuse anonymous clients (`USER` / `PASSWORD`, a password file built
+    inside the container); `config_extra` adds lines to its configuration. Use as a context manager."""
+
+    def __init__(self, auth: bool = False, config_extra: str = ""):
+        self.auth = auth
+        self.port = _free_port()
+        self.name = f"nova-l2-mqtt-{uuid.uuid4().hex[:8]}"
+        self.user, self.password = (USER, PASSWORD) if auth else ("", "")
+        self._config_extra = config_extra
+        self._dir = None
+
+    # --- lifecycle ---------------------------------------------------------------------------------------------
+    def __enter__(self) -> "Broker":
+        import tempfile
+        self._dir = tempfile.TemporaryDirectory(prefix="nova-l2-mosquitto-")
+        conf = Path(self._dir.name) / "mosquitto.conf"
+        conf.write_text("\n".join([
+            "listener 1883 0.0.0.0", f"allow_anonymous {'false' if self.auth else 'true'}",
+            *(["password_file /tmp/pw"] if self.auth else []), "persistence false",
+            "log_type error", "log_type warning", "log_type notice", "log_type information", self._config_extra, ""]))
+        # The password file is built inside the container: mosquitto drops to its own user and must own it.
+        entry = (["--entrypoint", "sh", MOSQUITTO_IMAGE, "-c",
+                  f"mosquitto_passwd -c -b /tmp/pw {USER} {PASSWORD} >/dev/null && chown mosquitto /tmp/pw && "
+                  "exec mosquitto -c /mosquitto/config/mosquitto.conf"] if self.auth else [MOSQUITTO_IMAGE])
+        subprocess.run(["docker", "run", "-d", "--name", self.name, "--label", LABEL, *RUN_LABEL, "-p", f"127.0.0.1:{self.port}:1883",
+                        "-v", f"{conf}:/mosquitto/config/mosquitto.conf:ro", *entry],
+                       check=True, capture_output=True, timeout=180)
+        self._wait_ready()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def close(self) -> None:
+        subprocess.run(["docker", "rm", "-f", self.name], capture_output=True, timeout=60)
+        if self._dir is not None:
+            self._dir.cleanup()
+            self._dir = None
+
+    def _wait_ready(self) -> None:
+        deadline = time.monotonic() + 30
+        while True:
+            done = subprocess.run(["docker", "exec", self.name, "mosquitto_pub", *self._auth(), "-t", "l2/ready", "-m", "1"],
+                                  capture_output=True, timeout=30)
+            if done.returncode == 0:
+                return
+            assert time.monotonic() < deadline, f"the broker did not come up: {self.logs()[-600:]}"
+            time.sleep(0.3)
+
+    def stop(self) -> None:
+        """The broker goes away (SIGTERM, connections closed). Its retained messages are gone after `resume()`."""
+        subprocess.run(["docker", "stop", "-t", "5", self.name], check=True, capture_output=True, timeout=60)
+
+    def resume(self) -> None:
+        subprocess.run(["docker", "start", self.name], check=True, capture_output=True, timeout=60)
+        self._wait_ready()
+
+    def logs(self) -> str:
+        """The container's log with Docker's host-time stamp in front of each line."""
+        done = subprocess.run(["docker", "logs", "-t", self.name], capture_output=True, timeout=60)
+        return (done.stdout + done.stderr).decode(errors="replace")
+
+    # --- clients -----------------------------------------------------------------------------------------------
+    def _auth(self) -> list[str]:
+        return ["-u", self.user, "-P", self.password] if self.auth else []
+
+    def publish(self, topic: str, payload: bytes | str, retain: bool = False) -> None:
+        """One message through `docker exec mosquitto_pub`; the payload goes in on stdin, so any bytes are allowed."""
+        data = payload.encode() if isinstance(payload, str) else payload
+        subprocess.run(["docker", "exec", "-i", self.name, "mosquitto_pub", *self._auth(), "-t", topic, "-s",
+                        *(["-r"] if retain else [])], input=data, check=True, capture_output=True, timeout=30)
+
+    def subscribe(self, topic_filter: str) -> "Subscriber":
+        return Subscriber(self, topic_filter)
+
+    def retained(self, topic: str, wait_s: float = 3.0) -> str | None:
+        """The retained message of `topic` as a new subscriber receives it, or None. Raises if it arrives not flagged
+        retained (a live message would also reach a subscriber that is already there)."""
+        with self.subscribe(topic) as sub:
+            time.sleep(wait_s)
+            got = [m for m in sub.messages if m.topic == topic]
+        if not got:
+            return None
+        assert all(m.retain for m in got), f"{topic} reached a new subscriber unflagged retained: {got}"
+        return got[-1].payload
+
+    def connections(self) -> list[tuple[float, str]]:
+        """`(host epoch seconds, line)` of every `New client connected` line of the broker log; the line ends with the
+        protocol, clean session and keepalive, e.g. `(p5, c1, k30)`."""
+        return self.log_lines("New client connected")
+
+    def log_lines(self, needle: str) -> list[tuple[float, str]]:
+        return [(_stamp(line), line) for line in self.logs().splitlines() if needle in line]
+
+
+def _stamp(line: str) -> float:
+    """Host epoch seconds of a `docker logs -t` line (RFC 3339 with nanoseconds)."""
+    from datetime import datetime, timezone
+    head = line.split(" ", 1)[0]
+    base, frac = head.rstrip("Z").split(".")
+    return datetime.strptime(base, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp() + float("0." + frac)
+
+
+class Message:
+    def __init__(self, at: float, retain: bool, topic: str, payload: str):
+        self.at, self.retain, self.topic, self.payload = at, retain, topic, payload
+
+    def __repr__(self) -> str:
+        return f"Message({self.at:.1f}, retain={self.retain}, {self.topic}={self.payload[:40]!r})"
+
+
+class Subscriber:
+    """`mosquitto_sub` inside the broker's container, read by a thread: every message with its host receive time
+    (`time.monotonic()`) and the retain flag the broker set. Its subscription is active when the constructor returns
+    (a probe message on a private topic has come back through it)."""
+
+    def __init__(self, broker: Broker, topic_filter: str):
+        self.broker = broker
+        self.messages: list[Message] = []
+        self._lock = threading.Lock()
+        sync = f"l2/sync/{uuid.uuid4().hex[:8]}"
+        self.proc = subprocess.Popen(
+            ["docker", "exec", "-i", broker.name, "mosquitto_sub", *broker._auth(), "-t", topic_filter, "-t", sync,
+             "-F", "%r %t %p"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
+        self._thread = threading.Thread(target=self._read, daemon=True)
+        self._thread.start()
+        deadline = time.monotonic() + 15
+        while not any(m.topic == sync for m in self.messages):
+            assert time.monotonic() < deadline, f"the subscription to {topic_filter} did not come up"
+            broker.publish(sync, "1")
+            time.sleep(0.25)
+        with self._lock:
+            self.messages = [m for m in self.messages if m.topic != sync]
+
+    def _read(self) -> None:
+        for line in self.proc.stdout:
+            flag, _, rest = line.rstrip("\n").partition(" ")
+            topic, _, payload = rest.partition(" ")
+            with self._lock:
+                self.messages.append(Message(time.monotonic(), flag == "1", topic, payload))
+
+    def __enter__(self) -> "Subscriber":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self.proc.terminate()
+        try:
+            self.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+
+    def mark(self) -> int:
+        with self._lock:
+            return len(self.messages)
+
+    def since(self, mark: int = 0, topic: str | None = None) -> list[Message]:
+        with self._lock:
+            return [m for m in self.messages[mark:] if topic is None or m.topic == topic]
+
+    def wait(self, topic: str, payload: str | None = None, mark: int = 0, timeout_s: float = 30, what: str | None = None) -> Message:
+        def found():
+            return next((m for m in self.since(mark, topic) if payload is None or m.payload == payload), None)
+
+        return wait_until(found, timeout_s=timeout_s, what=what or f"{topic} = {payload!r}", step_s=0.1)
+
+
+class Feeder:
+    """One `mosquitto_pub -l` per topic inside the broker's container; `tick()` writes one integer line to each, so a
+    caller drives the rate (and a restarted broker, which ends them, makes `alive()` false)."""
+
+    def __init__(self, broker: Broker, topics: list[str]):
+        self.topics = topics
+        self.sent = 0
+        self.procs = [subprocess.Popen(["docker", "exec", "-i", broker.name, "mosquitto_pub", *broker._auth(), "-t", t, "-l"],
+                                       stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                      for t in topics]
+
+    def alive(self) -> bool:
+        return all(p.poll() is None for p in self.procs)
+
+    def tick(self) -> None:
+        for i, p in enumerate(self.procs):
+            try:
+                p.stdin.write(f"{1000 + (self.sent + i) % 997}\n".encode())
+                p.stdin.flush()
+            except (BrokenPipeError, ValueError):
+                pass
+        self.sent += 1
+
+    def close(self) -> None:
+        for p in self.procs:
+            try:
+                p.stdin.close()
+            except OSError:
+                pass
+            p.terminate()
+        for p in self.procs:
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+
+# --- the unit's settings -------------------------------------------------------------------------------------------
+
+def settings(broker: Broker, **over) -> dict:
+    """A whole `PUT installer/mqtt` document that points the unit at `broker`; `over` replaces fields. The password
+    is always sent (empty for a broker with no auth: the unit of an earlier test may hold one, and a kept password without a
+    user is a 422); pass `password=...` to send another."""
+    doc = {"enabled": True, "host": GATEWAY, "port": broker.port, "protocol": "5", "client_id": CLIENT_ID,
+           "user": broker.user, "password": broker.password, "base_topic": BASE, **TOPICS}
+    return {**doc, **over}
+
+
+def nvs_args(broker: Broker, protocol: str = "5") -> tuple[list[str], dict[str, str]]:
+    """`nova-nvs provision` arguments and secrets (`nvs_support.nova_nvs_image`) that store the same settings as
+    `settings(broker)`: the fixture of a unit that connects at boot."""
+    args = ["--mqtt-host", GATEWAY, "--mqtt-port", str(broker.port), "--mqtt-protocol", protocol,
+            "--mqtt-client-id", CLIENT_ID, "--mqtt-base-topic", BASE,
+            "--mqtt-grid-power-topic", TOPICS["grid_power_topic"],
+            "--mqtt-grid-current-l1-topic", TOPICS["grid_current_l1_topic"],
+            "--mqtt-grid-current-l2-topic", TOPICS["grid_current_l2_topic"],
+            "--mqtt-grid-current-l3-topic", TOPICS["grid_current_l3_topic"],
+            "--mqtt-grid-voltage-topic", TOPICS["grid_voltage_topic"]]
+    secrets = {}
+    if broker.auth:
+        args += ["--mqtt-user", broker.user]
+        secrets["mqtt_password"] = broker.password
+    return args, secrets
+
+
+def put(unit, doc: dict, expect: int = 200, timeout_s: float = 120) -> dict:
+    """`PUT installer/mqtt`, retried while the image is not yet marked valid (409 `image_not_confirmed`, about 31 s after
+    a start). Returns the answer's document."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        status, answer = api(unit, "PUT", MQTT, doc, session=True, timeout=30)
+        if status == 409 and answer["error"]["code"] == "image_not_confirmed" and time.monotonic() < deadline:
+            time.sleep(2)
+            continue
+        assert status == expect, (status, answer)
+        return answer
+
+
+def get(unit) -> dict:
+    status, doc = api(unit, "GET", MQTT, session=True, timeout=20)
+    assert status == 200, (status, doc)
+    return doc
+
+
+def status_of(unit) -> dict:
+    return get(unit)["status"]
+
+
+def wait_state(unit, state: str, timeout_s: float, step_s: float = 0.5) -> dict:
+    """Wait for the connection state; returns the status document."""
+    last: list = [None]
+
+    def ready():
+        st = status_of(unit)
+        last[0] = (st["state"], st["last_error"])
+        return st if st["state"] == state else None
+
+    try:
+        return wait_until(ready, timeout_s=timeout_s, what=f"MQTT state {state}", step_s=step_s)
+    except AssertionError as e:
+        raise AssertionError(f"{e}; last state and error seen: {last[0]}") from None
+
+
+def wait_reading(unit, key: str, pred, timeout_s: float = 15, what: str | None = None) -> dict:
+    """Wait until `status.readings[key]` satisfies `pred(reading_or_None)`; returns the reading."""
+    def ready():
+        r = status_of(unit)["readings"][key]
+        return (r or "empty") if pred(r) else None
+
+    got = wait_until(ready, timeout_s=timeout_s, what=what or f"reading {key}", step_s=0.3)
+    return None if got == "empty" else got
+
+
+def states_in_log(text: str) -> list[tuple[int, str]]:
+    """Every `mqtt: <state>` line of the unit's console, with its device milliseconds."""
+    return [(int(m.group(1)), m.group(2)) for m in STATE_LINE.finditer(text)]
+
+
+def hold_in_reset_until_will(unit, sub: Subscriber, availability: str = f"{BASE}/availability", bound_s: float = 60) -> float:
+    """A chip reset with no way back yet: `en low` holds the chip, so the session is cut without a FIN or a DISCONNECT,
+    and the broker must publish the will `offline`. Returns the seconds from the reset to the will at `sub`, which
+    watches `availability`. The chip stays in reset: the caller releases it with `release_reset`."""
+    from test_smoke_chain import _control
+    mark = sub.mark()
+    t0 = time.monotonic()
+    assert _control(unit["emu_ctl"], "en low") == "ok", "esp-emu refused `en low`"
+    sub.wait(availability, "offline", mark=mark, timeout_s=bound_s + 10, what="the last will `offline`")
+    return time.monotonic() - t0
+
+
+def release_reset(unit) -> None:
+    from test_smoke_chain import _control
+    assert _control(unit["emu_ctl"], "en high") == "ok", "esp-emu refused `en high`"
