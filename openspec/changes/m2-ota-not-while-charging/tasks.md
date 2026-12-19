@@ -11,7 +11,7 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
   - L2: check whether esp-emu keeps the words across the guest's software reset and across an OTA switch restart (`tests/l2/ota_chain.py`).
   - Verify: A18 is rewritten with the findings. If esp-emu loses the words, task 6.6 is marked L3-only. If the address moves between builds, the design pins the section (linker fragment) before task 3.5 [L1, L2]
   - Done 2026-12-19 (branch `probe/m2-ota-not-while-charging` 6679c65c): no `unsafe`, address `0x50000000` in eight builds, esp-emu keeps the words across both restarts, so 6.6 stays L2. No linker fragment; instead the note is the only persistent static and `build.sh` checks its address (task 3.6). Bootloader retention waits for 0.1b. Images and French procedure for 0.1b in `.local/probes/m2-ota-0.1b/`
-- [ ] 0.1b Owner probe of the same image on the two dev boards (4 MB v1.0 under the upstream IDF 4.4.7 bootloader, 16 MB v3.0 under IDF 5.5.5), installed by OTA:
+- [x] 0.1b Owner probe of the same image on the two dev boards (4 MB v1.0 under the upstream IDF 4.4.7 bootloader, 16 MB v3.0 under IDF 5.5.5), installed by OTA:
   - the words survive `POST /api/v1/installer/restart` and an OTA switch restart;
   - they read zero after a power cycle.
   - Agents prepare the image and a one-page procedure; the owner runs it and reports.
@@ -20,7 +20,7 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
     - test charger 192.168.1.147 (16 MB v1 board, ESP32 r3, bootloader left by upstream v6.0.0, real 8.2.3 controller, no vehicle): the same two results [L3];
     - on both, the first boot of `.pa` after the previous image read `garbage` (random words left in RTC slow memory): the magic + complement check rejects them, as designed;
     - power cycle by the owner (4 MB board, words armed `valid-armed` just before): `zero`, `reset_reason` 1 [L3];
-    - open: the 16 MB v3.0 dev board (IDF 5.5.5) was not reachable, so not run; it does not block 0.5/0.6 (task 9.3 covers it)
+    - the 16 MB v3.0 dev board (IDF 5.5.5) is not run: owner decision 2026-12-19, it behaves the same (the test charger's 16 MB board already passed)
   - Verify: the report is recorded under A18. If retention fails on a bootloader, design R1 is applied and the owner decides before tasks 3.4–3.5 [L3]
 - [x] 0.2 Probe the relaxed reserve (design D7 decision rule). Agent: `esp-firmware-dev`, on a throwaway branch: the reserve constant without the 24 hot lines, and the cache starved through the existing `hooks::cache_admit`. At L2 with the `tests/l2/test_ota_timing.py` method, record:
   - the Off-to-stored latency behind a collecting store during an update, 0 hot lines, 10 runs, worst and median;
@@ -161,7 +161,7 @@ Now, on the test charger 192.168.1.147 (real v8.2 controller, Nova, no vehicle),
   - the new image logs `boot: hand-over note valid`;
   - one `$FE` 30–40 s after boot, then state 0x01. [L3]
 - [ ] 9.2 Abort mid-upload (Ctrl-C on curl at about 50 %): hold released, one `$FE` about 30 s later, unit not restarted. [L3]
-- [ ] 9.3 Hand-over memory on both dev boards (if 0.1b was not run then): kept across the OTA restart, zero after a power cycle. [L3]
+- [x] 9.3 Hand-over memory on both dev boards (if 0.1b was not run then): kept across the OTA restart, zero after a power cycle. [L3] Covered by 0.1b (4 MB board and test charger, 2026-12-19); the 16 MB v3.0 board dropped by the owner
 - [ ] 9.4 Off during a held upload on the classic chip: mode Off stored (`config: store` lines) and kept across the switch restart; worst latency noted against D7. [L3]
 - [ ] 9.5 Heap rows on the classic chip: 2 streams + upload, 3 streams + upload (if group 4 is kept), `min_free` noted. [L3]
 
