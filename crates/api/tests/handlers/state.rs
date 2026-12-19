@@ -265,6 +265,7 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
             reset_stalled: true,
             ap_password_default: true,
             energy_meter_unreadable: true,
+            mqtt_config_unreadable: true,
         },
         limits_rev: u32::MAX,
         system_rev: u32::MAX,
@@ -562,6 +563,7 @@ fn the_unreadable_meter_warning_is_shown() {
     let ctx = StateContext {
         warnings: Warnings {
             energy_meter_unreadable: true,
+            mqtt_config_unreadable: true,
             ..Warnings::default()
         },
         ..context()

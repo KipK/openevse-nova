@@ -20,7 +20,7 @@ use evse_core::charger::{Mode, TemporarySetting, UserSettings};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 
-const KEYS: [RecordKey; 6] = RecordKey::ALL;
+const KEYS: [RecordKey; 7] = RecordKey::ALL;
 const CASES: u32 = 10_000;
 const FLOOR_S: u64 = 1_767_225_600;
 
@@ -63,6 +63,21 @@ fn assert_valid(rec: &Record) {
         }
         // Any value is a valid meter; the re-encode below checks it round-trips.
         Record::Energy(_) => {}
+        Record::Mqtt(m) => {
+            assert!(m.port != 0);
+            assert!(!m.enabled || !m.host.is_empty());
+            assert!((1..=23).contains(&m.client_id.len()));
+            assert!(!m.password.is_set() || !m.user.is_empty());
+            assert!((1..=32).contains(&m.base_topic.len()));
+            let topics = m.topics();
+            for (n, (_, t)) in topics.iter().enumerate() {
+                assert!(t.len() <= 52);
+                assert!(!t.contains(['+', '#', '\0']) && !t.starts_with(['$', '/']));
+                assert!(
+                    t.is_empty() || (!t.ends_with('/') && topics[..n].iter().all(|(_, o)| o != t))
+                );
+            }
+        }
     }
     let bytes = encode(rec).expect("a decoded record re-encodes");
     assert!(bytes.len() <= MAX_RECORD_LEN);

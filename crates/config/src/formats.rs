@@ -63,7 +63,7 @@ pub struct FormatGate {
     rollback_safe: &'static [RecordFormat],
     /// Version of each record present and readable, by `status_index`; `None` when absent or
     /// unreadable.
-    stored: [Option<u8>; 6],
+    stored: [Option<u8>; 7],
 }
 
 impl FormatGate {
@@ -72,7 +72,7 @@ impl FormatGate {
         FormatGate {
             confirmed: false,
             rollback_safe,
-            stored: [None; 6],
+            stored: [None; 7],
         }
     }
 

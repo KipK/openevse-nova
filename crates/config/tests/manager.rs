@@ -1011,6 +1011,7 @@ fn scenario_reset_completed() {
             (RecordKey::Installer, true),
             (RecordKey::User, true),
             (RecordKey::System, true),
+            (RecordKey::Mqtt, true),
             (RecordKey::Provisioning, true),
             (RecordKey::Credentials, true)
         ]
@@ -1285,6 +1286,7 @@ fn reset_stores_off_before_the_erases() {
             (RecordKey::Installer, None),
             (RecordKey::User, None),
             (RecordKey::System, None),
+            (RecordKey::Mqtt, None),
             (RecordKey::Provisioning, None),
             (RecordKey::Credentials, None),
         ]

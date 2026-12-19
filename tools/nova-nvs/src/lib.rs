@@ -20,9 +20,9 @@ use std::task::{Context, Poll, Waker};
 use std::{format, vec};
 
 use config::{
-    encode, encode_version, validate_ap_psk, validate_installer, validate_system, validate_user,
-    Credentials, EnergyRecord, Provisioning, Record, RecordKey, Secret, SystemInput,
-    DEFAULT_NOMINAL_VOLTAGE_MV,
+    encode, encode_version, validate_ap_psk, validate_installer, validate_mqtt, validate_system,
+    validate_user, Credentials, EnergyRecord, MqttInput, Provisioning, Record, RecordKey, Secret,
+    SystemInput, DEFAULT_NOMINAL_VOLTAGE_MV,
 };
 use evse_core::charger::{Mode, UserSettings};
 use nvs_map::{RamFlash, RecordMap, FLASH_SECTOR};
@@ -56,10 +56,44 @@ impl SystemSpec {
     }
 }
 
+/// The MQTT record's inputs (m2-mqtt-client D7). Strings only: validation is `config`'s. The
+/// client id and the base topic are required: the tool does not know the unit's MAC, and a
+/// default shared by several units would make them take each other's session over. No `Debug`:
+/// it holds the password.
+pub struct MqttSpec {
+    pub host: String,
+    pub port: u32,
+    /// `"5"` or `"3.1.1"`.
+    pub protocol: String,
+    pub client_id: String,
+    pub user: String,
+    pub password: String,
+    pub base_topic: String,
+    /// Grid power, current L1, L2, L3, voltage; empty = not subscribed.
+    pub topics: [String; 5],
+}
+
+impl MqttSpec {
+    pub fn new(host: &str, client_id: &str, base_topic: &str) -> MqttSpec {
+        MqttSpec {
+            host: host.into(),
+            port: 1883,
+            protocol: "5".into(),
+            client_id: client_id.into(),
+            user: String::new(),
+            password: String::new(),
+            base_topic: base_topic.into(),
+            topics: Default::default(),
+        }
+    }
+}
+
 /// What to put in the image. Every record is optional. No `Debug`: it holds secrets.
 #[derive(Default)]
 pub struct Spec {
     pub system: Option<SystemSpec>,
+    /// An enabled MQTT record (the seventh key of the map).
+    pub mqtt: Option<MqttSpec>,
     pub ap_psk: Option<String>,
     pub installer_max_ma: Option<u32>,
     /// Phase count of the installer record (`--phases`, 1 or 3): written in v2. `None`: a v1
@@ -223,6 +257,32 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
         })
         .map_err(|e| format!("system: {e:?}"))?;
         out.push(Record::System(system));
+    }
+    if let Some(m) = &spec.mqtt {
+        if m.client_id.is_empty() || m.base_topic.is_empty() {
+            return Err("mqtt: --mqtt-client-id and --mqtt-base-topic are required".into());
+        }
+        let [power, l1, l2, l3, voltage] = &m.topics;
+        let mqtt = validate_mqtt(
+            &MqttInput {
+                enabled: true,
+                host: &m.host,
+                port: m.port,
+                protocol: &m.protocol,
+                client_id: &m.client_id,
+                user: &m.user,
+                password: &m.password,
+                base_topic: &m.base_topic,
+                grid_power_topic: power,
+                grid_current_l1_topic: l1,
+                grid_current_l2_topic: l2,
+                grid_current_l3_topic: l3,
+                grid_voltage_topic: voltage,
+            },
+            [0; 3],
+        )
+        .map_err(|e| format!("mqtt: {e:?}"))?;
+        out.push(Record::Mqtt(mqtt));
     }
     if let Some(psk) = &spec.ap_psk {
         validate_ap_psk(psk).map_err(|e| format!("ap_psk: {e:?}"))?;

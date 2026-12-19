@@ -3,7 +3,7 @@ use std::format;
 use std::io::Read;
 use std::prelude::v1::*;
 
-use crate::{ap_psk_matches, build_image, inspect_image, table, Spec, SystemSpec};
+use crate::{ap_psk_matches, build_image, inspect_image, table, MqttSpec, Spec, SystemSpec};
 
 const USAGE: &str = "usage:
   nova-nvs provision --out FILE (--size BYTES | --partition-table FILE) [options]
@@ -22,8 +22,17 @@ options:
   --with-energy               write a zero energy record (the sixth key of the map)
   --aged-for-energy           write a zero energy record, then store the user record again until
                               the next energy store collects garbage (L2 tests)
-  --secrets FILE|-            lines key=value, keys: ap_psk, wifi_psk, installer_pin
-                              (`-` reads stdin; nothing secret is accepted on the command line);
+  --mqtt-host H               enabled MQTT record (needs --mqtt-client-id and --mqtt-base-topic)
+  --mqtt-port N               broker port (default 1883)
+  --mqtt-protocol 5|3.1.1     MQTT version (default 5)
+  --mqtt-user U               broker user (the password is mqtt_password in --secrets -)
+  --mqtt-client-id ID --mqtt-base-topic T
+  --mqtt-grid-power-topic T --mqtt-grid-current-l1-topic T --mqtt-grid-current-l2-topic T
+  --mqtt-grid-current-l3-topic T --mqtt-grid-voltage-topic T
+                              measurement topics, at most 52 bytes, empty = not subscribed
+  --secrets FILE|-            lines key=value, keys: ap_psk, wifi_psk, installer_pin, mqtt_password
+                              (`-` reads stdin; nothing secret is accepted on the command line,
+                              and mqtt_password only on stdin);
                               with inspect: ap_psk only, compared with the stored one
 ";
 
@@ -70,9 +79,12 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
     let mut spec = Spec::default();
     let (mut out, mut size, mut table_path, mut secrets) = (None, None, None, None);
     let (mut fixture, mut ssid, mut hostname, mut sntp) = (false, None, None, None);
+    let mut mqtt = MqttSpec::new("", "", "");
+    let mut mqtt_flags = false;
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
+        mqtt_flags |= flag.starts_with("--mqtt-");
         match flag.as_str() {
             "--out" => out = Some(value()?),
             "--size" => size = Some(number(&value()?)?),
@@ -85,6 +97,17 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             "--wifi-ssid" => ssid = Some(value()?),
             "--hostname" => hostname = Some(value()?),
             "--sntp-server" => sntp = Some(value()?),
+            "--mqtt-host" => mqtt.host = value()?,
+            "--mqtt-port" => mqtt.port = number(&value()?)?,
+            "--mqtt-protocol" => mqtt.protocol = value()?,
+            "--mqtt-user" => mqtt.user = value()?,
+            "--mqtt-client-id" => mqtt.client_id = value()?,
+            "--mqtt-base-topic" => mqtt.base_topic = value()?,
+            "--mqtt-grid-power-topic" => mqtt.topics[0] = value()?,
+            "--mqtt-grid-current-l1-topic" => mqtt.topics[1] = value()?,
+            "--mqtt-grid-current-l2-topic" => mqtt.topics[2] = value()?,
+            "--mqtt-grid-current-l3-topic" => mqtt.topics[3] = value()?,
+            "--mqtt-grid-voltage-topic" => mqtt.topics[4] = value()?,
             "--installer-max-ma" => spec.installer_max_ma = Some(number(&value()?)?),
             "--phases" => {
                 let phases = number(&value()?)?;
@@ -117,6 +140,12 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
     }
     spec.ap_psk = keys.ap_psk;
     spec.installer_pin = keys.installer_pin;
+    if !mqtt.host.is_empty() {
+        mqtt.password = keys.mqtt_password.unwrap_or_default();
+        spec.mqtt = Some(mqtt);
+    } else if mqtt_flags || keys.mqtt_password.is_some() {
+        return Err("the MQTT options and mqtt_password need --mqtt-host".into());
+    }
     if fixture {
         ssid.get_or_insert("myssid".into());
         keys.wifi_psk.get_or_insert("mypassword".into());
@@ -156,6 +185,7 @@ struct Secrets {
     ap_psk: Option<String>,
     wifi_psk: Option<String>,
     installer_pin: Option<String>,
+    mqtt_password: Option<String>,
 }
 
 impl Secrets {
@@ -180,6 +210,14 @@ impl Secrets {
                 "ap_psk" => &mut out.ap_psk,
                 "wifi_psk" => &mut out.wifi_psk,
                 "installer_pin" => &mut out.installer_pin,
+                // A broker password is typed or piped, never left in a file.
+                "mqtt_password" if source == "-" => &mut out.mqtt_password,
+                "mqtt_password" => {
+                    return Err(format!(
+                        "secrets line {}: mqtt_password is read from stdin only (--secrets -)",
+                        n + 1
+                    ))
+                }
                 _ => return Err(format!("secrets line {}: unknown key", n + 1)),
             };
             *slot = Some(value.to_string());

@@ -264,6 +264,9 @@ fn warning_names(w: &Warnings, ctx: &StateContext) -> Vec<&'static str, WARNING_
         reset_stalled,
         ap_password_default,
         energy_meter_unreadable,
+        // Its wire name, the OpenAPI enum and the UI texts come with the MQTT route
+        // (m2-mqtt-client group 4).
+        mqtt_config_unreadable: _,
     } = *w;
     let flags: [(bool, &str); WARNING_COUNT] = [
         (installer_unreadable, "installer_config_unreadable"),
