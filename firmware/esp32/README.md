@@ -12,7 +12,7 @@ cross-core statics of design D3 live in `src/shared.rs`. Before core 1 starts it
 (formats only blank or upstream ESP-IDF data, or an upstream format cut short), loads the records through the `nvs-map` crate on
 `ParkedFlash` (design D7) and logs the configuration state; the `config` task owns the flash after that. Core 0 runs the `wifi`,
 `sntp`, `mdns`, HTTP (`src/http.rs`: the v1 API, the embedded UI shell `ui/index.html`, the event stream, installer routes, OTA) and
-supervision tasks (`src/watchdog.rs`, `src/validity.rs`, `src/restart.rs`). No MQTT, TLS or build-time credentials. `test` and `emu`
+supervision tasks (`src/watchdog.rs`, `src/validity.rs`, `src/restart.rs`), and the `mqtt` task (below). No TLS or build-time credentials. `test` and `emu`
 images add the `/debug/...` hook routes (`src/hooks.rs`, design D13); a release image answers 404 there.
 
 Wi-Fi (`src/wifi.rs`, task 4.1, design D10): the station joins the network of the stored `system` record
@@ -50,6 +50,22 @@ APP CPU is never started and the control turn runs on core 0 in its own esp-rtos
 (12 KB stack from the heap, which the unused static core 1 stack joins); v3.0+ and the ESP32-S3 keep core 1. The boot log says which (`cores: Dual|Single`).
 `build.sh` sets `ESP_HAL_CONFIG_MIN_CHIP_REVISION=100` on esp32 so v1.x boards boot at all. Test images can take
 the single-core path on any chip with `-- --features force-single-core` (implies `test-hooks`).
+
+MQTT (`src/mqtt.rs`, change `m2-mqtt-client`, design D3 to D8; details there, not repeated here): one `mqtt` task on
+core 0 runs a `minimq` client (MQTT 5 by default, 3.1.1 by setting) over one station TCP socket, with the settings of the
+`mqtt` record, no TLS. It subscribes to the five raw-number grid topics (readings in `shared::MQTT_READINGS`, read through
+`GET /api/v1/installer/mqtt`) and publishes a minimal state under its base topic, with a retained `online` / `offline`
+availability as last will. It never sends RAPI, queues a command or writes flash (`crates/api/tests/mqtt_never_acts.rs`).
+- Sockets: the station stack has 12 slots (`src/net.rs`): embassy-net's DNS and DHCP sockets, mDNS, the SNTP query,
+  the MQTT socket and the 7 HTTP connection sockets.
+- Heap rule (D5): a session takes 2 × 1024 B of TCP buffers, the `minimq` buffer (512 B receive, 1024 B transmit) and its
+  boxed future from the heap when an attempt starts, and frees them when it ends. It starts only if the heap keeps
+  `HEAP_FLOOR_BYTES` after them, and every allocation is fallible: a refusal is the `no_memory` error, never a reset.
+  Disabled, down, in backoff or yielded, the task holds no heap. On esp32 its statics cost heap anyway (`MAIN_BYTES`).
+- Upload yield (D5, task 5.6): a firmware upload whose PIN matched asks the session to end (abort, no DISCONNECT, so
+  the broker publishes the will) and counts the session's bytes as free for its admission (`src/http/upload.rs`). The
+  task then stays `yielded` until the restart after the update; a refused or abandoned upload lets it attempt again
+  at once. Readings keep their receive time.
 
 ## Build
 
