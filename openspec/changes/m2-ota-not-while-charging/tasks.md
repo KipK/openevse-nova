@@ -43,7 +43,7 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
   - the missing cases of the failure tables.
   - Verify: findings folded into the design, the specs and these tasks
   - Done 2026-12-19 (fresh architect): findings folded as listed in design "Design review 0.5"; tasks 1.2, 1.5, 2.2, 2.3, 3.1, 3.2, 3.4, 4.2, 4.3, 6.5–6.8 and 9.10 amended; `openspec validate --strict` passes
-- [ ] 0.6 Safety review of the design by `safety-reviewer` (mandatory). Scope:
+- [x] 0.6 Safety review of the design by `safety-reviewer` (mandatory). Scope:
   - the update gate and its release guarantees (D2, D4, I1, I3–I5, I9);
   - the RAPI frames (I10: no new command, no forbidden one);
   - the hand-over that lets a fresh boot resume a sleeping controller (D5, I6, I7, residual R3);
@@ -51,7 +51,7 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
   - comms loss before, during and at the release of the hold;
   - from review 0.5: the hint bound `HANDOVER_MAX_MS` and its value (A31 unverified), the `button_owned` option for the note (D5 residual), the note and the patient restart keyed on "switched" (installer restart after the switch), the R7 disposition (accept and baseline), and the 503-after-hold pause cycle (D3).
   - Verify: findings folded, gate passed before group 1 starts
-  - Verdict 2026-12-19: **FIX**, gate passes once findings 1–3 are folded; the coordinator required all eight. Findings 1–8 folded the same day by the architect (design "Safety review 0.6"): note bound to its switch's `otadata` sequence (1), the note also needs every command published and none queued on both reset paths (2), `button_owned` adopted (3), hint clock and link-down first reading (4), console `$FE`/`$FD`/`$FR` refused during the hold (5), R7 rule strengthened (6), crash L2 test, proptest I7 and S4 failure rows (7), `HoldToken` compare-exchange (8). Tasks 1.4, 1.5, 1.7, 2.2–2.4, 3.4–3.7, 6.3, 6.6, 6.7, 6.10 and 6.12 amended or added. Left open until the coordinator's short safety re-check
+  - Verdict 2026-12-19: **FIX**, gate passes once findings 1–3 are folded; the coordinator required all eight. Findings 1–8 folded the same day by the architect (design "Safety review 0.6"): note bound to its switch's `otadata` sequence (1), the note also needs every command published and none queued on both reset paths (2), `button_owned` adopted (3), hint clock and link-down first reading (4), console `$FE`/`$FD`/`$FR` refused during the hold (5), R7 rule strengthened (6), crash L2 test, proptest I7 and S4 failure rows (7), `HoldToken` compare-exchange (8). Tasks 1.4, 1.5, 1.7, 2.2–2.4, 3.4–3.7, 6.3, 6.6, 6.7, 6.10 and 6.12 amended or added. Re-check 2026-12-19 on da6dd5cb by the same `safety-reviewer`: **PASS**, findings 1–8 addressed and the note format checked (same-image reinstall, rollback, downgrade and back are rejected as stale); accepted residual: `otadata` erased by a USB reflash with only older images in between and no power cycle (bench only)
 
 ## 1. `evse-core`: gate, hold, hand-over hint (agent: `senior-dev`, safety-path state machine)
 
