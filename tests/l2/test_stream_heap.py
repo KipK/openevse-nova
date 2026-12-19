@@ -2,7 +2,8 @@
 mark (`/debug/stats`) idle and with 1, 2, 3 and 4 open event streams, each figure 6 s after the last change; then
 with 4 streams and an installer upload (refused 503 `too_many_clients`, the slot count is the long-lived total), then
 with 3 streams and an upload (refused 503 `busy`: the free heap, about 58.4 kB, is under the 61,773 B an upload needs,
-work block 5,544 + reserve 56,229; the streams stay up), then with 2 streams and an upload running (one slot each).
+work block 5,544 + reserve 56,229; the streams stay up), then with 2 streams and an upload running (one slot each): the requirement (owner 2026-12-19, an upload is admitted
+beside 2 streams on a station unit: HA and the client doing the update), asserted: accepted, running, floor held.
 Since `m1-setup-network` D8 (the access point's boxed socket set and DNS state) plus 352 B of later changes every row is
 6,556 B under the figures of `m1-web-ui` D19, which this supersedes: see `m2-phases-energy-meter` design A16 for the
 table and the cause split. The access point admits 1 long-lived client (`MAX_AP_CLIENTS`), so there the same ladder is
@@ -222,7 +223,8 @@ def _ladder(unit: Emu, host: str, token: str, own_image: bytes, max_streams: int
                 stream.ping()
             streams.pop().close()
             time.sleep(1)
-        # The upload runs (it takes the slot a stream gave up).
+        # The upload runs (it takes the slot a stream gave up). On the station this is the 2-stream requirement: the
+        # upload must be accepted (not answered before its body, then the stall ends it 400), floor held by `_heap`.
         sock = _upload(port, host, token, own_image)
         first = _answer(sock, 3)
         assert first is None, f"the upload was answered before its body: {first[:120] if first else first!r}"
