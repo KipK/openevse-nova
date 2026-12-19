@@ -47,11 +47,15 @@
 //!   - otherwise, last byte written and CRC failing: **damaged after it was written**. Its
 //!     record is unreadable (`load` reports it as an empty record, no envelope is empty)
 //!     until stored again. Which record: the one either key byte names, the map key or the
-//!     frame's copy (one damaged byte is no code: two of four bits set). With the trailer
-//!     0x00 and both key bytes damaged, every record whose code bits both hold (damage that
-//!     only set bits), all of them if none; with a trailer partly written, only a record a
-//!     key byte names. Residuals: damage that turns the trailer into 0xFF (8 bit flips)
-//!     reads as torn; damage to both key bytes and the trailer names no record.
+//!     frame's copy (a byte with one bit flipped, or partly programmed, is no other code:
+//!     [`map_code`]). With the trailer 0x00 and both key bytes damaged, every record whose
+//!     code bits both hold (damage that only set bits), all of them if none (one bit flipped
+//!     in each byte names its record either way); with a trailer partly written, only a
+//!     record a key byte names. Residuals: damage that turns the trailer into 0xFF (8 bit
+//!     flips) reads as torn; damage to both key bytes and the trailer names no record; two or
+//!     more bits flipped in each key byte, a cleared one among them, can name other records
+//!     only. These rules depend on the codes only; `check::tests` proves them over the six
+//!     codes in use and 0x11 (m2-mqtt-client task 0.4).
 //!
 //!   Before the next store a torn or damaged item becomes an erased item (header CRC 0),
 //!   writing the flash directly (the crate keeps item positions only inside one store call,
@@ -179,11 +183,13 @@ const POISON: u8 = 0xA5;
 pub const DATA_BUFFER_LEN: usize = (1 + MAX_FRAME_LEN).next_multiple_of(FLASH_WORD);
 
 /// The code that stands for `key` in the map (its `u8` key, repeated as the first value
-/// byte): two of four bits set, so that no code's bits hold another's. A key byte that a cut
-/// or bit rot changed by one bit is no record's code (module doc).
+/// byte): two of eight bits set, so that no code's bits hold another's. A key byte that a cut
+/// left partly programmed, or bit rot changed by one bit, is no other record's code (module
+/// doc).
 ///
-/// All six two-of-four-bit codes are now taken (0x03, 0x05, 0x06, 0x09, 0x0A, 0x0C): a 7th kind
-/// needs a new code scheme (m2-phases-energy-meter D4).
+/// The six two-of-four-bit codes are taken (0x03, 0x05, 0x06, 0x09, 0x0A, 0x0C). The next kind
+/// takes 0x11, which keeps every damage rule beside them (m2-mqtt-client task 0.4); any other
+/// two-of-eight code would too. `check::Keys` holds keys up to 7.
 pub const fn map_code(key: RecordKey) -> u8 {
     match key {
         RecordKey::User => 0x03,

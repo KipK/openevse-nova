@@ -22,7 +22,7 @@
   - Check that a `.local` query and `edge-mdns` on port 5353 coexist.
   - Measure the flash delta.
   - Verify: the result is recorded in A24; the host validation of D7 accepts `.local` only if the probe passes [L1 size; L3 resolution, owner]
-- [ ] 0.4 Desk check and tests of the two-of-eight key codes (A8). Agent: `senior-dev`.
+- [x] 0.4 Desk check and tests of the two-of-eight key codes (A8). Agent: `senior-dev`. Done 2026-12-19: every damage rule holds for 0x11 beside the six codes (the rules depend on the codes only; `suspects` now runs on a code table, `named_codes`); seven exhaustive tests in `crates/nvs-map/src/map/check.rs` (a bad 7th code, 0x01, 0x07 or 0x13, fails six of them); module doc and `map_code` doc updated. 0x11 stays [L1].
   - Re-prove each damage rule of the `nvs-map` module doc for code 0x11 beside the six existing codes.
   - Write L1 tests that flip one bit and set bits in both key bytes of a key-7 item, beside every other key.
   - Verify: the module doc is updated and the tests pass; if a rule fails, the design picks another code [L1]

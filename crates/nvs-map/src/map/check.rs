@@ -671,23 +671,28 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
 /// hold (damage that only set bits), all of them if none fits. A trailer partly written is a
 /// cut in its own write, after the key bytes: the key they name only.
 fn suspects(data: &[u8]) -> Keys {
+    let named = named_codes(data, &RecordKey::ALL.map(map_code));
+    RecordKey::ALL
+        .into_iter()
+        .zip(named)
+        .filter(|(_, named)| *named)
+        .fold(Keys::NONE, |keys, (key, _)| keys.with(key))
+}
+
+/// [`suspects`] over a table of key codes, one flag per code: the rule depends on the codes
+/// only, so a code for a new record kind can be proved against it (m2-mqtt-client task 0.4).
+fn named_codes<const N: usize>(data: &[u8], codes: &[u8; N]) -> [bool; N] {
     let (b0, b1, whole) = match *data {
-        [] | [.., 0xFF] => return Keys::NONE,
+        [] | [.., 0xFF] => return [false; N],
         [b0, b1, .., last] => (b0, b1, last == TRAILER),
         // Shorter than any item this adapter writes.
-        _ => return Keys::all(),
+        _ => return [true; N],
     };
-    let fits = |key: &RecordKey| {
-        let code = map_code(*key);
-        code == b0 || code == b1 || whole && code & b0 & b1 == code
-    };
-    match RecordKey::ALL
-        .into_iter()
-        .filter(fits)
-        .fold(Keys::NONE, Keys::with)
-    {
-        Keys::NONE if whole => Keys::all(),
-        keys => keys,
+    let named = codes.map(|code| code == b0 || code == b1 || whole && code & b0 & b1 == code);
+    if whole && !named.contains(&true) {
+        [true; N]
+    } else {
+        named
     }
 }
 
@@ -899,19 +904,22 @@ mod tests {
     /// Provisioning and `0f 0f 01` every key: key bytes partly written name no key now.
     #[test]
     fn a_partly_written_trailer_names_at_most_the_key_bytes_key() {
-        for key in RecordKey::ALL {
-            let code = map_code(key);
+        for (i, &code) in CODES.iter().enumerate() {
             for b0 in partly(code) {
                 for b1 in partly(code) {
                     for t in 0x01..0xFFu8 {
-                        let named = suspects(&[b0, b1, PAD, PAD, t]);
+                        let named = named_codes(&[b0, b1, PAD, PAD, t], &CODES);
                         assert!(
-                            named == Keys::NONE || named == Keys::NONE.with(key),
+                            named == [false; 7] || named == only(i),
                             "{b0:02x} {b1:02x} {t:02x}: {named:?}"
                         );
                     }
                 }
             }
+            assert_eq!(named_codes(&[code, code, PAD, PAD, 0x7F], &CODES), only(i));
+        }
+        for key in RecordKey::ALL {
+            let code = map_code(key);
             assert_eq!(
                 suspects(&[code, code, PAD, PAD, 0x7F]),
                 Keys::NONE.with(key)
@@ -930,5 +938,135 @@ mod tests {
         assert!(suspects(&[0x0B, 0x0B, PAD, PAD, TRAILER]).contains(RecordKey::User));
         assert_eq!(suspects(&[0xF0, 0xF0, PAD, PAD, TRAILER]), Keys::all());
         assert_eq!(suspects(&[0xF0, 0xF0, PAD, PAD, 0xFF]), Keys::NONE);
+    }
+
+    /// The six codes in use, then 0x11, the code m2-mqtt-client D7 gives a 7th record kind
+    /// (task 0.4, A8): every damage rule of the module doc that depends on the codes is proved
+    /// below over all seven, each beside every other.
+    const CODES: [u8; 7] = [0x03, 0x05, 0x06, 0x09, 0x0A, 0x0C, 0x11];
+    const MQTT: usize = 6;
+
+    /// The flags [`named_codes`] returns when the item names the code at `i` alone.
+    fn only(i: usize) -> [bool; 7] {
+        let mut named = [false; 7];
+        named[i] = true;
+        named
+    }
+
+    /// The table extends the codes in use, and [`suspects`] is [`named_codes`] over them.
+    #[test]
+    fn the_seven_codes_extend_the_codes_in_use() {
+        let in_use = RecordKey::ALL.map(map_code);
+        assert_eq!(CODES[..in_use.len()], in_use);
+        for b0 in 0..=0xFFu8 {
+            for b1 in 0..=0xFFu8 {
+                for t in [TRAILER, 0x7F, 0xFF] {
+                    let data = [b0, b1, PAD, PAD, t];
+                    let named = named_codes(&data, &in_use);
+                    let keys = RecordKey::ALL
+                        .into_iter()
+                        .zip(named)
+                        .filter(|(_, n)| *n)
+                        .fold(Keys::NONE, |k, (key, _)| k.with(key));
+                    assert_eq!(suspects(&data), keys, "{b0:02x} {b1:02x} {t:02x}");
+                }
+            }
+        }
+    }
+
+    /// The scheme (module doc, `map_code`): two of eight bits set, so no code's bits hold
+    /// another's, and no code is a pad, trailer, poison or erased byte.
+    #[test]
+    fn every_code_has_two_of_eight_bits_and_none_holds_another() {
+        for (i, &c) in CODES.iter().enumerate() {
+            assert_eq!(c.count_ones(), 2, "{c:02x}");
+            assert!(![PAD, TRAILER, POISON, 0xFF].contains(&c), "{c:02x}");
+            for (j, &d) in CODES.iter().enumerate() {
+                assert!(i == j || c & d != c, "{c:02x} holds {d:02x}");
+            }
+        }
+    }
+
+    /// "One damaged byte is no code": a key byte with one bit flipped is no record's code.
+    #[test]
+    fn one_bit_flipped_in_a_code_is_no_code() {
+        for c in CODES {
+            for bit in 0..8 {
+                let flipped = c ^ 1 << bit;
+                assert!(!CODES.contains(&flipped), "{c:02x} -> {flipped:02x}");
+            }
+        }
+    }
+
+    /// One key byte with one bit flipped, the other intact: the item names its own record and
+    /// no other, the trailer whole (damage after the write) or partly written (a cut).
+    #[test]
+    fn one_bit_flipped_in_one_key_byte_names_its_record_only() {
+        for (i, &c) in CODES.iter().enumerate() {
+            for bit in 0..8 {
+                let flipped = c ^ 1 << bit;
+                for t in 0x00..0xFFu8 {
+                    for data in [[flipped, c, PAD, PAD, t], [c, flipped, PAD, PAD, t]] {
+                        assert_eq!(named_codes(&data, &CODES), only(i), "{data:02x?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// One bit flipped in each key byte, the trailer whole: the item still names its record.
+    /// A cleared bit leaves no code's bits in that byte: every record is named.
+    #[test]
+    fn one_bit_flipped_in_each_key_byte_still_names_its_record() {
+        for (i, &c) in CODES.iter().enumerate() {
+            for bit0 in 0..8 {
+                for bit1 in 0..8 {
+                    let (b0, b1) = (c ^ 1 << bit0, c ^ 1 << bit1);
+                    let named = named_codes(&[b0, b1, PAD, PAD, TRAILER], &CODES);
+                    assert!(named[i], "{c:02x}: {b0:02x} {b1:02x}");
+                    if b0 & c != c || b1 & c != c {
+                        assert_eq!(named, [true; 7], "{c:02x}: {b0:02x} {b1:02x}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Bits set in both key bytes (bit rot that only sets bits), the trailer whole: the item
+    /// names its record, plus exactly the records whose code bits both bytes hold. The
+    /// MQTT code (0x11) is the case task 0.4 asks for; every other code is checked beside it.
+    #[test]
+    fn bits_set_in_both_key_bytes_name_their_record_and_the_codes_they_hold() {
+        for (i, &c) in CODES.iter().enumerate() {
+            // The bytes with every bit of the code set: what damage that only sets bits leaves.
+            for b0 in partly(c) {
+                for b1 in partly(c) {
+                    let named = named_codes(&[b0, b1, PAD, PAD, TRAILER], &CODES);
+                    assert!(named[i], "{c:02x}: {b0:02x} {b1:02x}");
+                    for (j, &d) in CODES.iter().enumerate() {
+                        let held = d & b0 & b1 == d;
+                        assert_eq!(named[j], held, "{c:02x}: {b0:02x} {b1:02x} {d:02x}");
+                    }
+                }
+            }
+        }
+        // An MQTT item's key bytes 0x11 damaged to 0x13 and 0x31: MQTT alone (0x03 and 0x30
+        // are each held by one byte only).
+        let named = named_codes(&[0x13, 0x31, PAD, PAD, TRAILER], &CODES);
+        assert_eq!(named, only(MQTT));
+        // A user item's 0x03 damaged to 0x13 twice: User and MQTT.
+        let named = named_codes(&[0x13, 0x13, PAD, PAD, TRAILER], &CODES);
+        assert_eq!(named, [true, false, false, false, false, false, true]);
+    }
+
+    /// A store cut before its last byte (0xFF) names no record, whatever its key bytes.
+    #[test]
+    fn a_torn_item_names_no_record_whatever_its_key_bytes() {
+        for b0 in 0..=0xFFu8 {
+            for b1 in 0..=0xFFu8 {
+                let named = named_codes(&[b0, b1, PAD, PAD, 0xFF], &CODES);
+                assert_eq!(named, [false; 7], "{b0:02x} {b1:02x}");
+            }
+        }
     }
 }
