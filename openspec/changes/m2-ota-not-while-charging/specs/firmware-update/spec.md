@@ -126,8 +126,12 @@ An upload SHALL wait at most 3000 ms after raising its hold for a charger snapsh
 With a proven hold, the upload's heap rule SHALL leave the read-cache hot reserve and the cache slot table free, without the 24 hot lines. Without a proven hold it SHALL also leave the 24 hot lines free.
 
 #### Scenario: Upload beside three event streams with the hold proven
-- **WHEN** 3 WebSocket clients are connected to a station unit, the controller is in state A on a live link, and an installer posts a valid Nova image
+- **WHEN** 3 WebSocket clients are connected to a station unit, no other request is in flight, the controller is in state A on a live link, and an installer posts a valid Nova image
 - **THEN** the upload is accepted and runs, and the free heap stays at or above 32768 B
+
+#### Scenario: Upload beside three event streams under other traffic
+- **WHEN** 3 WebSocket clients are connected to a station unit with the hold proven and other requests in flight leave free heap under the upload's need
+- **THEN** the response is 503 `busy`, the streams stay open, the hold is released and the unit does not reset
 
 #### Scenario: Upload with the hold not proven
 - **WHEN** the link is down and free heap covers the work block and the read-cache hot reserve but not the 24 hot lines
