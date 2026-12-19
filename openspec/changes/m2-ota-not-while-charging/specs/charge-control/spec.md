@@ -42,7 +42,7 @@ Ending the update hold SHALL only reopen the gate "firmware update". The pause t
 - **THEN** no `$FE` is sent and the status stays "paused externally"
 
 ### Requirement: A pause handed over by a firmware update is Nova's
-When Nova starts with an update hand-over hint, a first state observation that shows the controller sleeping SHALL be Nova's own gate pause, not an external stop. That pause SHALL end only by the resume rules: after the minimum off time from Nova's start, and after every gate has stayed open for the resume dwell.
+When Nova starts with an update hand-over hint, a first state observation that is a reading received with the link up and shows the controller sleeping SHALL be Nova's own gate pause, not an external stop. That pause SHALL end only by the resume rules: after the minimum off time from Nova's start, and after every gate has stayed open for the resume dwell.
 
 #### Scenario: Sleeping controller after an update hand-over
 - **WHEN** Nova starts with the hint in mode Normal and the resync finds the controller in state 0xFE with a vehicle connected
@@ -57,7 +57,7 @@ When Nova starts with an update hand-over hint, a first state observation that s
 - **THEN** no `$FE` is sent while the mode is Off
 
 ### Requirement: The hand-over hint is used once
-The hand-over hint SHALL be discarded by a first state observation that does not show the controller sleeping, by a controller reboot seen or detected before the first observation, and when no state observation has come within 15000 ms of Nova's start.
+The hand-over hint SHALL be discarded by a first state observation that does not show the controller sleeping, by a first sleeping report received while the link is down, by a controller reboot seen or detected before the first observation, and when no state observation has come within 15000 ms of the charging core's creation.
 
 #### Scenario: Controller awake at the first reading
 - **WHEN** Nova starts with the hint and the first reading shows state 0x01, and the controller later sleeps on its own
@@ -66,6 +66,10 @@ The hand-over hint SHALL be discarded by a first state observation that does not
 #### Scenario: Controller reboot before the first reading
 - **WHEN** Nova starts with the hint and the link detects a controller reboot before the first state reading, which then shows state 0xFE
 - **THEN** that sleep is an external stop
+
+#### Scenario: First sleeping report while the link is down
+- **WHEN** Nova starts with the hint and, before the resync, the controller reports state 0xFE unsolicited while the link is down
+- **THEN** that sleep is an external stop, the hint is discarded, and no `$FE` is sent
 
 #### Scenario: Hand-over hint expires
 - **WHEN** Nova starts with the hint, the link stays down for 20000 ms, and the first reading then shows state 0xFE

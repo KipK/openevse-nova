@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: State shows a firmware update hold
-While a firmware update hold is in force, the state SHALL list `firmware_update` in `closed_gates`, and a resume command SHALL be answered 409 `gate_closed` listing it. The contract SHALL list the gate name `firmware_update` and the firmware upload's 409 code `charge_in_progress`, without a change of `api_version`.
+While a firmware update hold is in force, the state SHALL list `firmware_update` in `closed_gates`, and a resume command SHALL be answered 409 `gate_closed` listing it. The contract SHALL list the gate name `firmware_update`, the firmware upload's 409 code `charge_in_progress` and the console refusal reason `firmware_update`, without a change of `api_version`.
 
 #### Scenario: State during a held upload
 - **WHEN** a held Nova upload has received 400000 of 935312 B and another client reads `/api/v1/state`

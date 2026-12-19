@@ -60,7 +60,7 @@ An upload with `confirm=foreign-image` SHALL take no update hold. Its switch SHA
 - **THEN** no hold is taken, the response is 409 `vehicle_connected`, and nothing is switched
 
 ### Requirement: The restart after a Nova update leaves a hand-over note
-On a restart whose last check finds the update switched, and only on it, the firmware SHALL write a hand-over note in RTC slow memory: a fixed magic and its bitwise complement. It SHALL decide on the snapshot of the restart's last check, which runs with no wait before the reset. The note is written if that snapshot is at most 1000 ms old and shows the charger paused by Nova for a closed gate. Both words are written zero otherwise, a restart before the switch included.
+Every restart SHALL write the hand-over note in RTC slow memory at its last check, with no wait before the reset, whether it settled or gave up at its bound. It SHALL write the note only after a switch by an upload that held the charger, on a snapshot at most 1000 ms old that shows the charger paused by Nova for a closed gate with the controller button owned by Nova, and SHALL write all three words zero otherwise.
 
 #### Scenario: Update with the controller held by the update only
 - **WHEN** a held Nova upload completes, the controller sleeps with a vehicle in state B only because of the update gate, and the unit restarts into the new image
@@ -86,8 +86,34 @@ On a restart whose last check finds the update switched, and only on it, the fir
 - **WHEN** the firmware panics during a held upload while the controller sleeps
 - **THEN** no note is written, and the next boot reports the controller as "paused externally"
 
+#### Scenario: Button not owned at the restart
+- **WHEN** a held Nova upload completes while the controller sleeps for the update gate only, and the controller button is not owned by Nova at the restart's last check
+- **THEN** no note is written, and the new image reports the sleeping controller as "paused externally"
+
+#### Scenario: Foreign-confirmed switch leaves no note
+- **WHEN** an upload with `confirm=foreign-image` switches and the unit restarts
+- **THEN** the three words are written zero
+
+### Requirement: The hand-over note names its switch
+The hand-over note SHALL be three words: a fixed magic, the `otadata` sequence that the update's switch wrote, and the bitwise complement of the magic XOR that sequence.
+
+#### Scenario: Note written after a held update
+- **WHEN** a held Nova upload's switch wrote the `otadata` sequence 7 and its restart meets the hand-over conditions
+- **THEN** the note reads the magic, 7, and the complement of the magic XOR 7
+
+### Requirement: The hand-over note needs every command in its snapshot
+The restart SHALL write the hand-over note only if every command the charging core applied is in a published snapshot and no command is queued and not yet applied, both read before the snapshot the note is decided on.
+
+#### Scenario: Restart that gives up with a command not yet published
+- **WHEN** the restart after a held Nova upload's switch gives up at its bound while a command applied by the charging core is not yet in a published snapshot
+- **THEN** the three words are written zero
+
+#### Scenario: Restart with a command still queued
+- **WHEN** the restart after a held Nova upload's switch reaches its last check while a user command is queued and not yet applied
+- **THEN** the three words are written zero
+
 ### Requirement: Every boot reads and clears the hand-over note
-At every boot the firmware SHALL read the hand-over note, clear it, and pass a valid note to the charging core as its start hint before the charging core starts.
+At every boot the firmware SHALL read the hand-over note and clear it before the charging core is created and before the RAPI link can send a frame. A note SHALL be valid only if its magic and its check word match and its sequence is that of the `otadata` entry this boot came from. A valid note SHALL be passed to the charging core as its start hint.
 
 #### Scenario: Power-on
 - **WHEN** the unit is powered on
@@ -96,6 +122,10 @@ At every boot the firmware SHALL read the hand-over note, clear it, and pass a v
 #### Scenario: Note used by one boot only
 - **WHEN** a boot found a valid note and the unit resets again before any new switch
 - **THEN** the next boot finds no valid note
+
+#### Scenario: Stale note after a downgrade
+- **WHEN** a held Nova upload installs an older Nova image that neither reads nor clears the note, the user later pauses the charge, and an update back to a Nova image with the hand-over switches with no power cycle in between
+- **THEN** the new image finds the note's sequence different from its own `otadata` entry, treats the sleeping controller as "paused externally", and sends no `$FE` until a resume
 
 ### Requirement: A restart into a new image during a charge behaves as the installer restart
 When a Nova update switches while the controller charges (an upload accepted with the link down, whose hold could not act), the restart that follows SHALL behave as the installer restart does.
