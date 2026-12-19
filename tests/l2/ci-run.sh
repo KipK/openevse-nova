@@ -76,7 +76,22 @@ build() {
 # Simulator image pinned by digest (the :latest tag moves). Override with NOVA_L2_SIM_IMAGE.
 export NOVA_L2_SIM_IMAGE=${NOVA_L2_SIM_IMAGE:-ghcr.io/jeremypoulter/openevse_emulator@sha256:098acf70827ffc51756f3292e07bac6ee6f1b67d9defe649b53321d167fbaa49}
 
-pull() { docker pull "$NOVA_L2_SIM_IMAGE"; }
+# The MQTT broker of the nova suite (m2-mqtt-client 6.1): eclipse-mosquitto 2.1.4 pinned by digest (the `2` tag moved to it
+# on 2026-12-19). tests/l2/mqtt_support.py starts one container per test from it (own retained messages, own port, auth or
+# not, stopped and started by the tests that restart the broker); every container carries the label nova-l2=mqtt.
+export NOVA_L2_MQTT_IMAGE=${NOVA_L2_MQTT_IMAGE:-eclipse-mosquitto@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4}
+
+pull() {
+  docker pull "$NOVA_L2_SIM_IMAGE"
+  [ "$spike" != nova ] || docker pull "$NOVA_L2_MQTT_IMAGE"
+}
+
+# A test killed mid-run leaves its broker container: remove the ones of this run (label nova-l2-run=<id>, set by
+# mqtt_support.py from NOVA_L2_RUN_ID), also on a normal exit. Never another run's, which may be going on beside it.
+remove_brokers() {
+  local ids; ids=$(docker ps -aq --filter "label=nova-l2-run=$NOVA_L2_RUN_ID" 2>/dev/null) || return 0
+  [ -z "$ids" ] || docker rm -f $ids >/dev/null 2>&1 || true
+}
 
 # The PR smoke: scenario 1 (cold boot and boot lock, GV/GS round trip), 2 (plug, charge, unplug), 3 (limit down then up)
 # and 6 (link cut 10 s and 90 s), as mapped in design D15 "As built" of m1-firmware-integration. A renamed test
@@ -105,6 +120,7 @@ smoke() {
     fi
   fi
   export NOVA_L2_IMAGE=$image NOVA_L2_CHIP=$chip NOVA_L2_STRICT=1
+  if [ "$spike" = nova ]; then export NOVA_L2_RUN_ID=${NOVA_L2_RUN_ID:-nova-$$-$(date +%s)}; trap remove_brokers EXIT; fi
   # The raw `rapi: <ms> TX|RX ...` lines are identical in both spikes; only the decoded-reply lines differ
   # (fw-std logs `rapi: version Ok(...)`, fw-nostd `rapi: GV ...`).
   # Never export these empty: an empty regex matches everything.
@@ -127,6 +143,8 @@ smoke() {
               export NOVA_L2_SNTP=1 NOVA_L2_SNTP_PORT=${NOVA_SNTP_PORT:-12123}
               # test_http.py: the HTTP server on the station and on the firmware's own access point (task 5.1; esp32s3 only).
               export NOVA_L2_HTTP=1
+              # test_mqtt.py and the MQTT part of test_console_secrets.py: a Mosquitto broker on the host (m2-mqtt-client 6.1; esp32s3 only).
+              if [ "$chip" = esp32s3 ]; then export NOVA_L2_MQTT=1; fi
               # test_hooks.py: the single-core and release images `build` sets aside (task 5.2; esp32s3 only);
               # test_auth.py: the gated one (task 5.6).
               if [ "$chip" = esp32s3 ] && [ "$kind" = test ]; then
@@ -152,7 +170,7 @@ smoke() {
 case "$step" in
   build) build ;;
   pull) pull ;;
-  smoke) smoke ;;
+  smoke) smoke "${@:3}" ;;   # extra arguments are pytest arguments (test ids, -k, -x)
   smoke-pr)
     [ "$spike" = nova ] || { echo "smoke-pr is nova only" >&2; exit 2; }
     smoke "${PR_SMOKE[@]}" ;;

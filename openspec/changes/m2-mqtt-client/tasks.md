@@ -110,9 +110,9 @@
 
 ## 6. L2 scenarios (emulated chain)
 
-- [ ] 6.1 Harness:
-  - a pinned `eclipse-mosquitto` image, by digest, started by `tests/l2/ci-run.sh` on the host;
-  - a helper that publishes through `docker exec mosquitto_pub`, and an `nvs` fixture with MQTT settings.
+- [ ] 6.1 Harness (as built, e14abff8):
+  - a pinned `eclipse-mosquitto` image (2.1.4, by digest): `tests/l2/ci-run.sh` pins and pulls it, and its exit trap removes the broker containers of its own run; the brokers themselves are started and stopped per test by `tests/l2/mqtt_support.py` (own port, own retained messages, optional password file, stop and resume for a restart);
+  - helpers that publish through `docker exec mosquitto_pub` and observe through `mosquitto_sub`, and an `nvs` fixture with MQTT settings (`nova-nvs provision --mqtt-*`, password through `--secrets -`).
   Verify: `tests/l2/README.md` updated, and `L2_CHIP=esp32s3 tests/l2/ci-run.sh nova smoke-pr` still passes [L2]
 - [ ] 6.2 Connect, availability and publication: `online` retained; will `offline` after a chip reset within 60 s (48 s in 0.1); `status` and numbers at the bounded rate. Verify: the new test passes [L2]
 - [ ] 6.3 Reconnection and settings: broker stopped and started ("Broker restarted"), another broker host stored while connected ("Broker changed"), wrong password ("Wrong password", under MQTT 5 and 3.1.1), station link cut, and a settings change that moves a topic ("Topic moved"), all without a restart. Protocol 3.1.1 ("Broker set to MQTT 3.1.1"): connect, the will, a retained replay dropped and a live value kept. Verify: the new tests pass [L2]

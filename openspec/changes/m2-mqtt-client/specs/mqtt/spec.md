@@ -173,7 +173,7 @@ When a firmware upload is refused, fails or is abandoned after the MQTT session 
 - **THEN** Nova starts a connection attempt within 2000 ms of the refusal
 
 ### Requirement: A broker flood never delays control or a stored Off
-The work on received messages SHALL be bounded per turn and SHALL yield to the other core-0 tasks. Under MQTT 5 Nova SHALL announce 512 bytes as its maximum packet size. An inbound packet above 512 bytes that the broker sends anyway SHALL end the session and be counted as oversized.
+The work on received messages SHALL be bounded per turn and SHALL yield to the other core-0 tasks. Under MQTT 5 Nova SHALL announce 512 bytes as its maximum packet size. An inbound packet above 512 bytes that the broker sends anyway SHALL end the session and be counted as oversized or malformed (the client library does not tell them apart).
 
 #### Scenario: Flood during a charge
 - **WHEN** a charge runs and the broker sends 200 messages per second on the measurement topics for 5 minutes, and the user sets mode Off
@@ -181,7 +181,7 @@ The work on received messages SHALL be bounded per turn and SHALL yield to the o
 
 #### Scenario: Oversized packet under MQTT 3.1.1
 - **WHEN** the protocol is `3.1.1` and a 2000-byte message is published on a measurement topic
-- **THEN** the session ends, the oversized count increases, and Nova reconnects with the backoff
+- **THEN** the session ends, the oversized-or-malformed count increases, and Nova reconnects with the backoff
 
 #### Scenario: Oversized message under MQTT 5
 - **WHEN** the protocol is `5` and a 2000-byte message is published on a measurement topic
