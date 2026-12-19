@@ -258,6 +258,10 @@ Why it is safe:
 
 ## Open Questions (owner)
 - **Q1.** Is your broker (the HA Mosquitto) reachable by a fixed IP or a DNS name from your router, or only as `homeassistant.local`? If only `.local`, probe 0.3 adds mDNS resolution (flash cost to measure).
+  - *Owner (2026-12-19):* IP or DNS name. Probe 0.3 is not needed; `.local` stays out of v1 (Nova has an `edge-mdns` responder, not a resolver).
 - **Q2.** Recipe A (HA automation, recommended) or B (zigbee2mqtt `attribute_and_json`)?
+  - *Owner (2026-12-19):* recipe A (HA automation).
 - **Q3.** Is your Linky single-phase or three-phase? It sets which topics L3 group 9 fills.
+  - *Owner (2026-12-19):* single-phase. The ZLinky reporting is configured by the owner for well-refreshed values (informs A25 and probe 0.5).
 - **Q4.** If probe 0.1 shows MQTT cannot fit beside an upload and 2 streams even with `m2-ap-heap-on-demand`, do you accept that an upload closes the MQTT session (measurements stop until the restart that follows)? (D2 rule 3.)
+  - *Owner (2026-12-19):* yes, accepted if D2 rule 3 is reached.

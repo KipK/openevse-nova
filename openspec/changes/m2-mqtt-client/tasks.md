@@ -17,7 +17,7 @@
   - implement, review and merge `m2-ap-heap-on-demand` first;
   - repeat the 0.1 heap row on its merge.
   - Verify: the row "2 streams + MQTT connected + upload" is admitted, and the figure is recorded in D2 [L2]
-- [ ] 0.3 Probe `.local` resolution. Only if the owner answers Q1 "only `homeassistant.local`". Agent: `esp-firmware-dev`.
+- [x] 0.3 Not needed (owner answered Q1 "IP or DNS name", 2026-12-19). Probe `.local` resolution. Only if the owner answers Q1 "only `homeassistant.local`". Agent: `esp-firmware-dev`.
   - Enable embassy-net's `mdns` feature.
   - Check that a `.local` query and `edge-mdns` on port 5353 coexist.
   - Measure the flash delta.
