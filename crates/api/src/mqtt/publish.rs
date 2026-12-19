@@ -10,6 +10,8 @@ use core::fmt::Write;
 
 use heapless::String;
 
+use crate::state::{status_kind, EnergyView, Snapshot, SNAPSHOT_MAX_AGE_MS};
+
 /// Least time between two publications of one topic (I8).
 pub const MIN_INTERVAL_MS: u64 = 5_000;
 /// A topic is published again this long after its last publication, changed or not.
@@ -71,6 +73,25 @@ pub struct Observation<'a> {
     pub power_w: Option<i64>,
     pub session_wh: Option<i64>,
     pub total_wh: Option<i64>,
+}
+
+/// The observation of a published snapshot and the meter, as the state renderer reads them
+/// (A26): the same staleness rule as `state_doc` (a snapshot older than [`SNAPSHOT_MAX_AGE_MS`]
+/// is stale as a whole), and a value that is itself stale or never observed is `None`. Never a
+/// JSON render.
+pub fn observe(snapshot: &Snapshot, now_ms: u64, energy: &EnergyView) -> Observation<'static> {
+    let state = &snapshot.state;
+    let fresh = |v: Option<evse_core::charger::Value<i32>>| {
+        v.filter(|v| !v.stale).map(|v| i64::from(v.value))
+    };
+    Observation {
+        status: status_kind(state.status),
+        stale: now_ms.saturating_sub(snapshot.read_at_ms) > SNAPSHOT_MAX_AGE_MS,
+        current_ma: fresh(state.measured_current_ma),
+        power_w: fresh(state.power_w),
+        session_wh: i64::try_from(energy.session_wh).ok(),
+        total_wh: i64::try_from(energy.total_wh).ok(),
+    }
 }
 
 /// One message to publish, QoS 0.
@@ -171,6 +192,37 @@ fn payload_of(topic: Topic, obs: &Observation<'_>) -> Option<Payload> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn observe_reads_the_snapshot_and_the_meter_with_the_state_documents_staleness_rule() {
+        use evse_core::charger::{Charger, ChargerConfig, UserSettings, Value};
+        let cfg = ChargerConfig::new(32_000);
+        let mut snapshot = Snapshot::read(&Charger::new(cfg, UserSettings::defaults(&cfg)), 10_000);
+        snapshot.state.measured_current_ma = Some(Value {
+            value: 6_000,
+            observed_at_ms: 10_000,
+            stale: false,
+        });
+        snapshot.state.power_w = Some(Value {
+            value: -5,
+            observed_at_ms: 10_000,
+            stale: true,
+        });
+        let energy = EnergyView {
+            session_wh: 12,
+            total_wh: u64::MAX,
+            ..EnergyView::default()
+        };
+        let fresh = observe(&snapshot, 10_000 + SNAPSHOT_MAX_AGE_MS, &energy);
+        assert!(!fresh.stale);
+        assert_eq!(fresh.status, "unknown");
+        assert_eq!(fresh.current_ma, Some(6_000));
+        // A value flagged stale by core 1 is not published; a total beyond i64 is not either.
+        assert_eq!(fresh.power_w, None);
+        assert_eq!(fresh.session_wh, Some(12));
+        assert_eq!(fresh.total_wh, None);
+        assert!(observe(&snapshot, 10_001 + SNAPSHOT_MAX_AGE_MS, &energy).stale);
+    }
 
     fn obs(current_ma: Option<i64>) -> Observation<'static> {
         Observation {

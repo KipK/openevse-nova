@@ -57,6 +57,8 @@ pub struct Reconnect {
     up_since_ms: Option<u64>,
     /// An upload holds the memory: no attempt until [`Reconnect::resume`] (D5, I9, I10).
     yielded: bool,
+    /// A factory reset began: no attempt until the restart, whatever else is reported (D7).
+    stopped: bool,
 }
 
 impl Default for Reconnect {
@@ -73,12 +75,25 @@ impl Reconnect {
             not_before_ms: 0,
             up_since_ms: None,
             yielded: false,
+            stopped: false,
         }
     }
 
-    /// Earliest start of the next attempt; `None` while yielded, whatever the backoff says.
+    /// Earliest start of the next attempt; `None` while yielded or stopped, whatever the backoff
+    /// says.
     pub fn next_attempt_at(&self) -> Option<u64> {
-        (!self.yielded).then_some(self.not_before_ms)
+        (!self.yielded && !self.stopped).then_some(self.not_before_ms)
+    }
+
+    /// A factory reset began: the running settings are the erased ones until the restart, so no
+    /// attempt follows, ever (D7, task 5.4). Nothing reported afterwards revives it.
+    pub fn stop(&mut self) {
+        self.stopped = true;
+        self.up_since_ms = None;
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stopped
     }
 
     pub fn may_attempt(&self, now_ms: u64) -> bool {
@@ -135,7 +150,7 @@ impl Reconnect {
     /// A no-op unless yielded: an upload that never yielded (refused before its PIN, or a second
     /// one, I11) must not cut a running backoff or the 60 s wait after a refusal.
     pub fn resume(&mut self, now_ms: u64) {
-        if !self.yielded {
+        if !self.yielded || self.stopped {
             return;
         }
         self.yielded = false;
@@ -312,6 +327,28 @@ mod tests {
         r.resume(20 * S);
         assert_eq!(r.next_attempt_at(), Some(20 * S));
         assert!(r.may_attempt(20 * S));
+    }
+
+    #[test]
+    fn no_attempt_follows_a_factory_reset() {
+        let mut r = Reconnect::new();
+        r.connected(0);
+        r.stop();
+        assert!(r.is_stopped());
+        // Neither the clock, a failure report, a settings change, an upload that yields and
+        // resumes, nor a connection report starts an attempt: only the restart does.
+        let mut now = 0;
+        for step in 0..4 {
+            assert!(!r.may_attempt(now), "step {step}");
+            assert_eq!(r.next_attempt_at(), None);
+            r.failed(now, ErrorKind::Tcp, 0);
+            r.settings_changed(now);
+            r.yield_to_upload();
+            r.resume(now);
+            r.connected(now);
+            now += 1_000 * S;
+        }
+        assert!(!r.may_attempt(u64::MAX));
     }
 
     #[test]

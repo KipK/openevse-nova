@@ -209,6 +209,11 @@ pub(crate) fn status(s: ChargeStatus) -> StatusDoc {
     }
 }
 
+/// The `status.kind` of the state document, for the MQTT publication (D8).
+pub(crate) fn status_kind(s: ChargeStatus) -> &'static str {
+    status(s).kind
+}
+
 /// `gate` covers a closed gate and the dwell after it reopened; the minimum off time and a
 /// resume waiting for the controller's answer have their own values (contract `Status`).
 fn paused_by(by: PausedBy) -> &'static str {
