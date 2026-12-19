@@ -1,0 +1,13 @@
+//! MQTT session policy as pure functions (change `m2-mqtt-client`, design D3, D4, D8, D10).
+//!
+//! The firmware's MQTT task owns the socket, the buffers and the client library; every decision
+//! that L1 can test lives here, with time and randomness injected:
+//! - [`reconnect`]: the backoff, the upload yield and the CONNACK error classification (D3);
+//! - [`dispatch`]: topic to quantity, the retained drop, the rev-tagged cell writes (D4);
+//! - [`publish`]: the publication scheduler (D8).
+//!
+//! Nothing here sends RAPI, queues a command, touches a setting or writes flash: a received
+//! message can only update a reading.
+pub mod dispatch;
+pub mod publish;
+pub mod reconnect;

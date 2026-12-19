@@ -40,7 +40,7 @@ Nova SHALL connect with a last will of `offline` on `<base>/availability`, retai
 - **THEN** `<base>/availability` holds `online`, retained
 
 ### Requirement: Measurement payloads are raw numbers
-Nova SHALL subscribe at QoS 0 to each configured measurement topic: grid power, grid current on L1, L2 and L3, and grid voltage. It SHALL parse each payload as a raw decimal number: optional spaces, an optional sign, digits, an optional fraction, then optional spaces. The value SHALL be in thousandths of the unit, with extra decimals truncated toward zero, and the parse SHALL use no floating point.
+Nova SHALL subscribe at QoS 0 to each configured measurement topic: grid power, grid current on L1, L2 and L3, and grid voltage. It SHALL parse each payload as a raw decimal number: optional ASCII whitespace (space, tab, CR, LF), an optional sign, digits, an optional fraction, then optional whitespace. The value SHALL be in thousandths of the unit, with extra decimals truncated toward zero, and the parse SHALL use no floating point.
 
 #### Scenario: Integer current
 - **WHEN** the payload `12` arrives on the grid current L1 topic

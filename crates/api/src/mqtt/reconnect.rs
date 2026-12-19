@@ -1,0 +1,348 @@
+//! Reconnection policy (design D3): bounded backoff, the upload yield, and the error kinds.
+//!
+//! The task reports what happened (`connected`, `failed`, `settings_changed`, `yield_to_upload`,
+//! `resume`) and asks when it may attempt next. It reads no clock and no RNG: `now_ms` is the
+//! monotonic Embassy time and the jitter comes from the firmware RNG.
+
+/// First retry delay, and the one a settings change or a resume starts from.
+pub const BACKOFF_MIN_MS: u32 = 2_000;
+/// Cap of the doubling, and the wait after a refused CONNECT.
+pub const BACKOFF_MAX_MS: u32 = 60_000;
+/// A session that stayed up this long resets the backoff.
+pub const STABLE_SESSION_MS: u64 = 60_000;
+/// Largest jitter, in thousandths of the delay (±20 %).
+pub const JITTER_MAX_PERMILLE: i32 = 200;
+
+/// The last error of the MQTT status (D3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    Dns,
+    Tcp,
+    Timeout,
+    /// CONNACK reason 0x86 (bad credentials) or 0x87 (not authorized).
+    RefusedAuth,
+    /// Any other refusal in the CONNACK.
+    Refused,
+    /// A packet that does not decode, such as the CONNACK of a 3.1.1-only broker under MQTT 5.
+    Protocol,
+    NoMemory,
+}
+
+impl ErrorKind {
+    /// A refused CONNECT waits the full cap before the next attempt.
+    pub fn is_refusal(self) -> bool {
+        matches!(self, ErrorKind::RefusedAuth | ErrorKind::Refused)
+    }
+}
+
+/// Maps a CONNACK reason code to an error, `None` for success (0x00). `minimq` turns the MQTT
+/// 3.1.1 return codes 4 and 5 into 0x86 and 0x87 (A19), so one table serves both protocols. A
+/// CONNACK that does not decode is [`ErrorKind::Protocol`], decided by the caller.
+pub fn connack_error(reason: u8) -> Option<ErrorKind> {
+    match reason {
+        0x00 => None,
+        0x86 | 0x87 => Some(ErrorKind::RefusedAuth),
+        _ => Some(ErrorKind::Refused),
+    }
+}
+
+/// When the next attempt may start. One per MQTT task; plain data, no lock.
+#[derive(Clone, Copy, Debug)]
+pub struct Reconnect {
+    /// Base of the next delay, before jitter.
+    next_delay_ms: u32,
+    /// Earliest start of the next attempt, monotonic ms.
+    not_before_ms: u64,
+    /// When the current session was established, if one is up.
+    up_since_ms: Option<u64>,
+    /// An upload holds the memory: no attempt until [`Reconnect::resume`] (D5, I9, I10).
+    yielded: bool,
+}
+
+impl Default for Reconnect {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Reconnect {
+    /// Ready to attempt at once.
+    pub const fn new() -> Self {
+        Reconnect {
+            next_delay_ms: BACKOFF_MIN_MS,
+            not_before_ms: 0,
+            up_since_ms: None,
+            yielded: false,
+        }
+    }
+
+    /// Earliest start of the next attempt; `None` while yielded, whatever the backoff says.
+    pub fn next_attempt_at(&self) -> Option<u64> {
+        (!self.yielded).then_some(self.not_before_ms)
+    }
+
+    pub fn may_attempt(&self, now_ms: u64) -> bool {
+        self.next_attempt_at().is_some_and(|at| now_ms >= at)
+    }
+
+    pub fn is_yielded(&self) -> bool {
+        self.yielded
+    }
+
+    /// CONNACK accepted: the session is up from `now_ms`.
+    pub fn connected(&mut self, now_ms: u64) {
+        self.up_since_ms = Some(now_ms);
+    }
+
+    /// An attempt failed or the session was lost at `now_ms`. `jitter_permille` is a random
+    /// value from the firmware RNG, clamped to ±20 %; a refusal ignores it (it waits the full
+    /// 60 s, never less).
+    pub fn failed(&mut self, now_ms: u64, kind: ErrorKind, jitter_permille: i32) {
+        let was_stable = self
+            .up_since_ms
+            .take()
+            .is_some_and(|up| now_ms.saturating_sub(up) >= STABLE_SESSION_MS);
+        if was_stable {
+            self.next_delay_ms = BACKOFF_MIN_MS;
+        }
+        let delay_ms = if kind.is_refusal() {
+            self.next_delay_ms = BACKOFF_MAX_MS;
+            BACKOFF_MAX_MS
+        } else {
+            let base = self.next_delay_ms;
+            self.next_delay_ms = base.saturating_mul(2).min(BACKOFF_MAX_MS);
+            jittered(base, jitter_permille)
+        };
+        self.not_before_ms = now_ms.saturating_add(u64::from(delay_ms));
+    }
+
+    /// New settings were stored: attempt at once with the stored values, backoff reset. While
+    /// yielded it records the change; `yielded` still holds every attempt until
+    /// [`Reconnect::resume`].
+    pub fn settings_changed(&mut self, now_ms: u64) {
+        self.up_since_ms = None;
+        self.restart(now_ms);
+    }
+
+    /// An upload took the memory: the session is gone and no attempt follows (I9).
+    pub fn yield_to_upload(&mut self) {
+        self.yielded = true;
+        self.up_since_ms = None;
+    }
+
+    /// The upload's memory is freed and it did not end in a restart: attempt at once, without
+    /// the backoff (I10).
+    /// A no-op unless yielded: an upload that never yielded (refused before its PIN, or a second
+    /// one, I11) must not cut a running backoff or the 60 s wait after a refusal.
+    pub fn resume(&mut self, now_ms: u64) {
+        if !self.yielded {
+            return;
+        }
+        self.yielded = false;
+        self.restart(now_ms);
+    }
+
+    fn restart(&mut self, now_ms: u64) {
+        self.next_delay_ms = BACKOFF_MIN_MS;
+        self.not_before_ms = now_ms;
+    }
+}
+
+/// `base` moved by `permille` thousandths, clamped to ±20 % and to the 60 s cap, so that a
+/// broker that returns is retried within 60 s.
+fn jittered(base_ms: u32, permille: i32) -> u32 {
+    let permille = permille.clamp(-JITTER_MAX_PERMILLE, JITTER_MAX_PERMILLE);
+    let moved = i64::from(base_ms) * i64::from(1000 + permille) / 1000;
+    moved.clamp(0, i64::from(BACKOFF_MAX_MS)) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: u64 = 1_000;
+
+    /// A failed attempt at `*now`, then the clock moves to the earliest next attempt.
+    fn fail_and_wait(r: &mut Reconnect, now: &mut u64, kind: ErrorKind) -> u64 {
+        let before = *now;
+        r.failed(*now, kind, 0);
+        *now = r.next_attempt_at().expect("not yielded");
+        *now - before
+    }
+
+    #[test]
+    fn scenario_broker_restarted() {
+        let mut r = Reconnect::new();
+        r.connected(0);
+        // The broker stops at 10 s, answers again from 40 s; attempts fail until then.
+        let (down_at, back_at) = (10 * S, 40 * S);
+        let mut now = down_at;
+        r.failed(now, ErrorKind::Tcp, 0);
+        loop {
+            now = r.next_attempt_at().expect("not yielded");
+            if now >= back_at {
+                break;
+            }
+            r.failed(now, ErrorKind::Tcp, 0);
+        }
+        assert!(
+            now - back_at <= 60 * S,
+            "reconnected {} ms after",
+            now - back_at
+        );
+        r.connected(now);
+    }
+
+    #[test]
+    fn backoff_doubles_to_the_cap_and_stays() {
+        let mut r = Reconnect::new();
+        let mut now = 0;
+        let waits: std::vec::Vec<u64> = (0..8)
+            .map(|_| fail_and_wait(&mut r, &mut now, ErrorKind::Timeout))
+            .collect();
+        assert_eq!(
+            waits,
+            [2 * S, 4 * S, 8 * S, 16 * S, 32 * S, 60 * S, 60 * S, 60 * S]
+        );
+    }
+
+    #[test]
+    fn jitter_is_clamped_to_twenty_percent_and_never_passes_the_cap() {
+        let mut r = Reconnect::new();
+        r.failed(0, ErrorKind::Tcp, 10_000);
+        assert_eq!(r.next_attempt_at(), Some(2_400));
+        r.failed(0, ErrorKind::Tcp, -10_000);
+        assert_eq!(r.next_attempt_at(), Some(3_200)); // 4 s - 20 %
+        let mut r = Reconnect::new();
+        for _ in 0..8 {
+            r.failed(0, ErrorKind::Tcp, 200);
+        }
+        assert_eq!(r.next_attempt_at(), Some(60_000));
+    }
+
+    #[test]
+    fn a_session_up_for_60s_resets_the_backoff() {
+        let mut r = Reconnect::new();
+        let mut now = 0;
+        for _ in 0..4 {
+            fail_and_wait(&mut r, &mut now, ErrorKind::Tcp);
+        }
+        r.connected(now);
+        now += 60 * S;
+        r.failed(now, ErrorKind::Timeout, 0);
+        assert_eq!(r.next_attempt_at(), Some(now + 2 * S));
+    }
+
+    #[test]
+    fn a_shorter_session_keeps_the_backoff() {
+        let mut r = Reconnect::new();
+        let mut now = 0;
+        for _ in 0..3 {
+            fail_and_wait(&mut r, &mut now, ErrorKind::Tcp);
+        }
+        r.connected(now);
+        now += 59 * S;
+        r.failed(now, ErrorKind::Timeout, 0);
+        assert_eq!(r.next_attempt_at(), Some(now + 16 * S));
+    }
+
+    #[test]
+    fn scenario_wrong_password() {
+        for kind in [ErrorKind::RefusedAuth, ErrorKind::Refused] {
+            let mut r = Reconnect::new();
+            // Even a downward jitter does not shorten the wait.
+            r.failed(5 * S, kind, -200);
+            assert_eq!(r.next_attempt_at(), Some(65 * S));
+            assert!(!r.may_attempt(65 * S - 1));
+            assert!(r.may_attempt(65 * S));
+            // A refusal leaves the backoff at its cap for what follows.
+            r.failed(65 * S, ErrorKind::Tcp, 0);
+            assert_eq!(r.next_attempt_at(), Some(125 * S));
+        }
+    }
+
+    #[test]
+    fn scenario_upload_refused() {
+        let mut r = Reconnect::new();
+        let mut now = 0;
+        for _ in 0..4 {
+            fail_and_wait(&mut r, &mut now, ErrorKind::Tcp);
+        }
+        r.connected(now);
+        now += 5 * S;
+        r.yield_to_upload();
+        assert!(r.is_yielded());
+        // The upload is refused 1 s later: an attempt at once, backoff reset to 2 s.
+        now += S;
+        r.resume(now);
+        assert!(r.may_attempt(now));
+        r.failed(now, ErrorKind::Tcp, 0);
+        assert_eq!(r.next_attempt_at(), Some(now + 2 * S));
+    }
+
+    #[test]
+    fn resume_without_a_yield_changes_nothing() {
+        let mut r = Reconnect::new();
+        r.failed(5 * S, ErrorKind::Refused, 0);
+        r.resume(6 * S);
+        assert_eq!(r.next_attempt_at(), Some(65 * S));
+        let mut r = Reconnect::new();
+        r.failed(0, ErrorKind::Tcp, 0);
+        r.failed(2 * S, ErrorKind::Tcp, 0);
+        r.resume(3 * S);
+        assert_eq!(r.next_attempt_at(), Some(6 * S));
+        r.failed(6 * S, ErrorKind::Tcp, 0);
+        assert_eq!(r.next_attempt_at(), Some(14 * S)); // the doubling went on: 8 s
+    }
+
+    #[test]
+    fn scenario_upload_abandoned() {
+        let mut r = Reconnect::new();
+        r.connected(0);
+        r.yield_to_upload();
+        // Neither time nor a failure report starts an attempt while the memory is held.
+        for now in [0, 2 * S, 1_000 * S] {
+            assert!(!r.may_attempt(now));
+        }
+        r.failed(10 * S, ErrorKind::Tcp, 0);
+        assert_eq!(r.next_attempt_at(), None);
+        r.settings_changed(11 * S);
+        assert_eq!(r.next_attempt_at(), None);
+        // The memory is freed at 20 s: an attempt starts at once, not after the backoff.
+        r.resume(20 * S);
+        assert_eq!(r.next_attempt_at(), Some(20 * S));
+        assert!(r.may_attempt(20 * S));
+    }
+
+    #[test]
+    fn a_settings_change_attempts_at_once_with_the_backoff_reset() {
+        let mut r = Reconnect::new();
+        let mut now = 0;
+        for _ in 0..5 {
+            fail_and_wait(&mut r, &mut now, ErrorKind::Tcp);
+        }
+        r.settings_changed(now + S);
+        assert!(r.may_attempt(now + S));
+        r.failed(now + S, ErrorKind::Dns, 0);
+        assert_eq!(r.next_attempt_at(), Some(now + S + 2 * S));
+    }
+
+    #[test]
+    fn connack_reason_codes_map_to_error_kinds() {
+        assert_eq!(connack_error(0x00), None);
+        for code in [0x86, 0x87] {
+            assert_eq!(
+                connack_error(code),
+                Some(ErrorKind::RefusedAuth),
+                "{code:#x}"
+            );
+        }
+        for code in [
+            0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x88, 0x89, 0x8a, 0x95, 0x9f,
+        ] {
+            assert_eq!(connack_error(code), Some(ErrorKind::Refused), "{code:#x}");
+        }
+        // Every non-zero byte is an error, none is a success.
+        assert!((1..=255u8).all(|c| connack_error(c).is_some()));
+    }
+}

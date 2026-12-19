@@ -41,8 +41,8 @@
 
 ## 1. `evse-core`: measurement hand-off types
 
-- [ ] 1.1 `measurement::Quantity` (5 values) and `RawReading { value_milli: Result<i32, PayloadError>, received_at_ms }` (D4). Verify: the types build `no_std`, and their doc states the sign convention and the units [L1]
-- [ ] 1.2 `parse_raw` (D4), a total parser with no floats. Verify:
+- [x] 1.1 Done 2026-12-19 [L1]: `crates/evse-core/src/measurement.rs`, no_std, no floats, module doc states signs and units. `measurement::Quantity` (5 values) and `RawReading { value_milli: Result<i32, PayloadError>, received_at_ms }` (D4). Verify: the types build `no_std`, and their doc states the sign convention and the units [L1]
+- [x] 1.2 Done 2026-12-19 [L1]: scenario tests, `too_long`, `out_of_range`, a 10,000-case arbitrary-bytes proptest and the decimal round-trip proptest pass. `parse_raw` (D4), a total parser with no floats. Verify:
   - tests named after the scenarios "Integer current", "Negative power with decimals", "Source unavailable" and "JSON payload", plus `too_long` and `out_of_range`;
   - a proptest of 10,000 arbitrary byte strings up to 1024 bytes (no panic);
   - a proptest that every `i32` rendered as a decimal with 0–3 decimals parses back to the same value [L1]
@@ -67,9 +67,9 @@
 
 ## 3. `api::mqtt`: pure session policy
 
-- [ ] 3.1 Backoff (D3): 2 s doubling to 60 s with injected jitter, reset after 60 s up, 60 s after a refused CONNECT; `yielded` holds every attempt until resumed, and a resume starts an attempt at once with the backoff reset (I10). The error classification maps the CONNACK codes 0x86/0x87 to `refused_auth` (minimq translates the 3.1.1 return codes 4/5 to them, A19), other refusals to `refused`, and a CONNACK that does not decode to `protocol`. Verify: virtual-clock tests for "Broker restarted", "Wrong password", "Upload refused" and "Upload abandoned", and a mapping test per reason code [L1]
-- [ ] 3.2 Dispatch (D4): exact topic → quantity, retained dropped and counted (I1), error replaces value (I2), unknown topic dropped (I4), monotonic receive time (I5), clear on a settings change (I3). Verify: tests "Retained value at subscription", "Live value after a retained one", "Error after a value" and "Topic moved", plus a proptest that random sequences of messages, settings changes, yields and resumes (a store during a yield included) never report a reading received before the last change, with a late write of an old session's rev dropped (I3, F3) [L1]
-- [ ] 3.3 Publication scheduler (D8): on change, at most once per 5000 ms, again at 60000 ms; nulls and stale values skipped; `status` `unknown` when stale. Verify: tests "Fast-changing current" and "Stale snapshot", and a proptest that no topic is published twice within 5000 ms (I8) [L1]
+- [x] 3.1 Done 2026-12-19 [L1]: `api::mqtt::reconnect` (`Reconnect`, `ErrorKind`, `connack_error`), virtual-clock tests. Backoff (D3): 2 s doubling to 60 s with injected jitter, reset after 60 s up, 60 s after a refused CONNECT; `yielded` holds every attempt until resumed, and a resume starts an attempt at once with the backoff reset (I10). The error classification maps the CONNACK codes 0x86/0x87 to `refused_auth` (minimq translates the 3.1.1 return codes 4/5 to them, A19), other refusals to `refused`, and a CONNACK that does not decode to `protocol`. Verify: virtual-clock tests for "Broker restarted", "Wrong password", "Upload refused" and "Upload abandoned", and a mapping test per reason code [L1]
+- [x] 3.2 Done 2026-12-19 [L1]: `api::mqtt::dispatch` (`ReadingCells`, `dispatch`), scenario tests and the I3/F3 proptest with yields, resumes and late old-session writes. Dispatch (D4): exact topic → quantity, retained dropped and counted (I1), error replaces value (I2), unknown topic dropped (I4), monotonic receive time (I5), clear on a settings change (I3). Verify: tests "Retained value at subscription", "Live value after a retained one", "Error after a value" and "Topic moved", plus a proptest that random sequences of messages, settings changes, yields and resumes (a store during a yield included) never report a reading received before the last change, with a late write of an old session's rev dropped (I3, F3) [L1]
+- [x] 3.3 Done 2026-12-19 [L1]: `api::mqtt::publish` (`Scheduler`), scenario tests and the I8 proptest. Publication scheduler (D8): on change, at most once per 5000 ms, again at 60000 ms; nulls and stale values skipped; `status` `unknown` when stale. Verify: tests "Fast-changing current" and "Stale snapshot", and a proptest that no topic is published twice within 5000 ms (I8) [L1]
 
 ## 4. `api`: the installer MQTT route
 
