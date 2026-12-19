@@ -10,6 +10,7 @@
   import Status from './Status.svelte';
   import FirmwareUpdate from './FirmwareUpdate.svelte';
   import Wifi from './Wifi.svelte';
+  import Mqtt from './Mqtt.svelte';
   import Icon from './Icon.svelte';
   import { createConnection } from './lib/connection.svelte';
   import { createCommandRunner } from './lib/commands.svelte';
@@ -17,7 +18,7 @@
   import { formatDuration } from './lib/charge';
 
   const tabs = ['charge', 'history', 'settings'] as const;
-  const sections: readonly string[] = ['status', 'installer', 'wifi', 'update', ...planned];
+  const sections: readonly string[] = ['status', 'installer', 'wifi', 'mqtt', 'update', ...planned];
   const pages = [...tabs, ...sections];
 
   // Fragments allow Back and Forward without loading an asset or reopening the stream.
@@ -161,6 +162,8 @@
       <FirmwareUpdate {connection} {now} />
     {:else if page === 'wifi'}
       <Wifi {connection} {now} />
+    {:else if page === 'mqtt'}
+      <Mqtt {connection} {now} />
     {:else if page === 'status'}
       <Status {connection} />
     {:else}
