@@ -1,0 +1,140 @@
+# Feeding grid measurements to Nova over MQTT
+
+Status: written for change `m2-mqtt-client` (task 8.1). The recipes below are **not yet verified on hardware**. The owner checks them at L3 in task 9.1; until then treat the YAML as a starting point, not a tested configuration.
+
+Nova subscribes to up to five MQTT topics and keeps the latest value of each in RAM. In this change the readings are only displayed in the installer MQTT status. They do not change any current limit, mode or charge (a later change, `m2-meter-input`, will use them).
+
+## 1. The contract: one raw number per topic
+
+Nova does not know or care what produces the numbers. Any source works if it publishes **one raw number per topic**: a meter that publishes raw topics natively (for example Shelly Gen1, `shellies/<id>/emeter/<n>/power`), Home Assistant, Node-RED, zigbee2mqtt attribute topics, a script.
+
+Every quantity is optional. Leave a topic empty and Nova does not subscribe to it.
+
+| Quantity | Installer field | Unit | Sign and meaning |
+|---|---|---|---|
+| Grid power | grid power topic | W | positive = import from the grid, negative = export |
+| Grid current L1 | grid current L1 topic | A | RMS current on phase 1 |
+| Grid current L2 | grid current L2 topic | A | three-phase only |
+| Grid current L3 | grid current L3 topic | A | three-phase only |
+| Grid voltage | grid voltage topic | V | line to neutral (not line to line) |
+
+### Payload
+
+- A decimal number: optional spaces, tabs, CR or LF, an optional `+` or `-`, digits, an optional `.` and up to 3 decimals, optional whitespace again. Examples: `12`, `-1234.5`, ` 230.1 `.
+- Extra decimals are truncated toward zero, not rounded.
+- At most 32 bytes. The value must fit a 32-bit signed integer in thousandths (about 2,147,483 in the unit).
+- Anything else is an error, not a value: `unavailable`, `unknown`, an empty payload, `NaN`, exponents (`1e3`), a decimal comma (`12,5`), and **JSON** (`{"current":12}`). JSON is refused on purpose; publish the bare number.
+- An error replaces the previous value at once. Nova never keeps showing an older number after a bad payload.
+
+### Topics
+
+- At most 52 bytes each, no `+` or `#` (no wildcards: Nova matches the exact topic), no leading or trailing `/`, not starting with `$`.
+- The five topics must differ, and must not be under Nova's own base topic (`nova/<device id>` by default). Nova publishes its own state there.
+- Examples: `nova/meter/grid_current_l1` (26 bytes), `shellies/shellyem3-AABBCCDDEEFF/emeter/0/voltage` (48 bytes), `zigbee2mqtt/ZLinky_TIC/rms_current_ph_b` (39 bytes).
+
+### Do not retain measurements
+
+Publish with `retain: false`. Nova drops every message delivered with the retain flag set and counts it (`dropped.retained`), because a retained value is a replay of an old measurement, not a live one. A source that only publishes retained values will never produce a reading.
+
+### Broker
+
+- Give the host as an IPv4 address or a DNS name. Names ending in `.local` (mDNS) are refused: use the broker's IP or a DNS name your router resolves.
+- Plain TCP, no TLS in this change (TLS is planned for a later milestone).
+- Protocol: MQTT 5 by default. Choose 3.1.1 in the installer page if the broker or the connection refuses version 5 (the status then shows the error `protocol`).
+
+### Update period
+
+Nova does not time out a reading in this change: it shows each reading with its **age**. Before relying on a topic, look at how often the source publishes it. Slow sources make a stale input look current in the broker but old in Nova's age.
+
+## 2. Recipe A: Home Assistant automation (recommended for JSON-only sources)
+
+Use this when your source is a Home Assistant entity, for example the ZLinky (Linky TIC to Zigbee) integrated through zigbee2mqtt. Home Assistant republishes only what Nova needs, as raw numbers.
+
+ZLinky update rates seen on the owner's unit (single-phase Linky in standard mode, reporting configured for fast refresh, probe 0.5): apparent power (SINSTS) and RMS current (IRMS1) are reported at most every 2 s when the value is above 100 VA, and every 30 s below that; RMS voltage (URMS1) about once a minute. Some ZLinky attributes are polled only every 600 s by default (`measurement_poll_interval`); check yours, it differs between setups.
+
+Replace the entity ids with your own (check Developer tools, States). The names below are the zigbee2mqtt defaults for a device named `zlinky`:
+
+```yaml
+alias: Nova meter feed
+description: Republish the ZLinky sensors to Nova as raw numbers.
+mode: queued
+max: 10
+triggers:
+  - trigger: state
+    entity_id:
+      - sensor.zlinky_apparent_power
+      - sensor.zlinky_rms_current
+      - sensor.zlinky_rms_voltage
+      # Three-phase Linky only:
+      # - sensor.zlinky_rms_current_ph_b
+      # - sensor.zlinky_rms_current_ph_c
+variables:
+  topics:
+    sensor.zlinky_apparent_power: nova/meter/grid_power
+    sensor.zlinky_rms_current: nova/meter/grid_current_l1
+    sensor.zlinky_rms_voltage: nova/meter/grid_voltage
+    # sensor.zlinky_rms_current_ph_b: nova/meter/grid_current_l2
+    # sensor.zlinky_rms_current_ph_c: nova/meter/grid_current_l3
+actions:
+  - action: mqtt.publish
+    data:
+      topic: "{{ topics[trigger.entity_id] }}"
+      payload: >-
+        {{ trigger.to_state.state
+           if trigger.to_state.state | is_number else 'unavailable' }}
+      qos: 0
+      retain: false
+```
+
+Notes:
+
+- **`unavailable` and `unknown`.** Home Assistant sets these states when a sensor loses its source. The template publishes the literal text `unavailable` in that case. Nova counts it as the error `not_a_number` and drops the old value at once, which is safer than leaving the last number in place. If you prefer to publish nothing, add a `condition` with `{{ trigger.to_state.state | is_number }}`; the reading then stays and only its age grows.
+- **Power on a Linky without production.** The Linky reports apparent power (VA), not active power. On a site without solar the grid power is always import, and VA is at least W, so it is a safe stand-in for W: the topic `nova/meter/grid_power` then carries VA as a positive number. With production, you need a signed value (import minus export) and the automation has to compute it yourself; Nova only reads the sign.
+- **Voltage.** The Linky's URMS1 is phase-to-neutral. About one update a minute is plenty, since it barely moves.
+- **Three-phase.** Uncomment the `_ph_b` and `_ph_c` lines and fill the grid current L2 and L3 topics in Nova. The grid power topic stays a single total.
+- **Retain.** `retain: false` is required (see section 1). The `mqtt.publish` action sends no retained message unless asked, but keep the line explicit.
+- `mode: queued` keeps two quick state changes in order. Each run publishes one message, so the cost is small.
+
+## 3. Recipe B: zigbee2mqtt raw attribute topics
+
+zigbee2mqtt can publish every attribute on its own raw topic `<base_topic>/<device>/<attribute>`, with no Home Assistant in the path. Nova can subscribe to them directly, for example `zigbee2mqtt/zlinky/apparent_power` or `zigbee2mqtt/zlinky/rms_current`.
+
+In `configuration.yaml`:
+
+```yaml
+advanced:
+  output: attribute_and_json
+```
+
+- Use **`attribute_and_json`**, not `attribute` alone. With `attribute` only, zigbee2mqtt stops publishing the JSON message on `<base_topic>/<device>`, which its Home Assistant integration needs, so the Home Assistant entities stop updating.
+- The setting is global: it applies to every zigbee2mqtt device and roughly doubles z2m's MQTT traffic (each state change gives one JSON message plus one message per attribute). Check that your broker and network handle it.
+- Names and units are the device's own: the ZLinky exposes `apparent_power` (VA), `rms_current`, `rms_current_ph_b`, `rms_current_ph_c` (A) and `rms_voltage` (V). Check the device page of your adapter for the exact names and the polling rates. Voltage and current come from the same Linky registers as in recipe A, with the same update rates.
+- zigbee2mqtt does not set the retain flag on attribute topics by default; do not enable `retain` for these devices.
+- The default z2m device name is the IEEE address (`zigbee2mqtt/0x00158d0001234567/rms_current` is 47 bytes). Rename the device in z2m to keep the topic well under the 52-byte limit.
+- Attribute topics carry no sign convention beyond the device's. A Linky gives import only.
+
+## 4. Configure and check Nova
+
+In the web interface, open the installer settings, section MQTT (installer login required):
+
+1. Tick **Enabled**. Set **Host** (IP or DNS name), **Port** (1883 by default), and **User** and **Password** if the broker needs them. The password field is never filled in from the device. Clearing the user also clears the password.
+2. Set the **Protocol**: leave MQTT 5, or pick 3.1.1 if the status shows the error `protocol`.
+3. Leave **Client id** and **Base topic** empty for the defaults (`nova-<device id>` and `nova/<device id>`), or set your own. Nova publishes `online`/`offline` (retained) on `<base>/availability`.
+4. Fill only the measurement topics you have, with the exact topic strings from your source. A refused field is marked and nothing is saved.
+5. Save. Saving restarts the MQTT session and clears every reading, so the values appear again at the next message on each topic.
+
+Then read the **MQTT status**:
+
+- **State**: `connected` once the broker accepts. `yielded` ("paused for a firmware update") only while a firmware upload runs and until the next restart. `backoff` with an error means the broker is unreachable or refuses (`refused_auth`: wrong user or password; `dns`, `tcp`, `timeout`: network).
+- **Readings**: for each quantity, the last value with its **age**, or the error (`not_a_number`, `too_long`, `out_of_range`), or empty if nothing has arrived since the session started.
+- **Dropped counters**: `retained` (a message arrived with the retain flag: fix the publisher), `unknown_topic` (the broker sent a topic Nova did not ask for), `oversized` (a packet above 512 bytes).
+
+Quick test without any source, from any machine with `mosquitto_pub`:
+
+```sh
+mosquitto_pub -h <broker> -t nova/meter/grid_current_l1 -m 12.5
+```
+
+The grid current L1 reading shows `12.5` with an age of a few seconds. Publishing `unavailable` shows the error `not_a_number`. Publishing with `-r` (retain) increments `retained` at the next reconnect and changes nothing.
+
+Not verified yet: the exact labels in the page, the behaviour on the owner's broker, and the YAML above on a live Home Assistant. Task 9.1 covers these at L3.
