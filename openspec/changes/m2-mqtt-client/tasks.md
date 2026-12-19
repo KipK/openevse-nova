@@ -75,8 +75,8 @@
 
 ## 4. `api`: the installer MQTT route
 
-- [ ] 4.1 `GET`/`PUT /api/v1/installer/mqtt`: installer session, strict body, `protocol` `"5"`/`"3.1.1"`, the `yielded` state, `password` absent/string/empty semantics, 400, 409 `image_not_confirmed`, 422 `invalid_field`, 503 `busy`/`storage_error`, and the status block (D3, D4). Verify: handler tests for every scenario of "Installer MQTT resource reports settings and status" and "MQTT status names its connection state and last error" ("Status during an upload") and "Installer MQTT resource stores settings", and the secret guard: no response body contains the stored password bytes [L1]
-- [ ] 4.2 `api/openapi.yaml` with the resource and its examples; `api_version` unchanged (unpublished v1). Verify: `api/check.sh` and the contract test pass [L1]
+- [x] 4.1 (done 2026-12-19, e2c1cace + 3e3f5d21, reviewed: `crates/api/src/mqtt/resource.rs`, `crates/api/tests/handlers/installer_mqtt.rs`, 20 tests incl. the secret guard and "Kept password without a user" [L1]) `GET`/`PUT /api/v1/installer/mqtt`: installer session, strict body, `protocol` `"5"`/`"3.1.1"`, the `yielded` state, `password` absent/string/empty semantics, 400, 409 `image_not_confirmed`, 422 `invalid_field`, 503 `busy`/`storage_error`, and the status block (D3, D4). Verify: handler tests for every scenario of "Installer MQTT resource reports settings and status" and "MQTT status names its connection state and last error" ("Status during an upload") and "Installer MQTT resource stores settings", and the secret guard: no response body contains the stored password bytes [L1]
+- [x] 4.2 (done 2026-12-19: OpenAPI resource, examples and `mqtt_config_unreadable` warning; `api/check.sh` passes; `api_version` unchanged [L1]) `api/openapi.yaml` with the resource and its examples; `api_version` unchanged (unpublished v1). Verify: `api/check.sh` and the contract test pass [L1]
 
 ## 5. Firmware glue
 
