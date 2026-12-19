@@ -78,6 +78,10 @@ Until the running image is marked valid, Nova SHALL write no item of the MQTT re
 - **WHEN** a factory reset runs before the image mark on a unit that never stored MQTT settings
 - **THEN** the reset completes and no MQTT item is written
 
+#### Scenario: Power cut in the first collection after the mark
+- **WHEN** the first store after the image mark collects a page before the MQTT kind has an item, and power is lost while the emptied page is being erased
+- **THEN** after the restart every record reads as it did before the store or with that store, and the record map accepts writes
+
 ## MODIFIED Requirements
 
 ### Requirement: Factory reset erases in a safe order
