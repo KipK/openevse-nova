@@ -30,8 +30,8 @@ Nova SHALL refuse MQTT settings that break any of these rules, naming the field 
 - the port is 1–65535;
 - the protocol is `5` or `3.1.1`;
 - the client id is 1–23 characters of letters, digits, `_` and `-`, or empty for the default;
-- the user is at most 32 bytes;
-- the password is at most 64 bytes, and only with a user.
+- the user is at most 32 bytes, without a NUL byte;
+- the password is at most 64 bytes, without a NUL byte, and only with a user.
 
 #### Scenario: Password without user
 - **WHEN** a password is submitted with an empty user
@@ -66,6 +66,17 @@ A change of MQTT settings SHALL take effect only after its record was written su
 #### Scenario: Before the image mark
 - **WHEN** MQTT settings are submitted before the running image is marked valid
 - **THEN** they are refused as image not confirmed, and nothing is stored or queued
+
+### Requirement: Nothing of the MQTT kind is written before the image mark
+Until the running image is marked valid, Nova SHALL write no item of the MQTT record kind, including the empty items the record map writes to keep every record present and the erase of an absent MQTT record by a factory reset, so that the image it may roll back to never finds an item it does not know. After the mark, the first store SHALL give the MQTT kind its item like every other kind.
+
+#### Scenario: Rollback after an interrupted trial boot
+- **WHEN** a new image stores mode Off before it is marked, a collection of the map is cut by a power loss, and the bootloader rolls back to the previous image
+- **THEN** the map holds no MQTT item, and the previous image reads every record it knows
+
+#### Scenario: Factory reset before the mark
+- **WHEN** a factory reset runs before the image mark on a unit that never stored MQTT settings
+- **THEN** the reset completes and no MQTT item is written
 
 ## MODIFIED Requirements
 
