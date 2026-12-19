@@ -1542,6 +1542,379 @@ paths:
                   value:
                     error:
                       code: busy
+  /api/v1/installer/mqtt:
+    get:
+      tags: [installer]
+      operationId: getInstallerMqtt
+      summary: Read the MQTT settings and status
+      description: |
+        The stored settings and the live status of the MQTT client. The password is reported only
+        as set or not (`password_set`). Readings are raw numbers in thousandths of the unit
+        (`value_milli`: milliwatts, milliamperes, millivolts), or the reason the last payload was
+        refused (`error`), each with its age on Nova's monotonic clock; `null` when nothing
+        arrived since boot or since the last settings change.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Stored settings and status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerMqtt"
+              examples:
+                password_stored:
+                  summary: "Scenario: Read with a password stored"
+                  value:
+                    enabled: true
+                    host: broker.lan
+                    port: 1883
+                    protocol: "5"
+                    client_id: nova-garage
+                    user: nova
+                    password_set: true
+                    base_topic: nova/garage
+                    grid_power_topic: meter/power
+                    grid_current_l1_topic: meter/l1
+                    grid_current_l2_topic: ""
+                    grid_current_l3_topic: ""
+                    grid_voltage_topic: meter/volts
+                    status:
+                      state: disabled
+                      last_error: null
+                      last_error_age_ms: null
+                      connected_for_ms: null
+                      dropped:
+                        retained: 0
+                        unknown_topic: 0
+                        oversized: 0
+                      readings:
+                        grid_power: null
+                        grid_current_l1: null
+                        grid_current_l2: null
+                        grid_current_l3: null
+                        grid_voltage: null
+
+                reading_with_age:
+                  summary: "Scenario: Reading shown with its age"
+                  value:
+                    enabled: true
+                    host: broker.lan
+                    port: 1883
+                    protocol: "5"
+                    client_id: nova-garage
+                    user: nova
+                    password_set: true
+                    base_topic: nova/garage
+                    grid_power_topic: meter/power
+                    grid_current_l1_topic: meter/l1
+                    grid_current_l2_topic: ""
+                    grid_current_l3_topic: ""
+                    grid_voltage_topic: meter/volts
+                    status:
+                      state: connected
+                      last_error: null
+                      last_error_age_ms: null
+                      connected_for_ms: 800
+                      dropped:
+                        retained: 0
+                        unknown_topic: 0
+                        oversized: 0
+                      readings:
+                        grid_power: null
+                        grid_current_l1: { value_milli: 12000, age_ms: 3000 }
+                        grid_current_l2: null
+                        grid_current_l3: null
+                        grid_voltage: null
+
+                yielded:
+                  summary: "Scenario: Status during an upload"
+                  value:
+                    enabled: true
+                    host: broker.lan
+                    port: 1883
+                    protocol: "5"
+                    client_id: nova-garage
+                    user: nova
+                    password_set: true
+                    base_topic: nova/garage
+                    grid_power_topic: meter/power
+                    grid_current_l1_topic: meter/l1
+                    grid_current_l2_topic: ""
+                    grid_current_l3_topic: ""
+                    grid_voltage_topic: meter/volts
+                    status:
+                      state: yielded
+                      last_error: null
+                      last_error_age_ms: null
+                      connected_for_ms: null
+                      dropped:
+                        retained: 0
+                        unknown_topic: 0
+                        oversized: 0
+                      readings:
+                        grid_power: null
+                        grid_current_l1: { value_milli: 12000, age_ms: 20000 }
+                        grid_current_l2: null
+                        grid_current_l3: null
+                        grid_voltage: null
+
+                reading_error:
+                  summary: The last payload was not a number
+                  value:
+                    enabled: true
+                    host: broker.lan
+                    port: 1883
+                    protocol: "5"
+                    client_id: nova-garage
+                    user: nova
+                    password_set: true
+                    base_topic: nova/garage
+                    grid_power_topic: meter/power
+                    grid_current_l1_topic: meter/l1
+                    grid_current_l2_topic: ""
+                    grid_current_l3_topic: ""
+                    grid_voltage_topic: meter/volts
+                    status:
+                      state: connected
+                      last_error: null
+                      last_error_age_ms: null
+                      connected_for_ms: 800
+                      dropped:
+                        retained: 1
+                        unknown_topic: 0
+                        oversized: 0
+                      readings:
+                        grid_power: null
+                        grid_current_l1: { error: not_a_number, age_ms: 500 }
+                        grid_current_l2: null
+                        grid_current_l3: null
+                        grid_voltage: null
+
+                refused_auth:
+                  summary: The broker refused the credentials
+                  value:
+                    enabled: true
+                    host: broker.lan
+                    port: 1883
+                    protocol: "5"
+                    client_id: nova-garage
+                    user: nova
+                    password_set: true
+                    base_topic: nova/garage
+                    grid_power_topic: meter/power
+                    grid_current_l1_topic: meter/l1
+                    grid_current_l2_topic: ""
+                    grid_current_l3_topic: ""
+                    grid_voltage_topic: meter/volts
+                    status:
+                      state: backoff
+                      last_error: refused_auth
+                      last_error_age_ms: 600
+                      connected_for_ms: null
+                      dropped:
+                        retained: 0
+                        unknown_topic: 0
+                        oversized: 0
+                      readings:
+                        grid_power: null
+                        grid_current_l1: null
+                        grid_current_l2: null
+                        grid_current_l3: null
+                        grid_voltage: null
+
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+    put:
+      tags: [installer]
+      operationId: putInstallerMqtt
+      summary: Store the MQTT settings
+      description: |
+        Validates and stores the MQTT settings in one write, and applies them without a restart:
+        the session ends, the readings are cleared and the client reconnects with the new
+        settings. The 200 comes once the record is stored and carries the stored document, as the
+        `GET` does. `password` absent keeps the stored password, a string replaces it and `""`
+        clears it; a kept password with an empty `user` is 422 `invalid_field` on `password`. No
+        response contains the password. Refused with 409 `image_not_confirmed` until the running
+        image is marked valid; nothing is queued.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InstallerMqttUpdate"
+            examples:
+              password_kept:
+                summary: "Scenario: Password kept (no `password` field)"
+                value:
+                  enabled: true
+                  host: other.lan
+                  port: 1883
+                  protocol: "5"
+                  client_id: nova-garage
+                  user: nova
+                  base_topic: nova/garage
+                  grid_power_topic: meter/power
+                  grid_current_l1_topic: meter/l1
+                  grid_current_l2_topic: ""
+                  grid_current_l3_topic: ""
+                  grid_voltage_topic: meter/volts
+              password_replaced:
+                summary: A new password
+                value:
+                  enabled: true
+                  host: broker.lan
+                  port: 1883
+                  protocol: "3.1.1"
+                  client_id: ""
+                  user: nova
+                  password: hunter2-broker
+                  base_topic: nova/garage
+                  grid_power_topic: meter/power
+                  grid_current_l1_topic: ""
+                  grid_current_l2_topic: ""
+                  grid_current_l3_topic: ""
+                  grid_voltage_topic: ""
+              topic_with_wildcard:
+                summary: "Scenario: Invalid topic (422, a `#` in a topic)"
+                value:
+                  enabled: true
+                  host: broker.lan
+                  port: 1883
+                  protocol: "5"
+                  client_id: nova-garage
+                  user: nova
+                  base_topic: nova/garage
+                  grid_power_topic: meter/power
+                  grid_current_l1_topic: meter/#
+                  grid_current_l2_topic: ""
+                  grid_current_l3_topic: ""
+                  grid_voltage_topic: meter/volts
+      responses:
+        "200":
+          description: Stored and applied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerMqtt"
+              examples:
+                password_kept:
+                  summary: "Scenario: Password kept"
+                  value:
+                    enabled: true
+                    host: other.lan
+                    port: 1883
+                    protocol: "5"
+                    client_id: nova-garage
+                    user: nova
+                    password_set: true
+                    base_topic: nova/garage
+                    grid_power_topic: meter/power
+                    grid_current_l1_topic: meter/l1
+                    grid_current_l2_topic: ""
+                    grid_current_l3_topic: ""
+                    grid_voltage_topic: meter/volts
+                    status:
+                      state: disabled
+                      last_error: null
+                      last_error_age_ms: null
+                      connected_for_ms: null
+                      dropped:
+                        retained: 0
+                        unknown_topic: 0
+                        oversized: 0
+                      readings:
+                        grid_power: null
+                        grid_current_l1: null
+                        grid_current_l2: null
+                        grid_current_l3: null
+                        grid_voltage: null
+
+        "400":
+          description: |
+            Not JSON, an unknown or missing field, a wrong type, or a string far beyond its bound
+            (`password: null` is a wrong type). Nothing stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidBody"
+              examples:
+                invalid_body:
+                  summary: Unknown field
+                  value:
+                    error:
+                      code: invalid_body
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          description: Nothing changed.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorPinNotSet"
+                  - $ref: "#/components/schemas/ErrorRecoveryRequired"
+                  - $ref: "#/components/schemas/ErrorImageNotConfirmed"
+              examples:
+                image_not_confirmed:
+                  summary: "Scenario: Before the image mark"
+                  value:
+                    error:
+                      code: image_not_confirmed
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: A field is outside its range or format. Nothing stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidField"
+              examples:
+                invalid_topic:
+                  summary: "Scenario: Invalid topic"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: grid_current_l1_topic
+                topic_too_long:
+                  summary: A topic over 52 bytes
+                  value:
+                    error:
+                      code: invalid_field
+                      field: grid_current_l1_topic
+                      min: 0
+                      max: 52
+        "503":
+          description: |
+            Nothing changed. `storage_error`: the record write failed. `busy`: the write could not
+            be staged (a factory reset is running, or the previous MQTT write has not ended).
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorStorageError"
+                  - $ref: "#/components/schemas/ErrorBusy"
+              examples:
+                storage_error:
+                  summary: Flash write failed
+                  value:
+                    error:
+                      code: storage_error
+                busy:
+                  summary: Factory reset running
+                  value:
+                    error:
+                      code: busy
   /api/v1/installer/ap-password:
     put:
       tags: [installer]
@@ -3073,7 +3446,7 @@ components:
       enum: [unclaimed, claimed, recovery_required]
     StateWarning:
       type: string
-      enum: [installer_config_unreadable, installer_config_not_saved, user_settings_lost, settings_not_saved, system_config_unreadable, extra_host_names_dropped, clock_jump, reset_stalled, ap_password_default, storage_read_only, last_update_failed, energy_meter_unreadable]
+      enum: [installer_config_unreadable, installer_config_not_saved, user_settings_lost, settings_not_saved, system_config_unreadable, extra_host_names_dropped, clock_jump, reset_stalled, ap_password_default, storage_read_only, last_update_failed, energy_meter_unreadable, mqtt_config_unreadable]
       description: |
         Active warning, present while its condition holds.
         - `installer_config_unreadable`: the installer record is unreadable; the
@@ -3101,6 +3474,8 @@ components:
           instead. Stays until the next update switches the boot slot.
         - `energy_meter_unreadable`: the saved energy meter record is unreadable; the meter
           restarted from zero (importable again).
+        - `mqtt_config_unreadable`: the saved MQTT settings are unreadable; the defaults are in
+          use (MQTT disabled) until the next MQTT write.
     TemporaryLimit:
       type: object
       additionalProperties: false
@@ -3832,6 +4207,232 @@ components:
           type: string
           maxLength: 64
           description: Host name or IPv4 address; empty = SNTP off.
+    MqttReading:
+      type: object
+      additionalProperties: false
+      required: [age_ms]
+      description: |
+        The latest message of one quantity: `value_milli` when its payload was a number, else
+        `error`, never both. A payload that is not a number replaces the earlier value, so a stale
+        number is never shown as the latest.
+      properties:
+        value_milli:
+          type: integer
+          minimum: -2147483648
+          maximum: 2147483647
+          description: |
+            Thousandths of the unit: milliwatts (positive = import from the grid, negative =
+            export), milliamperes, or millivolts (line to neutral).
+        error:
+          type: string
+          enum: [too_long, not_a_number, out_of_range]
+          description: |
+            `too_long`: more than 32 bytes. `not_a_number`: outside the grammar (`unavailable`, an
+            empty payload, JSON, an exponent). `out_of_range`: beyond a 32-bit value in thousandths.
+        age_ms:
+          type: integer
+          minimum: 0
+          description: Time since the message was received, on Nova's monotonic clock.
+    MqttStatus:
+      type: object
+      additionalProperties: false
+      required: [state, last_error, last_error_age_ms, connected_for_ms, dropped, readings]
+      properties:
+        state:
+          type: string
+          enum: [disabled, waiting_network, connecting, connected, backoff, yielded]
+          description: |
+            `yielded`: a firmware upload ended the session; it stays down until the restart that
+            follows the update, or reconnects at once after a refused or failed upload.
+        last_error:
+          type: [string, "null"]
+          enum: [dns, tcp, timeout, refused_auth, refused, protocol, no_memory, null]
+          description: |
+            `refused_auth`: bad credentials or not authorized (CONNACK 0x86, 0x87). `protocol`: a
+            packet that does not decode, such as the answer of a broker that only speaks MQTT 3.1.1
+            to an MQTT 5 client. `no_memory`: no heap for the session buffers.
+        last_error_age_ms:
+          type: [integer, "null"]
+          minimum: 0
+        connected_for_ms:
+          type: [integer, "null"]
+          minimum: 0
+          description: Time since the session was established; `null` unless `state` is `connected`.
+        dropped:
+          type: object
+          additionalProperties: false
+          required: [retained, unknown_topic, oversized]
+          description: Counters since boot (they wrap).
+          properties:
+            retained:
+              type: integer
+              minimum: 0
+              description: Measurement messages that arrived with the retain flag (never a reading).
+            unknown_topic:
+              type: integer
+              minimum: 0
+            oversized:
+              type: integer
+              minimum: 0
+              description: Inbound packets above the announced 512 B maximum.
+        readings:
+          type: object
+          additionalProperties: false
+          required: [grid_power, grid_current_l1, grid_current_l2, grid_current_l3, grid_voltage]
+          properties:
+            grid_power:
+              oneOf: [{ $ref: "#/components/schemas/MqttReading" }, { type: "null" }]
+            grid_current_l1:
+              oneOf: [{ $ref: "#/components/schemas/MqttReading" }, { type: "null" }]
+            grid_current_l2:
+              oneOf: [{ $ref: "#/components/schemas/MqttReading" }, { type: "null" }]
+            grid_current_l3:
+              oneOf: [{ $ref: "#/components/schemas/MqttReading" }, { type: "null" }]
+            grid_voltage:
+              oneOf: [{ $ref: "#/components/schemas/MqttReading" }, { type: "null" }]
+    InstallerMqtt:
+      type: object
+      additionalProperties: false
+      required:
+        - enabled
+        - host
+        - port
+        - protocol
+        - client_id
+        - user
+        - password_set
+        - base_topic
+        - grid_power_topic
+        - grid_current_l1_topic
+        - grid_current_l2_topic
+        - grid_current_l3_topic
+        - grid_voltage_topic
+        - status
+      properties:
+        enabled:
+          type: boolean
+        host:
+          type: string
+          maxLength: 64
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        protocol:
+          type: string
+          enum: ["5", "3.1.1"]
+        client_id:
+          type: string
+          minLength: 1
+          maxLength: 23
+        user:
+          type: string
+          maxLength: 32
+        password_set:
+          type: boolean
+          description: A password is stored. The password itself is never returned.
+        base_topic:
+          type: string
+          minLength: 1
+          maxLength: 32
+        grid_power_topic:
+          type: string
+          maxLength: 52
+        grid_current_l1_topic:
+          type: string
+          maxLength: 52
+        grid_current_l2_topic:
+          type: string
+          maxLength: 52
+        grid_current_l3_topic:
+          type: string
+          maxLength: 52
+        grid_voltage_topic:
+          type: string
+          maxLength: 52
+        status:
+          $ref: "#/components/schemas/MqttStatus"
+    InstallerMqttUpdate:
+      type: object
+      additionalProperties: false
+      required:
+        - enabled
+        - host
+        - port
+        - protocol
+        - client_id
+        - user
+        - base_topic
+        - grid_power_topic
+        - grid_current_l1_topic
+        - grid_current_l2_topic
+        - grid_current_l3_topic
+        - grid_voltage_topic
+      description: |
+        The whole document; only `password` may be absent. The schema states type-level bounds
+        only; a string a little over its bound or a value that breaks a rule in a `description` is
+        422 `invalid_field` naming the field, and a string far beyond it is 400. Lengths are UTF-8
+        bytes on the server. Every topic: no NUL, `+` or `#`, not starting with `$`, no leading or
+        trailing `/`.
+      properties:
+        enabled:
+          type: boolean
+          description: "`true` requires a `host`."
+        host:
+          type: string
+          maxLength: 96
+          description: |
+            1 to 64 bytes: an IPv4 address or a DNS name. A `.local` name is refused. May be empty
+            while `enabled` is `false`.
+        port:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 1 to 65535.
+        protocol:
+          type: string
+          maxLength: 8
+          description: '`"5"` (MQTT 5, the default) or `"3.1.1"`.'
+        client_id:
+          type: string
+          maxLength: 48
+          description: 1 to 23 of `0-9A-Za-z_-`; empty for the default `nova-<device id>`.
+        user:
+          type: string
+          maxLength: 48
+          description: At most 32 bytes, no NUL; empty means no authentication.
+        password:
+          type: string
+          maxLength: 96
+          description: |
+            Absent keeps the stored password, a string replaces it and `""` clears it. At most 64
+            bytes, no NUL, and only with a `user`.
+        base_topic:
+          type: string
+          maxLength: 48
+          description: 1 to 32 bytes. The topic of the published values, `<base_topic>/…`.
+        grid_power_topic:
+          type: string
+          maxLength: 72
+          description: |
+            At most 52 bytes; empty = not subscribed. Carries a raw number in watts (positive =
+            import). Measurement topics are distinct and none is under `<base_topic>/`.
+        grid_current_l1_topic:
+          type: string
+          maxLength: 72
+          description: A raw number in amperes. Same rules as `grid_power_topic`.
+        grid_current_l2_topic:
+          type: string
+          maxLength: 72
+          description: A raw number in amperes. Same rules as `grid_power_topic`.
+        grid_current_l3_topic:
+          type: string
+          maxLength: 72
+          description: A raw number in amperes. Same rules as `grid_power_topic`.
+        grid_voltage_topic:
+          type: string
+          maxLength: 72
+          description: A raw number in volts, line to neutral. Same rules as `grid_power_topic`.
     InstallerApPasswordUpdate:
       type: object
       additionalProperties: false

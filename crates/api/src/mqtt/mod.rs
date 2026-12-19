@@ -4,10 +4,12 @@
 //! that L1 can test lives here, with time and randomness injected:
 //! - [`reconnect`]: the backoff, the upload yield and the CONNACK error classification (D3);
 //! - [`dispatch`]: topic to quantity, the retained drop, the rev-tagged cell writes (D4);
-//! - [`publish`]: the publication scheduler (D8).
+//! - [`publish`]: the publication scheduler (D8);
+//! - [`resource`]: `installer/mqtt`, its staging and its status document (D3, D7).
 //!
 //! Nothing here sends RAPI, queues a command, touches a setting or writes flash: a received
 //! message can only update a reading.
 pub mod dispatch;
 pub mod publish;
 pub mod reconnect;
+pub mod resource;
