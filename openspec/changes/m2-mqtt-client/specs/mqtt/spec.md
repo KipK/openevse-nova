@@ -29,11 +29,15 @@ After a failed attempt or a lost session Nova SHALL retry after 2 s, doubling up
 - **THEN** the MQTT status shows `refused_auth` and Nova attempts again no sooner than 60 s later
 
 ### Requirement: Availability uses a retained last will
-Nova SHALL connect with a last will of `offline` on `<base>/availability`, retained, and SHALL publish `online` there, retained, once connected. A settings change SHALL end the session with a normal disconnect, without the will.
+Nova SHALL connect with a last will of `offline` on `<base>/availability`, retained, and SHALL publish `online` there, retained, once connected. A settings change SHALL end the session with a normal disconnect, without the will, after publishing `offline` there, retained, on the base topic of the session that ends; a factory reset SHALL do the same when a session is up, on a best effort within one second.
 
 #### Scenario: Nova loses power
 - **WHEN** Nova loses power while connected
 - **THEN** the broker publishes `offline` on `<base>/availability` within 60 s
+
+#### Scenario: Disabled while connected
+- **WHEN** MQTT is disabled, or the broker or base topic changes, while connected
+- **THEN** `offline` is published, retained, on `<old base>/availability` within one second, the session ends with a normal disconnect, and no will is sent
 
 #### Scenario: Connected
 - **WHEN** Nova connects

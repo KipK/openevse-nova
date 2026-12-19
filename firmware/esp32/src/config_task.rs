@@ -112,6 +112,11 @@ pub fn install(config: ConfigManager) {
     CONFIG.lock(|c| *c.borrow_mut() = Some(config));
 }
 
+/// `f` on the manager, which it can only read; `None` only before `install`.
+pub fn read_config<R>(f: impl FnOnce(&ConfigManager) -> R) -> Option<R> {
+    CONFIG.lock(|c| c.borrow().as_ref().map(f))
+}
+
 /// `f` on the manager; `None` only before `install`.
 pub fn with_config<R>(f: impl FnOnce(&mut ConfigManager) -> R) -> Option<R> {
     CONFIG.lock(|c| c.borrow_mut().as_mut().map(f))

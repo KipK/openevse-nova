@@ -2,8 +2,8 @@
 //! PUT limits" and "System PUT", D3): `GET`/`PUT /api/v1/installer/limits`,
 //! `GET`/`PUT /api/v1/installer/system`, `PUT /api/v1/installer/ap-password` (task 5.11), the
 //! installer energy routes (`m2-phases-energy-meter` tasks 5.3, 5.4, answered by `energy_path`),
-//! `GET`/`PUT /api/v1/installer/mqtt` (`m2-mqtt-client` task 5.1: same PUT lock and `CONFIG_WAKE` as the
-//! system PUT, the answer is `mqtt::RESULT`),
+//! `GET`/`PUT /api/v1/installer/mqtt` (`m2-mqtt-client` task 5.1: the PUT lock and `CONFIG_WAKE`
+//! of the system PUT, the answer is `mqtt::RESULT`),
 //! `POST /api/v1/installer/wifi-scan` (`m1-web-ui` task 3.2, answered by `scan.rs`: it holds no lock
 //! and never waits on the radio), and the `installer_submit` task.
 //!
@@ -56,7 +56,7 @@ use api::installer::{
     render_restart_required, render_system,
 };
 use api::mqtt::resource::{MqttView, render_mqtt, render_put_mqtt, stage_mqtt};
-use api::render::Reply;
+use api::render::{Reply, STATE_BUF};
 use api::route::Call;
 use config::Installer;
 use config::wifi::StageTry;
@@ -211,14 +211,20 @@ pub async fn answer(
             CONFIG_WAKE.signal(());
             render_restart_required(AP_PASSWORD_RESULT.wait().await, buf)
         }
-        // The MQTT resource (`m2-mqtt-client` D7, task 5.4): the system PUT's lock and flow. Applying
-        // is the `config` task's (`mqtt::completed`, on the completion), so a handler dropped here
+        // The MQTT resource (`m2-mqtt-client` D7, task 5.4): the system PUT's lock and flow.
+        // Applying is the `config` task's (`mqtt::completed`, on the completion), so a handler dropped here
         // still leaves the store applied.
         Call::GetInstallerMqtt(gated) => {
             gated.open(&authorized)?;
             return render_mqtt_now(None, buf);
         }
         Call::PutInstallerMqtt(gated) => {
+            // Before anything is staged: with only the small error buffer (the heap refused the big
+            // one, `http.rs`) the verdict could not be rendered after the store, which would answer
+            // 503 for a PUT that was applied.
+            if buf.len() < STATE_BUF {
+                return Err(ApiError::Busy);
+            }
             let _serialised = PUT_LOCK.try_lock().map_err(|_| ApiError::Busy)?;
             mqtt::RESULT.reset();
             stage_mqtt_put(gated.open(&authorized)?)?;
@@ -278,7 +284,8 @@ fn render_mqtt_now(
         None => render_mqtt(&view, buf),
         Some(result) => render_put_mqtt(result, &view, buf),
     }
-    // `STATE_BUF` bytes hold the widest document (`installer_mqtt` tests); only a smaller buffer fails.
+    // `STATE_BUF` bytes hold the widest document (`installer_mqtt` tests); only a smaller buffer
+    // fails.
     .map_err(|_| ApiError::Busy)
 }
 
