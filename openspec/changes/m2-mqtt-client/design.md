@@ -118,14 +118,14 @@ Verification levels: L1 host, L2 esp-emu esp32s3, L3 hardware. "Unverified" mark
 - **Status** (core 0 only, for the API): `disabled | waiting_network | connecting | connected | backoff`, plus the last error: `dns | tcp | timeout | refused_auth | refused | protocol | no_memory`, its time and the time connected since.
 
 ### D4. Measurement topics and the hand-off interface
-- **Quantities** (`evse_core::measurement::Quantity`, no_std): `GridPower` (W; positive = import, negative = export), `GridCurrentL1`, `GridCurrentL2` and `GridCurrentL3` (A). The sign convention and units are documented here; enforcing them belongs to `m2-meter-input`. Voltage and solar power are left out (YAGNI). A later record version can add them.
+- **Quantities** (`evse_core::measurement::Quantity`, no_std): `GridPower` (W; positive = import, negative = export), `GridCurrentL1`, `GridCurrentL2` and `GridCurrentL3` (A), and `GridVoltage` (V, line to neutral; owner decision 2026-12-19: Home Assistant republishes the Linky's URMS1 on it, about once a minute, A25). The sign convention and units are documented here; enforcing them, and how a measured voltage replaces the configured nominal voltage (energy meter, `power_w`), belong to `m2-meter-input`. Solar power is left out (YAGNI, owner has no production). A later record version can add it.
 - **Payload parser** (`evse_core::measurement::parse_raw(&[u8]) -> Result<i32, PayloadError>`), total:
   - the grammar is optional ASCII spaces, then `[+-]?digits[.digits]`, then optional ASCII spaces;
   - the value is in thousandths of the unit, with extra decimals truncated toward zero;
   - errors: `TooLong` (more than 32 bytes), `NotANumber` (covers `unavailable`, `unknown`, an empty payload, JSON, exponents, commas, NaN), `OutOfRange` (beyond `i32`).
   - No floats are used.
 - **Reading:** `RawReading { value_milli: Result<i32, PayloadError>, received_at_ms: u64 }`. `received_at_ms` is the monotonic Embassy time when the PUBLISH was decoded.
-- **Hand-off cell:** `shared::MQTT_READINGS: Mutex<CS, Cell<[Option<RawReading>; 4]>>`, plus a per-quantity `u32` count of readings stored. It holds the latest value only: no queue, so no backlog and no unbounded growth. Any core can read it, so the future consumer may run on core 1. The source (MQTT) is the cell itself; `m2-meter-input` adds the API cell beside it.
+- **Hand-off cell:** `shared::MQTT_READINGS: Mutex<CS, Cell<[Option<RawReading>; 5]>>`, plus a per-quantity `u32` count of readings stored. It holds the latest value only: no queue, so no backlog and no unbounded growth. Any core can read it, so the future consumer may run on core 1. The source (MQTT) is the cell itself; `m2-meter-input` adds the API cell beside it.
 - **Rules (invariants, tested):**
   - **I1.** A PUBLISH with RETAIN = 1 never reaches the cell (A22). It is counted as `retained_dropped`. Measurement publishers must not depend on retained messages; the recipe says so.
   - **I2.** An unparseable payload replaces the cell's value with its error. The earlier value is never reported as the latest after it.
@@ -249,7 +249,7 @@ Why it is safe:
 - **A. Home Assistant automation (recommended).** It republishes only the values Nova needs. It can later compute a signed grid power (import − export) when production exists.
   - Trigger: a state change of `sensor.<zlinky>_rms_current` (and `_ph_b`, `_ph_c` on three-phase) and of `sensor.<zlinky>_apparent_power`.
   - Action: `mqtt.publish`, topic `nova/meter/grid_current_l1` (and so on), payload `{{ trigger.to_state.state }}`, `retain: false`.
-  - The configured Nova topics: `nova/meter/grid_power` and `nova/meter/grid_current_l1`, `_l2` and `_l3`.
+  - The configured Nova topics: `nova/meter/grid_power`, `nova/meter/grid_current_l1`, `_l2` and `_l3`, and `nova/meter/grid_voltage` (from the Linky's URMS1).
   - Apparent power (VA) stands in for W on a Linky without production. `m2-meter-input` decides how to use it.
 - **B. zigbee2mqtt attribute output.**
   - `advanced.output: attribute_and_json` keeps the HA integration working and adds `zigbee2mqtt/<ZLinky name>/rms_current` and the other attributes as raw values.

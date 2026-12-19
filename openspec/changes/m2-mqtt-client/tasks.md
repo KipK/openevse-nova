@@ -41,7 +41,7 @@
 
 ## 1. `evse-core`: measurement hand-off types
 
-- [ ] 1.1 `measurement::Quantity` (4 values) and `RawReading { value_milli: Result<i32, PayloadError>, received_at_ms }` (D4). Verify: the types build `no_std`, and their doc states the sign convention and the units [L1]
+- [ ] 1.1 `measurement::Quantity` (5 values) and `RawReading { value_milli: Result<i32, PayloadError>, received_at_ms }` (D4). Verify: the types build `no_std`, and their doc states the sign convention and the units [L1]
 - [ ] 1.2 `parse_raw` (D4), a total parser with no floats. Verify:
   - tests named after the scenarios "Integer current", "Negative power with decimals", "Source unavailable" and "JSON payload", plus `too_long` and `out_of_range`;
   - a proptest of 10,000 arbitrary byte strings up to 1024 bytes (no panic);
@@ -95,7 +95,7 @@
 - [ ] 6.3 Reconnection and settings: broker stopped and started ("Broker restarted"), wrong password ("Wrong password"), station link cut, and a settings change that moves a topic ("Topic moved"), all without a restart. Verify: the new tests pass [L2]
 - [ ] 6.4 Readings: integer, decimal, `unavailable`, JSON, retained (dropped), and an oversized message (session ends, counted), all read back through `GET /api/v1/installer/mqtt`. Verify: the new test passes [L2]
 - [ ] 6.5 Heap: `test_stream_heap.py` gains rows with MQTT connected: idle, 2 streams, and "2 streams + MQTT + upload" (admitted). A low-heap attempt is refused with `no_memory`, without a reset. Verify: the rows pass, and the figures are recorded in D2 [L2]
-- [ ] 6.6 No flash writes from traffic (I7): 10 min at 1 msg/s on the 4 topics plus 5 broker restarts, with no `config: store` line and `flash_erases.nvs` unchanged. Verify: the new test passes [L2]
+- [ ] 6.6 No flash writes from traffic (I7): 10 min at 1 msg/s on the 5 topics plus 5 broker restarts, with no `config: store` line and `flash_erases.nvs` unchanged. Verify: the new test passes [L2]
 - [ ] 6.7 Secrets: after a PUT with a password, no API response, event or console line (`console_support.py`) contains it. Verify: an extension of `test_console_secrets.py` passes [L2]
 - [ ] 6.8 Flood (I6): a charge on the simulator, 200 msg/s for 5 min, then mode Off. Pass: worst RAPI gap below 2000 ms, Off stored within 1000 ms, `GET /api/v1/state` answering throughout; also the RAPI frames are only the schedule's (MQTT never acts on the charger). Verify: the new test passes [L2]
 - [ ] 6.9 Off behind a collecting store with seven keys (A12, R6): rerun `test_off_behind_a_collecting_energy_store` and the installer variant with an MQTT record present. Verify: Off stored ≤ 1000 ms; the figures are recorded in A12 [L2]
@@ -104,7 +104,7 @@
 ## 7. Web UI
 
 - [ ] 7.1 The MQTT section replaces its placeholder:
-  - the installer form: enabled, host, port, client id, user, a password field never filled from the device, base topic, and the 4 measurement topics with their units and sign convention;
+  - the installer form: enabled, host, port, client id, user, a password field never filled from the device, base topic, and the 5 measurement topics with their units and sign convention;
   - 422 field marking;
   - the help text points to the recipe (8.1);
   - EN and FR.

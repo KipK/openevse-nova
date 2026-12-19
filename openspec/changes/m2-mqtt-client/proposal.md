@@ -16,7 +16,7 @@ The next change, `m2-meter-input`, gives those numbers meaning: validity, freshn
   - enabled, broker host and port, client id and user;
   - the password, stored as a secret and never echoed;
   - the base topic;
-  - one topic for each of 4 measurement quantities: grid power, and grid current on L1, L2 and L3.
+  - one topic for each of 5 measurement quantities: grid power, grid current on L1, L2 and L3, and grid voltage.
 
   The record is stored only when the installer saves it. It applies without a restart, once stored.
 - **Connection.**

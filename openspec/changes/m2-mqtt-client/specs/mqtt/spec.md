@@ -73,7 +73,7 @@ For each quantity Nova SHALL keep only the latest reading in RAM, with its value
 - **THEN** every reading is empty until a new message arrives
 
 #### Scenario: Ten minutes of readings
-- **WHEN** the four measurement topics receive one message per second for 10 minutes
+- **WHEN** the five measurement topics receive one message per second for 10 minutes
 - **THEN** no record store runs and the `nvs` erase count is unchanged
 
 ### Requirement: Retained replays never reach the readings
