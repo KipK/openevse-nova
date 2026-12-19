@@ -34,7 +34,7 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
   - Verify: A20 is rewritten with the evidence. A simulator gap moves the matching L2 scenario to group 9 and is noted in task 6.3 [L1, L2]
   - Done 2026-12-19: heartbeat expiry never wakes (L1 source). Simulator gaps (L2): no 0x0100 for a plug-in while asleep, sleep kept across `$FR`, no button or timer wake (A20, R5)
 - [x] 0.4 Owner answers Q1 (no hand-over after an unplanned reset), Q2 (relaxed reserve) and Q3 (state B accepted and held). Verify: the answers are recorded in design "Open Questions" and the design is adjusted
-- [ ] 0.5 Design review by a fresh `architect`, after 0.1–0.4. It checks:
+- [x] 0.5 Design review by a fresh `architect`, after 0.1–0.4. It checks:
   - coherence with `m2-mqtt-client` (D9) and `m2-ap-heap-on-demand`;
   - the admission order (D3);
   - the hold bound (D4);
@@ -42,12 +42,14 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
   - the heap feasibility against the 0.2 figures;
   - the missing cases of the failure tables.
   - Verify: findings folded into the design, the specs and these tasks
+  - Done 2026-12-19 (fresh architect): findings folded as listed in design "Design review 0.5"; tasks 1.2, 1.5, 2.2, 2.3, 3.1, 3.2, 3.4, 4.2, 4.3, 6.5–6.8 and 9.10 amended; `openspec validate --strict` passes
 - [ ] 0.6 Safety review of the design by `safety-reviewer` (mandatory). Scope:
   - the update gate and its release guarantees (D2, D4, I1, I3–I5, I9);
   - the RAPI frames (I10: no new command, no forbidden one);
   - the hand-over that lets a fresh boot resume a sleeping controller (D5, I6, I7, residual R3);
   - the Off bound under the held reserve and the patient switch restart (D7, R4);
-  - comms loss before, during and at the release of the hold.
+  - comms loss before, during and at the release of the hold;
+  - from review 0.5: the hint bound `HANDOVER_MAX_MS` and its value (A31 unverified), the `button_owned` option for the note (D5 residual), the note and the patient restart keyed on "switched" (installer restart after the switch), the R7 disposition (accept and baseline), and the 503-after-hold pause cycle (D3).
   - Verify: findings folded, gate passed before group 1 starts
 
 ## 1. `evse-core`: gate, hold, hand-over hint (agent: `senior-dev`, safety-path state machine)
@@ -55,7 +57,7 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
 - [ ] 1.1 `Gate::FirmwareUpdate` appended to `Gate::ALL` with reason "firmware update", and its bit. Verify: the existing resolver tests pass, and `scenario_firmware_update_gate` (charge-constraints) passes [L1]
 - [ ] 1.2 `Charger::hold_for_update(now_ms, number)`, `HOLD_MAX_MS` = 400,000, and `ChargerState::update_hold { upload, since_ms }`. Verify (I4):
   - `scenario_hold_during_a_connected_vehicle`;
-  - `scenario_hold_that_outlives_its_bound`;
+  - `scenario_hold_that_outlives_its_bound` (warning logged once);
   - `scenario_new_upload_number` [L1]
 - [ ] 1.3 Release through the existing resume rules. Verify (I5):
   - `scenario_hold_released` (no `$FE` before t = 40000 ms);
@@ -69,7 +71,8 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
   - `scenario_sleeping_controller_without_a_hand_over` (unchanged behaviour);
   - `scenario_hand_over_with_mode_off_restored`;
   - `scenario_controller_awake_at_the_first_reading`;
-  - `scenario_controller_reboot_before_the_first_reading` [L1]
+  - `scenario_controller_reboot_before_the_first_reading`;
+  - `scenario_hand_over_hint_expires` (`HANDOVER_MAX_MS` = 15000 ms from start, design D5, I7) [L1]
 - [ ] 1.6 `charge_in_progress(&ChargerState, now_ms, max_age_ms)`: status `charging`, snapshot within its maximum age. Verify: true only for a fresh 0x03; false for 0x02, sleeping (including 0xFE with the charging vflag 0x0040 still set, as a controller put to sleep from C reports it, A20), unknown and a stale snapshot [L1]
 
 ## 2. `api`: admission, hold token, note decision, contract (agent: `rust-dev`)
@@ -80,28 +83,28 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
   - `scenario_vehicle_connected_but_not_charging`;
   - `scenario_charger_paused_by_the_user`;
   - `scenario_link_down_at_admission` [L1]
-- [ ] 2.2 `HoldToken` owned by `Upload`, created only without `confirm=foreign-image`. It clears the hold cell in the same drop as `UpdateGuard`, is kept through `Switching::switched`, and is released by `restored`. Verify (I3): one test per exit of `admit`, `switch` and `restored`; foreign-confirmed uploads never create one [L1]
-- [ ] 2.3 `handover_note(&ChargerState) -> bool`: true only for `paused` by Nova for a gate. Verify (I6): a table test over every `ChargeStatus` and `PausedBy`, and true only for `Nova(Gate)` [L1]
+- [ ] 2.2 `Slots::update_hold` (a field of the `Slots` table, design A27, D2) and `HoldToken` owned by `Upload`, created only without `confirm=foreign-image`. It sets the field from the upload number, clears it in the same drop as `UpdateGuard`, is kept through `Switching::switched`, and is released by `restored`. If `m2-mqtt-client` landed first, it rides beside that change's resume token (design D9). Verify (I3): one test per exit of `admit`, `switch` and `restored`; foreign-confirmed uploads never create one [L1]
+- [ ] 2.3 `handover_note(&Snapshot, now_ms, switched) -> bool`: true only for `paused` by Nova for a gate, with the snapshot at most `SNAPSHOT_MAX_AGE_MS` old and the update switched. Verify (I6): a table test over every `ChargeStatus` and `PausedBy`, true only for `Nova(Gate)`; false for a snapshot 1001 ms old and for `switched` false [L1]
 - [ ] 2.4 `api/openapi.yaml`: gate enum gains `firmware_update`; the firmware route's 409 gains `charge_in_progress`; `api_version` unchanged. Verify: `scenario_contract_carries_the_new_names`, `scenario_state_during_a_held_upload` and `scenario_resume_during_a_held_upload` (handler tests); `api/check.sh` passes [L1]
 
 ## 3. Firmware glue (agent: `esp-firmware-dev`; code review by `senior-dev`)
 
-- [ ] 3.1 `shared::UPDATE_HOLD: AtomicU32`; `control.rs` calls `hold_for_update` before each input call, next to `hold_local_resume`. Verify: builds with `NOVA_LINT=1` for `test esp32s3` and `release esp32` [L1]
+- [ ] 3.1 `control.rs` calls `hold_for_update(now, SLOTS.update_hold())` before each input call, and before `SLOTS.run` applies commands, next to `hold_local_resume`. Verify: builds with `NOVA_LINT=1` for `test esp32s3` and `release esp32` [L1]
 - [ ] 3.2 `upload.rs` order of design D3:
-  - the charging re-check after the PIN;
-  - the hold raised through the token;
-  - then `Block::take` (with the proof wait of group 4 if kept).
+  - the upload number (`mailbox.next_upload()`) taken before `Block::take`;
+  - the charging re-check after the PIN and the hold raised through the token, in one synchronous step, then `CORE1_WAKE`;
+  - the proof wait of group 4, then the MQTT yield if `m2-mqtt-client` landed, then `Block::take` (design D3 step 5, D9).
   - Log lines go through the shared `note` sites. Verify: builds with `NOVA_LINT=1`; L2 in group 6 [L1]
 - [ ] 3.3 `ota.rs`: the no-vehicle final check also runs for an upload carrying `confirm=foreign-image` whose image is Nova. Verify: builds; L2 in 6.10 [L1]
-- [ ] 3.4 `restart.rs`: on the restart of a switch only, write the note from the snapshot of the last check after the log flush (no `.await` before the reset), else write zeros. Verify: builds; a log line `restart: hand-over note <set|clear>`; L2 in 6.6 [L1]
+- [ ] 3.4 `restart.rs`: in the last check after the log flush (no `.await` before the reset), write the note from `handover_note(snapshot, now, SLOTS.is_switched())`, else zeros. Any restart while switched qualifies, the installer's included. Verify: builds; a log line `restart: hand-over note <set|clear>`; L2 in 6.6 [L1]
 - [ ] 3.5 `main.rs`: read the note, clear it, pass `StartHint` to the `Charger` before core 1 starts; log `boot: hand-over note <valid|none>`. Verify: builds; L2 in 6.6 (`test_scenario_note_used_by_one_boot_only`: a second reset after a hand-over finds no note) [L1]
 - [ ] 3.6 Size gates and the note's address. Verify: `release esp32` and `test esp32s3` pass their gates, with the delta against main recorded here and in design R6; `build.sh` fails unless the note's symbol is at `_rtc_slow_persistent_start` (the only persistent static, A18) [L1]
 
 ## 4. Held reserve (owner accepted Q2 on 2026-12-19; kept only if probe 0.2 says so; agent: `esp-firmware-dev`, `rust-dev` for the `api` part)
 
 - [ ] 4.1 `api::firmware_update::Heap` with `reserve_full_bytes` and `reserve_held_bytes`, and `proof(&ChargerState, upload)`: this upload's hold echoed and `pause_confirmed_at_ms ≥ since_ms`. The early admission check uses the held figure. Verify (I8): `scenario_upload_with_the_hold_not_proven` and table tests of the proof (wrong upload number, reading before `since_ms`, no confirmed pause) [L1]
-- [ ] 4.2 `ota::HEAP_RESERVE_HELD_BYTES` with a compile-time assertion that it equals `HEAP_RESERVE_BYTES` minus the 24 hot lines. `upload.rs` waits ≤ 3000 ms for the proof (snapshot polled at most every 250 ms, early exit), then calls `Block::take(reserve)`. Verify: builds with `NOVA_LINT=1`; `test_scenario_hold_proven_in_state_a` and `test_scenario_hold_not_proven_with_the_link_down` at L2 in 6.5 [L1]
-- [ ] 4.3 The restart after a switch waits as `RestartKind::Unattended`. Verify: builds; `scenario_off_after_the_switch_under_a_starved_cache` at L2 in 6.8 [L1]
+- [ ] 4.2 `ota::HEAP_RESERVE_HELD_BYTES` with a compile-time assertion that it equals `HEAP_RESERVE_BYTES` minus the 24 hot lines. `upload.rs` waits ≤ 3000 ms for the proof (snapshot polled at most every 250 ms, early exit), asking one reading through `STATUS_REQ` once the snapshot echoes the hold (design A29), then calls `Block::take(reserve)`. The chosen reserve travels with the upload to `ota::start`, whose check uses it instead of the constant (design A10, I11). Verify: builds with `NOVA_LINT=1`; `test_scenario_hold_proven_in_state_a`, `test_scenario_hold_proven_with_the_controller_already_paused_by_nova`, `test_scenario_hold_not_proven_with_the_link_down` and `test_scenario_held_upload_keeps_its_reserve_at_its_first_sector` at L2 in 6.5 [L1]
+- [ ] 4.3 Once `SLOTS.is_switched()`, the restart waits as `RestartKind::Unattended`, checked at the task's wake and at each check, through its own entry, not `config::wifi::UnattendedRestart` (design D7, A30, I12). Verify: builds; an L1 test of the kind choice (`api::reset`); `scenario_off_after_the_switch_under_a_starved_cache` and `test_scenario_installer_restart_after_the_switch` at L2 in 6.8 [L1]
 
 ## 5. Web UI (agent: `web-ui-dev`)
 
@@ -116,29 +119,33 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
   - no `$FE` or `$SB` is sent during the upload;
   - the relay log of the whole test has no `$SC n M`, `$FF <safety> 0`, `$Z0`, `$FF E` or `$FC`;
   - simulator gap (0.3, A20): the plug-in while asleep raises no 0x0100, so this test asserts the state only, never the vehicle flag; the flag is checked at L3 (9.7, 9.9) [L2]
-- [ ] 6.4 Release paths, one test each: client gone at 300000 B, 422 corrupted byte, stall 10 s, `storage_error` through the existing hooks, and a restored switch through `test_ota_hooks.py`. Verify (I3, I5): the hold is gone from the state at the refusal, the first `$FE` comes ≥ 30000 ms after the gate reopened, and a user pause made during the upload is kept [L2]
+- [ ] 6.4 Release paths, one test each: client gone at 300000 B, 422 corrupted byte, stall 10 s, `storage_error` through the existing hooks, and a restored switch through `test_ota_hooks.py`. Verify (I3, I5): the hold is gone from the state at the refusal, the first `$FE` comes ≥ 30000 ms after the gate reopened, and a user pause made during the upload is kept. Also record, on the successful uploads of group 6, the time from the last body byte to the restart request (design D4 budget, estimated ≤ 10 s, unverified) [L2]
 - [ ] 6.5 Comms loss through the relay cut. Verify:
   - link down at admission: accepted, `$FS` after the resync, the full reserve in the log;
   - cut while held: the controller stays 0xFE and the upload completes;
   - cut at release: `$FE` only after the resync and the dwell;
-  - `test_scenario_hold_proven_in_state_a` and `test_scenario_hold_not_proven_with_the_link_down` (group 4 only) [L2]
+  - `test_scenario_hold_proven_in_state_a`, `test_scenario_hold_proven_with_the_controller_already_paused_by_nova` (mode Off), `test_scenario_hold_not_proven_with_the_link_down` and `test_scenario_held_upload_keeps_its_reserve_at_its_first_sector`: 3 streams and no other traffic put the free heap between the two figures (58,460 B, design D7), so the upload must pass `ota::start` and complete (group 4 only) [L2]
 - [ ] 6.6 Hand-over (stays L2: probe 0.1 found esp-emu keeps RTC memory across both restarts). Verify (I6, I7):
   - `test_scenario_update_with_the_controller_held_by_the_update_only` (B: one `$FE` ≥ 30000 ms after the new image's start, then charging);
   - `test_scenario_update_with_no_vehicle` (state 0x01 afterwards);
   - `test_scenario_user_paused_during_the_upload` (external stop, no `$FE`);
   - `test_scenario_link_down_at_the_restart` (no note);
-  - `test_scenario_note_used_by_one_boot_only` [L2]
+  - `test_scenario_note_used_by_one_boot_only`;
+  - `test_scenario_hand_over_hint_expires` (relay cut from before the new image's boot until 20 s after it: external stop, no `$FE`);
+  - record the time from the new image's boot to its first state observation over the runs of this task, against `HANDOVER_MAX_MS` (design A31; must stay under a third of it) [L2]
 - [ ] 6.7 Heap ladder in `test_stream_heap.py` (rows added beside A16's, on the image of this change, and again on whichever of `m2-mqtt-client` and `m2-ap-heap-on-demand` lands last). Rows:
   - 2 streams + held upload: accepted, `min_free` ≥ 32,768 B;
   - 3 streams + held upload, no other request in flight: accepted; with other traffic a 503 `busy` is allowed (probe 0.2: not promised), streams kept, no reset;
   - 3 streams + upload with the link cut: 503 `busy`, streams kept, no reset;
-  - AP rows unchanged.
+  - AP rows unchanged;
+  - R7 baseline (design R7 decision rule), on **main** and on this change: 2 streams + upload + 4 extra sequential requests during a collecting store, 12 runs each, lowest `min_free` and the count under 32,768 B. If main never dips and this change does, group 4 stops for an architect and owner decision.
   - Verify: figures recorded in design D7 and D9 [L2]
 - [ ] 6.8 Off bound. Verify:
   - `test_scenario_off_during_an_update` (unchanged, 24 lines, ≤ 1000 ms);
   - `test_scenario_off_during_a_held_update_with_a_starved_cache` (≤ 5000 ms, worst recorded);
   - `test_scenario_off_just_before_the_switch` (stored before the erase);
-  - `test_scenario_off_after_the_switch_under_a_starved_cache` (the new image boots in Off) [L2]
+  - `test_scenario_off_after_the_switch_under_a_starved_cache` (the new image boots in Off);
+  - `test_scenario_installer_restart_after_the_switch` (patient wait in the log, note by the D5 rule) [L2]
 - [ ] 6.9 Rework `test_scenario_new_image_that_resets_before_its_first_target_during_a_charge` (`test_ota_rollback.py`): the upload is accepted with the link cut while the simulator charges, and the link is restored after the restart. Add `test_scenario_update_accepted_with_the_link_down_during_a_charge`. Verify: both pass [L2]
 - [ ] 6.10 `test_scenario_foreign_confirmed_upload_carrying_a_nova_image`: no hold; plug-in before the last byte gives 409 `vehicle_connected`. The existing foreign tests pass unchanged. Verify: passes [L2]
 - [ ] 6.11 Full suite. Verify: `L2_CHIP=esp32s3 tests/l2/ci-run.sh nova all` passes; `esp32` `emu` subset passes [L2]
@@ -170,3 +177,6 @@ Later, with a real vehicle on the owner's chargers:
 - [ ] 9.7 Vehicle plugged in during an upload: no charge during the upload; the update completes; charging starts 30–40 s after the restart. [L3]
 - [ ] 9.8 Vehicle connected in B (full or waiting on its own timer) at the upload: held, then back to B or C after the hand-over. [L3]
 - [ ] 9.9 While asleep with the vehicle plugged, the controller keeps `ECVF_EV_CONNECTED` (closes `m1-ota` L3 task 6.6). [L3]
+
+Now, on the test charger (no vehicle needed):
+- [ ] 9.10 Button owned (`button_owned` true in the state): during the switch restart of an update, press the controller button once. The controller stays 0xFE, the new image logs `boot: hand-over note valid`, and the `$FE` comes 30–40 s after boot (design A20, R3). [L3]

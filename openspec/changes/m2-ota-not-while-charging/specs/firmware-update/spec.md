@@ -52,13 +52,6 @@ The update hold SHALL be released in the same step as the update latch on every 
 - **WHEN** the user paused the charge during a held upload and the upload then fails
 - **THEN** no `$FE` is sent until the user resumes
 
-### Requirement: The update hold is bounded
-An update hold SHALL stop closing the gate `firmware_update` 400000 ms after the charging core first saw it, whether or not it was released.
-
-#### Scenario: Hold that is never released
-- **WHEN** the update hold stays raised for 400000 ms after the charging core first saw it
-- **THEN** the gate `firmware_update` opens and a warning is logged
-
 ### Requirement: Foreign-confirmed uploads take no hold
 An upload with `confirm=foreign-image` SHALL take no update hold. Its switch SHALL require the no-vehicle final check of foreign images whatever image it carries.
 
@@ -67,7 +60,7 @@ An upload with `confirm=foreign-image` SHALL take no update hold. Its switch SHA
 - **THEN** no hold is taken, the response is 409 `vehicle_connected`, and nothing is switched
 
 ### Requirement: The restart after a Nova update leaves a hand-over note
-On the restart that follows a switch, and only on it, the firmware SHALL write a hand-over note in RTC slow memory: a fixed magic and its bitwise complement. It SHALL decide on the snapshot of the restart's last check, which runs with no wait before the reset. The note is written if that snapshot shows the charger paused by Nova for a closed gate; both words are written zero otherwise.
+On a restart whose last check finds the update switched, and only on it, the firmware SHALL write a hand-over note in RTC slow memory: a fixed magic and its bitwise complement. It SHALL decide on the snapshot of the restart's last check, which runs with no wait before the reset. The note is written if that snapshot is at most 1000 ms old and shows the charger paused by Nova for a closed gate. Both words are written zero otherwise, a restart before the switch included.
 
 #### Scenario: Update with the controller held by the update only
 - **WHEN** a held Nova upload completes, the controller sleeps with a vehicle in state B only because of the update gate, and the unit restarts into the new image
@@ -84,6 +77,10 @@ On the restart that follows a switch, and only on it, the firmware SHALL write a
 #### Scenario: Link down at the restart
 - **WHEN** the link is down at the last check of the restart after a switch
 - **THEN** no note is written, and a sleeping controller is an external stop for the new image
+
+#### Scenario: Installer restart after the switch
+- **WHEN** an installer restart is requested after the switch of a held Nova upload and before the switch's own restart
+- **THEN** that restart waits as an unattended restart, and the note is written by the same rule as for the switch's own restart
 
 #### Scenario: Crash during an upload
 - **WHEN** the firmware panics during a held upload while the controller sleeps
@@ -112,10 +109,14 @@ When a Nova update switches while the controller charges (an upload accepted wit
 - **THEN** none of its boots sends a heartbeat pulse, and the controller falls back to 6000 mA within 30 s of the last pulse
 
 ### Requirement: An upload waits for a proof of its hold
-An upload SHALL wait at most 3000 ms after raising its hold for a charger snapshot that shows this upload's hold and a reading of the sleeping controller received after the hold was applied and after the controller accepted Nova's `$FS`. Without such a snapshot by then, the hold SHALL count as not proven.
+An upload SHALL wait at most 3000 ms after raising its hold for a charger snapshot that shows this upload's hold and a reading of the sleeping controller. That reading must be received after the hold was applied, while Nova's latest run command is a `$FS` the controller accepted. Once the snapshot shows the hold, the upload SHALL ask for one state reading. Without such a snapshot by then, the hold SHALL count as not proven.
 
 #### Scenario: Hold proven in state A
 - **WHEN** the controller is in state 0x01 on a live link and a Nova upload raises its hold
+- **THEN** the hold is proven within 3000 ms
+
+#### Scenario: Hold proven with the controller already paused by Nova
+- **WHEN** the mode is Off, the controller sleeps after Nova's accepted `$FS`, and a Nova upload raises its hold
 - **THEN** the hold is proven within 3000 ms
 
 #### Scenario: Hold not proven with the link down
@@ -138,7 +139,7 @@ With a proven hold, the upload's heap rule SHALL leave the read-cache hot reserv
 - **THEN** the response is 503 `busy`, the hold is released and nothing is written
 
 ### Requirement: The restart after a switch waits as an unattended restart
-The restart that follows a switch SHALL wait for pending configuration stores as an unattended restart does.
+Once the update is switched, every restart, the switch's own and an installer restart alike, SHALL wait for pending configuration stores as an unattended restart does.
 
 #### Scenario: Off after the switch under a starved cache
 - **WHEN** an update admitted with a proven hold has switched, the cache has fewer than 24 hot lines, and the user sets mode Off before the restart
@@ -147,7 +148,7 @@ The restart that follows a switch SHALL wait for pending configuration stores as
 ## MODIFIED Requirements
 
 ### Requirement: The image is streamed without a full-image buffer
-The firmware SHALL write the image to the inactive OTA slot as it arrives, holding at most one 4096 B sector of it in RAM. It SHALL refuse an upload with 503 `busy` unless the free heap left after its work block still covers the read-cache hot reserve and the cache slot table, plus the 24 hot read-cache lines unless the update hold is proven.
+The firmware SHALL write the image to the inactive OTA slot as it arrives, holding at most one 4096 B sector of it in RAM. It SHALL refuse an upload with 503 `busy` unless the free heap left after its work block still covers the read-cache hot reserve and the cache slot table, plus the 24 hot read-cache lines unless the update hold is proven. Every later heap check of the same upload SHALL use the reserve chosen when its work block was taken.
 
 #### Scenario: Image larger than free RAM
 - **WHEN** an installer uploads a 1,848,192 B image to a unit with about 105 KB of free heap
@@ -156,6 +157,10 @@ The firmware SHALL write the image to the inactive OTA slot as it arrives, holdi
 #### Scenario: Heap too low for an update
 - **WHEN** free heap minus the work block would fall below the read-cache hot reserve plus the cache slot table
 - **THEN** the response is 503 `busy` and nothing is written
+
+#### Scenario: Held upload keeps its reserve at its first sector
+- **WHEN** an upload with a proven hold took its work block with the free heap covering the held reserve but not the full reserve
+- **THEN** its first sector is written and the update is not refused with 503 `busy`
 
 #### Scenario: Heap too low for an update without a proven hold
 - **WHEN** the update hold is not proven and free heap minus the work block would fall below the read-cache hot reserve plus its hot lines and the slot table

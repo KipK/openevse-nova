@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: A firmware update hold closes a gate
-Nova SHALL take the firmware update hold as a level input, an upload number or none, read before every input call. It SHALL keep the gate "firmware update" closed while a number is given. The state SHALL show the number in force and the time Nova first saw it.
+Nova SHALL take the firmware update hold as a level input, an upload number or none, read before every input call, command calls included. It SHALL keep the gate "firmware update" closed while a number is given. The state SHALL show the number in force and the time Nova first saw it.
 
 #### Scenario: Hold during a connected vehicle
 - **WHEN** a vehicle is connected in state 0x02 in mode Normal and the update hold is raised
-- **THEN** `$FS` is the next control frame and the status is "paused by Nova (gate)" with the closed gate "firmware update"
+- **THEN** `$FS` is the next control frame, and once the controller reports state 0xFE the status is "paused by Nova (gate)" with the closed gate "firmware update"
 
 #### Scenario: Resume refused during the hold
 - **WHEN** the update hold is in force and the user sends resume
@@ -24,7 +24,7 @@ The gate "firmware update" SHALL stay closed for at most 400000 ms after Nova fi
 
 #### Scenario: Hold that outlives its bound
 - **WHEN** the same upload number is given for 400000 ms after Nova first saw it
-- **THEN** the gate "firmware update" opens and the pause ends by the resume rules
+- **THEN** the gate "firmware update" opens, a warning is logged once, and the pause ends by the resume rules
 
 #### Scenario: New upload number
 - **WHEN** a hold ends and a new upload number is given 1000 ms later
@@ -57,7 +57,7 @@ When Nova starts with an update hand-over hint, a first state observation that s
 - **THEN** no `$FE` is sent while the mode is Off
 
 ### Requirement: The hand-over hint is used once
-The hand-over hint SHALL be discarded by a first state observation that does not show the controller sleeping, and by a controller reboot seen or detected before the first observation.
+The hand-over hint SHALL be discarded by a first state observation that does not show the controller sleeping, by a controller reboot seen or detected before the first observation, and when no state observation has come within 15000 ms of Nova's start.
 
 #### Scenario: Controller awake at the first reading
 - **WHEN** Nova starts with the hint and the first reading shows state 0x01, and the controller later sleeps on its own
@@ -66,3 +66,7 @@ The hand-over hint SHALL be discarded by a first state observation that does not
 #### Scenario: Controller reboot before the first reading
 - **WHEN** Nova starts with the hint and the link detects a controller reboot before the first state reading, which then shows state 0xFE
 - **THEN** that sleep is an external stop
+
+#### Scenario: Hand-over hint expires
+- **WHEN** Nova starts with the hint, the link stays down for 20000 ms, and the first reading then shows state 0xFE
+- **THEN** that sleep is an external stop and no `$FE` is sent
