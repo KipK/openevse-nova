@@ -221,3 +221,101 @@ it('has the warning text in both languages', () => {
     expect(locales[lang]['warning_detail.mqtt_config_unreadable']).toBeTruthy();
   }
 });
+
+it('sends the edited port as a number and an emptied port as 0, refused as invalid', async () => {
+  fake.http.on('PUT', path, json(200, document_({}, { port: 8883 })), apiError(422, 'invalid_field', { field: 'port' }));
+  await start();
+  await fireEvent.input(field('Broker port'), { target: { value: '8883' } });
+  await fireEvent.submit(field('Password').form!);
+  await advance(0);
+  expect(body(0).port).toBe(8883);
+  expect(field('Broker port').value).toBe('8883');
+  await fireEvent.input(field('Broker port'), { target: { value: '' } });
+  await fireEvent.submit(field('Password').form!);
+  await advance(0);
+  expect(body(1).port).toBe(0);
+  expect(field('Broker port').getAttribute('aria-invalid')).toBe('true');
+  expect(screen.getByText('Enter a port from 1 to 65535.')).toBeTruthy();
+});
+
+it('marks a refused password and a refused protocol', async () => {
+  fake.http.on('PUT', path, apiError(422, 'invalid_field', { field: 'password' }), apiError(422, 'invalid_field', { field: 'protocol' }));
+  await start();
+  await fireEvent.input(field('Password'), { target: { value: 'x' } });
+  await fireEvent.submit(field('Password').form!);
+  await advance(0);
+  expect(field('Password').getAttribute('aria-invalid')).toBe('true');
+  expect(screen.getByText('A password needs a user, and is at most 64 bytes.')).toBeTruthy();
+  await fireEvent.submit(field('Password').form!);
+  await advance(0);
+  expect(field('Protocol').getAttribute('aria-invalid')).toBe('true');
+  expect(field('Protocol').getAttribute('aria-describedby')).toBe('mqtt-protocol-error');
+});
+
+it('sends an empty password when the user is cleared after a password was typed', async () => {
+  fake.http.on('PUT', path, json(200, document_()));
+  await start();
+  await fireEvent.input(field('Password'), { target: { value: 'typed' } });
+  await fireEvent.input(field('User'), { target: { value: '' } });
+  await fireEvent.submit(field('Password').form!);
+  await advance(0);
+  expect(body()).toMatchObject({ user: '', password: '' });
+});
+
+it('shows a memory shortage as the last error', async () => {
+  await start(json(200, document_({ state: 'backoff', last_error: 'no_memory', last_error_age_ms: 2000 })));
+  expect(screen.getByText(/Not enough memory for the connection\./)).toBeTruthy();
+});
+
+it('hints are linked to their fields', async () => {
+  await start();
+  expect(field('Client id').getAttribute('aria-describedby')).toBe('mqtt-client_id-hint');
+  expect(document.getElementById('mqtt-grid_power_topic-hint')!.textContent).toMatch(/import/);
+  expect(field('Grid power topic (W)').getAttribute('aria-describedby')).toBe('mqtt-grid_power_topic-hint');
+});
+
+it('reads at once when the page becomes visible again, and stops after leaving the page', async () => {
+  await start();
+  const hide = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  document.dispatchEvent(new Event('visibilitychange'));
+  fake.ws.last.sendState(stateFixture('charging'));
+  await advance(8000);
+  expect(fake.http.sent('GET', path)).toHaveLength(1);
+  hide.mockReturnValue('visible');
+  document.dispatchEvent(new Event('visibilitychange'));
+  await advance(0);
+  expect(fake.http.sent('GET', path)).toHaveLength(2);
+  fake.ws.last.sendState(stateFixture('charging'));
+  await advance(6000);
+  expect(fake.http.sent('GET', path)).toHaveLength(3);
+
+  history.replaceState(null, '', '#settings');
+  window.dispatchEvent(new HashChangeEvent('hashchange'));
+  await advance(0);
+  fake.ws.last.sendState(stateFixture('charging'));
+  await advance(10000);
+  expect(fake.http.sent('GET', path)).toHaveLength(3);
+});
+
+it('goes back to the password page when the session ends during a refresh', async () => {
+  await start(json(200, document_()), apiError(401, 'unauthorized'));
+  fake.ws.last.sendState(stateFixture('charging'));
+  await advance(5500);
+  expect(screen.queryByLabelText('Broker port')).toBeNull();
+  expect(screen.getByLabelText('Installer password')).toBeTruthy();
+  fake.ws.last.sendState(stateFixture('charging'));
+  await advance(10000);
+  expect(fake.http.sent('GET', path)).toHaveLength(2);
+});
+
+it('drops a read that was started before a save', async () => {
+  fake.http.on('PUT', path, json(200, document_({}, { host: 'saved.lan' })));
+  await start(json(200, document_()), json(200, document_({}, { host: 'stale.lan' }), 3000));
+  fake.ws.last.sendState(stateFixture('charging'));
+  await advance(5000);
+  await fireEvent.submit(field('Password').form!);
+  await advance(4000);
+  fake.ws.last.sendState(stateFixture('charging'));
+  await advance(0);
+  expect(field(/Broker host/).value).toBe('saved.lan');
+});

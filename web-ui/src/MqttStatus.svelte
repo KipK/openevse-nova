@@ -11,7 +11,7 @@
 <section aria-labelledby="mqtt-status-title">
   <h3 id="mqtt-status-title">{t('mqtt.status')}</h3>
   <dl>
-    <dt>{t('mqtt.connection')}</dt>
+    <dt>{t('mqtt.status')}</dt>
     <dd>
       {t('mqtt.state.' + status.state)}
       {#if status.connected_for_ms !== null}({age(status.connected_for_ms)}){/if}

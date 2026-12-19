@@ -14,6 +14,8 @@
   let form = $state<MqttForm>();
   let visible = $state(document.visibilityState === 'visible');
   let reading = false;
+  // Bumped when a save starts: a read begun before it must not overwrite the saved document.
+  let epoch = 0;
   let saving = $state(false);
   let saved = $state(false);
   let readError = $state(false);
@@ -22,21 +24,23 @@
   // A primitive, so a new snapshot does not restart the refresh timer.
   const online = $derived(connection.health.installerActions);
   const disabled = $derived(!online || saving || !form);
-  const shown: string[] = ['host', 'port', 'client_id', 'user', 'password', 'base_topic', ...topicFields];
+  const shown: string[] = ['host', 'port', 'protocol', 'client_id', 'user', 'password', 'base_topic', ...topicFields];
   const invalid = $derived(saveError?.code === 'invalid_field' ? String(saveError.details.field) : undefined);
 
   async function read(settings: boolean) {
     if (reading || saving) return;
     reading = true;
+    const mine = epoch;
     try {
       const document = await connection.api.installer<MqttDocument>('GET', path);
+      if (mine !== epoch) return;
       doc = document;
       if (settings || !form) form = toForm(document);
       readError = false;
     } catch (error) {
-      if (installerError(error).code !== 'not_sent') readError = true;
+      if (mine === epoch && installerError(error).code !== 'not_sent') readError = true;
     } finally {
-      reading = false;
+      if (mine === epoch) reading = false;
     }
   }
 
@@ -54,6 +58,8 @@
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     if (disabled || !form) return;
+    epoch++;
+    reading = false;
     saving = true;
     saved = false;
     saveError = undefined;
@@ -77,17 +83,21 @@
   }
 </script>
 
-<svelte:document onvisibilitychange={() => { visible = document.visibilityState === 'visible'; }} />
+<svelte:document onvisibilitychange={() => {
+  visible = document.visibilityState === 'visible';
+  if (visible && loaded) void read(false);
+}} />
 
 {#snippet fault(field: string)}
   {#if invalid === field}<p id={'mqtt-' + field + '-error'} role="status">{t(reason(field))}</p>{/if}
 {/snippet}
 
-{#snippet text(field: 'host' | 'client_id' | 'user' | 'base_topic' | typeof topicFields[number], type = 'text')}
+{#snippet text(field: 'host' | 'client_id' | 'user' | 'base_topic' | typeof topicFields[number], hint = '')}
   {@const id = 'mqtt-' + field}
   <label for={id}>{t('mqtt.' + field)}</label>
-  <input {id} {type} bind:value={form![field]} {disabled} autocapitalize="none" autocomplete="off" spellcheck="false"
-    aria-invalid={invalid === field} aria-describedby={invalid === field ? id + '-error' : undefined} />
+  <input {id} bind:value={form![field]} {disabled} autocapitalize="none" autocomplete="off" spellcheck="false"
+    aria-invalid={invalid === field} aria-describedby={[hint && id + '-hint', invalid === field && id + '-error'].filter(Boolean).join(' ') || undefined} />
+  {#if hint}<small id={id + '-hint'}>{t(hint)}</small>{/if}
   {@render fault(field)}
 {/snippet}
 
@@ -101,12 +111,13 @@
       aria-invalid={invalid === 'port'} aria-describedby={invalid === 'port' ? 'mqtt-port-error' : undefined} />
     {#if invalid === 'port'}<p id="mqtt-port-error" role="status">{t('mqtt.invalid_port')}</p>{/if}
     <label for="mqtt-protocol">{t('mqtt.protocol')}</label>
-    <select id="mqtt-protocol" bind:value={form.protocol} {disabled}>
+    <select id="mqtt-protocol" bind:value={form.protocol} {disabled} aria-invalid={invalid === 'protocol'}
+      aria-describedby={invalid === 'protocol' ? 'mqtt-protocol-error' : undefined}>
       <option value="5">{t('mqtt.protocol_5')}</option>
       <option value="3.1.1">{t('mqtt.protocol_311')}</option>
     </select>
-    {@render text('client_id')}
-    <small>{t('mqtt.client_id_hint')}</small>
+    {@render fault('protocol')}
+    {@render text('client_id', 'mqtt.client_id_hint')}
     {@render text('user')}
     <label for="mqtt-password">{t('mqtt.password')}</label>
     <input id="mqtt-password" type="password" bind:value={form.password} disabled={disabled || !form.user} autocomplete="new-password"
@@ -117,13 +128,11 @@
       <label class="check"><input type="checkbox" bind:checked={form.clear_password} disabled={disabled || !!form.password} />{t('mqtt.password_clear')}</label>
     {/if}
     {@render fault('password')}
-    {@render text('base_topic')}
-    <small>{t('mqtt.base_topic_hint')}</small>
+    {@render text('base_topic', 'mqtt.base_topic_hint')}
     <h3>{t('mqtt.measurements')}</h3>
     <small>{t('mqtt.measurements_hint')}</small>
     {#each topicFields as field (field)}
-      {@render text(field)}
-      {#if field === 'grid_power_topic'}<small>{t('mqtt.sign_hint')}</small>{/if}
+      {@render text(field, field === 'grid_power_topic' ? 'mqtt.sign_hint' : '')}
     {/each}
     <p>{t('mqtt.recipe')}</p>
     {#if invalid && !shown.includes(invalid)}<p role="status">{t('mqtt.invalid_field')}</p>{/if}

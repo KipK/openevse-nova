@@ -523,7 +523,6 @@
   "mqtt.invalid_field": "Une valeur est refusée. Vérifiez les champs.",
   "mqtt.saved": "Enregistré et appliqué. Nova se reconnecte.",
   "mqtt.status": "Connexion",
-  "mqtt.connection": "Connexion",
   "mqtt.last_error": "Dernière erreur",
   "mqtt.state.disabled": "Désactivé",
   "mqtt.state.waiting_network": "En attente du réseau",

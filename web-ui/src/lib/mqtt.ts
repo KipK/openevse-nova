@@ -27,19 +27,18 @@ export type MqttSettings = {
 } & Record<`${Quantity}_topic`, string>;
 export type MqttDocument = MqttSettings & { password_set: boolean; status: MqttStatus };
 
-/** The form keeps the port as typed, so an empty field stays empty instead of becoming 0. */
-export type MqttForm = Omit<MqttSettings, 'port'> & { port: string; password: string; clear_password: boolean };
+/** A number input binds a number, or null when it is emptied; an empty port is sent as 0 and refused by the device. */
+export type MqttForm = Omit<MqttSettings, 'port'> & { port: number | null; password: string; clear_password: boolean };
 
 export const topicFields = quantities.map(quantity => `${quantity}_topic` as const);
 
 export function toForm({ password_set: _, status: __, ...settings }: MqttDocument): MqttForm {
-  return { ...settings, port: String(settings.port), password: '', clear_password: false };
+  return { ...settings, password: '', clear_password: false };
 }
 
 /** The whole document; `password` only when the installer typed one or chose to clear it. Without a user the password goes too. */
 export function toUpdate({ password, clear_password, port, ...settings }: MqttForm): Record<string, unknown> {
-  const number = Number(port);
-  const update: Record<string, unknown> = { ...settings, port: port.trim() !== '' && Number.isInteger(number) ? number : 0 };
+  const update: Record<string, unknown> = { ...settings, port: Number.isInteger(port) ? port : 0 };
   if (!settings.user || (!password && clear_password)) update.password = '';
   else if (password) update.password = password;
   return update;
