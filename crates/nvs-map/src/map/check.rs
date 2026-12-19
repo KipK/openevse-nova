@@ -14,6 +14,42 @@ use super::{
     PAD, POISON, TRAILER,
 };
 
+/// The kinds the first recovery rule asks for only when the map shows an item of them
+/// (m2-mqtt-client D7 "First recovery rule"): the optional MQTT settings, which have no item
+/// until the first store after the image mark. Every other kind is required.
+const NOT_REQUIRED: [RecordKey; 1] = [RecordKey::Mqtt];
+
+const fn lists(kinds: &[RecordKey], key: RecordKey) -> bool {
+    let mut i = 0;
+    while i < kinds.len() {
+        if kinds[i] as u8 == key as u8 {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Whether every kind the rollback target does not know is not required: such a kind has no
+/// item until the first store after the mark, so requiring it would latch a cut in that
+/// store's collection (design A10).
+const fn unknown_kinds_are_not_required() -> bool {
+    let mut i = 0;
+    while i < RecordKey::ALL.len() {
+        let key = RecordKey::ALL[i];
+        if !lists(config::ROLLBACK_KINDS, key) && !lists(&NOT_REQUIRED, key) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const _: () = assert!(
+    unknown_kinds_are_not_required(),
+    "a kind outside config::ROLLBACK_KINDS must be in NOT_REQUIRED (m2-mqtt-client D7)"
+);
+
 /// A set of record keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Keys(u8);
@@ -22,10 +58,14 @@ impl Keys {
     pub(super) const NONE: Keys = Keys(0);
 
     pub(super) fn all() -> Keys {
-        RecordKey::ALL.into_iter().fold(Keys::NONE, Keys::with)
+        Keys::of(&RecordKey::ALL)
     }
 
-    fn with(self, key: RecordKey) -> Keys {
+    pub(super) fn of(keys: &[RecordKey]) -> Keys {
+        keys.iter().copied().fold(Keys::NONE, Keys::with)
+    }
+
+    pub(super) fn with(self, key: RecordKey) -> Keys {
         Keys(self.0 | 1 << key as u8)
     }
 
@@ -33,7 +73,7 @@ impl Keys {
         Keys(self.0 & !(1 << key as u8))
     }
 
-    fn union(self, other: Keys) -> Keys {
+    pub(super) fn union(self, other: Keys) -> Keys {
         Keys(self.0 | other.0)
     }
 
@@ -289,6 +329,9 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         // whether that page holds more than copies (the newest page).
         let (mut present, mut source_intact, mut copies_cut) = (Keys::NONE, false, false);
         let mut newest = false;
+        // For the first recovery rule: the kinds damaged or erased items off the source page
+        // name; the kinds the source has items of or its erased items name, if it walks intact.
+        let (mut named, mut on_source) = (Keys::NONE, Keys::NONE);
         let first = partial.or(last_closed).map_or(0, next);
         for i in 0..pages {
             let start = start_of((first + i) % pages);
@@ -299,13 +342,14 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                 if state == PageState::Closed {
                     // Oldest page: its items fold first. Damage on it is judged below.
                     let mut suspects = survey.suspects;
-                    let mut keys = Keys::NONE;
+                    let (mut keys, mut on_it) = (Keys::NONE, Keys::NONE);
                     match self
                         .page(
                             source_start,
                             Role::Closed,
                             &mut suspects,
                             &mut keys,
+                            &mut on_it,
                             table.as_deref_mut(),
                         )
                         .await
@@ -313,6 +357,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                         Ok(_) => {
                             (survey.suspects, survey.present, source_intact) =
                                 (suspects, keys, true);
+                            on_source = keys.union(on_it);
                         }
                         Err(MapError::Corrupted) => {}
                         Err(e) => return Err(e),
@@ -329,6 +374,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                         Role::Closed,
                         &mut survey.suspects,
                         &mut present,
+                        &mut named,
                         table.as_deref_mut(),
                     )
                     .await?;
@@ -337,14 +383,15 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                     let walk = match source {
                         Some((page, _)) if source_intact => {
                             let (mut suspects, mut keys) = (survey.suspects, present);
+                            let mut on_it = named;
                             let role = Role::Copies(page);
                             let found = table.as_deref_mut();
                             match self
-                                .page(start, role, &mut suspects, &mut keys, found)
+                                .page(start, role, &mut suspects, &mut keys, &mut on_it, found)
                                 .await
                             {
                                 Ok(walk) => {
-                                    (survey.suspects, present) = (suspects, keys);
+                                    (survey.suspects, present, named) = (suspects, keys, on_it);
                                     walk
                                 }
                                 // Damage and copies only: the crate's repair began erasing
@@ -362,7 +409,14 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                         newest = true;
                         let (suspects, found) = (&mut survey.suspects, table.as_deref_mut());
                         let walk = self
-                            .page(start, Role::Newest, suspects, &mut present, found)
+                            .page(
+                                start,
+                                Role::Newest,
+                                suspects,
+                                &mut present,
+                                &mut named,
+                                found,
+                            )
                             .await?;
                         let Walk::Items(torn) = walk else {
                             return Err(MapError::Corrupted);
@@ -373,13 +427,19 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
             }
         }
 
+        // The first recovery rule (module doc of `map`; m2-mqtt-client D7): the source holds no
+        // newest version of a record when every kind of `needed` has an intact item off it.
+        let required = self.known.minus(Keys::of(&NOT_REQUIRED));
+        let needed = required.union(named).union(on_source);
         survey.repair = match (source, dirty_open) {
             (_, Some(page)) => Repair::Erase(page),
             (None, None) => Repair::None,
             (Some(_), _) if copies_cut => Repair::Erase(partial.map_or(0, start_of)),
-            // Nothing on it is the newest version of a record, or its erase began (after
-            // the migration, which leaves every record elsewhere).
-            (Some((page, state)), _) if present == Keys::all() || state != PageState::Closed => {
+            // Nothing on it is the newest version of a record (the first recovery rule), or its
+            // erase began (after the migration, which leaves every record elsewhere).
+            (Some((page, state)), _)
+                if needed.minus(present) == Keys::NONE || state != PageState::Closed =>
+            {
                 Repair::Erase(page)
             }
             (Some(_), _) if source_intact && !newest => Repair::Migrate,
@@ -481,6 +541,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         role: Role,
         suspects: &mut Keys,
         present: &mut Keys,
+        named: &mut Keys,
         mut table: Option<&mut Newest>,
     ) -> Result<Walk, MapError<F::Error>> {
         let word = word::<F>() as u32;
@@ -491,7 +552,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         };
         let copies = source.is_some();
         // Keys a copy may still be of: none with an item on the pages between, none copied yet.
-        let mut uncopied = Keys::all().minus(*present);
+        let mut uncopied = self.known.minus(*present);
         let mut torn = None;
         let mut at = start + word;
         while let Some(header) = self.header(at, data_end).await? {
@@ -515,9 +576,10 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                 if copies {
                     return Ok(Walk::NotCopies);
                 }
-                *suspects = suspects.union(self.suspects_of(at, header.length).await?);
+                let of = self.suspects_of(at, header.length).await?;
+                (*suspects, *named) = (suspects.union(of), named.union(of));
             } else if self.intact(at, &header).await? {
-                let key = self.buf.first().and_then(|code| key_of(*code));
+                let key = self.buf.first().and_then(|code| self.key_of(*code));
                 if let Some(cursor) = source.as_mut() {
                     let Some(key) = key.filter(|k| uncopied.contains(*k)) else {
                         return Ok(Walk::NotCopies);
@@ -545,7 +607,8 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
                     ensure(unfinished || self.buf.get(last) == Some(&0xFF))?;
                     ensure(self.skip_to_copy(cursor, &header).await?)?;
                 } else if !unfinished {
-                    *suspects = suspects.union(self.suspects_of(at, length).await?);
+                    let of = self.suspects_of(at, length).await?;
+                    (*suspects, *named) = (suspects.union(of), named.union(of));
                 }
                 torn = Some(if unfinished {
                     Torn::Unfinished { at, length }
@@ -623,14 +686,16 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         let Some((code, value)) = data.split_first() else {
             return Ok(None);
         };
-        Ok(key_of(*code).map(|key| (key, unframe(*code, value))))
+        let known = self.known;
+        let key = key_of(*code).filter(|k| known.contains(*k));
+        Ok(key.map(|key| (key, unframe(*code, value))))
     }
 
     /// The key of the intact item just read into `buf` if it is a poison item.
     fn poison_key(&self, length: u16) -> Option<RecordKey> {
         match *self.buf.get(..usize::from(length))? {
             [c, d, ref pad @ .., POISON, TRAILER] if c == d && pad.iter().all(|&b| b == PAD) => {
-                key_of(c)
+                self.key_of(c)
             }
             _ => None,
         }
@@ -659,8 +724,14 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
 
     /// The keys the damaged or erased item at `at` makes unreadable (module doc of `map`).
     async fn suspects_of(&mut self, at: u32, length: u16) -> Result<Keys, MapError<F::Error>> {
+        let known = self.known;
         let data = self.data(at, length).await?;
-        Ok(suspects(data))
+        Ok(suspects(data, known))
+    }
+
+    /// The record kind of `code`, among the kinds the check reads (`RecordMap::known`).
+    fn key_of(&self, code: u8) -> Option<RecordKey> {
+        key_of(code).filter(|k| self.known.contains(*k))
     }
 }
 
@@ -670,8 +741,9 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
 /// written whole (damage after the write), also every key whose code bits both key bytes
 /// hold (damage that only set bits), all of them if none fits. A trailer partly written is a
 /// cut in its own write, after the key bytes: the key they name only.
-fn suspects(data: &[u8]) -> Keys {
-    let named = named_codes(data, &RecordKey::ALL.map(map_code));
+fn suspects(data: &[u8], known: Keys) -> Keys {
+    let codes = RecordKey::ALL.map(map_code);
+    let named = named_among(data, &codes, RecordKey::ALL.map(|k| known.contains(k)));
     RecordKey::ALL
         .into_iter()
         .zip(named)
@@ -681,16 +753,27 @@ fn suspects(data: &[u8]) -> Keys {
 
 /// [`suspects`] over a table of key codes, one flag per code: the rule depends on the codes
 /// only, so a code for a new record kind can be proved against it (m2-mqtt-client task 0.4).
+#[cfg(test)]
 fn named_codes<const N: usize>(data: &[u8], codes: &[u8; N]) -> [bool; N] {
+    named_among(data, codes, [true; N])
+}
+
+/// [`named_codes`] over the codes `known` flags only, the table of the image reading: a code
+/// it does not know is never named, and "all of them" means all it knows (an older image's
+/// check, m2-mqtt-client task 2.8).
+fn named_among<const N: usize>(data: &[u8], codes: &[u8; N], known: [bool; N]) -> [bool; N] {
     let (b0, b1, whole) = match *data {
         [] | [.., 0xFF] => return [false; N],
         [b0, b1, .., last] => (b0, b1, last == TRAILER),
         // Shorter than any item this adapter writes.
-        _ => return [true; N],
+        _ => return known,
     };
-    let named = codes.map(|code| code == b0 || code == b1 || whole && code & b0 & b1 == code);
+    let mut named = [false; N];
+    for ((n, &code), &k) in named.iter_mut().zip(codes).zip(&known) {
+        *n = k && (code == b0 || code == b1 || whole && code & b0 & b1 == code);
+    }
     if whole && !named.contains(&true) {
-        [true; N]
+        known
     } else {
         named
     }
@@ -921,12 +1004,12 @@ mod tests {
         for key in RecordKey::ALL {
             let code = map_code(key);
             assert_eq!(
-                suspects(&[code, code, PAD, PAD, 0x7F]),
+                suspects(&[code, code, PAD, PAD, 0x7F], Keys::all()),
                 Keys::NONE.with(key)
             );
         }
-        assert_eq!(suspects(&[0x0B, 0x0B, PAD, 0x7F]), Keys::NONE);
-        assert_eq!(suspects(&[0x0F, 0x0F, PAD, 0x01]), Keys::NONE);
+        assert_eq!(suspects(&[0x0B, 0x0B, PAD, 0x7F], Keys::all()), Keys::NONE);
+        assert_eq!(suspects(&[0x0F, 0x0F, PAD, 0x01], Keys::all()), Keys::NONE);
     }
 
     /// Damage after a write (trailer whole) keeps the broad rule; a cut store (trailer
@@ -934,10 +1017,19 @@ mod tests {
     #[test]
     fn a_whole_trailer_keeps_the_broad_rule_and_an_unwritten_one_names_nothing() {
         let user = Keys::NONE.with(RecordKey::User);
-        assert_eq!(suspects(&[0x03, 0x07, PAD, PAD, TRAILER]), user);
-        assert!(suspects(&[0x0B, 0x0B, PAD, PAD, TRAILER]).contains(RecordKey::User));
-        assert_eq!(suspects(&[0xF0, 0xF0, PAD, PAD, TRAILER]), Keys::all());
-        assert_eq!(suspects(&[0xF0, 0xF0, PAD, PAD, 0xFF]), Keys::NONE);
+        assert_eq!(
+            suspects(&[0x03, 0x07, PAD, PAD, TRAILER], Keys::all()),
+            user
+        );
+        assert!(suspects(&[0x0B, 0x0B, PAD, PAD, TRAILER], Keys::all()).contains(RecordKey::User));
+        assert_eq!(
+            suspects(&[0xF0, 0xF0, PAD, PAD, TRAILER], Keys::all()),
+            Keys::all()
+        );
+        assert_eq!(
+            suspects(&[0xF0, 0xF0, PAD, PAD, 0xFF], Keys::all()),
+            Keys::NONE
+        );
     }
 
     /// The six codes in use, then 0x11, the code m2-mqtt-client D7 gives a 7th record kind
@@ -968,10 +1060,38 @@ mod tests {
                         .zip(named)
                         .filter(|(_, n)| *n)
                         .fold(Keys::NONE, |k, (key, _)| k.with(key));
-                    assert_eq!(suspects(&data), keys, "{b0:02x} {b1:02x} {t:02x}");
+                    assert_eq!(
+                        suspects(&data, Keys::all()),
+                        keys,
+                        "{b0:02x} {b1:02x} {t:02x}"
+                    );
                 }
             }
         }
+    }
+
+    /// The check of an image that knows kinds 1 to 6 only (the rollback target of
+    /// m2-mqtt-client, task 2.8): [`suspects`] with those kinds known is [`named_codes`] over
+    /// that image's six-code table, so the emulation names what that image names.
+    #[test]
+    fn the_six_kind_check_names_what_the_six_code_table_names() {
+        let six = Keys::of(config::ROLLBACK_KINDS);
+        assert_eq!(six, Keys::all().without(RecordKey::Mqtt));
+        let table: [u8; 6] = CODES[..MQTT].try_into().unwrap();
+        for b0 in 0..=0xFFu8 {
+            for b1 in 0..=0xFFu8 {
+                for t in [TRAILER, 0x7F, 0xFF] {
+                    let data = [b0, b1, PAD, PAD, t];
+                    let keys = RecordKey::ALL
+                        .into_iter()
+                        .zip(named_codes(&data, &table))
+                        .filter(|(_, n)| *n)
+                        .fold(Keys::NONE, |k, (key, _)| k.with(key));
+                    assert_eq!(suspects(&data, six), keys, "{b0:02x} {b1:02x} {t:02x}");
+                }
+            }
+        }
+        assert_eq!(suspects(&[0x11], six), six, "shorter than any item");
     }
 
     /// The scheme (module doc, `map_code`): two of eight bits set, so no code's bits hold

@@ -54,6 +54,8 @@
     {:else}
       <a href="#installer">{t('installer.ap-password')}</a>
     {/if}
+  {:else if selected === 'mqtt_config_unreadable'}
+    <a href="#mqtt">{t('nav.mqtt')}</a>
   {/if}
 </ChargeDialog>
 

@@ -37,6 +37,10 @@ Nova SHALL refuse MQTT settings that break any of these rules, naming the field 
 - **WHEN** a password is submitted with an empty user
 - **THEN** the settings are refused naming the password
 
+#### Scenario: Local host name
+- **WHEN** the installer submits `homeassistant.local` as the broker host
+- **THEN** the settings are refused naming the host (mDNS resolution is out of v1), and nothing is stored
+
 ### Requirement: MQTT topics are validated
 Nova SHALL refuse MQTT settings whose topics break any of these rules, naming the field and storing nothing:
 - the base topic is 1–32 bytes;
@@ -68,7 +72,7 @@ A change of MQTT settings SHALL take effect only after its record was written su
 - **THEN** they are refused as image not confirmed, and nothing is stored or queued
 
 ### Requirement: Nothing of the MQTT kind is written before the image mark
-Until the running image is marked valid, Nova SHALL write no item of the MQTT record kind, including the empty items the record map writes to keep every record present and the erase of an absent MQTT record by a factory reset, so that the image it may roll back to never finds an item it does not know. After the mark, the first store SHALL give the MQTT kind its item like every other kind.
+Until the running image is marked valid, Nova SHALL write no item of the MQTT record kind while the record map holds none, including the empty items the record map writes to keep every record present and the erase of an absent MQTT record by a factory reset, so that the image it may roll back to never finds an item it does not know. After the mark, the first store SHALL give the MQTT kind its item like every other kind.
 
 #### Scenario: Rollback after an interrupted trial boot
 - **WHEN** a new image stores mode Off before it is marked, a collection of the map is cut by a power loss, and the bootloader rolls back to the previous image
@@ -77,6 +81,14 @@ Until the running image is marked valid, Nova SHALL write no item of the MQTT re
 #### Scenario: Factory reset before the mark
 - **WHEN** a factory reset runs before the image mark on a unit that never stored MQTT settings
 - **THEN** the reset completes and no MQTT item is written
+
+#### Scenario: MQTT record already on flash before the mark
+- **WHEN** the map holds an MQTT item from an earlier marked run, and a store or a factory reset runs before the mark
+- **THEN** MQTT items are erased and poisoned like those of any record, and a damaged newest MQTT item never reads as an older version
+
+#### Scenario: Power cut in the first collection after the mark
+- **WHEN** the first store after the image mark collects a page before the MQTT kind has an item, and power is lost while the emptied page is being erased
+- **THEN** after the restart every record reads as it did before the store or with that store, and the record map accepts writes
 
 ## MODIFIED Requirements
 

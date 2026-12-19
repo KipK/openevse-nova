@@ -214,6 +214,14 @@ async fn write_due(map: &mut Option<Records>) {
         let completion = match step {
             Step::Report(c) => Some(c),
             Step::Run(op) => {
+                // m2-mqtt-client D7 "Keys before the mark": every record kind keeps an item
+                // once the image is marked (`validity.rs` confirms it from this task), never
+                // before. Read at the point of use, no await before the store; never undone.
+                if with_config(|c| c.is_image_confirmed()) == Some(true)
+                    && let Some(map) = map.as_mut()
+                {
+                    map.keep_every_kind();
+                }
                 OPS_RUN.fetch_add(1, Ordering::AcqRel);
                 OP_IN_FLIGHT.store(true, Ordering::Release);
                 #[cfg(feature = "test-hooks")]

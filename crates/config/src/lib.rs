@@ -20,7 +20,7 @@ mod validate;
 pub mod wifi;
 
 pub use error::{Bounds, DecodeError, FieldError};
-pub use formats::{FormatGate, RecordFormat, ROLLBACK_SAFE};
+pub use formats::{FormatGate, RecordFormat, ROLLBACK_KINDS, ROLLBACK_SAFE};
 pub use manager::{
     Completion, ConfigManager, EnergyStageError, EnergyTicket, InstallerTicket, Op, PinStatus,
     RecordStatus, StageError, Step, Warnings, DEFAULT_AP_PSK, ENERGY_CLOSE_SAVE_MIN_SPACING_MS,
