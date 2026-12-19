@@ -48,6 +48,11 @@
 //! a call always runs to its end first) and any untaken request or reply. After the switch began
 //! the update runs to its outcome instead. Reboot: nothing here is kept; a partly written slot is
 //! harmless while `otadata` is untouched (design D7).
+//!
+//! MQTT (change `m2-mqtt-client` D5, F1): every [`Block`] and boxed `Update` carries an
+//! `UploadMemory` guard, so MQTT makes no attempt while any of them exists, whoever holds it; the
+//! switch request carries the upload's resume token, which the update keeps from the switch's
+//! start: dropped with it on a failed switch, held to the restart on a successful one.
 
 use core::cell::Cell;
 use core::ops::Range;
@@ -59,6 +64,7 @@ use api::error::ApiError;
 use api::firmware_update::{
     FinalCheck, OtaState, Slot, Switching, UpdateLatch, Upload, final_vehicle_check,
 };
+use api::mqtt::upload_yield::UploadMemory;
 use api::state::FirmwareProgress;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex as CS, NoopRawMutex};
@@ -72,6 +78,7 @@ use nvs_map::{
 };
 
 use crate::flash::ParkedFlash;
+use crate::mqtt::ResumeToken;
 use crate::reset_path::Held;
 use crate::shared::{CORE1_WAKE, SLOTS, STATUS_REQ, status_reading};
 use crate::storage::{self, Records};
@@ -254,6 +261,8 @@ impl Drop for ProgressShown {
 pub struct Block {
     sector: HeapVec<u8>,
     readback: HeapVec<u8>,
+    /// Keeps MQTT down while the block exists, whoever holds it (m2-mqtt-client D5, F1, I9).
+    _counted: UploadMemory<'static>,
 }
 
 impl Block {
@@ -267,6 +276,8 @@ impl Block {
         Some(Block {
             sector: crate::http::try_buffer(SECTOR)?,
             readback: crate::http::try_buffer(CHUNK)?,
+            // Last: counted only once both buffers are taken, in the same synchronous step.
+            _counted: crate::mqtt::upload_memory(),
         })
     }
 
@@ -287,10 +298,13 @@ pub enum ToConfig {
         len: u32,
         block: Block,
     },
-    /// Every sector is written and read back and the image passed its checks: switch.
+    /// Every sector is written and read back and the image passed its checks: switch. The MQTT
+    /// resume token travels with the admitted upload: the `config` task drops it on a failed
+    /// switch, a successful one restarts the unit with it held (m2-mqtt-client D5).
     Switch {
         upload: u32,
         admitted: Upload<'static>,
+        resume: ResumeToken,
         foreign: bool,
     },
 }
@@ -413,11 +427,13 @@ impl Mailbox {
         &self,
         upload: u32,
         admitted: Upload<'static>,
+        resume: ResumeToken,
         foreign: bool,
     ) -> Result<Held, ApiError> {
         let request = ToConfig::Switch {
             upload,
             admitted,
+            resume,
             foreign,
         };
         match self.ask(request).await {
@@ -501,6 +517,11 @@ struct Update {
     switch: SwitchPhase,
     /// `OTADATA_REWRITE`, from the switch's first erase to its outcome.
     hold: Option<Rewrite>,
+    /// The MQTT resume token, from the switch's start: dropped with the update when the switch
+    /// fails, held to the restart when it succeeds (m2-mqtt-client D5).
+    resume: Option<ResumeToken>,
+    /// Keeps MQTT down while the update exists (m2-mqtt-client D5, F1, I9).
+    _counted: UploadMemory<'static>,
 }
 
 /// The `config` task's update, if any (module doc). Owned by that task.
@@ -584,9 +605,13 @@ impl Updater {
             ToConfig::Switch {
                 upload,
                 admitted,
+                resume,
                 foreign,
             } => {
-                if let Err(e) = self.prepare_switch(upload, admitted, foreign, map).await {
+                if let Err(e) = self
+                    .prepare_switch(upload, admitted, resume, foreign, map)
+                    .await
+                {
                     self.mailbox.reply(ToHttp::Switch {
                         upload,
                         result: Err(e),
@@ -639,10 +664,13 @@ impl Updater {
         Ok(())
     }
 
+    /// A refusal drops `resume` here, before the switch begins: MQTT resumes once the update is
+    /// gone too.
     async fn prepare_switch(
         &mut self,
         upload: u32,
         admitted: Upload<'static>,
+        resume: ResumeToken,
         foreign: bool,
         map: &mut Option<Records>,
     ) -> Result<(), ApiError> {
@@ -664,6 +692,8 @@ impl Updater {
         }
         let entry = switch_entry(&entries, u.layout.slot_count(), u.target_index)
             .ok_or(ApiError::StorageError)?;
+        // From here every refusal drops the update, and the token with it.
+        u.resume = Some(resume);
         info!(
             "ota: upload {upload} written and verified ({}), switching to ota_{} (otadata sector {})",
             if foreign {
@@ -943,6 +973,9 @@ fn start(upload: u32, total_bytes: u32) -> Result<Box<Update>, ApiError> {
         pending: None,
         switch: SwitchPhase::None,
         hold: None,
+        resume: None,
+        // Made inside the closure: counted only once the box is there.
+        _counted: crate::mqtt::upload_memory(),
     })
     .map_err(|()| ApiError::Busy)
 }

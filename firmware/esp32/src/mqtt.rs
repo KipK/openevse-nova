@@ -43,14 +43,17 @@
 //! `ConfigManager::mqtt()` keeps the erased settings until the restart, so the task makes no
 //! attempt until then (D7).
 //!
-//! **Upload yield seam (task 5.6, D5).** [`YIELD_REQUESTED`], [`UPLOAD_MEMORY`] and [`HELD_BYTES`]
-//! are the three cells the upload path uses; the task already honours them (it drops its session
-//! at any `.await` on the flag, publishes the held bytes, and attempts only with the flag clear and
-//! the upload memory count at 0, in the same synchronous step as its allocations).
+//! **Upload yield (task 5.6, D5).** The upload that holds the update latch, once its PIN matched,
+//! takes the resume token ([`request_yield`]) and waits for [`held_bytes`] to be 0; the task drops
+//! its session at any `.await` (abort, no DISCONNECT, so the broker publishes the will) and stays
+//! `yielded` while the token lives or any upload memory ([`upload_memory`]: work blocks and boxed
+//! updates of `ota.rs`) exists. It attempts only with both gone, checked in the same synchronous
+//! step as its allocations, and looks again every 20 ms without the backoff (I9, I10). The
+//! readings are not cleared by the yield.
 
 use core::cell::Cell;
 use core::fmt::Write as _;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -59,6 +62,7 @@ use api::mqtt::dispatch::dispatch;
 use api::mqtt::publish::{Observation, Scheduler, observe};
 use api::mqtt::reconnect::{ErrorKind, Reconnect, connack_error};
 use api::mqtt::resource::{ConnectionState, SessionStatus, mqtt_result};
+use api::mqtt::upload_yield::{Resume, UploadMemory, YieldGate};
 use api::state::EnergyView;
 use config::{Completion, MqttProtocol, MqttSettings};
 use embassy_futures::select::{Either, Either3, select, select3};
@@ -115,15 +119,9 @@ const YIELD_TICK: Duration = Duration::from_millis(20);
 /// `poll()` returns handled per turn before `yield_now` (D6, F5).
 const TURN: u8 = 8;
 
-/// The upload path asked MQTT to give its memory up (task 5.6, D5 step 3). Set by the upload that
-/// holds the update latch after its PIN matched, cleared when its resume token is dropped.
-// TODO(5.6): `http/upload.rs` sets and clears it through `request_yield` and `release_yield`.
-static YIELD_REQUESTED: AtomicBool = AtomicBool::new(false);
-/// Live upload memory: the work blocks and boxed `Update`s of `ota.rs` (D5, F1, I9). MQTT attempts
-/// only while this is 0, even after the flag is cleared.
-// TODO(5.6): `ota::Block::take` and the boxing of `Update` increment it, their `Drop` decrements
-// it.
-pub static UPLOAD_MEMORY: AtomicU32 = AtomicU32::new(0);
+/// The yield flag (held by the upload's resume token) and the live upload memory count (D5, F1,
+/// I9): `api::mqtt::upload_yield`.
+static UPLOAD_YIELD: YieldGate = YieldGate::new();
 /// The heap the session holds, 0 outside a session. The upload counts it as free in `fw::admit` and
 /// waits for it to be 0 (D5 step 3).
 static HELD_BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -201,30 +199,32 @@ pub fn factory_reset_began() {
     TASK_WAKE.signal(());
 }
 
-/// Task 5.6: the upload asks for the session's memory (D5 step 3). The task drops its session at
-/// its next `.await`; the caller then waits for [`held_bytes`] to be 0.
-#[allow(dead_code)] // TODO(5.6)
-pub fn request_yield() {
-    YIELD_REQUESTED.store(true, Ordering::Release);
+/// The upload's resume token: the yield lasts while it lives (D5 step 3).
+pub type ResumeToken = Resume<'static>;
+
+/// The upload asks for the session's memory (D5 step 3); only the update latch holder calls it,
+/// after its PIN matched. `None` when a token already lives (not reachable under the latch). The
+/// task drops its session at its next `.await`; the caller then waits for [`held_bytes`] to be 0.
+/// No wake on the token's drop: a yielded task looks every [`YIELD_TICK`].
+pub fn request_yield() -> Option<ResumeToken> {
+    let token = UPLOAD_YIELD.request();
     TASK_WAKE.signal(());
+    token
 }
 
-/// Task 5.6: the upload's resume token was dropped. MQTT resumes once [`UPLOAD_MEMORY`] is 0 too.
-#[allow(dead_code)] // TODO(5.6)
-pub fn release_yield() {
-    YIELD_REQUESTED.store(false, Ordering::Release);
-    TASK_WAKE.signal(());
+/// Counts a work block or a boxed update while the guard lives (F1).
+pub fn upload_memory() -> UploadMemory<'static> {
+    UPLOAD_YIELD.upload_memory()
 }
 
-/// Task 5.6: the heap the session holds now, for `fw::admit`'s free heap and the 500 ms wait.
-#[allow(dead_code)] // TODO(5.6)
+/// The heap the session holds now, for `fw::admit`'s free heap and the 500 ms wait.
 pub fn held_bytes() -> usize {
     HELD_BYTES.load(Ordering::Acquire)
 }
 
 /// An upload holds the memory, or asked for it: no session, no attempt.
 fn yield_active() -> bool {
-    YIELD_REQUESTED.load(Ordering::Acquire) || UPLOAD_MEMORY.load(Ordering::Acquire) != 0
+    UPLOAD_YIELD.active()
 }
 
 /// The session must close in order: new settings, or a factory reset (D3, D7).

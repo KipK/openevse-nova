@@ -104,8 +104,10 @@ pub struct Publication {
 
 #[derive(Clone, Debug, Default)]
 struct Last {
-    /// What was published; `None` after [`Scheduler::reset`] (nothing to compare with).
-    payload: Option<Payload>,
+    /// A 64-bit FNV-1a digest of what was published (8 B instead of a 24 B string per topic, task
+    /// 5.9); `None` after [`Scheduler::reset`] (nothing to compare with). A collision would only
+    /// delay a changed value to the next refresh ([`REFRESH_MS`]).
+    digest: Option<u64>,
     /// When it was last published, kept across a reset so I8 holds across sessions too.
     at_ms: Option<u64>,
 }
@@ -118,7 +120,7 @@ pub struct Scheduler {
 impl Scheduler {
     pub const fn new() -> Self {
         const EMPTY: Last = Last {
-            payload: None,
+            digest: None,
             at_ms: None,
         };
         Scheduler {
@@ -131,7 +133,7 @@ impl Scheduler {
     /// session is established.
     pub fn reset(&mut self) {
         for last in &mut self.last {
-            last.payload = None;
+            last.digest = None;
         }
     }
 
@@ -144,17 +146,18 @@ impl Scheduler {
                 continue;
             };
             let last = &mut self.last[topic.index()];
-            let due = match (last.at_ms, &last.payload) {
+            let digest = digest_of(&payload);
+            let due = match (last.at_ms, last.digest) {
                 (None, _) => true,
                 (Some(at), None) => now_ms.saturating_sub(at) >= MIN_INTERVAL_MS,
                 (Some(at), Some(previous)) => {
                     let elapsed = now_ms.saturating_sub(at);
-                    elapsed >= REFRESH_MS || (*previous != payload && elapsed >= MIN_INTERVAL_MS)
+                    elapsed >= REFRESH_MS || (previous != digest && elapsed >= MIN_INTERVAL_MS)
                 }
             };
             if due {
                 *last = Last {
-                    payload: Some(payload.clone()),
+                    digest: Some(digest),
                     at_ms: Some(now_ms),
                 };
                 return Some(Publication {
@@ -166,6 +169,13 @@ impl Scheduler {
         }
         None
     }
+}
+
+/// FNV-1a, 64 bits, of the payload bytes.
+fn digest_of(payload: &Payload) -> u64 {
+    payload.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// `None` when the topic has nothing to say: a null number, or any number of a stale snapshot.
