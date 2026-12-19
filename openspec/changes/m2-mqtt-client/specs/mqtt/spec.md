@@ -1,0 +1,139 @@
+# Spec Delta
+
+## Purpose
+
+Defines Nova's MQTT transport. Nova connects to a broker and keeps the connection. It receives one raw number per measurement topic and hands it onward through a volatile interface. It publishes a minimal state and its availability. It does this without sending RAPI, without writing flash and without taking the heap below its floor.
+
+## ADDED Requirements
+
+### Requirement: Nova connects to the configured broker
+When MQTT is enabled and stored, Nova SHALL connect to the configured broker once the station network has an address, with a clean session, a 30 s keepalive, the configured client id, and the user and password when set. MQTT SHALL never be required for charging.
+
+#### Scenario: Station network lost
+- **WHEN** the station network goes down while connected
+- **THEN** the session ends, no attempt is made until the station has an address again, and charging is unaffected
+
+### Requirement: Reconnection uses a bounded backoff
+After a failed attempt or a lost session Nova SHALL retry after 2 s, doubling up to 60 s with jitter, and SHALL go back to 2 s after a session that stayed up for 60 s. A refused connection (bad credentials or not authorized) SHALL wait 60 s before the next attempt.
+
+#### Scenario: Broker restarted
+- **WHEN** the broker stops for 30 s and starts again while Nova is connected
+- **THEN** Nova reconnects within 60 s of the broker's return, without a restart, and charging is unaffected
+
+#### Scenario: Wrong password
+- **WHEN** the broker refuses the connection as not authorized
+- **THEN** the MQTT status shows `refused_auth` and Nova attempts again no sooner than 60 s later
+
+### Requirement: Availability uses a retained last will
+Nova SHALL connect with a last will of `offline` on `<base>/availability`, retained, and SHALL publish `online` there, retained, once connected. A settings change SHALL end the session with a normal disconnect, without the will.
+
+#### Scenario: Nova loses power
+- **WHEN** Nova loses power while connected
+- **THEN** the broker publishes `offline` on `<base>/availability` within 45 s
+
+#### Scenario: Connected
+- **WHEN** Nova connects
+- **THEN** `<base>/availability` holds `online`, retained
+
+### Requirement: Measurement payloads are raw numbers
+Nova SHALL subscribe at QoS 0 to each configured measurement topic: grid power, and grid current on L1, L2 and L3. It SHALL parse each payload as a raw decimal number: optional spaces, an optional sign, digits, an optional fraction, then optional spaces. The value SHALL be in thousandths of the unit, with extra decimals truncated toward zero, and the parse SHALL use no floating point.
+
+#### Scenario: Integer current
+- **WHEN** the payload `12` arrives on the grid current L1 topic
+- **THEN** the L1 reading is 12000
+
+#### Scenario: Negative power with decimals
+- **WHEN** the payload ` -1234.5678 ` arrives on the grid power topic
+- **THEN** the grid power reading is -1234567
+
+### Requirement: Other payloads give an error code
+Any payload outside that grammar SHALL give an error code: `too_long` above 32 bytes, `out_of_range` beyond the 32-bit signed range, otherwise `not_a_number`. The parser SHALL never panic.
+
+#### Scenario: Source unavailable
+- **WHEN** the payload `unavailable` arrives on the grid power topic
+- **THEN** the grid power reading is the error `not_a_number`
+
+#### Scenario: JSON payload
+- **WHEN** the payload `{"current":12}` arrives on the L1 topic
+- **THEN** the L1 reading is the error `not_a_number`
+
+#### Scenario: Arbitrary bytes
+- **WHEN** any byte sequence of length 0 to 1024 is parsed
+- **THEN** the parser returns a value or an error and never panics
+
+### Requirement: Each quantity keeps only its latest reading, in RAM
+For each quantity Nova SHALL keep only the latest reading in RAM, with its value or its error and its monotonic receive time, readable from either core. An error SHALL replace the earlier value. A reading's receive time SHALL never be earlier than the previous one's. Nothing received over MQTT SHALL be written to flash.
+
+#### Scenario: Error after a value
+- **WHEN** `12` and then `unknown` arrive on the L1 topic
+- **THEN** the L1 reading is the error `not_a_number`, and 12000 is no longer reported as the latest
+
+#### Scenario: Restart
+- **WHEN** Nova restarts
+- **THEN** every reading is empty until a new message arrives
+
+#### Scenario: Ten minutes of readings
+- **WHEN** the four measurement topics receive one message per second for 10 minutes
+- **THEN** no record store runs and the `nvs` erase count is unchanged
+
+### Requirement: Retained replays never reach the readings
+A measurement message that the broker delivers with the retain flag set SHALL be dropped and counted. It SHALL NOT change the reading.
+
+#### Scenario: Retained value at subscription
+- **WHEN** the grid power topic holds a retained `5000` and Nova subscribes
+- **THEN** the grid power reading stays empty, and the dropped-retained count is 1
+
+#### Scenario: Live value after a retained one
+- **WHEN** a live `4200` follows the retained `5000`
+- **THEN** the grid power reading is 4200000
+
+### Requirement: A settings change clears every reading
+When new MQTT settings are applied, Nova SHALL clear every reading before the new session starts. No reading received before the change SHALL be reported after it.
+
+#### Scenario: Topic moved
+- **WHEN** the L1 reading is 12000 and the installer stores another L1 topic
+- **THEN** the L1 reading is empty until a message arrives on the new topic
+
+### Requirement: Nova publishes a minimal state at a bounded rate
+While connected, Nova SHALL publish under `<base>/`:
+- `status`, the state's status kind, retained;
+- `current_ma`, `power_w`, `session_wh` and `total_wh`, as decimal integers, not retained, all at QoS 0.
+
+A topic SHALL be published when its value changes, at most once per 5000 ms, and again 60000 ms after its last publication. A null or stale value SHALL NOT be published. Publication SHALL write nothing to flash.
+
+#### Scenario: Fast-changing current
+- **WHEN** the measured current changes every second for 60 s
+- **THEN** `current_ma` is published at most 12 times in that minute
+
+#### Scenario: Stale snapshot
+- **WHEN** the state's status is `unknown` because the snapshot is stale
+- **THEN** `status` publishes `unknown` and the numeric topics are not published
+
+### Requirement: MQTT never acts on the charger
+Messages received over MQTT SHALL NOT send RAPI frames, queue commands, or change a cap, a gate, a mode or a setting. In this change they SHALL only update the readings and the MQTT status.
+
+#### Scenario: Message on a measurement topic during a charge
+- **WHEN** a charge runs and measurement messages arrive
+- **THEN** the RAPI frames sent are those of the polling and control schedule alone, and the charge current is unchanged
+
+### Requirement: An MQTT session never takes the heap below the floor
+Nova SHALL take the session's memory only if at least the HTTP heap floor stays free after it, and SHALL free it when the session ends. A refused allocation SHALL be reported as `no_memory` and retried with the backoff, never by a reset. With MQTT connected, a firmware upload SHALL still be admitted beside 2 event streams on a station unit.
+
+#### Scenario: Low heap
+- **WHEN** a connection attempt finds that its buffers would leave less than the floor
+- **THEN** no connection is made, the status shows `no_memory`, the unit does not reset, and the attempt is retried after the backoff
+
+#### Scenario: Upload beside two streams and MQTT
+- **WHEN** MQTT is connected and 2 event streams are open on a station unit, and the installer uploads a firmware image
+- **THEN** the upload is admitted and runs
+
+### Requirement: A broker flood never delays control or a stored Off
+The work on received messages SHALL be bounded per turn and SHALL yield to the other core-0 tasks. Inbound packets above 512 bytes SHALL end the session.
+
+#### Scenario: Flood during a charge
+- **WHEN** a charge runs and the broker sends 200 messages per second on the measurement topics for 5 minutes, and the user sets mode Off
+- **THEN** the worst gap between two RAPI frames stays below 2000 ms, the Off is stored within 1000 ms, and `GET /api/v1/state` keeps answering
+
+#### Scenario: Oversized packet
+- **WHEN** the broker sends a 2000-byte message
+- **THEN** the session ends, the oversized count increases, and Nova reconnects with the backoff
