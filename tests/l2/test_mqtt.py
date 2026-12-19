@@ -11,7 +11,7 @@ on the host (`mqtt_support.Broker`, a container pinned by digest). The unit reac
   `test_scenario_station_link_cut`, `test_scenario_topic_moved`, `test_scenario_broker_set_to_mqtt_3_1_1` (connect, the will,
   a retained replay dropped, a live value kept).
 - 6.4 `test_scenario_readings`, `test_scenario_oversized_packet_under_mqtt_3_1_1` (the session ends, Nova reconnects) and
-  `test_scenario_oversized_packet_is_counted_under_mqtt_3_1_1` (strict xfail: the count stays 0, a firmware defect),
+  `test_scenario_oversized_packet_is_counted_under_mqtt_3_1_1` (the count),
   `test_scenario_oversized_message_under_mqtt_5`, `test_scenario_restart_empties_the_readings`: read back through `GET
   /api/v1/installer/mqtt`.
 - 6.6 `test_scenario_readings_write_nothing_to_flash` (a short run here; the 10 minute run is a manual soak,
@@ -417,11 +417,9 @@ def test_scenario_oversized_packet_under_mqtt_3_1_1(chain):
     _oversized_under_3_1_1(chain)
 
 
-@pytest.mark.xfail(strict=True, reason="firmware defect found by task 6.4: minimq 0.13.6 reports an inbound packet over its rx "
-                   "buffer as MalformedPacket (PeerError::InvalidPacket, de/packet_reader.rs receive_buffer), not "
-                   "ResourceError::PacketTooLarge, so mqtt.rs counted_kind() never increments the oversized count (design A19)")
 def test_scenario_oversized_packet_is_counted_under_mqtt_3_1_1(chain):
-    """Spec "Oversized packet under MQTT 3.1.1", the count half: the oversized count increases by one."""
+    """Spec "Oversized packet under MQTT 3.1.1", the count half: the oversized count increases by one. (minimq reports a
+    packet over its buffer as a malformed one, so the count is of oversized or malformed packets, design A19.)"""
     before, after, ended = _oversized_under_3_1_1(chain)
     assert after == before + 1, f"oversized {before} -> {after} after the session ended with {ended['last_error']}"
 
@@ -429,18 +427,18 @@ def test_scenario_oversized_packet_is_counted_under_mqtt_3_1_1(chain):
 def test_scenario_oversized_message_under_mqtt_5(chain):
     """Spec "Oversized message under MQTT 5" (design A23): Nova announces 512 bytes as its maximum packet size; a 2000-byte
     message on a measurement topic is withheld by Mosquitto, the session stays connected (no `mqtt:` state line in
-    the console after the publish), the reading is unchanged and the oversized count stays 0. If Mosquitto sends the
+    the console after the publish), the reading is unchanged and the oversized count does not move. If Mosquitto sends the
     packet anyway the session ends, which this test reports as a failure naming A23."""
     unit = chain
     with _connected(unit) as (broker, _):
         broker.publish(POWER, "1500")
         wait_reading(unit, "grid_power", lambda r: r and r["value_milli"] == 1_500_000)
-        start = len(emu_log(unit))
+        start, oversized = len(emu_log(unit)), status_of(unit)["dropped"]["oversized"]  # the count runs since the boot
         broker.publish(POWER, b"9" * 2000)
         time.sleep(10)
         st = status_of(unit)
         changed = states_in_log(emu_log(unit)[start:])
-        assert st["state"] == "connected" and not changed and st["dropped"]["oversized"] == 0, \
+        assert st["state"] == "connected" and not changed and st["dropped"]["oversized"] == oversized, \
             f"A23: Mosquitto sent the oversized packet (or the session ended otherwise): {st} {changed}"
         assert st["readings"]["grid_power"]["value_milli"] == 1_500_000, st["readings"]
         broker.publish(POWER, "1600")

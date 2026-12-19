@@ -513,10 +513,17 @@ fn kind_of<E>(e: &MqError<E>) -> ErrorKind {
     }
 }
 
+/// `kind_of`, and a count for the packets the dropped counters name `oversized`. minimq 0.13.6 reports an
+/// inbound packet over its `rx` buffer as `MalformedPacket`, i.e. `PeerError::InvalidPacket`
+/// (`de/packet_reader.rs`, `receive_buffer`), and gives the caller nothing to tell it from a packet
+/// that is malformed for another reason, so the count covers both (design A19, D5). Under MQTT 3.1.1
+/// the broker is not told the 512 B bound; under MQTT 5 it withholds larger packets, so there it is a
+/// broker that sent one anyway or sent garbage.
 fn counted_kind<E>(e: &MqError<E>) -> ErrorKind {
-    if matches!(e, MqError::Resource(ResourceError::PacketTooLarge)) {
-        // Under MQTT 3.1.1 the broker is not told the 512 B bound; under MQTT 5 it withholds larger
-        // packets, so this is a broker that sent one anyway (D5).
+    if matches!(
+        e,
+        MqError::Peer(PeerError::InvalidPacket) | MqError::Resource(ResourceError::PacketTooLarge)
+    ) {
         MQTT_READINGS.count_oversized();
     }
     kind_of(e)
