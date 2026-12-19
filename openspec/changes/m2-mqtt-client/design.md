@@ -196,7 +196,7 @@ The statics delta was not recorded (A29); task 5.1 measures it for `minimq`.
 - **Record `Mqtt` = 7, map code 0x11** (the two-of-eight scheme, A8, probe 0.4). The rejected alternatives:
   - a system record v2: it exceeds 512 B (A9), and a system write would rewrite the Wi-Fi password for every MQTT change;
   - the FS partition: it has no record layer.
-- **`MqttV1`** (postcard), largest 496 B with the 6-byte envelope (`crates/config/src/record.rs:42-43`): enabled 1, host 65, port 3, protocol 1, client id 24, user 33, password 65, base topic 33, five topics 5 × 53. **Design review 0.6:** with the fifth quantity (grid voltage) the earlier `[String<64>; 4]` became five 64-byte topics, 556 B, over `MAX_RECORD_LEN` (A9); topics are therefore bounded at 52 bytes, which leaves 16 B for M6's v2 flags. Topics of the known sources fit: `zigbee2mqtt/ZLinky_TIC/rms_current_ph_b` 39 B, with a default IEEE name 47 B; a Shelly Gen1 `shellies/shellyem3-<12 hex>/emeter/0/voltage` 48 B; the recipe's `nova/meter/grid_current_l1` 26 B. The bound is the owner's to confirm (Q5).
+- **`MqttV1`** (postcard), largest 496 B with the 6-byte envelope (`crates/config/src/record.rs:42-43`): enabled 1, host 65, port 3, protocol 1, client id 24, user 33, password 65, base topic 33, five topics 5 × 53. **Design review 0.6:** with the fifth quantity (grid voltage) the earlier `[String<64>; 4]` became five 64-byte topics, 556 B, over `MAX_RECORD_LEN` (A9); topics are therefore bounded at 52 bytes, which leaves 16 B for M6's v2 flags. Topics of the known sources fit: `zigbee2mqtt/ZLinky_TIC/rms_current_ph_b` 39 B, with a default IEEE name 47 B; a Shelly Gen1 `shellies/shellyem3-<12 hex>/emeter/0/voltage` 48 B; the recipe's `nova/meter/grid_current_l1` 26 B. The owner confirmed the 52-byte bound (Q5, 2026-12-19).
 
   | Field | Bound |
   |---|---|
@@ -318,3 +318,4 @@ Why it is safe:
   - *Owner (2026-12-19):* yes, accepted if D2 rule 3 is reached.
   - *Owner (2026-12-19, after probe 0.1):* probe 0.1 landed on rule 2 (D2 outcome), and the owner chose rule 3 anyway: every upload ends the MQTT session until the restart, so `m2-ap-heap-on-demand` is not a prerequisite of this change.
 - **Q5 (design review 0.6).** The fifth topic (grid voltage) does not fit the 512 B record with 64-byte topics (D7). The design bounds each measurement topic at 52 bytes (record 496 B). Do your sources' topics fit in 52 bytes, or do you prefer another trade (for example a shorter password or host)?
+  - *Owner (2026-12-19):* 52 bytes per measurement topic; password and host keep their bounds.
