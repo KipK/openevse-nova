@@ -97,8 +97,10 @@ mod tests {
     use proptest::prelude::*;
     use std::vec::Vec;
 
+    /// A new gate is inactive: nothing holds MQTT back. The scenario "Upload with MQTT
+    /// disabled" (admitted with no wait) is asserted at L2 by task 6.5.
     #[test]
-    fn scenario_upload_with_mqtt_disabled_gate_starts_inactive() {
+    fn a_new_gate_is_inactive() {
         let gate = YieldGate::new();
         assert!(!gate.active());
         assert_eq!(gate.memory(), 0);
