@@ -11,15 +11,17 @@
 use core::fmt;
 use core::marker::PhantomData;
 
-use config::{Bounds, FieldError, Installer, Secret, SystemConfig, SystemInput};
+use config::{
+    Bounds, FieldError, Installer, MqttInput, MqttSettings, Secret, SystemConfig, SystemInput,
+};
 use serde::de::DeserializeOwned;
 
 use crate::auth::{Authorized, LoginGate, PinGate};
 use crate::dto::{
     ConsoleRapiRequest, ConsoleToggle, Empty, EnergyImportRequest, EnergyResetRequest,
-    FactoryResetRequest, InstallerApPasswordUpdate, InstallerLimitsUpdate, InstallerSystemUpdate,
-    LoginRequest, Mode, ModeCommand, PermanentLimitCommand, PinRequest, TemporaryLimitCommand,
-    Text, WifiJoinRequest,
+    FactoryResetRequest, InstallerApPasswordUpdate, InstallerLimitsUpdate, InstallerMqttUpdate,
+    InstallerSystemUpdate, LoginRequest, Mode, ModeCommand, PermanentLimitCommand, PinRequest,
+    TemporaryLimitCommand, Text, WifiJoinRequest,
 };
 use crate::error::ApiError;
 use crate::guard::{self, HostPolicy};
@@ -136,6 +138,29 @@ impl fmt::Debug for SystemUpdate {
     }
 }
 
+/// The MQTT settings of a PUT, validated by `config`. The router knows no device id and reads
+/// no record, so two fields wait for [`crate::mqtt::resource::stage_mqtt`]: `settings.password`
+/// is empty when the field was absent (`keep_password`: the stored one is kept, against the
+/// record as it is when the job is staged), and `settings.client_id` is a placeholder when
+/// `client_id` was empty (`default_client_id`: `nova-<device id>`).
+#[derive(Clone)]
+pub struct MqttUpdate {
+    pub settings: MqttSettings,
+    pub keep_password: bool,
+    pub default_client_id: bool,
+}
+
+impl fmt::Debug for MqttUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // `MqttSettings` redacts its password.
+        f.debug_struct("MqttUpdate")
+            .field("settings", &self.settings)
+            .field("keep_password", &self.keep_password)
+            .field("default_client_id", &self.default_client_id)
+            .finish()
+    }
+}
+
 /// A validated Wi-Fi join body (`POST installer/wifi-join`). `psk` is `None` when the request had
 /// none: the stored password, for the stored network only (`wifi_join::admit`, I17). `Secret`
 /// redacts its `Debug`, so the password is never formatted (I13).
@@ -190,6 +215,8 @@ pub enum Call<'a> {
     ResetEnergy(Gated<'a, (), Authorized>),
     GetInstallerSystem(Gated<'a, (), Authorized>),
     PutInstallerSystem(Gated<'a, SystemUpdate, Authorized>),
+    GetInstallerMqtt(Gated<'a, (), Authorized>),
+    PutInstallerMqtt(Gated<'a, MqttUpdate, Authorized>),
     /// The validated access-point password (`config::validate_ap_psk`).
     PutApPassword(Gated<'a, Secret<63>, Authorized>),
     Restart(Gated<'a, (), Authorized>),
@@ -227,6 +254,8 @@ impl Call<'_> {
             | Self::ResetEnergy(_)
             | Self::GetInstallerSystem(_)
             | Self::PutInstallerSystem(_)
+            | Self::GetInstallerMqtt(_)
+            | Self::PutInstallerMqtt(_)
             | Self::PutApPassword(_)
             | Self::Restart(_)
             | Self::WifiScan(_)
@@ -257,6 +286,7 @@ enum Route {
     EnergyImport,
     EnergyReset,
     InstallerSystem,
+    InstallerMqtt,
     ApPassword,
     Restart,
     WifiScan,
@@ -288,6 +318,7 @@ impl Route {
             | Self::EnergyImport
             | Self::EnergyReset
             | Self::InstallerSystem
+            | Self::InstallerMqtt
             | Self::ApPassword
             | Self::Restart
             | Self::WifiScan
@@ -340,6 +371,7 @@ const ROUTES: &[(&[u8], Route, &[Method])] = &[
     ),
     (b"/api/v1/installer/energy/reset", Route::EnergyReset, POST),
     (b"/api/v1/installer/system", Route::InstallerSystem, GET_PUT),
+    (b"/api/v1/installer/mqtt", Route::InstallerMqtt, GET_PUT),
     (b"/api/v1/installer/ap-password", Route::ApPassword, PUT),
     (b"/api/v1/installer/restart", Route::Restart, POST),
     (b"/api/v1/installer/wifi-scan", Route::WifiScan, POST),
@@ -430,6 +462,11 @@ fn build<'a>(route: Route, method: Method, req: &Request<'a>) -> Result<Call<'a>
         Route::InstallerSystem => match method {
             Method::Get => Ok(Call::GetInstallerSystem(gated(req, parse_none))),
             Method::Put => Ok(Call::PutInstallerSystem(gated(req, parse_system))),
+            Method::Post => Err(ApiError::MethodNotAllowed),
+        },
+        Route::InstallerMqtt => match method {
+            Method::Get => Ok(Call::GetInstallerMqtt(gated(req, parse_none))),
+            Method::Put => Ok(Call::PutInstallerMqtt(gated(req, parse_mqtt))),
             Method::Post => Err(ApiError::MethodNotAllowed),
         },
         Route::ApPassword => Ok(Call::PutApPassword(gated(req, parse_ap_password))),
@@ -531,6 +568,35 @@ fn parse_system(body: &[u8]) -> Result<SystemUpdate, ApiError> {
     Ok(SystemUpdate {
         system,
         keep_extra_host_names: r.extra_host_names.is_none(),
+    })
+}
+
+/// Shape (400), then `config`'s rules (422).
+fn parse_mqtt(body: &[u8]) -> Result<MqttUpdate, ApiError> {
+    let r: InstallerMqttUpdate = parse(body)?;
+    let settings = config::validate_mqtt(
+        &MqttInput {
+            enabled: r.enabled,
+            host: &r.host,
+            port: r.port,
+            protocol: &r.protocol,
+            client_id: &r.client_id,
+            user: &r.user,
+            password: r.password.as_deref().unwrap_or_default(),
+            base_topic: &r.base_topic,
+            grid_power_topic: &r.grid_power_topic,
+            grid_current_l1_topic: &r.grid_current_l1_topic,
+            grid_current_l2_topic: &r.grid_current_l2_topic,
+            grid_current_l3_topic: &r.grid_current_l3_topic,
+            grid_voltage_topic: &r.grid_voltage_topic,
+        },
+        [0; 3],
+    )
+    .map_err(invalid_field)?;
+    Ok(MqttUpdate {
+        settings,
+        keep_password: r.password.is_none(),
+        default_client_id: r.client_id.is_empty(),
     })
 }
 

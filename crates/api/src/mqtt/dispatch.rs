@@ -35,6 +35,8 @@ pub struct Counters {
     pub stored: [u32; Quantity::COUNT],
     pub retained_dropped: u32,
     pub unknown_topic: u32,
+    /// Inbound packets above the announced maximum (counted by the MQTT task).
+    pub oversized: u32,
 }
 
 #[derive(Debug)]
@@ -66,6 +68,7 @@ impl ReadingCells {
                     stored: [0; Quantity::COUNT],
                     retained_dropped: 0,
                     unknown_topic: 0,
+                    oversized: 0,
                 },
             })),
         }
@@ -94,6 +97,12 @@ impl ReadingCells {
     /// last settings change.
     pub fn read(&self, quantity: Quantity) -> Option<RawReading> {
         self.with(|i| i.readings[quantity.index()])
+    }
+
+    /// Counts one inbound packet above the announced maximum, in the same critical section
+    /// as the other counters.
+    pub fn count_oversized(&self) {
+        self.count(|c| c.oversized = c.oversized.wrapping_add(1));
     }
 
     pub fn counters(&self) -> Counters {

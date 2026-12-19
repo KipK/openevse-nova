@@ -847,7 +847,7 @@ fn a_change_of_either_installer_revision_is_a_state_change() {
 /// Names of the fields of the installer documents (`installer/limits`, `installer/system`,
 /// `installer/energy`) that must never reach the open stream (I14). `energy.total_wh` of the
 /// state is not one: the state carries the meter, not the controller's total or the import.
-const INSTALLER_FIELDS: [&str; 12] = [
+const INSTALLER_FIELDS: [&str; 16] = [
     "max_current_ma",
     "phases",
     "phases_defaulted",
@@ -860,6 +860,10 @@ const INSTALLER_FIELDS: [&str; 12] = [
     "controller_total_wh",
     "import_wh",
     "import_allowed",
+    "password_set",
+    "base_topic",
+    "grid_power_topic",
+    "dropped",
 ];
 
 #[test]

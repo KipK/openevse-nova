@@ -232,6 +232,30 @@ pub struct InstallerSystemUpdate {
     pub sntp_server: Text<64>,
 }
 
+/// `PUT installer/mqtt` (m2-mqtt-client D7): the whole document. Every string has a little more
+/// room than `config`'s bound, so a value that is only too long is a 422 naming its field and
+/// bounds, and a value far beyond is a 400. `password` absent keeps the stored one, a string
+/// replaces it and `""` clears it; `SecretText` redacts its `Debug` and wipes on drop (I13).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallerMqttUpdate {
+    pub enabled: bool,
+    pub host: Text<96>,
+    /// Wider than the wire range, so any integer is a 422 and not a 400.
+    pub port: u32,
+    pub protocol: Text<8>,
+    pub client_id: Text<48>,
+    pub user: Text<48>,
+    #[serde(default, deserialize_with = "present")]
+    pub password: Option<SecretText<96>>,
+    pub base_topic: Text<48>,
+    pub grid_power_topic: Text<72>,
+    pub grid_current_l1_topic: Text<72>,
+    pub grid_current_l2_topic: Text<72>,
+    pub grid_current_l3_topic: Text<72>,
+    pub grid_voltage_topic: Text<72>,
+}
+
 /// `POST installer/wifi-join`. Over 32 or 63 bytes is 400; the configuration's rules are 422
 /// (`config::validate_wifi_join`). `wifi_psk` absent reuses the stored password for the stored
 /// network only (`wifi_join::admit`), `""` is an open network. `SecretText` redacts its `Debug`,
