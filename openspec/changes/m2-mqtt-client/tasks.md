@@ -157,3 +157,4 @@
 - Code review of 2.7, 2.8 and 2.9 by a read-only `senior-dev` (record map recovery rules).
 - `m2-meter-input` consumes `shared::MQTT_READINGS` and the `RawReading` type unchanged. Its design must bound receive-time staleness (R3) and handle `no_memory`, `yielded` (upload) and every other gap as stale data, through the growing age of the readings.
 - **Condition from safety review 0.7 (F9):** no MQTT reading may raise a current limit on its receive time alone. `m2-meter-input` bounds source staleness and does not trust a burst after a reconnect.
+- **Condition from the safety review of 2.7–2.9:** after a double fault the MQTT record reads absent (disabled, no warning). `m2-meter-input` treats "shedding configured, MQTT source disabled or unconfigured" as stale data and applies the safe cap, with a visible fault; the shedding enable flag, limits and fallback current live in a required kind (installer record), never in the MQTT record.

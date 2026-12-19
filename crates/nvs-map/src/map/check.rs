@@ -19,6 +19,37 @@ use super::{
 /// until the first store after the image mark. Every other kind is required.
 const NOT_REQUIRED: [RecordKey; 1] = [RecordKey::Mqtt];
 
+const fn lists(kinds: &[RecordKey], key: RecordKey) -> bool {
+    let mut i = 0;
+    while i < kinds.len() {
+        if kinds[i] as u8 == key as u8 {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Whether every kind the rollback target does not know is not required: such a kind has no
+/// item until the first store after the mark, so requiring it would latch a cut in that
+/// store's collection (design A10).
+const fn unknown_kinds_are_not_required() -> bool {
+    let mut i = 0;
+    while i < RecordKey::ALL.len() {
+        let key = RecordKey::ALL[i];
+        if !lists(config::ROLLBACK_KINDS, key) && !lists(&NOT_REQUIRED, key) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const _: () = assert!(
+    unknown_kinds_are_not_required(),
+    "a kind outside config::ROLLBACK_KINDS must be in NOT_REQUIRED (m2-mqtt-client D7)"
+);
+
 /// A set of record keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Keys(u8);

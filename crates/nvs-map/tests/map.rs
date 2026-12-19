@@ -1967,7 +1967,9 @@ proptest! {
 // ---- m2-mqtt-client D7 "Keys before the mark" (tasks 2.7, 2.8) ----
 
 /// The key bytes (the crate's key, the frame's copy) of every item on `image`, erased and
-/// torn items included, page by page; a page's walk ends at a header that cannot be one.
+/// torn items included, page by page; a page's walk ends at a header that cannot be one. A
+/// header of length 0 (what the map writes over a header a cut tore) has no data: the walk
+/// goes on after it.
 fn item_keys(image: &[u8]) -> Vec<[u8; 2]> {
     let mut keys = Vec::new();
     for page in image.chunks(NVS_SECTOR_SIZE) {
@@ -1975,14 +1977,33 @@ fn item_keys(image: &[u8]) -> Vec<[u8; 2]> {
         while at + HEADER + 2 <= NVS_SECTOR_SIZE - FLASH_WORD {
             let header = &page[at..at + HEADER];
             let length = usize::from(u16::from_le_bytes([header[4], header[5]]));
-            if header.iter().all(|b| *b == 0xFF) || length == 0 || length == 0xFFFF {
+            if header.iter().all(|b| *b == 0xFF) || length == 0xFFFF {
                 break;
+            }
+            if length == 0 {
+                at += HEADER;
+                continue;
             }
             keys.push([page[at + HEADER], page[at + HEADER + 1]]);
             at += HEADER + length.next_multiple_of(FLASH_WORD);
         }
     }
     keys
+}
+
+/// Review of 2.7: the oracle walks past a neutralized header. A store cut in its header leaves
+/// a header the next store turns into one of length 0; the items written after it (here the
+/// MQTT tombstone of a marked map) are still seen.
+#[test]
+fn item_keys_walks_past_a_neutralized_header() {
+    marked(|| {
+        let torn = cut_store(&vec![0xFF; LEN], RecordKey::User, &[0x12; 30], 85);
+        let (mut map, _) = boot(torn, "cut header");
+        store(&mut map, RecordKey::System, &[0x33; 20]).unwrap();
+        let image = bytes(&mut map);
+        assert_eq!(image[84 + 4..84 + 6], [0, 0], "a length-0 header at 84");
+        assert!(holds_key_7(&image), "the MQTT tombstone after it");
+    });
 }
 
 /// Whether `image` holds an item of the MQTT kind (code 0x11) in either key byte.
@@ -2576,4 +2597,44 @@ fn an_intact_source_whose_erased_item_names_mqtt_is_not_erased_at_boot() {
         copied,
         "migrated at the next store, not erased"
     );
+}
+
+/// Review of 2.7 (design D7, "As built by 2.7"): before the mark an MQTT record from an earlier
+/// marked run, its version 1 intact and its newest version 2 damaged after it was written, is
+/// poisoned like any record (MQTT has an intact item), so it reads unreadable at every boot
+/// and through every collection, never as version 1.
+#[test]
+fn before_the_mark_a_damaged_mqtt_record_with_an_older_version_is_poisoned() {
+    let (v1, v2) = (vec![0x71; 60], vec![0x72; 60]);
+    let mut map = blank();
+    map.keep_every_kind();
+    store(&mut map, RecordKey::Installer, &[0x22; 40]).unwrap();
+    store(&mut map, RecordKey::Mqtt, &v1).unwrap();
+    store(&mut map, RecordKey::User, &[0x11; 30]).unwrap();
+    store(&mut map, RecordKey::Mqtt, &v2).unwrap();
+    let at = item_header(&mut map, RecordKey::Mqtt, &v2);
+    map.flash().bytes_mut()[at + HEADER + 6] ^= 0x10;
+
+    // The trial boot of a later image: kinds 1 to 6 kept.
+    let (mut map, seen) = boot(bytes(&mut map), "damaged v2");
+    assert!(seen.contains(&(RecordKey::Mqtt, vec![])));
+    let poison = item_data(RecordKey::Mqtt, &[0xA5]);
+    let erases = stats(&mut map).erases;
+    for i in 0..300usize {
+        let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
+        store(
+            &mut map,
+            key,
+            &vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512],
+        )
+        .unwrap();
+        if i == 0 {
+            let image = bytes(&mut map);
+            let found = image.windows(poison.len()).any(|w| w == poison.as_slice());
+            assert!(found, "the poison is written by the first store");
+        }
+        assert_eq!(fetch(&mut map, RecordKey::Mqtt), Some(vec![]), "store {i}");
+    }
+    assert!(stats(&mut map).erases > erases + 5, "pages collected");
+    assert!(!map.is_read_only());
 }

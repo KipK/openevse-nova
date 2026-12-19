@@ -105,7 +105,11 @@
 //!     intact or damaged, on another page: a power cut damages a closed source only in its
 //!     erase, which the crate starts once the migration has copied every newest item (a copy
 //!     of MQTT would then be on another page); a cut during the copies leaves the source
-//!     intact, case (2). A newest MQTT version on that source needs a second fault, bit rot of
+//!     intact, case (2). The other erases of a source, this adapter's own `Repair::Erase` and
+//!     the crate's repair (`try_repair`), run only once this rule or the erase-began branch
+//!     held: a cut in them leaves what is seen off the source unchanged and only shrinks what
+//!     the source adds to *needed*, so the rule still holds. A newest MQTT version on that
+//!     source needs a second fault, bit rot of
 //!     the source during a migration that had not copied it yet: MQTT then reads absent
 //!     (disabled), and nothing that charging depends on is lost (the required kinds latch).
 //!     The rule repairs a cut in the source's erase that leaves both page markers written,
