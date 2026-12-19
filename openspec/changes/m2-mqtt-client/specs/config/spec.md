@@ -8,7 +8,7 @@ The MQTT settings SHALL be stored in their own record:
 - client id and user;
 - the password, as a secret;
 - the base topic;
-- the topics of grid power and of grid current on L1, L2 and L3.
+- the topics of grid power, of grid current on L1, L2 and L3, and of grid voltage.
 
 An absent record SHALL read as MQTT disabled, port 1883, client id `nova-<device id>` and base topic `nova/<device id>`, with no warning.
 
