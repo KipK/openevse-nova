@@ -9,14 +9,16 @@
 //!
 //! One turn, on every wake (a new snapshot, `CONFIG_WAKE`, the manager's deadline):
 //! 1. the latest snapshot: `CONFIG_OBSERVED_AT` is set first, whatever the manager does with
-//!    it (the restart wait reads it, design D5), then `observe_settings`;
+//!    it (the restart wait reads it, design D5), then `observe_settings` and `observe_energy`
+//!    (core 1's meter counters, `m2-phases-energy-meter` D1);
 //! 2. `SLOTS.erase_ordered()` → `factory_reset(now)` (idempotent; the only path to it);
 //! 3. `poll_write` until nothing is due: a `Step::Run` is performed on flash and reported with
 //!    `done`, a `Step::Report` is delivered as is. Each completion is delivered, in the order
 //!    the manager produced it and before the next `poll_write`, to `InstallerAuth::completed`,
-//!    `Applier::completed` (then `SUBMIT_WAKE` while an apply is pending) and the system and AP
-//!    password PUT waiters ([`SYSTEM_RESULT`], [`AP_PASSWORD_RESULT`]); no `.await` sits between
-//!    a `done` and its delivery;
+//!    `Applier::completed` (then `SUBMIT_WAKE` while an apply is pending), the system and AP
+//!    password PUT waiters ([`SYSTEM_RESULT`], [`AP_PASSWORD_RESULT`]); the meter job waiters'
+//!    [`ENERGY_RESULT`] is fed under the very manager lock of `done` or `poll_write`, with the
+//!    meter's total as the job left it; no `.await` sits between a `done` and its delivery;
 //! 4. once `reset_complete()`: a restart request, once ([`crate::restart`]);
 //! 5. the firmware update in progress (change `m1-ota`, [`crate::ota`]): one flash call, then
 //!    back to step 1, so the latest snapshot is observed and every configuration `Op` due runs
@@ -39,6 +41,7 @@
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use api::energy::EnergyResults;
 use api::error::ApiError;
 use api::installer::{ap_password_result, system_result};
 use api::installer_auth::InstallerAuth;
@@ -47,7 +50,7 @@ use embassy_futures::select::{Either4, select4};
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
-use log::info;
+use log::{info, warn};
 
 use crate::ota::{Mailbox, Next, ToConfig, Updater};
 use crate::shared::{
@@ -72,6 +75,13 @@ pub static SYSTEM_RESULT: Signal<CS, Result<(), ApiError>> = Signal::new();
 /// The verdict of the staged AP password PUT (`api::installer::ap_password_result`, task 5.11),
 /// as `SYSTEM_RESULT`. Its own signal: an abandoned system PUT's verdict must not answer it.
 pub static AP_PASSWORD_RESULT: Signal<CS, Result<(), ApiError>> = Signal::new();
+
+/// The outcomes of the staged meter reset and import jobs (`m2-phases-energy-meter` D7, task 5.4),
+/// fed by `write_due` under the manager lock of each completion (`record_energy`), polled by the
+/// waiting handler (`energy_path` says why a poll rather than a `Signal`). Bounded
+/// (`api::energy::EnergyResults`). Core 0 only.
+pub static ENERGY_RESULT: Mutex<CS, RefCell<EnergyResults>> =
+    Mutex::new(RefCell::new(EnergyResults::new()));
 
 /// Raised by core-0 code that wants a config turn now, e.g. when the factory reset's
 /// `EraseOrder` is dropped (design D5), when an installer or system PUT staged its write (task 5.5)
@@ -145,6 +155,17 @@ fn deliver(completion: Completion) {
     }
 }
 
+/// The meter job outcomes, under the manager lock that produced `completion` (in `done` or
+/// `poll_write`): a stored job's total is read before any later energy is observed.
+fn record_energy(config: &ConfigManager, completion: &Completion) {
+    if matches!(
+        completion,
+        Completion::EnergyStored { .. } | Completion::EnergyRefused { .. }
+    ) {
+        ENERGY_RESULT.lock(|r| r.borrow_mut().completed(completion, config.energy_meter()));
+    }
+}
+
 /// Step 1: the latest published snapshot (observing one twice is harmless).
 fn observe() {
     let Some(snapshot) = SNAPSHOT.lock(|s| s.get()) else {
@@ -154,12 +175,40 @@ fn observe() {
     CONFIG_OBSERVED_AT.store(snapshot.read_at_ms as u32, Ordering::Release);
     #[cfg(feature = "test-hooks")]
     crate::hooks::note_observed_mode(&snapshot);
-    with_config(|c| c.observe_settings(now_ms(), &snapshot.state.settings));
+    let observation = with_config(|c| {
+        let now = now_ms();
+        c.observe_settings(now, &snapshot.state.settings);
+        // Core 1's counters (m2-phases-energy-meter D1): a snapshot not later than the last
+        // one is ignored by the meter, so observing one twice is harmless here too.
+        c.observe_energy(now, snapshot.read_at_ms, &snapshot.state.energy)
+    });
+    if observation.is_some_and(|o| o.rebaselined) {
+        warn!(
+            "config: energy counters jumped implausibly at {} ms, new baseline",
+            snapshot.read_at_ms
+        );
+    }
+}
+
+/// How long the last configuration `Op` of this boot took, in ms (0 before the first): the restart
+/// flush of the meter is skipped after a slow one (m2-phases-energy-meter D5, `restart.rs`).
+static LAST_OP_MS: AtomicU32 = AtomicU32::new(0);
+
+pub fn last_op_ms() -> u32 {
+    LAST_OP_MS.load(Ordering::Acquire)
 }
 
 /// Step 3: every step due now.
 async fn write_due(map: &mut Option<Records>) {
-    while let Some(step) = with_config(|c| c.poll_write(now_ms())).flatten() {
+    while let Some(step) = with_config(|c| {
+        let step = c.poll_write(now_ms());
+        if let Some(Step::Report(completion)) = &step {
+            record_energy(c, completion);
+        }
+        step
+    })
+    .flatten()
+    {
         let completion = match step {
             Step::Report(c) => Some(c),
             Step::Run(op) => {
@@ -167,10 +216,20 @@ async fn write_due(map: &mut Option<Records>) {
                 OP_IN_FLIGHT.store(true, Ordering::Release);
                 #[cfg(feature = "test-hooks")]
                 crate::hooks::note_store(op.key(), None);
+                let started = now_ms();
                 let ok = storage::perform(map.as_mut(), &op).await;
+                let took = u32::try_from(now_ms().saturating_sub(started)).unwrap_or(u32::MAX);
+                LAST_OP_MS.store(took, Ordering::Release);
                 #[cfg(feature = "test-hooks")]
                 crate::hooks::note_store(op.key(), Some(ok));
-                let c = with_config(|c| c.done(now_ms(), op.key(), ok)).flatten();
+                let c = with_config(|c| {
+                    let completion = c.done(now_ms(), op.key(), ok);
+                    if let Some(completion) = &completion {
+                        record_energy(c, completion);
+                    }
+                    completion
+                })
+                .flatten();
                 OP_IN_FLIGHT.store(false, Ordering::Release);
                 c
             }

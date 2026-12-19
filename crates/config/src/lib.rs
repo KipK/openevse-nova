@@ -22,21 +22,23 @@ pub mod wifi;
 pub use error::{Bounds, DecodeError, FieldError};
 pub use formats::{FormatGate, RecordFormat, ROLLBACK_SAFE};
 pub use manager::{
-    Completion, ConfigManager, InstallerTicket, Op, PinStatus, RecordStatus, StageError, Step,
-    Warnings, DEFAULT_AP_PSK, LIMIT_WRITE_DELAY_MS, NORMAL_WRITE_PERIOD_MS, RESET_ORDER,
+    Completion, ConfigManager, EnergyStageError, EnergyTicket, InstallerTicket, Op, PinStatus,
+    RecordStatus, StageError, Step, Warnings, DEFAULT_AP_PSK, ENERGY_CLOSE_SAVE_MIN_SPACING_MS,
+    ENERGY_SAVE_PERIOD_MS, LIMIT_WRITE_DELAY_MS, NORMAL_WRITE_PERIOD_MS, RESET_ORDER,
     RESET_STALLED_FAILURES, RETRY_MS,
 };
 pub use nvs::{classify_nvs, NvsContent, NVS_SECTOR_SIZE};
 pub use record::{
-    charger_config, decode, decode_credentials, decode_installer, decode_provisioning,
-    decode_system, decode_system_report, decode_user, encode, Credentials, DecodedSystem,
-    Installer, PinRecord, Provisioning, Record, RecordBytes, RecordKey, SystemConfig, SystemView,
-    DEFAULT_NOMINAL_VOLTAGE_MV, MAX_RECORD_LEN, SCHEMA_VERSION,
+    charger_config, current_version, decode, decode_credentials, decode_energy, decode_installer,
+    decode_provisioning, decode_system, decode_system_report, decode_user, encode, encode_version,
+    Credentials, DecodedSystem, EnergyBoot, EnergyRecord, Installer, PinRecord, Provisioning,
+    Record, RecordBytes, RecordKey, SystemConfig, SystemView, DEFAULT_NOMINAL_VOLTAGE_MV,
+    MAX_RECORD_LEN,
 };
 pub use secret::Secret;
 pub use validate::{
-    is_valid_host_name, validate_ap_psk, validate_installer_max, validate_nominal_voltage,
+    is_valid_host_name, validate_ap_psk, validate_installer, validate_nominal_voltage,
     validate_pin_record, validate_system, validate_user, validate_wifi_join, SystemInput,
     BUILD_FLOOR_UNIX_S, EXTRA_HOST_NAMES_MAX, HOST_NAME_MAX_LEN, INSTALLER_MAX_MA_RANGE,
-    USER_LIMIT_MA_RANGE, VOLTAGE_MV_RANGE,
+    INSTALLER_PHASES, USER_LIMIT_MA_RANGE, VOLTAGE_MV_RANGE,
 };

@@ -77,13 +77,13 @@ async function prepare(page: Page, initial: 'unclaimed' | 'charging' | 'claimed_
         return route.fulfill(refused ? { status: 401, json: { error: { code: 'wrong_pin' } } } : { json: { token } });
       case 'GET /api/v1/installer/limits':
         expect(authorized).toBe(true);
-        return route.fulfill({ json: { max_current_ma: null, saved: true, apply_pending: false } });
+        return route.fulfill({ json: { max_current_ma: null, phases: 1, phases_defaulted: false, saved: true, apply_pending: false } });
       case 'PUT /api/v1/installer/limits':
         expect(authorized).toBe(true);
-        expect(request.postDataJSON()).toEqual({ max_current_ma: 16000 });
+        expect(request.postDataJSON()).toEqual({ max_current_ma: 16000, phases: 1 });
         writes.push(action);
         snapshot = states.charging;
-        await route.fulfill({ json: { max_current_ma: 16000, saved: true, apply_pending: false } });
+        await route.fulfill({ json: { max_current_ma: 16000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false } });
         publish();
         return;
       case 'GET /api/v1/installer/system':

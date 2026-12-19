@@ -2,12 +2,13 @@
   import InstallerLimits from './InstallerLimits.svelte';
   import InstallerSystem from './InstallerSystem.svelte';
   import InstallerActions from './InstallerActions.svelte';
+  import InstallerEnergy from './InstallerEnergy.svelte';
   import { t } from './lib/i18n.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
   let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
-  let section = $state<'limits' | 'system' | 'actions'>();
-  const sections = ['limits', 'system', 'actions'] as const;
+  let section = $state<'limits' | 'system' | 'energy' | 'actions'>();
+  const sections = ['limits', 'system', 'energy', 'actions'] as const;
 </script>
 
 <div class="resources">
@@ -21,6 +22,8 @@
             <InstallerLimits {connection} />
           {:else if item === 'system'}
             <InstallerSystem {connection} {now} />
+          {:else if item === 'energy'}
+            <InstallerEnergy {connection} />
           {:else}
             <InstallerActions {connection} {now} />
           {/if}

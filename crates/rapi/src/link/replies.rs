@@ -19,7 +19,7 @@ const HEARTBEAT_MISSED_NOACK: u16 = 2;
 const POST_FAILURE_CODES: [u8; 4] = [0x07, 0x08, 0x09, 0x11];
 
 /// A matched reply carried a payload we could not parse.
-struct BadPayload;
+pub(super) struct BadPayload;
 
 /// J1772 states B and C: a vehicle is connected.
 fn is_plugged(state: Option<u8>) -> bool {
@@ -64,6 +64,19 @@ impl Link {
                     if at.vflags & VFLAG_BOOT_LOCK != 0 {
                         self.boot.boot_reported = true;
                     }
+                } else if at.vflags & VFLAG_BOOT_LOCK != 0
+                    && self.boot.lock_released_seen
+                    && !self.boot.boot_reported
+                {
+                    // Only `setup()` sets the boot lock and only `$SB` clears it, and readings
+                    // arrive in wire order: shown again after it was seen released, the
+                    // controller rebooted with its `$AT 00` and `$AB` lost (e.g. on a cut
+                    // line). As for a boot report: the previous boot's `$FS`/`$FE` no longer
+                    // applies (spec "External stops are respected": the latest `$FS` of the
+                    // current controller boot), and no `$SB` until the reboot is handled
+                    // (`charger_invariants` seed 61026e16).
+                    self.snapshot.run_command = None;
+                    self.boot.boot_reported = true;
                 }
                 self.observe_state(at.state);
                 self.observe_vflags(at.vflags);
@@ -190,6 +203,7 @@ impl Link {
             }
             Op::ClearBootLock => self.boot_lock_reply(reply),
             Op::Console => self.console_replied(reply),
+            Op::EnergyRead => return self.energy_replied(reply),
             Op::Poll(poll) => {
                 self.poll_due_ms[poll.index()] = after(self.now_ms, self.poll_period_ms(poll));
                 let parsed = ok && self.poll_reply(poll, &reply.data, f.sent_at_ms).is_ok();
@@ -355,6 +369,7 @@ impl Link {
         self.phase = Phase::Unsupported;
         self.finish_feature(FeatureOutcome::Failed);
         self.console_link_lost();
+        self.energy_link_lost();
         self.emit(LinkEvent::Unsupported);
     }
 
@@ -381,6 +396,7 @@ impl Link {
         let now = self.now_ms;
         let prev = self.observed_state();
         self.console_note_state(state);
+        self.status_soon_observed();
         self.snapshot.state = observed(state, now);
         self.boot.state_since_run_cmd = Some(state);
         self.zero_since_ms = match self.zero_since_ms {
@@ -474,7 +490,6 @@ impl Link {
                     self.boot.lock_release_refused = false;
                 }
             }
-            Poll::Energy => self.snapshot.energy = observed(typed::energy(data)?, now),
             Poll::Temperatures => {
                 self.snapshot.temperatures = observed(typed::temperatures(data)?, now);
             }

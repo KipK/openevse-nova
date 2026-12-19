@@ -22,6 +22,7 @@ mod console_path;
 mod control;
 mod controller_info;
 mod cores;
+mod energy_path;
 mod events;
 // `emu-console-uart0` is classic ESP32 only (build.rs).
 #[cfg(feature = "emu-console-uart0")]

@@ -3,6 +3,8 @@
 //! and config changes add their formats without changing these types.
 use rapi::link::{LinkConfig, SafetyCheck};
 
+use super::energy::EnergyCounters;
+
 use crate::constraints::{CapSource, CapStatus, ControllerTarget, Gates, CAP_COUNT, MIN_CHARGE_MA};
 
 /// Lowest user limit: the J1772 minimum.
@@ -22,11 +24,14 @@ pub const PLAUSIBLE_UNIX_S: u64 = 1_767_225_600;
 
 /// Installer configuration read by the core; owned and persisted by the config change.
 /// The installer maximum changes in place with
-/// [`Charger::set_installer_max`](super::Charger::set_installer_max) (design D12); other
+/// [`Charger::set_installer`](super::Charger::set_installer) (design D12); other
 /// fields apply at a Nova restart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChargerConfig {
     pub installer_max_ma: u32,
+    /// Phases of the charger, 1 or 3 (`m2-phases-energy-meter` D9): scales power and energy,
+    /// no cap.
+    pub installer_phases: u8,
     pub link: LinkConfig,
     /// Every gate must have stayed open this long before Nova resumes a pause it made
     /// itself. Pauses never wait.
@@ -38,6 +43,7 @@ impl ChargerConfig {
     pub fn new(installer_max_ma: u32) -> ChargerConfig {
         ChargerConfig {
             installer_max_ma,
+            installer_phases: 1,
             link: LinkConfig::default(),
             resume_dwell_ms: DEFAULT_RESUME_DWELL_MS,
         }
@@ -211,13 +217,12 @@ pub struct ChargerState {
     pub controller_max_ma: Option<Value<u32>>,
     pub measured_current_ma: Option<Value<i32>>,
     pub voltage_mv: Option<Value<i32>>,
-    pub session_energy_wh: Option<Value<u32>>,
-    /// Time with the relay closed in the current plug-in session, from the last `$GS`
-    /// (`elapsed_s`); stale on the status poll period (`m1-web-ui` A1).
-    pub charge_time_s: Option<Value<u32>>,
-    /// The controller's lifetime energy total from the last `$GU`; stale on the energy poll
-    /// period (`m1-web-ui` A2).
-    pub lifetime_energy_wh: Option<Value<u32>>,
+    /// Charging power in W: configured voltage × current × phases. The age and staleness of the
+    /// current reading; `None` when it is absent, negative or above 80000 mA.
+    pub power_w: Option<Value<i32>>,
+    /// Counters and debounced presence for core 0's meter (`m2-phases-energy-meter` D1). Not a
+    /// control input: `vehicle_connected` stays the presence every other rule uses.
+    pub energy: EnergyCounters,
     pub temperature_dc: Option<Value<i16>>,
     /// A vehicle is plugged in (`m1-web-ui` A3, F14): state B or C, or the EV-connected flag in
     /// state A or sleeping, on fresh state and vflags readings with the link up. `None` when

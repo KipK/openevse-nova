@@ -67,8 +67,7 @@ describe('6.1 Charge layout', () => {
     await start('charging');
     for (const name of ['charging', 'paused_user_pause', 'modeOff', 'fault']) {
       await send(name, snapshot => {
-        snapshot.measurements.session_energy_wh = { value: 12400, stale: false, age_ms: 10 };
-        snapshot.measurements.charge_time_s = { value: 6120, stale: false, age_ms: 10 };
+        Object.assign(snapshot.energy, { session_wh: 12400, session_charge_time_s: 6120 });
       });
       expect(fact('Session energy').textContent).toContain('12.4 kWh');
       expect(fact('Charging time').querySelector('dd')?.textContent).toBe('1:42:00');
@@ -78,11 +77,11 @@ describe('6.1 Charge layout', () => {
 
   it('scenario_long_session', async () => {
     await start('charging');
-    await send('charging', snapshot => { snapshot.measurements.charge_time_s.value = 6120; });
+    await send('charging', snapshot => { snapshot.energy.session_charge_time_s = 6120; });
     expect(fact('Charging time').textContent).toContain('1:42:00');
     await advance(2000);
     expect(fact('Charging time').textContent).toContain('1:42:02');
-    await send('charging', snapshot => { snapshot.measurements.charge_time_s.value = 67; });
+    await send('charging', snapshot => { snapshot.energy.session_charge_time_s = 67; });
     expect(fact('Charging time').textContent).toContain('1:07');
     expect([0, 3599, 3600].map(formatDuration)).toEqual(['0:00', '59:59', '1:00:00']);
   });
@@ -266,41 +265,59 @@ describe('D3 Charge health layers', () => {
     expect(document.querySelector('.browser-strip')).toBeNull();
     if (name === 'link_down') {
       expect(screen.getByText('Nova can neither measure nor control charging.')).toBeTruthy();
-      expect(fact('Charging time').classList.contains('old')).toBe(true);
-      expect(fact('Session energy').textContent).toContain('0:20 old');
-    } else {
-      expect(fact('Charging time').querySelector('dd')?.textContent).toBe('—');
     }
+    // Nova's own session figures stay visible in every layer, without an age.
+    expect(fact('Session energy').textContent).toContain('5.32 kWh');
+    expect(fact('Session energy').querySelector('.age')).toBeNull();
   });
 
   it.each(['link_down', 'link_unsupported', 'stalled', 'link_syncing'])(
     'renders no empty hero figures when %s, only the status block', async name => {
       await start(name);
-      for (const label of ['Allowed maximum', 'Chosen limit', 'Estimated power']) expect(screen.queryByText(label)).toBeNull();
+      for (const label of ['Allowed maximum', 'Chosen limit', 'Power']) expect(screen.queryByText(label)).toBeNull();
       expect(document.querySelector('.hero .status-card')).toBeTruthy();
     });
 
   it('keeps the three hero labels while charging', async () => {
     await start('charging');
-    for (const label of ['Allowed maximum', 'Chosen limit', 'Estimated power']) expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+    for (const label of ['Allowed maximum', 'Chosen limit', 'Power']) expect(screen.getAllByText(label).length).toBeGreaterThan(0);
     expect(document.querySelector('.hero')?.classList.contains('bare')).toBe(false);
   });
 
-  it('scenario_stale_current never estimates power and marks stale values', async () => {
+  it('scenario_stale_current greys the power and the current and shows no live power', async () => {
     await start('charging');
     await send('charging', snapshot => {
       Object.assign(snapshot.measurements.current_ma, { stale: true, age_ms: 20000 });
-      snapshot.measurements.charge_time_s.stale = true;
+      Object.assign(snapshot.measurements.power_w, { stale: true, age_ms: 20000 });
     });
     expect(fact('Measured current').classList.contains('old')).toBe(true);
     expect(fact('Measured current').textContent).toContain('0:20 old');
-    expect(fact('Estimated power').querySelector('dd')?.textContent).toBe('—');
-    const duration = fact('Charging time').textContent;
-    await advance(1500);
-    expect(fact('Charging time').textContent).toBe(duration);
-    await send('charging', snapshot => { snapshot.measurements.voltage_mv.stale = true; });
-    expect(fact('Measured current').classList.contains('old')).toBe(false);
-    expect(fact('Estimated power').querySelector('dd')?.textContent).toBe('—');
+    expect(fact('Power').classList.contains('old')).toBe(true);
+    expect(fact('Power').textContent).toContain('0:20 old');
+    expect(document.querySelector('.live-charge')).toBeNull();
+    expect(fact('Charging time').classList.contains('old')).toBe(false);
+  });
+
+  it('scenario_three_phase_charge shows the power of the meter, not current times voltage', async () => {
+    await start('charging');
+    await send('charging', snapshot => {
+      snapshot.measurements.current_ma.value = 16000;
+      snapshot.measurements.voltage_mv.value = 230000;
+      snapshot.measurements.power_w.value = 11040;
+    });
+    expect(fact('Power').querySelector('dd')?.textContent).toMatch(/11\.04\s*kW/);
+    expect(document.body.textContent).not.toMatch(/3\.68\s*kW/);
+  });
+
+  it('scenario_after_unplug keeps the session figures until the next plug-in', async () => {
+    await start('charging');
+    await send('status_disconnected', snapshot => {
+      Object.assign(snapshot.energy, { session_wh: 12400, session_charge_time_s: 6120, session_open: false });
+    });
+    expect(fact('Session energy').textContent).toContain('12.4 kWh');
+    expect(fact('Charging time').querySelector('dd')?.textContent).toBe('1:42:00');
+    await advance(3000);
+    expect(fact('Charging time').querySelector('dd')?.textContent).toBe('1:42:00');
   });
 
   it('holds a greyscale boot snapshot until the first stream state', async () => {
@@ -314,7 +331,7 @@ describe('D3 Charge health layers', () => {
     await send('charging');
     expect(main()?.disabled).toBe(false);
     expect(fact('Charging time').classList.contains('old')).toBe(false);
-    expect(fact('Estimated power').querySelector('dd')?.textContent).toMatch(/≈\s*.*\s*kW/);
+    expect(fact('Power').querySelector('dd')?.textContent).toMatch(/3\.65\s*kW/);
   });
 
   it('shows browser loss, retry time and last data, then resyncs', async () => {
@@ -523,7 +540,7 @@ describe('6.4 Charge details', () => {
       expect(row(panel.getByText(label)).textContent?.trim()).toBe(label);
     }
     expect(row(panel.getByText('Allowed maximum')).textContent).toContain('—');
-    expect(row(panel.getByText('Session energy')).textContent).toContain('0:20 old');
+    expect(row(panel.getByText('Session energy')).textContent).toContain('5.32 kWh');
     expect(document.body.textContent).not.toMatch(/\d\s*A\b/);
   });
 
@@ -572,9 +589,9 @@ describe('7.8 Charge warnings', () => {
     await start('fault');
     const warnings = [...new Set(Object.keys(fixtures.states)
       .filter(name => name.startsWith('warning_')).flatMap(name => stateFixture(name).warnings))];
-    expect(warnings).toHaveLength(11);
+    expect(warnings).toHaveLength(12);
     await send('fault', snapshot => { snapshot.warnings = warnings; });
-    const list = await openWarnings('11 warnings');
+    const list = await openWarnings('12 warnings');
     for (const code of warnings) {
       const title = t('warning.' + code);
       const badge = list.getByRole('button', { name: title });

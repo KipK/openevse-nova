@@ -7,6 +7,8 @@ pub enum Bounds {
     Length { min: usize, max: usize },
     /// Format rule, described for the user.
     Format(&'static str),
+    /// The only values allowed, in the field's unit.
+    OneOf(&'static [u64]),
 }
 
 /// A value refused by validation: names the field and its bounds (spec "Installer and
@@ -30,6 +32,12 @@ impl FieldError {
             bounds: Bounds::Length { min, max },
         }
     }
+    pub(crate) fn one_of(field: &'static str, values: &'static [u64]) -> FieldError {
+        FieldError {
+            field,
+            bounds: Bounds::OneOf(values),
+        }
+    }
     pub(crate) fn format(field: &'static str, rule: &'static str) -> FieldError {
         FieldError {
             field,
@@ -47,7 +55,7 @@ pub enum DecodeError {
     BadCrc,
     /// The key inside the envelope is not the key the record was stored under.
     WrongKey,
-    /// A version at or below [`SCHEMA_VERSION`](crate::SCHEMA_VERSION) that was never
+    /// A version at or below [`current_version`](crate::current_version) of its kind that was never
     /// released (today only 0).
     UnknownVersion(u8),
     /// A version above the highest known one (downgrade); the record is replaced by the

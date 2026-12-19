@@ -10,7 +10,7 @@ const system = root + 'system';
 const reset = root + 'factory-reset';
 const restart = root + 'restart';
 const ap = root + 'ap-password';
-const limit = { max_current_ma: 32000, saved: true, apply_pending: false };
+const limit = { max_current_ma: 32000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false };
 const settings = {
   nominal_voltage_mv: 230000, hostname: 'nova-garage', extra_host_names: ['evse.example.org'],
   wifi_ssid: 'home', sntp_server: 'pool.ntp.org',
@@ -39,7 +39,7 @@ afterEach(async () => {
 });
 
 function button(name: string | RegExp) { return screen.getByRole<HTMLButtonElement>('button', { name }); }
-function section(name: 'limits' | 'system' | 'actions') { return within(document.getElementById('installer-' + name)!); }
+function section(name: 'limits' | 'system' | 'energy' | 'actions') { return within(document.getElementById('installer-' + name)!); }
 function maximum() { return screen.getByLabelText<HTMLInputElement>('Maximum current (A)'); }
 function snapshot(revision = 0, name = 'charging') {
   const state = stateFixture(name);
@@ -197,7 +197,7 @@ it('scenario_commissioning_during_a_link_loss', async () => {
   expect(writes('PUT', limits)).toHaveLength(0);
   await fireEvent.click(screen.getByRole('checkbox', { name: 'I confirm commissioning.' }));
   await open('Save');
-  expect(JSON.parse(writes('PUT', limits)[0]!.body!)).toEqual({ max_current_ma: 32000 });
+  expect(JSON.parse(writes('PUT', limits)[0]!.body!)).toEqual({ max_current_ma: 32000, phases: 1 });
   expect(screen.getByText(/Saved.*will use this maximum when it answers again/)).toBeTruthy();
   history.replaceState(null, '', '#charge');
   await fireEvent(window, new HashChangeEvent('hashchange'));
@@ -445,4 +445,146 @@ it('scenario_system_saved_offers_restart_now', async () => {
   await open('Restart now');
   expect(writes('POST', restart)).toHaveLength(1);
   expect(screen.getByText('Restarting…')).toBeTruthy();
+});
+
+it('scenario_installer_changes_the_phase_count sends phases 3 with the unchanged maximum', async () => {
+  fake.http.on('PUT', limits, json(200, { ...limit, phases: 3 }));
+  await start();
+  await open('Installer maximum');
+  expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Single-phase' }).checked).toBe(true);
+  expect(screen.getByText(/limits stay per phase/)).toBeTruthy();
+  await fireEvent.click(screen.getByRole('radio', { name: 'Three-phase' }));
+  await open('Save');
+  expect(JSON.parse(writes('PUT', limits)[0]!.body!)).toEqual({ max_current_ma: 32000, phases: 3 });
+  expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Three-phase' }).checked).toBe(true);
+});
+
+it('scenario_defaulted_phase_count asks for a confirmation before saving', async () => {
+  fake.http.on('PUT', limits, json(200, limit));
+  await start({ reads: [json(200, { ...limit, phases_defaulted: true })] });
+  await open('Installer maximum');
+  expect(screen.getByText(/never saved and shows single-phase by default/)).toBeTruthy();
+  expect(button('Save').disabled).toBe(true);
+  await fireEvent.submit(maximum().form!);
+  expect(writes('PUT', limits)).toHaveLength(0);
+  await fireEvent.click(screen.getByRole('checkbox', { name: 'I confirm the phase count.' }));
+  await open('Save');
+  expect(JSON.parse(writes('PUT', limits)[0]!.body!)).toEqual({ max_current_ma: 32000, phases: 1 });
+});
+
+it('regression: a stored three-phase unit shows Three-phase and saving the maximum keeps phases 3', async () => {
+  fake.http.on('PUT', limits, json(200, { ...limit, phases: 3, max_current_ma: 24000 }));
+  await start({ reads: [json(200, { ...limit, phases: 3 })] });
+  await open('Installer maximum');
+  expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Three-phase' }).checked).toBe(true);
+  await set(maximum(), '24');
+  await open('Save');
+  expect(JSON.parse(writes('PUT', limits)[0]!.body!)).toEqual({ max_current_ma: 24000, phases: 3 });
+});
+
+it('labels the nominal voltage as the voltage per phase', async () => {
+  fake.http.on('GET', system, json(200, { ...settings, wifi_psk_set: true }));
+  await start();
+  await open('System settings');
+  expect(screen.getByLabelText('Voltage per phase (V, line to neutral in three-phase)')).toBeTruthy();
+});
+
+it('explains a three-phase refusal before the image mark and an invalid phase count', async () => {
+  fake.http.on('PUT', limits, apiError(409, 'image_not_confirmed'), apiError(422, 'invalid_field', { field: 'phases', allowed: [1, 3] }));
+  await start();
+  await open('Installer maximum');
+  await fireEvent.click(screen.getByRole('radio', { name: 'Three-phase' }));
+  await open('Save');
+  expect(screen.getByText(/before this firmware is confirmed/)).toBeTruthy();
+  await open('Save');
+  expect(screen.getByText('The phase count must be single-phase or three-phase.')).toBeTruthy();
+});
+
+const energy = root + 'energy';
+const meter = { total_wh: 0, import_allowed: true, controller_total_wh: 400000, import_wh: 1200000 };
+
+async function openEnergy(read: Reply | Reply[] = json(200, meter)) {
+  fake.http.on('GET', energy, ...(Array.isArray(read) ? read : [read]));
+  await start();
+  await open('Energy meter');
+}
+
+it('scenario_import_offered shows both totals and sends nothing before the confirmation', async () => {
+  fake.http.on('POST', energy + '/import', json(200, { total_wh: 1200000 }));
+  await openEnergy([json(200, meter), json(200, meter), json(200, { ...meter, total_wh: 1200000, import_allowed: false, controller_total_wh: 400000, import_wh: 1200000 })]);
+  const page = section('energy');
+  expect(page.getByText('0 kWh')).toBeTruthy();
+  await open('Import the controller total');
+  expect(page.getByText('400 kWh')).toBeTruthy();
+  expect(page.getByText('1,200 kWh')).toBeTruthy();
+  expect(writes('POST', energy + '/import')).toHaveLength(0);
+  await open('Confirm import');
+  expect(JSON.parse(writes('POST', energy + '/import')[0]!.body!)).toEqual({ controller_total_wh: 400000 });
+  expect(page.getByText(/already imported.*meter reset allows an import/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Import the controller total' })).toBeNull();
+});
+
+it('scenario_import_done: import unavailable when not allowed, or when the controller total is unreadable', async () => {
+  await openEnergy(json(200, { ...meter, import_allowed: false }));
+  expect(screen.queryByRole('button', { name: 'Import the controller total' })).toBeNull();
+  expect(section('energy').getByText(/meter reset allows an import/)).toBeTruthy();
+});
+
+it('does not offer an import when the controller total is null', async () => {
+  await openEnergy(json(200, { ...meter, controller_total_wh: null, import_wh: null }));
+  expect(screen.queryByRole('button', { name: 'Import the controller total' })).toBeNull();
+  expect(button('Read again')).toBeTruthy();
+});
+
+it('scenario_controller_total_changed re-reads and asks for the confirmation again with the new values', async () => {
+  fake.http.on('POST', energy + '/import', apiError(409, 'controller_total_changed'));
+  await openEnergy([json(200, meter), json(200, meter), json(200, { ...meter, controller_total_wh: 410000, import_wh: 1230000 })]);
+  await open('Import the controller total');
+  await open('Confirm import');
+  expect(writes('GET', energy)).toHaveLength(3);
+  const page = section('energy');
+  expect(page.getByText(/controller total changed/)).toBeTruthy();
+  expect(page.getByText('410 kWh')).toBeTruthy();
+  expect(page.getByText('1,230 kWh')).toBeTruthy();
+  expect(button('Confirm import')).toBeTruthy();
+});
+
+it.each([['session_changing', 409, /vehicle connection is changing/], ['busy', 503, /still reading the controller/]] as const)(
+  'treats %s as retryable, not final', async (code, status, text) => {
+    fake.http.on('POST', energy + '/import', apiError(status, code), json(200, { total_wh: 1200000 }));
+    await openEnergy([json(200, meter), json(200, meter), json(200, meter), json(200, { ...meter, import_allowed: false })]);
+    await open('Import the controller total');
+    await open('Confirm import');
+    expect(section('energy').getByText(text)).toBeTruthy();
+    await open('Retry');
+    expect(writes('POST', energy + '/import')).toHaveLength(2);
+    expect(section('energy').getByText('Meter updated.')).toBeTruthy();
+  });
+
+it('image_not_confirmed on the energy page says the meter is not available yet, not the three-phase message', async () => {
+  fake.http.on('POST', energy + '/reset', apiError(409, 'image_not_confirmed'));
+  await openEnergy([json(200, meter), json(200, meter)]);
+  await open('Reset the meter');
+  await open('Confirm: set the total to 0');
+  expect(section('energy').getByText(/Not available until this firmware is confirmed/)).toBeTruthy();
+  expect(screen.queryByText(/Three-phase cannot be saved/)).toBeNull();
+});
+
+it('re-reads the energy resource when the import confirmation opens, and moves focus into the panel', async () => {
+  await openEnergy([json(200, meter), json(200, { ...meter, controller_total_wh: 405000, import_wh: 1215000 })]);
+  await open('Import the controller total');
+  expect(writes('GET', energy)).toHaveLength(2);
+  expect(section('energy').getByText('405 kWh')).toBeTruthy();
+  expect(document.activeElement?.getAttribute('role')).toBe('group');
+});
+
+it('scenario_meter_reset sends nothing until the installer confirms the total goes to 0', async () => {
+  fake.http.on('POST', energy + '/reset', json(200, { total_wh: 0 }));
+  await openEnergy([json(200, { ...meter, total_wh: 1235000, import_allowed: false }), json(200, meter)]);
+  await open('Reset the meter');
+  expect(section('energy').getByText(/set to 0/)).toBeTruthy();
+  expect(writes('POST', energy + '/reset')).toHaveLength(0);
+  await open('Confirm: set the total to 0');
+  expect(JSON.parse(writes('POST', energy + '/reset')[0]!.body!)).toEqual({ confirm: 'energy-reset' });
+  expect(section('energy').getByRole('button', { name: 'Import the controller total' })).toBeTruthy();
 });

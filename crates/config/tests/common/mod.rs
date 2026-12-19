@@ -69,6 +69,14 @@ pub fn installer_bytes(max_ma: u32) -> Vec<u8> {
     envelope(2, 1, &varint(u64::from(max_ma)))
 }
 
+/// v2 installer record (m2-phases-energy-meter D9): the maximum, then the phase count as one
+/// byte (postcard `u8`).
+pub fn installer_v2_bytes(max_ma: u32, phases: u8) -> Vec<u8> {
+    let mut p = varint(u64::from(max_ma));
+    p.push(phases);
+    envelope(2, 2, &p)
+}
+
 /// v1 credentials record: alg 1, 10000 iterations, the given salt and hash bytes.
 pub fn credentials_bytes(salt: u8, hash: u8) -> Vec<u8> {
     let mut p = vec![1u8];
@@ -107,4 +115,93 @@ pub fn system_payload_with(
 /// v1 provisioning record: the AP password as a postcard string.
 pub fn provisioning_bytes(ap_psk: &str) -> Vec<u8> {
     envelope(5, 1, &string(ap_psk))
+}
+
+/// v1 energy record (m2-phases-energy-meter D4): three varints, then two postcard bools.
+pub fn energy_bytes(
+    total_mwh: u64,
+    session_mwh: u64,
+    session_time_s: u32,
+    session_open: bool,
+    importable: bool,
+) -> Vec<u8> {
+    let mut p = varint(total_mwh);
+    p.extend(varint(session_mwh));
+    p.extend(varint(u64::from(session_time_s)));
+    p.push(u8::from(session_open));
+    p.push(u8::from(importable));
+    envelope(6, 1, &p)
+}
+
+/// The fields of a v1 energy record, parsed without the crate's decoder; `None` when the CRC,
+/// key, version or layout is wrong.
+pub fn energy_value(bytes: &[u8]) -> Option<(u64, u64, u32, bool, bool)> {
+    if bytes.len() < 6 {
+        return None;
+    }
+    let (body, crc) = bytes.split_at(bytes.len() - 4);
+    if crc32(body).to_le_bytes() != crc || body[0] != 6 || body[1] != 1 {
+        return None;
+    }
+    let mut p = &body[2..];
+    let mut take = || -> Option<u64> {
+        let mut v: u64 = 0;
+        for shift in (0..64).step_by(7) {
+            let (&byte, rest) = p.split_first()?;
+            p = rest;
+            v |= u64::from(byte & 0x7f).checked_shl(shift)?;
+            if byte & 0x80 == 0 {
+                return Some(v);
+            }
+        }
+        None
+    };
+    let total = take()?;
+    let session = take()?;
+    let time = u32::try_from(take()?).ok()?;
+    let flag = |b: u8| match b {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    match p {
+        [open, importable] => Some((total, session, time, flag(*open)?, flag(*importable)?)),
+        _ => None,
+    }
+}
+
+/// Core 1's counters and the D3 debounce, as `evse-core`'s `Charger` publishes them.
+#[derive(Clone, Debug, Default)]
+pub struct Core1 {
+    pub c: evse_core::charger::EnergyCounters,
+    pending_unplug: bool,
+}
+
+impl Core1 {
+    /// One post-resync status reading taken at `at_ms`.
+    pub fn reading(&mut self, at_ms: u64, raw: bool) {
+        let c = &mut self.c;
+        c.reading_at_ms = Some(at_ms);
+        if raw {
+            if c.presence == Some(false) {
+                c.plug_ins = c.plug_ins.wrapping_add(1);
+                c.at_plug_in = Some((c.energy_nj, c.charge_ms));
+            }
+            c.presence = Some(true);
+            self.pending_unplug = false;
+        } else if c.presence == Some(false) {
+            self.pending_unplug = false;
+        } else if !self.pending_unplug {
+            self.pending_unplug = true;
+        } else {
+            c.presence = Some(false);
+            self.pending_unplug = false;
+        }
+        c.settled = c.presence == Some(raw) && !self.pending_unplug;
+    }
+
+    pub fn count(&mut self, ms: u64, power_uw: u64) {
+        self.c.charge_ms = self.c.charge_ms.wrapping_add(ms);
+        self.c.energy_nj = self.c.energy_nj.wrapping_add(power_uw * ms);
+    }
 }

@@ -34,40 +34,12 @@ fn cut_the_link(h: &mut ChargerHarness) {
 }
 
 #[test]
-fn scenario_charging_for_1_h_42() {
-    let mut h = ChargerHarness::started(FakeController::charging_v9(), 16_000);
-    h.ctl.elapsed_s = 6120;
-    h.advance(6000);
-    let t = h.ch.state(h.now).charge_time_s.expect("charge time");
-    assert_eq!(t.value, 6120);
-    assert!(!t.stale);
-    assert!(h.now - t.observed_at_ms <= 6000);
-}
-
-#[test]
-fn scenario_lifetime_energy_reading() {
-    let mut h = ChargerHarness::started(FakeController::charging_v9(), 16_000);
-    h.ctl.override_next("GU", Override::Ok("3600 1235000"));
-    h.advance_until(30_000, |h| h.ctl.pending_overrides() == 0);
-    let e = h.ch.state(h.now).lifetime_energy_wh.expect("lifetime");
-    assert_eq!(e.value, 1_235_000);
-    assert!(!e.stale);
-}
-
-#[test]
 fn scenario_link_down() {
     let mut h = ChargerHarness::started(FakeController::charging_v9(), 16_000);
-    h.ctl.elapsed_s = 6120;
     h.advance(10_000);
-    let before = h.ch.state(h.now);
-    assert_eq!(before.charge_time_s.map(|t| t.value), Some(6120));
     cut_the_link(&mut h);
     let s = h.ch.state(h.now);
     assert_eq!(s.link, LinkStatus::Down);
-    let t = s.charge_time_s.expect("kept");
-    assert_eq!(t.value, 6120);
-    assert!(t.stale);
-    assert!(s.lifetime_energy_wh.expect("kept").stale);
     assert_eq!(s.vehicle_connected, None);
 }
 

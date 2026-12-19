@@ -822,3 +822,111 @@ fn regression_deferred_resume_cancelled_by_a_gate_keeps_the_external_stop() {
     let c = counts.into_inner();
     assert_eq!((c.fe, c.sb), (0, 0), "nothing ends the stop");
 }
+
+/// Regression (seed 61026e16, "SB at 41000 ends an external stop of 10000 without a
+/// resume"): Nova's mode-Off `$FS` is lost on a cut line and the controller's own sleep
+/// right after the line comes back is read as that `$FS` (D5 "Attribution"). The
+/// controller then reboots unseen into its boot lock and, before the link (down since the
+/// `$FS` timed out) resyncs, a press sleeps it and a second one wakes it into 0x00. The
+/// press's `$AT FE` shows the boot lock again: the `$FS` belongs to the previous boot, so
+/// the sleep is external, and the 0x00 read after the resync does not end it: no `$SB`.
+#[test]
+fn regression_relocked_sleep_reported_while_down_is_external() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = false;
+    let ops = vec![
+        Op::LostPauseThenLocalSleep {
+            cut_ms: 4000,
+            read_ms: 0,
+        },
+        Op::Reboot {
+            asleep: false,
+            notice: false,
+            boot_lock: false,
+        },
+        Op::Press { long_press: false },
+        Op::Press { long_press: false },
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_case(ctl.clone(), false, 0, ops.clone(), &counts).unwrap();
+    let mut h = ChargerHarness::new(config(), normal(32_000), ctl);
+    h.start();
+    for op in ops {
+        apply(&mut h, op);
+    }
+    h.advance(60_000);
+    assert_eq!(h.ctl.state, 0x00);
+    assert_eq!(h.status(), charger_support::EXTERNAL);
+    assert_eq!(h.count(0, "SB"), 0);
+}
+
+/// Regression (seed 1e01bd9d, "SB at 60000 within the minimum off time from 30250"): Nova's
+/// `$FE` (Off → Normal) wakes the controller and the next `$GS` reads `Enable()`'s 0x00.
+/// The relay closes 250 ms later and the controller reboots in the same instant, both
+/// unseen during a cut. That 0x00 reading counted as an `$AT 00` boot marker, so the
+/// detected reboot did not start the minimum off time and `$SB` came 250 ms short of it.
+#[test]
+fn regression_enable_0x00_read_after_the_wake_is_not_a_boot_marker() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = false;
+    let ops = vec![
+        Op::Cut(1546),
+        Op::Cmd(Command::SetMode(Mode::Normal)),
+        Op::Advance(12_109),
+        Op::Advance(16_345),
+        Op::Cut(250),
+        Op::Reboot {
+            asleep: false,
+            notice: false,
+            boot_lock: false,
+        },
+        Op::Advance(MIN_OFF_MS),
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_case(ctl, true, 0, ops, &counts).unwrap();
+    assert_eq!(
+        counts.into_inner().sb,
+        1,
+        "the lock is released after the window"
+    );
+}
+
+/// Regression (seed 09586d7e, "SB at 91000 ends an external stop of 1 without a resume"):
+/// a `Resume` command ends a local stop and its `$FE` is taken at once; a press on the
+/// button Nova owns decides a second resume before any reading, and the controller
+/// reboots unseen in `Enable()`'s 0x00 phase. The resync's closing gate drops the press's
+/// decision, then the factory reset hold takes it back (`ResumeCancelled`). The harness
+/// removed the press's entry of `stop_resumes` twice, the command's with it, so the `$SB`
+/// that releases the rebooted controller after the window looked unasked for. The
+/// command's resume stands (the hold takes back button resumes only).
+#[test]
+fn regression_cancelled_press_after_a_gate_drop_keeps_the_command_resume() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = true;
+    let ops = vec![
+        Op::Advance(1),
+        Op::LocalSleep(Cause::Own),
+        Op::Advance(60_000),
+        Op::Cmd(Command::Resume),
+        Op::Press { long_press: false },
+        Op::Reboot {
+            asleep: false,
+            notice: false,
+            boot_lock: false,
+        },
+        Op::Hold(true),
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_case(ctl, false, 0, ops, &counts).unwrap();
+    assert_eq!(
+        counts.into_inner().sb,
+        1,
+        "the lock is released after the window"
+    );
+}

@@ -1047,6 +1047,97 @@ fn scenario_reboot_during_a_link_cut() {
     assert_eq!(run_command(&h).map(|r| r.op), rc.map(|r| r.op));
 }
 
+/// Regression (`charger_invariants` seed 61026e16): the boot lock was seen released,
+/// Nova's `$FS` is lost on a cut line, the controller reboots unseen into its boot lock
+/// and a press sleeps it. Its `$AT FE`, received while the link is down, shows the lock
+/// again: the reboot ended the boot of that `$FS`, so the run command is cleared at once
+/// (the core must not attribute this sleep to the lost `$FS`), and the resync reports
+/// the reboot once.
+#[test]
+fn at_showing_the_boot_lock_again_ends_the_run_command_of_the_previous_boot() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    let mut h = Harness::started(ctl, Some(unlock(16)));
+    assert_eq!(h.ctl.state, 0x03);
+    h.ctl.mute = true;
+    h.core = Some(TargetKind::Pause);
+    h.set_target(TargetKind::Pause);
+    h.advance_until(20_000, |h| h.link.health() == Health::Down);
+    assert_eq!(
+        run_command(&h).map(|r| (r.op, r.outcome)),
+        Some((RunOp::Sleep, RunOutcome::Unconfirmed))
+    );
+    let _lost = h.ctl.boot(h.now, false);
+    h.ctl.mute = false;
+    let at = h.ctl.press_button(h.now, false);
+    assert_eq!(h.ctl.state, 0xFE);
+    h.receive(&at);
+    assert_eq!(h.link.snapshot().state.map(|o| o.value), Some(0xFE));
+    assert!(run_command(&h).is_none(), "{:?}", run_command(&h));
+    let events = h.events.len();
+    let from = h.sent.len();
+    h.advance_until(30_000, |h| h.link.health() == Health::Up);
+    let reboots = h.events[events..]
+        .iter()
+        .filter(|e| matches!(e.event, LinkEvent::ControllerRebooted { .. }))
+        .count();
+    assert_eq!(reboots, 1, "{:?}", h.bodies_from(from));
+    assert_eq!(count(&h, from, "SB"), 0, "{:?}", h.bodies_from(from));
+}
+
+/// Spec "Reboot during a link cut", scenario "Boot lock shown again by an `$AT`", synced
+/// case (safety review of the relock rule): Nova's `$FS` was accepted, the controller
+/// reboots unseen into its boot lock and its delay timer's `$AT FE` shows the lock again
+/// while the link is synced. The run target would release the lock, but no `$SB` is sent
+/// before the next `$GS` reports the reboot, once; the run command of the previous boot is
+/// cleared at once.
+#[test]
+fn scenario_boot_lock_shown_again_by_an_at_while_synced() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(unlock(16)));
+    h.core = Some(TargetKind::Pause);
+    h.set_target(TargetKind::Pause);
+    h.advance(3000);
+    assert_eq!(h.ctl.state, 0xFE);
+    assert_eq!(
+        run_command(&h).map(|r| (r.op, r.outcome)),
+        Some((RunOp::Sleep, RunOutcome::Accepted))
+    );
+    h.core = Some(unlock(16));
+    h.set_target(unlock(16));
+    h.advance(1000);
+    assert_eq!(h.link.health(), Health::Up);
+    let _lost = h.ctl.boot(h.now, false);
+    let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
+    let (from, events) = (h.sent.len(), h.events.len());
+    h.inject(&at);
+    assert!(h.link.snapshot().vflags.unwrap().value & 0x4000 != 0);
+    assert!(run_command(&h).is_none(), "{:?}", run_command(&h));
+    h.advance_until(10_000, |h| {
+        h.events[events..]
+            .iter()
+            .any(|e| matches!(e.event, LinkEvent::ControllerRebooted { .. }))
+    });
+    let gs = index_of(&h, from, "GS").expect("the next `$GS`");
+    assert_eq!(
+        count(&h, from, "SB") - count(&h, gs, "SB"),
+        0,
+        "{:?}",
+        h.bodies_from(from)
+    );
+    h.advance(10_000);
+    let reboots: Vec<_> = h.events[events..]
+        .iter()
+        .filter(|e| matches!(e.event, LinkEvent::ControllerRebooted { .. }))
+        .map(|e| (e.at_ms, e.event))
+        .collect();
+    assert_eq!(reboots.len(), 1, "{reboots:?}");
+    assert_eq!(
+        reboots[0].1,
+        LinkEvent::ControllerRebooted { lost_notice: true }
+    );
+    assert!(reboots[0].0 >= h.sent[gs].at_ms);
+}
+
 // ------------------------------------- safety review: `$SB` during the controller's POST
 
 /// The controller reboots: `Init()` forces `$AT 00` with the boot-lock flag, runs its POST

@@ -26,7 +26,7 @@ use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use core::cell::RefCell;
 use evse_core::charger::{
-    ButtonAction, ChargerState, ControllerFault, Event, EventKind, Value, Warning,
+    ButtonAction, ChargerState, ControllerFault, EnergyCounters, Event, EventKind, Value, Warning,
 };
 use evse_core::constraints::Gates;
 
@@ -39,8 +39,8 @@ use crate::error::ApiError;
 use crate::render::{gate_name, BufferFull, GATE_COUNT, STATE_BUF};
 use crate::revision::Digest;
 use crate::state::{
-    cap_name, link_name, mode_name, state_doc, status, FirmwareProgress, InfoDoc, Snapshot,
-    StateContext, StateDoc, StatusDoc, TemporaryDoc, SNAPSHOT_MAX_AGE_MS,
+    cap_name, link_name, mode_name, state_doc, status, EnergyView, FirmwareProgress, InfoDoc,
+    Snapshot, StateContext, StateDoc, StatusDoc, TemporaryDoc, SNAPSHOT_MAX_AGE_MS,
 };
 
 /// The glue polls each session at least this often (see the module documentation).
@@ -257,6 +257,8 @@ struct Shown {
     /// The installer resource revisions are shown values: a change of either is a state change.
     limits_rev: u32,
     system_rev: u32,
+    energy: EnergyView,
+    session_charge_min: u32,
 }
 
 fn untimed<T>(v: Option<Value<T>>) -> Option<Value<T>> {
@@ -272,9 +274,11 @@ fn shown(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> Shown {
     state.controller_capacity_ma = untimed(state.controller_capacity_ma);
     state.measured_current_ma = untimed(state.measured_current_ma);
     state.voltage_mv = untimed(state.voltage_mv);
-    state.session_energy_wh = untimed(state.session_energy_wh);
-    state.charge_time_s = untimed(state.charge_time_s);
-    state.lifetime_energy_wh = untimed(state.lifetime_energy_wh);
+    state.power_w = untimed(state.power_w);
+    // Core 1's counters change on every reading; the meter on core 0 shows the energy, at the
+    // granularity a client sees: whole Wh, and the session time in whole minutes (the forced
+    // refresh every `STATE_MAX_INTERVAL_MS` carries the seconds).
+    state.energy = EnergyCounters::default();
     state.temperature_dc = untimed(state.temperature_dc);
     Shown {
         state,
@@ -290,6 +294,11 @@ fn shown(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> Shown {
         firmware_update: ctx.firmware_update,
         limits_rev: ctx.limits_rev,
         system_rev: ctx.system_rev,
+        energy: EnergyView {
+            session_charge_time_s: 0,
+            ..ctx.energy
+        },
+        session_charge_min: ctx.energy.session_charge_time_s / 60,
     }
 }
 

@@ -9,19 +9,33 @@ use heapless::{String, Vec};
 
 use crate::crc::crc32;
 use crate::dto::{
-    CredentialsV1, InstallerV1, ModeV1, ProvisioningV1, SystemV1, TemporaryV1, UserV1,
+    CredentialsV1, EnergyV1, InstallerV1, InstallerV2, ModeV1, ProvisioningV1, SystemV1,
+    TemporaryV1, UserV1,
 };
 use crate::error::{DecodeError, FieldError};
 use crate::secret::Secret;
 use crate::validate::{
-    is_valid_host_name, validate_ap_psk, validate_installer_max, validate_pin_record,
-    validate_system, validate_user, SystemInput,
+    is_valid_host_name, validate_ap_psk, validate_installer, validate_pin_record, validate_system,
+    validate_user, SystemInput,
 };
 
 /// Largest record (envelope included); also the buffer size the backend must provide.
 pub const MAX_RECORD_LEN: usize = 512;
-/// Highest schema version this firmware writes and reads.
-pub const SCHEMA_VERSION: u8 = 1;
+
+/// Highest version of `key`'s record this firmware writes and reads (m2-phases-energy-meter A4).
+/// Each kind has its own: a newer version reads as unreadable (`NewerVersion`). A format bump
+/// changes the arm of its kind and adds the codec of the new version.
+pub const fn current_version(key: RecordKey) -> u8 {
+    match key {
+        // v2 adds the phase count (D9); v1 is still written before the mark while it is 1.
+        RecordKey::Installer => 2,
+        RecordKey::User
+        | RecordKey::System
+        | RecordKey::Credentials
+        | RecordKey::Provisioning
+        | RecordKey::Energy => 1,
+    }
+}
 /// Nominal voltage when the system record is absent or unreadable (design D4).
 pub const DEFAULT_NOMINAL_VOLTAGE_MV: u32 = 230_000;
 
@@ -40,15 +54,19 @@ pub enum RecordKey {
     Credentials = 4,
     /// The provisioning AP password; erased by a factory reset before the credentials (firmware-integration D8, task 2.8).
     Provisioning = 5,
+    /// The energy meter (m2-phases-energy-meter D4). Not configuration: an unreadable meter
+    /// never blocks the image mark.
+    Energy = 6,
 }
 
 impl RecordKey {
-    pub const ALL: [RecordKey; 5] = [
+    pub const ALL: [RecordKey; 6] = [
         RecordKey::User,
         RecordKey::Installer,
         RecordKey::System,
         RecordKey::Credentials,
         RecordKey::Provisioning,
+        RecordKey::Energy,
     ];
 
     pub fn from_u8(v: u8) -> Option<RecordKey> {
@@ -56,16 +74,30 @@ impl RecordKey {
     }
 }
 
-/// A validated installer maximum. Built only by [`validate_installer_max`] (directly or
-/// through a decoder), so no unvalidated value reaches a `ChargerConfig`.
+/// A validated installer maximum and phase count. Built only by [`validate_installer`]
+/// (directly or through a decoder), so no unvalidated value reaches a `ChargerConfig`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Installer {
     pub(crate) max_current_ma: u32,
+    pub(crate) phases: u8,
+    /// Read from a version-1 record, which predates the phase count (D9).
+    pub(crate) phases_defaulted: bool,
 }
 
 impl Installer {
     pub fn max_current_ma(&self) -> u32 {
         self.max_current_ma
+    }
+
+    /// 1 or 3.
+    pub fn phases(&self) -> u8 {
+        self.phases
+    }
+
+    /// The phase count was not chosen but read from a version-1 record as 1 (D9). Only a
+    /// decoder sets it.
+    pub fn phases_defaulted(&self) -> bool {
+        self.phases_defaulted
     }
 }
 
@@ -175,6 +207,60 @@ pub struct Provisioning {
     pub ap_psk: Secret<63>,
 }
 
+/// The saved energy meter (D4). Counts in mWh, so it holds the sub-Wh remainder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnergyRecord {
+    pub total_mwh: u64,
+    pub session_mwh: u64,
+    pub session_time_s: u32,
+    pub session_open: bool,
+    /// True for a meter never saved and after a reset; false after an import.
+    pub importable: bool,
+}
+
+impl EnergyRecord {
+    /// A meter never saved, or one that could not be read: 0, closed, importable.
+    pub const ZERO: EnergyRecord = EnergyRecord {
+        total_mwh: 0,
+        session_mwh: 0,
+        session_time_s: 0,
+        session_open: false,
+        importable: true,
+    };
+}
+
+/// The meter at boot (D4): the saved one, or zeros. `unreadable` raises the warning
+/// `energy_meter_unreadable` until a save succeeds; an absent record raises nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnergyBoot {
+    pub record: EnergyRecord,
+    pub unreadable: bool,
+}
+
+impl EnergyBoot {
+    /// From the stored bytes (`None`: no such record) or from an already decoded result.
+    pub fn from_decoded(decoded: Option<Result<EnergyRecord, DecodeError>>) -> EnergyBoot {
+        match decoded {
+            Some(Ok(record)) => EnergyBoot {
+                record,
+                unreadable: false,
+            },
+            None => EnergyBoot {
+                record: EnergyRecord::ZERO,
+                unreadable: false,
+            },
+            Some(Err(_)) => EnergyBoot {
+                record: EnergyRecord::ZERO,
+                unreadable: true,
+            },
+        }
+    }
+
+    pub fn load(stored: Option<&[u8]>) -> EnergyBoot {
+        EnergyBoot::from_decoded(stored.map(decode_energy))
+    }
+}
+
 /// A decoded, valid record.
 // No allocator in this crate: boxing the system record is not available.
 #[allow(clippy::large_enum_variant)]
@@ -185,6 +271,7 @@ pub enum Record {
     System(SystemConfig),
     Credentials(Credentials),
     Provisioning(Provisioning),
+    Energy(EnergyRecord),
 }
 
 impl Record {
@@ -195,6 +282,7 @@ impl Record {
             Record::System(_) => RecordKey::System,
             Record::Credentials(_) => RecordKey::Credentials,
             Record::Provisioning(_) => RecordKey::Provisioning,
+            Record::Energy(_) => RecordKey::Energy,
         }
     }
 }
@@ -203,23 +291,27 @@ impl Record {
 /// stay at their defaults (design D3, review item 5); only the voltage comes from `system`.
 /// `None` (no readable installer record) gives the fail-safe 0 mA, which closes the gate
 /// "installer configuration invalid" (design D4).
+/// The phase count is the stored one, 1 without a readable record.
 pub fn charger_config(installer: Option<&Installer>, system: &SystemConfig) -> ChargerConfig {
     let mut cfg = ChargerConfig::new(installer.map_or(0, Installer::max_current_ma));
+    cfg.installer_phases = installer.map_or(1, Installer::phases);
     cfg.link.voltage_mv = system.nominal_voltage_mv;
     cfg
 }
 
 /// Validate, then serialise as the current schema version.
 pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
-    encode_version(record, SCHEMA_VERSION)
+    encode_version(record, current_version(record.key()))
 }
 
 /// Validate, then serialise in `version` (m1-ota D7: before the image mark an existing record
-/// is rewritten in the version it was read in). One payload per version this image writes;
-/// today only [`SCHEMA_VERSION`].
-pub(crate) fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, FieldError> {
-    if version != SCHEMA_VERSION {
-        return Err(FieldError::format("record", "unknown version"));
+/// is rewritten in the version it was read in). One payload per version this image writes:
+/// the one of [`current_version`], and installer v1 for a single-phase record (D9).
+pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, FieldError> {
+    let unknown = || FieldError::format("record", "unknown version");
+    let writes_installer_v1 = matches!(record, Record::Installer(i) if i.phases == 1);
+    if version != current_version(record.key()) && !(version == 1 && writes_installer_v1) {
+        return Err(unknown());
     }
     let mut payload = [0u8; MAX_RECORD_LEN - HEADER_LEN - CRC_LEN];
     let used = match record {
@@ -228,13 +320,23 @@ pub(crate) fn encode_version(record: &Record, version: u8) -> Result<RecordBytes
             to_payload(&user_to_dto(u), &mut payload)?
         }
         Record::Installer(i) => {
-            validate_installer_max(i.max_current_ma)?;
-            to_payload(
-                &InstallerV1 {
-                    max_current_ma: i.max_current_ma,
-                },
-                &mut payload,
-            )?
+            validate_installer(i.max_current_ma, i.phases)?;
+            if version == 1 {
+                to_payload(
+                    &InstallerV1 {
+                        max_current_ma: i.max_current_ma,
+                    },
+                    &mut payload,
+                )?
+            } else {
+                to_payload(
+                    &InstallerV2 {
+                        max_current_ma: i.max_current_ma,
+                        phases: i.phases,
+                    },
+                    &mut payload,
+                )?
+            }
         }
         Record::System(s) => {
             let dto = system_to_dto(s)?;
@@ -256,6 +358,16 @@ pub(crate) fn encode_version(record: &Record, version: u8) -> Result<RecordBytes
             let dto = provisioning_to_dto(p)?;
             to_payload(&dto, &mut payload)?
         }
+        Record::Energy(e) => to_payload(
+            &EnergyV1 {
+                total_mwh: e.total_mwh,
+                session_mwh: e.session_mwh,
+                session_time_s: e.session_time_s,
+                session_open: e.session_open,
+                importable: e.importable,
+            },
+            &mut payload,
+        )?,
     };
     let mut out = RecordBytes::new();
     let too_big = || FieldError::format("record", "does not fit in 512 bytes");
@@ -300,7 +412,7 @@ fn open(key: RecordKey, bytes: &[u8]) -> Result<(u8, &[u8]), DecodeError> {
     }
     match *version {
         0 => Err(DecodeError::UnknownVersion(0)),
-        v if v > SCHEMA_VERSION => Err(DecodeError::NewerVersion(v)),
+        v if v > current_version(key) => Err(DecodeError::NewerVersion(v)),
         v => Ok((v, payload)),
     }
 }
@@ -319,6 +431,7 @@ pub fn decode(key: RecordKey, bytes: &[u8]) -> Result<Record, DecodeError> {
         RecordKey::System => decode_system(bytes).map(Record::System),
         RecordKey::Credentials => decode_credentials(bytes).map(Record::Credentials),
         RecordKey::Provisioning => decode_provisioning(bytes).map(Record::Provisioning),
+        RecordKey::Energy => decode_energy(bytes).map(Record::Energy),
     }
 }
 
@@ -334,11 +447,20 @@ pub fn decode_user(bytes: &[u8]) -> Result<UserSettings, DecodeError> {
     }
 }
 
+/// The installer record. v1 predates the phase count: it reads as single-phase, defaulted (D9).
 pub fn decode_installer(bytes: &[u8]) -> Result<Installer, DecodeError> {
     match open(RecordKey::Installer, bytes)? {
         (1, payload) => {
             let d = parse::<InstallerV1>(payload)?;
-            validate_installer_max(d.max_current_ma).map_err(DecodeError::Invalid)
+            let i = validate_installer(d.max_current_ma, 1).map_err(DecodeError::Invalid)?;
+            Ok(Installer {
+                phases_defaulted: true,
+                ..i
+            })
+        }
+        (2, payload) => {
+            let d = parse::<InstallerV2>(payload)?;
+            validate_installer(d.max_current_ma, d.phases).map_err(DecodeError::Invalid)
         }
         (v, _) => Err(DecodeError::UnknownVersion(v)),
     }
@@ -414,6 +536,23 @@ pub fn decode_provisioning(bytes: &[u8]) -> Result<Provisioning, DecodeError> {
             validate_ap_psk(&d.ap_psk).map_err(DecodeError::Invalid)?;
             let ap_psk = Secret::from_bytes(d.ap_psk.as_bytes()).ok_or(DecodeError::Payload)?;
             Ok(Provisioning { ap_psk })
+        }
+        (v, _) => Err(DecodeError::UnknownVersion(v)),
+    }
+}
+
+/// The energy record. Any value is a valid meter: there is no range to check.
+pub fn decode_energy(bytes: &[u8]) -> Result<EnergyRecord, DecodeError> {
+    match open(RecordKey::Energy, bytes)? {
+        (1, payload) => {
+            let d = parse::<EnergyV1>(payload)?;
+            Ok(EnergyRecord {
+                total_mwh: d.total_mwh,
+                session_mwh: d.session_mwh,
+                session_time_s: d.session_time_s,
+                session_open: d.session_open,
+                importable: d.importable,
+            })
         }
         (v, _) => Err(DecodeError::UnknownVersion(v)),
     }

@@ -28,8 +28,11 @@ Options (all optional, each adds one record):
 | `--fixture l2` | `system` with esp-emu's `myssid` / `mypassword` (L2 only) |
 | `ap_psk` in secrets | `provisioning`: AP password, 8..=63 printable ASCII. Without it the unit uses `openevse` |
 | `--installer-max-ma N` | `installer`: commissions the unit |
+| `--phases 1\|3` | the `installer` record's phase count, in v2. Without it the record is v1: single-phase, read as defaulted (a unit from before the phase count) |
 | `--user-off`, `--user-limit-ma N` | `user`: mode Off and/or permanent limit (default: the installer maximum) |
 | `--aged-for-installer-ma N` | stores the `user` record again until the next store of an installer maximum of N mA collects garbage (L2 Off-latency tests, `tests/l2/test_flash_churn.py`) |
+| `--with-energy` | writes a zero `energy` record (the sixth key of the map, the worst case of a collecting store, `m2-phases-energy-meter` design A11) |
+| `--aged-for-energy` | writes a zero `energy` record, then stores the `user` record again until the next energy store collects garbage (L2 `test_off_behind_a_collecting_energy_store`, `m2-phases-energy-meter` 6.5) |
 | `installer_pin` in secrets | `credentials`: PBKDF2 hash (5000 iterations, random salt) of the PIN: the unit boots claimed |
 
 `--partition-table` takes the build's CSV or a binary table read from flash; the `nvs` row gives

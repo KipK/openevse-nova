@@ -207,8 +207,8 @@ CYCLE = [
     ("POST", "/api/v1/commands/pause", {}),
     ("POST", "/api/v1/commands/resume", {}),
     ("POST", "/api/v1/commands/permanent-limit", {"limit_ma": 16000}),
-    ("PUT", "/api/v1/installer/limits", {"max_current_ma": 15000}),
-    ("PUT", "/api/v1/installer/limits", {"max_current_ma": 16000}),
+    ("PUT", "/api/v1/installer/limits", {"max_current_ma": 15000, "phases": 1}),
+    ("PUT", "/api/v1/installer/limits", {"max_current_ma": 16000, "phases": 1}),
 ]
 
 
@@ -393,10 +393,11 @@ def test_scenario_back_to_back_writes(layout):
 
 # --- an Off behind another record's collecting store (m1-config D6, safety review of task 7.2) ------------------
 
-@pytest.mark.parametrize("cache_lines,low_heap", [
-    (None, False), (HOT_LINES, False), (16, False), (0, False), (HOT_LINES, True),
-], ids=["whole-cache", "hot-lines-only", "16-lines", "no-cache", "low-heap"])
-def test_off_behind_a_collecting_installer_store(cache_lines, low_heap):
+@pytest.mark.parametrize("cache_lines,low_heap,six_keys", [
+    (None, False, False), (HOT_LINES, False, False), (16, False, False), (0, False, False), (HOT_LINES, True, False),
+    (None, False, True),
+], ids=["whole-cache", "hot-lines-only", "16-lines", "no-cache", "low-heap", "six-keys"])
+def test_off_behind_a_collecting_installer_store(cache_lines, low_heap, six_keys):
     """m1-config D6 "Off stored within 1000 ms" with the Off queued behind another record's store that collects
     garbage: the unit's map is aged (`nova-nvs --aged-for-installer-ma`) so that the next installer store of 20 A
     erases a sector; an installer PUT starts that store and an Off is sent as soon as it begins. The Off cannot
@@ -409,12 +410,18 @@ def test_off_behind_a_collecting_installer_store(cache_lines, low_heap):
     UI holds heap; the figures are in D7), and at low heap (`/debug/heap-leave`, `LOW_HEAP_ABOVE_RESERVE` above the
     cache's hot reserve, so the cache gets only a few lines and fills down to that reserve): a WebSocket client
     connects during the store, then the Off arrives on a fresh connection; both must get their buffers (no
-    connection dropped)."""
+    connection dropped). `six-keys` (m2-phases-energy-meter task 6.5, design A11): the map also holds the `energy` and
+    `provisioning` records (`--with-energy` and an AP password), the worst case of a collecting store with the sixth
+    key; the Off bound is the same, and the figure is recorded in `figures.txt`."""
     _needs("NOVA_L2_HTTP", "NOVA_L2_CONTROL")
     name = "off-behind-gc" if cache_lines is None else f"off-behind-gc-{cache_lines}-lines"
     if low_heap:
         name += "-low-heap"
-    with chain_unit(_image("dual"), _workdir(name), nvs_args=("--aged-for-installer-ma", "20000")) as unit:
+    if six_keys:
+        name += "-six-keys"
+    with chain_unit(_image("dual"), _workdir(name),
+                    nvs_args=("--aged-for-installer-ma", "20000", *(("--with-energy",) if six_keys else ())),
+                    secrets={"ap_psk": "aged-ap-psk-1"} if six_keys else None) as unit:
         port, log = unit["port"], unit["emu_log"]
         if cache_lines is not None:
             assert _call(port, "POST", "/debug/cache-lines", {"lines": cache_lines})[0] == 200
@@ -430,7 +437,7 @@ def test_off_behind_a_collecting_installer_store(cache_lines, low_heap):
         start = len(log.read_text(errors="replace"))
         put: list[int] = []
         request = threading.Thread(target=lambda: put.append(_call(
-            port, "PUT", "/api/v1/installer/limits", {"max_current_ma": 20000}, auth=unit["auth"])[0]))
+            port, "PUT", "/api/v1/installer/limits", {"max_current_ma": 20000, "phases": 1}, auth=unit["auth"])[0]))
         request.start()
         wait_until(lambda: "config: store Installer begins" in log.read_text(errors="replace")[start:],
                    timeout_s=30, what="the installer store", step_s=0.02)

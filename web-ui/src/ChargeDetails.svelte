@@ -1,7 +1,7 @@
 <script lang="ts">
   import { formatDuration } from './lib/charge';
   import { capSources, type createConnection } from './lib/connection.svelte';
-  import { measurementView } from './lib/health';
+  import { energyView, measurementView } from './lib/health';
   import { getLang, t } from './lib/i18n.svelte';
 
   let { connection, amps, chargingElapsed }: {
@@ -19,8 +19,11 @@
   const measurements = [
     { field: 'current_ma', label: 'charge.current', format: (value: number) => amps(value) },
     { field: 'voltage_mv', label: 'details.voltage', format: (value: number) => t('unit.voltage', { value: number.format(value / 1000) }) },
-    { field: 'session_energy_wh', label: 'charge.energy', format: (value: number) => t('unit.energy', { value: number.format(value / 1000) }) },
-    { field: 'charge_time_s', label: 'charge.time', format: (value: number) => formatDuration(value + chargingElapsed) },
+    { field: 'power_w', label: 'charge.power', format: (value: number) => t('unit.kw_value', { value: number.format(value / 1000) }) },
+  ];
+  const session = [
+    { label: 'charge.energy', value: () => state?.energy.session_wh, format: (value: number) => t('unit.energy', { value: number.format(value / 1000) }) },
+    { label: 'charge.time', value: () => state?.energy.session_charge_time_s, format: (value: number) => formatDuration(value + chargingElapsed) },
   ];
 </script>
 
@@ -67,7 +70,7 @@
 <h3>{t('details.readings')}</h3>
 <dl>
   {#each measurements as measurement (measurement.field)}
-    {@const raw = measurement.field === 'current_ma' && !hasCurrent ? null : state?.measurements[measurement.field] ?? null}
+    {@const raw = (measurement.field === 'current_ma' || measurement.field === 'power_w') && !hasCurrent ? null : state?.measurements[measurement.field] ?? null}
     {@const result = measurementView(health, raw)}
     <div class:historical={result.show === 'greyed'}>
       <dt>{t(measurement.label)}</dt>
@@ -75,6 +78,13 @@
       {#if result.show === 'greyed' && health.layer !== 'browser'}
         <dd class="source">{t('charge.age', { duration: formatDuration(result.ageMs / 1000) })}</dd>
       {/if}
+    </div>
+  {/each}
+  {#each session as item (item.label)}
+    {@const result = energyView(health, item.value())}
+    <div class:historical={result.show === 'greyed'}>
+      <dt>{t(item.label)}</dt>
+      <dd>{result.show === 'none' ? missing : item.format(result.value)}</dd>
     </div>
   {/each}
   <div class:historical={health.layer === 'browser'}>

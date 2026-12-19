@@ -69,16 +69,13 @@ fn scenario_user_lowers_the_limit_during_charge() {
     let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
     h.advance(3000);
     h.core = None;
-    jump(&mut h, 10_500); // `$GG` (1 s) and `$GU` (10 s) are now due
+    jump(&mut h, 10_500); // `$GG` (1 s) is now due
     let from = h.sent.len();
     h.core = Some(run(10));
     h.set_target(run(10));
     let bodies = h.bodies_from(from);
     assert_eq!(bodies[0], "SC 10 V", "{bodies:?}");
-    assert!(
-        bodies.contains(&"GG") && bodies.contains(&"GU"),
-        "{bodies:?}"
-    );
+    assert!(bodies.contains(&"GG"), "{bodies:?}");
     assert_eq!(h.ctl.capacity_a, 10);
 }
 
@@ -360,7 +357,6 @@ fn observation_times(s: &Snapshot) -> Vec<Option<u64>> {
         s.cable_cap_a.map(|o| o.observed_at_ms),
         s.settings.map(|o| o.observed_at_ms),
         s.meter.map(|o| o.observed_at_ms),
-        s.energy.map(|o| o.observed_at_ms),
         s.temperatures.map(|o| o.observed_at_ms),
     ]
 }

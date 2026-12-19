@@ -273,3 +273,46 @@ fn inspect_compares_the_ap_password_without_printing_it() {
     .unwrap();
     assert!(absent.contains("ap_psk: absent"), "{absent}");
 }
+
+/// `--phases` (m2-phases-energy-meter D9, task 2.8): a v2 installer record with that phase
+/// count; without it a v1 record, single-phase and defaulted, as on a unit from before it.
+#[test]
+fn phases_option_writes_an_installer_v2_record() {
+    for (phases, defaulted, expect) in [(None, true, 1), (Some(1), false, 1), (Some(3), false, 3)] {
+        let spec = Spec {
+            installer_max_ma: Some(32_000),
+            installer_phases: phases,
+            ..Spec::default()
+        };
+        let m = manager(&build_image(&spec, SIZE).unwrap());
+        assert_eq!(m.accepted_installer_max_ma(), 32_000, "{phases:?}");
+        assert_eq!(m.installer_phases(), expect, "{phases:?}");
+        assert_eq!(m.installer_phases_defaulted(), defaulted, "{phases:?}");
+        assert_eq!(m.charger_config().installer_phases, expect, "{phases:?}");
+    }
+    let out = temp("phases.bin");
+    let size = format!("{SIZE}");
+    let args = |phases: &'static str| {
+        [
+            "provision",
+            "--out",
+            &out,
+            "--size",
+            &size,
+            "--installer-max-ma",
+            "32000",
+            "--phases",
+            phases,
+        ]
+        .map(String::from)
+    };
+    run(&args("3").each_ref().map(String::as_str), "").expect("three-phase");
+    let m = manager(&std::fs::read(&out).unwrap());
+    assert_eq!(m.installer_phases(), 3);
+    assert!(run(&args("2").each_ref().map(String::as_str), "").is_err());
+    let no_installer = Spec {
+        installer_phases: Some(3),
+        ..Spec::default()
+    };
+    assert!(build_image(&no_installer, SIZE).is_err());
+}

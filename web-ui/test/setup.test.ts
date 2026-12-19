@@ -17,7 +17,7 @@ const info = setupInfoFixture();
 const password = ' Nova42! ';
 const token = '0123456789abcdef0123456789abcdef';
 const advance = vi.advanceTimersByTimeAsync;
-const emptyLimits = { max_current_ma: null, saved: true, apply_pending: false };
+const emptyLimits = { max_current_ma: null, phases: 1, phases_defaulted: false, saved: true, apply_pending: false };
 const storedLimits = { ...emptyLimits, max_current_ma: 16000 };
 const takeover = 'Someone else may have claimed this charger.';
 let fake: FakeApi;
@@ -110,12 +110,16 @@ it('scenario_fresh_unit', async () => {
   expect(heading('Installer maximum')).toBeTruthy();
   expect(screen.getByText(/Hardware maximum.* A/)).toBeTruthy();
   await fireEvent.input(field('Maximum current (A)'), { target: { value: '16' } });
+  // scenario_commissioning_step: single-phase is preselected and three-phase can be chosen.
+  expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Single-phase' }).checked).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Three-phase' }).checked).toBe(false);
+  expect(screen.getByText(/every phase of the charger with a balanced load.*per phase/)).toBeTruthy();
   expect(button('Save').disabled).toBe(true);
   await fireEvent.submit(field('Maximum current (A)').form!);
   expect(sent('PUT', limits)).toHaveLength(0);
   await fireEvent.click(screen.getByRole('checkbox', { name: 'I confirm commissioning.' }));
   await click('Save');
-  expect(JSON.parse(sent('PUT', limits)[0]!.body!)).toEqual({ max_current_ma: 16000 });
+  expect(JSON.parse(sent('PUT', limits)[0]!.body!)).toEqual({ max_current_ma: 16000, phases: 1 });
   expect(heading('Connect to Wi-Fi')).toBeTruthy();
   expect(sent('GET', system)).toHaveLength(1);
   expect(sent('GET', system)[0]?.headers.authorization).toBe(`Bearer ${token}`);
@@ -512,4 +516,13 @@ describe('following Nova to its new address', () => {
     expect(sent('GET', '/').length).toBeGreaterThan(checks);
     expect(go).not.toHaveBeenCalled();
   });
+});
+
+it('commissioning with Three-phase sends phases 3', async () => {
+  fake.http.on('GET', system, json(200, setupSystemFixture()));
+  await openCommissioning('claimed_uncommissioned', json(200, { ...storedLimits, phases: 3 }));
+  await fireEvent.click(screen.getByRole('radio', { name: 'Three-phase' }));
+  await fireEvent.click(screen.getByRole('checkbox', { name: 'I confirm commissioning.' }));
+  await click('Save');
+  expect(JSON.parse(sent('PUT', limits)[0]!.body!)).toEqual({ max_current_ma: 16000, phases: 3 });
 });

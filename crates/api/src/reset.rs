@@ -203,6 +203,12 @@ impl SettleWait {
         self.kind
     }
 
+    /// Time left at `now_ms` before the wait gives up (0 once it has passed). A hold moves it
+    /// forward ([`SettleWait::check`]).
+    pub const fn remaining_ms(&self, now_ms: u64) -> u64 {
+        self.give_up_at_ms.saturating_sub(now_ms)
+    }
+
     /// One check at `now_ms`. `held`: a factory reset or the image mark holds the restart (the bound
     /// then starts again from `now_ms`). `settled` is called only when nothing holds; a settled
     /// configuration wins over a bound reached at the same moment.
@@ -220,6 +226,82 @@ impl SettleWait {
             return SettleCheck::GaveUp;
         }
         SettleCheck::CheckAgainIn(self.kind.check_every_ms())
+    }
+}
+
+/// Least time left in the restart's bound for the meter flush to be asked for
+/// (`m2-phases-energy-meter` D5): a store already in flight, then the meter's own, each at most
+/// [`ENERGY_FLUSH_SLOW_OP_MS`].
+pub const ENERGY_FLUSH_MIN_LEFT_MS: u64 = 1_400;
+/// A configuration operation of this boot slower than this means degraded storage (A11): the
+/// restart does not flush the meter, so an Off queued behind it is not cut.
+pub const ENERGY_FLUSH_SLOW_OP_MS: u32 = 700;
+
+/// What the restart knows, at one check, of the time and the storage (firmware `restart.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlushInputs {
+    /// [`SettleWait::remaining_ms`] now.
+    pub remaining_ms: u64,
+    /// How long the last configuration operation of this boot took (0 before the first).
+    pub last_op_ms: u32,
+    /// The storage is read-only (at boot or latched since).
+    pub read_only: bool,
+    /// The restart's other conditions are clear at this check: every command applied is
+    /// published and no configuration operation is in flight. The flush is decided only then,
+    /// so a write a not yet published snapshot holds (an Off answered at its handler's
+    /// deadline) is seen first and goes ahead of the meter store.
+    pub others_clear: bool,
+}
+
+/// The restart's condition (5), the meter flush (`m2-phases-energy-meter` D5), sans-IO: one per
+/// restart, kept across the log flush.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum EnergyFlush {
+    /// Not asked yet: a user write is pending or the other conditions were not clear, and the
+    /// gates held so far.
+    #[default]
+    Undecided,
+    /// No flush for this restart: read-only storage, a slow last operation, too little of the
+    /// bound left, or `ConfigManager::flush_energy` refused (before the image mark, during a
+    /// factory reset, nothing to save).
+    Skipped,
+    /// `flush_energy(t_req)` accepted: the restart waits for one meter store attempt.
+    Asked,
+}
+
+impl EnergyFlush {
+    /// One check at `now_ms` of the restart requested at `t_req_ms`, under the manager lock and
+    /// after the latest settings were observed (`restart_waits_for_user_write`): whether condition
+    /// (5) holds the restart now. The flush is asked for at most once, only when no user write is
+    /// pending (a due one included), the other conditions are clear and the gates of
+    /// [`FlushInputs`] pass; a gate that fails before then skips (5) for this restart. Once
+    /// asked, (5) holds until one attempt started at or after `t_req_ms` has ended (stored or
+    /// not) or nothing is left to save, and never during a factory reset (which drops the
+    /// flush); the restart's bound still cuts it.
+    pub fn holds(
+        &mut self,
+        config: &mut ConfigManager,
+        t_req_ms: u64,
+        inputs: FlushInputs,
+    ) -> bool {
+        if *self == EnergyFlush::Undecided {
+            if inputs.read_only
+                || inputs.last_op_ms > ENERGY_FLUSH_SLOW_OP_MS
+                || inputs.remaining_ms < ENERGY_FLUSH_MIN_LEFT_MS
+            {
+                *self = EnergyFlush::Skipped;
+            } else if inputs.others_clear && !config.user_write_pending() {
+                *self = if config.flush_energy(t_req_ms) {
+                    EnergyFlush::Asked
+                } else {
+                    EnergyFlush::Skipped
+                };
+            }
+        }
+        *self == EnergyFlush::Asked
+            && !config.is_resetting()
+            && !config.energy_attempt_ended_since(t_req_ms)
+            && config.energy_save_pending()
     }
 }
 

@@ -1,4 +1,4 @@
-//! Persisted v1 DTOs (design D2): the flash format, independent of the domain types so an
+//! Persisted DTOs (design D2): the flash format, independent of the domain types so an
 //! `evse-core` refactor cannot change it. No `Debug`: `SystemV1` and `ProvisioningV1` hold secrets.
 //! Never reorder or retype a field: add a new version instead (design D5).
 use heapless::{String, Vec};
@@ -29,6 +29,13 @@ pub(crate) struct InstallerV1 {
     pub max_current_ma: u32,
 }
 
+/// v1 plus the phase count, 1 or 3 (m2-phases-energy-meter D9).
+#[derive(Serialize, Deserialize)]
+pub(crate) struct InstallerV2 {
+    pub max_current_ma: u32,
+    pub phases: u8,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct SystemV1 {
     pub nominal_voltage_mv: u32,
@@ -51,4 +58,13 @@ pub(crate) struct CredentialsV1 {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ProvisioningV1 {
     pub ap_psk: String<63>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct EnergyV1 {
+    pub total_mwh: u64,
+    pub session_mwh: u64,
+    pub session_time_s: u32,
+    pub session_open: bool,
+    pub importable: bool,
 }

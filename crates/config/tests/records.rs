@@ -3,8 +3,8 @@ mod common;
 use common::*;
 use config::{
     charger_config, decode, decode_credentials, decode_installer, decode_system, decode_user,
-    encode, validate_installer_max, Bounds, Credentials, DecodeError, FieldError, PinRecord,
-    Record, RecordKey, Secret, SystemConfig, SystemInput, SystemView,
+    encode, encode_version, validate_installer, Bounds, Credentials, DecodeError, FieldError,
+    PinRecord, Record, RecordKey, Secret, SystemConfig, SystemInput, SystemView,
 };
 use evse_core::charger::{Mode, TemporarySetting, UserSettings};
 
@@ -69,6 +69,14 @@ fn scenario_released_version_decodes() {
         decode_installer(&golden("installer_v1_32000.bin")).map(|i| i.max_current_ma()),
         Ok(32_000)
     );
+    assert_eq!(
+        decode_installer(&golden("installer_v2_32000_3.bin")).map(|i| (
+            i.max_current_ma(),
+            i.phases(),
+            i.phases_defaulted()
+        )),
+        Ok((32_000, 3, false))
+    );
     let s = decode_system(&golden("system_v1.bin")).expect("system golden readable");
     assert_eq!(s.nominal_voltage_mv, 230_000);
     assert_eq!(s.hostname.as_str(), "nova-a1b2c3");
@@ -86,7 +94,7 @@ fn golden_records_are_the_current_encoding() {
     let cases: [(&str, RecordKey); 5] = [
         ("user_v1_off_12000.bin", RecordKey::User),
         ("user_v1_temporary.bin", RecordKey::User),
-        ("installer_v1_32000.bin", RecordKey::Installer),
+        ("installer_v2_32000_3.bin", RecordKey::Installer),
         ("system_v1.bin", RecordKey::System),
         ("credentials_v1.bin", RecordKey::Credentials),
     ];
@@ -95,6 +103,60 @@ fn golden_records_are_the_current_encoding() {
         let rec = decode(key, &bytes).unwrap();
         assert_eq!(encode(&rec).unwrap().as_slice(), &bytes[..], "{name}");
     }
+}
+
+/// Spec "Record from before the phase count" (m2-phases-energy-meter D9): the golden v1
+/// record reads as 32000 mA single-phase, defaulted, and this image still writes those bytes
+/// in v1 (before the image mark).
+#[test]
+fn scenario_record_from_before_the_phase_count() {
+    let v1 = golden("installer_v1_32000.bin");
+    let i = decode_installer(&v1).expect("v1 readable");
+    assert_eq!((i.max_current_ma(), i.phases()), (32_000, 1));
+    assert!(i.phases_defaulted());
+    let rec = Record::Installer(i);
+    assert_eq!(encode_version(&rec, 1).unwrap().as_slice(), &v1[..]);
+    // The current encoding is v2, with an explicit phase count.
+    let v2 = encode(&rec).unwrap();
+    assert_eq!(v2.as_slice(), &installer_v2_bytes(32_000, 1)[..]);
+    let back = decode_installer(&v2).unwrap();
+    assert_eq!((back.phases(), back.phases_defaulted()), (1, false));
+}
+
+/// Only a single-phase record has a v1 encoding; a v2 record holds 1 or 3.
+#[test]
+fn installer_versions_and_phase_counts() {
+    let three = Record::Installer(validate_installer(32_000, 3).unwrap());
+    assert!(
+        encode_version(&three, 1).is_err(),
+        "v1 cannot hold 3 phases"
+    );
+    assert!(encode_version(&three, 3).is_err(), "no v3");
+    assert_eq!(
+        encode(&three).unwrap().as_slice(),
+        &golden("installer_v2_32000_3.bin")[..]
+    );
+    for phases in [0u8, 2, 4, 255] {
+        assert!(
+            matches!(
+                decode_installer(&installer_v2_bytes(32_000, phases)),
+                Err(DecodeError::Invalid(FieldError {
+                    field: "phases",
+                    ..
+                }))
+            ),
+            "{phases} phases"
+        );
+    }
+    assert_eq!(
+        decode_installer(&installer_v2_bytes(32_000, 3)).map(|i| i.phases()),
+        Ok(3)
+    );
+    // The stored phase count reaches the charger at boot; 1 without a record.
+    let s = SystemConfig::fail_safe([1, 2, 3]);
+    let i = decode_installer(&golden("installer_v2_32000_3.bin")).unwrap();
+    assert_eq!(charger_config(Some(&i), &s).installer_phases, 3);
+    assert_eq!(charger_config(None, &s).installer_phases, 1);
 }
 
 /// Codec half of spec "Corrupted byte"; the warning is checked through the manager.
@@ -158,7 +220,8 @@ fn short_and_long_inputs() {
 fn encode_decode_round_trip() {
     let recs = [
         Record::User(user(Mode::Normal, 6_000)),
-        Record::Installer(validate_installer_max(80_000).unwrap()),
+        Record::Installer(validate_installer(80_000, 1).unwrap()),
+        Record::Installer(validate_installer(6_000, 3).unwrap()),
         Record::System(config::validate_system(&sys_input()).unwrap()),
         Record::Credentials(Credentials {
             installer_pin: pin(),
@@ -199,7 +262,7 @@ fn codec_user_limit_above_the_installer_maximum_stays_readable() {
 fn charger_config_takes_voltage_and_keeps_link_defaults() {
     let mut s = SystemConfig::fail_safe([1, 2, 3]);
     s.nominal_voltage_mv = 240_000;
-    let cfg = charger_config(Some(&validate_installer_max(16_000).unwrap()), &s);
+    let cfg = charger_config(Some(&validate_installer(16_000, 1).unwrap()), &s);
     assert_eq!(cfg.link.voltage_mv, 240_000);
     let expect = rapi::link::LinkConfig {
         voltage_mv: 240_000,
@@ -223,11 +286,30 @@ fn range(field: &'static str, min: u64, max: u64) -> FieldError {
 #[test]
 fn scenario_installer_maximum_too_high() {
     assert_eq!(
-        config::validate_installer_max(100_000),
+        config::validate_installer(100_000, 1),
         Err(range("max_current_ma", 6000, 80_000))
     );
     // An `Installer` exists only through validation, so 100000 mA cannot be encoded; the
     // "stored record is unchanged" half is checked through the manager.
+}
+
+/// Spec "Two phases" (m2-phases-energy-meter task 2.3), codec half: refused with field
+/// "phases" and the allowed values 1 and 3. The "record unchanged" half is in tests/manager.rs.
+#[test]
+fn scenario_two_phases() {
+    let refused = FieldError {
+        field: "phases",
+        bounds: Bounds::OneOf(&[1, 3]),
+    };
+    assert_eq!(config::validate_installer(32_000, 2), Err(refused));
+    for phases in [0u8, 4, 255] {
+        assert_eq!(config::validate_installer(32_000, phases), Err(refused));
+    }
+    assert_eq!(config::INSTALLER_PHASES, [1, 3]);
+    for phases in [1u8, 3] {
+        let i = config::validate_installer(32_000, phases).expect("allowed");
+        assert_eq!((i.phases(), i.phases_defaulted()), (phases, false));
+    }
 }
 
 #[test]
@@ -254,7 +336,7 @@ fn boundaries_installer_and_voltage() {
         (80_000, true),
         (80_001, false),
     ] {
-        assert_eq!(config::validate_installer_max(v).is_ok(), ok, "{v} mA");
+        assert_eq!(config::validate_installer(v, 1).is_ok(), ok, "{v} mA");
     }
     for (v, ok) in [
         (99_999, false),

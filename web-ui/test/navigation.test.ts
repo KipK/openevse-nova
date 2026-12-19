@@ -107,14 +107,14 @@ it('reacts to clock, warning, link and stale measurement changes without polling
   state.clock.state = 'unset';
   state.warnings = ['clock_jump', 'last_update_failed'];
   state.measurements.temperature_ddegc = { value: 315, age_ms: 30400, stale: true };
-  state.measurements.lifetime_energy_wh = null;
+  state.energy.total_wh = 1236000;
   fake.ws.last.sendState(state);
   await tick();
   for (const value of ['Lost', 'Not set', 'Clock changed by over a minute', 'Update failed. Previous version running.', '31.5 °C']) {
     expect(screen.getByText(value)).toBeTruthy();
   }
   expect(screen.getByText('31.5 °C').closest('.old')?.textContent).toContain('0:30');
-  expect(screen.queryByText('1,235 kWh')).toBeNull();
+  expect(screen.getByText('1,236 kWh')).toBeTruthy();
   fake.ws.last.sendState(stateFixture('stalled'));
   await tick();
   expect(screen.queryByText('31.5 °C')).toBeNull();

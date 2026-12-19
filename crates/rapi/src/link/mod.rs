@@ -33,6 +33,7 @@
 //!   `status_ms + reply_timeout_ms` (a `$GS` is read first).
 mod config;
 mod console;
+mod energy;
 mod events;
 mod feature;
 mod ops;
@@ -50,6 +51,7 @@ pub use console::{
     ConsoleSending, CONSOLE_GAP_MS, CONSOLE_RESTART_WAIT_MS, CONSOLE_RUN_SPACING_MS,
     CONSOLE_SEND_WINDOW_MS,
 };
+pub use energy::EnergyReadError;
 pub use events::EVENT_QUEUE_CAP;
 pub use reconcile::is_fault_state;
 pub use snapshot::{Observed, Snapshot};
@@ -169,7 +171,8 @@ struct BootState {
     /// reads RAPI only after `$AB`, in its boot-lock loop. A `$SB` sent now would run
     /// there, before the post-boot re-send and resync (design D8), so none is sent. Ends
     /// with this `BootState`: `$AB`, or a lost reboot detected, which a `$GS` or `$GG` answered
-    /// after this report shows.
+    /// after this report shows. Also set by another `$AT` that shows the boot lock again
+    /// after it was seen released: a reboot whose `$AT 00` and `$AB` were lost.
     boot_reported: bool,
     /// A `$SB` got no answer (timeout or bare `$NK`): no retry before a `$GS` is answered
     /// after it. A controller that reset meanwhile buffers frames from the opening of its
@@ -224,6 +227,9 @@ pub struct Link {
     state_read_refusals: u8,
     /// An immediate `$GS` was asked for ([`Link::request_status_now`]) and not sent yet.
     status_now: bool,
+    /// A low-priority `$GS` was asked for at this time ([`Link::request_status_soon`]) and
+    /// neither sent nor made needless by a later reading yet.
+    status_soon: Option<u64>,
     /// `$GS` frames sent, polled and resync alike ([`Link::status_sends`]).
     status_sends: u64,
     /// A target not marked wake was accepted since the last `$FE` was sent: a later wake
@@ -231,6 +237,8 @@ pub struct Link {
     wake_rearmed: bool,
     /// The debug-console command and its bookkeeping (change `m1-debug-console`).
     console: console::ConsoleState,
+    /// The on-request `$GU` read (change `m2-phases-energy-meter`).
+    energy_read: energy::EnergyReadState,
 }
 
 impl Link {
@@ -265,9 +273,11 @@ impl Link {
             zero_since_ms: None,
             state_read_refusals: 0,
             status_now: false,
+            status_soon: None,
             status_sends: 0,
             wake_rearmed: false,
             console: console::ConsoleState::default(),
+            energy_read: energy::EnergyReadState::default(),
         }
     }
 
@@ -478,6 +488,7 @@ impl Link {
                 self.boot.capacity_a = None;
             }
             Op::Poll(Poll::Status) => self.state_read_failed(),
+            Op::EnergyRead => self.energy_attempt_failed(),
             Op::Console => {
                 // An `$FR` past its reply timeout waits for `$AB` and is not a failure.
                 if self.console_attempt_failed(reason == FailReason::Timeout) {
@@ -534,6 +545,7 @@ impl Link {
         self.boot.boot_reported = boot_reported;
         self.finish_feature(FeatureOutcome::Failed);
         self.console_link_lost();
+        self.energy_link_lost();
         self.emit(LinkEvent::Down);
     }
 
@@ -547,6 +559,7 @@ impl Link {
             });
         }
         self.console_rebooted(lost_notice);
+        self.energy_link_lost();
         self.emit(LinkEvent::ControllerRebooted { lost_notice });
         // Re-send the target in force at once (D8). Unless it is a fresh target of the
         // current generation while synced, Nova cannot vouch for it (link down or
@@ -607,7 +620,7 @@ impl Link {
             let due = match poll {
                 // Just read by the resync.
                 Poll::Status | Poll::CurrentRange => after(self.now_ms, self.poll_period_ms(poll)),
-                Poll::Meter | Poll::Energy | Poll::Temperatures => self.now_ms,
+                Poll::Meter | Poll::Temperatures => self.now_ms,
             };
             self.poll_due_ms[poll.index()] = due;
         }
@@ -621,7 +634,6 @@ impl Link {
         let ms = match poll {
             Poll::Meter => p.meter_ms,
             Poll::Status => p.status_ms,
-            Poll::Energy => p.energy_ms,
             Poll::Temperatures => p.temperatures_ms,
             Poll::CurrentRange => {
                 let state = self.snapshot.state.map(|s| s.value);
@@ -699,6 +711,7 @@ impl Link {
                 self.next_seq = seq.next();
                 self.control_sent(op);
                 self.console_frame_picked(op);
+                self.energy_frame_picked(op);
                 if let (true, Op::Poll(poll)) = (console_read, op) {
                     self.console_read_sent(poll);
                 }
@@ -793,6 +806,14 @@ impl Link {
         }
         if let Some(poll) = self.due_poll() {
             return Some(Op::Poll(poll));
+        }
+        // One slot each, after every control frame and poll, before the console (design D8):
+        // a retry never goes back to back, a due poll goes between two tries.
+        if let Some(op) = self.status_soon_pick() {
+            return Some(op);
+        }
+        if let Some(op) = self.energy_pick() {
+            return Some(op);
         }
         // Last: only when no link work is due (design D5 "Scheduling").
         self.console_pick()

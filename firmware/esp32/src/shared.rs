@@ -6,11 +6,13 @@
 //!
 //! Who writes what: core 1 publishes `SNAPSHOT`, `EVENTS`, `CORE1_ALIVE`, `CONSOLE_DONE` and the
 //! reply, config and submit wakes; core 0 pushes `CMD`, `DOORBELL`, `WALL_CLOCK`, `CONSOLE_REQ` and
-//! `PUBLISH_REQ`, then raises `CORE1_WAKE`. Nothing here survives a reboot: a restart starts from the stored configuration.
+//! `PUBLISH_REQ`, then raises `CORE1_WAKE`. `ENERGY_READ` is written by both, each only in the
+//! states it owns (its doc). Nothing here survives a reboot: a restart starts from the stored configuration.
 
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, AtomicU32};
 
+use api::energy::GuAnswer;
 use api::installer::{Applier, Doorbell};
 use api::queue::{QueuedCommand, Slots, Ticket};
 use api::state::Snapshot;
@@ -36,7 +38,7 @@ pub static REPLY_WAKE: [Signal<CS, Ticket>; api::queue::SLOTS] =
 
 /// The installer applier. Replaced at boot by the value built from the same `ConfigManager`
 /// state as the `Charger` (`control::build`), before core 1 starts.
-pub static APPLIER: Mutex<CS, RefCell<Applier>> = Mutex::new(RefCell::new(Applier::new(0)));
+pub static APPLIER: Mutex<CS, RefCell<Applier>> = Mutex::new(RefCell::new(Applier::new(0, 1)));
 
 /// Installer doorbell, 0 -> 1, depth 1: full means one already waits (re-rung after
 /// `RESUBMIT_MS` while the value is pending).
@@ -137,6 +139,34 @@ pub static CONSOLE_REQ: Channel<CS, ConsoleRequest, 1> = Channel::new();
 /// dropped), so an outcome it takes is its own or one nobody waits for, which it skips
 /// (`console_path` module doc).
 pub static CONSOLE_DONE: Signal<CS, ConsoleOutcome> = Signal::new();
+
+/// The `$GU` read slot (`m2-phases-energy-meter` D8), both cores: one read at a time. Core 0
+/// (`energy_path`) moves it from free or an abandoned answer to `Asked`, then raises `CORE1_WAKE`,
+/// and takes its own `Done`; core 1 (`control.rs`) moves `Asked` to `Pending` (or `Done` when the
+/// link refuses it) and `Pending` to `Done`, stamping the answer when it takes it from the link.
+/// The link ends every read it accepted (an answer, its tries, or a link loss), so `Pending`
+/// never stays.
+pub static ENERGY_READ: Mutex<CS, Cell<Option<EnergyRead>>> = Mutex::new(Cell::new(None));
+
+/// One request in [`ENERGY_READ`]: its id, until when its handler may take the answer
+/// (`api::energy::BOUND_MS` after the request), and where it is.
+#[derive(Clone, Copy, Debug)]
+pub struct EnergyRead {
+    pub id: u32,
+    pub until_ms: u64,
+    pub step: EnergyStep,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum EnergyStep {
+    /// Core 0 asked; core 1 has not handed it to the link yet.
+    Asked,
+    /// The link holds it.
+    Pending,
+    /// The answer, stamped on core 1 when taken from the link: on the clock of the snapshots'
+    /// `read_at_ms`, never earlier than the reply itself.
+    Done(GuAnswer),
+}
 
 /// Charger events, 1 -> 0. Full: the event is dropped (clients see a `seq` gap).
 pub static EVENTS: Channel<CS, Event, 16> = Channel::new();

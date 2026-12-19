@@ -74,6 +74,8 @@ pub fn limits_digest(view: &LimitsView) -> u64 {
     let mut d = Digest::new();
     d.write_bool(view.max_current_ma.is_some());
     d.write_u32(view.max_current_ma.unwrap_or(0));
+    d.write_u32(u32::from(view.phases));
+    d.write_bool(view.phases_defaulted);
     d.write_bool(view.saved);
     d.write_bool(view.apply_pending);
     d.finish()

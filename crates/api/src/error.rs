@@ -19,6 +19,10 @@ pub enum ApiError {
         min: Option<u32>,
         max: Option<u32>,
     },
+    /// 422: `phases` is not 1 or 3 (m2-phases-energy-meter D9): `invalid_field` with the allowed
+    /// values. A variant of its own, not a field and a slice in [`Self::InvalidField`], to keep
+    /// this type small (the console's refusal holds one).
+    InvalidPhases,
     /// 401: an `Authorization` header over its bound, or a missing, unknown or expired token.
     Unauthorized,
     /// 401: wrong PIN; it counted toward the lockout.
@@ -95,6 +99,18 @@ pub enum ApiError {
     ConsoleDisabled,
     /// 409: a console command while the RAPI link is not synced.
     LinkNotReady,
+    /// 409: an energy import was already done since the last reset (`m2-phases-energy-meter` D7).
+    ImportNotAllowed,
+    /// 409: the controller's total differs from the one the installer confirmed.
+    ControllerTotalChanged,
+    /// 409: a session is opening or closing, or no status reading followed the `$GU` answer.
+    SessionChanging,
+    /// 503: the `$GU` read for an energy import failed: link not up, or no answer within 5000 ms.
+    /// Same code as [`Self::LinkNotReady`], which is a 409 of the console.
+    EnergyLinkNotReady,
+    /// 504: a meter reset or import not stored within 5000 ms; the job still completes and the
+    /// state shows the result.
+    SavePending,
     /// 422 for a parse class or `above_installer_max`, 409 for a state condition
     /// (`m1-debug-console` D4): a console command that must not be sent.
     CommandRefused(Refusal),
@@ -110,7 +126,7 @@ impl ApiError {
             Self::MethodNotAllowed => 405,
             Self::BodyTooLarge => 413,
             Self::UnsupportedMediaType => 415,
-            Self::InvalidField { .. } => 422,
+            Self::InvalidField { .. } | Self::InvalidPhases => 422,
             Self::PinNotSet
             | Self::PinAlreadySet
             | Self::RecoveryRequired
@@ -126,28 +142,32 @@ impl ApiError {
             | Self::VehicleConnected
             | Self::ControllerStateUnknown
             | Self::ConsoleDisabled
-            | Self::LinkNotReady => 409,
+            | Self::LinkNotReady
+            | Self::ImportNotAllowed
+            | Self::ControllerTotalChanged
+            | Self::SessionChanging => 409,
             Self::CommandRefused(r) => r.status(),
             Self::LimitOutOfRange { .. }
             | Self::DurationOutOfRange { .. }
             | Self::InvalidImage { .. } => 422,
             Self::LengthRequired => 411,
             Self::ImageTooLarge { .. } => 413,
-            Self::OutcomeUnknown | Self::StoredApplyPending => 504,
+            Self::OutcomeUnknown | Self::StoredApplyPending | Self::SavePending => 504,
             Self::UpgradeRequired => 426,
             Self::LockedOut { .. } => 429,
             Self::Busy
             | Self::StorageError
             | Self::PauseNotConfirmed
             | Self::TooManyClients
-            | Self::ScanFailed => 503,
+            | Self::ScanFailed
+            | Self::EnergyLinkNotReady => 503,
         }
     }
 
     pub const fn code(self) -> &'static str {
         match self {
             Self::InvalidBody => "invalid_body",
-            Self::InvalidField { .. } => "invalid_field",
+            Self::InvalidField { .. } | Self::InvalidPhases => "invalid_field",
             Self::Unauthorized => "unauthorized",
             Self::OriginRejected => "origin_rejected",
             Self::NotFound => "not_found",
@@ -185,7 +205,11 @@ impl ApiError {
             Self::ControllerStateUnknown => "controller_state_unknown",
             Self::InvalidImage { .. } => "invalid_image",
             Self::ConsoleDisabled => "console_disabled",
-            Self::LinkNotReady => "link_not_ready",
+            Self::LinkNotReady | Self::EnergyLinkNotReady => "link_not_ready",
+            Self::ImportNotAllowed => "import_not_allowed",
+            Self::ControllerTotalChanged => "controller_total_changed",
+            Self::SessionChanging => "session_changing",
+            Self::SavePending => "save_pending",
             Self::CommandRefused(_) => "command_refused",
         }
     }

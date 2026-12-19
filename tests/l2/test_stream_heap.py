@@ -1,8 +1,13 @@
 """L2: heap with up to four long-lived slots (change `m1-web-ui`, task 3.6, design D19): the free heap and its low-water
 mark (`/debug/stats`) idle and with 1, 2, 3 and 4 open event streams, each figure 6 s after the last change; then
 with 4 streams and an installer upload (refused 503 `too_many_clients`, the slot count is the long-lived total), then
-with 3 streams and an upload running (one slot each). The access point admits 1 long-lived client (`MAX_AP_CLIENTS`),
-so there the same ladder is 0 and 1 stream, and an upload with the stream open (refused) and alone (running).
+with 3 streams and an upload (refused 503 `busy`: the free heap, about 58.4 kB, is under the 61,773 B an upload needs,
+work block 5,544 + reserve 56,229; the streams stay up), then with 2 streams and an upload running (one slot each): the requirement (owner 2026-12-19, an upload is admitted
+beside 2 streams on a station unit: HA and the client doing the update), asserted: accepted, running, floor held.
+Since `m1-setup-network` D8 (the access point's boxed socket set and DNS state) plus 352 B of later changes every row is
+6,556 B under the figures of `m1-web-ui` D19, which this supersedes: see `m2-phases-energy-meter` design A16 for the
+table and the cause split. The access point admits 1 long-lived client (`MAX_AP_CLIENTS`), so there the same ladder is
+0 and 1 stream, and an upload with the stream open (refused `too_many_clients`) and alone (running).
 
 Two units on esp-emu, L2 evidence only (emulated Wi-Fi and cores; the classic chip's heap is L3, task 10.5):
 - station only: the `l2` fixture, reached on the station address;
@@ -11,7 +16,7 @@ Two units on esp-emu, L2 evidence only (emulated Wi-Fi and cores; the classic ch
 
 Every refusal must be a 503 with a JSON error body, never a reset, a timeout or a panic: the unit still answers
 `/debug/stats` afterwards and its log holds no panic. The figures go to `artifacts/stream-heap/heap-<layout>.json`
-and are copied into design D19 by hand.
+and are copied into the design by hand (m2-phases-energy-meter A16).
 
 The upload is the unit's own `test` image, cut after 100,000 B with its full `Content-Length`: the update is
 accepted, writes the inactive slot, and ends 400 `invalid_body` after the 10 s stall; `otadata` is never switched.
@@ -38,6 +43,9 @@ ROUTE = "/api/v1/installer/firmware"
 JSON = {"Content-Type": "application/json"}
 SETTLE_S = 6
 MIN_FREE_FLOOR = 32768  # the free heap's low-water mark must stay above this on every row (D19, `CACHE_HOT_RESERVE`)
+# Streams open at which the heap refuses an upload 503 `busy` on the station (measured, see the table in the module doc
+# and `m2-phases-energy-meter` design A16): free at admission is about 58,164 B against the 61,773 B it needs.
+BUSY_AT_STATION = 3
 UPLOAD_BYTES = 100_000
 OTA_0 = 0x10000  # the first app slot of partitions/min_spiffs.csv in a merged image
 PANIC = re.compile(r"panicked at|PANIC|Guru Meditation|abort\(\)")
@@ -171,7 +179,7 @@ def _record(workdir: Path, layout: str, unit: Emu, rows: dict) -> None:
     assert not PANIC.search(unit.log.read_text(errors="replace")), "the unit panicked"
 
 
-def _ladder(unit: Emu, host: str, token: str, own_image: bytes, max_streams: int, rows: dict) -> None:
+def _ladder(unit: Emu, host: str, token: str, own_image: bytes, max_streams: int, busy_at: int | None, rows: dict) -> None:
     port = unit.port
     time.sleep(SETTLE_S)
     rows["idle"] = _heap(port, host, 0)
@@ -197,17 +205,34 @@ def _ladder(unit: Emu, host: str, token: str, own_image: bytes, max_streams: int
         assert error["code"] == "too_many_clients", error
         refused_row = _heap(port, host, max_streams)
         rows[f"{max_streams}_streams_and_an_upload_refused"] = {**refused_row, "answer": "503 too_many_clients"}
-        # One slot freed: the upload runs (it takes the slot the stream gave up).
+        # One slot freed. With `busy_at` streams open the heap no longer covers the upload block plus the reserve
+        # (design D4): the upload is refused 503 `busy` before its PIN is hashed, nothing is taken, the streams stay
+        # up and the next stream closed gives the heap back (m2-phases-energy-meter design A16).
         streams.pop().close()
         time.sleep(1)
+        if busy_at == len(streams):
+            sock = _upload(port, host, token, own_image)
+            raw = _answer(sock, 20)
+            sock.close()
+            assert raw, "no answer to an upload with too little heap"
+            error = _refused_503(raw)
+            assert error["code"] == "busy", error
+            busy_row = _heap(port, host, len(streams))
+            rows[f"{len(streams)}_streams_and_an_upload_refused_busy"] = {**busy_row, "answer": "503 busy"}
+            for stream in streams:
+                stream.ping()
+            streams.pop().close()
+            time.sleep(1)
+        # The upload runs (it takes the slot a stream gave up). On the station this is the 2-stream requirement: the
+        # upload must be accepted (not answered before its body, then the stall ends it 400), floor held by `_heap`.
         sock = _upload(port, host, token, own_image)
         first = _answer(sock, 3)
         assert first is None, f"the upload was answered before its body: {first[:120] if first else first!r}"
         _send_body(sock, own_image)
         # The 10 s stall ends the upload; the figures are read `SETTLE_S` after the body and the socket is checked
         # unanswered right after the read, so a row read after the end is refused, not recorded.
-        running = _heap(port, host, max_streams, running=sock)  # the streams left and the upload: one slot each
-        rows[f"{max_streams - 1}_streams_and_an_upload_running"] = running
+        running = _heap(port, host, len(streams) + 1, running=sock)  # the streams left and the upload: one slot each
+        rows[f"{len(streams)}_streams_and_an_upload_running"] = running
         for stream in streams:
             stream.ping()
         answer = _answer(sock, 30)  # the 10 s stall ends it: 400 `invalid_body`
@@ -230,7 +255,7 @@ def test_scenario_four_long_lived_slots_on_the_station(image, chip, workdir):
         wait_until(lambda: http_request_retry(emu.port, "GET", "/api/v1/state", host=STATION)[0] == 200,
                    timeout_s=30, what="the first state snapshot")
         rows: dict = {}
-        _ladder(emu, STATION, _login(emu.port, STATION), own_image, 4, rows)
+        _ladder(emu, STATION, _login(emu.port, STATION), own_image, 4, BUSY_AT_STATION, rows)
         rows["after"] = _heap(emu.port, STATION, 0)
         _record(workdir, "station", emu, rows)
     finally:
@@ -248,7 +273,7 @@ def test_scenario_one_long_lived_slot_on_the_access_point(image, chip, workdir):
         wait_until(lambda: http_request_retry(emu.port, "GET", "/api/v1/state", host=AP_ADDRESS)[0] == 200,
                    timeout_s=30, what="the first state snapshot")
         rows: dict = {}
-        _ladder(emu, AP_ADDRESS, _login(emu.port, AP_ADDRESS), own_image, 1, rows)
+        _ladder(emu, AP_ADDRESS, _login(emu.port, AP_ADDRESS), own_image, 1, None, rows)
         rows["after"] = _heap(emu.port, AP_ADDRESS, 0)
         _record(workdir, "access-point", emu, rows)
     finally:

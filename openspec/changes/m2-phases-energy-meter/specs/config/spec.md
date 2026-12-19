@@ -17,6 +17,17 @@ The installer record SHALL hold the charger's phase count, 1 or 3, with the inst
 - **WHEN** the golden version-1 installer record with 32000 mA is loaded
 - **THEN** the installer maximum is 32000 mA and the phase count is 1
 
+### Requirement: A phase count not chosen by the installer is marked defaulted
+Nova SHALL mark the phase count as defaulted when it was read from an installer record without a phase count or when the installer record is unreadable, until a PUT stores an explicit count in the new record format. A defaulted or unknown phase count SHALL count as 3 for any future power limit; only an explicit count SHALL count as itself.
+
+#### Scenario: Unreadable installer record
+- **WHEN** the installer record fails its integrity check at start
+- **THEN** the phase count reads 1 and is marked defaulted
+
+#### Scenario: Single-phase stored before the image mark
+- **WHEN** a single-phase PUT is stored before the image mark, in the record format without a phase count
+- **THEN** the phase count stays marked defaulted, in the same boot and after a restart
+
 ## MODIFIED Requirements
 
 ### Requirement: Installer and system settings are validated

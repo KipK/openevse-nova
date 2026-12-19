@@ -644,12 +644,12 @@ fn scenario_resyncs_do_not_extend_the_minimum_off_time() {
 fn scenario_controller_reboot_inside_the_minimum_off_time_keeps_the_lock() {
     let mut h = charging();
     let from = h.sent.len();
-    h.ch.set_installer_max(h.now, 0);
+    h.ch.set_installer(h.now, 0, 1);
     let _lost = h.send_one().expect("FS");
     assert_eq!(h.sent[from].body, "FS");
     let t0 = h.sent[from].at_ms;
     // The gate reopens, then the controller reboots before answering the `$FS`.
-    h.ch.set_installer_max(h.now, 32_000);
+    h.ch.set_installer(h.now, 32_000, 1);
     h.jump(10);
     let boot = h.ctl.boot(h.now, false);
     h.inject(&boot);

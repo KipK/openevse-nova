@@ -194,8 +194,11 @@ impl Marker {
             http_listening: HTTP_LISTENING.load(Ordering::Acquire),
             network_up: crate::wifi::network_came_up(),
             records_readable: with_config(|c| {
+                // The meter is not configuration: an unreadable one never blocks the mark
+                // (m2-phases-energy-meter D4, A14).
                 RecordKey::ALL
                     .iter()
+                    .filter(|k| **k != RecordKey::Energy)
                     .all(|k| !matches!(c.boot_status(*k), RecordStatus::Unreadable(_)))
             })
             .unwrap_or(false),

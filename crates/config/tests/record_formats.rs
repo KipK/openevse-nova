@@ -10,7 +10,7 @@ mod common;
 use common::*;
 use config::{
     decode_user, Completion, ConfigManager, FormatGate, Op, RecordFormat, RecordKey, Secret,
-    StageError, Step, SystemConfig, ROLLBACK_SAFE, SCHEMA_VERSION,
+    StageError, Step, SystemConfig, ROLLBACK_SAFE,
 };
 use evse_core::charger::{Mode, UserSettings};
 
@@ -94,9 +94,21 @@ fn settings(mode: Mode, permanent_ma: u32) -> UserSettings {
 #[test]
 fn rollback_safe_lists_every_kind_at_its_current_version() {
     // Today the rule costs nothing (D7). A format bump must revisit this set.
-    for key in RecordKey::ALL {
-        assert!(ROLLBACK_SAFE.contains(&(key, SCHEMA_VERSION)), "{key:?}");
+    // The energy record is a new kind and installer v2 a new version: both wait for the mark,
+    // except a single-phase installer record, written in v1 (m2-phases-energy-meter D9).
+    for key in RecordKey::ALL
+        .into_iter()
+        .filter(|k| !matches!(k, RecordKey::Energy | RecordKey::Installer))
+    {
+        assert!(
+            ROLLBACK_SAFE.contains(&(key, config::current_version(key))),
+            "{key:?}"
+        );
     }
+    assert!(ROLLBACK_SAFE.iter().all(|(k, _)| *k != RecordKey::Energy));
+    assert_eq!(config::current_version(RecordKey::Installer), 2);
+    assert!(ROLLBACK_SAFE.contains(&(RecordKey::Installer, 1)));
+    assert!(!ROLLBACK_SAFE.contains(&(RecordKey::Installer, 2)));
     let mut m = load(&[]);
     m.stage_provisioning(Secret::from_bytes(PSK.as_bytes()).expect("fits"))
         .expect("valid");
@@ -192,7 +204,7 @@ fn older_version_record_is_not_converted_before_the_mark() {
 
     // The manager writes existing records in their boot version whatever the set.
     let mut m = load(&commissioned()).with_rollback_safe(&[]);
-    m.stage_installer(0, 24_000).expect("claimed");
+    m.stage_installer(0, 24_000, 1).expect("claimed");
     let (ops, _) = drain(&mut m, 0);
     let [op] = ops.as_slice() else {
         panic!("one write expected, got {ops:?}");
@@ -265,7 +277,7 @@ fn off_store_is_never_deferred() {
 fn commissioning_waits_whole_for_the_mark() {
     let set: &[RecordFormat] = &[(RecordKey::User, 1), (RecordKey::Credentials, 1)];
     let mut m = load(&[(RecordKey::Credentials, credentials_bytes(1, 2))]).with_rollback_safe(set);
-    let ticket = m.stage_installer(0, 32_000).expect("claimed");
+    let ticket = m.stage_installer(0, 32_000, 1).expect("claimed");
     assert!(m.writes_wait_for_mark());
     assert_eq!(m.next_deadline_ms(), None);
     assert!(
@@ -283,6 +295,7 @@ fn commissioning_waits_whole_for_the_mark() {
         [Completion::InstallerStored {
             ticket: Some(ticket),
             max_ma: 32_000,
+            phases: 1,
             commissioning: true,
         }]
     );

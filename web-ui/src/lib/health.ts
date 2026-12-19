@@ -113,3 +113,13 @@ export function allowsRequest(health: Health, kind: RequestKind): boolean {
   if (kind === 'command') return health.chargeCommands;
   return true;
 }
+
+/**
+ * Nova's own energy figures (`energy.*`) have no age: they are Nova's counters, not controller readings, served by
+ * core 0, so they stay visible in every layer (link down, Nova stalled, syncing, after an unplug) until the next
+ * plug-in. Greyed with the whole page when the browser lost Nova; "none" only before the first state.
+ */
+export function energyView(health: Health, value: number | null | undefined): MeasurementView {
+  if (value == null) return { show: 'none' };
+  return health.layer === 'browser' ? { show: 'greyed', value, ageMs: 0 } : { show: 'live', value };
+}

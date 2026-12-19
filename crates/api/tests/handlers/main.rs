@@ -11,6 +11,7 @@ mod console;
 mod console_stream;
 mod contract;
 mod contract_doc;
+mod energy;
 mod installer;
 mod installer_ap_password;
 mod installer_system;

@@ -107,7 +107,15 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
         ("controller_state_unknown", ApiError::ControllerStateUnknown),
         ("invalid_image", ApiError::InvalidImage { reason: "chip" }),
         ("console_disabled", ApiError::ConsoleDisabled),
+        // One code under two statuses: 409 on the console route, 503 on an energy import.
         ("link_not_ready", ApiError::LinkNotReady),
+        ("link_not_ready", ApiError::EnergyLinkNotReady),
+        ("import_not_allowed", ApiError::ImportNotAllowed),
+        ("controller_total_changed", ApiError::ControllerTotalChanged),
+        ("session_changing", ApiError::SessionChanging),
+        ("save_pending", ApiError::SavePending),
+        // A value outside a fixed set renders as `invalid_field` with `allowed`.
+        ("invalid_field", ApiError::InvalidPhases),
         // One code under two statuses: 422 for a parse class, 409 for a state condition.
         (
             "command_refused",
@@ -199,6 +207,11 @@ fn scenario_response_matches_the_contract_for_every_error() {
         r#"{"error":{"code":"invalid_field","field":"hostname"}}"#
     );
     write("Error", "invalid_field_format", &format_rule);
+    let choice = error_exchange(ApiError::InvalidPhases);
+    assert_eq!(
+        choice.body,
+        r#"{"error":{"code":"invalid_field","field":"phases","allowed":[1,3]}}"#
+    );
 }
 
 #[test]
@@ -302,6 +315,7 @@ fn scenario_response_matches_the_contract_for_every_route() {
         warnings: Warnings::default(),
         limits_rev: 0,
         system_rev: 0,
+        energy: Default::default(),
     };
     let ex = exchange(|b| {
         render::json(
@@ -395,6 +409,8 @@ fn scenario_response_matches_the_contract_for_every_route() {
         exchange(|b| {
             let doc = InstallerLimitsDoc {
                 max_current_ma,
+                phases: 1,
+                phases_defaulted: false,
                 saved,
                 apply_pending: false,
             };
@@ -417,6 +433,37 @@ fn scenario_response_matches_the_contract_for_every_route() {
         &unsaved,
     );
     write("InstallerLimits", "uncommissioned", &limits(None, true));
+
+    let energy = exchange(|b| {
+        api::energy::render_energy(
+            &evse_core::energy::Meter::restore(evse_core::energy::Saved::FRESH),
+            3,
+            Some(400_000),
+            b,
+        )
+    });
+    done(
+        "GET",
+        "/api/v1/installer/energy",
+        "InstallerEnergy",
+        "route_get_energy",
+        &energy,
+    );
+    let total = exchange(|b| api::energy::render_job(Ok(0), b));
+    done(
+        "POST",
+        "/api/v1/installer/energy/import",
+        "EnergyTotal",
+        "route_import_energy",
+        &total,
+    );
+    done(
+        "POST",
+        "/api/v1/installer/energy/reset",
+        "EnergyTotal",
+        "route_reset_energy",
+        &total,
+    );
 
     let system = exchange(|b| {
         let doc = InstallerSystemDoc {

@@ -14,9 +14,14 @@ options:
   --sntp-server S             SNTP server of the system record: host name or IPv4 address,
                               empty disables SNTP (default pool.ntp.org)
   --installer-max-ma N        installer record (commissions the unit)
+  --phases 1|3                phase count of the installer record (v2); without it the record
+                              is v1, single-phase and read as defaulted
   --user-off | --user-limit-ma N   user record (mode Off / permanent limit)
   --aged-for-installer-ma N   store the user record again until the next store of an
                               installer maximum of N mA collects garbage (L2 tests)
+  --with-energy               write a zero energy record (the sixth key of the map)
+  --aged-for-energy           write a zero energy record, then store the user record again until
+                              the next energy store collects garbage (L2 tests)
   --secrets FILE|-            lines key=value, keys: ap_psk, wifi_psk, installer_pin
                               (`-` reads stdin; nothing secret is accepted on the command line);
                               with inspect: ap_psk only, compared with the stored one
@@ -81,7 +86,14 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             "--hostname" => hostname = Some(value()?),
             "--sntp-server" => sntp = Some(value()?),
             "--installer-max-ma" => spec.installer_max_ma = Some(number(&value()?)?),
+            "--phases" => {
+                let phases = number(&value()?)?;
+                spec.installer_phases =
+                    Some(u8::try_from(phases).map_err(|_| format!("--phases {phases}: 1 or 3"))?);
+            }
             "--user-limit-ma" => spec.user_limit_ma = Some(number(&value()?)?),
+            "--with-energy" => spec.with_energy = true,
+            "--aged-for-energy" => spec.aged_for_energy = true,
             "--user-off" => spec.user_off = true,
             "--aged-for-installer-ma" => spec.aged_for_installer_ma = Some(number(&value()?)?),
             other => return Err(format!("unknown argument {other:?}\n{USAGE}")),

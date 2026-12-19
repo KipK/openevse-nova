@@ -1,6 +1,7 @@
 //! The installer path on core 0 (change `m1-firmware-integration`, task 5.5, design D5 "Installer
 //! PUT limits" and "System PUT", D3): `GET`/`PUT /api/v1/installer/limits`,
-//! `GET`/`PUT /api/v1/installer/system`, `PUT /api/v1/installer/ap-password` (task 5.11),
+//! `GET`/`PUT /api/v1/installer/system`, `PUT /api/v1/installer/ap-password` (task 5.11), the
+//! installer energy routes (`m2-phases-energy-meter` tasks 5.3, 5.4, answered by `energy_path`),
 //! `POST /api/v1/installer/wifi-scan` (`m1-web-ui` task 3.2, answered by `scan.rs`: it holds no lock
 //! and never waits on the radio), and the `installer_submit` task.
 //!
@@ -64,6 +65,7 @@ use embassy_time::{Duration, Instant, Timer, with_timeout};
 use crate::config_task::{
     AP_PASSWORD_RESULT, CONFIG_WAKE, INSTALLER_AUTH, SYSTEM_RESULT, with_config,
 };
+use crate::energy_path;
 use crate::revision;
 use crate::scan;
 use crate::shared::{APPLIER, CORE1_WAKE, DOORBELL, SLOTS, SUBMIT_WAKE};
@@ -136,6 +138,9 @@ pub fn is_installer_resource(call: &Call<'_>) -> bool {
             | Call::PutInstallerSystem(_)
             | Call::PutApPassword(_)
             | Call::WifiScan(_)
+            | Call::GetInstallerEnergy(_)
+            | Call::ImportEnergy(_)
+            | Call::ResetEnergy(_)
     )
 }
 
@@ -206,14 +211,26 @@ pub async fn answer(
             gated.open(&authorized)?;
             return scan::handle(buf).await;
         }
+        // The meter routes (`m2-phases-energy-meter` tasks 5.3, 5.4): `energy_path` renders them.
+        Call::GetInstallerEnergy(gated) => {
+            gated.open(&authorized)?;
+            return energy_path::get(buf).await;
+        }
+        Call::ImportEnergy(gated) => {
+            return energy_path::import(gated.open(&authorized)?, buf).await;
+        }
+        Call::ResetEnergy(gated) => {
+            gated.open(&authorized)?;
+            return energy_path::reset(buf).await;
+        }
         _ => return Err(ApiError::NotFound),
     };
     // `ERROR_BUF` bytes hold every installer document; only a smaller buffer fails.
     rendered.map_err(|_| ApiError::Busy)
 }
 
-/// `GET installer/limits`: the applier's view, `saved` from the manager (lock order config →
-/// applier).
+/// `GET installer/limits`: the applier's view, `saved` and `phases_defaulted` from the manager
+/// (lock order config → applier).
 fn view() -> Result<LimitsView, ApiError> {
     with_config(|c| APPLIER.lock(|a| a.borrow().view(c))).ok_or(ApiError::Busy)
 }
@@ -232,7 +249,11 @@ async fn put_limits(installer: Installer) -> Result<LimitsView, ApiError> {
         ticket
     };
     loop {
-        match APPLIER.lock(|a| a.borrow().poll_put(ticket, now_ms())) {
+        // The manager is always loaded here (the PUT was staged with it); lock order config →
+        // applier, as `view`.
+        let poll = with_config(|c| APPLIER.lock(|a| a.borrow().poll_put(c, ticket, now_ms())))
+            .unwrap_or(PutPoll::Done(Err(ApiError::Busy)));
+        match poll {
             PutPoll::Done(result) => return result,
             PutPoll::Pending => Timer::after(POLL).await,
         }
