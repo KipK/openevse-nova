@@ -20,7 +20,12 @@ on the host (`mqtt_support.Broker`, a container pinned by digest). The unit reac
 Oracles. The unit: `GET installer/mqtt` (state, last error, dropped counts, readings with `age_ms`), the console's
 `mqtt: <state>` lines (device milliseconds, the only view while the station link is down) and `config: store` lines.
 The broker: `mosquitto_sub` inside its container (message, retain flag, host receive time) and its own log (protocol
-`(p5, ...)` or `(p4, ...)` of each connection, `Client X disconnected.` for a DISCONNECT, `closed its connection` for none).
+`(p5, ...)` or `(p4, ...)` of each connection, `Client X [addr] disconnected.` after a DISCONNECT, `Client X [addr] disconnected:
+<reason>.` when the socket just closes).
+
+Durations are device time. esp-emu's guest clock does not always run at the host's: `_Pace` reads the guest's `uptime_ms`
+at the start and the end of a window, and a window whose ratio of guest to host seconds is outside 0.8 to 1.25 fails
+with that figure instead of a bound that the host clock cannot judge.
 
 L2 evidence only: esp-emu's network and clock, a simulated controller, Mosquitto 2.1.4 in Docker. Hardware, a real
 router and Home Assistant's Mosquitto are L3 (group 9). Switched on by NOVA_L2_MQTT=1 (ci-run.sh sets it with
@@ -37,7 +42,7 @@ from pathlib import Path
 
 import pytest
 
-from console_support import api, emu_log, stats, try_state
+from console_support import api, emu_log, pytest_missing, stats, try_state
 from join_support import EMU_PSK, EMU_SSID, JOIN, line_ms
 from mqtt_support import (BASE, GATEWAY, QUANTITIES, TOPICS, Broker, Feeder, get, hold_in_reset_until_will, nvs_args,
                           put, release_reset, settings, states_in_log, status_of, wait_reading, wait_state)
@@ -54,6 +59,7 @@ pytestmark = [
 AVAILABILITY = f"{BASE}/availability"
 NUMERIC = ("current_ma", "power_w", "session_wh", "total_wh")
 WILL_BOUND_S = 60  # spec "Nova loses power"
+PACE_RANGE = (0.8, 1.25)  # guest seconds per host second; outside it a host-clock reading of a device duration proves nothing
 POWER, L1, L2, L3, VOLT = (TOPICS[k] for k in ("grid_power_topic", "grid_current_l1_topic", "grid_current_l2_topic",
                                                  "grid_current_l3_topic", "grid_voltage_topic"))
 
@@ -74,12 +80,32 @@ def _figures(name: str, figures: dict) -> None:
         f.write(line + "\n")
 
 
+class _Pace:
+    """Guest seconds per host second over a window, from the guest's `uptime_ms`: the bounds of the spec are device time,
+    the broker's log and `mosquitto_sub` stamp host time. `device(host_s)` converts a host duration of the window."""
+
+    def __init__(self, unit):
+        self.unit = unit
+        self.host, self.guest_ms = time.monotonic(), stats(unit)["uptime_ms"]
+        self.ratio = 1.0
+
+    def stop(self) -> "_Pace":
+        host, guest_ms = time.monotonic() - self.host, stats(self.unit)["uptime_ms"] - self.guest_ms
+        self.ratio = guest_ms / 1000 / host
+        assert PACE_RANGE[0] <= self.ratio <= PACE_RANGE[1], \
+            f"esp-emu ran at {self.ratio:.2f} guest s per host s over {host:.0f} s: the timing bounds of this test do not apply"
+        return self
+
+    def device(self, host_s: float) -> float:
+        return host_s * self.ratio
+
+
 @pytest.fixture(scope="module")
 def chain():
     """A charging, claimed unit whose `nvs` holds an enabled MQTT record for the broker `home` (anonymous, MQTT 5), with
     an observer `sub` on `<base>/#` that was subscribed before the unit started."""
     if shutil.which("docker") is None:
-        pytest.skip("docker not on PATH")
+        pytest_missing("docker not on PATH")
     _artifacts().mkdir(parents=True, exist_ok=True)
     with Broker() as home, home.subscribe(f"{BASE}/#") as sub:
         args, secrets = nvs_args(home)
@@ -122,6 +148,27 @@ def _after_boot(unit, banners: int) -> None:
     wait_until(lambda: try_state(unit), timeout_s=REBOOT_WAIT_S, what="the unit to answer again", step_s=1)
 
 
+def _on_home(unit) -> None:
+    """The unit is stored for the broker `home` and connected to it, whatever the tests before left: the tests that read
+    `home` or the observer `sub` call it first, so each one passes alone, in any order or after a failed one."""
+    home, sub = unit["broker"], unit["sub"]
+    want, doc = settings(home), get(unit)
+    if (all(doc[k] == want[k] for k in ("enabled", "host", "port", "protocol", "client_id", "user", "base_topic", *TOPICS))
+            and not doc["password_set"]):
+        wait_state(unit, "connected", 90)
+        return
+    mark = sub.mark()
+    put(unit, want)
+    wait_state(unit, "connected", 90)
+    sub.wait(AVAILABILITY, "online", mark=mark, timeout_s=30)
+
+
+def _dropped_retained(unit, expected: int) -> dict:
+    """The status once `dropped.retained` is `expected`: the count moves a moment after the session is up."""
+    return wait_until(lambda: (st := status_of(unit))["dropped"]["retained"] == expected and st, timeout_s=15,
+                      what=f"dropped.retained = {expected}", step_s=0.3)
+
+
 # ---- 6.2 ---------------------------------------------------------------------------------------------------------
 
 def test_scenario_provisioned_unit_connects_and_is_available(chain):
@@ -146,31 +193,40 @@ def test_scenario_provisioned_unit_connects_and_is_available(chain):
 
 def test_scenario_state_topics_at_the_bounded_rate(chain):
     """Spec "Nova publishes a minimal state at a bounded rate", "Fast-changing current": over 130 s of a charge no numeric
-    topic is published twice within 5 s (4.5 s on the host's clock), no payload is anything but a decimal integer, none
-    is retained, `session_wh` (which moves every second at 16 A) is published between 8 and 13 times in 60 s, and a
-    value that does not change is published again by 68 s at the latest (the 60 s refresh). The figures go to
+    topic is published twice within 5 s (4.5 s, the delivery jitter taken off, all in device time: the host's gaps scaled by
+    the guest's pace, which must be 0.8 to 1.25), no payload is anything but a decimal integer, none
+    is retained (a subscriber that arrives afterwards is replayed none), `session_wh` (which moves every second at 16 A) is published between 8 and 13 times in 60 s, and a
+    value that does not change is published again by 68 s at the latest (the 60 s refresh; `status`, constant while charging, not
+    before 55 s). The figures go to
     `figures.txt`."""
     unit, sub = chain, chain["sub"]
+    _on_home(unit)
     wait_kind(unit, "charging", CHARGE_WAIT_S, "the charge to start")
     mark = sub.mark()
-    start = time.monotonic()
+    start, pace = time.monotonic(), _Pace(unit)
     time.sleep(130)
-    figures: dict = {}
+    pace.stop()
+    figures: dict = {"guest_s_per_host_s": round(pace.ratio, 3)}
     for name in (*NUMERIC, "status"):
         got = sub.since(mark, f"{BASE}/{name}")
         times = [m.at for m in got]
-        gaps = [b - a for a, b in zip(times, times[1:])]
+        gaps = [pace.device(b - a) for a, b in zip(times, times[1:])]  # device seconds
         figures[name] = {"count": len(got), "min_gap_s": round(min(gaps), 2) if gaps else None,
                          "max_gap_s": round(max(gaps), 2) if gaps else None, "values": sorted({m.payload for m in got})[:4]}
         assert len(got) >= 2, (name, got)
-        assert not any(m.retain for m in got), (name, got)
         if name != "status":
             assert all(re.fullmatch(r"-?\d+", m.payload) for m in got), (name, got)
-        assert min(gaps) >= 4.5, f"{name} published twice within 4.5 s: {gaps}"
-        assert max(gaps) <= 68, f"{name} not refreshed within 68 s: {gaps}"
-    in_minute = [m for m in sub.since(mark, f"{BASE}/session_wh") if m.at - start <= 60]
+        assert min(gaps) >= 4.5, f"{name} published twice within 4.5 device s (5 s less the delivery jitter): {gaps}"
+        assert max(gaps) <= 68, f"{name} not refreshed within 68 device s: {gaps}"
+        if name == "status":  # constant while charging: only the 60 s refresh publishes it again
+            assert min(gaps) >= 55, f"status refreshed after {min(gaps):.1f} device s, not the 60 s refresh: {gaps}"
+    in_minute = [m for m in sub.since(mark, f"{BASE}/session_wh") if pace.device(m.at - start) <= 60]
     figures["session_wh_first_60s"] = len(in_minute)
     _figures("bounded rate", figures)
+    # Retained is checked where it can be seen: a subscriber that arrives now is replayed the retained messages with the flag
+    # set; a live message reaches the observer unflagged whatever the publisher did.
+    for name in NUMERIC:
+        assert chain["broker"].retained(f"{BASE}/{name}", wait_s=1.0) is None, f"{name} is retained"
     assert 8 <= len(in_minute) <= 13, f"session_wh published {len(in_minute)} times in 60 s"
     assert all(m.payload == "charging" for m in sub.since(mark, f"{BASE}/status")), figures["status"]
 
@@ -180,14 +236,16 @@ def test_scenario_nova_loses_power(chain):
     publishes `offline` on `<base>/availability` within 60 s, and it is the retained value for a new subscriber. The
     chip then boots, reconnects and `online` is back."""
     unit, home, sub = chain, chain["broker"], chain["sub"]
-    wait_state(unit, "connected", 90)
-    seconds = hold_in_reset_until_will(unit, sub)
-    _figures("will after a chip reset (MQTT 5)", {"seconds": round(seconds, 1)})
-    assert seconds <= WILL_BOUND_S, f"the will came {seconds:.0f} s after the reset"
-    assert home.retained(AVAILABILITY) == "offline"
+    _on_home(unit)
     banners = _restarts(unit)
-    mark = sub.mark()
-    release_reset(unit)
+    try:
+        seconds = hold_in_reset_until_will(unit, sub)  # host seconds, in reset: the guest's clock is stopped, so no pace applies
+        _figures("will after a chip reset (MQTT 5)", {"seconds": round(seconds, 1)})
+        assert seconds <= WILL_BOUND_S, f"the will came {seconds:.0f} s after the reset"
+        assert home.retained(AVAILABILITY) == "offline"
+    finally:  # a failed check must not leave the chip in reset for the tests that follow
+        mark = sub.mark()
+        release_reset(unit)
     _after_boot(unit, banners)
     wait_state(unit, "connected", 120)
     sub.wait(AVAILABILITY, "online", mark=mark, timeout_s=30)
@@ -205,7 +263,7 @@ def test_scenario_broker_restarted(chain):
     with _connected(unit) as (broker, _):
         broker.publish(POWER, "1500")
         wait_reading(unit, "grid_power", lambda r: r and r["value_milli"] == 1_500_000)
-        banners, uptime = _restarts(unit), stats(unit)["uptime_ms"]
+        banners, up_stop = _restarts(unit), stats(unit)["uptime_ms"]
         broker.stop()
         t0 = time.monotonic()
         down = wait_until(lambda: (s := status_of(unit))["state"] != "connected" and s, timeout_s=30,
@@ -214,26 +272,33 @@ def test_scenario_broker_restarted(chain):
         assert down["state"] in ("backoff", "connecting"), down
         time.sleep(max(0.0, 30 - (time.monotonic() - t0)))
         broker.resume()
-        back = time.monotonic()
-        wait_state(unit, "connected", 60)
-        reconnected = time.monotonic() - back
-        _figures("broker restarted", {"lost_after_s": round(lost_after, 1), "reconnected_after_return_s": round(reconnected, 1)})
+        up_back = stats(unit)["uptime_ms"]
+        wait_state(unit, "connected", 90)
+        up_connected = stats(unit)["uptime_ms"]
+        reconnected = (up_connected - up_back) / 1000  # device seconds: the guest's own uptime
+        outage = (up_back - up_stop) / 1000
+        _figures("broker restarted", {"lost_after_host_s": round(lost_after, 1), "outage_device_s": round(outage, 1),
+                                      "reconnected_after_return_device_s": round(reconnected, 1)})
+        assert outage >= 25, f"the outage lasted {outage:.1f} device s, not about 30"
+        assert reconnected <= 60, f"Nova reconnected {reconnected:.1f} device s after the broker's return"
         with broker.subscribe(f"{BASE}/#") as sub:
             sub.wait(AVAILABILITY, "online", timeout_s=10)
             assert broker.retained(AVAILABILITY) == "online"
         kept = _reading(unit, "grid_power")
-        assert kept and kept["value_milli"] == 1_500_000 and kept["age_ms"] >= 30_000, kept
+        # The message came before `up_stop` and the read came after `up_back`: the age covers the outage, in device time.
+        assert kept and kept["value_milli"] == 1_500_000 and kept["age_ms"] >= up_back - up_stop, (kept, up_stop, up_back)
         broker.publish(POWER, "1600")
         wait_reading(unit, "grid_power", lambda r: r and r["value_milli"] == 1_600_000)
         assert _restarts(unit) == banners, "the unit restarted"
-        assert stats(unit)["uptime_ms"] > uptime + 30_000
+        assert stats(unit)["uptime_ms"] > up_back
         assert _kind(unit) == "charging"
 
 
 def test_scenario_broker_changed(chain):
     """Spec "Disabled while connected" and "Connected", for a broker change: another broker is stored while connected; the
     old broker gets `offline` retained on the old base topic within one second of the change (3 s on the host's clock,
-    which includes the store) and a normal DISCONNECT (its log says `disconnected.`, not `closed its connection`), so
+    which includes the store) and a normal DISCONNECT (its log says `Client nova-l2 [addr] disconnected.`; a socket that just closed would read
+    `disconnected: connection closed by client.`), so
     no will is sent; the new broker gets the session and `online`."""
     unit = chain
     with _connected(unit) as (old, old_sub), Broker() as new:
@@ -249,27 +314,28 @@ def test_scenario_broker_changed(chain):
             new_sub.wait(AVAILABILITY, "online", timeout_s=20)
         assert old.retained(AVAILABILITY) == "offline"
         lines = [line for _, line in old.log_lines("nova-l2")]
-        assert any("disconnected." in line for line in lines), lines[-4:]
-        assert not any("closed its connection" in line or "Socket error" in line for line in lines), lines[-4:]
+        assert any(line.rstrip().endswith("disconnected.") for line in lines), lines[-4:]
+        assert not any("disconnected:" in line for line in lines), f"the session was closed without a DISCONNECT: {lines[-4:]}"
         assert new.retained(AVAILABILITY) == "online"
 
 
 @pytest.mark.parametrize("protocol", ["5", "3.1.1"])
 def test_scenario_wrong_password(chain, protocol):
     """Spec "Wrong password" under MQTT 5 and 3.1.1: the broker refuses the connection as not authorised; the status shows
-    `refused_auth`, and the next attempt comes no sooner than 60 s after the first. The right password stored after
-    it connects at once."""
+    `refused_auth`, and the next attempt comes no sooner than 60 s after the first (59 to 70 device s here: the broker's
+    two refusals, host stamps scaled by the guest's pace). The right password stored after it connects at once."""
     unit = chain
     with Broker(auth=True) as broker:
+        pace = _Pace(unit)
         put(unit, settings(broker, protocol=protocol, password="wrong-Pw-0"))
-        began = time.monotonic()
-        st = wait_state(unit, "backoff", 30)
-        assert st["last_error"] == "refused_auth", st
-        time.sleep(max(0.0, 75 - (time.monotonic() - began)))
-        refused = [t for t, line in broker.log_lines("not authorised")]
-        assert len(refused) == 2, f"{len(refused)} refused attempts in 75 s: {broker.logs()[-800:]}"
-        _figures(f"wrong password MQTT {protocol}", {"gap_between_attempts_s": round(refused[1] - refused[0], 1)})
-        assert refused[1] - refused[0] >= 59, refused
+        wait_until(lambda: (s := status_of(unit))["state"] == "backoff" and s["last_error"] == "refused_auth" and s,
+                   timeout_s=30, what="backoff after refused_auth", step_s=0.3)
+        refused = wait_until(lambda: (r := [t for t, _ in broker.log_lines("not authorised")]) and len(r) >= 2 and r,
+                             timeout_s=100, what="two refused attempts", step_s=2)
+        pace.stop()
+        gap = pace.device(refused[1] - refused[0])
+        _figures(f"wrong password MQTT {protocol}", {"gap_between_attempts_device_s": round(gap, 1), "pace": round(pace.ratio, 3)})
+        assert 59 <= gap <= 70, f"the attempts came {gap:.1f} device s apart: {refused}"
         assert status_of(unit)["last_error"] == "refused_auth"
         put(unit, settings(broker, protocol=protocol))
         wait_state(unit, "connected", 30)
@@ -312,12 +378,15 @@ def test_scenario_topic_moved(chain):
     PUT's own answer and in the next read, a message on the old topic is no longer received, and one on the new
     topic is."""
     unit = chain
-    with _connected(unit) as (broker, _):
+    with _connected(unit) as (broker, sub):
         broker.publish(L1, "12")
         wait_reading(unit, "grid_current_l1", lambda r: r and r["value_milli"] == 12_000)
+        mark = sub.mark()
         answer = put(unit, settings(broker, grid_current_l1_topic="nova/meter/grid_current_l1_b"))
         assert answer["status"]["readings"]["grid_current_l1"] is None, answer["status"]
         assert _reading(unit, "grid_current_l1") is None
+        # The session restarts for the new topic: wait for the new `online`, not for a state that may still be the old one.
+        sub.wait(AVAILABILITY, "online", mark=mark, timeout_s=30)
         wait_state(unit, "connected", 30)
         broker.publish(L1, "13")
         time.sleep(3)
@@ -335,15 +404,17 @@ def test_scenario_broker_set_to_mqtt_3_1_1(chain):
     with _connected(unit, protocol="3.1.1", pre=lambda b: b.publish(POWER, "5000", retain=True)) as (broker, sub):
         ours = [line for _, line in broker.connections() if " as nova-l2 " in line]
         assert ours and "(p4, c1, k30)" in ours[-1], ours
-        st = status_of(unit)
-        assert st["dropped"]["retained"] == dropped + 1 and st["readings"]["grid_power"] is None, st
+        st = _dropped_retained(unit, dropped + 1)
+        assert st["readings"]["grid_power"] is None, st
         broker.publish(POWER, "4200")
         wait_reading(unit, "grid_power", lambda r: r and r["value_milli"] == 4_200_000)
-        seconds = hold_in_reset_until_will(unit, sub)
-        _figures("will after a chip reset (MQTT 3.1.1)", {"seconds": round(seconds, 1)})
-        assert seconds <= WILL_BOUND_S
         banners = _restarts(unit)
-        release_reset(unit)
+        try:
+            seconds = hold_in_reset_until_will(unit, sub)
+            _figures("will after a chip reset (MQTT 3.1.1)", {"seconds": round(seconds, 1)})
+            assert seconds <= WILL_BOUND_S
+        finally:  # a failed check must not leave the chip in reset
+            release_reset(unit)
         _after_boot(unit, banners)
         wait_state(unit, "connected", 120)
         assert get(unit)["protocol"] == "3.1.1"
@@ -367,8 +438,8 @@ def test_scenario_readings(chain):
     unit = chain
     dropped = status_of(unit)["dropped"]["retained"]  # the counts run since the boot, not since the settings
     with _connected(unit, pre=lambda b: b.publish(L2, "7", retain=True)) as (broker, _):
-        st = status_of(unit)
-        assert st["dropped"]["retained"] == dropped + 1 and st["readings"]["grid_current_l2"] is None, st
+        st = _dropped_retained(unit, dropped + 1)
+        assert st["readings"]["grid_current_l2"] is None, st
         _publish_and_read(unit, broker, L2, "4200", "grid_current_l2", lambda r: r["value_milli"] == 4_200_000)
         r = _publish_and_read(unit, broker, L1, "12", "grid_current_l1", lambda r: r["value_milli"] == 12_000)
         assert 0 <= r["age_ms"] < 15_000 and "error" not in r, r

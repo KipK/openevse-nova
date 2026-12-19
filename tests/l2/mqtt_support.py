@@ -53,10 +53,6 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def docker_ready() -> bool:
-    return subprocess.run(["docker", "info"], capture_output=True, timeout=60).returncode == 0
-
-
 class Broker:
     """One Mosquitto container. `auth` makes it refuse anonymous clients (`USER` / `PASSWORD`, a password file built
     inside the container); `config_extra` adds lines to its configuration. Use as a context manager."""
@@ -71,6 +67,13 @@ class Broker:
 
     # --- lifecycle ---------------------------------------------------------------------------------------------
     def __enter__(self) -> "Broker":
+        try:
+            return self._start()
+        except BaseException:
+            self.close()  # no container or temp directory is left behind by a start that failed half way
+            raise
+
+    def _start(self) -> "Broker":
         import tempfile
         self._dir = tempfile.TemporaryDirectory(prefix="nova-l2-mosquitto-")
         conf = Path(self._dir.name) / "mosquitto.conf"
@@ -134,15 +137,12 @@ class Broker:
         return Subscriber(self, topic_filter)
 
     def retained(self, topic: str, wait_s: float = 3.0) -> str | None:
-        """The retained message of `topic` as a new subscriber receives it, or None. Raises if it arrives not flagged
-        retained (a live message would also reach a subscriber that is already there)."""
+        """The retained message of `topic` as a fresh subscriber receives it (the broker sets the retain flag only on
+        messages it replays from its store), or None. A live message (retain flag 0) that arrives meanwhile is ignored."""
         with self.subscribe(topic) as sub:
             time.sleep(wait_s)
-            got = [m for m in sub.messages if m.topic == topic]
-        if not got:
-            return None
-        assert all(m.retain for m in got), f"{topic} reached a new subscriber unflagged retained: {got}"
-        return got[-1].payload
+            got = [m for m in sub.messages if m.topic == topic and m.retain]
+        return got[-1].payload if got else None
 
     def connections(self) -> list[tuple[float, str]]:
         """`(host epoch seconds, line)` of every `New client connected` line of the broker log; the line ends with the

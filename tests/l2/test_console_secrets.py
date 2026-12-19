@@ -61,6 +61,19 @@ def _session(unit, pin: str) -> str:
     return doc["token"]
 
 
+def _session_whatever_the_pin(unit) -> str:
+    """A session for the unit whatever the other test of the module did: with the PIN it left (`NEW_PIN`, or `FIRST_PIN`
+    if it stopped half way), or after claiming an unclaimed unit (this test runs alone)."""
+    for pin in (NEW_PIN, FIRST_PIN):
+        status, doc = _post(unit, "/api/v1/auth/login", {"pin": pin})
+        if status == 200:
+            unit["auth"] = {"Authorization": f"Bearer {doc['token']}"}
+            return doc["token"]
+    status, doc = _post(unit, "/api/v1/auth/pin", {"new_pin": NEW_PIN})
+    assert (status, doc) == (200, {}), f"no PIN fits and the unit is not unclaimed: {(status, doc)}"
+    return _session(unit, NEW_PIN)
+
+
 def _join_outcome(unit, n: int) -> bool:
     """True once join `n` has ended; it must have ended `wrong_password` (esp-emu's network has another password)."""
     status, _, doc = http_request(unit["port"], "GET", "/api/v1/info", timeout=10)
@@ -171,7 +184,7 @@ def test_scenario_mqtt_password_stays_private(fresh):
     no event of the stream and no console line holds it. The broker's password is the right one in earnest: the CONNECT
     carries it, so the session code has had it in its buffers and its paths."""
     unit = fresh
-    _session(unit, NEW_PIN)  # the first test changed the PIN
+    _session_whatever_the_pin(unit)
     reader = _EventTap(unit["port"])
     reader.start()
     answers: list[str] = []

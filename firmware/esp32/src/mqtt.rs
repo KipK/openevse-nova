@@ -77,8 +77,8 @@ use evse_core::measurement::Quantity;
 use heapless::String;
 use log::{info, warn};
 use minimq::{
-    ConfigBuilder, Error as MqError, InboundPublish, PeerError, Protocol, Publication,
-    ResourceError, Session, TopicFilter, Will,
+    ConfigBuilder, Error as MqError, InboundPublish, PeerError, Protocol, Publication, Session,
+    TopicFilter, Will,
 };
 
 use crate::config_task::read_config;
@@ -518,12 +518,10 @@ fn kind_of<E>(e: &MqError<E>) -> ErrorKind {
 /// (`de/packet_reader.rs`, `receive_buffer`), and gives the caller nothing to tell it from a packet
 /// that is malformed for another reason, so the count covers both (design A19, D5). Under MQTT 3.1.1
 /// the broker is not told the 512 B bound; under MQTT 5 it withholds larger packets, so there it is a
-/// broker that sent one anyway or sent garbage.
+/// broker that sent one anyway or sent garbage. `ResourceError::PacketTooLarge` is not counted: minimq
+/// raises it for outbound packets only.
 fn counted_kind<E>(e: &MqError<E>) -> ErrorKind {
-    if matches!(
-        e,
-        MqError::Peer(PeerError::InvalidPacket) | MqError::Resource(ResourceError::PacketTooLarge)
-    ) {
+    if matches!(e, MqError::Peer(PeerError::InvalidPacket)) {
         MQTT_READINGS.count_oversized();
     }
     kind_of(e)
