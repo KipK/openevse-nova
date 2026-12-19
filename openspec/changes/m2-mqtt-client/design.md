@@ -302,7 +302,7 @@ Why it is safe:
 - The record is absent on every unit: MQTT disabled, no warning. Nothing to migrate.
 - `nova-nvs provision` gains `--mqtt-host`, `--mqtt-port`, `--mqtt-user`, `--mqtt-topic <quantity>=<topic>` and `--mqtt-enabled`. The password comes only on stdin through `--secrets -`.
 - The automatic rollback of an unconfirmed 7-key image to the 6-key image is safe: no key-7 item exists before the mark (D7, A10).
-- A deliberate downgrade to the 6-key image after the mark is not safe: key-7 items are on flash, and a power cut during that image's own collection can latch it read-only with every record unreadable, as can a damaged 0x11 item (A8). Proposed: no downgrade below `m2-mqtt-client` is supported, as `m2-phases-energy-meter` did for key 6. Owner to confirm (Q6).
+- A deliberate downgrade to the 6-key image after the mark is not safe: key-7 items are on flash, and a power cut during that image's own collection can latch it read-only with every record unreadable, as can a damaged 0x11 item (A8). No downgrade below `m2-mqtt-client` is supported, as `m2-phases-energy-meter` did for key 6 (owner, Q6, 2026-12-19).
 
 ## Owner recipe: ZLinky to raw topics (task 8.1 publishes it)
 - **A. Home Assistant automation (recommended).** It republishes only the values Nova needs. It can later compute a signed grid power (import − export) when production exists.
@@ -328,3 +328,4 @@ Why it is safe:
 - **Q5 (design review 0.6).** The fifth topic (grid voltage) does not fit the 512 B record with 64-byte topics (D7). The design bounds each measurement topic at 52 bytes (record 496 B). Do your sources' topics fit in 52 bytes, or do you prefer another trade (for example a shorter password or host)?
   - *Owner (2026-12-19):* 52 bytes per measurement topic; password and host keep their bounds.
 - **Q6 (group 2 reviews).** After this image is marked, key-7 items are on flash, and the `m2-phases-energy-meter` image cannot survive a power cut during its own collection of them (A10). Do you accept that no downgrade below `m2-mqtt-client` is supported, as for key 6? The automatic rollback of an unconfirmed image stays safe either way (D7). The only other way is a forward fix: make this image's check tolerate unknown codes on a copies page, so the next new kind does not repeat this; it cannot help the 6-key image.
+  - *Owner (2026-12-19):* accepted; no downgrade below `m2-mqtt-client` is supported.

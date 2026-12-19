@@ -146,7 +146,7 @@
 ## Workflow follow-up
 
 - Code review per group: a read-only `rust-dev`; `senior-dev` for 2.1 (key codes), 5.2–5.3 (heap, core-0 share) and 5.6 (upload yield: I9, I10, I11). Then `safety-reviewer` on the diff before archive.
-- Archive after `m2-phases-energy-meter`, whose `config` factory-reset delta this one builds on, and only once task 6.9 passes (R6) and Q6 (downgrade floor) is answered.
+- Archive after `m2-phases-energy-meter`, whose `config` factory-reset delta this one builds on, and only once task 6.9 passes (R6) (Q6 answered 2026-12-19: no downgrade below `m2-mqtt-client`).
 - Code review of 2.7 and 2.8 by a read-only `senior-dev` (record map recovery rules).
 - `m2-meter-input` consumes `shared::MQTT_READINGS` and the `RawReading` type unchanged. Its design must bound receive-time staleness (R3) and handle `no_memory`, `yielded` (upload) and every other gap as stale data, through the growing age of the readings.
 - **Condition from safety review 0.7 (F9):** no MQTT reading may raise a current limit on its receive time alone. `m2-meter-input` bounds source staleness and does not trust a burst after a reconnect.
