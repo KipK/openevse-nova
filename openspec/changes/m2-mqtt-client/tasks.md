@@ -78,7 +78,7 @@
 
 ## 5. Firmware glue
 
-- [ ] 5.0 Release gate 1,372,864 B (owner, 2026-12-19; delta `specs/firmware-runtime`, D2, A7). Do it first in group 5. Agent: `esp-firmware-dev`.
+- [x] 5.0 Release gate 1,372,864 B (owner, 2026-12-19; delta `specs/firmware-runtime`, D2, A7). Do it first in group 5. Agent: `esp-firmware-dev`. Done: gate 1,372,864 B; `release esp32` image 1,134,880 B (headroom 237,984 B), the base for 5.1 (cap 1,134,880 + 45,000 = 1,179,880 B); `check-guard.sh` exit 0.
   - `firmware/esp32/build.sh`: `release` gate `1372864`, and the comments of lines 18-20 and 68-73 (TLS reserve 200,000 B, TLS 1.3 only with `embedded-tls` in M6);
   - `firmware/esp32/README.md` (lines 72-74 and 148), the `AGENTS.md` command table ("`release` 1,172,864 B"), and the step names of `.github/workflows/firmware.yml:119` and `nightly.yml:120`;
   - `firmware/esp32/check-guard.sh` still refuses an oversized image.

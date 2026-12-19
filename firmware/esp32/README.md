@@ -69,8 +69,8 @@ NOVA_LINT=1 firmware/esp32/build.sh <kind> <chip>   # clippy -D warnings for tha
 `build.sh` sets `NOVA_IMAGE`; `build.rs` refuses every other combination (design D13). Output:
 `dist/nova-<kind>-<chip>.bin` (app image) and `.merged.bin` (bootloader + partition table + optional
 `nvs` image + app, for esp-emu). The build fails above the gate of its kind
-(`m1-web-ui` design D13): 1,172,864 B for `release` (the 1,572,864 B bound minus the 400,000 B kept for TLS,
-design D14; the TLS images of M6 get 1,572,864 B, for that kind only), 1,572,864 B for `test` and `emu`, which
+(`m1-web-ui` design D13): 1,372,864 B for `release` (the 1,572,864 B bound minus the 200,000 B kept for TLS 1.3
+only with `embedded-tls`, `m2-mqtt-client` D2, lowered from 400,000 B on 2026-12-19; the TLS images of M6 get 1,572,864 B, for that kind only), 1,572,864 B for `test` and `emu`, which
 are never shipped and carry no TLS; `NOVA_SIZE_GATE` overrides the gate of any kind (to lower it). `build.rs`
 also fails when the embedded UI (`ui/*`, zopfli gzip, `ui_pack.rs`) exceeds 92,160 B and prints its size; the
 same file is included by the host test `crates/api/tests/ui_budget.rs`. On esp32 `build.sh` sets `ESP_HAL_CONFIG_MIN_CHIP_REVISION=100` so the image
@@ -145,7 +145,7 @@ ESP32 v1.0, running another firmware (upstream or the `fw-std` spike) under its 
    OTA from this image; the way back is the self-mark rollback of the update that installed it, or USB):
    ```sh
    source ~/.cargo/env && . ~/export-esp.sh
-   firmware/esp32/build.sh test esp32        # fails above 1,572,864 B (release: 1,172,864 B); prints the size
+   firmware/esp32/build.sh test esp32        # fails above 1,572,864 B (release: 1,372,864 B); prints the size
    python3 -c "import struct;d=open('firmware/esp32/dist/nova-test-esp32.bin','rb').read(24);print('min chip rev',struct.unpack('<H',d[15:17])[0])"
    ```
    The header must say 100 (a build without the setting says 300 and the 4 MB board's bootloader refuses it).
