@@ -1,0 +1,729 @@
+//! The MQTT task on core 0 (change `m2-mqtt-client`, design D3 to D8, tasks 5.1 to 5.5): one
+//! station TCP socket, `minimq` on top of it, the readings of the five grid quantities in
+//! `shared::MQTT_READINGS`, a minimal state published under `<base>/`.
+//!
+//! Every decision L1 can test lives in `api::mqtt` (the backoff, the dispatch with its retained
+//! drop and rev-tagged writes, the publication scheduler, the installer resource). This file owns
+//! the socket, the buffers, the client library and the clock. **Nothing here sends RAPI, queues a
+//! command, touches a setting or writes flash** (spec "MQTT never acts on the charger"): a message
+//! can only update a reading or the status, which task 5.8 checks structurally.
+//!
+//! **Memory (D5).** A session takes its memory from the heap when an attempt starts and frees it
+//! when the session ends: the two TCP buffers (1024 B each), one `minimq` buffer (512 B for one
+//! inbound packet, 1024 B transmit arena) and the boxed session future. Outside a session
+//! (disabled,
+//! waiting for the network, backoff, yielded, stopped) the task holds no heap. Admission is one
+//! synchronous step with no `.await`: the stop and yield flags, the upload memory count, the
+//! settings rev, then every allocation, each one fallible and floor-checked (`http::try_buffer`,
+//! `http::try_box_with`), so a refusal frees what was taken and is `no_memory`, never a reset.
+//! [`HELD_BYTES`] publishes what the session holds, for the upload's admission (task 5.6).
+//!
+//! **Ownership of the socket (F8).** The task owns the socket and the buffers outside the session
+//! future. However the session ends (error, settings change, upload yield, link down, factory
+//! reset) the future is dropped first, then the socket is aborted (`abort()`), flushed for at most
+//! 200 ms so the RST goes out (A28), dropped, and only then are the buffers freed.
+//!
+//! **Cancellation (A19).** `poll()` and `subscribe()` are cancel-safe (the read of embassy-net's
+//! `TcpSocket` copies bytes only in the poll that returns `Ready`); `publish()` is not, so it never
+//! sits in a `select`: it runs under a 5000 ms bound, and a timeout or an error ends the session,
+//! whose client is then discarded. A settings change or a factory reset is the only end that sends
+//! a DISCONNECT: the session sees it at a step boundary (at most 8 `poll()` returns or one 1 s tick
+//! away), publishes `offline` (retained, old base topic, within 700 ms) and closes in order, so the
+//! broker sends no will; the [`watch`] future cuts it at 1000 ms, and the abort then lets the will
+//! go out. The yield, the link going down and a lost session drop the future at whatever `.await`
+//! it is in.
+//!
+//! **Core-0 share (D6).** Every return of `poll()` counts toward 8 per turn, then `yield_now`; no
+//! log line per message.
+//!
+//! **Settings (I3).** The applier is [`completed`], called by the `config` task for every
+//! completion, in every state of this task: on `MqttStored` it bumps the rev and clears every
+//! reading in one critical section (`ReadingCells::settings_changed`), then wakes the task. A
+//! factory reset stops the session when it begins ([`factory_reset_began`]):
+//! `ConfigManager::mqtt()` keeps the erased settings until the restart, so the task makes no
+//! attempt until then (D7).
+//!
+//! **Upload yield seam (task 5.6, D5).** [`YIELD_REQUESTED`], [`UPLOAD_MEMORY`] and [`HELD_BYTES`]
+//! are the three cells the upload path uses; the task already honours them (it drops its session
+//! at any `.await` on the flag, publishes the held bytes, and attempts only with the flag clear and
+//! the upload memory count at 0, in the same synchronous step as its allocations).
+
+use core::cell::Cell;
+use core::fmt::Write as _;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use api::error::ApiError;
+use api::mqtt::dispatch::dispatch;
+use api::mqtt::publish::{Observation, Scheduler, observe};
+use api::mqtt::reconnect::{ErrorKind, Reconnect, connack_error};
+use api::mqtt::resource::{ConnectionState, SessionStatus, mqtt_result};
+use api::state::EnergyView;
+use config::{Completion, MqttProtocol, MqttSettings};
+use embassy_futures::select::{Either, Either3, select, select3};
+use embassy_futures::yield_now;
+use embassy_net::dns::DnsQueryType;
+use embassy_net::tcp::TcpSocket;
+use embassy_net::{IpAddress, IpEndpoint, Stack};
+use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+use embassy_sync::signal::Signal;
+use embassy_time::{Duration, Instant, Timer, with_timeout};
+use evse_core::measurement::Quantity;
+use heapless::String;
+use log::{info, warn};
+use minimq::{
+    ConfigBuilder, Error as MqError, InboundPublish, PeerError, Protocol, Publication,
+    ResourceError, Session, TopicFilter, Will,
+};
+
+use crate::config_task::read_config;
+use crate::http::{try_box_with, try_buffer};
+use crate::net;
+use crate::rng::{self, Purpose};
+use crate::shared::{MQTT_READINGS, SNAPSHOT};
+
+/// TCP buffers of one session (D5, A29).
+const TCP_RX: usize = 1024;
+const TCP_TX: usize = 1024;
+/// The one `minimq` buffer: `rx` holds exactly one inbound packet (and is announced as the Maximum
+/// Packet Size under MQTT 5, so the broker withholds larger ones, D5), `tx` is the transmit arena
+/// (the largest QoS 0 packet is the CONNECT, about 230 B, A19).
+const MQTT_RX: usize = 512;
+const MQTT_TX: usize = 1024;
+/// The buffers of one session, without the boxed future.
+const BUFFER_BYTES: usize = TCP_RX + TCP_TX + MQTT_RX + MQTT_TX;
+
+const KEEPALIVE_S: u16 = 30;
+/// DNS, TCP connect and CONNECT (D3).
+const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+/// A `publish()` or SUBSCRIBE write that does not complete is a lost session: minimq's keepalive
+/// timer runs only inside `poll()` (D3).
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The RST of an aborted socket goes out at the stack's next poll (A28).
+const FLUSH_TIMEOUT: Duration = Duration::from_millis(200);
+/// A settings change or a factory reset ends the session within this (D3).
+const SETTINGS_GRACE: Duration = Duration::from_millis(1000);
+/// The `offline` publish of an orderly close, which leaves the rest of the grace to the DISCONNECT.
+const OFFLINE_TIMEOUT: Duration = Duration::from_millis(700);
+/// Look-up period of [`watch`] once a settings change is pending, so the grace is kept to ~20 ms.
+const SETTINGS_TICK: Duration = Duration::from_millis(20);
+/// The publication scheduler is polled this often; it decides what is due (D8).
+const PUBLISH_TICK: Duration = Duration::from_secs(1);
+/// Resume check while yielded: the upload's memory may be freed by another task at any time (D5).
+const YIELD_TICK: Duration = Duration::from_millis(20);
+/// `poll()` returns handled per turn before `yield_now` (D6, F5).
+const TURN: u8 = 8;
+
+/// The upload path asked MQTT to give its memory up (task 5.6, D5 step 3). Set by the upload that
+/// holds the update latch after its PIN matched, cleared when its resume token is dropped.
+// TODO(5.6): `http/upload.rs` sets and clears it through `request_yield` and `release_yield`.
+static YIELD_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// Live upload memory: the work blocks and boxed `Update`s of `ota.rs` (D5, F1, I9). MQTT attempts
+/// only while this is 0, even after the flag is cleared.
+// TODO(5.6): `ota::Block::take` and the boxing of `Update` increment it, their `Drop` decrements
+// it.
+pub static UPLOAD_MEMORY: AtomicU32 = AtomicU32::new(0);
+/// The heap the session holds, 0 outside a session. The upload counts it as free in `fw::admit` and
+/// waits for it to be 0 (D5 step 3).
+static HELD_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// A factory reset began: no session and no attempt until the restart (D7).
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// Wakes the task's own loop and the [`watch`] of a running session.
+static TASK_WAKE: Signal<CS, ()> = Signal::new();
+/// Wakes the running session on a settings change, so it closes in order (D3).
+static SESSION_WAKE: Signal<CS, ()> = Signal::new();
+/// The verdict of the staged MQTT PUT (`api::mqtt::resource::mqtt_result`), latest wins; the
+/// handler resets it before it stages (as `config_task::SYSTEM_RESULT`).
+pub static RESULT: Signal<CS, Result<(), ApiError>> = Signal::new();
+/// What `GET installer/mqtt` shows of the task. Core 0 only; every hold is one copy.
+static STATUS: Mutex<CS, Cell<SessionStatus>> = Mutex::new(Cell::new(SessionStatus::new()));
+
+fn now_ms() -> u64 {
+    Instant::now().as_millis()
+}
+
+/// The status block of `GET installer/mqtt`.
+pub fn status() -> SessionStatus {
+    STATUS.lock(Cell::get)
+}
+
+fn update_status(f: impl FnOnce(&mut SessionStatus)) {
+    STATUS.lock(|s| {
+        let mut v = s.get();
+        f(&mut v);
+        s.set(v);
+    });
+}
+
+fn set_state(state: ConnectionState) {
+    let mut changed = false;
+    update_status(|s| {
+        changed = s.state != state;
+        s.state = state;
+        if state != ConnectionState::Connected {
+            s.connected_since_ms = None;
+        }
+    });
+    if changed {
+        info!("mqtt: {}", state.as_str());
+    }
+}
+
+fn set_error(kind: ErrorKind) {
+    update_status(|s| s.last_error = Some((kind, now_ms())));
+    warn!("mqtt: session ended: {:?}", kind);
+}
+
+/// The settings applier and the PUT verdict, called by the `config` task for every completion
+/// (I3, D7). On `MqttStored` the rev bump and the clear of every reading happen in one critical
+/// section, whatever state the task is in, and before the PUT is answered.
+pub fn completed(completion: &Completion) {
+    if matches!(completion, Completion::MqttStored) {
+        MQTT_READINGS.settings_changed();
+        SESSION_WAKE.signal(());
+        TASK_WAKE.signal(());
+    }
+    if let Some(result) = mqtt_result(completion) {
+        RESULT.signal(result);
+    }
+}
+
+/// A factory reset began (`config` task, at `factory_reset`): stop the session and make no
+/// attempt until the restart (D7).
+pub fn factory_reset_began() {
+    if !STOPPED.swap(true, Ordering::AcqRel) {
+        info!("mqtt: factory reset began, no session until the restart");
+    }
+    SESSION_WAKE.signal(());
+    TASK_WAKE.signal(());
+}
+
+/// Task 5.6: the upload asks for the session's memory (D5 step 3). The task drops its session at
+/// its next `.await`; the caller then waits for [`held_bytes`] to be 0.
+#[allow(dead_code)] // TODO(5.6)
+pub fn request_yield() {
+    YIELD_REQUESTED.store(true, Ordering::Release);
+    TASK_WAKE.signal(());
+}
+
+/// Task 5.6: the upload's resume token was dropped. MQTT resumes once [`UPLOAD_MEMORY`] is 0 too.
+#[allow(dead_code)] // TODO(5.6)
+pub fn release_yield() {
+    YIELD_REQUESTED.store(false, Ordering::Release);
+    TASK_WAKE.signal(());
+}
+
+/// Task 5.6: the heap the session holds now, for `fw::admit`'s free heap and the 500 ms wait.
+#[allow(dead_code)] // TODO(5.6)
+pub fn held_bytes() -> usize {
+    HELD_BYTES.load(Ordering::Acquire)
+}
+
+/// An upload holds the memory, or asked for it: no session, no attempt.
+fn yield_active() -> bool {
+    YIELD_REQUESTED.load(Ordering::Acquire) || UPLOAD_MEMORY.load(Ordering::Acquire) != 0
+}
+
+/// The session must close in order: new settings, or a factory reset (D3, D7).
+fn closing(rev: u32) -> bool {
+    MQTT_READINGS.rev() != rev || STOPPED.load(Ordering::Acquire)
+}
+
+/// Why a running attempt was cut from outside.
+#[derive(Clone, Copy, Debug)]
+enum Cancel {
+    Yield,
+    /// A factory reset, and the session did not close in order within [`SETTINGS_GRACE`] (or none
+    /// was up).
+    Reset,
+    LinkDown,
+    /// New settings, and the session did not close in order within [`SETTINGS_GRACE`].
+    Settings,
+}
+
+/// How an attempt ended.
+enum Outcome {
+    Failed(ErrorKind),
+    /// The session closed in order for new settings (or the rev moved before it started).
+    Settings,
+    Cancelled(Cancel),
+}
+
+/// Ends an attempt from outside: a factory reset, an upload, the station losing its address, or
+/// the settings changing under a session that did not close within the grace period. Every wake is
+/// followed by a look at all four, so a spurious signal costs one pass.
+async fn watch(stack: Stack<'static>, rev: u32) -> Cancel {
+    let mut closing_since: Option<Instant> = None;
+    loop {
+        if yield_active() {
+            return Cancel::Yield;
+        }
+        if net::station_address(stack).is_none() {
+            return Cancel::LinkDown;
+        }
+        let tick = if closing(rev) {
+            let since = *closing_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= SETTINGS_GRACE {
+                return if STOPPED.load(Ordering::Acquire) {
+                    Cancel::Reset
+                } else {
+                    Cancel::Settings
+                };
+            }
+            SETTINGS_TICK
+        } else {
+            Duration::from_secs(1)
+        };
+        select(TASK_WAKE.wait(), Timer::after(tick)).await;
+    }
+}
+
+/// Wait for a wake or `limit` (`None`: for a wake only).
+async fn idle(limit: Option<Duration>) {
+    match limit {
+        Some(limit) => {
+            select(TASK_WAKE.wait(), Timer::after(limit)).await;
+        }
+        None => TASK_WAKE.wait().await,
+    }
+}
+
+/// A jitter of ±20 % for one backoff (D3). A refused draw (never expected once the radio runs) is
+/// 0.
+fn jitter_permille() -> i32 {
+    let mut b = [0u8; 2];
+    if rng::fill(Purpose::MqttJitter, &mut b).is_err() {
+        return 0;
+    }
+    i32::from(u16::from_le_bytes(b) % 401) - 200
+}
+
+/// `mqtt` (core 0): see the module doc. Never ends.
+#[embassy_executor::task]
+pub async fn mqtt_task(stack: Stack<'static>) -> ! {
+    let mut policy = Reconnect::new();
+    let mut scheduler = Scheduler::new();
+    let mut seen_rev = MQTT_READINGS.rev();
+    loop {
+        let now = now_ms();
+        let rev = MQTT_READINGS.rev();
+        if rev != seen_rev {
+            seen_rev = rev;
+            policy.settings_changed(now);
+        }
+        if STOPPED.load(Ordering::Acquire) {
+            // The policy refuses every attempt from now on (`Reconnect::stop`, L1).
+            policy.stop();
+            set_state(ConnectionState::Disabled);
+            idle(None).await;
+            continue;
+        }
+        if !read_config(|c| c.mqtt().enabled).unwrap_or(false) {
+            set_state(ConnectionState::Disabled);
+            idle(None).await;
+            continue;
+        }
+        if yield_active() {
+            if !policy.is_yielded() {
+                policy.yield_to_upload();
+            }
+            set_state(ConnectionState::Yielded);
+            idle(Some(YIELD_TICK)).await;
+            continue;
+        }
+        // The upload's memory is gone and it did not end in a restart: attempt at once, without
+        // the backoff (I10). A no-op when the policy was not yielded.
+        policy.resume(now);
+        if net::station_address(stack).is_none() {
+            set_state(ConnectionState::WaitingNetwork);
+            idle(Some(Duration::from_secs(1))).await;
+            continue;
+        }
+        if !policy.may_attempt(now) {
+            set_state(ConnectionState::Backoff);
+            let wait = policy
+                .next_attempt_at()
+                .map_or(Duration::from_secs(1), |at| {
+                    Duration::from_millis(at.saturating_sub(now))
+                });
+            idle(Some(wait)).await;
+            continue;
+        }
+        set_state(ConnectionState::Connecting);
+        let outcome = attempt(stack, &mut scheduler).await;
+        let ended = now_ms();
+        if let Some(since) = status().connected_since_ms {
+            policy.connected(since);
+        }
+        set_state(ConnectionState::Backoff);
+        match outcome {
+            Outcome::Failed(kind) => {
+                set_error(kind);
+                policy.failed(ended, kind, jitter_permille());
+            }
+            Outcome::Cancelled(Cancel::LinkDown) => {
+                set_error(ErrorKind::Tcp);
+                policy.failed(ended, ErrorKind::Tcp, jitter_permille());
+            }
+            // The next pass of the loop reads the rev, the flags and the link.
+            Outcome::Settings | Outcome::Cancelled(_) => {}
+        }
+    }
+}
+
+/// What the synchronous admission step takes.
+struct Memory {
+    rx: Vec<u8>,
+    tx: Vec<u8>,
+    storage: Vec<u8>,
+}
+
+/// The one synchronous admission step (D5): stop and yield flags, upload memory, settings rev,
+/// up-front
+/// heap sum, then every buffer. No `.await` here and none between this call and the end of the
+/// admission in [`attempt`], so an upload on the same core cannot slip in.
+fn admit(rev: u32) -> Result<Memory, Outcome> {
+    if STOPPED.load(Ordering::Acquire) {
+        return Err(Outcome::Cancelled(Cancel::Reset));
+    }
+    if yield_active() {
+        return Err(Outcome::Cancelled(Cancel::Yield));
+    }
+    if MQTT_READINGS.rev() != rev {
+        return Err(Outcome::Settings);
+    }
+    if crate::heap::free().saturating_sub(BUFFER_BYTES + future_bytes(session))
+        < crate::http::HEAP_FLOOR_BYTES
+    {
+        return Err(Outcome::Failed(ErrorKind::NoMemory));
+    }
+    let no_memory = || Outcome::Failed(ErrorKind::NoMemory);
+    let rx = try_buffer(TCP_RX).ok_or_else(no_memory)?;
+    let tx = try_buffer(TCP_TX).ok_or_else(no_memory)?;
+    let storage = try_buffer(MQTT_RX + MQTT_TX).ok_or_else(no_memory)?;
+    Ok(Memory { rx, tx, storage })
+}
+
+/// The size of the future a function returns, known only by naming the function: the up-front
+/// heap sum counts the real session future, not an estimate.
+fn future_bytes<A, B, C, D, R>(_: impl FnOnce(A, B, C, D) -> R) -> usize {
+    core::mem::size_of::<R>()
+}
+
+/// What the session future takes in: a copy of the stored settings, the rev read before them, and
+/// the resolved broker.
+struct Args {
+    settings: MqttSettings,
+    rev: u32,
+    broker: IpEndpoint,
+}
+
+/// One attempt: resolve, admit, connect, run the session, and tear it down in order (module doc).
+async fn attempt(stack: Stack<'static>, scheduler: &mut Scheduler) -> Outcome {
+    update_status(|s| s.connected_since_ms = None);
+    // The rev first: the settings below are then at least as new as the rev (a change between the
+    // two can only make the session's writes stale, never the reverse).
+    let rev = MQTT_READINGS.rev();
+    let Some((host, port)) = read_config(|c| (c.mqtt().host.clone(), c.mqtt().port)) else {
+        return Outcome::Failed(ErrorKind::Protocol);
+    };
+    let address = match select(watch(stack, rev), resolve(stack, &host)).await {
+        Either::First(cancel) => return Outcome::Cancelled(cancel),
+        Either::Second(Ok(address)) => address,
+        Either::Second(Err(kind)) => return Outcome::Failed(kind),
+    };
+    drop(host);
+
+    // From here to the first `.await` below is the synchronous admission step.
+    let Memory {
+        mut rx,
+        mut tx,
+        mut storage,
+    } = match admit(rev) {
+        Ok(memory) => memory,
+        Err(outcome) => return outcome,
+    };
+    let mut socket = TcpSocket::new(stack, &mut rx, &mut tx);
+    socket.set_timeout(Some(Duration::from_secs(20)));
+    let Some(settings) = read_config(|c| c.mqtt().clone()) else {
+        return Outcome::Failed(ErrorKind::Protocol);
+    };
+    let args = Args {
+        settings,
+        rev,
+        broker: IpEndpoint::new(address, port),
+    };
+    // A refusal drops `args` with the closure; what `admit` took goes back as the scope ends.
+    let fut = match try_box_with((), |()| session(&mut socket, &mut storage, scheduler, args)) {
+        Ok(boxed) => boxed,
+        Err(()) => return Outcome::Failed(ErrorKind::NoMemory),
+    };
+    let session_bytes = core::mem::size_of_val(&*fut);
+    HELD_BYTES.store(BUFFER_BYTES + session_bytes, Ordering::Release);
+    // The first `.await` of the admitted attempt.
+    let mut pinned = Box::into_pin(fut);
+    let outcome = match select(watch(stack, rev), pinned.as_mut()).await {
+        Either::First(cancel) => Outcome::Cancelled(cancel),
+        Either::Second(end) => end,
+    };
+    // Teardown, in order (F8): the future first, then the socket (RST out), then the memory.
+    drop(pinned);
+    HELD_BYTES.store(BUFFER_BYTES, Ordering::Release);
+    socket.abort();
+    let _ = with_timeout(FLUSH_TIMEOUT, socket.flush()).await;
+    drop(socket);
+    // A13: the CONNECT with the broker password sat in both.
+    wipe(&mut storage);
+    wipe(&mut tx);
+    drop(storage);
+    drop(tx);
+    drop(rx);
+    HELD_BYTES.store(0, Ordering::Release);
+    outcome
+}
+
+/// Zero a buffer about to be freed; `black_box` keeps the compiler from dropping the stores.
+fn wipe(buf: &mut [u8]) {
+    buf.fill(0);
+    core::hint::black_box(buf);
+}
+
+async fn resolve(stack: Stack<'static>, host: &str) -> Result<IpAddress, ErrorKind> {
+    // An IPv4 literal needs no lookup: embassy-net answers it from the name itself.
+    match with_timeout(STEP_TIMEOUT, stack.dns_query(host, DnsQueryType::A)).await {
+        Ok(Ok(found)) => found.first().copied().ok_or(ErrorKind::Dns),
+        Ok(Err(_)) | Err(_) => Err(ErrorKind::Dns),
+    }
+}
+
+/// The kind of a client error, for the status and the backoff. `refused_auth` is the CONNACK
+/// reason codes 0x86 and 0x87 (`connack_error`, one table for both protocols). A SUBACK that the
+/// broker's ACL refuses ends the session with the same reason code (0x87), so it shows as
+/// `refused`.
+fn kind_of<E>(e: &MqError<E>) -> ErrorKind {
+    match e {
+        MqError::Peer(PeerError::Rejected(reason)) => {
+            connack_error(u8::from(*reason)).unwrap_or(ErrorKind::Refused)
+        }
+        MqError::Transport(_) | MqError::Disconnected | MqError::WriteZero => ErrorKind::Tcp,
+        _ => ErrorKind::Protocol,
+    }
+}
+
+fn counted_kind<E>(e: &MqError<E>) -> ErrorKind {
+    if matches!(e, MqError::Resource(ResourceError::PacketTooLarge)) {
+        // Under MQTT 3.1.1 the broker is not told the 512 B bound; under MQTT 5 it withholds larger
+        // packets, so this is a broker that sent one anyway (D5).
+        MQTT_READINGS.count_oversized();
+    }
+    kind_of(e)
+}
+
+/// `<base>/<suffix>`, within the 64 B of the string (a 32 B base and a 13 B suffix at most).
+fn topic_under(base: &str, suffix: &str) -> String<64> {
+    let mut t = String::new();
+    // Cannot overflow: base <= 32 and every suffix <= 13 bytes.
+    let _ = write!(t, "{base}/{suffix}");
+    t
+}
+
+fn on_message(rev: u32, topics: &[(&str, Quantity)], msg: &InboundPublish<'_>) {
+    dispatch(
+        &MQTT_READINGS,
+        rev,
+        topics,
+        msg.topic(),
+        msg.payload(),
+        msg.retained(),
+        now_ms(),
+    );
+}
+
+/// The session: TCP connect, CONNECT with the will, `online`, one SUBSCRIBE per configured topic,
+/// then the receive and publish loop. Boxed by [`attempt`], which owns the socket and the buffers
+/// and tears them down however this ends. Returns only [`Outcome::Failed`] or
+/// [`Outcome::Settings`].
+async fn session(
+    socket: &mut TcpSocket<'_>,
+    storage: &mut [u8],
+    scheduler: &mut Scheduler,
+    args: Args,
+) -> Outcome {
+    let Args {
+        settings: s,
+        rev,
+        broker,
+    } = args;
+    match with_timeout(STEP_TIMEOUT, socket.connect(broker)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(_)) => return Outcome::Failed(ErrorKind::Tcp),
+        Err(_) => return Outcome::Failed(ErrorKind::Timeout),
+    }
+
+    let availability = topic_under(&s.base_topic, "availability");
+    let Ok(will) = Will::new(&availability, b"offline", &[]) else {
+        return Outcome::Failed(ErrorKind::Protocol);
+    };
+    let protocol = match s.protocol {
+        MqttProtocol::V5 => Protocol::V5,
+        MqttProtocol::V3_1_1 => Protocol::V3_1_1 {
+            clean_session: true,
+        },
+    };
+    let config = ConfigBuilder::from_buffer(storage, MQTT_RX)
+        .and_then(|c| c.client_id(&s.client_id))
+        .map(|c| c.keepalive_interval(KEEPALIVE_S).protocol(protocol))
+        .and_then(|c| c.will(will.retained()))
+        .and_then(|c| {
+            if s.user.is_empty() {
+                Ok(c)
+            } else {
+                c.auth(&s.user, s.password.expose())
+            }
+        });
+    let Ok(config) = config else {
+        return Outcome::Failed(ErrorKind::Protocol);
+    };
+    let mut client = Session::new(config);
+    let mut conn = match with_timeout(STEP_TIMEOUT, client.connect(&mut *socket)).await {
+        Ok(Ok(conn)) => conn,
+        Ok(Err(e)) => return Outcome::Failed(kind_of(&e)),
+        Err(_) => return Outcome::Failed(ErrorKind::Timeout),
+    };
+
+    let mut topics: heapless::Vec<(&str, Quantity), { Quantity::COUNT }> = heapless::Vec::new();
+    for ((_, topic), quantity) in s.topics().into_iter().zip(Quantity::ALL) {
+        if !topic.is_empty() {
+            // Cannot fail: five topics at most.
+            let _ = topics.push((topic, quantity));
+        }
+    }
+
+    // `online`, retained (D3 step 6).
+    let online = Publication::bytes(&availability, b"online").retain();
+    match with_timeout(WRITE_TIMEOUT, conn.publish(online)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(minimq::PubError::Session(e))) => return Outcome::Failed(kind_of(&e)),
+        Ok(Err(_)) => return Outcome::Failed(ErrorKind::Protocol),
+        Err(_) => return Outcome::Failed(ErrorKind::Timeout),
+    }
+
+    // One SUBSCRIBE per topic, each waited for (a retained replay may arrive meanwhile: dropped by
+    // `dispatch`, I1).
+    for &(topic, _) in &topics {
+        let filter = [TopicFilter::new(topic)];
+        let op = match with_timeout(WRITE_TIMEOUT, conn.subscribe(&filter, &[])).await {
+            Ok(Ok(op)) => op,
+            Ok(Err(e)) => return Outcome::Failed(kind_of(&e)),
+            Err(_) => return Outcome::Failed(ErrorKind::Timeout),
+        };
+        let deadline = Instant::now() + STEP_TIMEOUT;
+        let mut returns = 0u8;
+        while conn.is_pending(&op) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match with_timeout(left, conn.poll()).await {
+                Ok(Ok(Some(msg))) => on_message(rev, &topics, &msg),
+                Ok(Ok(None)) => {}
+                Ok(Err(e)) => return Outcome::Failed(counted_kind(&e)),
+                Err(_) => return Outcome::Failed(ErrorKind::Timeout),
+            }
+            returns += 1;
+            if returns >= TURN {
+                returns = 0;
+                yield_now().await;
+            }
+        }
+    }
+
+    scheduler.reset();
+    update_status(|st| {
+        st.state = ConnectionState::Connected;
+        st.connected_since_ms = Some(now_ms());
+    });
+    info!("mqtt: connected");
+
+    let mut turn = 0u8;
+    let mut next_publish = Instant::now();
+    loop {
+        if closing(rev) {
+            // New settings or a factory reset: `offline` on this session's base topic, then a
+            // normal DISCONNECT, so the broker sends no will (D3). `watch` cuts this at the grace.
+            close_in_order(&mut conn, &availability).await;
+            return Outcome::Settings;
+        }
+        if Instant::now() >= next_publish {
+            next_publish = Instant::now() + PUBLISH_TICK;
+            if let Err(kind) = publish_due(&mut conn, scheduler, &s.base_topic).await {
+                return Outcome::Failed(kind);
+            }
+        }
+        match select3(conn.poll(), Timer::at(next_publish), SESSION_WAKE.wait()).await {
+            Either3::First(Ok(Some(msg))) => {
+                on_message(rev, &topics, &msg);
+                turn += 1;
+            }
+            Either3::First(Ok(None)) => turn += 1,
+            Either3::First(Err(e)) => return Outcome::Failed(counted_kind(&e)),
+            Either3::Second(()) | Either3::Third(()) => {}
+        }
+        if turn >= TURN {
+            turn = 0;
+            yield_now().await;
+        }
+    }
+}
+
+/// `offline`, retained, on the old base topic, then DISCONNECT. If `offline` is not out in time the
+/// client may be unusable: no DISCONNECT, the caller's abort lets the broker publish the will.
+async fn close_in_order<IO: minimq::Io>(
+    conn: &mut minimq::Connection<'_, '_, IO>,
+    availability: &str,
+) {
+    let offline = Publication::bytes(availability, b"offline").retain();
+    if matches!(
+        with_timeout(OFFLINE_TIMEOUT, conn.publish(offline)).await,
+        Ok(Ok(_))
+    ) {
+        let _ = conn.disconnect().await;
+    }
+}
+
+/// What the scheduler needs now, read in one synchronous step so the snapshot and the meter copy
+/// are not held across the awaits of the publishes. `None` when there is no snapshot yet or no
+/// config: nothing is published (a missing meter must not read as 0 Wh).
+fn observation_now(now: u64) -> Option<Observation<'static>> {
+    let snapshot = SNAPSHOT.lock(|s| s.get())?;
+    let energy = read_config(|c| EnergyView::of(c.energy_meter()))?;
+    Some(observe(&snapshot, now, &energy))
+}
+
+/// Publish what the scheduler says is due (D8): the observation is the snapshot and the meter the
+/// state renderer reads (A26), never a JSON render. Each publish is bounded; a failure or a timeout
+/// ends the session (a dropped `publish()` leaves the client unusable).
+async fn publish_due<IO: minimq::Io>(
+    conn: &mut minimq::Connection<'_, '_, IO>,
+    scheduler: &mut Scheduler,
+    base: &str,
+) -> Result<(), ErrorKind> {
+    let now = now_ms();
+    let Some(observation) = observation_now(now) else {
+        return Ok(());
+    };
+    while let Some(due) = scheduler.poll(now, &observation) {
+        let topic = topic_under(base, due.topic.suffix());
+        let mut message = Publication::bytes(&topic, due.payload.as_bytes());
+        if due.retain {
+            message = message.retain();
+        }
+        match with_timeout(WRITE_TIMEOUT, conn.publish(message)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(minimq::PubError::Session(e))) => return Err(kind_of(&e)),
+            Ok(Err(_)) => return Err(ErrorKind::Protocol),
+            Err(_) => return Err(ErrorKind::Timeout),
+        }
+    }
+    Ok(())
+}

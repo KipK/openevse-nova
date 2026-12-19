@@ -112,6 +112,11 @@ pub fn install(config: ConfigManager) {
     CONFIG.lock(|c| *c.borrow_mut() = Some(config));
 }
 
+/// `f` on the manager, which it can only read; `None` only before `install`.
+pub fn read_config<R>(f: impl FnOnce(&ConfigManager) -> R) -> Option<R> {
+    CONFIG.lock(|c| c.borrow().as_ref().map(f))
+}
+
 /// `f` on the manager; `None` only before `install`.
 pub fn with_config<R>(f: impl FnOnce(&mut ConfigManager) -> R) -> Option<R> {
     CONFIG.lock(|c| c.borrow_mut().as_mut().map(f))
@@ -153,6 +158,8 @@ fn deliver(completion: Completion) {
     if let Some(result) = ap_password_result(&completion) {
         AP_PASSWORD_RESULT.signal(result);
     }
+    // The MQTT settings applier and the PUT's verdict (`m2-mqtt-client` D7, I3).
+    crate::mqtt::completed(&completion);
 }
 
 /// The meter job outcomes, under the manager lock that produced `completion` (in `done` or
@@ -277,6 +284,8 @@ pub async fn config_task(mut map: Option<Records>, mailbox: &'static Mailbox) ->
         }
         if SLOTS.erase_ordered() {
             with_config(|c| c.factory_reset(now_ms()));
+            // The session stops for good when the reset begins (`m2-mqtt-client` D7).
+            crate::mqtt::factory_reset_began();
         }
         write_due(&mut map).await;
         let (complete, deadline) =

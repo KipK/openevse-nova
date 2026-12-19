@@ -39,10 +39,18 @@ const RECLAIMED_BYTES: usize = 65_552;
 // task 4.2: the console mailbox and busy slot (about 190 B of statics) and 210 B more of `.data`
 // took 400 B of every image; the release image keeps 160 B over the floor, the test image was
 // 192 B under it.
+// 2,048 B less in the release image since `m2-mqtt-client` (tasks 5.1 to 5.5): the MQTT route and
+// the `Call` growth of the installer MQTT PUT (group 4) had already left the image 352 B under the
+// floor, the MQTT task adds 1,210 B of named statics (its task pool 640 B, a socket slot 352 B, the
+// readings 128 B, the rest small), and the margin is 160 B again: 352 + 1,210 + 160 = 1,722 B. The
+// other ~326 B are section growth that is not in the named symbols (`.data` grew 512 B in all, the
+// named `.data` statics are 128 B: library statics of `minimq` and the socket state); they were not
+// attributed symbol by symbol.
+// The test image on the classic chip gives 1,280 B for the same reasons (48 B over the floor).
 #[cfg(all(feature = "esp32", not(feature = "test-hooks")))]
-const MAIN_BYTES: usize = 44 * 1024 - 256;
+const MAIN_BYTES: usize = 44 * 1024 - 2304;
 #[cfg(all(feature = "esp32", feature = "test-hooks"))]
-const MAIN_BYTES: usize = 44 * 1024 - 2048;
+const MAIN_BYTES: usize = 44 * 1024 - 2048 - 1280;
 #[cfg(feature = "esp32s3")]
 const MAIN_BYTES: usize = 80 * 1024;
 

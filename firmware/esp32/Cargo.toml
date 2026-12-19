@@ -122,6 +122,10 @@ embedded-storage-async = "=0.4.2"
 edge-mdns = "=0.9.0"
 edge-nal = "=0.7.0"
 edge-nal-embassy = { version = "=0.9.1", default-features = false, features = ["proto-ipv4", "medium-ethernet", "udp", "multicast"] }
+# MQTT client (`m2-mqtt-client` D1, owner decision 2026-12-19): no_std, no alloc, MIT, MQTT 5 and
+# 3.1.1, async over `embedded-io-async` 0.7 and `embassy-time` 0.5 (both in the tree). `defmt` is a
+# default feature and stays off. +28,896 B on `release esp32` measured by probe 0.1 (task 0.1).
+minimq = { version = "=0.13.6", default-features = false }
 # HTTP server (task 5.1, design D12) and the access point's DHCP server. Justification in design D14.
 # `ws` (task 5.8, the event stream): picoserve's own WebSocket framing and handshake. It brings
 # `lhash` 1.1.0 (SHA-1 only, BSL-1.0) and `data-encoding` 2.11.1 (base64, MIT), both no_std, no
