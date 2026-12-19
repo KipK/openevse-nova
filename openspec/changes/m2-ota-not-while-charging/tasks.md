@@ -24,7 +24,7 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
   - In `../open_evse` (read only), check that the heartbeat supervision expiry sets only the fallback current and never wakes a sleeping controller (file:line).
   - At L2, check that OpenEVSE_Emulator answers `$FS` from states A, B and C with 0xFE, and that a plug-in while asleep reports 0xFE with vflag 0x0100 and no state C.
   - Verify: A20 is rewritten with the evidence. A simulator gap moves the matching L2 scenario to group 9 and is noted in task 6.3 [L1, L2]
-- [ ] 0.4 Owner answers Q1 (no hand-over after an unplanned reset), Q2 (relaxed reserve) and Q3 (state B accepted and held). Verify: the answers are recorded in design "Open Questions" and the design is adjusted
+- [x] 0.4 Owner answers Q1 (no hand-over after an unplanned reset), Q2 (relaxed reserve) and Q3 (state B accepted and held). Verify: the answers are recorded in design "Open Questions" and the design is adjusted
 - [ ] 0.5 Design review by a fresh `architect`, after 0.1–0.4. It checks:
   - coherence with `m2-mqtt-client` (D9) and `m2-ap-heap-on-demand`;
   - the admission order (D3);
@@ -88,7 +88,7 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
 - [ ] 3.5 `main.rs`: read the note, clear it, pass `StartHint` to the `Charger` before core 1 starts; log `boot: hand-over note <valid|none>`. Verify: builds; L2 in 6.6 (`test_scenario_note_used_by_one_boot_only`: a second reset after a hand-over finds no note) [L1]
 - [ ] 3.6 Size gates. Verify: `release esp32` and `test esp32s3` pass their gates, with the delta against main recorded here and in design R6 [L1]
 
-## 4. Held reserve (kept only if 0.2 and owner Q2 say so; agent: `esp-firmware-dev`, `rust-dev` for the `api` part)
+## 4. Held reserve (owner accepted Q2 on 2026-12-19; kept only if probe 0.2 says so; agent: `esp-firmware-dev`, `rust-dev` for the `api` part)
 
 - [ ] 4.1 `api::firmware_update::Heap` with `reserve_full_bytes` and `reserve_held_bytes`, and `proof(&ChargerState, upload)`: this upload's hold echoed and `pause_confirmed_at_ms ≥ since_ms`. The early admission check uses the held figure. Verify (I8): `scenario_upload_with_the_hold_not_proven` and table tests of the proof (wrong upload number, reading before `since_ms`, no confirmed pause) [L1]
 - [ ] 4.2 `ota::HEAP_RESERVE_HELD_BYTES` with a compile-time assertion that it equals `HEAP_RESERVE_BYTES` minus the 24 hot lines. `upload.rs` waits ≤ 3000 ms for the proof (snapshot polled at most every 250 ms, early exit), then calls `Block::take(reserve)`. Verify: builds with `NOVA_LINT=1`; `test_scenario_hold_proven_in_state_a` and `test_scenario_hold_not_proven_with_the_link_down` at L2 in 6.5 [L1]

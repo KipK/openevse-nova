@@ -72,7 +72,7 @@ The upload is refused 409 `charge_in_progress` when the latest charger snapshot 
 | 0x00 under the boot lock, fault, 0xFF | accepted | no charge. The hold acts once the state allows it |
 | Unknown (link down or syncing, stale reading, stalled core) | accepted, hold unproven | an update is also the repair path of a broken link, and a restart cannot make an unknown state worse than today. The full reserve applies (D7) |
 
-The check uses `status` only: no extra freshness rule and no new reading. **Rejected:** refusing on `vehicle_connected` as foreign images do. Owners who leave a car plugged in would have to unplug for every update. Open question Q3 asks the owner to confirm.
+The check uses `status` only: no extra freshness rule and no new reading. **Rejected:** refusing on `vehicle_connected` as foreign images do. Owners who leave a car plugged in would have to unplug for every update. The owner confirmed this (Q3, 2026-12-19).
 
 ### D2. The update hold is a gate (`firmware_update`)
 
@@ -131,7 +131,7 @@ The check uses `status` only: no extra freshness rule and no new reading. **Reje
 - **Write.** Only on the restart that follows a switch (`Restart::for_switch`). It runs in the restart's last check after the log flush, with no `.await` before the reset (A16), from the snapshot that check uses. The note is written when that snapshot shows `status == paused` with `paused_by == Nova(Gate)`. That excludes mode Off, a user pause, an external stop and an unknown state, by the precedence of `paused_by` (`mod.rs:1042-1074`). Otherwise both words are written 0. Any Nova gate pause qualifies, not only `firmware_update`: it is Nova's own pause either way, and the new image re-closes its own gates (the heartbeat gate is closed at boot until verified).
 - **Read.** In `main`, before the `Charger` is built, the note is read, then both words are written 0. A valid note gives `StartHint::UpdateHandover`. Power-on is zeroed by esp-hal (A17). A brownout or a watchdog leaves at most the previous boot's note, which was already cleared at that boot's start.
 - **Effect in the charger.** On the **first** state observation after start, if it shows 0xFE and the hint is present, no external stop is latched. Nova's own gate pause is set instead (`nova_paused`), with cause gate. `$FE` follows by the existing rules: not before the minimum off time from Nova's start (30 s) and not before every gate (the heartbeat included) has stayed open for the dwell. A first observation of anything else, or a controller reboot seen or detected before it, discards the hint.
-- **Unplanned resets** (panic, watchdog, brownout, power cut, installer restart, factory reset) write no note. A controller left asleep is an external stop: the user resumes. Open question Q1 asks the owner to confirm this conservative choice.
+- **Unplanned resets** (panic, watchdog, brownout, power cut, installer restart, factory reset) write no note. A controller left asleep is an external stop: the user resumes. The owner accepted this conservative choice (Q1, 2026-12-19).
 - **Older or foreign images** ignore the note, which gives an external stop.
 - **Residual.** In the 1–5 s between the last check and the new image's first reading, the controller is already asleep. A press can wake it, and the reading then shows it active, so the hint is discarded. Only a wake and a new sleep inside that window (two presses, or a wake followed by the controller's delay timer) would be resumed wrongly. That is accepted and flagged to `safety-reviewer`.
 
@@ -298,6 +298,9 @@ Steps:
 
 ## Open Questions (owner)
 
-- **Q1.** After an unplanned reset during an upload (crash, watchdog, ESP32 brownout), the controller stays asleep and the new boot reports an external stop: the user must resume. Recommended (conservative). The alternative is a note refreshed from every snapshot, which also resumes after a crash. Its residual: a user pause in the last 0.5 s before the crash is resumed. Do you accept the conservative choice?
-- **Q2.** Under a proven hold, an Off made during an upload may be stored with the low-heap latency: at most 5000 ms, about 1 s measured at L2 and about 3.3 s at worst on the classic chip. Its only exposure is a full power cut in that window. This frees about 12 KB, so the upload fits beside 3 streams or 2 streams + MQTT. Do you accept the relaxation (D7)?
-- **Q3.** A vehicle connected but not charging (state B) is accepted and held during the upload. Its charge resumes about 35 s after the restart. Do you confirm, rather than refusing it like a charge?
+All three answered by the owner on 2026-12-19 (task 0.4). No design change was needed: each answer accepts the recommended option.
+
+
+- **Q1.** After an unplanned reset during an upload (crash, watchdog, ESP32 brownout), the controller stays asleep and the new boot reports an external stop: the user must resume. Recommended (conservative). The alternative is a note refreshed from every snapshot, which also resumes after a crash. Its residual: a user pause in the last 0.5 s before the crash is resumed. Do you accept the conservative choice? **Answer (2026-12-19): yes.** No hand-over after an unplanned reset.
+- **Q2.** Under a proven hold, an Off made during an upload may be stored with the low-heap latency: at most 5000 ms, about 1 s measured at L2 and about 3.3 s at worst on the classic chip. Its only exposure is a full power cut in that window. This frees about 12 KB, so the upload fits beside 3 streams or 2 streams + MQTT. Do you accept the relaxation (D7)? **Answer (2026-12-19): yes.** Group 4 still depends on probe 0.2's decision rule.
+- **Q3.** A vehicle connected but not charging (state B) is accepted and held during the upload. Its charge resumes about 35 s after the restart. Do you confirm, rather than refusing it like a charge? **Answer (2026-12-19): yes.** State B is accepted and held.
