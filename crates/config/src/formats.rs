@@ -32,6 +32,42 @@ pub const ROLLBACK_SAFE: &[RecordFormat] = &[
     (RecordKey::Provisioning, 1),
 ];
 
+/// The record kinds every image this one may roll back to knows (`m2-phases-energy-meter`:
+/// kinds 1 to 6). Until the mark, the record map gives no other kind an item that it does not
+/// already have: no tombstone, and no erase of an absent record (m2-mqtt-client D7 "Keys before
+/// the mark", A10). An older image cannot tell an item of an unknown kind from damage on a
+/// page whose collection a power cut interrupted, and latches read-only on it. The firmware
+/// calls `nvs-map`'s `RecordMap::keep_every_kind` once [`FormatGate::confirm`] holds.
+pub const ROLLBACK_KINDS: &[RecordKey] = &[
+    RecordKey::User,
+    RecordKey::Installer,
+    RecordKey::System,
+    RecordKey::Credentials,
+    RecordKey::Provisioning,
+    RecordKey::Energy,
+];
+
+const fn knows_every_kind(kinds: &[RecordKey], set: &[RecordFormat]) -> bool {
+    let mut i = 0;
+    while i < set.len() {
+        let mut j = 0;
+        while j < kinds.len() && kinds[j] as u8 != set[i].0 as u8 {
+            j += 1;
+        }
+        if j == kinds.len() {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// A format the previous image reads is of a kind it knows.
+const _: () = assert!(
+    knows_every_kind(ROLLBACK_KINDS, ROLLBACK_SAFE),
+    "every kind of ROLLBACK_SAFE must be in ROLLBACK_KINDS (m2-mqtt-client D7)"
+);
+
 const fn lists(set: &[RecordFormat], key: RecordKey, version: u8) -> bool {
     let mut i = 0;
     while i < set.len() {

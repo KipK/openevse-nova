@@ -66,6 +66,13 @@
 - [x] 2.6 `nova-nvs provision --mqtt-*`, with the password only on stdin through `--secrets -`; `inspect` reports whether key 7 decodes, never a value. Verify: `tools/nova-nvs` tests, and the README updated [L1] Done: `nova-nvs provision --mqtt-*`, `mqtt_password` from stdin only, `inspect` shows `Mqtt: ok|unreadable`; README updated [L1].
 - [ ] 2.7 Keys before the mark (D7, A10; group 2 reviews). Agent: `senior-dev`. `nvs-map`: a kept key set (`Keys`) with a setter, kinds 1–6 at boot; `write_records` writes tombstones only for kept keys without an item; an erase of a key outside the kept set with no item is a no-op; the check is unchanged. `config` / firmware: the kept set becomes every kind at `FormatGate::confirm` (the mark), never before. Verify: `nvs-map` tests: before the mark, a user store on a blank map and a factory reset write no 0x11 item; after the mark, the first store writes key 7's tombstone; a key-7 record already on flash is read and copied before the mark; config spec "Factory reset before the mark" [L1]
 - [ ] 2.8 Rollback check against the 6-key image (A10, config spec "Rollback after an interrupted trial boot"). Agent: `senior-dev`. An L1 test runs the base image's check, as a code table lacking 0x11 (`named_codes` allows it), over maps the 7-key code wrote, with power cuts at every write and erase of a collection: (a) without 2.7, a map holding a 0x11 tombstone, cut after the 0x11 copy and before the last known record's copy, latches `Corrupted` (the finding, kept as a regression witness); (b) with 2.7, every cut point before the mark leaves a map the base check reads with every known record intact. Verify: both cases pass, and the cut-point count is recorded in A10 [L1]
+- [ ] 2.9 First recovery rule (D7 "First recovery rule", A10 residual). Agent: `senior-dev`. `check.rs`: erase the source first when `present ⊇ needed`, with `needed` = the required kinds (all but MQTT) ∪ suspects named on pages other than the source ∪, if the source walks intact, its kinds and its own suspects; the `state != Closed` branch and later rules unchanged; module doc `map.rs:85` rewritten with the proof of D7. Verify [L1]:
+  - `residual_first_store_after_the_mark_collecting_before_its_key_7_tombstone` becomes a passing test of config scenario "Power cut in the first collection after the mark": every cut point of the sampled first collecting stores after the mark, none latches, every record reads as before or with the store;
+  - `before_the_mark_a_cut_source_erase_that_reads_closed_latches_and_rolls_back_safely`: the trial image now repairs instead of latching; the 6-key check (2.8) still reads every cut;
+  - an intact source holding the only MQTT item mid-migration is migrated, never erased (case 2);
+  - a damaged source with a damaged MQTT item off it latches as today (case 1);
+  - a damaged source with a required kind missing off it latches as today;
+  - the counts are recorded in A10
 
 ## 3. `api::mqtt`: pure session policy
 
@@ -148,6 +155,7 @@
 
 - Code review per group: a read-only `rust-dev`; `senior-dev` for 2.1 (key codes), 5.2–5.3 (heap, core-0 share) and 5.6 (upload yield: I9, I10, I11). Then `safety-reviewer` on the diff before archive.
 - Archive after `m2-phases-energy-meter`, whose `config` factory-reset delta this one builds on, and only once task 6.9 passes (R6) (Q6 answered 2026-12-19: no downgrade below `m2-mqtt-client`).
-- Code review of 2.7 and 2.8 by a read-only `senior-dev` (record map recovery rules).
+- Code review of 2.7, 2.8 and 2.9 by a read-only `senior-dev` (record map recovery rules).
 - `m2-meter-input` consumes `shared::MQTT_READINGS` and the `RawReading` type unchanged. Its design must bound receive-time staleness (R3) and handle `no_memory`, `yielded` (upload) and every other gap as stale data, through the growing age of the readings.
 - **Condition from safety review 0.7 (F9):** no MQTT reading may raise a current limit on its receive time alone. `m2-meter-input` bounds source staleness and does not trust a burst after a reconnect.
+- **Condition from the safety review of 2.7–2.9:** after a double fault the MQTT record reads absent (disabled, no warning). `m2-meter-input` treats "shedding configured, MQTT source disabled or unconfigured" as stale data and applies the safe cap, with a visible fault; the shedding enable flag, limits and fallback current live in a required kind (installer record), never in the MQTT record.
