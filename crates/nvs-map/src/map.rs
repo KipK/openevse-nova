@@ -11,6 +11,20 @@
 //! `remove_item` would mark every old item of the key one by one. Every record keeps an item: a store first writes a tombstone for any
 //! record without one, so a page that holds no record's newest version can be told.
 //!
+//! "Every record" is every *kept* kind ([`RecordMap::keep_every_kind`]; m2-mqtt-client D7 "Keys
+//! before the mark"): until the running image is marked valid, the kinds the image it may roll
+//! back to knows ([`config::ROLLBACK_KINDS`]). Before the mark, a kind outside them gets no
+//! item it does not already have: no tombstone, no poison, and its erase while it has no
+//! intact item writes nothing. That older image reads a copy of an unknown kind on a page
+//! whose collection a cut interrupted as no copy, and latches read-only (design A10). The
+//! check is the same either way, so its first recovery rule below (every record has an intact
+//! item on another page) cannot fire while a kind has no item, and what only it repairs
+//! latches instead. Before the mark that is harmless: a power cut before the mark returns to
+//! the previous image (firmware `validity.rs`), which applies the rule over its own kinds.
+//! Residual: until the first store after the mark has written the new kind's tombstone, that
+//! store's own collection is exposed: a cut in its erase of the emptied page that leaves both
+//! page markers written latches at every boot (`tests/map.rs`; reported to the design).
+//!
 //! # Corruption and the crate's auto-repair (sequential-storage 8.0.2, checked in its source)
 //! - The variant is `Error::Corrupted { .. }` (a struct variant).
 //! - Every public map call wraps its body in `run_with_auto_repair!`: on `Corrupted` it erases
@@ -451,6 +465,12 @@ pub struct RecordMap<F: NorFlash> {
     frame: [u8; MAX_FRAME_LEN],
     read_only: bool,
     storage_fault: bool,
+    /// The kinds that keep an item (module doc): [`config::ROLLBACK_KINDS`] until
+    /// [`RecordMap::keep_every_kind`].
+    kept: Keys,
+    /// The kinds the check reads: every kind, except to emulate an older image's check
+    /// ([`RecordMap::as_older_image`], tests only).
+    known: Keys,
     #[cfg(feature = "key-cache-switch")]
     key_cache: bool,
     #[cfg(feature = "key-cache-switch")]
@@ -478,6 +498,8 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
             frame: [0; MAX_FRAME_LEN],
             read_only: false,
             storage_fault: false,
+            kept: Keys::of(config::ROLLBACK_KINDS),
+            known: Keys::all(),
             #[cfg(feature = "key-cache-switch")]
             key_cache: true,
             #[cfg(feature = "key-cache-switch")]
@@ -519,6 +541,21 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
     #[cfg(feature = "key-cache-switch")]
     pub fn collection_checks(&self) -> u32 {
         self.collection_checks
+    }
+
+    /// The running image is marked valid (or nothing can roll it back): every record kind keeps
+    /// an item from the next store on (module doc; m2-mqtt-client D7). Never undone: a map is
+    /// built at boot, before any mark.
+    pub fn keep_every_kind(&mut self) {
+        self.kept = Keys::all();
+    }
+
+    /// Read and write as an image that knows `kinds` only (its check, its tombstones): the
+    /// rollback target of an image that added a kind (m2-mqtt-client task 2.8). Tests only
+    /// (feature `test-util`).
+    #[cfg(feature = "test-util")]
+    pub fn as_older_image(&mut self, kinds: &[RecordKey]) {
+        (self.known, self.kept) = (Keys::of(kinds), Keys::of(kinds));
     }
 
     /// Refuse every later store and erase (boot read-only mode, design D7).
@@ -587,7 +624,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
             Some(Torn::Unfinished { at, length }) => self.unfinished_record(at, length).await?,
             _ => None,
         };
-        for key in RecordKey::ALL {
+        for key in self.known.iter() {
             let record = match unfinished.take_if(|(k, _)| *k == key) {
                 _ if survey.suspects.contains(key) => Some(RecordBytes::new()),
                 Some((_, record)) => record,
@@ -640,16 +677,26 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         if self.read_only {
             return Err(MapError::ReadOnly);
         }
+        // An erase of a kind that is not kept and has no intact item writes nothing (module
+        // doc), not even the repairs: the next store makes them.
+        if value.is_empty() && !self.kept.contains(key) {
+            let survey = self.check(None).await?;
+            if !survey.present.contains(key) {
+                return Ok(Newest::default());
+            }
+        }
         // Exact before every `put`: the check's, then each `put` records its own item.
         let mut newest = Newest::default();
         let survey = self.settle(true, Some(&mut newest)).await?;
+        // The kinds that may get an item now: kept, already holding one, or being stored.
+        let writable = self.kept.union(survey.present).with(key);
         // `key` included: its own store would not clear it (module doc).
-        for suspect in survey.suspects.iter() {
+        for suspect in survey.suspects.iter().filter(|k| writable.contains(*k)) {
             self.put(suspect, &[POISON], &mut newest).await?;
         }
-        // Every record keeps an item, so a page none of them needs is known (module doc). A
-        // suspect has its poison now.
-        let missing = Keys::all().minus(survey.present).minus(survey.suspects);
+        // Every kept record keeps an item, so a page none of them needs is known (module doc).
+        // A suspect has its poison now.
+        let missing = self.kept.minus(survey.present).minus(survey.suspects);
         for missing in missing.iter() {
             if missing != key {
                 self.put(missing, &[], &mut newest).await?;
