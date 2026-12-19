@@ -332,7 +332,7 @@ pub fn validate_mqtt(i: &MqttInput<'_>, device_id: [u8; 3]) -> Result<MqttSettin
     };
     let settings = MqttSettings {
         enabled: i.enabled,
-        host: bounded("host", i.host, 0)?,
+        host: bounded("host", i.host, 1)?,
         port,
         protocol,
         client_id,
@@ -359,6 +359,14 @@ pub(crate) fn validate_mqtt_fields(m: &MqttSettings) -> Result<(), FieldError> {
         }
     } else {
         check_host("host", &m.host)?;
+        // mDNS names are out of v1 (m2-mqtt-client Q1): only a unicast DNS name or an IPv4 address.
+        if m.host
+            .rsplit('.')
+            .next()
+            .is_some_and(|l| l.eq_ignore_ascii_case("local"))
+        {
+            return Err(FieldError::format("host", "no .local name"));
+        }
     }
     if m.port == 0 {
         return Err(FieldError::range("port", 1, 65535));

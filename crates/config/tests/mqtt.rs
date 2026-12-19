@@ -302,6 +302,9 @@ fn the_host_is_required_when_enabled_and_must_be_a_name_or_ipv4() {
         "host.",
         "-a",
         "a_b",
+        "broker.local",
+        "BROKER.LOCAL",
+        "local",
     ] {
         assert_eq!(
             refused(MqttInput {

@@ -1,5 +1,6 @@
 //! Persisted DTOs (design D2): the flash format, independent of the domain types so an
-//! `evse-core` refactor cannot change it. No `Debug`: `SystemV1`, `ProvisioningV1` and `MqttV1` hold secrets.
+//! `evse-core` refactor cannot change it. No `Debug`: `SystemV1`, `ProvisioningV1` and `MqttV1`
+//! hold secrets.
 //! Never reorder or retype a field: add a new version instead (design D5).
 use heapless::{String, Vec};
 use serde::{Deserialize, Serialize};

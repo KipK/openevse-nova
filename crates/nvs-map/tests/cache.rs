@@ -71,10 +71,10 @@ enum Step {
 /// `damage`: in one step of 40 or so, a few bits of the map flipped between two calls.
 fn step(damage: u32) -> impl Strategy<Value = Step> {
     prop_oneof![
-        40 => (0usize..5, value()).prop_map(|(k, v)| Step::Store(k, v)),
-        4 => (0usize..5).prop_map(Step::Erase),
+        40 => (0..RecordKey::ALL.len(), value()).prop_map(|(k, v)| Step::Store(k, v)),
+        4 => (0..RecordKey::ALL.len()).prop_map(Step::Erase),
         damage => (0..LEN, 1u8..=255).prop_map(|(at, m)| Step::Damage(at, m)),
-        2 => (0usize..5, value(), 0usize..4200).prop_map(|(k, v, n)| Step::CutStore(k, v, n)),
+        2 => (0..RecordKey::ALL.len(), value(), 0usize..4200).prop_map(|(k, v, n)| Step::CutStore(k, v, n)),
         4 => Just(Step::Load),
     ]
 }

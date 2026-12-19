@@ -188,8 +188,8 @@ pub const DATA_BUFFER_LEN: usize = (1 + MAX_FRAME_LEN).next_multiple_of(FLASH_WO
 /// doc).
 ///
 /// The six two-of-four-bit codes are taken (0x03, 0x05, 0x06, 0x09, 0x0A, 0x0C). The seventh
-/// kind, the MQTT settings, takes 0x11, which keeps every damage rule beside them (m2-mqtt-client task 0.4); any other
-/// two-of-eight code would too. `check::Keys` holds keys up to 7.
+/// kind, the MQTT settings, takes 0x11, which keeps every damage rule beside them
+/// (m2-mqtt-client task 0.4); any other two-of-eight code would too. `check::Keys` holds keys up to 7.
 pub const fn map_code(key: RecordKey) -> u8 {
     match key {
         RecordKey::User => 0x03,

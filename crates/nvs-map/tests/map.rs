@@ -1845,7 +1845,7 @@ proptest! {
     /// NVS, so the first-boot rule never formats Nova's own data.
     #[test]
     fn nova_map_sectors_never_classify_as_upstream(
-        writes in prop::collection::vec((0usize..5, prop::collection::vec(any::<u8>(), 1..=512)), 1..120)
+        writes in prop::collection::vec((0..RecordKey::ALL.len(), prop::collection::vec(any::<u8>(), 1..=512)), 1..120)
     ) {
         let mut map = blank();
         let mut stored = false;
