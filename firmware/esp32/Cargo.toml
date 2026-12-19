@@ -161,3 +161,7 @@ opt-level = 3
 
 [profile.release.package.esp-radio]
 opt-level = 3
+
+# No `opt-level = "z"` override for the cold crates (minimq, api, serde-json-core, postcard, heapless): measured
+# on the final code it adds 5,488 B, because generics instantiated in both levels are compiled twice, and
+# `api` is on core 1 and holds the PIN hash (m2-mqtt-client D2, task 5.9). The whole image at "z" does not link.
