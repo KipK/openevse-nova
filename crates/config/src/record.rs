@@ -558,7 +558,7 @@ pub fn decode(key: RecordKey, bytes: &[u8]) -> Result<Record, DecodeError> {
 
 /// The user record. One arm per released version (design D5).
 // The decoders and the `*_to_dto` builders are `#[inline(never)]`: boot code and rare writes, which
-// `ConfigManager::load` and `encode_version` would otherwise carry as inlined copies (about 8.8 KB of
+// `ConfigManager::load` and `encode_version` would otherwise carry as inlined copies (about 5.4 KB of
 // image on `release esp32`, m2-mqtt-client D2, task 5.9).
 #[inline(never)]
 pub fn decode_user(bytes: &[u8]) -> Result<UserSettings, DecodeError> {

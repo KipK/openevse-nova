@@ -162,16 +162,6 @@ opt-level = 3
 [profile.release.package.esp-radio]
 opt-level = 3
 
-# Size over speed for the crates that are neither on the control path, the radio nor the store/load path
-# (`config`, `nvs-map` and `sequential-storage` keep the default: the Off store is bounded to 1000 ms,
-# m2-mqtt-client task 6.9). Not for the whole image: code placed in `.rwtext` may not call `.text`.
-[profile.release.package.minimq]
-opt-level = "z"
-[profile.release.package.api]
-opt-level = "z"
-[profile.release.package.serde-json-core]
-opt-level = "z"
-[profile.release.package.postcard]
-opt-level = "z"
-[profile.release.package.heapless]
-opt-level = "z"
+# No `opt-level = "z"` override for the cold crates (minimq, api, serde-json-core, postcard, heapless): measured
+# on the final code it adds 5,488 B, because generics instantiated in both levels are compiled twice, and
+# `api` is on core 1 and holds the PIN hash (m2-mqtt-client D2, task 5.9). The whole image at "z" does not link.
