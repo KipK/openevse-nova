@@ -37,6 +37,10 @@ Nova SHALL refuse MQTT settings that break any of these rules, naming the field 
 - **WHEN** a password is submitted with an empty user
 - **THEN** the settings are refused naming the password
 
+#### Scenario: Local host name
+- **WHEN** the installer submits `homeassistant.local` as the broker host
+- **THEN** the settings are refused naming the host (mDNS resolution is out of v1), and nothing is stored
+
 ### Requirement: MQTT topics are validated
 Nova SHALL refuse MQTT settings whose topics break any of these rules, naming the field and storing nothing:
 - the base topic is 1–32 bytes;

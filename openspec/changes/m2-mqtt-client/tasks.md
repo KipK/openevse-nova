@@ -130,7 +130,7 @@
 
 ## 8. Documentation
 
-- [ ] 8.1 `docs/mqtt-meter-recipe.md` (EN): first the generic contract (any source publishing a raw number per topic: meters with native raw topics such as Shelly Gen1, Home Assistant, Node-RED; every quantity optional), then recipe A (HA automation, recommended for JSON-only sources) and recipe B (zigbee2mqtt `attribute_and_json`), with no retained measurements, units and sign, and the update-period caveat (design "Owner recipe"). Verify: the owner reads it before L3 group 9
+- [x] 8.1 (written 2026-12-19, a6fcead9: `docs/mqtt-meter-recipe.md`; HA YAML in the 2024.10+ syntax, not yet run on the owner's HA; owner read pending before L3 group 9) `docs/mqtt-meter-recipe.md` (EN): first the generic contract (any source publishing a raw number per topic: meters with native raw topics such as Shelly Gen1, Home Assistant, Node-RED; every quantity optional), then recipe A (HA automation, recommended for JSON-only sources) and recipe B (zigbee2mqtt `attribute_and_json`), with no retained measurements, units and sign, and the update-period caveat (design "Owner recipe"). Verify: the owner reads it before L3 group 9
 - [ ] 8.2 `firmware/esp32/README.md`: the MQTT task, the socket count, the heap rule and the upload yield. Plan M2/M3 updated with the order decided on 2026-12-19. Verify: reviewed with group 5
 
 ## 9. Hardware (owner only; agents never tick these)
