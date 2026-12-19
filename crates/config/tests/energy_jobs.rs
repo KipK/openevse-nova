@@ -1206,6 +1206,7 @@ fn the_erase_order_starts_with_the_meter() {
             RecordKey::Installer,
             RecordKey::User,
             RecordKey::System,
+            RecordKey::Mqtt,
             RecordKey::Provisioning,
             RecordKey::Credentials,
         ]

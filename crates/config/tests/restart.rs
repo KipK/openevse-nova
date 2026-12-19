@@ -13,6 +13,12 @@
 //! Off, a boot restores exactly a record that was written (or nothing), and a completed reset
 //! leaves no meter.
 //!
+//! The MQTT settings (key 7, change `m2-mqtt-client` task 2.5) run alongside: stores need the
+//! image mark, a store never starts during a factory reset, a staged job a reset drops is never
+//! applied (`MqttStored` is never delivered while it runs: `mqtt_rev` does not move, F7), a boot
+//! gives exactly a record that was written (or the disabled defaults), and a completed reset
+//! leaves no MQTT record.
+//!
 //! Oracles never use the crate's decoder: an own v1 parser (`common` CRC, own varints, own
 //! D3 ranges and D4 table) checks every boot, every operation when it starts, and the
 //! flash after every step. A coverage table asserts that cuts hit every kind of operation
@@ -22,10 +28,10 @@ mod common;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::{crc32, energy_value, Core1};
+use common::{crc32, energy_value, mqtt_host, Core1};
 use config::{
-    validate_system, Completion, ConfigManager, Credentials, Op, PinRecord, PinStatus, RecordKey,
-    Step, SystemInput, RESET_ORDER,
+    validate_mqtt, validate_system, Completion, ConfigManager, Credentials, MqttInput, Op,
+    PinRecord, PinStatus, RecordKey, Step, SystemInput, RESET_ORDER,
 };
 use evse_core::charger::{Charger, Command, Mode, TemporarySetting, UserSettings};
 use evse_core::constraints::Gate;
@@ -72,6 +78,8 @@ enum Action {
     Reading(bool),
     EnergyReset,
     EnergyImport(u64),
+    /// Stage MQTT settings for this broker host.
+    Mqtt(usize),
 }
 
 fn action() -> impl Strategy<Value = Action> {
@@ -85,7 +93,7 @@ fn action() -> impl Strategy<Value = Action> {
         1 => (0u64..=100_000).prop_map(|s| Action::Clock(BUILD_S + s)),
         2 => (1u8..=3).prop_map(Action::Pin),
         2 => Just(Action::FactoryReset),
-        2 => (0u8..128).prop_map(Action::Fail),
+        2 => any::<u8>().prop_map(Action::Fail),
         4 => (0usize..=3).prop_map(Action::Flush),
         4 => (0u64..=35_000, 0usize..=8).prop_map(|(ms, n)| Action::Advance(ms, n)),
         4 => prop_oneof![
@@ -98,6 +106,7 @@ fn action() -> impl Strategy<Value = Action> {
         3 => any::<bool>().prop_map(Action::Reading),
         2 => Just(Action::EnergyReset),
         1 => (1u64..=500_000).prop_map(Action::EnergyImport),
+        2 => (0..HOSTS.len()).prop_map(Action::Mqtt),
     ]
 }
 
@@ -241,6 +250,8 @@ struct Allowed {
     hosts: BTreeSet<String>,
     /// Energy records whose write started (or were there at start).
     energy_written: BTreeSet<EnergyValue>,
+    /// Broker hosts of the MQTT records staged (or there at start).
+    mqtt_hosts: BTreeSet<String>,
 }
 
 struct Sim {
@@ -360,6 +371,26 @@ fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64, allowed:
         }
         _ => assert_eq!(m.system().hostname.as_str(), "nova-000000"),
     }
+    // The MQTT settings: exactly a record that was written, else disabled with the warning
+    // when unreadable.
+    let mqtt = m.mqtt();
+    match parse(flash, 7, mqtt_host) {
+        Parsed::Valid(h) => {
+            assert!(
+                allowed.mqtt_hosts.contains(&h),
+                "MQTT host {h} never staged"
+            );
+            assert_eq!(mqtt.host.as_str(), h);
+            assert!(!m.warnings().mqtt_config_unreadable);
+        }
+        other => {
+            assert!(!mqtt.enabled && mqtt.host.is_empty() && !mqtt.password_set());
+            assert_eq!(
+                m.warnings().mqtt_config_unreadable,
+                other == Parsed::Unreadable
+            );
+        }
+    }
     // The meter: exactly a record that was written, else 0 (with the warning when unreadable).
     let meter = m.energy_meter();
     let unreadable = m.warnings().energy_meter_unreadable;
@@ -386,6 +417,7 @@ fn op_kind(op: &Op) -> &'static str {
             RecordKey::Credentials => "write credentials",
             RecordKey::Provisioning => "write provisioning",
             RecordKey::Energy => "write energy",
+            RecordKey::Mqtt => "write mqtt",
         },
         Op::Erase { key } => match key {
             RecordKey::User => "erase user",
@@ -394,6 +426,7 @@ fn op_kind(op: &Op) -> &'static str {
             RecordKey::Credentials => "erase credentials",
             RecordKey::Provisioning => "erase provisioning",
             RecordKey::Energy => "erase energy",
+            RecordKey::Mqtt => "erase mqtt",
         },
     }
 }
@@ -438,6 +471,12 @@ impl Sim {
             }
             Completion::InstallerUnsaved { max_ma, phases, .. } => {
                 self.ch.set_installer(self.now, max_ma, phases)
+            }
+            Completion::MqttStored => {
+                assert!(
+                    !self.m.is_resetting(),
+                    "MQTT settings applied during a reset"
+                );
             }
             _ => {}
         }
@@ -505,6 +544,12 @@ impl Sim {
             }
             // This model never stages it (tests/provisioning.rs covers the record).
             RecordKey::Provisioning => panic!("provisioning is never staged here"),
+            RecordKey::Mqtt => {
+                assert!(self.marked, "MQTT store before the image mark");
+                assert!(!self.m.is_resetting(), "MQTT store during a factory reset");
+                let h = mqtt_host(bytes).expect("valid MQTT record");
+                assert!(allowed.mqtt_hosts.contains(&h), "host {h} never staged");
+            }
             RecordKey::Energy => {
                 assert!(self.marked, "meter store before the image mark");
                 assert!(!self.m.is_resetting(), "meter store during a factory reset");
@@ -646,6 +691,25 @@ fn pin(byte: u8) -> Credentials {
     }
 }
 
+fn mqtt_input() -> MqttInput<'static> {
+    let f = common::MqttFields::BASIC;
+    MqttInput {
+        enabled: f.enabled,
+        host: f.host,
+        port: u32::from(f.port),
+        protocol: "5",
+        client_id: f.client_id,
+        user: f.user,
+        password: f.password,
+        base_topic: f.base_topic,
+        grid_power_topic: f.topics[0],
+        grid_current_l1_topic: f.topics[1],
+        grid_current_l2_topic: f.topics[2],
+        grid_current_l3_topic: f.topics[3],
+        grid_voltage_topic: f.topics[4],
+    }
+}
+
 fn start_flash(start: u8) -> Flash {
     let mut flash = Flash::new();
     if start >= 1 {
@@ -657,6 +721,7 @@ fn start_flash(start: u8) -> Flash {
     }
     if start >= 3 {
         flash.insert(6, common::energy_bytes(1_235_000_000, 0, 0, true, false));
+        flash.insert(7, common::mqtt_bytes(&common::MqttFields::BASIC));
     }
     flash
 }
@@ -670,6 +735,9 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
     allowed
         .energy_written
         .insert((1_235_000_000, 0, 0, true, false));
+    allowed
+        .mqtt_hosts
+        .insert(common::MqttFields::BASIC.host.to_string());
     let mut sim = boot(start_flash(start), 0, &mut allowed);
     for a in actions {
         let restart = match *a {
@@ -732,7 +800,7 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
                 sim.write(0, &mut allowed)
             }
             Action::Fail(mask) => {
-                sim.failing = (1u8..=6).filter(|k| mask & (1 << k) != 0).collect();
+                sim.failing = (1u8..=7).filter(|k| mask & (1 << k) != 0).collect();
                 false
             }
             Action::Mark => {
@@ -755,6 +823,18 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
                 let _ = sim.m.stage_energy_import(wh, wh, at);
                 sim.write(0, &mut allowed)
             }
+            Action::Mqtt(i) => {
+                let input = MqttInput {
+                    host: HOSTS[i],
+                    ..mqtt_input()
+                };
+                if let Ok(s) = validate_mqtt(&input, [0; 3]) {
+                    if sim.m.stage_mqtt(s).is_ok() {
+                        allowed.mqtt_hosts.insert(HOSTS[i].to_string());
+                    }
+                }
+                sim.write(0, &mut allowed)
+            }
             Action::Flush(n) => sim.write(n, &mut allowed),
             Action::Advance(ms, n) => sim.advance(ms, n, &mut allowed),
             Action::PowerCut(outcome) => {
@@ -773,6 +853,7 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
             // Factory reset done: the firmware restarts, with no meter left (spec "Meter
             // erased by the reset").
             assert!(!sim.flash.contains_key(&6), "meter kept by a factory reset");
+            assert!(!sim.flash.contains_key(&7), "MQTT kept by a factory reset");
             let now = sim.now;
             sim = boot(sim.flash, now, &mut allowed);
             assert_eq!(sim.m.energy_meter().total_wh(), 0);
@@ -805,7 +886,9 @@ fn scenario_random_power_cuts() {
         "write system",
         "write credentials",
         "write energy",
+        "write mqtt",
         "erase energy",
+        "erase mqtt",
         "erase installer",
         "erase user",
         "erase system",

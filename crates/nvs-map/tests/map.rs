@@ -1083,7 +1083,7 @@ fn scenario_installer_max_lowered_then_damaged_never_reads_the_higher_value() {
 
 /// Released v1 records of `config` (its golden files): what `ConfigManager` reads as a
 /// commissioned, claimed unit; the provisioning and energy records as plain bytes.
-fn records() -> [(RecordKey, Vec<u8>); 6] {
+fn records() -> [(RecordKey, Vec<u8>); 7] {
     [
         (
             RecordKey::User,
@@ -1103,6 +1103,8 @@ fn records() -> [(RecordKey, Vec<u8>); 6] {
         ),
         (RecordKey::Provisioning, vec![0x50; 20]),
         (RecordKey::Energy, vec![0x60; 33]),
+        // The largest MQTT record (496 B): the longest frame the map stores.
+        (RecordKey::Mqtt, vec![0x70; 496]),
     ]
 }
 
@@ -1341,7 +1343,7 @@ fn cut_after_item(image: &[u8], op: impl Fn(&mut Map), item: &[u8]) -> (Vec<u8>,
 
 /// A second valid record of each key, where one is at hand (no other system record: the same
 /// bytes again).
-fn new_records() -> [(RecordKey, Vec<u8>); 6] {
+fn new_records() -> [(RecordKey, Vec<u8>); 7] {
     let pin = PinRecord {
         alg: 1,
         iterations: 10_000,
@@ -1362,6 +1364,7 @@ fn new_records() -> [(RecordKey, Vec<u8>); 6] {
         ),
         (RecordKey::Provisioning, vec![0x51; 25]),
         (RecordKey::Energy, vec![0x61; 33]),
+        (RecordKey::Mqtt, vec![0x71; 496]),
     ]
 }
 

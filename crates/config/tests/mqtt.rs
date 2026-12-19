@@ -1,0 +1,869 @@
+//! The MQTT record (change `m2-mqtt-client`, tasks 2.2 to 2.5, design D7): the codec, the
+//! validation rules, the job in the `ConfigManager` and the factory reset. Stored bytes are
+//! compared with the independent builders of `common`. L1.
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::*;
+use config::{
+    decode, decode_mqtt, encode, validate_mqtt, Bounds, Completion, ConfigManager, DecodeError,
+    FieldError, MqttInput, MqttProtocol, MqttSettings, Op, Record, RecordKey, RecordStatus,
+    StageError, Step, MAX_RECORD_LEN, MQTT_TOPIC_MAX_LEN, RESET_ORDER,
+};
+use evse_core::charger::{Mode, UserSettings};
+use proptest::prelude::*;
+
+const DEVICE_ID: [u8; 3] = [1, 2, 3];
+const PASSWORD: &str = "s3cret-pass";
+
+type Flash = BTreeMap<u8, Vec<u8>>;
+
+fn input_of(f: &MqttFields<'static>) -> MqttInput<'static> {
+    MqttInput {
+        enabled: f.enabled,
+        host: f.host,
+        port: u32::from(f.port),
+        protocol: if f.protocol == 0 { "5" } else { "3.1.1" },
+        client_id: f.client_id,
+        user: f.user,
+        password: f.password,
+        base_topic: f.base_topic,
+        grid_power_topic: f.topics[0],
+        grid_current_l1_topic: f.topics[1],
+        grid_current_l2_topic: f.topics[2],
+        grid_current_l3_topic: f.topics[3],
+        grid_voltage_topic: f.topics[4],
+    }
+}
+
+fn base() -> MqttInput<'static> {
+    input_of(&MqttFields::BASIC)
+}
+
+fn basic() -> MqttSettings {
+    validate_mqtt(&base(), DEVICE_ID).expect("the basic settings are valid")
+}
+
+fn host_settings(host: &str) -> MqttSettings {
+    validate_mqtt(&MqttInput { host, ..base() }, DEVICE_ID).expect("valid")
+}
+
+/// The field a refusal names.
+fn refused(i: MqttInput<'_>) -> FieldError {
+    validate_mqtt(&i, DEVICE_ID).expect_err("the settings are refused")
+}
+
+fn largest_fields() -> MqttFields<'static> {
+    MqttFields {
+        enabled: true,
+        host: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        port: 65_535,
+        protocol: 1,
+        client_id: "ccccccccccccccccccccccc",
+        user: "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu",
+        password: "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+        base_topic: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        topics: [
+            "m0/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "m1/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "m2/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "m3/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "m4/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        ],
+    }
+}
+
+// ---- 2.2 the record ----
+
+#[test]
+fn the_largest_record_is_496_bytes_and_matches_its_golden() {
+    let f = largest_fields();
+    assert!(f.topics.iter().all(|t| t.len() == MQTT_TOPIC_MAX_LEN));
+    let settings = validate_mqtt(&input_of(&f), DEVICE_ID).expect("valid at every bound");
+    let bytes = encode(&Record::Mqtt(settings.clone())).expect("fits");
+    assert_eq!(bytes.len(), 496);
+    assert!(bytes.len() <= MAX_RECORD_LEN);
+    assert_eq!(bytes.as_slice(), golden("mqtt_v1_largest.bin"));
+    assert_eq!(bytes.as_slice(), mqtt_bytes(&f));
+    assert_eq!(decode_mqtt(&golden("mqtt_v1_largest.bin")), Ok(settings));
+}
+
+#[test]
+fn a_basic_record_encodes_to_the_independent_builder_bytes() {
+    let bytes = encode(&Record::Mqtt(basic())).expect("valid");
+    assert_eq!(bytes.as_slice(), mqtt_bytes(&MqttFields::BASIC));
+    let back = decode(RecordKey::Mqtt, &bytes).expect("decodes");
+    assert!(matches!(back, Record::Mqtt(m) if m == basic()));
+}
+
+#[test]
+fn a_damaged_copy_never_decodes() {
+    let good = golden("mqtt_v1_largest.bin");
+    for at in 0..good.len() {
+        for bit in [0u8, 3, 7] {
+            let mut bad = good.clone();
+            bad[at] ^= 1 << bit;
+            assert!(decode_mqtt(&bad).is_err(), "byte {at} bit {bit}");
+        }
+    }
+    for len in 0..good.len() {
+        assert!(decode_mqtt(&good[..len]).is_err(), "cut at {len}");
+    }
+}
+
+#[test]
+fn versions_and_layouts_outside_v1_are_unreadable() {
+    let p = &mqtt_bytes(&MqttFields::BASIC)[2..];
+    let p = &p[..p.len() - 4];
+    assert_eq!(
+        decode_mqtt(&envelope(7, 2, p)),
+        Err(DecodeError::NewerVersion(2))
+    );
+    assert_eq!(
+        decode_mqtt(&envelope(7, 0, p)),
+        Err(DecodeError::UnknownVersion(0))
+    );
+    assert_eq!(decode_mqtt(&envelope(6, 1, p)), Err(DecodeError::WrongKey));
+    assert_eq!(
+        decode_mqtt(&envelope(7, 1, &[p, &[0]].concat())),
+        Err(DecodeError::Payload)
+    );
+    // A protocol that is neither MQTT 5 nor 3.1.1.
+    let unknown = MqttFields {
+        protocol: 2,
+        ..MqttFields::BASIC
+    };
+    assert_eq!(
+        decode_mqtt(&mqtt_bytes(&unknown)),
+        Err(DecodeError::Payload)
+    );
+}
+
+#[test]
+fn a_stored_value_that_breaks_a_rule_is_unreadable() {
+    let wildcard = MqttFields {
+        topics: ["a/+", "", "", "", ""],
+        ..MqttFields::BASIC
+    };
+    let no_user = MqttFields {
+        user: "",
+        ..MqttFields::BASIC
+    };
+    let port0 = MqttFields {
+        port: 0,
+        ..MqttFields::BASIC
+    };
+    let no_id = MqttFields {
+        client_id: "",
+        ..MqttFields::BASIC
+    };
+    let too_long = MqttFields {
+        topics: [&"t".repeat(53), "", "", "", ""],
+        ..MqttFields::BASIC
+    };
+    for (name, f) in [
+        ("wildcard", wildcard),
+        ("password without user", no_user),
+        ("port 0", port0),
+        ("empty client id", no_id),
+        ("53-byte topic", too_long),
+    ] {
+        assert!(decode_mqtt(&mqtt_bytes(&f)).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn the_password_never_shows_in_debug_output() {
+    let m = basic();
+    let shown = format!("{m:?} {:?}", Record::Mqtt(m.clone()));
+    assert!(shown.contains("<redacted>"), "{shown}");
+    assert!(!shown.contains(PASSWORD), "{shown}");
+    let manager = load(&Flash::from([(7, mqtt_bytes(&MqttFields::BASIC))]));
+    assert!(!format!("{manager:?}").contains(PASSWORD));
+    assert!(m.password_set());
+}
+
+#[test]
+fn an_unreadable_mqtt_record_does_not_gate_the_image_mark() {
+    assert!(!RecordKey::Mqtt.gates_image_mark());
+    assert!(!RecordKey::Energy.gates_image_mark());
+    for key in [
+        RecordKey::User,
+        RecordKey::Installer,
+        RecordKey::System,
+        RecordKey::Credentials,
+        RecordKey::Provisioning,
+    ] {
+        assert!(key.gates_image_mark(), "{key:?}");
+    }
+}
+
+proptest! {
+    /// Total: any payload under a valid envelope decodes or is refused; a decoded record
+    /// satisfies the rules and re-encodes to the same bytes.
+    #[test]
+    fn arbitrary_payloads_never_panic(payload in prop::collection::vec(any::<u8>(), 0..=512)) {
+        if let Ok(m) = decode_mqtt(&envelope(7, 1, &payload)) {
+            let again = encode(&Record::Mqtt(m.clone())).expect("a decoded record re-encodes");
+            prop_assert_eq!(decode_mqtt(&again), Ok(m));
+        }
+    }
+
+    #[test]
+    fn arbitrary_bytes_never_panic(bytes in prop::collection::vec(any::<u8>(), 0..=600)) {
+        let _ = decode_mqtt(&bytes);
+    }
+
+    /// What validation accepts always encodes in at most 496 bytes and reads back.
+    #[test]
+    fn accepted_settings_round_trip(
+        host in "[a-z0-9.-]{0,70}",
+        topic in "[a-z0-9/+#$]{0,60}",
+        user in "[a-z]{0,35}",
+        password in "[ -~]{0,70}",
+        port in prop_oneof![0u32..=2, 65_534u32..=65_537],
+    ) {
+        let i = MqttInput {
+            host: &host,
+            port,
+            user: &user,
+            password: &password,
+            grid_power_topic: &topic,
+            ..base()
+        };
+        if let Ok(m) = validate_mqtt(&i, DEVICE_ID) {
+            let bytes = encode(&Record::Mqtt(m.clone())).expect("fits");
+            prop_assert!(bytes.len() <= 496);
+            prop_assert_eq!(decode_mqtt(&bytes), Ok(m));
+        }
+    }
+}
+
+// ---- 2.3 validation ----
+
+#[test]
+fn the_basic_settings_are_valid_in_both_protocols() {
+    assert_eq!(basic().protocol, MqttProtocol::V5);
+    let v3 = validate_mqtt(
+        &MqttInput {
+            protocol: "3.1.1",
+            ..base()
+        },
+        DEVICE_ID,
+    )
+    .expect("valid");
+    assert_eq!(v3.protocol, MqttProtocol::V3_1_1);
+    assert_eq!(v3.protocol.as_str(), "3.1.1");
+}
+
+#[test]
+fn an_unknown_protocol_is_refused_naming_it() {
+    for p in ["", "4", "5.0", "3.1", "v5", "3.1.1 "] {
+        assert_eq!(
+            refused(MqttInput {
+                protocol: p,
+                ..base()
+            })
+            .field,
+            "protocol",
+            "{p:?}"
+        );
+    }
+}
+
+#[test]
+fn the_host_is_required_when_enabled_and_must_be_a_name_or_ipv4() {
+    let e = refused(MqttInput { host: "", ..base() });
+    assert_eq!(
+        (e.field, e.bounds),
+        ("host", Bounds::Length { min: 1, max: 64 })
+    );
+    let disabled = MqttInput {
+        enabled: false,
+        host: "",
+        ..base()
+    };
+    assert!(validate_mqtt(&disabled, DEVICE_ID).is_ok());
+    for ok in ["192.168.1.2", "mqtt", "broker.example.org", &"a".repeat(30)] {
+        assert!(
+            validate_mqtt(&MqttInput { host: ok, ..base() }, DEVICE_ID).is_ok(),
+            "{ok}"
+        );
+    }
+    let long = format!("{}.{}", "a".repeat(30), "b".repeat(34));
+    assert_eq!(long.len(), 65);
+    for bad in [
+        long.as_str(),
+        "bad host",
+        "1.2.3",
+        "256.1.1.1",
+        "a..b",
+        "host.",
+        "-a",
+        "a_b",
+    ] {
+        assert_eq!(
+            refused(MqttInput {
+                host: bad,
+                ..base()
+            })
+            .field,
+            "host",
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn the_port_is_1_to_65535() {
+    for bad in [0, 65_536, u32::MAX] {
+        let e = refused(MqttInput {
+            port: bad,
+            ..base()
+        });
+        assert_eq!(
+            (e.field, e.bounds),
+            (
+                "port",
+                Bounds::Range {
+                    min: 1,
+                    max: 65_535
+                }
+            )
+        );
+    }
+    for ok in [1, 1883, 65_535] {
+        let m = validate_mqtt(&MqttInput { port: ok, ..base() }, DEVICE_ID).expect("valid");
+        assert_eq!(u32::from(m.port), ok);
+    }
+}
+
+#[test]
+fn the_client_id_is_1_to_23_safe_characters_or_the_default() {
+    let default = validate_mqtt(
+        &MqttInput {
+            client_id: "",
+            ..base()
+        },
+        DEVICE_ID,
+    )
+    .expect("valid");
+    assert_eq!(default.client_id.as_str(), "nova-010203");
+    let id23 = "a1_-".repeat(5) + "abc";
+    assert_eq!(id23.len(), 23);
+    assert!(validate_mqtt(
+        &MqttInput {
+            client_id: &id23,
+            ..base()
+        },
+        DEVICE_ID
+    )
+    .is_ok());
+    for bad in [&format!("{id23}x"), "a b", "é", "a/b", "a+b"] {
+        assert_eq!(
+            refused(MqttInput {
+                client_id: bad,
+                ..base()
+            })
+            .field,
+            "client_id",
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn the_user_is_at_most_32_bytes() {
+    assert!(validate_mqtt(
+        &MqttInput {
+            user: &"u".repeat(32),
+            ..base()
+        },
+        DEVICE_ID
+    )
+    .is_ok());
+    assert_eq!(
+        refused(MqttInput {
+            user: &"u".repeat(33),
+            ..base()
+        })
+        .field,
+        "user"
+    );
+    assert_eq!(
+        refused(MqttInput {
+            user: "a\0b",
+            ..base()
+        })
+        .field,
+        "user"
+    );
+}
+
+#[test]
+fn the_password_is_at_most_64_bytes() {
+    assert!(validate_mqtt(
+        &MqttInput {
+            password: &"p".repeat(64),
+            ..base()
+        },
+        DEVICE_ID
+    )
+    .is_ok());
+    let e = refused(MqttInput {
+        password: &"p".repeat(65),
+        ..base()
+    });
+    assert_eq!(e.field, "password");
+    assert_eq!(
+        refused(MqttInput {
+            password: "a\0b",
+            ..base()
+        })
+        .field,
+        "password"
+    );
+}
+
+#[test]
+fn scenario_password_without_user() {
+    let e = refused(MqttInput {
+        user: "",
+        password: "x",
+        ..base()
+    });
+    assert_eq!(e.field, "password");
+    let no_auth = MqttInput {
+        user: "",
+        password: "",
+        ..base()
+    };
+    assert!(validate_mqtt(&no_auth, DEVICE_ID).is_ok());
+}
+
+#[test]
+fn the_base_topic_is_1_to_32_bytes() {
+    assert_eq!(
+        refused(MqttInput {
+            base_topic: "",
+            ..base()
+        })
+        .field,
+        "base_topic"
+    );
+    assert_eq!(
+        refused(MqttInput {
+            base_topic: &"b".repeat(33),
+            ..base()
+        })
+        .field,
+        "base_topic"
+    );
+    assert!(validate_mqtt(
+        &MqttInput {
+            base_topic: &"b".repeat(32),
+            ..base()
+        },
+        DEVICE_ID
+    )
+    .is_ok());
+    assert_eq!(
+        refused(MqttInput {
+            base_topic: "nova/#",
+            ..base()
+        })
+        .field,
+        "base_topic"
+    );
+}
+
+#[test]
+fn a_measurement_topic_is_at_most_52_bytes_and_empty_means_not_subscribed() {
+    let t52 = "t".repeat(52);
+    let t53 = "t".repeat(53);
+    assert!(validate_mqtt(
+        &MqttInput {
+            grid_voltage_topic: &t52,
+            ..base()
+        },
+        DEVICE_ID
+    )
+    .is_ok());
+    let e = refused(MqttInput {
+        grid_voltage_topic: &t53,
+        ..base()
+    });
+    assert_eq!(
+        (e.field, e.bounds),
+        ("grid_voltage_topic", Bounds::Length { min: 0, max: 52 })
+    );
+    let none = MqttInput {
+        grid_power_topic: "",
+        grid_current_l1_topic: "",
+        grid_current_l2_topic: "",
+        grid_current_l3_topic: "",
+        grid_voltage_topic: "",
+        ..base()
+    };
+    assert!(validate_mqtt(&none, DEVICE_ID).is_ok());
+}
+
+#[test]
+fn scenario_wildcard_topic() {
+    let e = refused(MqttInput {
+        grid_current_l1_topic: "zigbee2mqtt/+/rms_current",
+        ..base()
+    });
+    assert_eq!(e.field, "grid_current_l1_topic");
+    for bad in ["a/#", "a/b+", "$SYS/broker", "/a", "a/", "a\0b"] {
+        assert_eq!(
+            refused(MqttInput {
+                grid_power_topic: bad,
+                ..base()
+            })
+            .field,
+            "grid_power_topic",
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn scenario_same_topic_twice() {
+    let e = refused(MqttInput {
+        grid_current_l1_topic: "meter/a",
+        grid_current_l2_topic: "meter/a",
+        ..base()
+    });
+    assert_eq!(e.field, "grid_current_l2_topic");
+}
+
+#[test]
+fn a_measurement_topic_is_not_under_the_base_topic() {
+    let under = MqttInput {
+        grid_power_topic: "nova/010203/status",
+        ..base()
+    };
+    assert_eq!(refused(under).field, "grid_power_topic");
+    // Only `<base>/...` is reserved: a sibling that shares the prefix is not under it.
+    let sibling = MqttInput {
+        grid_power_topic: "nova/0102034/x",
+        ..base()
+    };
+    assert!(validate_mqtt(&sibling, DEVICE_ID).is_ok());
+}
+
+// ---- 2.2 and 2.4 in the manager ----
+
+fn load(flash: &Flash) -> ConfigManager {
+    let keys: Vec<(RecordKey, &[u8])> = flash
+        .iter()
+        .map(|(k, b)| (RecordKey::from_u8(*k).expect("known key"), b.as_slice()))
+        .collect();
+    ConfigManager::load(&keys, DEVICE_ID)
+}
+
+/// A commissioned, claimed unit, user Normal at 16000 mA.
+fn unit_flash() -> Flash {
+    Flash::from([
+        (1, user_bytes(false, 16_000, None)),
+        (2, installer_bytes(32_000)),
+        (4, credentials_bytes(1, 2)),
+    ])
+}
+
+fn with_mqtt() -> Flash {
+    let mut f = unit_flash();
+    f.insert(7, mqtt_bytes(&MqttFields::BASIC));
+    f
+}
+
+/// The writer of the `config` task: performs each step on a `BTreeMap` flash.
+struct Rig {
+    flash: Flash,
+    m: ConfigManager,
+    now: u64,
+    failing: bool,
+    completions: Vec<Completion>,
+    ops: Vec<(RecordKey, bool)>,
+}
+
+impl Rig {
+    fn boot(flash: Flash) -> Rig {
+        Rig {
+            m: load(&flash),
+            flash,
+            now: 0,
+            failing: false,
+            completions: Vec::new(),
+            ops: Vec::new(),
+        }
+    }
+
+    fn marked(flash: Flash) -> Rig {
+        let mut r = Rig::boot(flash);
+        r.m.image_confirmed();
+        r
+    }
+
+    fn flush(&mut self) {
+        for _ in 0..100 {
+            match self.m.poll_write(self.now) {
+                None => return,
+                Some(Step::Report(c)) => self.completions.push(c),
+                Some(Step::Run(op)) => self.complete(&op),
+            }
+        }
+        panic!("the writer loop did not settle");
+    }
+
+    fn complete(&mut self, op: &Op) {
+        let key = op.key();
+        let ok = !(self.failing && key == RecordKey::Mqtt);
+        if ok {
+            match op {
+                Op::Write { bytes, .. } => self.flash.insert(key as u8, bytes.to_vec()),
+                Op::Erase { .. } => self.flash.remove(&(key as u8)),
+            };
+        }
+        self.ops.push((key, matches!(op, Op::Erase { .. })));
+        self.completions.extend(self.m.done(self.now, key, ok));
+    }
+}
+
+#[test]
+fn scenario_fresh_unit() {
+    let m = load(&unit_flash());
+    assert_eq!(m.boot_status(RecordKey::Mqtt), RecordStatus::Absent);
+    let s = m.mqtt();
+    assert!(!s.enabled);
+    assert_eq!(s.port, 1883);
+    assert_eq!(s.protocol, MqttProtocol::V5);
+    assert_eq!(s.client_id.as_str(), "nova-010203");
+    assert_eq!(s.base_topic.as_str(), "nova/010203");
+    assert!(!s.password_set());
+    assert!(s.topics().iter().all(|(_, t)| t.is_empty()));
+    assert!(!m.warnings().mqtt_config_unreadable);
+}
+
+#[test]
+fn a_stored_record_is_read_at_boot() {
+    let m = load(&with_mqtt());
+    assert_eq!(m.boot_status(RecordKey::Mqtt), RecordStatus::Loaded);
+    assert_eq!(m.mqtt(), &basic());
+    assert!(!m.warnings().mqtt_config_unreadable);
+}
+
+#[test]
+fn scenario_damaged_record() {
+    let mut flash = with_mqtt();
+    let bytes = flash.get_mut(&7).expect("stored");
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 1;
+    let mut r = Rig::boot(flash);
+    assert!(matches!(
+        r.m.boot_status(RecordKey::Mqtt),
+        RecordStatus::Unreadable(_)
+    ));
+    assert!(!r.m.mqtt().enabled);
+    assert!(!r.m.mqtt().password_set());
+    assert!(r.m.warnings().mqtt_config_unreadable);
+    // The warning lasts until a store succeeds, and the image can still be marked: the
+    // firmware's gate skips this record.
+    assert!(!RecordKey::Mqtt.gates_image_mark());
+    r.m.image_confirmed();
+    r.m.stage_mqtt(basic()).expect("staged");
+    assert!(r.m.warnings().mqtt_config_unreadable);
+    r.flush();
+    assert!(!r.m.warnings().mqtt_config_unreadable);
+    assert_eq!(r.m.mqtt(), &basic());
+}
+
+#[test]
+fn scenario_broker_changed() {
+    let mut r = Rig::marked(with_mqtt());
+    r.m.stage_mqtt(host_settings("192.168.1.9"))
+        .expect("staged");
+    // Staged is not stored: the running settings are the old ones and nothing was reported.
+    assert_eq!(r.m.mqtt().host.as_str(), "broker.local.lan");
+    let Some(Step::Run(op)) = r.m.poll_write(0) else {
+        panic!("the write is due at once");
+    };
+    assert_eq!(op.key(), RecordKey::Mqtt);
+    let Op::Write { bytes, .. } = &op else {
+        panic!("a write");
+    };
+    assert_eq!(mqtt_host(bytes).as_deref(), Some("192.168.1.9"));
+    // In flight: still the old settings.
+    assert_eq!(r.m.mqtt().host.as_str(), "broker.local.lan");
+    assert_eq!(
+        r.m.done(0, RecordKey::Mqtt, true),
+        Some(Completion::MqttStored)
+    );
+    assert_eq!(r.m.mqtt().host.as_str(), "192.168.1.9");
+}
+
+#[test]
+fn scenario_store_fails() {
+    let mut r = Rig::marked(with_mqtt());
+    r.failing = true;
+    r.m.stage_mqtt(host_settings("192.168.1.9"))
+        .expect("staged");
+    r.flush();
+    assert_eq!(r.completions, [Completion::MqttRefused]);
+    assert_eq!(r.m.mqtt(), &basic(), "running settings unchanged");
+    assert_eq!(
+        r.flash.get(&7),
+        Some(&mqtt_bytes(&MqttFields::BASIC)),
+        "stored unchanged"
+    );
+    // Never retried on its own: the installer decides.
+    assert!(r.m.poll_write(1_000_000).is_none());
+    assert!(r.m.next_deadline_ms().is_none());
+}
+
+#[test]
+fn scenario_before_the_image_mark() {
+    let mut r = Rig::boot(unit_flash());
+    assert_eq!(r.m.stage_mqtt(basic()), Err(StageError::ImageNotConfirmed));
+    // Never queued: nothing is written when the mark comes.
+    assert!(r.m.poll_write(0).is_none());
+    r.m.image_confirmed();
+    assert!(r.m.poll_write(0).is_none());
+    assert!(r.m.next_deadline_ms().is_none());
+    // Also with a record already stored: the rule is the mark, not the record.
+    let mut stored = Rig::boot(with_mqtt());
+    assert_eq!(
+        stored.m.stage_mqtt(basic()),
+        Err(StageError::ImageNotConfirmed)
+    );
+}
+
+#[test]
+fn a_second_job_is_busy_until_the_first_ends() {
+    let mut r = Rig::marked(unit_flash());
+    r.m.stage_mqtt(basic()).expect("staged");
+    assert_eq!(r.m.stage_mqtt(basic()), Err(StageError::Busy));
+    let Some(Step::Run(op)) = r.m.poll_write(0) else {
+        panic!("due");
+    };
+    assert_eq!(r.m.stage_mqtt(basic()), Err(StageError::Busy), "in flight");
+    r.complete(&op);
+    assert_eq!(r.completions, [Completion::MqttStored]);
+    r.m.stage_mqtt(host_settings("192.168.1.9"))
+        .expect("free again");
+}
+
+#[test]
+fn a_staged_value_is_validated_again() {
+    let mut r = Rig::marked(unit_flash());
+    let mut bad = basic();
+    bad.grid_power_topic.clear();
+    bad.grid_power_topic.push_str("a/+").expect("fits");
+    assert!(
+        matches!(r.m.stage_mqtt(bad), Err(StageError::Invalid(e)) if e.field == "grid_power_topic")
+    );
+    assert!(r.m.poll_write(0).is_none());
+}
+
+#[test]
+fn the_off_goes_first_and_the_meter_last() {
+    let mut r = Rig::marked(unit_flash());
+    // A change to Off is pending, the meter is dirty and a restart flush made it due.
+    let off = UserSettings {
+        mode: Mode::Off,
+        permanent_ma: 16_000,
+        temporary: None,
+    };
+    r.m.observe_settings(0, &off);
+    let mut core1 = Core1::default();
+    core1.reading(1, true);
+    core1.count(60_000, 230_000 * 16_000);
+    let _ = r.m.observe_energy(60_000, 60_000, &core1.c.clone());
+    assert!(r.m.flush_energy(60_000));
+    r.m.stage_mqtt(basic()).expect("staged");
+    r.now = 60_000;
+    r.flush();
+    let written: Vec<RecordKey> = r.ops.iter().map(|(k, _)| *k).collect();
+    assert_eq!(
+        written,
+        [RecordKey::User, RecordKey::Mqtt, RecordKey::Energy]
+    );
+}
+
+// ---- 2.5 factory reset ----
+
+#[test]
+fn the_reset_erases_mqtt_before_the_access_point_password_and_the_credentials() {
+    let pos = |k| RESET_ORDER.iter().position(|r| *r == k).expect("listed");
+    assert!(pos(RecordKey::Mqtt) < pos(RecordKey::Provisioning));
+    assert!(pos(RecordKey::Provisioning) < pos(RecordKey::Credentials));
+    assert!(pos(RecordKey::System) < pos(RecordKey::Mqtt));
+    assert_eq!(RESET_ORDER.last(), Some(&RecordKey::Credentials));
+}
+
+#[test]
+fn scenario_mqtt_password_erased_by_the_reset() {
+    let mut r = Rig::marked(with_mqtt());
+    assert!(r.m.mqtt().password_set());
+    r.m.factory_reset(0);
+    r.flush();
+    assert!(r.m.reset_complete());
+    let erased: Vec<RecordKey> = r.ops.iter().filter(|(_, e)| *e).map(|(k, _)| *k).collect();
+    assert_eq!(erased, RESET_ORDER);
+    assert!(!r.flash.contains_key(&7));
+    let after = load(&r.flash);
+    assert!(!after.mqtt().password_set());
+    assert!(!after.mqtt().enabled, "no MQTT connection is attempted");
+    assert!(!after.warnings().mqtt_config_unreadable);
+}
+
+#[test]
+fn scenario_a_staged_mqtt_job_is_refused_by_a_reset() {
+    let mut r = Rig::marked(with_mqtt());
+    r.m.stage_mqtt(host_settings("192.168.1.9"))
+        .expect("staged");
+    r.m.factory_reset(0);
+    assert_eq!(r.m.stage_mqtt(basic()), Err(StageError::Resetting));
+    r.flush();
+    assert_eq!(
+        r.completions
+            .iter()
+            .filter(|c| **c == Completion::MqttRefused)
+            .count(),
+        1
+    );
+    assert!(
+        !r.completions.contains(&Completion::MqttStored),
+        "mqtt_rev is not bumped"
+    );
+    assert!(
+        !r.ops
+            .iter()
+            .any(|(k, erase)| *k == RecordKey::Mqtt && !erase),
+        "the job was never written"
+    );
+    assert_eq!(r.m.mqtt().host.as_str(), "broker.local.lan");
+}
+
+#[test]
+fn a_store_in_flight_when_a_reset_starts_is_not_applied() {
+    let mut r = Rig::marked(with_mqtt());
+    r.m.stage_mqtt(host_settings("192.168.1.9"))
+        .expect("staged");
+    let Some(Step::Run(op)) = r.m.poll_write(0) else {
+        panic!("due");
+    };
+    r.m.factory_reset(0);
+    r.complete(&op);
+    r.flush();
+    assert_eq!(r.completions.first(), Some(&Completion::MqttRefused));
+    assert!(!r.completions.contains(&Completion::MqttStored));
+    assert_eq!(r.m.mqtt().host.as_str(), "broker.local.lan");
+    assert!(r.m.reset_complete());
+    assert!(
+        !r.flash.contains_key(&7),
+        "the reset erased what the store wrote"
+    );
+}
