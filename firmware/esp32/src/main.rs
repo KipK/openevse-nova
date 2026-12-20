@@ -30,6 +30,7 @@ mod console;
 #[cfg(feature = "fail-boot")]
 mod fail_boot;
 mod flash;
+mod handover_note;
 mod heap;
 mod hold;
 #[cfg(feature = "test-hooks")]
@@ -200,10 +201,16 @@ async fn main(spawner: Spawner) -> ! {
     // Configuration storage before core 1 starts (design D2): the first-boot format and the boot
     // reads need no parking. Then the `Charger` and the installer `Applier` from that one state,
     // and the manager to its core-0 owner; the `config` task takes the map over below.
-    let storage::Storage { map, config } =
-        storage::boot(peripherals.FLASH, storage::device_id()).await;
+    let storage::Storage {
+        map,
+        config,
+        own_seq,
+    } = storage::boot(peripherals.FLASH, storage::device_id()).await;
     heap::log("storage-loaded");
-    let charger = control::build(&config);
+    // The previous image's hand-over, read and cleared before the `Charger` exists and before
+    // any RAPI frame can be written (change `m2-ota-not-while-charging`, design D5, A33).
+    let hint = handover_note::boot_hint(own_seq);
+    let charger = control::build(&config, hint);
     config_task::install(config);
     // Boxed before core 1 starts: core 1 publishes the controller's version strings into it.
     controller_info::init();

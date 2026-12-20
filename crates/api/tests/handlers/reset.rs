@@ -1407,6 +1407,81 @@ fn settle_wait_reports_the_time_left_in_its_bound() {
     assert_eq!(wait.remaining_ms(2_500), 2_000, "a hold moves the bound");
 }
 
+/// `m2-ota-not-while-charging` task 4.3 (design D7, A30, I12): the restart is patient once the
+/// update has switched, whoever asked for it, at its wake and at any later check.
+#[test]
+fn restart_kind_is_patient_once_the_update_has_switched() {
+    use api::reset::{restart_kind, RestartKind};
+    assert_eq!(restart_kind(false, false), RestartKind::Requested);
+    assert_eq!(restart_kind(true, false), RestartKind::Unattended);
+    assert_eq!(restart_kind(false, true), RestartKind::Unattended);
+    assert_eq!(restart_kind(true, true), RestartKind::Unattended);
+}
+
+#[test]
+fn a_switch_seen_at_a_later_check_makes_the_wait_patient_from_its_own_start() {
+    use api::reset::{RestartKind, SettleCheck, SettleWait, UNATTENDED_RESTART_WAIT_MS};
+    let mut wait = SettleWait::new(RestartKind::Requested, 1_000);
+    // Not switched: the short bound gives up at 3000 ms.
+    wait.patient_once_switched(false);
+    assert_eq!(wait.remaining_ms(1_000), 2_000);
+    // Switched at the second check: the bound is the patient one, from the request.
+    wait.patient_once_switched(true);
+    assert_eq!(wait.kind(), RestartKind::Unattended);
+    assert_eq!(wait.remaining_ms(1_000), UNATTENDED_RESTART_WAIT_MS);
+    assert_eq!(
+        wait.check(3_500, false, || false),
+        SettleCheck::CheckAgainIn(RestartKind::Unattended.check_every_ms()),
+        "not given up at the short bound"
+    );
+    // A hold restarts the bound from its end, with the patient kind.
+    let _ = wait.check(10_000, true, || false);
+    assert_eq!(wait.remaining_ms(10_000), UNATTENDED_RESTART_WAIT_MS);
+    // Never back to the short wait.
+    wait.patient_once_switched(false);
+    assert_eq!(wait.kind(), RestartKind::Unattended);
+    assert_eq!(
+        wait.check(10_000 + UNATTENDED_RESTART_WAIT_MS, false, || false),
+        SettleCheck::GaveUp
+    );
+}
+
+/// Review of group 3, point 3 (I12): the wait gave up just before the log flush, the switch
+/// completed during the flush. The restart must not reset without a check: the wait is patient
+/// now, so the last decision is not "gave up" and the conditions are checked again.
+#[test]
+fn a_switch_during_the_log_flush_makes_the_last_check_run() {
+    use api::reset::{after_log_flush, AfterFlush, RestartKind, SettleCheck, SettleWait};
+    let mut wait = SettleWait::new(RestartKind::Requested, 1_000);
+    assert_eq!(wait.check(3_000, false, || false), SettleCheck::GaveUp);
+    // After the 50 ms flush: the switch is seen, the bound is the patient one.
+    let now = 3_050;
+    wait.patient_once_switched(true);
+    let remaining = wait.remaining_ms(now);
+    assert!(remaining > 0);
+    let gave_up = remaining == 0;
+    assert_eq!(
+        after_log_flush(false, gave_up, || false),
+        AfterFlush::Unsettled,
+        "not reset without a check"
+    );
+    // Without the switch the bound is still passed: the reset follows, as on a power cut.
+    let mut wait = SettleWait::new(RestartKind::Requested, 1_000);
+    assert_eq!(wait.check(3_000, false, || false), SettleCheck::GaveUp);
+    wait.patient_once_switched(false);
+    assert_eq!(wait.remaining_ms(now), 0);
+    assert_eq!(after_log_flush(false, true, || false), AfterFlush::Reset);
+}
+
+#[test]
+fn a_switch_after_a_hold_keeps_the_start_of_the_hold() {
+    use api::reset::{RestartKind, SettleWait, UNATTENDED_RESTART_WAIT_MS};
+    let mut wait = SettleWait::new(RestartKind::Requested, 1_000);
+    let _ = wait.check(1_500, true, || false);
+    wait.patient_once_switched(true);
+    assert_eq!(wait.remaining_ms(1_500), UNATTENDED_RESTART_WAIT_MS);
+}
+
 /// Review of group 5, point 1: a factory reset after the flush was asked drops the flush
 /// (`energy_job_dropped`) and leaves the meter dirty; (5) no longer holds the restart, so it does
 /// not wait out its bound.

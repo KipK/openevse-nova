@@ -1728,6 +1728,7 @@ dependencies = [
  "log",
  "nvs-map",
  "picoserve",
+ "portable-atomic",
  "rapi",
  "rtos-trace",
  "static_cell",

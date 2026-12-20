@@ -170,3 +170,55 @@ fn scenario_stale_note_after_a_downgrade() {
     assert!(!note_valid(note_words(7), Some(9)));
     assert!(note_valid(note_words(7), Some(7)));
 }
+
+#[test]
+fn the_refusal_names_the_first_failing_rule() {
+    let good = snapshot(GATE, LinkStatus::Up, true, NOW);
+    assert_eq!(handover_verdict(&good, NOW, view(7, true, true)), Ok(7));
+    assert_eq!(
+        handover_verdict(&good, NOW, view(0, true, true)),
+        Err(NoNote::NoHeldSwitch)
+    );
+    assert_eq!(
+        handover_verdict(&good, NOW, view(7, false, true)),
+        Err(NoNote::CommandsPending)
+    );
+    assert_eq!(
+        handover_verdict(&good, NOW + 1001, view(7, true, true)),
+        Err(NoNote::StaleSnapshot)
+    );
+    let down = snapshot(GATE, LinkStatus::Down, true, NOW);
+    assert_eq!(
+        handover_verdict(&down, NOW, view(7, true, true)),
+        Err(NoNote::LinkNotUp)
+    );
+    let off = snapshot(
+        ChargeStatus::Paused {
+            by: PausedBy::Nova(PauseCause::ModeOff),
+        },
+        LinkStatus::Up,
+        true,
+        NOW,
+    );
+    assert_eq!(
+        handover_verdict(&off, NOW, view(7, true, true)),
+        Err(NoNote::NotGatePaused)
+    );
+    let button = snapshot(GATE, LinkStatus::Up, false, NOW);
+    assert_eq!(
+        handover_verdict(&button, NOW, view(7, true, true)),
+        Err(NoNote::ButtonNotOwned)
+    );
+}
+
+#[test]
+fn the_boot_log_word_follows_the_words() {
+    assert_eq!(note_read(note_words(7), Some(7)), NoteRead::Valid);
+    assert_eq!(note_read(note_words(7), Some(8)), NoteRead::Stale);
+    assert_eq!(note_read(note_words(7), None), NoteRead::Stale);
+    assert_eq!(note_read(note_words(0), Some(0)), NoteRead::Stale);
+    assert_eq!(note_read([0, 0, 0], Some(7)), NoteRead::None);
+    let mut bad = note_words(7);
+    bad[2] ^= 1;
+    assert_eq!(note_read(bad, Some(7)), NoteRead::None);
+}

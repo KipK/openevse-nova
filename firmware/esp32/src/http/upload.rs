@@ -9,6 +9,13 @@
 //! the image parser into 4 KiB sectors, each handed to the `config` task with the block and
 //! awaited back (`ota::Mailbox`), then the switch in the `config` task and the 202.
 //!
+//! `m2-ota-not-while-charging` (design D3, D7): after the PIN matches, in one synchronous step,
+//! the charge is checked again on the latest snapshot and the update hold is raised through the
+//! `Upload`'s token (`matched`), then core 1 is woken. A wait of at most 3000 ms for the proof
+//! that the controller sleeps follows (`wait_for_proof`), then the work block is taken with the
+//! held or the full reserve; the reserve travels to the `config` task in the block. A foreign
+//! upload takes no hold, waits for no proof and keeps the full reserve.
+//!
 //! Bounds: the body reader's deadline is replaced by 300 s for the whole upload, and each read has
 //! its own 10 s; either ends the update with 400 `invalid_body` and nothing switched. Every answer
 //! closes the connection: a refusal before the body is read is written once picoserve has drained
@@ -31,11 +38,13 @@ use picoserve::response::{IntoResponse, Response, ResponseWriter, StatusCode};
 
 use api::error::ApiError;
 use api::firmware_update::{
-    self as fw, ACCEPTED_BUF, ContentLength, Heap, Unit, render_accepted, vehicle_check,
+    self as fw, ACCEPTED_BUF, ChargerView, ContentLength, Heap, Unit, render_accepted,
+    vehicle_check,
 };
 use api::installer_auth::PinCheckStep;
 use api::pin::STEP_ITERATIONS;
 use api::render::Reply;
+use api::state::Snapshot;
 use nvs_map::{AppDescriptor, ChipTarget, ImageParser, ImageRefusal};
 
 use super::{Api, UNUSABLE, Wanted, error_reply};
@@ -43,7 +52,7 @@ use crate::assets::{self, Payload};
 use crate::auth::with_auth;
 use crate::ota::{self, Block, ProgressShown};
 use crate::reset_path::Held;
-use crate::shared::{SLOTS, status_reading};
+use crate::shared::{CORE1_WAKE, SLOTS, SNAPSHOT, status_reading};
 
 /// The whole upload (design D2).
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
@@ -51,6 +60,11 @@ const TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The 202 holds the restart token at most this long (design D2).
 const ACCEPTED_WRITE_MS: u64 = 2000;
+/// The longest wait for the proof that the hold put the controller to sleep (design D7). One
+/// `$FS` reply timeout (2000 ms) plus a reading.
+const PROOF_WAIT_MS: u64 = 3000;
+/// How often the wait reads the snapshot (core 1 publishes every 500 ms).
+const PROOF_POLL_MS: u64 = 250;
 const SECTOR: usize = nvs_map::FLASH_SECTOR;
 
 #[cfg(feature = "esp32")]
@@ -60,6 +74,62 @@ const CHIP_ID: u16 = nvs_map::CHIP_ESP32S3;
 
 fn now_ms() -> u64 {
     Instant::now().as_millis()
+}
+
+/// The latest charger snapshot, copied (never held across an `.await`).
+fn latest() -> Option<Snapshot> {
+    SNAPSHOT.lock(|s| s.get())
+}
+
+/// `snapshot` as the rule of `api::firmware_update` reads it: with the charger's clock, which is
+/// this one (core 1 stamps its snapshots with the same `Instant`), not the lockout's.
+fn view(snapshot: &Option<Snapshot>) -> Option<ChargerView<'_>> {
+    snapshot.as_ref().map(|s| ChargerView {
+        state: &s.state,
+        read_at_ms: s.read_at_ms,
+        now_ms: now_ms(),
+    })
+}
+
+/// The heap figures of the rule of design D4 at this moment.
+fn heap_now() -> Heap {
+    Heap {
+        free_bytes: u32::try_from(crate::heap::free()).unwrap_or(u32::MAX),
+        work_block_bytes: ota::UPDATE_HEAP_BYTES as u32,
+        reserve_full_bytes: ota::HEAP_RESERVE_BYTES as u32,
+        reserve_held_bytes: ota::HEAP_RESERVE_HELD_BYTES as u32,
+    }
+}
+
+/// Waits at most [`PROOF_WAIT_MS`] for the proof of this upload's hold (`api::firmware_update::
+/// proof`: the snapshot echoes the hold and shows a reading of the sleeping controller received
+/// after it). Reads the snapshot every [`PROOF_POLL_MS`], ends early on proof, and asks core 1
+/// for one reading (`STATUS_REQ`) once, when the snapshot first echoes the hold: an already
+/// sleeping controller would give none before its next `$GS`, up to 5000 ms away (design A29).
+/// Dropped while it waits, the `Upload` that owns the hold drops with its future: nothing is left.
+async fn wait_for_proof(number: u32) -> bool {
+    let started = now_ms();
+    let mut asked = false;
+    loop {
+        if let Some(snapshot) = latest() {
+            if fw::proof(&snapshot.state, number) {
+                return true;
+            }
+            let echoed = snapshot
+                .state
+                .update_hold
+                .is_some_and(|hold| hold.upload == number);
+            if echoed && !asked {
+                asked = true;
+                ota::request_status();
+            }
+        }
+        let left = PROOF_WAIT_MS.saturating_sub(now_ms().saturating_sub(started));
+        if left == 0 {
+            return false;
+        }
+        Timer::after(Duration::from_millis(left.min(PROOF_POLL_MS))).await;
+    }
 }
 
 /// The request, answered. See the module doc.
@@ -147,26 +217,23 @@ async fn receive<R: Read>(
         content_length,
     };
     let mailbox = api.shared.ota;
-    let unit = Unit {
-        ota: ota::published().map(|p| p.state()),
-        storage_read_only: crate::storage::read_only(),
-        interface: api.interface(),
-        heap: Heap {
-            free_bytes: u32::try_from(crate::heap::free()).unwrap_or(u32::MAX),
-            work_block_bytes: ota::UPDATE_HEAP_BYTES as u32,
-            reserve_full_bytes: ota::HEAP_RESERVE_BYTES as u32,
-            // Tasks 3.2 and 4.2 give the held figure and wire the proof; until then the rule is
-            // unchanged.
-            reserve_held_bytes: ota::HEAP_RESERVE_BYTES as u32,
-        },
-        // Task 3.2 passes the latest snapshot; `None` never refuses.
-        charger: None,
-        slots: &SLOTS,
-        hub: api.shared.hub,
-        latch: mailbox.latch(),
+    // The snapshot and the unit that borrows it end with this block: neither is kept across the
+    // `.await`s below.
+    let (check, admitted) = {
+        let snapshot = latest();
+        let unit = Unit {
+            ota: ota::published().map(|p| p.state()),
+            storage_read_only: crate::storage::read_only(),
+            interface: api.interface(),
+            // The held figure at admission: the least an upload can need (design D3 step 1).
+            heap: heap_now(),
+            charger: view(&snapshot),
+            slots: &SLOTS,
+            hub: api.shared.hub,
+            latch: mailbox.latch(),
+        };
+        api.with_policy(|policy| with_auth(|a| fw::admit(policy, &request, &unit, a, now_ms())))??
     };
-    let (check, admitted) =
-        api.with_policy(|policy| with_auth(|a| fw::admit(policy, &request, &unit, a, now_ms())))??;
 
     // The step-up PIN (design D2): settle, then one step of hashing with no lock held, then yield.
     let mut check = check;
@@ -180,14 +247,33 @@ async fn receive<R: Read>(
         }
         yield_now().await;
     };
-    // Dropped with this future, however it ends: the `config` task then frees what is left.
+    // Design D3 steps 3 and 4 in one synchronous step: no `.await` between the PIN's match above
+    // and `matched`, which checks the charge again on the latest snapshot and raises the hold.
+    // The number is dropped with this future, however it ends: the `config` task then frees what
+    // is left. `next_upload` never returns 0.
     let live = mailbox.next_upload();
     let number = live.number();
-    // Task 3.2 passes the latest snapshot here (`None` never refuses) and handles number 0.
-    let upload = admitted.matched(proof, None, number)?;
+    let upload = {
+        let snapshot = latest();
+        admitted.matched(proof, view(&snapshot).as_ref(), number)?
+    };
+    // Core 1 applies the hold at once, not at its next deadline.
+    CORE1_WAKE.signal(());
     let total = upload.total_bytes();
     let target = upload.target();
-    let block = Block::take().ok_or(ApiError::Busy)?;
+    // Design D7: with the proof the held reserve, else the full one. A foreign-confirmed upload
+    // took no hold: nothing to prove, the full reserve.
+    let proven = !upload.foreign_confirmed() && wait_for_proof(number).await;
+    let reserve = heap_now().reserve_bytes(proven) as usize;
+    ota::note(
+        number,
+        if proven {
+            "hold proven, held heap reserve"
+        } else {
+            "hold not proven, full heap reserve"
+        },
+    );
+    let block = Block::take(reserve).ok_or(ApiError::Busy)?;
     let progress = ProgressShown::new(number, total);
 
     let revision = esp_hal::efuse::chip_revision();
@@ -254,7 +340,10 @@ async fn receive<R: Read>(
     // (`Content-Length: 0`) never entered the loop and gets its verdict here: `length`.
     let descriptor = parser.finish().map_err(invalid_image)?.descriptor;
     let foreign = !descriptor.is_nova();
-    let held = mailbox.switch(number, upload, foreign).await?;
+    // The no-vehicle final check also runs for a Nova image sent with `confirm=foreign-image`:
+    // that upload took no hold (design D3).
+    let vehicle_check = foreign || upload.foreign_confirmed();
+    let held = mailbox.switch(number, upload, vehicle_check).await?;
     drop(progress);
     let project = printable(descriptor.project());
     let version = printable(descriptor.version());

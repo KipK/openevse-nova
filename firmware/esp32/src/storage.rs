@@ -47,6 +47,9 @@ pub struct Storage {
     /// `None` without a usable `nvs` partition: every operation then fails.
     pub map: Option<Records>,
     pub config: ConfigManager,
+    /// The sequence of the `otadata` entry this image booted from (`None`: none selects it), for
+    /// the hand-over note (`main`, design A33).
+    pub own_seq: Option<u32>,
 }
 
 /// The last three bytes of the base MAC address, the `<id>` of `nova-<id>` (m1-config D4).
@@ -67,7 +70,8 @@ pub async fn boot(flash: FLASH<'static>, device_id: [u8; 3]) -> Storage {
     // (design D7 of m1-ota). The table is still in the scratch sector.
     #[cfg(feature = "fail-boot")]
     crate::fail_boot::before_self_mark();
-    crate::validity::self_mark_at_boot(&mut flash, &scratch.sector()[..PARTITION_TABLE_LEN]);
+    let own_seq =
+        crate::validity::self_mark_at_boot(&mut flash, &scratch.sector()[..PARTITION_TABLE_LEN]);
     let map = match located {
         Some(part) => open(flash, part, scratch.sector(), &mut records).await,
         None => None,
@@ -100,7 +104,11 @@ pub async fn boot(flash: FLASH<'static>, device_id: [u8; 3]) -> Storage {
         map.as_ref().is_none_or(|m| m.is_read_only()),
         Ordering::Relaxed,
     );
-    Storage { map, config }
+    Storage {
+        map,
+        config,
+        own_seq,
+    }
 }
 
 /// One `ConfigManager` operation: `true` is `done(ok = true)`. Logs the run-time latch once,

@@ -90,6 +90,10 @@ embassy-net-driver = "=0.2.0"
 # diagnostic; +528 B on `release esp32`); a crates.io feature of the same release, no patch.
 embassy-net = { version = "=0.9.1", features = ["log", "dhcpv4", "dhcpv4-hostname", "dns", "proto-ipv4", "medium-ethernet", "tcp", "udp", "auto-icmp-echo-reply"] }
 log = "=0.4.35"
+# The hand-over note's RTC slow memory static (`src/handover_note.rs`): esp-hal implements `Persistable`
+# for this crate's atomics, not core's. Already in the tree (esp-hal's own, same 1.15.0): no_std,
+# rust-embedded, no size change beyond the 12 B of RTC memory.
+portable-atomic = "=1.15.0"
 # Already in the tree through esp-hal (its multi-core implementation); named here for the emu
 # console's per-record lock (`console.rs`). no_std, rust-embedded, no size change.
 critical-section = "=1.2.0"

@@ -534,8 +534,9 @@ async fn try_mark(flash: &mut Flash<'_>, confirmed_at_boot: &mut bool) -> Result
 /// failed update an older image finds after the bootloader fell back. Blocking, on the raw
 /// `FlashStorage` like the rest of the boot sequence: nothing else touches the flash yet. One
 /// attempt; a failure leaves the entry `Undefined` (the image then boots as before, and the mark
-/// finishes the job).
-pub fn self_mark_at_boot(flash: &mut FlashStorage<'static>, table: &[u8]) {
+/// finishes the job). Returns the sequence of the `otadata` entry that selects the running slot
+/// (`None` when none does).
+pub fn self_mark_at_boot(flash: &mut FlashStorage<'static>, table: &[u8]) -> Option<u32> {
     // Word-aligned buffers: esp-storage reads an unaligned buffer through a 4 KiB stack copy.
     #[repr(C, align(4))]
     struct Entry([u8; ENTRY]);
@@ -547,9 +548,7 @@ pub fn self_mark_at_boot(flash: &mut FlashStorage<'static>, table: &[u8]) {
             break;
         }
     }
-    let Ok(layout) = scan.layout() else {
-        return;
-    };
+    let layout = scan.layout().ok()?;
     let mut words = [Entry([0; ENTRY]), Entry([0; ENTRY])];
     for (sector, entry) in words.iter_mut().enumerate() {
         if flash
@@ -557,14 +556,16 @@ pub fn self_mark_at_boot(flash: &mut FlashStorage<'static>, table: &[u8]) {
             .is_err()
         {
             warn!("image: otadata unreadable at boot, nothing invalidated");
-            return;
+            return None;
         }
     }
     let entries = [words[0].0, words[1].0];
-    let Some(running) = layout.slot_index_at(booted_offset()) else {
-        return;
-    };
+    let running = layout.slot_index_at(booted_offset())?;
     let standing = layout.standing(&entries, running);
+    // The sequence of the entry this image booted from: the hand-over note names it (change
+    // `m2-ota-not-while-charging`, design A33). The marks below write a state word or rewrite the
+    // entry with the same sequence, never another one.
+    let own_seq = standing.own.map(|o| o.seq);
     if standing.last_update_failed {
         warn!(
             "image: the last update failed: its otadata entry is invalid, this is the previous image"
@@ -596,6 +597,7 @@ pub fn self_mark_at_boot(flash: &mut FlashStorage<'static>, table: &[u8]) {
         let done = written && flash.read_nor(at, &mut back.0).is_ok() && back.0 == new.0;
         report_invalidation(done, "by rewriting the entry");
     }
+    own_seq
 }
 
 fn report_invalidation(done: bool, how: &str) {

@@ -240,7 +240,7 @@ impl Drop for UpdateGuard<'_> {
 }
 
 /// The glue's live view of the unit at the time of the request.
-pub struct Unit<'a> {
+pub struct Unit<'a, 'v> {
     /// `None` until the `Marker`'s first sample published it.
     pub ota: Option<OtaState>,
     /// `storage::read_only()`, read live.
@@ -249,7 +249,7 @@ pub struct Unit<'a> {
     pub interface: Interface,
     pub heap: Heap,
     /// The latest charger snapshot; `None` until core 1 published one.
-    pub charger: Option<ChargerView<'a>>,
+    pub charger: Option<ChargerView<'v>>,
     pub slots: &'a Slots,
     pub hub: &'a Hub,
     pub latch: &'a UpdateLatch,
@@ -393,7 +393,7 @@ impl Switching<'_> {
 pub fn admit<'a>(
     policy: &HostPolicy,
     req: &Request<'_>,
-    unit: &Unit<'a>,
+    unit: &Unit<'a, '_>,
     auth: &mut InstallerAuth,
     now_ms: u64,
 ) -> Result<(PinCheck, Held<'a>), ApiError> {
@@ -430,7 +430,7 @@ pub fn admit<'a>(
 /// Step 7: the cheap checks, in the order of design D2. The latch and the hub slot taken here
 /// are released by their drop on a refusal further down.
 fn admission<'a>(
-    unit: &Unit<'a>,
+    unit: &Unit<'a, '_>,
     ota: &OtaState,
     length: u64,
     foreign_confirmed: bool,

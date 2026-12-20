@@ -26,7 +26,9 @@
 //! `RecordMap::outside` (spacing, a control turn and the core-1 hold for erases and writes; reads
 //! held only), with a range assertion before it: slot calls inside the plan's range
 //! (`OtaPlan::range`), switch and restore calls on the inactive `otadata` entry only. The switch:
-//! - a foreign image first gets the final vehicle check (design D5): a new `STATUS_REQ` number and
+//! - a foreign image, or any upload carrying `confirm=foreign-image` (it takes no update hold, so
+//!   a Nova image sent with the flag gets the same check; `m2-ota-not-while-charging` D3), first
+//!   gets the final vehicle check (design D5): a new `STATUS_REQ` number and
 //!   `CORE1_WAKE` (core 1 calls `Charger::request_status_now`), then `final_vehicle_check` on the
 //!   reply to a `$GS` sent after the request (core 1 tells by the link's `$GS` count, not the
 //!   millisecond), within 1000 ms. If a configuration `Op` ran after the request, the check
@@ -91,6 +93,14 @@ pub const WORK_BLOCK_BYTES: usize = SECTOR + CHUNK;
 pub const HEAP_RESERVE_BYTES: usize = storage::CACHE_HOT_RESERVE
     + nvs_map::CACHE_HOT_LINES * nvs_map::CACHE_LINE
     + nvs_map::CACHE_SLOT_TABLE_BYTES;
+/// The same without the 24 hot lines: what an upload whose update hold is proven leaves free
+/// (change `m2-ota-not-while-charging`, design D7, I8). The controller sleeps and no charge can
+/// start, so an Off's collecting store may run with a starved cache (probe 0.2: worst 557 ms).
+pub const HEAP_RESERVE_HELD_BYTES: usize =
+    storage::CACHE_HOT_RESERVE + nvs_map::CACHE_SLOT_TABLE_BYTES;
+// Written with the literal 24 x 512 B so that a change of the cache's constants cannot move the
+// held figure along unseen: the two reserves differ by exactly the 24 hot lines.
+const _: () = assert!(HEAP_RESERVE_HELD_BYTES == HEAP_RESERVE_BYTES - 24 * 512);
 /// What an update takes from the heap after admission: the work block and the `config` task's
 /// [`Update`]. Admission, [`Block::take`] and [`start`] each check the D4 rule against it in the
 /// same synchronous step as their own allocation.
@@ -111,7 +121,7 @@ fn now_ms() -> u64 {
 
 /// `ota: upload <upload>: <text>` at info level.
 #[inline(never)]
-fn note(upload: u32, text: &str) {
+pub fn note(upload: u32, text: &str) {
     info!("ota: upload {upload}: {text}");
 }
 
@@ -254,19 +264,24 @@ impl Drop for ProgressShown {
 pub struct Block {
     sector: HeapVec<u8>,
     readback: HeapVec<u8>,
+    /// The reserve this upload was admitted with ([`HEAP_RESERVE_BYTES`] or
+    /// [`HEAP_RESERVE_HELD_BYTES`]); the `config` task's [`start`] checks the same one (design
+    /// A10, I11): a held upload must not be refused there with the full figure.
+    reserve: usize,
 }
 
 impl Block {
-    /// Both buffers, or `None` when the heap cannot give them with [`HEAP_RESERVE_BYTES`] still
-    /// free after them and the [`Update`] the first sector boxes (design D4). Checked here, not
-    /// only at admission: the PIN loop between them yields to every other core-0 task.
-    pub fn take() -> Option<Block> {
-        if crate::heap::free().saturating_sub(UPDATE_HEAP_BYTES) < HEAP_RESERVE_BYTES {
+    /// Both buffers, or `None` when the heap cannot give them with `reserve` still free after
+    /// them and the [`Update`] the first sector boxes (design D4). Checked here, not only at
+    /// admission: the PIN loop and the proof wait between them yield to every other core-0 task.
+    pub fn take(reserve: usize) -> Option<Block> {
+        if crate::heap::free().saturating_sub(UPDATE_HEAP_BYTES) < reserve {
             return None;
         }
         Some(Block {
             sector: crate::http::try_buffer(SECTOR)?,
             readback: crate::http::try_buffer(CHUNK)?,
+            reserve,
         })
     }
 
@@ -291,7 +306,10 @@ pub enum ToConfig {
     Switch {
         upload: u32,
         admitted: Upload<'static>,
-        foreign: bool,
+        /// The final no-vehicle check runs first: the image is foreign, or the upload carried
+        /// `confirm=foreign-image` whatever the image is (change `m2-ota-not-while-charging`,
+        /// design D3: such an upload takes no hold, so it never restarts into a charge).
+        vehicle_check: bool,
     },
 }
 
@@ -371,7 +389,8 @@ impl Mailbox {
 
     /// A number for a new upload, live until dropped.
     pub fn next_upload(&'static self) -> Live {
-        let number = self.uploads.get().wrapping_add(1);
+        // Never 0: 0 means "no hold" to core 1 and "no upload" to the hold cell (design D2).
+        let number = self.uploads.get().wrapping_add(1).max(1);
         self.uploads.set(number);
         Live {
             mailbox: self,
@@ -413,12 +432,12 @@ impl Mailbox {
         &self,
         upload: u32,
         admitted: Upload<'static>,
-        foreign: bool,
+        vehicle_check: bool,
     ) -> Result<Held, ApiError> {
         let request = ToConfig::Switch {
             upload,
             admitted,
-            foreign,
+            vehicle_check,
         };
         match self.ask(request).await {
             ToHttp::Switch { result, .. } => result,
@@ -516,7 +535,7 @@ enum Check {
 }
 
 /// Asks core 1 for a `$GS` now; returns the request's number (`shared::STATUS_REQ`).
-fn request_status() -> u32 {
+pub fn request_status() -> u32 {
     let request = STATUS_REQ.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
     CORE1_WAKE.signal(());
     request
@@ -584,9 +603,12 @@ impl Updater {
             ToConfig::Switch {
                 upload,
                 admitted,
-                foreign,
+                vehicle_check,
             } => {
-                if let Err(e) = self.prepare_switch(upload, admitted, foreign, map).await {
+                if let Err(e) = self
+                    .prepare_switch(upload, admitted, vehicle_check, map)
+                    .await
+                {
                     self.mailbox.reply(ToHttp::Switch {
                         upload,
                         result: Err(e),
@@ -614,7 +636,7 @@ impl Updater {
             _ => {
                 // The previous update (no switch begun) goes first: `start` must not count it.
                 self.update = None;
-                match start(upload, total_bytes) {
+                match start(upload, total_bytes, block.reserve) {
                     Ok(update) => self.update = Some(update),
                     Err(e) => return Err((block, e)),
                 }
@@ -643,7 +665,7 @@ impl Updater {
         &mut self,
         upload: u32,
         admitted: Upload<'static>,
-        foreign: bool,
+        vehicle_check: bool,
         map: &mut Option<Records>,
     ) -> Result<(), ApiError> {
         let Some(u) = self
@@ -666,15 +688,15 @@ impl Updater {
             .ok_or(ApiError::StorageError)?;
         info!(
             "ota: upload {upload} written and verified ({}), switching to ota_{} (otadata sector {})",
-            if foreign {
-                "foreign image"
+            if vehicle_check {
+                "no-vehicle check first"
             } else {
-                "Nova image"
+                "held Nova image"
             },
             u.target_index,
             entry.sector
         );
-        if foreign {
+        if vehicle_check {
             let now = now_ms();
             let request = request_status();
             u.switch = SwitchPhase::Checking {
@@ -697,19 +719,14 @@ impl Updater {
             return;
         };
         let upload = u.upload;
-        let refused = match admitted.switch(
-            storage::read_only(),
-            // The sequence of the entry about to be written (design A32), for the hand-over
-            // note; task 3.7 owns this call.
-            u32::from_le_bytes([
-                entry.bytes[0],
-                entry.bytes[1],
-                entry.bytes[2],
-                entry.bytes[3],
-            ]),
-        ) {
+        // The sequence of the entry about to be written (design A32): the hand-over note of a
+        // held upload names it, and the boot that reads the note must come from that very entry.
+        let [b0, b1, b2, b3, ..] = entry.bytes;
+        let seq = u32::from_le_bytes([b0, b1, b2, b3]);
+        let refused = match admitted.switch(storage::read_only(), seq) {
             Err(e) => Some(e),
             Ok(switching) => {
+                info!("ota: upload {upload}: switching, otadata sequence {seq}");
                 let ops = switch_ops(&u.layout, entry.sector, ENTRY_LEN);
                 if u.stepper.begin_switch(ops).is_err() {
                     // Nothing was erased: `otadata` is as before.
@@ -921,7 +938,8 @@ fn call_class(action: &OtaAction) -> &'static str {
 }
 
 /// A new update's plan, from the published layout.
-fn start(upload: u32, total_bytes: u32) -> Result<Box<Update>, ApiError> {
+/// `reserve`: the one the upload was admitted with (design A10, I11).
+fn start(upload: u32, total_bytes: u32, reserve: usize) -> Result<Box<Update>, ApiError> {
     let p = published().ok_or(ApiError::OtaUnavailable)?;
     let (Some(layout), Some(running_at), Some((target_index, _))) =
         (p.layout, p.running, p.target())
@@ -938,7 +956,7 @@ fn start(upload: u32, total_bytes: u32) -> Result<Box<Update>, ApiError> {
         plan.range().start
     );
     // The D4 rule again for the `Update` itself (the block is already out of the heap).
-    if crate::heap::free().saturating_sub(core::mem::size_of::<Update>()) < HEAP_RESERVE_BYTES {
+    if crate::heap::free().saturating_sub(core::mem::size_of::<Update>()) < reserve {
         note_warn(upload, "the update would cut into the heap reserve");
         return Err(ApiError::Busy);
     }

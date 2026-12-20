@@ -169,6 +169,17 @@ impl RestartKind {
     }
 }
 
+/// The kind a restart waits as at its wake: nobody asked for an unattended one, or the update
+/// has switched (design D7, A30), which makes every restart after it patient, the installer's
+/// included. Used by the firmware's restart task at its wake.
+pub const fn restart_kind(unattended_requested: bool, switched: bool) -> RestartKind {
+    if unattended_requested || switched {
+        RestartKind::Unattended
+    } else {
+        RestartKind::Requested
+    }
+}
+
 /// One check of the restart's wait before its log flush ([`SettleWait::check`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettleCheck {
@@ -186,6 +197,8 @@ pub enum SettleCheck {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SettleWait {
     kind: RestartKind,
+    /// Where the bound runs from: the request, or the end of the last hold.
+    from_ms: u64,
     give_up_at_ms: u64,
 }
 
@@ -194,7 +207,19 @@ impl SettleWait {
     pub const fn new(kind: RestartKind, t_req_ms: u64) -> Self {
         Self {
             kind,
+            from_ms: t_req_ms,
             give_up_at_ms: kind.give_up_at(t_req_ms),
+        }
+    }
+
+    /// Once the update's switch is done the wait is the patient one (change
+    /// `m2-ota-not-while-charging`, design D7, I12): called at the task's wake and at each check
+    /// with the live `Slots::is_switched()`. Never goes back to the short wait, and keeps the
+    /// bound's start (the request, or the end of the last hold).
+    pub fn patient_once_switched(&mut self, switched: bool) {
+        if switched && self.kind == RestartKind::Requested {
+            self.kind = RestartKind::Unattended;
+            self.give_up_at_ms = self.kind.give_up_at(self.from_ms);
         }
     }
 
@@ -219,6 +244,7 @@ impl SettleWait {
         settled: impl FnOnce() -> bool,
     ) -> SettleCheck {
         if held {
+            self.from_ms = now_ms;
             self.give_up_at_ms = self.kind.give_up_at(now_ms);
         } else if settled() {
             return SettleCheck::Settled;

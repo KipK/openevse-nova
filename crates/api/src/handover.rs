@@ -22,14 +22,78 @@ pub const fn note_words(seq: u32) -> [u32; 3] {
     [NOTE_MAGIC, seq, !(NOTE_MAGIC ^ seq)]
 }
 
-/// The boot reads `words` and `own_seq`, the sequence of the `otadata` entry it booted from. Valid
-/// only for the magic, a matching check word, a sequence that is not 0 and is `own_seq`.
-pub fn note_valid(words: [u32; 3], own_seq: Option<u32>) -> bool {
-    let [magic, seq, check] = words;
-    magic == NOTE_MAGIC && check == !(NOTE_MAGIC ^ seq) && seq != 0 && own_seq == Some(seq)
+/// What a boot found in the three words (the log line `boot: hand-over note <..>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteRead {
+    /// Magic, check word and sequence all match the entry this image booted from.
+    Valid,
+    /// Zeros, random words, or a bad check word.
+    None,
+    /// Magic and check word pass, but the sequence is 0 or not this image's entry: the note
+    /// belongs to another switch (an older image left it, a downgrade and back).
+    Stale,
 }
 
-/// The restart's last check: the sequence to write in a note, or `None` for three zeros. All of
+impl NoteRead {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            NoteRead::Valid => "valid",
+            NoteRead::None => "none",
+            NoteRead::Stale => "stale",
+        }
+    }
+}
+
+/// The boot reads `words` and `own_seq`, the sequence of the `otadata` entry it booted from. Valid
+/// only for the magic, a matching check word, a sequence that is not 0 and is `own_seq`.
+pub fn note_read(words: [u32; 3], own_seq: Option<u32>) -> NoteRead {
+    let [magic, seq, check] = words;
+    if magic != NOTE_MAGIC || check != !(NOTE_MAGIC ^ seq) {
+        NoteRead::None
+    } else if seq != 0 && own_seq == Some(seq) {
+        NoteRead::Valid
+    } else {
+        NoteRead::Stale
+    }
+}
+
+/// [`note_read`] is [`NoteRead::Valid`].
+pub fn note_valid(words: [u32; 3], own_seq: Option<u32>) -> bool {
+    note_read(words, own_seq) == NoteRead::Valid
+}
+
+/// Why the restart writes no note: the first design D5 "Write" rule that fails, in the rule's own
+/// order, for the log line `restart: hand-over note clear (<rule>)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoNote {
+    /// Not a switch by a held upload (restart before any switch, factory reset, foreign image).
+    NoHeldSwitch,
+    /// A command is applied but not in a published snapshot, or queued and not yet applied.
+    CommandsPending,
+    /// The snapshot is older than [`SNAPSHOT_MAX_AGE_MS`].
+    StaleSnapshot,
+    /// The link is not up.
+    LinkNotUp,
+    /// Not paused by a Nova gate (mode Off, user pause, external stop, unknown, ...).
+    NotGatePaused,
+    /// The controller button is not known to be owned by Nova.
+    ButtonNotOwned,
+}
+
+impl NoNote {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            NoNote::NoHeldSwitch => "no held switch",
+            NoNote::CommandsPending => "command not published or still queued",
+            NoNote::StaleSnapshot => "stale snapshot",
+            NoNote::LinkNotUp => "link not up",
+            NoNote::NotGatePaused => "not paused by a gate",
+            NoNote::ButtonNotOwned => "button not owned",
+        }
+    }
+}
+
+/// The restart's last check: the sequence to write in a note, or the rule that refuses it. All of
 /// design D5 "Write" rules hold:
 /// 1. a switch by a held upload (`handover_seq != 0`);
 /// 2. every applied command is in a published snapshot and none is queued (`view`, read by the
@@ -38,23 +102,38 @@ pub fn note_valid(words: [u32; 3], own_seq: Option<u32>) -> bool {
 /// 4. it shows the link up and the charger paused by Nova for a gate (not mode Off, a user pause,
 ///    an external stop or an unknown state);
 /// 5. it shows the controller button owned by Nova (A36).
-pub fn handover_note(snapshot: &Snapshot, now_ms: u64, view: HandoverView) -> Option<u32> {
+pub fn handover_verdict(
+    snapshot: &Snapshot,
+    now_ms: u64,
+    view: HandoverView,
+) -> Result<u32, NoNote> {
     let state = &snapshot.state;
-    let fresh = now_ms.saturating_sub(snapshot.read_at_ms) <= SNAPSHOT_MAX_AGE_MS;
     let gate_pause = matches!(
         state.status,
         ChargeStatus::Paused {
             by: PausedBy::Nova(PauseCause::Gate)
         }
     );
-    (view.handover_seq != 0
-        && view.runs_published
-        && view.no_slot_open
-        && fresh
-        && state.link == LinkStatus::Up
-        && gate_pause
-        && state.button_owned)
-        .then_some(view.handover_seq)
+    if view.handover_seq == 0 {
+        Err(NoNote::NoHeldSwitch)
+    } else if !(view.runs_published && view.no_slot_open) {
+        Err(NoNote::CommandsPending)
+    } else if now_ms.saturating_sub(snapshot.read_at_ms) > SNAPSHOT_MAX_AGE_MS {
+        Err(NoNote::StaleSnapshot)
+    } else if state.link != LinkStatus::Up {
+        Err(NoNote::LinkNotUp)
+    } else if !gate_pause {
+        Err(NoNote::NotGatePaused)
+    } else if !state.button_owned {
+        Err(NoNote::ButtonNotOwned)
+    } else {
+        Ok(view.handover_seq)
+    }
+}
+
+/// [`handover_verdict`] without the reason.
+pub fn handover_note(snapshot: &Snapshot, now_ms: u64, view: HandoverView) -> Option<u32> {
+    handover_verdict(snapshot, now_ms, view).ok()
 }
 
 #[cfg(test)]

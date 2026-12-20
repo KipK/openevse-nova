@@ -24,7 +24,7 @@ use config::ConfigManager;
 use embassy_futures::select::{Either3, select3};
 use embassy_time::Instant;
 use esp_hal::{Async, uart::UartTx};
-use evse_core::charger::Charger;
+use evse_core::charger::{Charger, HOLD_MAX_MS, StartHint};
 use log::{info, warn};
 use rapi::link::{ConsoleEffect, ConsoleOutcome, ConsoleRefused, ConsoleResult};
 use static_cell::StaticCell;
@@ -54,11 +54,15 @@ fn now_ms() -> u64 {
 /// Boot, on core 0 before core 1 starts (design D2): the `Charger` and the installer `Applier`
 /// from one `ConfigManager` state, so the applier's idea of the running maximum is the charger's.
 /// Call once (a second call panics in `StaticCell::init`, a boot-time invariant).
-pub fn build(config: &ConfigManager) -> &'static mut Charger {
-    let charger = CHARGER.init(Charger::new(
-        config.charger_config(),
-        config.boot_settings(),
-    ));
+///
+/// `hint`: the previous image's hand-over, given with the creation time on this task's clock
+/// (change `m2-ota-not-while-charging`, design D5).
+pub fn build(config: &ConfigManager, hint: Option<StartHint>) -> &'static mut Charger {
+    let mut charger = Charger::new(config.charger_config(), config.boot_settings());
+    if let Some(hint) = hint {
+        charger = charger.with_start_hint(hint, now_ms());
+    }
+    let charger = CHARGER.init(charger);
     let applier = api::installer::Applier::new(
         config.accepted_installer_max_ma(),
         config.installer_phases(),
@@ -162,6 +166,7 @@ impl Turn {
         let Ok(request) = CONSOLE_REQ.try_receive() else {
             return;
         };
+        self.hold_update();
         if let Err(outcome) = self.charger.console_submit(now_ms(), request) {
             console_done(outcome);
         }
@@ -187,9 +192,25 @@ impl Turn {
         }
     }
 
-    /// A front-button resume is held while a factory reset holds the latch (design D4, task 3.2).
+    /// A front-button resume is held while a factory reset holds the latch (design D4, task 3.2),
+    /// and the update hold is given as it stands (below). Before every input call.
     fn hold_local_resume(&mut self) {
         self.charger.hold_local_resume(SLOTS.is_latched());
+        self.hold_update();
+    }
+
+    /// The firmware update hold, level-triggered like the latch above (change
+    /// `m2-ota-not-while-charging`, design D2, A6): core 0's upload number, read from the table
+    /// just now, so no message can be lost and a raise is seen by the very next input call. Before
+    /// each input call and each queued command. A hold that outlived its bound is logged once.
+    fn hold_update(&mut self) {
+        let upload = SLOTS.update_hold();
+        if self.charger.hold_for_update(now_ms(), upload) {
+            warn!(
+                "control: update hold of upload {upload} outlived its bound of {} s, the gate reopens",
+                HOLD_MAX_MS / 1000
+            );
+        }
     }
 
     /// Steps 1-2: the latch read immediately before the bytes are fed, then the wall clock and
@@ -205,6 +226,8 @@ impl Turn {
             self.transmit().await;
         }
         if let Some((mono_ms, unix_s)) = WALL_CLOCK.try_take() {
+            // An input call too (design D2): the hold as it stands, also when no bytes came.
+            self.hold_update();
             let now = now_ms();
             // Core 0 may have stamped the sample after this core read its time: never negative.
             let unix_now = unix_s.saturating_add(now.saturating_sub(mono_ms) / 1000);
@@ -223,6 +246,8 @@ impl Turn {
     async fn commands(&mut self) {
         let mut woken: [Option<Ticket>; SLOT_COUNT] = [None; SLOT_COUNT];
         while let Ok(queued) = CMD.try_receive() {
+            // Before the time is read for the command: the hold applied at that time.
+            self.hold_update();
             let now = now_ms();
             let charger = &mut *self.charger;
             #[cfg(feature = "test-hooks")]
@@ -257,6 +282,7 @@ impl Turn {
         let Ok(doorbell) = DOORBELL.try_receive() else {
             return;
         };
+        self.hold_update();
         let now = now_ms();
         let charger = &mut *self.charger;
         #[cfg(feature = "test-hooks")]

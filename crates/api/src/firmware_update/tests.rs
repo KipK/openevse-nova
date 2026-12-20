@@ -67,7 +67,7 @@ impl Statics {
         }
     }
 
-    fn unit(&self) -> Unit<'_> {
+    fn unit(&self) -> Unit<'_, '_> {
         Unit {
             ota: Some(ota_4mb()),
             storage_read_only: false,
@@ -125,13 +125,17 @@ impl Session {
     fn admit<'a>(
         &mut self,
         req: &Request<'_>,
-        unit: &Unit<'a>,
+        unit: &Unit<'a, '_>,
     ) -> Result<(PinCheck, Held<'a>), ApiError> {
         admit(&POLICY, req, unit, &mut self.rig.auth, self.rig.now_ms)
     }
 
     /// Admission and the PIN check to its end: the upload that may stream.
-    fn upload<'a>(&mut self, req: &Request<'_>, unit: &Unit<'a>) -> Result<Upload<'a>, ApiError> {
+    fn upload<'a>(
+        &mut self,
+        req: &Request<'_>,
+        unit: &Unit<'a, '_>,
+    ) -> Result<Upload<'a>, ApiError> {
         self.upload_with(req, unit, None, 1)
     }
 
@@ -139,7 +143,7 @@ impl Session {
     fn upload_with<'a>(
         &mut self,
         req: &Request<'_>,
-        unit: &Unit<'a>,
+        unit: &Unit<'a, '_>,
         view: Option<&ChargerView<'_>>,
         number: u32,
     ) -> Result<Upload<'a>, ApiError> {
@@ -156,7 +160,7 @@ impl Session {
         }
     }
 
-    fn refused(&mut self, req: &Request<'_>, unit: &Unit<'_>) -> ApiError {
+    fn refused(&mut self, req: &Request<'_>, unit: &Unit<'_, '_>) -> ApiError {
         match self.admit(req, unit) {
             Ok(_) => panic!("admitted"),
             Err(e) => e,
@@ -1572,7 +1576,7 @@ mod update_hold {
 
     // ---- 2.2: the hold token ----------------------------------------------------------------------
 
-    fn held_upload<'a>(s: &mut Session, c: &Creds, unit: &Unit<'a>, number: u32) -> Upload<'a> {
+    fn held_upload<'a>(s: &mut Session, c: &Creds, unit: &Unit<'a, '_>, number: u32) -> Upload<'a> {
         s.upload_with(&c.request(935_312), unit, None, number)
             .expect("admitted")
     }

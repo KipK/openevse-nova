@@ -70,14 +70,30 @@
 //! kind is read once, when the task wakes: an unattended request made before then makes the whole
 //! wait patient (never less safe); a request made after it changes nothing, as before.
 //!
+//! Patient once switched (change `m2-ota-not-while-charging`, design D7, A30, I12): once
+//! `SLOTS.is_switched()` the restart waits as `RestartKind::Unattended` whoever asked for it (the
+//! switch's own request, an installer restart after it), because an update held under the relaxed
+//! heap reserve may have an Off store behind it. Checked at the task's wake and at each check
+//! (`SettleWait::patient_once_switched`), through its own test of `Slots`, not through
+//! `config::wifi::UnattendedRestart`.
+//!
+//! The hand-over note (same change, design D5, A34): on both paths that end in a reset (settled,
+//! and given up at the bound), right after the last check and with no `.await` before the reset,
+//! [`decide_note`] reads the `Slots` view, then the latest snapshot, and `handover_note::write`
+//! stores the note of the switch or three zeros. Its verdict is logged once before the log flush (`restart:
+//! hand-over note set|clear`), and again after the last check only if that check decided
+//! otherwise: a line written there is not flushed before the reset, so the next boot's own line
+//! (`boot: hand-over note <valid|none|stale>`) is the oracle of what was written.
+//!
 //! Core 0 only. Cancellation: none, the reset ends everything. Reboot: the request is not kept.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use api::handover::{handover_verdict, note_words};
 use api::queue::Latch;
 use api::reset::{
     AfterFlush, EnergyFlush, FlushInputs, RESTART_HOLD_MAX_MS, RestartKind, SettleCheck,
-    SettleWait, after_log_flush, restart_hold_expired, restart_waits_for_reset,
+    SettleWait, after_log_flush, restart_hold_expired, restart_kind, restart_waits_for_reset,
     restart_waits_for_user_write,
 };
 use config::wifi::UnattendedRestart;
@@ -252,6 +268,33 @@ fn held(hold: &mut Hold, now: u64) -> bool {
     hold.mark_holds() || hold.holds(now)
 }
 
+/// The wait turns patient once the update has switched (module doc), logged once.
+fn become_patient(wait: &mut SettleWait) {
+    let before = wait.kind();
+    wait.patient_once_switched(SLOTS.is_switched());
+    if before != wait.kind() {
+        info!("restart: update switched, waiting up to 60 s for pending writes");
+    }
+}
+
+/// The note's words for the restart's last check and the text of the verdict: the sequence of
+/// the switch (`Ok`), or the reason for three zeros. The view first, then the snapshot (design D5
+/// "Write" rule 2: that snapshot holds every command the view counts), on the clock of the
+/// snapshot (core 1's `Instant`), no `.await`.
+fn decide_note() -> Result<u32, &'static str> {
+    let view = SLOTS.handover_view();
+    let now = now_ms();
+    let snapshot = SNAPSHOT.lock(|s| s.get()).ok_or("no snapshot")?;
+    handover_verdict(&snapshot, now, view).map_err(|why| why.as_str())
+}
+
+fn log_note(verdict: &Result<u32, &'static str>) {
+    match verdict {
+        Ok(seq) => info!("restart: hand-over note set (otadata sequence {seq})"),
+        Err(why) => info!("restart: hand-over note clear ({why})"),
+    }
+}
+
 /// Waits until neither a factory reset nor the image mark holds the restart and the configuration
 /// settled (true), or the bound of `wait` (`api::reset::SettleWait`, kept across the log flush)
 /// passed (false).
@@ -264,6 +307,7 @@ async fn wait_for_settings(
     loop {
         let now = now_ms();
         let held = held(hold, now);
+        become_patient(wait);
         let remaining = wait.remaining_ms(now);
         match wait.check(now, held, || waited.settled(t_req, remaining)) {
             SettleCheck::Settled => {
@@ -302,12 +346,13 @@ async fn wait_for_settings(
 pub async fn restart_task() -> ! {
     RESTART.wait().await;
     let t_req = now_ms();
-    let kind = if UNATTENDED.load(Ordering::Acquire) {
+    let unattended = UNATTENDED.load(Ordering::Acquire);
+    let kind = restart_kind(unattended, SLOTS.is_switched());
+    if unattended {
         info!("restart: unattended, waiting up to 60 s for pending writes");
-        RestartKind::Unattended
-    } else {
-        RestartKind::Requested
-    };
+    } else if kind == RestartKind::Unattended {
+        info!("restart: update switched, waiting up to 60 s for pending writes");
+    }
     PUBLISH_REQ.store(true, Ordering::Release);
     CORE1_WAKE.signal(());
     let mut hold = Hold::default();
@@ -315,6 +360,8 @@ pub async fn restart_task() -> ! {
     let mut wait = SettleWait::new(kind, t_req);
     loop {
         let settled = wait_for_settings(&mut wait, t_req, &mut hold, &mut waited).await;
+        let preview = decide_note();
+        log_note(&preview);
         Timer::after(LOG_FLUSH).await;
         // A reset may have taken its latch or moved on to its erase, or the mark begun its erase,
         // during the flush; or a command was answered (module doc). Nothing awaits between this
@@ -322,9 +369,22 @@ pub async fn restart_task() -> ! {
         // core's executor.
         let now = now_ms();
         let held = held(&mut hold, now);
+        become_patient(&mut wait);
         let remaining = wait.remaining_ms(now);
-        match after_log_flush(held, !settled, || waited.settled(t_req, remaining)) {
-            AfterFlush::Reset => break,
+        // Gave up only if the bound is still passed after the check above: a switch that completed
+        // during the flush made the wait patient (I12), which a reset without a check would ignore.
+        let gave_up = !settled && remaining == 0;
+        match after_log_flush(held, gave_up, || waited.settled(t_req, remaining)) {
+            AfterFlush::Reset => {
+                // The same synchronous step as the check above (design D5, A34): on this path and
+                // on the one that gave up at its bound, which skipped `settled_now`.
+                let last = decide_note();
+                if last != preview {
+                    log_note(&last);
+                }
+                crate::handover_note::write(last.map_or([0; 3], note_words));
+                break;
+            }
             AfterFlush::Held => info!(
                 "restart: a factory reset or the image mark moved on during the log flush, waiting again"
             ),
