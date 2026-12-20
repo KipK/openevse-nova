@@ -19,6 +19,13 @@ pub const EVENT_QUEUE_CAP: usize = 32;
 /// Minimum time between the relay opening and any resume (design D11): no `$FE`, and no
 /// `$SB` while a pause is held, within this window. A constant, not configurable in M1.
 pub const MIN_OFF_MS: u64 = 30_000;
+/// Longest time a firmware update hold closes its gate, from the moment the charger first
+/// saw its upload number (change `m2-ota-not-while-charging`, design D4, I4): a hold whose
+/// drop never happens (a bug, a wedged task) stops pausing the charger after it.
+pub const HOLD_MAX_MS: u64 = 400_000;
+/// Longest time from the charger's creation to its first state observation for an update
+/// hand-over hint to count (change `m2-ota-not-while-charging`, design D5, I7).
+pub const HANDOVER_MAX_MS: u64 = 15_000;
 /// Earliest plausible wall clock, 2026-01-01T00:00:00Z (design D7).
 pub const PLAUSIBLE_UNIX_S: u64 = 1_767_225_600;
 
@@ -84,6 +91,25 @@ impl UserSettings {
             temporary: None,
         }
     }
+}
+
+/// What the previous image left for this start (change `m2-ota-not-while-charging`, design
+/// D5), given with the charger's creation time
+/// ([`Charger::with_start_hint`](super::Charger::with_start_hint)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartHint {
+    /// A valid hand-over note: the controller was put to sleep by Nova's own gate pause
+    /// (the update hold) right before the restart into this image.
+    UpdateHandover,
+}
+
+/// The firmware update hold in force (change `m2-ota-not-while-charging`, design D2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UpdateHold {
+    /// The upload number core 0 gave.
+    pub upload: u32,
+    /// When the charger first saw that number (its clock).
+    pub since_ms: u64,
 }
 
 /// A user command (design D8). Transports must not retain or replay them.
@@ -245,6 +271,9 @@ pub struct ChargerState {
     /// or a `$FE` the controller is still processing). The factory reset erases only on this
     /// proof (`m1-api-v1` D3).
     pub pause_confirmed_at_ms: Option<u64>,
+    /// The firmware update hold, while it closes the gate "firmware update" (within
+    /// [`HOLD_MAX_MS`] of `since_ms`); `None` otherwise, an expired hold included.
+    pub update_hold: Option<UpdateHold>,
 }
 
 /// One event; `seq` is one greater than the previous event's (design D10).

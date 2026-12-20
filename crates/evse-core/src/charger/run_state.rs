@@ -287,6 +287,20 @@ impl RunLatches {
         }
     }
 
+    /// The first observation after Nova's start showed the controller sleeping and the
+    /// update hand-over hint holds (change `m2-ota-not-while-charging`, design D5): the
+    /// sleep is Nova's own gate pause, ended only by the resume rules (the dwell, and the
+    /// minimum off time that runs from Nova's start), not an external stop. Called right
+    /// after [`RunLatches::on_state`] for that observation.
+    pub(crate) fn handed_over(&mut self) {
+        debug_assert!(
+            self.prev_state == Some(STATE_SLEEPING),
+            "hand-over on a reading that is not a sleep"
+        );
+        self.external_stop = false;
+        self.nova_paused = true;
+    }
+
     /// Nova's `$FS` accepted while the controller already sleeps.
     pub(crate) fn pause_accepted_while_sleeping(&mut self) {
         if !self.external_stop {

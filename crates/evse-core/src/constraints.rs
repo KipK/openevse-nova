@@ -84,6 +84,9 @@ pub struct Inputs {
     /// `false` after the controller rejected a mandatory resync read.
     pub controller_supported: bool,
     pub mode_off: bool,
+    /// A firmware update hold is in force within its bound (change
+    /// `m2-ota-not-while-charging`, design D2): closes [`Gate::FirmwareUpdate`].
+    pub firmware_update: bool,
 }
 
 /// Source of a current cap. The declaration order is the tie order: when several caps share the
@@ -155,16 +158,18 @@ pub enum Gate {
     UnsupportedController,
     InstallerConfigInvalid,
     BelowMinimum,
+    FirmwareUpdate,
 }
 
 impl Gate {
-    pub const ALL: [Gate; 6] = [
+    pub const ALL: [Gate; 7] = [
         Gate::ModeOff,
         Gate::ControllerFault,
         Gate::HeartbeatUnavailable,
         Gate::UnsupportedController,
         Gate::InstallerConfigInvalid,
         Gate::BelowMinimum,
+        Gate::FirmwareUpdate,
     ];
 
     /// Reason shown to the user while the gate is closed.
@@ -176,6 +181,7 @@ impl Gate {
             Gate::UnsupportedController => "unsupported controller",
             Gate::InstallerConfigInvalid => "installer configuration invalid",
             Gate::BelowMinimum => "below minimum current",
+            Gate::FirmwareUpdate => "firmware update",
         }
     }
 
@@ -187,6 +193,7 @@ impl Gate {
             Gate::UnsupportedController => 1 << 3,
             Gate::InstallerConfigInvalid => 1 << 4,
             Gate::BelowMinimum => 1 << 5,
+            Gate::FirmwareUpdate => 1 << 6,
         }
     }
 }
@@ -328,6 +335,9 @@ pub fn resolve(inputs: &Inputs) -> Resolution {
     }
     if permitted_ma < MIN_CHARGE_MA {
         closed.insert(Gate::BelowMinimum);
+    }
+    if inputs.firmware_update {
+        closed.insert(Gate::FirmwareUpdate);
     }
 
     let target = if closed.is_empty() {
@@ -482,6 +492,7 @@ mod tests {
             heartbeat_available: true,
             controller_supported: true,
             mode_off: false,
+            firmware_update: false,
         };
         let resolution = resolve(&inputs);
         for (cap, source) in resolution.caps.iter().zip(CapSource::ALL) {

@@ -79,6 +79,9 @@ pub struct ConsoleLimits {
     pub reset_latch: bool,
     /// The end of the charger's minimum off time: no `$FE` before it, whatever the path.
     pub enable_not_before_ms: u64,
+    /// The charger's firmware update gate is closed (change `m2-ota-not-while-charging`,
+    /// design D2): no `$FE`, `$FD` or `$FR`.
+    pub update_hold: bool,
 }
 
 /// Why a console command is refused for the state it would act on (design D5).
@@ -105,6 +108,10 @@ pub enum ConsoleRefused {
     Charging,
     /// A hand-built command that does not encode (a parsed one always does).
     Invalid,
+    /// `$FE`, `$FD` or `$FR` while a firmware update holds the charger paused (change
+    /// `m2-ota-not-while-charging`, design D2): each would wake the controller or leave it
+    /// in a state the update's hand-over does not know.
+    FirmwareUpdate,
 }
 
 /// How a console command ended (design D4 `outcome`, plus the refusals at submit or pick).
@@ -703,6 +710,14 @@ impl Link {
         }
         if limits.reset_latch {
             return Check::Refuse(Busy);
+        }
+        // At submit and again at the pick: a hold raised in between refuses too.
+        let wakes = matches!(
+            cmd,
+            ConsoleCommand::Enable | ConsoleCommand::Disable | ConsoleCommand::Restart
+        );
+        if limits.update_hold && wakes {
+            return Check::Refuse(FirmwareUpdate);
         }
         // A stale target stops the pulses and caps the link's `$SC` at 6 A so the
         // controller's heartbeat fallback holds; a console set would lift it.

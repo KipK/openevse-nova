@@ -207,6 +207,7 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
         permitted_ma: 16_000,
         reset_latch: false,
         enable_not_before_ms: 0,
+        update_hold: false,
     };
     h.set_console_limits(limits);
     h.advance(100);
@@ -624,6 +625,7 @@ impl Sim {
             permitted_ma: u32::from(INSTALLER_MAX_A) * 1000,
             reset_latch: false,
             enable_not_before_ms: 0,
+            update_hold: false,
         });
         Sim {
             link,

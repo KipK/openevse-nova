@@ -23,6 +23,7 @@ const LIMITS: ConsoleLimits = ConsoleLimits {
     permitted_ma: 16_000,
     reset_latch: false,
     enable_not_before_ms: 0,
+    update_hold: false,
 };
 
 fn cmd(text: &str) -> ConsoleCommand {
@@ -843,6 +844,67 @@ fn scenario_set_during_a_factory_reset() {
     assert_eq!(outcome(&h, id).result, refused(ConsoleRefused::Busy));
     assert!(h.console_sent.is_empty());
     assert_eq!(h.ctl.state, 0xFE);
+}
+
+/// Change `m2-ota-not-while-charging`, design D2 "Debug console": while the charger's
+/// firmware update gate is closed, `$FE`, `$FD` and `$FR` are refused `firmware_update` at
+/// submit and at the pick; reads, `$FS` and `$SC a V` keep their own rules. The factory reset
+/// latch is checked first.
+#[test]
+fn run_state_wakes_refused_during_an_update_hold() {
+    let held_limits = ConsoleLimits {
+        update_hold: true,
+        ..LIMITS
+    };
+    let mut h = paused();
+    h.advance(60_000);
+    h.set_console_limits(held_limits);
+    for set in ["$FE", "$FD", "$FR"] {
+        assert_eq!(
+            refusal(h.console(set)),
+            refused(ConsoleRefused::FirmwareUpdate),
+            "{set}"
+        );
+    }
+    assert!(h.console_sent.is_empty());
+    assert_eq!(h.ctl.state, 0xFE);
+    assert!(h.console("$GE").is_ok(), "reads stay allowed");
+    h.advance(2000);
+    assert!(
+        h.console("$SC 10 V").is_ok(),
+        "volatile current: its own rules"
+    );
+    h.advance(10_000);
+    assert!(h.console("$FS").is_ok(), "sleep: its own rules");
+    h.advance(10_000);
+    assert_eq!(h.console_bodies(), ["GE", "SC 10 V", "FS"]);
+
+    // The reset latch wins: `busy`, as before this change.
+    let mut h = paused();
+    h.advance(60_000);
+    h.set_console_limits(ConsoleLimits {
+        reset_latch: true,
+        ..held_limits
+    });
+    assert_eq!(refusal(h.console("$FE")), refused(ConsoleRefused::Busy));
+
+    // The hold is raised between submit and pick.
+    for set in ["$FE", "$FD", "$FR"] {
+        let mut h = paused();
+        h.advance(60_000);
+        let in_flight = link_frame_in_flight(&mut h);
+        let id = h.console_only(cmd(set)).unwrap();
+        h.set_console_limits(held_limits);
+        deliver(&mut h, in_flight);
+        h.pump();
+        assert_eq!(
+            outcome(&h, id).result,
+            refused(ConsoleRefused::FirmwareUpdate),
+            "{set}"
+        );
+        assert!(h.console_sent.is_empty(), "{set}");
+        assert_eq!(h.ctl.state, 0xFE, "{set}");
+    }
 }
 
 #[test]

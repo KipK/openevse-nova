@@ -502,7 +502,11 @@ pub enum Refusal {
     Charging,
     Stale,
     CapacityMismatch,
-    TooSoon { retry_after_s: u32 },
+    TooSoon {
+        retry_after_s: u32,
+    },
+    /// `$FE`, `$FD` or `$FR` during a firmware update hold (`m2-ota-not-while-charging` D2).
+    FirmwareUpdate,
 }
 
 impl Refusal {
@@ -518,7 +522,8 @@ impl Refusal {
             | Self::Charging
             | Self::Stale
             | Self::CapacityMismatch
-            | Self::TooSoon { .. } => 409,
+            | Self::TooSoon { .. }
+            | Self::FirmwareUpdate => 409,
         }
     }
 
@@ -535,6 +540,7 @@ impl Refusal {
             Self::Stale => "stale",
             Self::CapacityMismatch => "capacity_mismatch",
             Self::TooSoon { .. } => "too_soon",
+            Self::FirmwareUpdate => "firmware_update",
         }
     }
 }
@@ -572,6 +578,7 @@ impl From<ConsoleRefused> for ApiError {
             ConsoleRefused::CapacityMismatch => Self::CommandRefused(Refusal::CapacityMismatch),
             ConsoleRefused::Charging => Self::CommandRefused(Refusal::Charging),
             ConsoleRefused::Invalid => Self::CommandRefused(Refusal::Invalid),
+            ConsoleRefused::FirmwareUpdate => Self::CommandRefused(Refusal::FirmwareUpdate),
         }
     }
 }

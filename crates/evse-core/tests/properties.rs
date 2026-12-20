@@ -1,8 +1,8 @@
 //! Resolver invariants (spec `charge-constraints` "Resolver invariants", design D12).
 
 use evse_core::constraints::{
-    resolve, CapSource, CapState, ControllerTarget, Inputs, Reading, Resolution, TemporaryLimit,
-    UserLimit, COMMS_LOSS_CAP_MA, MIN_CHARGE_MA, SAFE_CAP_MA,
+    resolve, CapSource, CapState, ControllerTarget, Gate, Inputs, Reading, Resolution,
+    TemporaryLimit, UserLimit, COMMS_LOSS_CAP_MA, MIN_CHARGE_MA, SAFE_CAP_MA,
 };
 use proptest::prelude::*;
 
@@ -92,6 +92,7 @@ prop_compose! {
         heartbeat_available in any::<bool>(),
         controller_supported in any::<bool>(),
         mode_off in any::<bool>(),
+        firmware_update in any::<bool>(),
     ) -> Inputs {
         Inputs {
             now_ms,
@@ -104,6 +105,7 @@ prop_compose! {
             heartbeat_available,
             controller_supported,
             mode_off,
+            firmware_update,
         }
     }
 }
@@ -323,11 +325,28 @@ proptest! {
         not_raised(&inputs, &Inputs { mode_off: true, ..inputs })?;
         not_raised(&inputs, &Inputs { heartbeat_available: false, ..inputs })?;
         not_raised(&inputs, &Inputs { controller_supported: false, ..inputs })?;
+        not_raised(&inputs, &Inputs { firmware_update: true, ..inputs })?;
         if let Some(reading) = inputs.controller_fault {
             not_raised(&inputs, &Inputs {
                 controller_fault: Some(Reading { value: true, ..reading }),
                 ..inputs
             })?;
         }
+    }
+
+    /// Change `m2-ota-not-while-charging` I9: the update hold changes only its own gate,
+    /// never a cap or another gate.
+    #[test]
+    fn firmware_update_hold_changes_only_its_gate(inputs in inputs()) {
+        let held = resolve(&Inputs { firmware_update: true, ..inputs });
+        let free = resolve(&Inputs { firmware_update: false, ..inputs });
+        prop_assert_eq!(held.permitted_ma, free.permitted_ma);
+        prop_assert_eq!(held.caps, free.caps);
+        prop_assert!(held.closed.contains(Gate::FirmwareUpdate));
+        prop_assert!(!free.closed.contains(Gate::FirmwareUpdate));
+        for gate in Gate::ALL.into_iter().filter(|g| *g != Gate::FirmwareUpdate) {
+            prop_assert_eq!(held.closed.contains(gate), free.closed.contains(gate));
+        }
+        prop_assert_eq!(held.target, ControllerTarget::Pause);
     }
 }

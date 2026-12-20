@@ -73,6 +73,8 @@ pub fn resolver_inputs(
         heartbeat_available: snapshot.heartbeat_available,
         controller_supported: health != Health::Unsupported,
         mode_off,
+        // Not a link reading: the charger sets it from its update hold.
+        firmware_update: false,
     }
 }
 

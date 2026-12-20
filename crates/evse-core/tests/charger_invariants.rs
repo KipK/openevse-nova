@@ -26,6 +26,19 @@
 //!
 //! Local controller actions are delivered at once and only while the line works: a state
 //! change Nova cannot observe is out of scope of the oracle (design "Failure modes").
+//!
+//! Change `m2-ota-not-while-charging` (task 1.4), `scenario_hold_never_raises_the_current`:
+//! the same operations plus firmware update hold numbers, debug-console commands (`$FE`,
+//! `$FD`, `$FR` while a hold is in force, reads and `$SC n V` at any time; no `$FS`, see
+//! `hold_op`) and Nova
+//! restarts with the hand-over hint (random creation time, line cut at the start for a
+//! random time, a controller reboot during it), after a hold or not. Extra oracles (see
+//! `charger_support`): no `$FE`/`$SB` of Nova's and no console `$FE`/`$FD`/`$FR` while a hold
+//! is in force within its bound (I1); the hold is applied in the call that raises it, as a
+//! gate and a pause target only (I9; the resolver property `firmware_update_hold_changes_only
+//! _its_gate` covers the current); a first sleeping reading is Nova's pause only with the
+//! hint, the link up, no controller reboot before it and within `HANDOVER_MAX_MS` of the
+//! hint's creation, and an external stop otherwise (I7).
 mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
@@ -86,6 +99,23 @@ enum Op {
     /// Core 0's factory reset latch (`Charger::hold_local_resume`): no button resume is
     /// decided while it is set (asserted by the harness).
     Hold(bool),
+    /// Core 0's firmware update hold (`Charger::hold_for_update`), 0: none.
+    UpdateHold(u32),
+    /// A debug-console command typed as this text. Run-state wakes are sent only while an
+    /// update hold is in force (where they must be refused); the console's own guards are
+    /// the link tests'.
+    Console(&'static str),
+    /// A Nova restart with the update hand-over hint created `created_before_ms` before it,
+    /// after raising the hold `hold` and waiting `settle_ms` (the update), the line cut for
+    /// `cut_ms` from the restart, and then the controller's `$AB` of a reboot into sleep
+    /// (`reboot` 1) or its whole boot into sleep (2) delivered first.
+    Handover {
+        hold: Option<u32>,
+        settle_ms: u64,
+        created_before_ms: u64,
+        cut_ms: u64,
+        reboot: u8,
+    },
 }
 
 fn command() -> impl Strategy<Value = Command> {
@@ -164,6 +194,41 @@ fn controller() -> impl Strategy<Value = FakeController> {
             ctl.late_at = late_at;
             ctl
         })
+}
+
+/// [`op`] plus the operations of change `m2-ota-not-while-charging`.
+fn hold_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        8 => op(),
+        2 => (0u32..4).prop_map(Op::UpdateHold),
+        // No console `$FS`: with `late_at` its `$AT` can reach Nova after a `$FS` of
+        // Nova's (a gate closing, the hold), and the sleep then reads as Nova's (D5
+        // "Attribution", the same before this change with any gate). Out of scope here,
+        // as a silent press is; `console_reads_sleep_and_volatile_current_keep_their_
+        // rules_during_the_hold` and the `rapi` link tests cover a console `$FS`.
+        1 => prop_oneof![
+            Just("$FE"),
+            Just("$FD"),
+            Just("$FR"),
+            Just("$SC 10 V"),
+            Just("$GS"),
+        ]
+        .prop_map(Op::Console),
+        2 => (
+            proptest::option::weighted(0.7, 1u32..4),
+            0u64..60_000,
+            prop_oneof![2 => 0u64..2_000, 1 => 0u64..20_000],
+            prop_oneof![2 => Just(0u64), 1 => 0u64..25_000],
+            0u8..3,
+        )
+            .prop_map(|(hold, settle_ms, created_before_ms, cut_ms, reboot)| Op::Handover {
+                hold,
+                settle_ms,
+                created_before_ms,
+                cut_ms,
+                reboot,
+            }),
+    ]
 }
 
 /// Clock origin: 0, or within about 200 s of `u64::MAX`, so the saturating deadline paths
@@ -301,6 +366,44 @@ fn apply(h: &mut ChargerHarness, op: Op) {
         }
         Op::Garbage(bytes) => h.inject(&bytes),
         Op::Hold(held) => h.hold_local_resume(held),
+        Op::UpdateHold(upload) => {
+            h.hold_for_update(upload);
+        }
+        Op::Console(text) => {
+            let wakes = matches!(text, "$FE" | "$FD" | "$FR");
+            if !wakes || h.hold_in_force() {
+                let _ = h.console(text);
+            }
+        }
+        Op::Handover {
+            hold,
+            settle_ms,
+            created_before_ms,
+            cut_ms,
+            reboot,
+        } => {
+            if let Some(upload) = hold {
+                h.hold_for_update(upload);
+                h.advance(settle_ms);
+            }
+            let settings = h.ch.settings();
+            let was_muted = h.ctl.mute;
+            h.ctl.mute |= cut_ms > 0;
+            let created_ms = h.now.saturating_sub(created_before_ms);
+            h.restart_nova_handover(settings, created_ms);
+            if cut_ms > 0 {
+                h.advance(cut_ms);
+                h.ctl.mute = was_muted;
+                if !h.ctl.mute && !h.ctl.boot_locked {
+                    let bytes = match reboot {
+                        1 => h.ctl.reboot(h.now, 0xFE),
+                        2 => h.ctl.boot(h.now, true),
+                        _ => Vec::new(),
+                    };
+                    h.inject(&bytes);
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -314,6 +417,10 @@ struct Counts {
     fe_after_external: u32,
     events_dropped: u32,
     temporary_active: u32,
+    update_gate: u32,
+    handover_applied: u32,
+    handover_refused: u32,
+    fe_after_handover: u32,
 }
 
 fn run_case(
@@ -389,6 +496,10 @@ fn run_case(
     c.fe_after_external += u32::from(h.cov.fe_after_external);
     c.events_dropped += u32::from(h.cov.events_dropped);
     c.temporary_active += u32::from(h.cov.temporary_active);
+    c.update_gate += u32::from(h.cov.update_gate);
+    c.handover_applied += u32::from(h.cov.handover_applied);
+    c.handover_refused += u32::from(h.cov.handover_refused);
+    c.fe_after_handover += u32::from(h.cov.fe_after_handover);
     Ok(())
 }
 
@@ -428,6 +539,53 @@ fn scenario_arbitrary_control_sequences() {
         ("$FE ending an external stop", pct(c.fe_after_external), 1.2),
         ("events dropped", pct(c.events_dropped), 15.0),
         ("temporary limit active", pct(c.temporary_active), 4.0),
+    ];
+    eprintln!("coverage over {} cases:", c.cases);
+    for (what, share, _) in shares {
+        eprintln!("  {what}: {share:.1} %");
+    }
+    for (what, share, min) in shares {
+        assert!(share >= min, "coverage of {what}: {share:.1} % < {min} %");
+    }
+}
+
+/// Change `m2-ota-not-while-charging` task 1.4 (I1, I7, I9), 10 000 cases: see the module
+/// documentation.
+#[test]
+fn scenario_hold_never_raises_the_current() {
+    let config = Config {
+        cases: CASES,
+        source_file: Some(file!()),
+        ..Config::default()
+    };
+    let mut runner = TestRunner::new(config);
+    let counts = RefCell::new(Counts::default());
+    let strategy = (
+        controller(),
+        any::<bool>(),
+        origin(),
+        prop::collection::vec(hold_op(), 1..40),
+    );
+    let result = runner.run(&strategy, |(ctl, off, origin, ops)| {
+        run_case(ctl, off, origin, ops, &counts)
+    });
+    match result {
+        Ok(()) => {}
+        Err(TestError::Fail(reason, (ctl, off, origin, ops))) => panic!(
+            "Test failed: {reason}.\nminimal failing input: ctl = {ctl:#?}, off = {off}, \
+             origin = {origin}, ops = {ops:#?}\n\tsuccesses: 0"
+        ),
+        Err(e) => panic!("{e}"),
+    }
+    let c = counts.into_inner();
+    let pct = |n: u32| f64::from(n) * 100.0 / f64::from(c.cases.max(1));
+    // Minimums at about 60 % of the shares measured over 10 000 cases (89.5, 68.0, 25.5 and
+    // 17.8 %).
+    let shares = [
+        ("update gate closed", pct(c.update_gate), 50.0),
+        ("hand-over applied", pct(c.handover_applied), 40.0),
+        ("hand-over refused", pct(c.handover_refused), 15.0),
+        ("$FE after a hand-over", pct(c.fe_after_handover), 10.0),
     ];
     eprintln!("coverage over {} cases:", c.cases);
     for (what, share, _) in shares {

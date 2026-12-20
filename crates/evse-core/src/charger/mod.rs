@@ -26,9 +26,10 @@ pub(crate) use energy::{MAX_CURRENT_MA, MAX_STEP_MS, MAX_VOLTAGE_MV};
 pub use inputs::{resolver_inputs, MaxAges, READING_POLL_PERIODS};
 pub use types::{
     Accepted, ButtonAction, ChargeStatus, ChargerConfig, ChargerState, Command, ControllerFault,
-    Event, EventKind, LinkStatus, Mode, PauseCause, PausedBy, Rejected, TemporarySetting,
-    UserSettings, Value, Warning, DEFAULT_RESUME_DWELL_MS, EVENT_QUEUE_CAP, MIN_LIMIT_MA,
-    MIN_OFF_MS, PLAUSIBLE_UNIX_S, TEMPORARY_MAX_S, TEMPORARY_MIN_S,
+    Event, EventKind, LinkStatus, Mode, PauseCause, PausedBy, Rejected, StartHint,
+    TemporarySetting, UpdateHold, UserSettings, Value, Warning, DEFAULT_RESUME_DWELL_MS,
+    EVENT_QUEUE_CAP, HANDOVER_MAX_MS, HOLD_MAX_MS, MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S,
+    TEMPORARY_MAX_S, TEMPORARY_MIN_S,
 };
 
 use rapi::link::{
@@ -87,6 +88,24 @@ pub fn vehicle_presence(
     }
 }
 
+/// A charge is in progress (change `m2-ota-not-while-charging`, design D1, I2): `state`, read
+/// from the charger at `read_at_ms`, is at most `max_age_ms` old at `now_ms`, its link is
+/// `Up` and it shows status `charging` (a state reading 0x03 within its own maximum age).
+/// The link check matters: the status still reads `charging` from a fresh 0x03 while the
+/// link resyncs after a reboot or is `Unsupported`. A sleeping controller is never
+/// charging, whatever its vflags still show (A20). A state read after `now_ms` (the other
+/// core published in between) counts as fresh.
+pub fn charge_in_progress(
+    state: &ChargerState,
+    read_at_ms: u64,
+    now_ms: u64,
+    max_age_ms: u64,
+) -> bool {
+    now_ms.saturating_sub(read_at_ms) <= max_age_ms
+        && state.link == LinkStatus::Up
+        && state.status == ChargeStatus::Charging
+}
+
 /// The target is refreshed at least this often without input (spec "Target follows every
 /// input").
 const REFRESH_MS: u64 = 1000;
@@ -98,6 +117,25 @@ struct Emitted {
     limit: Option<(u32, CapSource)>,
     gates: Option<Gates>,
     link: Option<LinkStatus>,
+}
+
+/// The firmware update hold as core 0 gives it (change `m2-ota-not-while-charging`, design
+/// D2, D4). Kept when the number goes back to 0, so the same number given again keeps the
+/// time it was first seen: the bound never restarts for one upload.
+#[derive(Clone, Copy, Debug)]
+struct HoldSeen {
+    upload: u32,
+    first_seen_ms: u64,
+    /// The number is the one given at the latest call (not 0 since).
+    given: bool,
+    /// The bound was reported once (see [`Charger::hold_for_update`]).
+    reported: bool,
+}
+
+impl HoldSeen {
+    fn in_force(&self, now_ms: u64) -> bool {
+        self.given && now_ms.saturating_sub(self.first_seen_ms) < HOLD_MAX_MS
+    }
 }
 
 /// What the charger has already taken from the link snapshot.
@@ -141,6 +179,11 @@ pub struct Charger {
     button_resume_undo: Option<run_state::BeforeResume>,
     /// Last time every gate except mode Off reopened (D5 dwell).
     gates_open_since_ms: Option<u64>,
+    /// See [`Charger::hold_for_update`].
+    update_hold: Option<HoldSeen>,
+    /// Creation time of an update hand-over hint not used or discarded yet (see
+    /// [`Charger::with_start_hint`]).
+    handover_from_ms: Option<u64>,
     resolution: Resolution,
     requested: ControllerTarget,
     start: Start,
@@ -185,6 +228,8 @@ impl Charger {
             local_resume_held: false,
             button_resume_undo: None,
             gates_open_since_ms: None,
+            update_hold: None,
+            handover_from_ms: None,
             resolution,
             requested: ControllerTarget::Pause,
             start: Start::Hold,
@@ -193,6 +238,21 @@ impl Charger {
             next_refresh_ms: 0,
             now_ms: 0,
         }
+    }
+
+    /// The previous image's hand-over (change `m2-ota-not-while-charging`, design D5, I7),
+    /// with `now_ms`, the time of this creation on the clock of every later call. The first
+    /// state observation decides: a reading received with the link up that shows the
+    /// controller sleeping is Nova's own gate pause, not an external stop, if it comes
+    /// within [`HANDOVER_MAX_MS`] of `now_ms` and no controller reboot was seen or detected
+    /// before it. Any other first observation, a first sleeping report received while the
+    /// link is not up, or a reboot first, discards the hint: the sleep is then an external
+    /// stop, as without it.
+    pub fn with_start_hint(mut self, hint: StartHint, now_ms: u64) -> Charger {
+        match hint {
+            StartHint::UpdateHandover => self.handover_from_ms = Some(now_ms),
+        }
+        self
     }
 
     pub fn config(&self) -> &ChargerConfig {
@@ -282,6 +342,56 @@ impl Charger {
         // No new time is read here: `update` uses the last call's `now_ms`, and the latch
         // change alone alters the start policy, not any deadline.
         self.update();
+    }
+
+    /// The firmware update hold (change `m2-ota-not-while-charging`, design D2, D4): core 1
+    /// gives core 0's upload number, 0 for none, before every input call (a level, like
+    /// [`Charger::hold_local_resume`]). While a number is given and less than
+    /// [`HOLD_MAX_MS`] has passed since the charger first saw it, the gate "firmware update"
+    /// is closed: the target is a pause, resumes are refused, a pending resume decision is
+    /// cancelled and the debug console's `$FE`, `$FD` and `$FR` are refused. A new number
+    /// restarts the bound; the same number given again after a 0 does not. That relies on
+    /// the firmware's upload numbers (`mailbox.next_upload()`) being unique within a boot:
+    /// the same number again is the same upload, a retry of a stale value, never a new one.
+    ///
+    /// Returns `true` once per number, at the first call that finds its bound passed while
+    /// it is still given, for the caller's warning; the gate then reopens and the pause ends
+    /// only by the resume rules.
+    pub fn hold_for_update(&mut self, now_ms: u64, upload: u32) -> bool {
+        self.begin(now_ms);
+        let now = self.now_ms;
+        if upload == 0 {
+            if let Some(seen) = self.update_hold.as_mut() {
+                seen.given = false;
+            }
+        } else if let Some(seen) = self.update_hold.as_mut().filter(|s| s.upload == upload) {
+            seen.given = true;
+        } else {
+            self.update_hold = Some(HoldSeen {
+                upload,
+                first_seen_ms: now,
+                given: true,
+                reported: false,
+            });
+        }
+        let expired = match self.update_hold.as_mut() {
+            Some(seen) if seen.given && !seen.in_force(now) && !seen.reported => {
+                seen.reported = true;
+                true
+            }
+            _ => false,
+        };
+        // Apply a change at once (the gate, the target and the console limits), as the input
+        // call that follows would: the same `now_ms`, no other input.
+        if self.update_hold_in_force() != self.resolution.closed.contains(Gate::FirmwareUpdate) {
+            self.update();
+        }
+        expired
+    }
+
+    fn update_hold_in_force(&self) -> bool {
+        self.update_hold
+            .is_some_and(|seen| seen.in_force(self.now_ms))
     }
 
     /// Wall clock from SNTP (owner decision Q2). Fixes the end of a restored temporary
@@ -451,6 +561,7 @@ impl Charger {
             permitted_ma: self.resolution.permitted_ma,
             reset_latch: self.local_resume_held,
             enable_not_before_ms: self.run.min_off_end_ms(),
+            update_hold: self.resolution.closed.contains(Gate::FirmwareUpdate),
         }
     }
 
@@ -529,6 +640,12 @@ impl Charger {
                 .map(|t| after(t, self.cfg.resume_dwell_ms)),
         );
         consider(Some(self.run.min_off_end_ms()));
+        // The update hold's bound: the gate reopens then without any other input.
+        consider(
+            self.update_hold
+                .filter(|seen| seen.given)
+                .map(|seen| after(seen.first_seen_ms, HOLD_MAX_MS)),
+        );
         deadline
     }
 
@@ -606,6 +723,13 @@ impl Charger {
             button_owned: self.button_owned(),
             events_dropped: self.events.dropped(),
             pause_confirmed_at_ms: self.obs.pause_confirmed_at_ms,
+            update_hold: self
+                .update_hold
+                .filter(|_| r.closed.contains(Gate::FirmwareUpdate))
+                .map(|seen| UpdateHold {
+                    upload: seen.upload,
+                    since_ms: seen.first_seen_ms,
+                }),
         }
     }
 
@@ -663,6 +787,8 @@ impl Charger {
             .any(|e| matches!(e, LinkEvent::ControllerRebooted { .. }))
         {
             self.run.controller_rebooted(now);
+            // A controller reboot loses the sleep the hint vouches for (design D5).
+            self.handover_from_ms = None;
         }
         if self.link.console_sending().is_none() {
             self.run.console_exchange_ended();
@@ -705,7 +831,16 @@ impl Charger {
                 (pause_accepted && !rc_changed && o.value == STATE_SLEEPING)
                     .then_some(o.observed_at_ms);
             let owned = self.button_owned();
+            // Only the first observation after Nova's start may use the hint, whatever it shows.
+            let handed_over = self.handover_from_ms.take().is_some_and(|from_ms| {
+                o.value == STATE_SLEEPING
+                    && self.link.health() == Health::Up
+                    && o.observed_at_ms.saturating_sub(from_ms) < HANDOVER_MAX_MS
+            });
             self.run.on_state(now, o.value, rc, owned);
+            if handed_over {
+                self.run.handed_over();
+            }
             if o.value == STATE_SLEEPING && down {
                 self.run.sleep_reported_while_down(rc);
             }
@@ -800,7 +935,7 @@ impl Charger {
 
     /// The resolution at `now_ms` from the current snapshot and settings. Pure.
     fn resolve_now(&self) -> Resolution {
-        resolve(&resolver_inputs(
+        let mut inputs = resolver_inputs(
             self.link.snapshot(),
             self.link.health(),
             self.ages,
@@ -808,7 +943,9 @@ impl Charger {
             self.cfg.installer_max_ma,
             self.user.limit(),
             self.user.settings.mode == Mode::Off,
-        ))
+        );
+        inputs.firmware_update = self.update_hold_in_force();
+        resolve(&inputs)
     }
 
     fn update(&mut self) {

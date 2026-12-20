@@ -11,7 +11,7 @@ use evse_core::charger::{
     ChargeStatus, ChargerState, Command, EnergyCounters, LinkStatus, Mode, PauseCause, PausedBy,
     UserSettings, Value, MIN_OFF_MS,
 };
-use evse_core::charger::{ChargerConfig, TemporarySetting};
+use evse_core::charger::{ChargerConfig, TemporarySetting, UpdateHold};
 use evse_core::constraints::{CapSource, CapState, CapStatus, ControllerTarget, Gate, Gates};
 use evse_core::energy::{Meter, Saved};
 
@@ -235,6 +235,10 @@ pub fn full_state() -> ChargerState {
         button_owned: true,
         events_dropped: u32::MAX,
         pause_confirmed_at_ms: Some(u64::MAX),
+        update_hold: Some(UpdateHold {
+            upload: u32::MAX,
+            since_ms: u64::MAX,
+        }),
     }
 }
 

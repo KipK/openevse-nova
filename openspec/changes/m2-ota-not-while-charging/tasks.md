@@ -55,19 +55,21 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
 
 ## 1. `evse-core`: gate, hold, hand-over hint (agent: `senior-dev`, safety-path state machine)
 
-- [ ] 1.1 `Gate::FirmwareUpdate` appended to `Gate::ALL` with reason "firmware update", and its bit. Verify: the existing resolver tests pass, and `scenario_firmware_update_gate` (charge-constraints) passes [L1]
-- [ ] 1.2 `Charger::hold_for_update(now_ms, number)`, `HOLD_MAX_MS` = 400,000, and `ChargerState::update_hold { upload, since_ms }`. Verify (I4):
+- [x] 1.1 `Gate::FirmwareUpdate` appended to `Gate::ALL` with reason "firmware update", and its bit. Verify: the existing resolver tests pass, and `scenario_firmware_update_gate` (charge-constraints) passes [L1]
+- [x] 1.2 `Charger::hold_for_update(now_ms, number)`, `HOLD_MAX_MS` = 400,000, and `ChargerState::update_hold { upload, since_ms }`. Verify (I4):
   - `scenario_hold_during_a_connected_vehicle`;
   - `scenario_hold_that_outlives_its_bound` (warning logged once);
   - `scenario_new_upload_number` [L1]
-- [ ] 1.3 Release through the existing resume rules. Verify (I5):
+  - Done: `hold_for_update` returns `true` once when the bound passes (the firmware logs it, task 3.1); the number is kept across a 0, so the same number again keeps its first time
+- [x] 1.3 Release through the existing resume rules. Verify (I5):
   - `scenario_hold_released` (no `$FE` before t = 40000 ms);
   - `scenario_resume_refused_during_the_hold`;
   - `scenario_short_press_during_the_hold`;
   - `scenario_external_stop_kept_across_the_hold`;
   - a user pause and mode Off also survive the release [L1]
-- [ ] 1.4 Extend the control-invariant proptest with hold numbers, debug console commands (`$FE`, `$FD`, `$FR` among them), a random start hint (present or not, with a random creation time), random first observations (0xFE or another state, received with the link up or down, before or after 15000 ms) and controller reboots. Verify (I1, I7, I9): `scenario_hold_never_raises_the_current`, 10,000 cases; the fake controller's record shows no Nova or console wake while a hold is in force within its bound; a first sleeping observation becomes Nova's pause only with the hint, the link up, no controller reboot before it and within 15000 ms of the creation time, and is an external stop in every other case [L1]
-- [ ] 1.5 `StartHint::UpdateHandover` and the first-observation rule in `run_state`. Verify (I7):
+- [x] 1.4 Extend the control-invariant proptest with hold numbers, debug console commands (`$FE`, `$FD`, `$FR` among them), a random start hint (present or not, with a random creation time), random first observations (0xFE or another state, received with the link up or down, before or after 15000 ms) and controller reboots. Verify (I1, I7, I9): `scenario_hold_never_raises_the_current`, 10,000 cases; the fake controller's record shows no Nova or console wake while a hold is in force within its bound; a first sleeping observation becomes Nova's pause only with the hint, the link up, no controller reboot before it and within 15000 ms of the creation time, and is an external stop in every other case [L1]
+  - Done: `scenario_hold_never_raises_the_current` in `charger_invariants.rs` (same harness, new ops `UpdateHold`, `Console`, `Handover`); console `$FE`/`$FD`/`$FR` are sent only while a hold is in force, a console `$FS` is not generated (its late `$AT` crossing any Nova `$FS` reads as Nova's, D5 "Attribution", the same before this change with any gate; covered by the scenario tests instead); four seeds kept in the regression file with notes; every run replays all seeds of the file (10,043 cases)
+- [x] 1.5 `StartHint::UpdateHandover` and the first-observation rule in `run_state`. Verify (I7):
   - `scenario_sleeping_controller_after_an_update_hand_over`;
   - `scenario_sleeping_controller_without_a_hand_over` (unchanged behaviour);
   - `scenario_hand_over_with_mode_off_restored`;
@@ -75,8 +77,11 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
   - `scenario_controller_reboot_before_the_first_reading`;
   - `scenario_first_sleeping_report_while_the_link_is_down` (`sleep_reported_while_down` latches an external stop, the hint is discarded, design A37);
   - `scenario_hand_over_hint_expires` (`HANDOVER_MAX_MS` = 15000 ms from the `now_ms` given with the hint at the `Charger`'s creation, design D5, I7) [L1]
-- [ ] 1.6 `charge_in_progress(&ChargerState, now_ms, max_age_ms)`: status `charging`, snapshot within its maximum age. Verify: true only for a fresh 0x03; false for 0x02, sleeping (including 0xFE with the charging vflag 0x0040 still set, as a controller put to sleep from C reports it, A20), unknown and a stale snapshot [L1]
-- [ ] 1.7 Debug console during the hold (design D2 "Debug console", A35): `ConsoleLimits.update_hold` filled by `Charger::console_limits` while the gate `firmware_update` is closed within its bound, and `ConsoleRefused::FirmwareUpdate` for `$FE`, `$FD`, `$FR` in `console_check` right after the factory-reset latch check (crates `rapi` and `evse-core`). Verify (I1): `scenario_console_resume_during_an_update_hold`, `scenario_console_restart_and_disable_during_an_update_hold`, `scenario_update_hold_raised_while_a_console_resume_waits` (refused at the pick, no frame), and reads, `$FS` and `$SC n V` still judged by their own rules [L1]
+  - Done: "link up" is `Health::Up` at the reading; an `$AT FE` during the resync also discards the hint (`first_sleeping_report_during_the_resync_is_an_external_stop`)
+- [x] 1.6 `charge_in_progress(&ChargerState, now_ms, max_age_ms)`: status `charging`, snapshot within its maximum age. Verify: true only for a fresh 0x03; false for 0x02, sleeping (including 0xFE with the charging vflag 0x0040 still set, as a controller put to sleep from C reports it, A20), unknown and a stale snapshot [L1]
+  - Done, deviation: `charge_in_progress(&state, read_at_ms, now_ms, max_age_ms)`: `ChargerState` has no read time, so the snapshot's `read_at_ms` is a parameter; a read time after `now_ms` counts as fresh; it also requires `state.link == Up` (the status still reads `charging` from a fresh 0x03 during a resync), test `charge_in_progress_needs_the_link_up`
+- [x] 1.7 Debug console during the hold (design D2 "Debug console", A35): `ConsoleLimits.update_hold` filled by `Charger::console_limits` while the gate `firmware_update` is closed within its bound, and `ConsoleRefused::FirmwareUpdate` for `$FE`, `$FD`, `$FR` in `console_check` right after the factory-reset latch check (crates `rapi` and `evse-core`). Verify (I1): `scenario_console_resume_during_an_update_hold`, `scenario_console_restart_and_disable_during_an_update_hold`, `scenario_update_hold_raised_while_a_console_resume_waits` (refused at the pick, no frame), and reads, `$FS` and `$SC n V` still judged by their own rules [L1]
+  - Done: `api::console::Refusal::FirmwareUpdate` (409 `firmware_update`) and the gate name `firmware_update` added as compile fixes; `api/openapi.yaml` is left to 2.4
 
 ## 2. `api`: admission, hold token, note decision, contract (agent: `rust-dev`)
 
@@ -115,7 +120,7 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
 
 ## 5. Web UI (agent: `web-ui-dev`)
 
-- [ ] 5.1 Locales `charge.gate.firmware_update` (EN "Firmware update in progress", FR "Mise à jour du firmware en cours") and the firmware page's message for 409 `charge_in_progress`, with no automatic retry. Verify: `scenario_upload_refused_during_a_charge` and `scenario_second_viewer_during_an_update` (UI tests); `npm run check && npm test && npm run build` pass within the 92,160 B budget; `git diff --exit-code firmware/esp32/ui` is clean after the build commit [L1]
+- [x] 5.1 Locales `charge.gate.firmware_update` (EN "Firmware update in progress", FR "Mise à jour du firmware en cours") and the firmware page's message for 409 `charge_in_progress`, with no automatic retry. Verify: `scenario_upload_refused_during_a_charge` and `scenario_second_viewer_during_an_update` (UI tests); `npm run check && npm test && npm run build` pass within the 92,160 B budget; `git diff --exit-code firmware/esp32/ui` is clean after the build commit [L1]
 
 ## 6. L2 scenarios (agent: `esp-firmware-dev`; `test-runner` to run the suite)
 

@@ -26,6 +26,14 @@
 //! - no `$FD`, `$FC`, `$Z0`, and event sequence numbers strictly +1, a gap being exactly
 //!   the events counted as dropped since the last drain.
 //!
+//! Change `m2-ota-not-while-charging` (task 1.4): while the firmware update hold the harness
+//! handed in is in force (a number given, less than `HOLD_MAX_MS` since the harness first
+//! gave it), no `$FE` or `$SB` of Nova's and no console `$FE`, `$FD` or `$FR` is written. A
+//! restart may carry the update hand-over hint: the sleep the new run first reads is then
+//! Nova's own pause only if that reading comes with the link up, within `HANDOVER_MAX_MS` of
+//! the hint's creation and with no controller reboot since the restart; otherwise it is an
+//! external stop, whoever caused it.
+//!
 //! Change `m1-debug-console` (task 2.5): debug-console frames are recorded apart
 //! (`console_sent`), not in `sent`, and the state changes they cause are
 //! [`Cause::Console`], so a console `$FS` is an external stop in the oracles. They are
@@ -35,10 +43,10 @@
 use crate::link_support::{parse_frame, Cause, FakeController};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, Charger, ChargerConfig, Command, Event, EventKind, Mode,
-    PauseCause, PausedBy, Rejected, UserSettings, MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S,
-    TEMPORARY_MAX_S,
+    PauseCause, PausedBy, Rejected, StartHint, UserSettings, HANDOVER_MAX_MS, HOLD_MAX_MS,
+    MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S, TEMPORARY_MAX_S,
 };
-use evse_core::constraints::ControllerTarget;
+use evse_core::constraints::{ControllerTarget, Gate};
 use rapi::link::{
     ConsoleOutcome, ConsoleRequest, Health, Start, TargetKind, CONSOLE_SEND_WINDOW_MS,
 };
@@ -84,6 +92,14 @@ pub struct Coverage {
     pub fe_after_external: bool,
     pub events_dropped: bool,
     pub temporary_active: bool,
+    /// The charger closed the gate "firmware update" (change `m2-ota-not-while-charging`).
+    pub update_gate: bool,
+    /// A first sleeping reading taken as Nova's pause under the hand-over hint.
+    pub handover_applied: bool,
+    /// A first sleeping reading under the hint taken as an external stop.
+    pub handover_refused: bool,
+    /// `$FE` after a hand-over applied.
+    pub fe_after_handover: bool,
 }
 
 /// One of Nova's run frames (`$FS`, `$FE`) as sent. `sent_idx` (its index in `sent`) and
@@ -189,6 +205,17 @@ pub struct ChargerHarness {
     /// order, from the link snapshot.
     pub active_read_ms: Vec<u64>,
     next_console_id: u32,
+    /// Ground truth of the update hold handed in: (upload, first given at, still given).
+    /// The same number given again after a 0 keeps its first time.
+    pub update_hold: Option<(u32, u64, bool)>,
+    /// Creation time of the hand-over hint this run started with.
+    pub handover_from: Option<u64>,
+    /// The hint may apply to the first reading of this run (oracle's own rule, see the module
+    /// documentation; it may say yes when the core says no, never the other way round).
+    pub handed_over: bool,
+    /// Indices in the fake's transitions and in `events` at this run's start.
+    run_transitions_from: usize,
+    run_events_from: usize,
 }
 
 pub fn config() -> ChargerConfig {
@@ -249,6 +276,11 @@ impl ChargerHarness {
             gs_latency_ms: 0,
             active_read_ms: Vec::new(),
             next_console_id: 0,
+            update_hold: None,
+            handover_from: None,
+            handed_over: false,
+            run_transitions_from: 0,
+            run_events_from: 0,
         }
     }
 
@@ -274,7 +306,27 @@ impl ChargerHarness {
     /// [`Self::restart_nova`] with the configuration the new run boots with (a factory reset
     /// erased the installer record, so it differs from the old run's).
     pub fn restart_nova_with(&mut self, cfg: ChargerConfig, settings: UserSettings) {
-        self.ch = Charger::new(cfg, settings);
+        self.restart(cfg, settings, None);
+    }
+
+    /// [`Self::restart_nova`] with the update hand-over hint created at `created_ms`.
+    pub fn restart_nova_handover(&mut self, settings: UserSettings, created_ms: u64) {
+        let cfg = *self.ch.config();
+        self.restart(cfg, settings, Some(created_ms));
+    }
+
+    fn restart(&mut self, cfg: ChargerConfig, settings: UserSettings, hint: Option<u64>) {
+        let ch = Charger::new(cfg, settings);
+        self.ch = match hint {
+            Some(created_ms) => ch.with_start_hint(StartHint::UpdateHandover, created_ms),
+            None => ch,
+        };
+        self.handover_from = hint;
+        self.handed_over = false;
+        // The hold lives in core 0's RAM: a Nova restart loses it.
+        self.update_hold = None;
+        self.run_transitions_from = self.ctl.transitions.len();
+        self.run_events_from = self.events.len();
         self.local_resume_held = false;
         self.forget_button_resumes();
         self.installer_max_ma = cfg.installer_max_ma;
@@ -366,6 +418,51 @@ impl ChargerHarness {
         r.map(|a| a.settings_rev)
     }
 
+    /// Core 0's firmware update hold, as read before each input call (0: none). Returns what
+    /// the charger returned (its bound passed, reported once).
+    pub fn hold_for_update(&mut self, upload: u32) -> bool {
+        self.update_hold = match self.update_hold {
+            _ if upload == 0 => self.update_hold.map(|(n, at, _)| (n, at, false)),
+            Some((n, at, _)) if n == upload => Some((n, at, true)),
+            _ => Some((upload, self.now, true)),
+        };
+        let expired = self.ch.hold_for_update(self.now, upload);
+        self.pump();
+        let state = self.ch.state(self.now);
+        if state.closed.contains(Gate::FirmwareUpdate) {
+            self.cov.update_gate = true;
+        }
+        // The hold is applied in this call (I1): the gate, the pause target and its echo.
+        if self.hold_in_force() {
+            let (n, at, _) = self.update_hold.expect("in force");
+            assert!(
+                state.closed.contains(Gate::FirmwareUpdate),
+                "at {}",
+                self.now
+            );
+            assert_eq!(state.requested, ControllerTarget::Pause, "at {}", self.now);
+            assert_eq!(
+                state.update_hold.map(|u| (u.upload, u.since_ms)),
+                Some((n, at)),
+                "at {}",
+                self.now
+            );
+        } else {
+            assert!(
+                !state.closed.contains(Gate::FirmwareUpdate),
+                "at {}",
+                self.now
+            );
+        }
+        expired
+    }
+
+    /// Ground truth: the update hold handed in is in force now.
+    pub fn hold_in_force(&self) -> bool {
+        self.update_hold
+            .is_some_and(|(_, at, given)| given && self.now.saturating_sub(at) < HOLD_MAX_MS)
+    }
+
     /// Core 0's factory reset latch, as read before each input call.
     pub fn hold_local_resume(&mut self, held: bool) {
         self.local_resume_held = held;
@@ -435,7 +532,7 @@ impl ChargerHarness {
         let request = ConsoleRequest {
             id,
             command,
-            send_by_ms: self.now + CONSOLE_SEND_WINDOW_MS,
+            send_by_ms: self.now.saturating_add(CONSOLE_SEND_WINDOW_MS),
         };
         let r = self.ch.console_submit(self.now, request);
         self.pump();
@@ -608,6 +705,7 @@ impl ChargerHarness {
         if self.first_seen_state.is_none() && self.ch.link().snapshot().state.is_some() {
             self.first_seen_state = Some(self.ctl.state);
             self.first_seen_transition = self.ctl.transitions.len();
+            self.judge_handover();
         }
         if self.temporary_active() {
             self.cov.temporary_active = true;
@@ -674,6 +772,55 @@ impl ChargerHarness {
             self.events.push(e);
         }
         self.forget_undoable_after_an_active_read();
+    }
+
+    /// The first reading of a run that started with the hand-over hint: whether the hint may
+    /// apply, by the oracle's own rule; and, when the core took the first sleep as its own,
+    /// that the rule allowed it (I7).
+    ///
+    /// The conditions "link up" (`Health::Up` when the reading is judged) and "less than
+    /// [`HANDOVER_MAX_MS`] from the hint's creation" mirror the core's on purpose: they are
+    /// the spec's I7 thresholds, not something the oracle derives on its own. The reboot
+    /// condition is the oracle's own, from the fake controller's transitions.
+    fn judge_handover(&mut self) {
+        let Some(from_ms) = self.handover_from else {
+            return;
+        };
+        let link = self.ch.link();
+        let Some(reading) = link.snapshot().state else {
+            return;
+        };
+        let rebooted = self.ctl.transitions[self.run_transitions_from..]
+            .iter()
+            .any(|t| t.cause == Cause::Boot)
+            || self.events[self.run_events_from..]
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::ControllerRebooted { .. }));
+        let up = link.health() == Health::Up;
+        self.handed_over = self.first_seen_state == Some(0xFE)
+            && reading.value == 0xFE
+            && up
+            && reading.observed_at_ms.saturating_sub(from_ms) < HANDOVER_MAX_MS
+            && !rebooted;
+        let nova_pause = matches!(
+            self.ch.state(self.now).status,
+            ChargeStatus::Paused {
+                by: PausedBy::Nova(_)
+            }
+        );
+        if reading.value == 0xFE {
+            if nova_pause {
+                self.cov.handover_applied = true;
+            } else if self.ch.state(self.now).status == EXTERNAL {
+                self.cov.handover_refused = true;
+            }
+        }
+        assert!(
+            !(reading.value == 0xFE && nova_pause) || self.handed_over,
+            "first sleeping reading at {} taken as Nova's pause without a valid hand-over \
+             (hint from {from_ms}, link up {up}, rebooted {rebooted})",
+            self.now
+        );
     }
 
     /// A decision dropped before its `$FE` no longer ends an external stop.
@@ -746,18 +893,39 @@ impl ChargerHarness {
     /// run observes is sleeping (owner decision Q1); after a controller reboot into 0x00
     /// before that, nothing records it.
     fn external_stop_truth(&self) -> Option<u64> {
-        let mut ext = None;
+        // (index in the fake's transitions, time) of the latest external sleep, and of the
+        // latest sleep whoever caused it, each with no active state since.
+        let mut ext: Option<(usize, u64)> = None;
+        let mut any_sleep: Option<(usize, u64)> = None;
         for (i, t) in self.ctl.transitions.iter().enumerate() {
             if t.to == 0xFE {
+                any_sleep = Some((i, t.at_ms));
                 if t.cause != Cause::Nova && !self.lost_pause_before(i) {
-                    ext = Some(t.at_ms);
+                    ext = Some((i, t.at_ms));
                 }
             } else if matches!(t.to, 0x01..=0x03) {
                 ext = None;
+                any_sleep = None;
             }
         }
-        let forgotten =
-            ext.is_some_and(|t| t <= self.nova_start_ms) && self.first_seen_state != Some(0xFE);
+        let first_asleep = self.first_seen_state == Some(0xFE);
+        // Hand-over (I7): the sleep found at the start of this run (a transition before it,
+        // by order, not by time: the run may start and Nova pause again in one ms) is Nova's
+        // pause when the hint applied, and an external stop otherwise, even one Nova's
+        // previous run caused.
+        if self.handover_from.is_some() && first_asleep {
+            let before_run = |(i, _): &(usize, u64)| *i < self.run_transitions_from;
+            if self.handed_over {
+                return ext.filter(|e| !before_run(e)).map(|(_, t)| t);
+            }
+            if ext.is_none_or(|e| before_run(&e)) {
+                if let Some((_, t)) = any_sleep.filter(before_run) {
+                    return Some(t);
+                }
+            }
+        }
+        let ext = ext.map(|(_, t)| t);
+        let forgotten = ext.is_some_and(|t| t <= self.nova_start_ms) && !first_asleep;
         if forgotten {
             None
         } else {
@@ -909,6 +1077,12 @@ impl ChargerHarness {
             || matches!(name, "FS" | "FE" | "FD" | "FR" | "FP" | "FB")
             || (name == "SC" && tokens.len() == 3 && tokens[2] == "V");
         assert!(allowed, "console frame {body} outside the typed commands");
+        assert!(
+            !(matches!(name, "FE" | "FD" | "FR") && self.hold_in_force()),
+            "console {body} at {} during the update hold {:?}",
+            self.now,
+            self.update_hold
+        );
         if name == "SC" {
             let n: u32 = tokens[1].parse().unwrap();
             assert!(
@@ -933,6 +1107,7 @@ impl ChargerHarness {
         match name {
             "FE" => {
                 self.cov.fe = true;
+                self.cov.fe_after_handover |= self.cov.handover_applied;
                 self.cov.fe_after_external |= self.external_stop_truth().is_some();
             }
             "SB" => {
@@ -977,6 +1152,12 @@ impl ChargerHarness {
         }
         if matches!(name, "FE" | "SB") {
             assert!(!self.mode_off, "{body} while mode Off at {}", self.now);
+            assert!(
+                !self.hold_in_force(),
+                "{body} at {} during the update hold {:?}",
+                self.now,
+                self.update_hold
+            );
             let window_from = self
                 .last_relay_open_ms()
                 .unwrap_or(0)

@@ -52,6 +52,7 @@ pub const fn gate_name(gate: Gate) -> &'static str {
         Gate::UnsupportedController => "unsupported_controller",
         Gate::InstallerConfigInvalid => "installer_config_invalid",
         Gate::BelowMinimum => "below_minimum",
+        Gate::FirmwareUpdate => "firmware_update",
     }
 }
 
