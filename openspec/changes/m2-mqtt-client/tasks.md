@@ -122,7 +122,7 @@
 - [x] 6.7 Secrets: after a PUT with a password, no API response, event or console line (`console_support.py`) contains it. Verify: an extension of `test_console_secrets.py` passes [L2]
 - [x] 6.8 Flood (I6): a charge on the simulator, 200 msg/s for 5 min, then 60 s of unthrottled flood (as fast as the broker can send, F5), then mode Off. Pass: worst RAPI gap below 2000 ms, Off stored within 1000 ms, `GET /api/v1/state` answering throughout; also the RAPI frames are only the schedule's (MQTT never acts on the charger). Verify: the new test passes [L2]
 - [x] 6.9 Off behind a collecting store with seven keys and MQTT's heap (A12, R6, F4): rerun `test_off_behind_a_collecting_energy_store` and the installer variant with MQTT connected (1 msg/s on 5 topics) and 2 event streams open, and the `--aged-for-energy` fixture holding a 496 B MQTT record that the collection copies; record `flash.cache_heap_free_worst`; also record the 3-stream figure. Verify: Off stored ≤ 1000 ms with 2 streams; the figures are recorded in A12; if the 3-stream case fails, the owner decides (MQTT floor at `HEAP_RESERVE_BYTES`, or fewer streams) [L2]
-- [ ] 6.10 The full suite. Verify: `L2_CHIP=esp32s3 tests/l2/ci-run.sh nova smoke` passes [L2]
+- [x] 6.10 The full suite. Verify: `L2_CHIP=esp32s3 tests/l2/ci-run.sh nova smoke` passes [L2] Done 2026-12-20 in a clean tree at af28f3f6 (`ci-run.sh nova all`, 2 h 26 min): 312 passed, 12 skipped, 1 failed: `test_sntp.py::test_scenario_wrong_nonce_from_a_local_server`, a harness artifact (esp-emu's `Exit-on string 'control: wall clock set' found` notice glued to an unfinished firmware line counted the needle twice), not a firmware fault. `test_network._lines` now cuts esp-emu notices off firmware lines; `test_sntp.py` and `test_network.py` rerun: 19 passed, 2 skipped [L2].
 
 ## 7. Web UI
 
@@ -134,7 +134,7 @@
   - EN and FR.
   Verify: `npm test` covers "Password left untouched", "Refused by validation" and "Open MQTT" [L1]
 - [x] 7.2 (done 2026-12-19: `MqttStatus.svelte`, refresh every 5 s while visible, read at once on return, stale reads dropped after a save [L1]) Connection status: state (`yielded` shown as "paused for a firmware update"), last error (`protocol` under MQTT 5 suggests trying 3.1.1, D3), the counters, and per quantity the value with its age or the error. Read on open and refreshed at most every 5 s while visible. Verify: `npm test` covers "Reading with an error" [L1]
-- [ ] 7.3 UI checks and build. Verify: `cd web-ui && npm run check && npm test && npm run build`, `firmware/esp32/ui/` regenerated, gzip under 92,160 B, and `NOVA_SIZE_GATE=<5.1's base + 45000> firmware/esp32/build.sh release esp32` passes [L1] UI part done 2026-12-19: check, 431 tests, build; `ui size (zlib-9)` 89,284 B of 92,160 B (+6,494 B); the image growth is counted with 5.1's flash delta at the firmware merge.
+- [x] 7.3 UI checks and build. Verify: `cd web-ui && npm run check && npm test && npm run build`, `firmware/esp32/ui/` regenerated, gzip under 92,160 B, and `NOVA_SIZE_GATE=<5.1's base + 45000> firmware/esp32/build.sh release esp32` passes [L1] UI part done 2026-12-19: check, 431 tests, build; `ui size (zlib-9)` 89,284 B of 92,160 B (+6,494 B); the image growth is counted with 5.1's flash delta at the firmware merge. Done 2026-12-20 in a clean tree at af28f3f6 [L1]: check, tests and build pass, `firmware/esp32/ui/` unchanged by the build, 89,284 B of 92,160 B; `release esp32` 1,202,880 B, under the 5.1 cap 1,214,880 B (+80,000 B, owner) and the gate 1,372,864 B.
 
 ## 8. Documentation
 

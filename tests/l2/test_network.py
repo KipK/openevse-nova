@@ -98,9 +98,14 @@ def _run(chip: str, flash: Path, log: Path, ap_password: str | None, *, timeout_
     return boot(chip, flash, log, *extra, save_state=save_state)
 
 
+# esp-emu's own notice (e.g. `[INFO  cli::run] Exit-on string '...' found in output`) can land on the end of an unfinished
+# firmware line; it is not the firmware's text, so it is cut off (it once doubled a needle that it quotes).
+EMU_NOTICE = re.compile(r"\[(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+cli::")
+
+
 def _lines(text: str) -> list[tuple[int, str]]:
-    """(ms since boot, message) of every firmware log line."""
-    return [(int(m[1]), m[4]) for line in text.splitlines() if (m := FW_LINE.match(line))]
+    """(ms since boot, message) of every firmware log line, without an esp-emu notice glued to its end."""
+    return [(int(m[1]), EMU_NOTICE.split(m[4], 1)[0]) for line in text.splitlines() if (m := FW_LINE.match(line))]
 
 
 def _first_ms(text: str, needle: str) -> int:
