@@ -9,8 +9,9 @@
 #   nova = firmware/esp32 (`build.sh <L2_KIND> <L2_CHIP>`); the other two are the frozen M0 spikes.
 # `nova build` on the esp32s3 `test` image also builds the set-aside images of test_hooks, test_auth,
 # test_image_validity and the five test_ota*.py files (10 builds plus the foreign spike, see build()).
-# `nova build` on esp32s3 `test` also builds the baseline image (`build_baseline`): `main` at this change's merge-base,
-# for test_ota_handover.py (downgrade) and the R7 baseline of test_stream_heap.py.
+# `nova build` on esp32s3 `test` (the `all` step and nightly.yml; firmware.yml's push job calls build.sh directly) also
+# builds the baseline image (`build_baseline`): `main` at 0b89ac66 (L2_BASE_COMMIT), for test_ota_handover.py (downgrade)
+# and the R7 baseline of test_stream_heap.py.
 # Needs (build): the pinned Xtensa toolchain, ldproxy and espflash (spikes/TOOLCHAIN.md), ~/export-esp.sh.
 # Needs (smoke): esp-emu 1.5.0 and docker on PATH, python3 >= 3.11; nova on esp32s3 also downloads Playwright's
 # Chromium (test_ui_smoke.py).
@@ -31,24 +32,32 @@ fi
 # shellcheck disable=SC1091
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 
-# The `test esp32s3` image of `main` at this change's merge-base, version suffix `m` (m2-ota-not-while-charging 6.6, 6.7:
-# the older image that neither reads nor clears the hand-over note, and the R7 baseline). Built in a scratch worktree with
-# its own CARGO_TARGET_DIR, both removed afterwards (a cold build is several GB and about 10 minutes); the two images land in
-# `dist/` next to the others, with the merge-base commit in `dist/nova-test-esp32s3-m.commit`, so a later `build` on the
-# same merge-base skips the build (L2_BASE_REBUILD=1 forces it). A tree whose merge-base with origin/main is HEAD itself
-# (the change already merged) builds nothing: the baseline is then the tree's own history, set NOVA_L2_BASE_MERGED/_APP.
+# The `test esp32s3` image of `main` at 0b89ac66, the merge of this change's design (m2-ota-not-while-charging 6.6, 6.7):
+# the last image that neither reads nor clears the hand-over note, and the R7 baseline ("this change vs main at
+# 0b89ac66"), version suffix `m`. Pinned, never derived from HEAD: once this change is merged `main` reads the note, and a
+# shallow CI checkout has no origin/main. A commit missing locally (shallow clone) is fetched by its sha. Built in a
+# scratch worktree with its own CARGO_TARGET_DIR, both removed afterwards (a cold build is several GB and about 10
+# minutes); the two images land in `dist/` next to the others, with the commit in `dist/nova-test-esp32s3-m.commit`, so a
+# later `build` skips it (L2_BASE_REBUILD=1 forces it). If the commit cannot be fetched or built, a message says so and
+# `build` goes on: the tests that need the image skip (ota_chain.baseline_images).
+L2_BASE_COMMIT=${L2_BASE_COMMIT:-0b89ac66e7b69e4c6c25a634531adeefef24f9ae}
 build_baseline() {
-  local base dist="$root/firmware/esp32/dist" scratch
-  base=$(git -C "$root" merge-base HEAD origin/main)
+  local base=$L2_BASE_COMMIT dist="$root/firmware/esp32/dist" scratch
   if [ -z "${L2_BASE_REBUILD:-}" ] && [ "$(cat "$dist/nova-test-esp32s3-m.commit" 2>/dev/null)" = "$base" ] \
      && [ -f "$dist/nova-test-esp32s3-m.bin" ] && [ -f "$dist/nova-test-esp32s3-m.merged.bin" ]; then
     echo "baseline image of $base already built"; return
   fi
+  if ! git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null \
+     && ! git -C "$root" fetch --no-tags --depth=1 origin "$base"; then
+    echo "baseline: commit $base not found and not fetched: no baseline image, its tests will skip" >&2; return 0
+  fi
   scratch=$(mktemp -d "$(dirname "$root")/nova-base.XXXXXX")
   # shellcheck disable=SC2064
   trap "git -C '$root' worktree remove --force '$scratch/tree' >/dev/null 2>&1; rm -rf '$scratch'" RETURN
-  git -C "$root" worktree add --detach "$scratch/tree" "$base"
-  (cd "$scratch/tree/firmware/esp32" && CARGO_TARGET_DIR="$scratch/target" ./build.sh test esp32s3 --version-suffix m)
+  if ! { git -C "$root" worktree add --detach "$scratch/tree" "$base" \
+         && (cd "$scratch/tree/firmware/esp32" && CARGO_TARGET_DIR="$scratch/target" ./build.sh test esp32s3 --version-suffix m); }; then
+    echo "baseline: build of $base failed: no baseline image, its tests will skip" >&2; return 0
+  fi
   mkdir -p "$dist"
   cp "$scratch/tree/firmware/esp32/dist/nova-test-esp32s3-m.bin" "$scratch/tree/firmware/esp32/dist/nova-test-esp32s3-m.merged.bin" "$dist/"
   echo "$base" > "$dist/nova-test-esp32s3-m.commit"

@@ -31,7 +31,7 @@ connected, so the hold is proven):
   and the full need of 61,773 B); with other traffic a 503 `busy` is allowed, not promised (probe 0.2);
 - 3 streams + an upload with the link cut: 503 `busy`, the streams kept, no reset;
 and the R7 baseline (design R7 decision rule): 2 streams + an upload + 4 extra sequential requests during a
-collecting store, 12 runs on `main` (the image of this change's merge-base, `ci-run.sh nova build`) and 12 on this
+collecting store, 12 runs on `main` at 0b89ac66 (`ci-run.sh nova build`) and 12 on this
 change, the lowest `min_free` and the number of runs under 32,768 B of each, then the rule.
 """
 import base64
@@ -419,7 +419,7 @@ def _r7(which: str, merged: Path, app: Path, workdir: Path, streams: int) -> dic
 
 @pytest.mark.parametrize("streams", [2, 1])
 def test_scenario_r7_min_free_under_traffic_on_main(chip, workdir, streams):
-    """The baseline of design R7 on `main` (merge-base image, version suffix `m`): `streams` streams + an upload (the full
+    """The baseline of design R7 on `main` (0b89ac66, version suffix `m`): `streams` streams + an upload (the full
     reserve) + 4 extra sequential requests during a collecting installer store, `R7_RUNS` runs, the same seeds. Records
     the lowest `min_free` and the number of runs under 32,768 B. With 2 streams `main` answers 503 `busy` to every upload
     (the full need 61,773 B does not fit beside 2 streams and the upload's own connection: that refusal is the

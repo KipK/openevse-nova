@@ -281,10 +281,11 @@ GATES_EVENT = re.compile(r"^\s*(\d+) INFO +\S+: charger: event \d+ Gates\(Gates 
 UPDATE_GATE_BIT = 1 << 6  # `Gate::FirmwareUpdate` in crates/evse-core/src/constraints.rs
 STATUS_EVENT = re.compile(r"^\s*(\d+) INFO +\S+: charger: event \d+ Status\((.*)\)$", re.M)
 LINK_UP = re.compile(r"^\s*(\d+) INFO +\S+: charger: event \d+ Link\(Up\)", re.M)
-# The frames Nova may never send outside an installer tool (AGENTS.md hard rules, design I10): a non-volatile current
-# `$SC n M`, a safety flag switched off (`$FF D|E|F|G|R|T 0`; `$FF B 0` is the button, which Nova owns), `$FF E`,
-# `$Z0`, `$FC`.
-FORBIDDEN_FRAME = re.compile(r"^(?:SC \d+ M|FF [DEFGRT] 0|FF E.*|Z0.*|FC.*)$")
+# The frames Nova may never send outside an installer tool (design I10; the rapi-protocol skill's "Forbidden in normal code
+# paths"): a non-volatile current `$SC n M`, a safety check switched off (`$FF D|F|G|R|T|V|O|Z 0`), the PP cable cap or
+# the boot lock removed (`$FF P 0`, `$FF L 0`), any `$FF E`, `$Z0`, a bare `$SK`, `$FC`. `$FF B 0` is the button, which
+# Nova owns. Checked by `python ota_chain.py` (self-test at the end of this file).
+FORBIDDEN_FRAME = re.compile(r"^(?:SC \d+ M|FF [DFGRTVOZPL] 0|FF E(?: .*)?|Z0(?: .*)?|SK|FC(?: .*)?)$")
 ALREADY_VALID = re.compile(r"image: otadata state Valid, nothing to mark")
 CONTROL_FRAMES = ("FS", "FE", "SB")
 
@@ -376,12 +377,16 @@ def bad_sha_image(body: Path, workdir: Path, name: str = "bad-sha.bin") -> Path:
 
 
 def baseline_images() -> dict:
-    """The `test esp32s3` image of `main` at this change's merge-base (version suffix `m`), built in a scratch worktree
-    by `ci-run.sh nova build` (see `build_baseline` there): merged (the unit boots it) and its app image (an update
-    uploads it). Paths: NOVA_L2_BASE_MERGED, NOVA_L2_BASE_APP; defaults under `dist/`."""
-    merged = optional_image("NOVA_L2_BASE_MERGED", DIST / "nova-test-esp32s3-m.merged.bin")
-    app = optional_image("NOVA_L2_BASE_APP", DIST / "nova-test-esp32s3-m.bin")
-    return {"m_merged": merged, "m": app}
+    """The `test esp32s3` image of `main` at 0b89ac66 (version suffix `m`), built in a scratch worktree by `ci-run.sh nova
+    build` (see `build_baseline` there): merged (the unit boots it) and its app image (an update uploads it). Paths:
+    NOVA_L2_BASE_MERGED, NOVA_L2_BASE_APP; defaults under `dist/`. A missing one skips the calling test even under
+    NOVA_L2_STRICT: `build_baseline` goes on without it when its commit cannot be fetched or built, and says so."""
+    found = {"m_merged": Path(os.environ.get("NOVA_L2_BASE_MERGED", DIST / "nova-test-esp32s3-m.merged.bin")),
+             "m": Path(os.environ.get("NOVA_L2_BASE_APP", DIST / "nova-test-esp32s3-m.bin"))}
+    missing = [str(path) for path in found.values() if not path.is_file()]
+    if missing:
+        pytest.skip(f"baseline image not built ({', '.join(missing)}): see the `baseline:` line of `ci-run.sh nova build`")
+    return found
 
 
 def wake_controller(emu: ChainEmu, timeout_s: float = 180) -> None:
@@ -393,3 +398,15 @@ def wake_controller(emu: ChainEmu, timeout_s: float = 180) -> None:
         post_json(emu, "/api/v1/commands/resume", {})
         return sim_state(emu) != 254
     wait_until(resumed, timeout_s=timeout_s, what="the controller awake", step_s=5.0)
+
+
+if __name__ == "__main__":
+    # Self-test of the forbidden-frame oracle, no emulator: `tests/l2/.venv/bin/python tests/l2/ota_chain.py`.
+    forbidden = ["SC 16 M", "SC 6 M", "FF E 0", "FF E 1", "FF E", "Z0", "Z0 1 2", "SK", "FC", "FC 1"]
+    forbidden += [f"FF {letter} 0" for letter in "DFGRTVOZPL"]
+    allowed = ["FS", "FE", "SB", "SC 16 V", "SC 16", "FF S 1", "FF B 0", "FF B 1", "FF D 1", "FF L 1", "SK 1",
+               "SY 30 6", "GE", "GS", "SV 230000", "FR"]
+    missed = [b for b in forbidden if not FORBIDDEN_FRAME.match(b)]
+    wrong = [b for b in allowed if FORBIDDEN_FRAME.match(b)]
+    assert not missed and not wrong, f"not matched: {missed}; matched: {wrong}"
+    print(f"FORBIDDEN_FRAME: {len(forbidden)} forbidden matched, {len(allowed)} allowed not matched")

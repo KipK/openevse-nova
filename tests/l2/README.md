@@ -59,7 +59,7 @@ The test is skipped when the image, `esp-emu` or `docker` is missing.
 | `NOVA_L2_SOAK`, `NOVA_L2_WEAR` | unset | `1`: the manual long soaks (below, "Long soaks"). Never set by `ci-run.sh` or a workflow; `check-no-soak.sh` fails CI if one does |
 | `NOVA_L2_SINGLE_IMAGE`, `NOVA_L2_RELEASE_IMAGE`, `NOVA_L2_GATED_IMAGE`, `NOVA_L2_FAIL_BOOT_IMAGE` | set by `ci-run.sh nova` | the other `test`/`release` images `ci-run.sh nova build` sets aside (single-core, hook-gated, `--fail-boot 10`, release) for `test_hooks.py`, `test_auth.py` and `test_image_validity.py` |
 | `NOVA_L2_OTA_A`, `_B`, `_FAIL_10`, `_FAIL_0_5`, `_FAIL_EARLY`, `NOVA_L2_FOREIGN` | set by `ci-run.sh nova` (esp32s3 `test`) | the images of the five `test_ota*.py` files ("OTA tests" below); same as their defaults under `dist/` |
-| `NOVA_L2_BASE_MERGED`, `NOVA_L2_BASE_APP` | set by `ci-run.sh nova` (esp32s3 `test`) | the `main` image of the merge-base (suffix `m`), merged and app: the downgrade test of `test_ota_handover.py` and the R7 baseline of `test_stream_heap.py` |
+| `NOVA_L2_BASE_MERGED`, `NOVA_L2_BASE_APP` | set by `ci-run.sh nova` (esp32s3 `test`) | the `main` image at 0b89ac66 (suffix `m`, `L2_BASE_COMMIT`), merged and app: the downgrade test of `test_ota_handover.py` and the R7 baseline of `test_stream_heap.py` |
 | `NOVA_L2_R7_RUNS`, `NOVA_L2_OFF_RUNS` | 12, 10 | runs of the R7 baseline per image and of the held-Off bound (`test_scenario_off_during_a_held_update_with_a_starved_cache`) |
 
 The classic ESP32 image works the same way: `NOVA_L2_IMAGE=.../fw-std-esp32-tls.merged.bin`.
@@ -358,11 +358,15 @@ the simulator's REST status (`state` 254 = asleep).
 | `test_ota_hooks.py` | 6.4 a restored switch and a read-back mismatch release the hold (state lists no gate `firmware_update`) |
 | `test_stream_heap.py` | 6.7 `test_scenario_held_upload_beside_event_streams` (chain: 2 and 3 streams + a held upload, 3 streams + an upload with the link cut) and the R7 baseline (`test_scenario_r7_min_free_under_traffic_on_main`, `..._on_this_change`, `..._decision_rule`; `NOVA_L2_R7_RUNS`, 12 by default) |
 
-The older image of the downgrade test and the R7 baseline is `main` at this change's merge-base (`git merge-base HEAD
-origin/main`), `test esp32s3`, version suffix `m`. `ci-run.sh nova build` builds it in a scratch worktree with its own
-`CARGO_TARGET_DIR` (both removed afterwards; a cold build is about 2 minutes and 3 GB) and sets it aside as
-`dist/nova-test-esp32s3-m.bin` and `.merged.bin` (`NOVA_L2_BASE_APP`, `NOVA_L2_BASE_MERGED`); `ci-run.sh nova baseline` builds
-only that.
+The older image of the downgrade test and the R7 baseline ("this change vs `main` at 0b89ac66") is `main` at 0b89ac66,
+the merge of this change's design: the last image that neither reads nor clears the hand-over note. It is pinned
+(`L2_BASE_COMMIT` overrides it), never derived from HEAD: once this change is merged `main` reads the note, and a shallow
+CI checkout has no `origin/main`. `test esp32s3`, version suffix `m`. `ci-run.sh nova build` (esp32s3 `test`: the `all`
+step and the nightly; the push job never builds it) fetches the commit by its sha when the clone lacks it, builds it in a
+scratch worktree with its own `CARGO_TARGET_DIR` (both removed afterwards; a cold build is about 2 minutes and 3 GB) and
+sets it aside as `dist/nova-test-esp32s3-m.bin` and `.merged.bin` (`NOVA_L2_BASE_APP`, `NOVA_L2_BASE_MERGED`);
+`ci-run.sh nova baseline` builds only that. If the commit cannot be fetched or built, a `baseline:` line says so and the
+build goes on; the downgrade test and the R7 tests on `main` then skip, even under `NOVA_L2_STRICT`.
 
 ## CI
 

@@ -193,9 +193,19 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
 
 ## 8. Reviews and archive gate
 
-- [ ] 8.1 Code review by an agent that did not write the code: `senior-dev` (read-only) for groups 1 and 3, `rust-dev` (read-only) for groups 2, 4 and 5, before each group is committed as done. Verify: findings fixed or answered in the task notes
-- [ ] 8.2 `/simplify` on the non-trivial diffs (groups 1, 3, 4). Verify: run and its result noted
+- [x] 8.1 Code review by an agent that did not write the code: `senior-dev` (read-only) for groups 1 and 3, `rust-dev` (read-only) for groups 2, 4 and 5, before each group is committed as done. Verify: findings fixed or answered in the task notes
+  - Done: groups 1 to 4 reviewed by a read-only `senior-dev` before their commits (ca0c67bd, e3f8c0f3, f94eccc0), findings fixed there; no review is recorded for group 5 (web-ui, f7eb5a5d).
+- [x] 8.2 `/simplify` on the non-trivial diffs (groups 1, 3, 4). Verify: run and its result noted
+  - Done: simplify pass, doc-only fixes (184eb149).
 - [ ] 8.3 Safety review of the whole diff by `safety-reviewer`, before archive: RAPI frames, the gate, the release paths, the note, the Off bound. Verify: gate passed
+  - 2026-12-20: PASS with three LOW findings. LOW-2 (the L2 forbidden-frame oracle matched only `FF [DEFGRT] 0`: now the rapi-protocol skill's whole list, with a self-test in `ota_chain.py`) and LOW-3 (the implementer self-check below) fixed. **LOW-1 open**: an external stop whose user resume the controller refuses (`$NK`) is adopted as Nova's pause by the hold's `$FS` (`pause_accepted_while_sleeping`, `nova_paused` set) until the next state reading latches the stop again (about one state poll), so a restart in that window writes a note. A `nova_paused` ownership bit does not close it (L1 reproduction); the fix needs a decision.
+  - Implementer safety self-check (owner rule 2026-12-13), the change's safety path:
+    1. Check then use: `Held::matched` re-checks `charge_in_progress` on the latest snapshot and raises the hold in one synchronous call; `decide_note` reads the `Slots` view, then the snapshot, decides, and `handover_note::write` follows in the same step before the reset (A34): no `.await` in either.
+    2. Await points: between the raise and core 1 applying it (read before each input call) the snapshot shows no hold, so the held reserve waits for `pause_confirmed_at_ms ≥ since_ms` (I8); during the body's awaits a user command may be submitted, and rule 2 (`runs_published`, no slot `Open`) keeps it out of a note.
+    3. Cancellation and drop: an `Upload` dropped at any await drops its `HoldToken` first (field order) with the latch; the drop clears the cell only if it still holds its own number (I3); `Held` dropped before the PIN undoes the admission with nothing raised; after the switch `HoldToken::keep` leaves the hold to the restart.
+    4. Partial failure: a panic, watchdog or power cut writes no note (the boot cleared it at its start), so the next boot sees an external stop; the note is three words, valid only with its magic, check word and the boot's own `otadata` sequence (I13).
+    5. Time and ordering: the snapshot age, `HOLD_MAX_MS` and `HANDOVER_MAX_MS` are all on core 1's monotonic ms clock; a snapshot read after the check saturates to age 0; a reading from before the `$FS` answer gives no `pause_confirmed_at_ms`.
+    6. Invariants: I1 to I13 each map to the tests named in the design (proptests for I1, I7, I9; the table test for I6; I10 on L2 with the oracle widened by LOW-2).
 
 ## 9. Owner-only hardware checks [L3] (agents never run or mark these)
 

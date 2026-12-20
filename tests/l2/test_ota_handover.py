@@ -3,7 +3,7 @@ and Off rows of 6.8; spec `firmware-update` "The restart after a Nova update lea
 note names its switch", "Every boot reads and clears the hand-over note", `charge-control` "A pause handed over by a
 firmware update is Nova's", "The hand-over hint is used once"; design D5, D8, I6, I7, I12, I13). esp-emu esp32s3 on the
 chain of `test_reset.chain_unit`, one unit, tests in file order (updates alternate the `test` images A and B, the
-older image `m` is `main` at this change's merge-base, built by `ci-run.sh nova build`).
+older image `m` is `main` at 0b89ac66, this change's design merge, built by `ci-run.sh nova build`).
 
 Oracles. The boot line `boot: hand-over note <valid|none|stale>` says what the note held (the restart's own
 `restart: hand-over note set|clear` line is logged before the log flush and can be the decision of the first check, so
@@ -47,9 +47,14 @@ FIRST_STATUS = re.compile(r"^\s*(\d+) INFO +\S+: charger: event \d+ Status\((?!U
 
 @pytest.fixture(scope="module")
 def images():
-    found = ota_images(WORKDIR)
-    found.update(baseline_images())
-    return found
+    return ota_images(WORKDIR)
+
+
+@pytest.fixture(scope="module")
+def older():
+    """`main`'s image M (app image, an update uploads it). Requested before `unit`, so a baseline not built skips the
+    downgrade test alone, before any unit starts."""
+    return baseline_images()["m"]
 
 
 @pytest.fixture(scope="module")
@@ -339,15 +344,16 @@ def test_scenario_installer_restart_after_the_switch(unit, images):
     assert NOTE_BOOT.search(_boot_text(unit)).group(2) == "valid"
 
 
-def test_scenario_stale_note_after_a_downgrade(unit, images):
-    """Design I13 (esp-emu keeps the words across images, A18). This change's image X, held, uploads `main`'s image M (at
-    this change's merge-base): X writes a note naming the switch's sequence, M boots and neither reads nor clears it.
+def test_scenario_stale_note_after_a_downgrade(older, unit, images):
+    """Design I13 (esp-emu keeps the words across images, A18). This change's image X, held, uploads `main`'s image M
+    (0b89ac66, this change's design merge): X writes a note naming the switch's sequence, M boots and neither reads nor
+    clears it.
     The user then pauses through M's API (resume, then pause: a user pause); M uploads the other image of this change, with
     no emulator power cycle. That image logs `boot: hand-over note stale`, reports `paused_by: external` and sends no
     `$FE` within 60 s of its life."""
     _ready(unit)
     count, start = banners(unit), len(_log(unit))
-    result = run_upload(unit, images["m"], login_token(unit))
+    result = run_upload(unit, older, login_token(unit))
     hold_in_state(unit)
     result["_thread"].join(timeout=400)
     assert result.get("status") == 202, result
