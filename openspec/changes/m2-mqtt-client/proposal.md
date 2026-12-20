@@ -16,7 +16,8 @@ The next change, `m2-meter-input`, gives those numbers meaning: validity, freshn
   - enabled, broker host and port, protocol (MQTT 5 by default, or 3.1.1), client id and user;
   - the password, stored as a secret and never echoed;
   - the base topic;
-  - one topic for each of 5 measurement quantities: grid power, grid current on L1, L2 and L3, and grid voltage.
+  - one topic for each of 5 measurement quantities: grid power, grid current on L1, L2 and L3, and grid voltage;
+  - "use retained values", off by default (owner, 2026-12-20; record version 2, a stored version-1 record reads it as off).
 
   The record is stored only when the installer saves it. It applies without a restart, once stored.
 - **Connection.**
@@ -27,13 +28,14 @@ The next change, `m2-meter-input`, gives those numbers meaning: validity, freshn
 - **Measurement topics.**
   - The payload is a raw number. No JSON is parsed.
   - A total parser gives thousandths of the unit, or an error code.
-  - Values the broker replays from its retained store are dropped.
+  - Values the broker replays from its retained store are dropped, unless the installer turns on "use retained values": then they update the reading, marked retained (measurement age unknown), until a live message clears the mark.
   - Each quantity has a latest-value cell in RAM: the value or the error, and the receive time. A settings change clears every cell.
   - Nothing received is ever written to flash.
 - **Publication.** Raw values on `<base>/status`, `current_ma`, `power_w`, `session_wh` and `total_wh`, QoS 0. Each topic is published on change, at most once per 5 s, and again every 60 s. Only availability and status are retained.
 - **API.** `GET`/`PUT /api/v1/installer/mqtt`:
   - the settings, with the password reported as `password_set`;
-  - a status block: connection state, last error, and per quantity the latest value or error with its age.
+  - `use_retained`;
+  - a status block: connection state, last error, and per quantity the latest value or error with its age and its `retained` mark.
 - **Web UI.** The MQTT section replaces its placeholder with the installer form and the connection status.
 - **Storage.** A seventh record kind, `Mqtt`, with a new key code. The map's two-of-four-bit codes are exhausted (`nvs-map`), so they are extended to two-of-eight-bit codes. The factory reset erases the record.
 - **Client library: `minimq` 0.13.6** (owner, 2026-12-19, after probe 0.1): +28,896 B on `release esp32`, against +84,384 B for `rust-mqtt` and +8,416 B for an in-house client that would be ours to maintain. Figures in design D1 and D2.
@@ -80,5 +82,5 @@ MQTT sends no RAPI, changes no cap, gate or current, and nothing received reache
 - **Off persistence.** A seventh record kind adds work to a collecting store, so the Off bound behind one is measured again (task 6.9). A broker flood shares core 0 with the `config` task, so the core-0 work per received message is bounded and yields (D6, task 6.8).
 - **Heap shared with core 1 and the radio.** The session never takes the heap below `HEAP_FLOOR_BYTES` (D5).
 - **Upload yield.** Each firmware upload stops MQTT, so measurements pause for its length; the readings age, and `m2-meter-input` must treat them as stale. A refused or failed upload resumes MQTT at once (D5, I9, I10).
-- **Future current limits.** The hand-off interface is the input of shedding. Its invariants are tested here: retained replays dropped, an error replaces the value, a settings change clears the cells, receive times are monotonic. Absent or stale data must make shedding fall back safe in `m2-meter-input`.
+- **Future current limits.** The hand-off interface is the input of shedding. Its invariants are tested here: retained replays dropped, or kept marked retained when the installer allows it (a retained reading may only ever lower the current, a condition on `m2-meter-input`), an error replaces the value, a settings change clears the cells, receive times are monotonic. Absent or stale data must make shedding fall back safe in `m2-meter-input`.
 - **Factory reset.** The record holds a secret. It is erased before the credentials, so the claim order is unchanged.

@@ -15,7 +15,7 @@ When MQTT is enabled and stored, Nova SHALL connect to the configured broker onc
 
 #### Scenario: Broker set to MQTT 3.1.1
 - **WHEN** the installer stores the protocol `3.1.1` and the broker accepts it
-- **THEN** Nova connects with MQTT 3.1.1, with the same last will, and retained replays are still dropped
+- **THEN** Nova connects with MQTT 3.1.1, with the same last will, and retained replays are handled as under MQTT 5: dropped, or marked retained when the installer allows them
 
 ### Requirement: Reconnection uses a bounded backoff
 After a failed attempt or a lost session Nova SHALL retry after 2 s, doubling up to 60 s with jitter, and SHALL go back to 2 s after a session that stayed up for 60 s. A refused connection (bad credentials or not authorized) SHALL wait 60 s before the next attempt.
@@ -70,7 +70,7 @@ Any payload outside that grammar SHALL give an error code: `too_long` above 32 b
 - **THEN** the parser returns a value or an error and never panics
 
 ### Requirement: Each quantity keeps only its latest reading, in RAM
-For each quantity Nova SHALL keep only the latest reading in RAM, with its value or its error and its monotonic receive time, readable from either core. An error SHALL replace the earlier value. A reading's receive time SHALL never be earlier than the previous one's. Nothing received over MQTT SHALL be written to flash.
+For each quantity Nova SHALL keep only the latest reading in RAM, with its value or its error, its monotonic receive time and whether a retained message stored it, readable from either core. An error SHALL replace the earlier value. A reading's receive time SHALL never be earlier than the previous one's. Nothing received over MQTT SHALL be written to flash.
 
 #### Scenario: Error after a value
 - **WHEN** `12` and then `unknown` arrive on the L1 topic
@@ -84,16 +84,32 @@ For each quantity Nova SHALL keep only the latest reading in RAM, with its value
 - **WHEN** the five measurement topics receive one message per second for 10 minutes
 - **THEN** no record store runs and the `nvs` erase count is unchanged
 
-### Requirement: Retained replays never reach the readings
-A measurement message that the broker delivers with the retain flag set SHALL be dropped and counted. It SHALL NOT change the reading.
+### Requirement: Retained replays are dropped unless the installer allows them
+With "use retained values" off, a measurement message delivered with the retain flag SHALL be dropped and counted, and SHALL NOT change the reading. With it on, it SHALL update the reading, marked retained; only a live message SHALL clear the mark. In a session, a retained message SHALL NOT replace a reading stored by a live message of that session.
 
 #### Scenario: Retained value at subscription
-- **WHEN** the grid power topic holds a retained `5000` and Nova subscribes
+- **WHEN** "use retained values" is off, the grid power topic holds a retained `5000` and Nova subscribes
 - **THEN** the grid power reading stays empty, and the dropped-retained count is 1
 
 #### Scenario: Live value after a retained one
-- **WHEN** a live `4200` follows the retained `5000`
-- **THEN** the grid power reading is 4200000
+- **WHEN** "use retained values" is off and a live `4200` follows the retained `5000`
+- **THEN** the grid power reading is 4200000, not marked retained
+
+#### Scenario: Retained value allowed
+- **WHEN** "use retained values" is on, the grid power topic holds a retained `5000` and Nova subscribes
+- **THEN** the grid power reading is 5000000, marked retained, and the dropped-retained count is unchanged
+
+#### Scenario: Live value clears the mark
+- **WHEN** "use retained values" is on and a live `4200` follows the retained `5000`
+- **THEN** the grid power reading is 4200000, not marked retained
+
+#### Scenario: Retained after a live value in the same session
+- **WHEN** "use retained values" is on and a retained message arrives after a live `4200` of the same session
+- **THEN** the reading stays 4200000, not marked retained, and the dropped-retained count grows by 1
+
+#### Scenario: Option turned on
+- **WHEN** the grid power reading is a live 4200000 and the installer stores "use retained values" on
+- **THEN** the reading is empty at once, and the broker's retained value replayed to the new session is stored marked retained, never as live
 
 ### Requirement: A settings change clears every reading
 When new MQTT settings are stored, Nova SHALL clear every reading at once, in every connection state, before any new session starts. No reading received before the change SHALL be reported after it.

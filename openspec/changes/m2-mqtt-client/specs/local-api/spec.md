@@ -3,15 +3,19 @@
 ## ADDED Requirements
 
 ### Requirement: Installer MQTT resource reports settings and status
-With an installer session, `GET /api/v1/installer/mqtt` SHALL return the stored MQTT settings, including the `protocol` (`5` or `3.1.1`), with the password reported only as `password_set`, and a `status` with the connection state, the last error, the dropped counts and per quantity the latest reading (`value_milli` or `error`, with `age_ms`). Without an installer session the request SHALL be refused.
+With an installer session, `GET /api/v1/installer/mqtt` SHALL return the stored MQTT settings, including the `protocol` (`5` or `3.1.1`) and `use_retained`, with the password reported only as `password_set`, and a `status` with the connection state, the last error, the dropped counts and per quantity the latest reading (`value_milli` or `error`, with `age_ms` and `retained`). Without an installer session the request SHALL be refused.
 
 #### Scenario: Read with a password stored
 - **WHEN** an installer session reads the MQTT resource with a password stored
 - **THEN** the answer holds `password_set` true and no password bytes
 
 #### Scenario: Reading shown with its age
-- **WHEN** the L1 reading is 12000, received 3000 ms ago
-- **THEN** the status holds, for L1, `value_milli` 12000 and `age_ms` 3000
+- **WHEN** the L1 reading is 12000, received 3000 ms ago from a live message
+- **THEN** the status holds, for L1, `value_milli` 12000, `age_ms` 3000 and `retained` false
+
+#### Scenario: Retained reading marked
+- **WHEN** the L1 reading was stored from a retained message 3000 ms ago
+- **THEN** the status holds, for L1, `retained` true and `age_ms` 3000, and the settings hold `use_retained` true
 
 #### Scenario: No installer session
 - **WHEN** a client without an installer session reads the MQTT resource
@@ -25,7 +29,11 @@ The `status` of the installer MQTT resource SHALL give the connection state as o
 - **THEN** the connection state is `yielded` and the L1 reading has an `age_ms` of at least 20000
 
 ### Requirement: Installer MQTT resource stores settings
-With an installer session, `PUT /api/v1/installer/mqtt` SHALL validate and store the settings in one write and apply them without a restart. When the `password` field is absent, the stored password SHALL be kept; a string SHALL replace it, and an empty string SHALL clear it. No response SHALL contain the password.
+With an installer session, `PUT /api/v1/installer/mqtt` SHALL validate and store the settings in one write and apply them without a restart. When the `password` field is absent, the stored password SHALL be kept; a string SHALL replace it, and an empty string SHALL clear it. An absent `use_retained` SHALL store false. No response SHALL contain the password.
+
+#### Scenario: Retained option omitted
+- **WHEN** `use_retained` is stored true and an installer session PUTs settings without a `use_retained` field
+- **THEN** `use_retained` is stored false
 
 #### Scenario: Password kept
 - **WHEN** an installer session PUTs settings with another host and no `password` field

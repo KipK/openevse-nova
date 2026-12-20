@@ -9,13 +9,22 @@ The MQTT settings SHALL be stored in their own record:
 - client id and user;
 - the password, as a secret;
 - the base topic;
-- the topics of grid power, of grid current on L1, L2 and L3, and of grid voltage.
+- the topics of grid power, of grid current on L1, L2 and L3, and of grid voltage;
+- the retained-values option.
 
-An absent record SHALL read as MQTT disabled, port 1883, protocol MQTT 5, client id `nova-<device id>` and base topic `nova/<device id>`, with no warning.
+An absent record SHALL read as MQTT disabled, port 1883, protocol MQTT 5, client id `nova-<device id>` and base topic `nova/<device id>`, retained values off, with no warning.
 
 #### Scenario: Fresh unit
 - **WHEN** a unit starts without an MQTT record
 - **THEN** MQTT is disabled and no warning is exposed
+
+#### Scenario: Record stored before the retained option
+- **WHEN** a unit starts with an MQTT record of version 1, which has no retained option
+- **THEN** its settings apply with retained values not used, and no warning is exposed
+
+#### Scenario: Record from a newer firmware
+- **WHEN** a unit starts with an MQTT record of a version above the one it knows
+- **THEN** the record is unreadable: MQTT is disabled and `mqtt_config_unreadable` is exposed
 
 ### Requirement: An unreadable MQTT record disables MQTT
 An unreadable MQTT record SHALL read as an absent one, plus the warning `mqtt_config_unreadable` until a store succeeds. It SHALL NOT block the mark of a new image.
