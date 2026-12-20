@@ -111,6 +111,17 @@ With "use retained values" off, a measurement message delivered with the retain 
 - **WHEN** the grid power reading is a live 4200000 and the installer stores "use retained values" on
 - **THEN** the reading is empty at once, and the broker's retained value replayed to the new session is stored marked retained, never as live
 
+### Requirement: The hand-off never presents a retained reading as live
+The volatile interface SHALL give a reading's receive time only together with its kind, live or retained. It SHALL count live readings stored apart from retained ones. It SHALL return every reading and the settings revision in one read.
+
+#### Scenario: Replay after a reconnect
+- **WHEN** "use retained values" is on, a live `4200` is the grid power reading, and the session reconnects and receives a retained `5000`
+- **THEN** the reading is 5000000 with a receive time of kind retained, and the live count of grid power is unchanged
+
+#### Scenario: Read across a settings change
+- **WHEN** a consumer reads the readings, the installer stores new MQTT settings, and the consumer reads again
+- **THEN** the second read carries another settings revision and every reading is empty
+
 ### Requirement: A settings change clears every reading
 When new MQTT settings are stored, Nova SHALL clear every reading at once, in every connection state, before any new session starts. No reading received before the change SHALL be reported after it.
 
