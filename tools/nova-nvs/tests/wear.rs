@@ -34,13 +34,15 @@ fn long_name(c: char) -> String {
     format!("{label}.{label}a")
 }
 
-/// The MQTT record at its largest (496 B, as the golden of `config`): every field at its bound.
+/// The MQTT record at its largest (497 B with the retained option on, as the golden of `config`):
+/// every field at its bound.
 fn largest_mqtt() -> MqttSpec {
     let mut m = MqttSpec::new(&long_name('m'), &"c".repeat(23), &"b".repeat(32));
     m.port = 65_535;
     m.protocol = "3.1.1".into();
     m.user = "u".repeat(32);
     m.password = "p".repeat(64);
+    m.use_retained = true;
     for (i, t) in m.topics.iter_mut().enumerate() {
         *t = format!("m{i}/{}", "x".repeat(49));
     }
@@ -541,4 +543,49 @@ fn aged_spec(aged: Option<u32>) -> Spec {
         aged_for_installer_ma: aged,
         ..Spec::default()
     }
+}
+
+/// Design A32: a record of 497 B takes the same map item as one of 496 B, so the wear figures of
+/// the largest record do not move with the retained option. The item's data is the key byte, the
+/// frame (code, zero pad, body, trailer) padded to one byte more than a multiple of the flash
+/// word: 501 B for bodies of 495 to 498 B. Measured as the span of flash that a store of the
+/// MQTT record leaves programmed, on an empty map (the tombstones of the other kinds, written
+/// first, are the same in every run), so the spans of 496 B and 497 B must be equal, 4 B above
+/// the span of 494 B (an item of 497 B) and 4 B below that of 499 B (505 B).
+#[test]
+fn the_mqtt_item_is_501_bytes_for_496_and_497_byte_records() {
+    let largest = {
+        let spec = Spec {
+            mqtt: Some(largest_mqtt()),
+            ..Spec::default()
+        };
+        let image = build_image(&spec, SIZE).expect("a valid spec");
+        nova_nvs::load_records(&image)
+            .expect("the image loads")
+            .into_iter()
+            .find(|(k, _)| *k == RecordKey::Mqtt)
+            .expect("the MQTT record")
+            .1
+    };
+    assert_eq!(largest.len(), 497, "the largest record, option on");
+    let span = |len: usize| {
+        let mut map =
+            RecordMap::new(RamFlash::new(vec![0xFF; SIZE as usize]), 0..SIZE).expect("sectors");
+        block_on(map.load(|_, _| {})).expect("an empty map loads");
+        // Only the length matters to the frame; the body stays a valid-looking record.
+        let mut body = largest.clone();
+        body.resize(len, 0x5A);
+        block_on(map.store(RecordKey::Mqtt, &body)).expect("the store succeeds");
+        let bytes = map.flash().bytes();
+        bytes
+            .iter()
+            .rposition(|&b| b != 0xFF)
+            .expect("something written")
+            + 1
+    };
+    let (s494, s496, s497, s499) = (span(494), span(496), span(497), span(499));
+    println!("span 494: {s494}, 496: {s496}, 497: {s497}, 499: {s499}");
+    assert_eq!(s496, s497, "the same item for 496 B and 497 B");
+    assert_eq!(s496 - s494, 4, "501 B against 497 B");
+    assert_eq!(s499 - s497, 4, "505 B against 501 B");
 }

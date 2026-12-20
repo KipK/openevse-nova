@@ -32,9 +32,16 @@ Every quantity is optional. Leave a topic empty and Nova does not subscribe to i
 - The five topics must differ, and must not be under Nova's own base topic (`nova/<device id>` by default). Nova publishes its own state there.
 - Examples: `nova/meter/grid_current_l1` (26 bytes), `shellies/shellyem3-AABBCCDDEEFF/emeter/0/voltage` (48 bytes), `zigbee2mqtt/ZLinky_TIC/rms_current_ph_b` (39 bytes).
 
-### Do not retain measurements
+### Retained measurements
 
-Publish with `retain: false`. Nova drops every message delivered with the retain flag set and counts it (`dropped.retained`), because a retained value is a replay of an old measurement, not a live one. A source that only publishes retained values will never produce a reading.
+A broker keeps the last **retained** message of a topic and sends it again at every subscription, so after a Nova restart or a reconnect it is a replay of an old measurement, possibly hours old if the source has stopped. A message that arrives later on an established subscription is live, even when the publisher set the retain flag. The installer chooses what Nova does with the replay, with the option **Use retained values** (off by default):
+
+- **Off.** Nova drops every message delivered with the retain flag set and counts it (`dropped.retained`). A source that only publishes retained values and then falls silent never produces a reading. Publishing with `retain: false` or `retain: true` is then equivalent for Nova; retaining only fills the counter.
+- **On.** Nova uses the replay as a reading, **marked retained**: its age is the time since Nova received it, not since the value was measured, and the page says the measurement age is unknown. The value is there at once after a connect, instead of after the source's next publication (up to 30 s for a ZLinky, see below). The next live message replaces it and clears the mark. Within one session a retained message never replaces a live reading of that session; it is dropped and counted.
+
+A retained reading is meant to be a starting value, not a measurement: once Nova acts on these readings (a later change), a reading marked retained will only be able to lower the current, never raise it or end a pause, and it will not count as fresh for the staleness limit. Publish live values either way.
+
+Saving the MQTT settings (this option included) clears every reading and starts a new session. With the option on, the broker's replays come back immediately, marked retained.
 
 ### Broker
 
@@ -44,7 +51,7 @@ Publish with `retain: false`. Nova drops every message delivered with the retain
 
 ### Update period
 
-Nova does not time out a reading in this change: it shows each reading with its **age**. Before relying on a topic, look at how often the source publishes it. Slow sources make a stale input look current in the broker but old in Nova's age.
+Nova does not time out a reading in this change: it shows each reading with its **age** (for a reading marked retained, the age since Nova received it). Before relying on a topic, look at how often the source publishes it. Slow sources make a stale input look current in the broker but old in Nova's age.
 
 ## 2. Recipe A: Home Assistant automation (recommended for JSON-only sources)
 
@@ -92,7 +99,7 @@ Notes:
 - **Power on a Linky without production.** The Linky reports apparent power (VA), not active power. On a site without solar the grid power is always import, and VA is at least W, so it is a safe stand-in for W: the topic `nova/meter/grid_power` then carries VA as a positive number. With production, you need a signed value (import minus export) and the automation has to compute it yourself; Nova only reads the sign.
 - **Voltage.** The Linky's URMS1 is phase-to-neutral. About one update a minute is plenty, since it barely moves.
 - **Three-phase.** Uncomment the `_ph_b` and `_ph_c` lines and fill the grid current L2 and L3 topics in Nova. The grid power topic stays a single total.
-- **Retain.** `retain: false` is required (see section 1). The `mqtt.publish` action sends no retained message unless asked, but keep the line explicit.
+- **Retain.** `retain: false` suits the option **Use retained values** off (the default): a retained message is dropped and counted, so retaining only fills the counter. With the option on, set `retain: true` if you want Nova to have a value at once after it connects (section 1): the broker keeps the last number and replays it, marked retained, until the next live one. A retained number outlives its source: if Home Assistant stops, the broker still replays the last value at every Nova reconnect. The `mqtt.publish` action sends no retained message unless asked; keep the line explicit.
 - `mode: queued` keeps two quick state changes in order. Each run publishes one message, so the cost is small.
 
 ## 3. Recipe B: zigbee2mqtt raw attribute topics
@@ -109,7 +116,7 @@ advanced:
 - Use **`attribute_and_json`**, not `attribute` alone. With `attribute` only, zigbee2mqtt stops publishing the JSON message on `<base_topic>/<device>`, which its Home Assistant integration needs, so the Home Assistant entities stop updating.
 - The setting is global: it applies to every zigbee2mqtt device and roughly doubles z2m's MQTT traffic (each state change gives one JSON message plus one message per attribute). Check that your broker and network handle it.
 - Names and units are the device's own: the ZLinky exposes `apparent_power` (VA), `rms_current`, `rms_current_ph_b`, `rms_current_ph_c` (A) and `rms_voltage` (V). Check the device page of your adapter for the exact names and the polling rates. Voltage and current come from the same Linky registers as in recipe A, with the same update rates.
-- zigbee2mqtt does not set the retain flag on attribute topics by default; do not enable `retain` for these devices.
+- zigbee2mqtt does not set the retain flag on attribute topics by default. Leave it so unless you turn on Nova's option **Use retained values** and want a value at once after a connect (section 1); the retained replay of a device that has dropped off the network is old.
 - The default z2m device name is the IEEE address (`zigbee2mqtt/0x00158d0001234567/rms_current` is 47 bytes). Rename the device in z2m to keep the topic well under the 52-byte limit.
 - Attribute topics carry no sign convention beyond the device's. A Linky gives import only.
 
@@ -121,13 +128,14 @@ In the web interface, open the installer settings, section MQTT (installer login
 2. Set the **Protocol**: leave MQTT 5, or pick 3.1.1 if the status shows the error `protocol`.
 3. Leave **Client id** and **Base topic** empty for the defaults (`nova-<device id>` and `nova/<device id>`), or set your own. Nova publishes `online`/`offline` (retained) on `<base>/availability`.
 4. Fill only the measurement topics you have, with the exact topic strings from your source. A refused field is marked and nothing is saved.
-5. Save. Saving restarts the MQTT session and clears every reading, so the values appear again at the next message on each topic.
+5. Tick **Use retained values** only if you want Nova to take the broker's last retained message of each topic as a reading right after it connects (section 1). Leave it off otherwise. Saving without the tick turns it off.
+6. Save. Saving restarts the MQTT session and clears every reading: with the option off the values appear again at the next message on each topic, with it on the broker's retained messages come back at once, marked retained.
 
 Then read the **MQTT status**:
 
 - **State**: `connected` once the broker accepts. `yielded` ("paused for a firmware update") only while a firmware upload runs and until the next restart. `backoff` with an error means the broker is unreachable or refuses (`refused_auth`: wrong user or password; `dns`, `tcp`, `timeout`: network).
-- **Readings**: for each quantity, the last value with its **age**, or the error (`not_a_number`, `too_long`, `out_of_range`), or empty if nothing has arrived since the session started.
-- **Dropped counters**: `retained` (a message arrived with the retain flag: fix the publisher), `unknown_topic` (the broker sent a topic Nova did not ask for), `oversized` (a packet above 512 bytes).
+- **Readings**: for each quantity, the last value with its **age**, or the error (`not_a_number`, `too_long`, `out_of_range`), or empty if nothing has arrived since the session started. A reading **marked retained** (`retained` true in the API) came from the broker's replay: its age is the time since Nova received it, and the measurement may be much older. The next live message replaces it and the mark goes.
+- **Dropped counters**: `retained` (messages with the retain flag that did not become a reading: all of them with the option off, and with it on only a retained message that arrived after a live one on the same topic in the same session), `unknown_topic` (the broker sent a topic Nova did not ask for), `oversized` (a packet above 512 bytes).
 
 Quick test without any source, from any machine with `mosquitto_pub`:
 
@@ -135,6 +143,15 @@ Quick test without any source, from any machine with `mosquitto_pub`:
 mosquitto_pub -h <broker> -t nova/meter/grid_current_l1 -m 12.5
 ```
 
-The grid current L1 reading shows `12.5` with an age of a few seconds. Publishing `unavailable` shows the error `not_a_number`. Publishing with `-r` (retain) increments `retained` at the next reconnect and changes nothing.
+The grid current L1 reading shows `12.5` with an age of a few seconds. Publishing `unavailable` shows the error `not_a_number`.
+
+To check the retain option, publish with `-r` and then force a reconnect by saving the MQTT settings again (a session that is already connected receives its own `-r` publication as a live message, without the flag):
+
+```sh
+mosquitto_pub -h <broker> -r -t nova/meter/grid_current_l1 -m 12.5
+```
+
+- Option **off**: after the save, the reading is empty and `retained` under the dropped counters grew by one (one per retained topic). The next live publication gives a reading.
+- Option **on**: after the save, the reading shows `12.5` at once, marked retained, and `retained` under the dropped counters did not grow. A plain `mosquitto_pub -t nova/meter/grid_current_l1 -m 12.6` then replaces it, and the mark goes.
 
 Not verified yet: the exact labels in the page, the behaviour on the owner's broker, and the YAML above on a live Home Assistant. Task 9.1 covers these at L3.

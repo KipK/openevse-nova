@@ -308,6 +308,8 @@ pub struct MqttInput<'a> {
     pub grid_current_l2_topic: &'a str,
     pub grid_current_l3_topic: &'a str,
     pub grid_voltage_topic: &'a str,
+    /// Accept retained messages (D11).
+    pub use_retained: bool,
 }
 
 fn bounded<const N: usize>(
@@ -345,6 +347,7 @@ pub fn validate_mqtt(i: &MqttInput<'_>, device_id: [u8; 3]) -> Result<MqttSettin
         grid_current_l2_topic: bounded("grid_current_l2_topic", i.grid_current_l2_topic, 0)?,
         grid_current_l3_topic: bounded("grid_current_l3_topic", i.grid_current_l3_topic, 0)?,
         grid_voltage_topic: bounded("grid_voltage_topic", i.grid_voltage_topic, 0)?,
+        use_retained: i.use_retained,
     };
     validate_mqtt_fields(&settings)?;
     Ok(settings)

@@ -94,3 +94,11 @@ pub(crate) struct MqttV1 {
     pub grid_current_l3_topic: String<52>,
     pub grid_voltage_topic: String<52>,
 }
+
+/// Record v2 (m2-mqtt-client D11): the v1 payload, then the option's byte (postcard writes a
+/// nested struct inline, so a v1 payload is a strict prefix of a v2 one, A31).
+#[derive(Serialize, Deserialize)]
+pub(crate) struct MqttV2 {
+    pub v1: MqttV1,
+    pub use_retained: bool,
+}

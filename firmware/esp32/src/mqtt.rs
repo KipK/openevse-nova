@@ -2,8 +2,8 @@
 //! station TCP socket, `minimq` on top of it, the readings of the five grid quantities in
 //! `shared::MQTT_READINGS`, a minimal state published under `<base>/`.
 //!
-//! Every decision L1 can test lives in `api::mqtt` (the backoff, the dispatch with its retained
-//! drop and rev-tagged writes, the publication scheduler, the installer resource). This file owns
+//! Every decision L1 can test lives in `api::mqtt` (the backoff, the dispatch with its retain
+//! rules (D11) and rev-tagged writes, the publication scheduler, the installer resource). This file owns
 //! the socket, the buffers, the client library and the clock. **Nothing here sends RAPI, queues a
 //! command, touches a setting or writes flash** (spec "MQTT never acts on the charger"): a message
 //! can only update a reading or the status, which task 5.8 checks structurally.
@@ -59,7 +59,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use api::error::ApiError;
-use api::mqtt::dispatch::dispatch;
+use api::mqtt::dispatch::{SessionRx, dispatch};
 use api::mqtt::publish::{Observation, Scheduler, observe};
 use api::mqtt::reconnect::{ErrorKind, Reconnect, connack_error, cut_closing_session};
 use api::mqtt::resource::{ConnectionState, SessionStatus, mqtt_result};
@@ -545,10 +545,10 @@ fn topic_under(base: &str, suffix: &str) -> String<64> {
     t
 }
 
-fn on_message(rev: u32, topics: &[(&str, Quantity)], msg: &InboundPublish<'_>) {
+fn on_message(rx: &mut SessionRx, topics: &[(&str, Quantity)], msg: &InboundPublish<'_>) {
     dispatch(
         &MQTT_READINGS,
-        rev,
+        rx,
         topics,
         msg.topic(),
         msg.payload(),
@@ -572,6 +572,10 @@ async fn session(
         rev,
         broker,
     } = args;
+    // One set of live-seen bits per session (I13), with the option of the settings copy this
+    // session runs on. `attempt` read `rev` before those settings (I1): a store between the two
+    // only makes every write of this session stale. Both receive points below share `rx`.
+    let mut rx = SessionRx::new(rev, s.use_retained);
     match with_timeout(STEP_TIMEOUT, socket.connect(broker)).await {
         Ok(Ok(())) => {}
         Ok(Err(_)) => return Outcome::Failed(ErrorKind::Tcp),
@@ -626,8 +630,8 @@ async fn session(
         Err(_) => return Outcome::Failed(ErrorKind::Timeout),
     }
 
-    // One SUBSCRIBE per topic, each waited for (a retained replay may arrive meanwhile: dropped by
-    // `dispatch`, I1).
+    // One SUBSCRIBE per topic, each waited for (a retained replay may arrive meanwhile: stored
+    // marked retained or dropped and counted by `dispatch`, I1, I12, I13).
     for &(topic, _) in &topics {
         let filter = [TopicFilter::new(topic)];
         let op = match with_timeout(WRITE_TIMEOUT, conn.subscribe(&filter, &[])).await {
@@ -640,7 +644,7 @@ async fn session(
         while conn.is_pending(&op) {
             let left = deadline.saturating_duration_since(Instant::now());
             match with_timeout(left, conn.poll()).await {
-                Ok(Ok(Some(msg))) => on_message(rev, &topics, &msg),
+                Ok(Ok(Some(msg))) => on_message(&mut rx, &topics, &msg),
                 Ok(Ok(None)) => {}
                 Ok(Err(e)) => return Outcome::Failed(counted_kind(&e)),
                 Err(_) => return Outcome::Failed(ErrorKind::Timeout),
@@ -677,7 +681,7 @@ async fn session(
         }
         match select3(conn.poll(), Timer::at(next_publish), SESSION_WAKE.wait()).await {
             Either3::First(Ok(Some(msg))) => {
-                on_message(rev, &topics, &msg);
+                on_message(&mut rx, &topics, &msg);
                 turn += 1;
             }
             Either3::First(Ok(None)) => turn += 1,

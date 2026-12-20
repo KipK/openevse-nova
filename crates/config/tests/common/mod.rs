@@ -206,7 +206,8 @@ impl Core1 {
     }
 }
 
-/// The fields of a v1 MQTT record (m2-mqtt-client D7), in postcard order.
+/// The fields of an MQTT record (m2-mqtt-client D7, D11), in postcard order. `use_retained` is
+/// the byte only v2 carries.
 #[derive(Clone, Copy)]
 pub struct MqttFields<'a> {
     pub enabled: bool,
@@ -220,6 +221,7 @@ pub struct MqttFields<'a> {
     pub base_topic: &'a str,
     /// Grid power, current L1, L2, L3, voltage.
     pub topics: [&'a str; 5],
+    pub use_retained: bool,
 }
 
 impl MqttFields<'static> {
@@ -240,11 +242,12 @@ impl MqttFields<'static> {
             "nova/meter/grid_current_l3",
             "nova/meter/grid_voltage",
         ],
+        use_retained: false,
     };
 }
 
-/// v1 MQTT record: the key 7 envelope around the postcard fields.
-pub fn mqtt_bytes(f: &MqttFields<'_>) -> Vec<u8> {
+/// The v1 postcard fields (the stored record of build b6b6e61).
+fn mqtt_v1_payload(f: &MqttFields<'_>) -> Vec<u8> {
     let mut p = vec![u8::from(f.enabled)];
     p.extend(string(f.host));
     p.extend(varint(u64::from(f.port)));
@@ -255,17 +258,30 @@ pub fn mqtt_bytes(f: &MqttFields<'_>) -> Vec<u8> {
     for t in f.topics {
         p.extend(string(t));
     }
-    envelope(7, 1, &p)
+    p
 }
 
-/// The broker host (second field) of a v1 MQTT record, parsed without the crate's decoder;
+/// v1 MQTT record (what build b6b6e61 stored): the key 7 envelope around the v1 fields;
+/// `use_retained` is not part of it.
+pub fn mqtt_v1_bytes(f: &MqttFields<'_>) -> Vec<u8> {
+    envelope(7, 1, &mqtt_v1_payload(f))
+}
+
+/// v2 MQTT record, what the encoder writes: the v1 fields, then the option's byte.
+pub fn mqtt_bytes(f: &MqttFields<'_>) -> Vec<u8> {
+    let mut p = mqtt_v1_payload(f);
+    p.push(u8::from(f.use_retained));
+    envelope(7, 2, &p)
+}
+
+/// The broker host (second field) of a v1 or v2 MQTT record, parsed without the crate's decoder;
 /// `None` when the CRC, key or version is wrong.
 pub fn mqtt_host(bytes: &[u8]) -> Option<String> {
     if bytes.len() < 6 {
         return None;
     }
     let (body, crc) = bytes.split_at(bytes.len() - 4);
-    if crc32(body).to_le_bytes() != crc || body[..2] != [7, 1] {
+    if crc32(body).to_le_bytes() != crc || body[0] != 7 || !matches!(body[1], 1 | 2) {
         return None;
     }
     let p = &body[2..];

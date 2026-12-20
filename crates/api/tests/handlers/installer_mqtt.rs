@@ -1,6 +1,6 @@
 //! `m2-mqtt-client` tasks 4.1 and 4.2: `installer/mqtt` (strict body, kept/replaced/cleared
 //! password, the image mark, the status block), L1, through the [`Rig`] of `installer`.
-use api::mqtt::dispatch::{dispatch, ReadingCells};
+use api::mqtt::dispatch::{dispatch, ReadingCells, SessionRx};
 use api::mqtt::reconnect::ErrorKind;
 use api::mqtt::resource::{
     render_mqtt, render_put_mqtt, stage_mqtt, ConnectionState, MqttView, SessionStatus,
@@ -29,17 +29,25 @@ fn stored(rig: &Rig) -> config::MqttSettings {
     decode_mqtt(&rig.flash[&(RecordKey::Mqtt as u8)]).expect("a readable MQTT record")
 }
 
-fn cells_with_l1(value: &str, received_at_ms: u64) -> ReadingCells {
-    let cells = ReadingCells::new();
+const L1: [(&str, Quantity); 1] = [("meter/l1", Quantity::GridCurrentL1)];
+
+/// A message of a session with the option `use_retained`, received at `at_ms`.
+fn receive(cells: &ReadingCells, use_retained: bool, value: &str, retain: bool, at_ms: u64) {
+    let mut rx = SessionRx::new(cells.rev(), use_retained);
     dispatch(
-        &cells,
-        cells.rev(),
-        &[("meter/l1", Quantity::GridCurrentL1)],
+        cells,
+        &mut rx,
+        &L1,
         "meter/l1",
         value.as_bytes(),
-        false,
-        received_at_ms,
+        retain,
+        at_ms,
     );
+}
+
+fn cells_with_l1(value: &str, received_at_ms: u64) -> ReadingCells {
+    let cells = ReadingCells::new();
+    receive(&cells, false, value, false, received_at_ms);
     cells
 }
 
@@ -142,7 +150,7 @@ fn scenario_reading_shown_with_its_age() {
     sample("InstallerMqtt", "reading_with_age", &ex);
     assert!(
         ex.body
-            .contains(r#""grid_current_l1":{"value_milli":12000,"age_ms":3000}"#),
+            .contains(r#""grid_current_l1":{"value_milli":12000,"age_ms":3000,"retained":false}"#),
         "{}",
         ex.body
     );
@@ -151,23 +159,76 @@ fn scenario_reading_shown_with_its_age() {
 }
 
 #[test]
+fn scenario_retained_reading_marked() {
+    let mut rig = rig();
+    // The option is stored on first, so the sample shows it next to the retained reading.
+    let mut debug = Vec::new();
+    let stored_on = put(&mut rig, &doc(r#","use_retained":true"#), true, &mut debug);
+    assert_eq!(stored_on.status, 200, "{}", stored_on.body);
+    let cells = ReadingCells::new();
+    receive(&cells, true, "12", true, 10_000);
+    let ex = get_with(&mut rig, SessionStatus::new(), &cells, 13_000);
+    sample("InstallerMqtt", "retained_reading", &ex);
+    assert!(ex.body.contains(r#""use_retained":true"#), "{}", ex.body);
+    // `age_ms` is the age of the receipt; the mark says it is not the age of the measurement.
+    assert!(
+        ex.body
+            .contains(r#""grid_current_l1":{"value_milli":12000,"age_ms":3000,"retained":true}"#),
+        "{}",
+        ex.body
+    );
+    // A live message replaces it and clears the mark.
+    receive(&cells, true, "13", false, 14_000);
+    let ex = get_with(&mut rig, SessionStatus::new(), &cells, 15_000);
+    assert!(
+        ex.body
+            .contains(r#""grid_current_l1":{"value_milli":13000,"age_ms":1000,"retained":false}"#),
+        "{}",
+        ex.body
+    );
+}
+
+#[test]
+fn scenario_retained_option_stored_and_shown() {
+    let mut rig = rig();
+    let mut debug = Vec::new();
+    let ex = put(&mut rig, &doc(r#","use_retained":true"#), true, &mut debug);
+    sample("InstallerMqtt", "retained_option_on", &ex);
+    assert_eq!(ex.status, 200, "{}", ex.body);
+    assert!(ex.body.contains(r#""use_retained":true"#), "{}", ex.body);
+    assert!(stored(&rig).use_retained);
+    let ex = get(&mut rig);
+    assert!(ex.body.contains(r#""use_retained":true"#), "{}", ex.body);
+}
+
+#[test]
+fn scenario_retained_option_omitted() {
+    let mut rig = rig();
+    let mut debug = Vec::new();
+    put(&mut rig, &doc(r#","use_retained":true"#), true, &mut debug);
+    assert!(stored(&rig).use_retained);
+    // A client that does not know the option turns it off rather than keeping it silently.
+    let ex = put(&mut rig, &doc(""), true, &mut debug);
+    sample("InstallerMqtt", "retained_option_omitted", &ex);
+    assert_eq!(ex.status, 200, "{}", ex.body);
+    assert!(ex.body.contains(r#""use_retained":false"#), "{}", ex.body);
+    assert!(!stored(&rig).use_retained);
+    // A non-boolean is a 400.
+    let ex = put(&mut rig, &doc(r#","use_retained":"yes""#), true, &mut debug);
+    assert_eq!(ex.status, 400, "{}", ex.body);
+}
+
+#[test]
 fn a_refused_payload_shows_its_error_and_never_the_old_value() {
     let mut rig = rig();
     let cells = cells_with_l1("12", 1_000);
-    dispatch(
-        &cells,
-        cells.rev(),
-        &[("meter/l1", Quantity::GridCurrentL1)],
-        "meter/l1",
-        b"unavailable",
-        false,
-        2_000,
-    );
+    receive(&cells, false, "unavailable", false, 2_000);
     let ex = get_with(&mut rig, SessionStatus::new(), &cells, 2_500);
     sample("InstallerMqtt", "reading_error", &ex);
     assert!(
-        ex.body
-            .contains(r#""grid_current_l1":{"error":"not_a_number","age_ms":500}"#),
+        ex.body.contains(
+            r#""grid_current_l1":{"error":"not_a_number","age_ms":500,"retained":false}"#
+        ),
         "{}",
         ex.body
     );
@@ -619,7 +680,7 @@ fn the_widest_document_fits_its_buffer() {
     let mut rig = rig();
     let mut debug = Vec::new();
     let topic = "t".repeat(52);
-    let body = doc("")
+    let body = doc(r#","use_retained":true"#)
         .replace(
             "broker.lan",
             &format!("{}.{}", "h".repeat(30), "h".repeat(33)),
@@ -656,7 +717,8 @@ fn the_widest_document_fits_its_buffer() {
         } else {
             b"-2147483.648"
         };
-        dispatch(&cells, cells.rev(), &topics, t, payload, false, 0);
+        let mut rx = SessionRx::new(cells.rev(), true);
+        dispatch(&cells, &mut rx, &topics, t, payload, true, 0);
     }
     let session = SessionStatus {
         state: ConnectionState::WaitingNetwork,
@@ -669,6 +731,13 @@ fn the_widest_document_fits_its_buffer() {
     // `STATE_BUF` (2048 B).
     assert_eq!(ex.status, 200);
     assert!(ex.body.contains("out_of_range"), "{}", ex.body);
+    assert!(ex.body.contains(r#""use_retained":true"#), "{}", ex.body);
+    assert_eq!(
+        ex.body.matches(r#""retained":true"#).count(),
+        5,
+        "{}",
+        ex.body
+    );
     assert!(ex.body.len() < 1536, "{} B: {}", ex.body.len(), ex.body);
 }
 

@@ -71,6 +71,8 @@ pub struct MqttSpec {
     pub base_topic: String,
     /// Grid power, current L1, L2, L3, voltage; empty = not subscribed.
     pub topics: [String; 5],
+    /// Accept retained messages as marked readings (D11); off by default.
+    pub use_retained: bool,
 }
 
 impl MqttSpec {
@@ -84,6 +86,7 @@ impl MqttSpec {
             password: String::new(),
             base_topic: base_topic.into(),
             topics: Default::default(),
+            use_retained: false,
         }
     }
 }
@@ -278,6 +281,7 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
                 grid_current_l2_topic: l2,
                 grid_current_l3_topic: l3,
                 grid_voltage_topic: voltage,
+                use_retained: m.use_retained,
             },
             [0; 3],
         )

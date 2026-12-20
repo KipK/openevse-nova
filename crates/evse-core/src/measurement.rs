@@ -51,13 +51,93 @@ pub enum PayloadError {
     OutOfRange,
 }
 
-/// The latest message of a quantity: its value or its error, and when it was decoded.
+/// How a reading was received (D4, D11). The time is the monotonic Embassy time at which the
+/// PUBLISH was decoded. A `Retained` reading's time says nothing about when the value was
+/// measured: a broker replays its last message at every subscription, so an hours-old value
+/// gets a fresh time at each connect (R9). The two kinds are told apart by the type, so a
+/// consumer cannot take a replay for a live message by computing `now - at_ms`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Received {
+    /// RETAIN = 0: a message the publisher sent now.
+    Live { at_ms: u64 },
+    /// RETAIN = 1: a message the broker kept and replayed.
+    Retained { at_ms: u64 },
+}
+
+/// The latest message of a quantity: its value or its error, and how and when it was received.
+/// The fields are private: build it with [`RawReading::live`] or [`RawReading::retained`] and
+/// read it through [`RawReading::value_milli`] and [`RawReading::received`] (safety review 10.2,
+/// S1). 16 bytes, and `Option<RawReading>` too (A34).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RawReading {
+    value_milli: i32,
+    /// 0 = `value_milli` is the value; else the [`PayloadError`] (see `error_of`).
+    error: u8,
+    retained: bool,
+    at_ms: u64,
+}
+
+// The cell holds five of them; a plain extra `bool` would make it 24 bytes (A34).
+const _: () = assert!(
+    core::mem::size_of::<Option<RawReading>>() == 16,
+    "RawReading must stay 16 bytes, Option included (m2-mqtt-client A34)"
+);
+
+impl RawReading {
+    /// A message with RETAIN = 0, decoded at `at_ms`.
+    pub const fn live(value: Result<i32, PayloadError>, at_ms: u64) -> RawReading {
+        RawReading::new(value, false, at_ms)
+    }
+
+    /// A message with RETAIN = 1, decoded at `at_ms`.
+    pub const fn retained(value: Result<i32, PayloadError>, at_ms: u64) -> RawReading {
+        RawReading::new(value, true, at_ms)
+    }
+
+    const fn new(value: Result<i32, PayloadError>, retained: bool, at_ms: u64) -> RawReading {
+        let (value_milli, error) = match value {
+            Ok(v) => (v, 0),
+            Err(PayloadError::TooLong) => (0, 1),
+            Err(PayloadError::NotANumber) => (0, 2),
+            Err(PayloadError::OutOfRange) => (0, 3),
+        };
+        RawReading {
+            value_milli,
+            error,
+            retained,
+            at_ms,
+        }
+    }
+
     /// Thousandths of the unit (see the module doc), or the reason the payload was refused.
-    pub value_milli: Result<i32, PayloadError>,
-    /// Monotonic time at which the PUBLISH was decoded, ms.
-    pub received_at_ms: u64,
+    pub const fn value_milli(&self) -> Result<i32, PayloadError> {
+        match self.error {
+            0 => Ok(self.value_milli),
+            1 => Err(PayloadError::TooLong),
+            2 => Err(PayloadError::NotANumber),
+            // Only `new` builds one, with 0 to 3: the last arm is OutOfRange.
+            _ => Err(PayloadError::OutOfRange),
+        }
+    }
+
+    /// The kind and the receive time. There is no accessor for the time alone.
+    pub const fn received(&self) -> Received {
+        if self.retained {
+            Received::Retained { at_ms: self.at_ms }
+        } else {
+            Received::Live { at_ms: self.at_ms }
+        }
+    }
+
+    /// The same reading with a receive time no lower than `floor_ms` (I5: the time of a
+    /// quantity never decreases, whichever the kinds).
+    #[must_use]
+    pub const fn with_time_floor(mut self, floor_ms: u64) -> RawReading {
+        if self.at_ms < floor_ms {
+            self.at_ms = floor_ms;
+        }
+        self
+    }
 }
 
 /// Longest payload [`parse_raw`] looks at.
@@ -131,6 +211,43 @@ mod tests {
 
     fn parse(s: &str) -> Result<i32, PayloadError> {
         parse_raw(s.as_bytes())
+    }
+
+    #[test]
+    fn a_reading_is_16_bytes_and_so_is_its_option() {
+        assert_eq!(core::mem::size_of::<RawReading>(), 16);
+        assert_eq!(core::mem::size_of::<Option<RawReading>>(), 16);
+    }
+
+    #[test]
+    fn a_reading_keeps_its_value_error_kind_and_time() {
+        for v in [
+            Ok(0),
+            Ok(i32::MIN),
+            Ok(i32::MAX),
+            Err(PayloadError::TooLong),
+            Err(PayloadError::NotANumber),
+            Err(PayloadError::OutOfRange),
+        ] {
+            let l = RawReading::live(v, 7);
+            assert_eq!(
+                (l.value_milli(), l.received()),
+                (v, Received::Live { at_ms: 7 })
+            );
+            let r = RawReading::retained(v, u64::MAX);
+            assert_eq!(
+                (r.value_milli(), r.received()),
+                (v, Received::Retained { at_ms: u64::MAX })
+            );
+        }
+        assert_eq!(
+            RawReading::live(Ok(1), 5).with_time_floor(9).received(),
+            Received::Live { at_ms: 9 }
+        );
+        assert_eq!(
+            RawReading::retained(Ok(1), 9).with_time_floor(5).received(),
+            Received::Retained { at_ms: 9 }
+        );
     }
 
     #[test]
