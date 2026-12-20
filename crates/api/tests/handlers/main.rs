@@ -21,6 +21,7 @@ mod revision;
 mod samples;
 mod state;
 mod status;
+mod update_hold;
 mod wifi_join;
 mod wifi_scan;
 mod ws;

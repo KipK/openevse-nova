@@ -577,6 +577,12 @@ impl InstallerAuth {
         Ok((PinCheck(verification), admitted))
     }
 
+    /// Failed PIN attempts counted toward the lockout (tests).
+    #[cfg(test)]
+    pub(crate) fn lockout_failures(&self) -> u32 {
+        self.lockout.failures()
+    }
+
     /// Runs up to `max_iterations` of a PIN check. A wrong PIN is 401 `wrong_pin` and counted.
     pub fn step_pin_check(
         &mut self,

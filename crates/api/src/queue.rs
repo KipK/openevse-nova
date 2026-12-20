@@ -126,6 +126,14 @@ struct Table {
     /// `Switched`). Held until the restart; only a factory reset is refused for it, so an Off
     /// still reaches the store in that window.
     switched: bool,
+    /// The number of the upload whose update hold is in force, 0 for none (`m2-ota-not-while-
+    /// charging` D2, A27). Set and cleared only through a [`HoldToken`], under this critical
+    /// section; core 1 reads it before each input call ([`Slots::update_hold`]).
+    update_hold: u32,
+    /// The `otadata` sequence of a switch made by an upload that owned a [`HoldToken`], 0 for
+    /// none: a foreign-confirmed switch leaves it 0 (design D5 "Write"). Set with `switched`,
+    /// cleared with it.
+    handover_seq: u32,
     /// Commands applied by [`Slots::run`] (wraps).
     runs: u32,
     /// [`Table::runs`] as of the last published snapshot ([`Slots::published`]).
@@ -150,6 +158,8 @@ impl Slots {
                 slots: [FREE; SLOTS],
                 latch: Latch::Open,
                 switched: false,
+                update_hold: 0,
+                handover_seq: 0,
                 runs: 0,
                 published: 0,
             })),
@@ -211,19 +221,55 @@ impl Slots {
 
     /// Moves to `Switched` unless a factory reset holds the latch, checked and moved in one
     /// critical section so the two cannot race: 503 `busy`, nothing switched, if it does.
-    pub(crate) fn enter_switched(&self) -> Result<(), ApiError> {
+    /// `handover_seq` is the `otadata` sequence of the switch when the switching upload owns a
+    /// [`HoldToken`], else 0 (design D5, A32).
+    pub(crate) fn enter_switched(&self, handover_seq: u32) -> Result<(), ApiError> {
         self.with_table(|t| {
             if t.latch != Latch::Open {
                 return Err(ApiError::Busy);
             }
             t.switched = true;
+            t.handover_seq = handover_seq;
             Ok(())
         })
     }
 
     /// Leaves `Switched`: a failed switch was restored, `otadata` is as before it (`m1-ota` D7).
     pub(crate) fn leave_switched(&self) {
-        self.with_table(|t| t.switched = false);
+        self.with_table(|t| {
+            t.switched = false;
+            t.handover_seq = 0;
+        });
+    }
+
+    /// Core 1: the number of the upload whose update hold is in force, 0 for none. Give it to
+    /// `Charger::hold_for_update` before each input call (design D2).
+    pub fn update_hold(&self) -> u32 {
+        self.with_table(|t| t.update_hold)
+    }
+
+    /// Raises the update hold for upload `number`. `None` for 0: 0 means "no hold" on the other
+    /// side of the cell, so it can never be a hold. The update latch guarantees one upload at a
+    /// time, so the cell is overwritten.
+    pub(crate) fn raise_hold(&self, number: u32) -> Option<HoldToken<'_>> {
+        if number == 0 {
+            return None;
+        }
+        self.with_table(|t| t.update_hold = number);
+        Some(HoldToken {
+            slots: self,
+            number,
+        })
+    }
+
+    /// The restart's last check reads this before the snapshot it decides the hand-over note on
+    /// (design D5 "Write" rules 1 and 2), in one critical section.
+    pub fn handover_view(&self) -> HandoverView {
+        self.with_table(|t| HandoverView {
+            handover_seq: t.handover_seq,
+            runs_published: t.published == t.runs,
+            no_slot_open: !t.slots.iter().any(|s| s.state == State::Open),
+        })
     }
 
     pub fn latch(&self) -> Latch {
@@ -319,6 +365,45 @@ impl Slots {
     /// Slots not in use (diagnostics and tests).
     pub fn free_count(&self) -> usize {
         self.with(|slots| slots.iter().filter(|s| s.state.is_free()).count())
+    }
+}
+
+/// What the restart's last check needs of the table to decide the hand-over note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandoverView {
+    /// The `otadata` sequence of a switch by a held upload; 0 for none.
+    pub handover_seq: u32,
+    /// Every applied command is in a published snapshot ([`Slots::runs_published`]).
+    pub runs_published: bool,
+    /// No command is queued and not yet applied.
+    pub no_slot_open: bool,
+}
+
+/// An update hold in force. Dropping it clears the cell, but only if the cell still holds this
+/// token's own number (compare and clear in one critical section), so a late drop never clears a
+/// newer upload's hold (design I3). Created only by `Upload::raise_hold`.
+#[derive(Debug)]
+#[must_use = "dropping it releases the update hold"]
+pub struct HoldToken<'a> {
+    slots: &'a Slots,
+    number: u32,
+}
+
+impl HoldToken<'_> {
+    /// Keeps the hold in force until the restart: the switch is done (design D4).
+    pub(crate) fn keep(self) {
+        // Nothing to free: the token borrows the table and owns a number.
+        core::mem::forget(self);
+    }
+}
+
+impl Drop for HoldToken<'_> {
+    fn drop(&mut self) {
+        self.slots.with_table(|t| {
+            if t.update_hold == self.number {
+                t.update_hold = 0;
+            }
+        });
     }
 }
 

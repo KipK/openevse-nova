@@ -1915,7 +1915,8 @@ paths:
         is not allowed (`forbidden`, `managed`, `unmanaged`, `unsupported`, `invalid`) or a
         current above the installer maximum (`above_installer_max`), 409 `command_refused` for a
         state condition (`fault`, `charging`, `stale`, `capacity_mismatch`, `too_soon` with
-        `retry_after_s`), 409 `link_not_ready`, 503 `busy`, 504 `outcome_unknown` (queued, no
+        `retry_after_s`, `firmware_update` for `$FE`, `$FD` and `$FR` while a firmware update
+        holds the charger), 409 `link_not_ready`, 503 `busy`, 504 `outcome_unknown` (queued, no
         outcome within the bound: the command is never sent after this answer). Order of checks:
         guard, session, body, option, command text, then the control task.
       security:
@@ -1966,7 +1967,8 @@ paths:
             `pin_not_set` or `recovery_required` (as every installer route), `console_disabled`
             (`rapi_console` is off), `link_not_ready` (the link is not synced), or
             `command_refused` for a state condition (`reason` one of `fault`, `charging`, `stale`,
-            `capacity_mismatch`, `too_soon`). Nothing was written to the controller.
+            `capacity_mismatch`, `too_soon`, `firmware_update`). Nothing was written to the
+            controller.
           content:
             application/json:
               schema:
@@ -2234,15 +2236,21 @@ paths:
         An image that does not name Nova is "foreign" and needs `?confirm=foreign-image`; it is
         installed only with no vehicle connected (a fresh controller reading: state A, or
         sleeping without a vehicle), checked when the image is identified and again just before
-        the switch. Nova images are accepted in any charging state.
+        the switch. Any upload, a foreign one too (before its vehicle rule), is refused with 409
+        `charge_in_progress` while the charger charges (a reading at most 1000 ms old, link up).
+        Otherwise a Nova image is accepted in any other state, and while it uploads the charger
+        is held paused (gate `firmware_update`, listed in `closed_gates`) until the upload ends
+        or the unit restarts into the new image. A foreign-confirmed upload takes no hold.
 
         **Precedence of refusals** (this route reads no JSON body, so it differs from the other
         installer routes): 403; 404, 405; 400 (framing, or a query other than
         `confirm=foreign-image`), 411; 413 (or 409 `ota_unavailable` while the OTA layout is not
         known yet); 415; then access control (409 PIN state, 401 session, 429 lockout); then the
         admission checks (409 `ota_unavailable`, 503 `busy`, 409 `update_in_progress`, 409
-        `image_not_confirmed`, 503 `too_many_clients`, 503 `busy`); then 401 `pin_required` (no
-        usable PIN header, not counted) and the PIN check; then the image itself.
+        `image_not_confirmed`, 409 `charge_in_progress`, 503 `too_many_clients`, 503 `busy`);
+        then 401 `pin_required` (no usable PIN header, not counted) and the PIN check; then 409
+        `charge_in_progress` again, on the latest reading, right after the PIN matched (no failed
+        attempt is counted); then the image itself.
 
         A refusal closes the connection. One made before the body is streamed is written about
         5 s after the request start (the unread body is drained until then); one made during the
@@ -2336,7 +2344,10 @@ paths:
             OTA layout known or usable, or the configuration storage is read-only.
             `update_in_progress`: another update runs, or one has switched and awaits its restart.
             `image_not_confirmed`: the running image is not marked valid yet (about 30 s after a
-            boot). `confirmation_required`: a foreign image without `confirm=foreign-image`.
+            boot). `charge_in_progress`: the charger is charging on a reading at most 1000 ms old
+            with the link up, checked before the PIN and again right after it; no failed PIN
+            attempt is counted and nothing is written. `confirmation_required`: a foreign image
+            without `confirm=foreign-image`.
             `vehicle_connected`, `controller_state_unknown`: the foreign-image rule. Nothing
             written (nothing erased before the image is identified).
           content:
@@ -2348,10 +2359,16 @@ paths:
                   - $ref: "#/components/schemas/ErrorOtaUnavailable"
                   - $ref: "#/components/schemas/ErrorUpdateInProgress"
                   - $ref: "#/components/schemas/ErrorImageNotConfirmed"
+                  - $ref: "#/components/schemas/ErrorChargeInProgress"
                   - $ref: "#/components/schemas/ErrorConfirmationRequired"
                   - $ref: "#/components/schemas/ErrorVehicleConnected"
                   - $ref: "#/components/schemas/ErrorControllerStateUnknown"
               examples:
+                charge_in_progress:
+                  summary: "Scenario: Upload during a charge"
+                  value:
+                    error:
+                      code: charge_in_progress
                 not_confirmed:
                   summary: "Scenario: Upload right after an OTA boot"
                   value:
@@ -3060,7 +3077,7 @@ components:
       description: Persistent mode. `off` = do not charge.
     Gate:
       type: string
-      enum: [mode_off, controller_fault, heartbeat_unavailable, unsupported_controller, installer_config_invalid, below_minimum]
+      enum: [mode_off, controller_fault, heartbeat_unavailable, unsupported_controller, installer_config_invalid, below_minimum, firmware_update]
       description: A permission gate. Charging runs only when every gate is open.
     CapSource:
       type: string
@@ -3266,7 +3283,7 @@ components:
           description: Change hint for the user settings. May restart from 0 after a Nova restart.
         closed_gates:
           type: array
-          maxItems: 6
+          maxItems: 7
           uniqueItems: true
           items:
             $ref: "#/components/schemas/Gate"
@@ -4356,7 +4373,7 @@ components:
           const: gates
         closed_gates:
           type: array
-          maxItems: 6
+          maxItems: 7
           uniqueItems: true
           items:
             $ref: "#/components/schemas/Gate"
@@ -4435,7 +4452,7 @@ components:
           enum: [paused, resumed, resume_refused, resume_refused_too_soon, resume_held, resume_cancelled, ignored_mode_off, reported]
         gates:
           type: array
-          maxItems: 6
+          maxItems: 7
           uniqueItems: true
           items:
             $ref: "#/components/schemas/Gate"
@@ -4494,6 +4511,7 @@ components:
         - $ref: "#/components/schemas/ErrorOtaUnavailable"
         - $ref: "#/components/schemas/ErrorUpdateInProgress"
         - $ref: "#/components/schemas/ErrorImageNotConfirmed"
+        - $ref: "#/components/schemas/ErrorChargeInProgress"
         - $ref: "#/components/schemas/ErrorConfirmationRequired"
         - $ref: "#/components/schemas/ErrorScanFailed"
         - $ref: "#/components/schemas/ErrorVehicleConnected"
@@ -4592,7 +4610,8 @@ components:
       description: |
         A console command that must not be sent. 422 for the parse classes (`forbidden`,
         `managed`, `unmanaged`, `unsupported`, `invalid`) and `above_installer_max`; 409 for a
-        state condition (`fault`, `charging`, `stale`, `capacity_mismatch`, `too_soon`).
+        state condition (`fault`, `charging`, `stale`, `capacity_mismatch`, `too_soon`,
+        `firmware_update`: `$FE`, `$FD` and `$FR` while a firmware update holds the charger).
       type: object
       additionalProperties: false
       required: [error]
@@ -4617,6 +4636,7 @@ components:
                 - stale
                 - capacity_mismatch
                 - too_soon
+                - firmware_update
             retry_after_s:
               type: integer
               minimum: 1
@@ -4894,7 +4914,7 @@ components:
             gates:
               type: array
               minItems: 1
-              maxItems: 6
+              maxItems: 7
               uniqueItems: true
               items:
                 $ref: "#/components/schemas/Gate"
@@ -5115,6 +5135,19 @@ components:
           properties:
             code:
               const: image_not_confirmed
+    ErrorChargeInProgress:
+      description: "409. The charger is charging; a firmware image is not accepted during a charge."
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: charge_in_progress
     ErrorConfirmationRequired:
       description: "409. The image is not Nova's and the request lacks `confirm=foreign-image`."
       type: object

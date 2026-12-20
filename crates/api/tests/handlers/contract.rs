@@ -102,6 +102,7 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
         ("ota_unavailable", ApiError::OtaUnavailable),
         ("update_in_progress", ApiError::UpdateInProgress),
         ("image_not_confirmed", ApiError::ImageNotConfirmed),
+        ("charge_in_progress", ApiError::ChargeInProgress),
         ("confirmation_required", ApiError::ConfirmationRequired),
         ("vehicle_connected", ApiError::VehicleConnected),
         ("controller_state_unknown", ApiError::ControllerStateUnknown),

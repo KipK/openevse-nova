@@ -73,7 +73,7 @@ use nvs_map::{
 
 use crate::flash::ParkedFlash;
 use crate::reset_path::Held;
-use crate::shared::{CORE1_WAKE, SLOTS, STATUS_REQ, status_reading};
+use crate::shared::{CORE1_WAKE, STATUS_REQ, status_reading};
 use crate::storage::{self, Records};
 use crate::validity::Rewrite;
 
@@ -697,7 +697,17 @@ impl Updater {
             return;
         };
         let upload = u.upload;
-        let refused = match admitted.switch(&SLOTS, storage::read_only()) {
+        let refused = match admitted.switch(
+            storage::read_only(),
+            // The sequence of the entry about to be written (design A32), for the hand-over
+            // note; task 3.7 owns this call.
+            u32::from_le_bytes([
+                entry.bytes[0],
+                entry.bytes[1],
+                entry.bytes[2],
+                entry.bytes[3],
+            ]),
+        ) {
             Err(e) => Some(e),
             Ok(switching) => {
                 let ops = switch_ops(&u.layout, entry.sector, ENTRY_LEN);

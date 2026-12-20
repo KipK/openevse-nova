@@ -10,7 +10,8 @@
 //!    verification or a PIN write running);
 //! 7. admission, cheap checks first, before the PIN is hashed: 409 `ota_unavailable`, 503 `busy`
 //!    (a factory reset holds its latch), 409 `update_in_progress`, 409 `image_not_confirmed`,
-//!    503 `too_many_clients`, 503 `busy` (heap);
+//!    409 `charge_in_progress` (`m2-ota-not-while-charging` D3), 503 `too_many_clients`, 503
+//!    `busy` (heap, with the held reserve);
 //! 8. the step-up PIN: 401 `pin_required` (not counted), then the hash: 401 `wrong_pin`
 //!    (counted).
 //!
@@ -26,6 +27,11 @@
 //!   latch and the hub slot;
 //! - the final foreign check, in the `config` task, is [`final_vehicle_check`] on a link snapshot
 //!   taken after `Link::request_status_now`, with the request time on the link's clock;
+//! - give the PIN's [`PinMatched`] proof, the latest snapshot and a nonzero upload number to
+//!   [`Held::matched`], with no `.await` between taking the snapshot and the call: it repeats the
+//!   charge check and raises the update hold (not for `confirm=foreign-image`); then wake core 1.
+//!   The firmware's `mailbox.next_upload()` must never return 0 (0 is "no hold": `matched`
+//!   refuses it with 503 `busy`);
 //! - at the switch, call [`Upload::switch`] before the `otadata` erase: it refuses with 503 `busy`
 //!   while a factory reset holds its latch, and moves to `Switched` in the same step. Report the
 //!   stepper's outcome on the returned [`Switching`]: `Switched` or `Unrestored` →
@@ -35,7 +41,7 @@
 
 use core::cell::Cell;
 
-use evse_core::charger::vehicle_presence;
+use evse_core::charger::{charge_in_progress, vehicle_presence, ChargerState};
 use heapless::Vec;
 use rapi::link::{Health, Snapshot as LinkSnapshot};
 use serde::Serialize;
@@ -44,9 +50,10 @@ use crate::error::ApiError;
 use crate::guard::{self, HostPolicy};
 use crate::installer_auth::{InstallerAuth, PinCheck};
 use crate::lockout::PinMatched;
-use crate::queue::Slots;
+use crate::queue::{HoldToken, Slots};
 use crate::render::{self, BufferFull, Reply};
 use crate::reset::Restart;
+use crate::state::SNAPSHOT_MAX_AGE_MS;
 use crate::ws::{Client, Hub, Interface};
 
 /// The one route of this module.
@@ -119,15 +126,65 @@ pub struct Heap {
     pub free_bytes: u32,
     /// The work block plus the boxed upload future.
     pub work_block_bytes: u32,
-    /// `CACHE_HOT_RESERVE` + the hot cache lines + the cache slot table: what must remain.
-    pub reserve_bytes: u32,
+    /// `CACHE_HOT_RESERVE` + the hot cache lines + the cache slot table: what must remain
+    /// unless the hold is proven.
+    pub reserve_full_bytes: u32,
+    /// The same without the hot cache lines: what must remain once the upload's hold is proven
+    /// ([`proof`], design D7).
+    pub reserve_held_bytes: u32,
 }
 
 impl Heap {
-    /// The block is taken only if the heap after it still covers the reserve.
-    pub fn allows(&self) -> bool {
+    /// The reserve that applies, given whether the upload's hold is proven (design I8).
+    pub fn reserve_bytes(&self, proven: bool) -> u32 {
+        if proven {
+            self.reserve_held_bytes
+        } else {
+            self.reserve_full_bytes
+        }
+    }
+
+    /// The block is taken only if the heap after it still covers the reserve. `admit` uses
+    /// `allows(true)`, the least an upload can need: nothing is proven yet.
+    pub fn allows(&self, proven: bool) -> bool {
         u64::from(self.free_bytes)
-            >= u64::from(self.work_block_bytes) + u64::from(self.reserve_bytes)
+            >= u64::from(self.work_block_bytes) + u64::from(self.reserve_bytes(proven))
+    }
+}
+
+/// This upload's hold is proven (design D7, I8): the snapshot echoes the hold of upload number
+/// `upload` and shows a reading of the sleeping controller, received at or after the hold was
+/// first seen, while Nova's latest run command is an accepted `$FS`. A reading from before
+/// `since_ms` (it may predate the `$FS`), another upload's number, no echo yet, or 0 never
+/// proves.
+pub fn proof(state: &ChargerState, upload: u32) -> bool {
+    match (state.update_hold, state.pause_confirmed_at_ms) {
+        (Some(hold), Some(confirmed_ms)) => {
+            upload != 0 && hold.upload == upload && confirmed_ms >= hold.since_ms
+        }
+        _ => false,
+    }
+}
+
+/// The latest charger snapshot as the glue reads it, with its time and the current time on the
+/// snapshot's clock (the charger's, not the lockout's).
+#[derive(Debug, Clone, Copy)]
+pub struct ChargerView<'a> {
+    pub state: &'a ChargerState,
+    pub read_at_ms: u64,
+    pub now_ms: u64,
+}
+
+/// 409 `charge_in_progress` if and only if the snapshot is within [`SNAPSHOT_MAX_AGE_MS`], its
+/// link is up and its status is `charging` (design I2). No snapshot yet, an old one, or a link
+/// that is not up never refuses. Used at admission and again right after the PIN
+/// ([`Held::matched`]).
+pub fn charge_check(view: Option<&ChargerView<'_>>) -> Result<(), ApiError> {
+    match view {
+        Some(v) if charge_in_progress(v.state, v.read_at_ms, v.now_ms, SNAPSHOT_MAX_AGE_MS) => {
+            Err(ApiError::ChargeInProgress)
+        }
+        _ => Ok(()),
     }
 }
 
@@ -191,6 +248,8 @@ pub struct Unit<'a> {
     /// The network the request came through.
     pub interface: Interface,
     pub heap: Heap,
+    /// The latest charger snapshot; `None` until core 1 published one.
+    pub charger: Option<ChargerView<'a>>,
     pub slots: &'a Slots,
     pub hub: &'a Hub,
     pub latch: &'a UpdateLatch,
@@ -202,19 +261,37 @@ pub struct Unit<'a> {
 pub struct Held<'a>(Upload<'a>);
 
 impl<'a> Held<'a> {
-    /// The PIN check matched: the upload may stream.
-    pub fn matched(self, _proof: PinMatched) -> Upload<'a> {
-        self.0
+    /// The PIN check matched: the upload may stream. In this one synchronous call (design D3
+    /// steps 3 and 4) it checks for a charge again on the latest snapshot, 409
+    /// `charge_in_progress` with nothing raised, then raises the update hold for upload
+    /// `number` (no hold for `confirm=foreign-image`). The check and the raise cannot be parted
+    /// by an `.await`. The glue then wakes core 1. The hold clears when the `Upload` drops, with
+    /// the latch. 503 `busy`, nothing raised, for `number` 0, which means "no hold" to core 1.
+    pub fn matched(
+        mut self,
+        _proof: PinMatched,
+        view: Option<&ChargerView<'_>>,
+        number: u32,
+    ) -> Result<Upload<'a>, ApiError> {
+        charge_check(view)?;
+        if !self.0.foreign_confirmed {
+            self.0.hold = Some(self.0.slots.raise_hold(number).ok_or(ApiError::Busy)?);
+        }
+        Ok(self.0)
     }
 }
 
 /// An authorised upload. It holds the update latch and a hub slot until dropped.
 pub struct Upload<'a> {
+    // Declared first, so it drops first: the hold clears in the same drop as the latch, before
+    // the latch can be taken again (design I3).
+    hold: Option<HoldToken<'a>>,
     guard: UpdateGuard<'a>,
     _slot: Client<'a>,
     total_bytes: u32,
     target: Slot,
     foreign_confirmed: bool,
+    slots: &'a Slots,
 }
 
 impl core::fmt::Debug for Upload<'_> {
@@ -241,26 +318,31 @@ impl<'a> Upload<'a> {
         self.foreign_confirmed
     }
 
-    /// The `otadata` entry is about to be erased, written, then read back. Refused with 409
+    /// The `otadata` entry, whose sequence is `otadata_seq` (design A32), is about to be erased,
+    /// written, then read back. Refused with 409
     /// `ota_unavailable` if the storage has become read-only (checked again at the switch,
     /// design D4), and 503 `busy` if a factory reset holds its latch (nothing switched; its own
     /// restart follows). Otherwise the latch moves to `Switched` in the same step, which refuses
     /// a factory reset and a new upload, and the [`Switching`] that ends it comes back.
-    pub fn switch<'s>(
+    /// The sequence is recorded for the hand-over note only if this upload owns a hold. Either
+    /// refusal drops `self`, hold included.
+    pub fn switch(
         self,
-        slots: &'s Slots,
         storage_read_only: bool,
-    ) -> Result<Switching<'s>, ApiError>
-    where
-        'a: 's,
-    {
+        otadata_seq: u32,
+    ) -> Result<Switching<'a>, ApiError> {
         if storage_read_only {
             return Err(ApiError::OtaUnavailable);
         }
-        slots.enter_switched()?;
+        self.slots
+            .enter_switched(if self.hold.is_some() { otadata_seq } else { 0 })?;
         let latch = self.guard.latch;
         latch.phase.set(Phase::Switched);
-        Ok(Switching { latch, slots })
+        Ok(Switching {
+            latch,
+            slots: self.slots,
+            hold: self.hold,
+        })
     }
 }
 
@@ -273,6 +355,17 @@ impl<'a> Upload<'a> {
 pub struct Switching<'a> {
     latch: &'a UpdateLatch,
     slots: &'a Slots,
+    /// Kept to the restart unless the switch is restored (design D4).
+    hold: Option<HoldToken<'a>>,
+}
+
+impl Drop for Switching<'_> {
+    fn drop(&mut self) {
+        // Without an outcome the latch stays `Switched`, and so does the hold: the safe side.
+        if let Some(hold) = self.hold.take() {
+            hold.keep();
+        }
+    }
 }
 
 impl Switching<'_> {
@@ -280,14 +373,17 @@ impl Switching<'_> {
     /// (`Progress::Unrestored`, treated as switched): the latch stays `Switched` until the
     /// restart, and the restart token comes back.
     pub fn switched(self) -> Restart {
+        // `Drop` keeps the hold, the hand-over sequence and the latch until the restart.
         Restart::for_switch()
     }
 
     /// The restore read the inactive entry back blank (`Progress::Restored`): `otadata` selects
     /// the running image as before, so a factory reset and a new upload are allowed again, and no
     /// restart follows (safety review 2.8, item 1).
-    pub fn restored(self) {
+    pub fn restored(mut self) {
         self.slots.leave_switched();
+        // The hold clears with the latch, in the same step (design I3).
+        drop(self.hold.take());
         self.latch.phase.set(Phase::Idle);
     }
 }
@@ -350,17 +446,20 @@ fn admission<'a>(
     if !ota.confirmed {
         return Err(ApiError::ImageNotConfirmed);
     }
+    charge_check(unit.charger.as_ref())?;
     let slot = unit.hub.admit_upload(unit.interface)?;
-    if !unit.heap.allows() {
+    if !unit.heap.allows(true) {
         return Err(ApiError::Busy);
     }
     Ok(Upload {
+        hold: None,
         guard,
         _slot: slot,
         // The length passed the 413 check against a `u32` size.
         total_bytes: u32::try_from(length).map_err(|_| ApiError::OtaUnavailable)?,
         target,
         foreign_confirmed,
+        slots: unit.slots,
     })
 }
 

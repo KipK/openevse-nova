@@ -46,7 +46,8 @@ fn heap_ok() -> Heap {
     Heap {
         free_bytes: 105_000,
         work_block_bytes: 7_000,
-        reserve_bytes: 40_000,
+        reserve_full_bytes: 40_000,
+        reserve_held_bytes: 40_000,
     }
 }
 
@@ -72,6 +73,7 @@ impl Statics {
             storage_read_only: false,
             interface: Interface::Station,
             heap: heap_ok(),
+            charger: None,
             slots: &self.slots,
             hub: &self.hub,
             latch: &self.latch,
@@ -130,6 +132,17 @@ impl Session {
 
     /// Admission and the PIN check to its end: the upload that may stream.
     fn upload<'a>(&mut self, req: &Request<'_>, unit: &Unit<'a>) -> Result<Upload<'a>, ApiError> {
+        self.upload_with(req, unit, None, 1)
+    }
+
+    /// [`Self::upload`] with the snapshot and the upload number the glue gives `Held::matched`.
+    fn upload_with<'a>(
+        &mut self,
+        req: &Request<'_>,
+        unit: &Unit<'a>,
+        view: Option<&ChargerView<'_>>,
+        number: u32,
+    ) -> Result<Upload<'a>, ApiError> {
         let (mut check, held) = self.admit(req, unit)?;
         loop {
             match self
@@ -138,7 +151,7 @@ impl Session {
                 .step_pin_check(check, STEP_ITERATIONS, self.rig.now_ms)?
             {
                 PinCheckStep::Pending(next) => check = next,
-                PinCheckStep::Matched(proof) => return Ok(held.matched(proof)),
+                PinCheckStep::Matched(proof) => return held.matched(proof, view, number),
             }
         }
     }
@@ -305,7 +318,7 @@ fn scenario_read_only_storage() {
     unit.storage_read_only = false;
     let upload = s.upload(&c.request(935_312), &unit).unwrap();
     assert_eq!(
-        upload.switch(&st.slots, true).unwrap_err(),
+        upload.switch(true, 0).unwrap_err(),
         ApiError::OtaUnavailable
     );
     assert!(!st.slots.is_switched(), "nothing switched");
@@ -421,7 +434,8 @@ fn scenario_heap_too_low_for_an_update() {
     unit.heap = Heap {
         free_bytes: 46_999,
         work_block_bytes: 7_000,
-        reserve_bytes: 40_000,
+        reserve_full_bytes: 40_000,
+        reserve_held_bytes: 40_000,
     };
     assert_eq!(s.refused(&c.request(935_312), &unit), ApiError::Busy);
     assert_nothing_held(&st);
@@ -444,7 +458,8 @@ fn scenario_image_larger_than_free_ram() {
     unit.heap = Heap {
         free_bytes: 105_000,
         work_block_bytes: 5_544,
-        reserve_bytes: 55_329,
+        reserve_full_bytes: 55_329,
+        reserve_held_bytes: 55_329,
     };
     let upload = s.upload(&c.request(1_848_192), &unit).unwrap();
     assert_eq!(upload.total_bytes(), 1_848_192);
@@ -456,9 +471,11 @@ fn the_heap_rule_does_not_overflow() {
     let h = Heap {
         free_bytes: u32::MAX,
         work_block_bytes: u32::MAX,
-        reserve_bytes: u32::MAX,
+        reserve_full_bytes: u32::MAX,
+        reserve_held_bytes: u32::MAX,
     };
-    assert!(!h.allows());
+    assert!(!h.allows(true));
+    assert!(!h.allows(false));
 }
 
 #[test]
@@ -641,10 +658,7 @@ fn scenario_factory_reset_after_the_switch() {
     let st = Statics::new();
     let unit = st.unit();
     let upload = s.upload(&c.request(935_312), &unit).unwrap();
-    let restart = upload
-        .switch(&st.slots, false)
-        .expect("switching")
-        .switched();
+    let restart = upload.switch(false, 0).expect("switching").switched();
     // The restart token is the one a switch mints.
     drop(restart);
     assert!(st.slots.is_switched());
@@ -690,7 +704,7 @@ fn scenario_switch_write_fails_after_the_otadata_erase_releases_the_latch() {
     let st = Statics::new();
     let unit = st.unit();
     let upload = s.upload(&c.request(935_312), &unit).unwrap();
-    let switching = upload.switch(&st.slots, false).expect("switching");
+    let switching = upload.switch(false, 0).expect("switching");
     // From before the erase to the restore's read-back: both refused.
     assert!(st.slots.is_switched());
     assert_eq!(
@@ -712,7 +726,7 @@ fn a_restored_switch_admits_a_new_upload() {
     let st = Statics::new();
     let unit = st.unit();
     let upload = s.upload(&c.request(935_312), &unit).unwrap();
-    upload.switch(&st.slots, false).unwrap().restored();
+    upload.switch(false, 0).unwrap().restored();
     assert!(s.upload(&c.request(935_312), &unit).is_ok());
 }
 
@@ -724,7 +738,7 @@ fn an_unrestored_or_unreported_switch_stays_switched() {
     let st = Statics::new();
     let unit = st.unit();
     let upload = s.upload(&c.request(935_312), &unit).unwrap();
-    drop(upload.switch(&st.slots, false).unwrap().switched());
+    drop(upload.switch(false, 0).unwrap().switched());
     assert!(st.slots.is_switched());
     assert_eq!(
         s.refused(&c.request(935_312), &unit),
@@ -734,7 +748,7 @@ fn an_unrestored_or_unreported_switch_stays_switched() {
     let st = Statics::new();
     let unit = st.unit();
     let upload = s.upload(&c.request(935_312), &unit).unwrap();
-    drop(upload.switch(&st.slots, false).unwrap());
+    drop(upload.switch(false, 0).unwrap());
     assert!(st.slots.is_switched());
     assert_eq!(
         reset_flow(&mut s, &c, &st.slots).unwrap_err(),
@@ -759,7 +773,7 @@ fn the_switch_is_refused_while_a_factory_reset_holds_its_latch() {
             0,
         )
         .unwrap();
-    assert_eq!(upload.switch(&st.slots, false).unwrap_err(), ApiError::Busy);
+    assert_eq!(upload.switch(false, 0).unwrap_err(), ApiError::Busy);
     assert!(!st.slots.is_switched(), "nothing switched");
     assert!(st.latch.take().is_ok(), "the update latch was released");
     drop(hold);
@@ -1317,5 +1331,485 @@ proptest! {
             prop_assert!(state_at >= T_REQ && flags_at >= T_REQ);
             prop_assert!(state_at <= T_REQ + 1000 && flags_at <= T_REQ + 1000);
         }
+    }
+}
+
+/// `m2-ota-not-while-charging` groups 2 and 4. A module of its own: its scenario names repeat
+/// those of the foreign-image rule above (`m1-ota`), which keep theirs.
+mod update_hold {
+    use super::*;
+
+    // ---- m2-ota-not-while-charging 2.1: the charge check ------------------------------------------
+
+    use evse_core::charger::{ChargeStatus, LinkStatus, PauseCause, PausedBy, UpdateHold};
+
+    /// A snapshot of an idle charger with `status` and `link` forced, read at `read_at_ms`.
+    fn seen(status: ChargeStatus, link: LinkStatus, read_at_ms: u64) -> Snapshot {
+        let mut s = idle_snapshot(read_at_ms);
+        s.state.status = status;
+        s.state.link = link;
+        s
+    }
+
+    fn view(s: &Snapshot, now_ms: u64) -> ChargerView<'_> {
+        ChargerView {
+            state: &s.state,
+            read_at_ms: s.read_at_ms,
+            now_ms,
+        }
+    }
+
+    const SEEN_AT: u64 = 100_000;
+
+    fn charging_up() -> Snapshot {
+        seen(ChargeStatus::Charging, LinkStatus::Up, SEEN_AT)
+    }
+
+    fn no_failed_attempt(s: &Session) {
+        assert_eq!(
+            s.rig.auth.lockout_failures(),
+            0,
+            "no failed attempt counted"
+        );
+    }
+
+    #[test]
+    fn scenario_upload_during_a_charge() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let snap = charging_up();
+        let mut unit = st.unit();
+        unit.charger = Some(view(&snap, SEEN_AT + 200));
+        assert_eq!(
+            s.refused(&c.request(935_312), &unit),
+            ApiError::ChargeInProgress
+        );
+        assert_eq!(
+            (
+                ApiError::ChargeInProgress.status(),
+                ApiError::ChargeInProgress.code()
+            ),
+            (409, "charge_in_progress")
+        );
+        assert_nothing_held(&st);
+        no_failed_attempt(&s);
+        assert_eq!(st.slots.update_hold(), 0, "no hold raised");
+        assert!(!st.slots.is_latched() && !st.slots.is_switched());
+    }
+
+    #[test]
+    fn the_charge_check_comes_after_image_not_confirmed_and_before_the_hub_slot() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let snap = charging_up();
+        let mut unit = st.unit();
+        unit.charger = Some(view(&snap, SEEN_AT));
+        unit.ota = Some(OtaState {
+            confirmed: false,
+            ..ota_4mb()
+        });
+        assert_eq!(
+            s.refused(&c.request(935_312), &unit),
+            ApiError::ImageNotConfirmed
+        );
+        // Four long-lived clients: the hub is full, and the charge still answers first.
+        unit.ota = Some(ota_4mb());
+        let _clients: Vec<_> = (0..4)
+            .map(|_| st.hub.admit_upload(Interface::Station).expect("slot"))
+            .collect();
+        assert_eq!(
+            s.refused(&c.request(935_312), &unit),
+            ApiError::ChargeInProgress
+        );
+    }
+
+    #[test]
+    fn scenario_charge_starts_during_the_pin_check() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let before = seen(ChargeStatus::Connected, LinkStatus::Up, SEEN_AT);
+        let mut unit = st.unit();
+        unit.charger = Some(view(&before, SEEN_AT));
+        // Admitted on state 0x02, the PIN matches ... and the snapshot read right after it shows
+        // state 0x03.
+        let after = seen(ChargeStatus::Charging, LinkStatus::Up, SEEN_AT + 400);
+        let refused = s
+            .upload_with(
+                &c.request(935_312),
+                &unit,
+                Some(&view(&after, SEEN_AT + 450)),
+                7,
+            )
+            .unwrap_err();
+        assert_eq!(refused, ApiError::ChargeInProgress);
+        assert_eq!(st.slots.update_hold(), 0, "the hold is not raised");
+        no_failed_attempt(&s);
+        assert_nothing_held(&st);
+        // The same for an upload that will take no hold: the check still runs.
+        let mut req = c.request(935_312);
+        req.query = CONFIRM_FOREIGN;
+        let refused = s
+            .upload_with(&req, &unit, Some(&view(&after, SEEN_AT + 450)), 7)
+            .unwrap_err();
+        assert_eq!(refused, ApiError::ChargeInProgress);
+        no_failed_attempt(&s);
+        assert_nothing_held(&st);
+    }
+
+    #[test]
+    fn scenario_vehicle_connected_but_not_charging() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let snap = seen(ChargeStatus::Connected, LinkStatus::Up, SEEN_AT);
+        let mut unit = st.unit();
+        unit.charger = Some(view(&snap, SEEN_AT));
+        let upload = s
+            .upload_with(&c.request(935_312), &unit, Some(&view(&snap, SEEN_AT)), 7)
+            .expect("accepted");
+        assert_eq!(st.slots.update_hold(), 7, "held as an update hold");
+        drop(upload);
+    }
+
+    #[test]
+    fn scenario_charger_paused_by_the_user() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let snap = seen(
+            ChargeStatus::Paused {
+                by: PausedBy::Nova(PauseCause::UserPause),
+            },
+            LinkStatus::Up,
+            SEEN_AT,
+        );
+        let mut unit = st.unit();
+        unit.charger = Some(view(&snap, SEEN_AT));
+        let upload = s
+            .upload_with(&c.request(935_312), &unit, Some(&view(&snap, SEEN_AT)), 7)
+            .expect("accepted");
+        assert_eq!(st.slots.update_hold(), 7, "and held with the same snapshot");
+        drop(upload);
+    }
+
+    #[test]
+    fn scenario_link_down_at_admission() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        for link in [
+            LinkStatus::Down,
+            LinkStatus::Syncing,
+            LinkStatus::Unsupported,
+        ] {
+            // The status can still read `charging` from a fresh 0x03 while the link resyncs.
+            let snap = seen(ChargeStatus::Charging, link, SEEN_AT);
+            let mut unit = st.unit();
+            unit.charger = Some(view(&snap, SEEN_AT));
+            let upload = s
+                .upload_with(&c.request(935_312), &unit, Some(&view(&snap, SEEN_AT)), 7)
+                .expect("accepted");
+            assert_eq!(
+                st.slots.update_hold(),
+                7,
+                "the hold acts once the link is up"
+            );
+            // Nothing proves it meanwhile: the full reserve applies.
+            assert!(!proof(&snap.state, 7));
+            drop(upload);
+        }
+    }
+
+    #[test]
+    fn an_old_snapshot_or_none_never_refuses() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let snap = charging_up();
+        let mut unit = st.unit();
+        // Exactly the maximum age still refuses; one millisecond more does not.
+        unit.charger = Some(view(&snap, SEEN_AT + SNAPSHOT_MAX_AGE_MS));
+        assert_eq!(
+            s.refused(&c.request(935_312), &unit),
+            ApiError::ChargeInProgress
+        );
+        unit.charger = Some(view(&snap, SEEN_AT + SNAPSHOT_MAX_AGE_MS + 1));
+        drop(
+            s.upload(&c.request(935_312), &unit)
+                .expect("one ms past the age"),
+        );
+        unit.charger = None;
+        assert!(s.upload(&c.request(935_312), &unit).is_ok());
+    }
+
+    proptest! {
+        /// Design I2: refused if and only if a snapshot within its maximum age shows `charging` on
+        /// an up link, whatever the other statuses.
+        #[test]
+        fn charge_check_refuses_if_and_only_if_charging_fresh_and_up(
+            status in prop_oneof![
+                Just(ChargeStatus::Unknown),
+                Just(ChargeStatus::Disconnected),
+                Just(ChargeStatus::Connected),
+                Just(ChargeStatus::Charging),
+                Just(ChargeStatus::Paused { by: PausedBy::External }),
+                Just(ChargeStatus::Paused { by: PausedBy::Nova(PauseCause::Gate) }),
+                Just(ChargeStatus::Disabled),
+                Just(ChargeStatus::Fault { state: 4 }),
+            ],
+            link in prop_oneof![
+                Just(LinkStatus::Up),
+                Just(LinkStatus::Syncing),
+                Just(LinkStatus::Down),
+                Just(LinkStatus::Unsupported),
+            ],
+            age_ms in 0u64..5000,
+        ) {
+            let snap = seen(status, link, SEEN_AT);
+            let verdict = charge_check(Some(&view(&snap, SEEN_AT + age_ms)));
+            let expect = status == ChargeStatus::Charging
+                && link == LinkStatus::Up
+                && age_ms <= SNAPSHOT_MAX_AGE_MS;
+            prop_assert_eq!(verdict.is_err(), expect);
+        }
+    }
+
+    // ---- 2.2: the hold token ----------------------------------------------------------------------
+
+    fn held_upload<'a>(s: &mut Session, c: &Creds, unit: &Unit<'a>, number: u32) -> Upload<'a> {
+        s.upload_with(&c.request(935_312), unit, None, number)
+            .expect("admitted")
+    }
+
+    #[test]
+    fn the_hold_is_raised_by_the_upload_and_cleared_with_the_latch() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let unit = st.unit();
+        assert_eq!(st.slots.update_hold(), 0, "no hold at admission");
+        let upload = held_upload(&mut s, &c, &unit, 7);
+        assert_eq!(st.slots.update_hold(), 7);
+        drop(upload);
+        // Both released by the one drop.
+        assert_eq!(st.slots.update_hold(), 0);
+        assert_nothing_held(&st);
+    }
+
+    #[test]
+    fn every_refusal_of_admit_leaves_no_hold() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let mut unit = st.unit();
+        unit.ota = Some(OtaState {
+            confirmed: false,
+            ..ota_4mb()
+        });
+        s.refused(&c.request(935_312), &unit);
+        unit.ota = Some(ota_4mb());
+        unit.heap.free_bytes = 0;
+        s.refused(&c.request(935_312), &unit);
+        let req = request(None, Some(&c.pin), 935_312);
+        s.refused(&req, &st.unit());
+        assert_eq!(st.slots.update_hold(), 0);
+        assert_nothing_held(&st);
+    }
+
+    #[test]
+    fn the_switch_refused_for_read_only_storage_clears_the_hold() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let unit = st.unit();
+        let upload = held_upload(&mut s, &c, &unit, 7);
+        assert_eq!(
+            upload.switch(true, 9).unwrap_err(),
+            ApiError::OtaUnavailable
+        );
+        assert_eq!(st.slots.update_hold(), 0);
+        assert_eq!(st.slots.handover_view().handover_seq, 0);
+        assert_nothing_held(&st);
+    }
+
+    #[test]
+    fn the_switch_refused_while_a_factory_reset_holds_its_latch_clears_the_hold() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let unit = st.unit();
+        let upload = held_upload(&mut s, &c, &unit, 7);
+        let reset = st
+            .slots
+            .submit_exclusive(
+                evse_core::charger::Command::SetMode(evse_core::charger::Mode::Off),
+                0,
+            )
+            .unwrap();
+        assert_eq!(upload.switch(false, 9).unwrap_err(), ApiError::Busy);
+        assert_eq!(st.slots.update_hold(), 0);
+        assert_eq!(st.slots.handover_view().handover_seq, 0);
+        drop(reset);
+    }
+
+    #[test]
+    fn a_switched_upload_keeps_its_hold_and_its_sequence_to_the_restart() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let unit = st.unit();
+        let upload = held_upload(&mut s, &c, &unit, 7);
+        let switching = upload.switch(false, 9).expect("switching");
+        // From before the erase: the hold and the sequence are in force.
+        assert_eq!(st.slots.update_hold(), 7);
+        assert_eq!(st.slots.handover_view().handover_seq, 9);
+        drop(switching.switched());
+        assert_eq!(st.slots.update_hold(), 7, "kept until the reset");
+        assert_eq!(st.slots.handover_view().handover_seq, 9);
+        assert!(st.slots.is_switched());
+    }
+
+    #[test]
+    fn a_switch_dropped_without_an_outcome_keeps_the_hold() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let unit = st.unit();
+        let upload = held_upload(&mut s, &c, &unit, 7);
+        drop(upload.switch(false, 9).unwrap());
+        assert_eq!(st.slots.update_hold(), 7, "the safe side, as the latch");
+        assert_eq!(st.slots.handover_view().handover_seq, 9);
+        assert!(st.slots.is_switched());
+    }
+
+    #[test]
+    fn a_restored_switch_releases_the_hold_with_the_latch() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let unit = st.unit();
+        let upload = held_upload(&mut s, &c, &unit, 7);
+        upload.switch(false, 9).unwrap().restored();
+        assert_eq!(st.slots.update_hold(), 0);
+        assert_eq!(st.slots.handover_view().handover_seq, 0);
+        assert!(!st.slots.is_switched());
+        assert_nothing_held(&st);
+    }
+
+    #[test]
+    fn scenario_foreign_confirmed_upload_never_creates_a_hold() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let unit = st.unit();
+        let mut req = c.request(935_312);
+        req.query = CONFIRM_FOREIGN;
+        let upload = s.upload_with(&req, &unit, None, 7).expect("admitted");
+        assert!(upload.foreign_confirmed());
+        assert_eq!(st.slots.update_hold(), 0, "no hold");
+        // It switches with no hand-over sequence, whatever the otadata sequence.
+        let switching = upload.switch(false, 9).unwrap();
+        assert_eq!(st.slots.handover_view().handover_seq, 0);
+        drop(switching.switched());
+        assert_eq!(st.slots.update_hold(), 0);
+        assert_eq!(st.slots.handover_view().handover_seq, 0);
+        assert!(st.slots.is_switched());
+    }
+
+    #[test]
+    fn upload_number_zero_is_never_a_hold() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let unit = st.unit();
+        assert_eq!(
+            s.upload_with(&c.request(935_312), &unit, None, 0)
+                .unwrap_err(),
+            ApiError::Busy
+        );
+        assert_eq!(st.slots.update_hold(), 0);
+        assert_nothing_held(&st);
+        assert!(st.slots.raise_hold(0).is_none());
+        // The next upload's number works.
+        let _upload = s.upload_with(&c.request(935_312), &unit, None, 1).unwrap();
+        assert_eq!(st.slots.update_hold(), 1);
+    }
+
+    #[test]
+    fn a_token_dropped_after_the_cell_was_set_to_another_number_leaves_that_number() {
+        let st = Statics::new();
+        let old = st.slots.raise_hold(5).expect("token");
+        let newer = st.slots.raise_hold(6).expect("token");
+        assert_eq!(st.slots.update_hold(), 6);
+        drop(old);
+        assert_eq!(
+            st.slots.update_hold(),
+            6,
+            "a late drop never clears a newer hold"
+        );
+        drop(newer);
+        assert_eq!(st.slots.update_hold(), 0);
+    }
+
+    // ---- 4.1: the held reserve and the proof ------------------------------------------------------
+
+    fn state_echoing(hold: Option<(u32, u64)>, confirmed_at_ms: Option<u64>) -> Snapshot {
+        let mut s = idle_snapshot(SEEN_AT);
+        s.state.update_hold = hold.map(|(upload, since_ms)| UpdateHold { upload, since_ms });
+        s.state.pause_confirmed_at_ms = confirmed_at_ms;
+        s
+    }
+
+    #[test]
+    fn table_proof_of_the_hold() {
+        let p = |hold, confirmed, upload| proof(&state_echoing(hold, confirmed).state, upload);
+        // This upload's hold, a confirmed pause at or after since_ms: proven.
+        assert!(p(Some((7, 1000)), Some(1000), 7));
+        assert!(p(Some((7, 1000)), Some(2500), 7));
+        // A reading before since_ms (it may predate the `$FS`).
+        assert!(!p(Some((7, 1000)), Some(999), 7));
+        // Another upload's number, or no echo yet.
+        assert!(!p(Some((6, 1000)), Some(2000), 7));
+        assert!(!p(None, Some(2000), 7));
+        // No confirmed pause: an external stop, an unanswered `$FS`, the link down.
+        assert!(!p(Some((7, 1000)), None, 7));
+        assert!(!p(None, None, 7));
+        // 0 never proves, even if a state echoed 0.
+        assert!(!p(Some((0, 0)), Some(0), 0));
+    }
+
+    #[test]
+    fn the_heap_rule_uses_the_held_or_the_full_reserve() {
+        let h = Heap {
+            free_bytes: 105_000,
+            work_block_bytes: 5_544,
+            reserve_full_bytes: 56_229,
+            reserve_held_bytes: 43_941,
+        };
+        assert_eq!(h.reserve_bytes(true), 43_941);
+        assert_eq!(h.reserve_bytes(false), 56_229);
+        // Needs 49,485 B with proof, 61,773 B without (design D7).
+        let tight = |free_bytes| Heap { free_bytes, ..h };
+        assert!(tight(49_485).allows(true));
+        assert!(!tight(49_484).allows(true));
+        assert!(!tight(49_485).allows(false));
+        assert!(tight(61_773).allows(false));
+        assert!(!tight(61_772).allows(false));
+    }
+
+    #[test]
+    fn scenario_upload_with_the_hold_not_proven() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let mut unit = st.unit();
+        // The link is down: free heap covers the work block and the held reserve, not the full one.
+        unit.heap = Heap {
+            free_bytes: 50_000,
+            work_block_bytes: 5_544,
+            reserve_full_bytes: 56_229,
+            reserve_held_bytes: 43_941,
+        };
+        let down = seen(ChargeStatus::Unknown, LinkStatus::Down, SEEN_AT);
+        unit.charger = Some(view(&down, SEEN_AT));
+        // The early check uses the held figure: admitted, hold raised.
+        let upload = held_upload(&mut s, &c, &unit, 7);
+        assert_eq!(st.slots.update_hold(), 7);
+        // After the proof wait (3000 ms, no echo): the full reserve applies, `Block::take` fails.
+        assert!(!proof(&down.state, 7));
+        assert!(!unit.heap.allows(proof(&down.state, 7)));
+        // 503 `busy`: the upload ends, the hold is released with it, nothing is written.
+        drop(upload);
+        assert_eq!(st.slots.update_hold(), 0);
+        assert_nothing_held(&st);
+        // The same heap with a proven hold passes the decisive check.
+        let proven = state_echoing(Some((7, 1000)), Some(1500));
+        assert!(unit.heap.allows(proof(&proven.state, 7)));
     }
 }

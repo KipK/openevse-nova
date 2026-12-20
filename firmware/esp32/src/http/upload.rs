@@ -154,8 +154,13 @@ async fn receive<R: Read>(
         heap: Heap {
             free_bytes: u32::try_from(crate::heap::free()).unwrap_or(u32::MAX),
             work_block_bytes: ota::UPDATE_HEAP_BYTES as u32,
-            reserve_bytes: ota::HEAP_RESERVE_BYTES as u32,
+            reserve_full_bytes: ota::HEAP_RESERVE_BYTES as u32,
+            // Tasks 3.2 and 4.2 give the held figure and wire the proof; until then the rule is
+            // unchanged.
+            reserve_held_bytes: ota::HEAP_RESERVE_BYTES as u32,
         },
+        // Task 3.2 passes the latest snapshot; `None` never refuses.
+        charger: None,
         slots: &SLOTS,
         hub: api.shared.hub,
         latch: mailbox.latch(),
@@ -175,13 +180,14 @@ async fn receive<R: Read>(
         }
         yield_now().await;
     };
-    let upload = admitted.matched(proof);
-    let total = upload.total_bytes();
-    let target = upload.target();
-    let block = Block::take().ok_or(ApiError::Busy)?;
     // Dropped with this future, however it ends: the `config` task then frees what is left.
     let live = mailbox.next_upload();
     let number = live.number();
+    // Task 3.2 passes the latest snapshot here (`None` never refuses) and handles number 0.
+    let upload = admitted.matched(proof, None, number)?;
+    let total = upload.total_bytes();
+    let target = upload.target();
+    let block = Block::take().ok_or(ApiError::Busy)?;
     let progress = ProgressShown::new(number, total);
 
     let revision = esp_hal::efuse::chip_revision();

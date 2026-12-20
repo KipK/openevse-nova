@@ -805,6 +805,12 @@ mod answers {
             ),
             (ConsoleRefused::Charging, 409, "command_refused", "charging"),
             (ConsoleRefused::Invalid, 422, "command_refused", "invalid"),
+            (
+                ConsoleRefused::FirmwareUpdate,
+                409,
+                "command_refused",
+                "firmware_update",
+            ),
         ];
         for (refused, status, code, reason) in cases {
             // As the answer to a command that the link refused at the pick, and as the error

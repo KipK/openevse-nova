@@ -16,6 +16,7 @@ pub mod energy;
 pub mod error;
 pub mod firmware_update;
 pub mod guard;
+pub mod handover;
 pub mod installer;
 pub mod installer_auth;
 pub mod lockout;
