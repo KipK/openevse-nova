@@ -14,6 +14,12 @@ on the host (`mqtt_support.Broker`, a container pinned by digest). The unit reac
   `test_scenario_oversized_packet_is_counted_under_mqtt_3_1_1` (the count),
   `test_scenario_oversized_message_under_mqtt_5`, `test_scenario_restart_empties_the_readings`: read back through `GET
   /api/v1/installer/mqtt`.
+- 10.11 (option "use retained values", design D11) `test_scenario_readings` (option off, named: the retained seed is dropped
+  and counted, "Retained value at subscription"), `test_scenario_retained_value_allowed` (MQTT 5 and 3.1.1: "Retained value
+  allowed" and "Live value clears the mark") and `test_scenario_option_turned_on` ("Option turned on": from the PUT's 200 on,
+  every read shows the reading absent or marked retained, never the old live value). "Retained after a live value in the
+  same session" (I13) stays L1: the broker sends a retained replay at the subscription, so a retained message cannot be
+  placed after a live one of the same session here.
 - 6.6 `test_scenario_readings_write_nothing_to_flash` (a short run here; the 10 minute run is a manual soak,
   `NOVA_L2_SOAK=1`).
 - Final safety review: `test_scenario_settings_change_cuts_a_pending_connect` (N1: a settings change during CONNECT cuts
@@ -158,7 +164,7 @@ def _on_home(unit) -> None:
     home, sub = unit["broker"], unit["sub"]
     want, doc = settings(home), get(unit)
     if (all(doc[k] == want[k] for k in ("enabled", "host", "port", "protocol", "client_id", "user", "base_topic", *TOPICS))
-            and not doc["password_set"]):
+            and not doc["password_set"] and doc["use_retained"] is False):
         wait_state(unit, "connected", 90)
         return
     mark = sub.mark()
@@ -543,15 +549,18 @@ def test_scenario_readings(chain):
     negative value with decimals (`-1234.5678` is -1234567, truncated), a decimal below the resolution, `unavailable`,
     JSON, an error replacing an earlier value, a payload over 32 bytes (`too_long`), one beyond the 32-bit range
     (`out_of_range`); a retained value on the topic at the subscription is dropped and counted and the live one that
-    follows is kept. Every reading carries an age."""
+    follows is kept (the option "use retained values" is off, named: spec "Retained value at subscription"). Every reading
+    carries an age and `retained` false."""
     unit = chain
     dropped = status_of(unit)["dropped"]["retained"]  # the counts run since the boot, not since the settings
-    with _connected(unit, pre=lambda b: b.publish(L2, "7", retain=True)) as (broker, _):
+    with _connected(unit, use_retained=False, pre=lambda b: b.publish(L2, "7", retain=True)) as (broker, _):
+        assert get(unit)["use_retained"] is False
         st = _dropped_retained(unit, dropped + 1)
         assert st["readings"]["grid_current_l2"] is None, st
-        _publish_and_read(unit, broker, L2, "4200", "grid_current_l2", lambda r: r["value_milli"] == 4_200_000)
+        r = _publish_and_read(unit, broker, L2, "4200", "grid_current_l2", lambda r: r["value_milli"] == 4_200_000)
+        assert r["retained"] is False, r
         r = _publish_and_read(unit, broker, L1, "12", "grid_current_l1", lambda r: r["value_milli"] == 12_000)
-        assert 0 <= r["age_ms"] < 15_000 and "error" not in r, r
+        assert 0 <= r["age_ms"] < 15_000 and "error" not in r and r["retained"] is False, r
         _publish_and_read(unit, broker, POWER, " -1234.5678 ", "grid_power", lambda r: r.get("value_milli") == -1_234_567)
         _publish_and_read(unit, broker, VOLT, "231.4", "grid_voltage", lambda r: r.get("value_milli") == 231_400)
         _publish_and_read(unit, broker, L3, "0.9996", "grid_current_l3", lambda r: r.get("value_milli") == 999)
@@ -565,6 +574,61 @@ def test_scenario_readings(chain):
         st = status_of(unit)
         assert st["state"] == "connected" and st["dropped"]["retained"] == dropped + 1, st
         print(json.dumps(st["readings"]))
+
+
+@pytest.mark.parametrize("protocol", ["5", "3.1.1"])
+def test_scenario_retained_value_allowed(chain, protocol):
+    """Spec "Retained value allowed" and "Live value clears the mark", under both protocols: with "use retained values" on and
+    a retained `5000` on the grid power topic at the subscription, the reading is 5,000,000 marked `retained` and
+    `dropped.retained` does not move (a topic that holds nothing stays empty); a live `4200` then replaces it and the mark
+    goes."""
+    unit = chain
+    dropped = status_of(unit)["dropped"]["retained"]  # the counts run since the boot, not since the settings
+    with _connected(unit, protocol=protocol, use_retained=True, pre=lambda b: b.publish(POWER, "5000", retain=True)) as (broker, _):
+        if protocol == "3.1.1":
+            ours = [line for _, line in broker.connections() if " as nova-l2 " in line]
+            assert ours and "(p4, c1, k30)" in ours[-1], ours
+        assert get(unit)["use_retained"] is True
+        r = wait_reading(unit, "grid_power", lambda r: r is not None, what="the retained seed as a reading")
+        assert r["value_milli"] == 5_000_000 and r["retained"] is True and "error" not in r, r
+        assert r["age_ms"] >= 0, r
+        st = status_of(unit)
+        assert st["dropped"]["retained"] == dropped and st["readings"]["grid_current_l1"] is None, st
+        broker.publish(POWER, "4200")
+        r = wait_reading(unit, "grid_power", lambda r: r is not None and r["value_milli"] == 4_200_000)
+        assert r["retained"] is False, r
+        assert status_of(unit)["dropped"]["retained"] == dropped
+
+
+def test_scenario_option_turned_on(chain):
+    """Spec "Option turned on": the grid power reading is a live 4,200,000 (the broker also holds a retained `5000` that the
+    option-off session dropped and counted); the installer stores the option on. From the PUT's 200 on, every read of the status
+    shows the reading absent or marked retained with the replayed 5,000,000, never the old live value, until a new live
+    publish replaces it and the mark goes."""
+    unit = chain
+    with _connected(unit, use_retained=False, pre=lambda b: b.publish(POWER, "5000", retain=True)) as (broker, _):
+        broker.publish(POWER, "4200")
+        r = wait_reading(unit, "grid_power", lambda r: r is not None and r["value_milli"] == 4_200_000)
+        assert r["retained"] is False, r
+        answer = put(unit, settings(broker, use_retained=True))
+        seen = [answer["status"]["readings"]["grid_power"]]  # the PUT's own answer is the first read
+
+        def check(r):
+            assert r is None or (r["retained"] is True and r["value_milli"] == 5_000_000), f"read {len(seen)} after the PUT: {r}"
+            return r
+
+        assert answer["use_retained"] is True
+        check(seen[0])
+
+        def replayed():
+            seen.append(status_of(unit)["readings"]["grid_power"])
+            return check(seen[-1])
+
+        wait_until(replayed, timeout_s=60, what="the retained replay as a reading", step_s=0.05)
+        _figures("option turned on", {"reads_after_put": len(seen), "absent_reads": sum(r is None for r in seen)})
+        broker.publish(POWER, "4300")
+        r = wait_reading(unit, "grid_power", lambda r: r is not None and r["value_milli"] == 4_300_000)
+        assert r["retained"] is False, r
 
 
 def _oversized_under_3_1_1(unit):
