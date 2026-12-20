@@ -1579,6 +1579,7 @@ paths:
                     grid_current_l2_topic: ""
                     grid_current_l3_topic: ""
                     grid_voltage_topic: meter/volts
+                    use_retained: false
                     status:
                       state: disabled
                       last_error: null
@@ -1611,6 +1612,7 @@ paths:
                     grid_current_l2_topic: ""
                     grid_current_l3_topic: ""
                     grid_voltage_topic: meter/volts
+                    use_retained: false
                     status:
                       state: disabled
                       last_error: null
@@ -1622,7 +1624,40 @@ paths:
                         oversized: 0
                       readings:
                         grid_power: null
-                        grid_current_l1: { value_milli: 12000, age_ms: 3000 }
+                        grid_current_l1: { value_milli: 12000, age_ms: 3000, retained: false }
+                        grid_current_l2: null
+                        grid_current_l3: null
+                        grid_voltage: null
+
+                retained_reading:
+                  summary: "Scenario: Retained reading marked"
+                  value:
+                    enabled: true
+                    host: broker.lan
+                    port: 1883
+                    protocol: "5"
+                    client_id: nova-garage
+                    user: nova
+                    password_set: true
+                    base_topic: nova/garage
+                    grid_power_topic: meter/power
+                    grid_current_l1_topic: meter/l1
+                    grid_current_l2_topic: ""
+                    grid_current_l3_topic: ""
+                    grid_voltage_topic: meter/volts
+                    use_retained: true
+                    status:
+                      state: connected
+                      last_error: null
+                      last_error_age_ms: null
+                      connected_for_ms: 3000
+                      dropped:
+                        retained: 0
+                        unknown_topic: 0
+                        oversized: 0
+                      readings:
+                        grid_power: null
+                        grid_current_l1: { value_milli: 12000, age_ms: 3000, retained: true }
                         grid_current_l2: null
                         grid_current_l3: null
                         grid_voltage: null
@@ -1643,6 +1678,7 @@ paths:
                     grid_current_l2_topic: ""
                     grid_current_l3_topic: ""
                     grid_voltage_topic: meter/volts
+                    use_retained: false
                     status:
                       state: yielded
                       last_error: null
@@ -1654,7 +1690,7 @@ paths:
                         oversized: 0
                       readings:
                         grid_power: null
-                        grid_current_l1: { value_milli: 12000, age_ms: 20000 }
+                        grid_current_l1: { value_milli: 12000, age_ms: 20000, retained: false }
                         grid_current_l2: null
                         grid_current_l3: null
                         grid_voltage: null
@@ -1675,6 +1711,7 @@ paths:
                     grid_current_l2_topic: ""
                     grid_current_l3_topic: ""
                     grid_voltage_topic: meter/volts
+                    use_retained: false
                     status:
                       state: connected
                       last_error: null
@@ -1686,7 +1723,7 @@ paths:
                         oversized: 0
                       readings:
                         grid_power: null
-                        grid_current_l1: { error: not_a_number, age_ms: 500 }
+                        grid_current_l1: { error: not_a_number, age_ms: 500, retained: false }
                         grid_current_l2: null
                         grid_current_l3: null
                         grid_voltage: null
@@ -1707,6 +1744,7 @@ paths:
                     grid_current_l2_topic: ""
                     grid_current_l3_topic: ""
                     grid_voltage_topic: meter/volts
+                    use_retained: false
                     status:
                       state: backoff
                       last_error: refused_auth
@@ -1820,6 +1858,7 @@ paths:
                     grid_current_l2_topic: ""
                     grid_current_l3_topic: ""
                     grid_voltage_topic: meter/volts
+                    use_retained: false
                     status:
                       state: disabled
                       last_error: null
@@ -4210,7 +4249,7 @@ components:
     MqttReading:
       type: object
       additionalProperties: false
-      required: [age_ms]
+      required: [age_ms, retained]
       description: |
         The latest message of one quantity: `value_milli` when its payload was a number, else
         `error`, never both. A payload that is not a number replaces the earlier value, so a stale
@@ -4232,7 +4271,15 @@ components:
         age_ms:
           type: integer
           minimum: 0
-          description: Time since the message was received, on Nova's monotonic clock.
+          description: |
+            Time since the message was received, on Nova's monotonic clock. For a `retained`
+            reading it is the age of the receipt, not of the measurement: a broker replays its
+            last message at every connect, so the value may be hours old.
+        retained:
+          type: boolean
+          description: |
+            The message carried the retain flag (the broker's replay, accepted by
+            `use_retained`). A later live message replaces it and clears the mark.
     MqttStatus:
       type: object
       additionalProperties: false
@@ -4267,7 +4314,10 @@ components:
             retained:
               type: integer
               minimum: 0
-              description: Measurement messages that arrived with the retain flag (never a reading).
+              description: |
+                Measurement messages with the retain flag that did not become a reading: all of them
+                while `use_retained` is `false`, and with it `true` only a retained message that
+                arrived after a live one of the same session.
             unknown_topic:
               type: integer
               minimum: 0
@@ -4307,6 +4357,7 @@ components:
         - grid_current_l2_topic
         - grid_current_l3_topic
         - grid_voltage_topic
+        - use_retained
         - status
       properties:
         enabled:
@@ -4350,6 +4401,9 @@ components:
         grid_voltage_topic:
           type: string
           maxLength: 52
+        use_retained:
+          type: boolean
+          description: Retained messages are accepted as readings, marked `retained`.
         status:
           $ref: "#/components/schemas/MqttStatus"
     InstallerMqttUpdate:
@@ -4433,6 +4487,13 @@ components:
           type: string
           maxLength: 72
           description: A raw number in volts, line to neutral. Same rules as `grid_power_topic`.
+        use_retained:
+          type: boolean
+          description: |
+            Accept the last message a broker keeps for a topic (retain flag) as a reading, marked
+            `retained`, so a value is there at once after a connect. Absent means `false`, the safe
+            default: a client that does not know the option turns it off rather than keeping it.
+            Storing it, either way, clears the readings and starts a new session.
     InstallerApPasswordUpdate:
       type: object
       additionalProperties: false

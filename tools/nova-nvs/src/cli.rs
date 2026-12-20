@@ -29,6 +29,7 @@ options:
   --mqtt-client-id ID --mqtt-base-topic T
   --mqtt-grid-power-topic T --mqtt-grid-current-l1-topic T --mqtt-grid-current-l2-topic T
   --mqtt-grid-current-l3-topic T --mqtt-grid-voltage-topic T
+  --mqtt-use-retained         accept retained messages as marked readings (default off)
                               measurement topics, at most 52 bytes, empty = not subscribed
   --secrets FILE|-            lines key=value, keys: ap_psk, wifi_psk, installer_pin, mqtt_password
                               (`-` reads stdin; nothing secret is accepted on the command line,
@@ -108,6 +109,7 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             "--mqtt-grid-current-l2-topic" => mqtt.topics[2] = value()?,
             "--mqtt-grid-current-l3-topic" => mqtt.topics[3] = value()?,
             "--mqtt-grid-voltage-topic" => mqtt.topics[4] = value()?,
+            "--mqtt-use-retained" => mqtt.use_retained = true,
             "--installer-max-ma" => spec.installer_max_ma = Some(number(&value()?)?),
             "--phases" => {
                 let phases = number(&value()?)?;

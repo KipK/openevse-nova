@@ -1,19 +1,25 @@
-//! Received messages to readings (design D4): the topic match, the retained drop, and the
+//! Received messages to readings (design D4, D11): the topic match, the retain rules, and the
 //! hand-off cells with their rev-tagged writes.
 //!
 //! [`ReadingCells`] is the volatile interface to the meter input: the latest reading per
-//! [`Quantity`], RAM only, readable from either core. The MQTT task writes through [`dispatch`];
-//! the settings applier calls [`ReadingCells::settings_changed`] in every task state.
+//! [`Quantity`], RAM only, readable from either core through one [`ReadingCells::snapshot`]. The
+//! MQTT task writes through [`dispatch`]; the settings applier calls
+//! [`ReadingCells::settings_changed`] in every task state.
 //!
 //! **Rev.** A session takes [`ReadingCells::rev`] when it starts and tags every write with it. A
 //! settings change bumps the rev and clears every cell in one critical section, so an old session
 //! that is still running cannot refill a cell between the clear and its own end: its write finds
 //! another rev and is dropped, in the same critical section as the write (I3).
+//!
+//! **Retained messages (D11).** With the option off a RETAIN = 1 message never reaches a cell
+//! (I1). With it on it is stored as `Received::Retained` (I12), unless a live message of the
+//! same session already stored this quantity (I13: the order of a replay and a live message is
+//! not relied on). `live_stored` counts live stores only (S2).
 
 use core::cell::RefCell;
 
 use critical_section::Mutex;
-use evse_core::measurement::{parse_raw, Quantity, RawReading};
+use evse_core::measurement::{parse_raw, Quantity, RawReading, Received};
 
 /// What became of one received PUBLISH.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,7 +28,8 @@ pub enum Dispatched {
     Stored(Quantity),
     /// The message matched a topic but came from a session that a settings change ended (I3).
     StaleSession,
-    /// RETAIN = 1: a replay, never a reading (I1).
+    /// RETAIN = 1 and it did not reach a cell: the option is off (I1), or a live message of the
+    /// session already stored this quantity (I13).
     RetainedDropped,
     /// No configured topic matches (I4).
     UnknownTopic,
@@ -31,12 +38,46 @@ pub enum Dispatched {
 /// Counters for the MQTT status. They wrap and are not cleared by a settings change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
-    /// Readings stored, per [`Quantity::index`].
-    pub stored: [u32; Quantity::COUNT],
+    /// Live readings stored, per [`Quantity::index`]. A retained store never moves it (S2), so
+    /// a consumer watching it never takes a reconnect replay for a refresh.
+    pub live_stored: [u32; Quantity::COUNT],
+    /// Retained messages that did not reach a cell: all of them with the option off, the
+    /// I13 ones with it on.
     pub retained_dropped: u32,
     pub unknown_topic: u32,
     /// Inbound packets above the announced maximum (counted by the MQTT task).
     pub oversized: u32,
+}
+
+/// The readings and the rev they were received under, read in one critical section (S4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    /// Bumped by every settings change; a consumer drops its own per-quantity memory when it
+    /// differs from the one it saw.
+    pub rev: u32,
+    /// By [`Quantity::index`]; every reading was received under `rev`.
+    pub readings: [Option<RawReading>; Quantity::COUNT],
+}
+
+/// What a session tells [`dispatch`]: its rev, its settings' option and, per quantity, whether
+/// a live message of this session already stored it. A new value per session clears the bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionRx {
+    rev: u32,
+    use_retained: bool,
+    live_seen: [bool; Quantity::COUNT],
+}
+
+impl SessionRx {
+    /// A session started under `rev` with the settings' `use_retained`. Read the rev before the
+    /// settings (I1): a store between the two makes every write of the session stale.
+    pub const fn new(rev: u32, use_retained: bool) -> SessionRx {
+        SessionRx {
+            rev,
+            use_retained,
+            live_seen: [false; Quantity::COUNT],
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -58,6 +99,13 @@ impl Default for ReadingCells {
     }
 }
 
+/// The receive time of either kind, for the I5 floor only.
+fn time_of(r: &RawReading) -> u64 {
+    match r.received() {
+        Received::Live { at_ms } | Received::Retained { at_ms } => at_ms,
+    }
+}
+
 impl ReadingCells {
     pub const fn new() -> Self {
         ReadingCells {
@@ -65,7 +113,7 @@ impl ReadingCells {
                 rev: 0,
                 readings: [None; Quantity::COUNT],
                 counters: Counters {
-                    stored: [0; Quantity::COUNT],
+                    live_stored: [0; Quantity::COUNT],
                     retained_dropped: 0,
                     unknown_topic: 0,
                     oversized: 0,
@@ -93,10 +141,13 @@ impl ReadingCells {
         })
     }
 
-    /// The latest reading of `quantity`, or `None` when nothing arrived since boot or since the
-    /// last settings change.
-    pub fn read(&self, quantity: Quantity) -> Option<RawReading> {
-        self.with(|i| i.readings[quantity.index()])
+    /// Every reading and the rev they were received under, in one critical section: a settings
+    /// change cannot fall between the two (S4).
+    pub fn snapshot(&self) -> Snapshot {
+        self.with(|i| Snapshot {
+            rev: i.rev,
+            readings: i.readings,
+        })
     }
 
     /// Counts one inbound packet above the announced maximum, in the same critical section
@@ -110,7 +161,8 @@ impl ReadingCells {
     }
 
     /// Stores `reading` unless `session_rev` is no longer current. The receive time never goes
-    /// below the previous reading's (I5).
+    /// below the previous reading's, whichever the kinds (I5). Only a live reading bumps
+    /// `live_stored` (S2).
     fn store(&self, session_rev: u32, quantity: Quantity, mut reading: RawReading) -> bool {
         self.with(|i| {
             if i.rev != session_rev {
@@ -118,11 +170,14 @@ impl ReadingCells {
             }
             let slot = &mut i.readings[quantity.index()];
             if let Some(previous) = slot {
-                reading.received_at_ms = reading.received_at_ms.max(previous.received_at_ms);
+                reading = reading.with_time_floor(time_of(previous));
             }
+            let live = matches!(reading.received(), Received::Live { .. });
             *slot = Some(reading);
-            let count = &mut i.counters.stored[quantity.index()];
-            *count = count.wrapping_add(1);
+            if live {
+                let count = &mut i.counters.live_stored[quantity.index()];
+                *count = count.wrapping_add(1);
+            }
             true
         })
     }
@@ -132,13 +187,13 @@ impl ReadingCells {
     }
 }
 
-/// Handles one received PUBLISH of a session started at `session_rev`. `topics` is the
-/// configured list; topics are matched exactly (wildcards are refused at validation, I4). A
-/// topic that matches none is counted as `unknown_topic` even when retained.
-/// `now_ms` is the monotonic time at which the PUBLISH was decoded.
+/// Handles one received PUBLISH of the session `rx`. `topics` is the configured list; topics are
+/// matched exactly (wildcards are refused at validation, I4). A topic that matches none is
+/// counted as `unknown_topic` even when retained. `now_ms` is the monotonic time at which the
+/// PUBLISH was decoded.
 pub fn dispatch(
     cells: &ReadingCells,
-    session_rev: u32,
+    rx: &mut SessionRx,
     topics: &[(&str, Quantity)],
     topic: &str,
     payload: &[u8],
@@ -149,19 +204,22 @@ pub fn dispatch(
         cells.count(|c| c.unknown_topic = c.unknown_topic.wrapping_add(1));
         return Dispatched::UnknownTopic;
     };
-    if retain {
+    let seen = &mut rx.live_seen[quantity.index()];
+    if retain && (!rx.use_retained || *seen) {
         cells.count(|c| c.retained_dropped = c.retained_dropped.wrapping_add(1));
         return Dispatched::RetainedDropped;
     }
-    let reading = RawReading {
-        value_milli: parse_raw(payload),
-        received_at_ms: now_ms,
-    };
-    if cells.store(session_rev, quantity, reading) {
-        Dispatched::Stored(quantity)
+    let value = parse_raw(payload);
+    let reading = if retain {
+        RawReading::retained(value, now_ms)
     } else {
-        Dispatched::StaleSession
+        RawReading::live(value, now_ms)
+    };
+    if !cells.store(rx.rev, quantity, reading) {
+        return Dispatched::StaleSession;
     }
+    *seen |= !retain;
+    Dispatched::Stored(quantity)
 }
 
 #[cfg(test)]
@@ -177,140 +235,278 @@ mod tests {
         ("meter/volts", Quantity::GridVoltage),
     ];
 
-    fn send(cells: &ReadingCells, topic: &str, payload: &str, retain: bool, at: u64) -> Dispatched {
-        dispatch(
-            cells,
-            cells.rev(),
-            &TOPICS,
-            topic,
-            payload.as_bytes(),
-            retain,
-            at,
-        )
+    /// A session started now with the option `on`.
+    fn session(cells: &ReadingCells, on: bool) -> SessionRx {
+        SessionRx::new(cells.rev(), on)
+    }
+
+    fn send(
+        cells: &ReadingCells,
+        rx: &mut SessionRx,
+        topic: &str,
+        payload: &str,
+        retain: bool,
+        at: u64,
+    ) -> Dispatched {
+        dispatch(cells, rx, &TOPICS, topic, payload.as_bytes(), retain, at)
+    }
+
+    fn reading(cells: &ReadingCells, q: Quantity) -> Option<RawReading> {
+        cells.snapshot().readings[q.index()]
+    }
+
+    fn at_of(r: &RawReading) -> u64 {
+        time_of(r)
     }
 
     #[test]
     fn scenario_retained_value_at_subscription() {
         let cells = ReadingCells::new();
-        let out = send(&cells, "meter/power", "5000", true, 10);
+        let mut rx = session(&cells, false);
+        let out = send(&cells, &mut rx, "meter/power", "5000", true, 10);
         assert_eq!(out, Dispatched::RetainedDropped);
-        assert_eq!(cells.read(Quantity::GridPower), None);
+        assert_eq!(reading(&cells, Quantity::GridPower), None);
         assert_eq!(cells.counters().retained_dropped, 1);
     }
 
     #[test]
     fn scenario_live_value_after_a_retained_one() {
         let cells = ReadingCells::new();
-        send(&cells, "meter/power", "5000", true, 10);
-        let out = send(&cells, "meter/power", "4200", false, 20);
+        let mut rx = session(&cells, false);
+        send(&cells, &mut rx, "meter/power", "5000", true, 10);
+        let out = send(&cells, &mut rx, "meter/power", "4200", false, 20);
         assert_eq!(out, Dispatched::Stored(Quantity::GridPower));
         assert_eq!(
-            cells.read(Quantity::GridPower),
-            Some(RawReading {
-                value_milli: Ok(4_200_000),
-                received_at_ms: 20
-            })
+            reading(&cells, Quantity::GridPower),
+            Some(RawReading::live(Ok(4_200_000), 20))
         );
+    }
+
+    #[test]
+    fn scenario_retained_value_allowed() {
+        let cells = ReadingCells::new();
+        let mut rx = session(&cells, true);
+        let out = send(&cells, &mut rx, "meter/power", "5000", true, 10);
+        assert_eq!(out, Dispatched::Stored(Quantity::GridPower));
+        let r = reading(&cells, Quantity::GridPower).unwrap();
+        assert_eq!(r.value_milli(), Ok(5_000_000));
+        assert_eq!(r.received(), Received::Retained { at_ms: 10 });
+        let c = cells.counters();
+        assert_eq!(c.retained_dropped, 0);
+        assert_eq!(c.live_stored, [0; Quantity::COUNT], "S2");
+    }
+
+    #[test]
+    fn a_retained_unparseable_payload_is_stored_as_the_error_marked_retained() {
+        let cells = ReadingCells::new();
+        let mut rx = session(&cells, true);
+        send(&cells, &mut rx, "meter/l1", "unavailable", true, 10);
+        let r = reading(&cells, Quantity::GridCurrentL1).unwrap();
+        assert_eq!(r.value_milli(), Err(PayloadError::NotANumber));
+        assert_eq!(r.received(), Received::Retained { at_ms: 10 });
+    }
+
+    #[test]
+    fn scenario_live_value_clears_the_mark() {
+        let cells = ReadingCells::new();
+        let mut rx = session(&cells, true);
+        send(&cells, &mut rx, "meter/power", "5000", true, 10);
+        send(&cells, &mut rx, "meter/power", "4200", false, 20);
+        let r = reading(&cells, Quantity::GridPower).unwrap();
+        assert_eq!(r.received(), Received::Live { at_ms: 20 });
+        assert_eq!(cells.counters().live_stored[Quantity::GridPower.index()], 1);
+    }
+
+    #[test]
+    fn scenario_retained_after_a_live_value_in_the_same_session() {
+        let cells = ReadingCells::new();
+        let mut rx = session(&cells, true);
+        send(&cells, &mut rx, "meter/power", "4200", false, 10);
+        let out = send(&cells, &mut rx, "meter/power", "5000", true, 20);
+        assert_eq!(out, Dispatched::RetainedDropped);
+        assert_eq!(
+            reading(&cells, Quantity::GridPower),
+            Some(RawReading::live(Ok(4_200_000), 10))
+        );
+        assert_eq!(cells.counters().retained_dropped, 1);
+        // Another quantity of the same session has seen no live message yet.
+        let out = send(&cells, &mut rx, "meter/l1", "7", true, 30);
+        assert_eq!(out, Dispatched::Stored(Quantity::GridCurrentL1));
+    }
+
+    #[test]
+    fn scenario_option_turned_on() {
+        let cells = ReadingCells::new();
+        let mut old = session(&cells, false);
+        send(&cells, &mut old, "meter/power", "4200", false, 10);
+        // The store clears the cells and bumps the rev.
+        cells.settings_changed();
+        assert_eq!(reading(&cells, Quantity::GridPower), None);
+        // The old session's replay is dropped by its rev, marked or not.
+        let late = send(&cells, &mut old, "meter/power", "5000", true, 20);
+        assert_eq!(
+            late,
+            Dispatched::RetainedDropped,
+            "option off in that session"
+        );
+        let mut on = session(&cells, true);
+        let replay = send(&cells, &mut on, "meter/power", "5000", true, 30);
+        assert_eq!(replay, Dispatched::Stored(Quantity::GridPower));
+        assert_eq!(
+            reading(&cells, Quantity::GridPower).unwrap().received(),
+            Received::Retained { at_ms: 30 }
+        );
+        // An old session with the option on is stale, not stored.
+        let mut old_on = SessionRx::new(0, true);
+        let late = send(&cells, &mut old_on, "meter/l1", "1", true, 40);
+        assert_eq!(late, Dispatched::StaleSession);
+        assert_eq!(reading(&cells, Quantity::GridCurrentL1), None);
+    }
+
+    #[test]
+    fn scenario_replay_after_a_reconnect() {
+        let cells = ReadingCells::new();
+        let mut first = session(&cells, true);
+        send(&cells, &mut first, "meter/power", "4200", false, 10);
+        let live_stored = cells.counters().live_stored;
+        // No settings change: a new session replays the broker's value over the live one.
+        let mut second = session(&cells, true);
+        let out = send(&cells, &mut second, "meter/power", "4100", true, 50);
+        assert_eq!(out, Dispatched::Stored(Quantity::GridPower));
+        let r = reading(&cells, Quantity::GridPower).unwrap();
+        assert_eq!(r.received(), Received::Retained { at_ms: 50 });
+        assert_eq!(cells.counters().live_stored, live_stored);
+    }
+
+    #[test]
+    fn scenario_read_across_a_settings_change() {
+        let cells = ReadingCells::new();
+        let mut rx = session(&cells, true);
+        send(&cells, &mut rx, "meter/power", "4200", false, 10);
+        let before = cells.snapshot();
+        assert!(before.readings[Quantity::GridPower.index()].is_some());
+        cells.settings_changed();
+        let after = cells.snapshot();
+        assert_ne!(after.rev, before.rev);
+        assert!(after.readings.iter().all(Option::is_none));
     }
 
     #[test]
     fn scenario_error_after_a_value() {
         let cells = ReadingCells::new();
-        send(&cells, "meter/l1", "12", false, 10);
-        send(&cells, "meter/l1", "unknown", false, 20);
-        let r = cells.read(Quantity::GridCurrentL1).unwrap();
-        assert_eq!(r.value_milli, Err(PayloadError::NotANumber));
-        assert_eq!(r.received_at_ms, 20);
+        let mut rx = session(&cells, false);
+        send(&cells, &mut rx, "meter/l1", "12", false, 10);
+        send(&cells, &mut rx, "meter/l1", "unknown", false, 20);
+        let r = reading(&cells, Quantity::GridCurrentL1).unwrap();
+        assert_eq!(r.value_milli(), Err(PayloadError::NotANumber));
+        assert_eq!(r.received(), Received::Live { at_ms: 20 });
     }
 
     #[test]
     fn scenario_topic_moved() {
         let cells = ReadingCells::new();
-        send(&cells, "meter/l1", "12", false, 10);
+        let mut rx = session(&cells, false);
+        send(&cells, &mut rx, "meter/l1", "12", false, 10);
         assert_eq!(
-            cells.read(Quantity::GridCurrentL1).unwrap().value_milli,
+            reading(&cells, Quantity::GridCurrentL1)
+                .unwrap()
+                .value_milli(),
             Ok(12_000)
         );
         cells.settings_changed();
-        assert_eq!(cells.read(Quantity::GridCurrentL1), None);
+        assert_eq!(reading(&cells, Quantity::GridCurrentL1), None);
     }
 
     #[test]
     fn scenario_settings_stored_during_an_upload() {
         let cells = ReadingCells::new();
         let mut policy = Reconnect::new();
-        let session_rev = cells.rev();
+        let mut old = session(&cells, false);
         policy.connected(0);
-        dispatch(&cells, session_rev, &TOPICS, "meter/l1", b"12", false, 10);
+        send(&cells, &mut old, "meter/l1", "12", false, 10);
         policy.yield_to_upload();
         // The store runs while the task is yielded: the cell is empty at once.
         cells.settings_changed();
-        assert_eq!(cells.read(Quantity::GridCurrentL1), None);
+        assert_eq!(reading(&cells, Quantity::GridCurrentL1), None);
         // The aborted session's last in-flight message cannot refill it.
-        let late = dispatch(&cells, session_rev, &TOPICS, "meter/l1", b"13", false, 20);
+        let late = send(&cells, &mut old, "meter/l1", "13", false, 20);
         assert_eq!(late, Dispatched::StaleSession);
-        assert_eq!(cells.read(Quantity::GridCurrentL1), None);
+        assert_eq!(reading(&cells, Quantity::GridCurrentL1), None);
         // After the resume, a session with the new rev fills it.
         policy.resume(30);
-        let live = dispatch(&cells, cells.rev(), &TOPICS, "meter/l1", b"14", false, 40);
+        let mut new = session(&cells, false);
+        let live = send(&cells, &mut new, "meter/l1", "14", false, 40);
         assert_eq!(live, Dispatched::Stored(Quantity::GridCurrentL1));
     }
 
     #[test]
     fn unknown_topic_is_dropped_and_counted() {
         let cells = ReadingCells::new();
+        let mut rx = session(&cells, true);
         assert_eq!(
-            send(&cells, "other", "1", false, 1),
+            send(&cells, &mut rx, "other", "1", false, 1),
             Dispatched::UnknownTopic
         );
-        // A prefix or a wildcard-looking name is not a match either.
+        // A prefix or a wildcard-looking name is not a match either, retained or not.
         assert_eq!(
-            send(&cells, "meter/#", "1", false, 2),
+            send(&cells, &mut rx, "meter/#", "1", true, 2),
             Dispatched::UnknownTopic
         );
         assert_eq!(
-            send(&cells, "meter/power/", "1", false, 3),
+            send(&cells, &mut rx, "meter/power/", "1", false, 3),
             Dispatched::UnknownTopic
         );
         assert_eq!(cells.counters().unknown_topic, 3);
-        assert!(Quantity::ALL.iter().all(|q| cells.read(*q).is_none()));
+        assert!(cells.snapshot().readings.iter().all(Option::is_none));
     }
 
     #[test]
     fn received_time_never_decreases() {
         let cells = ReadingCells::new();
-        send(&cells, "meter/power", "1", false, 50);
-        send(&cells, "meter/power", "2", false, 40);
-        let r = cells.read(Quantity::GridPower).unwrap();
-        assert_eq!((r.value_milli, r.received_at_ms), (Ok(2_000), 50));
+        let mut rx = session(&cells, true);
+        send(&cells, &mut rx, "meter/power", "1", false, 50);
+        send(&cells, &mut rx, "meter/power", "2", false, 40);
+        let r = reading(&cells, Quantity::GridPower).unwrap();
+        assert_eq!((r.value_milli(), at_of(&r)), (Ok(2_000), 50));
+        // Across kinds too: a replay of a later session cannot go back either.
+        let mut next = session(&cells, true);
+        send(&cells, &mut next, "meter/power", "3", true, 45);
+        let r = reading(&cells, Quantity::GridPower).unwrap();
+        assert_eq!(r.received(), Received::Retained { at_ms: 50 });
     }
 
     #[test]
-    fn stored_counts_per_quantity_survive_a_settings_change() {
+    fn live_stored_counts_per_quantity_survive_a_settings_change() {
         let cells = ReadingCells::new();
-        send(&cells, "meter/power", "1", false, 1);
-        send(&cells, "meter/power", "2", false, 2);
-        send(&cells, "meter/l1", "bad", false, 3);
+        let mut rx = session(&cells, false);
+        send(&cells, &mut rx, "meter/power", "1", false, 1);
+        send(&cells, &mut rx, "meter/power", "2", false, 2);
+        send(&cells, &mut rx, "meter/l1", "bad", false, 3);
         cells.settings_changed();
         let c = cells.counters();
-        assert_eq!(c.stored[Quantity::GridPower.index()], 2);
-        assert_eq!(c.stored[Quantity::GridCurrentL1.index()], 1);
+        assert_eq!(c.live_stored[Quantity::GridPower.index()], 2);
+        assert_eq!(c.live_stored[Quantity::GridCurrentL1.index()], 1);
     }
 
     #[derive(Clone, Debug)]
     enum Op {
-        /// A session starts and takes the current rev (when the policy allows an attempt).
+        /// A session starts and takes the current rev and option (when the policy allows an
+        /// attempt).
         StartSession,
         /// A message is decoded now by a session started `back` sessions ago.
         Prepare {
             back: usize,
             topic: usize,
+            retain: bool,
         },
         /// One prepared message reaches the cells (possibly long after it was decoded).
         Deliver {
             which: usize,
         },
-        SettingsChanged,
+        /// A store with the option on or off.
+        SettingsChanged {
+            use_retained: bool,
+        },
         Yield,
         Resume,
     }
@@ -318,51 +514,106 @@ mod tests {
     fn op() -> impl Strategy<Value = Op> {
         prop_oneof![
             2 => Just(Op::StartSession),
-            4 => (0usize..4, 0usize..4).prop_map(|(back, topic)| Op::Prepare { back, topic }),
+            4 => (0usize..4, 0usize..4, any::<bool>())
+                .prop_map(|(back, topic, retain)| Op::Prepare { back, topic, retain }),
             4 => (0usize..8).prop_map(|which| Op::Deliver { which }),
-            2 => Just(Op::SettingsChanged),
+            2 => any::<bool>().prop_map(|use_retained| Op::SettingsChanged { use_retained }),
             1 => Just(Op::Yield),
             1 => Just(Op::Resume),
         ]
     }
 
+    /// A message waiting to be delivered: its session, topic, flag, id (its payload) and time.
+    struct Pending {
+        session: usize,
+        topic: usize,
+        retain: bool,
+        id: u32,
+        at: u64,
+    }
+
     proptest! {
-        /// I3 with F3: whatever the order of messages, settings changes, yields and resumes, no
-        /// reading received before the last change is ever reported, and nothing starts a
-        /// session while yielded.
+        /// I3 with F3, and I1, I5, I12, I13 and S2 with the retained messages and the option:
+        /// whatever the order of messages, settings changes, yields and resumes,
+        /// - no reading received before the last change is ever reported, and every snapshot's
+        ///   readings were received under its rev;
+        /// - a stored reading's kind equals the flag of the message that stored it;
+        /// - with the option off, no retained message changes a cell;
+        /// - no retained message changes a cell after a live one of the same session;
+        /// - a retained store never changes `live_stored`;
+        /// - the receive time of a quantity never decreases.
         #[test]
         fn no_reading_older_than_the_last_settings_change(ops in proptest::collection::vec(op(), 1..80)) {
             let cells = ReadingCells::new();
             let mut policy = Reconnect::new();
-            let mut sessions = std::vec![cells.rev()];
-            let mut pending: std::vec::Vec<(u32, usize, u64)> = std::vec![];
+            let mut option = false;
+            let mut sessions = std::vec![SessionRx::new(cells.rev(), option)];
+            // Per session and quantity: a live message of that session stored it.
+            let mut live_stored_by = std::vec![[false; Quantity::COUNT]];
+            // Per message id: its retain flag and the rev of its session.
+            let mut meta: std::vec::Vec<(bool, u32)> = std::vec![];
+            let mut pending: std::vec::Vec<Pending> = std::vec![];
             let mut now = 1u64;
             let mut last_change = 0u64;
+            let mut last_time = [0u64; Quantity::COUNT];
             for op in ops {
                 now += 1;
                 match op {
                     Op::StartSession => {
                         if policy.may_attempt(now) {
-                            sessions.push(cells.rev());
+                            sessions.push(SessionRx::new(cells.rev(), option));
+                            live_stored_by.push([false; Quantity::COUNT]);
                         } else {
                             prop_assert!(policy.is_yielded() || policy.next_attempt_at().is_some());
                         }
                     }
-                    Op::Prepare { back, topic } => {
-                        let rev = sessions[sessions.len().saturating_sub(1 + back)];
-                        pending.push((rev, topic, now));
+                    Op::Prepare { back, topic, retain } => {
+                        let session = sessions.len().saturating_sub(1 + back);
+                        let id = meta.len() as u32;
+                        meta.push((retain, sessions[session].rev));
+                        pending.push(Pending { session, topic: topic % TOPICS.len(), retain, id, at: now });
                     }
                     Op::Deliver { which } => {
                         if !pending.is_empty() {
-                            let (rev, topic, at) = pending.remove(which % pending.len());
-                            let (name, _) = TOPICS[topic % TOPICS.len()];
-                            dispatch(&cells, rev, &TOPICS, name, b"1", false, at);
+                            let m = pending.remove(which % pending.len());
+                            let (name, q) = TOPICS[m.topic];
+                            let before = cells.snapshot();
+                            let counters = cells.counters();
+                            let payload = std::format!("{}", m.id);
+                            let out = dispatch(
+                                &cells,
+                                &mut sessions[m.session],
+                                &TOPICS,
+                                name,
+                                payload.as_bytes(),
+                                m.retain,
+                                m.at,
+                            );
+                            let after = cells.snapshot();
+                            let c2 = cells.counters();
+                            let stored = matches!(out, Dispatched::Stored(_));
+                            if m.retain {
+                                prop_assert_eq!(c2.live_stored, counters.live_stored, "S2");
+                                if !sessions[m.session].use_retained || live_stored_by[m.session][q.index()] {
+                                    prop_assert_eq!(after, before, "I1 and I13: a retained message changed a cell");
+                                    prop_assert!(!stored);
+                                }
+                            }
+                            if stored {
+                                live_stored_by[m.session][q.index()] |= !m.retain;
+                                let r = after.readings[q.index()].expect("stored");
+                                prop_assert_eq!(r.value_milli(), Ok(m.id as i32 * 1000));
+                                let retained = matches!(r.received(), Received::Retained { .. });
+                                prop_assert_eq!(retained, m.retain, "I12");
+                            }
                         }
                     }
-                    Op::SettingsChanged => {
+                    Op::SettingsChanged { use_retained } => {
                         cells.settings_changed();
+                        option = use_retained;
                         policy.settings_changed(now);
                         last_change = now;
+                        last_time = [0; Quantity::COUNT];
                     }
                     Op::Yield => policy.yield_to_upload(),
                     Op::Resume => {
@@ -376,9 +627,15 @@ mod tests {
                 if policy.is_yielded() {
                     prop_assert_eq!(policy.next_attempt_at(), None);
                 }
+                let snap = cells.snapshot();
                 for q in Quantity::ALL {
-                    if let Some(r) = cells.read(q) {
-                        prop_assert!(r.received_at_ms > last_change, "{q:?} {r:?} <= {last_change}");
+                    if let Some(r) = snap.readings[q.index()] {
+                        let at = at_of(&r);
+                        prop_assert!(at > last_change, "{q:?} {r:?} <= {last_change}");
+                        prop_assert!(at >= last_time[q.index()], "I5 {q:?}");
+                        last_time[q.index()] = at;
+                        let id = r.value_milli().expect("ids are numbers") / 1000;
+                        prop_assert_eq!(meta[id as usize].1, snap.rev, "received under another rev");
                     }
                 }
             }

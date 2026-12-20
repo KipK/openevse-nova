@@ -9,7 +9,7 @@ use heapless::{String, Vec};
 
 use crate::crc::crc32;
 use crate::dto::{
-    CredentialsV1, EnergyV1, InstallerV1, InstallerV2, ModeV1, MqttProtocolV1, MqttV1,
+    CredentialsV1, EnergyV1, InstallerV1, InstallerV2, ModeV1, MqttProtocolV1, MqttV1, MqttV2,
     ProvisioningV1, SystemV1, TemporaryV1, UserV1,
 };
 use crate::error::{DecodeError, FieldError};
@@ -33,8 +33,9 @@ pub const fn current_version(key: RecordKey) -> u8 {
         | RecordKey::System
         | RecordKey::Credentials
         | RecordKey::Provisioning
-        | RecordKey::Energy
-        | RecordKey::Mqtt => 1,
+        | RecordKey::Energy => 1,
+        // v2 adds `use_retained` (m2-mqtt-client D11); v1 is read (option off), never written.
+        RecordKey::Mqtt => 2,
     }
 }
 /// Nominal voltage when the system record is absent or unreadable (design D4).
@@ -137,6 +138,8 @@ pub struct MqttSettings {
     pub grid_current_l2_topic: MqttTopic,
     pub grid_current_l3_topic: MqttTopic,
     pub grid_voltage_topic: MqttTopic,
+    /// Accept retained messages as marked readings (m2-mqtt-client D11). Off by default.
+    pub use_retained: bool,
 }
 
 /// `<prefix><id as 6 lower-case hex digits>`, `device_id` being the last 3 MAC bytes.
@@ -170,6 +173,7 @@ impl MqttSettings {
             grid_current_l2_topic: String::new(),
             grid_current_l3_topic: String::new(),
             grid_voltage_topic: String::new(),
+            use_retained: false,
         }
     }
 
@@ -693,32 +697,48 @@ pub fn decode_energy(bytes: &[u8]) -> Result<EnergyRecord, DecodeError> {
 #[inline(never)]
 pub fn decode_mqtt(bytes: &[u8]) -> Result<MqttSettings, DecodeError> {
     match open(RecordKey::Mqtt, bytes)? {
-        (1, payload) => {
-            let d = parse::<MqttV1>(payload)?;
-            let protocol = match d.protocol {
-                MqttProtocolV1::V5 => MqttProtocol::V5,
-                MqttProtocolV1::V3_1_1 => MqttProtocol::V3_1_1,
+        // One DTO is live whichever arm runs (A34): a v1 payload is wrapped with the option off.
+        (v @ (1 | 2), payload) => {
+            let d = if v == 1 {
+                MqttV2 {
+                    v1: parse::<MqttV1>(payload)?,
+                    use_retained: false,
+                }
+            } else {
+                parse::<MqttV2>(payload)?
             };
-            let settings = MqttSettings {
-                enabled: d.enabled,
-                host: d.host,
-                port: d.port,
-                protocol,
-                client_id: d.client_id,
-                user: d.user,
-                password: Secret::from_bytes(d.password.as_bytes()).ok_or(DecodeError::Payload)?,
-                base_topic: d.base_topic,
-                grid_power_topic: d.grid_power_topic,
-                grid_current_l1_topic: d.grid_current_l1_topic,
-                grid_current_l2_topic: d.grid_current_l2_topic,
-                grid_current_l3_topic: d.grid_current_l3_topic,
-                grid_voltage_topic: d.grid_voltage_topic,
-            };
-            validate_mqtt_fields(&settings).map_err(DecodeError::Invalid)?;
-            Ok(settings)
+            mqtt_from_dto(d)
         }
         (v, _) => Err(DecodeError::UnknownVersion(v)),
     }
+}
+
+#[inline(never)]
+fn mqtt_from_dto(d: MqttV2) -> Result<MqttSettings, DecodeError> {
+    let use_retained = d.use_retained;
+    let d = d.v1;
+    let protocol = match d.protocol {
+        MqttProtocolV1::V5 => MqttProtocol::V5,
+        MqttProtocolV1::V3_1_1 => MqttProtocol::V3_1_1,
+    };
+    let settings = MqttSettings {
+        enabled: d.enabled,
+        host: d.host,
+        port: d.port,
+        protocol,
+        client_id: d.client_id,
+        user: d.user,
+        password: Secret::from_bytes(d.password.as_bytes()).ok_or(DecodeError::Payload)?,
+        base_topic: d.base_topic,
+        grid_power_topic: d.grid_power_topic,
+        grid_current_l1_topic: d.grid_current_l1_topic,
+        grid_current_l2_topic: d.grid_current_l2_topic,
+        grid_current_l3_topic: d.grid_current_l3_topic,
+        grid_voltage_topic: d.grid_voltage_topic,
+        use_retained,
+    };
+    validate_mqtt_fields(&settings).map_err(DecodeError::Invalid)?;
+    Ok(settings)
 }
 
 fn parse<'a, T: serde::Deserialize<'a>>(payload: &'a [u8]) -> Result<T, DecodeError> {
@@ -785,30 +805,33 @@ fn system_to_dto(s: &SystemConfig) -> Result<SystemV1, FieldError> {
 }
 
 #[inline(never)]
-fn mqtt_to_dto(m: &MqttSettings) -> Result<MqttV1, FieldError> {
+fn mqtt_to_dto(m: &MqttSettings) -> Result<MqttV2, FieldError> {
     // Re-validate: the fields are public, so the value may not come from `validate_mqtt`.
     validate_mqtt_fields(m)?;
     let password = core::str::from_utf8(m.password.expose())
         .ok()
         .and_then(|p| String::try_from(p).ok())
         .ok_or(FieldError::length("password", 0, 64))?;
-    Ok(MqttV1 {
-        enabled: m.enabled,
-        host: m.host.clone(),
-        port: m.port,
-        protocol: match m.protocol {
-            MqttProtocol::V5 => MqttProtocolV1::V5,
-            MqttProtocol::V3_1_1 => MqttProtocolV1::V3_1_1,
+    Ok(MqttV2 {
+        v1: MqttV1 {
+            enabled: m.enabled,
+            host: m.host.clone(),
+            port: m.port,
+            protocol: match m.protocol {
+                MqttProtocol::V5 => MqttProtocolV1::V5,
+                MqttProtocol::V3_1_1 => MqttProtocolV1::V3_1_1,
+            },
+            client_id: m.client_id.clone(),
+            user: m.user.clone(),
+            password,
+            base_topic: m.base_topic.clone(),
+            grid_power_topic: m.grid_power_topic.clone(),
+            grid_current_l1_topic: m.grid_current_l1_topic.clone(),
+            grid_current_l2_topic: m.grid_current_l2_topic.clone(),
+            grid_current_l3_topic: m.grid_current_l3_topic.clone(),
+            grid_voltage_topic: m.grid_voltage_topic.clone(),
         },
-        client_id: m.client_id.clone(),
-        user: m.user.clone(),
-        password,
-        base_topic: m.base_topic.clone(),
-        grid_power_topic: m.grid_power_topic.clone(),
-        grid_current_l1_topic: m.grid_current_l1_topic.clone(),
-        grid_current_l2_topic: m.grid_current_l2_topic.clone(),
-        grid_current_l3_topic: m.grid_current_l3_topic.clone(),
-        grid_voltage_topic: m.grid_voltage_topic.clone(),
+        use_retained: m.use_retained,
     })
 }
 

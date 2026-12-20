@@ -17,7 +17,7 @@
 //! `password_set`.
 
 use config::{Completion, ConfigManager, MqttSettings};
-use evse_core::measurement::{PayloadError, Quantity};
+use evse_core::measurement::{PayloadError, Quantity, RawReading, Received};
 use serde::Serialize;
 
 use crate::error::ApiError;
@@ -53,7 +53,7 @@ impl ConnectionState {
 }
 
 /// What the MQTT task reports for the status block. Times are monotonic ms, the clock of
-/// `RawReading::received_at_ms`.
+/// `RawReading::received`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionStatus {
     pub state: ConnectionState,
@@ -155,6 +155,9 @@ struct ReadingDoc {
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<&'static str>,
     age_ms: u64,
+    /// The message was a broker's replay: `age_ms` is the age of its receipt, not of the
+    /// measurement (D11).
+    retained: bool,
 }
 
 #[derive(Serialize)]
@@ -199,19 +202,25 @@ struct MqttDoc<'a> {
     grid_current_l2_topic: &'a str,
     grid_current_l3_topic: &'a str,
     grid_voltage_topic: &'a str,
+    use_retained: bool,
     status: StatusDoc,
 }
 
-fn reading_doc(cells: &ReadingCells, q: Quantity, now_ms: u64) -> Option<ReadingDoc> {
-    let r = cells.read(q)?;
-    let (value_milli, error) = match r.value_milli {
+fn reading_doc(r: Option<RawReading>, now_ms: u64) -> Option<ReadingDoc> {
+    let r = r?;
+    let (value_milli, error) = match r.value_milli() {
         Ok(v) => (Some(v), None),
         Err(e) => (None, Some(payload_error_name(e))),
+    };
+    let (at_ms, retained) = match r.received() {
+        Received::Live { at_ms } => (at_ms, false),
+        Received::Retained { at_ms } => (at_ms, true),
     };
     Some(ReadingDoc {
         value_milli,
         error,
-        age_ms: now_ms.saturating_sub(r.received_at_ms),
+        age_ms: now_ms.saturating_sub(at_ms),
+        retained,
     })
 }
 
@@ -219,7 +228,9 @@ fn status_doc(v: &MqttView<'_>) -> StatusDoc {
     let s = &v.session;
     let counters = v.cells.counters();
     let age = |at: u64| v.now_ms.saturating_sub(at);
-    let reading = |q| reading_doc(v.cells, q, v.now_ms);
+    // One snapshot for the five readings: a settings change cannot fall between two of them.
+    let readings = v.cells.snapshot().readings;
+    let reading = |q: Quantity| reading_doc(readings[q.index()], v.now_ms);
     StatusDoc {
         state: s.state.as_str(),
         last_error: s.last_error.map(|(e, _)| error_name(e)),
@@ -261,6 +272,7 @@ pub fn render_mqtt(view: &MqttView<'_>, buf: &mut [u8]) -> Result<Reply, BufferF
         grid_current_l2_topic: &m.grid_current_l2_topic,
         grid_current_l3_topic: &m.grid_current_l3_topic,
         grid_voltage_topic: &m.grid_voltage_topic,
+        use_retained: m.use_retained,
         status: status_doc(view),
     };
     render::json(200, &doc, buf)

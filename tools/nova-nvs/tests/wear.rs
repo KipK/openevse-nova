@@ -34,13 +34,14 @@ fn long_name(c: char) -> String {
     format!("{label}.{label}a")
 }
 
-/// The MQTT record at its largest (496 B, as the golden of `config`): every field at its bound.
+/// The MQTT record at its largest (497 B with the retained option on, as the golden of `config`): every field at its bound.
 fn largest_mqtt() -> MqttSpec {
     let mut m = MqttSpec::new(&long_name('m'), &"c".repeat(23), &"b".repeat(32));
     m.port = 65_535;
     m.protocol = "3.1.1".into();
     m.user = "u".repeat(32);
     m.password = "p".repeat(64);
+    m.use_retained = true;
     for (i, t) in m.topics.iter_mut().enumerate() {
         *t = format!("m{i}/{}", "x".repeat(49));
     }

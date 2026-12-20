@@ -589,6 +589,7 @@ fn parse_mqtt(body: &[u8]) -> Result<MqttUpdate, ApiError> {
             grid_current_l2_topic: &r.grid_current_l2_topic,
             grid_current_l3_topic: &r.grid_current_l3_topic,
             grid_voltage_topic: &r.grid_voltage_topic,
+            use_retained: r.use_retained,
         },
         [0; 3],
     )

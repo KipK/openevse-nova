@@ -258,6 +258,10 @@ pub struct InstallerMqttUpdate {
     pub grid_current_l2_topic: Text<72>,
     pub grid_current_l3_topic: Text<72>,
     pub grid_voltage_topic: Text<72>,
+    /// Absent is `false`, the safe default: a client that does not know the option turns it off
+    /// rather than keeping it silently (D11).
+    #[serde(default)]
+    pub use_retained: bool,
 }
 
 /// `POST installer/wifi-join`. Over 32 or 63 bytes is 400; the configuration's rules are 422

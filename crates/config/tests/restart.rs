@@ -707,6 +707,7 @@ fn mqtt_input() -> MqttInput<'static> {
         grid_current_l2_topic: f.topics[2],
         grid_current_l3_topic: f.topics[3],
         grid_voltage_topic: f.topics[4],
+        use_retained: f.use_retained,
     }
 }
 
