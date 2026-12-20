@@ -697,26 +697,25 @@ pub fn decode_energy(bytes: &[u8]) -> Result<EnergyRecord, DecodeError> {
 #[inline(never)]
 pub fn decode_mqtt(bytes: &[u8]) -> Result<MqttSettings, DecodeError> {
     match open(RecordKey::Mqtt, bytes)? {
-        // One DTO is live whichever arm runs (A34): a v1 payload is wrapped with the option off.
+        // One DTO is live whichever arm runs (A34): the v1 payload is read first, and what follows
+        // it says which version it is. A v2 record is that payload plus one bool byte (A31); a
+        // byte other than 0 or 1, a missing one or a longer tail is `Payload`, as `parse` would say.
         (v @ (1 | 2), payload) => {
-            let d = if v == 1 {
-                MqttV2 {
-                    v1: parse::<MqttV1>(payload)?,
-                    use_retained: false,
-                }
-            } else {
-                parse::<MqttV2>(payload)?
+            let (v1, rest): (MqttV1, &[u8]) =
+                postcard::take_from_bytes(payload).map_err(|_| DecodeError::Payload)?;
+            let use_retained = match (v, rest) {
+                (1, []) | (2, [0]) => false,
+                (2, [1]) => true,
+                _ => return Err(DecodeError::Payload),
             };
-            mqtt_from_dto(d)
+            mqtt_from_dto(v1, use_retained)
         }
         (v, _) => Err(DecodeError::UnknownVersion(v)),
     }
 }
 
 #[inline(never)]
-fn mqtt_from_dto(d: MqttV2) -> Result<MqttSettings, DecodeError> {
-    let use_retained = d.use_retained;
-    let d = d.v1;
+fn mqtt_from_dto(d: MqttV1, use_retained: bool) -> Result<MqttSettings, DecodeError> {
     let protocol = match d.protocol {
         MqttProtocolV1::V5 => MqttProtocol::V5,
         MqttProtocolV1::V3_1_1 => MqttProtocol::V3_1_1,

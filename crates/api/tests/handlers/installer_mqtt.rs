@@ -161,10 +161,15 @@ fn scenario_reading_shown_with_its_age() {
 #[test]
 fn scenario_retained_reading_marked() {
     let mut rig = rig();
+    // The option is stored on first, so the sample shows it next to the retained reading.
+    let mut debug = Vec::new();
+    let stored_on = put(&mut rig, &doc(r#","use_retained":true"#), true, &mut debug);
+    assert_eq!(stored_on.status, 200, "{}", stored_on.body);
     let cells = ReadingCells::new();
     receive(&cells, true, "12", true, 10_000);
     let ex = get_with(&mut rig, SessionStatus::new(), &cells, 13_000);
     sample("InstallerMqtt", "retained_reading", &ex);
+    assert!(ex.body.contains(r#""use_retained":true"#), "{}", ex.body);
     // `age_ms` is the age of the receipt; the mark says it is not the age of the measurement.
     assert!(
         ex.body

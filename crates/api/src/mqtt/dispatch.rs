@@ -61,7 +61,10 @@ pub struct Snapshot {
 
 /// What a session tells [`dispatch`]: its rev, its settings' option and, per quantity, whether
 /// a live message of this session already stored it. A new value per session clears the bits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// Neither `Clone` nor `Copy`: the bits are per-session state (I13), and a silent copy into an
+/// async block would lose them. A session passes the same `&mut SessionRx` to every receive point.
+#[derive(Debug)]
 pub struct SessionRx {
     rev: u32,
     use_retained: bool,
@@ -380,6 +383,8 @@ mod tests {
 
     #[test]
     fn scenario_read_across_a_settings_change() {
+        // S4 holds by construction: `snapshot()` takes the rev and the readings in one critical
+        // section, so a change cannot fall between them; this checks the two move together.
         let cells = ReadingCells::new();
         let mut rx = session(&cells, true);
         send(&cells, &mut rx, "meter/power", "4200", false, 10);
@@ -592,6 +597,15 @@ mod tests {
                             let after = cells.snapshot();
                             let c2 = cells.counters();
                             let stored = matches!(out, Dispatched::Stored(_));
+                            // The converse of I1 and I13: a message of the current rev that no rule
+                            // drops is stored (a live one always, a retained one with the option on
+                            // and no live one of its session before it).
+                            let session = &sessions[m.session];
+                            if session.rev == before.rev
+                                && (!m.retain || (session.use_retained && !live_stored_by[m.session][q.index()]))
+                            {
+                                prop_assert!(stored, "a message no rule drops was not stored: {out:?}");
+                            }
                             if m.retain {
                                 prop_assert_eq!(c2.live_stored, counters.live_stored, "S2");
                                 if !sessions[m.session].use_retained || live_stored_by[m.session][q.index()] {

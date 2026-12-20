@@ -29,8 +29,8 @@ options:
   --mqtt-client-id ID --mqtt-base-topic T
   --mqtt-grid-power-topic T --mqtt-grid-current-l1-topic T --mqtt-grid-current-l2-topic T
   --mqtt-grid-current-l3-topic T --mqtt-grid-voltage-topic T
-  --mqtt-use-retained         accept retained messages as marked readings (default off)
                               measurement topics, at most 52 bytes, empty = not subscribed
+  --mqtt-use-retained         accept retained messages as marked readings (default off)
   --secrets FILE|-            lines key=value, keys: ap_psk, wifi_psk, installer_pin, mqtt_password
                               (`-` reads stdin; nothing secret is accepted on the command line,
                               and mqtt_password only on stdin);
