@@ -163,6 +163,18 @@ impl Reconnect {
     }
 }
 
+/// How long a connected session may take to close in order (`offline`, then DISCONNECT) once new
+/// settings or a factory reset arrive, before it is cut (D3).
+pub const SETTINGS_GRACE_MS: u64 = 1_000;
+
+/// Whether a session that must close (new settings, a factory reset) is cut now. A connected one
+/// gets [`SETTINGS_GRACE_MS`] to close in order. One that is not connected yet (DNS, TCP connect,
+/// CONNECT, the `online` publish, the SUBSCRIBEs) has no DISCONNECT to send and is cut at once, so
+/// nothing of it (a CONNECT, a retained `online`) goes out after the close began.
+pub fn cut_closing_session(connected: bool, closing_for_ms: u64) -> bool {
+    !connected || closing_for_ms >= SETTINGS_GRACE_MS
+}
+
 /// `base` moved by `permille` thousandths, clamped to ±20 % and to the 60 s cap, so that a
 /// broker that returns is retried within 60 s.
 fn jittered(base_ms: u32, permille: i32) -> u32 {
@@ -381,5 +393,17 @@ mod tests {
         }
         // Every non-zero byte is an error, none is a success.
         assert!((1..=255u8).all(|c| connack_error(c).is_some()));
+    }
+
+    /// Safety review N1: a settings change or a factory reset during DNS, TCP connect, CONNECT or
+    /// SUBSCRIBE cuts the attempt at once (nothing goes out after it), a connected session gets the
+    /// grace to close in order.
+    #[test]
+    fn scenario_close_before_connected_is_cut_at_once() {
+        assert!(cut_closing_session(false, 0));
+        assert!(!cut_closing_session(true, 0));
+        assert!(!cut_closing_session(true, SETTINGS_GRACE_MS - 1));
+        assert!(cut_closing_session(true, SETTINGS_GRACE_MS));
+        assert!(cut_closing_session(true, u64::MAX));
     }
 }

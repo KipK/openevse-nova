@@ -30,8 +30,9 @@
 //! a DISCONNECT: the session sees it at a step boundary (at most 8 `poll()` returns or one 1 s tick
 //! away), publishes `offline` (retained, old base topic, within 700 ms) and closes in order, so the
 //! broker sends no will; the [`watch`] future cuts it at 1000 ms, and the abort then lets the will
-//! go out. The yield, the link going down and a lost session drop the future at whatever `.await`
-//! it is in.
+//! go out. An attempt not connected yet (DNS, TCP connect, CONNECT, `online`, SUBSCRIBE) is cut at
+//! once instead: nothing of it goes out after the change (safety review N1). The yield, the link
+//! going down and a lost session drop the future at whatever `.await` it is in.
 //!
 //! **Core-0 share (D6).** Every return of `poll()` counts toward 8 per turn, then `yield_now`; no
 //! log line per message.
@@ -60,7 +61,7 @@ use alloc::vec::Vec;
 use api::error::ApiError;
 use api::mqtt::dispatch::dispatch;
 use api::mqtt::publish::{Observation, Scheduler, observe};
-use api::mqtt::reconnect::{ErrorKind, Reconnect, connack_error};
+use api::mqtt::reconnect::{ErrorKind, Reconnect, connack_error, cut_closing_session};
 use api::mqtt::resource::{ConnectionState, SessionStatus, mqtt_result};
 use api::mqtt::upload_yield::{Resume, UploadMemory, YieldGate};
 use api::state::EnergyView;
@@ -106,8 +107,6 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The RST of an aborted socket goes out at the stack's next poll (A28).
 const FLUSH_TIMEOUT: Duration = Duration::from_millis(200);
-/// A settings change or a factory reset ends the session within this (D3).
-const SETTINGS_GRACE: Duration = Duration::from_millis(1000);
 /// The `offline` publish of an orderly close, which leaves the rest of the grace to the DISCONNECT.
 const OFFLINE_TIMEOUT: Duration = Duration::from_millis(700);
 /// Look-up period of [`watch`] once a settings change is pending, so the grace is kept to ~20 ms.
@@ -236,11 +235,12 @@ fn closing(rev: u32) -> bool {
 #[derive(Clone, Copy, Debug)]
 enum Cancel {
     Yield,
-    /// A factory reset, and the session did not close in order within [`SETTINGS_GRACE`] (or none
-    /// was up).
+    /// A factory reset, and the session did not close in order within the grace
+    /// (`SETTINGS_GRACE_MS`), or it was not connected yet (cut at once).
     Reset,
     LinkDown,
-    /// New settings, and the session did not close in order within [`SETTINGS_GRACE`].
+    /// New settings, and the session did not close in order within the grace, or it was not
+    /// connected yet (cut at once).
     Settings,
 }
 
@@ -253,8 +253,11 @@ enum Outcome {
 }
 
 /// Ends an attempt from outside: a factory reset, an upload, the station losing its address, or
-/// the settings changing under a session that did not close within the grace period. Every wake is
-/// followed by a look at all four, so a spurious signal costs one pass.
+/// the settings changing under a session that did not close within the grace period, or that was
+/// not connected yet (then at once: no DISCONNECT to send, and no CONNECT, `online` or SUBSCRIBE may
+/// go out after the close began; safety review N1). Every wake is followed by a look at all four,
+/// so a spurious signal costs one pass. `Connected` is set by the session with no `.await` before
+/// its next look at `closing`, so a session seen not connected here has not reached that look.
 async fn watch(stack: Stack<'static>, rev: u32) -> Cancel {
     let mut closing_since: Option<Instant> = None;
     loop {
@@ -266,7 +269,8 @@ async fn watch(stack: Stack<'static>, rev: u32) -> Cancel {
         }
         let tick = if closing(rev) {
             let since = *closing_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= SETTINGS_GRACE {
+            let connected = status().state == ConnectionState::Connected;
+            if cut_closing_session(connected, since.elapsed().as_millis()) {
                 return if STOPPED.load(Ordering::Acquire) {
                     Cancel::Reset
                 } else {
