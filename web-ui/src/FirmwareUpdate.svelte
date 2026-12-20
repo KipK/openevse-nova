@@ -20,6 +20,7 @@
   let reading = $state(false);
   let invalidPin = $state(false);
   let selection = 0;
+  let sent: typeof chosen;
   let pin = $state<HTMLInputElement>();
   let dialog: HTMLDialogElement;
 
@@ -27,11 +28,16 @@
     if (connection.installer.unlocked && update.error?.status === 401) update.clearError();
   });
 
+  // A refusal for a running charge keeps the image selected: the user retries by hand, nothing is re-sent.
+  $effect(() => {
+    if (update.error?.code === 'charge_in_progress' && sent && !chosen) chosen = sent;
+  });
+
   async function select(event: Event & { currentTarget: HTMLInputElement }) {
     update.clearError();
     const file = event.currentTarget.files?.[0];
     const current = ++selection;
-    chosen = undefined;
+    chosen = sent = undefined;
     descriptorError = false;
     reading = !!file;
     if (!file) return;
@@ -64,6 +70,7 @@
       dialog.close();
       return update.upload(file, value, descriptor.foreign, build);
     });
+    sent = chosen;
     chosen = undefined;
   }
 
@@ -75,7 +82,7 @@
 
   function errorMessage(error: ApiError) {
     const failure = [
-      'busy', 'too_many_clients', 'ota_unavailable', 'update_in_progress', 'image_not_confirmed',
+      'busy', 'charge_in_progress', 'too_many_clients', 'ota_unavailable', 'update_in_progress', 'image_not_confirmed',
       'confirmation_required', 'vehicle_connected', 'controller_state_unknown', 'invalid_image',
       'image_too_large', 'length_required', 'unsupported_media_type', 'invalid_body', 'pin_required',
       'storage_error', 'unauthorized', 'wrong_pin', 'pin_not_set', 'recovery_required', 'origin_rejected',

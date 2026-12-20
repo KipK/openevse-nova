@@ -221,6 +221,14 @@ describe('6.2 D5 main action rows', () => {
     expect(document.querySelector('.status-card')?.textContent).toContain(reason);
   });
 
+  it('scenario_second_viewer_during_an_update', async () => {
+    await start('paused_gate');
+    await send('paused_gate', snapshot => { snapshot.closed_gates = ['firmware_update']; });
+    expect(main()).toBeNull();
+    expect(document.querySelector('.status-card')?.textContent).toContain('Firmware update in progress');
+    expect(document.body.textContent).not.toContain('Charging is currently blocked.');
+  });
+
   it('no state renders a clickable placeholder', async () => {
     await start('charging');
     const actions = ['Normal', 'Off', 'Pause', 'Resume', 'Stay paused', 'Switch back to Normal', 'Details',

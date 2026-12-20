@@ -238,6 +238,25 @@ it.each(['link_down', 'stalled'])('keeps upload available with %s and shows a se
   expect(uploads).toHaveLength(1);
 });
 
+it('scenario_upload_refused_during_a_charge', async () => {
+  await start();
+  await select(image());
+  await review();
+  await install();
+  uploads[0]!.respond(409, { error: { code: 'charge_in_progress' } });
+  await advance(0);
+  expect(screen.getByText(/A charge is in progress.*Pause or end the charge.*try again/)).toBeTruthy();
+  await advance(5000);
+  expect(uploads).toHaveLength(1);
+  fake.ws.last.accept();
+  fake.ws.last.sendState(state());
+  await advance(0);
+  expect(button('Review installation').disabled).toBe(false);
+  await review();
+  await install();
+  expect(uploads).toHaveLength(2);
+});
+
 it('retries 503 too_many_clients only once after one second and never reconnects between attempts', async () => {
   await start();
   await select(image());
