@@ -39,7 +39,8 @@ fi
 # scratch worktree with its own CARGO_TARGET_DIR, both removed afterwards (a cold build is several GB and about 10
 # minutes); the two images land in `dist/` next to the others, with the commit in `dist/nova-test-esp32s3-m.commit`, so a
 # later `build` skips it (L2_BASE_REBUILD=1 forces it). If the commit cannot be fetched or built, a message says so and
-# `build` goes on: the tests that need the image skip (ota_chain.baseline_images).
+# `build` goes on: the tests that need the image skip (ota_chain.baseline_images), and a whole `smoke` run on that image
+# then fails after the suite.
 L2_BASE_COMMIT=${L2_BASE_COMMIT:-0b89ac66e7b69e4c6c25a634531adeefef24f9ae}
 build_baseline() {
   local base=$L2_BASE_COMMIT dist="$root/firmware/esp32/dist" scratch
@@ -183,7 +184,18 @@ smoke() {
               if [ "$kind" = emu ]; then export NOVA_L2_NO_DOLLAR=1; fi ;;
     fw-std)   export NOVA_L2_GV_DECODED='rapi: version Ok\(' NOVA_L2_GS_DECODED='rapi: status Ok\(' ;;
   esac
-  cd "$root/tests/l2" && .venv/bin/pytest -q -rA "$@"
+  # A whole run on the esp32s3 `test` image needs the baseline image (I13 downgrade test, R7): its tests skip without it so
+  # the rest still runs, but the run then fails (the 8.3 safety review: a missing baseline must not stay green for good).
+  local base_missing=
+  if [ "$spike" = nova ] && [ "$chip" = esp32s3 ] && [ "$kind" = test ] && [ "$#" -eq 0 ] \
+     && ! { [ -f "$NOVA_L2_BASE_MERGED" ] && [ -f "$NOVA_L2_BASE_APP" ]; }; then
+    base_missing=1
+  fi
+  (cd "$root/tests/l2" && .venv/bin/pytest -q -rA "$@") || return
+  if [ -n "$base_missing" ]; then
+    echo "baseline: image of $L2_BASE_COMMIT missing (see the \`baseline:\` line of the build): its tests skipped, run failed" >&2
+    return 1
+  fi
 }
 
 case "$step" in

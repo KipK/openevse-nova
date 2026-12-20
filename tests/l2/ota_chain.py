@@ -283,9 +283,10 @@ STATUS_EVENT = re.compile(r"^\s*(\d+) INFO +\S+: charger: event \d+ Status\((.*)
 LINK_UP = re.compile(r"^\s*(\d+) INFO +\S+: charger: event \d+ Link\(Up\)", re.M)
 # The frames Nova may never send outside an installer tool (design I10; the rapi-protocol skill's "Forbidden in normal code
 # paths"): a non-volatile current `$SC n M`, a safety check switched off (`$FF D|F|G|R|T|V|O|Z 0`), the PP cable cap or
-# the boot lock removed (`$FF P 0`, `$FF L 0`), any `$FF E`, `$Z0`, a bare `$SK`, `$FC`. `$FF B 0` is the button, which
-# Nova owns. Checked by `python ota_chain.py` (self-test at the end of this file).
-FORBIDDEN_FRAME = re.compile(r"^(?:SC \d+ M|FF [DFGRTVOZPL] 0|FF E(?: .*)?|Z0(?: .*)?|SK|FC(?: .*)?)$")
+# the boot lock removed (`$FF P 0`, `$FF L 0`), any `$FF E`, `$Z0`, a bare `$SK`, `$FC`, and the heartbeat acknowledgement
+# `$SY 165` (it restores the EEPROM maximum current). `$FF B 0` is the button, which Nova owns. Checked by
+# `python ota_chain.py` (self-test at the end of this file).
+FORBIDDEN_FRAME = re.compile(r"^(?:SC \d+ M|FF [DFGRTVOZPL] 0|FF E(?: .*)?|Z0(?: .*)?|SK|FC(?: .*)?|SY 165(?: .*)?)$")
 ALREADY_VALID = re.compile(r"image: otadata state Valid, nothing to mark")
 CONTROL_FRAMES = ("FS", "FE", "SB")
 
@@ -335,9 +336,10 @@ def control_frames(console: str) -> list[tuple[int, str]]:
 
 
 def forbidden_frames(text: str) -> list[str]:
-    """Every forbidden RAPI command in a Nova console or a relay log (the body of each `TX $...` / `ESP->EVSE $...`)."""
+    """Every forbidden RAPI command in a Nova console or a relay log (the body of each `TX $...` / `ESP->EVSE $...`,
+    including the frames the relay dropped during a cut)."""
     bodies = [b for _, b in tx_stamps(text)]
-    bodies += [m.group(1) for m in re.finditer(r"ESP→EVSE (?:forwarded|answered) \$([^\\^]*?)(?: :[0-9A-F]{2})?\^", text)]
+    bodies += [m.group(1) for m in re.finditer(r"ESP→EVSE (?:forwarded|answered|dropped) \$([^\\^]*?)(?: :[0-9A-F]{2})?\^", text)]
     return [b for b in bodies if FORBIDDEN_FRAME.match(b)]
 
 
@@ -402,7 +404,7 @@ def wake_controller(emu: ChainEmu, timeout_s: float = 180) -> None:
 
 if __name__ == "__main__":
     # Self-test of the forbidden-frame oracle, no emulator: `tests/l2/.venv/bin/python tests/l2/ota_chain.py`.
-    forbidden = ["SC 16 M", "SC 6 M", "FF E 0", "FF E 1", "FF E", "Z0", "Z0 1 2", "SK", "FC", "FC 1"]
+    forbidden = ["SC 16 M", "SC 6 M", "FF E 0", "FF E 1", "FF E", "Z0", "Z0 1 2", "SK", "FC", "FC 1", "SY 165"]
     forbidden += [f"FF {letter} 0" for letter in "DFGRTVOZPL"]
     allowed = ["FS", "FE", "SB", "SC 16 V", "SC 16", "FF S 1", "FF B 0", "FF B 1", "FF D 1", "FF L 1", "SK 1",
                "SY 30 6", "GE", "GS", "SV 230000", "FR"]
