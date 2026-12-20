@@ -25,7 +25,7 @@ The safety re-check of `m2-ota-not-while-charging` (task 8.3, D5 rule 6 "Residua
 None.
 
 ### Modified Capabilities
-- `charge-control`: adds the requirement "A resume cancelled without a final answer keeps the external stop". It extends the rule of "Off then Normal is a resume" ("cancelled before its `$FE` is sent") to the whole time before the `$FE` gets a final answer.
+- `charge-control`: adds the requirement "A resume cancelled without a final answer keeps the external stop". It extends the rule of "Off then Normal is a resume" ("cancelled before its `$FE` is sent") to the whole time before the `$FE` gets a final answer. Modifies "A sleep reported while the link is down is external": without the `$AT FE`, a resume accepted during a cut no longer stands, because the gate the cut closes cancels it (design D3).
 
 ## Impact
 

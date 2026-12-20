@@ -127,13 +127,16 @@ pub struct ChargerHarness {
     /// Times of the decisions that end an external stop: accepted `Resume`, button
     /// `Resumed`, and an accepted Off → Normal with every other gate open and the
     /// controller not read as disabled (owner decision Q1 reversed, 2026-12-13). Never a
-    /// Normal → Normal. The last `pending_stop_resumes` of them have no `$FE` taken since.
+    /// Normal → Normal. The last `pending_stop_resumes` of them have no `$FE` that
+    /// consumed them.
     pub stop_resumes: Vec<u64>,
-    /// Decisions at the end of `stop_resumes` whose `$FE` has not been taken: a closing
-    /// gate (Off included, as the resolver reports it) or an accepted pause drops them,
-    /// so no `$FE`/`$SB` may end a stop on their account afterwards (safety review of the
-    /// Off → Normal change: a cancelled resume leaves the external stop). A `$SB` does
-    /// not take them: a released lock wakes no sleeping controller.
+    /// Decisions at the end of `stop_resumes` not dropped yet: a closing gate (Off
+    /// included, as the resolver reports it) or an accepted pause drops them, so no
+    /// `$FE`/`$SB` may end a stop on their account afterwards (safety review of the Off →
+    /// Normal change: a cancelled resume leaves the external stop). Only a `$FE` that got a
+    /// final answer or woke the controller takes them: one lost, or answered by a bare
+    /// `$NK`, leaves them droppable (change `m2-cancelled-wake-keeps-external-stop`). A
+    /// `$SB` does not take them: a released lock wakes no sleeping controller.
     pending_stop_resumes: usize,
     /// Nova (re)start time: the minimum off time also runs from it (D11 amendment B).
     pub nova_start_ms: u64,
@@ -487,10 +490,8 @@ impl ChargerHarness {
         if matches!(body.as_str(), "FE" | "SB") {
             self.forget_button_resumes();
         }
-        if body == "FE" {
-            self.pending_stop_resumes = 0;
-        }
         let is_gs = body == "GS";
+        let is_fe = body == "FE";
         self.sent.push(Sent {
             at_ms: self.now,
             body,
@@ -506,7 +507,20 @@ impl ChargerHarness {
                 self.receive(&at);
             }
         }
+        let asleep_before = self.ctl.state == 0xFE;
         let chunks = self.ctl.on_frame_chunks(self.now, frame.as_bytes());
+        if is_fe {
+            // A `$FE` that got a final answer (`$OK`/`$NK` with its id, not a bare `$NK`) or
+            // woke the controller consumes the pending decisions: a later drop no longer
+            // removes them. One with neither (lost, bare `$NK`) leaves them droppable (change
+            // `m2-cancelled-wake-keeps-external-stop`).
+            let answered = chunks
+                .iter()
+                .any(|c| c.windows(4).any(|w| matches!(w, b"$OK " | b"$NK ")));
+            if answered || (asleep_before && self.ctl.state != 0xFE) {
+                self.pending_stop_resumes = 0;
+            }
+        }
         let at_active = chunks.iter().any(|c| {
             c.windows(7)
                 .any(|w| matches!(w, b"$AT 01 " | b"$AT 02 " | b"$AT 03 "))

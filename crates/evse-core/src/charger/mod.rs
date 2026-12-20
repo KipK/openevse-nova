@@ -471,7 +471,7 @@ impl Charger {
                 let last = self.obs.last_state.map(|o| o.value);
                 self.run.pause_sent(self.now_ms, last);
             } else if is_enable_frame(&frame) {
-                self.run.wake_sent(false);
+                self.run.wake_sent();
                 self.run.console_wake_sent();
             }
             self.update();
@@ -487,7 +487,7 @@ impl Charger {
         } else {
             if is_wake_frame(&frame) {
                 self.button_resume_undo = None;
-                self.run.wake_sent(is_enable_frame(&frame));
+                self.run.wake_sent();
             }
             self.observe();
             self.emit_changes();

@@ -6,7 +6,7 @@ mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
-use charger_support::{by_nova, config, normal, ChargerHarness, EXTERNAL};
+use charger_support::{by_nova, config, normal, ChargerHarness, EXTERNAL, INSTALLER_MAX_MA};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, Mode, PauseCause, Rejected,
     UserSettings, DEFAULT_RESUME_DWELL_MS, MIN_OFF_MS,
@@ -1291,13 +1291,23 @@ fn scenario_sleep_reported_while_the_link_is_down() {
 }
 
 /// Counterpart: no 0xFE read during the cut, and the controller comes back awake (0x00
-/// under its boot lock): the resume accepted before the cut stands.
+/// under its boot lock). The gate the cut closed cancelled the resume before its lost `$FE`
+/// got an answer, so the external stop is latched again and holds the lock, as it would
+/// hold a controller that came back asleep (change `m2-cancelled-wake-keeps-external-stop`;
+/// until then the resume "survived" here only because nothing held the lock). A new resume
+/// releases it.
 #[test]
-fn resume_during_a_cut_survives_a_lost_reboot_without_a_sleep_read() {
+fn resume_during_a_cut_is_cancelled_by_the_gate_the_cut_closes() {
     let mut h = resume_during_a_cut_then_lost_reboot();
     let from = h.sent.len();
     h.advance_until(20_000, |h| h.health() == Health::Up);
     h.advance(180_000);
+    assert_eq!(h.count(from, "SB") + h.count(from, "FE"), 0);
+    assert_eq!(h.ctl.state, 0x00);
+    assert_eq!(h.status(), EXTERNAL);
+    let from = h.sent.len();
+    h.command(Command::Resume).unwrap();
+    h.advance(5000);
     assert!(h.index_of(from, "SB").is_some());
     assert_eq!(h.ctl.state, 0x03);
 }
@@ -1628,4 +1638,150 @@ fn scenario_pause_over_a_deferred_resume_keeps_the_external_stop() {
     assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
     assert_eq!(h.status(), EXTERNAL);
     reboot_into_the_boot_lock_stays_held(&mut h, from);
+}
+
+// ---- change `m2-cancelled-wake-keeps-external-stop` ----------------------------------------
+
+/// How the `$FE` of a resume ends without a final answer before a gate closes.
+#[derive(Clone, Copy, Debug)]
+enum UnansweredFe {
+    /// Still in flight when the gate closes.
+    InFlight,
+    /// Timed out, and the gate closes before the link sends it again.
+    TimedOut,
+    /// Answered with a bare `$NK` (unconfirmed), then the gate closes.
+    BareNak,
+}
+
+/// An external stop, then a `Resume` (recorded in the harness like `ChargerHarness::command`
+/// does), and frames taken until Nova's `$FE`, whose controller answer is returned unsent.
+fn resume_external_stop_until_fe(h: &mut ChargerHarness) -> (usize, Vec<Vec<u8>>) {
+    let from = h.sent.len();
+    h.ch.command(h.now, Command::Resume).unwrap();
+    h.resumes.push(h.now);
+    h.stop_resumes.push(h.now);
+    loop {
+        let chunks = h.send_one().expect("a frame before $FE");
+        if h.sent.last().is_some_and(|s| s.body == "FE") {
+            return (from, chunks);
+        }
+        for c in chunks {
+            h.receive(&c);
+        }
+    }
+}
+
+/// The gate "installer configuration invalid" closes (installer maximum 0) or reopens.
+fn installer_gate(h: &mut ChargerHarness, closed: bool) {
+    h.set_installer_max(if closed { 0 } else { INSTALLER_MAX_MA });
+    assert_eq!(
+        h.ch.state(h.now)
+            .closed
+            .contains(Gate::InstallerConfigInvalid),
+        closed
+    );
+}
+
+/// Safety re-check of `m2-ota-not-while-charging` (task 8.3): the user resumes an external
+/// stop, its `$FE` gets no final answer, and a gate closes before the link sends it again.
+/// The gate's `$FS` is accepted with the controller still asleep. The stop must stay the
+/// controller's: "paused externally", and no `$FE` once the gate reopens.
+#[test]
+fn scenario_resume_cancelled_after_its_fe_got_no_answer() {
+    for case in [
+        UnansweredFe::InFlight,
+        UnansweredFe::TimedOut,
+        UnansweredFe::BareNak,
+    ] {
+        let mut h = charging_local_button();
+        local_stop(&mut h);
+        h.advance(MIN_OFF_MS + 5000);
+        assert_eq!(h.status(), EXTERNAL);
+        h.ctl.override_next(
+            "FE",
+            match case {
+                UnansweredFe::BareNak => Override::BareNak,
+                _ => Override::Mute,
+            },
+        );
+        let (from, chunks) = resume_external_stop_until_fe(&mut h);
+        match case {
+            UnansweredFe::InFlight => {}
+            UnansweredFe::TimedOut => {
+                h.jump(u64::from(rapi::link::DEFAULT_REPLY_TIMEOUT_MS) + 1);
+                h.ch.handle_tick(h.now);
+            }
+            UnansweredFe::BareNak => {
+                for c in chunks {
+                    h.receive(&c);
+                }
+            }
+        }
+        let rc = h.ch.link().snapshot().run_command.expect("$FE");
+        assert_eq!(rc.op, RunOp::Enable, "{case:?}");
+        assert_ne!(rc.outcome, RunOutcome::Accepted, "{case:?}");
+        assert_ne!(rc.outcome, RunOutcome::Refused, "{case:?}");
+        installer_gate(&mut h, true);
+        // The gate's `$FS` is accepted with the controller asleep, then a `$GS` reads 0xFE.
+        // Design D1: the stop is latched at the cancel, so no instant reads "paused by Nova
+        // (gate)", neither before the `$FS` is answered nor between it and that reading.
+        assert_eq!(h.status(), EXTERNAL, "{case:?}: at the cancel");
+        for _ in 0..100 {
+            h.advance(100);
+            assert_eq!(h.status(), EXTERNAL, "{case:?} at {}", h.now);
+        }
+        assert_eq!(h.count(from, "FE"), 1, "{case:?}");
+        assert_eq!(h.count(from, "FS"), 1, "{case:?}");
+        assert_eq!(h.ctl.state, 0xFE, "{case:?}");
+        assert_eq!(
+            h.status(),
+            EXTERNAL,
+            "{case:?}: after the next 0xFE reading"
+        );
+        installer_gate(&mut h, false);
+        h.advance(DEFAULT_RESUME_DWELL_MS as u64 + 120_000);
+        assert_eq!(
+            h.count(from, "FE"),
+            1,
+            "{case:?}: {:?}",
+            h.control_frames_from(from)
+        );
+        assert_eq!(h.status(), EXTERNAL, "{case:?}");
+        assert_eq!(h.ch.state(h.now).resume_at_ms, None, "{case:?}");
+        // Only a new resume decision ends it.
+        h.command(Command::Resume).unwrap();
+        h.advance(5000);
+        assert_eq!(h.count(from, "FE"), 2, "{case:?}");
+        assert_eq!(h.status(), ChargeStatus::Charging, "{case:?}");
+    }
+}
+
+/// Same, but the lost `$FE` did wake the controller (reply lost): the next reading shows it
+/// active, which ends the stop, so the gate's `$FS` is Nova's pause, resumed after the
+/// dwell.
+#[test]
+fn scenario_lost_fe_that_did_wake_the_controller() {
+    let mut h = charging_local_button();
+    local_stop(&mut h);
+    h.advance(MIN_OFF_MS + 5000);
+    h.ctl.override_next("FE", Override::ReplyLost);
+    // The answer (and any trailing `$AT`) is lost with the reply.
+    let (from, _lost) = resume_external_stop_until_fe(&mut h);
+    installer_gate(&mut h, true);
+    // `Enable()` reaches 0x03 after 250 ms: its `$AT 03` is the next reading.
+    h.jump(300);
+    assert_eq!(h.ctl.state, 0x03);
+    assert_ne!(h.status(), EXTERNAL, "an active reading ends the stop");
+    h.advance(10_000);
+    assert_eq!(h.ctl.state, 0xFE);
+    assert_eq!(h.status(), by_nova(PauseCause::Gate));
+    installer_gate(&mut h, false);
+    h.advance(DEFAULT_RESUME_DWELL_MS as u64 + 10_000);
+    assert_eq!(
+        h.count(from, "FE"),
+        2,
+        "resumed after the dwell: {:?}",
+        h.control_frames_from(from)
+    );
+    assert_eq!(h.status(), ChargeStatus::Charging);
 }

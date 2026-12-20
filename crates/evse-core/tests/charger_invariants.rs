@@ -930,3 +930,35 @@ fn regression_cancelled_press_after_a_gate_drop_keeps_the_command_resume() {
         "the lock is released after the window"
     );
 }
+
+/// Regression (seed 90578e2f, "SB at 106000 ends an external stop of 5000 without a
+/// resume", change `m2-cancelled-wake-keeps-external-stop`): a `Resume` ends an external
+/// stop, its `$FE` is lost on a cut line (no final answer), and the controller reboots
+/// unseen into its boot lock. The gate closed by the detected reboot cancels the decision,
+/// which must latch the stop again: no `$SB` releases the lock.
+#[test]
+fn regression_lost_fe_then_unseen_reboot_keeps_the_external_stop() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = false;
+    let ops = vec![
+        Op::LostPauseThenLocalSleep {
+            cut_ms: 500,
+            read_ms: 4500,
+        },
+        Op::Advance(60_000),
+        Op::Mute(true),
+        Op::Cmd(Command::Resume),
+        Op::Reboot {
+            asleep: false,
+            notice: false,
+            boot_lock: false,
+        },
+        Op::Mute(false),
+        Op::Advance(5000),
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_case(ctl, false, 0, ops, &counts).unwrap();
+    assert_eq!(counts.into_inner().sb, 0, "the lock stays held");
+}
