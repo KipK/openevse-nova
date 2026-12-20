@@ -714,7 +714,6 @@ pub fn decode_mqtt(bytes: &[u8]) -> Result<MqttSettings, DecodeError> {
     }
 }
 
-#[inline(never)]
 fn mqtt_from_dto(d: MqttV1, use_retained: bool) -> Result<MqttSettings, DecodeError> {
     let protocol = match d.protocol {
         MqttProtocolV1::V5 => MqttProtocol::V5,
