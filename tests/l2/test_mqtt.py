@@ -16,6 +16,8 @@ on the host (`mqtt_support.Broker`, a container pinned by digest). The unit reac
   /api/v1/installer/mqtt`.
 - 6.6 `test_scenario_readings_write_nothing_to_flash` (a short run here; the 10 minute run is a manual soak,
   `NOVA_L2_SOAK=1`).
+- Final safety review: `test_scenario_settings_change_cuts_a_pending_connect` (N1: a settings change during CONNECT cuts
+  the attempt at once) and `test_scenario_main_stack_after_connect_and_settings_put` (S1: main stack ≤ 24,576 B).
 
 Oracles. The unit: `GET installer/mqtt` (state, last error, dropped counts, readings with `age_ms`), the console's
 `mqtt: <state>` lines (device milliseconds, the only view while the station link is down) and `config: store` lines.
@@ -37,6 +39,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
 from pathlib import Path
 
@@ -44,8 +47,9 @@ import pytest
 
 from console_support import api, emu_log, pytest_missing, stats, try_state
 from join_support import EMU_PSK, EMU_SSID, JOIN, line_ms
-from mqtt_support import (BASE, GATEWAY, QUANTITIES, TOPICS, Broker, Feeder, get, hold_in_reset_until_will, nvs_args,
-                          put, release_reset, settings, states_in_log, status_of, wait_reading, wait_state)
+from mqtt_support import (BASE, GATEWAY, QUANTITIES, STACK_BOUND, TOPICS, Broker, Feeder, get, hold_in_reset_until_will,
+                          main_stack_high_water, nvs_args, put, release_reset, settings, states_in_log, status_of,
+                          wait_reading, wait_state)
 from test_http import http_request, wait_until
 from test_reset import BANNER, CHARGE_WAIT_S, REBOOT_WAIT_S, RESTART, chain_unit
 from console_support import wait_kind
@@ -421,6 +425,79 @@ def test_scenario_broker_set_to_mqtt_3_1_1(chain):
     wait_kind(unit, "charging", CHARGE_WAIT_S, "the charge after the chip reset")
 
 
+class _Silent:
+    """A TCP listener on the host that accepts one connection and never answers: the unit's attempt waits there for
+    its CONNACK (the 10 s step bound). Records each byte with its host time."""
+
+    def __init__(self):
+        import socket as _socket
+        self.listener = _socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(1)
+        self.port = self.listener.getsockname()[1]
+        self.received: list[tuple[float, bytes]] = []
+        self.closed_at: float | None = None
+        self.accepted = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self) -> None:
+        try:
+            conn, _ = self.listener.accept()
+        except OSError:
+            return
+        self.accepted.set()
+        with conn:
+            conn.settimeout(120)
+            try:
+                while chunk := conn.recv(4096):
+                    self.received.append((time.monotonic(), chunk))
+            except OSError:
+                pass
+            self.closed_at = time.monotonic()
+
+    def __enter__(self) -> "_Silent":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.listener.close()
+        self.thread.join(timeout=5)
+
+
+_MQTT_STORED = re.compile(r"^\s*(\d+) +INFO +\S+: config: store Mqtt ok=true:", re.M)
+
+
+def test_scenario_settings_change_cuts_a_pending_connect(chain):
+    """Final safety review N1 (design D3): a settings change that arrives while an attempt waits for its CONNACK cuts the
+    attempt at once instead of after the 1000 ms grace of a connected session (there is no DISCONNECT to send). The
+    unit is pointed at a listener that accepts and never answers; once its CONNECT is out, the settings of the broker
+    `home` are stored: from the store's `ok` line to the cut (`mqtt: backoff`, after the abort's flush of at most
+    200 ms) at most 500 ms of device time (1000 ms and more before the fix), nothing more reaches the listener after
+    the PUT (no `online`, no SUBSCRIBE), and the unit connects to `home`."""
+    unit, home = chain, chain["broker"]
+    with _Silent() as silent:
+        put(unit, settings(home, port=silent.port))
+        assert silent.accepted.wait(60), "no connection to the silent listener"
+        wait_until(lambda: silent.received, timeout_s=15, what="the CONNECT", step_s=0.2)
+        time.sleep(1)
+        assert status_of(unit)["state"] == "connecting"
+        start = len(emu_log(unit))
+        put(unit, settings(home))
+        put_at = time.monotonic()
+        wait_state(unit, "connected", 60)
+        wait_until(lambda: silent.closed_at, timeout_s=10, what="the silent connection to close", step_s=0.2)
+    text = emu_log(unit)[start:]
+    stored = _MQTT_STORED.search(text)
+    assert stored, "no `config: store Mqtt ok=true` line"
+    stored_ms = int(stored.group(1))
+    cut = next((ms for ms, st in states_in_log(text) if st == "backoff" and ms >= stored_ms), None)
+    late = [round(t - put_at, 2) for t, _ in silent.received if t > put_at]
+    _figures("settings change during CONNECT", {"cut_after_store_ms": cut and cut - stored_ms, "late_bytes_s": late,
+                                                "closed_after_put_s": round(silent.closed_at - put_at, 2)})
+    assert cut is not None and cut - stored_ms <= 500, f"the pending attempt was cut {cut and cut - stored_ms} ms after the store"
+    assert not late, f"bytes reached the old broker after the change: {late}"
+
+
 # ---- 6.4 ---------------------------------------------------------------------------------------------------------
 
 def _publish_and_read(unit, broker, topic: str, payload, key: str, check):
@@ -606,3 +683,23 @@ def test_scenario_ten_minutes_of_readings(chain):
     seconds = int(os.environ.get("NOVA_L2_MQTT_SOAK_S", "600"))
     assert seconds == 600 or os.environ.get("NOVA_L2_TRIAL") == "1", "a shortened soak needs NOVA_L2_TRIAL=1"
     _assert_no_writes(_traffic(chain, seconds, 5))
+
+
+# ---- final safety review S1 ---------------------------------------------------------------------------------------
+
+def test_scenario_main_stack_after_connect_and_settings_put(chain):
+    """Final safety review S1: after a connect to a fresh broker and a settings PUT that moves a topic (the session
+    future built by `try_box_with`, the settings copy, minimq's decoder, `parse_mqtt` and the staging all ran on this
+    boot, with the tests before in the module), the main stack's high-water mark (`STACK main high-water`, the source of
+    test_image_validity.py) is at most 24,576 B."""
+    unit = chain
+    with _connected(unit) as (broker, sub):
+        mark = sub.mark()
+        put(unit, settings(broker, grid_current_l1_topic="nova/meter/grid_current_l1_b"))
+        sub.wait(AVAILABILITY, "online", mark=mark, timeout_s=30)
+        wait_state(unit, "connected", 30)
+        broker.publish("nova/meter/grid_current_l1_b", "7")
+        wait_reading(unit, "grid_current_l1", lambda r: r and r["value_milli"] == 7_000)
+        top = main_stack_high_water(unit["emu_log"], after_ms=stats(unit)["uptime_ms"])
+    _figures("main stack high-water", {"bytes": top})
+    assert top <= STACK_BOUND, f"main stack high-water {top} B"
