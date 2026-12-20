@@ -79,8 +79,10 @@ header accepts first-generation boards (ESP32 v1.0, esp-hal defaults to v3.0); n
 `--nvs <image>` writes an `nvs` image (`cargo run -p nova-nvs -- provision --out nvs.bin --partition-table partitions/min_spiffs.csv
 [--fixture l2 | --installer-max-ma N ...]`, `tools/nova-nvs/README.md`) into the `.merged.bin` at the `nvs` row of the partition table; the
 app image is unchanged. `NOVA_SIZE_REPORT=<file>` appends one size line per build (CI uploads it). `test` images also take
-`-- --features force-single-core` (the single-core layout on any chip) and `-- --features force-hook-gate` (the installer-session gate of
-the hook routes on any chip); `NOVA_SNTP_PORT=<port>` (test and emu images only) moves the SNTP port for L2, a release image always uses 123.
+`-- --features force-single-core` (the single-core layout on any chip), `-- --features force-hook-gate` (the installer-session gate of
+the hook routes on any chip) and `-- --features no-handover-note` (the image never reads, clears or writes the hand-over note, as an image
+from before `m2-ota-not-while-charging`: the downgrade image of `tests/l2/test_ota_handover.py`, built by `ci-run.sh nova build` with
+`--version-suffix m`; it implies `test-hooks`, so `build.rs` and `check-guard.sh` refuse it in release and emu images); `NOVA_SNTP_PORT=<port>` (test and emu images only) moves the SNTP port for L2, a release image always uses 123.
 `NOVA_VERSION` (crate version + git describe, also in the app descriptor) and `BUILD_UNIX_S`
 (`SOURCE_DATE_EPOCH`, else the commit time, never below 2026-01-01) are functions of the commit, not of the
 wall clock; `build.sh` exports `SOURCE_DATE_EPOCH` (the bootloader crate's build time follows it) and remaps

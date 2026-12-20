@@ -31,6 +31,15 @@ expect_refused 'image kind guard: test-hooks need NOVA_IMAGE=test or emu' \
 expect_refused 'image kind guard: test-hooks need NOVA_IMAGE=test or emu' \
   "release build forced single-core (test images only, src/cores.rs)" - \
   cargo build --release --features force-single-core
+expect_refused 'image kind guard: test-hooks need NOVA_IMAGE=test or emu' \
+  "release build without the hand-over note (test images only, src/handover_note.rs)" - \
+  cargo build --release --features no-handover-note
+expect_refused 'image kind guard: test-hooks need NOVA_IMAGE=test or emu' \
+  "NOVA_IMAGE=release without the hand-over note" NOVA_IMAGE=release \
+  cargo build --release --features no-handover-note
+expect_refused 'image kind guard: test-hooks need NOVA_IMAGE=test or emu' \
+  "build.sh release with no-handover-note" - \
+  ./build.sh release esp32 -- --features no-handover-note
 expect_refused 'image kind guard: a .feature=.*cfg in the rustflags' \
   "feature switched on through a --cfg in RUSTFLAGS" 'RUSTFLAGS=--cfg feature="test-hooks"' \
   cargo build --release

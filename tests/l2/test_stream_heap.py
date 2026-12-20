@@ -30,9 +30,13 @@ connected, so the hold is proven):
 - 3 streams + a held upload, no other request in flight: accepted (the free heap sits between the held need of 49,485 B
   and the full need of 61,773 B); with other traffic a 503 `busy` is allowed, not promised (probe 0.2);
 - 3 streams + an upload with the link cut: 503 `busy`, the streams kept, no reset;
-and the R7 baseline (design R7 decision rule): 2 streams + an upload + 4 extra sequential requests during a
-collecting store, 12 runs on `main` at 0b89ac66 (`ci-run.sh nova build`) and 12 on this
-change, the lowest `min_free` and the number of runs under 32,768 B of each, then the rule.
+and the R7 comparison (design R7 decision rule): 2 streams + an upload + 4 extra sequential requests during a
+collecting store, 12 runs on `main` at 0b89ac66 and 12 on this change, the lowest `min_free` and the number of runs under
+32,768 B of each, then the rule. A one-off comparison made at merge time, not a regression test (owner decision
+2026-12-20): about 35 minutes of host time for the 48 runs, and an image of `main` that CI has no business building. Manual
+only, like the soaks: it needs `NOVA_L2_R7_MAIN=1` (never set by `ci-run.sh` or a workflow, `check-no-soak.sh` fails CI
+if one does) and the image of `ci-run.sh nova baseline`; it skips otherwise. The 12-run loops on this change are part
+of it (they are half of the comparison; the single-run rows above and below stay in the suite).
 """
 import base64
 import json
@@ -299,6 +303,9 @@ HELD_NEED = 49_485  # work block 5,544 B + the held reserve 43,941 B (design D7)
 FULL_NEED = 61_773  # work block 5,544 B + the full reserve 56,229 B
 R7_RUNS = int(os.environ.get("NOVA_L2_R7_RUNS", "12"))
 R7_SEED = 20261220
+# The comparison with `main` is manual (about 35 min, needs the baseline image of `ci-run.sh nova baseline`).
+r7_manual = pytest.mark.skipif(os.environ.get("NOVA_L2_R7_MAIN") != "1",
+                               reason="manual one-off R7 comparison with main: NOVA_L2_R7_MAIN=1 and `ci-run.sh nova baseline`")
 
 
 class _Logged:
@@ -417,9 +424,10 @@ def _r7(which: str, merged: Path, app: Path, workdir: Path, streams: int) -> dic
     return ota_store.record(workdir / f"{label}.json", rows, f"R7 {which}, {streams} streams")
 
 
+@r7_manual
 @pytest.mark.parametrize("streams", [2, 1])
 def test_scenario_r7_min_free_under_traffic_on_main(chip, workdir, streams):
-    """The baseline of design R7 on `main` (0b89ac66, version suffix `m`): `streams` streams + an upload (the full
+    """The baseline of design R7 on `main` (0b89ac66, version suffix `base`): `streams` streams + an upload (the full
     reserve) + 4 extra sequential requests during a collecting installer store, `R7_RUNS` runs, the same seeds. Records
     the lowest `min_free` and the number of runs under 32,768 B. With 2 streams `main` answers 503 `busy` to every upload
     (the full need 61,773 B does not fit beside 2 streams and the upload's own connection: that refusal is the
@@ -428,11 +436,12 @@ def test_scenario_r7_min_free_under_traffic_on_main(chip, workdir, streams):
     if chip != "esp32s3":
         pytest.skip("esp32 emu image: no network task")
     base = baseline_images()
-    summary = _r7("main", base["m_merged"], base["m"], workdir, streams)
+    summary = _r7("main", base["base_merged"], base["base"], workdir, streams)
     if streams == 1:
         assert summary["admitted"] >= R7_RUNS - 2, summary
 
 
+@r7_manual
 @pytest.mark.parametrize("streams", [2, 1])
 def test_scenario_r7_min_free_under_traffic_on_this_change(image, chip, workdir, streams):
     """The same runs on this change (the held reserve: the vehicle parked, the hold proven)."""
@@ -449,6 +458,7 @@ def _app_path(merged: Path) -> Path:
     return app
 
 
+@r7_manual
 def test_scenario_r7_decision_rule(workdir):
     """Design R7 decision rule: group 4 stops for an architect and owner decision if main never dips under 32,768 B
     while this change does, or this change has 3 or more runs under the floor than main, or its lowest `min_free` is more

@@ -1,7 +1,8 @@
 # Nightly L2 (m1-firmware-integration 8.6): the whole suite on the esp32s3 test image, and the whole radio-free
 # suite on the classic-chip emu image (esp32), both through tests/l2/ci-run.sh like the push job (firmware.yml).
-# Builds the extra esp32s3 images the suite needs (single-core, hook-gated, release, fail-boot; images A, B and the
-# fail-boot variants f, g, e of the five test_ota*.py files; the foreign fw-nostd spike image) by calling
+# Builds the extra esp32s3 images the suite needs (single-core, hook-gated, release, fail-boot; images A, B, M (the
+# downgrade image of test_ota_handover.py, `--features no-handover-note`) and the fail-boot variants f, g, e of the
+# test_ota*.py files; the foreign fw-nostd spike image) by calling
 # `ci-run.sh nova build`, the single place that lists them. Runs on the default branch only (schedule) or by manual dispatch.
 # The long soaks (NOVA_L2_SOAK: test_isolation, test_pause_flood, the 600 s churn and the erase storm;
 # NOVA_L2_WEAR) are NOT run here, nor in any workflow (owner decision 2026-12-11); they skip as the flags are unset.

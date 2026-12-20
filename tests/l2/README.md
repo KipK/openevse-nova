@@ -18,9 +18,9 @@ tests/l2/ci-run.sh nova smoke-pr                     # scenarios 1, 2, 3 and 6 o
 tests/l2/api_guard.sh                                # the API guard checks on firmware/esp32/dist/nova-test-esp32s3.merged.bin
 ```
 
-`ci-run.sh nova <build|pull|smoke|smoke-pr|all>` is what every CI job runs (section "CI"). It creates `tests/l2/.venv` and
-`tests/l2/artifacts/` (both gitignored), sets the switches below and never sets `NOVA_L2_SOAK` or `NOVA_L2_WEAR`, so the long
-soaks skip. Python at least 3.11, `cargo` on `PATH` (`nova-nvs` images are built with `cargo run -p nova-nvs`), `curl` and `jq`
+`ci-run.sh nova <build|pull|smoke|smoke-pr|all>` (and the manual `baseline`, below) is what every CI job runs (section "CI"). It creates `tests/l2/.venv` and
+`tests/l2/artifacts/` (both gitignored), sets the switches below and never sets `NOVA_L2_SOAK`, `NOVA_L2_WEAR` or `NOVA_L2_R7_MAIN`, so the long
+soaks and the R7 comparison skip. Python at least 3.11, `cargo` on `PATH` (`nova-nvs` images are built with `cargo run -p nova-nvs`), `curl` and `jq`
 for `api_guard.sh`. Measured on 2026-12-14 (tree be6658f plus these docs): `L2_CHIP=esp32s3 ... all` 41 min including the builds; `L2_CHIP=esp32 ... all` 13 passed, 187 skipped (the radio tests skip there); `api_guard.sh` 35 checks, exit 0. Everything here is L2 (emulated chip and network, a simulated controller); none of it is hardware evidence.
 
 ## Run (the frozen M0 spikes and any other image)
@@ -58,9 +58,10 @@ The test is skipped when the image, `esp-emu` or `docker` is missing.
 | `NOVA_L2_HTTP`, `NOVA_L2_NETWORK`, `NOVA_L2_SNTP` | unset | `1`: run the HTTP/API tests (`test_http.py`, `test_commands.py`, `test_installer.py`, `test_reset.py`, `test_scenarios.py`, `test_auth.py`, `test_events*.py`, `test_ota*.py` ...), `test_network.py`, `test_sntp.py`; set by `ci-run.sh nova`, esp32s3 only |
 | `NOVA_L2_SOAK`, `NOVA_L2_WEAR` | unset | `1`: the manual long soaks (below, "Long soaks"). Never set by `ci-run.sh` or a workflow; `check-no-soak.sh` fails CI if one does |
 | `NOVA_L2_SINGLE_IMAGE`, `NOVA_L2_RELEASE_IMAGE`, `NOVA_L2_GATED_IMAGE`, `NOVA_L2_FAIL_BOOT_IMAGE` | set by `ci-run.sh nova` | the other `test`/`release` images `ci-run.sh nova build` sets aside (single-core, hook-gated, `--fail-boot 10`, release) for `test_hooks.py`, `test_auth.py` and `test_image_validity.py` |
-| `NOVA_L2_OTA_A`, `_B`, `_FAIL_10`, `_FAIL_0_5`, `_FAIL_EARLY`, `NOVA_L2_FOREIGN` | set by `ci-run.sh nova` (esp32s3 `test`) | the images of the five `test_ota*.py` files ("OTA tests" below); same as their defaults under `dist/` |
-| `NOVA_L2_BASE_MERGED`, `NOVA_L2_BASE_APP` | set by `ci-run.sh nova` (esp32s3 `test`) | the `main` image at 0b89ac66 (suffix `m`, `L2_BASE_COMMIT`), merged and app: the downgrade test of `test_ota_handover.py` and the R7 baseline of `test_stream_heap.py` |
-| `NOVA_L2_R7_RUNS`, `NOVA_L2_OFF_RUNS` | 12, 10 | runs of the R7 baseline per image and of the held-Off bound (`test_scenario_off_during_a_held_update_with_a_starved_cache`) |
+| `NOVA_L2_OTA_A`, `_B`, `_FAIL_10`, `_FAIL_0_5`, `_FAIL_EARLY`, `NOVA_L2_FOREIGN` | set by `ci-run.sh nova` (esp32s3 `test`) | the images of the `test_ota*.py` files ("OTA tests" below); same as their defaults under `dist/` |
+| `NOVA_L2_OLDER_APP` | set by `ci-run.sh nova` (esp32s3 `test`) | the older image of the downgrade test of `test_ota_handover.py` (suffix `m`, built with `--features no-handover-note`): see "The older image" below |
+| `NOVA_L2_R7_MAIN`, `NOVA_L2_BASE_MERGED`, `NOVA_L2_BASE_APP` | unset (manual only) | `1`: the one-off R7 comparison with `main` of `test_stream_heap.py` (below); the two paths default to the image of `ci-run.sh nova baseline` in `dist/`. Never set by `ci-run.sh` or a workflow; `check-no-soak.sh` fails CI if one does |
+| `NOVA_L2_R7_RUNS`, `NOVA_L2_OFF_RUNS` | 12, 10 | runs of the R7 comparison per image and of the held-Off bound (`test_scenario_off_during_a_held_update_with_a_starved_cache`) |
 
 The classic ESP32 image works the same way: `NOVA_L2_IMAGE=.../fw-std-esp32-tls.merged.bin`.
 
@@ -318,9 +319,9 @@ What it does not prove: a phone, the AP, a real controller or any timing on sili
 without it (`test_ota.py` and `test_ota_hooks.py` need neither); `ota_chain.py` holds their shared helpers. `ci-run.sh nova all` and `smoke` collect them too (every `test_*.py`, flags set), and **`ci-run.sh nova build` builds their images** on esp32s3 `test`
 (on 2026-12-14 it did not: with `NOVA_L2_STRICT=1`, which `ci-run.sh` sets, the 43 tests of these files failed at setup). The images, each
 a `firmware/esp32/build.sh test esp32s3` call: A (`--version-suffix a`, merged), B (`--version-suffix b`), `--fail-boot 10 --version-suffix f`,
-`--fail-boot 0.5 --version-suffix g`, `--fail-boot 0.5 --fail-boot-early --version-suffix e`, plus `spikes/fw-nostd`
+`--fail-boot 0.5 --version-suffix g`, `--fail-boot 0.5 --fail-boot-early --version-suffix e`, M (`--version-suffix m -- --features no-handover-note`, the older image of `test_ota_handover.py`, see "The older image" below), plus `spikes/fw-nostd`
 (`NOVA_WIFI_SSID=myssid NOVA_WIFI_PSK=mypassword NOVA_MQTT_HOST=10.0.2.1 ./build.sh esp32s3 tls`) as the foreign image. Paths come from
-`NOVA_L2_OTA_A`, `_B`, `_FAIL_10`, `_FAIL_0_5`, `_FAIL_EARLY` and `NOVA_L2_FOREIGN` (`ci-run.sh` exports them; defaults under `dist/`).
+`NOVA_L2_OTA_A`, `_B`, `_FAIL_10`, `_FAIL_0_5`, `_FAIL_EARLY`, `NOVA_L2_OLDER_APP` and `NOVA_L2_FOREIGN` (`ci-run.sh` exports them; defaults under `dist/`).
 Run one file at a time (they time the guest). Logs in
 `artifacts/ota*/`.
 
@@ -356,17 +357,33 @@ the simulator's REST status (`state` 254 = asleep).
 | `test_ota_rollback.py` | 6.9 `test_scenario_new_image_that_resets_before_its_first_target_during_a_charge` (upload accepted with the link cut while the simulator charges, link restored after the restart) and `test_scenario_update_accepted_with_the_link_down_during_a_charge` |
 | `test_ota_refusals.py` | 6.10 `test_scenario_foreign_confirmed_upload_carrying_a_nova_image`, `test_scenario_foreign_confirmed_switch_leaves_no_note`; the foreign-image-during-a-charge test now reads 409 `charge_in_progress` (the admission check is not specific to Nova images) |
 | `test_ota_hooks.py` | 6.4 a restored switch and a read-back mismatch release the hold (state lists no gate `firmware_update`) |
-| `test_stream_heap.py` | 6.7 `test_scenario_held_upload_beside_event_streams` (chain: 2 and 3 streams + a held upload, 3 streams + an upload with the link cut) and the R7 baseline (`test_scenario_r7_min_free_under_traffic_on_main`, `..._on_this_change`, `..._decision_rule`; `NOVA_L2_R7_RUNS`, 12 by default) |
+| `test_stream_heap.py` | 6.7 `test_scenario_held_upload_beside_event_streams` (chain: 2 and 3 streams + a held upload, 3 streams + an upload with the link cut) and the R7 comparison with `main`, manual only (`test_scenario_r7_min_free_under_traffic_on_main`, `..._on_this_change`, `..._decision_rule`; `NOVA_L2_R7_MAIN=1`, `NOVA_L2_R7_RUNS`, 12 by default; skipped otherwise) |
 
-The older image of the downgrade test and the R7 baseline ("this change vs `main` at 0b89ac66") is `main` at 0b89ac66,
-the merge of this change's design: the last image that neither reads nor clears the hand-over note. It is pinned
-(`L2_BASE_COMMIT` overrides it), never derived from HEAD: once this change is merged `main` reads the note, and a shallow
-CI checkout has no `origin/main`. `test esp32s3`, version suffix `m`. `ci-run.sh nova build` (esp32s3 `test`: the `all`
-step and the nightly; the push job never builds it) fetches the commit by its sha when the clone lacks it, builds it in a
-scratch worktree with its own `CARGO_TARGET_DIR` (both removed afterwards; a cold build is about 2 minutes and 3 GB) and
-sets it aside as `dist/nova-test-esp32s3-m.bin` and `.merged.bin` (`NOVA_L2_BASE_APP`, `NOVA_L2_BASE_MERGED`);
-`ci-run.sh nova baseline` builds only that. If the commit cannot be fetched or built, a `baseline:` line says so and the
-build goes on; the downgrade test and the R7 tests on `main` then skip, even under `NOVA_L2_STRICT`.
+**The older image** of the downgrade test (design I13) is this tree's own `test esp32s3` image built with the test-only
+feature `no-handover-note` (`ci-run.sh nova build`: `./build.sh test esp32s3 --version-suffix m -- --features
+no-handover-note`, set aside as `dist/nova-test-esp32s3-m.bin`, `NOVA_L2_OLDER_APP`): it neither reads nor clears the note at
+boot (no `boot: hand-over note` line, no hint) and never writes it at its restart, which is what an image from before this
+change does, and nothing else differs. The test asserts the absent boot line of `m` and the `stale` line of the image it
+uploads after. Like images A, B, f, g and e it is a normal set-aside image, so a missing one is a setup error under
+`NOVA_L2_STRICT`. It replaced a cold build of `main` at 0b89ac66 on every nightly (about 10 minutes and several GB): owner
+decision 2026-12-20, nothing of another commit is built in CI. The feature implies `test-hooks`, so `build.rs` refuses it in
+release and emu images (`firmware/esp32/check-guard.sh`).
+
+**The R7 comparison with `main`** (design R7, task 6.7: "this change vs `main` at 0b89ac66", 12 runs each, 2 and 1 streams, then
+the decision rule) is a one-off made at merge time, not a regression test, and manual like the soaks. It needs the image of
+`main` at 0b89ac66, which only `ci-run.sh nova baseline` builds (pinned, `L2_BASE_COMMIT` overrides; fetched by sha when the
+clone lacks it; a scratch worktree and `CARGO_TARGET_DIR`, both removed afterwards; about 10 minutes and 3 GB cold; set aside
+as `dist/nova-test-esp32s3-base.bin` and `.merged.bin`, suffix `base`):
+
+```sh
+tests/l2/ci-run.sh nova baseline && L2_CHIP=esp32s3 tests/l2/ci-run.sh nova build   # the images (build: the one under test)
+NOVA_L2_R7_MAIN=1 L2_CHIP=esp32s3 tests/l2/ci-run.sh nova smoke test_stream_heap.py  # about 35 min for the 48 runs
+```
+
+(`ci-run.sh` itself never sets `NOVA_L2_R7_MAIN`: set it in your shell, as for the soaks; `ci-run.sh nova smoke <test ids>` runs
+just those tests.) Without the flag the five tests (`..._on_main` for 2 and 1 streams, `..._on_this_change` for 2 and 1, and
+`..._decision_rule`) skip with the reason shown by `-rA`; the single-run rows of `test_stream_heap.py` (the ladder and the held
+rows) stay in the suite. With the flag but without the baseline image the tests fail, they do not skip.
 
 ## CI
 
@@ -375,9 +392,9 @@ a CI result is reproducible locally with the same command.
 
 | Workflow | Trigger | What it runs | Expected duration |
 |---|---|---|---|
-| `ci.yml` job `no-soak-in-ci` | every push and pull request | `tests/l2/check-no-soak.sh`: fails if a workflow, local action or `tests/l2/*.sh` (`ci-run.sh` included) mentions `NOVA_L2_SOAK` or `NOVA_L2_WEAR` outside a comment | seconds |
+| `ci.yml` job `no-soak-in-ci` | every push and pull request | `tests/l2/check-no-soak.sh`: fails if a workflow, local action or `tests/l2/*.sh` (`ci-run.sh` included) mentions `NOVA_L2_SOAK`, `NOVA_L2_WEAR` or `NOVA_L2_R7_MAIN` outside a comment | seconds |
 | `firmware.yml` (the push job: the repository has no pull requests in practice, and a `pull_request` run would save its own multi-GB build caches that no other ref can read) | push to `main` touching `firmware/`, `crates/`, `tests/l2/`, the relay, `nova-nvs`, `partitions/` | `release esp32`: lint, build with the size gate, `check-guard.sh`. `test esp32s3`: lint, build, **`ci-run.sh nova smoke-pr`** (scenarios 1, 2, 3 and 6, below). `emu esp32`: lint, build, `ci-run.sh nova smoke` (task 8.7, the 13 radio-free tests) | the smoke-pr itself took 3.5 min locally (7 tests, esp32s3); expect 15 to 30 min per job with warm caches, more on a cold build cache (timeout 75) |
-| `nightly.yml` | cron 01:30 UTC (default branch) and manual dispatch | `test esp32s3`: `ci-run.sh nova build` (the image under test plus the single-core, hook-gated, `--fail-boot 10` and release images of `test_hooks.py`, `test_auth.py` and `test_image_validity.py`, and the OTA images A, B, f, g, e and the fw-nostd foreign image of `test_ota*.py`) then **`ci-run.sh nova smoke`**, the whole suite (it also installs Playwright's Chromium for `test_ui_smoke.py`, about 2 min of test); `emu esp32`: the same on the classic chip | the whole suite with the OTA files took 87 min locally (about 34 min without them) and the ten builds plus the spike about 6.5 min cold (the six images the OTA files need add about 2.5 min warm): expect 100 to 150 min on a runner, timeout 180 (esp32s3) and 60 (esp32) |
+| `nightly.yml` | cron 01:30 UTC (default branch) and manual dispatch | `test esp32s3`: `ci-run.sh nova build` (the image under test plus the single-core, hook-gated, `--fail-boot 10` and release images of `test_hooks.py`, `test_auth.py` and `test_image_validity.py`, and the OTA images A, B, f, g, e, M (the downgrade image, `no-handover-note`) and the fw-nostd foreign image of `test_ota*.py`) then **`ci-run.sh nova smoke`**, the whole suite (it also installs Playwright's Chromium for `test_ui_smoke.py`, about 2 min of test); `emu esp32`: the same on the classic chip | the whole suite with the OTA files took 87 min locally (about 34 min without them) and the ten builds plus the spike about 6.5 min cold (the six images the OTA files need add about 2.5 min warm). Since 2026-12-20 the nightly builds no image of `main` (about 10 min and several GB less) and skips the R7 comparison with `main` (48 runs, about 35 min less): the figures above predate it: expect 100 to 150 min on a runner, timeout 180 (esp32s3) and 60 (esp32) |
 | `l2.yml` | manual dispatch only | the frozen M0 spikes (`fw-nostd`, `fw-std`, ESP32-S3, TLS) | as before |
 
 `ci-run.sh nova smoke-pr` selects, in one list (`PR_SMOKE` in the script; a renamed test fails the run with "not found"):
@@ -389,7 +406,7 @@ scenario 3 `::test_scenario_user_limit_down_then_up`; scenario 6 `::test_scenari
 
 **Long soaks** (the `NOVA_L2_SOAK` and `NOVA_L2_WEAR` tests) **never run in CI, nightly included** (owner decision 2026-12-11): `test_isolation.py`, `test_pause_flood.py`, the 600 s churn
 and the erase storm of `test_flash_churn.py` (`NOVA_L2_SOAK=1`) and the wear run (`NOVA_L2_WEAR=1`) are manual local runs. No workflow and not
-`ci-run.sh` sets either flag, so those tests skip there; `check-no-soak.sh` fails CI if one ever does.
+`ci-run.sh` sets either flag, so those tests skip there; `check-no-soak.sh` fails CI if one ever does. The one-off R7 comparison with `main` (`NOVA_L2_R7_MAIN=1`, above) is manual the same way (owner decision 2026-12-20).
 
 Every workflow pins esp-emu, the simulator image (by digest, in `ci-run.sh`) and espup/Xtensa/espflash, and sets `NOVA_L2_STRICT=1` (a
 missing image or tool fails instead of skipping). The tool cache (`l2-tools-...`) is shared by all three; `firmware.yml` and `nightly.yml`

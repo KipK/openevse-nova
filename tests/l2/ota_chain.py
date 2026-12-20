@@ -378,16 +378,25 @@ def bad_sha_image(body: Path, workdir: Path, name: str = "bad-sha.bin") -> Path:
     return path
 
 
+def older_image() -> Path:
+    """The downgrade image of test_ota_handover.py (design I13), suffix `m`: this tree's `test esp32s3` image built with
+    `--features no-handover-note`, so it neither reads, clears nor writes the hand-over note, like an image from before
+    this change. Built by `ci-run.sh nova build` with the other set-aside images (`./build.sh test esp32s3 --version-suffix
+    m -- --features no-handover-note`); NOVA_L2_OLDER_APP overrides the path. An update uploads the app image. Missing
+    is a setup error under NOVA_L2_STRICT (as for A and B), a skip otherwise."""
+    return _image("NOVA_L2_OLDER_APP", "nova-test-esp32s3-m.bin")
+
+
 def baseline_images() -> dict:
-    """The `test esp32s3` image of `main` at 0b89ac66 (version suffix `m`), built in a scratch worktree by `ci-run.sh nova
-    build` (see `build_baseline` there): merged (the unit boots it) and its app image (an update uploads it). Paths:
-    NOVA_L2_BASE_MERGED, NOVA_L2_BASE_APP; defaults under `dist/`. A missing one skips the calling test even under
-    NOVA_L2_STRICT: `build_baseline` goes on without it when its commit cannot be fetched or built, and says so."""
-    found = {"m_merged": Path(os.environ.get("NOVA_L2_BASE_MERGED", DIST / "nova-test-esp32s3-m.merged.bin")),
-             "m": Path(os.environ.get("NOVA_L2_BASE_APP", DIST / "nova-test-esp32s3-m.bin"))}
+    """The R7 baseline, manual only (NOVA_L2_R7_MAIN=1, see test_stream_heap.py): the `test esp32s3` image of `main` at
+    0b89ac66 (version suffix `base`), built in a scratch worktree by `ci-run.sh nova baseline` (never by `build`): merged
+    (the unit boots it) and its app image (an update uploads it). Paths: NOVA_L2_BASE_MERGED, NOVA_L2_BASE_APP; defaults
+    under `dist/`. The run asked for it, so a missing image fails."""
+    found = {"base_merged": Path(os.environ.get("NOVA_L2_BASE_MERGED", DIST / "nova-test-esp32s3-base.merged.bin")),
+             "base": Path(os.environ.get("NOVA_L2_BASE_APP", DIST / "nova-test-esp32s3-base.bin"))}
     missing = [str(path) for path in found.values() if not path.is_file()]
     if missing:
-        pytest.skip(f"baseline image not built ({', '.join(missing)}): see the `baseline:` line of `ci-run.sh nova build`")
+        pytest.fail(f"NOVA_L2_R7_MAIN=1 but the baseline image is not built ({', '.join(missing)}): run `tests/l2/ci-run.sh nova baseline`")
     return found
 
 

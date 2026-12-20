@@ -3,7 +3,8 @@ and Off rows of 6.8; spec `firmware-update` "The restart after a Nova update lea
 note names its switch", "Every boot reads and clears the hand-over note", `charge-control` "A pause handed over by a
 firmware update is Nova's", "The hand-over hint is used once"; design D5, D8, I6, I7, I12, I13). esp-emu esp32s3 on the
 chain of `test_reset.chain_unit`, one unit, tests in file order (updates alternate the `test` images A and B, the
-older image `m` is `main` at 0b89ac66, this change's design merge, built by `ci-run.sh nova build`).
+older image `m` is this tree's image built with `--features no-handover-note`, so it behaves as an image from before this
+change, built by `ci-run.sh nova build`).
 
 Oracles. The boot line `boot: hand-over note <valid|none|stale>` says what the note held (the restart's own
 `restart: hand-over note set|clear` line is logged before the log flush and can be the decision of the first check, so
@@ -24,7 +25,7 @@ from pathlib import Path
 import pytest
 
 from ota_chain import (ARTIFACTS, HOLD_PROVEN, LINK_UP, NOTE_BOOT, NOTE_RESTART, SWITCHING, VERIFIED,
-                       ChainEmu, banners, baseline_images, build_suffix, chain_ota_unit, control_frames,
+                       ChainEmu, banners, older_image, build_suffix, chain_ota_unit, control_frames,
                        forbidden_frames, hold_in_state, login_token, ota_images, post_json, relay_text,
                        run_upload, sim_post, sim_state, state_doc, uptime_ms, wait_confirmed, wake_controller,
                        wait_status, _log)
@@ -52,9 +53,9 @@ def images():
 
 @pytest.fixture(scope="module")
 def older():
-    """`main`'s image M (app image, an update uploads it). Requested before `unit`, so a baseline not built skips the
-    downgrade test alone, before any unit starts."""
-    return baseline_images()["m"]
+    """The older image M (app image, an update uploads it): `--features no-handover-note`, see `ota_chain.older_image`.
+    Requested before `unit`, so a missing image stops the downgrade test alone, before any unit starts."""
+    return older_image()
 
 
 @pytest.fixture(scope="module")
@@ -345,9 +346,10 @@ def test_scenario_installer_restart_after_the_switch(unit, images):
 
 
 def test_scenario_stale_note_after_a_downgrade(older, unit, images):
-    """Design I13 (esp-emu keeps the words across images, A18). This change's image X, held, uploads `main`'s image M
-    (0b89ac66, this change's design merge): X writes a note naming the switch's sequence, M boots and neither reads nor
-    clears it.
+    """Design I13 (esp-emu keeps the words across images, A18). This change's image X, held, uploads the older image M
+    (`--features no-handover-note`: it behaves as an image from before this change): X writes a note naming the switch's
+    sequence, M boots and neither reads nor clears it (no `boot: hand-over note` line in M's boot) and does not write one at
+    its own restart.
     The user then pauses through M's API (resume, then pause: a user pause); M uploads the other image of this change, with
     no emulator power cycle. That image logs `boot: hand-over note stale`, reports `paused_by: external` and sends no
     `$FE` within 60 s of its life."""
@@ -366,6 +368,7 @@ def test_scenario_stale_note_after_a_downgrade(older, unit, images):
     # M neither reads nor clears the note, and it sees the sleeping controller as an external stop. Wait for its own mark
     # (30 s), then the user resumes (the controller wakes) and pauses again: a user pause, which M loses at its restart.
     wait_until(lambda: MARKED.search(_boot_text(unit)), timeout_s=120, what="the older image's mark")
+    assert not NOTE_BOOT.search(_boot_text(unit)), "the older image read the note"  # it has no such boot line
     wake_controller(unit)
     wait_until(lambda: sim_state(unit) == 2, timeout_s=60, what="the controller awake in B", step_s=0.5)
     wait_until(lambda: post_json(unit, "/api/v1/commands/pause", {})[0] == 200, timeout_s=60, what="the pause", step_s=2)

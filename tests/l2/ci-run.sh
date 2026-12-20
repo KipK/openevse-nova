@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Build one spike image and/or run the L2 smoke on it, exactly as .github/workflows/l2.yml does.
-# Usage: tests/l2/ci-run.sh <fw-nostd|fw-std|nova> <build|baseline|pull|smoke|smoke-pr|all>
+# Usage: tests/l2/ci-run.sh <fw-nostd|fw-std|nova> <build|baseline|pull|smoke|smoke-pr|all> [pytest test ids, smoke only]
+#   baseline  nova only, MANUAL (never run by `build`, `all`, a workflow): builds the image of `main` at 0b89ac66 for the
+#             one-off R7 comparison of test_stream_heap.py (see build_baseline and tests/l2/README.md)
 #   smoke     every test the flags below switch on (the nightly job on the esp32s3 test image, the whole suite;
 #             on the classic-chip emu image that is the 13 radio-free tests, so the push job runs it too)
 #   smoke-pr  nova only: scenarios 1, 2, 3 and 6 of design D15 (PR_SMOKE below), the push job's smoke on esp32s3
-# Never sets NOVA_L2_SOAK or NOVA_L2_WEAR: the long soaks are manual (owner decision 2026-12-11, enforced by
-# tests/l2/check-no-soak.sh in ci.yml).
+# Never sets NOVA_L2_SOAK, NOVA_L2_WEAR or NOVA_L2_R7_MAIN: the long soaks and the R7 comparison with `main` are manual
+# (owner decisions 2026-12-11 and 2026-12-20, enforced by tests/l2/check-no-soak.sh in ci.yml).
 #   nova = firmware/esp32 (`build.sh <L2_KIND> <L2_CHIP>`); the other two are the frozen M0 spikes.
 # `nova build` on the esp32s3 `test` image also builds the set-aside images of test_hooks, test_auth,
-# test_image_validity and the five test_ota*.py files (10 builds plus the foreign spike, see build()).
-# `nova build` on esp32s3 `test` (the `all` step and nightly.yml; firmware.yml's push job calls build.sh directly) also
-# builds the baseline image (`build_baseline`): `main` at 0b89ac66 (L2_BASE_COMMIT), for test_ota_handover.py (downgrade)
-# and the R7 baseline of test_stream_heap.py.
+# test_image_validity and the six test_ota*.py files (10 builds plus the foreign spike, see build()); the sixth is the
+# downgrade image of test_ota_handover.py (suffix `m`, `--features no-handover-note`: this tree, behaving as an image from
+# before the hand-over note). No image of another commit is built in CI.
 # Needs (build): the pinned Xtensa toolchain, ldproxy and espflash (spikes/TOOLCHAIN.md), ~/export-esp.sh.
 # Needs (smoke): esp-emu 1.5.0 and docker on PATH, python3 >= 3.11; nova on esp32s3 also downloads Playwright's
 # Chromium (test_ui_smoke.py).
@@ -32,44 +33,43 @@ fi
 # shellcheck disable=SC1091
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 
-# The `test esp32s3` image of `main` at 0b89ac66, the merge of this change's design (m2-ota-not-while-charging 6.6, 6.7):
-# the last image that neither reads nor clears the hand-over note, and the R7 baseline ("this change vs main at
-# 0b89ac66"), version suffix `m`. Pinned, never derived from HEAD: once this change is merged `main` reads the note, and a
-# shallow CI checkout has no origin/main. A commit missing locally (shallow clone) is fetched by its sha. Built in a
-# scratch worktree with its own CARGO_TARGET_DIR, both removed afterwards (a cold build is several GB and about 10
-# minutes); the two images land in `dist/` next to the others, with the commit in `dist/nova-test-esp32s3-m.commit`, so a
-# later `build` skips it (L2_BASE_REBUILD=1 forces it). If the commit cannot be fetched or built, a message says so and
-# `build` goes on: the tests that need the image skip (ota_chain.baseline_images), and a whole `smoke` run on that image
-# then fails after the suite.
+# MANUAL, `ci-run.sh nova baseline` only (owner decision 2026-12-20: nothing of `main` belongs in CI). The `test esp32s3`
+# image of `main` at 0b89ac66, the merge of this change's design (m2-ota-not-while-charging 6.7), version suffix `base`: the
+# R7 baseline ("this change vs main at 0b89ac66") of test_stream_heap.py, a one-off comparison made at merge time with
+# NOVA_L2_R7_MAIN=1. Pinned, never derived from HEAD: once this change is merged `main` is no longer that image, and a
+# shallow checkout has no origin/main. A commit missing locally (shallow clone) is fetched by its sha. Built in a scratch
+# worktree with its own CARGO_TARGET_DIR, both removed afterwards (a cold build is several GB and about 10 minutes); the
+# two images land in `dist/` next to the others, with the commit in `dist/nova-test-esp32s3-base.commit`, so a second run
+# skips it (L2_BASE_REBUILD=1 forces it). Fails (exit 1) when the commit cannot be fetched or built: the run asked for it.
 L2_BASE_COMMIT=${L2_BASE_COMMIT:-0b89ac66e7b69e4c6c25a634531adeefef24f9ae}
 build_baseline() {
   local base=$L2_BASE_COMMIT dist="$root/firmware/esp32/dist" scratch
-  if [ -z "${L2_BASE_REBUILD:-}" ] && [ "$(cat "$dist/nova-test-esp32s3-m.commit" 2>/dev/null)" = "$base" ] \
+  if [ -z "${L2_BASE_REBUILD:-}" ] && [ "$(cat "$dist/nova-test-esp32s3-base.commit" 2>/dev/null)" = "$base" ] \
      && [ -f "$dist/nova-test-esp32s3-m.bin" ] && [ -f "$dist/nova-test-esp32s3-m.merged.bin" ]; then
     echo "baseline image of $base already built"; return
   fi
   if ! git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null \
      && ! git -C "$root" fetch --no-tags --depth=1 origin "$base"; then
-    echo "baseline: commit $base not found and not fetched: no baseline image, its tests will skip" >&2; return 0
+    echo "baseline: commit $base not found and not fetched: no baseline image" >&2; return 1
   fi
   scratch=$(mktemp -d "$(dirname "$root")/nova-base.XXXXXX")
   # Explicit cleanup, no `trap ... RETURN`: that trap is not local to the function, it fired again when `build` returned,
   # where the removed worktree made `git worktree remove` fail and `set -e` end the build with 128 (nightly 50684710487).
   local built=
   if git -C "$root" worktree add --detach "$scratch/tree" "$base" \
-     && (cd "$scratch/tree/firmware/esp32" && CARGO_TARGET_DIR="$scratch/target" ./build.sh test esp32s3 --version-suffix m); then
+     && (cd "$scratch/tree/firmware/esp32" && CARGO_TARGET_DIR="$scratch/target" ./build.sh test esp32s3 --version-suffix base); then
     mkdir -p "$dist"
-    cp "$scratch/tree/firmware/esp32/dist/nova-test-esp32s3-m.bin" "$scratch/tree/firmware/esp32/dist/nova-test-esp32s3-m.merged.bin" "$dist/"
-    echo "$base" > "$dist/nova-test-esp32s3-m.commit"
+    cp "$scratch/tree/firmware/esp32/dist/nova-test-esp32s3-base.bin" "$scratch/tree/firmware/esp32/dist/nova-test-esp32s3-base.merged.bin" "$dist/"
+    echo "$base" > "$dist/nova-test-esp32s3-base.commit"
     built=1
   fi
   git -C "$root" worktree remove --force "$scratch/tree" >/dev/null 2>&1 || true
   git -C "$root" worktree prune || true
   rm -rf "$scratch"
   if [ -z "$built" ]; then
-    echo "baseline: build of $base failed: no baseline image, its tests will skip" >&2
+    echo "baseline: build of $base failed: no baseline image" >&2
+    return 1
   fi
-  return 0
 }
 
 build() {
@@ -94,19 +94,21 @@ build() {
         && cp dist/nova-test-esp32s3.merged.bin dist/nova-test-gated-esp32s3.merged.bin \
         && ./build.sh test esp32s3 ${L2_NVS:+--nvs "$L2_NVS"} --fail-boot 10 \
         && ./build.sh release esp32s3)
-      # The five test_ota*.py files (m1-ota 3.1 to 3.6) boot image A and upload B and the fail-boot variants f, g and
-      # e (names `nova-test-esp32s3-<suffix>`, see tests/l2/README.md "OTA tests"); the foreign image is the frozen
-      # fw-nostd spike. ci-run.sh sets NOVA_L2_STRICT=1, so a missing one is a setup error, not a skip.
+      # The test_ota*.py files (m1-ota 3.1 to 3.6) boot image A and upload B and the fail-boot variants f, g and
+      # e (names `nova-test-esp32s3-<suffix>`, see tests/l2/README.md "OTA tests"); m is test_ota_handover.py's downgrade
+      # image (m2-ota-not-while-charging 6.6, design I13): this tree built with `no-handover-note`, which neither reads,
+      # clears nor writes the hand-over note; the foreign image is the frozen fw-nostd spike. ci-run.sh sets
+      # NOVA_L2_STRICT=1, so a missing one is a setup error, not a skip.
       (cd "$root/firmware/esp32" \
         && ./build.sh test esp32s3 --version-suffix a \
         && ./build.sh test esp32s3 --version-suffix b \
         && ./build.sh test esp32s3 --fail-boot 10 --version-suffix f \
         && ./build.sh test esp32s3 --fail-boot 0.5 --version-suffix g \
-        && ./build.sh test esp32s3 --fail-boot 0.5 --fail-boot-early --version-suffix e)
+        && ./build.sh test esp32s3 --fail-boot 0.5 --fail-boot-early --version-suffix e \
+        && ./build.sh test esp32s3 --version-suffix m -- --features no-handover-note)
       (cd "$root/spikes/fw-nostd" \
         && NOVA_WIFI_SSID=${NOVA_WIFI_SSID:-myssid} NOVA_WIFI_PSK=${NOVA_WIFI_PSK:-mypassword} \
            NOVA_MQTT_HOST=${NOVA_MQTT_HOST:-10.0.2.1} ./build.sh esp32s3 tls)
-      build_baseline
     fi
     (cd "$root/firmware/esp32" && ./build.sh "$kind" "$chip" ${L2_NVS:+--nvs "$L2_NVS"} ${L2_BUILD_ARGS:+-- $L2_BUILD_ARGS})
     return
@@ -178,42 +180,31 @@ smoke() {
                        NOVA_L2_RELEASE_IMAGE=$root/firmware/esp32/dist/nova-release-esp32s3.merged.bin \
                        NOVA_L2_GATED_IMAGE=$root/firmware/esp32/dist/nova-test-gated-esp32s3.merged.bin \
                        NOVA_L2_FAIL_BOOT_IMAGE=$root/firmware/esp32/dist/nova-test-esp32s3-fail-boot.merged.bin
-                # test_ota*.py: images A and B, the three fail-boot variants and the foreign spike image.
+                # test_ota*.py: images A and B, the three fail-boot variants, the older image of the downgrade test (m)
+                # and the foreign spike image.
                 export NOVA_L2_OTA_A=$root/firmware/esp32/dist/nova-test-esp32s3-a.merged.bin \
                        NOVA_L2_OTA_B=$root/firmware/esp32/dist/nova-test-esp32s3-b.bin \
                        NOVA_L2_OTA_FAIL_10=$root/firmware/esp32/dist/nova-test-esp32s3-fail-boot-f.bin \
                        NOVA_L2_OTA_FAIL_0_5=$root/firmware/esp32/dist/nova-test-esp32s3-fail-boot-g.bin \
                        NOVA_L2_OTA_FAIL_EARLY=$root/firmware/esp32/dist/nova-test-esp32s3-fail-boot-e.bin \
                        NOVA_L2_FOREIGN=$root/spikes/fw-nostd/dist/fw-nostd-esp32s3-tls.bin \
-                       NOVA_L2_BASE_MERGED=$root/firmware/esp32/dist/nova-test-esp32s3-m.merged.bin \
-                       NOVA_L2_BASE_APP=$root/firmware/esp32/dist/nova-test-esp32s3-m.bin
+                       NOVA_L2_OLDER_APP=$root/firmware/esp32/dist/nova-test-esp32s3-m.bin
               fi
               if [ "$chip" = esp32s3 ]; then export NOVA_L2_STA_JOIN='net: station address 10\.0\.2\.[0-9]+'; fi
               if [ "$kind" = emu ]; then export NOVA_L2_NO_DOLLAR=1; fi ;;
     fw-std)   export NOVA_L2_GV_DECODED='rapi: version Ok\(' NOVA_L2_GS_DECODED='rapi: status Ok\(' ;;
   esac
-  # A whole run on the esp32s3 `test` image needs the baseline image (I13 downgrade test, R7): its tests skip without it so
-  # the rest still runs, but the run then fails (the 8.3 safety review: a missing baseline must not stay green for good).
-  local base_missing=
-  if [ "$spike" = nova ] && [ "$chip" = esp32s3 ] && [ "$kind" = test ] && [ "$#" -eq 0 ] \
-     && ! { [ -f "$NOVA_L2_BASE_MERGED" ] && [ -f "$NOVA_L2_BASE_APP" ]; }; then
-    base_missing=1
-  fi
-  (cd "$root/tests/l2" && .venv/bin/pytest -q -rA "$@") || return
-  if [ -n "$base_missing" ]; then
-    echo "baseline: image of $L2_BASE_COMMIT missing (see the \`baseline:\` line of the build): its tests skipped, run failed" >&2
-    return 1
-  fi
+  (cd "$root/tests/l2" && .venv/bin/pytest -q -rA "$@")
 }
 
 case "$step" in
   build) build ;;
-  baseline) # nova only: just the baseline image (see build_baseline)
+  baseline) # nova only, manual: just the image of `main` for the R7 comparison (see build_baseline)
     [ "$spike" = nova ] || { echo "baseline is nova only" >&2; exit 2; }
     # shellcheck disable=SC1091
     . "$HOME/export-esp.sh"; build_baseline ;;
   pull) pull ;;
-  smoke) smoke ;;
+  smoke) smoke "${@:3}" ;;
   smoke-pr)
     [ "$spike" = nova ] || { echo "smoke-pr is nova only" >&2; exit 2; }
     smoke "${PR_SMOKE[@]}" ;;

@@ -59,6 +59,10 @@ force-single-core = ["test-hooks"]
 # Test images only (implies `test-hooks`): the installer-session gate of the hook routes on any chip,
 # as on esp32 bench images (`hooks::installer_gate`), so L2 can check it on esp32s3 (task 5.6).
 force-hook-gate = ["test-hooks"]
+# Test images only (implies `test-hooks`): behave as an image from before the hand-over note existed, for the
+# downgrade test of `m2-ota-not-while-charging` (task 6.6, design I13): never read, clear or write the note
+# (`src/handover_note.rs`). Replaces the cold build of an older `main` in CI.
+no-handover-note = ["test-hooks"]
 # Emulator-only: console on UART0/GPIO1 through a blocking writer that replaces every `$` with `~`,
 # RAPI on UART1 GPIO17/18 (esp-emu captures only UART0).
 emu-console-uart0 = []
