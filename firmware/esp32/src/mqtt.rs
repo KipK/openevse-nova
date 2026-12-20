@@ -2,8 +2,8 @@
 //! station TCP socket, `minimq` on top of it, the readings of the five grid quantities in
 //! `shared::MQTT_READINGS`, a minimal state published under `<base>/`.
 //!
-//! Every decision L1 can test lives in `api::mqtt` (the backoff, the dispatch with its retained
-//! drop and rev-tagged writes, the publication scheduler, the installer resource). This file owns
+//! Every decision L1 can test lives in `api::mqtt` (the backoff, the dispatch with its retain
+//! rules (D11) and rev-tagged writes, the publication scheduler, the installer resource). This file owns
 //! the socket, the buffers, the client library and the clock. **Nothing here sends RAPI, queues a
 //! command, touches a setting or writes flash** (spec "MQTT never acts on the charger"): a message
 //! can only update a reading or the status, which task 5.8 checks structurally.
@@ -572,8 +572,9 @@ async fn session(
         rev,
         broker,
     } = args;
-    // Task 10.7 wires this properly; here only what keeps the call sites compiling: one set of
-    // live-seen bits per session, with the option of the settings the session runs.
+    // One set of live-seen bits per session (I13), with the option of the settings copy this
+    // session runs on. `attempt` read `rev` before those settings (I1): a store between the two
+    // only makes every write of this session stale. Both receive points below share `rx`.
     let mut rx = SessionRx::new(rev, s.use_retained);
     match with_timeout(STEP_TIMEOUT, socket.connect(broker)).await {
         Ok(Ok(())) => {}
@@ -629,8 +630,8 @@ async fn session(
         Err(_) => return Outcome::Failed(ErrorKind::Timeout),
     }
 
-    // One SUBSCRIBE per topic, each waited for (a retained replay may arrive meanwhile: dropped by
-    // `dispatch`, I1).
+    // One SUBSCRIBE per topic, each waited for (a retained replay may arrive meanwhile: stored
+    // marked retained or dropped and counted by `dispatch`, I1, I12, I13).
     for &(topic, _) in &topics {
         let filter = [TopicFilter::new(topic)];
         let op = match with_timeout(WRITE_TIMEOUT, conn.subscribe(&filter, &[])).await {
