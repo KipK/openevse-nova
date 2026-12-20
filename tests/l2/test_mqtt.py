@@ -17,7 +17,7 @@ on the host (`mqtt_support.Broker`, a container pinned by digest). The unit reac
 - 6.6 `test_scenario_readings_write_nothing_to_flash` (a short run here; the 10 minute run is a manual soak,
   `NOVA_L2_SOAK=1`).
 - Final safety review: `test_scenario_settings_change_cuts_a_pending_connect` (N1: a settings change during CONNECT cuts
-  the attempt at once).
+  the attempt at once) and `test_scenario_main_stack_after_connect_and_settings_put` (S1: main stack ≤ 24,576 B).
 
 Oracles. The unit: `GET installer/mqtt` (state, last error, dropped counts, readings with `age_ms`), the console's
 `mqtt: <state>` lines (device milliseconds, the only view while the station link is down) and `config: store` lines.
@@ -47,8 +47,9 @@ import pytest
 
 from console_support import api, emu_log, pytest_missing, stats, try_state
 from join_support import EMU_PSK, EMU_SSID, JOIN, line_ms
-from mqtt_support import (BASE, GATEWAY, QUANTITIES, TOPICS, Broker, Feeder, get, hold_in_reset_until_will, nvs_args,
-                          put, release_reset, settings, states_in_log, status_of, wait_reading, wait_state)
+from mqtt_support import (BASE, GATEWAY, QUANTITIES, STACK_BOUND, TOPICS, Broker, Feeder, get, hold_in_reset_until_will,
+                          main_stack_high_water, nvs_args, put, release_reset, settings, states_in_log, status_of,
+                          wait_reading, wait_state)
 from test_http import http_request, wait_until
 from test_reset import BANNER, CHARGE_WAIT_S, REBOOT_WAIT_S, RESTART, chain_unit
 from console_support import wait_kind
@@ -683,3 +684,22 @@ def test_scenario_ten_minutes_of_readings(chain):
     assert seconds == 600 or os.environ.get("NOVA_L2_TRIAL") == "1", "a shortened soak needs NOVA_L2_TRIAL=1"
     _assert_no_writes(_traffic(chain, seconds, 5))
 
+
+# ---- final safety review S1 ---------------------------------------------------------------------------------------
+
+def test_scenario_main_stack_after_connect_and_settings_put(chain):
+    """Final safety review S1: after a connect to a fresh broker and a settings PUT that moves a topic (the session
+    future built by `try_box_with`, the settings copy, minimq's decoder, `parse_mqtt` and the staging all ran on this
+    boot, with the tests before in the module), the main stack's high-water mark (`STACK main high-water`, the source of
+    test_image_validity.py) is at most 24,576 B."""
+    unit = chain
+    with _connected(unit) as (broker, sub):
+        mark = sub.mark()
+        put(unit, settings(broker, grid_current_l1_topic="nova/meter/grid_current_l1_b"))
+        sub.wait(AVAILABILITY, "online", mark=mark, timeout_s=30)
+        wait_state(unit, "connected", 30)
+        broker.publish("nova/meter/grid_current_l1_b", "7")
+        wait_reading(unit, "grid_current_l1", lambda r: r and r["value_milli"] == 7_000)
+        top = main_stack_high_water(unit["emu_log"], after_ms=stats(unit)["uptime_ms"])
+    _figures("main stack high-water", {"bytes": top})
+    assert top <= STACK_BOUND, f"main stack high-water {top} B"

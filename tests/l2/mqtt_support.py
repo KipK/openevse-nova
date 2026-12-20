@@ -45,6 +45,11 @@ TOPICS = {
 # The keys of `status.readings`, in the order of the topics above.
 QUANTITIES = ["grid_power", "grid_current_l1", "grid_current_l2", "grid_current_l3", "grid_voltage"]
 STATE_LINE = re.compile(r"^\s*(\d+) +\w+ +[\w:]+: mqtt: (\w+)$", re.M)
+# The main stack's high-water mark, logged every 10 s (`stack.rs`); the bound of test_image_validity.py, 75 % of the
+# classic chip's 32 KB floor. MQTT adds main-stack paths (the session future built by `try_box_with`, the settings
+# copy, minimq's decoder, the PUT's parse and staging): its tests check it too (final safety review S1).
+STACK_LINE = re.compile(r"^\s*(\d+) INFO\s+nova_esp32::stack: STACK main high-water: (\d+) of", re.M)
+STACK_BOUND = 24_576
 
 
 def _free_port() -> int:
@@ -54,14 +59,18 @@ def _free_port() -> int:
 
 
 class Broker:
-    """One Mosquitto container. `auth` makes it refuse anonymous clients (`USER` / `PASSWORD`, a password file built
-    inside the container); `config_extra` adds lines to its configuration. Use as a context manager."""
+    """One Mosquitto container. `auth` makes it refuse anonymous clients (`user` / `password`, `USER` / `PASSWORD` by
+    default, a password file built inside the container); `config_extra` adds lines to its configuration. Use as a
+    context manager. `cpus` caps the container's CPU (`docker run --cpus`): publishers run with `docker exec` inside
+    it, so a flood cannot take the cores esp-emu needs to keep its pace."""
 
-    def __init__(self, auth: bool = False, config_extra: str = ""):
+    def __init__(self, auth: bool = False, config_extra: str = "", user: str = USER, password: str = PASSWORD,
+                 cpus: float | None = None):
         self.auth = auth
+        self.cpus = cpus
         self.port = _free_port()
         self.name = f"nova-l2-mqtt-{uuid.uuid4().hex[:8]}"
-        self.user, self.password = (USER, PASSWORD) if auth else ("", "")
+        self.user, self.password = (user, password) if auth else ("", "")
         self._config_extra = config_extra
         self._dir = None
 
@@ -83,10 +92,10 @@ class Broker:
             "log_type error", "log_type warning", "log_type notice", "log_type information", self._config_extra, ""]))
         # The password file is built inside the container: mosquitto drops to its own user and must own it.
         entry = (["--entrypoint", "sh", MOSQUITTO_IMAGE, "-c",
-                  f"mosquitto_passwd -c -b /tmp/pw {USER} {PASSWORD} >/dev/null && chown mosquitto /tmp/pw && "
+                  f"mosquitto_passwd -c -b /tmp/pw {self.user} {self.password} >/dev/null && chown mosquitto /tmp/pw && "
                   "exec mosquitto -c /mosquitto/config/mosquitto.conf"] if self.auth else [MOSQUITTO_IMAGE])
         subprocess.run(["docker", "run", "-d", "--name", self.name, "--label", LABEL, *RUN_LABEL, "-p", f"127.0.0.1:{self.port}:1883",
-                        "-v", f"{conf}:/mosquitto/config/mosquitto.conf:ro", *entry],
+                        *(["--cpus", str(self.cpus)] if self.cpus else []), "-v", f"{conf}:/mosquitto/config/mosquitto.conf:ro", *entry],
                        check=True, capture_output=True, timeout=180)
         self._wait_ready()
         return self
@@ -275,16 +284,18 @@ def settings(broker: Broker, **over) -> dict:
     return {**doc, **over}
 
 
-def nvs_args(broker: Broker, protocol: str = "5") -> tuple[list[str], dict[str, str]]:
+def nvs_args(broker: Broker, protocol: str = "5", client_id: str = CLIENT_ID, base: str = BASE,
+             topics: dict[str, str] = TOPICS) -> tuple[list[str], dict[str, str]]:
     """`nova-nvs provision` arguments and secrets (`nvs_support.nova_nvs_image`) that store the same settings as
-    `settings(broker)`: the fixture of a unit that connects at boot."""
+    `settings(broker)` (or the client id, base topic and measurement topics given): the fixture of a unit that
+    connects at boot."""
     args = ["--mqtt-host", GATEWAY, "--mqtt-port", str(broker.port), "--mqtt-protocol", protocol,
-            "--mqtt-client-id", CLIENT_ID, "--mqtt-base-topic", BASE,
-            "--mqtt-grid-power-topic", TOPICS["grid_power_topic"],
-            "--mqtt-grid-current-l1-topic", TOPICS["grid_current_l1_topic"],
-            "--mqtt-grid-current-l2-topic", TOPICS["grid_current_l2_topic"],
-            "--mqtt-grid-current-l3-topic", TOPICS["grid_current_l3_topic"],
-            "--mqtt-grid-voltage-topic", TOPICS["grid_voltage_topic"]]
+            "--mqtt-client-id", client_id, "--mqtt-base-topic", base,
+            "--mqtt-grid-power-topic", topics["grid_power_topic"],
+            "--mqtt-grid-current-l1-topic", topics["grid_current_l1_topic"],
+            "--mqtt-grid-current-l2-topic", topics["grid_current_l2_topic"],
+            "--mqtt-grid-current-l3-topic", topics["grid_current_l3_topic"],
+            "--mqtt-grid-voltage-topic", topics["grid_voltage_topic"]]
     secrets = {}
     if broker.auth:
         args += ["--mqtt-user", broker.user]
@@ -360,3 +371,15 @@ def hold_in_reset_until_will(unit, sub: Subscriber, availability: str = f"{BASE}
 def release_reset(unit) -> None:
     from test_smoke_chain import _control
     assert _control(unit["emu_ctl"], "en high") == "ok", "esp-emu refused `en high`"
+
+
+def main_stack_high_water(log: Path, after_ms: int | None = None, timeout_s: float = 30) -> int:
+    """The highest main-stack high-water mark of the console `log` (every boot in it), once a sample later than
+    `after_ms` (guest ms of the last boot, None: any) is there: the mark is a running maximum, so that sample covers
+    everything before it."""
+    def ready():
+        samples = [(int(t), int(hw)) for t, hw in STACK_LINE.findall(log.read_text(errors="replace"))]
+        return samples if samples and (after_ms is None or samples[-1][0] > after_ms) else None
+
+    samples = wait_until(ready, timeout_s=timeout_s, what="a main stack sample", step_s=1)
+    return max(hw for _, hw in samples)
