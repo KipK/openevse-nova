@@ -381,7 +381,7 @@ pub struct HandoverView {
 
 /// An update hold in force. Dropping it clears the cell, but only if the cell still holds this
 /// token's own number (compare and clear in one critical section), so a late drop never clears a
-/// newer upload's hold (design I3). Created only by `Upload::raise_hold`.
+/// newer upload's hold (design I3). Created only by `Slots::raise_hold`.
 #[derive(Debug)]
 #[must_use = "dropping it releases the update hold"]
 pub struct HoldToken<'a> {

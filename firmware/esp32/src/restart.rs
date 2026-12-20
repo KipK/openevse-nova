@@ -80,10 +80,10 @@
 //! The hand-over note (same change, design D5, A34): on both paths that end in a reset (settled,
 //! and given up at the bound), right after the last check and with no `.await` before the reset,
 //! [`decide_note`] reads the `Slots` view, then the latest snapshot, and `handover_note::write`
-//! stores the note of the switch or three zeros. Its verdict is logged once before the log flush (`restart:
-//! hand-over note set|clear`), and again after the last check only if that check decided
-//! otherwise: a line written there is not flushed before the reset, so the next boot's own line
-//! (`boot: hand-over note <valid|none|stale>`) is the oracle of what was written.
+//! stores the note of the switch or three zeros. Its verdict is logged once before the log flush
+//! (`restart: hand-over note set|clear`), and again after the last check only if that check
+//! decided otherwise: a line written there is not flushed before the reset, so the next boot's
+//! own line (`boot: hand-over note <valid|none|stale>`) is the oracle of what was written.
 //!
 //! Core 0 only. Cancellation: none, the reset ends everything. Reboot: the request is not kept.
 
