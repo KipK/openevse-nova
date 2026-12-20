@@ -30,13 +30,14 @@ from pathlib import Path
 import pytest
 
 import nvs_support as nv
-from ota_chain import (ARTIFACTS, DIST, ChainEmu, Sampler, banners, build_suffix, chain_ota_unit, login_token,
-                       optional_image, ota_images, post_json, pulses, relay_state, relay_text, sim_status,
-                       tx_stamps, uptime_ms, wait_charging, wait_confirmed_boot, _log)
+from ota_chain import (ARTIFACTS, DIST, ChainEmu, Sampler, banners, build_suffix, chain_ota_unit, control_frames,
+                       login_token, optional_image, ota_images, park_vehicle, post_json, pulses, relay_state,
+                       relay_text, sim_status, start_charge, tx_stamps, uptime_ms, wait_charging, wait_confirmed,
+                       wait_confirmed_boot, wake_controller, _log)
 from test_http import HOSTNAME, Emu, http_request, wait_until
 from test_ota import BANNER, MARKED, OTADATA, SECTOR, _info, _otadata, curl_upload
 from test_reset import _state
-from test_smoke_chain import _relay_events as relay_events
+from test_smoke_chain import _control, _relay_events as relay_events
 
 pytestmark = [
     pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set"),
@@ -102,8 +103,10 @@ def _limit(emu: ChainEmu) -> int:
 def test_scenario_crash_during_the_first_30_s(unit, images):
     """The 10 s `fail-boot` image installed over A through the route: it boots once (its entry invalidated in place early),
     panics at 10 s, and the reset boots the previous image, which keeps its configuration (the 12000 mA limit), logs and
-    reports the failed update (`last_update_failed`), and accepts a new upload (B, 202), after which the warning is gone."""
-    wait_charging(unit)
+    reports the failed update (`last_update_failed`), and accepts a new upload (B, 202), after which the warning is gone.
+    Since `m2-ota-not-while-charging` the upload is held: the vehicle waits in B (no charge: a charge refuses the upload),
+    and the previous image that comes back finds the controller asleep (an external stop, the user resumes)."""
+    park_vehicle(unit)
     otadata = _otadata(unit, WORKDIR)
     since = len(_log(unit))
     _upload_ok(unit, images["f"])
@@ -125,12 +128,12 @@ def test_scenario_crash_during_the_first_30_s(unit, images):
     entries = _otadata(unit, WORKDIR)
     print(f"3.6 otadata: the failed entry reads {entries[SECTOR:SECTOR + 32].hex()}, the active one "
           f"{entries[:32].hex()} (was {otadata[:32].hex()})")
-    wait_charging(unit)
+    wake_controller(unit)
     # A new upload is accepted once the image is confirmed: the previous image is (its entry is valid).
     count = banners(unit)
     _upload_ok(unit, images["b"])
     wait_confirmed_boot(unit, count, "b")
-    wait_charging(unit)
+    wake_controller(unit)
     assert "last_update_failed" not in _warnings(unit), _warnings(unit)
     assert _limit(unit) == LIMIT_MA
 
@@ -162,19 +165,37 @@ def test_scenario_power_cut_during_the_first_30_s(unit, images):
     finally:
         second.stop()
     wait_confirmed_boot(unit, count, suffix_before)  # the unit itself was not cut: it marks itself at 30 s
-    wait_charging(unit)
+    wake_controller(unit)
+
+
+def _cut_while_charging(unit: ChainEmu, seconds: int = 900) -> None:
+    """The simulator charges (C) and the relay is cut until `cut 0`: Nova's link goes down, the charge goes on."""
+    wake_controller(unit)
+    start_charge(unit)
+    assert _control(unit.unit["relay_ctl"], f"cut {seconds}") == "ok"
+    wait_until(lambda: _state(unit.port)["link"] == "down", timeout_s=60, what="the link down", step_s=0.5)
+    assert sim_status(unit)["state"] == 3, "the simulated vehicle stopped charging with the link cut"
+
+
+def _restore_link(unit: ChainEmu) -> None:
+    assert _control(unit.unit["relay_ctl"], "cut 0") == "ok"
 
 
 def test_scenario_new_image_that_resets_before_its_first_target_during_a_charge(unit, images):
-    """The 0.5 s image over a charging unit: it boots (writing no heartbeat pulse), invalidates its entry, panics 0.5 s
-    in, and the previous image comes back after that one boot: the charge goes on at 16 A, the limit is kept and a new
-    upload is accepted."""
-    wait_charging(unit)
+    """The 0.5 s image over a charging unit whose link is cut (the update is accepted with the link down, its hold cannot
+    act: spec "A restart into a new image during a charge behaves as the installer restart"): it boots (writing no
+    heartbeat pulse), invalidates its entry, panics 0.5 s in, and the previous image comes back after that one boot. The
+    link is restored after the first restart: the charge goes on, the limit is kept and a new upload is accepted."""
+    _cut_while_charging(unit)
     since, count = len(_log(unit)), banners(unit)
     before = relay_state(unit)
     sampler = Sampler(unit, period_s=1.0, state=False)
     sampler.start()
     _upload_ok(unit, images["g"])
+    old = _log(unit)[since:]
+    assert not [b for _, b in tx_stamps(old) if b in ("FS", "FE", "SB")], "a run-state frame went out with the link cut"
+    wait_until(lambda: banners(unit) > count, timeout_s=240, what="the 0.5 s image's boot")
+    _restore_link(unit)
     wait_until(lambda: len(_boots(unit)) >= 2 and _boots(unit)[-2] == "g" and _boots(unit)[-1] != "g", timeout_s=240,
                what="the 0.5 s image's boot, then the previous image's")
     wait_charging(unit, timeout_s=300)
@@ -193,9 +214,44 @@ def test_scenario_new_image_that_resets_before_its_first_target_during_a_charge(
     assert _limit(unit) == LIMIT_MA
     assert "last_update_failed" in _warnings(unit)
     count = banners(unit)
+    wait_confirmed(unit)
+    park_vehicle(unit)  # the charge goes on after the restored link: an upload is refused while it runs
     _upload_ok(unit, _other(unit, images))
     wait_confirmed_boot(unit, count)
-    wait_charging(unit)
+    wake_controller(unit)
+
+
+def test_scenario_update_accepted_with_the_link_down_during_a_charge(unit, images):
+    """A Nova upload is accepted with the link down while the controller charges at 16000 mA (the hold cannot act, no
+    `$FS` goes out), and the link stays down until the restart: the unit restarts after the 202, the new image resyncs
+    without a heartbeat pulse (`$GV` first, no pulse, run-state or boot-lock frame before its first `$SC`), and the
+    simulator's current stays at or below 16 A until the new image applies its own target. The link is restored after
+    the restart."""
+    wait_confirmed(unit)
+    _cut_while_charging(unit)
+    count, since = banners(unit), len(_log(unit))
+    sampler = Sampler(unit, period_s=0.5, state=False)
+    sampler.start()
+    body = _other(unit, images)
+    _upload_ok(unit, body)
+    old = _log(unit)[since:]
+    assert not [b for _, b in tx_stamps(old) if b in ("FS", "FE", "SB")], "a run-state frame went out with the link cut"
+    wait_until(lambda: banners(unit) > count, timeout_s=240, what="the restart")
+    _restore_link(unit)
+    wait_until(lambda: build_suffix(unit) == ("b" if body.name.endswith("b.bin") else "a"), timeout_s=240,
+               what="the new image on the API")
+    wait_charging(unit, timeout_s=300)
+    rows = sampler.finish()
+    after = _log(unit)[_log(unit).rfind(BANNER):]
+    bodies = [b for _, b in tx_stamps(after)]
+    first_sc = next(i for i, b in enumerate(bodies) if b.startswith("SC "))
+    assert bodies[0] == "GV", bodies[:12]
+    assert not pulses(after[:after.find("TX $SC")]), "a heartbeat pulse before the new image's first target"
+    assert not {"FS", "FE", "SB"} & set(bodies[:first_sc]), bodies[:first_sc + 1]
+    amps = [r for r in rows if "amps" in r]
+    print(f"6.9 link down during a charge: simulator max {max(r['amps'] for r in amps)} A actual, "
+          f"{max(r['capacity'] for r in amps)} A offered, min actual {min(r['amps'] for r in amps)}")
+    assert max(r["amps"] for r in amps) <= 16.0 and max(r["capacity"] for r in amps) <= 16.0
 
 
 def test_scenario_new_image_that_resets_before_the_self_mark(unit, images):
@@ -203,7 +259,8 @@ def test_scenario_new_image_that_resets_before_the_self_mark(unit, images):
     the unit boots it over and over (the residual of design D5 and D7). None of its boots writes a frame: no heartbeat
     pulse, the relay's controller model falls back to 6 A within the heartbeat interval of the last pulse. A flash dump
     with the previous `otadata` put back (the USB recovery) boots the previous image with the same `nvs` and limit."""
-    wait_charging(unit)
+    wait_confirmed(unit)
+    park_vehicle(unit)  # an upload is refused while a charge runs (m2-ota-not-while-charging)
     otadata = _otadata(unit, WORKDIR)
     nvs_off, nvs_size = nv.nvs_row()
     count = banners(unit)
@@ -220,8 +277,10 @@ def test_scenario_new_image_that_resets_before_the_self_mark(unit, images):
     nvs_before = unit.read_region(nvs_off, nvs_size, WORKDIR / "nvs-before.bin")
     wait_until(lambda: len(LOADED.findall(_log(unit)[since:])) >= 5, timeout_s=240, what="the early image's boots")
     # The relay's heartbeat model falls back to 6 A once no pulse arrived for the interval.
-    wait_until(lambda: sim_status(unit)["actual_current"] <= 6.0,
-               timeout_s=120, what="the simulator at its fallback current", step_s=1.0)
+    # (the controller is asleep since the upload's hold, so its current is 0 A from the start: the expiry itself is the
+    # event to wait for.)
+    wait_until(lambda: HEARTBEAT_EXPIRED.search(relay_text(unit, relay_since)), timeout_s=180,
+               what="the relay's heartbeat expiry", step_s=1.0)
     relay = relay_text(unit, relay_since)
     pulse_log = [ms for kind, ms, body in relay_events(relay) if kind == "cmd" and body == "SY"]
     expired = [int(m.group(1)) for m in HEARTBEAT_EXPIRED.finditer(relay)]

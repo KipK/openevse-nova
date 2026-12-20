@@ -59,6 +59,8 @@ The test is skipped when the image, `esp-emu` or `docker` is missing.
 | `NOVA_L2_SOAK`, `NOVA_L2_WEAR` | unset | `1`: the manual long soaks (below, "Long soaks"). Never set by `ci-run.sh` or a workflow; `check-no-soak.sh` fails CI if one does |
 | `NOVA_L2_SINGLE_IMAGE`, `NOVA_L2_RELEASE_IMAGE`, `NOVA_L2_GATED_IMAGE`, `NOVA_L2_FAIL_BOOT_IMAGE` | set by `ci-run.sh nova` | the other `test`/`release` images `ci-run.sh nova build` sets aside (single-core, hook-gated, `--fail-boot 10`, release) for `test_hooks.py`, `test_auth.py` and `test_image_validity.py` |
 | `NOVA_L2_OTA_A`, `_B`, `_FAIL_10`, `_FAIL_0_5`, `_FAIL_EARLY`, `NOVA_L2_FOREIGN` | set by `ci-run.sh nova` (esp32s3 `test`) | the images of the five `test_ota*.py` files ("OTA tests" below); same as their defaults under `dist/` |
+| `NOVA_L2_BASE_MERGED`, `NOVA_L2_BASE_APP` | set by `ci-run.sh nova` (esp32s3 `test`) | the `main` image of the merge-base (suffix `m`), merged and app: the downgrade test of `test_ota_handover.py` and the R7 baseline of `test_stream_heap.py` |
+| `NOVA_L2_R7_RUNS`, `NOVA_L2_OFF_RUNS` | 12, 10 | runs of the R7 baseline per image and of the held-Off bound (`test_scenario_off_during_a_held_update_with_a_starved_cache`) |
 
 The classic ESP32 image works the same way: `NOVA_L2_IMAGE=.../fw-std-esp32-tls.merged.bin`.
 
@@ -335,6 +337,32 @@ The documented `curl` (design D2, `AGENTS.md`) was run as written against an esp
 (station address 10.0.2.2 through `hostfwd`; curl's `connect-to` option points that name at the forwarded port, because the
 unit refuses any other `Host`): login, then the upload of image B gave `202 {"project":"nova-esp32","version":"...b","foreign":false}`
 and `/api/v1/info` `build` ended in `.b` after the restart.
+
+### Not while charging: the update hold and the hand-over (change m2-ota-not-while-charging, group 6)
+
+Since the change an upload is refused 409 `charge_in_progress` while the controller charges, and a Nova upload holds the
+charger paused (the gate `firmware_update`) until it ends; the restart then hands the pause over to the new image through a
+note in RTC slow memory. The chain tests that update a charging unit therefore park the vehicle first
+(`ota_chain.park_vehicle`: the simulator's `stop_charge`, state B) and restart the charge with `start_charge`. The
+simulator's limits (design A20, R5) are never asserted: a plug-in while the controller sleeps raises no vehicle flag, the
+sleep survives `$FR`, no button or timer wakes it (those are L3, tasks 9.7 and 9.9). The controller's own state comes from
+the simulator's REST status (`state` 254 = asleep).
+
+| File | Tests (task) |
+|---|---|
+| `test_ota_timing.py` | `test_scenario_upload_during_a_charge` (6.1: 409 `charge_in_progress`, no `$FS`, the charge goes on; replaces `..._nova_update_during_a_charge`), `test_scenario_off_during_a_held_update_with_a_starved_cache` and `test_scenario_off_after_the_switch_under_a_starved_cache` (6.8, `ota_store.py`: aged map, `/debug/cache-lines` 0, `/debug/config-delay`); the three older tests update a vehicle parked in B |
+| `test_ota_hold.py` | 6.2 `test_scenario_vehicle_connected_but_not_charging`; 6.3 `test_scenario_vehicle_plugged_in_during_an_upload`, `test_scenario_console_resume_during_an_update_hold`, and the relay-log check of I10 (`test_scenario_relay_log_of_the_hold_tests_has_no_forbidden_frame`); 6.4 the release paths (client gone at 300000 B, corrupted byte, stall, `storage_error`, a user pause kept); 6.5 comms loss (`..._hold_not_proven_with_the_link_down`, `test_scenario_link_cut_while_held`, `..._at_release`, `..._hold_proven_in_state_a`, `..._with_the_controller_already_paused_by_nova`, `..._held_upload_keeps_its_reserve_at_its_first_sector`); 6.12 `test_scenario_crash_during_an_upload` |
+| `test_ota_handover.py` | 6.6 the hand-over (`..._held_by_the_update_only`, `..._with_no_vehicle`, `..._user_paused_during_the_upload`, `..._link_down_at_the_restart`, `..._note_used_by_one_boot_only`, `..._hand_over_hint_expires`, `..._stale_note_after_a_downgrade`) and 6.8 `test_scenario_installer_restart_after_the_switch`; the boot line `boot: hand-over note <valid\|none\|stale>` is the oracle of what the note held; the figures (last body byte to restart request, boot to first state observation) go to `artifacts/ota-handover/figures.txt` |
+| `test_ota_rollback.py` | 6.9 `test_scenario_new_image_that_resets_before_its_first_target_during_a_charge` (upload accepted with the link cut while the simulator charges, link restored after the restart) and `test_scenario_update_accepted_with_the_link_down_during_a_charge` |
+| `test_ota_refusals.py` | 6.10 `test_scenario_foreign_confirmed_upload_carrying_a_nova_image`, `test_scenario_foreign_confirmed_switch_leaves_no_note`; the foreign-image-during-a-charge test now reads 409 `charge_in_progress` (the admission check is not specific to Nova images) |
+| `test_ota_hooks.py` | 6.4 a restored switch and a read-back mismatch release the hold (state lists no gate `firmware_update`) |
+| `test_stream_heap.py` | 6.7 `test_scenario_held_upload_beside_event_streams` (chain: 2 and 3 streams + a held upload, 3 streams + an upload with the link cut) and the R7 baseline (`test_scenario_r7_min_free_under_traffic_on_main`, `..._on_this_change`, `..._decision_rule`; `NOVA_L2_R7_RUNS`, 12 by default) |
+
+The older image of the downgrade test and the R7 baseline is `main` at this change's merge-base (`git merge-base HEAD
+origin/main`), `test esp32s3`, version suffix `m`. `ci-run.sh nova build` builds it in a scratch worktree with its own
+`CARGO_TARGET_DIR` (both removed afterwards; a cold build is about 2 minutes and 3 GB) and sets it aside as
+`dist/nova-test-esp32s3-m.bin` and `.merged.bin` (`NOVA_L2_BASE_APP`, `NOVA_L2_BASE_MERGED`); `ci-run.sh nova baseline` builds
+only that.
 
 ## CI
 

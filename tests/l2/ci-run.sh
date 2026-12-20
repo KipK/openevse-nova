@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build one spike image and/or run the L2 smoke on it, exactly as .github/workflows/l2.yml does.
-# Usage: tests/l2/ci-run.sh <fw-nostd|fw-std|nova> <build|pull|smoke|smoke-pr|all>
+# Usage: tests/l2/ci-run.sh <fw-nostd|fw-std|nova> <build|baseline|pull|smoke|smoke-pr|all>
 #   smoke     every test the flags below switch on (the nightly job on the esp32s3 test image, the whole suite;
 #             on the classic-chip emu image that is the 13 radio-free tests, so the push job runs it too)
 #   smoke-pr  nova only: scenarios 1, 2, 3 and 6 of design D15 (PR_SMOKE below), the push job's smoke on esp32s3
@@ -9,11 +9,13 @@
 #   nova = firmware/esp32 (`build.sh <L2_KIND> <L2_CHIP>`); the other two are the frozen M0 spikes.
 # `nova build` on the esp32s3 `test` image also builds the set-aside images of test_hooks, test_auth,
 # test_image_validity and the five test_ota*.py files (10 builds plus the foreign spike, see build()).
+# `nova build` on esp32s3 `test` also builds the baseline image (`build_baseline`): `main` at this change's merge-base,
+# for test_ota_handover.py (downgrade) and the R7 baseline of test_stream_heap.py.
 # Needs (build): the pinned Xtensa toolchain, ldproxy and espflash (spikes/TOOLCHAIN.md), ~/export-esp.sh.
 # Needs (smoke): esp-emu 1.5.0 and docker on PATH, python3 >= 3.11; nova on esp32s3 also downloads Playwright's
 # Chromium (test_ui_smoke.py).
 set -euo pipefail
-spike=${1:?spike fw-nostd|fw-std|nova}; step=${2:?build|pull|smoke|smoke-pr|all}
+spike=${1:?spike fw-nostd|fw-std|nova}; step=${2:?build|baseline|pull|smoke|smoke-pr|all}
 case "$spike" in fw-nostd|fw-std|nova) ;; *) echo "unknown spike: $spike" >&2; exit 2 ;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # Override to try another variant, e.g. L2_CHIP=esp32 L2_TLS=notls
@@ -28,6 +30,29 @@ else
 fi
 # shellcheck disable=SC1091
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
+
+# The `test esp32s3` image of `main` at this change's merge-base, version suffix `m` (m2-ota-not-while-charging 6.6, 6.7:
+# the older image that neither reads nor clears the hand-over note, and the R7 baseline). Built in a scratch worktree with
+# its own CARGO_TARGET_DIR, both removed afterwards (a cold build is several GB and about 10 minutes); the two images land in
+# `dist/` next to the others, with the merge-base commit in `dist/nova-test-esp32s3-m.commit`, so a later `build` on the
+# same merge-base skips the build (L2_BASE_REBUILD=1 forces it). A tree whose merge-base with origin/main is HEAD itself
+# (the change already merged) builds nothing: the baseline is then the tree's own history, set NOVA_L2_BASE_MERGED/_APP.
+build_baseline() {
+  local base dist="$root/firmware/esp32/dist" scratch
+  base=$(git -C "$root" merge-base HEAD origin/main)
+  if [ -z "${L2_BASE_REBUILD:-}" ] && [ "$(cat "$dist/nova-test-esp32s3-m.commit" 2>/dev/null)" = "$base" ] \
+     && [ -f "$dist/nova-test-esp32s3-m.bin" ] && [ -f "$dist/nova-test-esp32s3-m.merged.bin" ]; then
+    echo "baseline image of $base already built"; return
+  fi
+  scratch=$(mktemp -d "$(dirname "$root")/nova-base.XXXXXX")
+  # shellcheck disable=SC2064
+  trap "git -C '$root' worktree remove --force '$scratch/tree' >/dev/null 2>&1; rm -rf '$scratch'" RETURN
+  git -C "$root" worktree add --detach "$scratch/tree" "$base"
+  (cd "$scratch/tree/firmware/esp32" && CARGO_TARGET_DIR="$scratch/target" ./build.sh test esp32s3 --version-suffix m)
+  mkdir -p "$dist"
+  cp "$scratch/tree/firmware/esp32/dist/nova-test-esp32s3-m.bin" "$scratch/tree/firmware/esp32/dist/nova-test-esp32s3-m.merged.bin" "$dist/"
+  echo "$base" > "$dist/nova-test-esp32s3-m.commit"
+}
 
 build() {
   # shellcheck disable=SC1091
@@ -63,6 +88,7 @@ build() {
       (cd "$root/spikes/fw-nostd" \
         && NOVA_WIFI_SSID=${NOVA_WIFI_SSID:-myssid} NOVA_WIFI_PSK=${NOVA_WIFI_PSK:-mypassword} \
            NOVA_MQTT_HOST=${NOVA_MQTT_HOST:-10.0.2.1} ./build.sh esp32s3 tls)
+      build_baseline
     fi
     (cd "$root/firmware/esp32" && ./build.sh "$kind" "$chip" ${L2_NVS:+--nvs "$L2_NVS"} ${L2_BUILD_ARGS:+-- $L2_BUILD_ARGS})
     return
@@ -140,7 +166,9 @@ smoke() {
                        NOVA_L2_OTA_FAIL_10=$root/firmware/esp32/dist/nova-test-esp32s3-fail-boot-f.bin \
                        NOVA_L2_OTA_FAIL_0_5=$root/firmware/esp32/dist/nova-test-esp32s3-fail-boot-g.bin \
                        NOVA_L2_OTA_FAIL_EARLY=$root/firmware/esp32/dist/nova-test-esp32s3-fail-boot-e.bin \
-                       NOVA_L2_FOREIGN=$root/spikes/fw-nostd/dist/fw-nostd-esp32s3-tls.bin
+                       NOVA_L2_FOREIGN=$root/spikes/fw-nostd/dist/fw-nostd-esp32s3-tls.bin \
+                       NOVA_L2_BASE_MERGED=$root/firmware/esp32/dist/nova-test-esp32s3-m.merged.bin \
+                       NOVA_L2_BASE_APP=$root/firmware/esp32/dist/nova-test-esp32s3-m.bin
               fi
               if [ "$chip" = esp32s3 ]; then export NOVA_L2_STA_JOIN='net: station address 10\.0\.2\.[0-9]+'; fi
               if [ "$kind" = emu ]; then export NOVA_L2_NO_DOLLAR=1; fi ;;
@@ -151,11 +179,15 @@ smoke() {
 
 case "$step" in
   build) build ;;
+  baseline) # nova only: just the baseline image (see build_baseline)
+    [ "$spike" = nova ] || { echo "baseline is nova only" >&2; exit 2; }
+    # shellcheck disable=SC1091
+    . "$HOME/export-esp.sh"; build_baseline ;;
   pull) pull ;;
   smoke) smoke ;;
   smoke-pr)
     [ "$spike" = nova ] || { echo "smoke-pr is nova only" >&2; exit 2; }
     smoke "${PR_SMOKE[@]}" ;;
   all) build; pull; smoke ;;
-  *) echo "unknown step: $step (build|pull|smoke|smoke-pr|all)" >&2; exit 2 ;;
+  *) echo "unknown step: $step (build|baseline|pull|smoke|smoke-pr|all)" >&2; exit 2 ;;
 esac

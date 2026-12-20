@@ -35,9 +35,10 @@ import pytest
 from ota_chain import (ARTIFACTS, USER_STORED, VERIFIED, UPLOAD_STARTED, ChainEmu, Sampler, banners, chain_ota_unit,
                        login_token, ota_images, post_json, pulses, ratio, relay_state, rx_stamps, sample_clock,
                        stats, tx_stamps, uptime_ms, wait_charging, wait_confirmed, wait_confirmed_boot, worst_gap, _log, SWITCHED,
-                       build_suffix, run_upload, window, after_last_banner)
+                       build_suffix, run_upload, window, after_last_banner, control_frames, otadata_now, park_vehicle,
+                       sim_state, sim_status, start_charge, state_doc)
 from test_http import http_request, wait_until
-from test_ota import _erases, _otadata, _raw_upload, _read_answer
+from test_ota import _erases, _otadata, _raw_upload, _read_answer, curl_upload
 from test_scenarios import _ws
 from test_ota import BANNER
 
@@ -70,7 +71,7 @@ def _update(emu: ChainEmu, images: dict, *, sampler: Sampler | None = None) -> d
     """One whole update to the other image, through curl: figures of the upload and of the restart."""
     body, suffix = _other(emu, images)
     wait_confirmed(emu)
-    wait_charging(emu)
+    park_vehicle(emu)  # an upload is refused while a charge runs (m2-ota-not-while-charging): the vehicle waits in B
     count, start = banners(emu), len(_log(emu))
     relay_start = len(emu.unit["relay_log"].read_text(errors="replace"))
     before = relay_state(emu)
@@ -135,43 +136,33 @@ def test_scenario_upload_with_a_polling_link(unit, images):
     assert max(amps) <= 16.0
 
 
-def test_scenario_nova_update_during_a_charge(unit, images):
-    """A vehicle charges at 16000 mA and a Nova image is uploaded: the frame period is kept (the median gap of the
-    update against the 30 s before it, and no gap of 2000 ms), the unit restarts after the 202, the new image resyncs
-    with the controller without a heartbeat pulse (no pulse, run-state or boot-lock frame before its first `$SC`), and
-    the simulator's current never exceeds 16 A until the new image applies its own target."""
-    base_end = uptime_ms(unit)
-    base_console = window(_log(unit), base_end - 30_000, base_end)
-    base = [s for s, _ in tx_stamps(base_console)]
-    sampler = Sampler(unit, period_s=0.5)
-    sampler.start()
-    f = _update(unit, images, sampler=sampler)
-    _report("charge", f)
-    gaps = [b - a for a, b in zip(f["tx"], f["tx"][1:])]
-    base_gaps = [b - a for a, b in zip(base, base[1:])]
-    print(f"3.3 charge: frame gap median {statistics.median(gaps)} ms (worst {max(gaps)}) during, "
-          f"{statistics.median(base_gaps)} ms (worst {max(base_gaps)}) in the 30 s before")
-    assert max(gaps) < LINK_REPLY_TIMEOUT_MS
-    assert 0.5 * statistics.median(base_gaps) <= statistics.median(gaps) <= 2 * statistics.median(base_gaps)
-    after = after_last_banner(unit)
-    frames = tx_stamps(after)
-    bodies = [b for _, b in frames]
-    first_sc = next(i for i, b in enumerate(bodies) if b.startswith("SC "))
-    assert bodies[0] == "GV", bodies[:12]
-    assert not pulses(after[:after.find(f"TX $SC")]), "a heartbeat pulse before the new image's first target"
-    assert not {"FS", "FE", "SB"} & set(bodies[:first_sc]), bodies[:first_sc + 1]
-    wait_charging(unit)
-    amps = [row for row in f["sampler"] if "amps" in row]
-    print(f"simulator over the update and the restart: max {max(r['amps'] for r in amps)} A actual, "
-          f"max {max(r['capacity'] for r in amps)} A offered, min actual {min(r['amps'] for r in amps)}")
-    assert max(r["amps"] for r in amps) <= 16.0 and max(r["capacity"] for r in amps) <= 16.0
+def test_scenario_upload_during_a_charge(unit, images):
+    """A vehicle charges at 16000 mA (state C on a fresh reading) and a valid Nova image is posted with the PIN: 409
+    `charge_in_progress` (spec `firmware-update` "Upload during a charge", design D1), nothing is written (no erase,
+    `otadata` byte-identical, no restart), no `$FS` or other run-state frame is sent, and the charge goes on at 16 A.
+    The refusal comes from the admission check, so it is answered at once, not after a body drain beyond the usual."""
+    start_charge(unit)
+    otadata, erases, count = otadata_now(unit), _erases(unit), banners(unit)
+    start = len(_log(unit))
+    r = curl_upload(unit, images["b"], WORKDIR, token=login_token(unit))
+    print(f"6.1 upload during a charge: curl status {r['status']} {r['code']} after {r['total_s']:.1f} s")
+    assert (r["status"], r["code"]) == (409, "charge_in_progress"), r
+    assert _erases(unit) == erases, "a refused upload erased flash"
+    assert otadata_now(unit) == otadata and banners(unit) == count
+    time.sleep(6)  # two polls past the refusal: a `$FS` for a hold that was raised late would show here
+    text = _log(unit)[start:]
+    assert not control_frames(text), f"a run-state frame was sent after a refused upload: {control_frames(text)}"
+    assert "ota: upload" not in text.replace("ota: upload refused", ""), text[-600:]
+    state = state_doc(unit)
+    assert state["status"]["kind"] == "charging" and "firmware_update" not in state["closed_gates"], state
+    assert sim_state(unit) == 3 and sim_status(unit)["actual_current"] >= 15.0, sim_status(unit)
 
 
 def test_scenario_websocket_client_during_an_update(unit, images):
     """A WebSocket client stays connected while an update receives data: it gets state messages with a growing
     `firmware_update.received_bytes`, and no two state messages are closer than the 1000 ms rate limit (spacing read
     in guest time, from the host clock and the guest/host ratio measured around the upload)."""
-    wait_charging(unit)
+    park_vehicle(unit)
     client = _ws(unit.unit)
     got: list[tuple[float, dict]] = []
 
@@ -211,6 +202,7 @@ def test_scenario_websocket_client_during_an_update(unit, images):
 def _off_run(unit: ChainEmu, images: dict, rng: random.Random) -> dict:
     """One whole upload ending in 422 `sha256`, with an Off at a random moment of its first 20 s."""
     wait_confirmed(unit)
+    park_vehicle(unit)
     body, _ = _other(unit, images)
     bad = bytearray(body.read_bytes())
     bad[-1] ^= 0xFF
@@ -277,7 +269,7 @@ def test_scenario_off_just_before_the_switch(unit, images):
         body, suffix = _other(unit, images)
         data = body.read_bytes()
         wait_confirmed(unit)
-        wait_charging(unit)
+        park_vehicle(unit)
         count, start = banners(unit), len(_log(unit))
         erases0 = _erases(unit)["app"]
         full_sectors = (len(data) - 100) // 4096
@@ -316,7 +308,6 @@ def test_scenario_off_just_before_the_switch(unit, images):
             wait_confirmed_boot(unit, count, suffix)
             if "status" in off:
                 assert post_json(unit, "/api/v1/commands/mode", {"mode": "normal"})[0] == 200
-            wait_charging(unit, timeout_s=300)
             continue
         stored = next((int(m.group(1)) for m in USER_STORED.finditer(text) if int(m.group(1)) >= off["before"]), None)
         assert off["status"] == 200 and stored is not None, (off, stored, text[-1800:])
@@ -340,7 +331,6 @@ def test_scenario_off_just_before_the_switch(unit, images):
         state = http_request(unit.port, "GET", "/api/v1/state", timeout=10)[2]
         assert state["mode"] == "off", f"the new image did not boot with mode Off: {state['mode']}"
         assert post_json(unit, "/api/v1/commands/mode", {"mode": "normal"})[0] == 200
-        wait_charging(unit, timeout_s=300)
     # Not asserted: whether an offset hits the flush window depends on the guest's speed; a nightly that never
     # hits it shows 0 here.
     hits = sum(r["in_flush"] for r in results)
@@ -349,3 +339,65 @@ def test_scenario_off_just_before_the_switch(unit, images):
         fh.write(f"3.3 off before the switch: {results}\n")
         fh.write(f"3.3 off before the switch: {hits} of {len(results)} Offs in the restart's log flush\n")
     assert len(results) >= 2 and any(r["landed"].startswith("inside") for r in results), results
+
+
+# ---- 6.8: the Off bound under the held reserve (change m2-ota-not-while-charging, design D7) -----------------------
+
+OFF_RUNS = int(os.environ.get("NOVA_L2_OFF_RUNS", "10"))
+HELD_OFF_BOUND_MS = 5000  # spec config "Storage latency when heap is low", design A13
+
+
+def test_scenario_off_during_a_held_update_with_a_starved_cache(images):
+    """`OFF_RUNS` runs, each a fresh chain unit with an aged map, the vehicle parked (the hold proven, held reserve), the
+    read cache starved (`/debug/cache-lines` 0: no hot line), an upload of the whole image refused at its last byte, and
+    at a random moment an installer store that collects, followed at once by a user Off with the requests of probe 0.2
+    (uptime, heap, state) in between: the controller stays paused and the Off is stored within 5000 ms of the command
+    (the figure is an upper bound: from the guest uptime read before the request to the `UserStored` line). The worst
+    and the median are recorded. Spec "Off during a held update with a starved cache"."""
+    import ota_store
+    rng = random.Random(20261220)
+    rows = [ota_store.one_run(images["a_merged"], images["b"], WORKDIR / "held-off", rng, run=i + 1, lines=0, streams=0)
+            for i in range(OFF_RUNS)]
+    summary = ota_store.record(WORKDIR / "held-off.json", rows, "6.8 held Off, 0 hot lines")
+    with (WORKDIR / "figures.txt").open("a") as fh:
+        fh.write(f"6.8 held update, starved cache: {summary}\n")
+    admitted = [r for r in rows if r.get("from_uptime_read_ms") is not None]
+    assert len(admitted) >= OFF_RUNS - 1, rows
+    assert all(r["progress_at_off"] and r["off"] == 200 for r in admitted), admitted
+    assert summary["from_uptime_read_ms"]["worst"] <= HELD_OFF_BOUND_MS, summary
+    assert all(r["from_store_start_ms"] <= HELD_OFF_BOUND_MS for r in admitted), summary
+
+
+def test_scenario_off_after_the_switch_under_a_starved_cache(images):
+    """A held update with the cache starved has switched; the `config` task is then delayed 8 s (`/debug/config-delay`, so
+    that a short wait could not see the store) and the user sets mode Off before the restart: the restart waits as an
+    unattended restart (the log line "update switched, waiting up to 60 s for pending writes"), the Off is stored before the
+    new image's boot, and the new image boots in mode Off. Spec "Off after the switch under a starved cache", I12."""
+    from ota_chain import SWITCHING, state_doc
+    from test_reset import chain_unit
+    from ota_store import AGED
+    wd = WORKDIR / "off-after-switch"
+    with chain_unit(images["a_merged"], wd, emu_timeout="1800s", nvs_args=AGED) as unit:
+        emu = ChainEmu(unit)
+        wait_confirmed(emu)
+        park_vehicle(emu)
+        assert post_json(emu, "/debug/cache-lines", {"lines": 0})[0] == 200
+        count, start = banners(emu), len(_log(emu))
+        result = run_upload(emu, images["b"], login_token(emu))
+        wait_until(lambda: SWITCHING.search(_log(emu)[start:]), timeout_s=300, what="the switch", step_s=0.02)
+        assert post_json(emu, "/debug/config-delay", {"ms": 8000})[0] == 200
+        status = post_json(emu, "/api/v1/commands/mode", {"mode": "off"})[0]
+        result["_thread"].join(timeout=60)
+        wait_until(lambda: banners(emu) > count, timeout_s=240, what="the restart")
+        wait_until(lambda: build_suffix(emu) == "b", timeout_s=240, what="image b on the API")
+        old = _log(emu)[start:]
+        old = old[:old.find(BANNER)]
+        print(f"6.8 Off after the switch: mode answer {status}, upload {result.get('status')}")
+        assert status == 200 and result.get("status") == 202, (status, result)
+        assert "restart: update switched, waiting up to 60 s for pending writes" in old, old[-1500:]
+        stored = USER_STORED.search(old)
+        assert stored, "the Off was not stored before the restart"
+        assert state_doc(emu)["mode"] == "off", "the new image did not boot with mode Off"
+        with (WORKDIR / "figures.txt").open("a") as fh:
+            fh.write(f"6.8 Off after the switch under a starved cache: stored at {stored.group(1)} ms, restart waited, "
+                     f"new image boots in Off\n")

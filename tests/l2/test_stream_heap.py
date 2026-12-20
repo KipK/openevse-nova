@@ -21,6 +21,18 @@ and are copied into the design by hand (m2-phases-energy-meter A16).
 The upload is the unit's own `test` image, cut after 100,000 B with its full `Content-Length`: the update is
 accepted, writes the inactive slot, and ends 400 `invalid_body` after the 10 s stall; `otadata` is never switched.
 Switched on by NOVA_L2_HTTP=1, esp32s3 only.
+
+Since `m2-ota-not-while-charging` (tasks 6.7, design D7, D9, R7) the station ladder above runs on a unit with no
+controller, so the link is down, no hold can be proven and the full reserve applies: its rows stay as they were. The
+held rows run on the chain (`test_reset.chain_unit`: the simulator behind nova-rapi-relay `--augment`, no vehicle
+connected, so the hold is proven):
+- 2 streams + a held upload: accepted, `min_free` at or above 32,768 B;
+- 3 streams + a held upload, no other request in flight: accepted (the free heap sits between the held need of 49,485 B
+  and the full need of 61,773 B); with other traffic a 503 `busy` is allowed, not promised (probe 0.2);
+- 3 streams + an upload with the link cut: 503 `busy`, the streams kept, no reset;
+and the R7 baseline (design R7 decision rule): 2 streams + an upload + 4 extra sequential requests during a
+collecting store, 12 runs on `main` (the image of this change's merge-base, `ci-run.sh nova build`) and 12 on this
+change, the lowest `min_free` and the number of runs under 32,768 B of each, then the rule.
 """
 import base64
 import json
@@ -279,3 +291,188 @@ def test_scenario_one_long_lived_slot_on_the_access_point(image, chip, workdir):
     finally:
         time.sleep(2)
         emu.stop()
+
+
+# ---- the held rows (m2-ota-not-while-charging 6.7) -------------------------------------------------------------------
+
+HELD_NEED = 49_485  # work block 5,544 B + the held reserve 43,941 B (design D7)
+FULL_NEED = 61_773  # work block 5,544 B + the full reserve 56,229 B
+R7_RUNS = int(os.environ.get("NOVA_L2_R7_RUNS", "12"))
+R7_SEED = 20261220
+
+
+class _Logged:
+    """What `_record` and the heap rows need of a unit: its console file."""
+
+    def __init__(self, unit: dict):
+        self.log, self.port = unit["emu_log"], unit["port"]
+
+
+def _held_unit(image: Path, workdir: Path):
+    """The chain unit with the vehicle unplugged (state A on a live link): a held upload's hold is proven."""
+    import contextlib
+
+    from ota_chain import ChainEmu, park_vehicle, wait_confirmed
+    from test_reset import chain_unit
+
+    @contextlib.contextmanager
+    def run():
+        with chain_unit(image, workdir / "held", emu_timeout="1800s") as unit:
+            emu = ChainEmu(unit)
+            wait_confirmed(emu)
+            park_vehicle(emu, plugged=False)
+            wait_until(lambda: _info_ok(unit["port"], STATION), timeout_s=60, what="HTTP")
+            yield unit, emu
+    return run()
+
+
+def _held_upload_row(unit: dict, streams: list[WsClient], token: str, own_image: bytes, rows: dict, key: str,
+                     expect_busy: bool) -> None:
+    """An upload with `streams` open: accepted (not answered before its body, floor held, the upload one more slot)
+    or refused 503 `busy` (streams kept, nothing taken). The rows are read 6 s after the last change."""
+    port = unit["port"]
+    sock = _upload(port, STATION, token, own_image)
+    first = _answer(sock, 20 if expect_busy else 5)  # busy: after the proof wait (3 s) and the PIN
+    if expect_busy:
+        assert first, "no answer to an upload that the heap cannot hold"
+        assert _refused_503(first)["code"] == "busy", first[:200]
+        sock.close()
+        rows[key] = {**_heap(port, STATION, len(streams)), "answer": "503 busy"}
+        for stream in streams:
+            stream.ping()
+        return
+    assert first is None, f"the upload was answered before its body: {first[:160] if first else first!r}"
+    _send_body(sock, own_image)
+    rows[key] = _heap(port, STATION, len(streams) + 1, running=sock)
+    for stream in streams:
+        stream.ping()
+    answer = _answer(sock, 30)  # the 10 s stall ends it: 400 `invalid_body`
+    sock.close()
+    assert answer and answer.startswith(b"HTTP/1.1 400"), answer[:200] if answer else answer
+
+
+def test_scenario_held_upload_beside_event_streams(image, chip, workdir):
+    """2 streams + a held upload: accepted, `min_free` >= 32,768 B, the log says the hold was proven. 3 streams + a held
+    upload with no other request in flight: accepted, free heap between the held and the full need. 3 streams + an upload
+    with the link cut: 503 `busy` (the hold cannot be proven, the full reserve applies), streams kept, no reset."""
+    from ota_chain import control_frames, forbidden_frames, HOLD_PROVEN, _log
+    if chip != "esp32s3":
+        pytest.skip("esp32 emu image: no network task")
+    own_image = _app_image(image)
+    rows: dict = {}
+    with _held_unit(image, workdir) as (unit, emu):
+        port = unit["port"]
+        token = _login(port, STATION)
+        for n in (2, 3):
+            streams = [_connect(port, STATION) for _ in range(n)]
+            try:
+                settled = _heap(port, STATION, n)
+                rows[f"{n}_streams"] = settled
+                if n == 3:
+                    assert HELD_NEED <= settled["free"] < FULL_NEED, \
+                        f"3 streams leave {settled['free']} B: not between {HELD_NEED} and {FULL_NEED} B, the row proves nothing"
+                start = len(_log(emu))
+                _held_upload_row(unit, streams, token, own_image, rows, f"{n}_streams_and_a_held_upload_running", False)
+                proven = HOLD_PROVEN.search(_log(emu)[start:])
+                assert proven and proven.group(3) == "proven, held", _log(emu)[start:][-600:]
+            finally:
+                for stream in streams:
+                    stream.close()
+            wait_until(lambda: _stats(port, STATION)["ws"]["clients"] == 0, timeout_s=20, what="every slot freed")
+            time.sleep(SETTLE_S)
+            # The release: the gate reopens, Nova's `$FE` follows after the dwell. Wait for it so that the next row starts
+            # from an awake controller, and for the unit to settle.
+            wait_until(lambda: any(b == "FE" for _, b in control_frames(_log(emu)[start:])), timeout_s=120,
+                       what="Nova's `$FE` after the release", step_s=1.0)
+        # The link cut: the hold cannot be proven, so the full reserve applies and 3 streams leave too little heap.
+        from ota_chain import state_doc
+        from test_smoke_chain import _control
+        streams = [_connect(port, STATION) for _ in range(3)]
+        try:
+            assert _control(unit["relay_ctl"], "cut 600") == "ok"
+            wait_until(lambda: state_doc(emu)["link"] == "down", timeout_s=60, what="the link down", step_s=0.5)
+            _heap(port, STATION, 3)
+            start = len(_log(emu))
+            _held_upload_row(unit, streams, token, own_image, rows, "3_streams_and_an_upload_link_cut_refused_busy", True)
+            for stream in streams:
+                stream.ping()
+        finally:
+            for stream in streams:
+                stream.close()
+            _control(unit["relay_ctl"], "cut 0")
+        wait_until(lambda: state_doc(emu)["link"] == "up", timeout_s=120, what="the link back", step_s=0.5)
+        rows["after"] = _heap(port, STATION, 0)
+        assert not forbidden_frames(_log(emu))
+        _record(workdir, "held", _Logged(unit), rows)
+
+
+def _r7(which: str, merged: Path, app: Path, workdir: Path, streams: int) -> dict:
+    import random
+
+    import ota_store
+    rng = random.Random(R7_SEED)
+    label = f"r7-{which}-{streams}s"
+    rows = [ota_store.one_run(merged, app, workdir / label, rng, run=i + 1, lines=None, streams=streams)
+            for i in range(R7_RUNS)]
+    return ota_store.record(workdir / f"{label}.json", rows, f"R7 {which}, {streams} streams")
+
+
+@pytest.mark.parametrize("streams", [2, 1])
+def test_scenario_r7_min_free_under_traffic_on_main(chip, workdir, streams):
+    """The baseline of design R7 on `main` (merge-base image, version suffix `m`): `streams` streams + an upload (the full
+    reserve) + 4 extra sequential requests during a collecting installer store, `R7_RUNS` runs, the same seeds. Records
+    the lowest `min_free` and the number of runs under 32,768 B. With 2 streams `main` answers 503 `busy` to every upload
+    (the full need 61,773 B does not fit beside 2 streams and the upload's own connection: that refusal is the
+    capacity this change adds), so the comparable baseline is 1 stream, which `main` admits."""
+    from ota_chain import baseline_images
+    if chip != "esp32s3":
+        pytest.skip("esp32 emu image: no network task")
+    base = baseline_images()
+    summary = _r7("main", base["m_merged"], base["m"], workdir, streams)
+    if streams == 1:
+        assert summary["admitted"] >= R7_RUNS - 2, summary
+
+
+@pytest.mark.parametrize("streams", [2, 1])
+def test_scenario_r7_min_free_under_traffic_on_this_change(image, chip, workdir, streams):
+    """The same runs on this change (the held reserve: the vehicle parked, the hold proven)."""
+    if chip != "esp32s3":
+        pytest.skip("esp32 emu image: no network task")
+    summary = _r7("this", image, _app_path(image), workdir, streams)
+    assert summary["admitted"] >= R7_RUNS - 2, summary
+
+
+def _app_path(merged: Path) -> Path:
+    """The app image next to a merged one (`nova-test-esp32s3.merged.bin` -> `nova-test-esp32s3.bin`)."""
+    app = merged.with_name(merged.name.replace(".merged.bin", ".bin"))
+    assert app.is_file(), app
+    return app
+
+
+def test_scenario_r7_decision_rule(workdir):
+    """Design R7 decision rule: group 4 stops for an architect and owner decision if main never dips under 32,768 B
+    while this change does, or this change has 3 or more runs under the floor than main, or its lowest `min_free` is more
+    than 1,024 B below main's. Applied to each stream count; with 2 streams `main` admits no upload, so it never dips
+    and any dip of this change triggers the first condition. The figures are recorded in design D7 and D9 whatever the
+    outcome."""
+    import json
+    triggers = []
+    for streams in (2, 1):
+        mine, base = workdir / f"r7-this-{streams}s.json", workdir / f"r7-main-{streams}s.json"
+        if not (mine.is_file() and base.is_file()):
+            pytest.skip("the R7 runs did not all run")
+        a = json.loads(mine.read_text())["summary"]
+        b = json.loads(base.read_text())["summary"]
+        under_a, under_b = a.get("runs_under_floor", 0), b.get("runs_under_floor", 0)
+        low_a, low_b = a.get("min_free_lowest"), b.get("min_free_lowest")
+        found = []
+        if under_b == 0 and under_a > 0:
+            found.append("main never dips while this change does")
+        if under_a - under_b >= 3:
+            found.append("3 or more runs under the floor than main")
+        if low_a is not None and low_b is not None and low_a < low_b - 1024:
+            found.append("lowest min_free more than 1,024 B below main's")
+        print(f"R7 {streams} streams: this change lowest {low_a} B, {under_a} of {a['admitted']} under the floor; "
+              f"main lowest {low_b} B, {under_b} of {b['admitted']} admitted under the floor; triggers {found}")
+        triggers += [f"{streams} streams: {t}" for t in found]
+    assert not triggers, f"R7 decision rule triggered: {triggers} (STOP group 4, report)"

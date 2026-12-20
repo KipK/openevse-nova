@@ -81,6 +81,15 @@ def unit(images):
         emu.stop()
 
 
+def _hold_gone(emu: Emu) -> None:
+    """The update hold is released with the latch (m2-ota-not-while-charging I3): the state lists no gate
+    `firmware_update` within a snapshot period of the answer (the gate closes with no controller too)."""
+    def gone() -> bool:
+        status, _, doc = http_request(emu.port, "GET", "/api/v1/state", timeout=10)
+        return status == 200 and "firmware_update" not in doc["closed_gates"] and doc.get("firmware_update") is None
+    wait_until(gone, timeout_s=10, what="the update hold gone from the state", step_s=0.25)
+
+
 def _suffix(emu: Emu) -> str:
     return _info(emu)["build"].rsplit(".", 1)[-1]
 
@@ -112,6 +121,7 @@ def test_scenario_read_back_mismatch(unit, images):
     assert "hooks: a byte of the sector buffer flipped before its read-back" in _log(unit)
     assert _otadata(unit, WORKDIR) == otadata and _banners(unit) == count
     assert _suffix(unit) == "a"
+    _hold_gone(unit)
     bad = WORKDIR / "bad-magic.bin"
     bad.write_bytes(b"\x00" + images["b"].read_bytes()[1:])
     again = curl_upload(unit, bad, WORKDIR, token=_login(unit))
@@ -243,6 +253,7 @@ def test_scenario_switch_write_fails_after_the_otadata_erase(unit, images, faile
     _nothing_switched(otadata, _otadata(unit, WORKDIR))
     time.sleep(5)  # past the 3000 ms a switched update would wait before its restart
     assert _banners(unit) == count and _suffix(unit) == suffix, "a restored switch restarted the unit"
+    _hold_gone(unit)  # a restored switch releases the hold (m2-ota-not-while-charging 6.4, I3)
     bad = WORKDIR / "bad-magic.bin"
     bad.write_bytes(b"\x00" + images["b"].read_bytes()[1:])
     again = curl_upload(unit, bad, WORKDIR, token=_login(unit))

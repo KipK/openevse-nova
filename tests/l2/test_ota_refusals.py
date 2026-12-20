@@ -19,8 +19,10 @@ import time
 
 import pytest
 
-from ota_chain import (ARTIFACTS, REPO, ChainEmu, banners, chain_ota_unit, login_token, optional_image, ota_images,
-                       post_json, relay_state, run_upload, wait_charging, wait_confirmed_boot, build_suffix, _log)
+from ota_chain import (ARTIFACTS, REPO, ChainEmu, HOLD_PROVEN, NOTE_BOOT, NOTE_RESTART, banners, chain_ota_unit,
+                       control_frames, login_token, optional_image, ota_images, park_vehicle, post_json, relay_state,
+                       run_upload, sim_state, start_charge, state_doc, wait_charging, wait_confirmed_boot, wake_controller,
+                       build_suffix, _log)
 from test_http import http_request, wait_until
 from test_ota import (BANNER, OTA_0, OTA_1, _erases, _otadata, _raw_upload,
                       _read_answer, _seal, _segments, curl_upload)
@@ -87,6 +89,7 @@ def test_scenario_upload_right_after_an_ota_boot(unit, images):
     """An update A -> B, then a new upload within 30 s of B's boot: 409 `image_not_confirmed`, `otadata` unchanged
     (still the entry B invalidated early in its boot); after the mark a new upload is admitted again (the later tests
     of this file rely on it)."""
+    park_vehicle(unit)  # an upload is refused while a charge runs (m2-ota-not-while-charging)
     count = banners(unit)
     r = curl_upload(unit, images["b"], WORKDIR, token=login_token(unit))
     assert r["status"] == 202, r
@@ -99,7 +102,9 @@ def test_scenario_upload_right_after_an_ota_boot(unit, images):
     assert "image: running slot marked valid" not in _log(unit)[boot:], "the refusal came after the mark: not within 30 s"
     assert refused_at
     wait_confirmed_boot(unit, count, "b")
-    wait_charging(unit)
+    # No charge: the refusals below that are not about a charge need an upload that passes the admission (the hand-over
+    # of the update above leaves the controller asleep for about 35 s, which admits too).
+    park_vehicle(unit)
 
 
 def test_scenario_one_corrupted_byte(unit, images):
@@ -165,11 +170,14 @@ def test_scenario_upstream_image_without_confirmation(unit, foreign):
 
 def test_scenario_foreign_image_during_a_charge(unit, foreign):
     """A vehicle charges (state C): the confirmed foreign image gets 409 `vehicle_connected`, nothing erased, the
-    charge continues."""
-    wait_charging(unit)
+    charge continues. Since `m2-ota-not-while-charging` the admission refuses an upload during a charge whatever it
+    carries, so the answer is 409 `charge_in_progress` (the check comes before the foreign identification); the
+    `vehicle_connected` of the foreign final check is read in B and A by the tests that follow."""
+    wake_controller(unit)
+    start_charge(unit)
     before = _snapshot(unit)
     r = curl_upload(unit, foreign, WORKDIR, token=login_token(unit), query=CONFIRM)
-    _refused(unit, before, r, 409, "vehicle_connected")
+    _refused(unit, before, r, 409, "charge_in_progress")
     assert _state(unit.port)["status"]["kind"] == "charging"
 
 
@@ -220,6 +228,53 @@ def test_scenario_link_down_during_a_foreign_upload(unit, foreign):
     result["_thread"].join(timeout=300)
     _refused(unit, before, result, 409, "controller_state_unknown", erased=True)
     _wait_state(unit.unit, lambda s: s["link"] == "up", "the link back", 150)
+
+
+def test_scenario_foreign_confirmed_upload_carrying_a_nova_image(unit, images):
+    """A Nova image posted with `confirm=foreign-image` takes no hold (spec "Foreign-confirmed uploads take no hold"): the
+    state lists no gate and the controller is never paused (no run-state frame, the full heap reserve in the log) while it is
+    received; a vehicle plugged in 10 s into it makes the final check refuse, 409 `vehicle_connected`, nothing
+    switched, no restart (the no-vehicle final check applies whatever image the upload carries)."""
+    _plug(unit, "disconnect")
+    before = _snapshot(unit)
+    start = len(_log(unit))
+    body = _other(unit, images)
+    result = run_upload(unit, body, login_token(unit), query=CONFIRM, extra=("--limit-rate", "48k"))
+    time.sleep(10)
+    doc = state_doc(unit)
+    assert doc["firmware_update"] and "firmware_update" not in doc["closed_gates"], doc
+    assert sim_state(unit) == 1, "the controller was paused by a foreign-confirmed upload"
+    _sim(unit.unit["sim_http"], "POST", "/api/ev/connect")
+    result["_thread"].join(timeout=300)
+    _refused(unit, before, result, 409, "vehicle_connected", erased=True)
+    text = _log(unit)[start:]
+    proof = HOLD_PROVEN.search(text)
+    # (a `$SB` can appear: the unit's own boot-lock release, 30 s after its boot, is not a pause.)
+    paused = [f for f in control_frames(text) if f[1] in ("FS", "FE")]
+    assert not paused and proof and proof.group(3) == "not proven, full", (control_frames(text), text[-600:])
+    assert sim_state(unit) == 2
+    _plug(unit, "disconnect")
+
+
+def test_scenario_foreign_confirmed_switch_leaves_no_note(unit, images):
+    """No vehicle: a Nova image posted with `confirm=foreign-image` passes the final check, switches and restarts; the
+    restart logs `hand-over note clear` (the switch had no hold: three zero words) and the Nova image it carries logs
+    `boot: hand-over note none`."""
+    _plug(unit, "disconnect")
+    count, start = banners(unit), len(_log(unit))
+    body = _other(unit, images)
+    r = curl_upload(unit, body, WORKDIR, token=login_token(unit), query=CONFIRM)
+    assert r["status"] == 202, r
+    wait_until(lambda: banners(unit) > count, timeout_s=240, what="the restart")
+    old = _log(unit)[start:]
+    old = old[:old.find(BANNER)]
+    note = NOTE_RESTART.search(old)
+    assert note and note.group(2) == "clear", (note, old[-800:])
+    print(f"6.10 foreign-confirmed switch: {note.group(0).strip()}")
+    wait_until(lambda: NOTE_BOOT.search(_log(unit)[_log(unit).rfind(BANNER):]), timeout_s=120, what="the boot's note line")
+    boot = NOTE_BOOT.search(_log(unit)[_log(unit).rfind(BANNER):])
+    assert boot.group(2) == "none", boot.group(0)
+    wait_confirmed_boot(unit, count, "b" if body.name.endswith("b.bin") else "a")
 
 
 def test_scenario_upstream_image_with_confirmation(unit, foreign):

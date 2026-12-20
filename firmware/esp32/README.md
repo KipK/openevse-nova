@@ -114,6 +114,39 @@ A new image confirms itself 30 s after it starts (the self-mark, design D7). Unt
 confirmed": an image that panics, resets or loses power in those 30 s is replaced by the previous image at the next
 restart, and the old image reports `last_update_failed`.
 
+### Not while charging, the update hold and the hand-over (change m2-ota-not-while-charging)
+
+- **A charge refuses the upload.** With the link up and a fresh reading showing status `charging` (state 0x03), the route
+  answers `409 {"error":{"code":"charge_in_progress"}}` before the body is read and again right after the PIN matched: no
+  failed PIN attempt is counted, nothing is written and no `$FS` is sent. A vehicle connected but not charging (state B), a
+  paused or sleeping controller, no vehicle (A), an unknown state and a link that is down are all accepted. Wait for the
+  charge to end or pause it, then upload.
+- **A Nova upload holds the charger paused** from the end of its PIN check until it ends (a Nova image posted with
+  `?confirm=foreign-image` takes no hold; its switch needs the no-vehicle final check whatever it carries). The hold is the
+  permission gate `firmware_update` (state `closed_gates`, `status` "paused" `paused_by` `gate`): `$FS` is the next control
+  frame, a resume is refused `409 gate_closed` listing the gate, and a console `$FE`, `$FD` or `$FR` is refused `409
+  command_refused` with reason `firmware_update`. It is released with the update latch on every end before the switch
+  (refusal, error, stall, client gone, restored switch); Nova's own `$FE` then comes after the 30 s minimum off time and the
+  30 s dwell, and a user pause, an external stop or mode Off stays. If a drop never happens, core 1 stops honouring the hold
+  400 s after it first saw it (`control: update hold of upload N outlived its bound of 400 s, the gate reopens`).
+- **Heap reserve.** A hold that the snapshot proves (the controller read asleep after Nova's accepted `$FS`, within 3 s) uses
+  the held reserve (43,941 B instead of 56,229 B: without the 24 hot read-cache lines); otherwise the full one (a foreign-confirmed upload has no hold to prove: always the full one). The upload logs
+  `ota: upload N: hold proven, held heap reserve` or `hold not proven, full heap reserve`.
+- **Hand-over note.** The switch's restart writes three words in RTC slow memory (`[magic, otadata sequence, check]`, one
+  persistent static, address checked by `build.sh`) only if the update was held, every command is published and none queued,
+  the snapshot is at most 1 s old, the link is up, the charger is paused by a gate and Nova owns the controller button. The
+  restart logs its decision as `restart: hand-over note set (otadata sequence S)` or `clear (<rule>)`, and an update's switch is
+  logged as `ota: upload N: switching, otadata sequence S`. Every boot reads and clears the words before the charger and the
+  RAPI UART exist and logs `boot: hand-over note <valid|none|stale>`: `valid` (the words name the `otadata` entry this image
+  booted from) makes a sleeping controller at the first reading Nova's own pause, resumed by `$FE` 30 to 40 s after the boot (a `$SB` goes first when the controller still reports its boot lock); `stale`
+  (a note left for an earlier switch, for example by an older image) and `none` give "paused externally": the user resumes. The
+  boot line is the oracle of what the note held. A panic, a power cut or an unplanned reset leaves no note. After the switch every
+  restart, an installer restart included, waits as an unattended restart (`restart: update switched, waiting up to 60 s for
+  pending writes`). The first reading must come within 15 s of the boot for the note to count.
+- L2 tests: `tests/l2/test_ota_hold.py` (the hold and its release paths), `test_ota_handover.py` (the note), the 409 in
+  `test_ota_timing.py` and the heap rows in `test_stream_heap.py`; see `tests/l2/README.md` "OTA tests". The hardware checks
+  (tasks 9.x) are the owner's.
+
 Two test images that differ (for the L2 OTA tests; the suffix changes the app descriptor version, `build` in `/api/v1/info`):
 
 ```sh

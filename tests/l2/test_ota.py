@@ -386,7 +386,9 @@ def test_scenario_stalled_client(unit, images, workdir):
     s.close()
     print(f"stalled client: answer after {first:.2f} s of stall, closed={closed}: {answer[:80]!r}")
     assert answer.startswith(b"HTTP/1.1 400") and b'"invalid_body"' in answer, answer[:200]
-    assert 9.0 <= first <= 14.0 and closed
+    # The stall is 10 s from the first read of the body, and a Nova upload now waits up to 3 s for the hold's proof before
+    # it reads (`PROOF_WAIT_MS`, change m2-ota-not-while-charging; this unit has no controller, so the wait runs out).
+    assert 9.0 <= first <= 14.0 + 3.0 and closed
     assert _erases(unit)["app"] - before["app"] == 100_000 // SECTOR
     assert _otadata(unit, workdir) == otadata
     bad = workdir / "bad-magic.bin"

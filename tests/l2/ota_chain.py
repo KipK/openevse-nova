@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 import nvs_support as nv
-from test_http import Emu, http_request, wait_until
+from test_http import STATION, Emu, http_request, wait_until
 from test_ota import (BANNER, MARKED, OTA_0, SWITCHED, _image, _image_len, _info, _log, _login, _otadata,
                       curl_upload)
 from test_reset import CHARGE_WAIT_S, _sim, _state, chain_unit
@@ -133,9 +133,10 @@ def wait_confirmed_boot(emu: ChainEmu, count: int, suffix: str | None = None, ti
 
 
 def wait_confirmed(emu: ChainEmu, timeout_s: float = 90) -> None:
-    """The running image accepts an upload: the first boot of the unit (blank `otadata`, confirmed from the start) or
-    an image that logged its mark."""
-    wait_until(lambda: banners(emu) == 1 or MARKED.search(after_last_banner(emu)), timeout_s=timeout_s,
+    """The running image accepts an upload: the first boot of the unit (blank `otadata`, confirmed from the start), an
+    image that logged its mark, or a boot of an image whose `otadata` state was already Valid (a restart after the mark)."""
+    wait_until(lambda: banners(emu) == 1 or MARKED.search(after_last_banner(emu))
+               or ALREADY_VALID.search(after_last_banner(emu)), timeout_s=timeout_s,
                what="the running image confirmed")
 
 
@@ -266,3 +267,129 @@ def otadata_now(emu: ChainEmu) -> bytes:
 def flash_now(emu: ChainEmu, name: str) -> bytes:
     """The whole flash as the running machine sees it."""
     return emu.read_region(0, 4 * 1024 * 1024, emu.workdir / name)
+
+
+# ---- the update hold and the hand-over (change m2-ota-not-while-charging, group 6) --------------------------------
+
+# Log lines of the change (firmware/esp32/src: restart.rs, handover_note.rs, http/upload.rs).
+NOTE_BOOT = re.compile(r"^\s*(\d+) INFO\s+\S+: boot: hand-over note (valid|none|stale)", re.M)
+NOTE_RESTART = re.compile(r"^\s*(\d+) INFO\s+\S+: restart: hand-over note (set|clear)(?: \((.*)\))?$", re.M)
+HOLD_PROVEN = re.compile(r"^\s*(\d+) INFO\s+\S+: ota: upload (\d+): hold (proven, held|not proven, full) heap reserve", re.M)
+SWITCHING = re.compile(r"^\s*(\d+) INFO\s+\S+: ota: upload (\d+): switching, otadata sequence (\d+)", re.M)
+REFUSED_LINE = re.compile(r"^\s*(\d+) INFO\s+\S+: ota: upload refused \((\d+) (\w+)\)", re.M)
+GATES_EVENT = re.compile(r"^\s*(\d+) INFO +\S+: charger: event \d+ Gates\(Gates \{ bits: (\d+) \}\)", re.M)
+UPDATE_GATE_BIT = 1 << 6  # `Gate::FirmwareUpdate` in crates/evse-core/src/constraints.rs
+STATUS_EVENT = re.compile(r"^\s*(\d+) INFO +\S+: charger: event \d+ Status\((.*)\)$", re.M)
+LINK_UP = re.compile(r"^\s*(\d+) INFO +\S+: charger: event \d+ Link\(Up\)", re.M)
+# The frames Nova may never send outside an installer tool (AGENTS.md hard rules, design I10): a non-volatile current
+# `$SC n M`, a safety flag switched off (`$FF D|E|F|G|R|T 0`; `$FF B 0` is the button, which Nova owns), `$FF E`,
+# `$Z0`, `$FC`.
+FORBIDDEN_FRAME = re.compile(r"^(?:SC \d+ M|FF [DEFGRT] 0|FF E.*|Z0.*|FC.*)$")
+ALREADY_VALID = re.compile(r"image: otadata state Valid, nothing to mark")
+CONTROL_FRAMES = ("FS", "FE", "SB")
+
+
+STATION_HOST = STATION  # the `Host` the unit answers on the station network
+
+
+def sim_state(emu: ChainEmu) -> int:
+    """The simulated controller's own state: 1 A, 2 B, 3 C, 254 asleep."""
+    return int(sim_status(emu)["state"])
+
+
+def sim_post(emu: ChainEmu, path: str) -> None:
+    _sim(emu.unit["sim_http"], "POST", path)
+
+
+def state_doc(emu: ChainEmu) -> dict:
+    status, _, doc = http_request(emu.port, "GET", "/api/v1/state", timeout=10)
+    assert status == 200, (status, doc)
+    return doc
+
+
+def wait_status(emu: ChainEmu, kinds: tuple[str, ...], what: str, timeout_s: float = 120) -> dict:
+    return _wait_state(emu.unit, lambda s: s["status"]["kind"] in kinds and s["link"] == "up", what, timeout_s)
+
+
+def park_vehicle(emu: ChainEmu, plugged: bool = True) -> dict:
+    """The vehicle stops asking for charge (state B, or A with `plugged=False`) and Nova shows no charge: the state an
+    upload is accepted in. A controller already asleep (paused) is left as it is."""
+    if not plugged:
+        sim_post(emu, "/api/ev/disconnect")
+        return wait_status(emu, ("disconnected", "paused"), "no vehicle")
+    sim_post(emu, "/api/ev/connect")
+    sim_post(emu, "/api/ev/stop_charge")
+    return wait_status(emu, ("connected", "paused"), "the vehicle connected, not charging")
+
+
+def start_charge(emu: ChainEmu, timeout_s: float = 240) -> dict:
+    sim_post(emu, "/api/ev/connect")
+    sim_post(emu, "/api/ev/request_charge")
+    return wait_charging(emu, timeout_s=timeout_s)
+
+
+def control_frames(console: str) -> list[tuple[int, str]]:
+    """(guest ms, `FS`/`FE`/`SB`) of the run-state frames Nova wrote, in order."""
+    return [(ms, body) for ms, body in tx_stamps(console) if body in CONTROL_FRAMES]
+
+
+def forbidden_frames(text: str) -> list[str]:
+    """Every forbidden RAPI command in a Nova console or a relay log (the body of each `TX $...` / `ESP->EVSE $...`)."""
+    bodies = [b for _, b in tx_stamps(text)]
+    bodies += [m.group(1) for m in re.finditer(r"ESP→EVSE (?:forwarded|answered) \$([^\\^]*?)(?: :[0-9A-F]{2})?\^", text)]
+    return [b for b in bodies if FORBIDDEN_FRAME.match(b)]
+
+
+def gate_open_after(console: str, since_ms: int) -> int | None:
+    """Guest ms of the first `Gates` event that no longer lists `FirmwareUpdate`, after the first one (at or after
+    `since_ms`) that lists it."""
+    closed = False
+    for m in GATES_EVENT.finditer(console):
+        if int(m.group(1)) < since_ms:
+            continue
+        has = bool(int(m.group(2)) & UPDATE_GATE_BIT)
+        if closed and not has:
+            return int(m.group(1))
+        closed = closed or has
+    return None
+
+
+def wait_log(emu: ChainEmu, pattern: re.Pattern, start: int = 0, timeout_s: float = 120, step_s: float = 0.2):
+    return wait_until(lambda: pattern.search(_log(emu)[start:]), timeout_s=timeout_s, what=pattern.pattern[:60],
+                      step_s=step_s)
+
+
+def hold_in_state(emu: ChainEmu, timeout_s: float = 30) -> dict:
+    """The state shows the gate `firmware_update` closed and the status paused by Nova's gate."""
+    return _wait_state(emu.unit, lambda s: "firmware_update" in s["closed_gates"], "the gate firmware_update",
+                       timeout_s, step_s=0.25)
+
+
+def bad_sha_image(body: Path, workdir: Path, name: str = "bad-sha.bin") -> Path:
+    """The image with its last byte flipped: every sector is erased, written and read back, then 422 `sha256`. Nothing
+    switches and the unit does not restart (test_ota_timing.py `_off_run`)."""
+    bad = bytearray(body.read_bytes())
+    bad[-1] ^= 0xFF
+    path = workdir / name
+    path.write_bytes(bytes(bad))
+    return path
+
+
+def baseline_images() -> dict:
+    """The `test esp32s3` image of `main` at this change's merge-base (version suffix `m`), built in a scratch worktree
+    by `ci-run.sh nova build` (see `build_baseline` there): merged (the unit boots it) and its app image (an update
+    uploads it). Paths: NOVA_L2_BASE_MERGED, NOVA_L2_BASE_APP; defaults under `dist/`."""
+    merged = optional_image("NOVA_L2_BASE_MERGED", DIST / "nova-test-esp32s3-m.merged.bin")
+    app = optional_image("NOVA_L2_BASE_APP", DIST / "nova-test-esp32s3-m.bin")
+    return {"m_merged": merged, "m": app}
+
+
+def wake_controller(emu: ChainEmu, timeout_s: float = 180) -> None:
+    """The controller awake: a sleeping one (an external stop, a user pause, the hand-over's wait) is resumed through the
+    API as soon as Nova allows it, retried every 5 s."""
+    def resumed() -> bool:
+        if sim_state(emu) != 254:
+            return True
+        post_json(emu, "/api/v1/commands/resume", {})
+        return sim_state(emu) != 254
+    wait_until(resumed, timeout_s=timeout_s, what="the controller awake", step_s=5.0)
