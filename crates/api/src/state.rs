@@ -209,6 +209,11 @@ pub(crate) fn status(s: ChargeStatus) -> StatusDoc {
     }
 }
 
+/// The `status.kind` of the state document, for the MQTT publication (D8).
+pub(crate) fn status_kind(s: ChargeStatus) -> &'static str {
+    status(s).kind
+}
+
 /// `gate` covers a closed gate and the dwell after it reopened; the minimum off time and a
 /// resume waiting for the controller's answer have their own values (contract `Status`).
 fn paused_by(by: PausedBy) -> &'static str {
@@ -248,7 +253,7 @@ pub(crate) const fn cap_name(c: CapSource) -> &'static str {
     }
 }
 
-const WARNING_COUNT: usize = 12;
+const WARNING_COUNT: usize = 13;
 
 fn warning_names(w: &Warnings, ctx: &StateContext) -> Vec<&'static str, WARNING_COUNT> {
     let mut out = Vec::new();
@@ -264,6 +269,7 @@ fn warning_names(w: &Warnings, ctx: &StateContext) -> Vec<&'static str, WARNING_
         reset_stalled,
         ap_password_default,
         energy_meter_unreadable,
+        mqtt_config_unreadable,
     } = *w;
     let flags: [(bool, &str); WARNING_COUNT] = [
         (installer_unreadable, "installer_config_unreadable"),
@@ -278,6 +284,7 @@ fn warning_names(w: &Warnings, ctx: &StateContext) -> Vec<&'static str, WARNING_
         (ctx.storage_read_only, "storage_read_only"),
         (ctx.last_update_failed, "last_update_failed"),
         (energy_meter_unreadable, "energy_meter_unreadable"),
+        (mqtt_config_unreadable, "mqtt_config_unreadable"),
     ];
     for (on, name) in flags {
         if on {

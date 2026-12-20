@@ -11,6 +11,15 @@
 //! `remove_item` would mark every old item of the key one by one. Every record keeps an item: a store first writes a tombstone for any
 //! record without one, so a page that holds no record's newest version can be told.
 //!
+//! "Every record" is every *kept* kind ([`RecordMap::keep_every_kind`]; m2-mqtt-client D7 "Keys
+//! before the mark"): until the running image is marked valid, the kinds the image it may roll
+//! back to knows ([`config::ROLLBACK_KINDS`]). Before the mark, a kind outside them gets no
+//! item it does not already have: no tombstone, no poison, and its erase while it has no
+//! intact item writes nothing. That older image reads a copy of an unknown kind on a page
+//! whose collection a cut interrupted as no copy, and latches read-only (design A10). So the
+//! MQTT kind may have no item at all, before the mark and until the first store after it; the
+//! first recovery rule below therefore asks for it only where the map shows an item of it.
+//!
 //! # Corruption and the crate's auto-repair (sequential-storage 8.0.2, checked in its source)
 //! - The variant is `Error::Corrupted { .. }` (a struct variant).
 //! - Every public map call wraps its body in `run_with_auto_repair!`: on `Corrupted` it erases
@@ -47,11 +56,15 @@
 //!   - otherwise, last byte written and CRC failing: **damaged after it was written**. Its
 //!     record is unreadable (`load` reports it as an empty record, no envelope is empty)
 //!     until stored again. Which record: the one either key byte names, the map key or the
-//!     frame's copy (one damaged byte is no code: two of four bits set). With the trailer
-//!     0x00 and both key bytes damaged, every record whose code bits both hold (damage that
-//!     only set bits), all of them if none; with a trailer partly written, only a record a
-//!     key byte names. Residuals: damage that turns the trailer into 0xFF (8 bit flips)
-//!     reads as torn; damage to both key bytes and the trailer names no record.
+//!     frame's copy (a byte with one bit flipped, or partly programmed, is no other code:
+//!     [`map_code`]). With the trailer 0x00 and both key bytes damaged, every record whose
+//!     code bits both hold (damage that only set bits), all of them if none (one bit flipped
+//!     in each byte names its record either way); with a trailer partly written, only a
+//!     record a key byte names. Residuals: damage that turns the trailer into 0xFF (8 bit
+//!     flips) reads as torn; damage to both key bytes and the trailer names no record; two or
+//!     more bits flipped in each key byte, a cleared one among them, can name other records
+//!     only. These rules depend on the codes only; `check::tests` proves them over the six
+//!     codes in use and 0x11 (m2-mqtt-client task 0.4).
 //!
 //!   Before the next store a torn or damaged item becomes an erased item (header CRC 0),
 //!   writing the flash directly (the crate keeps item positions only inside one store call,
@@ -78,8 +91,29 @@
 //!   or the crate's repair of one (erase the partially open page, mark it again, copy again,
 //!   erase the source page). The page after the partially open one, the source, when it is
 //!   not the open buffer page:
-//!   - every record has an intact item on another page: the source holds no newest version
-//!     (it is the oldest page), whatever its state or damage. Erased first, by `load` too;
+//!   - **the first recovery rule** (m2-mqtt-client D7): every kind of *needed* has an intact
+//!     item on another page: the source holds no newest version, whatever its state or damage.
+//!     Erased first, by `load` too. *Needed*: the required kinds (every kind but the MQTT
+//!     settings, which may have no item, module doc above), the kinds damaged or erased items
+//!     on the other pages name, and, when the source walks intact, the kinds it holds items of
+//!     and those its erased items name. Why no newest version is lost (an erase loses one only
+//!     if it is a kind's newest and on the source): (1) a kind with an intact item on another
+//!     page has a newer one there, the source being the oldest page; every required kind and
+//!     every kind named off the source is such a kind. (2) The MQTT kind with the source
+//!     intact: an item of it on the source puts it in *needed*, case (1); otherwise the source
+//!     holds no version of it. (3) The MQTT kind with the source damaged and no item of it,
+//!     intact or damaged, on another page: a power cut damages a closed source only in its
+//!     erase, which the crate starts once the migration has copied every newest item (a copy
+//!     of MQTT would then be on another page); a cut during the copies leaves the source
+//!     intact, case (2). The other erases of a source, this adapter's own `Repair::Erase` and
+//!     the crate's repair (`try_repair`), run only once this rule or the erase-began branch
+//!     held: a cut in them leaves what is seen off the source unchanged and only shrinks what
+//!     the source adds to *needed*, so the rule still holds. A newest MQTT version on that
+//!     source needs a second fault, bit rot of
+//!     the source during a migration that had not copied it yet: MQTT then reads absent
+//!     (disabled), and nothing that charging depends on is lost (the required kinds latch).
+//!     The rule repairs a cut in the source's erase that leaves both page markers written,
+//!     a plain power cut, while MQTT has no item;
 //!   - its erase began (a marker reads unwritten, or bytes are left on an open page): the
 //!     crate erases it only after the migration. Erased first;
 //!   - intact and closed, the partially open page holding copies of its items only
@@ -179,11 +213,13 @@ const POISON: u8 = 0xA5;
 pub const DATA_BUFFER_LEN: usize = (1 + MAX_FRAME_LEN).next_multiple_of(FLASH_WORD);
 
 /// The code that stands for `key` in the map (its `u8` key, repeated as the first value
-/// byte): two of four bits set, so that no code's bits hold another's. A key byte that a cut
-/// or bit rot changed by one bit is no record's code (module doc).
+/// byte): two of eight bits set, so that no code's bits hold another's. A key byte that a cut
+/// left partly programmed, or bit rot changed by one bit, is no other record's code (module
+/// doc).
 ///
-/// All six two-of-four-bit codes are now taken (0x03, 0x05, 0x06, 0x09, 0x0A, 0x0C): a 7th kind
-/// needs a new code scheme (m2-phases-energy-meter D4).
+/// The six two-of-four-bit codes are taken (0x03, 0x05, 0x06, 0x09, 0x0A, 0x0C). The seventh
+/// kind, the MQTT settings, takes 0x11, which keeps every damage rule beside them
+/// (m2-mqtt-client task 0.4); any other two-of-eight code would too. `check::Keys` holds keys up to 7.
 pub const fn map_code(key: RecordKey) -> u8 {
     match key {
         RecordKey::User => 0x03,
@@ -192,6 +228,7 @@ pub const fn map_code(key: RecordKey) -> u8 {
         RecordKey::Credentials => 0x09,
         RecordKey::Provisioning => 0x0A,
         RecordKey::Energy => 0x0C,
+        RecordKey::Mqtt => 0x11,
     }
 }
 
@@ -444,6 +481,12 @@ pub struct RecordMap<F: NorFlash> {
     frame: [u8; MAX_FRAME_LEN],
     read_only: bool,
     storage_fault: bool,
+    /// The kinds that keep an item (module doc): [`config::ROLLBACK_KINDS`] until
+    /// [`RecordMap::keep_every_kind`].
+    kept: Keys,
+    /// The kinds the check reads: every kind, except to emulate an older image's check
+    /// ([`RecordMap::as_older_image`], tests only).
+    known: Keys,
     #[cfg(feature = "key-cache-switch")]
     key_cache: bool,
     #[cfg(feature = "key-cache-switch")]
@@ -471,6 +514,8 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
             frame: [0; MAX_FRAME_LEN],
             read_only: false,
             storage_fault: false,
+            kept: Keys::of(config::ROLLBACK_KINDS),
+            known: Keys::all(),
             #[cfg(feature = "key-cache-switch")]
             key_cache: true,
             #[cfg(feature = "key-cache-switch")]
@@ -512,6 +557,21 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
     #[cfg(feature = "key-cache-switch")]
     pub fn collection_checks(&self) -> u32 {
         self.collection_checks
+    }
+
+    /// The running image is marked valid (or nothing can roll it back): every record kind keeps
+    /// an item from the next store on (module doc; m2-mqtt-client D7). Never undone: a map is
+    /// built at boot, before any mark.
+    pub fn keep_every_kind(&mut self) {
+        self.kept = Keys::all();
+    }
+
+    /// Read and write as an image that knows `kinds` only (its check, its tombstones): the
+    /// rollback target of an image that added a kind (m2-mqtt-client task 2.8). Tests only
+    /// (feature `test-util`).
+    #[cfg(feature = "test-util")]
+    pub fn as_older_image(&mut self, kinds: &[RecordKey]) {
+        (self.known, self.kept) = (Keys::of(kinds), Keys::of(kinds));
     }
 
     /// Refuse every later store and erase (boot read-only mode, design D7).
@@ -580,7 +640,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
             Some(Torn::Unfinished { at, length }) => self.unfinished_record(at, length).await?,
             _ => None,
         };
-        for key in RecordKey::ALL {
+        for key in self.known.iter() {
             let record = match unfinished.take_if(|(k, _)| *k == key) {
                 _ if survey.suspects.contains(key) => Some(RecordBytes::new()),
                 Some((_, record)) => record,
@@ -633,16 +693,26 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         if self.read_only {
             return Err(MapError::ReadOnly);
         }
+        // An erase of a kind that is not kept and has no intact item writes nothing (module
+        // doc), not even the repairs: the next store makes them.
+        if value.is_empty() && !self.kept.contains(key) {
+            let survey = self.check(None).await?;
+            if !survey.present.contains(key) {
+                return Ok(Newest::default());
+            }
+        }
         // Exact before every `put`: the check's, then each `put` records its own item.
         let mut newest = Newest::default();
         let survey = self.settle(true, Some(&mut newest)).await?;
+        // The kinds that may get an item now: kept, already holding one, or being stored.
+        let writable = self.kept.union(survey.present).with(key);
         // `key` included: its own store would not clear it (module doc).
-        for suspect in survey.suspects.iter() {
+        for suspect in survey.suspects.iter().filter(|k| writable.contains(*k)) {
             self.put(suspect, &[POISON], &mut newest).await?;
         }
-        // Every record keeps an item, so a page none of them needs is known (module doc). A
-        // suspect has its poison now.
-        let missing = Keys::all().minus(survey.present).minus(survey.suspects);
+        // Every kept record keeps an item, so a page none of them needs is known (module doc).
+        // A suspect has its poison now.
+        let missing = self.kept.minus(survey.present).minus(survey.suspects);
         for missing in missing.iter() {
             if missing != key {
                 self.put(missing, &[], &mut newest).await?;

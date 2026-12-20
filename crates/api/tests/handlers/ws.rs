@@ -530,6 +530,7 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
             reset_stalled: true,
             ap_password_default: true,
             energy_meter_unreadable: true,
+            mqtt_config_unreadable: true,
         },
         limits_rev: 0,
         system_rev: 0,
@@ -846,7 +847,7 @@ fn a_change_of_either_installer_revision_is_a_state_change() {
 /// Names of the fields of the installer documents (`installer/limits`, `installer/system`,
 /// `installer/energy`) that must never reach the open stream (I14). `energy.total_wh` of the
 /// state is not one: the state carries the meter, not the controller's total or the import.
-const INSTALLER_FIELDS: [&str; 12] = [
+const INSTALLER_FIELDS: [&str; 16] = [
     "max_current_ma",
     "phases",
     "phases_defaulted",
@@ -859,6 +860,10 @@ const INSTALLER_FIELDS: [&str; 12] = [
     "controller_total_wh",
     "import_wh",
     "import_allowed",
+    "password_set",
+    "base_topic",
+    "grid_power_topic",
+    "dropped",
 ];
 
 #[test]
@@ -885,6 +890,7 @@ fn scenario_installer_data_stays_off_the_stream() {
         reset_stalled: true,
         ap_password_default: true,
         energy_meter_unreadable: true,
+        mqtt_config_unreadable: true,
     };
     let snap = Snapshot {
         state: full_state(),

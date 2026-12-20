@@ -316,3 +316,151 @@ fn phases_option_writes_an_installer_v2_record() {
     };
     assert!(build_image(&no_installer, SIZE).is_err());
 }
+
+// ---- m2-mqtt-client task 2.6 ----
+
+const MQTT_ARGS: [&str; 18] = [
+    "--mqtt-host",
+    "192.168.1.10",
+    "--mqtt-user",
+    "nova",
+    "--mqtt-client-id",
+    "nova-bench",
+    "--mqtt-base-topic",
+    "nova/bench",
+    "--mqtt-grid-power-topic",
+    "linky/power",
+    "--mqtt-grid-current-l1-topic",
+    "linky/i1",
+    "--mqtt-grid-current-l2-topic",
+    "linky/i2",
+    "--mqtt-grid-current-l3-topic",
+    "linky/i3",
+    "--mqtt-grid-voltage-topic",
+    "linky/u",
+];
+
+fn provision_mqtt(extra: &[&str], stdin: &str) -> Result<(String, String), String> {
+    let out = temp("mqtt.bin");
+    let mut args = vec!["provision", "--out", &out, "--size", "0x5000"];
+    args.extend_from_slice(extra);
+    let text = run(&args, stdin)?;
+    Ok((text, out))
+}
+
+#[test]
+fn scenario_mqtt_record_from_flags_and_a_password_on_stdin() {
+    let password = "broker-pass-9";
+    let mut args = MQTT_ARGS.to_vec();
+    args.extend([
+        "--mqtt-port",
+        "8883",
+        "--mqtt-protocol",
+        "3.1.1",
+        "--secrets",
+        "-",
+    ]);
+    let (text, out) = provision_mqtt(&args, &format!("mqtt_password={password}\n")).unwrap();
+    assert!(!text.contains(password));
+    let m = manager(&std::fs::read(&out).unwrap());
+    let mqtt = m.mqtt();
+    assert!(mqtt.enabled);
+    assert_eq!(mqtt.host.as_str(), "192.168.1.10");
+    assert_eq!(mqtt.port, 8883);
+    assert_eq!(mqtt.protocol.as_str(), "3.1.1");
+    assert_eq!(
+        (mqtt.client_id.as_str(), mqtt.user.as_str()),
+        ("nova-bench", "nova")
+    );
+    assert_eq!(mqtt.base_topic.as_str(), "nova/bench");
+    assert_eq!(mqtt.password.expose(), password.as_bytes());
+    let topics: Vec<&str> = mqtt.topics().iter().map(|(_, t)| *t).collect();
+    assert_eq!(
+        topics,
+        ["linky/power", "linky/i1", "linky/i2", "linky/i3", "linky/u"]
+    );
+    assert!(!m.warnings().mqtt_config_unreadable);
+}
+
+#[test]
+fn scenario_mqtt_use_retained_flag_is_read_back() {
+    let (_, out) = provision_mqtt(&MQTT_ARGS, "").unwrap();
+    assert!(!manager(&std::fs::read(&out).unwrap()).mqtt().use_retained);
+    let mut args = MQTT_ARGS.to_vec();
+    args.push("--mqtt-use-retained");
+    let (_, out) = provision_mqtt(&args, "").unwrap();
+    let m = manager(&std::fs::read(&out).unwrap());
+    assert!(m.mqtt().use_retained);
+    assert!(m.mqtt().enabled && !m.warnings().mqtt_config_unreadable);
+    // The flag alone, without a host, is refused like the other MQTT options.
+    let err = provision_mqtt(&["--mqtt-use-retained"], "").unwrap_err();
+    assert!(err.contains("--mqtt-host"), "{err}");
+}
+
+#[test]
+fn scenario_mqtt_password_is_refused_from_a_file_and_the_command_line() {
+    let file = temp("mqtt-secrets.txt");
+    std::fs::write(&file, "mqtt_password=from-a-file\n").unwrap();
+    let mut args = MQTT_ARGS.to_vec();
+    args.extend(["--secrets", &file]);
+    let err = provision_mqtt(&args, "").unwrap_err();
+    assert!(
+        err.contains("stdin only") && !err.contains("from-a-file"),
+        "{err}"
+    );
+    let mut args = MQTT_ARGS.to_vec();
+    args.extend(["--mqtt-password", "on-the-command-line"]);
+    let err = provision_mqtt(&args, "").unwrap_err();
+    assert!(err.contains("unknown argument"), "{err}");
+}
+
+#[test]
+fn scenario_mqtt_refusals_name_the_field_never_the_password() {
+    let pw = "stdin-only-pw-1";
+    let no_user = [
+        "--mqtt-host",
+        "broker",
+        "--mqtt-client-id",
+        "c",
+        "--mqtt-base-topic",
+        "nova/x",
+        "--secrets",
+        "-",
+    ];
+    let err = provision_mqtt(&no_user, &format!("mqtt_password={pw}\n")).unwrap_err();
+    assert!(err.contains("password") && !err.contains(pw), "{err}");
+    let err = provision_mqtt(
+        &["--mqtt-host", "broker", "--mqtt-base-topic", "nova/x"],
+        "",
+    )
+    .unwrap_err();
+    assert!(err.contains("--mqtt-client-id"), "{err}");
+    let err = provision_mqtt(&["--mqtt-user", "nova"], "").unwrap_err();
+    assert!(err.contains("--mqtt-host"), "{err}");
+    let long = "t".repeat(53);
+    let mut args = MQTT_ARGS.to_vec();
+    args.extend(["--mqtt-grid-voltage-topic", &long]);
+    let err = provision_mqtt(&args, "").unwrap_err();
+    assert!(err.contains("grid_voltage_topic"), "{err}");
+}
+
+#[test]
+fn scenario_inspect_reports_whether_the_mqtt_record_decodes_never_a_value() {
+    let pw = "inspect-secret-pw";
+    let mut args = MQTT_ARGS.to_vec();
+    args.extend(["--secrets", "-"]);
+    let (_, out) = provision_mqtt(&args, &format!("mqtt_password={pw}\n")).unwrap();
+    let image = std::fs::read(&out).unwrap();
+    let lines = inspect_image(&image).unwrap().join("\n");
+    assert!(lines.contains("Mqtt: ok"), "{lines}");
+    assert!(!lines.contains(pw) && !lines.contains("192.168") && !lines.contains("linky"));
+    // A damaged record reads as unreadable, still without a value.
+    let mut damaged = image.clone();
+    let at = damaged
+        .windows(12)
+        .position(|w| w == b"192.168.1.10")
+        .expect("the record is stored in plain postcard");
+    damaged[at] ^= 1;
+    let lines = inspect_image(&damaged).unwrap().join("\n");
+    assert!(lines.contains("Mqtt: unreadable"), "{lines}");
+}

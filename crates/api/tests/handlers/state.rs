@@ -265,6 +265,7 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
             reset_stalled: true,
             ap_password_default: true,
             energy_meter_unreadable: true,
+            mqtt_config_unreadable: true,
         },
         limits_rev: u32::MAX,
         system_rev: u32::MAX,
@@ -571,6 +572,26 @@ fn the_unreadable_meter_warning_is_shown() {
     assert!(
         ex.body
             .ends_with(r#""warnings":["energy_meter_unreadable"],"firmware_update":null}"#),
+        "{}",
+        ex.body
+    );
+}
+
+/// `m2-mqtt-client` D7: unreadable MQTT settings are a state warning with their own wire name.
+#[test]
+fn the_unreadable_mqtt_warning_is_shown() {
+    let ctx = StateContext {
+        warnings: Warnings {
+            mqtt_config_unreadable: true,
+            ..Warnings::default()
+        },
+        ..context()
+    };
+    let h = ChargerHarness::new(config(), normal(16_000), FakeController::idle_v9());
+    let ex = get_state(&h, 0, &ctx, "mqtt_config_unreadable");
+    assert!(
+        ex.body
+            .ends_with(r#""warnings":["mqtt_config_unreadable"],"firmware_update":null}"#),
         "{}",
         ex.body
     );

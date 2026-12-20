@@ -12,7 +12,7 @@ use config::{
     encode, validate_system, EnergyRecord, Record, RecordKey, SystemInput, BUILD_FLOOR_UNIX_S,
 };
 use evse_core::charger::{Mode, TemporarySetting, UserSettings, TEMPORARY_MAX_S};
-use nova_nvs::{build_image, Spec, SystemSpec};
+use nova_nvs::{build_image, MqttSpec, Spec, SystemSpec};
 use nvs_map::{CacheAdmit, FlashStats, RamFlash, RecordMap, CACHE_HOT_LINES, CACHE_LINE};
 
 /// The `nvs` partition of `partitions/min_spiffs.csv` and `openevse_16mb.csv`.
@@ -34,10 +34,25 @@ fn long_name(c: char) -> String {
     format!("{label}.{label}a")
 }
 
+/// The MQTT record at its largest (497 B with the retained option on, as the golden of `config`):
+/// every field at its bound.
+fn largest_mqtt() -> MqttSpec {
+    let mut m = MqttSpec::new(&long_name('m'), &"c".repeat(23), &"b".repeat(32));
+    m.port = 65_535;
+    m.protocol = "3.1.1".into();
+    m.user = "u".repeat(32);
+    m.password = "p".repeat(64);
+    m.use_retained = true;
+    for (i, t) in m.topics.iter_mut().enumerate() {
+        *t = format!("m{i}/{}", "x".repeat(49));
+    }
+    m
+}
+
 /// A commissioned, claimed unit: installer, user and credentials records, and the system record
 /// of the L2 fixture (`--fixture l2`). `largest`: the system record at its largest (every field
-/// at its bound, four extra host names) and an AP password, so every record is present and a
-/// garbage collection has the most data to migrate.
+/// at its bound, four extra host names), an AP password and the largest MQTT record, so every
+/// record is present and a garbage collection has the most data to migrate.
 fn unit(largest: bool) -> Vec<u8> {
     let spec = Spec {
         system: (!largest).then(|| {
@@ -47,6 +62,7 @@ fn unit(largest: bool) -> Vec<u8> {
             s
         }),
         ap_psk: largest.then(|| "a".repeat(63)),
+        mqtt: largest.then(largest_mqtt),
         installer_max_ma: Some(32_000),
         user_limit_ma: Some(16_000),
         installer_pin: Some("123456".into()),
@@ -189,7 +205,7 @@ fn user_stores_with(largest: bool, pattern: Pattern, writes: u32, admit: CacheAd
 }
 
 /// m1-config D6 wear, measured instead of estimated: 10,000 user writes of every [`Pattern`] cost
-/// at most 0.010 sector erases each (0.0062 to 0.0099 measured; the most with a temporary limit on
+/// at most 0.011 sector erases each (0.0062 to 0.0103 measured, 0.0099 before the largest MQTT record joined the unit; the most with a temporary limit on
 /// every write, the largest item), the garbage collection included, on the L2 fixture's unit and
 /// on a unit with every record at its largest. Each store erases at most one sector. The figures
 /// are printed for design D6 (`--nocapture`).
@@ -205,7 +221,7 @@ fn scenario_wear_of_user_writes_is_measured() {
                 run.collections,
                 f64::from(run.erases) / f64::from(WRITES)
             );
-            assert!(run.erases * 1000 <= WRITES * 10, "{} erases", run.erases);
+            assert!(run.erases * 1000 <= WRITES * 11, "{} erases", run.erases);
             assert!(run.erases >= WRITES / 200, "no garbage collection measured");
             assert_eq!(run.worst_erases_per_store, 1);
         }
@@ -219,7 +235,11 @@ fn scenario_wear_of_user_writes_is_measured() {
 /// migrated item (up to 59,165 read calls without the map's read cache, the `L2Wear` pattern);
 /// the read cache answers them from 512-byte lines, so the flash sees at most 57 reads of one
 /// line each (one core-1 hold each on the target), a plain store 48. Bounds pinned just above the
-/// measured figures so a change shows (`--nocapture` prints them).
+/// measured figures so a change shows (`--nocapture` prints them). The seventh key (the MQTT
+/// record, `m2-mqtt-client` task 2.1) costs a tombstone and more copies in a collecting store:
+/// 21 became 24 write/erase calls, 57 became 59 reads (the largest MQTT record
+/// included), and a collection's logical reads rose from 10,659 to 11,686. The Off bound on the
+/// target is measured by task 6.9.
 #[test]
 fn worst_store_operation_counts() {
     for largest in [false, true] {
@@ -230,9 +250,9 @@ fn worst_store_operation_counts() {
                 run.worst_plain_ops, run.worst_plain_reads, run.worst_ops, run.worst_reads
             );
             assert!(run.worst_plain_ops <= 5, "{} calls", run.worst_plain_ops);
-            assert!(run.worst_ops <= 21, "{} calls", run.worst_ops);
+            assert!(run.worst_ops <= 24, "{} calls", run.worst_ops);
             assert!(run.worst_plain_reads <= 48, "{}", run.worst_plain_reads);
-            assert!(run.worst_reads <= 57, "{}", run.worst_reads);
+            assert!(run.worst_reads <= 60, "{}", run.worst_reads);
         }
     }
 }
@@ -358,7 +378,7 @@ fn scenario_wear_of_energy_stores_is_measured() {
         );
         assert!(run.erases > 0, "no garbage collection measured");
         assert_eq!(run.worst_erases_per_store, 1);
-        assert!(run.worst_ops <= 21, "{} calls", run.worst_ops);
+        assert!(run.worst_ops <= 24, "{} calls", run.worst_ops);
     }
     assert!(worst.energy_len >= 33, "a real-sized record");
 }
@@ -456,10 +476,10 @@ fn reads_of_a_collecting_store_by_cache_line_budget() {
         (4, lines::<4>, 3_300),
         (8, lines::<8>, 3_100),
         (16, lines::<16>, 2_100),
-        (18, lines::<18>, 270),
-        (20, lines::<20>, 250),
-        (CACHE_HOT_LINES, lines::<CACHE_HOT_LINES>, 240),
-        (32, lines::<32>, 200),
+        (18, lines::<18>, 320),
+        (20, lines::<20>, 300),
+        (CACHE_HOT_LINES, lines::<CACHE_HOT_LINES>, 270),
+        (32, lines::<32>, 230),
         (39, lines::<39>, 110),
         (40, lines::<40>, 56),
     ];
@@ -501,7 +521,7 @@ fn logical_reads_of_a_store_with_the_key_cache() {
     let (plain, plain_erases) = logical_reads(&fresh, 20_000, true);
     println!("collecting installer store: {with} logical reads with the key cache, {without} without; plain store {plain}");
     assert_eq!((erases, plain_erases), (1, 0));
-    assert!(with <= 10_659 * 11 / 10, "{with}");
+    assert!(with <= 11_686 * 11 / 10, "{with}");
     assert!(without > 60_000, "{without}");
     assert_eq!(plain, logical_reads(&fresh, 20_000, false).0);
 }
@@ -518,7 +538,54 @@ fn aged_spec(aged: Option<u32>) -> Spec {
         user_limit_ma: Some(16_000),
         installer_pin: Some("123456".into()),
         pin_salt: Some([7; 16]),
+        // The seventh key at its largest, so the collection copies it too.
+        mqtt: Some(largest_mqtt()),
         aged_for_installer_ma: aged,
         ..Spec::default()
     }
+}
+
+/// Design A32: a record of 497 B takes the same map item as one of 496 B, so the wear figures of
+/// the largest record do not move with the retained option. The item's data is the key byte, the
+/// frame (code, zero pad, body, trailer) padded to one byte more than a multiple of the flash
+/// word: 501 B for bodies of 495 to 498 B. Measured as the span of flash that a store of the
+/// MQTT record leaves programmed, on an empty map (the tombstones of the other kinds, written
+/// first, are the same in every run), so the spans of 496 B and 497 B must be equal, 4 B above
+/// the span of 494 B (an item of 497 B) and 4 B below that of 499 B (505 B).
+#[test]
+fn the_mqtt_item_is_501_bytes_for_496_and_497_byte_records() {
+    let largest = {
+        let spec = Spec {
+            mqtt: Some(largest_mqtt()),
+            ..Spec::default()
+        };
+        let image = build_image(&spec, SIZE).expect("a valid spec");
+        nova_nvs::load_records(&image)
+            .expect("the image loads")
+            .into_iter()
+            .find(|(k, _)| *k == RecordKey::Mqtt)
+            .expect("the MQTT record")
+            .1
+    };
+    assert_eq!(largest.len(), 497, "the largest record, option on");
+    let span = |len: usize| {
+        let mut map =
+            RecordMap::new(RamFlash::new(vec![0xFF; SIZE as usize]), 0..SIZE).expect("sectors");
+        block_on(map.load(|_, _| {})).expect("an empty map loads");
+        // Only the length matters to the frame; the body stays a valid-looking record.
+        let mut body = largest.clone();
+        body.resize(len, 0x5A);
+        block_on(map.store(RecordKey::Mqtt, &body)).expect("the store succeeds");
+        let bytes = map.flash().bytes();
+        bytes
+            .iter()
+            .rposition(|&b| b != 0xFF)
+            .expect("something written")
+            + 1
+    };
+    let (s494, s496, s497, s499) = (span(494), span(496), span(497), span(499));
+    println!("span 494: {s494}, 496: {s496}, 497: {s497}, 499: {s499}");
+    assert_eq!(s496, s497, "the same item for 496 B and 497 B");
+    assert_eq!(s496 - s494, 4, "501 B against 497 B");
+    assert_eq!(s499 - s497, 4, "505 B against 501 B");
 }

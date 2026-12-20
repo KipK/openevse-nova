@@ -19,6 +19,7 @@ pub mod guard;
 pub mod installer;
 pub mod installer_auth;
 pub mod lockout;
+pub mod mqtt;
 pub mod pin;
 pub mod queue;
 pub mod render;

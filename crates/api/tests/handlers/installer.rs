@@ -66,6 +66,8 @@ pub struct Rig {
     pub verdicts: Vec<Completion>,
     /// Outcomes of system writes, in order.
     pub system_results: Vec<Result<(), ApiError>>,
+    /// Outcomes of MQTT writes, in order.
+    pub mqtt_results: Vec<Result<(), ApiError>>,
     /// Outcomes of AP password writes, in order.
     pub ap_password_results: Vec<Result<(), ApiError>>,
     /// Completions of the meter jobs, for the energy handlers.
@@ -132,6 +134,7 @@ impl Rig {
             commissionings: Vec::new(),
             verdicts: Vec::new(),
             system_results: Vec::new(),
+            mqtt_results: Vec::new(),
             ap_password_results: Vec::new(),
             energy: api::energy::EnergyResults::new(),
             writing: None,
@@ -255,6 +258,9 @@ impl Rig {
             other => {
                 if let Some(r) = api::installer::system_result(&other) {
                     self.system_results.push(r);
+                }
+                if let Some(r) = api::mqtt::resource::mqtt_result(&other) {
+                    self.mqtt_results.push(r);
                 }
                 if let Some(r) = api::installer::ap_password_result(&other) {
                     self.ap_password_results.push(r);

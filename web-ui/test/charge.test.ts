@@ -589,9 +589,9 @@ describe('7.8 Charge warnings', () => {
     await start('fault');
     const warnings = [...new Set(Object.keys(fixtures.states)
       .filter(name => name.startsWith('warning_')).flatMap(name => stateFixture(name).warnings))];
-    expect(warnings).toHaveLength(12);
+    expect(warnings).toHaveLength(13);
     await send('fault', snapshot => { snapshot.warnings = warnings; });
-    const list = await openWarnings('12 warnings');
+    const list = await openWarnings('13 warnings');
     for (const code of warnings) {
       const title = t('warning.' + code);
       const badge = list.getByRole('button', { name: title });

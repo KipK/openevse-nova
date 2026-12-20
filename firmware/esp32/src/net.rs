@@ -30,11 +30,12 @@ use crate::config_task::with_config;
 use crate::storage;
 
 /// Socket slots of the station stack (embassy-net counts its own DNS and DHCP sockets in them):
-/// DNS + DHCP + mDNS (one multicast UDP socket) + the SNTP query socket + the 7 HTTP connection
-/// sockets (design D12) = 11 (design D11). embassy-net panics when a socket is added beyond it,
-/// so keep it at or above the count of live sockets; MQTT (M3) adds one.
+/// DNS + DHCP + mDNS (one multicast UDP socket) + the SNTP query socket + the MQTT session's TCP
+/// socket (`m2-mqtt-client` D3, A2) + the 7 HTTP connection sockets (design D12) = 12 (design D11).
+/// embassy-net panics when a socket is added beyond it, so keep it at or above the count of live
+/// sockets.
 pub const STA_HTTP_TASKS: usize = 7;
-static STA_RES: StaticCell<StackResources<{ 4 + STA_HTTP_TASKS }>> = StaticCell::new();
+static STA_RES: StaticCell<StackResources<{ 5 + STA_HTTP_TASKS }>> = StaticCell::new();
 
 /// The access point's stack: embassy-net's own DNS socket + the DHCP server's socket + the captive
 /// DNS server's socket (`ap_dhcp`, `m1-setup-network` D1) + the 3 HTTP connection sockets (design
