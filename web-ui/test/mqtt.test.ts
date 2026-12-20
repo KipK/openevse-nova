@@ -11,7 +11,7 @@ const noReadings = { grid_power: null, grid_current_l1: null, grid_current_l2: n
 const settings = {
   enabled: true, host: 'broker.lan', port: 1883, protocol: '5', client_id: 'nova-garage', user: 'nova', base_topic: 'nova/garage',
   grid_power_topic: 'meter/power', grid_current_l1_topic: 'meter/l1', grid_current_l2_topic: '', grid_current_l3_topic: '',
-  grid_voltage_topic: 'meter/volts',
+  grid_voltage_topic: 'meter/volts', use_retained: false,
 };
 const status = {
   state: 'connected', last_error: null, last_error_age_ms: null, connected_for_ms: 800,
@@ -318,4 +318,55 @@ it('drops a read that was started before a save', async () => {
   fake.ws.last.sendState(stateFixture('charging'));
   await advance(0);
   expect(field(/Broker host/).value).toBe('saved.lan');
+});
+
+it('scenario_retained_option_saved: the PUT carries use_retained true once ticked', async () => {
+  fake.http.on('PUT', path, json(200, document_({}, { use_retained: true })));
+  await start();
+  const box = field('Use retained values');
+  expect(box.checked).toBe(false);
+  expect(screen.getByText(/last value the broker kept/)).toBeTruthy();
+  await fireEvent.click(box);
+  await fireEvent.submit(box.form!);
+  await advance(0);
+  expect(body()).toEqual({ ...settings, use_retained: true });
+  expect(field('Use retained values').checked).toBe(true);
+});
+
+it('scenario_retained_option_kept: an untouched checkbox is sent as loaded', async () => {
+  fake.http.on('PUT', path, json(200, document_({}, { use_retained: true, host: 'other.lan' })));
+  await start(json(200, document_({}, { use_retained: true })));
+  expect(field('Use retained values').checked).toBe(true);
+  await fireEvent.input(field(/Broker host/), { target: { value: 'other.lan' } });
+  await fireEvent.submit(field('Password').form!);
+  await advance(0);
+  expect(body().use_retained).toBe(true);
+  expect(body().port).toBe(1883);
+});
+
+it('sends use_retained false, never omitted, when the document lacks it', async () => {
+  const { use_retained: _, ...old } = settings;
+  fake.http.on('PUT', path, json(200, document_()));
+  await start(json(200, { ...old, password_set: true, status }));
+  await fireEvent.submit(field('Password').form!);
+  await advance(0);
+  expect(body().use_retained).toBe(false);
+});
+
+it('scenario_retained_reading: marks a retained reading, not a live one', async () => {
+  await start(json(200, document_({ readings: {
+    ...noReadings,
+    grid_power: { value_milli: 1500000, age_ms: 2000, retained: true },
+    grid_current_l1: { value_milli: 12000, age_ms: 3000, retained: false },
+    grid_voltage: { value_milli: 230000, age_ms: 3000 },
+  } })));
+  expect(screen.getAllByText('retained, measurement age unknown')).toHaveLength(1);
+  expect(screen.getByText(/^1,500 W/).closest('dd')!.textContent).toContain('retained, measurement age unknown');
+});
+
+it('has the retained strings in French', async () => {
+  setLang('fr');
+  await start(json(200, document_({ readings: { ...noReadings, grid_power: { value_milli: 1000, age_ms: 1000, retained: true } } })));
+  expect(field('Utiliser les valeurs retenues')).toBeTruthy();
+  expect(screen.getByText('retenue, âge de la mesure inconnu')).toBeTruthy();
 });

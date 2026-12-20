@@ -6,7 +6,7 @@ export const unitKey: Record<Quantity, string> = {
   grid_power: 'unit.watts', grid_current_l1: 'unit.amps', grid_current_l2: 'unit.amps', grid_current_l3: 'unit.amps', grid_voltage: 'unit.voltage',
 };
 
-export type Reading = { value_milli?: number; error?: 'too_long' | 'not_a_number' | 'out_of_range'; age_ms: number };
+export type Reading = { value_milli?: number; error?: 'too_long' | 'not_a_number' | 'out_of_range'; age_ms: number; retained?: boolean };
 export type MqttStatus = {
   state: 'disabled' | 'waiting_network' | 'connecting' | 'connected' | 'backoff' | 'yielded';
   last_error: 'dns' | 'tcp' | 'timeout' | 'refused_auth' | 'refused' | 'protocol' | 'no_memory' | null;
@@ -24,6 +24,7 @@ export type MqttSettings = {
   client_id: string;
   user: string;
   base_topic: string;
+  use_retained: boolean;
 } & Record<`${Quantity}_topic`, string>;
 export type MqttDocument = MqttSettings & { password_set: boolean; status: MqttStatus };
 
@@ -33,7 +34,8 @@ export type MqttForm = Omit<MqttSettings, 'port'> & { port: number | null; passw
 export const topicFields = quantities.map(quantity => `${quantity}_topic` as const);
 
 export function toForm({ password_set: _, status: __, ...settings }: MqttDocument): MqttForm {
-  return { ...settings, password: '', clear_password: false };
+  // An absent `use_retained` on PUT means false, so the form always carries the stored value as a boolean.
+  return { ...settings, use_retained: settings.use_retained === true, password: '', clear_password: false };
 }
 
 /** The whole document; `password` only when the installer typed one or chose to clear it. Without a user the password goes too. */

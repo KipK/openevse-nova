@@ -134,6 +134,8 @@
     {#each topicFields as field (field)}
       {@render text(field, field === 'grid_power_topic' ? 'mqtt.sign_hint' : '')}
     {/each}
+    <label class="check"><input type="checkbox" bind:checked={form.use_retained} {disabled} aria-describedby="mqtt-use_retained-hint" />{t('mqtt.use_retained')}</label>
+    <small id="mqtt-use_retained-hint">{t('mqtt.use_retained_hint')}</small>
     <p>{t('mqtt.recipe')}</p>
     {#if invalid && !shown.includes(invalid)}<p role="status">{t('mqtt.invalid_field')}</p>{/if}
     {#if saveError && saveError.code !== 'invalid_field'}<p role="status">{t(installerWriteError(saveError))}</p>{/if}
