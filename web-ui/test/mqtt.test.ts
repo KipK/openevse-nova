@@ -359,9 +359,12 @@ it('scenario_retained_reading: marks a retained reading, not a live one', async 
     grid_power: { value_milli: 1500000, age_ms: 2000, retained: true },
     grid_current_l1: { value_milli: 12000, age_ms: 3000, retained: false },
     grid_voltage: { value_milli: 230000, age_ms: 3000 },
+    grid_current_l2: { error: 'not_a_number', age_ms: 4000, retained: true },
   } })));
-  expect(screen.getAllByText('retained, measurement age unknown')).toHaveLength(1);
+  expect(screen.getAllByText('retained, measurement age unknown')).toHaveLength(2);
   expect(screen.getByText(/^1,500 W/).closest('dd')!.textContent).toContain('retained, measurement age unknown');
+  // A retained error (e.g. `unavailable` replayed) is marked too (safety review 10.12, N2).
+  expect(screen.getAllByText('retained, measurement age unknown')[1].closest('dd')!.textContent).not.toMatch(/W|V/);
 });
 
 it('has the retained strings in French', async () => {

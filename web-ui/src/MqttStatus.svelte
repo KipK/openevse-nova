@@ -32,10 +32,10 @@
           {t('charge.missing')}
         {:else if reading.value_milli !== undefined}
           {t(unitKey[quantity], { value: number.format(reading.value_milli / 1000) })} ({age(reading.age_ms)})
-          {#if reading.retained}<br /><small>{t('mqtt.retained_marker')}</small>{/if}
         {:else}
           {t('mqtt.reading.' + reading.error)} ({age(reading.age_ms)})
         {/if}
+        {#if reading?.retained}<br /><small>{t('mqtt.retained_marker')}</small>{/if}
       </dd>
     {/each}
     <dt>{t('mqtt.dropped')}</dt>
