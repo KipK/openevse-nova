@@ -194,7 +194,7 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
 ## 8. Reviews and archive gate
 
 - [x] 8.1 Code review by an agent that did not write the code: `senior-dev` (read-only) for groups 1 and 3, `rust-dev` (read-only) for groups 2, 4 and 5, before each group is committed as done. Verify: findings fixed or answered in the task notes
-  - Done: groups 1 to 4 reviewed by a read-only `senior-dev` before their commits (ca0c67bd, e3f8c0f3, f94eccc0), findings fixed there; no review is recorded for group 5 (web-ui, f7eb5a5d).
+  - Done: groups 1 to 4 reviewed by a read-only `senior-dev` before their commits (ca0c67bd, e3f8c0f3, f94eccc0), findings fixed there; group 5 (web-ui, f7eb5a5d) reviewed read-only by `web-ui-dev` on 2026-12-20: no HIGH or MEDIUM; two LOWs answered, not changed (`chosen` written in an `$effect` with a plain `sent`: works, a style point; test gaps: the image line after the 409 and a 409 from the post-PIN re-check, which the UI handles identically).
 - [x] 8.2 `/simplify` on the non-trivial diffs (groups 1, 3, 4). Verify: run and its result noted
   - Done: simplify pass, doc-only fixes (184eb149).
 - [x] 8.3 Safety review of the whole diff by `safety-reviewer`, before archive: RAPI frames, the gate, the release paths, the note, the Off bound. Verify: gate passed
