@@ -17,6 +17,9 @@ fn snapshot(
     s.state.status = status;
     s.state.link = link;
     s.state.button_owned = button_owned;
+    // A reading confirmed Nova's pause (rule 6), as on the held path; the rule's own tests
+    // clear it.
+    s.state.pause_confirmed_at_ms = Some(read_at_ms);
     s
 }
 
@@ -72,12 +75,19 @@ fn table_handover_note_over_every_dimension() {
                 for published in [true, false] {
                     for none_open in [true, false] {
                         for seq in [0, 7] {
-                            for age in [0, 1000, 1001, 60_000] {
-                                let s = snapshot(status, link, owned, NOW - age);
+                            for (age, confirmed) in [0, 1000, 1001, 60_000]
+                                .into_iter()
+                                .flat_map(|age| [(age, true), (age, false)])
+                            {
+                                let mut s = snapshot(status, link, owned, NOW - age);
+                                if !confirmed {
+                                    s.state.pause_confirmed_at_ms = None;
+                                }
                                 let got = handover_note(&s, NOW, view(seq, published, none_open));
                                 let expect = status == GATE
                                     && link == LinkStatus::Up
                                     && owned
+                                    && confirmed
                                     && published
                                     && none_open
                                     && seq != 0
@@ -86,7 +96,8 @@ fn table_handover_note_over_every_dimension() {
                                     got,
                                     expect.then_some(7),
                                     "{status:?} {link:?} owned={owned} published={published} \
-                                     none_open={none_open} seq={seq} age={age}"
+                                     none_open={none_open} seq={seq} age={age} \
+                                     confirmed={confirmed}"
                                 );
                                 some += usize::from(got.is_some());
                             }
@@ -209,6 +220,28 @@ fn the_refusal_names_the_first_failing_rule() {
         handover_verdict(&button, NOW, view(7, true, true)),
         Err(NoNote::ButtonNotOwned)
     );
+    let mut unconfirmed = snapshot(GATE, LinkStatus::Up, true, NOW);
+    unconfirmed.state.pause_confirmed_at_ms = None;
+    assert_eq!(
+        handover_verdict(&unconfirmed, NOW, view(7, true, true)),
+        Err(NoNote::PauseNotConfirmed)
+    );
+}
+
+/// Safety review 8.3 LOW-1: a gate pause that no reading has confirmed writes no note, whatever
+/// else holds; the log names the rule.
+#[test]
+fn scenario_no_note_for_a_pause_not_confirmed_by_a_reading() {
+    let mut s = snapshot(GATE, LinkStatus::Up, true, NOW);
+    s.state.pause_confirmed_at_ms = None;
+    assert_eq!(
+        handover_verdict(&s, NOW, view(7, true, true)),
+        Err(NoNote::PauseNotConfirmed)
+    );
+    assert_eq!(NoNote::PauseNotConfirmed.as_str(), "pause not confirmed");
+    // Any confirmation time passes: the rule asks for a reading, not for its age.
+    s.state.pause_confirmed_at_ms = Some(0);
+    assert_eq!(handover_verdict(&s, NOW, view(7, true, true)), Ok(7));
 }
 
 #[test]

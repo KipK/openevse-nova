@@ -78,6 +78,8 @@ pub enum NoNote {
     NotGatePaused,
     /// The controller button is not known to be owned by Nova.
     ButtonNotOwned,
+    /// No state reading has confirmed Nova's pause yet (`pause_confirmed_at_ms` is `None`).
+    PauseNotConfirmed,
 }
 
 impl NoNote {
@@ -89,6 +91,7 @@ impl NoNote {
             NoNote::LinkNotUp => "link not up",
             NoNote::NotGatePaused => "not paused by a gate",
             NoNote::ButtonNotOwned => "button not owned",
+            NoNote::PauseNotConfirmed => "pause not confirmed",
         }
     }
 }
@@ -101,7 +104,12 @@ impl NoNote {
 /// 3. the snapshot is at most [`SNAPSHOT_MAX_AGE_MS`] old at `now_ms` (the snapshot's clock);
 /// 4. it shows the link up and the charger paused by Nova for a gate (not mode Off, a user pause,
 ///    an external stop or an unknown state);
-/// 5. it shows the controller button owned by Nova (A36).
+/// 5. it shows the controller button owned by Nova (A36);
+/// 6. it shows Nova's pause confirmed by a state reading (`pause_confirmed_at_ms`): a reading of
+///    the sleeping controller after the controller accepted Nova's latest run command, a `$FS`.
+///    Safety review 8.3 LOW-1: an external stop whose resume the controller refused, then the
+///    hold's `$FS`, shows a gate pause until the next reading latches the stop again, and that
+///    reading is the first that could confirm the pause.
 pub fn handover_verdict(
     snapshot: &Snapshot,
     now_ms: u64,
@@ -126,6 +134,8 @@ pub fn handover_verdict(
         Err(NoNote::NotGatePaused)
     } else if !state.button_owned {
         Err(NoNote::ButtonNotOwned)
+    } else if state.pause_confirmed_at_ms.is_none() {
+        Err(NoNote::PauseNotConfirmed)
     } else {
         Ok(view.handover_seq)
     }

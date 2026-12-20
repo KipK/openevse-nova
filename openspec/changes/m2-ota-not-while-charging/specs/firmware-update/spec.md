@@ -94,6 +94,13 @@ Every restart SHALL write the hand-over note in RTC slow memory at its last chec
 - **WHEN** an upload with `confirm=foreign-image` switches and the unit restarts
 - **THEN** the three words are written zero
 
+### Requirement: The hand-over note needs a confirmed pause
+The restart SHALL write the hand-over note only if its snapshot shows Nova's pause confirmed by a state reading of the sleeping controller received after the controller accepted Nova's latest `$FS`.
+
+#### Scenario: No note for an external stop after a refused resume
+- **WHEN** the controller sleeps for an external stop, the controller refuses the user's resume (`$NK`), and a held Nova upload's `$FS` reaches the sleeping controller and the unit restarts before the next state reading
+- **THEN** no note is written, and the new image reports the sleeping controller as "paused externally"
+
 ### Requirement: The hand-over note names its switch
 The hand-over note SHALL be three words: a fixed magic, the `otadata` sequence that the update's switch wrote, and the bitwise complement of the magic XOR that sequence.
 
