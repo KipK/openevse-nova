@@ -53,15 +53,23 @@ build_baseline() {
     echo "baseline: commit $base not found and not fetched: no baseline image, its tests will skip" >&2; return 0
   fi
   scratch=$(mktemp -d "$(dirname "$root")/nova-base.XXXXXX")
-  # shellcheck disable=SC2064
-  trap "git -C '$root' worktree remove --force '$scratch/tree' >/dev/null 2>&1; rm -rf '$scratch'" RETURN
-  if ! { git -C "$root" worktree add --detach "$scratch/tree" "$base" \
-         && (cd "$scratch/tree/firmware/esp32" && CARGO_TARGET_DIR="$scratch/target" ./build.sh test esp32s3 --version-suffix m); }; then
-    echo "baseline: build of $base failed: no baseline image, its tests will skip" >&2; return 0
+  # Explicit cleanup, no `trap ... RETURN`: that trap is not local to the function, it fired again when `build` returned,
+  # where the removed worktree made `git worktree remove` fail and `set -e` end the build with 128 (nightly 50684710487).
+  local built=
+  if git -C "$root" worktree add --detach "$scratch/tree" "$base" \
+     && (cd "$scratch/tree/firmware/esp32" && CARGO_TARGET_DIR="$scratch/target" ./build.sh test esp32s3 --version-suffix m); then
+    mkdir -p "$dist"
+    cp "$scratch/tree/firmware/esp32/dist/nova-test-esp32s3-m.bin" "$scratch/tree/firmware/esp32/dist/nova-test-esp32s3-m.merged.bin" "$dist/"
+    echo "$base" > "$dist/nova-test-esp32s3-m.commit"
+    built=1
   fi
-  mkdir -p "$dist"
-  cp "$scratch/tree/firmware/esp32/dist/nova-test-esp32s3-m.bin" "$scratch/tree/firmware/esp32/dist/nova-test-esp32s3-m.merged.bin" "$dist/"
-  echo "$base" > "$dist/nova-test-esp32s3-m.commit"
+  git -C "$root" worktree remove --force "$scratch/tree" >/dev/null 2>&1 || true
+  git -C "$root" worktree prune || true
+  rm -rf "$scratch"
+  if [ -z "$built" ]; then
+    echo "baseline: build of $base failed: no baseline image, its tests will skip" >&2
+  fi
+  return 0
 }
 
 build() {
