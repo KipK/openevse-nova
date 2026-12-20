@@ -515,6 +515,7 @@
   "mqtt.grid_current_l3_topic": "Grid current L3 topic (A)",
   "mqtt.grid_voltage_topic": "Grid voltage topic (V, line to neutral)",
   "mqtt.sign_hint": "Positive = import from the grid, negative = export.",
+  "mqtt.three_phase_hint": "Three-phase installations only. Leave this topic empty on single phase.",
   "mqtt.use_retained": "Use retained values",
   "mqtt.use_retained_hint": "On, the last value the broker kept is taken at once after a reconnect. Its measurement age is unknown, so it is marked retained. Once load shedding exists, a retained value can only lower the charging current.",
   "mqtt.retained_marker": "retained, measurement age unknown",

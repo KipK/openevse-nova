@@ -74,6 +74,11 @@ it('scenario_open_mqtt', async () => {
   expect(field('Grid power topic (W)').value).toBe('meter/power');
   expect(field('Grid voltage topic (V, line to neutral)').value).toBe('meter/volts');
   expect(screen.getByText('Positive = import from the grid, negative = export.')).toBeTruthy();
+  for (const phase of ['L2', 'L3']) {
+    const hint = document.getElementById(field(`Grid current ${phase} topic (A)`).getAttribute('aria-describedby')!.split(' ')[0]);
+    expect(hint?.textContent).toBe('Three-phase installations only. Leave this topic empty on single phase.');
+  }
+  expect(field('Grid current L1 topic (A)').getAttribute('aria-describedby')).toBeNull();
   expect(screen.getByText(/docs\/mqtt-meter-recipe\.md/)).toBeTruthy();
   expect(screen.getByText(/^Connected/)).toBeTruthy();
   const protocol = [...field('Protocol').querySelectorAll('option')].map(option => option.value);

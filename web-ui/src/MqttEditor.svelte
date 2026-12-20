@@ -24,6 +24,11 @@
   // A primitive, so a new snapshot does not restart the refresh timer.
   const online = $derived(connection.health.installerActions);
   const disabled = $derived(!online || saving || !form);
+  const hints: Partial<Record<string, string>> = {
+    grid_power_topic: 'mqtt.sign_hint',
+    grid_current_l2_topic: 'mqtt.three_phase_hint',
+    grid_current_l3_topic: 'mqtt.three_phase_hint',
+  };
   const shown: string[] = ['host', 'port', 'protocol', 'client_id', 'user', 'password', 'base_topic', ...topicFields];
   const invalid = $derived(saveError?.code === 'invalid_field' ? String(saveError.details.field) : undefined);
 
@@ -132,7 +137,7 @@
     <h3>{t('mqtt.measurements')}</h3>
     <small>{t('mqtt.measurements_hint')}</small>
     {#each topicFields as field (field)}
-      {@render text(field, field === 'grid_power_topic' ? 'mqtt.sign_hint' : '')}
+      {@render text(field, hints[field] ?? '')}
     {/each}
     <label class="check"><input type="checkbox" bind:checked={form.use_retained} {disabled} aria-describedby="mqtt-use_retained-hint" />{t('mqtt.use_retained')}</label>
     <small id="mqtt-use_retained-hint">{t('mqtt.use_retained_hint')}</small>

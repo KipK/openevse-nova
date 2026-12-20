@@ -515,6 +515,7 @@
   "mqtt.grid_current_l3_topic": "Topic du courant réseau L3 (A)",
   "mqtt.grid_voltage_topic": "Topic de la tension réseau (V, phase-neutre)",
   "mqtt.sign_hint": "Positif = import depuis le réseau, négatif = export.",
+  "mqtt.three_phase_hint": "Installations triphasées seulement. En monophasé, laissez ce topic vide.",
   "mqtt.use_retained": "Utiliser les valeurs retenues",
   "mqtt.use_retained_hint": "Activé, la dernière valeur gardée par le broker est prise dès la reconnexion. Son âge de mesure est inconnu : elle est marquée retenue. Quand le délestage existera, une valeur retenue pourra seulement baisser le courant de charge.",
   "mqtt.retained_marker": "retenue, âge de la mesure inconnu",
