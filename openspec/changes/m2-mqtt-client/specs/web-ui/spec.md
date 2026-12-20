@@ -13,6 +13,10 @@ The MQTT section SHALL offer the installer the MQTT settings, and SHALL ask for 
 - **WHEN** the installer ticks "Use retained values" and saves
 - **THEN** the PUT carries `use_retained` true
 
+#### Scenario: Retained option kept
+- **WHEN** "use retained values" is stored on and the installer changes the host and saves without touching the checkbox
+- **THEN** the PUT carries `use_retained` true
+
 #### Scenario: Refused by validation
 - **WHEN** a PUT is answered 422 naming the L1 topic
 - **THEN** the L1 field is marked with the reason and the other fields keep their input
