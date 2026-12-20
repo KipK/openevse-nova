@@ -100,6 +100,12 @@ const MQTT_TX: usize = 1024;
 const BUFFER_BYTES: usize = TCP_RX + TCP_TX + MQTT_RX + MQTT_TX;
 
 const KEEPALIVE_S: u16 = 30;
+/// smoltcp aborts a socket that hears nothing from its peer for this long. A quiet broker sends
+/// nothing between PINGRESPs, and minimq sends PINGREQ only 25 s after the last outbound packet, so
+/// this must exceed that: 1.5 × the keepalive, the bound the broker applies to Nova. A lost broker
+/// is found earlier by minimq's ping timeout (D3). It was 20 s, which cut every quiet session
+/// after 20 s (found at L3 on 2026-12-20; L2 never had 20 s of silence).
+const SOCKET_TIMEOUT: Duration = Duration::from_secs(KEEPALIVE_S as u64 * 3 / 2);
 /// DNS, TCP connect and CONNECT (D3).
 const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 /// A `publish()` or SUBSCRIBE write that does not complete is a lost session: minimq's keepalive
@@ -451,7 +457,7 @@ async fn attempt(stack: Stack<'static>, scheduler: &mut Scheduler) -> Outcome {
         Err(outcome) => return outcome,
     };
     let mut socket = TcpSocket::new(stack, &mut rx, &mut tx);
-    socket.set_timeout(Some(Duration::from_secs(20)));
+    socket.set_timeout(Some(SOCKET_TIMEOUT));
     let Some(settings) = read_config(|c| c.mqtt().clone()) else {
         return Outcome::Failed(ErrorKind::Protocol);
     };

@@ -235,6 +235,38 @@ def test_scenario_state_topics_at_the_bounded_rate(chain):
     assert all(m.payload == "charging" for m in sub.since(mark, f"{BASE}/status")), figures["status"]
 
 
+def test_scenario_quiet_session_stays_up(chain):
+    """Spec "Connected" over a quiet minute (L3 finding of 2026-12-20): with the charge Off nothing changes, so Nova
+    publishes only the 60 s refresh and a PINGREQ 25 s after its last packet, and the broker sends nothing else. The
+    session stays up for 75 device s: no new connection, no `offline`, and the broker logs Nova's PINGREQs (the socket
+    used to abort after 20 s without a packet from the broker, before minimq's first ping)."""
+    unit = chain
+    try:
+        status, doc = api(unit, "POST", "/api/v1/commands/mode", {"mode": "off"}, session=True, timeout=60)
+        assert status == 200, (status, doc)
+        wait_until(lambda: try_state(unit) and try_state(unit)["status"]["kind"] != "charging", timeout_s=60,
+                   what="the charge to stop", step_s=1)
+        with Broker(config_extra="log_type debug") as broker, broker.subscribe(f"{BASE}/#") as sub:
+            put(unit, settings(broker))
+            wait_state(unit, "connected", 60)
+            sub.wait(AVAILABILITY, "online", timeout_s=20)
+            time.sleep(10)  # the publications of the new connection and of the Off are out
+            mark, before = sub.mark(), len(broker.connections())
+            pace = _Pace(unit)
+            time.sleep(75)
+            pace.stop()
+            st = status_of(unit)
+            assert len(broker.connections()) == before, broker.connections()[-3:]
+            assert not [m for m in sub.since(mark, AVAILABILITY) if m.payload == "offline"], "the session was lost"
+            assert st["state"] == "connected" and st["connected_for_ms"] >= 80_000, st
+            assert broker.log_lines("PINGREQ"), "no PINGREQ in the broker log: the session was not quiet"
+            _figures("quiet session", {"guest_s_per_host_s": round(pace.ratio, 3),
+                                       "pingreq": len(broker.log_lines("PINGREQ"))})
+    finally:
+        status, doc = api(unit, "POST", "/api/v1/commands/mode", {"mode": "normal"}, session=True, timeout=60)
+        assert status == 200, (status, doc)
+
+
 def test_scenario_nova_loses_power(chain):
     """Spec "Nova loses power", under MQTT 5: the chip is held in reset (`en low`: no FIN, no DISCONNECT), the broker
     publishes `offline` on `<base>/availability` within 60 s, and it is the retained value for a new subscriber. The
