@@ -57,7 +57,7 @@ Nova does not time out a reading in this change: it shows each reading with its 
 
 Use this when your source is a Home Assistant entity, for example the ZLinky (Linky TIC to Zigbee) integrated through zigbee2mqtt. Home Assistant republishes only what Nova needs, as raw numbers.
 
-ZLinky update rates seen on the owner's unit (single-phase Linky in standard mode, reporting configured for fast refresh, probe 0.5): apparent power (SINSTS) and RMS current (IRMS1) are reported at most every 2 s when the value is above 100 VA, and every 30 s below that; RMS voltage (URMS1) about once a minute. Some ZLinky attributes are polled only every 600 s by default (`measurement_poll_interval`); check yours, it differs between setups.
+ZLinky update rates seen on the owner's unit (single-phase Linky in standard mode, reporting configured for fast refresh, probe 0.5): apparent power (SINSTS) and RMS current (IRMS1) are reported within 2 s when the value changes by more than 100 VA, and otherwise every 30 s (the periodic interval this owner set; it differs between setups); RMS voltage (URMS1) about once a minute. Some ZLinky attributes are polled only every 600 s by default (`measurement_poll_interval`); check yours, it differs between setups.
 
 Replace the entity ids with your own (check Developer tools, States). The names below are the zigbee2mqtt defaults for a device named `zlinky`:
 
