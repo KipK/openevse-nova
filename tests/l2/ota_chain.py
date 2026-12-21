@@ -383,7 +383,10 @@ def older_image() -> Path:
     `--features no-handover-note`, so it neither reads, clears nor writes the hand-over note, like an image from before
     this change. Built by `ci-run.sh nova build` with the other set-aside images (`./build.sh test esp32s3 --version-suffix
     m -- --features no-handover-note`); NOVA_L2_OLDER_APP overrides the path. An update uploads the app image. Missing
-    is a setup error under NOVA_L2_STRICT (as for A and B), a skip otherwise."""
+    is a setup error under NOVA_L2_STRICT (as for A and B), a skip otherwise; the esp32 `emu` run skips first, as in
+    `ota_images`."""
+    if os.environ.get("NOVA_L2_CHIP", "esp32s3") != "esp32s3":
+        pytest.skip("esp32 emu image: esp-emu never returns from WifiController::new, no network task runs")
     return _image("NOVA_L2_OLDER_APP", "nova-test-esp32s3-m.bin")
 
 
