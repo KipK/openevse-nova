@@ -14,7 +14,7 @@
 ## ADDED Requirements
 
 ### Requirement: State reports the effective voltage
-The state SHALL report in `measurements.voltage_mv` the effective grid voltage used by the energy meter, never the controller's `$GG` voltage, and in `measurements.voltage_source` its source, `measured` or `nominal`. A measured voltage SHALL carry the age since its reading was received, and its age SHALL never make it stale. A nominal voltage SHALL carry `age_ms` 0 and `stale` false.
+The state SHALL report in `measurements.voltage_mv` the effective grid voltage used by the energy meter, never the controller's `$GG` voltage, and never null, and in `measurements.voltage_source` its source, `measured` or `nominal`. A measured voltage SHALL carry the age since its reading was received, and its age SHALL never make it stale. A nominal voltage SHALL carry `age_ms` 0. Either SHALL be `stale` only when the charger snapshot is older than its maximum age, as every measurement then is.
 
 #### Scenario: Measured voltage
 - **WHEN** the effective voltage is a measured 236400 mV received 42000 ms ago
@@ -23,3 +23,7 @@ The state SHALL report in `measurements.voltage_mv` the effective grid voltage u
 #### Scenario: Nominal voltage
 - **WHEN** no usable voltage reading exists and the nominal voltage is 230000 mV
 - **THEN** `measurements.voltage_mv` is `{"value": 230000, "age_ms": 0, "stale": false}` and `measurements.voltage_source` is `nominal`
+
+#### Scenario: Voltage when Nova is stalled
+- **WHEN** the effective voltage is a measured 236400 mV and the charger snapshot is older than its maximum age
+- **THEN** `measurements.voltage_mv` is 236400 with `stale` true and `measurements.voltage_source` is `measured`

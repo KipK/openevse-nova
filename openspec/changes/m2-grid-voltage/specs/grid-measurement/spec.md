@@ -38,6 +38,14 @@ A voltage reading SHALL be usable only when it was received live, not as a retai
 - **WHEN** "use retained values" is on and the broker replays a retained voltage of 241000 mV after a connect, with no live reading yet
 - **THEN** the effective voltage is the nominal voltage with source `nominal`
 
+#### Scenario: Retained replay after a live reading
+- **WHEN** "use retained values" is on, the effective voltage is a measured 236400 mV received at t, and after a reconnect the broker replays a retained 241000 mV
+- **THEN** the effective voltage stays 236400 mV with source `measured` and receive time t
+
+#### Scenario: Bounds of the range
+- **WHEN** live readings of 80000 mV, then 480000 mV, then 480001 mV are received
+- **THEN** the effective voltage is 80000 mV, then 480000 mV, then still 480000 mV
+
 ### Requirement: Only the MQTT hand-off builds grid readings
 No code outside the MQTT hand-off SHALL construct a grid reading or change its receive time or its retained mark, so that no consumer can make a reading look live or newer than it is.
 

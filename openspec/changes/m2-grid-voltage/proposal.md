@@ -11,7 +11,7 @@ Nova's energy meter multiplies the controller current by the configured nominal 
   - **Usable** means received live and inside 80000 to 480000 mV, the range the RAPI link already allows for `$SV` (owner: the controller's bounds). A retained replay, a payload error and an out-of-range value are ignored: the previous usable reading, or the nominal voltage, stays in use.
   - Every MQTT settings change forgets the reading; the nominal voltage applies until the next live one.
 - **Energy meter.** Charging power, session energy and total energy use the effective voltage. Its voltage ceiling rises from 260000 to 480000 mV.
-- **Controller voltage (owner).** Nova sends the effective voltage to the controller with `$SV`, so the controller's own energy and power figures (its LCD, the `$GU` total used by the import) match Nova's. It is re-sent when it differs by at least 1 V from the last value sent, at most once every 30 s. The lost-reboot voltage check compares `$GG` with the last `$SV` the controller accepted.
+- **Controller voltage (owner).** Nova sends the effective voltage to the controller with `$SV`, so the controller's own energy and power figures (its LCD, the `$GU` total used by the import) match Nova's. It is re-sent when it differs by at least 1 V from the last value the controller accepted, at most once every 30 s. The lost-reboot voltage check compares `$GG` with the last `$SV` the controller accepted.
 - **State.** `measurements.voltage_mv` reports the effective voltage, with its source (`measured` or `nominal`) and the age of the reading. Today it echoes the controller's `$GG` voltage, which is only the nominal voltage Nova sent it.
 - **Web UI.** The charge details show the voltage and whether it is measured. The nominal voltage field says it is used only when no measured voltage arrives.
 - **User documentation.** One short section for non-technical users (owner).
@@ -21,6 +21,8 @@ Nova's energy meter multiplies the controller current by the configured nominal 
 - Power, currents and load shedding (`m2-load-shedding`).
 - Grid input over the HTTP API (M3).
 - A freshness setting for the voltage.
+- The `$GG` voltage of a controller with its own voltmeter (`OPENEVSE_2` builds, not a supported board): energy keeps the nominal voltage there, as today.
+- Telling a line-to-line voltage (about 400 V) from a phase voltage: both are in range; the documentation says which one to publish.
 
 ## Safety impact
 

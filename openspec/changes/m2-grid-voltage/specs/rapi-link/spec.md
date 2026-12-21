@@ -45,34 +45,53 @@ On Nova start, after a controller reboot and when the link recovers, Nova SHALL 
 ## ADDED Requirements
 
 ### Requirement: The controller voltage follows the effective voltage
-While synced, Nova SHALL send `$SV` with the effective grid voltage when it differs by at least 1000 mV from the last value sent with `$SV`, and no sooner than 30000 ms after the previous `$SV`. A voltage outside 80000 to 480000 mV SHALL NOT be sent. No `$SV` SHALL be sent in a controller boot whose resync `$SV` was rejected.
+While synced, Nova SHALL send `$SV` with the effective grid voltage when it differs by at least 1000 mV from the reference of the voltage check. A voltage outside 80000 to 480000 mV SHALL NOT be sent. No `$SV` SHALL be sent after a `$SV` of the current controller boot was rejected, until the next resync.
 
 #### Scenario: Measured voltage arrives
 - **WHEN** the link is synced after a resync `$SV 230000` accepted 40 s ago, and the effective voltage becomes a measured 236400 mV
 - **THEN** `$SV 236400` is sent
 
 #### Scenario: Small change
-- **WHEN** the last `$SV` sent was 236400 and the effective voltage becomes 236900 mV
+- **WHEN** the reference is an accepted `$SV 236400` and the effective voltage becomes 236900 mV
 - **THEN** no `$SV` is sent
 
-#### Scenario: Rapid changes
-- **WHEN** `$SV 236400` was sent 10 s ago and the effective voltage becomes 240000 mV
-- **THEN** `$SV 240000` is sent 20 s later, unless the effective voltage moved back within 1000 mV of 236400 mV meanwhile
-
 #### Scenario: Back to the nominal voltage
-- **WHEN** the installer stores new MQTT settings while the last `$SV` sent was a measured 236400 mV and the nominal voltage is 230000 mV
+- **WHEN** the installer stores new MQTT settings while the reference is a measured 236400 mV and the nominal voltage is 230000 mV
 - **THEN** `$SV 230000` is sent once the 30000 ms spacing allows
 
 #### Scenario: Voltmeter build
 - **WHEN** the resync `$SV` of this controller boot was answered `$NK`
 - **THEN** no `$SV` is sent until the next resync, whatever the effective voltage
 
+### Requirement: Voltage re-sends are spaced and yield to control
+A `$SV` sent while synced SHALL come at least 30000 ms after the previous `$SV`, the resync one included; the resync `$SV` itself is not delayed. A `$SV` that got no final answer SHALL be re-sent with the same value before any other value. Control commands, heartbeat pulses and `$SB` SHALL go before a due `$SV`.
+
+#### Scenario: Rapid changes
+- **WHEN** `$SV 236400` was accepted 10 s ago and the effective voltage becomes 240000 mV
+- **THEN** `$SV 240000` is sent 20 s later, unless the effective voltage moved back within 1000 mV of 236400 mV meanwhile
+
+#### Scenario: Unanswered SV is re-sent unchanged
+- **WHEN** `$SV 236400` timed out after a reference of 230000 and the effective voltage is now 240000 mV
+- **THEN** the next `$SV`, at least 30000 ms after the timed-out one, is `$SV 236400`, and `$SV 240000` follows only after it got a final answer
+
+#### Scenario: Control first
+- **WHEN** a `$SV` and a `$SC 10 V` for a lowered target are both due
+- **THEN** `$SC 10 V` is sent first
+
+#### Scenario: Random voltage sequences
+- **WHEN** random effective voltages (in and out of range), `$SV` answers (`$OK`, `$NK`, timeout), `$GG` readings, targets, link cuts and controller boots with and without `$AB` are applied
+- **THEN** no `$SV` outside 80000 to 480000 mV is sent, every `$SV` sent while synced comes at least 30000 ms after the previous `$SV`, and the link output invariants still hold
+
 ### Requirement: The voltage check follows the accepted value
-The reference of the lost-reboot voltage check SHALL be the value of the last `$SV` the controller accepted in the current controller boot. While a `$SV` that changes the value has no final answer, both the previous reference and the value sent SHALL count as matching. A `$SV` that times out SHALL keep both values matching until a later `$SV` is accepted. A `$SV` rejected after the resync SHALL disable the check until the next resync.
+The reference of the lost-reboot voltage check SHALL be the value carried by the last `$SV` frame the controller accepted in the current controller boot, whatever the effective voltage became while that frame waited for its answer. A `$SV` that timed out SHALL make its value count as matching, besides the reference, until a `$SV` gets a final answer. A `$SV` rejected after the resync SHALL disable the check until the next resync.
 
 #### Scenario: Reading after the new value is accepted
 - **WHEN** `$SV 236400` was accepted after a reference of 230000 and a `$GG` reply then reports 236400 mV
 - **THEN** no reboot is detected
+
+#### Scenario: Value changes while SV waits
+- **WHEN** `$SV 236400` is in flight, the effective voltage becomes 240000 mV, then `$OK` answers the frame and a `$GG` reply reports 236400 mV
+- **THEN** the reference is 236400 and no reboot is detected
 
 #### Scenario: Reboot after a voltage change
 - **WHEN** `$SV 236400` was accepted and a later `$GG` reply reports 240000 mV with no `$AB` received
@@ -81,6 +100,10 @@ The reference of the lost-reboot voltage check SHALL be the value of the last `$
 #### Scenario: Timed-out SV
 - **WHEN** `$SV 236400` timed out after a reference of 230000, and later `$GG` replies report 230000 or 236400 mV
 - **THEN** no reboot is detected from either value
+
+#### Scenario: Reboot after a timed-out SV
+- **WHEN** `$SV 236400` timed out after a reference of 230000, and a later `$GG` reply reports 240000 mV with no `$AB` received
+- **THEN** a lost reboot is detected
 
 #### Scenario: Rejected SV after the resync
 - **WHEN** a `$SV 236400` sent while synced is answered `$NK`
