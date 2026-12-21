@@ -1,7 +1,7 @@
 ---
 name: architect
 description: Architect / CTO for openevse-nova. Use for cross-cutting design decisions (crate boundaries, runtime and task model, data flow, storage, OTA, API shape), drafting or challenging OpenSpec proposals/designs, ADR-style trade-off analysis, and architecture review of a change or of agent output. Writes specs and design docs, not production code.
-model: claude-opus-5-6
+model: opus
 effort: high
 tools: Read, Grep, Glob, Bash, Write, Edit, WebSearch, WebFetch
 skills:

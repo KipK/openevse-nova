@@ -1,7 +1,7 @@
 ---
 name: senior-dev
 description: Senior Rust/embedded developer for openevse-nova's hardest implementation work — async/concurrency (Embassy or ESP-IDF tasks, channels, cancellation), state machines on the safety path (RAPI link manager, constraint resolver, heartbeat/comms loss), memory/heap/stack and image-size problems, tricky bugs that a first agent failed to fix, cross-crate refactors. Use instead of rust-dev or esp-firmware-dev when the task is subtle or a previous attempt failed.
-model: claude-opus-5-6
+model: opus
 effort: high
 skills:
   - nova-rust

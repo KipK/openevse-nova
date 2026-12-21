@@ -26,8 +26,6 @@ write code, specs and commits in English.
 ## Token / model routing
 Main session (Opus) talks with the user, drives OpenSpec, coordinates agents and does final verification. Delegate the rest:
 
-Models: opus = `claude-opus-5-6`, sonnet = `claude-sonnet-5-6`, pinned in `.claude/agents/*.md` (the `opus` / `sonnet` aliases follow the installed Claude Code version); haiku is the alias.
-
 | Need | Agent | Model / effort |
 |---|---|---|
 | Find code, facts in reference repos or this repo | `explorer` | haiku / low |
