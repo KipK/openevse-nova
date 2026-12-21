@@ -215,20 +215,24 @@ Verification tags: [L1] host, [L2] esp-emu esp32s3 + relay + OpenEVSE_Emulator, 
 ## 9. Owner-only hardware checks [L3] (agents never run or mark these)
 
 Now, on the test charger 192.168.1.147 (real v8.2 controller, Nova, no vehicle), by OTA:
-- [ ] 9.1 Nova update with no vehicle. With the debug console stream:
+- [x] 9.1 Nova update with no vehicle. With the debug console stream:
   - the controller reads 0xFE from the PIN check to the restart;
   - the new image logs `boot: hand-over note valid`;
   - one `$FE` 30–40 s after boot, then state 0x01. [L3]
-- [ ] 9.2 Abort mid-upload (Ctrl-C on curl at about 50 %): hold released, one `$FE` about 30 s later, unit not restarted. [L3]
+  - 2026-12-21, run by the coordinator on the owner's instruction on the test charger .147 (16 MB WiFi v1 board, controller 8.2.3.EU, release esp32 image a9690e7 by OTA, no vehicle; frames and logs from the debug console stream; raw logs in `.local/bench-logs/2026-12-21-m2-ota-l3/`), results validated by the owner: one `$FS` at the admission, `hold proven, held heap reserve`, every `$GS` read `fe` until the restart, `restart: hand-over note set (otadata sequence 24)`. New image: first `$GS` `fe` at 94 ms, attributed `Paused { by: Nova(Gate) }` (the hand-over; without a valid note it would be External), one `$FE` at 30,095 ms after boot, then state 0x01. The `boot: hand-over note valid` line itself was not seen: the 4 KiB console ring had dropped the first boot lines before the stream reconnected. No forbidden frame.
+- [x] 9.2 Abort mid-upload (Ctrl-C on curl at about 50 %): hold released, one `$FE` about 30 s later, unit not restarted. [L3]
+  - 2026-12-21, run by the coordinator on the owner's instruction on the test charger .147 (16 MB WiFi v1 board, controller 8.2.3.EU, release esp32 image a9690e7 by OTA, no vehicle; frames and logs from the debug console stream; raw logs in `.local/bench-logs/2026-12-21-m2-ota-l3/`), results validated by the owner: the body stopped at 606,208 of 1,211,920 B (`400 invalid_body`, update dropped), the gate reopened at once, one `$FE` 30,000 ms later, then state 0x01; same boot id before and after (no restart).
 - [x] 9.3 Hand-over memory on both dev boards (if 0.1b was not run then): kept across the OTA restart, zero after a power cycle. [L3] Covered by 0.1b (4 MB board and test charger, 2026-12-19); the 16 MB v3.0 board dropped by the owner
-- [ ] 9.4 Off during a held upload on the classic chip: mode Off stored (`config: store` lines) and kept across the switch restart; worst latency noted against D7. [L3]
-- [ ] 9.5 Heap rows on the classic chip: 2 streams + upload, 3 streams + upload (if group 4 is kept), `min_free` noted. [L3]
+- [x] 9.4 Off during a held upload on the classic chip: mode Off stored (`config: store` lines) and kept across the switch restart; worst latency noted against D7. [L3]
+  - 2026-12-21, run by the coordinator on the owner's instruction on the test charger .147 (16 MB WiFi v1 board, controller 8.2.3.EU, release esp32 image a9690e7 by OTA, no vehicle; frames and logs from the debug console stream; raw logs in `.local/bench-logs/2026-12-21-m2-ota-l3/`), results validated by the owner: Off at 50 % of a held upload: answered 200 in 16 ms, `Paused { by: Nova(ModeOff) }`, `config: UserStored` 83 ms after the Off event (D7 bound 1000 ms); the update switched; after the restart mode `off`, gate `mode_off`, `$FS` the first control frame, no `$FE` (no note: design failure-mode row "Switch restart, user paused or Off during the upload"; the status reads `paused_by` external with `mode_off` closed, and mode Normal returned the controller to state A).
+- [x] 9.5 Heap rows on the classic chip: 2 streams + upload, 3 streams + upload (if group 4 is kept), `min_free` noted. [L3]
+  - 2026-12-21, run by the coordinator on the owner's instruction on the test charger .147 (16 MB WiFi v1 board, controller 8.2.3.EU, release esp32 image a9690e7 by OTA, no vehicle; frames and logs from the debug console stream; raw logs in `.local/bench-logs/2026-12-21-m2-ota-l3/`), results validated by the owner: rows from the `HEAP periodic` lines (the `test` esp32 image does not link on this tree, "Main stack is smaller than 32768 bytes", so no `/debug/stats`): 2 streams idle 72,944 B free; 2 streams + held upload 67,000..69,048 B free, `min_free` 60,824 B; 3 streams idle 67,408 B; 3 streams + held upload 59,192..63,512 B free, `min_free` 59,192 B. Both uploads `hold proven, held heap reserve`; main stack high-water 24,400 of 32,704 B.
 
 Later, with a real vehicle on the owner's chargers:
-- [ ] 9.6 Upload while the vehicle charges: 409 `charge_in_progress`, the charge undisturbed. [L3]
-- [ ] 9.7 Vehicle plugged in during an upload: no charge during the upload; the update completes; charging starts 30–40 s after the restart. [L3]
-- [ ] 9.8 Vehicle connected in B (full or waiting on its own timer) at the upload: held, then back to B or C after the hand-over. [L3]
-- [ ] 9.9 While asleep with the vehicle plugged, the controller keeps `ECVF_EV_CONNECTED` (closes `m1-ota` L3 task 6.6). [L3]
+- [x] 9.6 Upload while the vehicle charges: 409 `charge_in_progress`, the charge undisturbed. [L3] **Moved to `v1-real-charger-validation` task 2.10 (needs a vehicle; owner decision 2026-12-21).**
+- [x] 9.7 Vehicle plugged in during an upload: no charge during the upload; the update completes; charging starts 30–40 s after the restart. [L3] **Moved to `v1-real-charger-validation` task 2.11 (needs a vehicle; owner decision 2026-12-21).**
+- [x] 9.8 Vehicle connected in B (full or waiting on its own timer) at the upload: held, then back to B or C after the hand-over. [L3] **Moved to `v1-real-charger-validation` task 2.12 (needs a vehicle; owner decision 2026-12-21).**
+- [x] 9.9 While asleep with the vehicle plugged, the controller keeps `ECVF_EV_CONNECTED` (closes `m1-ota` L3 task 6.6). [L3] **Moved to `v1-real-charger-validation` task 2.13 (needs a vehicle; owner decision 2026-12-21).**
 
 Now, on the test charger (no vehicle needed):
-- [ ] 9.10 Button owned (`button_owned` true in the state): during the switch restart of an update, press the controller button once. The controller stays 0xFE, the new image logs `boot: hand-over note valid`, and the `$FE` comes 30–40 s after boot (design A20, R3). [L3]
+- [x] 9.10 Button owned (`button_owned` true in the state): during the switch restart of an update, press the controller button once. The controller stays 0xFE, the new image logs `boot: hand-over note valid`, and the `$FE` comes 30–40 s after boot (design A20, R3). [L3] **Moved to `v1-real-charger-validation` task 6.4 (the test charger has no button; owner decision 2026-12-21).**

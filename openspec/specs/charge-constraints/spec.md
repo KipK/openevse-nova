@@ -36,7 +36,7 @@ Each resolution SHALL report the binding cap (source and value in mA) and the li
 - **THEN** the same binding source is reported on every evaluation of these inputs
 
 ### Requirement: Permission gates are AND-ed
-Charging SHALL be allowed only when every gate is open. Gates in this change: mode Off, controller fault, heartbeat unavailable, unsupported controller, installer configuration invalid, permitted current below 6000 mA. Every closed gate SHALL be reported. No cap or request SHALL reopen a closed gate.
+Charging SHALL be allowed only when every gate is open. Gates: mode Off, controller fault, heartbeat unavailable, unsupported controller, installer configuration invalid, permitted current below 6000 mA, firmware update. Every closed gate SHALL be reported. No cap or request SHALL reopen a closed gate.
 
 #### Scenario: Mode Off and controller fault together
 - **WHEN** the mode is Off and the controller reports a GFCI fault
@@ -45,6 +45,10 @@ Charging SHALL be allowed only when every gate is open. Gates in this change: mo
 #### Scenario: Higher user limit does not reopen a gate
 - **WHEN** the mode is Off and the user raises the limit to 32000 mA
 - **THEN** charging is still not allowed
+
+#### Scenario: Firmware update gate
+- **WHEN** a firmware update hold is in force and every other gate is open
+- **THEN** charging is not allowed, the target is pause, and the closed gate "firmware update" is reported
 
 ### Requirement: Per-source freshness
 Each measured input (controller maximum, cable cap, controller fault state) SHALL carry its observation time and a per-source maximum age. A stale input SHALL be replaced by its source's safe value: for the controller maximum and cable cap, the lower of 6000 mA and the last observed value (6000 mA if never observed); "fault present" for the fault state. Refreshing one source SHALL NOT refresh another.
