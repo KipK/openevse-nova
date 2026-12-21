@@ -95,11 +95,11 @@ A `$SV` sent while synced SHALL come at least 30000 ms after the previous `$SV`,
 
 #### Scenario: Rapid changes
 - **WHEN** `$SV 236400` was accepted 10 s ago and the effective voltage becomes 240000 mV
-- **THEN** `$SV 240000` is sent 20 s later, unless the effective voltage moved back within 1000 mV of 236400 mV meanwhile
+- **THEN** `$SV 239999` (240000 mV minus 1 mV, a controller default) is sent 20 s later, unless the effective voltage moved back within 1000 mV of 236400 mV meanwhile
 
 #### Scenario: Unanswered SV is re-sent unchanged
 - **WHEN** `$SV 236400` timed out after a reference of 231000 and the effective voltage is now 240000 mV
-- **THEN** the next `$SV`, at least 30000 ms after the timed-out one, is `$SV 236400`, and `$SV 240000` follows only after it got a final answer
+- **THEN** the next `$SV`, at least 30000 ms after the timed-out one, is `$SV 236400`, and `$SV 239999` follows only after it got a final answer
 
 #### Scenario: Control first
 - **WHEN** a `$SV` and a `$SC 10 V` for a lowered target are both due
