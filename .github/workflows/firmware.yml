@@ -1,6 +1,7 @@
 # Nova firmware (firmware/esp32), the push job (m1-firmware-integration 8.6; the repository has no pull requests
 # in practice, and a pull_request run would save its own multi-GB build caches that no other ref can read):
-# builds the three image kinds (design D13) with the size gate, runs the build.rs guard's negative checks, the
+# builds the three image kinds (design D13) with the size gate (plus the classic-chip `test` bench image, for its
+# link only), runs the build.rs guard's negative checks, the
 # PR smoke on the test image (esp32s3: scenarios 1, 2, 3 and 6, `ci-run.sh nova smoke-pr`) and the classic-chip
 # smoke on the emu image (esp32, task 8.7: the whole radio-free suite, `ci-run.sh nova smoke`).
 # The whole suite runs in nightly.yml. The long soaks (NOVA_L2_SOAK, NOVA_L2_WEAR) run in no workflow, ever
@@ -128,6 +129,18 @@ jobs:
           # The set-aside images of the hook, auth, image-validity and OTA tests (tests/l2/ci-run.sh `build`)
           # are built by nightly.yml only: the PR smoke (PR_SMOKE) runs none of those tests.
           firmware/esp32/build.sh ${{ matrix.kind }} ${{ matrix.chip }}
+
+      # The classic-chip bench image (L3: the `test` kind on esp32 serves /debug/*). Only its link is checked here: on
+      # esp32 the main stack is what DRAM leaves after the statics and the heap, and the linker refuses it below
+      # 32 KiB (`.cargo/esp-config.toml`), so a static that fits the release image can still break this one.
+      - name: Build test esp32 (bench image, main stack floor)
+        if: matrix.kind == 'release' && matrix.chip == 'esp32'
+        env:
+          NOVA_SIZE_REPORT: ${{ github.workspace }}/ci-out/size-report.txt
+        run: |
+          set -euo pipefail
+          . ~/export-esp.sh
+          firmware/esp32/build.sh test esp32
 
       - name: Guard negative checks (each build must be refused)
         if: matrix.kind == 'release'

@@ -47,10 +47,16 @@ const RECLAIMED_BYTES: usize = 65_552;
 // named `.data` statics are 128 B: library statics of `minimq` and the socket state); they were not
 // attributed symbol by symbol.
 // The test image on the classic chip gives 1,280 B for the same reasons (48 B over the floor).
+// The test image on the classic chip gives 256 B more since the merge of `m2-mqtt-client` into
+// `m2-ota-not-while-charging` (62515210): each branch linked alone (96 B and 2,400 B over the floor),
+// together the update hold and hand-over note statics (the `control` charger +32 B, the snapshot
+// +24 B, the restart and `config` task pools +24 B, the slots +8 B, and ~90 B of unnamed `.data`)
+// left it 80 B under. It is now 176 B over. The release image was not changed: it sits at 0 B over
+// the floor, so its next static growth must be balanced here too.
 #[cfg(all(feature = "esp32", not(feature = "test-hooks")))]
 const MAIN_BYTES: usize = 44 * 1024 - 2304;
 #[cfg(all(feature = "esp32", feature = "test-hooks"))]
-const MAIN_BYTES: usize = 44 * 1024 - 2048 - 1280;
+const MAIN_BYTES: usize = 44 * 1024 - 2048 - 1536;
 #[cfg(feature = "esp32s3")]
 const MAIN_BYTES: usize = 80 * 1024;
 

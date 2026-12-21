@@ -92,7 +92,9 @@ are never shipped and carry no TLS; `NOVA_SIZE_GATE` overrides the gate of any k
 also fails when the embedded UI (`ui/*`, zopfli gzip, `ui_pack.rs`) exceeds 92,160 B and prints its size; the
 same file is included by the host test `crates/api/tests/ui_budget.rs`. On esp32 `build.sh` sets `ESP_HAL_CONFIG_MIN_CHIP_REVISION=100` so the image
 header accepts first-generation boards (ESP32 v1.0, esp-hal defaults to v3.0); not on esp32s3 (task 1.6).
-`.cargo/esp-config.toml` makes the linker refuse a core-0 stack below 32 KB.
+`.cargo/esp-config.toml` makes the linker refuse a core-0 stack below 32 KB. On esp32 that stack is what DRAM leaves after
+the statics and the main heap, and `MAIN_BYTES` (`src/heap.rs`) is the balancing item, per kind; the `release esp32` CI job
+also builds `test esp32` (the bench image) so that a static growth that only breaks its link is caught.
 `--nvs <image>` writes an `nvs` image (`cargo run -p nova-nvs -- provision --out nvs.bin --partition-table partitions/min_spiffs.csv
 [--fixture l2 | --installer-max-ma N ...]`, `tools/nova-nvs/README.md`) into the `.merged.bin` at the `nvs` row of the partition table; the
 app image is unchanged. `NOVA_SIZE_REPORT=<file>` appends one size line per build (CI uploads it). `test` images also take
