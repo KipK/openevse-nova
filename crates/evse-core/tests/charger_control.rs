@@ -148,7 +148,8 @@ fn scenario_requested_effective_and_measured_current() {
     assert_eq!(measured.value, 15_800);
     assert_eq!(measured.observed_at_ms, h.now);
     assert!(!measured.stale);
-    assert_eq!(s.voltage_mv.map(|v| v.value), Some(229_999));
+    // The effective voltage (nominal here), no longer the controller's `$GG` figure.
+    assert_eq!(s.voltage.value_mv, 230_000);
 }
 
 #[test]

@@ -29,6 +29,7 @@ use evse_core::charger::{
     ButtonAction, ChargerState, ControllerFault, EnergyCounters, Event, EventKind, Value, Warning,
 };
 use evse_core::constraints::Gates;
+use evse_core::grid::VoltageSource;
 
 use heapless::{Deque, Vec};
 use rapi::link::SafetyCheck;
@@ -273,7 +274,9 @@ fn shown(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> Shown {
     // The observation times move on every reading; only values and staleness are shown.
     state.controller_capacity_ma = untimed(state.controller_capacity_ma);
     state.measured_current_ma = untimed(state.measured_current_ma);
-    state.voltage_mv = untimed(state.voltage_mv);
+    if let VoltageSource::Measured { received_at_ms } = &mut state.voltage.source {
+        *received_at_ms = 0;
+    }
     state.power_w = untimed(state.power_w);
     // Core 1's counters change on every reading; the meter on core 0 shows the energy, at the
     // granularity a client sees: whole Wh, and the session time in whole minutes (the forced

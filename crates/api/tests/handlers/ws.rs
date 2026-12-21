@@ -23,6 +23,7 @@ use evse_core::charger::{
 };
 use evse_core::charger::{ChargerState, TemporarySetting};
 use evse_core::constraints::{CapSource, ControllerTarget, Gate, Gates};
+use evse_core::grid::{EffectiveVoltage, VoltageSource};
 use proptest::prelude::*;
 use rapi::link::SafetyCheck;
 
@@ -55,7 +56,10 @@ pub(crate) fn snapshot(seq: u32, permitted_ma: u32, now_ms: u64) -> Snapshot {
     state.requested = ControllerTarget::Run { current_a: 16 };
     state.controller_capacity_ma = Some(at(32_000, now_ms));
     state.measured_current_ma = Some(at(15_800, now_ms));
-    state.voltage_mv = Some(at(230_000, now_ms));
+    state.voltage = EffectiveVoltage {
+        value_mv: 230_000,
+        source: VoltageSource::Nominal,
+    };
     state.power_w = Some(at(11_040, now_ms));
     state.vehicle_connected = Some(true);
     state.temperature_dc = Some(at(250, now_ms));

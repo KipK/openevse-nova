@@ -12,13 +12,15 @@
 //!
 //! Units: energy is held in nJ and time in ms, so rounding never builds up; only [`Saved`]
 //! (mWh, s) and the getters (Wh, s) are rounded down.
-use crate::charger::{EnergyCounters, MAX_CURRENT_MA, MAX_STEP_MS, MAX_VOLTAGE_MV};
+use crate::charger::{EnergyCounters, MAX_CURRENT_MA, MAX_STEP_MS};
+use rapi::link::MAX_VOLTAGE_MV;
 
 /// 1 mWh = 3.6 J.
 pub const NJ_PER_MWH: u128 = 3_600_000_000;
 /// 1 Wh = 3600 J.
 pub const NJ_PER_WH: u128 = 1000 * NJ_PER_MWH;
-/// Highest power the counters can carry, µW (D1 step 2): 260000 mV × 80000 mA × 3 phases.
+/// Highest power the counters can carry, µW (D1 step 2): 480000 mV × 80000 mA × 3 phases
+/// (the link's `$SV` ceiling, `m2-grid-voltage` D1).
 const MAX_POWER_UW: u128 = MAX_VOLTAGE_MV as u128 * MAX_CURRENT_MA as u128 * 3;
 
 /// The meter as it is saved and restored (the config crate's `EnergyV1` carries the same

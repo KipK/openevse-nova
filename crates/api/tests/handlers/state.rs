@@ -14,6 +14,7 @@ use evse_core::charger::{
 use evse_core::charger::{ChargerConfig, TemporarySetting, UpdateHold};
 use evse_core::constraints::{CapSource, CapState, CapStatus, ControllerTarget, Gate, Gates};
 use evse_core::energy::{Meter, Saved};
+use evse_core::grid::{EffectiveVoltage, VoltageSource};
 
 use crate::charger_support::{config, normal, ChargerHarness};
 use crate::link_support::{FakeController, Override};
@@ -111,7 +112,8 @@ fn scenario_never_observed_measurement() {
     // No frame was ever exchanged: no reading of any kind exists yet.
     let h = ChargerHarness::new(config(), normal(16_000), FakeController::idle_v9());
     let ex = get_state(&h, 0, &context(), "never_observed");
-    assert!(ex.body.contains(r#""voltage_mv":null"#), "{}", ex.body);
+    // The voltage is never null: the nominal one exists from boot (`m2-grid-voltage` D4).
+    assert!(ex.body.contains(r#""voltage_mv":{"value":"#), "{}", ex.body);
     assert!(ex
         .body
         .contains(r#""status":{"kind":"unknown","paused_by":null,"fault_state":null}"#));
@@ -225,7 +227,12 @@ pub fn full_state() -> ChargerState {
         controller_capacity_ma: Some(value(u32::MAX, 0)),
         controller_max_ma: Some(value(u32::MAX, 0)),
         measured_current_ma: Some(value(i32::MIN, 0)),
-        voltage_mv: Some(value(i32::MIN, 0)),
+        voltage: EffectiveVoltage {
+            value_mv: u32::MAX,
+            source: VoltageSource::Measured {
+                received_at_ms: u64::MAX,
+            },
+        },
         power_w: Some(value(i32::MIN, 0)),
         energy: EnergyCounters::default(),
         vehicle_connected: Some(true),
@@ -285,7 +292,6 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     s.vehicle_connected = Some(false);
     s.button_owned = false;
     s.measured_current_ma.as_mut().unwrap().stale = false;
-    s.voltage_mv.as_mut().unwrap().stale = false;
     s.temperature_dc.as_mut().unwrap().stale = false;
     s.controller_capacity_ma.as_mut().unwrap().stale = false;
     s.controller_max_ma.as_mut().unwrap().stale = false;

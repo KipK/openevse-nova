@@ -6,6 +6,7 @@ use rapi::link::{LinkConfig, SafetyCheck};
 use super::energy::EnergyCounters;
 
 use crate::constraints::{CapSource, CapStatus, ControllerTarget, Gates, CAP_COUNT, MIN_CHARGE_MA};
+use crate::grid::EffectiveVoltage;
 
 /// Lowest user limit: the J1772 minimum.
 pub const MIN_LIMIT_MA: u32 = MIN_CHARGE_MA;
@@ -242,8 +243,10 @@ pub struct ChargerState {
     /// next to the installer maximum in the foreign-image confirmation (`m1-ota` D2).
     pub controller_max_ma: Option<Value<u32>>,
     pub measured_current_ma: Option<Value<i32>>,
-    pub voltage_mv: Option<Value<i32>>,
-    /// Charging power in W: configured voltage × current × phases. The age and staleness of the
+    /// The grid voltage the meter and the controller use, and where it comes from
+    /// (`m2-grid-voltage` D4). Always present: the nominal voltage exists from boot.
+    pub voltage: EffectiveVoltage,
+    /// Charging power in W: effective voltage × current × phases. The age and staleness of the
     /// current reading; `None` when it is absent, negative or above 80000 mA.
     pub power_w: Option<Value<i32>>,
     /// Counters and debounced presence for core 0's meter (`m2-phases-energy-meter` D1). Not a

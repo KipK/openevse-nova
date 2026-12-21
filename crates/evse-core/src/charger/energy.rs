@@ -2,7 +2,7 @@
 //! D1–D3). They live on core 1, in RAM only, start at 0 at boot and are never reset: core 0's
 //! `energy::Meter` takes deltas from them. Nothing here reads a clock or touches control:
 //! the debounced presence feeds the meter only and replaces `vehicle_connected` nowhere.
-use rapi::link::{Health, Observed, Snapshot};
+use rapi::link::{Health, Observed, Snapshot, MAX_VOLTAGE_MV};
 
 use super::{vehicle_presence, STATE_C};
 
@@ -10,10 +10,6 @@ use super::{vehicle_presence, STATE_C};
 pub const MAX_STEP_MS: u64 = 3000;
 /// Plausible `$GG` current range, in mA (D2).
 pub const MAX_CURRENT_MA: i32 = 80_000;
-/// Highest voltage the counters use, mV: the top of the config range, not the link's own
-/// sanitising bound (480000 mV). Core 0's plausibility bound on
-/// a delta (D1 step 2) assumes it.
-pub const MAX_VOLTAGE_MV: u32 = 260_000;
 /// Boot-lock flag of the controller's vflags (A12): the readings carry no presence.
 const VFLAG_BOOT_LOCK: u16 = 0x4000;
 
@@ -201,7 +197,7 @@ fn power_uw(current_ma: i32, voltage_mv: u32, phases: u8) -> Option<u64> {
 
 /// Charging power in W, `V × I × phases / 1e6`; `None` for an implausible current.
 pub(super) fn power_w(current_ma: i32, voltage_mv: u32, phases: u8) -> Option<i32> {
-    // At most 260000 × 80000 × 3 / 1e6 = 62400.
+    // At most 480000 × 80000 × 3 / 1e6 = 115200, inside `i32`.
     power_uw(current_ma, voltage_mv, phases).and_then(|uw| i32::try_from(uw / 1_000_000).ok())
 }
 

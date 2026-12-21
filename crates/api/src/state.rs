@@ -339,10 +339,10 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
         read_at_ms,
         installer_max_ma,
     } = *snapshot;
-    if now_ms.saturating_sub(read_at_ms) > SNAPSHOT_MAX_AGE_MS {
+    let snapshot_old = now_ms.saturating_sub(read_at_ms) > SNAPSHOT_MAX_AGE_MS;
+    if snapshot_old {
         s.status = ChargeStatus::Unknown;
         s.measured_current_ma = outdated(s.measured_current_ma);
-        s.voltage_mv = outdated(s.voltage_mv);
         s.temperature_dc = outdated(s.temperature_dc);
         s.power_w = outdated(s.power_w);
         // A vehicle seen by a snapshot that core 1 stopped refreshing is not a vehicle seen now
@@ -394,7 +394,13 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
         },
         measurements: MeasurementsDoc {
             current_ma: measurement(s.measured_current_ma, now_ms),
-            voltage_mv: measurement(s.voltage_mv, now_ms),
+            // Task 2.1 adds the source; until then the effective voltage is shown as a
+            // reading with age 0, stale with the snapshot.
+            voltage_mv: Some(MeasurementDoc {
+                value: s.voltage.value_mv.into(),
+                age_ms: 0,
+                stale: snapshot_old,
+            }),
             temperature_ddegc: measurement(s.temperature_dc, now_ms),
             power_w: measurement(s.power_w, now_ms),
             controller_capacity_ma: measurement(s.controller_capacity_ma, now_ms),

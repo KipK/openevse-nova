@@ -140,7 +140,13 @@ fn a_down_link_marks_the_measurements_stale() {
     let ex = get_state(&h, h.now, &context(), "link_down");
     assert!(ex.body.contains(r#""link":"down""#), "{}", ex.body);
     assert!(ex.body.contains(r#""stale":true"#));
-    assert!(!ex.body.contains(r#""stale":false"#), "{}", ex.body);
+    // The voltage is not a reading of the link: it is the effective voltage, shown as is.
+    let without_voltage = ex.body.replacen(
+        r#""voltage_mv":{"value":230000,"age_ms":0,"stale":false},"#,
+        "",
+        1,
+    );
+    assert!(!without_voltage.contains(r#""stale":false"#), "{}", ex.body);
     assert!(ex.body.contains(r#""kind":"unknown""#));
 }
 

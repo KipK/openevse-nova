@@ -7,6 +7,7 @@ mod link_support;
 
 use charger_support::{config, normal, ChargerHarness};
 use evse_core::charger::{ChargerConfig, Command, EnergyCounters, Mode};
+use evse_core::measurement::RawReading;
 use link_support::{FakeController, Override};
 use proptest::prelude::*;
 use rapi::link::Health;
@@ -154,6 +155,41 @@ fn scenario_one_hour_at_16_a_single_phase() {
     let wh = (b.energy_nj - a.energy_nj) / WH_NJ;
     assert!((3679..=3681).contains(&wh), "{wh} Wh in {ms} ms");
     assert!((3_599_000..=3_601_000).contains(&ms));
+}
+
+/// A live voltage reading received now (tests build readings, `src/` never does).
+fn volts(h: &mut ChargerHarness, mv: i32) {
+    let now = h.now;
+    h.ch.observe_grid_voltage(0, Some(RawReading::live(Ok(mv), now)));
+}
+
+#[test]
+fn scenario_measured_voltage() {
+    let mut h = charging(16, 1);
+    volts(&mut h, 240_000);
+    h.advance(2000);
+    let s = h.ch.state(h.now);
+    assert_eq!(s.voltage.value_mv, 240_000);
+    assert_eq!(s.power_w.map(|p| p.value), Some(3840));
+}
+
+#[test]
+fn scenario_voltage_changes_during_a_charge() {
+    let mut h = charging(16, 1);
+    let (a, _) = next_reading(&mut h);
+    h.advance(1_799_000);
+    let (b, _) = next_reading(&mut h);
+    volts(&mut h, 240_000);
+    h.advance(1_799_000);
+    let (c, _) = next_reading(&mut h);
+    let first = (b.energy_nj - a.energy_nj) as f64 / WH_NJ as f64;
+    let second = (c.energy_nj - b.energy_nj) as f64 / WH_NJ as f64;
+    // 230 V then 240 V at 16 A for the counted time of each half hour.
+    let expect = |ms: u64, v: f64| v * 16.0 * ms as f64 / 3_600_000.0;
+    assert!((first - expect(b.charge_ms - a.charge_ms, 230.0)).abs() < 0.01);
+    assert!((second - expect(c.charge_ms - b.charge_ms, 240.0)).abs() < 0.01);
+    let total = (first + second).round() as i64;
+    assert!((3759..=3761).contains(&total), "{first} + {second} Wh");
 }
 
 #[test]

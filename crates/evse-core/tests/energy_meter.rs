@@ -15,7 +15,7 @@ const NJ_WH: u64 = 3_600_000_000_000;
 /// 230 V × 16 A single-phase, µW.
 const P16_UW: u64 = 230_000 * 16_000;
 /// Highest power core 1 can count, µW.
-const P_MAX_UW: u64 = 260_000 * 80_000 * 3;
+const P_MAX_UW: u64 = 480_000 * 80_000 * 3;
 
 /// Core 1 as the meter sees it: the counters and the D3 debounce, on a virtual clock.
 #[derive(Clone, Debug, Default)]
@@ -131,6 +131,19 @@ fn scenario_one_hour_at_16_a_single_phase_through_the_meter() {
     );
     let time = m.session_charge_time_s() - time0;
     assert!((3599..=3601).contains(&time), "{time} s");
+}
+
+#[test]
+fn the_highest_voltage_current_and_phases_are_plausible() {
+    let (mut m, mut c1) = plugged(saved(50_000, 0, true));
+    let before = m.total_wh();
+    // 480000 mV x 80000 mA x 3 phases over one 3000 ms step (the longest counted).
+    c1.c.charge_ms += 3000;
+    c1.c.energy_nj += P_MAX_UW * 3000;
+    c1.now += 3000;
+    let out = c1.observe(&mut m);
+    assert!(!out.rebaselined, "inside the plausibility bound");
+    assert_eq!(m.total_wh() - before, 96, "115.2 kW for 3 s");
 }
 
 #[test]

@@ -21,7 +21,7 @@ mod user;
 
 pub use energy::EnergyCounters;
 /// Bounds of the counters, for core 0's meter (`crate::energy`).
-pub(crate) use energy::{MAX_CURRENT_MA, MAX_STEP_MS, MAX_VOLTAGE_MV};
+pub(crate) use energy::{MAX_CURRENT_MA, MAX_STEP_MS};
 #[doc(hidden)]
 pub use inputs::{resolver_inputs, MaxAges, READING_POLL_PERIODS};
 pub use types::{
@@ -40,6 +40,8 @@ use rapi::link::{
 use rapi::{Feature, Frame};
 
 use crate::constraints::{resolve, CapSource, ControllerTarget, Gate, Gates, Resolution};
+use crate::grid::{EffectiveVoltage, VoltageSelector};
+use crate::measurement::RawReading;
 use energy::{power_w, EnergyTracker, Turn};
 use events::EventQueue;
 use run_state::{RunLatches, STATE_BOOT, STATE_DISABLED, STATE_SLEEPING};
@@ -161,6 +163,7 @@ pub struct Charger {
     obs: Observer,
     /// Energy counters and debounced presence for core 0's meter (`m2-phases-energy-meter`).
     energy: EnergyTracker,
+    grid_voltage: VoltageSelector,
     /// Sync generation whose `$GE` flags were checked for the button (0: none yet).
     button_checked_gen: u32,
     button_request: Option<RequestId>,
@@ -221,6 +224,7 @@ impl Charger {
             run: RunLatches::new(0),
             obs: Observer::default(),
             energy: EnergyTracker::default(),
+            grid_voltage: VoltageSelector::new(),
             button_checked_gen: 0,
             button_request: None,
             button_failed_on: None,
@@ -253,6 +257,17 @@ impl Charger {
             StartHint::UpdateHandover => self.handover_from_ms = Some(now_ms),
         }
         self
+    }
+
+    /// Takes the latest grid voltage reading of this control turn and the MQTT settings rev
+    /// (`m2-grid-voltage` D1, D2). Call it before `handle_tick` / `handle_bytes`.
+    pub fn observe_grid_voltage(&mut self, rev: u32, reading: Option<RawReading>) {
+        self.grid_voltage.observe(rev, reading);
+        self.link.set_voltage(self.effective_voltage().value_mv);
+    }
+
+    fn effective_voltage(&self) -> EffectiveVoltage {
+        self.grid_voltage.effective(self.cfg.link.voltage_mv)
     }
 
     pub fn config(&self) -> &ChargerConfig {
@@ -660,6 +675,7 @@ impl Charger {
         };
         let r = &self.resolution;
         let vehicle = self.vehicle_connected(now_ms);
+        let voltage = self.effective_voltage();
         ChargerState {
             seq: self.events.seq(),
             link: self.link_status(),
@@ -687,16 +703,12 @@ impl Charger {
                 observed_at_ms: o.observed_at_ms,
                 stale: value(o.observed_at_ms, polls.meter_ms),
             }),
-            voltage_mv: snap.meter.map(|o| Value {
-                value: o.value.voltage_mv,
-                observed_at_ms: o.observed_at_ms,
-                stale: value(o.observed_at_ms, polls.meter_ms),
-            }),
+            voltage,
             power_w: snap.meter.and_then(|o| {
                 Some(Value {
                     value: power_w(
                         o.value.current_ma,
-                        self.cfg.link.voltage_mv,
+                        voltage.value_mv,
                         self.cfg.installer_phases,
                     )?,
                     observed_at_ms: o.observed_at_ms,
@@ -851,7 +863,7 @@ impl Charger {
             health: self.link.health(),
             now_ms: now,
             state_max_age_ms: self.ages.state_ms,
-            voltage_mv: self.cfg.link.voltage_mv,
+            voltage_mv: self.effective_voltage().value_mv,
             phases: self.cfg.installer_phases,
         });
         for e in link_events {
