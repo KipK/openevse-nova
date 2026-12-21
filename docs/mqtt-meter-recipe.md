@@ -2,7 +2,7 @@
 
 Status: written for change `m2-mqtt-client` (task 8.1). The recipes below are **not yet verified on hardware**. The owner checks them at L3 in task 9.1; until then treat the YAML as a starting point, not a tested configuration.
 
-Nova subscribes to up to five MQTT topics and keeps the latest value of each in RAM. In this change the readings are only displayed in the installer MQTT status. They do not change any current limit, mode or charge (a later change, `m2-meter-input`, will use them).
+Nova subscribes to up to five MQTT topics and keeps the latest value of each in RAM. Apart from the voltage (see [Voltage](#5-voltage)), the readings are only displayed in the installer MQTT status. They do not change any current limit, mode or charge (a later change, `m2-meter-input`, will use them).
 
 ## 1. The contract: one raw number per topic
 
@@ -155,3 +155,12 @@ mosquitto_pub -h <broker> -r -t nova/meter/grid_current_l1 -m 12.5
 - Option **on**: after the save, the reading shows `12.5` at once, marked retained, and `retained` under the dropped counters did not grow. A plain `mosquitto_pub -t nova/meter/grid_current_l1 -m 12.6` then replaces it, and the mark goes.
 
 Not verified yet: the exact labels in the page, the behaviour on the owner's broker, and the YAML above on a live Home Assistant. Task 9.1 covers these at L3.
+
+## 5. Voltage
+
+The voltage topic makes Nova's energy count more accurate. Without it, Nova counts energy with the voltage set in the installer system page. With it, Nova uses the real voltage of your supply.
+
+- Publish the voltage of one phase, about 230 V. Do not publish the voltage between two phases (about 400 V): Nova would count far too much energy.
+- Nova keeps the last value it received, even if your meter stops sending.
+- Nova goes back to the configured voltage after a restart, after you change the MQTT settings, and until the first value arrives.
+- The voltage changes only the energy figures, in Nova and on the charger's display. It never changes the charging current.
