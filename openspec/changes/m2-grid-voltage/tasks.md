@@ -33,7 +33,7 @@
 ## 4. Web UI and documentation
 
 - [ ] 4.1 Charge details: voltage with "measured, N s ago" or "configured value"; installer system page: the hint under the nominal voltage field (used only without a measured voltage; a measured voltage is the voltage of one phase) and the measured value when in use (D6). French and English. The test fixtures get `voltage_source`. Verify: `npm run check`, `npm test` with tests for the 3 `web-ui` scenarios, `npm run build`, and `git diff --exit-code firmware/esp32/ui` clean after committing the rebuilt UI [L1]
-- [ ] 4.2 User documentation: a "Voltage" section in `docs/mqtt-meter-recipe.md` for non-technical readers. It says what the voltage topic is for, that the last value stays in use, when the configured value applies, that the value goes to the energy count only (Nova's and the charger's display), and that the topic carries the voltage of one phase (about 230 V), not the 400 V between two phases. Verify: at most about 120 words, no protocol jargon; read and accepted by the owner [L1]
+- [x] 4.2 User documentation: a "Voltage" section in `docs/mqtt-meter-recipe.md` for non-technical readers. It says what the voltage topic is for, that the last value stays in use, when the configured value applies, that the value goes to the energy count only (Nova's and the charger's display), and that the topic carries the voltage of one phase (about 230 V), not the 400 V between two phases. Verify: at most about 120 words, no protocol jargon; read and accepted by the owner [L1]
 
 ## 5. Hardware
 
