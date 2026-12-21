@@ -132,11 +132,11 @@ While a fresh state reports status `unknown` with link `up`, the UI SHALL show t
 - **THEN** the UI says the value is stored and will apply when Nova resumes, and sends nothing again on its own
 
 ### Requirement: Stale measurements are never shown as live
-A measurement whose `stale` flag is true SHALL be shown greyed with its age and SHALL NOT enter any figure shown as live, such as the power estimate. The UI SHALL NOT show "updated N s ago" text for live values.
+A measurement whose `stale` flag is true SHALL be shown greyed with its age and SHALL NOT enter any figure shown as live, such as the power. The UI SHALL NOT show "updated N s ago" text for live values.
 
 #### Scenario: Stale current
-- **WHEN** `measurements.current_ma.stale` is true
-- **THEN** the current is greyed with its age and no power estimate is shown as live
+- **WHEN** `measurements.current_ma.stale` and `measurements.power_w.stale` are true
+- **THEN** the current and the power are greyed with their age and no power is shown as live
 
 ### Requirement: The allowed maximum is the permitted current in every state
 Every allowed-maximum figure SHALL equal `limits.permitted_ma` of the latest state, including with no vehicle connected. Its block SHALL be accent-coloured only when nominal, neutral in mode Off and in a fault, and amber while the controller link is lost.
@@ -153,18 +153,22 @@ The UI SHALL always show the persistent mode separately from the charger status.
 - **THEN** the mode selector shows Normal and the status shows the fault with its code
 
 ### Requirement: The binding constraint leads, the details list every cap
-The banner SHALL show the binding constraint first and at most one item plus a count of others. The details view SHALL list every cap of `limits.caps` with its value, the closed gates, the chosen limit, the allowed maximum, the measured current, voltage, session energy, charging time and vehicle presence, each with its age when stale.
+The banner SHALL show the binding constraint first and at most one item plus a count of others. The details view SHALL list every cap of `limits.caps` with its value, the closed gates, the chosen limit, the allowed maximum, the measured current, voltage and power, the session energy, the session charge time and vehicle presence, each measurement with its age when stale.
 
 #### Scenario: Cable limit below the user limit
 - **WHEN** `binding` is `cable` at 13000 mA and the user limit is 16000 mA
 - **THEN** the banner names the cable and the details list cable 13 A and user 16 A
 
 ### Requirement: Session energy and charging time stay visible
-The UI SHALL keep showing the session energy and the charging time from the state after a pause, a mode Off or a fault, greyed when stale.
+The UI SHALL show `energy.session_wh` and `energy.session_charge_time_s` from the state, and keep showing them after a pause, a mode Off, a fault, a lost controller link and an unplug, until the next plug-in resets them.
 
 #### Scenario: Fault after a session
 - **WHEN** a fault occurs after 12.4 kWh were delivered
 - **THEN** the session energy still shows 12.4 kWh
+
+#### Scenario: After unplug
+- **WHEN** the vehicle was unplugged after a 12.4 kWh session
+- **THEN** the session energy still shows 12.4 kWh until the next plug-in
 
 ### Requirement: Commands are pending until a state confirms them
 After a command is accepted the UI SHALL show it in progress until a later state confirms it, and SHALL show "not confirmed" after 5 s without confirmation. It SHALL allow one request in flight per control and SHALL NOT show success before confirmation.
@@ -213,7 +217,7 @@ The main button SHALL offer "Switch back to Normal" in mode Off, "Pause" while N
 Every duration SHALL be shown as `m:ss` below one hour and `h:mm:ss` from one hour, in every screen and language.
 
 #### Scenario: Long session
-- **WHEN** `charge_time_s` is 6120
+- **WHEN** `energy.session_charge_time_s` is 6120
 - **THEN** the charging time reads `1:42:00`
 
 ### Requirement: The Charge screen never scrolls
@@ -224,14 +228,18 @@ The Charge screen SHALL fit without vertical scrolling on portrait viewports fro
 - **THEN** its document height does not exceed the viewport
 
 ### Requirement: Settings are split into sections with planned placeholders
-Settings SHALL offer the sections Wi-Fi, Status, Installer and Developer, plus MQTT, Home Assistant, Load shedding and Solar as placeholders, and the History tab as a placeholder. A placeholder SHALL show only that it is planned, with no control and no sample data.
+Settings SHALL offer the sections Wi-Fi, Status, Installer, MQTT and Developer, plus Home Assistant, Load shedding and Solar as placeholders, and the History tab as a placeholder. A placeholder SHALL show only that it is planned, with no control and no sample data.
 
 #### Scenario: Open a planned section
 - **WHEN** the user opens Solar
 - **THEN** the page says it is planned for a later version and offers no control
 
+#### Scenario: Open MQTT
+- **WHEN** the installer opens MQTT
+- **THEN** the page offers the MQTT settings and the connection status, not a placeholder
+
 ### Requirement: Status shows live and static diagnostics
-The Status section SHALL show the controller link, clock, temperature, lifetime energy and warnings from the live state, and the Nova version and build, controller firmware, hostname, device id and network from the latest `info` message of the stream, with no request and no refresh control.
+The Status section SHALL show the controller link, clock, temperature, the total energy of Nova's meter (`energy.total_wh`) and warnings from the live state, and the Nova version and build, controller firmware, hostname, device id and network from the latest `info` message of the stream, with no request and no refresh control.
 
 #### Scenario: Open Status
 - **WHEN** the user opens Status
@@ -240,6 +248,10 @@ The Status section SHALL show the controller link, clock, temperature, lifetime 
 #### Scenario: Network changes while Status is open
 - **WHEN** an `info` message with another station RSSI arrives while Status is open
 - **THEN** the section shows the new value without any user action
+
+#### Scenario: Total energy
+- **WHEN** a state shows `energy.total_wh` 1235000
+- **THEN** Status shows 1235 kWh
 
 ### Requirement: Installer access uses a PIN session held in memory
 Installer pages SHALL require a PIN login, show a countdown while locked out, show the host on the login form when it is an extra host name, offer a Lock action that logs out, and return to the login on any installer 401. The token SHALL be kept in memory only, never in browser storage, a cookie or the URL.
@@ -257,7 +269,7 @@ Installer pages SHALL require a PIN login, show a countdown while locked out, sh
 - **THEN** the UI explains that a USB erase is the only recovery and offers no PIN form
 
 ### Requirement: First run sets up the unit over the access point
-On an unclaimed unit the UI SHALL run setup in this order: create the PIN and log in, optionally change the access-point password, set the installer maximum, choose the Wi-Fi network and join it live, then an end page. The end page SHALL show Nova's new station address and its `<hostname>.local` name from the moment the join succeeded, and SHALL send no restart until the user asks to open Nova on the network.
+On an unclaimed unit the UI SHALL run setup in this order: create the PIN and log in, optionally change the access-point password, set the installer maximum and the phase count, choose the Wi-Fi network and join it live, then an end page. The end page SHALL show Nova's new station address and its `<hostname>.local` name from the moment the join succeeded, and SHALL send no restart until the user asks to open Nova on the network.
 
 #### Scenario: Fresh unit
 - **WHEN** a phone opens the UI of an unclaimed unit over its access point
@@ -347,11 +359,15 @@ The firmware update page SHALL read the image descriptor in the browser, require
 - **THEN** the UI says the update failed and the previous version runs
 
 ### Requirement: Destructive installer actions need a strong confirmation
-Restart, factory reset and access-point password changes SHALL be sent only after an explicit confirmation. Factory reset SHALL also require the current PIN and a typed confirmation.
+Restart, factory reset, access-point password changes and the energy meter reset SHALL be sent only after an explicit confirmation. Factory reset SHALL also require the current PIN and a typed confirmation.
 
 #### Scenario: Factory reset
 - **WHEN** the installer starts a factory reset
 - **THEN** nothing is sent until the PIN and the typed confirmation are given
+
+#### Scenario: Meter reset
+- **WHEN** the installer starts a meter reset
+- **THEN** nothing is sent until the installer confirms that the total will be set to 0
 
 ### Requirement: Warnings are discrete and lead to their detail
 Warnings SHALL appear as discrete badges that open their detail and SHALL NOT enlarge the Charge screen. `ap_password_default` SHALL offer the access-point password change.
@@ -528,3 +544,70 @@ The end page SHALL say that the Wi-Fi change is already done and offer one prima
 #### Scenario: Copy without a secure context
 - **WHEN** the user taps the copy action on the end page served at `http://192.168.4.1/`
 - **THEN** the station address is copied to the clipboard, and the page says so
+
+### Requirement: The installer chooses the phase count
+The commissioning step and the installer limits page SHALL offer the phase count as a choice between single-phase and three-phase, with single-phase preselected at commissioning. The choice SHALL state the assumption that the vehicle uses every phase of the charger with a balanced load, and that current limits stay per phase. The nominal voltage field SHALL be labelled as the voltage per phase, line to neutral in three-phase.
+
+#### Scenario: Commissioning step
+- **WHEN** the installer maximum step of the setup is shown
+- **THEN** single-phase is selected, three-phase can be chosen, and the request sent after confirmation carries the chosen `phases`
+
+#### Scenario: Defaulted phase count
+- **WHEN** the limits page reads `phases_defaulted` true
+- **THEN** it asks the installer to confirm the phase count
+
+#### Scenario: Installer changes the phase count
+- **WHEN** the installer selects three-phase on the limits page and saves
+- **THEN** the PUT carries `phases` 3 with the unchanged installer maximum
+
+### Requirement: Power comes from Nova's meter
+Every power figure SHALL show `measurements.power_w` from the state. The UI SHALL NOT compute power from the current and the voltage.
+
+#### Scenario: Three-phase charge
+- **WHEN** a state shows `measurements.power_w` 11040, fresh, with `current_ma` 16000 and `voltage_mv` 230000
+- **THEN** the power reads about 11 kW, not 3.7 kW
+
+### Requirement: The installer energy page offers reset and import
+The Installer section SHALL show the meter total and offer a meter reset and an import of the controller total. The import SHALL show the controller total and the total it would set from the energy resource, SHALL send that controller total only after an explicit confirmation, and SHALL be unavailable while `import_allowed` is false or the controller total is null.
+
+#### Scenario: Import offered
+- **WHEN** the energy resource reports `controller_total_wh` 400000, `import_wh` 1200000 and `import_allowed` true
+- **THEN** the page shows 400 kWh read from the controller and 1200 kWh as the new total, and sends nothing before the confirmation
+
+#### Scenario: Import done
+- **WHEN** the energy resource reports `import_allowed` false
+- **THEN** the import is unavailable and the page says a meter reset allows an import
+
+#### Scenario: Controller total changed
+- **WHEN** an import answers 409 `controller_total_changed`
+- **THEN** the page re-reads the energy resource and asks for confirmation again with the new values
+
+### Requirement: The installer configures MQTT
+The MQTT section SHALL offer the installer the MQTT settings, and SHALL ask for the PIN like the other installer pages without an installer session. The password field SHALL never be filled from the device: it SHALL show only whether a password is set, and SHALL send a password only when the installer typed one or chose to clear it.
+
+#### Scenario: Password left untouched
+- **WHEN** the installer changes the host and saves without touching the password field
+- **THEN** the PUT carries no `password` field
+
+#### Scenario: Retained option saved
+- **WHEN** the installer ticks "Use retained values" and saves
+- **THEN** the PUT carries `use_retained` true
+
+#### Scenario: Retained option kept
+- **WHEN** "use retained values" is stored on and the installer changes the host and saves without touching the checkbox
+- **THEN** the PUT carries `use_retained` true
+
+#### Scenario: Refused by validation
+- **WHEN** a PUT is answered 422 naming the L1 topic
+- **THEN** the L1 field is marked with the reason and the other fields keep their input
+
+### Requirement: The MQTT section shows the connection
+The MQTT section SHALL show the connection status, including the latest reading of each measurement topic with its age or its error, and a marker on a retained reading. It SHALL read the status when the section opens and refresh it while the section stays visible, at most every 5 s.
+
+#### Scenario: Reading with an error
+- **WHEN** the status holds the error `not_a_number` for grid power
+- **THEN** the page shows that the grid power topic receives a value that is not a number
+
+#### Scenario: Retained reading
+- **WHEN** the status holds a grid power reading with `retained` true
+- **THEN** the page shows the value with a marker saying it is a retained value whose measurement age is unknown

@@ -123,7 +123,7 @@ If the credentials record is unreadable, from a newer version, or missing while 
 - **THEN** the PIN status is "recovery_required", not unclaimed
 
 ### Requirement: Installer and system settings are validated
-Nova SHALL accept an installer maximum of 6000 to 80000 mA and a nominal voltage of 100000 to 260000 mV, and SHALL refuse other values with the field name and its bounds, storing nothing. The controller heartbeat interval SHALL NOT be configurable in this version.
+Nova SHALL accept an installer maximum of 6000 to 80000 mA, a phase count of 1 or 3, and a nominal voltage of 100000 to 260000 mV, and SHALL refuse other values with the field name and its bounds, storing nothing. The nominal voltage is the voltage per phase, line to neutral in three-phase. The controller heartbeat interval SHALL NOT be configurable in this version.
 
 #### Scenario: Installer maximum too high
 - **WHEN** an installer maximum of 100000 mA is submitted
@@ -132,6 +132,10 @@ Nova SHALL accept an installer maximum of 6000 to 80000 mA and a nominal voltage
 #### Scenario: Voltage too low
 - **WHEN** a nominal voltage of 50000 mV is submitted
 - **THEN** it is refused with field "nominal_voltage_mv" and bounds 100000 to 260000 mV
+
+#### Scenario: Two phases
+- **WHEN** a phase count of 2 is submitted
+- **THEN** it is refused with field "phases" and the allowed values 1 and 3, and the stored record is unchanged
 
 ### Requirement: Extra host names are validated
 The system settings SHALL hold 0 to 4 extra host names, each 1 to 64 bytes of lowercase RFC 1123 labels joined by single dots, whose last label is not all digits, and which is neither localhost nor local nor under .localhost or .local, nor one of localhost.localdomain, localhost4, localhost6, ip6-localhost and ip6-loopback or under them. Any other list SHALL be refused with the field "extra_host_names", storing nothing.
@@ -207,7 +211,7 @@ The Wi-Fi password, the MQTT password and the installer PIN hash SHALL NOT appea
 - **THEN** the password field is rendered as "<redacted>"
 
 ### Requirement: Factory reset erases in a safe order
-A factory reset SHALL store mode Off, then erase the installer, user, system, access-point password and credentials records in that order, retrying a failed step until it succeeds, then restart Nova. An interrupted reset SHALL never leave a unit commissioned and unclaimed, nor charge once mode Off is stored. User commands SHALL be refused while it runs, and a step that keeps failing SHALL be reported.
+A factory reset SHALL store mode Off, then erase the energy meter, installer, user, system, MQTT, access-point password and credentials records in that order, retrying a failed step until it succeeds, then restart Nova. An interrupted reset SHALL never leave a unit commissioned and unclaimed, nor charge once mode Off is stored. User commands SHALL be refused while it runs, and a step that keeps failing SHALL be reported.
 
 #### Scenario: Reset interrupted after mode Off is stored
 - **WHEN** power is lost after the Off user record is stored and before the installer record is erased
@@ -223,7 +227,15 @@ A factory reset SHALL store mode Off, then erase the installer, user, system, ac
 
 #### Scenario: Reset completed
 - **WHEN** a factory reset completes
-- **THEN** no record exists, the unit is unclaimed, and no charge is requested until commissioning
+- **THEN** no record exists, the unit is unclaimed, the energy meter reads 0 Wh, MQTT is disabled, and no charge is requested until commissioning
+
+#### Scenario: Meter erased by the reset
+- **WHEN** a factory reset completes on a unit whose meter held 1235000 Wh
+- **THEN** after the restart the total energy is 0 Wh and the warning `energy_meter_unreadable` is not exposed
+
+#### Scenario: MQTT password erased by the reset
+- **WHEN** a factory reset completes on a unit with an MQTT password stored
+- **THEN** after the restart `password_set` is false and no MQTT connection is attempted
 
 ### Requirement: A Wi-Fi join stores the station network only after it joined
 The station SHALL try the network of a Wi-Fi join before it is written. Nova SHALL adopt that network, without a restart, only once its `system` record is written. A failed join or a refused write SHALL leave the stored network unchanged and the station back on it.
@@ -235,3 +247,126 @@ The station SHALL try the network of a Wi-Fi join before it is written. Nova SHA
 #### Scenario: Wi-Fi join write refused
 - **WHEN** the station joined the network of a Wi-Fi join and the write of the `system` record is refused
 - **THEN** the stored network is unchanged and the station returns to it
+
+### Requirement: The installer sets the phase count
+The installer record SHALL hold the charger's phase count, 1 or 3, with the installer maximum. Commissioning SHALL require it. Once stored, it SHALL apply without a restart. It SHALL change no current limit: installer and user limits stay currents per phase. An installer record written before the phase count existed SHALL read as single-phase.
+
+#### Scenario: Commissioning stores the phase count
+- **WHEN** the installer commissions a fresh unit with 32000 mA and a phase count of 3
+- **THEN** the installer record holds 32000 mA and 3 phases, and the gate opens
+
+#### Scenario: Switch to three-phase
+- **WHEN** the installer stores a phase count of 3 during a charge at 16000 mA
+- **THEN** the next power and energy figures use 3 phases and the charging current stays 16000 mA
+
+#### Scenario: Record from before the phase count
+- **WHEN** the golden version-1 installer record with 32000 mA is loaded
+- **THEN** the installer maximum is 32000 mA and the phase count is 1
+
+### Requirement: A phase count not chosen by the installer is marked defaulted
+Nova SHALL mark the phase count as defaulted when it was read from an installer record without a phase count or when the installer record is unreadable, until a PUT stores an explicit count in the new record format. A defaulted or unknown phase count SHALL count as 3 for any future power limit; only an explicit count SHALL count as itself.
+
+#### Scenario: Unreadable installer record
+- **WHEN** the installer record fails its integrity check at start
+- **THEN** the phase count reads 1 and is marked defaulted
+
+#### Scenario: Single-phase stored before the image mark
+- **WHEN** a single-phase PUT is stored before the image mark, in the record format without a phase count
+- **THEN** the phase count stays marked defaulted, in the same boot and after a restart
+
+### Requirement: MQTT settings are a record of their own
+The MQTT settings SHALL be stored in their own record:
+- enabled, broker host and port;
+- the protocol, MQTT 5 or MQTT 3.1.1;
+- client id and user;
+- the password, as a secret;
+- the base topic;
+- the topics of grid power, of grid current on L1, L2 and L3, and of grid voltage;
+- the retained-values option.
+
+An absent record SHALL read as MQTT disabled, port 1883, protocol MQTT 5, client id `nova-<device id>` and base topic `nova/<device id>`, retained values off, with no warning.
+
+#### Scenario: Fresh unit
+- **WHEN** a unit starts without an MQTT record
+- **THEN** MQTT is disabled and no warning is exposed
+
+#### Scenario: Record stored before the retained option
+- **WHEN** a unit starts with an MQTT record of version 1, which has no retained option
+- **THEN** its settings apply with retained values not used, and no warning is exposed
+
+#### Scenario: Record from a newer firmware
+- **WHEN** a unit starts with an MQTT record of a version above the one it knows
+- **THEN** the record is unreadable: MQTT is disabled and `mqtt_config_unreadable` is exposed
+
+### Requirement: An unreadable MQTT record disables MQTT
+An unreadable MQTT record SHALL read as an absent one, plus the warning `mqtt_config_unreadable` until a store succeeds. It SHALL NOT block the mark of a new image.
+
+#### Scenario: Damaged record
+- **WHEN** the MQTT record fails its integrity check at start
+- **THEN** MQTT is disabled, `mqtt_config_unreadable` is exposed, and a new image can still be marked valid
+
+### Requirement: MQTT connection settings are validated
+Nova SHALL refuse MQTT settings that break any of these rules, naming the field and storing nothing:
+- the host is 1–64 bytes, an IPv4 address or a DNS name, and is required when MQTT is enabled;
+- the port is 1–65535;
+- the protocol is `5` or `3.1.1`;
+- the client id is 1–23 characters of letters, digits, `_` and `-`, or empty for the default;
+- the user is at most 32 bytes, without a NUL byte;
+- the password is at most 64 bytes, without a NUL byte, and only with a user.
+
+#### Scenario: Password without user
+- **WHEN** a password is submitted with an empty user
+- **THEN** the settings are refused naming the password
+
+#### Scenario: Local host name
+- **WHEN** the installer submits `homeassistant.local` as the broker host
+- **THEN** the settings are refused naming the host (mDNS resolution is out of v1), and nothing is stored
+
+### Requirement: MQTT topics are validated
+Nova SHALL refuse MQTT settings whose topics break any of these rules, naming the field and storing nothing:
+- the base topic is 1–32 bytes;
+- each measurement topic is at most 52 bytes, and empty means not subscribed;
+- every topic is UTF-8 without NUL, `+` or `#`, does not start with `$`, and has no leading or trailing `/`;
+- measurement topics are distinct and are not under the base topic.
+
+#### Scenario: Wildcard topic
+- **WHEN** the installer submits `zigbee2mqtt/+/rms_current` as the L1 topic
+- **THEN** the settings are refused naming the L1 topic, and nothing is stored
+
+#### Scenario: Same topic twice
+- **WHEN** the L1 and L2 topics are the same
+- **THEN** the settings are refused naming the L2 topic
+
+### Requirement: MQTT settings apply without a restart once stored
+A change of MQTT settings SHALL take effect only after its record was written successfully, without a restart. A failed write SHALL leave running and stored settings unchanged and SHALL be reported. Before the running image is marked valid, a change SHALL be refused and never queued. Messages received over MQTT SHALL never cause a record write.
+
+#### Scenario: Broker changed
+- **WHEN** the installer stores another broker host while connected
+- **THEN** the session to the old broker ends and Nova connects to the new one, without a restart
+
+#### Scenario: Store fails
+- **WHEN** the MQTT record write fails
+- **THEN** the session continues with the previous settings and a storage error is reported
+
+#### Scenario: Before the image mark
+- **WHEN** MQTT settings are submitted before the running image is marked valid
+- **THEN** they are refused as image not confirmed, and nothing is stored or queued
+
+### Requirement: Nothing of the MQTT kind is written before the image mark
+Until the running image is marked valid, Nova SHALL write no item of the MQTT record kind while the record map holds none, including the empty items the record map writes to keep every record present and the erase of an absent MQTT record by a factory reset, so that the image it may roll back to never finds an item it does not know. After the mark, the first store SHALL give the MQTT kind its item like every other kind.
+
+#### Scenario: Rollback after an interrupted trial boot
+- **WHEN** a new image stores mode Off before it is marked, a collection of the map is cut by a power loss, and the bootloader rolls back to the previous image
+- **THEN** the map holds no MQTT item, and the previous image reads every record it knows
+
+#### Scenario: Factory reset before the mark
+- **WHEN** a factory reset runs before the image mark on a unit that never stored MQTT settings
+- **THEN** the reset completes and no MQTT item is written
+
+#### Scenario: MQTT record already on flash before the mark
+- **WHEN** the map holds an MQTT item from an earlier marked run, and a store or a factory reset runs before the mark
+- **THEN** MQTT items are erased and poisoned like those of any record, and a damaged newest MQTT item never reads as an older version
+
+#### Scenario: Power cut in the first collection after the mark
+- **WHEN** the first store after the image mark collects a page before the MQTT kind has an item, and power is lost while the emptied page is being erased
+- **THEN** after the restart every record reads as it did before the store or with that store, and the record map accepts writes
