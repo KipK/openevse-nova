@@ -12,6 +12,13 @@ output (`emu.log`), each with the time fields removed so that a millisecond coun
 
 What this proves is that the paths of this firmware at this tree, run against the emulated chain, print none of them;
 the call-site scan of design D7 (L1) is the tripwire for the rest. The classic ESP32 and other radios' logs are L3.
+The MQTT password (change m2-mqtt-client, task 6.7; spec `local-api` "Installer MQTT resource stores settings", design
+D7, A13) is checked the same way by `test_scenario_mqtt_password_stays_private`: a broker that needs a password
+(Mosquitto, `mqtt_support.Broker(auth=True)`), a PUT with a wrong password (refused, `refused_auth`), a PUT with the
+right one (connected), a PUT that keeps it, the 422 of a kept password without a user, and a PUT that clears it; then
+neither password is in any answer, any message of the event stream (not only the console's), the console ring, the
+console lines the reader received, or the esp-emu console output. Needs NOVA_L2_MQTT=1 and Docker.
+
 Switched on by NOVA_L2_HTTP=1 and NOVA_L2_CONTROL=1, esp32s3 only. Logs in `artifacts/console-secrets/`.
 """
 import json
@@ -22,6 +29,7 @@ import time
 import pytest
 
 from console_support import JSON, ConsoleReader, api, command, emu_log, toggle, without_timestamps
+from mqtt_support import MQTT, Broker, settings
 from test_console import _chain, _debug_log
 from test_http import http_request, wait_until
 
@@ -51,6 +59,19 @@ def _session(unit, pin: str) -> str:
     assert status == 200, (status, doc)
     unit["auth"] = {"Authorization": f"Bearer {doc['token']}"}
     return doc["token"]
+
+
+def _session_whatever_the_pin(unit) -> str:
+    """A session for the unit whatever the other test of the module did: with the PIN it left (`NEW_PIN`, or `FIRST_PIN`
+    if it stopped half way), or after claiming an unclaimed unit (this test runs alone)."""
+    for pin in (NEW_PIN, FIRST_PIN):
+        status, doc = _post(unit, "/api/v1/auth/login", {"pin": pin})
+        if status == 200:
+            unit["auth"] = {"Authorization": f"Bearer {doc['token']}"}
+            return doc["token"]
+    status, doc = _post(unit, "/api/v1/auth/pin", {"new_pin": NEW_PIN})
+    assert (status, doc) == (200, {}), f"no PIN fits and the unit is not unclaimed: {(status, doc)}"
+    return _session(unit, NEW_PIN)
 
 
 def _join_outcome(unit, n: int) -> bool:
@@ -140,3 +161,84 @@ def test_scenario_secrets_entered_while_the_console_is_read(fresh):
         "the refusal of the typed text is not on the stream as `refused <reason>` with nothing after it"
     assert re.search(r"console: #\d+ installer refused forbidden \$FF$", stream, re.M), "no refusal with its command code"
     assert "console: rapi_console on (installer)" in stream
+
+
+class _EventTap(ConsoleReader):
+    """The console reader that also keeps every message of the event stream whole (states, events, console)."""
+
+    def __init__(self, port: int):
+        super().__init__(port)
+        self.raw: list[str] = []
+
+    def _take(self, message: dict) -> None:
+        self.raw.append(json.dumps(message))
+        super()._take(message)
+
+
+MQTT_WRONG = "mq-Wr0ng-Zk5"
+
+
+@pytest.mark.skipif(os.environ.get("NOVA_L2_MQTT") != "1", reason="NOVA_L2_MQTT not set")
+def test_scenario_mqtt_password_stays_private(fresh):
+    """Task 6.7: after PUTs that carry a broker password (a wrong one, the right one, one kept, one cleared) no API response,
+    no event of the stream and no console line holds it. The broker's password is the right one in earnest: the CONNECT
+    carries it, so the session code has had it in its buffers and its paths."""
+    unit = fresh
+    _session_whatever_the_pin(unit)
+    reader = _EventTap(unit["port"])
+    reader.start()
+    answers: list[str] = []
+    try:
+        wait_until(lambda: reader.message_count() > 0, timeout_s=20, what="the first console message")
+        with Broker(auth=True) as broker:
+            def put_mqtt(doc: dict, expect: int = 200) -> dict:
+                status, answer = api(unit, "PUT", MQTT, doc, session=True, timeout=30)
+                answers.append(json.dumps(answer))
+                assert status == expect, (status, answer)
+                return answer
+
+            def read() -> dict:
+                status, doc = api(unit, "GET", MQTT, session=True)
+                answers.append(json.dumps(doc))
+                assert status == 200, (status, doc)
+                return doc
+
+            def wait_state_read(state: str) -> dict:
+                return wait_until(lambda: (d := read())["status"]["state"] == state and d, timeout_s=60,
+                                  what=f"MQTT {state}", step_s=1)
+
+            wait_until(lambda: api(unit, "GET", MQTT, session=True)[0] == 200, timeout_s=30, what="the MQTT resource")
+            put_mqtt(settings(broker, password=MQTT_WRONG))
+            assert wait_state_read("backoff")["status"]["last_error"] == "refused_auth"
+            put_mqtt(settings(broker))
+            assert wait_state_read("connected")["password_set"] is True
+            kept = {k: v for k, v in settings(broker).items() if k != "password"}
+            put_mqtt(kept)  # `password` absent: the stored one is kept
+            assert read()["password_set"] is True
+            put_mqtt({**kept, "user": ""}, expect=422)  # a kept password without a user
+            put_mqtt({**kept, "user": "", "password": "", "enabled": False})  # cleared with the user
+            assert read()["password_set"] is False
+            for path in ("/api/v1/state", "/api/v1/info", "/debug/stats"):
+                status, _, doc = http_request(unit["port"], "GET", path, timeout=20)
+                assert status == 200, (path, status)
+                answers.append(json.dumps(doc))
+            time.sleep(4)  # the console output drains asynchronously
+            reader.check()
+            right = broker.password
+    finally:
+        reader.stop()
+
+    stream = "\n".join(line for _, line in reader.lines)
+    ring = "\n".join(_debug_log(unit["port"])[1])
+    haystacks = {"console lines": stream, "event stream": "\n".join(reader.raw), "answers": "\n".join(answers),
+                 "ring": ring, "esp-emu console": emu_log(unit)}
+    secrets = {"broker password": right, "wrong broker password": MQTT_WRONG}
+    found = [(where, name) for where, text in haystacks.items() for name, secret in secrets.items()
+             if secret in without_timestamps(text)]
+    print(f"console lines {len(stream)} B; {len(reader.raw)} events; ring {len(ring)} B; "
+          f"emu console {len(haystacks['esp-emu console'])} B; {len(answers)} answers")
+    assert not found, f"secrets found: {found}"
+    # Not vacuous: the session ran (the console has its state lines) and the resource answered with the flag.
+    console = emu_log(unit)
+    assert "mqtt: connected" in console and "mqtt: backoff" in console, "the console held no MQTT state line"
+    assert any('"password_set":true' in a.replace(" ", "") for a in answers), "no answer reported a password set"

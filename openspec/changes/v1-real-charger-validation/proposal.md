@@ -2,7 +2,7 @@
 
 ## Why
 
-The owner tests with a real vehicle only at the end, once Nova is complete enough to be installed on the owner's real chargers (owner decision 2026-12-16). The M1 changes were archived with their real-vehicle checks moved here, so that they are not lost and form one list run before Nova is relied on to charge a car.
+The owner tests with a real vehicle only at the end, once Nova is complete enough to be installed on the owner's real chargers (owner decision 2026-12-16). The M1 changes were archived with their real-vehicle checks moved here, and so was `m2-phases-energy-meter` (owner decision 2026-12-20), so that they are not lost and form one list run before Nova is relied on to charge a car.
 
 ## What Changes
 

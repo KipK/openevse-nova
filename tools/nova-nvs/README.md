@@ -12,7 +12,7 @@ for a unit whose records you want to keep.
 
 ```sh
 nova-nvs provision --out nvs.bin (--size 0x5000 | --partition-table partitions/min_spiffs.csv) [options]
-nova-nvs inspect nvs.bin          # which records are present and decode; never prints a value
+nova-nvs inspect nvs.bin          # which records are present and decode (`Mqtt: ok`); never prints a value
 nova-nvs inspect nvs.bin --secrets -   # stdin `ap_psk=...`: is it the stored AP password?
 ```
 
@@ -33,6 +33,7 @@ Options (all optional, each adds one record):
 | `--aged-for-installer-ma N` | stores the `user` record again until the next store of an installer maximum of N mA collects garbage (L2 Off-latency tests, `tests/l2/test_flash_churn.py`) |
 | `--with-energy` | writes a zero `energy` record (the sixth key of the map, the worst case of a collecting store, `m2-phases-energy-meter` design A11) |
 | `--aged-for-energy` | writes a zero `energy` record, then stores the `user` record again until the next energy store collects garbage (L2 `test_off_behind_a_collecting_energy_store`, `m2-phases-energy-meter` 6.5) |
+| `--mqtt-host H`, `--mqtt-client-id ID`, `--mqtt-base-topic T` (all three required), `--mqtt-port N` (1883), `--mqtt-protocol 5\|3.1.1` (5), `--mqtt-user U`, `mqtt_password` in secrets (stdin only), and the measurement topics `--mqtt-grid-power-topic`, `--mqtt-grid-current-l1-topic`, `-l2-`, `-l3-`, `--mqtt-grid-voltage-topic` (at most 52 bytes each, empty = not subscribed), `--mqtt-use-retained` (accept retained messages as marked readings, default off) | `mqtt`: an enabled MQTT record (the seventh key of the map). The same rules as the installer route; there is no default client id, because the tool does not know the unit's MAC and two units with one client id take each other's session over |
 | `installer_pin` in secrets | `credentials`: PBKDF2 hash (5000 iterations, random salt) of the PIN: the unit boots claimed |
 
 `--partition-table` takes the build's CSV or a binary table read from flash; the `nvs` row gives
@@ -41,7 +42,7 @@ the size and the flash offset printed in the `espflash` command.
 ## Secrets
 
 Never on the command line, never printed, never generated (the AP password is always yours).
-`--secrets FILE|-` reads `key=value` lines (`ap_psk`, `wifi_psk`, `installer_pin`); `-` is stdin:
+`--secrets FILE|-` reads `key=value` lines (`ap_psk`, `wifi_psk`, `installer_pin`, `mqtt_password`); `-` is stdin. `mqtt_password` is accepted from stdin only: a file would leave a broker password on disk.
 
 ```sh
 read -rsp 'AP password: ' ap; printf 'ap_psk=%s\n' "$ap" | nova-nvs provision --out nvs.bin --size 0x5000 --secrets -
@@ -62,6 +63,10 @@ espflash write-bin --chip esp32 0x9000 nvs.bin
 ```sh
 # L2: join esp-emu's access point (the esp32s3 `test` image, tests/l2/test_network.py)
 nova-nvs provision --out l2.bin --partition-table partitions/min_spiffs.csv --fixture l2
+# MQTT: a Linky behind Home Assistant (the password comes from stdin only)
+read -rsp 'MQTT password: ' mp; printf 'mqtt_password=%s\n' "$mp" | nova-nvs provision --out mqtt.bin --size 0x5000 \
+    --mqtt-host 192.168.1.10 --mqtt-user nova --mqtt-client-id nova-a1b2c3 --mqtt-base-topic nova/a1b2c3 \
+    --mqtt-grid-power-topic nova/meter/grid_power --mqtt-grid-current-l1-topic nova/meter/grid_current_l1 --secrets -
 # Task 2.4: commissioned, Off, claimed (PIN here is a bench value)
 printf 'installer_pin=bench-pin-1\n' | nova-nvs provision --out cfg.bin --size 0x5000 \
     --installer-max-ma 16000 --user-off --secrets -

@@ -37,6 +37,17 @@ collecting store, 12 runs on `main` at 0b89ac66 and 12 on this change, the lowes
 only, like the soaks: it needs `NOVA_L2_R7_MAIN=1` (never set by `ci-run.sh` or a workflow, `check-no-soak.sh` fails CI
 if one does) and the image of `ci-run.sh nova baseline`; it skips otherwise. The 12-run loops on this change are part
 of it (they are half of the comparison; the single-run rows above and below stay in the suite).
+
+With MQTT (change `m2-mqtt-client` task 6.5, design D2, D5, R8; NOVA_L2_MQTT=1): a station unit whose `nvs` holds an
+enabled MQTT record for a Mosquitto broker on the host (`mqtt_support.Broker`), `heap-station-mqtt.json`. Rows with
+MQTT connected (idle, 1 and 2 streams), then "Upload beside two streams and MQTT": the upload is admitted (the
+session yields, the status reads `yielded` while it runs), row "2 streams, MQTT yielded, upload running"; the stall
+ends it and MQTT connects again. Then MQTT disabled by a PUT: rows idle and 2 streams with MQTT off and "Upload with
+MQTT disabled" (admitted, the status stays `disabled`: no yield), row "2 streams, MQTT off, upload running". R8: the
+two upload rows are within 256 B of each other (nothing of the session is left on the heap once it yielded). Each
+upload is sent at least `SETTLE_S` after the last `/debug/stats` read (the method note of task 6.5: a connection that
+just closed still holds its buffers). Last, the main stack's high-water mark is at most 24,576 B (final safety review
+S1).
 """
 import base64
 import json
@@ -48,6 +59,7 @@ from pathlib import Path
 
 import pytest
 
+from mqtt_support import STACK_BOUND, Broker, get, main_stack_high_water, nvs_args, put, settings, wait_state
 from nvs_support import TEST_PIN, copy_with_nvs, nova_nvs_image
 from test_ota import _image_len
 from test_http import AP_ADDRESS, DEFAULT_AP_PSK, STATION, Emu, _info_ok, chip, http_request_retry, image, wait_until  # noqa: F401
@@ -65,6 +77,8 @@ BUSY_AT_STATION = 3
 UPLOAD_BYTES = 100_000
 OTA_0 = 0x10000  # the first app slot of partitions/min_spiffs.csv in a merged image
 PANIC = re.compile(r"panicked at|PANIC|Guru Meditation|abort\(\)")
+# R8 (m2-mqtt-client design): the free heap of an upload beside 2 streams, MQTT yielded against MQTT off.
+R8_BOUND = 256
 
 
 @pytest.fixture(scope="module")
@@ -354,6 +368,26 @@ def _held_upload_row(unit: dict, streams: list[WsClient], token: str, own_image:
     for stream in streams:
         stream.ping()
     answer = _answer(sock, 30)  # the 10 s stall ends it: 400 `invalid_body`
+
+
+# --- with MQTT (m2-mqtt-client task 6.5) ---------------------------------------------------------------------------
+
+def _mqtt_state(unit: dict) -> str:
+    return get(unit)["status"]["state"]
+
+
+def _running_upload(port: int, host: str, token: str, own_image: bytes) -> socket.socket:
+    """An upload admitted and fed its first 100,000 B: not answered before its body (an answer within 5 s is a
+    refusal, e.g. 503 `busy` from a yield that did not free the heap in time)."""
+    sock = _upload(port, host, token, own_image)
+    first = _answer(sock, 5)  # a refusal comes after the proof wait (3 s, no controller here) and the yield (0.5 s)
+    assert first is None, f"the upload was answered before its body: {first[:200] if first else first!r}"
+    _send_body(sock, own_image)
+    return sock
+
+
+def _ended_by_the_stall(sock: socket.socket) -> None:
+    answer = _answer(sock, 30)
     sock.close()
     assert answer and answer.startswith(b"HTTP/1.1 400"), answer[:200] if answer else answer
 
@@ -486,3 +520,70 @@ def test_scenario_r7_decision_rule(workdir):
               f"main lowest {low_b} B, {under_b} of {b['admitted']} admitted under the floor; triggers {found}")
         triggers += [f"{streams} streams: {t}" for t in found]
     assert not triggers, f"R7 decision rule triggered: {triggers} (STOP group 4, report)"
+
+
+def test_scenario_heap_rows_with_mqtt_on_the_station(image, chip, workdir):
+    """Spec `mqtt` "Upload beside two streams and MQTT" and "Upload with MQTT disabled", design D2 and R8 (task 6.5):
+    see the module doc. The figures go to `heap-station-mqtt.json` and into design D2 by hand."""
+    if os.environ.get("NOVA_L2_MQTT") != "1":
+        pytest.skip("NOVA_L2_MQTT not set")
+    own_image = _app_image(image)
+    with Broker() as broker:
+        args, _ = nvs_args(broker)
+        nvs = nova_nvs_image(workdir, "station-mqtt", ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", "",
+                                                       *args])
+        flash = copy_with_nvs(image, workdir, "station-mqtt", nvs)
+        emu = Emu(chip, flash, workdir / "station-mqtt.log", timeout_s=900)
+        port, host = emu.port, STATION
+        try:
+            wait_until(lambda: _info_ok(port, host), timeout_s=90, what="HTTP on the station address")
+            token = _login(port, host)
+            unit = {"port": port, "emu_log": emu.log, "auth": {"Authorization": f"Bearer {token}"}}
+            wait_state(unit, "connected", 90)
+            rows: dict = {}
+            time.sleep(SETTLE_S)
+            rows["idle_mqtt_connected"] = _heap(port, host, 0)
+            streams: list[WsClient] = []
+            try:
+                for n in (1, 2):
+                    streams.append(_connect(port, host))
+                    rows[f"{n}_stream{'s' if n > 1 else ''}_mqtt_connected"] = _heap(port, host, n)
+                # "Upload beside two streams and MQTT": admitted after the session ended (`_heap` read `SETTLE_S`
+                # before: the stats connection gave its buffers back).
+                time.sleep(SETTLE_S)
+                sock = _running_upload(port, host, token, own_image)
+                rows["2_streams_mqtt_yielded_upload_running"] = _heap(port, host, 3, running=sock)
+                yielded = _mqtt_state(unit)
+                for stream in streams:
+                    stream.ping()
+                _ended_by_the_stall(sock)
+                assert yielded == "yielded", f"MQTT state during the upload: {yielded}"
+                # The upload ended without a restart: MQTT connects again (I10, timed in test_mqtt_yield.py).
+                wait_state(unit, "connected", 30)
+                rows["2_streams_mqtt_connected_after_the_upload"] = _heap(port, host, 2)
+                # MQTT disabled: the same rows, and "Upload with MQTT disabled".
+                put(unit, settings(broker, enabled=False))
+                wait_state(unit, "disabled", 30)
+                rows["2_streams_mqtt_off"] = _heap(port, host, 2)
+                time.sleep(SETTLE_S)
+                sock = _running_upload(port, host, token, own_image)
+                rows["2_streams_mqtt_off_upload_running"] = _heap(port, host, 3, running=sock)
+                disabled = _mqtt_state(unit)
+                _ended_by_the_stall(sock)
+                assert disabled == "disabled", f"MQTT state during the upload with MQTT disabled: {disabled}"
+            finally:
+                for stream in streams:
+                    stream.close()
+            wait_until(lambda: _stats(port, host)["ws"]["clients"] == 0, timeout_s=15, what="every slot freed")
+            rows["idle_mqtt_off"] = _heap(port, host, 0)
+            rows["session_heap_idle"] = rows["idle_mqtt_off"]["free"] - rows["idle_mqtt_connected"]["free"]
+            rows["r8_yielded_minus_off"] = (rows["2_streams_mqtt_yielded_upload_running"]["free"]
+                                            - rows["2_streams_mqtt_off_upload_running"]["free"])
+            rows["main_stack_high_water"] = main_stack_high_water(emu.log, after_ms=_stats(port, host)["uptime_ms"])
+            _record(workdir, "station-mqtt", emu, rows)
+        finally:
+            time.sleep(2)
+            emu.stop()
+    assert rows["main_stack_high_water"] <= STACK_BOUND, f"main stack high-water {rows['main_stack_high_water']} B"
+    assert abs(rows["r8_yielded_minus_off"]) <= R8_BOUND, \
+        f"R8: the upload beside 2 streams finds {rows['r8_yielded_minus_off']} B against MQTT off: {rows}"

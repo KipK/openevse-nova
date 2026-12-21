@@ -1002,6 +1002,7 @@ const VALID: &[(&str, &str, &str)] = &[
     ("GET", "/api/v1/info", ""),
     ("GET", "/api/v1/installer/limits", ""),
     ("GET", "/api/v1/installer/system", ""),
+    ("GET", "/api/v1/installer/mqtt", ""),
     ("POST", "/api/v1/commands/mode", r#"{"mode":"normal"}"#),
     (
         "POST",
@@ -1039,6 +1040,11 @@ const VALID: &[(&str, &str, &str)] = &[
         "PUT",
         "/api/v1/installer/system",
         r#"{"nominal_voltage_mv":230000,"hostname":"nova","sntp_server":""}"#,
+    ),
+    (
+        "PUT",
+        "/api/v1/installer/mqtt",
+        r#"{"enabled":false,"host":"","port":1883,"protocol":"5","client_id":"","user":"","base_topic":"nova/x","grid_power_topic":"","grid_current_l1_topic":"","grid_current_l2_topic":"","grid_current_l3_topic":"","grid_voltage_topic":""}"#,
     ),
     (
         "PUT",

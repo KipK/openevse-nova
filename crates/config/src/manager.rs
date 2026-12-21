@@ -38,9 +38,9 @@ use crate::error::{DecodeError, FieldError};
 use crate::formats::{FormatGate, RecordFormat, ROLLBACK_SAFE};
 use crate::record::{
     charger_config, current_version, decode_credentials, decode_energy, decode_installer,
-    decode_provisioning, decode_system_report, decode_user, encode, encode_version,
-    envelope_version, Credentials, EnergyBoot, EnergyRecord, Provisioning, Record, RecordBytes,
-    RecordKey, SystemConfig,
+    decode_mqtt, decode_provisioning, decode_system_report, decode_user, encode, encode_version,
+    envelope_version, Credentials, EnergyBoot, EnergyRecord, MqttSettings, Provisioning, Record,
+    RecordBytes, RecordKey, SystemConfig,
 };
 use crate::secret::Secret;
 use crate::validate::validate_installer;
@@ -71,11 +71,15 @@ pub const ENERGY_CLOSE_SAVE_MIN_SPACING_MS: u64 = 60_000;
 /// The `provisioning` record goes just before the credentials: a reset unit comes back with
 /// the default AP password and stays reachable (m1-firmware-integration D8, owner Q1), and
 /// credentials stay last so no prefix leaves it unclaimed while commissioned.
-pub const RESET_ORDER: [RecordKey; 6] = [
+///
+/// The MQTT settings (a broker password) go before the access-point password and the
+/// credentials (m2-mqtt-client D7), so the claim order is unchanged.
+pub const RESET_ORDER: [RecordKey; 7] = [
     RecordKey::Energy,
     RecordKey::Installer,
     RecordKey::User,
     RecordKey::System,
+    RecordKey::Mqtt,
     RecordKey::Provisioning,
     RecordKey::Credentials,
 ];
@@ -185,6 +189,9 @@ pub struct Warnings {
     /// cleared when a meter store succeeds (m2-phases-energy-meter D4). Before the image mark
     /// that store waits, so the warning lasts until the mark.
     pub energy_meter_unreadable: bool,
+    /// "mqtt_config_unreadable": the MQTT record was unreadable at boot, so MQTT is disabled;
+    /// cleared when an MQTT record is stored (m2-mqtt-client D7).
+    pub mqtt_config_unreadable: bool,
 }
 
 /// Result of a job, for the applier and the API. Installer verdicts carry the ticket of
@@ -223,6 +230,11 @@ pub enum Completion {
     CredentialsRefused,
     ProvisioningStored,
     ProvisioningRefused,
+    /// The MQTT settings are stored: apply them (bump `mqtt_rev`, clear the cells, signal the
+    /// task; m2-mqtt-client D3, D7).
+    MqttStored,
+    /// Not stored, or dropped by a factory reset: nothing applies; report a storage error.
+    MqttRefused,
     /// The staged meter reset or import is stored and applied (m2-phases-energy-meter D7).
     EnergyStored {
         ticket: EnergyTicket,
@@ -310,6 +322,7 @@ enum InFlight {
     System(SystemConfig),
     Credentials(Credentials),
     Provisioning(Provisioning),
+    Mqtt(MqttSettings),
     ResetOff,
     Erase(RecordKey),
     /// A meter store: the values (`ticket: None`) or a staged reset or import.
@@ -328,6 +341,7 @@ impl InFlight {
             InFlight::System(_) => RecordKey::System,
             InFlight::Credentials(_) => RecordKey::Credentials,
             InFlight::Provisioning(_) => RecordKey::Provisioning,
+            InFlight::Mqtt(_) => RecordKey::Mqtt,
             InFlight::Energy { .. } => RecordKey::Energy,
             InFlight::Erase(k) => *k,
         }
@@ -560,7 +574,7 @@ impl Reset {
 /// redact theirs).
 #[derive(Debug)]
 pub struct ConfigManager {
-    statuses: [RecordStatus; 6],
+    statuses: [RecordStatus; 7],
     /// The saved meter at boot (D4).
     energy_boot: EnergyBoot,
     energy: EnergyWriter,
@@ -573,16 +587,19 @@ pub struct ConfigManager {
     /// The AP password in force since `load`: the stored one, else the default. Fixed at boot, so
     /// the AP and the `ap_password_default` warning (derived from it) cannot disagree.
     ap_psk_at_boot: Secret<63>,
+    /// The MQTT settings in force: the stored ones, or the defaults (disabled).
+    mqtt: MqttSettings,
     pin: PinStatus,
     warnings: Warnings,
     system_job: Option<SystemConfig>,
     credentials_job: Option<Credentials>,
     provisioning_job: Option<Provisioning>,
+    mqtt_job: Option<MqttSettings>,
     in_flight: Option<InFlight>,
     reset: Option<Reset>,
     /// Completions of jobs dropped by a factory reset: at most one per record kind with jobs
-    /// (installer, system, credentials, provisioning, energy; m2-phases-energy-meter A13).
-    reports: Deque<Completion, 5>,
+    /// (installer, system, credentials, provisioning, energy, MQTT; m2-phases-energy-meter A13).
+    reports: Deque<Completion, 6>,
     /// Which version each record may be written in before the image mark (m1-ota D7).
     formats: FormatGate,
 }
@@ -595,6 +612,7 @@ pub(crate) fn status_index(key: RecordKey) -> usize {
         RecordKey::Credentials => 3,
         RecordKey::Provisioning => 4,
         RecordKey::Energy => 5,
+        RecordKey::Mqtt => 6,
     }
 }
 
@@ -635,6 +653,7 @@ impl ConfigManager {
         // Unreadable reads as absent; the status tells the firmware to log a warning.
         let provisioning = find(RecordKey::Provisioning).map(decode_provisioning);
         let energy = find(RecordKey::Energy).map(decode_energy);
+        let mqtt = find(RecordKey::Mqtt).map(decode_mqtt);
         let statuses = [
             status_of(&user),
             status_of(&installer),
@@ -642,6 +661,7 @@ impl ConfigManager {
             status_of(&credentials),
             status_of(&provisioning),
             status_of(&energy),
+            status_of(&mqtt),
         ];
         let mut formats = FormatGate::new(ROLLBACK_SAFE);
         for (key, status) in RecordKey::ALL.into_iter().zip(statuses) {
@@ -683,6 +703,7 @@ impl ConfigManager {
                 &system,
                 Some(Ok(s)) if s.extra_host_names_dropped
             ),
+            mqtt_config_unreadable: matches!(mqtt, Some(Err(_))),
             ..Warnings::default()
         };
         let energy_boot = EnergyBoot::from_decoded(energy);
@@ -720,11 +741,16 @@ impl ConfigManager {
                 _ => default_ap_psk(),
             },
             provisioning: provisioning.and_then(Result::ok),
+            mqtt: match mqtt {
+                Some(Ok(m)) => m,
+                _ => MqttSettings::fail_safe(device_id),
+            },
             pin,
             warnings,
             system_job: None,
             credentials_job: None,
             provisioning_job: None,
+            mqtt_job: None,
             in_flight: None,
             reset: None,
             reports: Deque::new(),
@@ -870,6 +896,12 @@ impl ConfigManager {
     /// next restart). This drives the `ap_password_default` warning.
     pub fn ap_password_default_in_force(&self) -> bool {
         self.ap_psk_at_boot.expose() == DEFAULT_AP_PSK.as_bytes()
+    }
+
+    /// The MQTT settings in force (m2-mqtt-client D7): the stored ones, or the defaults while
+    /// the record is absent or unreadable. They change only when a store completes.
+    pub fn mqtt(&self) -> &MqttSettings {
+        &self.mqtt
     }
 
     pub fn pin_status(&self) -> PinStatus {
@@ -1185,6 +1217,25 @@ impl ConfigManager {
         Ok(())
     }
 
+    /// Stage MQTT settings: persist, then apply on [`Completion::MqttStored`]. Refused while
+    /// the running image is not marked valid (the record would be a format the previous image
+    /// cannot read; nothing is queued, the API answers 409 `image_not_confirmed`), while one is
+    /// staged, and during a factory reset.
+    pub fn stage_mqtt(&mut self, settings: MqttSettings) -> Result<(), StageError> {
+        if self.reset.is_some() {
+            return Err(StageError::Resetting);
+        }
+        if !self.formats.is_confirmed() {
+            return Err(StageError::ImageNotConfirmed);
+        }
+        if self.mqtt_job.is_some() || matches!(self.in_flight, Some(InFlight::Mqtt(_))) {
+            return Err(StageError::Busy);
+        }
+        encode(&Record::Mqtt(settings.clone())).map_err(StageError::Invalid)?;
+        self.mqtt_job = Some(settings);
+        Ok(())
+    }
+
     /// Start a factory reset (design D8). The caller has applied mode Off (and refuses user
     /// commands while [`ConfigManager::is_resetting`]); the manager stores the user record
     /// with mode Off, then erases the records in [`RESET_ORDER`], each step retried until it
@@ -1210,6 +1261,7 @@ impl ConfigManager {
             self.provisioning_job
                 .take()
                 .map(|_| Completion::ProvisioningRefused),
+            self.mqtt_job.take().map(|_| Completion::MqttRefused),
             self.energy_job_dropped(),
         ];
         for c in dropped.into_iter().flatten() {
@@ -1297,6 +1349,7 @@ impl ConfigManager {
         if due(self.credentials_job.is_some(), RecordKey::Credentials)
             || due(self.system_job.is_some(), RecordKey::System)
             || due(self.provisioning_job.is_some(), RecordKey::Provisioning)
+            || due(self.mqtt_job.is_some(), RecordKey::Mqtt)
         {
             return Some(0);
         }
@@ -1360,6 +1413,15 @@ impl ConfigManager {
                 Completion::ProvisioningStored
             } else {
                 Completion::ProvisioningRefused
+            }),
+            // A store that ends after a reset began is not applied: the reset erases it next
+            // (F7), so `mqtt_rev` never moves for a record about to go.
+            InFlight::Mqtt(m) => Some(if ok && self.reset.is_none() {
+                self.mqtt = m;
+                self.warnings.mqtt_config_unreadable = false;
+                Completion::MqttStored
+            } else {
+                Completion::MqttRefused
             }),
             InFlight::ResetOff => {
                 let r = self.reset.as_mut()?;
@@ -1484,6 +1546,14 @@ impl ConfigManager {
                 return Some(match write(&Record::Provisioning(p.clone()), version) {
                     Some(op) => Ok((InFlight::Provisioning(p), op)),
                     None => Err(Completion::ProvisioningRefused),
+                });
+            }
+        }
+        if let Some(version) = self.write_version(RecordKey::Mqtt) {
+            if let Some(m) = self.mqtt_job.take() {
+                return Some(match write(&Record::Mqtt(m.clone()), version) {
+                    Some(op) => Ok((InFlight::Mqtt(m), op)),
+                    None => Err(Completion::MqttRefused),
                 });
             }
         }

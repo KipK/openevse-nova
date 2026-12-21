@@ -12,7 +12,7 @@ cross-core statics of design D3 live in `src/shared.rs`. Before core 1 starts it
 (formats only blank or upstream ESP-IDF data, or an upstream format cut short), loads the records through the `nvs-map` crate on
 `ParkedFlash` (design D7) and logs the configuration state; the `config` task owns the flash after that. Core 0 runs the `wifi`,
 `sntp`, `mdns`, HTTP (`src/http.rs`: the v1 API, the embedded UI shell `ui/index.html`, the event stream, installer routes, OTA) and
-supervision tasks (`src/watchdog.rs`, `src/validity.rs`, `src/restart.rs`). No MQTT, TLS or build-time credentials. `test` and `emu`
+supervision tasks (`src/watchdog.rs`, `src/validity.rs`, `src/restart.rs`), and the `mqtt` task (below). No TLS or build-time credentials. `test` and `emu`
 images add the `/debug/...` hook routes (`src/hooks.rs`, design D13); a release image answers 404 there.
 
 Wi-Fi (`src/wifi.rs`, task 4.1, design D10): the station joins the network of the stored `system` record
@@ -51,6 +51,23 @@ APP CPU is never started and the control turn runs on core 0 in its own esp-rtos
 `build.sh` sets `ESP_HAL_CONFIG_MIN_CHIP_REVISION=100` on esp32 so v1.x boards boot at all. Test images can take
 the single-core path on any chip with `-- --features force-single-core` (implies `test-hooks`).
 
+MQTT (`src/mqtt.rs`, change `m2-mqtt-client`, design D3 to D8; details there, not repeated here): one `mqtt` task on
+core 0 runs a `minimq` client (MQTT 5 by default, 3.1.1 by setting) over one station TCP socket, with the settings of the
+`mqtt` record, no TLS. It subscribes to the five raw-number grid topics (readings in `shared::MQTT_READINGS`, read through
+`GET /api/v1/installer/mqtt`) and publishes a minimal state under its base topic, with a retained `online` / `offline`
+availability as last will. It never sends RAPI, queues a command or writes flash (`crates/api/tests/mqtt_never_acts.rs`).
+- Sockets: the station stack has 12 slots (`src/net.rs`): embassy-net's DNS and DHCP sockets, mDNS, the SNTP query,
+  the MQTT socket and the 7 HTTP connection sockets.
+- Heap rule (D5): a session takes 2 × 1024 B of TCP buffers, the `minimq` buffer (512 B receive, 1024 B transmit) and its
+  boxed future from the heap when an attempt starts, and frees them when it ends. It starts only if the heap keeps
+  `HEAP_FLOOR_BYTES` after them, and every allocation is fallible: a refusal is the `no_memory` error, never a reset.
+  Disabled, down, in backoff or yielded, the task holds no heap. On esp32 its statics cost heap anyway (`MAIN_BYTES`).
+- Upload yield (D5, task 5.6): a firmware upload whose PIN matched asks the session to end (abort, no DISCONNECT, so
+  the broker publishes the will) and counts the session's bytes as free for its admission (`src/http/upload.rs`). The
+  task then stays `yielded` until the restart after the update. After a refused or abandoned upload it attempts again
+  once the upload's token and memory are gone (I10, within 2000 ms; an upload abandoned during a sector write waits
+  for the `config` task to drop its block). Readings keep their receive time.
+
 ## Build
 
 ```sh
@@ -69,8 +86,8 @@ NOVA_LINT=1 firmware/esp32/build.sh <kind> <chip>   # clippy -D warnings for tha
 `build.sh` sets `NOVA_IMAGE`; `build.rs` refuses every other combination (design D13). Output:
 `dist/nova-<kind>-<chip>.bin` (app image) and `.merged.bin` (bootloader + partition table + optional
 `nvs` image + app, for esp-emu). The build fails above the gate of its kind
-(`m1-web-ui` design D13): 1,172,864 B for `release` (the 1,572,864 B bound minus the 400,000 B kept for TLS,
-design D14; the TLS images of M6 get 1,572,864 B, for that kind only), 1,572,864 B for `test` and `emu`, which
+(`m1-web-ui` design D13): 1,372,864 B for `release` (the 1,572,864 B bound minus the 200,000 B kept for TLS 1.3
+only with `embedded-tls`, `m2-mqtt-client` D2, lowered from 400,000 B on 2026-12-19; the TLS images of M6 get 1,572,864 B, for that kind only), 1,572,864 B for `test` and `emu`, which
 are never shipped and carry no TLS; `NOVA_SIZE_GATE` overrides the gate of any kind (to lower it). `build.rs`
 also fails when the embedded UI (`ui/*`, zopfli gzip, `ui_pack.rs`) exceeds 92,160 B and prints its size; the
 same file is included by the host test `crates/api/tests/ui_budget.rs`. On esp32 `build.sh` sets `ESP_HAL_CONFIG_MIN_CHIP_REVISION=100` so the image
@@ -180,7 +197,7 @@ ESP32 v1.0, running another firmware (upstream or the `fw-std` spike) under its 
    OTA from this image; the way back is the self-mark rollback of the update that installed it, or USB):
    ```sh
    source ~/.cargo/env && . ~/export-esp.sh
-   firmware/esp32/build.sh test esp32        # fails above 1,572,864 B (release: 1,172,864 B); prints the size
+   firmware/esp32/build.sh test esp32        # fails above 1,572,864 B (release: 1,372,864 B); prints the size
    python3 -c "import struct;d=open('firmware/esp32/dist/nova-test-esp32.bin','rb').read(24);print('min chip rev',struct.unpack('<H',d[15:17])[0])"
    ```
    The header must say 100 (a build without the setting says 300 and the 4 MB board's bootloader refuses it).

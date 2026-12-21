@@ -9,14 +9,14 @@ use heapless::{String, Vec};
 
 use crate::crc::crc32;
 use crate::dto::{
-    CredentialsV1, EnergyV1, InstallerV1, InstallerV2, ModeV1, ProvisioningV1, SystemV1,
-    TemporaryV1, UserV1,
+    CredentialsV1, EnergyV1, InstallerV1, InstallerV2, ModeV1, MqttProtocolV1, MqttV1, MqttV2,
+    ProvisioningV1, SystemV1, TemporaryV1, UserV1,
 };
 use crate::error::{DecodeError, FieldError};
 use crate::secret::Secret;
 use crate::validate::{
-    is_valid_host_name, validate_ap_psk, validate_installer, validate_pin_record, validate_system,
-    validate_user, SystemInput,
+    is_valid_host_name, validate_ap_psk, validate_installer, validate_mqtt_fields,
+    validate_pin_record, validate_system, validate_user, SystemInput,
 };
 
 /// Largest record (envelope included); also the buffer size the backend must provide.
@@ -34,6 +34,8 @@ pub const fn current_version(key: RecordKey) -> u8 {
         | RecordKey::Credentials
         | RecordKey::Provisioning
         | RecordKey::Energy => 1,
+        // v2 adds `use_retained` (m2-mqtt-client D11); v1 is read (option off), never written.
+        RecordKey::Mqtt => 2,
     }
 }
 /// Nominal voltage when the system record is absent or unreadable (design D4).
@@ -57,20 +59,139 @@ pub enum RecordKey {
     /// The energy meter (m2-phases-energy-meter D4). Not configuration: an unreadable meter
     /// never blocks the image mark.
     Energy = 6,
+    /// The MQTT client settings (m2-mqtt-client D7). Optional: an unreadable one never blocks
+    /// the image mark. Its map code is the first of the two-of-eight scheme (`nvs-map`).
+    Mqtt = 7,
 }
 
 impl RecordKey {
-    pub const ALL: [RecordKey; 6] = [
+    pub const ALL: [RecordKey; 7] = [
         RecordKey::User,
         RecordKey::Installer,
         RecordKey::System,
         RecordKey::Credentials,
         RecordKey::Provisioning,
         RecordKey::Energy,
+        RecordKey::Mqtt,
     ];
+
+    /// An unreadable record of this kind keeps a new image from being marked valid. Not the
+    /// meter (m2-phases-energy-meter D4) nor the MQTT settings (m2-mqtt-client D7): an optional
+    /// feature never blocks the mark.
+    pub const fn gates_image_mark(self) -> bool {
+        !matches!(self, RecordKey::Energy | RecordKey::Mqtt)
+    }
 
     pub fn from_u8(v: u8) -> Option<RecordKey> {
         Self::ALL.into_iter().find(|k| *k as u8 == v)
+    }
+}
+
+/// The MQTT protocol version the session speaks (m2-mqtt-client D1): MQTT 5 by default,
+/// 3.1.1 for older brokers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MqttProtocol {
+    #[default]
+    V5,
+    V3_1_1,
+}
+
+impl MqttProtocol {
+    /// The API spelling: `"5"` or `"3.1.1"`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            MqttProtocol::V5 => "5",
+            MqttProtocol::V3_1_1 => "3.1.1",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<MqttProtocol> {
+        match s {
+            "5" => Some(MqttProtocol::V5),
+            "3.1.1" => Some(MqttProtocol::V3_1_1),
+            _ => None,
+        }
+    }
+}
+
+/// Longest measurement topic, in bytes: five of them keep the largest record at 496 B, under
+/// [`MAX_RECORD_LEN`] (m2-mqtt-client D7, design review 0.6).
+pub const MQTT_TOPIC_MAX_LEN: usize = 52;
+
+/// A measurement topic; empty means not subscribed.
+pub type MqttTopic = String<MQTT_TOPIC_MAX_LEN>;
+
+/// The MQTT client settings. Built by `validate_mqtt` or a decoder; `Debug` redacts the password.
+/// The client id is never empty (a PUT with an empty one gets the default).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MqttSettings {
+    pub enabled: bool,
+    pub host: String<64>,
+    pub port: u16,
+    pub protocol: MqttProtocol,
+    pub client_id: String<23>,
+    pub user: String<32>,
+    pub password: Secret<64>,
+    pub base_topic: String<32>,
+    pub grid_power_topic: MqttTopic,
+    pub grid_current_l1_topic: MqttTopic,
+    pub grid_current_l2_topic: MqttTopic,
+    pub grid_current_l3_topic: MqttTopic,
+    pub grid_voltage_topic: MqttTopic,
+    /// Accept retained messages as marked readings (m2-mqtt-client D11). Off by default.
+    pub use_retained: bool,
+}
+
+/// `<prefix><id as 6 lower-case hex digits>`, `device_id` being the last 3 MAC bytes.
+fn with_device_id<const N: usize>(prefix: &str, device_id: [u8; 3]) -> String<N> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::new();
+    // The callers' capacity holds the longest prefix plus 6 digits.
+    let _ = out.push_str(prefix);
+    for b in device_id {
+        let _ = out.push(HEX[usize::from(b >> 4)] as char);
+        let _ = out.push(HEX[usize::from(b & 15)] as char);
+    }
+    out
+}
+
+impl MqttSettings {
+    /// An absent record, or an unreadable one: disabled, port 1883, MQTT 5, client id
+    /// `nova-<device id>`, base topic `nova/<device id>`, nothing subscribed (D7).
+    pub fn fail_safe(device_id: [u8; 3]) -> MqttSettings {
+        MqttSettings {
+            enabled: false,
+            host: String::new(),
+            port: 1883,
+            protocol: MqttProtocol::V5,
+            client_id: with_device_id("nova-", device_id),
+            user: String::new(),
+            password: Secret::empty(),
+            base_topic: with_device_id("nova/", device_id),
+            grid_power_topic: String::new(),
+            grid_current_l1_topic: String::new(),
+            grid_current_l2_topic: String::new(),
+            grid_current_l3_topic: String::new(),
+            grid_voltage_topic: String::new(),
+            use_retained: false,
+        }
+    }
+
+    /// What a client may see: the password as a flag (A13).
+    pub fn password_set(&self) -> bool {
+        self.password.is_set()
+    }
+
+    /// The five measurement topics with their field names, in `Quantity` order: grid power,
+    /// current L1, L2, L3, voltage.
+    pub fn topics(&self) -> [(&'static str, &str); 5] {
+        [
+            ("grid_power_topic", &self.grid_power_topic),
+            ("grid_current_l1_topic", &self.grid_current_l1_topic),
+            ("grid_current_l2_topic", &self.grid_current_l2_topic),
+            ("grid_current_l3_topic", &self.grid_current_l3_topic),
+            ("grid_voltage_topic", &self.grid_voltage_topic),
+        ]
     }
 }
 
@@ -272,6 +393,7 @@ pub enum Record {
     Credentials(Credentials),
     Provisioning(Provisioning),
     Energy(EnergyRecord),
+    Mqtt(MqttSettings),
 }
 
 impl Record {
@@ -283,6 +405,7 @@ impl Record {
             Record::Credentials(_) => RecordKey::Credentials,
             Record::Provisioning(_) => RecordKey::Provisioning,
             Record::Energy(_) => RecordKey::Energy,
+            Record::Mqtt(_) => RecordKey::Mqtt,
         }
     }
 }
@@ -368,6 +491,7 @@ pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, Field
             },
             &mut payload,
         )?,
+        Record::Mqtt(m) => to_payload(&mqtt_to_dto(m)?, &mut payload)?,
     };
     let mut out = RecordBytes::new();
     let too_big = || FieldError::format("record", "does not fit in 512 bytes");
@@ -432,10 +556,15 @@ pub fn decode(key: RecordKey, bytes: &[u8]) -> Result<Record, DecodeError> {
         RecordKey::Credentials => decode_credentials(bytes).map(Record::Credentials),
         RecordKey::Provisioning => decode_provisioning(bytes).map(Record::Provisioning),
         RecordKey::Energy => decode_energy(bytes).map(Record::Energy),
+        RecordKey::Mqtt => decode_mqtt(bytes).map(Record::Mqtt),
     }
 }
 
 /// The user record. One arm per released version (design D5).
+// The decoders and the `*_to_dto` builders are `#[inline(never)]`: boot code and rare writes, which
+// `ConfigManager::load` and `encode_version` would otherwise carry as inlined copies (about 5.4 KB of
+// image on `release esp32`, m2-mqtt-client D2, task 5.9).
+#[inline(never)]
 pub fn decode_user(bytes: &[u8]) -> Result<UserSettings, DecodeError> {
     match open(RecordKey::User, bytes)? {
         (1, payload) => {
@@ -448,6 +577,7 @@ pub fn decode_user(bytes: &[u8]) -> Result<UserSettings, DecodeError> {
 }
 
 /// The installer record. v1 predates the phase count: it reads as single-phase, defaulted (D9).
+#[inline(never)]
 pub fn decode_installer(bytes: &[u8]) -> Result<Installer, DecodeError> {
     match open(RecordKey::Installer, bytes)? {
         (1, payload) => {
@@ -466,6 +596,7 @@ pub fn decode_installer(bytes: &[u8]) -> Result<Installer, DecodeError> {
     }
 }
 
+#[inline(never)]
 pub fn decode_system(bytes: &[u8]) -> Result<SystemConfig, DecodeError> {
     decode_system_report(bytes).map(|r| r.config)
 }
@@ -482,6 +613,7 @@ pub struct DecodedSystem {
 /// Like [`decode_system`]. A list breaking the extra host name rule does not make the
 /// record unreadable: it is emptied, which fails closed (fewer allowed names). A record
 /// that does not decode (more than 4 names, a name over 64 bytes) stays unreadable.
+#[inline(never)]
 pub fn decode_system_report(bytes: &[u8]) -> Result<DecodedSystem, DecodeError> {
     match open(RecordKey::System, bytes)? {
         (1, payload) => {
@@ -512,6 +644,7 @@ fn name_refs(names: &Vec<String<64>, 4>) -> Vec<&str, 4> {
     names.iter().map(String::as_str).collect()
 }
 
+#[inline(never)]
 pub fn decode_credentials(bytes: &[u8]) -> Result<Credentials, DecodeError> {
     match open(RecordKey::Credentials, bytes)? {
         (1, payload) => {
@@ -529,6 +662,7 @@ pub fn decode_credentials(bytes: &[u8]) -> Result<Credentials, DecodeError> {
     }
 }
 
+#[inline(never)]
 pub fn decode_provisioning(bytes: &[u8]) -> Result<Provisioning, DecodeError> {
     match open(RecordKey::Provisioning, bytes)? {
         (1, payload) => {
@@ -542,6 +676,7 @@ pub fn decode_provisioning(bytes: &[u8]) -> Result<Provisioning, DecodeError> {
 }
 
 /// The energy record. Any value is a valid meter: there is no range to check.
+#[inline(never)]
 pub fn decode_energy(bytes: &[u8]) -> Result<EnergyRecord, DecodeError> {
     match open(RecordKey::Energy, bytes)? {
         (1, payload) => {
@@ -558,6 +693,52 @@ pub fn decode_energy(bytes: &[u8]) -> Result<EnergyRecord, DecodeError> {
     }
 }
 
+/// The MQTT record. A record that breaks the validation rules is unreadable, like any other.
+#[inline(never)]
+pub fn decode_mqtt(bytes: &[u8]) -> Result<MqttSettings, DecodeError> {
+    match open(RecordKey::Mqtt, bytes)? {
+        // One DTO is live whichever arm runs (A34): the v1 payload is read first, and what follows
+        // it says which version it is. A v2 record is that payload plus one bool byte (A31); a
+        // byte other than 0 or 1, a missing one or a longer tail is `Payload`, as `parse` would say.
+        (v @ (1 | 2), payload) => {
+            let (v1, rest): (MqttV1, &[u8]) =
+                postcard::take_from_bytes(payload).map_err(|_| DecodeError::Payload)?;
+            let use_retained = match (v, rest) {
+                (1, []) | (2, [0]) => false,
+                (2, [1]) => true,
+                _ => return Err(DecodeError::Payload),
+            };
+            mqtt_from_dto(v1, use_retained)
+        }
+        (v, _) => Err(DecodeError::UnknownVersion(v)),
+    }
+}
+
+fn mqtt_from_dto(d: MqttV1, use_retained: bool) -> Result<MqttSettings, DecodeError> {
+    let protocol = match d.protocol {
+        MqttProtocolV1::V5 => MqttProtocol::V5,
+        MqttProtocolV1::V3_1_1 => MqttProtocol::V3_1_1,
+    };
+    let settings = MqttSettings {
+        enabled: d.enabled,
+        host: d.host,
+        port: d.port,
+        protocol,
+        client_id: d.client_id,
+        user: d.user,
+        password: Secret::from_bytes(d.password.as_bytes()).ok_or(DecodeError::Payload)?,
+        base_topic: d.base_topic,
+        grid_power_topic: d.grid_power_topic,
+        grid_current_l1_topic: d.grid_current_l1_topic,
+        grid_current_l2_topic: d.grid_current_l2_topic,
+        grid_current_l3_topic: d.grid_current_l3_topic,
+        grid_voltage_topic: d.grid_voltage_topic,
+        use_retained,
+    };
+    validate_mqtt_fields(&settings).map_err(DecodeError::Invalid)?;
+    Ok(settings)
+}
+
 fn parse<'a, T: serde::Deserialize<'a>>(payload: &'a [u8]) -> Result<T, DecodeError> {
     let (v, rest) = postcard::take_from_bytes(payload).map_err(|_| DecodeError::Payload)?;
     if rest.is_empty() {
@@ -567,6 +748,7 @@ fn parse<'a, T: serde::Deserialize<'a>>(payload: &'a [u8]) -> Result<T, DecodeEr
     }
 }
 
+#[inline(never)]
 fn user_to_dto(u: &UserSettings) -> UserV1 {
     UserV1 {
         mode: match u.mode {
@@ -597,6 +779,7 @@ fn user_from_dto(d: UserV1) -> UserSettings {
     }
 }
 
+#[inline(never)]
 fn system_to_dto(s: &SystemConfig) -> Result<SystemV1, FieldError> {
     let psk = core::str::from_utf8(s.wifi_psk.expose())
         .map_err(|_| FieldError::format("wifi_psk", "printable ASCII"))?;
@@ -619,6 +802,38 @@ fn system_to_dto(s: &SystemConfig) -> Result<SystemV1, FieldError> {
     })
 }
 
+#[inline(never)]
+fn mqtt_to_dto(m: &MqttSettings) -> Result<MqttV2, FieldError> {
+    // Re-validate: the fields are public, so the value may not come from `validate_mqtt`.
+    validate_mqtt_fields(m)?;
+    let password = core::str::from_utf8(m.password.expose())
+        .ok()
+        .and_then(|p| String::try_from(p).ok())
+        .ok_or(FieldError::length("password", 0, 64))?;
+    Ok(MqttV2 {
+        v1: MqttV1 {
+            enabled: m.enabled,
+            host: m.host.clone(),
+            port: m.port,
+            protocol: match m.protocol {
+                MqttProtocol::V5 => MqttProtocolV1::V5,
+                MqttProtocol::V3_1_1 => MqttProtocolV1::V3_1_1,
+            },
+            client_id: m.client_id.clone(),
+            user: m.user.clone(),
+            password,
+            base_topic: m.base_topic.clone(),
+            grid_power_topic: m.grid_power_topic.clone(),
+            grid_current_l1_topic: m.grid_current_l1_topic.clone(),
+            grid_current_l2_topic: m.grid_current_l2_topic.clone(),
+            grid_current_l3_topic: m.grid_current_l3_topic.clone(),
+            grid_voltage_topic: m.grid_voltage_topic.clone(),
+        },
+        use_retained: m.use_retained,
+    })
+}
+
+#[inline(never)]
 fn provisioning_to_dto(p: &Provisioning) -> Result<ProvisioningV1, FieldError> {
     let psk = core::str::from_utf8(p.ap_psk.expose())
         .map_err(|_| FieldError::format("ap_psk", "printable ASCII"))?;

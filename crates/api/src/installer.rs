@@ -447,7 +447,7 @@ fn max_or_null(max_ma: u32) -> Option<u32> {
     INSTALLER_MAX_MA_RANGE.contains(&max_ma).then_some(max_ma)
 }
 
-fn stage_error(e: StageError) -> ApiError {
+pub(crate) fn stage_error(e: StageError) -> ApiError {
     match e {
         StageError::Invalid(e) => invalid_field(e),
         StageError::NotClaimed => ApiError::PinNotSet,

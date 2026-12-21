@@ -107,7 +107,11 @@ fn unescape(chars: &mut core::str::Chars<'_>) -> Option<char> {
 
 /// Decode the JSON string `raw` into `out` (the rules of [`Text`]); `None` on an invalid or
 /// over-long string, with `out` holding a part of it.
-fn decode<const N: usize>(raw: &str, out: &mut String<N>) -> Option<()> {
+///
+/// One copy for every `N`: `out` is a `dyn Write` (a `heapless::String`'s `write_char` fails when
+/// full), so the decoder is not instantiated per buffer size (m2-mqtt-client 5.9).
+#[inline(never)]
+fn decode(raw: &str, out: &mut dyn fmt::Write) -> Option<()> {
     let mut chars = raw.chars();
     while let Some(c) = chars.next() {
         let decoded = match c {
@@ -115,7 +119,7 @@ fn decode<const N: usize>(raw: &str, out: &mut String<N>) -> Option<()> {
             '\0'..='\u{1f}' => return None,
             c => c,
         };
-        out.push(decoded).ok()?;
+        out.write_char(decoded).ok()?;
     }
     Some(())
 }
@@ -230,6 +234,34 @@ pub struct InstallerSystemUpdate {
     #[serde(default, deserialize_with = "present")]
     pub extra_host_names: Option<heapless::Vec<Text<64>, { config::EXTRA_HOST_NAMES_MAX }>>,
     pub sntp_server: Text<64>,
+}
+
+/// `PUT installer/mqtt` (m2-mqtt-client D7): the whole document. Every string has a little more
+/// room than `config`'s bound, so a value that is only too long is a 422 naming its field and
+/// bounds, and a value far beyond is a 400. `password` absent keeps the stored one, a string
+/// replaces it and `""` clears it; `SecretText` redacts its `Debug` and wipes on drop (I13).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallerMqttUpdate {
+    pub enabled: bool,
+    pub host: Text<96>,
+    /// Wider than the wire range, so any integer is a 422 and not a 400.
+    pub port: u32,
+    pub protocol: Text<8>,
+    pub client_id: Text<48>,
+    pub user: Text<48>,
+    #[serde(default, deserialize_with = "present")]
+    pub password: Option<SecretText<96>>,
+    pub base_topic: Text<48>,
+    pub grid_power_topic: Text<72>,
+    pub grid_current_l1_topic: Text<72>,
+    pub grid_current_l2_topic: Text<72>,
+    pub grid_current_l3_topic: Text<72>,
+    pub grid_voltage_topic: Text<72>,
+    /// Absent is `false`, the safe default: a client that does not know the option turns it off
+    /// rather than keeping it silently (D11).
+    #[serde(default)]
+    pub use_retained: bool,
 }
 
 /// `POST installer/wifi-join`. Over 32 or 63 bytes is 400; the configuration's rules are 422

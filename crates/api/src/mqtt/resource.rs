@@ -1,0 +1,292 @@
+//! The installer MQTT resource (change `m2-mqtt-client`, design D3, D4, D7): `GET` and `PUT
+//! installer/mqtt`. Sans-IO like the other installer resources: the glue passes the config
+//! manager and the monotonic `now_ms`.
+//!
+//! **Staging** ([`stage_mqtt`]) runs in the task that owns the manager, merges what the router
+//! could not know (the kept password, the default client id) against the record as it is at
+//! that moment, and hands one job to the manager. The verdict is the next MQTT completion
+//! ([`mqtt_result`]): the manager refuses a second MQTT job until the first ends, so it cannot be
+//! another PUT's. Applying (`ReadingCells::settings_changed`, the task signal) is the applier's,
+//! on `Completion::MqttStored`, not the handler's (D7, I3).
+//!
+//! **Status source.** The MQTT task fills one [`SessionStatus`] (plain data, core 0); the
+//! readings and counters come from the shared [`ReadingCells`]. Ages are computed here, from the
+//! one monotonic clock both sides use, saturating at 0 so a reading never has a negative age.
+//!
+//! **Secrets.** The password is never rendered: the wire document has no field that could hold it, only
+//! `password_set`.
+
+use config::{Completion, ConfigManager, MqttSettings};
+use evse_core::measurement::{PayloadError, Quantity, RawReading, Received};
+use serde::Serialize;
+
+use crate::error::ApiError;
+use crate::installer::{resetting, stage_error};
+use crate::mqtt::dispatch::ReadingCells;
+use crate::mqtt::reconnect::ErrorKind;
+use crate::queue::Slots;
+use crate::render::{self, BufferFull, Reply};
+use crate::route::MqttUpdate;
+
+/// Where the MQTT task is (design D3). `yielded`: a firmware upload ended the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionState {
+    Disabled,
+    WaitingNetwork,
+    Connecting,
+    Connected,
+    Backoff,
+    Yielded,
+}
+
+impl ConnectionState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ConnectionState::Disabled => "disabled",
+            ConnectionState::WaitingNetwork => "waiting_network",
+            ConnectionState::Connecting => "connecting",
+            ConnectionState::Connected => "connected",
+            ConnectionState::Backoff => "backoff",
+            ConnectionState::Yielded => "yielded",
+        }
+    }
+}
+
+/// What the MQTT task reports for the status block. Times are monotonic ms, the clock of
+/// `RawReading::received`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionStatus {
+    pub state: ConnectionState,
+    /// The last error and when it happened.
+    pub last_error: Option<(ErrorKind, u64)>,
+    /// When the current session was established; read only while `state` is `Connected`.
+    pub connected_since_ms: Option<u64>,
+}
+
+impl SessionStatus {
+    /// Disabled, no error: the state at boot before the task has run.
+    pub const fn new() -> Self {
+        SessionStatus {
+            state: ConnectionState::Disabled,
+            last_error: None,
+            connected_since_ms: None,
+        }
+    }
+}
+
+impl Default for SessionStatus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// What a handler renders: the stored settings and the live status.
+pub struct MqttView<'a> {
+    pub settings: &'a MqttSettings,
+    pub session: SessionStatus,
+    pub cells: &'a ReadingCells,
+    pub now_ms: u64,
+}
+
+const fn error_name(e: ErrorKind) -> &'static str {
+    match e {
+        ErrorKind::Dns => "dns",
+        ErrorKind::Tcp => "tcp",
+        ErrorKind::Timeout => "timeout",
+        ErrorKind::RefusedAuth => "refused_auth",
+        ErrorKind::Refused => "refused",
+        ErrorKind::Protocol => "protocol",
+        ErrorKind::NoMemory => "no_memory",
+    }
+}
+
+const fn payload_error_name(e: PayloadError) -> &'static str {
+    match e {
+        PayloadError::TooLong => "too_long",
+        PayloadError::NotANumber => "not_a_number",
+        PayloadError::OutOfRange => "out_of_range",
+    }
+}
+
+/// `PUT installer/mqtt`, run by the task that owns `config`: the router's settings with the
+/// stored password kept when the field was absent and the default client id when it was empty.
+/// 503 `busy` during a factory reset or while another MQTT job is staged; 409
+/// `image_not_confirmed` before the image mark (nothing queued); 422 `password` when a kept password would
+/// be left without a user (after the 503 and 409 checks).
+pub fn stage_mqtt(
+    config: &mut ConfigManager,
+    slots: &Slots,
+    update: MqttUpdate,
+    device_id: [u8; 3],
+) -> Result<(), ApiError> {
+    if resetting(config, slots) {
+        return Err(ApiError::Busy);
+    }
+    let MqttUpdate {
+        mut settings,
+        keep_password,
+        default_client_id,
+    } = update;
+    if default_client_id {
+        settings.client_id = MqttSettings::fail_safe(device_id).client_id;
+    }
+    if keep_password {
+        // A kept password with an empty user is refused by the manager's own encode check, as a
+        // `StageError::Invalid` that comes after its 503 and 409 checks: those win, and nothing is
+        // staged.
+        settings.password = config.mqtt().password.clone();
+    }
+    config.stage_mqtt(settings).map_err(stage_error)
+}
+
+/// The outcome of a staged MQTT PUT, from the manager's completions; `None` for others.
+pub fn mqtt_result(completion: &Completion) -> Option<Result<(), ApiError>> {
+    match completion {
+        Completion::MqttStored => Some(Ok(())),
+        Completion::MqttRefused => Some(Err(ApiError::StorageError)),
+        _ => None,
+    }
+}
+
+#[derive(Serialize)]
+struct ReadingDoc {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value_milli: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'static str>,
+    age_ms: u64,
+    /// The message was a broker's replay: `age_ms` is the age of its receipt, not of the
+    /// measurement (D11).
+    retained: bool,
+}
+
+#[derive(Serialize)]
+struct ReadingsDoc {
+    grid_power: Option<ReadingDoc>,
+    grid_current_l1: Option<ReadingDoc>,
+    grid_current_l2: Option<ReadingDoc>,
+    grid_current_l3: Option<ReadingDoc>,
+    grid_voltage: Option<ReadingDoc>,
+}
+
+#[derive(Serialize)]
+struct DroppedDoc {
+    retained: u32,
+    unknown_topic: u32,
+    oversized: u32,
+}
+
+#[derive(Serialize)]
+struct StatusDoc {
+    state: &'static str,
+    last_error: Option<&'static str>,
+    last_error_age_ms: Option<u64>,
+    connected_for_ms: Option<u64>,
+    dropped: DroppedDoc,
+    readings: ReadingsDoc,
+}
+
+/// Body of `GET` and `PUT installer/mqtt`. No field can hold the password.
+#[derive(Serialize)]
+struct MqttDoc<'a> {
+    enabled: bool,
+    host: &'a str,
+    port: u16,
+    protocol: &'static str,
+    client_id: &'a str,
+    user: &'a str,
+    password_set: bool,
+    base_topic: &'a str,
+    grid_power_topic: &'a str,
+    grid_current_l1_topic: &'a str,
+    grid_current_l2_topic: &'a str,
+    grid_current_l3_topic: &'a str,
+    grid_voltage_topic: &'a str,
+    use_retained: bool,
+    status: StatusDoc,
+}
+
+fn reading_doc(r: Option<RawReading>, now_ms: u64) -> Option<ReadingDoc> {
+    let r = r?;
+    let (value_milli, error) = match r.value_milli() {
+        Ok(v) => (Some(v), None),
+        Err(e) => (None, Some(payload_error_name(e))),
+    };
+    let (at_ms, retained) = match r.received() {
+        Received::Live { at_ms } => (at_ms, false),
+        Received::Retained { at_ms } => (at_ms, true),
+    };
+    Some(ReadingDoc {
+        value_milli,
+        error,
+        age_ms: now_ms.saturating_sub(at_ms),
+        retained,
+    })
+}
+
+fn status_doc(v: &MqttView<'_>) -> StatusDoc {
+    let s = &v.session;
+    let counters = v.cells.counters();
+    let age = |at: u64| v.now_ms.saturating_sub(at);
+    // One snapshot for the five readings: a settings change cannot fall between two of them.
+    let readings = v.cells.snapshot().readings;
+    let reading = |q: Quantity| reading_doc(readings[q.index()], v.now_ms);
+    StatusDoc {
+        state: s.state.as_str(),
+        last_error: s.last_error.map(|(e, _)| error_name(e)),
+        last_error_age_ms: s.last_error.map(|(_, at)| age(at)),
+        connected_for_ms: s
+            .connected_since_ms
+            .filter(|_| s.state == ConnectionState::Connected)
+            .map(age),
+        dropped: DroppedDoc {
+            retained: counters.retained_dropped,
+            unknown_topic: counters.unknown_topic,
+            oversized: counters.oversized,
+        },
+        readings: ReadingsDoc {
+            grid_power: reading(Quantity::GridPower),
+            grid_current_l1: reading(Quantity::GridCurrentL1),
+            grid_current_l2: reading(Quantity::GridCurrentL2),
+            grid_current_l3: reading(Quantity::GridCurrentL3),
+            grid_voltage: reading(Quantity::GridVoltage),
+        },
+    }
+}
+
+/// `GET installer/mqtt`, and the 200 of a stored PUT: the settings as stored, the password
+/// only as set or not, and the status.
+pub fn render_mqtt(view: &MqttView<'_>, buf: &mut [u8]) -> Result<Reply, BufferFull> {
+    let m = view.settings;
+    let doc = MqttDoc {
+        enabled: m.enabled,
+        host: &m.host,
+        port: m.port,
+        protocol: m.protocol.as_str(),
+        client_id: &m.client_id,
+        user: &m.user,
+        password_set: m.password_set(),
+        base_topic: &m.base_topic,
+        grid_power_topic: &m.grid_power_topic,
+        grid_current_l1_topic: &m.grid_current_l1_topic,
+        grid_current_l2_topic: &m.grid_current_l2_topic,
+        grid_current_l3_topic: &m.grid_current_l3_topic,
+        grid_voltage_topic: &m.grid_voltage_topic,
+        use_retained: m.use_retained,
+        status: status_doc(view),
+    };
+    render::json(200, &doc, buf)
+}
+
+/// The answer of a PUT: the stored document once the write is done, or the error. `view` is read
+/// after the verdict, so it shows what was stored.
+pub fn render_put_mqtt(
+    result: Result<(), ApiError>,
+    view: &MqttView<'_>,
+    buf: &mut [u8],
+) -> Result<Reply, BufferFull> {
+    match result {
+        Ok(()) => render_mqtt(view, buf),
+        Err(e) => render::error(e, buf),
+    }
+}

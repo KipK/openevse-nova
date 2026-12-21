@@ -65,7 +65,7 @@ fn now_ms() -> u64 {
 /// `f` on the auth state under its lock (a short sans-IO call); 503 `busy` before `install`.
 pub(crate) fn with_auth<R>(f: impl FnOnce(&mut InstallerAuth) -> R) -> Result<R, ApiError> {
     INSTALLER_AUTH
-        .lock(|a| a.borrow_mut().as_mut().map(f))
+        .lock(|a| a.borrow_mut().as_deref_mut().map(f))
         .ok_or(ApiError::Busy)
 }
 

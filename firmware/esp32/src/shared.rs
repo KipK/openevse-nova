@@ -168,6 +168,12 @@ pub enum EnergyStep {
     Done(GuAnswer),
 }
 
+/// The latest MQTT reading per quantity with its rev (`m2-mqtt-client` D4, I3): RAM only, readable
+/// from either core, written by the `mqtt` task through `api::mqtt::dispatch::dispatch` and cleared by
+/// the settings applier (`mqtt::completed`). `m2-meter-input` reads it unchanged.
+pub static MQTT_READINGS: api::mqtt::dispatch::ReadingCells =
+    api::mqtt::dispatch::ReadingCells::new();
+
 /// Charger events, 1 -> 0. Full: the event is dropped (clients see a `seq` gap).
 pub static EVENTS: Channel<CS, Event, 16> = Channel::new();
 

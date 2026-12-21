@@ -52,6 +52,8 @@ pub enum Purpose {
     /// The 32-bit boot identifier of the console (`m1-debug-console` D3), drawn once when the
     /// HTTP server starts. Not a secret: it only tells boots apart.
     BootId,
+    /// The jitter of one MQTT reconnection delay (`m2-mqtt-client` D3). Not a secret.
+    MqttJitter,
     /// A draw made on purpose before the radio started (test images), which must be refused.
     #[cfg(feature = "test-hooks")]
     BeforeRadio,
@@ -60,7 +62,7 @@ pub enum Purpose {
     DebugRng,
 }
 
-static FIRST: [AtomicBool; 7] = [const { AtomicBool::new(true) }; 7];
+static FIRST: [AtomicBool; 8] = [const { AtomicBool::new(true) }; 8];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {

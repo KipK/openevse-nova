@@ -8,7 +8,7 @@ use evse_core::charger::{UserSettings, MIN_LIMIT_MA, TEMPORARY_MAX_S, TEMPORARY_
 use heapless::{String, Vec};
 
 use crate::error::FieldError;
-use crate::record::{Installer, PinRecord, SystemConfig};
+use crate::record::{Installer, MqttProtocol, MqttSettings, PinRecord, SystemConfig};
 use crate::secret::Secret;
 
 pub const INSTALLER_MAX_MA_RANGE: RangeInclusive<u32> = MIN_LIMIT_MA..=80_000;
@@ -260,13 +260,18 @@ pub fn validate_ap_psk(p: &str) -> Result<(), FieldError> {
 }
 
 fn check_sntp_server(s: &str) -> Result<(), FieldError> {
-    if s.len() > 64 {
-        return Err(FieldError::length("sntp_server", 0, 64));
-    }
     if s.is_empty() {
         return Ok(()); // SNTP disabled
     }
-    let bad = || FieldError::format("sntp_server", "host name or IPv4 address, no trailing dot");
+    check_host("sntp_server", s)
+}
+
+/// A host name or IPv4 literal of at most 64 bytes, no trailing dot (SNTP server, MQTT broker).
+fn check_host(field: &'static str, s: &str) -> Result<(), FieldError> {
+    if s.len() > 64 {
+        return Err(FieldError::length(field, 0, 64));
+    }
+    let bad = || FieldError::format(field, "host name or IPv4 address, no trailing dot");
     if s.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
         let mut parts = 0;
         for p in s.split('.') {
@@ -282,4 +287,146 @@ fn check_sntp_server(s: &str) -> Result<(), FieldError> {
     } else {
         Err(bad())
     }
+}
+
+/// Unvalidated MQTT settings as submitted by a client (m2-mqtt-client D7). The password is the
+/// one to store: the API fills in the stored one when the field was absent.
+#[derive(Clone, Copy)]
+pub struct MqttInput<'a> {
+    pub enabled: bool,
+    pub host: &'a str,
+    pub port: u32,
+    /// `"5"` or `"3.1.1"`.
+    pub protocol: &'a str,
+    /// Empty: the default `nova-<device id>`.
+    pub client_id: &'a str,
+    pub user: &'a str,
+    pub password: &'a str,
+    pub base_topic: &'a str,
+    pub grid_power_topic: &'a str,
+    pub grid_current_l1_topic: &'a str,
+    pub grid_current_l2_topic: &'a str,
+    pub grid_current_l3_topic: &'a str,
+    pub grid_voltage_topic: &'a str,
+    /// Accept retained messages (D11).
+    pub use_retained: bool,
+}
+
+fn bounded<const N: usize>(
+    field: &'static str,
+    s: &str,
+    min: usize,
+) -> Result<String<N>, FieldError> {
+    String::try_from(s).map_err(|_| FieldError::length(field, min, N))
+}
+
+/// The MQTT rules of m2-mqtt-client D7. `device_id` (the last 3 MAC bytes) names the default
+/// client id of an empty one. Total: any input yields `Ok` or the first broken field.
+pub fn validate_mqtt(i: &MqttInput<'_>, device_id: [u8; 3]) -> Result<MqttSettings, FieldError> {
+    let default = MqttSettings::fail_safe(device_id);
+    let protocol = MqttProtocol::parse(i.protocol)
+        .ok_or_else(|| FieldError::format("protocol", "\"5\" or \"3.1.1\""))?;
+    let port = u16::try_from(i.port).map_err(|_| FieldError::range("port", 1, 65535))?;
+    let client_id = if i.client_id.is_empty() {
+        default.client_id
+    } else {
+        bounded("client_id", i.client_id, 1)?
+    };
+    let settings = MqttSettings {
+        enabled: i.enabled,
+        host: bounded("host", i.host, 1)?,
+        port,
+        protocol,
+        client_id,
+        user: bounded("user", i.user, 0)?,
+        password: Secret::from_bytes(i.password.as_bytes())
+            .ok_or(FieldError::length("password", 0, 64))?,
+        base_topic: bounded("base_topic", i.base_topic, 1)?,
+        grid_power_topic: bounded("grid_power_topic", i.grid_power_topic, 0)?,
+        grid_current_l1_topic: bounded("grid_current_l1_topic", i.grid_current_l1_topic, 0)?,
+        grid_current_l2_topic: bounded("grid_current_l2_topic", i.grid_current_l2_topic, 0)?,
+        grid_current_l3_topic: bounded("grid_current_l3_topic", i.grid_current_l3_topic, 0)?,
+        grid_voltage_topic: bounded("grid_voltage_topic", i.grid_voltage_topic, 0)?,
+        use_retained: i.use_retained,
+    };
+    validate_mqtt_fields(&settings)?;
+    Ok(settings)
+}
+
+/// The rules of [`validate_mqtt`] on a built value (lengths are the types'): used on write and
+/// on read, so a record that breaks one is unreadable.
+pub(crate) fn validate_mqtt_fields(m: &MqttSettings) -> Result<(), FieldError> {
+    if m.host.is_empty() {
+        if m.enabled {
+            return Err(FieldError::length("host", 1, 64));
+        }
+    } else {
+        check_host("host", &m.host)?;
+        // mDNS names are out of v1 (m2-mqtt-client Q1): only a unicast DNS name or an IPv4 address.
+        if m.host
+            .rsplit('.')
+            .next()
+            .is_some_and(|l| l.eq_ignore_ascii_case("local"))
+        {
+            return Err(FieldError::format("host", "no .local name"));
+        }
+    }
+    if m.port == 0 {
+        return Err(FieldError::range("port", 1, 65535));
+    }
+    let id = m.client_id.as_bytes();
+    if id.is_empty()
+        || !id
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
+    {
+        return Err(FieldError::format(
+            "client_id",
+            "1 to 23 letters, digits, '_' or '-'",
+        ));
+    }
+    // A NUL cannot be sent in an MQTT string.
+    if m.user.contains('\0') {
+        return Err(FieldError::format("user", "no NUL"));
+    }
+    if m.password.expose().contains(&0) {
+        return Err(FieldError::format("password", "no NUL"));
+    }
+    if m.password.is_set() && m.user.is_empty() {
+        return Err(FieldError::format("password", "needs a user"));
+    }
+    if m.base_topic.is_empty() {
+        return Err(FieldError::length("base_topic", 1, 32));
+    }
+    check_topic("base_topic", &m.base_topic)?;
+    let topics = m.topics();
+    for (n, (field, topic)) in topics.iter().enumerate() {
+        if topic.is_empty() {
+            continue;
+        }
+        check_topic(field, topic)?;
+        let under_base = topic
+            .strip_prefix(m.base_topic.as_str())
+            .is_some_and(|rest| rest.starts_with('/'));
+        if under_base {
+            return Err(FieldError::format(field, "not under the base topic"));
+        }
+        if topics[..n].iter().any(|(_, other)| other == topic) {
+            return Err(FieldError::format(field, "distinct from the other topics"));
+        }
+    }
+    Ok(())
+}
+
+fn check_topic(field: &'static str, t: &str) -> Result<(), FieldError> {
+    if t.bytes().any(|c| c == 0 || c == b'+' || c == b'#') {
+        return Err(FieldError::format(field, "no NUL, '+' or '#'"));
+    }
+    if t.starts_with('$') {
+        return Err(FieldError::format(field, "not starting with '$'"));
+    }
+    if t.starts_with('/') || t.ends_with('/') {
+        return Err(FieldError::format(field, "no leading or trailing '/'"));
+    }
+    Ok(())
 }

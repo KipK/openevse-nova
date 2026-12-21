@@ -488,6 +488,33 @@ fn scenario_response_matches_the_contract_for_every_route() {
         !system.body.contains("wifi_psk\""),
         "the password is never returned"
     );
+    let cells = api::mqtt::dispatch::ReadingCells::new();
+    let mqtt_settings = config::MqttSettings::fail_safe([0xa1, 0xb2, 0xc3]);
+    let mqtt = exchange(|b| {
+        api::mqtt::resource::render_mqtt(
+            &api::mqtt::resource::MqttView {
+                settings: &mqtt_settings,
+                session: api::mqtt::resource::SessionStatus::new(),
+                cells: &cells,
+                now_ms: 0,
+            },
+            b,
+        )
+    });
+    done(
+        "GET",
+        "/api/v1/installer/mqtt",
+        "InstallerMqtt",
+        "route_get_mqtt",
+        &mqtt,
+    );
+    done(
+        "PUT",
+        "/api/v1/installer/mqtt",
+        "InstallerMqtt",
+        "route_put_mqtt",
+        &mqtt,
+    );
     let restart_required = exchange(|b| {
         render::json(
             200,
