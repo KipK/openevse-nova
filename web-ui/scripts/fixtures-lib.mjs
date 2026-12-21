@@ -76,7 +76,7 @@ function stateVariants(schemas, base) {
   add('link_syncing', (s) => {
     s.link = 'syncing';
     unknownStatus(s);
-    for (const k of Object.keys(s.measurements)) if (k !== 'voltage_source') s.measurements[k] = null;
+    for (const k of Object.keys(s.measurements)) if (k !== 'voltage_source' && k !== 'voltage_mv') s.measurements[k] = null;
     pause(s, ['controller_fault']);
     s.button_owned = false;
   });
@@ -91,7 +91,7 @@ function stateVariants(schemas, base) {
   add('link_unsupported', (s) => {
     s.link = 'unsupported';
     unknownStatus(s);
-    for (const k of Object.keys(s.measurements)) if (k !== 'voltage_source') s.measurements[k] = null;
+    for (const k of Object.keys(s.measurements)) if (k !== 'voltage_source' && k !== 'voltage_mv') s.measurements[k] = null;
     pause(s, ['unsupported_controller']);
   });
   // core 1 stopped publishing: `link` is as of its last snapshot, `status` overrides it
