@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import en from '../src/locales/en.json';
+import fr from '../src/locales/fr.json';
 import App from '../src/App.svelte';
 import { formatDuration } from '../src/lib/charge';
 import { setLang, t } from '../src/lib/i18n.svelte';
@@ -597,9 +599,9 @@ describe('7.8 Charge warnings', () => {
     await start('fault');
     const warnings = [...new Set(Object.keys(fixtures.states)
       .filter(name => name.startsWith('warning_')).flatMap(name => stateFixture(name).warnings))];
-    expect(warnings).toHaveLength(13);
+    expect(warnings).toHaveLength(14);
     await send('fault', snapshot => { snapshot.warnings = warnings; });
-    const list = await openWarnings('13 warnings');
+    const list = await openWarnings('14 warnings');
     for (const code of warnings) {
       const title = t('warning.' + code);
       const badge = list.getByRole('button', { name: title });
@@ -645,5 +647,55 @@ describe('7.8 Charge warnings', () => {
     await advance(0);
     expect(fake.http.sent('PUT', ap)).toHaveLength(1);
     expect(detail.getByText('Saved. Changes apply at the next restart.')).toBeTruthy();
+  });
+});
+
+describe('m2-grid-voltage web-ui', () => {
+  beforeEach(() => {
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+      configurable: true,
+      value(this: HTMLDialogElement) { this.open = true; },
+    });
+  });
+  afterEach(() => { Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal'); });
+
+  async function voltageRow() {
+    await fireEvent.click(button('Details'));
+    return within(screen.getByRole('dialog', { name: 'Details' })).getByText('Voltage').closest('div')!;
+  }
+
+  it('scenario_measured_voltage shows whole volts marked measured less than a minute ago', async () => {
+    await start('charging');
+    await send('charging', snapshot => {
+      snapshot.measurements.voltage_mv = { value: 236400, age_ms: 42000, stale: false };
+      snapshot.measurements.voltage_source = 'measured';
+    });
+    const voltage = (await voltageRow()).textContent;
+    expect(voltage).toContain('236 V');
+    expect(voltage).toContain('Measured less than a minute ago');
+    expect(voltage).not.toContain('Configured value');
+  });
+
+  it('scenario_configured_voltage marks the voltage as the configured value', async () => {
+    await start('charging');
+    await send('charging', snapshot => {
+      snapshot.measurements.voltage_mv = { value: 230000, age_ms: 0, stale: false };
+      snapshot.measurements.voltage_source = 'nominal';
+    });
+    expect((await voltageRow()).textContent).toContain('230 V');
+    expect((await voltageRow()).textContent).toContain('Configured value');
+  });
+
+  it('shows the warning voltage_check_disabled in both languages', async () => {
+    await start('charging');
+    await send('charging', snapshot => { snapshot.warnings = ['voltage_check_disabled']; });
+    const list = screen.getByText('1 warning', { exact: false }).closest('details')!;
+    list.open = true;
+    list.dispatchEvent(new Event('toggle'));
+    await tick();
+    expect(within(list).getByRole('button', { name: 'Voltage check off' })).toBeTruthy();
+    expect(en['warning_detail.voltage_check_disabled']).toContain('did not confirm the voltage');
+    expect(fr['warning.voltage_check_disabled']).toBe('Contrôle de tension désactivé');
+    expect(fr['warning_detail.voltage_check_disabled']).not.toMatch(/micrologiciel/i);
   });
 });

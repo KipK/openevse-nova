@@ -588,3 +588,30 @@ it('scenario_meter_reset sends nothing until the installer confirms the total go
   expect(JSON.parse(writes('POST', energy + '/reset')[0]!.body!)).toEqual({ confirm: 'energy-reset' });
   expect(section('energy').getByRole('button', { name: 'Import the controller total' })).toBeTruthy();
 });
+
+it('scenario_installer_system_page_with_a_measured_voltage shows the measured value and the hint', async () => {
+  fake.http.on('GET', system, json(200, { ...settings, wifi_psk_set: true }));
+  await start();
+  const state = snapshot(0);
+  state.measurements.voltage_mv = { value: 236400, age_ms: 42000, stale: false };
+  state.measurements.voltage_source = 'measured';
+  fake.ws.last.sendState(state);
+  await advance(0);
+  await open('System settings');
+  expect(screen.getByText('Measured voltage in use: 236 V')).toBeTruthy();
+  const hint = screen.getByText(/Used only while no measured voltage arrives/);
+  expect(hint.textContent).toContain('voltage of one phase');
+  expect(screen.getByLabelText<HTMLInputElement>(/Voltage per phase/).getAttribute('aria-describedby')).toContain('voltage-help');
+});
+
+it('shows no measured voltage on the system page when the voltage is the configured one', async () => {
+  fake.http.on('GET', system, json(200, { ...settings, wifi_psk_set: true }));
+  await start();
+  const state = snapshot(0);
+  state.measurements.voltage_source = 'nominal';
+  fake.ws.last.sendState(state);
+  await advance(0);
+  await open('System settings');
+  expect(screen.queryByText(/Measured voltage in use/)).toBeNull();
+  expect(screen.getByText(/Used only while no measured voltage arrives/)).toBeTruthy();
+});

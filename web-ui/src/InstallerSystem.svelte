@@ -2,7 +2,8 @@
   import { untrack } from 'svelte';
   import InstallerActions from './InstallerActions.svelte';
   import InstallerForm from './InstallerForm.svelte';
-  import { t } from './lib/i18n.svelte';
+  import { voltageSource } from './lib/health';
+  import { getLang, t } from './lib/i18n.svelte';
   import { createSystem, installerWriteError } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
@@ -11,6 +12,8 @@
   const fields = ['nominal_voltage_mv', 'hostname', 'extra_host_names', 'sntp_server'] as const;
   type Field = typeof fields[number];
   const disabled = $derived(!connection.health.installerActions || system.saving || !system.stored);
+  const measuredVolts = $derived(voltageSource(connection.latest?.measurements) === 'measured' && connection.latest?.measurements.voltage_mv
+    ? new Intl.NumberFormat(getLang(), { maximumFractionDigits: 0 }).format(connection.latest.measurements.voltage_mv.value / 1000) : null);
   const hostLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
   const timeServerLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
   const reserved = ['localhost', 'localhost.localdomain', 'localhost4', 'localhost6', 'ip6-localhost', 'ip6-loopback', 'local'];
@@ -70,7 +73,7 @@
 <InstallerForm onsubmit={submit}>
   {#each fields as field (field)}
     {@const id = 'system-' + field}
-    {@const description = field === 'extra_host_names' ? 'extra-names-help' : ''}
+    {@const description = field === 'extra_host_names' ? 'extra-names-help' : field === 'nominal_voltage_mv' ? 'voltage-help' : ''}
     {@const describedBy = [description, invalid === field ? id + '-error' : ''].filter(Boolean).join(' ') || undefined}
     <label for={id}>{t('installer.' + field)}</label>
     {#if field === 'extra_host_names'}
@@ -86,6 +89,12 @@
       <input {id} type={field === 'nominal_voltage_mv' ? 'number' : 'text'} step="0.001" value={display(field)} {disabled}
         autocapitalize="none" spellcheck="false" aria-invalid={invalid === field} aria-describedby={describedBy}
         oninput={event => edit(field, event.currentTarget)} />
+      {#if field === 'nominal_voltage_mv'}
+        <div id="voltage-help">
+          <small>{t('installer.voltage_hint')}</small>
+          {#if measuredVolts}<p>{t('installer.voltage_measured', { value: measuredVolts })}</p>{/if}
+        </div>
+      {/if}
     {/if}
     {#if system.changed(field)}
       <p role="status">{t('system.changed_on_unit', { value: display(field, true) || t('charge.missing') })}</p>

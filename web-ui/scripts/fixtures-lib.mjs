@@ -8,7 +8,7 @@ const clone = (x) => structuredClone(x);
 /** Every measurement older than its maximum age, as when core 1 stopped refreshing or the link is down. */
 function staleAll(s) {
   for (const [k, m] of Object.entries(s.measurements)) {
-    if (m) s.measurements[k] = { ...m, age_ms: Math.max(m.age_ms, 20000), stale: true };
+    if (m && typeof m === 'object') s.measurements[k] = { ...m, age_ms: Math.max(m.age_ms, 20000), stale: true };
   }
 }
 
@@ -76,7 +76,7 @@ function stateVariants(schemas, base) {
   add('link_syncing', (s) => {
     s.link = 'syncing';
     unknownStatus(s);
-    for (const k of Object.keys(s.measurements)) s.measurements[k] = null;
+    for (const k of Object.keys(s.measurements)) if (k !== 'voltage_source') s.measurements[k] = null;
     pause(s, ['controller_fault']);
     s.button_owned = false;
   });
@@ -91,7 +91,7 @@ function stateVariants(schemas, base) {
   add('link_unsupported', (s) => {
     s.link = 'unsupported';
     unknownStatus(s);
-    for (const k of Object.keys(s.measurements)) s.measurements[k] = null;
+    for (const k of Object.keys(s.measurements)) if (k !== 'voltage_source') s.measurements[k] = null;
     pause(s, ['unsupported_controller']);
   });
   // core 1 stopped publishing: `link` is as of its last snapshot, `status` overrides it

@@ -27,6 +27,12 @@ export interface HealthState {
   measurements: Record<string, Measurement | null>;
 }
 
+/** `measurements.voltage_source`: whether `voltage_mv` is a meter reading or the configured nominal voltage. */
+export function voltageSource(measurements: HealthState['measurements'] | undefined): 'measured' | 'nominal' | null {
+  const source: unknown = (measurements as Record<string, unknown> | undefined)?.voltage_source;
+  return source === 'measured' || source === 'nominal' ? source : null;
+}
+
 export type Layer = 'browser' | 'nova' | 'controller' | 'syncing' | 'charger';
 
 /** D2: the link is lost after 12 s without any message. */

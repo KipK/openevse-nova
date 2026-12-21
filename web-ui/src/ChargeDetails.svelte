@@ -1,7 +1,7 @@
 <script lang="ts">
   import { formatDuration } from './lib/charge';
   import { capSources, type createConnection } from './lib/connection.svelte';
-  import { energyView, measurementView } from './lib/health';
+  import { energyView, measurementView, voltageSource } from './lib/health';
   import { getLang, t } from './lib/i18n.svelte';
 
   let { connection, amps, chargingElapsed }: {
@@ -15,10 +15,19 @@
   const hasCurrent = $derived(!health.currentHidden);
   const number = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 3 }));
   const timeOfDay = $derived(new Intl.DateTimeFormat(getLang(), { hour: 'numeric', minute: '2-digit', second: '2-digit' }));
+  const voltageLabel = $derived.by(() => {
+    const source = voltageSource(state?.measurements);
+    if (source === 'nominal') return t('details.voltage_configured');
+    if (source !== 'measured') return null;
+    const seconds = (state?.measurements.voltage_mv?.age_ms ?? 0) / 1000;
+    if (seconds < 60) return t('details.voltage_measured_now');
+    return seconds < 3600 ? t('details.voltage_measured_min', { minutes: Math.floor(seconds / 60) })
+      : t('details.voltage_measured_hours', { hours: Math.floor(seconds / 3600) });
+  });
   const missing = $derived(t('charge.missing'));
   const measurements = [
     { field: 'current_ma', label: 'charge.current', format: (value: number) => amps(value) },
-    { field: 'voltage_mv', label: 'details.voltage', format: (value: number) => t('unit.voltage', { value: number.format(value / 1000) }) },
+    { field: 'voltage_mv', label: 'details.voltage', format: (value: number) => t('unit.voltage', { value: Math.round(value / 1000) }) },
     { field: 'power_w', label: 'charge.power', format: (value: number) => t('unit.kw_value', { value: number.format(value / 1000) }) },
   ];
   const session = [
@@ -75,6 +84,9 @@
     <div class:historical={result.show === 'greyed'}>
       <dt>{t(measurement.label)}</dt>
       <dd>{result.show === 'none' ? missing : measurement.format(result.value)}</dd>
+      {#if measurement.field === 'voltage_mv' && result.show !== 'none' && voltageLabel}
+        <dd class="source">{voltageLabel}</dd>
+      {/if}
       {#if result.show === 'greyed' && health.layer !== 'browser'}
         <dd class="source">{t('charge.age', { duration: formatDuration(result.ageMs / 1000) })}</dd>
       {/if}
