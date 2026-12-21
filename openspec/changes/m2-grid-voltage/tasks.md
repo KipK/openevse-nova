@@ -2,7 +2,7 @@
 
 ## 0. Probes and review gates
 
-- [ ] 0.1 Probe A12: the cost of `MQTT_READINGS.snapshot()` once per control turn on core 1. Add the read, without using it, to a `test esp32s3` image, run `tests/l2/test_mqtt.py::test_scenario_readings` and the RAPI timing scenario, and compare `/debug/stats` worst RAPI gap and stuck turns with the same image without the read. Verify: the figures recorded in design A12; no change beyond run-to-run noise, otherwise D2 is revisited before 0.2 [L2]
+- [x] 0.1 Probe A12: the cost of `MQTT_READINGS.snapshot()` once per control turn on core 1. Add the read, without using it, to a `test esp32s3` image, run `tests/l2/test_mqtt.py::test_scenario_readings` and the RAPI timing scenario, and compare `/debug/stats` worst RAPI gap and stuck turns with the same image without the read. Verify: the figures recorded in design A12; no change beyond run-to-run noise, otherwise D2 is revisited before 0.2 [L2]
 - [x] 0.2 Design review by a fresh `architect`: proposal, design, the 5 spec deltas and these tasks, against `energy-meter`, `local-api`, `web-ui`, `mqtt`, `rapi-link` and the `m2-mqtt-client` conditions. Verify: findings folded into the artifacts, or answered in the design with the reason
 - [x] 0.3 Safety review by `safety-reviewer` of the design. The scope is the groundwork reused by shedding: retained readings refused (S3), memory dropped at a rev change (S4), D5 structural test, and the `$SV` re-send with its effect on lost-reboot detection (D3). Verify: findings folded in; gate passed
 
