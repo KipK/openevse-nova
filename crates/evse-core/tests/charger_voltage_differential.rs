@@ -90,7 +90,12 @@ fn control_frames(h: &ChargerHarness) -> Vec<(u64, String)> {
 }
 
 fn harness() -> ChargerHarness {
-    let mut h = ChargerHarness::new(config(), normal(16_000), FakeController::charging_v9());
+    // The controller reports its own state changes (`$AT`), as the real one does and as in the
+    // other charger properties: without them Nova learns of a relay closure up to 5 s late, and
+    // the harness's minimum off time oracle, which knows the closure itself, rejects the run.
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    let mut h = ChargerHarness::new(config(), normal(16_000), ctl);
     h.start();
     h.advance(65_000);
     h
@@ -217,4 +222,23 @@ fn the_fixed_case_exercises_sb_fe_and_a_synced_sv() {
     assert!(has(&with, "SV") >= 2, "no synced $SV");
     let without = run(&ops, false);
     assert_eq!(control_frames(&with), control_frames(&without));
+}
+
+/// Shrunk from the CI run of ed0136a8, which failed on the minimum off time oracle: mode Off
+/// at the very millisecond Nova's `$FE` closes the relay. No voltage reading is involved.
+#[test]
+fn off_as_the_relay_closes_keeps_the_minimum_off_time() {
+    let ops = [
+        Op::Off(true),
+        Op::Advance(23_712),
+        Op::Off(false),
+        Op::Advance(11_534),
+        Op::Off(true),
+        Op::Advance(4_544),
+        Op::Off(false),
+        Op::Advance(30_000),
+    ];
+    let h = run(&ops, false);
+    let resumes = h.sent.iter().filter(|s| s.body == "FE").count();
+    assert_eq!(resumes, 2, "{:?}", control_frames(&h));
 }
