@@ -65,6 +65,7 @@ impl VoltageSelector {
         if !(MIN_VOLTAGE_MV..=MAX_VOLTAGE_MV).contains(&value_mv) {
             return;
         }
+        // Spec: "until a newer usable reading replaces it", so an older one never does.
         // The same live message is seen again at each turn: keep the first receive time.
         // A different message, even of equal value, is newer.
         if let Some((_, prev_at)) = self.accepted {

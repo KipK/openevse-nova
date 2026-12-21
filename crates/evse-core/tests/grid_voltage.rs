@@ -76,7 +76,11 @@ fn scenario_retained_replay_ignored() {
     let mut s = VoltageSelector::new();
     s.observe(0, Some(RawReading::retained(Ok(241_000), 1_000)));
     assert_eq!(s.effective(NOMINAL), nominal());
-    // A retained replay does not replace a live one either.
+}
+
+#[test]
+fn scenario_retained_replay_after_a_live_reading() {
+    let mut s = VoltageSelector::new();
     s.observe(0, live(236_400, 2_000));
     s.observe(0, Some(RawReading::retained(Ok(241_000), 3_000)));
     assert_eq!(s.effective(NOMINAL), measured(236_400, 2_000));
@@ -103,7 +107,7 @@ fn scenario_mqtt_disabled() {
 }
 
 #[test]
-fn bounds_79999_80000_480000_480001() {
+fn scenario_bounds_of_the_range() {
     for (mv, ok) in [
         (79_999, false),
         (80_000, true),
