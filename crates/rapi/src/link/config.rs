@@ -37,8 +37,9 @@ pub struct LinkConfig {
     /// Controller heartbeat interval, 1..=60 s (AVR overflow above 60, 0 disables
     /// supervision). The fallback current is always 6 A and is not configurable.
     pub heartbeat_interval_s: u8,
-    /// Value sent with `$SV` during resync, also the reference of the lost-reboot voltage
-    /// check (design D8 b).
+    /// Effective grid voltage until the first [`Link::set_voltage`](super::Link::set_voltage):
+    /// the value of the first resync `$SV` (design D8 b; change `m2-grid-voltage`, D3). A
+    /// controller default is sent minus 1 mV. `set_voltage` never changes this field.
     pub voltage_mv: u32,
     /// An attempt without a matching reply within this time has failed.
     pub reply_timeout_ms: u32,

@@ -132,7 +132,7 @@ fn scenario_requested_effective_and_measured_current() {
     let at = h.ctl.at_line();
     h.inject(&at);
     h.advance(10_000);
-    h.ctl.override_next("GG", Override::Ok("15800 230000"));
+    h.ctl.override_next("GG", Override::Ok("15800 229999"));
     h.advance_until(5000, |h| h.ctl.pending_overrides() == 0);
     let snap = h.ch.link().snapshot();
     assert_eq!(snap.cable_cap_a.map(|o| o.value), Some(Some(20)));
@@ -148,7 +148,7 @@ fn scenario_requested_effective_and_measured_current() {
     assert_eq!(measured.value, 15_800);
     assert_eq!(measured.observed_at_ms, h.now);
     assert!(!measured.stale);
-    assert_eq!(s.voltage_mv.map(|v| v.value), Some(230_000));
+    assert_eq!(s.voltage_mv.map(|v| v.value), Some(229_999));
 }
 
 #[test]

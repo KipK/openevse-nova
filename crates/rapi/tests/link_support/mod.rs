@@ -19,9 +19,11 @@
 //! `#[path]` and drive the link with the constraint resolver through [`CoreFn`].
 #![allow(dead_code)]
 
+pub mod voltage;
+
 use rapi::link::{
     ConsoleLimits, ConsoleOutcome, ConsoleRequest, Health, Link, LinkConfig, LinkEvent, Rejected,
-    RequestId, Start, Target, TargetKind, CONSOLE_SEND_WINDOW_MS,
+    RequestId, Start, Target, TargetKind, CONSOLE_SEND_WINDOW_MS, MAX_VOLTAGE_MV, MIN_VOLTAGE_MV,
 };
 use rapi::{checksum, decode, Event, Inbound, LineReader, ReplyKind};
 use rapi::{ConsoleCommand, Feature};
@@ -88,6 +90,23 @@ pub enum Override {
     Nk(&'static str),
     /// The command is executed but its reply is lost.
     ReplyLost,
+    /// The command is executed and its reply arrives with a broken checksum (unusable).
+    Corrupt,
+}
+
+/// Something that happens to the controller right before it receives the next link frame
+/// named in [`Harness::before_frame`] (change `m2-grid-voltage`, task 1.6: a reboot at any
+/// frame boundary, also just before a `$SV`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameHook {
+    /// Power cycle whose `$AB` is lost.
+    SilentReboot,
+    /// Power cycle whose `$AB` reaches Nova before the frame's answer.
+    NotifiedReboot,
+    /// [`FakeController::change_service_level`].
+    ServiceLevel,
+    /// [`FakeController::power_on`]: the frame is buffered until [`FakeController::finish_boot`].
+    PowerOn,
 }
 
 #[derive(Clone, Debug)]
@@ -107,6 +126,15 @@ pub struct FakeController {
     pub pp_cable_a: Option<u8>,
     pub capacity_a: u8,
     pub voltage_mv: u32,
+    /// The build default `m_Voltage` takes at boot and on a service-level change
+    /// (`MV_FOR_L2` 240000 mV, or 120000 / 230000 mV, or a value unknown to Nova).
+    pub default_voltage_mv: u32,
+    /// Ground truth: `voltage_mv` was set by a `$SV` (not reset to the default since).
+    pub voltage_from_nova: bool,
+    /// Ground truth for the last `$GG` answered: `voltage_from_nova` at that moment.
+    pub last_gg_from_nova: Option<bool>,
+    /// A controller that keeps only whole volts of a `$SV` (design A19, unverified on v8).
+    pub sv_whole_volts: bool,
     pub state: u8,
     pub elapsed_s: u32,
     pub ge_flags: u16,
@@ -197,6 +225,10 @@ impl FakeController {
             pp_cable_a: None,
             capacity_a: 32,
             voltage_mv: 230_000,
+            default_voltage_mv: 240_000,
+            voltage_from_nova: true,
+            last_gg_from_nova: None,
+            sv_whole_volts: false,
             state: 0x03,
             elapsed_s: 100,
             ge_flags: 0,
@@ -353,7 +385,8 @@ impl FakeController {
 
     fn power_cycle(&mut self, now_ms: u64) {
         self.capacity_a = self.eeprom_max_a;
-        self.voltage_mv = 240_000;
+        self.voltage_mv = self.default_voltage_mv;
+        self.voltage_from_nova = false;
         self.boot_locked = self.boot_lock_enabled;
         self.hb_trigger = 0;
         self.hb_last_pulse_ms = now_ms;
@@ -375,6 +408,15 @@ impl FakeController {
         // v9 prints a junk line after `$AB`.
         bytes.extend_from_slice(b"0\r\n");
         bytes
+    }
+
+    /// A service-level change without a reboot (the automatic L1/L2 switch, the LCD menu,
+    /// `$SL`): `m_Voltage` back at the build default and the current at its maximum (design
+    /// A14, v9 `J1772EvseController.cpp` l.770-791). Nothing is sent.
+    pub fn change_service_level(&mut self) {
+        self.voltage_mv = self.default_voltage_mv;
+        self.voltage_from_nova = false;
+        self.capacity_a = self.max_a();
     }
 
     /// Power cycle in the real boot order: `Init()` force-sends `$AT 00`, the delay timer
@@ -639,6 +681,14 @@ impl FakeController {
                     let _ = self.execute(now_ms, tokens);
                     Vec::new()
                 }
+                Override::Corrupt => {
+                    let (ok, data) = self.execute(now_ms, tokens);
+                    let mut l = reply(ok, &data, seq);
+                    // `^XK\r`: flip one checksum digit.
+                    let i = l.len() - 2;
+                    l[i] = if l[i] == b'0' { b'1' } else { b'0' };
+                    l
+                }
             };
         }
         if self.absent.contains(&name) {
@@ -681,7 +731,13 @@ impl FakeController {
                 (true, hb(self))
             }
             ["SV", mv] if !self.voltmeter => {
-                self.voltage_mv = mv.parse().unwrap();
+                let mv: u32 = mv.parse().unwrap();
+                self.voltage_mv = if self.sv_whole_volts {
+                    mv / 1000 * 1000
+                } else {
+                    mv
+                };
+                self.voltage_from_nova = true;
                 (true, String::new())
             }
             ["GE"] => (true, format!("{} {:04x}", self.capacity_a, self.ge_flags)),
@@ -697,6 +753,7 @@ impl FakeController {
                 ),
             ),
             ["GG"] => {
+                self.last_gg_from_nova = Some(self.voltage_from_nova && !self.voltmeter);
                 let mv = if self.voltmeter {
                     238_000
                 } else {
@@ -951,6 +1008,24 @@ pub struct Harness {
     pub delay_next_reply_ms: Option<u64>,
     /// A delayed answer and its delivery time.
     pending_rx: Option<(u64, Vec<Vec<u8>>)>,
+    /// Change `m2-grid-voltage`: the effective voltage handed to the link
+    /// ([`Harness::set_voltage`]), in range.
+    pub voltage_input_mv: u32,
+    /// When this link run sent its last `$SV` (L2).
+    last_sv_ms: Option<u64>,
+    /// Values of the `$SV` frames sent since the last reboot handled, `Down` or Nova restart
+    /// (L7: a synced `$SV` follows a `$GG` reply showing one of them).
+    sv_values_this_boot: Vec<u32>,
+    /// The reply with the sequence id of the last frame, within its timeout: (kind, data).
+    last_answer: Option<(ReplyKind, String)>,
+    /// A synced `$SV` was answered at the instant it was sent, its reply alone on the wire:
+    /// a control frame taken right after it was due before it (L8).
+    sv_quiet_answer_ms: Option<u64>,
+    /// Applied to the controller right before it receives the next link frame of this name.
+    pub before_frame: Option<(&'static str, FrameHook)>,
+    /// The independent voltage-check model, for tests where `$GG` is the only lost-reboot
+    /// detector (see [`voltage::Model`]).
+    pub voltage_model: Option<voltage::Model>,
 }
 
 /// A console frame as sent.
@@ -970,8 +1045,10 @@ pub fn flood_binary() -> bool {
 
 impl Harness {
     pub fn new(cfg: LinkConfig, ctl: FakeController) -> Harness {
+        let link = Link::new(cfg);
+        let cfg = *link.config();
         Harness {
-            link: Link::new(cfg),
+            link,
             ctl,
             now: 0,
             sent: Vec::new(),
@@ -1011,6 +1088,13 @@ impl Harness {
             flood_pending: None,
             delay_next_reply_ms: None,
             pending_rx: None,
+            voltage_input_mv: cfg.voltage_mv,
+            last_sv_ms: None,
+            sv_values_this_boot: Vec::new(),
+            last_answer: None,
+            sv_quiet_answer_ms: None,
+            before_frame: None,
+            voltage_model: None,
         }
     }
 
@@ -1048,7 +1132,25 @@ impl Harness {
         self.last_frame = None;
         self.flood_pending = None;
         self.console_floor = self.console_sent.len();
+        // RAM only: the new link starts from the configured voltage.
+        self.voltage_input_mv = cfg.voltage_mv;
+        self.last_sv_ms = None;
+        self.sv_values_this_boot.clear();
+        self.last_answer = None;
+        self.sv_quiet_answer_ms = None;
+        if let Some(m) = self.voltage_model.as_mut() {
+            m.restart();
+        }
         self.start();
+    }
+
+    /// Hand the effective grid voltage to the link (the charger does it on every turn),
+    /// without taking any frame.
+    pub fn set_voltage(&mut self, mv: u32) {
+        if (MIN_VOLTAGE_MV..=MAX_VOLTAGE_MV).contains(&mv) {
+            self.voltage_input_mv = mv;
+        }
+        self.link.set_voltage(mv);
     }
 
     pub fn set_target(&mut self, kind: TargetKind) {
@@ -1193,6 +1295,12 @@ impl Harness {
             return false;
         };
         let delay_ms = self.delay_next_reply_ms.take();
+        let synced_sv = self.link.health() == Health::Up
+            && self
+                .last_frame
+                .as_ref()
+                .is_some_and(|(s, console)| !console && s.body.starts_with("SV "));
+        let one_line = chunks.len() == 1 && chunks[0].iter().filter(|&&b| b == b'\r').count() == 1;
         match (self.pending_rx.as_mut(), delay_ms) {
             // The controller answers in order: a frame sent while a reply is held is
             // answered after it, with the `$AT` it causes (a stale `$AT` must not arrive
@@ -1205,6 +1313,9 @@ impl Harness {
             (None, None) => {
                 for chunk in chunks {
                     self.deliver(&chunk);
+                }
+                if synced_sv && one_line && self.last_answer.is_some() {
+                    self.sv_quiet_answer_ms = Some(self.now);
                 }
             }
         }
@@ -1268,7 +1379,25 @@ impl Harness {
                     _ => {}
                 }
             }
-            if matched || (reply.seq.is_none() && reply.kind == ReplyKind::Nk) {
+            if live {
+                self.last_answer = Some((reply.kind, reply.data.as_str().to_string()));
+                if let (Some(m), Some(last)) = (self.voltage_model.as_mut(), last) {
+                    m.reply(
+                        &last.body,
+                        reply.kind,
+                        &reply.data,
+                        self.now,
+                        self.ctl.last_gg_from_nova,
+                    );
+                }
+            }
+            let bare_nak = reply.seq.is_none() && reply.kind == ReplyKind::Nk;
+            if bare_nak && self.outstanding_since_ms.is_some() {
+                if let Some(m) = self.voltage_model.as_mut() {
+                    m.bare_nak();
+                }
+            }
+            if matched || bare_nak {
                 self.outstanding_since_ms = None;
             }
             if matched && last.is_some_and(|s| s.body == "GY") {
@@ -1320,6 +1449,8 @@ impl Harness {
             }
             self.flood();
             if !self.step() {
+                // Inputs after this exchange may make a control frame due (L8 oracle).
+                self.sv_quiet_answer_ms = None;
                 // A console command ended by its guard at the pick sends nothing.
                 while let Some(outcome) = self.link.take_console_outcome() {
                     self.console_outcomes.push((self.now, outcome));
@@ -1343,6 +1474,22 @@ impl Harness {
                 self.check_invariants(&body);
             }
             self.outstanding_since_ms = Some(self.now);
+            self.sv_quiet_answer_ms = None;
+            self.last_answer = None;
+            if let Some(m) = self.voltage_model.as_mut() {
+                if console.is_some() {
+                    m.console_frame_sent();
+                } else {
+                    let synced = self.link.health() == Health::Up;
+                    m.frame_sent(&body, synced, self.voltage_input_mv);
+                }
+            }
+            if console.is_none() {
+                if let Some(mv) = body.strip_prefix("SV ").and_then(|v| v.parse().ok()) {
+                    self.last_sv_ms = Some(self.now);
+                    self.sv_values_this_boot.push(mv);
+                }
+            }
             let sent = Sent {
                 at_ms: self.now,
                 body: body.clone(),
@@ -1384,9 +1531,35 @@ impl Harness {
                 });
             }
         }
+        let mut before = Vec::new();
+        let name = parse_frame(frame.as_bytes()).0;
+        let name = name.split(' ').next().unwrap_or_default();
+        if console.is_none() && self.before_frame.is_some_and(|(n, _)| n == name) {
+            let hook = self.before_frame.take().map(|(_, h)| h);
+            match hook {
+                Some(FrameHook::SilentReboot) => {
+                    let _lost = self.ctl.reboot(self.now, self.ctl.awake_state);
+                }
+                Some(FrameHook::NotifiedReboot) => {
+                    before = self.ctl.reboot(self.now, self.ctl.awake_state);
+                }
+                Some(FrameHook::ServiceLevel) => self.ctl.change_service_level(),
+                Some(FrameHook::PowerOn) if !self.ctl.in_post() => self.ctl.power_on(self.now),
+                Some(FrameHook::PowerOn) | None => {}
+            }
+        }
         self.ctl.from_console = console.is_some();
-        let chunks = self.ctl.on_frame_chunks(self.now, frame.as_bytes());
+        let mut chunks = self.ctl.on_frame_chunks(self.now, frame.as_bytes());
         self.ctl.from_console = false;
+        if !before.is_empty() {
+            // One rx chunk: the harness judges the reboot against the link state before it.
+            match chunks.first_mut() {
+                Some(first) => {
+                    first.splice(0..0, before);
+                }
+                None => chunks.push(before),
+            }
+        }
         Some(chunks)
     }
 
@@ -1404,6 +1577,16 @@ impl Harness {
             if matches!(event, LinkEvent::Synced { .. }) {
                 synced = true;
                 self.synced_at_ms = Some(self.now);
+            }
+            if let Some(m) = self.voltage_model.as_mut() {
+                let disabled = self.link.snapshot().voltage_check_disabled;
+                m.event(&event, self.ctl.last_gg_from_nova, disabled);
+            }
+            if matches!(
+                event,
+                LinkEvent::ControllerRebooted { .. } | LinkEvent::Down
+            ) {
+                self.sv_values_this_boot.clear();
             }
             match event {
                 LinkEvent::ControllerRebooted { lost_notice } => {
@@ -1644,6 +1827,53 @@ impl Harness {
         }
     }
 
+    /// Change `m2-grid-voltage` (L1, L2, L6, L7): a `$SV` value in range and never a
+    /// controller default; while synced, 30000 ms after the previous `$SV` of this Nova run
+    /// and the next frame after a `$GG` reply showing a value Nova sent in this controller
+    /// boot.
+    fn check_voltage_frame(&self, body: &str, up: bool) {
+        let mv: u32 = body
+            .strip_prefix("SV ")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| panic!("SV form: {body}"));
+        assert!(
+            (MIN_VOLTAGE_MV..=MAX_VOLTAGE_MV).contains(&mv),
+            "{body} out of range"
+        );
+        assert!(
+            !voltage::CONTROLLER_DEFAULTS_MV.contains(&mv),
+            "{body} at a controller default"
+        );
+        if !up {
+            return;
+        }
+        let last = self.last_sv_ms.expect("a resync SV before a synced one");
+        assert!(
+            self.now >= last + 30_000,
+            "{body} at {} after a SV at {last}",
+            self.now
+        );
+        let after_gg = self
+            .last_frame
+            .as_ref()
+            .is_some_and(|(s, console)| !console && s.body == "GG");
+        assert!(
+            after_gg,
+            "{body} not right after a GG: {:?}",
+            self.last_frame
+        );
+        let shown = match &self.last_answer {
+            Some((ReplyKind::Ok, data)) => data.split(' ').nth(1).and_then(|v| v.parse().ok()),
+            _ => None,
+        };
+        assert!(
+            shown.is_some_and(|v: u32| self.sv_values_this_boot.contains(&v)),
+            "{body} after a GG reply {:?}, values sent {:?}",
+            self.last_answer,
+            self.sv_values_this_boot
+        );
+    }
+
     fn check_invariants(&self, body: &str) {
         let tokens: Vec<&str> = body.split(' ').collect();
         let link = &self.link;
@@ -1684,7 +1914,16 @@ impl Harness {
             !matches!(name, "FD" | "FC" | "Z0" | "SK"),
             "forbidden frame {body}"
         );
+        // L8 (change `m2-grid-voltage`): the frame right after a synced `$SV` answered at
+        // once, at the same instant, was due when the `$SV` was taken.
+        assert!(
+            !(self.sv_quiet_answer_ms == Some(self.now)
+                && matches!(name, "SC" | "FS" | "FE" | "SY" | "SB")),
+            "{body} at {} was due when the SV before it was taken",
+            self.now
+        );
         match name {
+            "SV" => self.check_voltage_frame(body, up),
             "FF" => {
                 assert_eq!(tokens.len(), 3, "FF form: {body}");
                 let (bit, inverted, safety) = ff_letter(tokens[1]).expect("FF letter");

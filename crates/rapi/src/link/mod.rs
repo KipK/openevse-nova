@@ -42,6 +42,7 @@ mod replies;
 mod snapshot;
 mod types;
 pub mod variant;
+mod voltage;
 
 pub use config::{
     LinkConfig, PollPeriods, DEFAULT_REPLY_TIMEOUT_MS, MAX_VOLTAGE_MV, MIN_VOLTAGE_MV,
@@ -116,9 +117,17 @@ enum VoltageCheck {
     /// `$SV` not answered yet in this boot.
     #[default]
     Unknown,
-    /// `$SV` accepted: a different `$GG` voltage means the controller rebooted.
-    Accepted(u32),
-    /// `$SV` rejected (voltmeter build): no voltage-based reboot detection.
+    /// `$SV` accepted: a `$GG` voltage other than these means the controller rebooted
+    /// (change `m2-grid-voltage`, design D3).
+    Accepted {
+        /// The value of the last `$SV` frame answered `$OK` in this boot.
+        reference: u32,
+        /// The value of a synced `$SV` that got no final answer since: the controller may
+        /// or may not hold it. Re-sent unchanged, so it is the only other value.
+        unresolved: Option<u32>,
+    },
+    /// `$SV` rejected (voltmeter build), rejected or unanswered while synced, or the loop
+    /// breaker tripped: no voltage-based reboot detection, no synced `$SV`.
     Skipped,
 }
 
@@ -184,6 +193,14 @@ struct BootState {
     lock_release_failures: u8,
     /// Elapsed time of the last `$GS` in state 0x03, while no other state was seen.
     charge_elapsed_s: Option<u32>,
+    /// When the last `$SV` of this boot was sent, resync one included (re-send spacing).
+    voltage_sent_ms: Option<u64>,
+    /// Synced `$SV` frames in a row without a final answer.
+    voltage_unanswered: u8,
+    /// The last reply was a `$GG` that matched the voltage check: the next frame taken may be
+    /// a synced `$SV` (design D3, "A synced SV follows a matching GG"). Closed by the next
+    /// `poll_transmit`, whatever it takes.
+    voltage_window: bool,
 }
 
 /// The RAPI link. See the module documentation.
@@ -239,14 +256,19 @@ pub struct Link {
     console: console::ConsoleState,
     /// The on-request `$GU` read (change `m2-phases-energy-meter`).
     energy_read: energy::EnergyReadState,
+    /// The effective grid voltage ([`Link::set_voltage`]), in range.
+    voltage_mv: u32,
+    /// The voltage check loop breaker; survives every controller boot (design D3).
+    voltage_breaker: voltage::Breaker,
 }
 
 impl Link {
     /// A new link starts syncing; the first frame (`$GV`) is produced by the first call
     /// that passes the time in.
     pub fn new(config: LinkConfig) -> Link {
+        let cfg = config.sanitized();
         Link {
-            cfg: config.sanitized(),
+            cfg,
             reader: LineReader::new(),
             now_ms: 0,
             next_seq: SeqId::FIRST,
@@ -278,6 +300,8 @@ impl Link {
             wake_rearmed: false,
             console: console::ConsoleState::default(),
             energy_read: energy::EnergyReadState::default(),
+            voltage_mv: cfg.voltage_mv,
+            voltage_breaker: voltage::Breaker::default(),
         }
     }
 
@@ -488,6 +512,7 @@ impl Link {
                 self.boot.capacity_a = None;
             }
             Op::Poll(Poll::Status) => self.state_read_failed(),
+            Op::SetVoltage { mv, resync: false } => self.voltage_unanswered(mv),
             Op::EnergyRead => self.energy_attempt_failed(),
             Op::Console => {
                 // An `$FR` past its reply timeout waits for `$AB` and is not a failure.
@@ -688,7 +713,10 @@ impl Link {
             self.console_no_frame();
             return None;
         }
-        let Some(op) = self.pick() else {
+        let picked = self.pick();
+        // The slot right after a matching `$GG` reply is this one only (design D3).
+        self.boot.voltage_window = false;
+        let Some(op) = picked else {
             self.console_no_frame();
             return None;
         };
@@ -762,6 +790,10 @@ impl Link {
         match self.phase {
             Phase::Unsupported => None,
             Phase::Down => (self.now_ms >= self.next_probe_ms).then_some(Op::Resync(Step::Gv)),
+            Phase::Resync(Step::Sv) => Some(Op::SetVoltage {
+                mv: voltage::sent_value(self.voltage_mv),
+                resync: true,
+            }),
             Phase::Resync(step) => Some(Op::Resync(step)),
             Phase::Synced => self.pick_synced(),
         }
@@ -803,6 +835,10 @@ impl Link {
         }
         if let Some(op) = self.feature_op() {
             return Some(op);
+        }
+        // After every control frame and the feature commands, before the polls (design D3).
+        if let Some(mv) = self.voltage_resend() {
+            return Some(Op::SetVoltage { mv, resync: false });
         }
         if let Some(poll) = self.due_poll() {
             return Some(Op::Poll(poll));

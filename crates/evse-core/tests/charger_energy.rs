@@ -104,7 +104,7 @@ fn scenario_stale_current() {
 fn scenario_implausible_current() {
     let mut h = charging(16, 1);
     let (before, _) = next_reading(&mut h);
-    h.ctl.override_next("GG", Override::Ok("2147483647 230000"));
+    h.ctl.override_next("GG", Override::Ok("2147483647 229999"));
     let (after, _) = next_reading(&mut h);
     assert_eq!(h.ch.state(h.now).power_w, None);
     assert_eq!(
@@ -119,7 +119,7 @@ fn scenario_current_unavailable() {
     let mut h = charging(16, 1);
     // The readings before the bad one are counted; take the counters right after a good one.
     let (before, _) = next_reading(&mut h);
-    h.ctl.override_next("GG", Override::Ok("-1 230000"));
+    h.ctl.override_next("GG", Override::Ok("-1 229999"));
     let (after, _) = next_reading(&mut h);
     assert_eq!(h.ch.state(h.now).power_w, None);
     assert_eq!(

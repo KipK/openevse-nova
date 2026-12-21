@@ -78,7 +78,7 @@ fn scenario_requested_effective_and_measured_current() {
     let at = h.ctl.at_line();
     h.inject(&at);
     h.advance(10_000);
-    h.ctl.override_next("GG", Override::Ok("15800 230000"));
+    h.ctl.override_next("GG", Override::Ok("15800 229999"));
     h.advance_until(5000, |h| h.ctl.pending_overrides() == 0);
 
     let ex = get_state(&h, h.now, &context(), "charging_user_limit");

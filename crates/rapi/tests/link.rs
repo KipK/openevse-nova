@@ -41,7 +41,8 @@ fn next_seq(seq: u8) -> u8 {
     }
 }
 
-const RESYNC: [&str; 6] = ["GV", "GY", "SV 230000", "GE", "GC", "GS"];
+/// The nominal 230000 mV is a controller default: sent as 229999 (change `m2-grid-voltage`).
+const RESYNC: [&str; 6] = ["GV", "GY", "SV 229999", "GE", "GC", "GS"];
 
 // ---------------------------------------------------------------- 3.1 harness
 
@@ -252,7 +253,7 @@ fn scenario_heartbeat_configuration_differs() {
     let h = Harness::started(ctl, None);
     assert_eq!(
         h.bodies()[..7],
-        ["GV", "GY", "SY 30 6", "SV 230000", "GE", "GC", "GS"]
+        ["GV", "GY", "SY 30 6", "SV 229999", "GE", "GC", "GS"]
     );
     assert!(h.link.snapshot().heartbeat_available, "echo was 30 6");
 }
@@ -291,7 +292,7 @@ fn scenario_controller_with_a_voltmeter_rejects_sv() {
     let mut ctl = FakeController::charging_v9();
     ctl.voltmeter = true;
     let mut h = Harness::started(ctl, Some(RUN_16));
-    assert_eq!(h.bodies()[2..4], ["SV 230000", "GE"]);
+    assert_eq!(h.bodies()[2..4], ["SV 229999", "GE"]);
     // `$GG` reports a measured 238000 mV: not a reboot when `$SV` was rejected.
     h.advance(5000);
     assert!(count(&h, 0, "GG") >= 4);
@@ -536,11 +537,8 @@ fn scenario_reboot_notice_lost_with_a_pause_target() {
 #[test]
 fn lost_reboot_in_a_fault_state_resends_no_fs() {
     // Blind voltage check: the `$GS` boot-lock flag detects the reboot, with its state.
-    let cfg = LinkConfig {
-        voltage_mv: 240_000,
-        ..LinkConfig::default()
-    };
-    let mut h = Harness::new(cfg, FakeController::charging_v9());
+    let (cfg, ctl) = blind_voltage_check(FakeController::charging_v9());
+    let mut h = Harness::new(cfg, ctl);
     h.core = Some(TargetKind::Pause);
     h.start();
     h.advance(3000);
@@ -619,6 +617,18 @@ fn run_target_ab_right_after_a_lost_reboot_detection() {
     assert_eq!(h.ctl.capacity_a, 16);
 }
 
+/// A controller whose build default is a value unknown to Nova, 235000 mV, with Nova's
+/// voltage equal to it: the `$GG` check cannot see a reboot (change `m2-grid-voltage`: the
+/// known defaults are never sent, so they no longer blind it).
+fn blind_voltage_check(mut ctl: FakeController) -> (LinkConfig, FakeController) {
+    ctl.default_voltage_mv = 235_000;
+    let cfg = LinkConfig {
+        voltage_mv: 235_000,
+        ..LinkConfig::default()
+    };
+    (cfg, ctl)
+}
+
 fn lost_reboot_event(h: &Harness) -> Option<usize> {
     h.event_index(LinkEvent::ControllerRebooted { lost_notice: true })
 }
@@ -626,12 +636,9 @@ fn lost_reboot_event(h: &Harness) -> Option<usize> {
 #[test]
 fn scenario_reboot_notice_lost_with_boot_lock_enabled() {
     // At the controller default voltage the `$GG` check is blind: only the vflag can tell.
-    let cfg = LinkConfig {
-        voltage_mv: 240_000,
-        ..LinkConfig::default()
-    };
     let mut ctl = FakeController::charging_v9();
     ctl.boot_locked = true;
+    let (cfg, ctl) = blind_voltage_check(ctl);
     let mut h = Harness::new(cfg, ctl);
     h.core = Some(RUN_16);
     h.start();
@@ -661,13 +668,10 @@ fn scenario_reboot_notice_lost_with_boot_lock_disabled() {
 
 /// Boot lock disabled and blind voltage check, so only the elapsed time can tell.
 fn elapsed_harness() -> Harness {
-    let cfg = LinkConfig {
-        voltage_mv: 240_000,
-        ..LinkConfig::default()
-    };
     let mut ctl = FakeController::charging_v9();
     ctl.boot_lock_enabled = false;
     ctl.elapsed_s = 1200;
+    let (cfg, ctl) = blind_voltage_check(ctl);
     let mut h = Harness::new(cfg, ctl);
     h.core = Some(RUN_16);
     h.start();

@@ -4,10 +4,11 @@ use super::reconcile::{is_active, is_fault_state};
 use super::snapshot::observed;
 use super::types::RunOutcome;
 use super::variant;
+use super::voltage::Reading;
 use super::{
     after, BootLockRefusal, FailReason, Fault, FeatureOutcome, InFlight, Link, LinkEvent, Phase,
-    RunState, TargetKind, VoltageCheck, COMMS_LOSS, HEARTBEAT_FALLBACK_A, STATE_BOOT,
-    STATE_CHARGING, STATE_SLEEPING, VFLAG_BOOT_LOCK,
+    RunState, TargetKind, COMMS_LOSS, HEARTBEAT_FALLBACK_A, STATE_BOOT, STATE_CHARGING,
+    STATE_SLEEPING, VFLAG_BOOT_LOCK,
 };
 use crate::decode::{correlate, Correlation, DecodeError, Event, Inbound, Reply, ReplyKind};
 use crate::typed::{self, BootLock, CurrentResult};
@@ -141,6 +142,11 @@ impl Link {
                 }
             }
             Op::Resync(step) => return self.resync_reply(step, f, reply),
+            Op::SetVoltage { mv, resync: true } => {
+                self.voltage_answered(mv, true, ok);
+                self.phase = Phase::Resync(Step::Ge);
+            }
+            Op::SetVoltage { mv, resync: false } => self.voltage_answered(mv, false, ok),
             Op::SetCurrent(current_a) => {
                 let printed = self.current_reply(current_a, reply);
                 if ok || printed {
@@ -314,14 +320,8 @@ impl Link {
                 self.set_heartbeat_available(echoed);
                 Step::Sv
             }
-            Step::Sv => {
-                self.boot.voltage = if ok {
-                    VoltageCheck::Accepted(self.cfg.voltage_mv)
-                } else {
-                    VoltageCheck::Skipped
-                };
-                Step::Ge
-            }
+            // Never taken: the resync step is sent as `Op::SetVoltage`.
+            Step::Sv => Step::Ge,
             Step::Ge => {
                 if !ok {
                     self.unsupported();
@@ -473,9 +473,16 @@ impl Link {
             Poll::Meter => {
                 let meter = typed::meter(data)?;
                 self.snapshot.meter = observed(meter, now);
+                let reading = self.voltage_reading(meter.voltage_mv);
                 // A `$GG` answered after a boot report is a lost `$AB`, as for `$GS`.
-                if self.voltage_reset_detected(meter.voltage_mv) || self.boot.boot_reported {
+                if self.boot.boot_reported {
                     self.controller_rebooted(true, false);
+                } else if reading == Reading::Reboot {
+                    self.voltage_detection();
+                    self.controller_rebooted(true, false);
+                } else {
+                    // Seen not rebooted one frame before a synced `$SV` (H2).
+                    self.boot.voltage_window = reading == Reading::Matches;
                 }
             }
             Poll::Status => {
@@ -496,17 +503,6 @@ impl Link {
             Poll::CurrentRange => self.observe_current_range(typed::current_range(data)?),
         }
         Ok(())
-    }
-
-    /// Design D8 (b): `m_Voltage` is volatile and resets to 240000 mV at boot.
-    fn voltage_reset_detected(&self, voltage_mv: i32) -> bool {
-        match self.boot.voltage {
-            VoltageCheck::Accepted(set_mv) => {
-                // Negative means "unavailable": no evidence either way.
-                u32::try_from(voltage_mv).is_ok_and(|mv| mv != set_mv)
-            }
-            VoltageCheck::Unknown | VoltageCheck::Skipped => false,
-        }
     }
 
     /// Design D8 (a) and (c), checked on polled `$GS` replies only: a `$GS` is sent after

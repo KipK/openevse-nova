@@ -1,0 +1,196 @@
+//! Change `m2-grid-voltage`, task 1.6, spec "Random voltage sequences": the link against
+//! a controller model whose `m_Voltage` is set by each `$SV` it runs and reset to its build
+//! default (120000, 230000 or 240000 mV) by a reboot or a service-level change.
+//!
+//! Random effective voltages (in and out of range, defaults included), `$SV` answers
+//! (`$OK`, `$NK` with and without sequence id, a reply lost before or after the controller
+//! ran the frame, an unusable reply), lost `$GG` replies, link cuts, controller reboots with
+//! and without `$AB` at any frame boundary (also just before a `$SV`), frames buffered
+//! during a POST and run after it, service-level changes and Nova restarts.
+//!
+//! Checked on every frame by the harness: no `$SV` outside 80000..=480000 mV or at a
+//! controller default (L1, L6); every synced `$SV` 30000 ms after the previous `$SV`, the
+//! next frame after a `$GG` reply showing a value Nova sent (L2, L7), and not taken while a
+//! control frame, pulse, `$SY` clear or `$SB` was due (L8). Checked by the independent
+//! `voltage::Model`, the boot lock disabled and the controller idle so that the `$GG`
+//! voltage is the only lost-reboot detector: every lost reboot the link reports is one the
+//! model predicts, and the reverse; none while the controller kept a value Nova sent; every
+//! `$GG` reply of a controller back at its default, while the check is on, is one (L3);
+//! synced `$SV` only while the check is on, after a matching `$GG`, the unresolved value
+//! first (L4, L5); the loop breaker as specified (L9).
+mod link_support;
+
+use link_support::voltage::Model;
+use link_support::{without_boot_notice, FakeController, FrameHook, Harness, Override};
+use proptest::prelude::*;
+use rapi::link::{Health, LinkConfig, Start, TargetKind};
+
+#[derive(Clone, Debug)]
+enum Step {
+    Advance(u64),
+    Voltage(u32),
+    SvAnswer(u8),
+    GgLost(bool),
+    Cut(bool),
+    Reboot { notified: bool },
+    BeforeFrame(&'static str, FrameHook),
+    PowerOn,
+    FinishBoot { notified: bool },
+    ServiceLevel,
+    Current(u8),
+    NovaRestart,
+}
+
+fn voltage() -> impl Strategy<Value = u32> {
+    prop_oneof![
+        3 => 80_000u32..=480_000,
+        2 => prop::sample::select(vec![120_000u32, 230_000, 240_000]),
+        2 => prop::sample::select(vec![
+            119_999u32, 120_001, 229_999, 230_001, 239_999, 240_001, 231_000, 236_400, 236_900,
+        ]),
+        1 => prop::sample::select(vec![0u32, 79_999, 480_001, u32::MAX]),
+    ]
+}
+
+fn hook() -> impl Strategy<Value = FrameHook> {
+    prop::sample::select(vec![
+        FrameHook::SilentReboot,
+        FrameHook::NotifiedReboot,
+        FrameHook::ServiceLevel,
+        FrameHook::PowerOn,
+    ])
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    let names = prop::sample::select(vec!["SV", "GG", "GS", "GC", "GP", "SC", "GV", "GE"]);
+    prop_oneof![
+        3 => (0u64..3000).prop_map(Step::Advance),
+        3 => (25_000u64..40_000).prop_map(Step::Advance),
+        4 => voltage().prop_map(Step::Voltage),
+        3 => (0u8..6).prop_map(Step::SvAnswer),
+        1 => any::<bool>().prop_map(Step::GgLost),
+        1 => any::<bool>().prop_map(Step::Cut),
+        1 => any::<bool>().prop_map(|notified| Step::Reboot { notified }),
+        2 => (names, hook()).prop_map(|(n, h)| Step::BeforeFrame(n, h)),
+        1 => Just(Step::PowerOn),
+        1 => any::<bool>().prop_map(|notified| Step::FinishBoot { notified }),
+        1 => Just(Step::ServiceLevel),
+        1 => (6u8..=32).prop_map(Step::Current),
+        1 => Just(Step::NovaRestart),
+    ]
+}
+
+fn sv_answer(o: u8) -> Option<Override> {
+    match o {
+        0 => Some(Override::Nk("")),
+        1 => Some(Override::BareNak),
+        2 => Some(Override::Mute),
+        3 => Some(Override::ReplyLost),
+        4 => Some(Override::Corrupt),
+        // `$OK`.
+        _ => None,
+    }
+}
+
+fn run(current_a: u8) -> TargetKind {
+    TargetKind::Run {
+        current_a,
+        start: Start::Unlock,
+    }
+}
+
+fn finish_boot(h: &mut Harness, notified: bool) {
+    if !h.ctl.in_post() {
+        return;
+    }
+    let bytes = h.ctl.finish_boot(h.now, false);
+    if notified {
+        h.inject(&bytes);
+    } else {
+        h.inject(&without_boot_notice(&bytes));
+    }
+}
+
+fn apply(h: &mut Harness, step: Step) {
+    match step {
+        Step::Advance(ms) => h.advance(ms),
+        Step::Voltage(mv) => h.set_voltage(mv),
+        Step::SvAnswer(o) => {
+            if let Some(o) = sv_answer(o) {
+                h.ctl.override_next("SV", o);
+            }
+        }
+        Step::GgLost(after_run) => {
+            let o = if after_run {
+                Override::ReplyLost
+            } else {
+                Override::Mute
+            };
+            h.ctl.override_next("GG", o);
+        }
+        Step::Cut(mute) => h.ctl.mute = mute,
+        Step::Reboot { notified } => {
+            if !h.ctl.in_post() {
+                let ab = h.ctl.reboot(h.now, h.ctl.awake_state);
+                if notified {
+                    h.inject(&ab);
+                }
+            }
+        }
+        Step::BeforeFrame(name, hook) => h.before_frame = Some((name, hook)),
+        Step::PowerOn => {
+            if !h.ctl.in_post() {
+                h.ctl.power_on(h.now);
+            }
+        }
+        Step::FinishBoot { notified } => finish_boot(h, notified),
+        Step::ServiceLevel => {
+            if !h.ctl.in_post() {
+                h.ctl.change_service_level();
+            }
+        }
+        Step::Current(a) => h.core = Some(run(a)),
+        Step::NovaRestart => h.restart_nova(),
+    }
+}
+
+/// Spec "Random voltage sequences": at least 10 000 cases.
+const CASES: u32 = 10_000;
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(CASES))]
+
+    #[test]
+    fn scenario_random_voltage_sequences(
+        default_mv in prop::sample::select(vec![120_000u32, 230_000, 240_000]),
+        nominal_mv in prop_oneof![
+            prop::sample::select(vec![120_000u32, 230_000, 240_000, 231_000, 236_437]),
+            100_000u32..=260_000,
+        ],
+        steps in prop::collection::vec(step(), 1..40),
+    ) {
+        let mut ctl = FakeController::idle_v9();
+        ctl.boot_lock_enabled = false;
+        ctl.default_voltage_mv = default_mv;
+        let cfg = LinkConfig {
+            voltage_mv: nominal_mv,
+            ..LinkConfig::default()
+        };
+        let mut h = Harness::new(cfg, ctl);
+        h.core = Some(run(16));
+        h.voltage_model = Some(Model::default());
+        h.start();
+        for s in steps {
+            apply(&mut h, s);
+        }
+        // A healthy line from here on.
+        h.before_frame = None;
+        h.ctl.mute = false;
+        finish_boot(&mut h, true);
+        h.advance(60_000);
+        let model = h.voltage_model.as_ref().expect("model");
+        model.finish();
+        prop_assert_eq!(h.link.health(), Health::Up);
+        prop_assert_eq!(h.link.snapshot().voltage_check_disabled, model.tripped);
+    }
+}

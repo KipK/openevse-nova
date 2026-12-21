@@ -315,6 +315,7 @@ impl Link {
                 self.wake_rearmed = false;
                 self.run_command_sent(RunOp::Enable);
             }
+            Op::SetVoltage { .. } => self.voltage_sent(),
             Op::Poll(Poll::Status) | Op::Resync(super::ops::Step::Gs) => {
                 self.status_now = false;
                 self.status_soon = None;

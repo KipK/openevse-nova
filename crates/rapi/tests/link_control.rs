@@ -224,18 +224,22 @@ fn refused_current_without_a_value_holds_the_resume() {
     assert_eq!((h.ctl.state, h.ctl.capacity_a), (0x03, 10));
 }
 
+/// Change `m2-grid-voltage`: the known defaults are never sent, so the blind case is a build
+/// default unknown to Nova (235000 mV) equal to the accepted `$SV`.
 #[test]
 fn scenario_voltage_check_is_blind_at_the_controller_default() {
     let cfg = LinkConfig {
-        voltage_mv: 240_000,
+        voltage_mv: 235_000,
         ..LinkConfig::default()
     };
     let mut ctl = FakeController::charging_v9();
+    ctl.default_voltage_mv = 235_000;
     ctl.boot_lock_enabled = false;
     ctl.elapsed_s = 0; // the elapsed-time check cannot fire either
     let mut h = Harness::new(cfg, ctl);
     h.core = Some(RUN_16);
     h.start();
+    assert!(h.bodies().contains(&"SV 235000"), "{:?}", h.bodies());
     h.advance(3000);
     let _lost = h.ctl.reboot(h.now, 0x03);
     assert_eq!(h.ctl.capacity_a, 32, "back at the EEPROM maximum");

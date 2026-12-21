@@ -48,6 +48,10 @@ pub struct Snapshot {
     /// `$AB`. Cleared by an `$AT` reporting state 0x00 (sent at every controller boot,
     /// before `$AB`), by `$AB` and by a detected lost reboot; kept while the link is down.
     pub run_command: Option<RunCommand>,
+    /// The voltage check loop breaker tripped (change `m2-grid-voltage`, design D3): two lost
+    /// reboots reported by the `$GG` voltage alone within 60000 ms. The check stays off, and
+    /// no `$SV` follows the resync one, until Nova restarts (warning `voltage_check_disabled`).
+    pub voltage_check_disabled: bool,
 }
 
 impl Snapshot {

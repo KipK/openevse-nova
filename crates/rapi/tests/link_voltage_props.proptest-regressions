@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc bf83f54d604d43625cc093511b43dcbba2c0d3a51c80ce08d977e2bb54b8e58a # shrinks to default_mv = 120000, nominal_mv = 120000, steps = [PowerOn, BeforeFrame("SV", PowerOn)]
+cc c669edc5a06bfcd00d9fdf1d09f3d7010e6a6e46d83622c89cef67dcf0ee1d7c # shrinks to default_mv = 120000, nominal_mv = 120000, steps = [BeforeFrame("GG", NotifiedReboot), Advance(1000)]

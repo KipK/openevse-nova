@@ -40,8 +40,16 @@ impl Poll {
 pub(crate) enum Op {
     /// Re-send of the target in force right after `$AB` (design D8), any generation.
     RebootResend(TargetKind),
-    /// Resync step; `Gv` is also the probe while down.
+    /// Resync step; `Gv` is also the probe while down. The `Sv` step is taken as
+    /// [`Op::SetVoltage`], which carries its value.
     Resync(Step),
+    /// `$SV <mv>` (change `m2-grid-voltage`, design D3): the value is fixed when the frame is
+    /// taken, and every answer is judged against it, never against the input at reply time.
+    /// `resync`: the resync step, otherwise a re-send while synced.
+    SetVoltage {
+        mv: u32,
+        resync: bool,
+    },
     SetCurrent(u8),
     Sleep,
     Enable,
@@ -64,7 +72,7 @@ pub(crate) enum Op {
 
 impl Op {
     /// The codec command of a link operation; `None` for [`Op::Console`], which the link
-    /// encodes from its `ConsoleCommand`.
+    /// encodes from its `ConsoleCommand`, and for `Op::Resync(Step::Sv)`, never taken.
     pub(crate) fn command(self, cfg: &LinkConfig) -> Option<Command> {
         let heartbeat = Command::Heartbeat {
             interval_s: cfg.heartbeat_interval_s,
@@ -77,7 +85,9 @@ impl Op {
             Op::Resync(Step::Gv) => Command::GetVersion,
             Op::Resync(Step::Gy) => Command::GetHeartbeat,
             Op::Resync(Step::Sy) | Op::HeartbeatClear => heartbeat,
-            Op::Resync(Step::Sv) => Command::SetVoltage(cfg.voltage_mv),
+            // Never taken: the resync step is sent as `Op::SetVoltage`.
+            Op::Resync(Step::Sv) => return None,
+            Op::SetVoltage { mv, .. } => Command::SetVoltage(mv),
             Op::Resync(Step::Ge) | Op::FeatureRead => Command::GetSettings,
             Op::FeatureWrite(feature, enabled) => Command::SetFeature { feature, enabled },
             Op::Resync(Step::Gc) | Op::Poll(Poll::CurrentRange) => Command::GetCurrentRange,
@@ -101,7 +111,7 @@ impl Op {
             Op::Resync(Step::Gv) => CommandKind::GetVersion,
             Op::Resync(Step::Gy) => CommandKind::GetHeartbeat,
             Op::Resync(Step::Sy) | Op::HeartbeatClear => CommandKind::SetHeartbeat,
-            Op::Resync(Step::Sv) => CommandKind::SetVoltage,
+            Op::Resync(Step::Sv) | Op::SetVoltage { .. } => CommandKind::SetVoltage,
             Op::Resync(Step::Ge) | Op::FeatureRead => CommandKind::GetSettings,
             Op::FeatureWrite(..) => CommandKind::SetFeature,
             Op::Resync(Step::Gc) | Op::Poll(Poll::CurrentRange) => CommandKind::GetCurrentRange,

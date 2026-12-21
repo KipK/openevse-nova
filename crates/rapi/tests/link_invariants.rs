@@ -24,6 +24,12 @@
 //! port open, `$AT 00`, `$AB`), so random traffic lands inside it, buffered until `$AB`.
 //! The checker then rules out, from the fake's ground truth, a `$SB` buffered after a
 //! delivered `$AT 00` or retried after a failed one without a `$GS` answered since.
+//!
+//! Change `m2-grid-voltage` (task 1.6): the effective voltage (`Link::set_voltage`, in and
+//! out of range, controller defaults included) is among the inputs, and the checker adds the
+//! `$SV` rules: in range, never a controller default, and while synced 30000 ms after the
+//! previous one, right after a `$GG` reply showing a value Nova sent, never while a control
+//! frame, pulse, `$SY` clear or `$SB` is due (L8).
 mod link_support;
 
 use link_support::{line, without_boot_notice, Cause, FakeController, Harness, Override};
@@ -50,6 +56,7 @@ enum Piece {
 #[derive(Clone, Debug)]
 enum Step {
     Advance(u64),
+    Voltage(u32),
     Target {
         kind: TargetKind,
         gen_delta: i8,
@@ -226,6 +233,11 @@ fn step() -> impl Strategy<Value = Step> {
     ]);
     prop_oneof![
         4 => (0u64..12_000).prop_map(Step::Advance),
+        2 => prop_oneof![
+            80_000u32..=480_000,
+            prop::sample::select(vec![0u32, 120_000, 230_000, 240_000, 236_400, u32::MAX]),
+        ]
+        .prop_map(Step::Voltage),
         2 => (kind(), -1i8..=1).prop_map(|(kind, gen_delta)| Step::Target { kind, gen_delta }),
         2 => prop::option::of(kind()).prop_map(Step::Core),
         1 => (
@@ -270,6 +282,7 @@ fn step() -> impl Strategy<Value = Step> {
 fn apply(h: &mut Harness, step: Step) {
     match step {
         Step::Advance(ms) => h.advance(ms),
+        Step::Voltage(mv) => h.set_voltage(mv),
         Step::Target { kind, gen_delta } => {
             let g = i64::from(h.link.snapshot().sync_generation) + i64::from(gen_delta);
             h.set_target_gen(u32::try_from(g.max(0)).unwrap(), kind);
@@ -473,9 +486,11 @@ proptest! {
     ) {
         let mut ctl = FakeController::charging_v9();
         ctl.boot_lock_enabled = by_vflag;
+        // Blind voltage check: `$SV` value equal to a controller boot default unknown to
+        // Nova (the known ones are never sent, change `m2-grid-voltage`).
+        ctl.default_voltage_mv = 235_000;
         let cfg = LinkConfig {
-            // Blind voltage check: `$SV` value equal to the controller boot default.
-            voltage_mv: if by_vflag { 240_000 } else { 230_000 },
+            voltage_mv: if by_vflag { 235_000 } else { 230_000 },
             ..LinkConfig::default()
         };
         let mut h = Harness::new(cfg, ctl);

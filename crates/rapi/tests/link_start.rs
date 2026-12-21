@@ -117,7 +117,7 @@ fn scenario_decrease_set_between_two_frames() {
     // Long enough for other polls (`$GU`, `$GS`) to be due when the reply lands.
     jump(&mut h, 10_500);
     let from = h.sent.len();
-    h.receive(&line(&format!("OK 16000 230000 :{:02X}", gg.seq)));
+    h.receive(&line(&format!("OK 16000 229999 :{:02X}", gg.seq)));
     assert_eq!(h.sent.len(), from, "no frame taken by the reply itself");
     h.core = Some(unlock(10));
     h.set_target(unlock(10));
