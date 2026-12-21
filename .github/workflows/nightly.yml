@@ -41,9 +41,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The full suite took 87 min locally with the OTA files (about 34 min without them) plus a 6.5 min cold build;
-          # allow for a slower runner.
-          - { kind: test, chip: esp32s3, timeout: 180 }
+          # The full suite took 87 min locally with the OTA files (about 34 min without them) plus a 6.5 min cold build.
+          # The runner is about twice as slow: 2 h 10 on main (2026-12-20), and a branch run hit 180 min at 88 % with the
+          # hand-over and hold files plus the R7 loops now kept manual (2026-12-21).
+          - { kind: test, chip: esp32s3, timeout: 240 }
           - { kind: emu, chip: esp32, timeout: 60 }
     steps:
       - uses: actions/checkout@v5

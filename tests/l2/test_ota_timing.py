@@ -210,6 +210,10 @@ def _off_run(unit: ChainEmu, images: dict, rng: random.Random) -> dict:
     path.write_bytes(bytes(bad))
     otadata = _otadata(unit, WORKDIR)
     result = run_upload(unit, path, login_token(unit))
+    # The random moment counts from the admission: the hold's proof wait (up to 3 s, design D7) comes before the
+    # body, and an Off sent during it would find no update running (nightly 2026-12-20: delays of 1.2 s and 1.7 s).
+    wait_until(lambda: http_request(unit.port, "GET", "/api/v1/state", timeout=10)[2].get("firmware_update"),
+               timeout_s=15, what="the upload admitted", step_s=0.1)
     delay = rng.uniform(1.0, 20.0)
     time.sleep(delay)
     before = uptime_ms(unit)
