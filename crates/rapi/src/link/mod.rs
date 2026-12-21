@@ -197,10 +197,11 @@ struct BootState {
     voltage_sent_ms: Option<u64>,
     /// Synced `$SV` frames in a row without a final answer.
     voltage_unanswered: u8,
-    /// The last reply was a `$GG` that matched the voltage check: the next frame taken may be
-    /// a synced `$SV` (design D3, "A synced SV follows a matching GG"). Closed by the next
-    /// `poll_transmit`, whatever it takes.
-    voltage_window: bool,
+    /// When the last reply, a `$GG` that matched the voltage check, was received: the next
+    /// frame taken may be a synced `$SV` (design D3, "A synced SV follows a matching GG"), if
+    /// taken within `voltage::WINDOW_MS`. Closed by the next `poll_transmit`, whatever it
+    /// takes.
+    voltage_window: Option<u64>,
 }
 
 /// The RAPI link. See the module documentation.
@@ -715,7 +716,7 @@ impl Link {
         }
         let picked = self.pick();
         // The slot right after a matching `$GG` reply is this one only (design D3).
-        self.boot.voltage_window = false;
+        self.boot.voltage_window = None;
         let Some(op) = picked else {
             self.console_no_frame();
             return None;

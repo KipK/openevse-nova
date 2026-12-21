@@ -21,6 +21,10 @@ const RESEND_STEP_MV: u32 = 1000;
 const UNANSWERED_LIMIT: u8 = 3;
 /// Two lost reboots reported by the voltage check alone within this time trip the breaker.
 const BREAKER_WINDOW_MS: u64 = 60_000;
+/// A synced `$SV` is taken at most this long after the matching `$GG` reply: the runtime
+/// asks for the next frame right after feeding the bytes, so a later call means a stalled
+/// turn, and the controller may have reset meanwhile (residual window of design D3).
+pub(super) const WINDOW_MS: u64 = 50;
 
 /// The value on the wire for an effective voltage: a controller default minus 1 mV. The
 /// energy meter keeps the effective voltage; 1 mV is below every display and the re-send
@@ -65,10 +69,14 @@ impl Link {
     }
 
     /// The value of a synced `$SV` due in this slot, if any: only right after a matching
-    /// `$GG` reply, at least 30000 ms after the previous `$SV`, the unresolved value first.
+    /// `$GG` reply (within `WINDOW_MS`, no boot report since), at least 30000 ms after the previous `$SV`, the unresolved value first.
     pub(super) fn voltage_resend(&self) -> Option<u32> {
         let b = &self.boot;
-        if !b.voltage_window || b.boot_reported || self.phase != Phase::Synced {
+        let reply_ms = b.voltage_window?;
+        if self.now_ms > after(reply_ms, WINDOW_MS)
+            || b.boot_reported
+            || self.phase != Phase::Synced
+        {
             return None;
         }
         let VoltageCheck::Accepted {

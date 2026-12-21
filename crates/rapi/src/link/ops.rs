@@ -85,7 +85,7 @@ impl Op {
             Op::Resync(Step::Gv) => Command::GetVersion,
             Op::Resync(Step::Gy) => Command::GetHeartbeat,
             Op::Resync(Step::Sy) | Op::HeartbeatClear => heartbeat,
-            // Never taken: the resync step is sent as `Op::SetVoltage`.
+            // Unreachable: taken as `Op::SetVoltage`.
             Op::Resync(Step::Sv) => return None,
             Op::SetVoltage { mv, .. } => Command::SetVoltage(mv),
             Op::Resync(Step::Ge) | Op::FeatureRead => Command::GetSettings,

@@ -279,6 +279,16 @@ impl FakeController {
         self.overrides.push((name, reply));
     }
 
+    /// An override for the next command named `name` is pending.
+    pub fn has_override(&self, name: &str) -> bool {
+        self.overrides.iter().any(|(n, _)| *n == name)
+    }
+
+    /// Drop every pending override: the controller answers normally from now on.
+    pub fn clear_overrides(&mut self) {
+        self.overrides.clear();
+    }
+
     pub fn v8(&self) -> bool {
         self.version.starts_with("8.")
     }
@@ -853,6 +863,41 @@ pub fn line(body: &str) -> Vec<u8> {
     l
 }
 
+/// A synced `$SV` is taken at most this long after the matching `$GG` reply (design D3).
+pub const SV_WINDOW_MS: u64 = 50;
+
+/// Change `m2-grid-voltage` (L8 oracle in the property tests): hold the next `$GG` in
+/// flight, let `prepare` change the link's inputs (a target, the voltage), then deliver the
+/// reply the controller would give, so a control frame and a `$SV` can be due in the same
+/// slot. False when no `$GG` was taken within 2000 ms (link down, controller booting).
+pub fn hold_gg_then(h: &mut Harness, prepare: impl FnOnce(&mut Harness)) -> bool {
+    if h.ctl.has_override("GG") {
+        return false;
+    }
+    h.ctl.override_next("GG", Override::Mute);
+    let end = h.now + 2000;
+    while h.ctl.has_override("GG") {
+        if h.now >= end {
+            return false;
+        }
+        h.advance(10);
+    }
+    let Some(gg) = h.sent.last().filter(|s| s.body == "GG").cloned() else {
+        return false;
+    };
+    prepare(h);
+    let c = &mut h.ctl;
+    let ma = if c.state == 0x03 {
+        u32::from(c.capacity_a) * 1000
+    } else {
+        0
+    };
+    let mv = if c.voltmeter { 238_000 } else { c.voltage_mv };
+    c.last_gg_from_nova = Some(c.voltage_from_nova && !c.voltmeter);
+    h.inject(&line(&format!("OK {ma} {mv} :{:02X}", gg.seq)));
+    true
+}
+
 /// The bytes of a controller boot without its `$AB` line (corrupted on the wire).
 pub fn without_boot_notice(bytes: &[u8]) -> Vec<u8> {
     bytes
@@ -1017,7 +1062,7 @@ pub struct Harness {
     /// (L7: a synced `$SV` follows a `$GG` reply showing one of them).
     sv_values_this_boot: Vec<u32>,
     /// The reply with the sequence id of the last frame, within its timeout: (kind, data).
-    last_answer: Option<(ReplyKind, String)>,
+    last_answer: Option<(u64, ReplyKind, String)>,
     /// A synced `$SV` was answered at the instant it was sent, its reply alone on the wire:
     /// a control frame taken right after it was due before it (L8).
     sv_quiet_answer_ms: Option<u64>,
@@ -1380,7 +1425,7 @@ impl Harness {
                 }
             }
             if live {
-                self.last_answer = Some((reply.kind, reply.data.as_str().to_string()));
+                self.last_answer = Some((self.now, reply.kind, reply.data.as_str().to_string()));
                 if let (Some(m), Some(last)) = (self.voltage_model.as_mut(), last) {
                     m.reply(
                         &last.body,
@@ -1863,7 +1908,15 @@ impl Harness {
             self.last_frame
         );
         let shown = match &self.last_answer {
-            Some((ReplyKind::Ok, data)) => data.split(' ').nth(1).and_then(|v| v.parse().ok()),
+            Some((at_ms, ReplyKind::Ok, data)) => {
+                // Within the window after the reply: no stalled turn in between.
+                assert!(
+                    self.now <= at_ms + SV_WINDOW_MS,
+                    "{body} at {}, the GG reply at {at_ms}",
+                    self.now
+                );
+                data.split(' ').nth(1).and_then(|v| v.parse().ok())
+            }
             _ => None,
         };
         assert!(

@@ -579,3 +579,67 @@ fn scenario_rejected_sv_after_the_resync() {
     assert_eq!(lost_reboots(&h), 1, "the check is on again");
     finish(&h);
 }
+
+/// Holds the next `$GG` in flight, makes a `$SV` due (236400 mV against 231000), and
+/// returns that `$GG` reply's bytes (matching) and the index of the first frame after it.
+fn held_matching_gg(h: &mut Harness) -> (Vec<u8>, usize) {
+    h.ctl.override_next("GG", Override::Mute);
+    h.advance_until(2000, |h| h.ctl.pending_overrides() == 0);
+    let gg = h.sent.last().unwrap().clone();
+    assert_eq!(gg.body, "GG");
+    h.set_voltage(236_400);
+    (line(&format!("OK 0 231000 :{:02X}", gg.seq)), h.sent.len())
+}
+
+/// Review of 1.5: a boot report (`$AT 00` with the lock flag) received with the matching
+/// `$GG` reply shows a reset after that reply: no `$SV` goes to the rebooting controller,
+/// the next reading is a lost reboot and the resync sends the voltage.
+#[test]
+fn boot_report_with_the_matching_gg_reply_holds_the_sv() {
+    let mut h = harness(231_000);
+    // The boot report is a lost-reboot detector of its own: outside the model's scope.
+    h.voltage_model = None;
+    h.advance(31_000);
+    let (mut rx, from) = held_matching_gg(&mut h);
+    rx.extend(line("AT 00 01 16 4000"));
+    h.inject(&rx);
+    assert_ne!(h.sent.get(from).map(|s| s.body.as_str()), Some("SV 236400"));
+    h.advance(10_000);
+    let gv = index_of(&h, from, "GV").expect("lost reboot handled");
+    let sv = index_of(&h, from, "SV 236400").expect("resync SV");
+    assert!(gv < sv, "{:?}", h.bodies_from(from));
+}
+
+/// Review of 1.5: the slot after a matching `$GG` reply lasts `SV_WINDOW_MS`; a frame asked
+/// for later (a stalled turn) is not a `$SV`, which waits for the next matching reply.
+#[test]
+fn late_poll_after_a_matching_gg_reply_sends_no_sv() {
+    let mut h = harness(231_000);
+    h.advance(31_000);
+    let (rx, from) = held_matching_gg(&mut h);
+    h.receive(&rx);
+    // The runtime asks for the next frame 500 ms later.
+    h.now += 500;
+    h.ctl.tick(h.now);
+    h.pump();
+    assert_ne!(h.sent.get(from).map(|s| s.body.as_str()), Some("SV 236400"));
+    let sv = wait_for(&mut h, from, "SV 236400", 3000);
+    assert!(sv > from, "{:?}", h.bodies_from(from));
+    assert_eq!(h.sent[sv - 1].body, "GG");
+    assert_eq!(h.sent[sv].at_ms, h.sent[sv - 1].at_ms);
+    finish(&h);
+}
+
+/// The window bound itself: a `$SV` taken within `SV_WINDOW_MS` of the reply goes.
+#[test]
+fn poll_within_the_window_after_a_matching_gg_reply_sends_the_sv() {
+    let mut h = harness(231_000);
+    h.advance(31_000);
+    let (rx, from) = held_matching_gg(&mut h);
+    h.receive(&rx);
+    h.now += link_support::SV_WINDOW_MS;
+    h.ctl.tick(h.now);
+    h.pump();
+    assert_eq!(h.sent[from].body, "SV 236400");
+    finish(&h);
+}

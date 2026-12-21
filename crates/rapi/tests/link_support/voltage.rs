@@ -187,6 +187,21 @@ impl Model {
         );
     }
 
+    /// Liveness after a healthy line long enough for a re-send: while the check is on, no
+    /// `$SV` is left unresolved and the effective voltage is within 1000 mV of the reference.
+    pub fn assert_settled(&self, input_mv: u32) {
+        if !self.armed {
+            return;
+        }
+        assert_eq!(self.unresolved, None, "an unanswered SV is still pending");
+        let reference = self.reference.expect("a reference while armed");
+        assert!(
+            input_mv.abs_diff(reference) < 1000,
+            "input {input_mv} still {} mV from the reference {reference}",
+            input_mv.abs_diff(reference)
+        );
+    }
+
     /// Nova restarts: a new link, the breaker included.
     pub fn restart(&mut self) {
         *self = Model::default();

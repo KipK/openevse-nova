@@ -6,3 +6,5 @@
 # everyone who runs the test benefits from these saved cases.
 cc bf83f54d604d43625cc093511b43dcbba2c0d3a51c80ce08d977e2bb54b8e58a # shrinks to default_mv = 120000, nominal_mv = 120000, steps = [PowerOn, BeforeFrame("SV", PowerOn)]
 cc c669edc5a06bfcd00d9fdf1d09f3d7010e6a6e46d83622c89cef67dcf0ee1d7c # shrinks to default_mv = 120000, nominal_mv = 120000, steps = [BeforeFrame("GG", NotifiedReboot), Advance(1000)]
+cc c6d95723393f1bfe884e7cc175adfb215b187a204de72ae0374a16608a121d85 # shrinks to default_mv = 120000, nominal_mv = 120000, steps = [FinishBoot { notified: false }, Advance(29000), HeldGg { current_a: 6, mv: 80000 }]
+cc d158c475ac92b70f30db7e418d07be413d0f19fead0e78823623b73db4f5037e # shrinks to default_mv = 120000, nominal_mv = 120000, steps = [Voltage(80000)]

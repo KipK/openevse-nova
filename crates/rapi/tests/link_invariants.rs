@@ -32,7 +32,9 @@
 //! frame, pulse, `$SY` clear or `$SB` is due (L8).
 mod link_support;
 
-use link_support::{line, without_boot_notice, Cause, FakeController, Harness, Override};
+use link_support::{
+    hold_gg_then, line, without_boot_notice, Cause, FakeController, Harness, Override,
+};
 use proptest::prelude::*;
 use rapi::link::{Health, LinkConfig, LinkEvent, Start, TargetKind};
 use rapi::Feature;
@@ -57,6 +59,12 @@ enum Piece {
 enum Step {
     Advance(u64),
     Voltage(u32),
+    /// A `$GG` held in flight while the target and the voltage change, then its reply: a
+    /// control frame and a `$SV` may be due in the same slot (L8).
+    HeldGg {
+        kind: TargetKind,
+        mv: u32,
+    },
     Target {
         kind: TargetKind,
         gen_delta: i8,
@@ -238,6 +246,7 @@ fn step() -> impl Strategy<Value = Step> {
             prop::sample::select(vec![0u32, 120_000, 230_000, 240_000, 236_400, u32::MAX]),
         ]
         .prop_map(Step::Voltage),
+        2 => (kind(), 80_000u32..=480_000).prop_map(|(kind, mv)| Step::HeldGg { kind, mv }),
         2 => (kind(), -1i8..=1).prop_map(|(kind, gen_delta)| Step::Target { kind, gen_delta }),
         2 => prop::option::of(kind()).prop_map(Step::Core),
         1 => (
@@ -283,6 +292,13 @@ fn apply(h: &mut Harness, step: Step) {
     match step {
         Step::Advance(ms) => h.advance(ms),
         Step::Voltage(mv) => h.set_voltage(mv),
+        Step::HeldGg { kind, mv } => {
+            hold_gg_then(h, |h| {
+                h.core = Some(kind);
+                h.set_target_only(kind);
+                h.set_voltage(mv);
+            });
+        }
         Step::Target { kind, gen_delta } => {
             let g = i64::from(h.link.snapshot().sync_generation) + i64::from(gen_delta);
             h.set_target_gen(u32::try_from(g.max(0)).unwrap(), kind);

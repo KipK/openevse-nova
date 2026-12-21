@@ -320,7 +320,7 @@ impl Link {
                 self.set_heartbeat_available(echoed);
                 Step::Sv
             }
-            // Never taken: the resync step is sent as `Op::SetVoltage`.
+            // Unreachable: taken as `Op::SetVoltage`.
             Step::Sv => Step::Ge,
             Step::Ge => {
                 if !ok {
@@ -482,7 +482,7 @@ impl Link {
                     self.controller_rebooted(true, false);
                 } else {
                     // Seen not rebooted one frame before a synced `$SV` (H2).
-                    self.boot.voltage_window = reading == Reading::Matches;
+                    self.boot.voltage_window = (reading == Reading::Matches).then_some(now);
                 }
             }
             Poll::Status => {

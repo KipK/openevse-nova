@@ -21,7 +21,9 @@
 mod link_support;
 
 use link_support::voltage::Model;
-use link_support::{without_boot_notice, FakeController, FrameHook, Harness, Override};
+use link_support::{
+    hold_gg_then, without_boot_notice, FakeController, FrameHook, Harness, Override,
+};
 use proptest::prelude::*;
 use rapi::link::{Health, LinkConfig, Start, TargetKind};
 
@@ -32,13 +34,23 @@ enum Step {
     SvAnswer(u8),
     GgLost(bool),
     Cut(bool),
-    Reboot { notified: bool },
+    Reboot {
+        notified: bool,
+    },
     BeforeFrame(&'static str, FrameHook),
     PowerOn,
-    FinishBoot { notified: bool },
+    FinishBoot {
+        notified: bool,
+    },
     ServiceLevel,
     Current(u8),
     NovaRestart,
+    /// A `$GG` held in flight while the target current and the voltage change, then its
+    /// reply: a control frame and a `$SV` may be due in the same slot (L8).
+    HeldGg {
+        current_a: u8,
+        mv: u32,
+    },
 }
 
 fn voltage() -> impl Strategy<Value = u32> {
@@ -77,6 +89,7 @@ fn step() -> impl Strategy<Value = Step> {
         1 => Just(Step::ServiceLevel),
         1 => (6u8..=32).prop_map(Step::Current),
         1 => Just(Step::NovaRestart),
+        2 => (6u8..=32, voltage()).prop_map(|(current_a, mv)| Step::HeldGg { current_a, mv }),
     ]
 }
 
@@ -151,7 +164,56 @@ fn apply(h: &mut Harness, step: Step) {
         }
         Step::Current(a) => h.core = Some(run(a)),
         Step::NovaRestart => h.restart_nova(),
+        Step::HeldGg { current_a, mv } => {
+            hold_gg_then(h, |h| {
+                h.core = Some(run(current_a));
+                h.set_target_only(run(current_a));
+                h.set_voltage(mv);
+            });
+        }
     }
+}
+
+/// One sequence from a synced idle controller, then 60 s of healthy line; every check of
+/// the harness and the model has run when this returns, and the liveness one too.
+fn run_case(default_mv: u32, nominal_mv: u32, steps: Vec<Step>) -> Harness {
+    let mut ctl = FakeController::idle_v9();
+    ctl.boot_lock_enabled = false;
+    ctl.default_voltage_mv = default_mv;
+    let cfg = LinkConfig {
+        voltage_mv: nominal_mv,
+        ..LinkConfig::default()
+    };
+    let mut h = Harness::new(cfg, ctl);
+    h.core = Some(run(16));
+    h.voltage_model = Some(Model::default());
+    h.start();
+    for s in steps {
+        apply(&mut h, s);
+    }
+    // A healthy line from here on: long enough for a re-send (30 s spacing, 1 s `$GG`).
+    h.before_frame = None;
+    h.ctl.clear_overrides();
+    h.ctl.mute = false;
+    finish_boot(&mut h, true);
+    h.advance(60_000);
+    let model = h.voltage_model.as_ref().expect("model");
+    model.finish();
+    model.assert_settled(h.voltage_input_mv);
+    h
+}
+
+/// Coverage of the property test: a plain sequence re-sends `$SV` while synced.
+#[test]
+fn random_voltage_sequences_send_synced_sv() {
+    let h = run_case(
+        240_000,
+        230_000,
+        vec![Step::Advance(31_000), Step::Voltage(236_400)],
+    );
+    let model = h.voltage_model.as_ref().expect("model");
+    assert!(model.synced_svs > 0, "{:?}", h.bodies());
+    assert_eq!(h.ctl.voltage_mv, 236_400);
 }
 
 /// Spec "Random voltage sequences": at least 10 000 cases.
@@ -169,27 +231,8 @@ proptest! {
         ],
         steps in prop::collection::vec(step(), 1..40),
     ) {
-        let mut ctl = FakeController::idle_v9();
-        ctl.boot_lock_enabled = false;
-        ctl.default_voltage_mv = default_mv;
-        let cfg = LinkConfig {
-            voltage_mv: nominal_mv,
-            ..LinkConfig::default()
-        };
-        let mut h = Harness::new(cfg, ctl);
-        h.core = Some(run(16));
-        h.voltage_model = Some(Model::default());
-        h.start();
-        for s in steps {
-            apply(&mut h, s);
-        }
-        // A healthy line from here on.
-        h.before_frame = None;
-        h.ctl.mute = false;
-        finish_boot(&mut h, true);
-        h.advance(60_000);
+        let h = run_case(default_mv, nominal_mv, steps);
         let model = h.voltage_model.as_ref().expect("model");
-        model.finish();
         prop_assert_eq!(h.link.health(), Health::Up);
         prop_assert_eq!(h.link.snapshot().voltage_check_disabled, model.tripped);
     }
