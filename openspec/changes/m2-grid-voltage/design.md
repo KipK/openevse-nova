@@ -220,3 +220,10 @@ Verdict: pass with conditions (H1, H2, M1–M4 before task 1.5). Folded:
 - **M4. Invariant gaps.** G4 differential test on the `Charger` (task 1.6b); L8 priority in the link output-invariant proptest; task 1.6 models the 3 defaults, checksum errors and bare `$NK`; L3 reworded after H2.
 - **Low.** L1: the "never delays" claim corrected (≤ one round trip). L2: 3 unanswered synced `$SV` end the retries (D3, L5). L3: D5's non-scanned places listed. L4: a condition for any later energy-acting feature. MQTT disable: checked in code (A23), L2 check added to task 3.2.
 Owner, same day: no code check for a line-to-line voltage (D1, failure-mode table).
+
+## Final safety review (2026-12-21)
+Verdict OK, no blocker or high finding; release image allowed on the bench for task 5.1; archive once 5.1 confirms its checks.
+- M1 (the A19 echo dependency starts at the first resync `$SV`, e.g. 229999): folded into task 5.1 (resync echo, no false `lost_notice`, no `voltage_check_disabled` for 10 min, no default value ever sent).
+- Low: the breaker also counts real silent reboots and A14 changes (accepted by design; the warning shows it); `heap.rs` figure corrected to 32,768 B; G4 does not measure an in-flight `$SV` delaying a control frame (bounded by D3 to one round trip per 30 s, accepted).
+- Implementer self-checks (six items: check-then-use, awaits, cancellation/drop, partial failure, time/ordering, invariants) for tasks 1.5–1.6 (link), the code-review 1.7 fixes (50 ms window), 1.3/1.6b (Charger) and 3.1 (firmware glue) were reported with each hand-off on 2026-12-21: all synchronous, sans-IO, RAM-only, one monotonic `now_ms`; invariants L1–L9, G1–G4 and S1 covered by the tests named in tasks 1.1–2.2.
+
