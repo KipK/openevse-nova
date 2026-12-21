@@ -25,6 +25,7 @@ use embassy_futures::select::{Either3, select3};
 use embassy_time::Instant;
 use esp_hal::{Async, uart::UartTx};
 use evse_core::charger::{Charger, HOLD_MAX_MS, StartHint};
+use evse_core::measurement::Quantity;
 use log::{info, warn};
 use rapi::link::{ConsoleEffect, ConsoleOutcome, ConsoleRefused, ConsoleResult};
 use static_cell::StaticCell;
@@ -32,7 +33,7 @@ use static_cell::StaticCell;
 use crate::rapi_link::{RxPipe, write_frame};
 use crate::shared::{
     APPLIER, CMD, CONSOLE_DONE, CONSOLE_REQ, CORE1_ALIVE, CORE1_WAKE, DOORBELL, ENERGY_READ,
-    EVENTS, EnergyStep, PUBLISH_REQ, REPLY_WAKE, SLOTS, SNAPSHOT, SNAPSHOT_TO_CONFIG,
+    EVENTS, EnergyStep, MQTT_READINGS, PUBLISH_REQ, REPLY_WAKE, SLOTS, SNAPSHOT, SNAPSHOT_TO_CONFIG,
     STATUS_READING, STATUS_REQ, STATUS_WATCH_MS, SUBMIT_WAKE, StatusReading, WALL_CLOCK,
 };
 
@@ -494,6 +495,18 @@ pub async fn control_task(
     // Bytes the wait below already took from the pipe.
     let mut rx_len = 0usize;
     loop {
+        // 0. The grid voltage reading, before every input call (`m2-grid-voltage` D2): one
+        // critical section, called every turn (also with no reading and on a rev change), so
+        // the link's `$SV` value is never older than this turn.
+        let readings = MQTT_READINGS.snapshot();
+        turn.charger.observe_grid_voltage(
+            readings.rev,
+            readings
+                .readings
+                .get(Quantity::GridVoltage.index())
+                .copied()
+                .flatten(),
+        );
         // 1-2. Inputs.
         if rx_len == 0 {
             rx_len = rx.try_read(&mut rx_buf).unwrap_or(0);
