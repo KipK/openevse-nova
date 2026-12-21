@@ -307,6 +307,33 @@ async def test_reboot_control_command():
 
 
 @arun
+async def test_reboot_no_ab_forgets_voltage_applies_lock_and_sends_no_ab():
+    """`reboot ... no-ab` is a lost reboot notice: the volatile state goes as for `reboot`, no `$AB` is emitted."""
+    async with Rig(strict=True, augment=True) as rig:
+        await ask(rig, "$SY 15 6", "01")
+        await ask(rig, "$SB", "02")
+        await ask(rig, "$SV 236400", "03")
+        st = await rig.ctl("state")
+        assert "voltage_mv=236400" in st and "locked=0" in st
+
+        assert await rig.ctl("reboot nolock no-ab") == "ok"
+        st = await rig.ctl("state")
+        assert "voltage_mv=-" in st  # the $SV voltage is forgotten: the simulator's own value shows again
+        assert "boot_lock=0" in st and "locked=0" in st and "flags=2001" in st  # lock flag as asked
+        assert "hb_interval=15 hb_current=6 hb_trigger=0" in st  # EEPROM heartbeat kept, as for `reboot`
+
+        assert await rig.ctl("reboot lock no-ab") == "ok"
+        st = await rig.ctl("state")
+        assert "boot_lock=1" in st and "locked=1" in st and "flags=0001" in st
+        await asyncio.sleep(0.2)
+        assert b"$AB" not in bytes(rig.esp.rx)  # no `$AB` for either reboot
+
+        assert await rig.ctl("reboot") == "ok"  # control: without the option the `$AB` is sent
+        assert await rig.esp.wait_rx(Rig.frame("$AB 00 8.2.3")[:-1])
+        assert (await rig.ctl("reboot bogus no-ab")).startswith("err")
+
+
+@arun
 async def test_fr_reboots_the_controller_after_the_delay():
     """The simulator answers `$FR` with `$OK` and never boots; with `--augment` the relay sends the `$AB` that the real
     controller's reboot produces, and re-locks (the boot lock is back until `$SB`)."""

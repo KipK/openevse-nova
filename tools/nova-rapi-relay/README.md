@@ -30,7 +30,7 @@ Line-based TCP on the control port; each command gets one reply line, `ok` or `e
 | `strict on\|off` | toggle strict framing |
 | `status` | connection state and pending faults |
 | `state` | (`--augment`) `ok hb_interval= hb_current= hb_trigger= hb_expired= locked= boot_lock= voltage_mv= flags= commanded=` |
-| `reboot [lock\|nolock] [volatile-hb]` | (`--augment`) simulated controller reboot: sends `$AB 00 8.2.3` to the ESP; keeps the heartbeat interval/current (EEPROM), clears the trigger and restarts the timer, resets voltage and re-locks (`volatile-hb` also clears the heartbeat); `nolock` also disables the boot lock (flag 0x2000), `lock` re-enables it |
+| `reboot [lock\|nolock] [volatile-hb] [no-ab]` | (`--augment`) simulated controller reboot: sends `$AB 00 8.2.3` to the ESP; keeps the heartbeat interval/current (EEPROM), clears the trigger and restarts the timer, resets voltage and re-locks (`volatile-hb` also clears the heartbeat); `nolock` also disables the boot lock (flag 0x2000), `lock` re-enables it; `no-ab` is a lost reboot notice: everything above happens (the `$SV` voltage is forgotten, the lock flag is applied as asked) but no `$AB` is sent, so only the link's own checks (the `$GG` voltage, the boot-lock flag in `$GS`) can notice the reboot, e.g. `reboot nolock no-ab` |
 
 Example: `printf 'inject esp $AB 00 9.0.0.core\n' | nc -q1 127.0.0.1 5558`
 

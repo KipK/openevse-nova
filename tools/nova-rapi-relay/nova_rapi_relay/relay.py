@@ -451,11 +451,13 @@ class Relay:
                     return "err augment off"
                 words = rest.split()
                 lock = {"lock": True, "nolock": False}
-                if any(w not in lock and w != "volatile-hb" for w in words):
-                    return "err usage: reboot [lock|nolock] [volatile-hb]"
+                options = {"volatile-hb", "no-ab"}
+                if any(w not in lock and w not in options for w in words):
+                    return "err usage: reboot [lock|nolock] [volatile-hb] [no-ab]"
                 self.ctl.reboot(next((lock[w] for w in words if w in lock), None), "volatile-hb" in words)
                 self.log_event(f"simulated controller reboot ({rest or 'boot lock unchanged'})")
-                await self._send(self.esp, EVSE_TO_ESP, with_checksum(b"$AB 00 " + AB_FW) + b"\r", "injected")
+                if "no-ab" not in words:  # `no-ab`: a lost reboot notice, the state is lost but the link is not told
+                    await self._send(self.esp, EVSE_TO_ESP, with_checksum(b"$AB 00 " + AB_FW) + b"\r", "injected")
             elif cmd == "quit":
                 return None
             else:
