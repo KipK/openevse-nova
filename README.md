@@ -258,7 +258,8 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] Bench checks on real hardware without a vehicle (test charger, dev boards)
 
 **M2: energy management**
-- [ ] Single- or three-phase setting; power and energy meter computed by Nova
+- [x] Single- or three-phase setting; power and energy meter computed by Nova
+- [x] MQTT client: broker connection, raw measurement topics, minimal state publication
 - [ ] Meter input (API and MQTT) with freshness per source
 - [ ] Load shedding and solar divert
 - [ ] Scheduled mode, boost and session limits
