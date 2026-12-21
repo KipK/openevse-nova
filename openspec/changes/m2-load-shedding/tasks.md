@@ -1,19 +1,24 @@
 # Tasks
 
-Levels: [L1] host, [L2] esp-emu esp32s3, [L3] hardware (owner only; agents never tick them). Every task runs `cargo fmt`, `clippy -D warnings` and the host tests before it is ticked; firmware tasks also check `firmware/esp32` fmt separately. Tests are named after their scenario. Tasks assume D8 option B (installer record v3); see 0.5 for option A.
+Levels: [L1] host, [L2] esp-emu esp32s3, [L3] hardware (owner only; agents never tick them). Every task runs `cargo fmt`, `clippy -D warnings` and the host tests before it is ticked; firmware tasks also check `firmware/esp32` fmt separately. Tests are named after their scenario. Shedding settings live in the installer record v3 (D8, owner Q1).
 
 ## 0. Preconditions, probes and review gates
 
 - [ ] 0.1 Precondition: `m2-grid-voltage` is archived. Agent: `architect`. Read its archived design and code, and check A17: the tracker's type and where it lives, how core 1 feeds it the MQTT snapshot each turn, the rev reset, the effective voltage accessor and its source. Verify: A17 is rewritten with file:line evidence, and D1, D2 and D12 name the real types; any mismatch changes the design before 0.6
-- [ ] 0.2 Owner answers Q1–Q10 of design.md (coordinator). Verify: each answer is recorded under its question with the date, and the design, specs and tasks are adjusted (Q1 option A: 0.5 runs and group 2 takes the A variant; Q6: the UI budget delta is added to the `web-ui` spec if raised)
+- [ ] 0.2 Owner answers Q1–Q10 of design.md (coordinator). Q1–Q4 and Q6–Q10 answered 2026-12-21 and folded (D6, D8, D9, D11, `web-ui` budget delta); Q5 open. Verify: Q5's answer is recorded under it with the date, and the design, specs and tasks are adjusted for it
 - [ ] 0.3 Probe statics and stacks (D10, D12, A20). Agent: `esp-firmware-dev`, on a throwaway branch never merged. Add a sixth `Quantity`, a sixth `String<52>` to `MqttSettings` and its input DTO, 450 B of dummy state to `Charger`, and a 120 B cross-core cell rendered by a non-inlined function. Record for `release esp32`, `test esp32` and `test esp32s3`:
   - the statics delta (`nm -S`) and the classic main-stack margin (`_stack_start_cpu0` − `_stack_end_cpu0` − 32,768 B);
   - the frames of `parse_mqtt`, the state render and `control::build` (disassembly entry frames);
   - the L2 main-stack high-water of `test_scenario_main_stack_after_connect_and_settings_put`.
   Decision rule: if the L2 high-water exceeds 24,448 B (128 B under the bound) or a classic margin falls below 32 B, `parse_mqtt` parses topics in place and the state render takes the per-input view from its cell only (D10), before group 4. Verify: figures and the outcome recorded in D12 and A20 [L1 size, L2 stack]
-- [ ] 0.4 Probe the UI cost (A18, Q6). Agent: `web-ui-dev`, throwaway branch. Build a minimal Load shedding page (six fields, status list, EN and FR help texts of the target length). Verify: its gzip delta is recorded in D11 and Q6 with the remaining budget [L1]
-- [ ] 0.5 Only if the owner keeps D8 option A (a record kind 8). Agent: `senior-dev`. Re-prove every damage rule of the `nvs-map` module doc for a candidate 8th code beside the seven, widen `check::Keys`, and design the first recovery rule for a required kind that has no item yet (A13). Verify: exhaustive L1 tests as m2-mqtt-client 0.4, and a design section for the recovery rule reviewed by `safety-reviewer` [L1]
-- [ ] 0.6 Design review by a fresh `architect`, after 0.1–0.4: coherence with `m2-grid-voltage`, the plan and M3; the cap formula, skew rule and filter; RAM, stack, flash and UI feasibility against the measured figures; missing cases. Verify: findings folded into the design, specs and tasks
+- [x] 0.4 Not needed (owner, Q6, 2026-12-21): the UI budget becomes 102,400 B; task 6.5 measures the real size.
+- [ ] 0.5 Probe the record size (D9, owner Q2). Agent: `senior-dev` (with `esp-firmware-dev` for the target figures), throwaway branch. Set `MAX_RECORD_LEN` to 560 B (six 52 B topics, `mqtt` v3 at 550 B, 10 B reserve) on top of 0.3's branch, and record:
+  - every buffer sized by it on both cores and its new size (A12a): `RecordBytes` values held at boot and in write ops, the encoder's stack buffer, `RecordMap`'s `buf` and `frame`;
+  - the L2 main-stack high-water and the classic main-stack margins of `release esp32` and `test esp32`, with 0.3's additions;
+  - the `nvs-map` exhaustive damage tests, the random power-cut property and the collection tests with a 550 B record and a 560 B item;
+  - `tools/nova-nvs/tests/wear.rs` figures with the largest records.
+  Decision rule (D9): raise if the L2 high-water stays ≥ 128 B under 24,576 B, every classic margin ≥ 32 B, every `nvs-map` test passes and wear stays under 0.011 erases per write; otherwise keep 512 B and the 264 B combined topic bound. Verify: the figures and the outcome recorded in D9 and D12; if the raise wins, the `config` delta's combined rule and scenario "Topics too long together" are replaced by the per-topic rule, and task 2.4 is adjusted [L1, L2 stack]
+- [ ] 0.6 Design review by a fresh `architect`, after 0.1, 0.3 and 0.5: coherence with `m2-grid-voltage`, the plan and M3; the cap formula, skew rule and filter; RAM, stack, flash and UI feasibility against the measured figures; missing cases. Verify: findings folded into the design, specs and tasks
 - [ ] 0.7 Safety review gate by `safety-reviewer`: the binding conditions of m2-mqtt-client (R3, F9, 2.7–2.9, S3, S4, S5, N1), the failure-mode table, INV1–INV14, the fallback mapping to caps and gates (D5), the thrash bounds (D7), the storage choice (D8). Verify: findings folded, gate passed before any group 1 code
 
 ## 1. `evse-core`: grid inputs for shedding
@@ -40,10 +45,10 @@ Levels: [L1] host, [L2] esp-emu esp32s3, [L3] hardware (owner only; agents never
 - [ ] 3.2 EV current window (D4.1): per-second minima over 10,000 ms from `$GG` readings; absent, stale, negative or implausible counts as 0. Verify: "EV ramping up after the meter reading", "No EV current reading", and a proptest of INV14 against a brute-force oracle over random `$GG` histories [L1]
 - [ ] 3.3 Limits, needed inputs, house estimates and caps (D3, D4); fallback and reasons (D5). Verify: "Both limits active", "Three-phase with one current topic missing", "Dynamic limit lowers", "Dynamic limit above the configured one", "Single-phase headroom", "Three-phase current limit", "Single-phase charger on the phase it uses", "Shedding on with MQTT disabled"; INV1 and INV8 as tests; arithmetic proptest with extreme values (no overflow, no panic) [L1]
 - [ ] 3.4 Fallback timing on the charger (S5, S4). Verify: "Meter feed stops, fallback stop", "Meter feed stops, fallback min", "Boot", and a rev change after live readings giving the fallback in the same turn [L1]
-- [ ] 3.5 Rise filter (D6): 9-bucket ring, W change refill, enable and disable. Verify: "Load drops", "Filter off"; a proptest of INV5 against an exact sliding-minimum oracle (never above it, rises within 1.125 × W) [L1]
+- [ ] 3.5 Rise filter (D6): 9-bucket ring, cleared during a shedding stop and restarted at its end, W change refill, enable and disable. Verify: "Load drops", "Filter off", "Meter back after a stop", "Load drops after a below-minimum pause", "Rise after the restart"; a proptest of INV5 against an exact sliding-minimum oracle restarted at each stop end (never above it, rises within 1.125 × W); INV5b as a test (the gates closed by shedding reopen in the first turn with a fresh cap ≥ 6000 mA, whatever W) [L1]
 - [ ] 3.6 `Charger` wiring: shedding settings as a level read each turn, the per-turn computation, `ChargerState` fields; decreases in the same turn. Verify: "Oven switched on" (INV4: the target falls in the turn that reads the reading), "Power limit lowered during a charge", "Shedding enabled" [L1]
 - [ ] 3.7 S3 on the output and no raise (INV2, INV6). Verify: "Mixed live and retained inputs" as a proptest over every quantity with live, retained and absent readings, comparing against the same inputs with retained readings removed; a proptest that enabling shedding or any grid reading never raises `permitted_ma` [L1]
-- [ ] 3.8 Plant simulations (host, virtual clock): a house load, a vehicle following the pilot with a ramp, a meter reporting on > 100 VA change within 2 s else every 30 s. Verify: "Single-phase vehicle on a three-phase charger" (INV10), "Vehicle paused at constant house load" (INV11), "House load oscillating around the limit" (INV12), "Low load with periodic reports" (INV13) [L1]
+- [ ] 3.8 Plant simulations (host, virtual clock): a house load, a vehicle following the pilot with a ramp, a meter reporting on > 100 VA change within 2 s else every 30 s. Verify: "Single-phase vehicle on a three-phase charger" (INV10), "Vehicle paused at constant house load" (INV11), "House load oscillating around the limit" and "Slow oscillation" (INV12), "Low load with periodic reports" (INV13) [L1]
 - [ ] 3.9 Code review of group 3 by a read-only `senior-dev` (resolver and shedding state machine). Verify: findings fixed or answered, then committed
 
 ## 4. `api` and firmware glue
@@ -60,7 +65,7 @@ Levels: [L1] host, [L2] esp-emu esp32s3, [L3] hardware (owner only; agents never
 - [ ] 5.1 Test helpers: a value feeder that publishes a chosen value on a chosen topic, live or retained, on demand; a house plant that publishes grid power = house + voltage × phases × the unit's measured current every 2 s. Verify: a self-test publishes 3 values and reads them back in the installer MQTT status [L2]
 - [ ] 5.2 Shedding step: charging at 32 A, the house load jumps. Verify: `$SC` with the lower current is sent within 1000 ms of the reading plus one RAPI exchange ("Oven switched on") [L2]
 - [ ] 5.3 Stale meter: the feeder stops. Verify: fallback `stop` pauses within the refresh delay + 1000 ms with `load_shedding` closed; fallback `min` gives 6 A [L2]
-- [ ] 5.4 Recovery: after a stop, a burst of 3 messages within 200 ms does not resume; two readings 5 s apart and the dwell do; the rise filter delays the rise. Verify: timings asserted from the state and the RAPI log [L2]
+- [ ] 5.4 Recovery: after a stop, a burst of 3 messages within 200 ms does not resume; two readings 5 s apart and the dwell do, at the fresh cap and without waiting for a 300 s rise filter; a later rise waits for the filter. Verify: timings asserted from the state and the RAPI log [L2]
 - [ ] 5.5 Restarts: Nova restart (fallback from boot, S5); controller reboot (no shedding change beyond the comms-loss cap); broker restart within the refresh delay (no fallback). Verify: each asserted from the state [L2]
 - [ ] 5.6 MQTT settings change during a shedding charge: every input `waiting`, fallback until two fresh readings (S4). Verify: "Topic changed during a charge" end to end [L2]
 - [ ] 5.7 Retained: with "use retained values" on, a retained grid power never lifts the boot fallback; a retained dynamic limit lowers the cap with the option off. Verify: asserted from the state [L2]
@@ -74,12 +79,12 @@ Levels: [L1] host, [L2] esp-emu esp32s3, [L3] hardware (owner only; agents never
 - [ ] 6.2 Shedding status panel: state, cap, inputs with value and age, fallback reason in plain words. Verify: "Meter data too old", "Waiting for readings" [L1]
 - [ ] 6.3 MQTT section: dynamic limit topic (optional), single-phase L1 label, warning on save with shedding on. Verify: "Single-phase unit", "Save with shedding on" [L1]
 - [ ] 6.4 Charge screen: banner and details. Verify: "Limited by shedding", "Paused by the fallback" [L1]
-- [ ] 6.5 Build and budget: `npm run check && npm test && npm run build`; `firmware/esp32/ui/` committed. Verify: the size line is under the budget decided by Q6 [L1]
+- [ ] 6.5 Budget raised to 102,400 B (owner Q6) in `firmware/esp32/build.rs`, the UI check and `firmware/esp32/README.md`; build with `npm run check && npm test && npm run build`; `firmware/esp32/ui/` committed. Verify: "UI over the size budget" fails a build at 102,401 B; the size line is under 102,400 B [L1]
 - [ ] 6.6 Code review by a read-only `web-ui-dev` not involved in 6.1–6.4. Verify: findings fixed, then committed
 
 ## 7. User documentation
 
-- [ ] 7.1 `docs/load-shedding.md` (language per Q7) for a non-technical reader: what shedding does, each setting with a worked example (a 6 kVA single-phase subscription with a meter reporting every 30 s; a three-phase 3 × 25 A site), what happens when the meter stops, how to choose the refresh delay and the margin. Short sentences, no protocol term. Verify: every setting of the API resource is explained once, and the examples' numbers match D4
+- [ ] 7.1 `docs/load-shedding.md` (English only, owner Q7) for a non-technical reader: what shedding does, each setting with a worked example (a 6 kVA single-phase subscription with a meter reporting every 30 s; a three-phase 3 × 25 A site), what happens when the meter stops, how to choose the refresh delay and the margin. Short sentences, no protocol term. Verify: every setting of the API resource is explained once, and the examples' numbers match D4
 - [ ] 7.2 `docs/mqtt-meter-recipe.md`: the dynamic power limit topic (optional, may be retained), the single-phase L1 meaning. Verify: the recipe's topic names match the MQTT section labels
 - [ ] 7.3 Readability review of 7.1, 7.2 and the UI texts of group 6 by a fresh agent with no project context, briefed as a non-technical reader (sonnet). Verify: every text it could not understand is rewritten and re-read; the list of changes is in the task report
 - [ ] 7.4 Owner reads the user doc and the UI texts. Verify: owner approval recorded here [L3, owner]
@@ -92,7 +97,7 @@ Levels: [L1] host, [L2] esp-emu esp32s3, [L3] hardware (owner only; agents never
 ## 9. L3, owner only (test charger .147 with the owner's ZLinky; no vehicle)
 
 - [ ] 9.1 Configure topics (power, L1, dynamic limit) and shedding with a power limit above the house load. Verify: the Load shedding page shows grid power and L1 `live` with plausible values and ages under 30 s, and a cap [L3]
-- [ ] 9.2 Lower the power limit below the house load. Verify: the computed cap is under 6 A, the charger shows paused by load shedding ("below minimum"), and raising the limit back lets it resume after the dwell and the rise filter [L3]
+- [ ] 9.2 Lower the power limit below the house load. Verify: the computed cap is under 6 A, the charger shows paused by load shedding ("below minimum"), and raising the limit back lets it resume after the dwell, without waiting for the rise filter [L3]
 - [ ] 9.3 Low load for 30 minutes with the default refresh delay and the 30 s periodic report. Verify: no fallback (INV13) [L3]
 - [ ] 9.4 Stop the HA republish automation, then restart it; restart Home Assistant once. Verify: fallback after the refresh delay; the restart replay alone does not lift it; two readings do; note the observed latency between the ZLinky change and Nova's receive time (A23) [L3]
 - [ ] 9.5 Restart Nova; publish a retained dynamic limit below the house load. Verify: fallback from boot until two readings; the retained limit lowers the cap after a reconnect [L3]

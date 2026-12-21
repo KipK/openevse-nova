@@ -72,8 +72,8 @@ A reading that lowers the shedding cap SHALL lower the permitted current in the 
 - **WHEN** the charger runs at 32 A and a grid power reading arrives that gives a cap of 20000 mA
 - **THEN** the next control frame is `$SC 20 V`, sent within 1000 ms of the reading's receipt plus one RAPI exchange
 
-### Requirement: Rises pass the rise filter
-With a rise filter of W s, the applied shedding cap SHALL never exceed any cap computed in the last W s. With W = 0 the applied cap SHALL be the computed cap. The rise SHALL wait at most 1.125 × W s after the last lower value.
+### Requirement: Rises pass the rise filter while charging
+With a rise filter of W s, the applied shedding cap SHALL never exceed any cap computed in the last W s, or since the end of the last shedding stop when that is more recent. With W = 0 the applied cap SHALL be the computed cap. The rise SHALL wait at most 1.125 × W s after the last lower value.
 
 #### Scenario: Load drops
 - **WHEN** the rise filter is 60 s, the applied cap is 10000 mA, and the computed cap becomes 20000 mA and stays there
@@ -82,6 +82,21 @@ With a rise filter of W s, the applied shedding cap SHALL never exceed any cap c
 #### Scenario: Filter off
 - **WHEN** the rise filter is 0 s and the computed cap rises from 10000 mA to 20000 mA
 - **THEN** the applied cap is 20000 mA in the same turn
+
+### Requirement: A restart after a shedding stop never waits for the rise filter
+After a shedding stop (the fallback `stop`, or a shedding cap below 6000 mA), the shedding cap SHALL be the cap computed from fresh data in the first control turn where it is at least 6000 mA and every needed input is live. The restart SHALL wait only for Nova's resume rules, never for the rise filter.
+
+#### Scenario: Meter back after a stop
+- **WHEN** the rise filter is 300 s, the fallback `stop` paused the charge, and grid power becomes live again with a computed cap of 16000 mA
+- **THEN** the shedding cap is 16000 mA in that turn, the gate `load_shedding` opens, and the charge resumes at 16 A once the resume dwell and minimum off time have passed
+
+#### Scenario: Load drops after a below-minimum pause
+- **WHEN** the rise filter is 300 s, the charge was paused because the shedding cap was 4000 mA, and the computed cap becomes 12000 mA
+- **THEN** the gate "below minimum current" reopens in that turn and the charge resumes at 12 A once the resume dwell and minimum off time have passed
+
+#### Scenario: Rise after the restart
+- **WHEN** the charge resumed at 12 A after a shedding stop with a rise filter of 60 s, and the computed cap then becomes 20000 mA
+- **THEN** the applied cap stays at most 12000 mA until 60 s after the end of the stop
 
 ### Requirement: Missing data applies the installer's fallback
 When an active limit needs an input that is not live, or shedding is enabled with no active limit, or MQTT is disabled, unconfigured or unreadable, the fallback SHALL apply: with `stop`, charging pauses; with `min`, the shedding cap is 6000 mA, never above the last applied cap. The fallback SHALL apply within the refresh delay plus 1000 ms of the last live reading, and within 1000 ms of an error.
@@ -103,11 +118,15 @@ When an active limit needs an input that is not live, or shedding is enabled wit
 - **THEN** charging stays paused by load shedding until every needed input is live
 
 ### Requirement: A shedding pause resumes by Nova's resume rules
-A pause caused by shedding SHALL end only when every needed input is live, the applied cap is at least 6000 mA, and Nova's resume dwell and minimum off time have passed. Shedding alone SHALL cause at most one pause and resume per 60 s.
+A pause caused by shedding SHALL end only when every needed input is live, the applied cap is at least 6000 mA, and Nova's resume dwell and minimum off time have passed. Shedding alone SHALL cause at most one pause and resume per 30 s, and a load crossing the limit more often than every 30 s SHALL keep the charge paused.
 
 #### Scenario: House load oscillating around the limit
-- **WHEN** the house load alternates every 5 s between a load that leaves 4000 mA of headroom and one that leaves 10000 mA
-- **THEN** over 10 minutes the charge pauses and resumes at most 10 times
+- **WHEN** the house load alternates every 5 s between a load that gives a cap of 4000 mA and one that gives 10000 mA
+- **THEN** after the first pause the charge stays paused while the alternation lasts
+
+#### Scenario: Slow oscillation
+- **WHEN** the house load alternates every 40 s between a load that gives a cap of 4000 mA and one that gives 10000 mA, for 10 minutes
+- **THEN** no two resumes are less than 30 s apart
 
 #### Scenario: Low load with periodic reports
 - **WHEN** the refresh delay is 60 s, the charge is paused, and the meter reports every 30 s

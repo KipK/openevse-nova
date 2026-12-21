@@ -17,7 +17,7 @@ A charge can trip the house supply when the rest of the house draws a lot. `m2-m
 - **Asymmetric response (owner).** Decreases apply at once. Increases pass an optional **rise filter** (s): the cap rises only to what the headroom allowed for the whole filter time. The cap is recomputed at every reading.
 - **Resolver.** A `LoadShedding` cap and a shedding gate, with reasons.
 - **MQTT.** A sixth topic for the dynamic limit; new `mqtt` record version.
-- **Settings.** A required installer `shedding` record.
+- **Settings.** The shedding settings go in the installer record (v3), a required kind (owner, 2026-12-21).
 - **API, UI, docs.** Installer shedding resource; state shows the cap, its inputs with age, an active fallback. UI and user documentation written for non-technical users (owner).
 
 ## Out of scope

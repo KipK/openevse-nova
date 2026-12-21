@@ -17,6 +17,21 @@ Settings SHALL offer the sections Wi-Fi, Status, Installer, MQTT, Load shedding 
 - **WHEN** the installer opens Load shedding
 - **THEN** the page offers the shedding settings and the shedding status, not a placeholder
 
+### Requirement: The UI is served from the firmware image within its size budget
+The UI SHALL consist of at most two assets served from the firmware image, whose gzip sizes as embedded total at most 102,400 B. It SHALL load no resource from any other origin (no CDN, font or image) and SHALL issue no request at load other than its two assets and the API calls of the data flow.
+
+#### Scenario: UI over the size budget
+- **WHEN** a build produces UI assets totalling more than 102,400 B gzip
+- **THEN** the UI check and the firmware build fail
+
+#### Scenario: Design tokens add no asset
+- **WHEN** the UI is built
+- **THEN** exactly two files are written, `index.html` and `app.js`, and the design tokens apply
+
+#### Scenario: Setup without internet
+- **WHEN** a phone joined to the provisioning access point opens `http://192.168.4.1/`
+- **THEN** the UI loads completely with no request to any other host
+
 ## ADDED Requirements
 
 ### Requirement: The installer configures load shedding
