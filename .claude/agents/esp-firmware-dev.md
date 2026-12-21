@@ -1,7 +1,7 @@
 ---
 name: esp-firmware-dev
 description: ESP32 firmware specialist for openevse-nova (runtime chosen by the M0 spike: esp-hal + Embassy preferred, ESP-IDF std fallback). Handles the firmware binary crate, esp-idf-svc/esp-idf-hal usage, sdkconfig, partition tables, UART/I2C/SPI drivers, FreeRTOS task layout, OTA, image size, build/flash/emulator issues, FFI to C components.
-model: sonnet
+model: claude-sonnet-5-6
 effort: high
 skills:
   - esp-idf-rust

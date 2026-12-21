@@ -1,7 +1,7 @@
 ---
 name: rust-dev
 description: Implements OpenSpec tasks in openevse-nova's host-testable Rust crates (evse-core, rapi codec, energy-manager, config, api types). Use for domain logic, protocol code and unit/property tests that run on a PC. Not for ESP-IDF glue.
-model: sonnet
+model: claude-sonnet-5-6
 effort: medium
 skills:
   - nova-rust

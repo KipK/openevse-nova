@@ -1,7 +1,7 @@
 ---
 name: ha-integration-dev
 description: Builds the "Nova HA" Home Assistant custom integration (Python, HACS) and the MQTT device-discovery payloads for openevse-nova. Use for config flow, coordinator, entities, actions and HA tests.
-model: sonnet
+model: claude-sonnet-5-6
 effort: medium
 color: yellow
 ---

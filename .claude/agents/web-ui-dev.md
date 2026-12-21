@@ -1,7 +1,7 @@
 ---
 name: web-ui-dev
 description: Builds the openevse-nova embedded web UI (Svelte 5, mobile-first, French and English) against the Nova v1 HTTP/WebSocket API. Use for UI components, pages and UI tests.
-model: sonnet
+model: claude-sonnet-5-6
 effort: medium
 skills:
   - svelte-core-bestpractices

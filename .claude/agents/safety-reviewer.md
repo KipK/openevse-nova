@@ -1,7 +1,7 @@
 ---
 name: safety-reviewer
 description: Read-only adversarial reviewer for openevse-nova changes touching RAPI, charging current, authorization (RFID/installer), energy management (solar/shedding), comms-loss behaviour or config of electrical limits. Use before archiving such OpenSpec changes.
-model: opus
+model: claude-opus-5-6
 effort: high
 tools: Read, Grep, Glob, Bash
 disallowedTools: Edit, Write
