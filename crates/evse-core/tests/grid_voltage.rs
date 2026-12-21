@@ -153,7 +153,7 @@ enum Kind {
     Absent,
 }
 
-fn step() -> impl Strategy<Value = (u32, Kind, i32)> {
+fn step() -> impl Strategy<Value = (u32, Kind, i32, u64)> {
     (
         0u32..3,
         prop_oneof![
@@ -170,6 +170,8 @@ fn step() -> impl Strategy<Value = (u32, Kind, i32)> {
             Just(480_001),
             i32::MIN..i32::MAX
         ],
+        // Receive times need not increase: equal and older ones occur.
+        0u64..2000,
     )
 }
 
@@ -186,8 +188,7 @@ proptest! {
         let mut s = VoltageSelector::new();
         let mut rev = 0;
         let mut expected: Option<(u32, u64)> = None;
-        for (i, (new_rev, kind, value)) in steps.into_iter().enumerate() {
-            let at = (i as u64 + 1) * 100;
+        for (new_rev, kind, value, at) in steps {
             if new_rev != rev {
                 rev = new_rev;
                 expected = None;
@@ -199,7 +200,10 @@ proptest! {
                 Kind::Absent => None,
             };
             if matches!(kind, Kind::Live) && (80_000..=480_000).contains(&value) {
-                expected = Some((value as u32, at));
+                // The newest time wins, a tie takes the later message, an older one is ignored.
+                if expected.is_none_or(|(_, prev)| at >= prev) {
+                    expected = Some((value as u32, at));
+                }
             }
             s.observe(rev, reading);
             let got = s.effective(nominal_mv);

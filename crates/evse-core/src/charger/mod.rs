@@ -261,6 +261,9 @@ impl Charger {
 
     /// Takes the latest grid voltage reading of this control turn and the MQTT settings rev
     /// (`m2-grid-voltage` D1, D2). Call it before `handle_tick` / `handle_bytes`.
+    ///
+    /// Call it at every control turn, with `None` and on a rev change too (D2, task 3.1): it is
+    /// the only place that hands the effective voltage to the link.
     pub fn observe_grid_voltage(&mut self, rev: u32, reading: Option<RawReading>) {
         self.grid_voltage.observe(rev, reading);
         self.link.set_voltage(self.effective_voltage().value_mv);

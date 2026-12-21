@@ -22,6 +22,12 @@ enum Op {
     Pause,
     Resume,
     Unplug(bool),
+    /// The controller reboots and reports it with `$AB`.
+    Boot,
+    /// The controller reboots and the `$AB` is lost.
+    LostReboot,
+    /// A service-level change on the controller: its voltage and capacity go back to defaults.
+    ServiceLevel,
     /// A new message in the cell; the cell keeps it until the next one.
     Live(i32),
     Retained(i32),
@@ -37,18 +43,24 @@ fn op() -> impl Strategy<Value = Op> {
         80_000i32..=480_000,
         230_000i32..=240_000,
         Just(79_999),
+        Just(120_000),
+        Just(230_000),
+        Just(240_000),
         Just(480_001),
         Just(i32::MIN),
         Just(i32::MAX),
     ];
     prop_oneof![
-        4 => (1u16..8000).prop_map(Op::Advance),
+        6 => (1u16..30_000).prop_map(Op::Advance),
         1 => (6000u32..=32_000).prop_map(Op::Permanent),
         1 => (0u32..=40_000).prop_map(Op::InstallerMax),
         1 => any::<bool>().prop_map(Op::Off),
         1 => Just(Op::Pause),
         1 => Just(Op::Resume),
         1 => any::<bool>().prop_map(Op::Unplug),
+        1 => Just(Op::Boot),
+        1 => Just(Op::LostReboot),
+        1 => Just(Op::ServiceLevel),
         3 => mv.clone().prop_map(Op::Live),
         1 => mv.prop_map(Op::Retained),
         1 => (0u8..3).prop_map(Op::Error),
@@ -65,23 +77,26 @@ struct Cell {
 }
 
 /// Core 1's control frames, in order: `$SC`, `$FS`, `$FE`, `$SB` (bodies as sent).
-fn control_frames(h: &ChargerHarness) -> Vec<String> {
+fn control_frames(h: &ChargerHarness) -> Vec<(u64, String)> {
     h.sent
         .iter()
-        .map(|s| s.body.as_str())
-        .filter(|b| ["SC", "FS", "FE", "SB"].iter().any(|p| b.starts_with(p)))
-        .map(str::to_owned)
+        .filter(|s| {
+            ["SC", "FS", "FE", "SB"]
+                .iter()
+                .any(|p| s.body.starts_with(p))
+        })
+        .map(|s| (s.at_ms, s.body.clone()))
         .collect()
 }
 
 fn harness() -> ChargerHarness {
     let mut h = ChargerHarness::new(config(), normal(16_000), FakeController::charging_v9());
     h.start();
-    h.advance(5000);
+    h.advance(65_000);
     h
 }
 
-fn run(ops: &[Op], with_voltage: bool) -> Vec<String> {
+fn run(ops: &[Op], with_voltage: bool) -> ChargerHarness {
     let mut h = harness();
     let mut cell = Cell::default();
     for op in ops {
@@ -111,6 +126,15 @@ fn run(ops: &[Op], with_voltage: bool) -> Vec<String> {
                 let line = h.ctl.at_line();
                 h.inject(&line);
             }
+            Op::Boot => {
+                let bytes = h.ctl.boot(h.now, false);
+                h.inject(&bytes);
+            }
+            Op::LostReboot => {
+                let state = h.ctl.state;
+                let _ = h.ctl.reboot(h.now, state);
+            }
+            Op::ServiceLevel => h.ctl.change_service_level(),
             Op::Live(mv) => cell.reading = Some(RawReading::live(Ok(*mv), at)),
             Op::Retained(mv) => cell.reading = Some(RawReading::retained(Ok(*mv), at)),
             Op::Error(k) => {
@@ -131,7 +155,7 @@ fn run(ops: &[Op], with_voltage: bool) -> Vec<String> {
         h.advance(1);
     }
     h.advance(10_000);
-    control_frames(&h)
+    h
 }
 
 proptest! {
@@ -141,8 +165,8 @@ proptest! {
     fn voltage_readings_never_change_the_control_frames(
         ops in proptest::collection::vec(op(), 1..40),
     ) {
-        let with = run(&ops, true);
-        let without = run(&ops, false);
+        let with = control_frames(&run(&ops, true));
+        let without = control_frames(&run(&ops, false));
         prop_assert_eq!(with, without);
     }
 }
@@ -158,4 +182,39 @@ fn a_live_reading_is_sent_to_the_controller() {
         "{:?}",
         h.sent.iter().map(|s| s.body.as_str()).collect::<Vec<_>>()
     );
+}
+
+/// Coverage, so that the property above cannot pass vacuously: one fixed sequence in which
+/// `$SB`, `$FE` and a synced `$SV` all occur, and the control frames still match.
+#[test]
+fn the_fixed_case_exercises_sb_fe_and_a_synced_sv() {
+    let ops = [
+        Op::Live(236_400),
+        Op::Advance(40_000),
+        Op::Pause,
+        Op::Advance(29_000),
+        Op::Advance(29_000),
+        Op::Advance(12_000),
+        Op::Live(241_000),
+        Op::Resume,
+        Op::Advance(30_000),
+        Op::Boot,
+        Op::Advance(20_000),
+        Op::Live(230_500),
+        Op::Advance(40_000),
+    ];
+    let with = run(&ops, true);
+    let has = |h: &ChargerHarness, p: &str| h.sent.iter().filter(|s| s.body.starts_with(p)).count();
+    assert!(
+        has(&with, "SB") > 0,
+        "no $SB: {:?}",
+        with.sent
+            .iter()
+            .map(|s| (s.at_ms, s.body.as_str()))
+            .collect::<Vec<_>>()
+    );
+    assert!(has(&with, "FE") > 0, "no $FE");
+    assert!(has(&with, "SV") >= 2, "no synced $SV");
+    let without = run(&ops, false);
+    assert_eq!(control_frames(&with), control_frames(&without));
 }
