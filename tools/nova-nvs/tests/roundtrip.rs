@@ -341,7 +341,10 @@ const MQTT_ARGS: [&str; 18] = [
 ];
 
 fn provision_mqtt(extra: &[&str], stdin: &str) -> Result<(String, String), String> {
-    let out = temp("mqtt.bin");
+    // One file per call: the tests run in parallel and would read each other's image.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let out = temp(&format!("mqtt-{n}.bin"));
     let mut args = vec!["provision", "--out", &out, "--size", "0x5000"];
     args.extend_from_slice(extra);
     let text = run(&args, stdin)?;
