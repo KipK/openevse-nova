@@ -127,6 +127,14 @@ fn scenario_bounds_of_the_range() {
     let mut s = VoltageSelector::new();
     s.observe(0, live(-230_000, 10));
     assert_eq!(s.effective(NOMINAL), nominal());
+    // The scenario's sequence: 80000, then 480000, then 480001 mV.
+    let mut s = VoltageSelector::new();
+    s.observe(0, live(80_000, 10));
+    assert_eq!(s.effective(NOMINAL), measured(80_000, 10));
+    s.observe(0, live(480_000, 20));
+    assert_eq!(s.effective(NOMINAL), measured(480_000, 20));
+    s.observe(0, live(480_001, 30));
+    assert_eq!(s.effective(NOMINAL), measured(480_000, 20));
 }
 
 #[test]
