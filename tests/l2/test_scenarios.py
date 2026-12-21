@@ -450,8 +450,9 @@ def _cut(unit, seconds: int, limit_during_ma: int | None) -> dict:
     # "controller marked unavailable": no status, the last measurement shown stale.
     assert down["status"]["kind"] == "unknown", down
     # `voltage_mv` is the effective grid voltage (m2-grid-voltage D4, spec local-api): it is stale only when
-    # Nova's own snapshot is outdated, never because the controller link is down, so it is excluded here.
-    shown = [m for k, m in down["measurements"].items() if m is not None and k != "voltage_mv"]
+    # Nova's own snapshot is outdated, never because the controller link is down, so it is excluded here;
+    # `voltage_source` is a plain string, not a measurement.
+    shown = [m for k, m in down["measurements"].items() if isinstance(m, dict) and k != "voltage_mv"]
     assert shown and all(m["stale"] for m in shown), down["measurements"]
     voltage = down["measurements"].get("voltage_mv")
     assert voltage is not None and not voltage["stale"], down["measurements"]

@@ -51,7 +51,7 @@ def _state(port: int) -> dict | None:
 
 
 def _measurements(state: dict) -> dict:
-    return {k: v for k, v in state["measurements"].items() if v is not None}
+    return {k: v for k, v in state["measurements"].items() if isinstance(v, dict)}  # `voltage_source` is a string, not a measurement
 
 
 def test_scenario_stalled_core_seen_by_a_websocket_client(chain):
