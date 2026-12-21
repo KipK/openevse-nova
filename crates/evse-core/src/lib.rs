@@ -11,6 +11,9 @@
 //! [`energy`] is core 0's meter: it turns the counters the charger publishes into the total
 //! and session energy (change `m2-phases-energy-meter`, design D1).
 //!
+//! [`grid`] picks the effective grid voltage: the last usable live reading, else the nominal one
+//! (change `m2-grid-voltage`, design D1).
+//!
 //! [`measurement`] holds the raw readings that MQTT hands to the meter input (change
 //! `m2-mqtt-client`, design D4).
 // Cargo `[lints]` do not reach doctests (design D13).
@@ -20,4 +23,5 @@
 pub mod charger;
 pub mod constraints;
 pub mod energy;
+pub mod grid;
 pub mod measurement;
