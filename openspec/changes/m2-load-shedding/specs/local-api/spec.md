@@ -69,7 +69,7 @@ With an installer session, `GET /api/v1/installer/shedding` SHALL return the sto
 - **THEN** the request is refused like the other installer routes
 
 ### Requirement: State reports load shedding
-The state SHALL include `shedding` with `state` (`off`, `active` or `fallback`), the `fallback` in force or null, the `reason` (`no_source`, `input_missing`, `input_stale`, `input_error`, `waiting_readings`, `settings_unreadable`, or null), `cap_ma`, `computed_ma`, the effective `power_limit_w` or null, and per input used its `status` (`missing`, `waiting`, `live`, `stale`, `error`), `value_milli` and `age_ms`.
+The state SHALL include `shedding` with `state` (`off`, `active` or `fallback`), the `fallback` in force or null, the `reason` (`no_source`, `input_missing`, `input_stale`, `input_error`, `waiting_readings`, `settings_unreadable`, or null), `cap_ma`, `computed_ma`, the effective `power_limit_w` or null, and per input used its `status` (`missing`, `waiting`, `live`, `stale`, `error`), `value_milli`, `age_ms`, and `retained` true when a retained value is in use for lowering.
 
 #### Scenario: Active with a live meter
 - **WHEN** shedding is enabled with a power limit, grid power is live at 3000 W received 2000 ms ago, and the cap is 25000 mA

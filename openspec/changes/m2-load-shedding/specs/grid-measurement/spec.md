@@ -47,8 +47,8 @@ After a restart of Nova, a settings revision change, or a period stale or in err
 - **WHEN** grid power is in error and two valid live readings arrive 6000 ms apart
 - **THEN** grid power is live from the second reading
 
-### Requirement: Retained grid power and currents are never used
-A grid power or grid current reading stored from a retained message SHALL NOT make the quantity live, SHALL NOT refresh it and SHALL NOT change any value derived from it. The last live value of the same settings revision SHALL keep its own receive time.
+### Requirement: Retained grid power and currents never count as fresh
+A grid power or grid current reading stored from a retained message SHALL NOT make the quantity live, SHALL NOT refresh it and SHALL NOT count toward the two readings that make it live again. It SHALL be kept as the quantity's retained value, for lowering only, until a live reading of that quantity, a settings revision change or a restart. The last live value SHALL keep its own receive time.
 
 #### Scenario: Boot with only retained readings
 - **WHEN** "use retained values" is on and Nova starts with only retained grid power and current readings
@@ -56,7 +56,11 @@ A grid power or grid current reading stored from a retained message SHALL NOT ma
 
 #### Scenario: Replay after a reconnect
 - **WHEN** grid power is live at 3000 W, received 10000 ms ago, and the session reconnects and receives a retained 500 W
-- **THEN** grid power stays live at 3000 W with a receive age of 10000 ms or more
+- **THEN** grid power stays live at 3000 W with a receive age of 10000 ms or more, and 500 W is kept as its retained value
+
+#### Scenario: Live reading after a retained one
+- **WHEN** grid power has a retained value of 7000 W and a live 2000 W arrives
+- **THEN** the retained value is dropped
 
 ### Requirement: The dynamic power limit only lowers and never expires
 A dynamic power limit reading SHALL be used whether it came from a live or a retained message, SHALL NOT expire, and SHALL need no second reading. A payload error, a value outside 0 to 500,000 W, or no reading since the last settings revision change SHALL read as absent.

@@ -143,6 +143,29 @@ Enabling shedding, a shedding cap, a dynamic power limit or any grid reading SHA
 - **WHEN** an installer enables shedding during a charge at 16 A and the computed cap is 32000 mA
 - **THEN** the permitted current stays 16000 mA
 
+### Requirement: Retained readings may only lower the shedding cap
+For each active limit whose needed inputs all have a value and at least one of them is a retained value, Nova SHALL compute the cap with those values by the same rules, and the shedding cap SHALL be at most that cap, in the control turn that reads it, fallback included. A retained value SHALL never raise the shedding cap, end a fallback or end a pause.
+
+#### Scenario: Retained high load at boot
+- **WHEN** "use retained values" is on, the fallback is `min`, the power limit 9000 W at 230000 mV single-phase, and Nova starts with only a retained grid power of 8000 W and no EV current
+- **THEN** grid power is waiting, the fallback applies, and the shedding cap is 4347 mA, so the charge stays paused
+
+#### Scenario: Retained low load at boot
+- **WHEN** "use retained values" is on, the fallback is `min`, and Nova starts with only a retained grid power of 1000 W
+- **THEN** grid power is waiting and the shedding cap stays 6000 mA, the fallback value
+
+#### Scenario: Retained low load does not lift a stop
+- **WHEN** the fallback `stop` holds and a retained grid power of 500 W arrives
+- **THEN** the charge stays paused and the gate `load_shedding` stays closed
+
+#### Scenario: Retained power mixed with live currents
+- **WHEN** a single-phase charger has a power limit of 9000 W and a current limit of 40000 mA, L1 is live at 20000 mA, grid power has only a retained 8000 W, the fallback is `min`, and the EV current is 0 mA
+- **THEN** the power input is waiting, and the shedding cap is 4347 mA: the lowest of the fallback value 6000 mA, the current cap 20000 mA and the retained power cap 4347 mA
+
+#### Scenario: Retained current after a reconnect while charging
+- **WHEN** the EV draws 32000 mA, L1 is live at 36000 mA with a current limit of 40000 mA, and a reconnect replays a retained L1 of 36000 mA
+- **THEN** the retained current cap is 36000 mA and the charge continues at the same current
+
 ### Requirement: Shedding state is volatile
 Readings, estimates, the filter and the shedding state SHALL live in RAM only. Only an installer change of the shedding settings SHALL write to flash.
 
