@@ -183,6 +183,10 @@ Why: the controller computes its own energy and power with its `m_Voltage` (LCD 
 - Flash: selector, glue, state field and UI strings, a few KB on `release esp32`. Measured in task 3.3, against the gate's headroom.
 - RAM: about 24 B for the selector and about 40 B in the link (unresolved value, last `$SV` time, input value, unanswered count, the `$GG` window flag, the loop breaker's last detection time), in the `Charger` on core 1. `ChargerState` grows by about 8 B (the source); it is copied into the snapshot, into each stream's last shown state and onto core-0 stacks when rendered, a few tens of bytes in all. No heap. Measured in task 3.3.
 - Flash writes: none. The reading is RAM only, and no record changes.
+- **Measured (task 3.3, 2026-12-21).**
+  - `release esp32` app image: 1,211,952 B before (68f061ee) → 1,215,360 B at the end of the change (+3,408 B, web UI strings included); gate 1,372,864 B, headroom 157,504 B.
+  - `release esp32` main stack (link map, `_stack_start − _stack_end`): 32,768 B before and after. The statics grew by 112 B in `control::CHARGER` (selector + link fields, the three `Option<u64>` times about 48 B of it) and a few bytes in `SNAPSHOT`; `MAIN_BYTES` (`src/heap.rs`) gives back 128 B of the `release esp32` main heap so the stack stays at the 32 KB floor (the floor itself unchanged). `test esp32` keeps 32,816 B with no change. Shrinking the link's `u64` times is the next lever if more room is needed.
+  - Runtime high-water (`/debug/stats`, L2, `test esp32s3`, `test_scenario_readings`): main stack 24,288 → 24,336 of 92,216 → 92,088 B; control (core 1) 2,824 → 2,728 of 7,936 B (run-to-run noise); `rapi.gap_worst_ms` 1,043 → 1,031–1,042 ms (limit 2,000).
 
 ## Risks / Trade-offs
 
