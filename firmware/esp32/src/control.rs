@@ -33,8 +33,9 @@ use static_cell::StaticCell;
 use crate::rapi_link::{RxPipe, write_frame};
 use crate::shared::{
     APPLIER, CMD, CONSOLE_DONE, CONSOLE_REQ, CORE1_ALIVE, CORE1_WAKE, DOORBELL, ENERGY_READ,
-    EVENTS, EnergyStep, MQTT_READINGS, PUBLISH_REQ, REPLY_WAKE, SLOTS, SNAPSHOT, SNAPSHOT_TO_CONFIG,
-    STATUS_READING, STATUS_REQ, STATUS_WATCH_MS, SUBMIT_WAKE, StatusReading, WALL_CLOCK,
+    EVENTS, EnergyStep, MQTT_READINGS, PUBLISH_REQ, REPLY_WAKE, SLOTS, SNAPSHOT,
+    SNAPSHOT_TO_CONFIG, STATUS_READING, STATUS_REQ, STATUS_WATCH_MS, SUBMIT_WAKE, StatusReading,
+    WALL_CLOCK,
 };
 
 static CHARGER: StaticCell<Charger> = StaticCell::new();
@@ -462,6 +463,19 @@ async fn hook_step() {
     }
 }
 
+/// The grid voltage reading for this turn (`m2-grid-voltage` D2). A plain function so that the
+/// 84 B snapshot stays on the stack and never joins the `control_task` future (it has no await).
+#[inline(never)]
+fn observe_grid_voltage(charger: &mut Charger) {
+    let snapshot = MQTT_READINGS.snapshot();
+    let reading = snapshot
+        .readings
+        .get(Quantity::GridVoltage.index())
+        .copied()
+        .flatten();
+    charger.observe_grid_voltage(snapshot.rev, reading);
+}
+
 /// `control` (core 1): one turn per wake, in the order of design D4.
 #[embassy_executor::task]
 pub async fn control_task(
@@ -498,15 +512,7 @@ pub async fn control_task(
         // 0. The grid voltage reading, before every input call (`m2-grid-voltage` D2): one
         // critical section, called every turn (also with no reading and on a rev change), so
         // the link's `$SV` value is never older than this turn.
-        let readings = MQTT_READINGS.snapshot();
-        turn.charger.observe_grid_voltage(
-            readings.rev,
-            readings
-                .readings
-                .get(Quantity::GridVoltage.index())
-                .copied()
-                .flatten(),
-        );
+        observe_grid_voltage(turn.charger);
         // 1-2. Inputs.
         if rx_len == 0 {
             rx_len = rx.try_read(&mut rx_buf).unwrap_or(0);

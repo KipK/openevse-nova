@@ -53,8 +53,14 @@ const RECLAIMED_BYTES: usize = 65_552;
 // +24 B, the restart and `config` task pools +24 B, the slots +8 B, and ~90 B of unnamed `.data`)
 // left it 80 B under. It is now 176 B over. The release image was not changed: it sits at 0 B over
 // the floor, so its next static growth must be balanced here too.
+// 128 B less in the release image since `m2-grid-voltage` (tasks 1.3 to 1.6b): the `control` charger
+// grew 112 B (the voltage selector, the link's `$SV` state: unresolved value, last attempt time, input,
+// window, loop breaker) and the main stack fell 112 B under the floor (32,656 B; the linker refused
+// the image). Measured on `release esp32`: stack 32,768 B at 68f061ee, 32,656 B with the change;
+// 128 B taken from the heap leaves 32,784 B. Task 3.1's reading is a plain function, so its 88 B
+// snapshot stays on the stack and the `control_task` pool did not grow.
 #[cfg(all(feature = "esp32", not(feature = "test-hooks")))]
-const MAIN_BYTES: usize = 44 * 1024 - 2304;
+const MAIN_BYTES: usize = 44 * 1024 - 2304 - 128;
 #[cfg(all(feature = "esp32", feature = "test-hooks"))]
 const MAIN_BYTES: usize = 44 * 1024 - 2048 - 1536;
 #[cfg(feature = "esp32s3")]
