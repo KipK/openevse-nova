@@ -66,6 +66,7 @@ pub(crate) fn snapshot(seq: u32, permitted_ma: u32, now_ms: u64) -> Snapshot {
     state.resume_at_ms = None;
     state.button_owned = false;
     state.events_dropped = 0;
+    state.voltage_check_disabled = false;
     Snapshot {
         state,
         read_at_ms: now_ms,
@@ -1451,4 +1452,32 @@ fn energy_changes_in_whole_wh_make_a_state_due_not_the_seconds() {
     assert_eq!(poll(&mut s, 5_200, &ctx).len(), 1);
     ctx.energy.session_open = false;
     assert_eq!(poll(&mut s, 6_300, &ctx).len(), 1);
+}
+
+#[test]
+fn a_new_voltage_reading_of_the_same_value_sends_nothing_a_new_value_or_source_does() {
+    let measured = |value_mv, received_at_ms| EffectiveVoltage {
+        value_mv,
+        source: VoltageSource::Measured { received_at_ms },
+    };
+    let with = |v: EffectiveVoltage, now: u64| {
+        let mut snap = snapshot(0, 16_000, now);
+        snap.state.voltage = v;
+        snap
+    };
+    let mut s = Session::new();
+    assert_eq!(drain(&mut s, 0, &with(measured(236_400, 0), 0)).len(), 1);
+    // Same value, received again: only the receive time moved.
+    assert!(drain(&mut s, 1_500, &with(measured(236_400, 1_200), 1_500)).is_empty());
+    // A new value is sent.
+    assert_eq!(
+        drain(&mut s, 3_000, &with(measured(236_500, 2_900), 3_000)).len(),
+        1
+    );
+    // A new source is sent.
+    let nominal = EffectiveVoltage {
+        value_mv: 236_500,
+        source: VoltageSource::Nominal,
+    };
+    assert_eq!(drain(&mut s, 4_500, &with(nominal, 4_500)).len(), 1);
 }

@@ -707,6 +707,7 @@ impl Charger {
                 stale: value(o.observed_at_ms, polls.meter_ms),
             }),
             voltage,
+            voltage_check_disabled: snap.voltage_check_disabled,
             power_w: snap.meter.and_then(|o| {
                 Some(Value {
                     value: power_w(

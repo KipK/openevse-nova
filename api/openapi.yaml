@@ -155,7 +155,7 @@ paths:
                   description: Cable rating 13000 mA, user limit 16000 mA, installer maximum 32000 mA; `permitted_ma` is 13000.
                 never_observed_measurement:
                   $ref: "#/components/examples/StateFresh"
-                  summary: "Scenario: Never-observed measurement (fresh unit, no voltage reading yet)"
+                  summary: "Scenario: Nominal voltage (fresh unit, no voltage reading yet) and never-observed measurement"
                 mode_off:
                   $ref: "#/components/examples/StateModeOff"
                   summary: "Scenario: Mode Off, after the controller confirmed"
@@ -3108,6 +3108,7 @@ components:
             value: 231000
             age_ms: 1200
             stale: false
+          voltage_source: measured
           temperature_ddegc:
             value: 312
             age_ms: 4200
@@ -3177,6 +3178,7 @@ components:
             value: 231000
             age_ms: 1200
             stale: false
+          voltage_source: measured
           temperature_ddegc:
             value: 312
             age_ms: 4200
@@ -3209,7 +3211,7 @@ components:
         warnings: []
         firmware_update: null
     StateFresh:
-      summary: Fresh unit, unclaimed, not commissioned, no voltage reading yet
+      summary: Fresh unit, unclaimed, not commissioned, nominal voltage (no voltage reading yet)
       value:
         seq: 3
         link: up
@@ -3242,7 +3244,11 @@ components:
             value: 0
             age_ms: 800
             stale: false
-          voltage_mv: null
+          voltage_mv:
+            value: 230000
+            age_ms: 0
+            stale: false
+          voltage_source: nominal
           temperature_ddegc: null
           power_w: null
           controller_capacity_ma:
@@ -3306,6 +3312,7 @@ components:
             value: 232000
             age_ms: 900
             stale: false
+          voltage_source: measured
           temperature_ddegc:
             value: 305
             age_ms: 3900
@@ -3375,6 +3382,7 @@ components:
             value: 229000
             age_ms: 400
             stale: false
+          voltage_source: measured
           temperature_ddegc:
             value: 214
             age_ms: 2400
@@ -3443,6 +3451,7 @@ components:
             value: 230000
             age_ms: 700
             stale: false
+          voltage_source: measured
           temperature_ddegc:
             value: 298
             age_ms: 3700
@@ -3502,7 +3511,7 @@ components:
       enum: [unclaimed, claimed, recovery_required]
     StateWarning:
       type: string
-      enum: [installer_config_unreadable, installer_config_not_saved, user_settings_lost, settings_not_saved, system_config_unreadable, extra_host_names_dropped, clock_jump, reset_stalled, ap_password_default, storage_read_only, last_update_failed, energy_meter_unreadable, mqtt_config_unreadable]
+      enum: [installer_config_unreadable, installer_config_not_saved, user_settings_lost, settings_not_saved, system_config_unreadable, extra_host_names_dropped, clock_jump, reset_stalled, ap_password_default, storage_read_only, last_update_failed, energy_meter_unreadable, mqtt_config_unreadable, voltage_check_disabled]
       description: |
         Active warning, present while its condition holds.
         - `installer_config_unreadable`: the installer record is unreadable; the
@@ -3532,6 +3541,10 @@ components:
           restarted from zero (importable again).
         - `mqtt_config_unreadable`: the saved MQTT settings are unreadable; the defaults are in
           use (MQTT disabled) until the next MQTT write.
+        - `voltage_check_disabled`: the controller kept losing the voltage Nova sends it, so
+          Nova stopped re-sending it until the next restart. The state, the energy meter and
+          Nova's own figures keep the effective voltage; the controller's own display and its
+          energy total may differ from them.
     TemporaryLimit:
       type: object
       additionalProperties: false
@@ -3717,12 +3730,22 @@ components:
         measurements:
           type: object
           additionalProperties: false
-          required: [current_ma, voltage_mv, temperature_ddegc, power_w, controller_capacity_ma]
+          required: [current_ma, voltage_mv, voltage_source, temperature_ddegc, power_w, controller_capacity_ma]
           properties:
             current_ma:
               $ref: "#/components/schemas/NullableMeasurement"
             voltage_mv:
-              $ref: "#/components/schemas/NullableMeasurement"
+              allOf:
+                - $ref: "#/components/schemas/Measurement"
+              description: |
+                The effective grid voltage the energy meter and the controller use, never null.
+                Measured: `age_ms` runs from the receive time of the reading and it is never
+                `stale` for its age. Nominal: `age_ms` 0. Either is `stale` only when Nova's
+                charger snapshot is older than its maximum age.
+            voltage_source:
+              type: string
+              enum: [measured, nominal]
+              description: Where `voltage_mv` comes from.
             temperature_ddegc:
               $ref: "#/components/schemas/NullableMeasurement"
             power_w:
@@ -4703,7 +4726,11 @@ components:
               current_ma: null
             measurements:
               current_ma: null
-              voltage_mv: null
+              voltage_mv:
+                value: 230000
+                age_ms: 0
+                stale: false
+              voltage_source: nominal
               temperature_ddegc: null
               power_w: null
               controller_capacity_ma: null
@@ -4758,7 +4785,11 @@ components:
               current_ma: 32000
             measurements:
               current_ma: null
-              voltage_mv: null
+              voltage_mv:
+                value: 230000
+                age_ms: 0
+                stale: false
+              voltage_source: nominal
               temperature_ddegc: null
               power_w: null
               controller_capacity_ma: null
@@ -4831,7 +4862,11 @@ components:
               current_ma: 32000
             measurements:
               current_ma: null
-              voltage_mv: null
+              voltage_mv:
+                value: 230000
+                age_ms: 0
+                stale: false
+              voltage_source: nominal
               temperature_ddegc: null
               power_w: null
               controller_capacity_ma: null

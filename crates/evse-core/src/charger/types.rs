@@ -246,6 +246,9 @@ pub struct ChargerState {
     /// The grid voltage the meter and the controller use, and where it comes from
     /// (`m2-grid-voltage` D4). Always present: the nominal voltage exists from boot.
     pub voltage: EffectiveVoltage,
+    /// The link's loop breaker tripped: no voltage re-send until Nova restarts (warning
+    /// `voltage_check_disabled`, `m2-grid-voltage` D3).
+    pub voltage_check_disabled: bool,
     /// Charging power in W: effective voltage × current × phases. The age and staleness of the
     /// current reading; `None` when it is absent, negative or above 80000 mA.
     pub power_w: Option<Value<i32>>,

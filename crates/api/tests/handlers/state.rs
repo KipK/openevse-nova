@@ -233,6 +233,7 @@ pub fn full_state() -> ChargerState {
                 received_at_ms: u64::MAX,
             },
         },
+        voltage_check_disabled: true,
         power_w: Some(value(i32::MIN, 0)),
         energy: EnergyCounters::default(),
         vehicle_connected: Some(true),
@@ -604,5 +605,121 @@ fn the_unreadable_mqtt_warning_is_shown() {
             .ends_with(r#""warnings":["mqtt_config_unreadable"],"firmware_update":null}"#),
         "{}",
         ex.body
+    );
+}
+
+/// A snapshot of a fresh harness with the effective voltage replaced, read at `read_at_ms`.
+fn voltage_snapshot(voltage: EffectiveVoltage, read_at_ms: u64) -> Snapshot {
+    let h = ChargerHarness::new(config(), normal(16_000), FakeController::idle_v9());
+    let mut snap = Snapshot::read(&h.ch, read_at_ms);
+    snap.state.voltage = voltage;
+    snap
+}
+
+fn state_json(snap: &Snapshot, now_ms: u64, ctx: &StateContext) -> std::string::String {
+    exchange(|buf| render::json(200, &state_doc(snap, now_ms, ctx), buf)).body
+}
+
+#[test]
+fn scenario_measured_voltage() {
+    let measured = EffectiveVoltage {
+        value_mv: 236_400,
+        source: VoltageSource::Measured {
+            received_at_ms: 8_000,
+        },
+    };
+    let snap = voltage_snapshot(measured, 50_000);
+    let body = state_json(&snap, 50_000, &context());
+    assert!(
+        body.contains(r#""voltage_mv":{"value":236400,"age_ms":42000,"stale":false},"voltage_source":"measured""#),
+        "{body}"
+    );
+}
+
+#[test]
+fn scenario_nominal_voltage() {
+    let nominal = EffectiveVoltage {
+        value_mv: 230_000,
+        source: VoltageSource::Nominal,
+    };
+    let snap = voltage_snapshot(nominal, 50_000);
+    let body = state_json(&snap, 50_000, &context());
+    assert!(
+        body.contains(
+            r#""voltage_mv":{"value":230000,"age_ms":0,"stale":false},"voltage_source":"nominal""#
+        ),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_measured_voltage_never_goes_stale_with_its_age() {
+    let measured = EffectiveVoltage {
+        value_mv: 236_400,
+        source: VoltageSource::Measured { received_at_ms: 0 },
+    };
+    let snap = voltage_snapshot(measured, 10_000_000);
+    let body = state_json(&snap, 10_000_000, &context());
+    assert!(
+        body.contains(r#""voltage_mv":{"value":236400,"age_ms":10000000,"stale":false}"#),
+        "{body}"
+    );
+}
+
+#[test]
+fn scenario_voltage_when_nova_is_stalled() {
+    let measured = EffectiveVoltage {
+        value_mv: 236_400,
+        source: VoltageSource::Measured {
+            received_at_ms: 8_000,
+        },
+    };
+    let nominal = EffectiveVoltage {
+        value_mv: 230_000,
+        source: VoltageSource::Nominal,
+    };
+    let now = 50_000 + api::state::SNAPSHOT_MAX_AGE_MS + 1;
+    let body = state_json(&voltage_snapshot(measured, 50_000), now, &context());
+    assert!(
+        body.contains(r#""voltage_mv":{"value":236400,"age_ms":"#)
+            && body.contains(r#""stale":true},"voltage_source":"measured""#),
+        "{body}"
+    );
+    let body = state_json(&voltage_snapshot(nominal, 50_000), now, &context());
+    assert!(
+        body.contains(
+            r#""voltage_mv":{"value":230000,"age_ms":0,"stale":true},"voltage_source":"nominal""#
+        ),
+        "{body}"
+    );
+}
+
+#[test]
+fn scenario_never_observed_temperature_is_null() {
+    let h = ChargerHarness::new(config(), normal(16_000), FakeController::idle_v9());
+    let ex = get_state(&h, 0, &context(), "never_observed_temperature");
+    assert!(
+        ex.body.contains(r#""temperature_ddegc":null"#),
+        "{}",
+        ex.body
+    );
+}
+
+#[test]
+fn the_voltage_check_disabled_warning_follows_the_link_flag() {
+    let mut snap = voltage_snapshot(
+        EffectiveVoltage {
+            value_mv: 230_000,
+            source: VoltageSource::Nominal,
+        },
+        0,
+    );
+    let body = state_json(&snap, 0, &context());
+    assert!(body.contains(r#""warnings":[]"#), "{body}");
+    snap.state.voltage_check_disabled = true;
+    let body = state_json(&snap, 0, &context());
+    assert!(
+        body.contains(r#""warnings":["voltage_check_disabled"]"#),
+        "{body}"
     );
 }

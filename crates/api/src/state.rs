@@ -9,6 +9,7 @@ use evse_core::charger::{
 };
 use evse_core::constraints::{CapSource, CapStatus, ControllerTarget};
 use evse_core::energy::Meter;
+use evse_core::grid::{EffectiveVoltage, VoltageSource};
 use heapless::{String, Vec};
 use serde::Serialize;
 
@@ -163,7 +164,9 @@ struct MeasurementDoc {
 #[derive(Serialize)]
 struct MeasurementsDoc {
     current_ma: Option<MeasurementDoc>,
-    voltage_mv: Option<MeasurementDoc>,
+    /// The effective voltage (`m2-grid-voltage` D4): never null.
+    voltage_mv: MeasurementDoc,
+    voltage_source: &'static str,
     temperature_ddegc: Option<MeasurementDoc>,
     /// Charging power over every phase of the charger (core 1, `m2-phases-energy-meter` D2).
     power_w: Option<MeasurementDoc>,
@@ -182,6 +185,20 @@ struct InstallerDoc {
     commissioned: bool,
     limits_rev: u32,
     system_rev: u32,
+}
+
+/// A measured voltage ages from its receive time and never expires; a nominal one has age 0.
+/// Only an outdated snapshot makes either stale (`m2-grid-voltage` D4).
+fn voltage_doc(v: EffectiveVoltage, now_ms: u64, snapshot_old: bool) -> MeasurementDoc {
+    let age_ms = match v.source {
+        VoltageSource::Measured { received_at_ms } => now_ms.saturating_sub(received_at_ms),
+        VoltageSource::Nominal => 0,
+    };
+    MeasurementDoc {
+        value: v.value_mv.into(),
+        age_ms,
+        stale: snapshot_old,
+    }
 }
 
 fn measurement<T: Into<i64> + Copy>(v: Option<Value<T>>, now_ms: u64) -> Option<MeasurementDoc> {
@@ -253,9 +270,13 @@ pub(crate) const fn cap_name(c: CapSource) -> &'static str {
     }
 }
 
-const WARNING_COUNT: usize = 13;
+const WARNING_COUNT: usize = 14;
 
-fn warning_names(w: &Warnings, ctx: &StateContext) -> Vec<&'static str, WARNING_COUNT> {
+fn warning_names(
+    w: &Warnings,
+    ctx: &StateContext,
+    voltage_check_disabled: bool,
+) -> Vec<&'static str, WARNING_COUNT> {
     let mut out = Vec::new();
     // Destructured without `..`: a new `Warnings` field fails to compile here until it has a
     // wire name.
@@ -285,6 +306,7 @@ fn warning_names(w: &Warnings, ctx: &StateContext) -> Vec<&'static str, WARNING_
         (ctx.last_update_failed, "last_update_failed"),
         (energy_meter_unreadable, "energy_meter_unreadable"),
         (mqtt_config_unreadable, "mqtt_config_unreadable"),
+        (voltage_check_disabled, "voltage_check_disabled"),
     ];
     for (on, name) in flags {
         if on {
@@ -394,13 +416,11 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
         },
         measurements: MeasurementsDoc {
             current_ma: measurement(s.measured_current_ma, now_ms),
-            // Task 2.1 adds the source; until then the effective voltage is shown as a
-            // reading with age 0, stale with the snapshot.
-            voltage_mv: Some(MeasurementDoc {
-                value: s.voltage.value_mv.into(),
-                age_ms: 0,
-                stale: snapshot_old,
-            }),
+            voltage_mv: voltage_doc(s.voltage, now_ms, snapshot_old),
+            voltage_source: match s.voltage.source {
+                VoltageSource::Measured { .. } => "measured",
+                VoltageSource::Nominal => "nominal",
+            },
             temperature_ddegc: measurement(s.temperature_dc, now_ms),
             power_w: measurement(s.power_w, now_ms),
             controller_capacity_ma: measurement(s.controller_capacity_ma, now_ms),
@@ -424,7 +444,7 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
             limits_rev: ctx.limits_rev,
             system_rev: ctx.system_rev,
         },
-        warnings: warning_names(&ctx.warnings, ctx),
+        warnings: warning_names(&ctx.warnings, ctx, s.voltage_check_disabled),
         firmware_update: ctx.firmware_update,
     }
 }
