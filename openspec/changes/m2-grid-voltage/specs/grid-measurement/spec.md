@@ -24,26 +24,19 @@ Nova SHALL use as the effective grid voltage the last usable voltage reading rec
 - **THEN** the effective voltage is the nominal voltage with source `nominal`
 
 ### Requirement: Only live readings within the mains range are usable
-A voltage reading SHALL be usable only when it was received live, not as a retained replay, and its value is within 100000 to 260000 mV. A retained replay, a payload error and an out-of-range value SHALL leave the effective voltage unchanged.
+A voltage reading SHALL be usable only when it was received live, not as a retained replay, and its value is within 80000 to 480000 mV. A retained replay, a payload error and an out-of-range value SHALL leave the effective voltage unchanged.
 
 #### Scenario: Payload error after a usable reading
 - **WHEN** the effective voltage is a measured 236400 mV and the voltage topic then carries `unavailable`
 - **THEN** the effective voltage stays 236400 mV with source `measured`
 
 #### Scenario: Out-of-range value
-- **WHEN** no usable reading exists, the nominal voltage is 230000 mV and a live reading of 400000 mV is received
+- **WHEN** no usable reading exists, the nominal voltage is 230000 mV and a live reading of 500000 mV is received
 - **THEN** the effective voltage stays 230000 mV with source `nominal`
 
 #### Scenario: Retained replay ignored
 - **WHEN** "use retained values" is on and the broker replays a retained voltage of 241000 mV after a connect, with no live reading yet
 - **THEN** the effective voltage is the nominal voltage with source `nominal`
-
-### Requirement: The effective voltage never reaches the controller
-Nova SHALL keep sending the configured nominal voltage to the controller (`$SV`) and SHALL NOT send it a measured voltage.
-
-#### Scenario: Measured voltage in use
-- **WHEN** the effective voltage is a measured 236400 mV and the link resynchronises
-- **THEN** the `$SV` sent carries the configured nominal voltage
 
 ### Requirement: Only the MQTT hand-off builds grid readings
 No code outside the MQTT hand-off SHALL construct a grid reading or change its receive time or its retained mark, so that no consumer can make a reading look live or newer than it is.
