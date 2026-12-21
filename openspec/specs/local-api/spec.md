@@ -21,8 +21,8 @@ The API SHALL be described by an OpenAPI 3.1 document in the repository. Every r
 - **THEN** the state shows permanent_ma 16000, permitted_ma 16000 with binding "user", and a measured current_ma of 15800 with its age_ms
 
 #### Scenario: Never-observed measurement
-- **WHEN** no voltage reading was ever received
-- **THEN** voltage_mv is null
+- **WHEN** no temperature reading was ever received
+- **THEN** temperature_ddegc is null
 
 ### Requirement: Commands map one-to-one to charger commands
 Each command endpoint SHALL submit exactly one charger command (mode, permanent limit, temporary limit, clear temporary limit, pause, resume) and SHALL return 200 with the settings revision when accepted. Handlers SHALL NOT apply limits, gates or timing rules themselves.
@@ -576,3 +576,18 @@ While a firmware update hold is in force, the state SHALL list `firmware_update`
 #### Scenario: Contract carries the new names
 - **WHEN** the host test suite renders the 409 `charge_in_progress` of the firmware route and a state with the gate `firmware_update` closed
 - **THEN** both validate against `api/openapi.yaml`
+
+### Requirement: State reports the effective voltage
+The state SHALL report in `measurements.voltage_mv` the effective grid voltage used by the energy meter, never the controller's `$GG` voltage, and never null, and in `measurements.voltage_source` its source, `measured` or `nominal`. A measured voltage SHALL carry the age since its reading was received, and its age SHALL never make it stale. A nominal voltage SHALL carry `age_ms` 0. Either SHALL be `stale` only when the charger snapshot is older than its maximum age, as every measurement then is.
+
+#### Scenario: Measured voltage
+- **WHEN** the effective voltage is a measured 236400 mV received 42000 ms ago
+- **THEN** `measurements.voltage_mv` is `{"value": 236400, "age_ms": 42000, "stale": false}` and `measurements.voltage_source` is `measured`
+
+#### Scenario: Nominal voltage
+- **WHEN** no usable voltage reading exists and the nominal voltage is 230000 mV
+- **THEN** `measurements.voltage_mv` is `{"value": 230000, "age_ms": 0, "stale": false}` and `measurements.voltage_source` is `nominal`
+
+#### Scenario: Voltage when Nova is stalled
+- **WHEN** the effective voltage is a measured 236400 mV and the charger snapshot is older than its maximum age
+- **THEN** `measurements.voltage_mv` is 236400 with `stale` true and `measurements.voltage_source` is `measured`
