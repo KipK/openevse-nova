@@ -57,7 +57,8 @@ const RECLAIMED_BYTES: usize = 65_552;
 // grew 112 B (the voltage selector, the link's `$SV` state: unresolved value, last attempt time, input,
 // window, loop breaker) and the main stack fell 112 B under the floor (32,656 B; the linker refused
 // the image). Measured on `release esp32`: stack 32,768 B at 68f061ee, 32,656 B with the change;
-// 128 B taken from the heap leaves 32,784 B. Task 3.1's reading is a plain function, so its 88 B
+// 128 B taken from the heap left 32,784 B, and task 2.1's state fields (8 B in `SNAPSHOT` and
+// `.data`) brought it to 32,768 B, exactly the floor, at the end of the change. Task 3.1's reading is a plain function, so its 88 B
 // snapshot stays on the stack and the `control_task` pool did not grow.
 #[cfg(all(feature = "esp32", not(feature = "test-hooks")))]
 const MAIN_BYTES: usize = 44 * 1024 - 2304 - 128;
