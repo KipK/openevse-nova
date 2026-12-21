@@ -1,0 +1,132 @@
+# Spec Delta
+
+## Purpose
+
+Caps the charging current so that the whole installation stays within the installer's power and per-phase current limits, from grid readings, with a fallback the installer chooses when the readings are missing.
+
+## ADDED Requirements
+
+### Requirement: A limit is active when its value and its topics are set
+With shedding enabled, the power limit SHALL be active when a power limit is set and the grid power topic is configured. The current limit per phase SHALL be active when a current limit is set and at least one current topic it needs is configured: L1 for a single-phase charger, L1, L2 and L3 for a three-phase charger. The shedding cap SHALL be the minimum of the caps of the active limits.
+
+#### Scenario: Both limits active
+- **WHEN** the power limit gives a cap of 20000 mA and the current limit a cap of 14000 mA
+- **THEN** the shedding cap is 14000 mA
+
+#### Scenario: Three-phase with one current topic missing
+- **WHEN** the charger is three-phase, a current limit is set, and the L1 and L2 topics are configured but not L3
+- **THEN** the current limit is active, its L3 input is reported as missing, and the fallback applies
+
+### Requirement: The effective power limit is the lower of the configured and the dynamic one
+The power limit used SHALL be the configured power limit, or the dynamic power limit when it is present and lower.
+
+#### Scenario: Dynamic limit lowers
+- **WHEN** the configured power limit is 9000 W and the dynamic power limit is 6000 W
+- **THEN** the power limit used is 6000 W
+
+#### Scenario: Dynamic limit above the configured one
+- **WHEN** the configured power limit is 9000 W and the dynamic power limit is 12000 W
+- **THEN** the power limit used is 9000 W
+
+### Requirement: The power cap counts the charger's own draw
+On each new live grid power reading, Nova SHALL estimate the rest of the house as the grid power minus voltage × phase count × the EV current, where the EV current is the lowest controller current reading of the 10000 ms before that reading's receipt, and 0 mA when there is none. The power cap SHALL be (power limit − house estimate) divided by (voltage × phase count), rounded down, with the effective voltage.
+
+#### Scenario: Single-phase headroom
+- **WHEN** the charger is single-phase, the voltage 230000 mV, the power limit 9000 W, the grid power 5000 W and the EV current 10000 mA
+- **THEN** the house estimate is 2700 W and the power cap is 27391 mA
+
+#### Scenario: EV ramping up after the meter reading
+- **WHEN** the controller current readings of the 10000 ms before a grid power reading are 6000 mA then 16000 mA
+- **THEN** the cap from that reading is computed with 6000 mA
+
+#### Scenario: No EV current reading
+- **WHEN** no controller current reading was received in the 10000 ms before a grid power reading
+- **THEN** the cap from that reading is computed with an EV current of 0 mA
+
+### Requirement: The current cap counts the charger's own draw per phase
+On each new live reading of a needed phase, Nova SHALL estimate that phase's house current as the reading's magnitude minus the EV current of the same rule, and at least 0 mA. The current cap SHALL be the current limit minus the highest house current of the needed phases.
+
+#### Scenario: Three-phase current limit
+- **WHEN** the charger is three-phase, the current limit is 32000 mA, the EV current 10000 mA, and the phase readings 22000, 30000 and 18000 mA
+- **THEN** the current cap is 12000 mA
+
+#### Scenario: Single-phase charger on the phase it uses
+- **WHEN** the charger is single-phase, the current limit is 40000 mA, the L1 reading 35000 mA and the EV current 16000 mA
+- **THEN** the current cap is 21000 mA and the L2 and L3 readings are not used
+
+### Requirement: The cap is recomputed from every new reading
+The cap SHALL follow each new live reading, so that a reduction that was too small is corrected by the next reading. With a constant house load, pausing or resuming the vehicle SHALL NOT move the computed cap by more than 1000 mA.
+
+#### Scenario: Single-phase vehicle on a three-phase charger
+- **WHEN** a three-phase charger with a single-phase vehicle charges, the house load is constant and the grid power exceeds the power limit by 2000 W
+- **THEN** the grid power falls below the limit within 10 readings and never rises above its starting value
+
+#### Scenario: Vehicle paused at constant house load
+- **WHEN** the house load is constant and the vehicle goes from 16000 mA to paused
+- **THEN** the computed cap changes by at most 1000 mA
+
+### Requirement: Decreases apply in the turn that reads them
+A reading that lowers the shedding cap SHALL lower the permitted current in the control turn that first reads it, within 1000 ms of its receipt.
+
+#### Scenario: Oven switched on
+- **WHEN** the charger runs at 32 A and a grid power reading arrives that gives a cap of 20000 mA
+- **THEN** the next control frame is `$SC 20 V`, sent within 1000 ms of the reading's receipt plus one RAPI exchange
+
+### Requirement: Rises pass the rise filter
+With a rise filter of W s, the applied shedding cap SHALL never exceed any cap computed in the last W s. With W = 0 the applied cap SHALL be the computed cap. The rise SHALL wait at most 1.125 × W s after the last lower value.
+
+#### Scenario: Load drops
+- **WHEN** the rise filter is 60 s, the applied cap is 10000 mA, and the computed cap becomes 20000 mA and stays there
+- **THEN** the applied cap stays 10000 mA for at least 60 s and is 20000 mA within 67.5 s
+
+#### Scenario: Filter off
+- **WHEN** the rise filter is 0 s and the computed cap rises from 10000 mA to 20000 mA
+- **THEN** the applied cap is 20000 mA in the same turn
+
+### Requirement: Missing data applies the installer's fallback
+When an active limit needs an input that is not live, or shedding is enabled with no active limit, or MQTT is disabled, unconfigured or unreadable, the fallback SHALL apply: with `stop`, charging pauses; with `min`, the shedding cap is 6000 mA, never above the last applied cap. The fallback SHALL apply within the refresh delay plus 1000 ms of the last live reading, and within 1000 ms of an error.
+
+#### Scenario: Meter feed stops, fallback stop
+- **WHEN** the fallback is `stop`, the refresh delay 60 s, and the grid power feed stops while charging at 16 A
+- **THEN** within 61000 ms of the last reading the charge is paused, the gate `load_shedding` is closed and the reason says the meter data is not recent
+
+#### Scenario: Meter feed stops, fallback min
+- **WHEN** the fallback is `min` and the grid power feed stops while charging at 16 A
+- **THEN** within 61000 ms of the last reading the shedding cap is 6000 mA and the charge continues at 6 A
+
+#### Scenario: Shedding on with MQTT disabled
+- **WHEN** shedding is enabled with a power limit and MQTT is disabled
+- **THEN** the fallback applies and the reason says there is no meter data source
+
+#### Scenario: Boot
+- **WHEN** Nova starts with shedding enabled and fallback `stop`
+- **THEN** charging stays paused by load shedding until every needed input is live
+
+### Requirement: A shedding pause resumes by Nova's resume rules
+A pause caused by shedding SHALL end only when every needed input is live, the applied cap is at least 6000 mA, and Nova's resume dwell and minimum off time have passed. Shedding alone SHALL cause at most one pause and resume per 60 s.
+
+#### Scenario: House load oscillating around the limit
+- **WHEN** the house load alternates every 5 s between a load that leaves 4000 mA of headroom and one that leaves 10000 mA
+- **THEN** over 10 minutes the charge pauses and resumes at most 10 times
+
+#### Scenario: Low load with periodic reports
+- **WHEN** the refresh delay is 60 s, the charge is paused, and the meter reports every 30 s
+- **THEN** no fallback occurs over 30 minutes
+
+### Requirement: Shedding never raises the current
+Enabling shedding, a shedding cap, a dynamic power limit or any grid reading SHALL never raise the permitted current. A retained reading SHALL never give a higher current than the same inputs with every retained reading treated as absent.
+
+#### Scenario: Mixed live and retained inputs
+- **WHEN** the resolver is evaluated on random mixes of live, retained and absent readings of every grid quantity
+- **THEN** each result is at most the result with the retained readings removed
+
+#### Scenario: Shedding enabled
+- **WHEN** an installer enables shedding during a charge at 16 A and the computed cap is 32000 mA
+- **THEN** the permitted current stays 16000 mA
+
+### Requirement: Shedding state is volatile
+Readings, estimates, the filter and the shedding state SHALL live in RAM only. Only an installer change of the shedding settings SHALL write to flash.
+
+#### Scenario: One hour of shedding
+- **WHEN** shedding follows readings every 2 s for one hour with the cap changing every minute
+- **THEN** no record store runs and the `nvs` erase count is unchanged

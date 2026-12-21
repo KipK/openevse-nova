@@ -1,0 +1,90 @@
+# Spec Delta
+
+## MODIFIED Requirements
+
+### Requirement: MQTT topics are validated
+Nova SHALL refuse MQTT settings whose topics break any of these rules, naming the field and storing nothing:
+- the base topic is 1–32 bytes;
+- each measurement topic is at most 52 bytes, and empty means not subscribed;
+- the six measurement topics together are at most 264 bytes;
+- every topic is UTF-8 without NUL, `+` or `#`, does not start with `$`, and has no leading or trailing `/`;
+- measurement topics are distinct and are not under the base topic.
+
+#### Scenario: Wildcard topic
+- **WHEN** the installer submits `zigbee2mqtt/+/rms_current` as the L1 topic
+- **THEN** the settings are refused naming the L1 topic, and nothing is stored
+
+#### Scenario: Same topic twice
+- **WHEN** the L1 and L2 topics are the same
+- **THEN** the settings are refused naming the L2 topic
+
+#### Scenario: Topics too long together
+- **WHEN** the installer submits six measurement topics of 45 bytes each
+- **THEN** the settings are refused naming the dynamic power limit topic, and nothing is stored
+
+## ADDED Requirements
+
+### Requirement: The MQTT record carries the dynamic power limit topic
+The MQTT record SHALL also hold the topic of the dynamic power limit, empty when not set. A record stored before this topic existed SHALL read with no dynamic power limit topic and no warning.
+
+#### Scenario: Record stored before the dynamic power limit topic
+- **WHEN** a unit starts with an MQTT record of version 2, which has no dynamic power limit topic
+- **THEN** its settings apply with no dynamic power limit topic, and no warning is exposed
+
+#### Scenario: Topic stored
+- **WHEN** the installer stores `home/meter/power_limit` as the dynamic power limit topic
+- **THEN** after a restart the MQTT settings hold that topic and Nova subscribes to it
+
+### Requirement: Shedding settings are stored in the installer record
+The shedding settings SHALL be stored in the installer record, never in the MQTT record: enabled, power limit, current limit per phase, refresh delay, fallback and rise filter. An absent installer record, or one stored before these settings existed, SHALL read as shedding disabled, with no warning.
+
+#### Scenario: Installer record from before shedding
+- **WHEN** a unit starts with an installer record that has no shedding settings
+- **THEN** shedding is disabled, the installer maximum and phase count apply as stored, and no warning is exposed
+
+#### Scenario: MQTT record unreadable
+- **WHEN** shedding is enabled with a power limit and the MQTT record is unreadable at start
+- **THEN** the shedding settings still apply and the shedding fallback applies with the reason that there is no meter data source
+
+### Requirement: An unreadable installer record keeps charging blocked with shedding unknown
+An unreadable installer record SHALL keep the installer maximum at 0 mA, as today, and SHALL report the shedding settings as unreadable. It SHALL never read as shedding disabled with charging allowed.
+
+#### Scenario: Damaged installer record
+- **WHEN** the installer record fails its integrity check at start
+- **THEN** the gate "installer configuration invalid" is closed and the shedding state reports `settings_unreadable`
+
+### Requirement: Shedding settings are validated
+Nova SHALL refuse shedding settings that break any of these rules, naming the field and storing nothing:
+- the power limit is absent or 1,000–500,000 W;
+- the current limit per phase is absent or 6,000–1,000,000 mA;
+- enabled requires a power limit or a current limit;
+- the refresh delay is 5–600 s;
+- the fallback is `stop` or `min`;
+- the rise filter is 0–900 s.
+
+#### Scenario: Enabled without a limit
+- **WHEN** the installer enables shedding with no power limit and no current limit
+- **THEN** the settings are refused naming the power limit, and nothing is stored
+
+#### Scenario: Refresh delay too short
+- **WHEN** the installer submits a refresh delay of 2 s
+- **THEN** the settings are refused naming the refresh delay
+
+### Requirement: Shedding settings apply without a restart once stored
+A change of shedding settings SHALL take effect only after its record was written successfully, within 1000 ms of the write, without a restart. A failed write SHALL leave running and stored settings unchanged and SHALL be reported. Before the running image is marked valid, a change SHALL be refused and never queued. A change of the installer limits SHALL keep the stored shedding settings, and a change of the shedding settings SHALL keep the stored installer maximum and phase count.
+
+#### Scenario: Power limit lowered during a charge
+- **WHEN** the installer stores a lower power limit that gives a cap of 10000 mA during a charge at 16 A
+- **THEN** the permitted current is 10000 mA within 1000 ms of the write
+
+#### Scenario: Store fails
+- **WHEN** the record write of new shedding settings fails
+- **THEN** the previous shedding settings keep running and a storage error is reported
+
+#### Scenario: Limits changed after shedding was set
+- **WHEN** shedding is stored enabled with a 9000 W power limit and the installer then stores a new installer maximum
+- **THEN** shedding is still enabled with a 9000 W power limit
+
+#### Scenario: Before the image mark
+- **WHEN** shedding settings are submitted before the running image is marked valid
+- **THEN** they are refused as image not confirmed, and nothing is stored or queued

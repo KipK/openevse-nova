@@ -1,0 +1,81 @@
+# Spec Delta
+
+## Purpose
+
+Turns raw grid readings into validated inputs with a status per quantity: live, waiting, stale or error, with per-quantity freshness, plausibility and retained handling, independent of the source that delivered them.
+
+## ADDED Requirements
+
+### Requirement: Grid power and currents are live only when fresh and plausible
+A grid power or grid current reading SHALL count as live only when it came from a live message, holds a number, lies in the plausible range (power −500,000 to 500,000 W, current magnitude at most 1,000 A) and was received at most the shedding refresh delay ago. Each quantity SHALL have its own status; a reading of one quantity SHALL NOT refresh another.
+
+#### Scenario: Reading within the refresh delay
+- **WHEN** the refresh delay is 60 s and the newest grid power reading, live and 4200000 mW, was received 59000 ms ago
+- **THEN** grid power is live with 4200 W
+
+#### Scenario: Reading past the refresh delay
+- **WHEN** the refresh delay is 60 s and the newest grid power reading was received 61000 ms ago
+- **THEN** grid power is stale
+
+#### Scenario: Live current does not refresh power
+- **WHEN** the L1 current is received every 2 s and the grid power was last received 61000 ms ago with a 60 s refresh delay
+- **THEN** L1 is live and grid power is stale
+
+#### Scenario: Implausible power
+- **WHEN** a live grid power reading of 900000 W arrives
+- **THEN** grid power is in error and that value is never used
+
+### Requirement: An error ends a live input at once
+A payload error or an implausible value received for grid power or a grid current SHALL put that quantity in error from the control turn that reads it, and the earlier value SHALL no longer be used.
+
+#### Scenario: Source unavailable
+- **WHEN** grid power is live at 3000 W and the payload `unavailable` arrives on its topic
+- **THEN** grid power is in error within 1000 ms and 3000 W is no longer used
+
+### Requirement: Two spaced live readings make an input live again
+After a restart of Nova, a settings revision change, or a period stale or in error, grid power or a grid current SHALL become live again only after two valid live readings whose receive times are at least 5000 ms apart, the newer one within the refresh delay. Until then it SHALL be waiting.
+
+#### Scenario: Boot with readings arriving
+- **WHEN** Nova starts and live grid power readings arrive at 1000 ms and 3000 ms after the first message
+- **THEN** grid power is waiting, and becomes live with a reading received 5000 ms or more after the first one
+
+#### Scenario: Replay burst after a source restart
+- **WHEN** grid power was stale and three live messages arrive within 200 ms
+- **THEN** grid power stays waiting
+
+#### Scenario: Error then recovery
+- **WHEN** grid power is in error and two valid live readings arrive 6000 ms apart
+- **THEN** grid power is live from the second reading
+
+### Requirement: Retained grid power and currents are never used
+A grid power or grid current reading stored from a retained message SHALL NOT make the quantity live, SHALL NOT refresh it and SHALL NOT change any value derived from it. The last live value of the same settings revision SHALL keep its own receive time.
+
+#### Scenario: Boot with only retained readings
+- **WHEN** "use retained values" is on and Nova starts with only retained grid power and current readings
+- **THEN** every grid power and current input is waiting
+
+#### Scenario: Replay after a reconnect
+- **WHEN** grid power is live at 3000 W, received 10000 ms ago, and the session reconnects and receives a retained 500 W
+- **THEN** grid power stays live at 3000 W with a receive age of 10000 ms or more
+
+### Requirement: The dynamic power limit only lowers and never expires
+A dynamic power limit reading SHALL be used whether it came from a live or a retained message, SHALL NOT expire, and SHALL need no second reading. A payload error, a value outside 0 to 500,000 W, or no reading since the last settings revision change SHALL read as absent.
+
+#### Scenario: Retained limit at connection
+- **WHEN** the broker replays a retained `4000` on the dynamic power limit topic
+- **THEN** the dynamic power limit is 4000 W
+
+#### Scenario: Old limit kept
+- **WHEN** the dynamic power limit was received as 4000 W ten hours ago and nothing has arrived since
+- **THEN** the dynamic power limit is still 4000 W
+
+#### Scenario: Unavailable limit
+- **WHEN** the payload `unavailable` arrives on the dynamic power limit topic
+- **THEN** the dynamic power limit is absent
+
+### Requirement: A settings revision change resets every grid input
+When the MQTT settings revision changes, every kept value, receive time and status of grid power, the grid currents and the dynamic power limit SHALL be dropped in the same control turn, and every grid power and current input SHALL be waiting.
+
+#### Scenario: Topic changed during a charge
+- **WHEN** grid power and L1 are live and the installer stores new MQTT settings
+- **THEN** grid power and L1 are waiting in the next control turn, and no reading received before the store is used after it
