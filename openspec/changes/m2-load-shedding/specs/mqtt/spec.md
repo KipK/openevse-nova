@@ -47,3 +47,25 @@ With "use retained values" off, a measurement message delivered with the retain 
 #### Scenario: Retained dynamic power limit with the option off
 - **WHEN** "use retained values" is off and the dynamic power limit topic holds a retained `4000` when Nova subscribes
 - **THEN** the dynamic power limit reading is 4000000, marked retained, and the dropped-retained count is unchanged
+
+### Requirement: Each quantity keeps only its latest reading, in RAM
+For each quantity Nova SHALL keep only the latest reading in RAM, with its value or its error, its monotonic receive time and whether a retained message stored it, readable from either core. An error SHALL replace the earlier value. A reading's receive time SHALL never be earlier than the previous one's. Nothing received over MQTT SHALL be written to flash.
+
+#### Scenario: Error after a value
+- **WHEN** `12` and then `unknown` arrive on the L1 topic
+- **THEN** the L1 reading is the error `not_a_number`, and 12000 is no longer reported as the latest
+
+#### Scenario: Restart
+- **WHEN** Nova restarts
+- **THEN** every reading is empty until a new message arrives
+
+#### Scenario: Ten minutes of readings
+- **WHEN** the six measurement topics receive one message per second for 10 minutes
+- **THEN** no record store runs and the `nvs` erase count is unchanged
+
+### Requirement: MQTT never acts on the charger
+Messages received over MQTT SHALL only update the readings and the MQTT status. The MQTT client SHALL NOT send RAPI frames, queue commands, or change a cap, a gate, a mode or a setting. Only the control turn SHALL act on the readings, by the rules of `grid-measurement`, `rapi-link` and `load-shedding`.
+
+#### Scenario: Message on a measurement topic during a charge
+- **WHEN** load shedding is disabled, a charge runs and measurement messages arrive on topics other than the voltage
+- **THEN** the RAPI frames sent are those of the polling and control schedule alone, and the charge current is unchanged

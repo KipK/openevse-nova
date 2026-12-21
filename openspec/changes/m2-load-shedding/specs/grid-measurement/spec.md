@@ -1,9 +1,5 @@
 # Spec Delta
 
-## Purpose
-
-Turns raw grid readings into validated inputs with a status per quantity: live, waiting, stale or error, with per-quantity freshness, plausibility and retained handling, independent of the source that delivered them.
-
 ## ADDED Requirements
 
 ### Requirement: Grid power and currents are live only when fresh and plausible
@@ -33,7 +29,7 @@ A payload error or an implausible value received for grid power or a grid curren
 - **THEN** grid power is in error within 1000 ms and 3000 W is no longer used
 
 ### Requirement: Two spaced live readings make an input live again
-After a restart of Nova, a settings revision change, or a period stale or in error, grid power or a grid current SHALL become live again only after two valid live readings whose receive times are at least 5000 ms apart, the newer one within the refresh delay. Until then it SHALL be waiting.
+After a restart of Nova, a settings revision change, or a period stale or in error, grid power or a grid current SHALL become live again only after two valid live readings whose receive times are at least 5000 ms apart, the newer one within the refresh delay. From the first of them until then it SHALL be waiting. A change of the refresh delay SHALL NOT make a stale quantity live without them.
 
 #### Scenario: Boot with readings arriving
 - **WHEN** Nova starts and live grid power readings arrive at 1000 ms and 3000 ms after the first message
@@ -41,11 +37,15 @@ After a restart of Nova, a settings revision change, or a period stale or in err
 
 #### Scenario: Replay burst after a source restart
 - **WHEN** grid power was stale and three live messages arrive within 200 ms
-- **THEN** grid power stays waiting
+- **THEN** grid power is waiting, not live
 
 #### Scenario: Error then recovery
 - **WHEN** grid power is in error and two valid live readings arrive 6000 ms apart
 - **THEN** grid power is live from the second reading
+
+#### Scenario: Refresh delay raised while stale
+- **WHEN** grid power is stale, last received 70000 ms ago with a 60 s refresh delay, and the installer stores a refresh delay of 300 s
+- **THEN** grid power stays stale until a new valid live reading, and becomes live only with a second one at least 5000 ms after it
 
 ### Requirement: Retained grid power and currents never count as fresh
 A grid power or grid current reading stored from a retained message SHALL NOT make the quantity live, SHALL NOT refresh it and SHALL NOT count toward the two readings that make it live again. It SHALL be kept as the quantity's retained value, for lowering only, until a live reading of that quantity, a settings revision change or a restart. The last live value SHALL keep its own receive time.

@@ -29,11 +29,11 @@ The power limit used SHALL be the configured power limit, or the dynamic power l
 - **THEN** the power limit used is 9000 W
 
 ### Requirement: The power cap counts the charger's own draw
-On each new live grid power reading, Nova SHALL estimate the rest of the house as the grid power minus voltage × phase count × the EV current, where the EV current is the lowest controller current reading of the 10000 ms before that reading's receipt, and 0 mA when there is none. The power cap SHALL be (power limit − house estimate) divided by (voltage × phase count), rounded down, with the effective voltage.
+On each new live grid power reading, Nova SHALL keep with it the EV current: the lowest controller current reading of the 10000 ms before that reading's receipt, and 0 mA when there is none. The power cap SHALL be that EV current plus (power limit − grid power) divided by (effective voltage × phase count), rounded down.
 
 #### Scenario: Single-phase headroom
 - **WHEN** the charger is single-phase, the voltage 230000 mV, the power limit 9000 W, the grid power 5000 W and the EV current 10000 mA
-- **THEN** the house estimate is 2700 W and the power cap is 27391 mA
+- **THEN** the power cap is 27391 mA
 
 #### Scenario: EV ramping up after the meter reading
 - **WHEN** the controller current readings of the 10000 ms before a grid power reading are 6000 mA then 16000 mA
@@ -42,6 +42,21 @@ On each new live grid power reading, Nova SHALL estimate the rest of the house a
 #### Scenario: No EV current reading
 - **WHEN** no controller current reading was received in the 10000 ms before a grid power reading
 - **THEN** the cap from that reading is computed with an EV current of 0 mA
+
+### Requirement: The voltage only scales the power headroom
+The power cap SHALL use the effective grid voltage in force in the control turn, whatever its value within 80000 to 480000 mV and whatever its source, and SHALL NOT apply the fallback because of it. A change of the voltage between two grid power readings SHALL NOT scale the EV current part of the cap. The current cap SHALL NOT depend on the voltage.
+
+#### Scenario: Grid power at the limit
+- **WHEN** the power limit and the grid power are both 9000 W, the EV current 16000 mA, and the effective voltage is 80000 mV, then 480000 mV
+- **THEN** the power cap is 16000 mA with both
+
+#### Scenario: Line-to-line voltage on a single-phase charger
+- **WHEN** the true voltage is 230 V, the measured voltage 400000 mV, the power limit 9000 W, the house load a constant 5000 W, and the vehicle draws 32 A
+- **THEN** the power cap from the first reading is 23600 mA, the grid power is below 9000 W by the 5th reading, and it does not rise above 9000 W afterwards
+
+#### Scenario: Voltage changes between two power readings
+- **WHEN** the last grid power reading is 8000 W with an EV current of 16000 mA, the power limit is 9000 W on a single-phase charger, and the effective voltage changes from 400000 mV to 230000 mV
+- **THEN** the power cap goes from 18500 mA to 20347 mA
 
 ### Requirement: The current cap counts the charger's own draw per phase
 On each new live reading of a needed phase, Nova SHALL estimate that phase's house current as the reading's magnitude minus the EV current of the same rule, and at least 0 mA. The current cap SHALL be the current limit minus the highest house current of the needed phases.
@@ -55,14 +70,14 @@ On each new live reading of a needed phase, Nova SHALL estimate that phase's hou
 - **THEN** the current cap is 21000 mA and the L2 and L3 readings are not used
 
 ### Requirement: The cap is recomputed from every new reading
-The cap SHALL follow each new live reading, so that a reduction that was too small is corrected by the next reading. With a constant house load, pausing or resuming the vehicle SHALL NOT move the computed cap by more than 1000 mA.
+The cap SHALL follow each new live reading, so that a reduction that was too small is corrected by the next reading. With a constant house load and an effective voltage equal to the true one, pausing or resuming the vehicle SHALL NOT move the computed cap by more than 1000 mA.
 
 #### Scenario: Single-phase vehicle on a three-phase charger
 - **WHEN** a three-phase charger with a single-phase vehicle charges, the house load is constant and the grid power exceeds the power limit by 2000 W
 - **THEN** the grid power falls below the limit within 10 readings and never rises above its starting value
 
 #### Scenario: Vehicle paused at constant house load
-- **WHEN** the house load is constant and the vehicle goes from 16000 mA to paused
+- **WHEN** the house load is constant, the effective voltage is the true one, and the vehicle goes from 16000 mA to paused
 - **THEN** the computed cap changes by at most 1000 mA
 
 ### Requirement: Decreases apply in the turn that reads them
@@ -133,7 +148,7 @@ A pause caused by shedding SHALL end only when every needed input is live, the a
 - **THEN** no fallback occurs over 30 minutes
 
 ### Requirement: Shedding never raises the current
-Enabling shedding, a shedding cap, a dynamic power limit or any grid reading SHALL never raise the permitted current. A retained reading SHALL never give a higher current than the same inputs with every retained reading treated as absent.
+With shedding enabled, whatever the grid readings, the voltage included, the permitted current SHALL be at most the one with shedding disabled. A retained reading SHALL never give a higher current than the same inputs with every retained reading treated as absent.
 
 #### Scenario: Mixed live and retained inputs
 - **WHEN** the resolver is evaluated on random mixes of live, retained and absent readings of every grid quantity
